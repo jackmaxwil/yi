@@ -359,6 +359,7 @@ pub(crate) fn build(
 pub(crate) fn render(report: &BriefReport, name: &str) -> String {
     let cuts = match report.cut_rows {
         0 => String::new(),
+        1 => ", 1 cut row in it (it hit its size cap)".to_owned(),
         cuts => format!(", {cuts} cut rows in it (it hit its size cap)"),
     };
     let mut lines = vec![format!(

@@ -264,7 +264,7 @@ async fn a_brief_at_its_cap_and_what_a_reader_lacked_are_reported() -> TestResul
         .find(|line| line.starts_with("Its brief:"))
         .ok_or("no sizes line")?;
     assert!(
-        sizes.contains("1 cut rows in it (it hit its size cap)"),
+        sizes.contains("1 cut row in it (it hit its size cap)"),
         "{lacked}"
     );
     assert!(
