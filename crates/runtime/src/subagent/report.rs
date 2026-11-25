@@ -222,6 +222,9 @@ impl Held {
             // nothing; the request that made the call is what carries the time.
             AgentMessage::Assistant { timestamp, .. } if *timestamp <= before_ms => {
                 for (id, name, args) in calls(message) {
+                    if !matches!(name, "read" | "bash") {
+                        continue;
+                    }
                     let mut named = lookups(name, args, root);
                     named.retain(|lookup| lookup.lines.is_some());
                     if !named.is_empty() {
@@ -290,7 +293,7 @@ pub(crate) type See<'a> = dyn FnMut(&AgentMessage) + 'a;
 
 pub(crate) struct Family<'a> {
     /// Shows the parent's transcript to a reader one message at a time, copying none of it.
-    pub(crate) parent: &'a dyn Fn(&mut See<'_>),
+    pub(crate) parent: &'a dyn Fn(u64, &mut See<'_>),
     pub(crate) parent_root: &'a Path,
     pub(crate) looked: &'a Looked,
 }
@@ -321,7 +324,9 @@ pub(crate) fn build(
     let mut holds = Held::default();
     if found.values().any(|lines| !lines.is_empty()) {
         let at = (family.parent_root, brief.spawned_ms);
-        (family.parent)(&mut |message| holds.see(message, at.0, at.1));
+        (family.parent)(brief.spawned_ms, &mut |message| {
+            holds.see(message, at.0, at.1)
+        });
     }
     let holds = holds.lines;
     // ponytail: a worktree child's copy is judged by the parent's file; compare content if a

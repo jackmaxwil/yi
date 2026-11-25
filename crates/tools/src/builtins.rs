@@ -340,8 +340,13 @@ pub fn command_segments(command: &str, pipes: bool) -> Vec<&str> {
     while let Some((at, c)) = chars.next() {
         let twin = chars.peek().is_some_and(|(_, next)| *next == c);
         let width = match (quote, c) {
-            (Some(open), _) if c == open => {
+            (Some('\''), '\'') | (Some('"'), '"') => {
                 quote = None;
+                continue;
+            }
+            (Some('\''), _) => continue,
+            (_, '\\') => {
+                chars.next();
                 continue;
             }
             (None, '\'' | '"') => {
@@ -1058,6 +1063,8 @@ mod tests {
             "grep --recursive -e slug /",
             "rg slug /",
             "rg -t py slug /opt",
+            "echo don\\'t; find / -name x",
+            "echo \\\" ; find / -name x",
             "du -sh /",
             "du /var",
             "ls -R /",
