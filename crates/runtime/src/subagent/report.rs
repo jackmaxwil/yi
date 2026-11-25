@@ -82,11 +82,16 @@ const READERS: [&str; 9] = ["cat", "sed", "grep", "rg", "awk", "nl", "bat", "jq"
 pub(crate) fn shell(command: &str, root: &Path) -> Vec<Lookup> {
     let mut out = Vec::new();
     let mut under = Some(PathBuf::new());
-    let segments = command.split(['\n', ';']).flat_map(|line| line.split("&&"));
-    for segment in segments {
-        let mut stages = segment.split('|');
-        let mut words = stages.next().unwrap_or_default().split_whitespace();
-        let alone = stages.all(|stage| stage.trim().is_empty());
+    for segment in yi_tools::command_segments(command, false) {
+        let stages = yi_tools::command_segments(segment, true);
+        // ponytail: words split at whitespace; a kept word must be a file that exists, so a
+        // quoted space costs only a path that holds one.
+        let mut words = stages
+            .first()
+            .copied()
+            .unwrap_or_default()
+            .split_whitespace();
+        let alone = stages.len() == 1;
         let Some(program) = words.find(|word| !word.contains('=')) else {
             continue;
         };
@@ -203,45 +208,47 @@ fn calls(message: &AgentMessage) -> impl Iterator<Item = (&str, &str, &Map<Strin
 
 /// Invariant: a parent holds only lines a whole, uncut, successful result of its own showed it
 /// before the spawn; a result with a cut row showed fewer lines than its call asked for.
-fn held(
-    parent: &[AgentMessage],
-    root: &Path,
-    before_ms: u64,
-) -> HashMap<String, Vec<(Lines, u64)>> {
-    let mut asked: HashMap<&str, (&str, &Map<String, Value>, u64)> = HashMap::new();
-    let mut out: HashMap<String, Vec<(Lines, u64)>> = HashMap::new();
-    for message in parent {
-        // Incident: a live session's tool result carries timestamp 0, so a real run marked
-        // nothing; the request that made the call is what carries the time.
-        if let AgentMessage::Assistant { timestamp, .. } = message {
-            asked.extend(calls(message).map(|(id, name, args)| (id, (name, args, *timestamp))));
-        }
-        let AgentMessage::ToolResult {
-            tool_call_id,
-            content,
-            is_error: false,
-            ..
-        } = message
-        else {
-            continue;
-        };
-        let Some((name, args, called_ms)) = asked.get(tool_call_id.as_str()) else {
-            continue;
-        };
-        if *called_ms > before_ms
-            || yi_types::message::join_text(content, "\n").contains("[\u{2026}")
-        {
-            continue;
-        }
-        for lookup in lookups(name, args, root) {
-            if let Some(lines) = lookup.lines {
-                out.entry(lookup.path)
-                    .or_default()
-                    .push((lines, *called_ms));
+#[derive(Default)]
+struct Held {
+    asked: HashMap<String, (Vec<Lookup>, u64)>,
+    lines: HashMap<String, Vec<(Lines, u64)>>,
+}
+
+impl Held {
+    /// One message of the parent's transcript, oldest first, read where it lies.
+    fn see(&mut self, message: &AgentMessage, root: &Path, before_ms: u64) {
+        match message {
+            // Incident: a live session's tool result carries timestamp 0, so a real run marked
+            // nothing; the request that made the call is what carries the time.
+            AgentMessage::Assistant { timestamp, .. } if *timestamp <= before_ms => {
+                for (id, name, args) in calls(message) {
+                    let mut named = lookups(name, args, root);
+                    named.retain(|lookup| lookup.lines.is_some());
+                    if !named.is_empty() {
+                        self.asked.insert(id.to_owned(), (named, *timestamp));
+                    }
+                }
             }
+            AgentMessage::ToolResult {
+                tool_call_id,
+                content,
+                is_error: false,
+                ..
+            } => {
+                let Some((named, called_ms)) = self.asked.remove(tool_call_id.as_str()) else {
+                    return;
+                };
+                let cut = content.iter().any(|block| {
+                    matches!(block, Content::Text { text, .. } if text.contains("[\u{2026}"))
+                });
+                for lookup in named.into_iter().filter(|_| !cut) {
+                    let lines = lookup.lines.into_iter().map(|lines| (lines, called_ms));
+                    self.lines.entry(lookup.path).or_default().extend(lines);
+                }
+            }
+            _ => {}
         }
     }
-    out
 }
 
 fn unchanged_since(file: &Path, read_ms: u64) -> bool {
@@ -279,8 +286,11 @@ fn missing_of(answer: &str, name: &str) -> Option<String> {
     (!said.is_empty()).then(|| crate::mailbox::clamp(&said, MISSING_CHARS, "MISSING_CHARS", &next))
 }
 
+pub(crate) type See<'a> = dyn FnMut(&AgentMessage) + 'a;
+
 pub(crate) struct Family<'a> {
-    pub(crate) parent: &'a dyn Fn() -> Vec<AgentMessage>,
+    /// Shows the parent's transcript to a reader one message at a time, copying none of it.
+    pub(crate) parent: &'a dyn Fn(&mut See<'_>),
     pub(crate) parent_root: &'a Path,
     pub(crate) looked: &'a Looked,
 }
@@ -308,11 +318,12 @@ pub(crate) fn build(
             }
         }
     }
-    let holds = if found.values().any(|lines| !lines.is_empty()) {
-        held(&(family.parent)(), family.parent_root, brief.spawned_ms)
-    } else {
-        HashMap::new()
-    };
+    let mut holds = Held::default();
+    if found.values().any(|lines| !lines.is_empty()) {
+        let at = (family.parent_root, brief.spawned_ms);
+        (family.parent)(&mut |message| holds.see(message, at.0, at.1));
+    }
+    let holds = holds.lines;
     // ponytail: a worktree child's copy is judged by the parent's file; compare content if a
     // worktree family shows a re-fetch marked on lines its own checkout had changed.
     let mut looked = family.looked.lock().ok();
@@ -397,7 +408,15 @@ pub(crate) fn render(report: &BriefReport, name: &str) -> String {
         ));
     }
     if let Some(missing) = &report.missing {
-        lines.push(format!("Missing, in its words: {missing}"));
+        // A reader's words come from files nobody vouched for: quoted, they read as data. The
+        // cut row is the host's and stays outside the quotes.
+        let ours = format!("read history://{name}]");
+        let (said, row) = match missing.rsplit_once("\u{2026} [kept ") {
+            Some((said, row)) if row.ends_with(&ours) => (said, format!("\u{2026} [kept {row}")),
+            _ => (missing.as_str(), String::new()),
+        };
+        let quoted = Value::String(said.to_owned());
+        lines.push(format!("Missing, in its words: {quoted}{row}"));
     }
     lines.join("\n")
 }
@@ -409,6 +428,24 @@ mod tests {
     type Outcome = Result<(), Box<dyn std::error::Error>>;
 
     const RECORDED: &str = include_str!("../../tests/fixtures/brief/shell-commands.txt");
+
+    /// Dies with the reader prompt and this parser drifting apart: a reader told another form
+    /// writes a line the report never shows.
+    #[test]
+    fn the_line_a_reader_is_told_to_end_on_is_the_line_the_report_reads() -> Outcome {
+        let prompt = crate::subagent::reader::READER.as_str();
+        let told = prompt.split('`').find(|part| part.starts_with("Missing:"));
+        let told = told.ok_or("the reader prompt names no Missing line")?;
+        let answer = format!(
+            "Line 2 says so.\n{}",
+            told.replace("<what>", "the schema file")
+        );
+        assert_eq!(missing_of(&answer, "r").as_deref(), Some("the schema file"));
+        let keyed = r#"{"answer": 2, "missing": "the schema file"}"#;
+        assert!(prompt.contains("`missing`"), "{prompt}");
+        assert_eq!(missing_of(keyed, "r").as_deref(), Some("the schema file"));
+        Ok(())
+    }
 
     #[test]
     fn a_recorded_childs_shell_commands_name_the_files_and_lines_they_read() -> Outcome {
@@ -463,6 +500,10 @@ mod tests {
             vec![],
         ];
         assert_eq!(read, want);
+        // Not recorded: a pattern with a bar in it, which a split at every bar read as a pipe.
+        let quoted = shell("grep -n \"eval|glob\" Cargo.toml", &root);
+        let found: Vec<&str> = quoted.iter().map(|row| row.path.as_str()).collect();
+        assert_eq!(found, ["Cargo.toml"]);
         Ok(())
     }
 }
