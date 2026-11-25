@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 
 use crate::bootstrap::{
     BOOTSTRAP_SCHEMA, BootstrapOptions, DEFAULT_RLM_EXTRA_UV_ARGS, IPYKERNEL_REQUIREMENT,
-    PYTHON_SKILLS, STATE_SNAPSHOT_REQUIREMENT, default_runtime_source_dir,
+    PYTHON_SKILLS, STATE_SNAPSHOT_REQUIREMENT, SYSTEM_PYTHON_RANGE, default_runtime_source_dir,
     default_skills_source_dir, env_path,
 };
 use crate::lock::{BOOTSTRAP_LOCK_NAME, try_bootstrap_lock};
@@ -59,7 +59,9 @@ pub(crate) fn venv_name(pins: &str, extras: &[&str], dependencies: &[String]) ->
 
 fn default_name(runtime_dir: &Path, skills_dir: &Path) -> String {
     venv_name(
-        &format!("{BOOTSTRAP_SCHEMA}\0{IPYKERNEL_REQUIREMENT}\0{STATE_SNAPSHOT_REQUIREMENT}"),
+        &format!(
+            "{BOOTSTRAP_SCHEMA}\0{IPYKERNEL_REQUIREMENT}\0{STATE_SNAPSHOT_REQUIREMENT}\0{SYSTEM_PYTHON_RANGE:?}"
+        ),
         &DEFAULT_RLM_EXTRA_UV_ARGS,
         &dependency_lists(runtime_dir, skills_dir),
     )

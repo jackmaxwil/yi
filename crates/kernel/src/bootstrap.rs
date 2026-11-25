@@ -86,7 +86,7 @@ pub struct BootstrapOptions {
     pub venv_dir: Option<PathBuf>,
 }
 
-/// What builds the venv: `uv` when present, else the machine's own python3 3.11+.
+/// What builds the venv: `uv` when present, else a python3 [`find_system_python`] accepts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Toolchain {
     Uv(PathBuf),
@@ -98,15 +98,18 @@ impl Toolchain {
         match self {
             Self::Uv(uv) => format!("uv {}", uv.display()),
             Self::System(python) => {
-                let version = output(python, &["-c", PYTHON_VERSION_PRINT]).unwrap_or_default();
+                let version = output(python, &["-c", SYSTEM_PYTHON_CHECK]).unwrap_or_default();
                 format!("python3 {} {} (no uv)", version.trim(), python.display())
             }
         }
     }
 }
 
-const SYSTEM_PYTHON_CHECK: &str = "import sys, venv, ensurepip; assert sys.version_info >= (3, 11)";
-const PYTHON_VERSION_PRINT: &str = "import sys; print('%d.%d' % sys.version_info[:2])";
+const SYSTEM_PYTHON_CHECK: &str =
+    "import sys, venv, ensurepip; print('%d.%d' % sys.version_info[:2])";
+/// Incident: dill 0.4.1, the newest, reads `co_lnotab`, gone in 3.15, so a 3.15 kernel never
+/// checkpointed. The range names the dependency venv: moving it rebuilds the venv.
+pub(crate) const SYSTEM_PYTHON_RANGE: std::ops::Range<(u32, u32)> = (3, 11)..(3, 15);
 const SYSTEM_PYTHONS: [&str; 4] = ["python3", "python3.13", "python3.12", "python3.11"];
 
 impl BootstrapOptions {
@@ -378,21 +381,31 @@ fn find_executable(name: &str) -> Option<PathBuf> {
     None
 }
 
-/// The first python3 on PATH that is 3.11+ and carries `venv` and `ensurepip`.
+/// The first python3 on PATH from 3.11 to 3.14 that carries `venv` and `ensurepip`.
 pub fn find_system_python() -> Option<PathBuf> {
+    first_supported_python(
+        SYSTEM_PYTHONS
+            .iter()
+            .filter_map(|name| find_executable(name)),
+    )
+}
+
+fn first_supported_python(candidates: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
     // Incident: a python whose `ensurepip` imports but cannot bootstrap pip (Debian without
     // python3-venv, a CI runner's build) failed `-m venv` halfway; the module run is the probe.
-    SYSTEM_PYTHONS
-        .iter()
-        .filter_map(|name| find_executable(name))
-        .find(|python| {
-            run(python, &["-c", SYSTEM_PYTHON_CHECK], false).is_ok()
-                && run(python, &["-m", "ensurepip", "--version"], false).is_ok()
-        })
+    candidates.into_iter().find(|python| {
+        output(python, &["-c", SYSTEM_PYTHON_CHECK]).is_ok_and(|version| {
+            let parsed = version
+                .trim()
+                .split_once('.')
+                .and_then(|(major, minor)| Some((major.parse().ok()?, minor.parse().ok()?)));
+            parsed.is_some_and(|version| SYSTEM_PYTHON_RANGE.contains(&version))
+        }) && run(python, &["-m", "ensurepip", "--version"], false).is_ok()
+    })
 }
 
 /// uv on PATH or under `~/.local/bin`, else the pinned uv Yi installed, else the machine's
-/// python3 3.11+ with venv; `None` leaves only fetching the pinned uv.
+/// python3 that [`find_system_python`] accepts; `None` leaves only fetching the pinned uv.
 pub fn existing_toolchain(home: &Path) -> Option<Toolchain> {
     let local_uv = home.join(".local").join("bin").join("uv");
     find_executable("uv")
@@ -408,7 +421,7 @@ pub fn find_toolchain(options: &BootstrapOptions) -> Result<Toolchain, String> {
     }
     let release = crate::uv_install::Release::pinned()?;
     options.progress(&format!(
-        "› no uv or python3 3.11+; installing uv {} (one-time)…",
+        "› no uv or python3 3.11 to 3.14; installing uv {} (one-time)…",
         crate::uv_install::UV_VERSION
     ));
     crate::uv_install::install(&options.home, &release, crate::pinned::fetch).map(Toolchain::Uv)
@@ -980,6 +993,34 @@ mod tests {
         std::fs::set_permissions(&uv, std::os::unix::fs::PermissionsExt::from_mode(0o755))
             .map_err(|error| error.to_string())?;
         Ok((uv, log))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_python_newer_than_dill_supports_falls_through_to_the_next() -> Result<(), String> {
+        let root = Scratch::new("yi-kernel-pythons").map_err(|error| error.to_string())?;
+        let fake = |name: &str, version: &str| -> Result<PathBuf, String> {
+            let path = root.join(name);
+            let script = format!("#!/bin/sh\n[ \"$1\" = -c ] && echo {version}\nexit 0\n");
+            std::fs::write(&path, script).map_err(|error| error.to_string())?;
+            std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+                .map_err(|error| error.to_string())?;
+            Ok(path)
+        };
+        let (old, new, top, low) = (
+            fake("python3.10", "3.10")?,
+            fake("python3", "3.15")?,
+            fake("python3.14", "3.14")?,
+            fake("python3.11", "3.11")?,
+        );
+        assert_eq!(
+            first_supported_python([old.clone(), new.clone(), top.clone()]),
+            Some(top),
+            "a 3.10 or a 3.15 python was taken over a 3.14"
+        );
+        assert_eq!(first_supported_python([new, low.clone()]), Some(low));
+        assert_eq!(first_supported_python([old]), None);
+        Ok(())
     }
 
     #[cfg(unix)]

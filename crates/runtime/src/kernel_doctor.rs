@@ -30,7 +30,7 @@ pub fn doctor_toolchain(home: &Path) -> Result<String, String> {
         Some(toolchain) => Ok(toolchain.describe()),
         None => yi_kernel::uv_install::Release::pinned().map(|_| {
             let version = yi_kernel::uv_install::UV_VERSION;
-            format!("no uv or python3 3.11+; the venv build fetches uv {version}")
+            format!("no uv or python3 3.11 to 3.14; the venv build fetches uv {version}")
         }),
     }
 }
