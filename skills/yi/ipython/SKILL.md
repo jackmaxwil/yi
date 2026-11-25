@@ -74,6 +74,34 @@ The cell's 600 s ceiling covers the whole gather. Await everything a cell starts
 ends: a call made by a task that outlives its cell is refused, and so is one made after an
 interrupt.
 
+## Reading a child's brief report
+
+When a child ends, its finish notice and the `brief` key of its `result` say what the child's own
+calls show about the brief you wrote:
+
+```text
+Its brief: 412 bytes sent; it pulled 48112 bytes of tool results.
+It looked up 3 files itself:
+  src/retry.rs: you already held L40-90
+  scripts/check.sh: 4 of your children looked it up
+  src/lib.rs
+Missing, in its words: the caller of select_parts
+```
+
+| The line | What it says about the brief | In the next brief |
+|---|---|---|
+| few bytes sent, many pulled | the child gathered what you could have named | pass the files it looked up as `partition` URLs |
+| `you already held L40-90` | you had read those lines and it fetched them again | `partition=["local://src/retry.rs#L40-90"]` |
+| `4 of your children looked it up` | every sibling paid for the same file | put it in each sibling's partition, or state its one fact in the prompt |
+| `2 cut rows in it` beside few bytes pulled | the brief hit its 65,536-byte cap and the child needed little of it | pass line ranges, not whole files |
+| `Missing, in its words` | what the reader needed and was not given | add it and ask again |
+
+Only a read that names its lines is judged: `read` with `ranges` or `offset`, `sed -n A,Bp`, an
+unpiped `cat`. A search over a file is listed and never called held. Held means your own uncut
+read, made before the spawn, of a file unchanged since. A reader's `Missing:` line is its last
+line; give its schema a `missing` string property to get it as data. The list shows 12 files;
+`read history://<name>` has every call.
+
 ## Long commands from a cell
 
 `rlm.bash` starts a command host-side and returns a handle at once:

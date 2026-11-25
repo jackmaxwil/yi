@@ -94,6 +94,8 @@ pub(crate) struct ChildRows {
     admitted: std::time::Instant,
     elapsed_ms: Option<u64>,
     pub(crate) end_journaled: bool,
+    pub(crate) brief: super::report::Brief,
+    pub(crate) report: Option<yi_types::subagent::BriefReport>,
 }
 
 impl ChildRows {
@@ -105,6 +107,8 @@ impl ChildRows {
             admitted: std::time::Instant::now(),
             elapsed_ms: None,
             end_journaled: false,
+            brief: super::report::Brief::default(),
+            report: None,
         }
     }
 }
@@ -149,7 +153,13 @@ impl ChildRecord {
             elapsed_ms: self.rows.elapsed_ms,
             cost: self.cost(),
             answer_preview: self.answer_preview.clone(),
+            report: self.rows.report.clone(),
         }
+    }
+
+    pub(crate) fn briefed(&self) -> Option<String> {
+        let report = self.rows.report.as_ref()?;
+        Some(super::report::render(report, &self.session_name))
     }
 
     /// The turns this incarnation is billed and counted for: a respawned service keeps its

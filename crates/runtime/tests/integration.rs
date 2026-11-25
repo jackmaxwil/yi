@@ -35,6 +35,7 @@ mod answer_turn;
 mod ask_user;
 mod branch_diff;
 mod breakpoints;
+mod brief_report;
 mod cache_miss;
 mod caps_runtime;
 mod channel_e2e;

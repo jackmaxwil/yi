@@ -12,13 +12,13 @@ use yi_types::message::{AgentMessage, Content, StopReason, UserContent};
 use yi_types::model::{Effort, Model, Reuse};
 
 type TestResult = Result<(), Box<dyn Error>>;
-type Script = Arc<Mutex<Vec<AgentMessage>>>;
+pub(crate) type Script = Arc<Mutex<Vec<AgentMessage>>>;
 
 pub(crate) struct Family {
-    root: Scratch,
+    pub(crate) root: Scratch,
     pub(crate) host: Arc<SubagentHost>,
     children: Arc<Mutex<Vec<Vec<String>>>>,
-    notices: Arc<Mutex<Vec<String>>>,
+    pub(crate) notices: Arc<Mutex<Vec<String>>>,
     shapes: Arc<Mutex<Vec<Shape>>>,
     turns: Arc<Mutex<Vec<u32>>>,
     prompts: Arc<Mutex<Vec<String>>>,
@@ -40,6 +40,8 @@ pub(crate) struct Setup {
     pub(crate) resolver: Option<Arc<yi_runtime::fetch::Resolver>>,
     pub(crate) kernel: Option<Hook>,
     pub(crate) admission: Option<Arc<yi_runtime::subagent::AdmissionFn>>,
+    /// The parent's history as a fork is seeded from it.
+    pub(crate) history: Script,
 }
 
 impl Default for Setup {
@@ -55,6 +57,7 @@ impl Default for Setup {
             resolver: None,
             kernel: None,
             admission: None,
+            history: Script::default(),
         }
     }
 }
@@ -80,6 +83,7 @@ pub(crate) fn family_with(
         resolver,
         kernel,
         admission,
+        history,
     } = setup;
     let model = model.unwrap_or_else(|| faux_model(window));
     let fresh = || Arc::new(ProviderStream::new(None));
@@ -171,7 +175,7 @@ pub(crate) fn family_with(
         }),
         events,
         report: Arc::new(|_, _| {}),
-        parent_messages: Arc::new(Vec::new),
+        parent_messages: Arc::new(move || history.lock().map(|h| h.clone()).unwrap_or_default()),
         attribute: Arc::new(|_| {}),
         store: Arc::new(move || parent.clone()),
         plans_dir: root.join("plans"),

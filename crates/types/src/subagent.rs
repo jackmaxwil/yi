@@ -211,4 +211,32 @@ pub struct ChildEnded {
     pub cost: Option<serde_json::Number>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer_preview: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report: Option<BriefReport>,
+}
+
+/// What a finished child's own calls say about the brief it was sent. Sizes are bytes;
+/// `looked_up` holds at most the rows a notice shows, `looked_up_total` every file.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BriefReport {
+    pub brief_bytes: u64,
+    pub result_bytes: u64,
+    /// Cut rows the brief itself carried: entries or lines its size cap dropped.
+    pub cut_rows: u32,
+    pub looked_up_total: u32,
+    pub looked_up: Vec<LookedUp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missing: Option<String>,
+}
+
+/// `held` is the line range (`L10-40`, `whole`) the parent's transcript already carried when it
+/// spawned the child; `children` counts the parent's children that looked the file up.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LookedUp {
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<String>,
+    pub children: u32,
 }

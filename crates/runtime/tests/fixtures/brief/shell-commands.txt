@@ -1,0 +1,8 @@
+cd crates/permission; grep -n "WRAPPERS" -r src | head; sed -n 805,830p src/catastrophic.rs; sed -n 1,40p src/safety/redirects.rs; ls src src/catastrophic; gh pr list 2>&1 | head -1; python3 ../../scripts/forge_pr.py --help 2>&1 | head
+cd crates/permission; sed -n 805,822p src/catastrophic.rs; sed -n 215,275p src/catastrophic.rs; sed -n 1075,1100p tests/decide.rs; sed -n 295,325p tests/scope.rs
+cd crates/permission; sed -n 918,940p src/catastrophic.rs; cat src/catastrophic/alias.rs | sed -n 1,260p
+cd crates/permission; sed -n 192,215p ../runtime/src/tools.rs; grep -n "fn resolve_target" -A12 src/catastrophic.rs; grep -n "a_wrapped_destructive" -B3 tests/decide.rs | head; git status --short; ls ../../docs/changes | tail -2
+tea issues 2175 > /tmp/sub0db-issue.txt 2>&1; sed -n 40,140p /tmp/sub0db-issue.txt | cut -c1-120 | grep -v "^ *$" | head -120
+cat > docs/changes/2026-11-14-close-eval-and-glob-bypasses.md <<'E'
+grep -rn "Cargo.toml" docs | head -3
+git diff crates/runtime/src/cache_miss.rs | head -30

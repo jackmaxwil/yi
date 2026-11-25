@@ -914,6 +914,14 @@ A detached `AgentSession` admitted by `SubagentHost` under a lease, a wall and a
   four by default), `turns` 12 (at most 40). Its writes pass its wall, the broker and the user's
   gate rules as a root child's do, reminder rules reach it, and it compacts. It holds a worker
   slot, may take `isolation`, and refuses `fork` and `check`.
+- A child's ending carries a brief report (#2357), so the parent that wrote the brief sees what it
+  cost: the bytes of brief sent and of tool results pulled, the brief's own cut rows, the
+  repository files the child's `read`, `grep` and shell calls read, which of them the parent's own
+  uncut reads already held by line range before the spawn in a file unchanged since, how many of
+  the parent's children looked each one up (said from three), and what a reader said it lacked
+  (`Missing:` as its last line, or a `missing` string in a JSON answer). It rides the finish
+  notice, `result`'s `brief` and the trail's `ended` line as `report`; twelve files, then a cut
+  row. A search over a file is listed and never called held, and there is no score.
 - `isolation` is `none`, `worktree` or `container:<image>` (D286), from `rlm.run` or a plan
   delegation's `spec.isolation`. A container child claims the same lane, branch and merge as a
   worktree child; `docker run -d --rm` starts one container of the image over it at spawn, the

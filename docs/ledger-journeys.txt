@@ -90,6 +90,7 @@ kernel + ipython + rlm() subagents | `reader_e2e::a_one_turn_worker_naming_ipyth
 kernel + ipython + rlm() subagents | `child_trail::a_child_lives_inside_its_parent_and_the_parent_points_at_it`
 kernel + ipython + rlm() subagents | `reader_e2e::a_reader_brief_carries_its_partition_numbered_and_fenced`
 kernel + ipython + rlm() subagents | `reader_e2e::held_readers_fill_the_family_cap`
+kernel + ipython + rlm() subagents | `brief_report::a_child_that_rereads_its_parents_lines_is_told_apart_from_one_that_reads_others`
 kernel + ipython + rlm() subagents | `worker_prompt::a_worker_is_sent_its_role_and_the_project_rules_and_nothing_of_the_root`
 kernel + ipython + rlm() subagents | `worker_prompt::a_worker_in_its_own_lane_is_told_the_committed_rules_and_the_rust_pack_but_not_the_mode`
 kernel + ipython + rlm() subagents | `recursion_e2e::a_kernel_cell_that_spawns_and_deletes_tells_why`
