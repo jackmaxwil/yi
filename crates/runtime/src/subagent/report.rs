@@ -206,17 +206,20 @@ fn calls(message: &AgentMessage) -> impl Iterator<Item = (&str, &str, &Map<Strin
     })
 }
 
-/// Invariant: a parent holds only lines a whole, uncut, successful result of its own showed it
-/// before the spawn; a result with a cut row showed fewer lines than its call asked for.
+pub(crate) type Holds = Mutex<Held>;
+
 #[derive(Default)]
-struct Held {
+pub(crate) struct Held {
     asked: HashMap<String, (Vec<Lookup>, u64)>,
+    seen_entries: HashSet<String>,
     lines: HashMap<String, Vec<(Lines, u64)>>,
 }
 
 impl Held {
-    /// One message of the parent's transcript, oldest first, read where it lies.
-    fn see(&mut self, message: &AgentMessage, root: &Path, before_ms: u64) {
+    fn see(&mut self, entry: &str, message: &AgentMessage, root: &Path, before_ms: u64) {
+        if !self.seen_entries.insert(entry.to_owned()) {
+            return;
+        }
         match message {
             // Incident: a live session's tool result carries timestamp 0, so a real run marked
             // nothing; the request that made the call is what carries the time.
@@ -241,9 +244,9 @@ impl Held {
                 let Some((named, called_ms)) = self.asked.remove(tool_call_id.as_str()) else {
                     return;
                 };
-                let cut = content.iter().any(|block| {
-                    matches!(block, Content::Text { text, .. } if text.contains("[\u{2026}"))
-                });
+                let cut = content.iter().any(
+                    |block| matches!(block, Content::Text { text, .. } if text.contains("[…")),
+                );
                 for lookup in named.into_iter().filter(|_| !cut) {
                     let lines = lookup.lines.into_iter().map(|lines| (lines, called_ms));
                     self.lines.entry(lookup.path).or_default().extend(lines);
@@ -289,12 +292,12 @@ fn missing_of(answer: &str, name: &str) -> Option<String> {
     (!said.is_empty()).then(|| crate::mailbox::clamp(&said, MISSING_CHARS, "MISSING_CHARS", &next))
 }
 
-pub(crate) type See<'a> = dyn FnMut(&AgentMessage) + 'a;
+pub(crate) type See<'a> = dyn FnMut(&str, &AgentMessage) + 'a;
 
 pub(crate) struct Family<'a> {
-    /// Shows the parent's transcript to a reader one message at a time, copying none of it.
     pub(crate) parent: &'a dyn Fn(u64, &mut See<'_>),
     pub(crate) parent_root: &'a Path,
+    pub(crate) holds: &'a Holds,
     pub(crate) looked: &'a Looked,
 }
 
@@ -321,14 +324,15 @@ pub(crate) fn build(
             }
         }
     }
-    let mut holds = Held::default();
-    if found.values().any(|lines| !lines.is_empty()) {
+    let mut holds = family.holds.lock().ok();
+    if found.values().any(|lines| !lines.is_empty())
+        && let Some(held) = holds.as_mut()
+    {
         let at = (family.parent_root, brief.spawned_ms);
-        (family.parent)(brief.spawned_ms, &mut |message| {
-            holds.see(message, at.0, at.1)
+        (family.parent)(brief.spawned_ms, &mut |entry, message| {
+            held.see(entry, message, at.0, at.1)
         });
     }
-    let holds = holds.lines;
     // ponytail: a worktree child's copy is judged by the parent's file; compare content if a
     // worktree family shows a re-fetch marked on lines its own checkout had changed.
     let mut looked = family.looked.lock().ok();
@@ -336,11 +340,14 @@ pub(crate) fn build(
         .into_iter()
         .map(|(path, lines)| {
             let covers = |asked: &Lines| {
-                holds.get(&path).is_some_and(|had| {
-                    had.iter().any(|((from, to), at)| {
-                        *from <= asked.0
-                            && asked.1 <= *to
-                            && unchanged_since(&family.parent_root.join(&path), *at)
+                holds.as_ref().is_some_and(|held| {
+                    held.lines.get(&path).is_some_and(|had| {
+                        had.iter().any(|((from, to), at)| {
+                            *at <= brief.spawned_ms
+                                && *from <= asked.0
+                                && asked.1 <= *to
+                                && unchanged_since(&family.parent_root.join(&path), *at)
+                        })
                     })
                 })
             };
@@ -416,8 +423,10 @@ pub(crate) fn render(report: &BriefReport, name: &str) -> String {
         // A reader's words come from files nobody vouched for: quoted, they read as data. The
         // cut row is the host's and stays outside the quotes.
         let ours = format!("read history://{name}]");
-        let (said, row) = match missing.rsplit_once("\u{2026} [kept ") {
-            Some((said, row)) if row.ends_with(&ours) => (said, format!("\u{2026} [kept {row}")),
+        let (said, row) = match missing.rsplit_once(crate::mailbox::CUT_ROW) {
+            Some((said, row)) if row.ends_with(&ours) => {
+                (said, format!("{}{row}", crate::mailbox::CUT_ROW))
+            }
             _ => (missing.as_str(), String::new()),
         };
         let quoted = Value::String(said.to_owned());
@@ -449,6 +458,43 @@ mod tests {
         let keyed = r#"{"answer": 2, "missing": "the schema file"}"#;
         assert!(prompt.contains("`missing`"), "{prompt}");
         assert_eq!(missing_of(keyed, "r").as_deref(), Some("the schema file"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_parent_entry_is_parsed_once_across_child_reports() -> Outcome {
+        let root = crate::scratch::Scratch::new("yi-brief-held")?;
+        std::fs::write(root.join("notes.txt"), "note\n")?;
+        let call = Content::ToolCall {
+            id: "read-1".to_owned(),
+            name: "read".to_owned(),
+            arguments: Map::from_iter([("path".to_owned(), Value::String("notes.txt".to_owned()))]),
+            thought_signature: None,
+            namespace: None,
+        };
+        let mut asked =
+            yi_ai::faux::faux_assistant_message(vec![call], yi_types::message::StopReason::ToolUse);
+        if let AgentMessage::Assistant { timestamp, .. } = &mut asked {
+            *timestamp = 1;
+        }
+        let result = AgentMessage::ToolResult {
+            tool_call_id: "read-1".to_owned(),
+            tool_name: "read".to_owned(),
+            content: Vec::new(),
+            details: None,
+            usage: None,
+            added_tool_names: None,
+            is_error: false,
+            timestamp: 0,
+        };
+        let mut held = Held::default();
+        for (entry, message) in [(&"call-entry", &asked), (&"result-entry", &result)] {
+            held.see(entry, message, &root, 1);
+        }
+        for (entry, message) in [(&"call-entry", &asked), (&"result-entry", &result)] {
+            held.see(entry, message, &root, 1);
+        }
+        assert_eq!(held.lines.get("notes.txt"), Some(&vec![((1, WHOLE), 1)]));
         Ok(())
     }
 

@@ -361,27 +361,21 @@ impl SubagentHost {
             let Some(store) = (self.options.store)() else {
                 return;
             };
-            let before: Vec<AgentMessage> = {
-                let session = yi_session::lock_session(&store);
-                session
-                    .entries()
-                    .take_while(|entry| {
-                        !matches!(entry, yi_types::entry::Entry::Message { message: AgentMessage::Assistant { timestamp, .. }, .. } if *timestamp > spawned_ms)
-                    })
-                    .filter_map(|entry| match entry {
-                        yi_types::entry::Entry::Message { message, .. } => Some(message.clone()),
-                        _ => None,
-                    })
-                    .collect()
-            };
-            for message in &before {
-                see(message);
+            let session = yi_session::lock_session(&store);
+            for entry in session.entries().take_while(|entry| {
+                !matches!(entry, yi_types::entry::Entry::Message { message: AgentMessage::Assistant { timestamp, .. }, .. } if *timestamp > spawned_ms)
+            }) {
+                let yi_types::entry::Entry::Message { id, message, .. } = entry else {
+                    continue;
+                };
+                see(id, message);
             }
         };
         let family = super::report::Family {
             parent: &parent,
             parent_root: &self.options.cwd,
-            looked: &self.looked,
+            holds: &self.brief_reports.1,
+            looked: &self.brief_reports.0,
         };
         let root = tree.as_deref().unwrap_or(&self.options.cwd);
         Some(super::report::build(name, brief, messages, root, &family))

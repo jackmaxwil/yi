@@ -225,7 +225,7 @@ pub struct SubagentHost {
     pub(crate) mailboxes: std::sync::OnceLock<PathBuf>,
     pub(crate) partitions: Mutex<HashMap<String, std::time::Instant>>,
     pub(crate) leads: Mutex<HashMap<String, tokio::sync::watch::Receiver<bool>>>,
-    pub(crate) looked: report::Looked,
+    pub(crate) brief_reports: (report::Looked, report::Holds),
     /// Invariant: a `check` runs `sh -c` on the host at `rlm.result`, so the host gate judges it
     /// at spawn, then again as the same attempt before it runs, since a rule can arrive between.
     pub(crate) check_gate: std::sync::OnceLock<(Arc<GateFn>, Arc<GateFn>)>,
@@ -309,7 +309,7 @@ impl SubagentHost {
             resolver: std::sync::OnceLock::new(),
             mailboxes: std::sync::OnceLock::new(),
             partitions: Mutex::default(),
-            looked: Mutex::default(),
+            brief_reports: (Mutex::default(), Mutex::default()),
             leads: Mutex::default(),
             check_gate: std::sync::OnceLock::new(),
             checker: std::sync::OnceLock::new(),
