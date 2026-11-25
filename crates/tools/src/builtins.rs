@@ -328,10 +328,39 @@ fn broad_root(token: &str) -> bool {
 /// A search that walks a whole tree with no bound is refused before it spawns: the gate calls
 /// `find /` safe, and one rollout spent its whole attempt inside `find / -name slug.py`.
 pub(crate) fn broad_search(command: &str) -> Option<String> {
-    command
-        .split(['|', ';', '\n'])
-        .flat_map(|part| part.split("&&"))
-        .find_map(broad_segment)
+    let segments = command_segments(command, true);
+    segments.into_iter().find_map(broad_segment)
+}
+
+/// Where a shell ends one simple command: `;`, a newline, `&&`, `||`, and `|` too when `pipes`.
+/// Never inside quotes, so a quoted `a|b` pattern stays in the command that searches for it.
+pub fn command_segments(command: &str, pipes: bool) -> Vec<&str> {
+    let (mut out, mut from, mut quote) = (Vec::new(), 0_usize, None);
+    let mut chars = command.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
+        let twin = chars.peek().is_some_and(|(_, next)| *next == c);
+        let width = match (quote, c) {
+            (Some(open), _) if c == open => {
+                quote = None;
+                continue;
+            }
+            (None, '\'' | '"') => {
+                quote = Some(c);
+                continue;
+            }
+            (None, ';' | '\n') => 1,
+            (None, '&' | '|') if twin => 2,
+            (None, '|') if pipes => 1,
+            _ => continue,
+        };
+        out.push(command.get(from..at).unwrap_or_default());
+        from = at.saturating_add(width);
+        if width == 2 {
+            chars.next();
+        }
+    }
+    out.push(command.get(from..).unwrap_or_default());
+    out
 }
 
 // ponytail: whitespace tokens, no `timeout`/`nice` passthrough; add when a rollout shows one.
@@ -995,6 +1024,24 @@ mod tests {
             description.contains(format!("ceiling {} s", crate::jobs::MAX_TIMEOUT_SECS).as_str()),
             "the description must name MAX_TIMEOUT_SECS"
         );
+    }
+
+    /// Dies with the quote tracking: a quoted `a|b` pattern would end its command at the bar.
+    #[test]
+    fn a_command_is_cut_at_its_separators_and_never_inside_quotes() {
+        let command = "cd src && grep -n \"sun|sky\" 'a;b.txt' | head -3; ls || true\nwc -l x";
+        let whole = super::command_segments(command, false);
+        let cut = [
+            "cd src ",
+            " grep -n \"sun|sky\" 'a;b.txt' | head -3",
+            " ls ",
+            " true",
+            "wc -l x",
+        ];
+        assert_eq!(whole, cut);
+        let stages = super::command_segments(cut[1], true);
+        assert_eq!(stages, [" grep -n \"sun|sky\" 'a;b.txt' ", " head -3"]);
+        assert_eq!(super::command_segments("", true), [""]);
     }
 
     #[test]

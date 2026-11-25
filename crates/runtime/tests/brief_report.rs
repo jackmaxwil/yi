@@ -290,7 +290,7 @@ async fn a_brief_at_its_cap_and_what_a_reader_lacked_are_reported() -> TestResul
     assert!(
         lacked
             .lines()
-            .any(|line| line == "Missing, in its words: the caller of sky()"),
+            .any(|line| line == "Missing, in its words: \"the caller of sky()\""),
         "{lacked}"
     );
     let long = format!("{{\"line\": 2, \"missing\": \"{}\"}}", "y".repeat(241));
@@ -301,8 +301,10 @@ async fn a_brief_at_its_cap_and_what_a_reader_lacked_are_reported() -> TestResul
         .find(|line| line.starts_with("Missing,"))
         .ok_or("no missing line")?;
     assert!(
-        missing.ends_with("240 of 241 chars · cap MISSING_CHARS = 240 · read history://clamped]"),
-        "{clamped}"
+        missing.ends_with(
+            "y\"\u{2026} [kept 240 of 241 chars · cap MISSING_CHARS = 240 · read history://clamped]"
+        ),
+        "the cut row is the host's, outside the reader's quoted words: {clamped}"
     );
     Ok(())
 }

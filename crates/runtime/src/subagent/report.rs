@@ -82,11 +82,16 @@ const READERS: [&str; 9] = ["cat", "sed", "grep", "rg", "awk", "nl", "bat", "jq"
 pub(crate) fn shell(command: &str, root: &Path) -> Vec<Lookup> {
     let mut out = Vec::new();
     let mut under = Some(PathBuf::new());
-    let segments = command.split(['\n', ';']).flat_map(|line| line.split("&&"));
-    for segment in segments {
-        let mut stages = segment.split('|');
-        let mut words = stages.next().unwrap_or_default().split_whitespace();
-        let alone = stages.all(|stage| stage.trim().is_empty());
+    for segment in yi_tools::command_segments(command, false) {
+        let stages = yi_tools::command_segments(segment, true);
+        // ponytail: words split at whitespace; a kept word must be a file that exists, so a
+        // quoted space costs only a path that holds one.
+        let mut words = stages
+            .first()
+            .copied()
+            .unwrap_or_default()
+            .split_whitespace();
+        let alone = stages.len() == 1;
         let Some(program) = words.find(|word| !word.contains('=')) else {
             continue;
         };
@@ -403,7 +408,15 @@ pub(crate) fn render(report: &BriefReport, name: &str) -> String {
         ));
     }
     if let Some(missing) = &report.missing {
-        lines.push(format!("Missing, in its words: {missing}"));
+        // A reader's words come from files nobody vouched for: quoted, they read as data. The
+        // cut row is the host's and stays outside the quotes.
+        let ours = format!("read history://{name}]");
+        let (said, row) = match missing.rsplit_once("\u{2026} [kept ") {
+            Some((said, row)) if row.ends_with(&ours) => (said, format!("\u{2026} [kept {row}")),
+            _ => (missing.as_str(), String::new()),
+        };
+        let quoted = Value::String(said.to_owned());
+        lines.push(format!("Missing, in its words: {quoted}{row}"));
     }
     lines.join("\n")
 }
@@ -487,6 +500,10 @@ mod tests {
             vec![],
         ];
         assert_eq!(read, want);
+        // Not recorded: a pattern with a bar in it, which a split at every bar read as a pipe.
+        let quoted = shell("grep -n \"eval|glob\" Cargo.toml", &root);
+        let found: Vec<&str> = quoted.iter().map(|row| row.path.as_str()).collect();
+        assert_eq!(found, ["Cargo.toml"]);
         Ok(())
     }
 }
