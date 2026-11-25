@@ -1,7 +1,6 @@
 ---
 issue: Closes #2360
 growth: +4 a red accept command under a supervisor rides the row's ending line as a warning. Weighed and left out: a row no command judged closing itself, which needs a new kind of acceptance in saved plan data; nothing was deletable, since the failing path stays for a root
-raise: tests +78, comments +2, crate runtime +4
 decision: Under a supervisor a row's red accept command is a warning beside the row's result, not a failure | the owner's limit, quoted in #2360: a check does not cover every kind of work, not everything can be proven with a command, and some work is subjective, so a check warns and never blocks | delete the `supervised` arm in the engine's finish hook; a root's rows never took it
 cut: none crates/runtime/src/plan/finish.rs
 ledger+: plan: git-tracked document + step table + dispatch | under a supervisor a row whose accept command is red is accepted with its product named and a `warning: its check is red: …` line carrying the command's output, cut at the cause cap with a row naming the artifact that holds the rest, and rows waiting on it start; a critical contract item still fails its row and a root's row still fails on a red command

@@ -54,11 +54,29 @@ fn cut(text: &str, cap: usize, total: Option<usize>, name: &str, next: &str) -> 
         .filter(|total| *total >= seen)
         .map_or_else(|| format!("over {cap}"), |total| total.to_string());
     let kept: String = text.chars().take(cap).collect();
-    format!("{kept}{CUT_ROW}{cap} of {total} chars · cap {name} = {cap} · {next}]")
+    format!("{kept}{}", cut_row(cap, &total, name, next))
 }
 
 pub(crate) fn clamp(text: &str, cap: usize, name: &str, next: &str) -> String {
     cut(text, cap, Some(text.chars().count()), name, next)
+}
+
+pub(crate) fn clamp_parts(
+    text: &str,
+    cap: usize,
+    name: &str,
+    next: &str,
+) -> (String, Option<String>) {
+    let seen = text.chars().count();
+    if seen <= cap {
+        return (text.to_owned(), None);
+    }
+    let kept: String = text.chars().take(cap).collect();
+    (kept, Some(cut_row(cap, &seen.to_string(), name, next)))
+}
+
+fn cut_row(cap: usize, total: &str, name: &str, next: &str) -> String {
+    format!("{CUT_ROW}{cap} of {total} chars · cap {name} = {cap} · {next}]")
 }
 
 /// Incident: values arrive pre-serialized because a host-side kernel read would queue behind

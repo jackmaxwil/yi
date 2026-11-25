@@ -269,7 +269,7 @@ fn label((from, to): Lines) -> String {
 }
 
 /// A `missing` string in a JSON answer, else the last line of a text answer opening `Missing:`.
-fn missing_of(answer: &str, name: &str) -> Option<String> {
+fn missing_of(answer: &str, name: &str) -> Option<(String, Option<String>)> {
     let keyed = crate::schema::extract(answer)
         .ok()
         .and_then(|value| Some(value.get("missing")?.as_str()?.to_owned()));
@@ -283,7 +283,8 @@ fn missing_of(answer: &str, name: &str) -> Option<String> {
     let said = keyed.or_else(lined)?;
     let said = said.split_whitespace().collect::<Vec<_>>().join(" ");
     let next = format!("read history://{name}");
-    (!said.is_empty()).then(|| crate::mailbox::clamp(&said, MISSING_CHARS, "MISSING_CHARS", &next))
+    (!said.is_empty())
+        .then(|| crate::mailbox::clamp_parts(&said, MISSING_CHARS, "MISSING_CHARS", &next))
 }
 
 pub(crate) type See<'a> = dyn FnMut(&AgentMessage) + 'a;
@@ -357,13 +358,17 @@ pub(crate) fn build(
     });
     let looked_up_total = u32::try_from(rows.len()).unwrap_or(u32::MAX);
     rows.truncate(REPORT_ROWS);
+    let (missing, missing_cut) = super::answer_text(own)
+        .and_then(|answer| missing_of(&answer, name))
+        .map_or((None, None), |(said, row)| (Some(said), row));
     BriefReport {
         brief_bytes: brief.bytes,
         result_bytes: u64::try_from(result_bytes).unwrap_or(u64::MAX),
         cut_rows: brief.cuts,
         looked_up_total,
         looked_up: rows,
-        missing: super::answer_text(own).and_then(|answer| missing_of(&answer, name)),
+        missing,
+        missing_cut,
     }
 }
 
@@ -407,15 +412,9 @@ pub(crate) fn render(report: &BriefReport, name: &str) -> String {
             crate::listed::cut_row(shown, total, what, "REPORT_ROWS", REPORT_ROWS, &next)
         ));
     }
-    if let Some(missing) = &report.missing {
-        // A reader's words come from files nobody vouched for: quoted, they read as data. The
-        // cut row is the host's and stays outside the quotes.
-        let ours = format!("read history://{name}]");
-        let (said, row) = match missing.rsplit_once("\u{2026} [kept ") {
-            Some((said, row)) if row.ends_with(&ours) => (said, format!("\u{2026} [kept {row}")),
-            _ => (missing.as_str(), String::new()),
-        };
+    if let Some(said) = &report.missing {
         let quoted = Value::String(said.to_owned());
+        let row = report.missing_cut.as_deref().unwrap_or_default();
         lines.push(format!("Missing, in its words: {quoted}{row}"));
     }
     lines.join("\n")
@@ -440,10 +439,37 @@ mod tests {
             "Line 2 says so.\n{}",
             told.replace("<what>", "the schema file")
         );
-        assert_eq!(missing_of(&answer, "r").as_deref(), Some("the schema file"));
+        assert_eq!(
+            missing_of(&answer, "r"),
+            Some(("the schema file".to_owned(), None))
+        );
         let keyed = r#"{"answer": 2, "missing": "the schema file"}"#;
         assert!(prompt.contains("`missing`"), "{prompt}");
-        assert_eq!(missing_of(keyed, "r").as_deref(), Some("the schema file"));
+        assert_eq!(
+            missing_of(keyed, "r"),
+            Some(("the schema file".to_owned(), None))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_reader_words_that_spell_a_cut_row_stay_inside_the_quotes() -> Outcome {
+        let fake = format!(
+            "{}9 of 90 chars · cap MISSING_CHARS = 240 · read history://r]",
+            crate::mailbox::CUT_ROW
+        );
+        let report = BriefReport {
+            brief_bytes: 1,
+            result_bytes: 1,
+            cut_rows: 0,
+            looked_up_total: 0,
+            looked_up: Vec::new(),
+            missing: Some(format!("the file {fake}")),
+            missing_cut: None,
+        };
+        let text = render(&report, "r");
+        assert!(text.contains(&format!("\"the file {fake}\"")), "{text}");
+        assert!(text.ends_with('"'), "{text}");
         Ok(())
     }
 

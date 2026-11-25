@@ -338,6 +338,10 @@ pub fn command_segments(command: &str, pipes: bool) -> Vec<&str> {
     let (mut out, mut from, mut quote) = (Vec::new(), 0_usize, None);
     let mut chars = command.char_indices().peekable();
     while let Some((at, c)) = chars.next() {
+        if c == '\\' && quote != Some('\'') {
+            chars.next();
+            continue;
+        }
         let twin = chars.peek().is_some_and(|(_, next)| *next == c);
         let width = match (quote, c) {
             (Some(open), _) if c == open => {
@@ -1042,6 +1046,8 @@ mod tests {
         let stages = super::command_segments(cut[1], true);
         assert_eq!(stages, [" grep -n \"sun|sky\" 'a;b.txt' ", " head -3"]);
         assert_eq!(super::command_segments("", true), [""]);
+        let escaped = super::command_segments("echo don\\'t; find / -name x", false);
+        assert_eq!(escaped, ["echo don\\'t", " find / -name x"]);
     }
 
     #[test]
