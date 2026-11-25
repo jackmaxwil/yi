@@ -392,10 +392,15 @@ impl SubagentHost {
             let Some(store) = (self.options.store)() else {
                 return;
             };
-            for entry in yi_session::lock_session(&store).entries() {
-                if let yi_types::entry::Entry::Message { message, .. } = entry {
-                    see(message);
-                }
+            let messages: Vec<AgentMessage> = yi_session::lock_session(&store)
+                .entries()
+                .filter_map(|entry| match entry {
+                    yi_types::entry::Entry::Message { message, .. } => Some(message.clone()),
+                    _ => None,
+                })
+                .collect();
+            for message in &messages {
+                see(message);
             }
         };
         let family = super::report::Family {

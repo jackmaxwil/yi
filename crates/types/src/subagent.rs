@@ -228,6 +228,8 @@ pub struct BriefReport {
     pub looked_up: Vec<LookedUp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub missing: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missing_cut: Option<String>,
 }
 
 /// `held` is the line range (`L10-40`, `whole`) the parent's transcript already carried when it

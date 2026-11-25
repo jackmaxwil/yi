@@ -338,6 +338,10 @@ pub fn command_segments(command: &str, pipes: bool) -> Vec<&str> {
     let (mut out, mut from, mut quote) = (Vec::new(), 0_usize, None);
     let mut chars = command.char_indices().peekable();
     while let Some((at, c)) = chars.next() {
+        if c == '\\' && quote != Some('\'') {
+            chars.next();
+            continue;
+        }
         let twin = chars.peek().is_some_and(|(_, next)| *next == c);
         let width = match (quote, c) {
             (Some(open), _) if c == open => {
@@ -1048,6 +1052,7 @@ mod tests {
     fn broad_search_refuses_root_walks_and_passes_bounded_ones() {
         let refused = [
             "find / -name slug.py",
+            "echo \\'; find / -name x",
             "find / -name x 2>/dev/null",
             "find ~ -type f",
             "find $HOME -name x",
