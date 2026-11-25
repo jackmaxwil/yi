@@ -162,6 +162,9 @@ pub struct ChildBuild<'a> {
     pub deadline: Option<std::time::Duration>,
     pub tokens: Option<u64>,
     pub reader: Option<reader::Reader>,
+    /// Filled by a factory that gives the child a host of its own: a supervisor's rows hold
+    /// its run open through it.
+    pub family: &'a std::sync::OnceLock<std::sync::Weak<SubagentHost>>,
 }
 
 pub type ChildFactory = dyn Fn(ChildBuild<'_>) -> Result<AgentSession, String> + Send + Sync;
@@ -228,8 +231,6 @@ pub struct SubagentHost {
     pub(crate) partitions: Mutex<HashMap<String, std::time::Instant>>,
     pub(crate) leads: Mutex<HashMap<String, tokio::sync::watch::Receiver<bool>>>,
     pub(crate) looked: report::Looked,
-    /// A supervisor's own host, by name, from its build until its record takes it.
-    pub(crate) supervised: Mutex<HashMap<String, std::sync::Weak<SubagentHost>>>,
     /// Invariant: a `check` runs `sh -c` on the host at `rlm.result`, so the host gate judges it
     /// at spawn, then again as the same attempt before it runs, since a rule can arrive between.
     pub(crate) check_gate: std::sync::OnceLock<(Arc<GateFn>, Arc<GateFn>)>,
@@ -314,7 +315,6 @@ impl SubagentHost {
             mailboxes: std::sync::OnceLock::new(),
             partitions: Mutex::default(),
             looked: Mutex::default(),
-            supervised: Mutex::default(),
             leads: Mutex::default(),
             check_gate: std::sync::OnceLock::new(),
             checker: std::sync::OnceLock::new(),
@@ -529,7 +529,8 @@ impl SubagentHost {
             _ => None,
         };
         cast.2.container = container.as_ref().map(|held| held.name().to_owned());
-        let child = self.build(cast, &session_name, spawn_dir.path(), cwd, &lease, None)?;
+        let (child, family) =
+            self.build(cast, &session_name, spawn_dir.path(), cwd, &lease, None)?;
         let (trail, rows) =
             self.trail_admission(&session_name, &child_id, &child, &prompt, role, &standing);
 
@@ -583,9 +584,7 @@ impl SubagentHost {
                     concluded_runs: 0,
                     attributed: 0,
                     session: Arc::clone(&session),
-                    family: (self.supervised.lock().ok())
-                        .and_then(|mut under| under.remove(&session_name))
-                        .filter(|_| role == Some(reader::Role::Supervisor)),
+                    family,
                 },
             );
             // The record now carries the lease: a build still listed would reserve it twice,

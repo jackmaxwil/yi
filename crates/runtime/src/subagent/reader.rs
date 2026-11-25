@@ -85,8 +85,10 @@ impl Role {
     }
 }
 
-/// A supervisor gets one level under it where `rlm.maxDepth` grants none.
-pub(crate) const SUPERVISED_DEPTH: u8 = 2;
+/// The depth cap of a supervisor's own host: one level under it where `rlm.maxDepth` grants none.
+pub(crate) fn supervised_cap(max_depth: u8) -> u8 {
+    max_depth.max(2)
+}
 
 /// What a role refuses at spawn; a supervisor that could spawn nothing is refused here.
 pub(crate) fn admits(
@@ -95,7 +97,7 @@ pub(crate) fn admits(
     depth: u8,
     max_depth: u8,
 ) -> Result<(), String> {
-    let (seat, cap) = (depth.saturating_add(1), max_depth.max(SUPERVISED_DEPTH));
+    let (seat, cap) = (depth.saturating_add(1), supervised_cap(max_depth));
     match role {
         Some(Role::Reader | Role::Supervisor) if forked || isolated => Err(full_child(&format!(
             "a {} gets a partition, not a fork, and writes nothing to isolate",
