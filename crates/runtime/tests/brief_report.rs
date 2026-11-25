@@ -205,6 +205,22 @@ async fn a_parents_cut_read_holds_no_lines() -> TestResult {
 }
 
 #[tokio::test]
+async fn a_parents_failed_read_holds_no_lines() -> TestResult {
+    let (family, _script, history) = briefed(vec![
+        reads(&[("notes.txt", json!([[1, 2]]))]),
+        reply("line 2"),
+    ])?;
+    let mut failed = parent_read(json!([[1, 3]]), "notes.txt: permission denied");
+    if let Some(AgentMessage::ToolResult { is_error, .. }) = failed.last_mut() {
+        *is_error = true;
+    }
+    record(&history, failed)?;
+    let notice = notice_of(&family, "refused", json!({})).await?;
+    assert_eq!(row(&notice, "notes.txt"), Some("  notes.txt"), "{notice}");
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_file_three_children_each_looked_up_is_named_to_the_third() -> TestResult {
     let turn = || vec![reads(&[("notes.txt", json!([[1, 1]]))]), reply("red")];
     let (family, script, _history) = briefed(turn())?;
