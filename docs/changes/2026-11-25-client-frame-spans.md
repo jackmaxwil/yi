@@ -1,5 +1,7 @@
 ---
 issue: Refs #2391
+shares: #2387 a frame span in render.rs and a key arm in input.rs, hunks apart from its quota rows
+shares: #2388 a click arm at the top of mouse.rs's mouse_event, apart from its open-in-place hunks
 raise: crate types +106, crate tui +20, crate console +6, tests +127
 cut: desktop/crates/app/tests/feel.rs | frames.push(start.elapsed().as_secs_f64() * 1000.0); | a frame's time is read from its client.frame span, never the test's own clock
 ---
