@@ -927,6 +927,10 @@ A detached `AgentSession` admitted by `SubagentHost` under a lease, a wall and a
   no command judged the row, and carries the row's brief report (a root's line stays one short
   line). It answers once with `{outcome, evidence, warnings, not_done}`, holds a worker slot, and
   its children draw on its lease. A row that is not read-only still spawns a `root` child (#937).
+  Under a supervisor a row's red accept command is a warning, not a failure (#2360): the row is
+  accepted, its product named, and the line carries `warning: its check is red: …` with the
+  command's output, cut at the cause cap with a row naming the artifact that holds the rest.
+  A critical contract item still fails its row, and a root's row still fails on a red command.
 - The split notice (#2358): `rlm.run` marks each child it spawns with its brief's shape, a hash
   of role, tools, schema and prompt text with the partition left out, and counts the different
   shapes among the parent's live children. The spawn that puts a new one past lever

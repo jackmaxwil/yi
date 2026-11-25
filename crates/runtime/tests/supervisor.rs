@@ -220,6 +220,84 @@ async fn a_row_waiting_on_another_starts_once_the_first_rows_check_passes() -> T
     Ok(())
 }
 
+/// A supervisor run to its end on one `plan` call and identical replies; its own entries.
+async fn supervised(tag: &str, plan: Value) -> Result<Vec<Value>, Box<dyn Error>> {
+    let root = Scratch::new(tag)?;
+    let (_session, host, provider) = family(&root)?;
+    let mut script = vec![calls(&[("s1", "plan", plan)])];
+    script.extend((0..6).map(|_| said(ANSWER)));
+    provider.queue_faux(script);
+    let spawn = json!({"role": "supervisor", "name": "area"});
+    host.spawn(BRIEF.to_owned(), kwargs(spawn))?;
+    let mut result = Err(String::new());
+    crate::support::wait_until(30_000, || {
+        result = host.result("area", None);
+        result.is_ok()
+    })
+    .await;
+    result?;
+    let own = host
+        .transcript("area")
+        .ok_or("the supervisor kept no transcript")?;
+    entries(&own)
+}
+
+/// The engine's line for the row `label`, as the supervisor's transcript holds it.
+fn ending(rows: &[Value], label: &str) -> Result<String, Box<dyn Error>> {
+    let mut told = rows.iter().map(|row| row["message"].to_string());
+    let line = told.find(|text| text.contains(label) && text.contains("plan: "));
+    line.ok_or_else(|| format!("the ending of {label} never reached the supervisor").into())
+}
+
+fn written(check: &str) -> Value {
+    json!({"label": "write the note",
+        "delegation": {"spec": {"role": "writer"}, "accept": {"command": check}}})
+}
+
+/// Dies with the warning arm of the engine's finish: under a supervisor a red command would
+/// fail its row, withhold the result and leave the row waiting on it unstarted.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_red_check_under_a_supervisor_is_a_warning_beside_the_rows_result() -> TestResult {
+    let reader = json!({"label": "find the sky line", "after": ["write the note"],
+        "delegation": {"spec": {"role": "reader"},
+            "accept": {"stated": "quotes the line that names the sky"},
+            "context": ["local://notes.txt#L1-3"]}});
+    let red = written("sh -c 'echo the seam is loose; exit 1'");
+    let plan = json!({"op": "set", "goal": "note then read", "todos": [red, reader]});
+    let rows = supervised("yi-supervisor-red", plan).await?;
+    let line = ending(&rows, "write the note")?;
+    assert!(
+        line.contains("plan: accepted") && line.contains("its product is plan://"),
+        "the result still arrives: {line}"
+    );
+    assert!(
+        line.contains("warning: its check is red: ") && line.contains("the seam is loose"),
+        "beside it, the warning with the command's output: {line}"
+    );
+    let started = trail(&rows, "spawned").len();
+    assert_eq!(
+        started, 2,
+        "the row waiting on it starts: a warning blocks nothing"
+    );
+    Ok(())
+}
+
+/// A warning past the cause cap is cut where a failure's cause is, and says where the rest is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_red_output_is_cut_with_a_row_naming_where_the_rest_is() -> TestResult {
+    let loud = "sh -c 'for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do echo the seam is loose at joint $n of the frame; done; exit 1'";
+    let plan = json!({"op": "set", "goal": "note then read", "todos": [written(loud)]});
+    let rows = supervised("yi-supervisor-loud", plan).await?;
+    let line = ending(&rows, "write the note")?;
+    assert!(
+        line.contains("(CAUSE_CHARS 500)")
+            && line.contains("read plan://note-then-read/artifacts/"),
+        "kept of total, the cap and the call that gets the rest: {line}"
+    );
+    assert!(!line.contains("joint 20"), "the cut is real: {line}");
+    Ok(())
+}
+
 /// Both replies after the row are slow, so the supervisor and its row's child are both mid
 /// reply when it is deleted. Dies with the close in `released`: the child would run on.
 #[tokio::test(flavor = "multi_thread")]

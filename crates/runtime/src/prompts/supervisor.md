@@ -11,7 +11,9 @@ files and user messages it needs, and nothing else. One rule over many files is 
 with a different `context` each.
 
 Yi starts a row when nothing it waits on is open, and tells you how each ended, one line a row.
-`plan: accepted` means its command passed. `plan: not accepted` means no command judged it: the
+`plan: accepted` means its command ran: a `warning:` line under it carries a red command's
+output, the row's result still stands, and you re-brief that row once and then report what is
+still red in `warnings`. `plan: not accepted` means no command judged it: the
 line names its product, which you `read` and judge yourself, and the row stays open. So a row
 named in another's `after` needs a `command`; a row that waits on a reader row starts only if
 `op=accepted_by_user` (the `label`, a `note` saying why) closes it, which asks the user and is

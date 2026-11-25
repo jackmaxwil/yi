@@ -786,3 +786,4 @@ model show tool | `acp_protocol::a_client_that_can_show_is_asked_and_the_model_r
 model show tool | `drive::a_show_opens_the_file_beside_the_chat_and_is_answered`
 kernel + ipython + rlm() subagents | `journeys::a_supervisor_runs_its_row_a_level_down_and_answers_the_root_once` (T2)
 kernel + ipython + rlm() subagents | `brief_split::the_fifth_different_brief_in_flight_draws_the_line_and_the_fourth_does_not`
+plan: git-tracked document + step table + dispatch | `supervisor::a_red_check_under_a_supervisor_is_a_warning_beside_the_rows_result`
