@@ -85,7 +85,7 @@ It looked up 3 files itself:
   src/retry.rs: you already held L40-90
   scripts/check.sh: 4 of your children looked it up
   src/lib.rs
-Missing, in its words: the caller of select_parts
+Missing, in its words: "the caller of select_parts"
 ```
 
 | The line | What it says about the brief | In the next brief |
