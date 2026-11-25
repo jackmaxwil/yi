@@ -83,7 +83,7 @@ fn supervisor(
     provider: Arc<crate::provider::ProviderStream>,
     screen: &crate::classifier::Screeners,
 ) -> AgentSession {
-    use crate::subagent::reader::{SUPERVISED_DEPTH, SUPERVISOR};
+    use crate::subagent::reader::{SUPERVISOR, supervised_cap};
     let pointer = crate::skills::child_pointer(&build.link);
     let mut child = AgentSession::new(
         crate::session::SessionConfig {
@@ -102,14 +102,10 @@ fn supervisor(
         });
     }
     screen.hand_down(&child.screeners(), crate::classifier::journal(&child));
-    let max_depth = below.max_depth.max(SUPERVISED_DEPTH);
+    let max_depth = supervised_cap(below.max_depth);
     let host = attach_runtime(&mut child, RuntimeWiring { max_depth, ..below });
     host.set_grant(child.wall(), build.tokens);
-    if let Some(parent) = build.link.host.upgrade()
-        && let Ok(mut under) = parent.supervised.lock()
-    {
-        under.insert(build.link.child_name.clone(), Arc::downgrade(&host));
-    }
+    let _set_once = build.family.set(Arc::downgrade(&host));
     child
 }
 

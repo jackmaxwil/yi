@@ -207,7 +207,7 @@ impl SubagentHost {
             .cast(&kwargs, &isolation)
             .and_then(|cast| self.build(cast, &name, &dir, None, &lease, store));
         let session = match built {
-            Ok(session) => Arc::new(session),
+            Ok((session, _)) => Arc::new(session),
             Err(why) => return refused(why),
         };
         watch_kernel(&session);

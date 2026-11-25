@@ -205,6 +205,22 @@ async fn a_parents_cut_read_holds_no_lines() -> TestResult {
 }
 
 #[tokio::test]
+async fn a_parents_failed_read_holds_no_lines() -> TestResult {
+    let (family, _script, history) = briefed(vec![
+        reads(&[("notes.txt", json!([[1, 2]]))]),
+        reply("line 2"),
+    ])?;
+    let mut failed = parent_read(json!([[1, 3]]), "notes.txt: permission denied");
+    if let Some(AgentMessage::ToolResult { is_error, .. }) = failed.last_mut() {
+        *is_error = true;
+    }
+    record(&history, failed)?;
+    let notice = notice_of(&family, "refused", json!({})).await?;
+    assert_eq!(row(&notice, "notes.txt"), Some("  notes.txt"), "{notice}");
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_file_three_children_each_looked_up_is_named_to_the_third() -> TestResult {
     let turn = || vec![reads(&[("notes.txt", json!([[1, 1]]))]), reply("red")];
     let (family, script, _history) = briefed(turn())?;
@@ -274,7 +290,7 @@ async fn a_brief_at_its_cap_and_what_a_reader_lacked_are_reported() -> TestResul
     assert!(
         lacked
             .lines()
-            .any(|line| line == "Missing, in its words: the caller of sky()"),
+            .any(|line| line == "Missing, in its words: \"the caller of sky()\""),
         "{lacked}"
     );
     let long = format!("{{\"line\": 2, \"missing\": \"{}\"}}", "y".repeat(241));
@@ -285,8 +301,10 @@ async fn a_brief_at_its_cap_and_what_a_reader_lacked_are_reported() -> TestResul
         .find(|line| line.starts_with("Missing,"))
         .ok_or("no missing line")?;
     assert!(
-        missing.ends_with("240 of 241 chars · cap MISSING_CHARS = 240 · read history://clamped]"),
-        "{clamped}"
+        missing.ends_with(
+            "y\"\u{2026} [kept 240 of 241 chars · cap MISSING_CHARS = 240 · read history://clamped]"
+        ),
+        "the cut row is the host's, outside the reader's quoted words: {clamped}"
     );
     Ok(())
 }

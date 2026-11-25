@@ -507,16 +507,21 @@ impl SubagentHost {
         }
     }
 
-    fn briefed_of(&self, name: &str) -> Option<String> {
+    /// One text read off the child `name` holds, under the one lock and lookup.
+    fn child_text(
+        &self,
+        name: &str,
+        read: impl FnOnce(&crate::subagent::ChildRecord) -> Option<String>,
+    ) -> Option<String> {
         let children = self.children.lock().ok()?;
         let key = Self::key_of(&children, name).ok()?;
-        children.get(&key)?.briefed()
+        read(children.get(&key)?)
     }
 
     fn answer_of(&self, name: &str) -> Option<String> {
-        let children = self.children.lock().ok()?;
-        let key = Self::key_of(&children, name).ok()?;
-        crate::subagent::answer_text(&children.get(&key)?.session.messages())
+        self.child_text(name, |held| {
+            crate::subagent::answer_text(&held.session.messages())
+        })
     }
 }
 
@@ -589,7 +594,8 @@ pub fn install(host: &Arc<SubagentHost>, engine: &Arc<PlanEngine>, deliver: Deli
             };
             // A root's ending stays one short line; a supervisor cuts its next row from the
             // brief report, and this line is the only finish notice it gets.
-            let briefed = (host.options.depth > 0).then(|| host.briefed_of(&agent));
+            let briefed = (host.options.depth > 0)
+                .then(|| host.child_text(&agent, crate::subagent::ChildRecord::briefed));
             let product = host.answer_of(&agent);
             host.hold_harvest(&agent, true);
             let line = engine.finish_child(&agent, exit, error, product);
