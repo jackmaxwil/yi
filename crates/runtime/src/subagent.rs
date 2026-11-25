@@ -25,6 +25,7 @@ mod record;
 pub(crate) mod report;
 mod runs;
 pub(crate) mod service;
+pub(crate) mod split;
 pub(crate) mod trail;
 pub(crate) use record::{AMBIGUOUS, INTERRUPTED, Step, preview};
 pub use record::{ChildFeed, PARENT_CLOSED, PARENT_NAME};
@@ -922,7 +923,7 @@ impl SubagentHost {
             let host = Arc::clone(&host);
             Box::pin(async move {
                 let prompt = prompt.ok_or("rlm.run requires a prompt")?;
-                off_executor("rlm.run", move || host.spawn(prompt, kwargs)).await
+                off_executor("rlm.run", move || host.spawn_counted(prompt, kwargs)).await
             })
         });
         let host = Arc::clone(self);

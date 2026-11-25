@@ -785,3 +785,4 @@ TUI | `rewrite_drive::enter_shows_the_rewrite_over_the_typed_words_and_a_second_
 model show tool | `acp_protocol::a_client_that_can_show_is_asked_and_the_model_reads_what_happened`
 model show tool | `drive::a_show_opens_the_file_beside_the_chat_and_is_answered`
 kernel + ipython + rlm() subagents | `journeys::a_supervisor_runs_its_row_a_level_down_and_answers_the_root_once` (T2)
+kernel + ipython + rlm() subagents | `brief_split::the_fifth_different_brief_in_flight_draws_the_line_and_the_fourth_does_not`

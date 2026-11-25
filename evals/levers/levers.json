@@ -22,6 +22,7 @@
   {"name": "family.max_children", "home": "crates/runtime/src/subagent.rs", "symbol": "family_max_children", "kind": "admission", "default": 0, "min": 0, "max": 4096, "tunable": true},
   {"name": "family.cap", "home": "crates/runtime/src/subagent.rs", "symbol": "family_cap", "kind": "admission", "default": 0, "min": 0, "max": 4097, "tunable": true},
   {"name": "family.depth", "home": "crates/types/src/config.rs", "symbol": "DEFAULT_MAX_DEPTH", "kind": "admission", "default": 1, "min": 1, "max": 3, "tunable": false, "why": "already the config key rlm.maxDepth; a trial sets it there"},
+  {"name": "family.split", "home": "crates/runtime/src/subagent/split.rs", "symbol": "SPLIT", "kind": "nudge", "default": 4, "min": 1, "max": 64, "tunable": true},
   {"name": "family.stuck_idle_s", "home": "crates/runtime/src/family.rs", "symbol": "STUCK_IDLE_MS", "kind": "timer", "default": 300, "min": 60, "max": 1800, "tunable": true},
   {"name": "mail.wait_min_ms", "home": "crates/runtime/src/mailbox.rs", "symbol": "WAIT_MIN_MS", "kind": "caps", "default": 1000, "min": 100, "max": 10000, "tunable": false, "why": "a size cap on what one message may carry, not a policy"},
   {"name": "mail.wait_max_ms", "home": "crates/runtime/src/mailbox.rs", "symbol": "WAIT_MAX_MS", "kind": "caps", "default": 300000, "min": 10000, "max": 3600000, "tunable": false, "why": "a size cap on what one message may carry, not a policy"},

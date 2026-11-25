@@ -96,6 +96,8 @@ pub(crate) struct ChildRows {
     pub(crate) end_journaled: bool,
     pub(crate) brief: super::report::Brief,
     pub(crate) report: Option<yi_types::subagent::BriefReport>,
+    /// The brief's shape, set for a child `rlm.run` spawned; empty for any other.
+    pub(crate) shape: String,
 }
 
 impl ChildRows {
@@ -109,6 +111,7 @@ impl ChildRows {
             end_journaled: false,
             brief: super::report::Brief::default(),
             report: None,
+            shape: String::new(),
         }
     }
 }

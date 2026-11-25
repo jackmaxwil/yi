@@ -57,7 +57,9 @@ check; it is the rare case and the one that needs ownership.
    work spans more areas than you can read well enough to brief.
    `rlm.run(brief, role="supervisor", partition=[urls])` reads one area,
    runs its split as plan rows and answers once with `{outcome, evidence,
-   warnings, not_done}`. It cannot edit.
+   warnings, not_done}`. It cannot edit. A spawn's reply says when more
+   than four different briefs are in flight; children that differ only in
+   what they read are one brief, so put what varies in `partition`.
 
     SCHEMA = {"type": "object", "required": ["outcome"], "properties": {"outcome": {"type": "string"}}}
     h = await rlm.run(brief, name="foo", role="root", isolation="worktree")

@@ -927,6 +927,13 @@ A detached `AgentSession` admitted by `SubagentHost` under a lease, a wall and a
   no command judged the row, and carries the row's brief report (a root's line stays one short
   line). It answers once with `{outcome, evidence, warnings, not_done}`, holds a worker slot, and
   its children draw on its lease. A row that is not read-only still spawns a `root` child (#937).
+- The split notice (#2358): `rlm.run` marks each child it spawns with its brief's shape, a hash
+  of role, tools, schema and prompt text with the partition left out, and counts the different
+  shapes among the parent's live children. The spawn that puts a new one past lever
+  `family.split` (4) carries one line in its reply's `next` and in a host notice, naming
+  `role="supervisor"`. It never refuses, a supervisor's own spawn is not counted, and a parent
+  whose depth could seat no supervisor is told nothing. A plan row's child is not counted: its
+  brief carries its row's label.
 - A child's ending carries a brief report (#2357), so the parent that wrote the brief sees what it
   cost: the bytes of brief sent and of tool results pulled, the brief's own cut rows, the
   repository files the child's `read`, `grep` and shell calls read, which of them the parent's own
