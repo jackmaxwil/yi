@@ -6,6 +6,7 @@ ledger~: TUI | while a shell command's and every other tool's output is one dim 
 raise: tests +74, crate tui +29, crate types +2, crate console +1
 shares: #2388 in crates/tui/src/cell.rs this changes the head's plain style and the shell grammar lookup, lines that pull request leaves alone; in docs/YI_DESIGN.md this adds to the palette paragraph near line 1382, that one changes lines 1361 and 1362; both append to docs/ledger-journeys.txt
 shares: #2382 in crates/tui/tests/tui_unit.rs this changes the theme of the call-head test near line 2601, that one changes the status-row test near line 529
+shares: #2389 the same paragraph of docs/YI_DESIGN.md; that pull request changes the kernel section, not this one
 shares: #2387 this adds to the palette paragraph of docs/YI_DESIGN.md near line 1382; its lines are 12 and 1248
 shares: #2372 the same paragraph of docs/YI_DESIGN.md, far below the subagent section that pull request adds to
 shares: #2375 the same paragraph of docs/YI_DESIGN.md, far below the subagent section that pull request adds to
