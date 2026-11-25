@@ -388,23 +388,15 @@ impl SubagentHost {
         };
         // Incident: the parent's in-memory history is empty until its run ends, so a real run
         // saw none of the reads made in the turn that spawned the child; its store is live.
-        let parent = || {
-            let entries = (self.options.store)().and_then(|store| {
-                let all = yi_session::EntryQuery {
-                    entry_type: Some("message"),
-                    order: yi_session::EntryOrder::OldestFirst,
-                    ..Default::default()
-                };
-                yi_session::lock_session(&store).find_entries(&all).ok()
-            });
-            let messages = entries
-                .into_iter()
-                .flatten()
-                .filter_map(|entry| match entry {
-                    yi_types::entry::Entry::Message { message, .. } => Some(message),
-                    _ => None,
-                });
-            messages.collect()
+        let parent = |see: &mut super::report::See<'_>| {
+            let Some(store) = (self.options.store)() else {
+                return;
+            };
+            for entry in yi_session::lock_session(&store).entries() {
+                if let yi_types::entry::Entry::Message { message, .. } = entry {
+                    see(message);
+                }
+            }
         };
         let family = super::report::Family {
             parent: &parent,

@@ -362,6 +362,11 @@ impl SessionStore {
         self.state.entry(id).cloned()
     }
 
+    /// Every entry, oldest first, borrowed: a walk that keeps nothing copies nothing.
+    pub fn entries(&self) -> impl Iterator<Item = &Entry> {
+        self.state.entries()
+    }
+
     pub fn find_entries(&self, query: &EntryQuery) -> Result<Vec<Entry>, SessionError> {
         self.state.find_entries(query)
     }
