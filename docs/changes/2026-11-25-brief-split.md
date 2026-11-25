@@ -1,7 +1,7 @@
 ---
 issue: Closes #2358
-growth: +80 the split notice: a shape per spawned child, the count of different shapes in flight and the one line in the spawn reply. Weighed and left out: counting plan rows (each row's brief carries its label, so forty same-rule rows would read as forty briefs), a refusal at the lever, and a second notice per crossing
-raise: tests +168, comments +11, crate runtime +80
+growth: +87 the split notice: a shape per spawned child, the count of different shapes in flight and the one line in the spawn reply. Weighed and left out: counting plan rows (each row's brief carries its label, so forty same-rule rows would read as forty briefs), a refusal at the lever, and a second notice per crossing
+raise: tests +183, comments +13, crate runtime +87
 decision: A parent with more different briefs in flight than `family.split` (4) is told a supervisor exists, in the reply to the spawn that crossed it | the owner's rule counts areas, not agents, and a rule in the instructions alone was followed 1 time in 3 against 3 in 3 in the payload (#1184) | delete `subagent/split.rs`, the lever and the `shape` field
 ledger+: kernel + ipython + rlm() subagents | the reply to the `rlm.run` that puts a new brief past `family.split` (4) in flight carries one line naming `role="supervisor"`, in `next` and as a host notice; a brief is role, tools, schema and prompt text, so children that differ only in their partition are one; a supervisor's own spawn and a plan row's child are not counted, and a parent whose depth could seat no supervisor is told nothing
 ---

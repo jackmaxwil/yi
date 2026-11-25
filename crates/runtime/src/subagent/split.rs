@@ -14,8 +14,11 @@ pub(crate) const SPLIT: usize = 4;
 /// Invariant: two children share a brief when role, tools, schema and prompt text match, so
 /// what varies between same-rule children belongs in the partition, which is left out here.
 fn shape(prompt: &str, kwargs: &Map<String, Value>) -> String {
-    let part = |key: &str| kwargs.get(key).map(Value::to_string).unwrap_or_default();
-    let (role, tools, schema) = (part("role"), part("tools"), part("schema"));
+    let said = |key: &str| kwargs.get(key).filter(|value| !value.is_null());
+    let part = |key: &str| said(key).map(Value::to_string).unwrap_or_default();
+    // A bare call is a reader, as admission makes it: the two spellings are one brief.
+    let role = said("role").and_then(Value::as_str).unwrap_or("reader");
+    let (tools, schema) = (part("tools"), part("schema"));
     crate::fetch::content_hash(&format!("{role}\0{tools}\0{schema}\0{prompt}"))
 }
 
@@ -68,7 +71,11 @@ impl SubagentHost {
             .filter(|record| record.exit.is_none() && !record.rows.shape.is_empty())
             .map(|record| record.rows.shape.as_str())
             .collect();
-        let fresh = live.insert(&shape).then_some(live.len());
+        // A child that ended before it was marked is not in flight and draws nothing.
+        let running = children
+            .get(child)
+            .is_some_and(|record| record.exit.is_none());
+        let fresh = (running && live.insert(&shape)).then_some(live.len());
         children.get_mut(child)?.rows.shape = shape;
         fresh
     }

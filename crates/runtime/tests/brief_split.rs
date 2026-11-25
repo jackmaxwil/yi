@@ -26,7 +26,7 @@ fn held(
         std::fs::write(cwd.join(format!("f{n}.txt")), format!("file {n}\n"))?;
     }
     let store = crate::support::memory_store(tag);
-    let hold = Some("sleep 5");
+    let hold = Some("sleep 120");
     let family = crate::support::family_with_slots(
         dir.to_path_buf(),
         cwd.clone(),
@@ -58,6 +58,17 @@ async fn run(
     Ok(reply["next"].as_str().unwrap_or_default().to_owned())
 }
 
+/// Ends every child when the test does, passed or failed, so no test waits out a sleep.
+struct Release<'a>(&'a crate::support::Family);
+
+impl Drop for Release<'_> {
+    fn drop(&mut self) {
+        for child in self.0.host.children_view() {
+            let _already_gone = self.0.host.delete(&child.update.name);
+        }
+    }
+}
+
 fn told(family: &crate::support::Family) -> Vec<String> {
     let notices = family.notices.lock().map(|notices| notices.clone());
     let mut lines = notices.unwrap_or_default();
@@ -69,6 +80,7 @@ fn told(family: &crate::support::Family) -> Vec<String> {
 async fn the_fifth_different_brief_in_flight_draws_the_line_and_the_fourth_does_not() -> TestResult
 {
     let (_dir, family) = held("yi-split-fifth", 0, 1)?;
+    let _release = Release(&family);
     for n in 1..=4 {
         if n == 4 {
             // The fourth answers at once, so its record stays and its run does not.
@@ -114,10 +126,11 @@ async fn the_fifth_different_brief_in_flight_draws_the_line_and_the_fourth_does_
         [LINE],
         "and in the parent's transcript, once"
     );
-    let next = run(&family, "Map area 6.", json!({"name": "a6-again"})).await?;
+    let again = json!({"name": "a6-again", "role": "reader", "tools": null});
+    let next = run(&family, "Map area 6.", again).await?;
     assert!(
         !next.contains("different briefs"),
-        "a brief already in flight is no new one: {next}"
+        "a bare call and a spelled-out reader are one brief, already in flight: {next}"
     );
     assert_eq!(told(&family).len(), 1);
     Ok(())
@@ -126,6 +139,7 @@ async fn the_fifth_different_brief_in_flight_draws_the_line_and_the_fourth_does_
 #[tokio::test(flavor = "multi_thread")]
 async fn forty_children_that_differ_only_in_partition_are_one_brief() -> TestResult {
     let (_dir, family) = held("yi-split-forty", 0, 1)?;
+    let _release = Release(&family);
     for n in 0..40 {
         let part =
             json!({"name": format!("f{n}"), "partition": [format!("local://f{}.txt", n % 3)]});
@@ -153,6 +167,7 @@ async fn forty_children_that_differ_only_in_partition_are_one_brief() -> TestRes
 #[tokio::test(flavor = "multi_thread")]
 async fn a_parent_that_could_seat_no_supervisor_is_told_nothing() -> TestResult {
     let (_dir, family) = held("yi-split-depth", 1, 2)?;
+    let _release = Release(&family);
     for n in 1..=6 {
         let next = run(
             &family,
