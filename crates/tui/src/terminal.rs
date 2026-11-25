@@ -37,6 +37,7 @@ pub struct Terminal<B: Backend> {
     viewport_area: Rect,
     screen_size: Size,
     last_cursor: Position,
+    written: usize,
 }
 
 impl<B: Backend> Terminal<B> {
@@ -62,7 +63,12 @@ impl<B: Backend> Terminal<B> {
             viewport_area: area,
             screen_size,
             last_cursor: Position { x: 0, y: row },
+            written: 0,
         })
+    }
+
+    pub const fn written(&self) -> usize {
+        self.written
     }
 
     pub const fn viewport_area(&self) -> Rect {
@@ -238,6 +244,7 @@ impl<B: Backend> Terminal<B> {
         if let Some(&(x, y, _)) = updates.last() {
             self.last_cursor = Position { x, y };
         }
+        self.written = updates.len();
         self.backend.draw(updates.into_iter())
     }
 

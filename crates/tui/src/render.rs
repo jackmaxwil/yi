@@ -52,10 +52,22 @@ pub fn draw_with_images<B>(
 ) where
     B: ratatui::backend::Backend + std::io::Write,
 {
+    let mut frame = yi_types::trace::frame();
     term::sync_frame(terminal, |terminal| {
         draw_frame(app, terminal, port);
         images(app, terminal.backend_mut());
     });
+    traced_work(&mut frame, terminal);
+}
+
+fn traced_work<B: ratatui::backend::Backend>(
+    frame: &mut yi_types::trace::Frame,
+    terminal: &crate::terminal::Terminal<B>,
+) {
+    let rows = terminal.viewport_area().height;
+    frame.work(yi_types::trace::Work::LaidOut, u64::from(rows));
+    let cells = u64::try_from(terminal.written()).unwrap_or(u64::MAX);
+    frame.work(yi_types::trace::Work::Drawn, cells);
 }
 
 /// Incident: without the else arm the orb froze mid-morph once a turn ended, as nothing ran its

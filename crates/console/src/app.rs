@@ -842,6 +842,7 @@ impl App {
         match event {
             CtEvent::Key(key) if yi_tui::keymap::is_pasted_control(&key) => {}
             CtEvent::Key(key) => {
+                yi_types::trace::key();
                 if self.skip_title() {
                     return;
                 }
