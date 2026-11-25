@@ -64,6 +64,7 @@ fn key(secret: &str) -> Resolved {
         secret: Secret::new(secret.to_owned()),
         kind: AuthKind::ApiKey,
         org: None,
+        project: None,
         expires: None,
         headers: Vec::new(),
     }

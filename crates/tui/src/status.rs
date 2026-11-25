@@ -20,6 +20,9 @@ pub struct StatusInput {
     pub dirty: u32,
     pub landing: Option<String>,
     pub cost: Option<String>,
+    /// `5h 6%`, the fullest window of a subscription provider, and how full it is; it takes the
+    /// place of the cost where there is one.
+    pub quota: Option<(String, f64)>,
     /// The session's `N% cached`, on a route that reads a cache.
     pub cache: Option<String>,
     pub session_name: String,
@@ -233,7 +236,10 @@ const CUTS: [fn(&mut Fit); 13] = [
     |fit| fit.input.session_name.clear(),
     |fit| fit.input.thinking = None,
     |fit| fit.input.context_window = 0,
-    |fit| fit.input.cost = None,
+    |fit| {
+        fit.input.cost = None;
+        fit.input.quota = None;
+    },
     |fit| fit.place = false,
 ];
 
@@ -355,6 +361,16 @@ fn right_spans(fit: &Fit, theme: &Theme) -> Vec<Span<'static>> {
             ),
         ));
     }
+    segs.extend(input.quota.clone().map(|(text, used)| {
+        let color = if used >= 0.9 {
+            theme.error
+        } else if used >= 0.7 {
+            theme.warning
+        } else {
+            theme.pick(Over::StatusSpend, theme.success)
+        };
+        (text, hue(input, theme, color))
+    }));
     segs.extend(input.cost.clone().map(|cost| {
         (
             cost,

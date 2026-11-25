@@ -69,7 +69,7 @@ fn environment() -> Res {
 fn codex_spec() -> Result<OauthCode, Box<dyn std::error::Error>> {
     match registry::lookup("openai-codex")?.ok_or("openai-codex is built in")? {
         ProfileKind::OauthCode(spec) => Ok(*spec),
-        ProfileKind::ApiKey | ProfileKind::Cursor => {
+        ProfileKind::ApiKey | ProfileKind::Cursor | ProfileKind::CloudCode(_) => {
             Err("openai-codex is not an OAuth code profile".into())
         }
     }

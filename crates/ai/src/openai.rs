@@ -667,33 +667,8 @@ impl ChunkMapper {
     }
 
     fn on_text_delta(&mut self, delta: &Value, events: &mut Vec<AssistantMessageEvent>) {
-        if let Some(text) = delta.get("content").and_then(Value::as_str)
-            && !text.is_empty()
-        {
-            let content_index = match self.text_index {
-                Some(existing) => existing,
-                None => {
-                    let content_index = push_assistant_block(
-                        &mut self.output,
-                        Content::Text {
-                            text: String::new(),
-                            text_signature: None,
-                        },
-                    );
-                    self.text_index = Some(content_index);
-                    events.push(AssistantMessageEvent::TextStart { content_index });
-                    content_index
-                }
-            };
-            if let Some(Content::Text { text: existing, .. }) =
-                assistant_block_mut(&mut self.output, content_index)
-            {
-                existing.push_str(text);
-            }
-            events.push(AssistantMessageEvent::TextDelta {
-                content_index,
-                delta: text.to_owned(),
-            });
+        if let Some(text) = delta.get("content").and_then(Value::as_str) {
+            crate::delta::push_text(&mut self.output, &mut self.text_index, text, events);
         }
     }
 
@@ -704,40 +679,16 @@ impl ChunkMapper {
 
     fn on_thinking_delta(&mut self, delta: &Value, events: &mut Vec<AssistantMessageEvent>) {
         for field in REASONING_FIELDS {
-            let Some(text) = delta.get(field).and_then(Value::as_str) else {
-                continue;
-            };
-            if text.is_empty() {
-                continue;
+            if let Some(text) = delta.get(field).and_then(Value::as_str) {
+                crate::delta::push_thinking(
+                    &mut self.output,
+                    &mut self.thinking_index,
+                    text,
+                    Some(field),
+                    events,
+                );
+                break;
             }
-            let content_index = match self.thinking_index {
-                Some(existing) => existing,
-                None => {
-                    let content_index = push_assistant_block(
-                        &mut self.output,
-                        Content::Thinking {
-                            thinking: String::new(),
-                            thinking_signature: Some(field.to_owned()),
-                            redacted: None,
-                            reasoning_field: Some(field.to_owned()),
-                            reasoning_details: None,
-                        },
-                    );
-                    self.thinking_index = Some(content_index);
-                    events.push(AssistantMessageEvent::ThinkingStart { content_index });
-                    content_index
-                }
-            };
-            if let Some(Content::Thinking { thinking, .. }) =
-                assistant_block_mut(&mut self.output, content_index)
-            {
-                thinking.push_str(text);
-            }
-            events.push(AssistantMessageEvent::ThinkingDelta {
-                content_index,
-                delta: text.to_owned(),
-            });
-            break;
         }
     }
 

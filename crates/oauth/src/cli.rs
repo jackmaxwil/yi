@@ -26,7 +26,7 @@ fn usage() -> i32 {
     );
     eprintln!("       yi logout [provider]");
     eprintln!(
-        "profiles: ~/.yi/oauth/<provider>.json (built in: cursor, openai-codex, claude; see docs/examples/oauth-profile.json and oauth-device-profile.json)"
+        "profiles: ~/.yi/oauth/<provider>.json (built in: cursor, openai-codex, claude, antigravity; see docs/examples/oauth-profile.json and oauth-device-profile.json)"
     );
     eprintln!("examples: yi login --list");
     eprintln!("          yi login openai            # paste the key at the prompt");
@@ -36,6 +36,9 @@ fn usage() -> i32 {
     eprintln!("          yi login openai-codex      # ChatGPT Plus/Pro subscription");
     eprintln!(
         "          yi login claude            # Claude Pro/Max subscription, stored as anthropic"
+    );
+    eprintln!(
+        "          yi login antigravity      # Google account: Gemini on the Antigravity quota"
     );
     eprintln!("          yi login <provider-with-a-profile> --no-browser");
     2
@@ -53,6 +56,46 @@ fn lookup_kind(provider: &str, claude: bool) -> crate::Result<Option<registry::K
         registry::claude().map(Some)
     } else {
         registry::lookup(provider)
+    }
+}
+
+/// `yi login <provider> --refresh <secs>`: one token on stdout, for a caller that is not Yi.
+fn refresh_only(
+    kind: registry::Kind,
+    lifetime: std::time::Duration,
+    proxy: Option<&ureq::Proxy>,
+) -> i32 {
+    let spec = match kind {
+        registry::Kind::OauthCode(spec) | registry::Kind::CloudCode(spec) => spec,
+        registry::Kind::Cursor | registry::Kind::ApiKey => {
+            eprintln!("error: --refresh requires a provider with an OAuth profile");
+            return 2;
+        }
+    };
+    let result =
+        flow::live_oauth_for(&spec, &Store::user(), lifetime, proxy).and_then(|credential| {
+            let file = CredentialFile {
+                version: CREDENTIAL_SCHEMA,
+                kind: "oauth".to_owned(),
+                access: credential.access,
+                refresh: None,
+                expires_ms: credential.expires.map(store::millis).unwrap_or(0),
+                account: None,
+                org: None,
+                project: None,
+                extra: Default::default(),
+            };
+            serde_json::to_string(&file).map_err(crate::Error::from)
+        });
+    match result {
+        Ok(json) => {
+            println!("{json}");
+            0
+        }
+        Err(error) => {
+            eprintln!("error: {error}");
+            1
+        }
     }
 }
 
@@ -135,34 +178,7 @@ fn login(args: &[String]) -> i32 {
         return 2;
     }
     if let Some(lifetime) = refresh {
-        let registry::Kind::OauthCode(spec) = kind else {
-            eprintln!("error: --refresh requires a provider with an OAuth profile");
-            return 2;
-        };
-        let result = flow::live_oauth_for(&spec, &Store::user(), lifetime, proxy.as_ref())
-            .and_then(|credential| {
-                let file = CredentialFile {
-                    version: CREDENTIAL_SCHEMA,
-                    kind: "oauth".to_owned(),
-                    access: credential.access,
-                    refresh: None,
-                    expires_ms: credential.expires.map(store::millis).unwrap_or(0),
-                    account: None,
-                    org: None,
-                    extra: Default::default(),
-                };
-                serde_json::to_string(&file).map_err(crate::Error::from)
-            });
-        return match result {
-            Ok(json) => {
-                println!("{json}");
-                0
-            }
-            Err(error) => {
-                eprintln!("error: {error}");
-                1
-            }
-        };
+        return refresh_only(kind, lifetime, proxy.as_ref());
     }
     let result = match kind {
         registry::Kind::Cursor => crate::cursor::login_ureq(no_browser, proxy.as_ref()),
@@ -174,6 +190,9 @@ fn login(args: &[String]) -> i32 {
                 );
             }
             flow::login_oauth(&spec, &LoginOptions { no_browser }, proxy.as_ref())
+        }
+        registry::Kind::CloudCode(spec) => {
+            crate::antigravity::login(&spec, no_browser, proxy.as_ref())
         }
         registry::Kind::ApiKey => {
             let pasted = if let Some(key) = key {
