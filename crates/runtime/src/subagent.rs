@@ -35,6 +35,8 @@ pub(crate) use service::Standing;
 // Admission is by host load, memory and disk; family ceilings are optional, 0 meaning none.
 
 pub(crate) struct ChildRecord {
+    /// A supervisor child's own host: its rows hold its run open.
+    pub(crate) family: Option<std::sync::Weak<SubagentHost>>,
     pub(crate) session_name: String,
     session_dir: PathBuf,
     pub(crate) trail: Option<PathBuf>,
@@ -226,6 +228,8 @@ pub struct SubagentHost {
     pub(crate) partitions: Mutex<HashMap<String, std::time::Instant>>,
     pub(crate) leads: Mutex<HashMap<String, tokio::sync::watch::Receiver<bool>>>,
     pub(crate) looked: report::Looked,
+    /// A supervisor's own host, by name, from its build until its record takes it.
+    pub(crate) supervised: Mutex<HashMap<String, std::sync::Weak<SubagentHost>>>,
     /// Invariant: a `check` runs `sh -c` on the host at `rlm.result`, so the host gate judges it
     /// at spawn, then again as the same attempt before it runs, since a rule can arrive between.
     pub(crate) check_gate: std::sync::OnceLock<(Arc<GateFn>, Arc<GateFn>)>,
@@ -310,6 +314,7 @@ impl SubagentHost {
             mailboxes: std::sync::OnceLock::new(),
             partitions: Mutex::default(),
             looked: Mutex::default(),
+            supervised: Mutex::default(),
             leads: Mutex::default(),
             check_gate: std::sync::OnceLock::new(),
             checker: std::sync::OnceLock::new(),
@@ -462,17 +467,8 @@ impl SubagentHost {
         let ask = crate::lease::Ask::from_kwargs(&kwargs)?;
         let overrides =
             optional_string(&kwargs, "model")?.or(optional_string(&kwargs, "thinking")?);
-        match role {
-            Some(reader::Role::Reader) if fork != Fork::None || isolation != Isolation::None => {
-                return Err(reader::full_child(
-                    "a reader gets a partition, not a fork, and writes nothing to isolate",
-                ));
-            }
-            Some(reader::Role::Worker) if fork != Fork::None => {
-                return Err(reader::full_child("a worker gets a partition, not a fork"));
-            }
-            _ => {}
-        }
+        let shape = (fork != Fork::None, isolation != Isolation::None);
+        reader::admits(role, shape, self.options.depth, self.options.max_depth)?;
         if fork == Fork::All && overrides.is_some() {
             return Err(
                 "fork=all inherits the parent's model and thinking; drop the override".to_owned(),
@@ -587,6 +583,9 @@ impl SubagentHost {
                     concluded_runs: 0,
                     attributed: 0,
                     session: Arc::clone(&session),
+                    family: (self.supervised.lock().ok())
+                        .and_then(|mut under| under.remove(&session_name))
+                        .filter(|_| role == Some(reader::Role::Supervisor)),
                 },
             );
             // The record now carries the lease: a build still listed would reserve it twice,

@@ -2,8 +2,8 @@
 
 RLM subagents from the kernel: a bare call is a reader that answers one question from the
 `partition` it is handed (`rlm.ask(q, [url])`); `role="worker"` makes one change under the
-project's rules; `role="root"` is a full child that executes a todo with a check; `rlm.status()`
-shows them.
+project's rules; `role="root"` is a full child that executes a todo with a check;
+`role="supervisor"` splits one area (rule 6); `rlm.status()` shows them.
 
     SCHEMA = {"type": "object", "required": ["evidence"], "properties": {"evidence": {"type": "string"}}}
     r = await rlm.ask("Which line of notes.txt names the sea? Quote it.", ["local://notes.txt"], schema=SCHEMA)
@@ -45,12 +45,19 @@ check; it is the rare case and the one that needs ownership.
    `send(name, text, reply_to=id)`; `stuck` gets `history://<name>/tail/20`,
    `interrupt`, and a corrected respawn.
    Collect with `await h.result(schema=SCHEMA, timeout=420)`; reap with
-   `rlm.delete_subagent`. Depth is one unless the config raises it.
+   `rlm.delete_subagent`. Depth is one unless the config raises it; a
+   supervisor gets one level under it.
 5. Data stays in kernels. A large result comes home by `rlm.put(name, obj)`
    and your `rlm.get(name)`, a file in a worktree by
    `tree://<name>/<path>`, a live value by
    `await rlm.fetch("kernel://<name>/<var>")`. The transcript carries the
    digest and the decision, never the data.
+
+6. A supervisor is for heavy, large-scale work, and you decide when: the
+   work spans more areas than you can read well enough to brief.
+   `rlm.run(brief, role="supervisor", partition=[urls])` reads one area,
+   runs its split as plan rows and answers once with `{outcome, evidence,
+   warnings, not_done}`. It cannot edit.
 
     SCHEMA = {"type": "object", "required": ["outcome"], "properties": {"outcome": {"type": "string"}}}
     h = await rlm.run(brief, name="foo", role="root", isolation="worktree")

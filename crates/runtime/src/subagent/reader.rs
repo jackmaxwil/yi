@@ -13,6 +13,7 @@ pub(crate) static READER_FENCED: std::sync::LazyLock<String> =
 pub(crate) static READER_UNFENCED: std::sync::LazyLock<String> =
     crate::packed::packed!("reader_unfenced");
 pub(crate) static WORKER: std::sync::LazyLock<String> = crate::packed::packed!("worker");
+pub(crate) static SUPERVISOR: std::sync::LazyLock<String> = crate::packed::packed!("supervisor");
 
 fn reader_prompt(fenced: bool) -> String {
     let tail = if fenced {
@@ -32,6 +33,8 @@ pub(crate) fn full_child(refusal: &str) -> String {
 pub enum Role {
     Reader,
     Worker,
+    /// Reads, plans and delegates: its rows' children do every edit.
+    Supervisor,
 }
 
 impl Role {
@@ -39,6 +42,7 @@ impl Role {
         match self {
             Self::Reader => "reader",
             Self::Worker => "worker",
+            Self::Supervisor => "supervisor",
         }
     }
 
@@ -54,12 +58,13 @@ impl Role {
                 "get_context",
                 "ipython",
             ],
+            Self::Supervisor => &["read", "grep", "plan"],
         }
     }
 
     const fn default_tools(self) -> &'static [&'static str] {
         match self {
-            Self::Reader => self.allowed_tools(),
+            Self::Reader | Self::Supervisor => self.allowed_tools(),
             Self::Worker => &["read", "grep", "edit", "write"],
         }
     }
@@ -68,14 +73,40 @@ impl Role {
         match self {
             Self::Reader => 3,
             Self::Worker => 12,
+            Self::Supervisor => 20,
         }
     }
 
     const fn max_turns(self) -> u32 {
         match self {
             Self::Reader => 10,
-            Self::Worker => 40,
+            Self::Worker | Self::Supervisor => 40,
         }
+    }
+}
+
+/// A supervisor gets one level under it where `rlm.maxDepth` grants none.
+pub(crate) const SUPERVISED_DEPTH: u8 = 2;
+
+/// What a role refuses at spawn; a supervisor that could spawn nothing is refused here.
+pub(crate) fn admits(
+    role: Option<Role>,
+    (forked, isolated): (bool, bool),
+    depth: u8,
+    max_depth: u8,
+) -> Result<(), String> {
+    let (seat, cap) = (depth.saturating_add(1), max_depth.max(SUPERVISED_DEPTH));
+    match role {
+        Some(Role::Reader | Role::Supervisor) if forked || isolated => Err(full_child(&format!(
+            "a {} gets a partition, not a fork, and writes nothing to isolate",
+            role.map_or("reader", Role::name)
+        ))),
+        Some(Role::Worker) if forked => Err(full_child("a worker gets a partition, not a fork")),
+        // A host at its own cap refuses every spawn in its own words; this arm is the seat's.
+        Some(Role::Supervisor) if depth < max_depth && seat >= cap => Err(format!(
+            "a supervisor here would sit at depth {seat} of {cap} and could spawn nothing; give its rows to readers and workers yourself"
+        )),
+        _ => Ok(()),
     }
 }
 
@@ -104,17 +135,21 @@ pub(crate) fn parse(kwargs: &Map<String, Value>) -> Result<Option<Reader>, Strin
         }
         Some("reader") => Role::Reader,
         Some("worker") => Role::Worker,
+        Some("supervisor") if kwargs.contains_key("tools") => {
+            return Err("a supervisor's tools are read, grep and plan; drop tools".to_owned());
+        }
+        Some("supervisor") => Role::Supervisor,
         Some(other) => {
             return Err(format!(
-                "rlm.run role must be \"reader\", \"worker\" or \"root\", got {other}"
+                "rlm.run role must be \"reader\", \"worker\", \"supervisor\" or \"root\", got {other}"
             ));
         }
     };
     if kwargs.get("check").is_some_and(|check| !check.is_null()) {
-        return Err(full_child(&format!(
-            "a {} answers once and runs no check",
-            role.name()
-        )));
+        return Err(match role {
+            Role::Supervisor => "a supervisor runs no check itself; put it on a row".to_owned(),
+            _ => full_child(&format!("a {} answers once and runs no check", role.name())),
+        });
     }
     Ok(Some(Reader {
         role,
@@ -204,7 +239,7 @@ pub fn session(
                     format!("{}\n\n{}", reader_prompt(reader.fenced), pointer())
                 }
                 Role::Reader => reader_prompt(reader.fenced),
-                Role::Worker => String::new(),
+                Role::Worker | Role::Supervisor => String::new(),
             },
             model: build.model,
             thinking_level: build.thinking,
@@ -581,6 +616,51 @@ mod tests {
     use super::seed_for_fork;
     use crate::subagent::Fork;
     use yi_types::message::{AgentMessage, UserContent};
+
+    /// Dies with the depth arm of [`super::admits`]: a supervisor that could spawn nothing would
+    /// be admitted, read its area and then be refused its first row.
+    #[test]
+    fn a_supervisor_is_refused_where_it_could_spawn_nothing() {
+        use super::{Role, admits};
+        let seat =
+            |depth, max_depth| admits(Some(Role::Supervisor), (false, false), depth, max_depth);
+        assert_eq!(
+            seat(0, 1),
+            Ok(()),
+            "under a root it gets a level the config did not grant"
+        );
+        assert_eq!(
+            seat(1, 3),
+            Ok(()),
+            "the config's third level seats a second one"
+        );
+        assert_eq!(
+            seat(1, 1),
+            Ok(()),
+            "a host at its cap refuses in its own words"
+        );
+        for (depth, max_depth, said) in [(1, 2, "depth 2 of 2"), (2, 3, "depth 3 of 3")] {
+            let refused = seat(depth, max_depth).err().unwrap_or_default();
+            assert!(
+                refused.contains(said) && refused.contains("could spawn nothing"),
+                "{depth}/{max_depth}: {refused}"
+            );
+        }
+        for shape in [(true, false), (false, true)] {
+            let refused = admits(Some(Role::Supervisor), shape, 0, 1)
+                .err()
+                .unwrap_or_default();
+            assert!(
+                refused.contains("a supervisor gets a partition, not a fork"),
+                "{refused}"
+            );
+        }
+        assert_eq!(
+            admits(Some(Role::Reader), (false, false), 1, 1),
+            Ok(()),
+            "depth is the host's to refuse"
+        );
+    }
 
     #[test]
     fn a_small_window_seed_stops_at_the_compaction_threshold() {

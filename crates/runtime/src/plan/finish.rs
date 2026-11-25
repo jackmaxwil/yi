@@ -335,12 +335,17 @@ impl PlanEngine {
             return format!("plan: {label:?} ended, and another op moved it first: {refusal}");
         }
         let plan = self.store.read(&held.plan).ok();
-        match plan.as_ref().and_then(|plan| plan.todo(&held.label)) {
+        let todo = plan.as_ref().and_then(|plan| plan.todo(&held.label));
+        // An owner with no one to ask judges the product itself, so the line says where it is.
+        let product = todo
+            .and_then(|todo| todo.extra.get(SUBMITTED_KEY)?.as_str())
+            .map_or_else(String::new, |url| format!("; its product is {url}"));
+        match todo {
             Some(Todo {
                 state: TodoState::Blocked { note, .. },
                 ..
             }) => format!("plan: {label:?} waits on you: {note}"),
-            _ => format!("plan: not accepted {label:?}, still running: {refusal}"),
+            _ => format!("plan: not accepted {label:?}, still running: {refusal}{product}"),
         }
     }
 
@@ -465,6 +470,22 @@ impl SubagentHost {
                 .any(|view| holds(view, self.in_tool(&view.name)))
     }
 
+    /// Resolves once nothing holds this host's owner or `gone` says the owner left, read again
+    /// on a clock: a child the idle clock calls stuck stirs nothing, and neither does a retire.
+    pub(crate) async fn quiet(&self, gone: &(dyn Fn() -> bool + Sync)) {
+        let stirred = match self.children.lock() {
+            Ok(children) => Arc::clone(&children.stirred),
+            Err(_) => return,
+        };
+        crate::session::until(&stirred, || match !gone() && self.holds_owner() {
+            true => {
+                std::ops::ControlFlow::Continue(std::time::Instant::now().checked_add(QUIET_POLL))
+            }
+            false => std::ops::ControlFlow::Break(()),
+        })
+        .await;
+    }
+
     fn in_tool(&self, name: &str) -> bool {
         self.children.lock().is_ok_and(|children| {
             children.values().any(|record| {
@@ -486,12 +507,20 @@ impl SubagentHost {
         }
     }
 
+    fn briefed_of(&self, name: &str) -> Option<String> {
+        let children = self.children.lock().ok()?;
+        let key = Self::key_of(&children, name).ok()?;
+        children.get(&key)?.briefed()
+    }
+
     fn answer_of(&self, name: &str) -> Option<String> {
         let children = self.children.lock().ok()?;
         let key = Self::key_of(&children, name).ok()?;
         crate::subagent::answer_text(&children.get(&key)?.session.messages())
     }
 }
+
+const QUIET_POLL: std::time::Duration = std::time::Duration::from_secs(5);
 
 pub(crate) struct Settling(Arc<SubagentHost>);
 
@@ -555,11 +584,16 @@ pub fn install(host: &Arc<SubagentHost>, engine: &Arc<PlanEngine>, deliver: Deli
                 ),
                 None => (exit, error),
             };
+            // A root's ending stays one short line; a supervisor cuts its next row from the
+            // brief report, and this line is the only finish notice it gets.
+            let briefed = (host.options.depth > 0).then(|| host.briefed_of(&agent));
             let product = host.answer_of(&agent);
             host.hold_harvest(&agent, true);
             let line = engine.finish_child(&agent, exit, error, product);
             host.hold_harvest(&agent, false);
-            super::dispatch::say(&deliver, line.unwrap_or(unheld));
+            let briefed =
+                (briefed.flatten()).map_or_else(String::new, |lines| format!("\n{lines}"));
+            super::dispatch::say(&deliver, format!("{}{briefed}", line.unwrap_or(unheld)));
             host.settled(&agent);
             drop(settling);
         }));

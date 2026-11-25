@@ -58,6 +58,7 @@ impl super::SubagentHost {
             (super::Standing::Service(_), _) => "service",
             (_, Some(super::reader::Role::Reader)) => "reader",
             (_, Some(super::reader::Role::Worker)) => "worker",
+            (_, Some(super::reader::Role::Supervisor)) => "supervisor",
             _ => "root",
         };
         let task = super::record::preview(brief, name);

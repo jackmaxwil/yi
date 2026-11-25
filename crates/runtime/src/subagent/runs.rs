@@ -124,13 +124,37 @@ fn has_tool_blocks(messages: &[AgentMessage]) -> bool {
     })
 }
 
+/// Invariant: a supervisor's rows wake it as they end, so its run is over only once its own
+/// family holds nothing and no such wake is still running. Ended any other way, it closes them.
+async fn released(session: &AgentSession, family: Option<&Arc<SubagentHost>>) {
+    let gone = || session.is_retired() || exit_of(session).0 != ChildExit::Completed;
+    loop {
+        session.wait_idle().await;
+        let Some(family) = family else {
+            return;
+        };
+        if !gone() {
+            family.quiet(&|| session.is_retired()).await;
+        }
+        if gone() {
+            // Incident: a deleted supervisor's rows ran on and spent a lease already handed back.
+            drop(family.close());
+            return;
+        }
+        if session.status() == crate::session::Status::Idle {
+            return;
+        }
+    }
+}
+
 async fn complete(
     session: &AgentSession,
     mut ended: Option<(ChildExit, Option<String>)>,
     start: usize,
+    family: Option<Arc<SubagentHost>>,
 ) -> (ChildExit, Option<String>) {
     if ended.is_none() {
-        session.wait_idle().await;
+        released(session, family.as_ref()).await;
         ended = Some(exit_of(session));
     }
     let (exit, error) = ended.unwrap_or((ChildExit::Completed, None));
@@ -181,6 +205,12 @@ impl SubagentHost {
         let _first_wins = self.checker.set(checker);
     }
 
+    /// A supervisor child's own host; `None` for every other child.
+    fn family_of(&self, child_id: &str) -> Option<Arc<SubagentHost>> {
+        let children = self.children.lock().ok()?;
+        children.get(child_id)?.family.as_ref()?.upgrade()
+    }
+
     pub(super) async fn run_child(
         self: Arc<Self>,
         child_id: String,
@@ -218,7 +248,8 @@ impl SubagentHost {
         let ended = outcome
             .err()
             .map(|error| failed(FailClass::RefusedSpawn, error));
-        let (exit, error) = complete(&session, ended, start).await;
+        let family = self.family_of(&child_id);
+        let (exit, error) = complete(&session, ended, start, family).await;
         self.conclude(&child_id, &session_name, &session, exit, error);
     }
 
@@ -441,7 +472,7 @@ impl SubagentHost {
         let (host, key) = (Arc::clone(self), key.to_owned());
         let start = session.messages().len();
         tokio::spawn(async move {
-            let (exit, error) = complete(&session, None, start).await;
+            let (exit, error) = complete(&session, None, start, host.family_of(&key)).await;
             host.conclude(&key, &name, &session, exit, error);
         });
     }

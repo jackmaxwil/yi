@@ -27,7 +27,7 @@ pub(crate) fn child_factory(
             provider: Arc::clone(&provider),
             ..wiring.clone()
         };
-        if let Some(reader) = build.reader.clone() {
+        if let Some(reader) = build.reader.clone().filter(|_| !build.link.supervises) {
             let rules = crate::rules::discover_armed(&child_cwd, &wiring.home).rules;
             let rules = Some(Arc::new(crate::rules::RuleEngine::new(rules)));
             let kernel = |child: &AgentSession| Some(crate::wiring::worker_ipython(child, &below));
@@ -42,6 +42,9 @@ pub(crate) fn child_factory(
             );
             screen.hand_down(&child.screeners(), crate::classifier::journal(&child));
             return Ok(child);
+        }
+        if build.link.supervises {
+            return Ok(supervisor(build, below, provider, &screen));
         }
         let mut child = AgentSession::new(
             crate::session::SessionConfig {
@@ -71,6 +74,43 @@ pub(crate) fn child_factory(
         host.set_grant(child.wall(), build.tokens);
         Ok(child)
     })
+}
+
+/// A supervisor is a full session cut down to three tools, with one more level under it.
+fn supervisor(
+    build: ChildBuild<'_>,
+    below: RuntimeWiring,
+    provider: Arc<crate::provider::ProviderStream>,
+    screen: &crate::classifier::Screeners,
+) -> AgentSession {
+    use crate::subagent::reader::{SUPERVISED_DEPTH, SUPERVISOR};
+    let pointer = crate::skills::child_pointer(&build.link);
+    let mut child = AgentSession::new(
+        crate::session::SessionConfig {
+            system_prompt: format!("{}\n\n{pointer}", SUPERVISOR.as_str()),
+            model: build.model,
+            thinking_level: build.thinking,
+            tool_execution: below.tool_execution,
+        },
+        provider,
+    );
+    if let Some(reader) = &build.reader {
+        child.set_turn_cap(reader.turns);
+        child.set_request_shape(crate::session::RequestShape {
+            schema: reader.schema.clone(),
+            shared_through: reader.shared_through,
+        });
+    }
+    screen.hand_down(&child.screeners(), crate::classifier::journal(&child));
+    let max_depth = below.max_depth.max(SUPERVISED_DEPTH);
+    let host = attach_runtime(&mut child, RuntimeWiring { max_depth, ..below });
+    host.set_grant(child.wall(), build.tokens);
+    if let Some(parent) = build.link.host.upgrade()
+        && let Ok(mut under) = parent.supervised.lock()
+    {
+        under.insert(build.link.child_name.clone(), Arc::downgrade(&host));
+    }
+    child
 }
 
 /// Rules flow down only: a child's broker starts from a copy of its parent's (#600).

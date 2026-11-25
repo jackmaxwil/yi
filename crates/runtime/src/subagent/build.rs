@@ -242,6 +242,8 @@ impl SubagentHost {
             link: ParentLink {
                 child_name: name.to_owned(),
                 host: std::sync::Arc::downgrade(self),
+                supervises: (reader.as_ref())
+                    .is_some_and(|reader| reader.role == super::reader::Role::Supervisor),
             },
             wall,
             deadline: clock,

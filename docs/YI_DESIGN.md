@@ -914,6 +914,19 @@ A detached `AgentSession` admitted by `SubagentHost` under a lease, a wall and a
   four by default), `turns` 12 (at most 40). Its writes pass its wall, the broker and the user's
   gate rules as a root child's do, reminder rules reach it, and it compacts. It holds a worker
   slot, may take `isolation`, and refuses `fork` and `check`.
+- A supervisor (`role="supervisor"`, #2359) reads one area, plans it and delegates, and never
+  edits: `prompts/supervisor.md` and the skill pointer are its whole system prompt, and its tools
+  are `read`, `grep` and `plan`. It is a session wired as a root is, cut down to those three: its
+  plan is its own (`Actor::Owner` on its own host, in the family's one plan store), so the engine
+  starts, verifies and retries its rows as it does a root's, and a row's child sits one level
+  under it. Its host's depth cap is `rlm.maxDepth` or two, whichever is more, so the default of
+  one still seats a supervisor under a root; one that could spawn nothing is refused at admission,
+  as are `fork`, `isolation`, `check` and `tools`. Its run ends when its own family holds nothing
+  (a run that ends any other way, or a retired supervisor, closes that family):
+  each row's ending is the engine's line, which wakes it, names the product's address even where
+  no command judged the row, and carries the row's brief report (a root's line stays one short
+  line). It answers once with `{outcome, evidence, warnings, not_done}`, holds a worker slot, and
+  its children draw on its lease. A row that is not read-only still spawns a `root` child (#937).
 - A child's ending carries a brief report (#2357), so the parent that wrote the brief sees what it
   cost: the bytes of brief sent and of tool results pulled, the brief's own cut rows, the
   repository files the child's `read`, `grep` and shell calls read, which of them the parent's own
