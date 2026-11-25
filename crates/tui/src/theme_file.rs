@@ -121,7 +121,10 @@ pub fn startup(config: Option<&yi_types::config::ThemeConfig>) -> Theme {
     if let Some(warning) = loaded.warning {
         eprintln!("warning: {warning}");
     }
-    loaded.theme
+    Theme {
+        tool_colour: config.and_then(|config| config.tool_color) == Some(true),
+        ..loaded.theme
+    }
 }
 
 /// `None` when the file is absent; any other failure is the reason the palette stays.
@@ -236,6 +239,7 @@ impl App {
     pub fn set_theme(&mut self, mut theme: Theme) {
         theme.run = self.theme.run;
         theme.rows = self.theme.rows;
+        theme.tool_colour = self.theme.tool_colour;
         self.theme = theme;
         self.scheduler.request();
     }

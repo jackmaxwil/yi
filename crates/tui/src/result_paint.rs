@@ -43,6 +43,20 @@ impl Painter {
     }
 }
 
+pub(crate) fn toned(lines: Vec<Line<'static>>, theme: &Theme, tone: Style) -> Vec<Line<'static>> {
+    if theme.tool_colour {
+        return lines;
+    }
+    let words = |line: Line<'static>| -> String {
+        line.spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect()
+    };
+    let grey = |line| Line::from(Span::styled(words(line), tone));
+    lines.into_iter().map(grey).collect()
+}
+
 pub fn sniff(rows: &[String]) -> Option<Lang> {
     let first = rows
         .iter()
@@ -235,15 +249,16 @@ pub(crate) fn body(
         _ if anchored || streamed => highlight::lang_for(subject)
             .filter(|_| !subject.is_empty())
             .or_else(|| sniff(&bodies(preview))),
+        _ if theme.tool_colour => sniff(preview),
         _ => None,
     };
-    let mut painter = Painter::new(lang);
+    let mut painter = Painter::new(lang.filter(|_| theme.tool_colour));
     let mut next: Option<u64> = None;
     let mut out = Vec::new();
     let mut file: Option<&str> = None;
     let open = |path: &str, out: &mut Vec<Line<'static>>, painter: &mut Painter| {
         out.push(Line::from(text_spans(path, theme, dim)));
-        *painter = Painter::new(highlight::lang_for(path));
+        *painter = Painter::new(highlight::lang_for(path).filter(|_| theme.tool_colour));
     };
     for raw in preview {
         // Incident: grep marks a hit `:` and the lines around it `-`, so a gutter that drops
@@ -309,14 +324,14 @@ pub(crate) fn body(
         if anchored {
             continue;
         }
-        if streamed {
-            out.push(Line::from(painter.row(raw, theme, text)));
+        if searchy {
+            painter.restart();
+            out.push(Line::from(text_spans(raw, theme, dim)));
             continue;
         }
-        painter.restart();
-        out.push(Line::from(Span::styled(strip_escapes(raw), dim)));
+        out.push(Line::from(painter.row(raw, theme, text)));
     }
-    out
+    toned(out, theme, dim)
 }
 
 fn bodies(preview: &[String]) -> Vec<String> {

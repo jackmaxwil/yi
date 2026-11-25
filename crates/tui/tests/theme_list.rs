@@ -158,6 +158,7 @@ fn a_launch_paints_the_theme_config_names_for_its_ground() -> TestResult {
     let config = yi_types::config::ThemeConfig {
         dark: Some("mine".to_owned()),
         light: Some("theirs".to_owned()),
+        tool_color: None,
     };
     let mut painted = Vec::new();
     for ground in ["15;0", "0;15"] {
@@ -170,5 +171,11 @@ fn a_launch_paints_the_theme_config_names_for_its_ground() -> TestResult {
     }
     let (dark, light) = (Color::Rgb(1, 2, 3), Color::Rgb(4, 5, 6));
     assert_eq!(painted, [dark, light], "a dark then a light terminal");
+    assert!(!yi_tui::theme_file::startup(Some(&config)).tool_colour);
+    let coloured = yi_types::config::ThemeConfig {
+        tool_color: Some(true),
+        ..config
+    };
+    assert!(yi_tui::theme_file::startup(Some(&coloured)).tool_colour);
     Ok(())
 }

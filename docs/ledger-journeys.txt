@@ -783,3 +783,5 @@ desktop app | `desktop/tests/journeys/daily/fixtures/prompt.json` (T2: `just jou
 TUI | `rewrite_drive::enter_shows_the_rewrite_over_the_typed_words_and_a_second_enter_sends_both`
 model show tool | `acp_protocol::a_client_that_can_show_is_asked_and_the_model_reads_what_happened`
 model show tool | `drive::a_show_opens_the_file_beside_the_chat_and_is_answered`
+TUI | `result_paint::grey_cards_take_one_tone_whatever_a_row_holds` (T0)
+TUI | `result_paint::coloured_shell_rows_are_typed_by_content_and_keep_the_programs_colour` (T0)
