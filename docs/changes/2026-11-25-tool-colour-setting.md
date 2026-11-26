@@ -1,4 +1,6 @@
 ---
+version: 0.1138.0
+decisions: D626
 issue: Closes #2390
 decision: one setting, `theme.toolColor`, off unless set, decides every tool card at once: off, the command and the result of every tool call are one grey tone with no language colour, no colour the program printed and no path hue; on, all of them are coloured, shell output by what it holds (revises colouring every tool result, which becomes the setting's on side) | the owner: "actually i want a change: either full tool call color or grey. it should be configurable. default to grey" | reversible by starting `tool_color` true in `Theme::new`
 ledger~: TUI | every tool result is coloured: | every tool card is one grey tone, command and result, unless `theme.toolColor` is on, which colours every tool result:
