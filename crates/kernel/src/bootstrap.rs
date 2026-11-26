@@ -381,7 +381,7 @@ fn find_executable(name: &str) -> Option<PathBuf> {
     None
 }
 
-/// The first python3 on PATH from 3.11 to 3.14 that carries `venv` and `ensurepip`.
+/// The first supported python3 on PATH that carries `venv` and `ensurepip`.
 pub fn find_system_python() -> Option<PathBuf> {
     first_supported_python(
         SYSTEM_PYTHONS
@@ -421,10 +421,23 @@ pub fn find_toolchain(options: &BootstrapOptions) -> Result<Toolchain, String> {
     }
     let release = crate::uv_install::Release::pinned()?;
     options.progress(&format!(
-        "› no uv or python3 3.11 to 3.14; installing uv {} (one-time)…",
+        "› no uv or python3 {}; installing uv {} (one-time)…",
+        supported_system_python_range(),
         crate::uv_install::UV_VERSION
     ));
     crate::uv_install::install(&options.home, &release, crate::pinned::fetch).map(Toolchain::Uv)
+}
+
+pub fn supported_system_python_range() -> String {
+    let start = SYSTEM_PYTHON_RANGE.start;
+    let end = SYSTEM_PYTHON_RANGE.end;
+    format!(
+        "{}.{} to {}.{}",
+        start.0,
+        start.1,
+        end.0,
+        end.1.saturating_sub(1)
+    )
 }
 
 fn create_venv(toolchain: &Toolchain, venv_text: &str) -> Result<(), String> {
@@ -982,16 +995,22 @@ mod tests {
     }
 
     #[cfg(unix)]
+    fn write_executable(root: &Path, name: &str, script: &str) -> Result<PathBuf, String> {
+        let path = root.join(name);
+        std::fs::write(&path, script).map_err(|error| error.to_string())?;
+        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .map_err(|error| error.to_string())?;
+        Ok(path)
+    }
+
+    #[cfg(unix)]
     fn fake_uv(root: &Path) -> Result<(PathBuf, PathBuf), String> {
         let log = root.join("uv.log");
-        let uv = root.join("uv");
         let script = format!(
             "#!/bin/sh\necho \"$@\" >> '{}'\nif [ \"$1\" = venv ]; then mkdir -p \"$2/bin\" \"$2/lib/python3.13/site-packages\"; printf '#!/bin/sh\\nexit 0\\n' > \"$2/bin/python\"; chmod +x \"$2/bin/python\"; fi\n",
             log.display()
         );
-        std::fs::write(&uv, script).map_err(|error| error.to_string())?;
-        std::fs::set_permissions(&uv, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .map_err(|error| error.to_string())?;
+        let uv = write_executable(root, "uv", &script)?;
         Ok((uv, log))
     }
 
@@ -1000,11 +1019,8 @@ mod tests {
     fn a_python_newer_than_dill_supports_falls_through_to_the_next() -> Result<(), String> {
         let root = Scratch::new("yi-kernel-pythons").map_err(|error| error.to_string())?;
         let fake = |name: &str, version: &str| -> Result<PathBuf, String> {
-            let path = root.join(name);
             let script = format!("#!/bin/sh\n[ \"$1\" = -c ] && echo {version}\nexit 0\n");
-            std::fs::write(&path, script).map_err(|error| error.to_string())?;
-            std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-                .map_err(|error| error.to_string())?;
+            let path = write_executable(&root, name, &script)?;
             Ok(path)
         };
         let (old, new, top, low) = (
