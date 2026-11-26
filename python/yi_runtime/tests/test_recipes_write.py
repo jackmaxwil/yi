@@ -117,6 +117,9 @@ class World:
 
     async def run(self, brief: str, **kwargs) -> object:
         self.briefs.append(brief)
+        if any("://" not in entry for entry in kwargs.get("partition", ())) or kwargs.get("partition") == ["local://missing.rs"]:
+            raise RuntimeError(f"partition {kwargs['partition'][0]}: no such file")
+        self.read = getattr(self, "read", []) + [kwargs.get("partition")]
         name, copy = f"kid{len(self.briefs)}", str(kwargs["tree"])
         assert kwargs["role"] == "worker"
         self.trees[name], self.cut[name] = self.trees.pop(copy), self.cut.pop(copy)
@@ -195,6 +198,15 @@ class Writes(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([row["brief"] for row in left], ["second"])
         self.assertIn("its proof `pb` is red, not green: tests/b.rs:3: not B", left[0]["why"])
         self.assertEqual(len(world.briefs), 3)
+
+    async def test_a_writer_is_given_addresses_whatever_the_plan_wrote_and_runs_without_one_it_cannot_read(self) -> None:
+        world = self.world()
+        world.writers = {"first": sets("a.txt", "A"), "second": sets("b.txt", "B")}
+        world.checks = {"pa": holds("a.txt", "A"), "pb": holds("b.txt", "B")}
+        left = await atoms.write([{**change("first", "pa"), "read": ["a.txt", "local://b.txt"]}, {**change("second", "pb"), "read": ["local://missing.rs"]}], rlm.tree())
+        self.assertEqual((left, world.trees["self"]), ([], {"a.txt": "A", "b.txt": "B"}))
+        self.assertEqual(world.read, [["local://a.txt", "local://b.txt"], []], "a bare path becomes an address; an unreadable one is dropped, not fatal")
+        self.assertEqual(list(world.trees), ["self"], "the copy of the refused first try is not left behind")
 
     async def test_a_writer_that_fails_is_a_row_and_the_others_still_land(self) -> None:
         world = self.world()
@@ -538,6 +550,17 @@ class Writes(unittest.IsolatedAsyncioTestCase):
             patch = mock.patch.object(tasks, name, value)
             patch.start()
             self.addCleanup(patch.stop)
+
+    async def test_do_with_no_room_on_the_host_asks_instead_of_raising(self) -> None:
+        world = self.world()
+
+        async def route(task, area=(), tree=None):
+            raise rlm.NoRoom("the host has no room for another session: load average is high")
+
+        with mock.patch.object(tasks, "_route", route):
+            done = await do("anything")
+        self.assertIn("no room to start this now: the host has no room for another session", done.asked)
+        self.assertEqual((done.tree, world.ended), (None, []))
 
     async def test_do_that_ends_in_time_returns_the_outcome_and_wakes_no_one(self) -> None:
         world = self.world()

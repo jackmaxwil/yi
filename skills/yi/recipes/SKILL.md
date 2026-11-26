@@ -60,6 +60,7 @@ The three that write are built from the same steps: one tool-less planner answer
 
 ## When it goes wrong
 
+- `r.asked` says the host has no room to start this now. Load, memory, disk or the lanes were full; nothing ran. Call again when what is running has finished.
 - `r.running` is set. Nothing is wrong: the work outlived the cell. Do not call `do` again for the same task; wait to be woken, then read `yi.recipes.result(name)`.
 - `yi.recipes.result(name)` raises. The run failed after its cell returned, and this is its error; the wake said so. A kernel restart loses a run: call `do` again, and every tool-less step it already finished is answered from memory.
 

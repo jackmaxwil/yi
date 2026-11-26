@@ -129,8 +129,14 @@ async def locate(question: str, shards: Any, elsewhere: list | None = None) -> l
 async def apart(change: dict, base: rlm.Tree) -> Any:
     """One worker on one change, in its own copy of ``base``. The handle's ``tree`` holds what it wrote."""
     copy = await base.fork()
+    read = [entry if "://" in entry else addresses(base, [entry])[0] for entry in change.get("read", ()) if isinstance(entry, str) and entry]
     try:
-        handle = await rlm.run(change["brief"], role="worker", tree=copy, partition=list(change.get("read", ())))
+        try:
+            handle = await rlm.run(change["brief"], role="worker", tree=copy, partition=read)
+        except RuntimeError as refused:
+            if isinstance(refused, rlm.NoRoom) or "partition" not in str(refused):
+                raise
+            handle = await rlm.run(change["brief"], role="worker", tree=copy, partition=[])
     except BaseException:
         await copy.discard()
         raise

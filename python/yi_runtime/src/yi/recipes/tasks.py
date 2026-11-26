@@ -477,7 +477,10 @@ async def do(task: Any, area: Any = (), tree: rlm.Tree | None = None) -> Any:
         run.cancel()
         raise
     if done:
-        return run.result()
+        try:
+            return run.result()
+        except rlm.NoRoom as refused:
+            return outcome(None, [], [], asked=f"the host has no room to start this now: {refused}")
 
     def ended(finished: Any) -> None:
         said = "it was stopped" if finished.cancelled() else f"it failed: {finished.exception()!r}" if finished.exception() else finished.result().get("summary", "")
