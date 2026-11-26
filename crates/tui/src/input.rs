@@ -139,6 +139,7 @@ fn paste_into(bottom: &mut Bottom, text: &str) {
         Bottom::Question(view) => view.paste(text),
         Bottom::Agents(popup) => popup.paste(text),
         Bottom::Mcp(page) => page.paste(text),
+        Bottom::Quota(_) => {}
         Bottom::Model(popup) => popup.paste(text),
         Bottom::Theme(picker) => picker.list.paste(text),
     }
@@ -189,6 +190,7 @@ pub(crate) fn handle_bottom_key(
         Bottom::Question(view) => view.handle_key(key),
         Bottom::Agents(popup) => popup.handle_key(key),
         Bottom::Mcp(page) => page.handle_key(key),
+        Bottom::Quota(page) => BottomView::handle_key(page.as_mut(), key),
         Bottom::Model(popup) => popup.handle_key(key),
         Bottom::Theme(picker) => picker.list.handle_key(key),
     };
@@ -222,7 +224,7 @@ pub(crate) fn handle_bottom_key(
                 }
             }
             Bottom::Theme(picker) => app.close_theme_list(&picker),
-            Bottom::Question(_) => {}
+            Bottom::Question(_) | Bottom::Quota(_) => {}
         },
         PopupResult::Insert(text) => match bottom {
             Bottom::Approval(view, reply) => {
@@ -230,7 +232,7 @@ pub(crate) fn handle_bottom_key(
             }
             Bottom::Question(_) => send_message(app, cmd_tx, text, Vec::new()),
             Bottom::Theme(mut picker) => app.commit_theme(&mut picker, text.trim()),
-            Bottom::Agents(_) | Bottom::Mcp(_) | Bottom::Model(_) => {}
+            Bottom::Agents(_) | Bottom::Mcp(_) | Bottom::Model(_) | Bottom::Quota(_) => {}
         },
     }
 }
@@ -432,6 +434,7 @@ pub(crate) fn handle_slash(app: &mut App, line: &str) {
         "editor" => app.pending_editor = true,
         "agents" => app.open_agents(),
         "mcp" => app.open_mcp(),
+        "quota" => app.open_quota(args),
         "model" => app.open_model_picker(),
         "theme" => app.open_theme_list(),
         "advisor" | "plan" | "goal" | "permissions" | "compact" | "sessions" | "heartbeat"

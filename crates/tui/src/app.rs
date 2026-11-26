@@ -20,7 +20,7 @@ use crate::input::handle_terminal_event;
 use crate::keymap::{Keymap, default_keymap};
 use crate::motion::elapsed_ms;
 use crate::port::SessionPort;
-use crate::transcript::{arg_summary, result_preview, text_of, user_text};
+use crate::transcript::{arg_summary, card_head, result_preview, text_of, user_text};
 use crate::tree::TreeView;
 use crate::{orb, term};
 pub enum UiEvent {
@@ -36,6 +36,7 @@ pub(crate) enum Bottom {
     Question(crate::question::QuestionView),
     Agents(crate::agents::AgentsPopup),
     Mcp(Box<crate::mcp::McpPage>),
+    Quota(Box<crate::quota::QuotaPage>),
     Model(Box<crate::model::ModelPopup>),
     Theme(Box<crate::theme_file::Picker>),
 }
@@ -170,6 +171,7 @@ pub struct App {
     pub(crate) landing_at: Option<Instant>,
     pub(crate) context_used: u64,
     pub(crate) spent: crate::status::Money,
+    pub(crate) gauge: Arc<crate::quota::Gauge>,
     /// What the session read, for the status row's cache rate beside the cost it explains.
     pub(crate) session_tokens: crate::status::TokenTally,
     turn_started: Instant,
@@ -198,6 +200,7 @@ mod asks;
 mod bridge;
 mod children;
 mod command;
+mod footer;
 pub use children::TaskState;
 pub use command::Command;
 mod clock;
@@ -310,6 +313,7 @@ impl App {
             landing_at: None,
             context_used: 0,
             spent: crate::status::Money::default(),
+            gauge: Arc::default(),
             session_tokens: crate::status::TokenTally::default(),
             turn_started: Instant::now(),
             turn_tools: 0,
@@ -578,6 +582,7 @@ impl App {
             AgentEvent::AgentStart => self.start_turn(),
             AgentEvent::AgentEnd { .. } => {
                 self.running = false;
+                self.gauge.invalidate();
                 self.wait = None;
                 self.pen = None;
                 self.esc_armed_at = None;
@@ -680,7 +685,7 @@ impl App {
                     name: tool_name.clone(),
                     call_id: tool_call_id.clone(),
                     status: ToolStatus::Running,
-                    summary: ToolCell::summary_of(&tool_name, &arg_summary(&tool_name, &args)),
+                    summary: card_head(&tool_name, &args),
                     digest: None,
                     preview: Vec::new(),
                     elapsed_ms: 0,
@@ -721,7 +726,7 @@ impl App {
         } = &event
             && let Some(state) = self.tasks.get_mut(child_id)
         {
-            let summary = arg_summary(tool_name, args);
+            let summary = arg_summary(tool_name, args, false);
             state.cell.step(if summary.is_empty() {
                 tool_name.clone()
             } else {
@@ -799,56 +804,6 @@ impl App {
         self.last_tool = None;
         self.turn_tokens = crate::status::TokenTally::default();
         self.turn_spent = crate::status::Money::default();
-    }
-
-    /// One dim row closes a turn with what it cost, so the price of an answer is read
-    /// where the answer is, not only in the status bar.
-    fn commit_turn_footer(&mut self) {
-        let crate::status::TokenTally { input, output, .. } = self.turn_tokens;
-        if self.turn_tools == 0 && input == 0 && output == 0 {
-            return;
-        }
-        let tools = usize::try_from(self.turn_tools).unwrap_or(usize::MAX);
-        let kinds: Vec<String> = self
-            .turn_kinds
-            .iter()
-            .map(|(verb, count)| format!("{verb} {count}"))
-            .collect();
-        let head = if kinds.is_empty() {
-            crate::cell::count_label(tools, "tool")
-        } else {
-            kinds.join(" · ")
-        };
-        let elapsed = crate::cell::elapsed_label(elapsed_ms(self.turn_started, self.clock.now()));
-        let mut text = format!("{head} · {elapsed}");
-        // A time, not a share: `model 85%` read as a cache rate. A turn with no tools is all
-        // model time, so it says nothing more.
-        if self.turn_tools > 0 && self.model_ms > 0 {
-            let model = crate::cell::elapsed_label(self.model_ms);
-            text.push_str(&format!(" (model {model})"));
-        }
-        text.push_str(&format!(
-            " · {} in / {} out",
-            crate::status::fmt_tokens(input),
-            crate::status::fmt_tokens(output),
-        ));
-        if let Some(cache) = self.turn_tokens.cache_label(self.requests > 1) {
-            text.push_str(&format!(" · {cache}"));
-        }
-        if let Some(cost) = self.turn_spent.label() {
-            text.push_str(&format!(" · {cost}"));
-        }
-        let closed: Vec<_> = self
-            .claims
-            .iter()
-            .filter(|claim| !self.claims_before.contains(&claim.label))
-            .collect();
-        let observed = closed.iter().filter(|c| c.observed.is_some()).count();
-        if closed.len() > observed {
-            let claimed = closed.len() - observed;
-            text.push_str(&format!(" · done {observed} observed, {claimed} claimed"));
-        }
-        self.commit_cell(&Cell::Footer { text });
     }
 
     pub fn set_focus(&mut self, target: Option<String>) {

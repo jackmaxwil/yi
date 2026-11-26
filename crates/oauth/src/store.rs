@@ -27,6 +27,8 @@ pub struct Credential {
     pub expires: Option<SystemTime>,
     pub account: Option<String>,
     pub org: Option<String>,
+    /// The provider's own container id: Antigravity's Cloud Code project, absent elsewhere.
+    pub project: Option<String>,
     /// Fields a newer Yi wrote that this one does not know; rewritten untouched.
     pub extra: Map<String, Value>,
 }
@@ -130,6 +132,7 @@ impl Store {
             expires_ms: credential.expires.map(millis).unwrap_or(0),
             account: credential.account.clone(),
             org: credential.org.clone(),
+            project: credential.project.clone(),
             extra: credential.extra.clone(),
         };
         // Atomic + 0600 like the profile generator: the token never sits on disk
@@ -162,6 +165,7 @@ impl Store {
             expires: at(file.expires_ms),
             account: file.account,
             org: file.org,
+            project: file.project,
             extra: file.extra,
         })
     }
@@ -262,6 +266,7 @@ mod tests {
             expires: Some(SystemTime::UNIX_EPOCH + Duration::from_millis(1)),
             account: None,
             org: None,
+            project: None,
             extra: Default::default(),
         }
     }

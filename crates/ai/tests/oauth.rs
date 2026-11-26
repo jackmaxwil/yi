@@ -57,6 +57,7 @@ fn save_oauth_credential(
             expires,
             account: None,
             org: None,
+            project: None,
             extra: Default::default(),
         },
     )?;

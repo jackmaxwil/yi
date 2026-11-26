@@ -30,6 +30,8 @@ pub struct Resolved {
     pub secret: Secret,
     pub kind: AuthKind,
     pub org: Option<String>,
+    /// The provider's own container id: Antigravity's Cloud Code project, absent elsewhere.
+    pub project: Option<String>,
     /// When the credential expires, so a long-lived session can re-resolve instead of
     /// streaming a dead token (None = never).
     pub expires: Option<std::time::SystemTime>,
@@ -178,6 +180,7 @@ fn resolve_at(
             secret,
             kind: AuthKind::ApiKey,
             org: None,
+            project: None,
             expires: None,
             headers: Vec::new(),
         });
@@ -185,6 +188,7 @@ fn resolve_at(
     let (credential, headers) = stored(root, provider, proxy)?;
     Some(Resolved {
         secret: Secret::new(credential.access),
+        project: credential.project,
         kind: match credential.kind {
             Kind::Oauth => AuthKind::Oauth,
             Kind::Key => AuthKind::ApiKey,

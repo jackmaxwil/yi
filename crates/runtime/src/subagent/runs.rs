@@ -392,14 +392,14 @@ impl SubagentHost {
             let Some(store) = (self.options.store)() else {
                 return;
             };
-            let messages: Vec<AgentMessage> = yi_session::lock_session(&store)
+            let collected: Vec<AgentMessage> = yi_session::lock_session(&store)
                 .entries()
                 .filter_map(|entry| match entry {
                     yi_types::entry::Entry::Message { message, .. } => Some(message.clone()),
                     _ => None,
                 })
                 .collect();
-            for message in &messages {
+            for message in &collected {
                 see(message);
             }
         };

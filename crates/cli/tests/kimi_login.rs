@@ -168,14 +168,10 @@ fn a_device_login_refreshes_the_list_and_a_kimi_turn_streams_through_it() -> Tes
 
     let usage = account.yi(&["catalog", "usage", "kimi"])?;
     assert_eq!(usage.status.code(), Some(0), "{}", text(&usage));
-    let windows: Value = serde_json::from_slice(&usage.stdout)?;
-    assert_eq!(
-        windows,
-        json!({
-            "5h": {"used": 0.0, "reset": "2026-10-24T19:28:25Z"},
-            "7d": {"used": 0.0, "reset": "2026-10-30T06:28:25Z"},
-        })
-    );
+    let rows = text(&usage);
+    assert!(rows.contains("5-hour") && rows.contains("7-day"), "{rows}");
+    assert_eq!(rows.matches("0% used").count(), 2, "{rows}");
+    assert_eq!(rows.matches("resets ").count(), 2, "{rows}");
 
     let ask = account.yi(&[
         "ask",

@@ -1,9 +1,10 @@
 //! Provider login. An OAuth provider is a file at `~/.yi/oauth/<provider>.json`,
-//! except `cursor`, `openai-codex` and `claude`, whose endpoints are compiled in.
+//! except `cursor`, `openai-codex`, `claude` and `antigravity`, whose endpoints are compiled in.
 
 #![forbid(unsafe_code)]
 #![deny(clippy::string_slice)]
 
+pub mod antigravity;
 pub mod claude;
 pub mod cli;
 pub mod cursor;

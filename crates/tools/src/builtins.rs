@@ -1048,6 +1048,10 @@ mod tests {
         assert_eq!(super::command_segments("", true), [""]);
         let escaped = super::command_segments("echo don\\'t; find / -name x", false);
         assert_eq!(escaped, ["echo don\\'t", " find / -name x"]);
+        assert_eq!(
+            super::command_segments(r"echo \'; find / -name x", false),
+            [r"echo \'", " find / -name x"]
+        );
     }
 
     #[test]
@@ -1069,6 +1073,8 @@ mod tests {
             "ls -R /",
             "ls -lR ~/",
             "cd x && find / -name y",
+            "echo \\'; find / -name x",
+            "echo \\\"; find / -name x",
         ];
         for command in refused {
             assert!(

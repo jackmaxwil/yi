@@ -3,7 +3,7 @@
 use crate::{AgentSession, PermissionMode};
 
 /// The verbs a host advertises; `/pr` and `/base` still answer, as pointers to `/land`.
-pub const SESSION_VERBS: [&str; 12] = [
+pub const SESSION_VERBS: [&str; 13] = [
     "advisor",
     "plan",
     "goal",
@@ -16,6 +16,7 @@ pub const SESSION_VERBS: [&str; 12] = [
     "todo",
     "learn",
     "queue",
+    "quota",
 ];
 
 pub fn split(line: &str) -> (&str, &str) {
@@ -68,6 +69,7 @@ pub fn sessions_listing(listed: &[yi_types::wire::SessionMetadata]) -> String {
 
 pub fn run(session: &AgentSession, command: &str, args: &str) -> Option<String> {
     Some(match command {
+        "quota" => crate::quota_view::verb(session, args),
         "advisor" => advisor(session, args),
         "plan" => plan(session),
         "goal" => goal(session),
