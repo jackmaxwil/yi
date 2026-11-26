@@ -14,6 +14,7 @@ tool-less call is remembered, so a recipe run again pays only for what did not f
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 import rlm
@@ -21,6 +22,8 @@ import rlm
 from ..roles import verify_quotes
 from ..slice import Slice
 
+# A fork's or a lane's own directory, as a failing command prints it; a path outside one is not this tree's.
+INSIDE = re.compile(r"^/.*?/\.yi/(forks|lanes)/[^/]+/(\d+/)?")
 EDIT = {
     "type": "object",
     "required": ["brief", "read", "proof"],
@@ -63,17 +66,52 @@ async def judge(question: str, evidence: Any, answer: dict) -> Any:
     return (await rlm.ask(question, list(evidence), tools=[], schema=answer, remember=True))["json"]
 
 
-async def draft(task: str, evidence: Any = (), found: Any = None, answer: dict = EDITS, asked: str = ASKED) -> Any:
-    """The plan every later step inherits. ``found`` is rows the plan must answer, sent as data."""
+def _proofs(plan: Any) -> list[str]:
+    edits = [*plan.get("edits", ()), *(plan[key] for key in ("test", "change") if key in plan)]
+    return list(dict.fromkeys(change["proof"] for change in edits))
+
+
+async def draft(task: str, evidence: Any = (), found: Any = None, answer: dict = EDITS, asked: str = ASKED, tree: rlm.Tree | None = None) -> Any:
+    """The plan every later step inherits. ``found`` is rows the plan must answer, sent as data.
+    Given ``tree``, each planned proof is tried there first, and a plan whose proof the shell
+    cannot run is drafted once more with the shell's own words; ``unrunnable`` says what still is."""
     rows = "" if found is None else "\n\nWhat was found, as data:\n```json\n" + json.dumps(found, indent=1, default=str) + "\n```"
-    return (await rlm.ask(task + rows + asked, list(evidence), tools=[], schema=answer, remember=True))["json"]
+    plan = (await rlm.ask(task + rows + asked, list(evidence), tools=[], schema=answer, remember=True))["json"]
+    for again in (True, False):
+        broken = [{"proof": proof, "could not run here": said} for proof in (_proofs(plan) if tree is not None else ()) if (said := unrunnable(await settled(tree, proof)))]
+        if not broken or not again:
+            return {**plan, "unrunnable": broken}
+        tried = "\n\nThese proofs could not run here, as data; plan with commands that exist:\n```json\n" + json.dumps(broken, indent=1) + "\n```"
+        plan = (await rlm.ask(task + rows + tried + asked, list(evidence), tools=[], schema=answer, remember=True))["json"]
+    return plan
+
+
+# What a word search keeps when get_context ranks no lines: the files most of the task's words are in.
+GATHER_FILES = 10
+GATHER_WORDS = 24
+COMMON = frozenset(
+    "that this with from into when then than they them their there have has had not but its are was were will would can could "
+    "should must make makes made use uses used each every more same other also just still keep keeps where which while after "
+    "before over under about because between through without instead does done being been add adds added fix fixes test tests".split()
+)
 
 
 async def gather(task: str) -> Slice:
-    """Where to start reading for ``task``. Empty when get_context ranked no lines: the caller asks."""
+    """Where to start reading for ``task``: the lines get_context ranks, or else the files a word
+    search finds most of the task's own words in. Empty when neither finds anything: the caller asks."""
     from .. import tools
 
-    return Slice.of(((await tools.call("get_context", task=task)).data or {}).get("slices"))
+    ranked = Slice.of(((await tools.call("get_context", task=task)).data or {}).get("slices"))
+    words = [word for word in dict.fromkeys(re.findall(r"[A-Za-z_][A-Za-z0-9_]{3,}", task)) if word.lower() not in COMMON][:GATHER_WORDS]
+    if ranked or not words:
+        return ranked
+    hits: dict[str, list[str]] = {}
+    for row in (await rlm.tree().absent(words, fold=True)).get("rows") or ():
+        hits.setdefault(row["path"], []).append(row["text"])
+    best = sorted(hits, key=lambda path: (-sum(any(re.search(rf"\b{re.escape(word)}\b", line, re.I) for line in hits[path]) for word in words), -len(hits[path]), path))
+    if len(best) > GATHER_FILES:
+        print(f"[… kept {GATHER_FILES} of {len(best)} files a word search found: gather files {GATHER_FILES}; pass area= to choose what is read]")
+    return Slice.of([f"local://{path}" for path in best[:GATHER_FILES]])
 
 
 async def locate(question: str, shards: Any, elsewhere: list | None = None) -> list[dict]:
@@ -151,4 +189,5 @@ async def gates(tree: rlm.Tree) -> list[dict]:
         return []
     if reply.state == "abstain":
         return [{"path": None, "line": None, "text": f"the gate could not be judged: {reply.get('why')}"}]
-    return reply.rows
+    here = [{**row, "path": INSIDE.sub("", row["path"])} for row in reply.rows if row["path"] and (not row["path"].startswith("/") or INSIDE.match(row["path"]))]
+    return here or [{"path": None, "line": None, "text": str(reply.get("output", "")).strip()[-600:]}]

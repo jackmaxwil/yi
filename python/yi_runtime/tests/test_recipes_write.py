@@ -376,7 +376,7 @@ class Writes(unittest.IsolatedAsyncioTestCase):
         self.reading(world)
         world.plans = [{"answer": "it is 5", "quotes": [{"url": "local://a.rs#L1-2", "line": 1, "text": "retry(5)"}]}]
         found = await investigate("what is the retry budget?", area=["local://a.rs#L1-2"])
-        self.assertEqual((found.answer, found.quotes, len(world.asked)), (None, [], 1))
+        self.assertEqual((found.answer, found.quotes, found.claims, found.left, len(world.asked)), (None, [], [], [], 1))
         self.assertIn("no line that was read answers it", found.summary)
 
     async def test_investigate_with_nothing_to_read_asks_for_it(self) -> None:
@@ -404,14 +404,35 @@ class Writes(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("old_name", "".join(world.trees[done.tree.name].values()))
         self.assertIn("old_name", world.trees["self"]["f0.rs"], "nothing is merged")
 
-    async def test_sweep_stops_for_judgment_when_the_gate_is_red_on_the_first_site_alone(self) -> None:
+    async def test_sweep_stops_before_any_other_site_when_the_first_will_not_change(self) -> None:
         world = self.world()
         self.swept(world)
-        world.checks = {None: lambda files: ("red", "f9.rs:3: old_name is still imported here")}
+        world.writers["Do it in `f0.rs` only"] = lambda files: None
         done = await sweep("Rename old_name to new_name", old_form="old_name")
-        self.assertEqual(len(world.briefs), 1, "no other site is touched")
-        self.assertIn("only the first site changed", done.asked)
-        self.assertEqual([row["path"] for row in done.left], ["f9.rs"])
+        self.assertTrue(all("`f0.rs`" in brief for brief in world.briefs), "no other site is touched")
+        self.assertIn("the first site did not land", done.asked)
+        self.assertIn("is red, not green", done.left[0]["why"])
+
+    async def test_gate_rows_are_named_inside_the_tree_and_a_foreign_path_is_not_a_row(self) -> None:
+        world = self.world()
+        fork = "/Users/x/.yi/forks/fork-1a2b/"
+        world.checks = {None: lambda files: ("red", f"/opt/lib/python3/unittest/loader.py:433: boom\n{fork}shop/cart.py:2: ImportError\ntests/t.py:9: failed\n")}
+        self.assertEqual([(row["path"], row["line"]) for row in await atoms.gates(rlm.tree())], [("shop/cart.py", 2), ("tests/t.py", 9)])
+        world.checks = {None: lambda files: ("red", "/opt/lib/python3/unittest/loader.py:433: boom\n")}
+        rows = await atoms.gates(rlm.tree())
+        self.assertEqual((len(rows), rows[0]["path"]), (1, None), "a red gate is never zero rows")
+        self.assertIn("loader.py:433: boom", rows[0]["text"])
+
+    async def test_a_plan_whose_proof_cannot_run_is_drafted_again_with_the_shells_words(self) -> None:
+        world = self.world()
+        world.plans = [{"edits": [change("a", "py9 x")]}, {"edits": [change("a", "true")]}, {"edits": [change("a", "py9 x")]}, {"edits": [change("a", "py9 x")]}]
+        world.checks = {"py9 x": lambda files: ("red", "/bin/sh: py9: command not found", 127), "true": lambda files: "green"}
+        plan = await atoms.draft("do a", tree=rlm.tree())
+        self.assertEqual((plan["edits"][0]["proof"], plan["unrunnable"]), ("true", []))
+        self.assertIn("py9: command not found", world.asked[1][0])
+        still = await atoms.draft("do b", tree=rlm.tree())
+        self.assertEqual(still["unrunnable"], [{"proof": "py9 x", "could not run here": "/bin/sh: py9: command not found"}])
+        self.assertEqual(len(world.asked), 4, "one more draft, never a loop")
 
     async def test_sweep_with_nothing_to_sweep_and_a_site_that_will_not_change_say_so(self) -> None:
         world = self.world()
@@ -544,6 +565,24 @@ class Writes(unittest.IsolatedAsyncioTestCase):
         self.assertIn("it failed: RuntimeError(\"the gate's lane was lost\")", world.ended[0]["summary"])
         with self.assertRaisesRegex(RuntimeError, "lane was lost"):
             await result(handed.running)
+
+    async def test_gather_falls_back_to_the_files_most_of_the_tasks_words_are_in(self) -> None:
+        world = self.world(**{"z.py": "def rotate_log(size):\n    pass", "b.py": "limit = size", "c.py": "nothing that matters", "notes.md": "the size"})
+        found = await atoms.gather("rotate_log drops the last line when size is 0, and that must be fixed")
+        self.assertEqual(list(found), ["local://z.py", "local://b.py", "local://notes.md"], "two of the task's words outrank one; ties go by hits, then path")
+        world.ranked = [{"url": "local://c.py#L1-1"}]
+        self.assertEqual(list(await atoms.gather("rotate_log and size")), ["local://c.py#L1-1"], "what get_context ranked is used as it is")
+        world.ranked = []
+        self.assertEqual(list(await atoms.gather("fix that test")), [], "a task with no word of its own searches for nothing")
+
+    async def test_gather_names_its_cap_at_the_file_past_it(self) -> None:
+        for files in (atoms.GATHER_FILES, atoms.GATHER_FILES + 1):
+            world = self.world(**{f"f{n:02}.py": "widget" for n in range(files)})
+            said = io.StringIO()
+            with contextlib.redirect_stdout(said):
+                found = await atoms.gather("where is the widget made")
+            self.assertEqual(len(found), atoms.GATHER_FILES)
+            self.assertEqual(f"kept {atoms.GATHER_FILES} of {files} files a word search found: gather files {atoms.GATHER_FILES}" in said.getvalue(), files > atoms.GATHER_FILES)
 
 
 if __name__ == "__main__":

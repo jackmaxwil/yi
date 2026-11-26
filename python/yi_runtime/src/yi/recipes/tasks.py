@@ -25,7 +25,7 @@ from typing import Any
 import rlm
 
 from ..slice import Slice
-from .atoms import EACH_EDIT, EDIT, addresses, draft, edit, gates, gather, judge, locate, settled, unrunnable, write
+from .atoms import EACH_EDIT, EDIT, addresses, draft, edit, gates, gather, judge, locate, settled, write
 from .review_pod import BRIEFS
 
 # ponytail: a path rule, so a test written inside a source file is found by the line rule below
@@ -201,6 +201,7 @@ LOOK = (
 )
 FOUND = {"type": "object", "required": ["answer", "quotes"], "properties": {"answer": {"type": "string"}, "quotes": {"type": "array"}}}
 CONCLUDE = "\n\nAnswer from the quoted lines below and nothing else. `quotes` lists the ones your answer rests on, copied whole. Say what they do not settle."
+NO_PROOF = "the planned proof cannot run here ({}): say in the task which command runs one test"
 
 
 def outcome(tree: rlm.Tree | None, claims: list, left: list, **more: Any) -> Any:
@@ -223,7 +224,7 @@ async def unblock(tree: rlm.Tree) -> list[dict]:
     for _ in rlm.rounds():
         if not red or all(row["path"] is None for row in red):
             break
-        plan = await draft(REPAIR, addresses(tree, [row["path"] for row in red]), found=red)
+        plan = await draft(REPAIR, addresses(tree, [row["path"] for row in red]), found=red, tree=tree)
         await write(plan["edits"], tree)
         after = await gates(tree)
         stalled, red = len(after) >= len(red), after
@@ -247,14 +248,11 @@ async def fix(task: str, area: Any = ()) -> Any:
     area = Slice.of(area) or await gather(task)
     if not area:
         return outcome(None, [], [], asked=NO_AREA)
-    plan = await draft(task, area, answer=FIX, asked=FIX_ASKED)
     fork = await rlm.tree().fork()
-    if broken := unrunnable(await settled(fork, plan["test"]["proof"])):
-        tried = {"proof": plan["test"]["proof"], "could not run here": broken}
-        plan = await draft(task, area, found=tried, answer=FIX, asked=FIX_ASKED)
-        if broken := unrunnable(await settled(fork, plan["test"]["proof"])):
-            await fork.discard()
-            return outcome(None, [], [], asked=f"the planned proof `{plan['test']['proof']}` cannot run here ({broken}): say in the task which command runs one test")
+    plan = await draft(task, area, answer=FIX, asked=FIX_ASKED, tree=fork)
+    if plan["unrunnable"]:
+        await fork.discard()
+        return outcome(None, [], [], asked=NO_PROOF.format(plan["unrunnable"]))
     for change, want in ((plan["test"], "red"), (plan["change"], "green")):
         if why := await edit(change, fork, want):
             return outcome(fork, [], [{"brief": change["brief"], "why": why}])
@@ -284,7 +282,7 @@ async def answer_review(findings: list, tree: rlm.Tree) -> Any:
     ]
     real = [{"finding": row["finding"], **findings[row["finding"]]} for row in replies if row["real"]]
     if real:
-        plan = await draft("Fix what these review findings say is wrong.", addresses(tree, [finding.get("path") for finding in real]), found=real, answer=ANSWERS, asked=ANSWER_ASKED)
+        plan = await draft("Fix what these review findings say is wrong.", addresses(tree, [finding.get("path") for finding in real]), found=real, answer=ANSWERS, asked=ANSWER_ASKED, tree=tree)
         failed = {row["brief"]: row["why"] for row in await write(plan["edits"], tree)}
         answered = {number: change for change in plan["edits"] for number in change.get("findings", ())}
         for row in replies:
@@ -317,10 +315,10 @@ async def investigate(question: str, area: Any = ()) -> Any:
         quotes.extend(await locate(question + LOOK, [list(shard) for shard in await fresh.shards()], pointed))
         seen, area = seen | fresh, area | Slice.of([f"local://{path}" for path in pointed])
     if not quotes:
-        return rlm.Reply({"answer": None, "quotes": [], "read": list(seen), "summary": "no line that was read answers it"}, "investigate()", "r.answer")
+        return outcome(None, [], [], answer=None, quotes=[], read=list(seen), summary="no line that was read answers it")
     rows = [{key: quote[key] for key in ("url", "line", "text")} for quote in quotes]
     said = await judge(question + CONCLUDE + "\n```json\n" + json.dumps(rows, indent=1) + "\n```", (), FOUND)
-    return rlm.Reply({"answer": said["answer"], "quotes": rows, "read": list(seen), "summary": f"{len(rows)} quoted lines from {len(seen)} addresses"}, "investigate()", "r.answer")
+    return outcome(None, [], [], answer=said["answer"], quotes=rows, read=list(seen), summary=f"{len(rows)} quoted lines from {len(seen)} addresses: read r.answer")
 
 
 QUESTION = re.compile(r"^\s*(why|where|whether|how|what|which|who|when|does|do|is|are|can|could|should)\b|\?\s*$", re.I)
@@ -383,9 +381,9 @@ async def sweep(task: str, old_form: str) -> Any:
         r = await yi.recipes.sweep("Rename retry_budget to retry_limit", old_form="retry_budget")
         r.claims, r.left          # the claim is that no tracked line holds old_form any more
 
-    ``old_form`` is a name, matched as a whole word. One writer does the first file and the gate
-    runs on it; a red gate there stops the sweep with ``asked`` and the rows, before the other
-    files are touched. The rest are written a copy each, each shown the first file's patch.
+    ``old_form`` is a name, matched as a whole word. One writer does the first file, and a first
+    file that will not change stops the sweep with ``asked`` before any other is touched. The
+    rest are written a copy each, each shown the first file's patch; then the gate runs.
     """
     sites = Slice.of((await rlm.tree().absent([old_form])).get("rows")).by_file()
     if not sites:
@@ -400,8 +398,6 @@ async def sweep(task: str, old_form: str) -> Any:
     first = at(sites[0])
     if why := await edit(first, fork):
         return outcome(fork, [], [{"brief": first["brief"], "why": why}], asked="the first site did not land, so no other was tried: read why, sharpen the task, call again")
-    if red := await gates(fork):
-        return outcome(fork, [], red, asked="the gate is red with only the first site changed, so no other was tried: read the rows, then say how the change should differ")
     shown = (await fork.diff(path=_path(sites[0]))).patch
     left = await write([at(site, f"\n\nThe same change, already made in another file:\n```diff\n{shown}\n```") for site in sites[1:]], fork)
     still = await fork.absent([old_form])
@@ -422,8 +418,8 @@ async def remove(task: str, names: list[str]) -> Any:
     uses = (await rlm.tree().absent(names)).get("rows") or []
     if not uses:
         return outcome(None, [], [], asked=f"no tracked line names {', '.join(names)}, so there is nothing to remove")
-    plan = await draft(task, addresses(rlm.tree(), [row["path"] for row in uses]), found=uses, asked=REMOVE_ASKED)
     fork = await rlm.tree().fork()
+    plan = await draft(task, addresses(rlm.tree(), [row["path"] for row in uses]), found=uses, asked=REMOVE_ASKED, tree=fork)
     left = await write(plan["edits"], fork)
     still = await fork.absent(names)
     claims = [{"claim": f"no tracked line names {', '.join(names)}", "proof": "t.absent"}] if still.state == "green" else []
@@ -447,10 +443,11 @@ async def feature(task: str, area: Any = ()) -> Any:
         area = Slice.of(await locate(task + WHICH, [list(shard) for shard in await area.shards()]))
         if not area:
             return outcome(None, [], [], asked="no reader could quote a line this task touches: the area is the wrong place, so pass a better one")
-    plan = await draft(task, area)
-    if not plan["edits"]:
-        return outcome(None, [], [], asked="the plan holds no edit: the task names nothing to change in what was read")
     fork = await rlm.tree().fork()
+    plan = await draft(task, area, tree=fork)
+    if not plan["edits"]:
+        await fork.discard()
+        return outcome(None, [], [], asked="the plan holds no edit: the task names nothing to change in what was read")
     left = await write(plan["edits"], fork)
     claims = await _proven(fork, plan["edits"], left)
     return outcome(fork, claims, [*left, *await unblock(fork)], findings=await review(fork))

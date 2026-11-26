@@ -1701,12 +1701,13 @@ class Tree:
         return Reply(reply, "t.both()", "b.proven")
 
     @_handed_out
-    async def absent(self, names: list[str], skip: list[str] | tuple[str, ...] = ()) -> Reply:
+    async def absent(self, names: list[str], skip: list[str] | tuple[str, ...] = (), fold: bool = False) -> Reply:
         """Green when no tracked line of this tree holds any of ``names`` as a whole word; red
-        with ``rows``, each place one is still named. ``skip`` is paths left out."""
+        with ``rows``, each place one is still named. ``skip`` is paths left out; ``fold``
+        ignores case, for a search and never for a proof."""
         words = " ".join(f"-e {shlex.quote(name)}" for name in names)
         outside = " ".join(shlex.quote(f":!{path}") for path in skip)
-        return await self._settled(f"git grep -nIFw {words} -- . {outside}; found=$?; [ $found -eq 1 ]")
+        return await self._settled(f"git grep -nIFw{'i' if fold else ''} {words} -- . {outside}; found=$?; [ $found -eq 1 ]")
 
     @_handed_out
     async def merge(self, *others: Any) -> Reply:
@@ -1731,9 +1732,9 @@ class Tree:
 
 
 @_public
-def tree(name: str = "self") -> Tree:
-    """A tree by name, ``self`` being this session's own. See ``Tree``."""
-    return Tree(name)
+def tree(name: "str | Tree" = "self") -> Tree:
+    """A tree by name, ``self`` being this session's own. A ``Tree`` is handed back as it is. See ``Tree``."""
+    return name if isinstance(name, Tree) else Tree(name)
 
 
 @_public

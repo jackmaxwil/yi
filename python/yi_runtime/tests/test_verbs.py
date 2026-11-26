@@ -181,6 +181,13 @@ class Trees(unittest.IsolatedAsyncioTestCase):
         found = await rlm.tree("f").absent(["old_name", "it's"], skip=["docs/changes"])
         self.assertEqual(found.rows, [{"path": "src/a.rs", "line": 4, "text": "src/a.rs:4:let old_name = 1;"}])
         self.assertEqual(self.sent[0][1]["cmd"], """git grep -nIFw -e old_name -e 'it'"'"'s' -- . ':!docs/changes'; found=$?; [ $found -eq 1 ]""")
+        await rlm.tree("f").absent(["Name"], fold=True)
+        self.assertEqual(self.sent[1][1]["cmd"], "git grep -nIFwi -e Name -- . ; found=$?; [ $found -eq 1 ]")
+
+    def test_a_tree_given_where_a_name_is_wanted_is_that_tree(self) -> None:
+        held = rlm.tree("fix")
+        self.assertIs(rlm.tree(held), held)
+        self.assertEqual(str(rlm.tree(held)), "fix")
 
 
 if __name__ == "__main__":

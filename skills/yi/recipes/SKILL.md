@@ -51,8 +51,8 @@ The three that write are built from the same steps: one tool-less planner answer
 - `unblock` needs the project's gate, `check.gate` in the config. It repairs until the gate is green or a round leaves as many rows as it found.
 - `answer_review` judges every finding real or settled before it edits anything. A finding is a string or `{path, line, text}`; the reply to a settled one is the reason, ready to post.
 - `investigate` changes nothing. Readers get one shard each and no tools, a quote survives only when the host finds it on its line, and the answer is drawn from the surviving quotes alone. Reach for it before `fix` when you cannot yet point at the defect, and pass what it read on: `area=r.read`.
-- `area` is where reading starts: addresses, rows from a grep or a red check, or a `yi.slice.Slice`. Leave it out and the recipe takes what `get_context` ranks for the task.
-- `sweep` does one file, runs the gate on it, and only then the rest, each writer shown the first file's patch. `old_form` is a name, matched as a whole word.
+- `area` is where reading starts: addresses, rows from a grep or a red check, or a `yi.slice.Slice`. Leave it out and the recipe takes what `get_context` ranks for the task, or else the ten files a word search finds most of the task's own words in. Name the function or the file in the task and that search finds it.
+- `sweep` does one file first and only then the rest, each writer shown the first file's patch; the gate runs once at the end, since a rename is red until every site has moved. `old_form` is a name, matched as a whole word.
 - `remove` finds every place that names what goes, plans users first and the deletion last, and searches again at the end.
 - `feature` narrows an area too big for one brief with readers, plans once, writes a copy an edit, gates, and returns a reviewer's `findings`, each on a quoted line. It acts on none of them: pass the ones you agree with to `answer_review` with `r.tree`.
 - A claim that reads `green; not seen red without the change` means the change added no test file, so nothing showed its proof failing before. `r.tree.both(cmd, [test paths])` is how you check one yourself.
@@ -64,11 +64,11 @@ The three that write are built from the same steps: one tool-less planner answer
 - `yi.recipes.result(name)` raises. The run failed after its cell returned, and this is its error; the wake said so. A kernel restart loses a run: call `do` again, and every tool-less step it already finished is answered from memory.
 
 - `r.asked` is set and nothing ran. No `area` was given and `get_context` ranked no lines for the task: pass the addresses to start from, such as what a grep found.
-- `r.asked` says the gate is red with only the first site changed. `sweep` stopped before touching the others, and `r.left` holds the rows. The change is wrong for some site the gate knows about: read the rows, then call again with a task that says how it should differ.
+- `r.asked` says the first site did not land. `sweep` stopped before touching the others: read `r.left[0]["why"]`, then call again with a task that says how the change should differ.
 - `r.left` after a sweep or a removal holds rows with a `path` and a `line`. Those lines still hold the old form or the name. Edit them yourself in `r.tree`, or call again on what is left.
 - `r.asked` says the plan holds no edit, or that no reader could quote a line. Nothing was written. The area is the wrong place: pass a better one.
 - `r.answer` is `None` and `r.summary` says no line that was read answers it. The area was the wrong place, or the readers quoted nothing that is on its line. Widen `area` and ask again; `r.read` says what was covered.
-- `r.asked` says the planned proof cannot run here, or a `why` says a proof could not run. The shell did not find the command the planner chose (`python` where only `python3` exists). Say in the task which command runs one test.
+- `r.asked` says the planned proof cannot run here, or a `why` says a proof could not run. The shell did not find the command the planner chose (`python` where only `python3` exists), and a second plan told so chose no better. Say in the task which command runs one test.
 - `r.left` has a row whose `why` says a proof is green, not red. The planned test passes without the change, so it proves nothing: the defect is not where the task says, or the test does not reach it. Read the row, sharpen the task, call again.
 - `r.left` has a row whose `why` says a proof is red, not green, or that it conflicted. That edit was taken back out and tried once more on top of the others; what you have is the tree without it.
 - `unblock` returns one row with no `path` that says no gate is configured, or that the gate could not be judged. Nothing was repaired. Set `check.gate`, or fix what the row names.
