@@ -87,6 +87,7 @@ levers! {
     family_max_children: usize = "family.max_children", 0, 0..=4096, true;
     family_cap: usize = "family.cap", 0, 0..=4097, true;
     family_depth: u8 = "family.depth", yi_types::config::DEFAULT_MAX_DEPTH, 1..=3, false;
+    family_split: usize = "family.split", crate::subagent::split::SPLIT, 1..=64, true;
     family_stuck_idle_s: u64 = "family.stuck_idle_s", family::STUCK_IDLE_MS / 1000, 60..=1800, true;
     mail_wait_min_ms: u64 = "mail.wait_min_ms", mailbox::WAIT_MIN_MS, 100..=10000, false;
     mail_wait_max_ms: u64 = "mail.wait_max_ms", mailbox::WAIT_MAX_MS, 10000..=3600000, false;

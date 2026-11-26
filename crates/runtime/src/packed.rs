@@ -36,7 +36,7 @@ mod tests {
     /// Each blob must reach its accessor through [`crate::packed::inflate`]; wrong stems fail too.
     #[test]
     fn every_packed_prompt_reads_as_its_own_file() {
-        let rows: [(&str, &LazyLock<String>, &[u8], &str); 14] = [
+        let rows: [(&str, &LazyLock<String>, &[u8], &str); 15] = [
             (
                 "identity",
                 &crate::IDENTITY,
@@ -96,6 +96,12 @@ mod tests {
                 &reader::WORKER,
                 include_bytes!(concat!(env!("OUT_DIR"), "/worker.zz")),
                 include_str!("prompts/worker.md"),
+            ),
+            (
+                "supervisor",
+                &reader::SUPERVISOR,
+                include_bytes!(concat!(env!("OUT_DIR"), "/supervisor.zz")),
+                include_str!("prompts/supervisor.md"),
             ),
             (
                 "continuation",

@@ -914,6 +914,34 @@ A detached `AgentSession` admitted by `SubagentHost` under a lease, a wall and a
   four by default), `turns` 12 (at most 40). Its writes pass its wall, the broker and the user's
   gate rules as a root child's do, reminder rules reach it, and it compacts. It holds a worker
   slot, may take `isolation`, and refuses `fork` and `check`.
+- A supervisor (`role="supervisor"`, #2359) reads one area, plans it and delegates, and never
+  edits: `prompts/supervisor.md` and the skill pointer are its whole system prompt, and its tools
+  are `read`, `grep` and `plan`. It is a session wired as a root is, cut down to those three: its
+  plan is its own (`Actor::Owner` on its own host, in the family's one plan store), so the engine
+  starts, verifies and retries its rows as it does a root's, and a row's child sits one level
+  under it. Its host's depth cap is `rlm.maxDepth` or two, whichever is more, so the default of
+  one still seats a supervisor under a root; one that could spawn nothing is refused at admission,
+  as are `fork`, `isolation`, `check` and `tools`. Its run ends when its own family holds nothing
+  (a run that ends any other way, or a retired supervisor, closes that family):
+  each row's ending is the engine's line, which wakes it, names the product's address even where
+  no command judged the row, and carries the row's brief report (a root's line stays one short
+  line). It answers once with `{outcome, evidence, warnings, not_done}`, holds a worker slot, and
+  its children draw on its lease. A row that is not read-only still spawns a `root` child (#937).
+- The split notice (#2358): `rlm.run` marks each child it spawns with its brief's shape, a hash
+  of role, tools, schema and prompt text with the partition left out, and counts the different
+  shapes among the parent's live children. The spawn that puts a new one past lever
+  `family.split` (4) carries one line in its reply's `next` and in a host notice, naming
+  `role="supervisor"`. It never refuses, a supervisor's own spawn is not counted, and a parent
+  whose depth could seat no supervisor is told nothing. A plan row's child is not counted: its
+  brief carries its row's label.
+- A child's ending carries a brief report (#2357), so the parent that wrote the brief sees what it
+  cost: the bytes of brief sent and of tool results pulled, the brief's own cut rows, the
+  repository files the child's `read`, `grep` and shell calls read, which of them the parent's own
+  uncut reads already held by line range before the spawn in a file unchanged since, how many of
+  the parent's children looked each one up (said from three), and what a reader said it lacked
+  (`Missing:` as its last line, or a `missing` string in a JSON answer). It rides the finish
+  notice, `result`'s `brief` and the trail's `ended` line as `report`; twelve files, then a cut
+  row. A search over a file is listed and never called held, and there is no score.
 - `isolation` is `none`, `worktree` or `container:<image>` (D286), from `rlm.run` or a plan
   delegation's `spec.isolation`. A container child claims the same lane, branch and merge as a
   worktree child; `docker run -d --rm` starts one container of the image over it at spawn, the
