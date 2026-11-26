@@ -6,6 +6,7 @@
     edit     one worker in its own copy of a tree, landed only when its proof says so
     write    many edits side by side, a copy each, merged in the plan's order
     gates    the project's own check, as rows
+    gather   where to start reading for a task: what get_context ranked, as a Slice
 
 A step never takes a token count, a time limit or a retry count: the host bounds each one.
 """
@@ -17,6 +18,7 @@ from typing import Any
 import rlm
 
 from ..roles import verify_quotes
+from ..slice import Slice
 
 EDIT = {
     "type": "object",
@@ -57,11 +59,21 @@ async def draft(task: str, evidence: Any = (), found: Any = None, answer: dict =
     return (await rlm.ask(task + rows + asked, list(evidence), tools=[], schema=answer))["json"]
 
 
-async def locate(question: str, shards: Any) -> list[dict]:
-    """Readers, one per shard, each given only its shard. Only quotes found on their line survive."""
+async def gather(task: str) -> Slice:
+    """Where to start reading for ``task``. Empty when get_context ranked no lines: the caller asks."""
+    from .. import tools
+
+    return Slice.of(((await tools.call("get_context", task=task)).data or {}).get("slices"))
+
+
+async def locate(question: str, shards: Any, elsewhere: list | None = None) -> list[dict]:
+    """Readers, one per shard, each given only its shard. Only quotes found on their line survive.
+    ``elsewhere`` collects the paths an answer says it was not shown."""
     shards, found = list(shards), []
     for shard, answer in zip(shards, await rlm.map(question, over=shards, tools=[], schema=QUOTED)):
         if "failed" not in answer:
+            if elsewhere is not None:
+                elsewhere.extend(path for path in answer["json"].get("elsewhere") or () if isinstance(path, str))
             found.extend(await verify_quotes(answer["json"].get("quotes"), within=[shard] if isinstance(shard, str) else list(shard)))
     return found
 

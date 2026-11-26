@@ -14,6 +14,7 @@ await yi.recipes.refute(tree, check, paths=None) -> unnoticed, untried, tried, s
 await yi.recipes.fix(task, area=[addresses])     -> tree, claims, left, summary
 await yi.recipes.unblock(tree)                   -> the gate's rows still red, [] when green
 await yi.recipes.answer_review(findings, tree)   -> tree, replies, claims, left, summary
+await yi.recipes.investigate(question, area=[])  -> answer, quotes, read, summary
 ```
 
 `check` is a shell command whose exit is the verdict, as in `t.check(cmd)`. Keep it narrow: one test, one package. It runs once per step.
@@ -24,6 +25,7 @@ await yi.recipes.answer_review(findings, tree)   -> tree, replies, claims, left,
 | A change with tests, and a doubt the tests would notice it breaking | `r = await yi.recipes.refute(fork, "cargo test -p x")` | `r.unnoticed`, each a `{path, line, hunk}` |
 | One defect you can point at | `r = await yi.recipes.fix("rotate() drops the last line at size 0", area=["local://src/rotate.rs"])` | `r.claims`, `r.left`, then `(await r.tree.diff()).files` |
 | A gate that refused a tree | `left = await yi.recipes.unblock(fork)` | `left`, each a `{path, line, text}` |
+| A question about the code: why, where, whether | `r = await yi.recipes.investigate("Where is the retry budget set?")` | `r.answer`, `r.quotes`, each `{url, line, text}` found on its line |
 | A reviewer's findings on a tree | `r = await yi.recipes.answer_review(findings, fork)` | `r.replies`, each `{finding, real, fixed, reply}` |
 
 ## How calls combine
@@ -37,11 +39,14 @@ The three that write are built from the same steps: one tool-less planner answer
 - `fix` plans two edits. The test lands only if its own command is red without the change, and the change only if that command turns green. `r.tree` is the fork: `await rlm.tree().merge(r.tree)` takes it, `await r.tree.discard()` drops it.
 - `unblock` needs the project's gate, `check.gate` in the config. It repairs until the gate is green or a round leaves as many rows as it found.
 - `answer_review` judges every finding real or settled before it edits anything. A finding is a string or `{path, line, text}`; the reply to a settled one is the reason, ready to post.
+- `investigate` changes nothing. Readers get one shard each and no tools, a quote survives only when the host finds it on its line, and the answer is drawn from the surviving quotes alone. Reach for it before `fix` when you cannot yet point at the defect, and pass what it read on: `area=r.read`.
+- `area` is where reading starts: addresses, rows from a grep or a red check, or a `yi.slice.Slice`. Leave it out and the recipe takes what `get_context` ranks for the task.
 - Run `refute` on `r.tree` before you merge a fix: red then green says the test notices the change, `refute` says whether it notices all of it.
 
 ## When it goes wrong
 
-- `r.asked` is set and nothing ran. `fix` was given no `area`: pass the addresses a planner should read, such as what a grep found.
+- `r.asked` is set and nothing ran. No `area` was given and `get_context` ranked no lines for the task: pass the addresses to start from, such as what a grep found.
+- `r.answer` is `None` and `r.summary` says no line that was read answers it. The area was the wrong place, or the readers quoted nothing that is on its line. Widen `area` and ask again; `r.read` says what was covered.
 - `r.left` has a row whose `why` says a proof is green, not red. The planned test passes without the change, so it proves nothing: the defect is not where the task says, or the test does not reach it. Read the row, sharpen the task, call again.
 - `r.left` has a row whose `why` says a proof is red, not green, or that it conflicted. That edit was taken back out and tried once more on top of the others; what you have is the tree without it.
 - `unblock` returns one row with no `path` that says no gate is configured, or that the gate could not be judged. Nothing was repaired. Set `check.gate`, or fix what the row names.

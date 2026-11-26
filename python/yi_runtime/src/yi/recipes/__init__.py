@@ -3,6 +3,6 @@
 ``review_pod`` is a plan shape; the rest are calls (``help(yi.recipes.tasks)``), built from the
 bounded steps in ``yi.recipes.atoms``.
 """
-from .tasks import answer_review, bisect, fix, refute, unblock
+from .tasks import answer_review, bisect, fix, investigate, refute, unblock
 
-__all__ = ["answer_review", "bisect", "fix", "refute", "unblock"]
+__all__ = ["answer_review", "bisect", "fix", "investigate", "refute", "unblock"]

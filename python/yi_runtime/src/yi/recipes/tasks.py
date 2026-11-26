@@ -5,6 +5,7 @@
     unblock        a red gate turned green: repair from the rows, repeat until a round fixes nothing.
     fix            one defect: the failing test first, then the change, in a fork you may merge.
     answer_review  a reviewer's findings: each judged real or settled, the real ones fixed.
+    investigate    a question about the code, answered from quoted lines; changes nothing.
 
 Every write lands in a fork or a tree you named, so this session's files are never touched. A cut
 is a row in what comes back, never a silence.
@@ -18,7 +19,8 @@ from typing import Any
 
 import rlm
 
-from .atoms import EACH_EDIT, EDIT, addresses, draft, edit, gates, judge, settled, write
+from ..slice import Slice
+from .atoms import EACH_EDIT, EDIT, addresses, draft, edit, gates, gather, judge, locate, settled, write
 
 # ponytail: a path rule, so a test written inside a source file is found by the line rule below
 # only; a project with another layout passes `paths`.
@@ -185,6 +187,14 @@ ANSWER_ASKED = (
     f"\n\nAnswer with JSON: `edits`, a list. Each edit has {EACH_EDIT}; and `findings`, the numbers of the "
     "findings it answers. Every finding is answered by exactly one edit, and two edits never change one file."
 )
+NO_AREA = "nothing was found to read for this: pass `area`, the addresses to start from, such as [\"local://src/rotate.rs\"] or what a grep found"
+LOOK = (
+    "\n\nAnswer with JSON. `quotes`: each line that helps answer it, as {url, line, text}, the url copied "
+    "from the fence the line is in and the text copied from the line. `answer`: what those lines show, "
+    "or null when this text does not say. `elsewhere`: paths this text points to that you were not shown."
+)
+FOUND = {"type": "object", "required": ["answer", "quotes"], "properties": {"answer": {"type": "string"}, "quotes": {"type": "array"}}}
+CONCLUDE = "\n\nAnswer from the quoted lines below and nothing else. `quotes` lists the ones your answer rests on, copied whole. Say what they do not settle."
 
 
 def outcome(tree: rlm.Tree | None, claims: list, left: list, **more: Any) -> Any:
@@ -222,12 +232,14 @@ async def fix(task: str, area: Any = ()) -> Any:
         r = await yi.recipes.fix("rotate() drops the last line when size is 0", area=["local://src/rotate.rs"])
         r.claims, r.left      # then (await r.tree.diff()).files, and rlm.tree().merge(r.tree) or r.tree.discard()
 
-    ``area`` is the addresses the planner reads. The plan is two edits. The test lands only if
+    ``area`` is the addresses the planner reads; without it, what get_context ranks for the
+    task. The plan is two edits. The test lands only if
     its own command is red without the change; the change lands only if that command turns green.
     Then the gate runs and is repaired. Nothing is merged: ``r.tree`` holds the work.
     """
+    area = Slice.of(area) or await gather(task)
     if not area:
-        return outcome(None, [], [], asked="fix needs `area`: the addresses to read, such as [\"local://src/rotate.rs\"] or what a grep found")
+        return outcome(None, [], [], asked=NO_AREA)
     plan = await draft(task, area, answer=FIX, asked=FIX_ASKED)
     fork = await rlm.tree().fork()
     for change, want in ((plan["test"], "red"), (plan["change"], "green")):
@@ -268,3 +280,31 @@ async def answer_review(findings: list, tree: rlm.Tree) -> Any:
                 why = "the plan gave it no edit" if change is None else failed.get(change["brief"])
                 row.update(fixed=why is None, reply=f"not fixed: {why}" if why else f"fixed; its proof is `{change['proof']}`")
     return outcome(tree, [row for row in replies if row["fixed"]], await unblock(tree), replies=replies)
+
+
+async def investigate(question: str, area: Any = ()) -> Any:
+    """Answer a question about the code from quoted lines, and change nothing.
+
+        r = await yi.recipes.investigate("Where is the retry budget set, and who can change it?")
+        r.answer, r.quotes        # each quote {url, line, text} was found on its line
+
+    Readers get one shard each and nothing else. A round reads only what no round has read; a
+    path a reader says it was not shown is read in the next. It stops when a round adds nothing
+    new to read, then one tool-less call answers from the quotes alone.
+    """
+    area = Slice.of(area) or await gather(question)
+    if not area:
+        return outcome(None, [], [], asked=NO_AREA)
+    seen, quotes = Slice(), []
+    for _ in rlm.rounds():
+        fresh = area - seen
+        if not fresh:
+            break
+        pointed: list = []
+        quotes.extend(await locate(question + LOOK, [list(shard) for shard in await fresh.shards()], pointed))
+        seen, area = seen | fresh, area | Slice.of([f"local://{path}" for path in pointed])
+    if not quotes:
+        return rlm.Reply({"answer": None, "quotes": [], "read": list(seen), "summary": "no line that was read answers it"}, "investigate()", "r.answer")
+    rows = [{key: quote[key] for key in ("url", "line", "text")} for quote in quotes]
+    said = await judge(question + CONCLUDE + "\n```json\n" + json.dumps(rows, indent=1) + "\n```", (), FOUND)
+    return rlm.Reply({"answer": said["answer"], "quotes": rows, "read": list(seen), "summary": f"{len(rows)} quoted lines from {len(seen)} addresses"}, "investigate()", "r.answer")

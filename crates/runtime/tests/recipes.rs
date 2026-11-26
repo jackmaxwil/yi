@@ -32,10 +32,25 @@ fn rig(tag: &str) -> Result<Rig, Box<dyn Error>> {
     git(&repo, &["commit", "-q", "-m", "first"])?;
     let store = support::memory_store("recipes");
     let family = support::family(root.to_path_buf(), repo.clone(), store, Some("true"));
-    let resolver = yi_runtime::fetch::Resolver::new(repo.clone(), yi_runtime::Wall::default());
-    family.host.set_resolver(Arc::new(resolver));
+    let wall = yi_runtime::Wall::default();
+    let resolver = Arc::new(yi_runtime::fetch::Resolver::new(repo.clone(), wall));
+    family.host.set_resolver(Arc::clone(&resolver));
     let mut registry = HostRegistry::default();
     family.host.register(&mut registry);
+    // The production handler is crate-private; this serves the same resolver's text.
+    registry.register("fetch", move |payload| {
+        let resolver = Arc::clone(&resolver);
+        Box::pin(async move {
+            let url = payload.get("url").and_then(|url| url.as_str());
+            let url: yi_types::url::Url = (url.ok_or("fetch needs a url")?)
+                .parse()
+                .map_err(|error| format!("{error}"))?;
+            let fetched = resolver.fetch(&url).map_err(|error| error.to_string())?;
+            let mut reply = serde_json::Map::new();
+            reply.insert("text".to_owned(), fetched.text.into());
+            Ok(reply)
+        })
+    });
     registry.register_exec((repo.clone(), None), || None);
     let service = Arc::new(KernelService::new(KernelServiceOptions {
         cwd: repo.clone(),
@@ -213,6 +228,35 @@ async fn fix_lands_a_test_seen_red_then_the_change_in_a_fork_and_merges_nothing(
     assert!(
         said.contains("self 0 files differ | kids 0"),
         "nothing merged, every child reaped: {said}"
+    );
+    rig.service.dispose().await;
+    Ok(())
+}
+
+/// Dies with a shard the host cannot resolve, or a quote checked against text the host did not
+/// serve: every real quote would be dropped and the answer would rest on nothing.
+#[tokio::test]
+#[ignore = "tier-2 journey: `just journeys`"]
+async fn investigate_answers_from_a_quote_the_host_finds_on_its_line() -> TestResult {
+    let rig = rig("investigate")?;
+    let found = serde_json::json!({
+        "answer": "line 7",
+        "quotes": [
+            {"url": "local://lib.txt#L1-40", "line": 8, "text": "line 7"},
+            {"url": "local://lib.txt#L1-40", "line": 9, "text": "line 7"},
+        ],
+    });
+    let concluded = serde_json::json!({"answer": "it is on line 8", "quotes": []});
+    (rig.family).queue(vec![support::priced_reply(&found.to_string(), 0.0)])?;
+    (rig.family).queue(vec![support::priced_reply(&concluded.to_string(), 0.0)])?;
+    let said = rig
+        .cell(
+            "import yi\nr = await yi.recipes.investigate('where is line 7?', area=['local://lib.txt#L1-40'])\nprint('answer', r.answer, '|', [(q['line'], q['text']) for q in r.quotes], '|', r.read)",
+        )
+        .await?;
+    assert!(
+        said.contains("answer it is on line 8 | [(8, 'line 7')] | ['local://lib.txt#L1-40']"),
+        "the quote on its line is kept and the one off it dropped: {said}"
     );
     rig.service.dispose().await;
     Ok(())

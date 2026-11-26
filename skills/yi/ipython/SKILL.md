@@ -83,6 +83,11 @@ to finish. Give it an async function in place of the brief and it calls `f(item,
 Reach for `gather` when the calls differ; reach for `rlm.map` when only the item does. It is
 spelled `rlm.map`; a bare `map` is Python's own.
 
+A `yi.slice.Slice` holds addresses, never text, so it is the cheap thing to pass between steps:
+`Slice.of(hits)` takes addresses, rows with a `url`, or rows with a `path` and a `line`;
+`a | b` joins, `a - b` is what is new, `a.by_file()` is one a file, and `await a.shards()` cuts
+it into pieces that each fit one child's brief, counted in bytes. `list(shard)` is a `partition`.
+
 `for _ in rlm.rounds():` is a repair loop the host bounds: `break` when a round changes
 nothing. A loop the cap ended prints a row saying so, and `turn.spent` reads true on
 `turn = rlm.rounds()`.

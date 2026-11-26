@@ -13,7 +13,7 @@ import unittest
 from unittest import mock
 
 import rlm
-from yi.recipes import answer_review, fix, unblock
+from yi.recipes import answer_review, fix, investigate, unblock
 from yi.recipes import atoms
 from yi.shapes import SCATTER_MAX_ROUNDS as CAP
 
@@ -30,6 +30,8 @@ class World:
         self.asked: list[tuple[str, list]] = []
         self.gone: list[str] = []
         self.gate_set = True
+        self.ranked: list[dict] = []
+        self.pages: dict[str, str] = {}
 
     def changed(self, name: str) -> dict[str, str]:
         return {path: text for path, text in self.trees[name].items() if self.cut[name].get(path) != text}
@@ -68,6 +70,11 @@ class World:
             said = self.checks[cmd](self.trees[tree])
             state, output = said if isinstance(said, tuple) else (said, "")
             return {"state": state, "output": output, "why": output if state == "abstain" else None}
+        if kind == "tool.call":
+            assert payload["name"] == "get_context"
+            return {"ok": True, "text": "", "value": {"layers": [], "slices": self.ranked}}
+        if kind == "fetch":
+            return {"text": self.pages[payload["url"]]}
         raise AssertionError(f"unexpected {kind}")
 
     async def run(self, brief: str, **kwargs) -> object:
@@ -197,8 +204,15 @@ class Writes(unittest.IsolatedAsyncioTestCase):
     async def test_fix_with_nothing_to_read_asks_for_it_and_spends_nothing(self) -> None:
         world = self.world()
         done = await fix("something is wrong")
-        self.assertIn("fix needs `area`", done.asked)
+        self.assertIn("nothing was found to read", done.asked)
         self.assertEqual((world.asked, world.briefs, done.tree), ([], [], None))
+
+    async def test_fix_given_no_area_reads_what_get_context_ranked(self) -> None:
+        world = self.world()
+        self.fixing(world)
+        world.ranked = [{"url": "local://a.txt#L1-1", "symbol": "a", "role": "task"}]
+        done = await fix("a.txt holds the wrong letter")
+        self.assertEqual((world.asked[0][1], len(done.claims)), (["local://a.txt#L1-1"], 1))
 
     def red_gate(self, world: World, rows: int) -> None:
         world.trees["self"] = {f"f{n}.rs": "bad" for n in range(rows)}
@@ -278,6 +292,36 @@ class Writes(unittest.IsolatedAsyncioTestCase):
         with mock.patch.object(rlm, "fetch", fetch):
             found = await atoms.locate("where is two?", ["local://a.rs", "local://b.rs"])
         self.assertEqual([(quote["url"], quote["line"]) for quote in found], [("local://a.rs", 2)])
+
+    def reading(self, world: World) -> None:
+        world.pages = {"local://a.rs#L1-2": "fn one() {}\nuse b::two;\n", "local://b.rs": "fn two() { retry(3) }\n", "local://b.rs#L1-1": "fn two() { retry(3) }\n"}
+
+    async def test_investigate_reads_only_what_is_new_each_round_and_answers_from_quotes(self) -> None:
+        world = self.world()
+        self.reading(world)
+        first = {"answer": None, "quotes": [{"url": "local://a.rs#L1-2", "line": 2, "text": "use b::two"}], "elsewhere": ["b.rs"]}
+        second = {"answer": "three", "quotes": [{"url": "local://b.rs", "line": 1, "text": "retry(3)"}], "elsewhere": ["b.rs"]}
+        world.plans = [first, second, {"answer": "retry is 3, set in two()", "quotes": []}]
+        found = await investigate("what is the retry budget?", area=["local://a.rs#L1-2"])
+        self.assertEqual([read for _, read in world.asked], [["local://a.rs#L1-2"], ["local://b.rs"], []], "each round reads only what is new; the last call reads nothing")
+        self.assertEqual(found.answer, "retry is 3, set in two()")
+        self.assertEqual([(quote["url"], quote["line"]) for quote in found.quotes], [("local://a.rs#L1-2", 2), ("local://b.rs", 1)])
+        self.assertIn('"text": "retry(3)"', world.asked[2][0], "the answer is asked of the quotes alone")
+        self.assertEqual(found.read, ["local://a.rs#L1-2", "local://b.rs"])
+
+    async def test_investigate_with_no_quote_on_its_line_answers_nothing_and_asks_no_one_to_conclude(self) -> None:
+        world = self.world()
+        self.reading(world)
+        world.plans = [{"answer": "it is 5", "quotes": [{"url": "local://a.rs#L1-2", "line": 1, "text": "retry(5)"}]}]
+        found = await investigate("what is the retry budget?", area=["local://a.rs#L1-2"])
+        self.assertEqual((found.answer, found.quotes, len(world.asked)), (None, [], 1))
+        self.assertIn("no line that was read answers it", found.summary)
+
+    async def test_investigate_with_nothing_to_read_asks_for_it(self) -> None:
+        world = self.world()
+        found = await investigate("what is the retry budget?")
+        self.assertIn("nothing was found to read", found.asked)
+        self.assertEqual(world.asked, [])
 
 
 if __name__ == "__main__":
