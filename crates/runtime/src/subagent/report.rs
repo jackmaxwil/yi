@@ -282,9 +282,15 @@ fn missing_of(answer: &str, name: &str) -> Option<(String, Option<String>)> {
     };
     let said = keyed.or_else(lined)?;
     let said = said.split_whitespace().collect::<Vec<_>>().join(" ");
-    let next = format!("read history://{name}");
-    (!said.is_empty())
-        .then(|| crate::mailbox::clamp_parts(&said, MISSING_CHARS, "MISSING_CHARS", &next))
+    (!said.is_empty()).then(|| {
+        crate::mailbox::cut(
+            &said,
+            MISSING_CHARS,
+            Some(said.chars().count()),
+            "MISSING_CHARS",
+            &format!("read history://{name}"),
+        )
+    })
 }
 
 pub(crate) type See<'a> = dyn FnMut(&AgentMessage) + 'a;
@@ -432,6 +438,7 @@ mod tests {
     /// writes a line the report never shows.
     #[test]
     fn the_line_a_reader_is_told_to_end_on_is_the_line_the_report_reads() -> Outcome {
+        let _: (String, Option<String>) = crate::mailbox::cut("", 0, None, "", "");
         let prompt = crate::subagent::reader::READER.as_str();
         let told = prompt.split('`').find(|part| part.starts_with("Missing:"));
         let told = told.ok_or("the reader prompt names no Missing line")?;
