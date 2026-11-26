@@ -1120,11 +1120,8 @@ mod tests {
             .map_err(|error| error.to_string())?;
         std::fs::create_dir_all(venv.join("bin")).map_err(|error| error.to_string())?;
         let log = root.join("runs");
-        let python = kernel_python(&venv);
         let script = format!("#!/bin/sh\necho run >> '{}'\necho '[]'\n", log.display());
-        std::fs::write(&python, script).map_err(|error| error.to_string())?;
-        std::fs::set_permissions(&python, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .map_err(|error| error.to_string())?;
+        let python = write_executable(&venv.join("bin"), "python", &script)?;
         let runs = || std::fs::read_to_string(&log).map_or(0, |text| text.lines().count());
         assert!(external_python_missing(&root, &python).is_empty());
         let probed = runs();
@@ -1175,11 +1172,8 @@ mod tests {
     fn a_ready_boot_keeps_its_venv_out_of_the_sweep() -> Result<(), String> {
         let root = Scratch::new("yi-kernel-used").map_err(|error| error.to_string())?;
         let venv = root.join("kernel-venv-aaaa0000");
-        let python = venv.join("bin").join("python");
         std::fs::create_dir_all(venv.join("bin")).map_err(|error| error.to_string())?;
-        std::fs::write(&python, "#!/bin/sh\nexit 0\n").map_err(|error| error.to_string())?;
-        std::fs::set_permissions(&python, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .map_err(|error| error.to_string())?;
+        let python = write_executable(&venv.join("bin"), "python", "#!/bin/sh\nexit 0\n")?;
         write_bootstrap_version(&venv, "sha256:old", Vec::new())?;
         #[expect(
             clippy::disallowed_methods,
