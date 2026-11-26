@@ -12,6 +12,7 @@ cut: none crates/tools/src/orient.rs
 cut: none crates/tools/tests/hashline_patcher.rs
 cut: none crates/tools/tests/tools.rs
 cut: none skills/yi/get-context/SKILL.md
+shares: #2377 disjoint edit adding get_context to supervisor tools and opening orientation line
 ---
 
 `get_context` is overhauled into a scoped context packet builder for parents and children: `paths` scopes ripwire and skeletons to a directory or file set, `symbols` batches callers/callees with ripwire `--uses`, task-map hits rank file skeletons ahead of git heat, `include` opts into `bodies`, `tests` (`--affected`), `docs` (`--recall`), `heat`, and `issues`, and `budget` scales the packet cap. Focused calls omit repo-wide git churn by default, filter every ripwire path against `deny_read`, and emit `partition slices` (`local://path#Lstart-end`) in both text and `ContextValue` (`slices`, `tests`, `docs`) for child `partition=[...]`. `Role::Supervisor` and `Role::Worker` receive `get_context` by default.
