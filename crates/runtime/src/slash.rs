@@ -87,6 +87,13 @@ pub fn run(session: &AgentSession, command: &str, args: &str) -> Option<String> 
     })
 }
 
+pub async fn run_async(session: &AgentSession, command: &str, args: &str) -> Option<String> {
+    if command == "compact" {
+        return Some(compact(session, args).await);
+    }
+    run(session, command, args)
+}
+
 /// Invariant: the verb writes nothing itself; the turn it starts follows the learn skill, which
 /// writes memory and the refine queue only, never a prompt, rule or skill.
 pub const LEARN: &str = "/learn: read(\"yi://skills/learn\") and follow it over this session: save what should outlive it as memory, and queue at most three refine variants, each quoting the line of this session that backs it.";
@@ -300,13 +307,7 @@ pub async fn compact(session: &AgentSession, args: &str) -> String {
         Ok(crate::compaction::CompactOutcome::Busy) => {
             "compaction already in progress; queued next".to_owned()
         }
-        Ok(crate::compaction::CompactOutcome::NotApplied) => {
-            if session.status() == crate::Status::Running {
-                "compaction scheduled for the end of this turn".to_owned()
-            } else {
-                "nothing to compact".to_owned()
-            }
-        }
+        Ok(crate::compaction::CompactOutcome::NotApplied) => "nothing to compact".to_owned(),
         Err(error) => format!("/compact: {error}"),
     }
 }

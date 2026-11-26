@@ -161,30 +161,19 @@ pub enum CompactError {
     NoSummary(String),
 }
 
-struct Closing(Arc<WaitFn>);
+pub(crate) struct Closing(Arc<WaitFn>);
+
+impl Closing {
+    pub(crate) fn compaction(waiting: Arc<WaitFn>, tokens: u64) -> Self {
+        waiting(Some(yi_types::event::Wait::Compaction { tokens }));
+        Self(waiting)
+    }
+}
 
 impl Drop for Closing {
     fn drop(&mut self) {
         (self.0)(None);
     }
-}
-
-pub(crate) fn wait_guard(
-    events: &tokio::sync::broadcast::Sender<yi_types::event::AgentEvent>,
-    tokens: u64,
-) -> impl Drop + '_ {
-    let _ = events.send(yi_types::event::AgentEvent::Wait {
-        wait: Some(yi_types::event::Wait::Compaction { tokens }),
-    });
-    struct Clear<'a>(&'a tokio::sync::broadcast::Sender<yi_types::event::AgentEvent>);
-    impl Drop for Clear<'_> {
-        fn drop(&mut self) {
-            let _ = self
-                .0
-                .send(yi_types::event::AgentEvent::Wait { wait: None });
-        }
-    }
-    Clear(events)
 }
 
 /// The loop's view stage, cuts included: the compaction sends the bytes the loop last sent.
@@ -254,8 +243,7 @@ pub fn loop_hook(
             let due = compactor.wanted(&messages, &model);
             let closing = due.then(|| {
                 let tokens = estimate_context(&messages).tokens.0;
-                waiting(Some(yi_types::event::Wait::Compaction { tokens }));
-                Closing(Arc::clone(&waiting))
+                Closing::compaction(Arc::clone(&waiting), tokens)
             });
             let replaced = compactor
                 .maybe_compact(
