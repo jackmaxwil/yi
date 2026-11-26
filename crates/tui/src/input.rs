@@ -1,6 +1,8 @@
 use std::time::{Duration, Instant};
 
-use ratatui::crossterm::event::{Event as CtEvent, KeyEventKind, KeyModifiers};
+use ratatui::crossterm::event::{
+    Event as CtEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
+};
 
 use crate::app::{App, Bottom, Command};
 use crate::approval::AskChoice;
@@ -8,7 +10,7 @@ use crate::cell::Cell;
 use crate::focus::{FocusMove, focus_move, set_focus};
 use crate::keymap::{Action, EvalContext, KeyCodeValue, KeyInput, SingleKey};
 use crate::plantree::PlanTreeResult;
-use crate::popup::{BottomView, PopupResult};
+use crate::popup::{BottomMouse, BottomView, PopupResult};
 use crate::rewrite::{Effect, Event};
 use crate::tree::TreeResult;
 
@@ -50,6 +52,20 @@ pub fn handle_terminal_event(
             }
             app.mark_orb_stale();
             app.scheduler.request();
+        }
+        CtEvent::Mouse(mouse) => {
+            let event = match mouse.kind {
+                MouseEventKind::Down(MouseButton::Left) => {
+                    Some(BottomMouse::Down(mouse.column, mouse.row))
+                }
+                MouseEventKind::Moved => Some(BottomMouse::Moved(mouse.column, mouse.row)),
+                MouseEventKind::ScrollUp => Some(BottomMouse::ScrollUp),
+                MouseEventKind::ScrollDown => Some(BottomMouse::ScrollDown),
+                _ => None,
+            };
+            if let Some(event) = event {
+                app.handle_bottom_mouse(event);
+            }
         }
         CtEvent::Key(key_event) if key_event.kind != KeyEventKind::Release => {
             let Some(key) = SingleKey::from_event(&key_event) else {
@@ -234,6 +250,61 @@ pub(crate) fn handle_bottom_key(
             Bottom::Theme(mut picker) => app.commit_theme(&mut picker, text.trim()),
             Bottom::Agents(_) | Bottom::Mcp(_) | Bottom::Model(_) | Bottom::Quota(_) => {}
         },
+    }
+}
+
+impl App {
+    pub fn handle_bottom_mouse(&mut self, event: BottomMouse) -> bool {
+        let Some(area) = self.bottom_rect else {
+            return false;
+        };
+        let Some(mut bottom) = self.bottom.take() else {
+            return false;
+        };
+        let result = match &mut bottom {
+            Bottom::Approval(view, _) => view.handle_mouse(event, area),
+            Bottom::Question(view) => view.handle_mouse(event, area),
+            Bottom::Agents(popup) => popup.handle_mouse(event, area),
+            Bottom::Mcp(page) => page.handle_mouse(event, area),
+            Bottom::Quota(page) => BottomView::handle_mouse(page.as_mut(), event, area),
+            Bottom::Model(popup) => popup.handle_mouse(event, area),
+            Bottom::Theme(picker) => picker.list.handle_mouse(event, area),
+        };
+        match result {
+            PopupResult::Open => {
+                self.bottom = Some(bottom);
+            }
+            PopupResult::Close => {
+                self.bottom_rect = None;
+                match bottom {
+                    Bottom::Approval(view, reply) => {
+                        let _ = reply.send(view.outcome.unwrap_or(AskChoice::Reject));
+                    }
+                    Bottom::Agents(popup) => {
+                        if let Some(child) = popup.stop {
+                            self.stop_child(&child);
+                        }
+                    }
+                    Bottom::Mcp(page) if page.is_busy() => self.bottom = Some(Bottom::Mcp(page)),
+                    Bottom::Mcp(_) => {}
+                    Bottom::Model(popup) => {
+                        if let Some((model, effort)) = popup.chosen {
+                            self.select(model, effort);
+                        }
+                    }
+                    Bottom::Theme(picker) => self.close_theme_list(&picker),
+                    Bottom::Question(_) | Bottom::Quota(_) => {}
+                }
+            }
+            PopupResult::Insert(text) => {
+                self.bottom_rect = None;
+                if let Bottom::Theme(mut picker) = bottom {
+                    self.commit_theme(&mut picker, text.trim());
+                }
+            }
+        }
+        self.scheduler.request();
+        true
     }
 }
 

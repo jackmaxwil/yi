@@ -7,7 +7,7 @@ use yi_tui::colors::{ColorTier, Theme};
 use yi_tui::input::handle_terminal_event;
 use yi_tui::keymap::{KeyCodeValue, SingleKey, default_keymap};
 use yi_tui::model::{ModelPopup, advanced_hint, cycle_efforts, step_effort};
-use yi_tui::popup::{BottomView, PopupResult};
+use yi_tui::popup::{BottomMouse, BottomView, PopupResult};
 use yi_types::model::{Effort, Model};
 
 fn reasoning(id: &str, map: Option<serde_json::Value>) -> Model {
@@ -280,5 +280,213 @@ fn model_picker_hides_uncredentialed_providers() -> Result<(), Box<dyn std::erro
     }
     let shown = common::live_rows(&mut app)?.join("\n");
     assert!(!shown.contains("unkeyed/hidden"), "{shown}");
+    Ok(())
+}
+
+#[test]
+fn fuzzy_multi_token_search_and_display_name_matching() {
+    let mut sonnet = routed("anthropic", "claude-sonnet-4");
+    sonnet.name = "Claude Sonnet 4".to_owned();
+    let mut flash = routed("google", "gemini-2.5-flash");
+    flash.name = "Fast Gemini".to_owned();
+    let current = sonnet.clone();
+    let mut popup = ModelPopup::new(vec![flash, sonnet], &current, Effort::Medium, &[], false);
+    for ch in "or son".chars() {
+        let code = if ch == ' ' {
+            KeyCodeValue::Space
+        } else {
+            KeyCodeValue::Char(ch)
+        };
+        popup.handle_key(&key(code));
+    }
+    let shown = text(&popup);
+    assert!(
+        shown.contains("openrouter/anthropic/claude-sonnet-4"),
+        "{shown}"
+    );
+    assert!(!shown.contains("gemini-2.5-flash"), "{shown}");
+    assert!(shown.contains("1/2"), "{shown}");
+
+    popup.handle_key(&ctrl(KeyCodeValue::Char('u')));
+    for ch in "fast gem".chars() {
+        let code = if ch == ' ' {
+            KeyCodeValue::Space
+        } else {
+            KeyCodeValue::Char(ch)
+        };
+        popup.handle_key(&key(code));
+    }
+    let shown = text(&popup);
+    assert!(shown.contains("gemini-2.5-flash"), "{shown}");
+    assert!(!shown.contains("claude-sonnet-4"), "{shown}");
+}
+
+#[test]
+fn paging_ctrl_nav_and_loud_scroll_indicators() {
+    let models: Vec<Model> = (0..15)
+        .map(|i| common::test_model(&format!("m-{i:02}")))
+        .collect();
+    let current = models[0].clone();
+    let mut popup = ModelPopup::new(models, &current, Effort::Off, &[], false);
+    let top = text(&popup);
+    assert!(top.contains("15/15"), "{top}");
+    assert!(top.contains("↓7"), "{top}");
+
+    popup.handle_key(&key(KeyCodeValue::PageDown));
+    let mid = text(&popup);
+    assert!(mid.contains("↑1"), "{mid}");
+
+    popup.handle_key(&key(KeyCodeValue::End));
+    let bot = text(&popup);
+    assert!(bot.contains("faux/m-14"), "{bot}");
+    assert!(bot.contains("↑7"), "{bot}");
+    assert!(!bot.contains("↓"), "{bot}");
+
+    popup.handle_key(&key(KeyCodeValue::Home));
+    assert!(text(&popup).contains("faux/m-00"));
+}
+
+#[test]
+fn esc_and_left_in_effort_stage_step_back_and_preserve_query() {
+    let a = reasoning("alpha", Some(json!({"xhigh": "xhigh"})));
+    let b = reasoning("beta", None);
+    let mut popup = ModelPopup::new(vec![a.clone(), b], &a, Effort::Medium, &[], false);
+    for ch in "alp".chars() {
+        popup.handle_key(&key(KeyCodeValue::Char(ch)));
+    }
+    assert!(matches!(
+        popup.handle_key(&key(KeyCodeValue::Enter)),
+        PopupResult::Open
+    ));
+    assert!(text(&popup).contains("← reasoning for faux/alpha"));
+
+    assert!(matches!(
+        popup.handle_key(&key(KeyCodeValue::Esc)),
+        PopupResult::Open
+    ));
+    let back = text(&popup);
+    assert!(back.contains("model alp"), "{back}");
+    assert!(back.contains("faux/alpha"), "{back}");
+
+    assert!(matches!(
+        popup.handle_key(&key(KeyCodeValue::Esc)),
+        PopupResult::Close
+    ));
+}
+
+#[test]
+fn ctrl_w_deletes_last_query_word() {
+    let a = routed("anthropic", "claude-sonnet-4");
+    let b = routed("anthropic", "claude-haiku-4");
+    let mut popup = ModelPopup::new(vec![a.clone(), b], &a, Effort::Off, &[], false);
+    for ch in "ant haiku".chars() {
+        let code = if ch == ' ' {
+            KeyCodeValue::Space
+        } else {
+            KeyCodeValue::Char(ch)
+        };
+        popup.handle_key(&key(code));
+    }
+    assert!(text(&popup).contains("1/2"));
+    popup.handle_key(&ctrl(KeyCodeValue::Char('w')));
+    let after = text(&popup);
+    assert!(after.contains("model ant"), "{after}");
+    assert!(after.contains("2/2"), "{after}");
+}
+
+#[test]
+fn mouse_scroll_hover_click_back_and_outside_close() {
+    let models: Vec<Model> = (0..12)
+        .map(|i| reasoning(&format!("m-{i:02}"), None))
+        .collect();
+    let current = models[0].clone();
+    let mut popup = ModelPopup::new(models, &current, Effort::Medium, &[], false);
+    let area = ratatui::layout::Rect::new(0, 10, 80, 9);
+
+    // Wheel scrolls viewport down by 3 without moving selection
+    assert!(matches!(
+        popup.handle_mouse(BottomMouse::ScrollDown, area),
+        PopupResult::Open
+    ));
+    let scrolled = text(&popup);
+    assert!(scrolled.contains("↑3"), "{scrolled}");
+    assert!(scrolled.contains("faux/m-03"), "{scrolled}");
+
+    // Hover on first visible row (y = 11 -> m-03) highlights without stealing Enter
+    let theme = Theme::new(ColorTier::TrueColor, true);
+    popup.handle_mouse(BottomMouse::Moved(4, 11), area);
+    let lines = popup.lines(80, &theme);
+    assert_eq!(lines[1].spans[0].style.bg, Some(theme.selection_bg()));
+
+    // Click row 1 (y = 11 -> m-03) opens effort stage for m-03
+    assert!(matches!(
+        popup.handle_mouse(BottomMouse::Down(4, 11), area),
+        PopupResult::Open
+    ));
+    assert!(text(&popup).contains("← reasoning for faux/m-03"));
+
+    // Click effort header (y = 10) steps back to model list
+    assert!(matches!(
+        popup.handle_mouse(BottomMouse::Down(4, 10), area),
+        PopupResult::Open
+    ));
+    assert!(text(&popup).contains("model "));
+
+    // Click row 1 again -> effort stage -> click effort row 0 (off) commits
+    popup.handle_mouse(BottomMouse::Down(4, 11), area);
+    assert!(matches!(
+        popup.handle_mouse(BottomMouse::Down(4, 11), area),
+        PopupResult::Close
+    ));
+    assert_eq!(
+        popup.chosen.as_ref().map(|(m, e)| (m.id.as_str(), *e)),
+        Some(("m-03", Effort::Off))
+    );
+
+    // Click outside area closes without choosing
+    let mut popup2 = ModelPopup::new(vec![current.clone()], &current, Effort::Medium, &[], false);
+    assert!(matches!(
+        popup2.handle_mouse(BottomMouse::Down(4, 2), area),
+        PopupResult::Close
+    ));
+    assert!(popup2.chosen.is_none());
+}
+
+#[test]
+fn solo_tui_terminal_mouse_event_clicks_open_model_picker() -> Result<(), Box<dyn std::error::Error>>
+{
+    let model = reasoning("solo-m", None);
+    let mut app = App::new(
+        TuiOptions {
+            model,
+            session_name: "solo-mouse".to_owned(),
+            ..common::options()
+        },
+        Theme::new(ColorTier::TrueColor, true),
+        default_keymap(),
+        80,
+    );
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    handle_terminal_event(
+        &mut app,
+        &tx,
+        Event::Key(KeyEvent::new(KeyCode::Char('m'), KeyModifiers::ALT)),
+    );
+    assert!(app.bottom_open(), "alt-m opened picker");
+    let _ = common::live_rows(&mut app)?;
+    let area = app.chat_hits().bottom.ok_or("bottom hit rect")?;
+    handle_terminal_event(
+        &mut app,
+        &tx,
+        Event::Mouse(ratatui::crossterm::event::MouseEvent {
+            kind: ratatui::crossterm::event::MouseEventKind::Down(
+                ratatui::crossterm::event::MouseButton::Left,
+            ),
+            column: area.x,
+            row: area.bottom(),
+            modifiers: KeyModifiers::NONE,
+        }),
+    );
+    assert!(!app.bottom_open(), "mouse click outside closed solo picker");
     Ok(())
 }

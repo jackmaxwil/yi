@@ -6,9 +6,9 @@ use crate::app::{App, Bottom};
 use crate::cell::Cell;
 use crate::colors::Theme;
 use crate::keymap::{KeyCodeValue, SingleKey};
-use crate::popup::{BottomView, PopupResult};
+use crate::popup::{BottomMouse, BottomView, PopupResult};
 
-const MAX_VISIBLE: usize = 8;
+const DEFAULT_VISIBLE: usize = 8;
 const MORE: &str = "↑ More reasoning…";
 
 /// The advanced tiers are reachable only from the picker's [`MORE`] row, so no
@@ -68,6 +68,10 @@ pub struct ModelPopup {
     current: String,
     effort: Effort,
     selected: usize,
+    scroll: usize,
+    max_visible: usize,
+    saved_cursor: (usize, usize),
+    hovered: Option<usize>,
     /// Drained by the event loop, which owns the session.
     pub chosen: Option<(Model, Effort)>,
 }
@@ -95,7 +99,7 @@ impl ModelPopup {
             .iter()
             .position(|model| selector(model) == current)
             .unwrap_or(0);
-        Self {
+        let mut popup = Self {
             stage: None,
             kitty,
             query: String::new(),
@@ -103,17 +107,71 @@ impl ModelPopup {
             current,
             effort,
             selected,
+            scroll: 0,
+            max_visible: DEFAULT_VISIBLE,
+            saved_cursor: (selected, 0),
+            hovered: None,
             chosen: None,
+        };
+        let total = popup.models.len();
+        popup.ensure_visible(total);
+        popup
+    }
+
+    pub fn set_max_visible(&mut self, rows: usize) {
+        self.max_visible = rows.max(1);
+        let total = self.rows();
+        self.ensure_visible(total);
+    }
+
+    fn ensure_visible(&mut self, total: usize) {
+        if total == 0 {
+            self.selected = 0;
+            self.scroll = 0;
+            return;
+        }
+        let last = total.saturating_sub(1);
+        self.selected = self.selected.min(last);
+        let max_scroll = total.saturating_sub(self.max_visible);
+        self.scroll = self.scroll.min(max_scroll);
+        if self.selected < self.scroll {
+            self.scroll = self.selected;
+        } else if self.selected >= self.scroll.saturating_add(self.max_visible) {
+            self.scroll = self
+                .selected
+                .saturating_add(1)
+                .saturating_sub(self.max_visible);
         }
     }
 
+    fn filtered_hits(&self) -> Vec<(&Model, Vec<usize>)> {
+        let mut hits: Vec<(i32, usize, &Model, Vec<usize>)> = self
+            .models
+            .iter()
+            .enumerate()
+            .filter_map(|(ord, model)| {
+                let sel = selector(model);
+                let haystack = if model.name.is_empty() || model.name == model.id {
+                    sel
+                } else {
+                    format!("{sel} {}", model.name)
+                };
+                let matched = crate::fuzzy::match_query(&self.query, &haystack)?;
+                Some((matched.score, ord, model, matched.indices))
+            })
+            .collect();
+        hits.sort_by_key(|(score, ord, _, _)| (std::cmp::Reverse(*score), *ord));
+        hits.into_iter()
+            .map(|(_, _, model, indices)| (model, indices))
+            .collect()
+    }
+
     /// The rows on screen, top to bottom, as the picker paints them.
-    fn visible(&self) -> Vec<&Model> {
-        let start = self.selected.saturating_sub(MAX_VISIBLE.saturating_sub(1));
-        self.filtered()
+    fn visible(&self) -> Vec<(&Model, Vec<usize>)> {
+        self.filtered_hits()
             .into_iter()
-            .skip(start)
-            .take(MAX_VISIBLE)
+            .skip(self.scroll)
+            .take(self.max_visible)
             .collect()
     }
 
@@ -123,17 +181,16 @@ impl ModelPopup {
             None => self
                 .visible()
                 .iter()
-                .map(|model| crate::logos::key_for(&model.provider, &model.id))
+                .map(|(model, _)| crate::logos::key_for(&model.provider, &model.id))
                 .collect(),
             Some(_) => Vec::new(),
         }
     }
 
     fn filtered(&self) -> Vec<&Model> {
-        let needle = self.query.to_lowercase();
-        self.models
-            .iter()
-            .filter(|model| selector(model).to_lowercase().contains(&needle))
+        self.filtered_hits()
+            .into_iter()
+            .map(|(model, _)| model)
             .collect()
     }
 
@@ -155,6 +212,47 @@ impl ModelPopup {
         }
     }
 
+    fn step_back(&mut self) -> PopupResult {
+        match self.stage.take() {
+            None => PopupResult::Close,
+            Some((model, true)) => {
+                let (rows, _) = Self::efforts(&model, false);
+                self.selected = rows.len();
+                self.scroll = 0;
+                self.stage = Some((model, false));
+                PopupResult::Open
+            }
+            Some((_, false)) => {
+                let (saved_selected, saved_scroll) = self.saved_cursor;
+                self.selected = saved_selected;
+                self.scroll = saved_scroll;
+                let total = self.rows();
+                self.ensure_visible(total);
+                PopupResult::Open
+            }
+        }
+    }
+
+    fn reset_filter_cursor(&mut self) {
+        self.selected = 0;
+        self.scroll = 0;
+    }
+
+    fn delete_word(&mut self) {
+        while self.query.ends_with(char::is_whitespace) {
+            self.query.pop();
+        }
+        while self
+            .query
+            .chars()
+            .next_back()
+            .is_some_and(|c| !c.is_whitespace())
+        {
+            self.query.pop();
+        }
+        self.reset_filter_cursor();
+    }
+
     fn enter(&mut self) -> PopupResult {
         match &self.stage {
             None => {
@@ -167,8 +265,10 @@ impl ModelPopup {
                     self.chosen = Some((model, effort));
                     return PopupResult::Close;
                 }
+                self.saved_cursor = (self.selected, self.scroll);
                 let want = model.clamp_effort(self.effort);
                 self.selected = rows.iter().position(|effort| *effort == want).unwrap_or(0);
+                self.scroll = 0;
                 self.stage = Some((model, false));
                 PopupResult::Open
             }
@@ -177,6 +277,7 @@ impl ModelPopup {
                 if more && self.selected == rows.len() {
                     self.stage = Some((model.clone(), true));
                     self.selected = 0;
+                    self.scroll = 0;
                     return PopupResult::Open;
                 }
                 if let Some(effort) = rows.get(self.selected) {
@@ -208,29 +309,169 @@ fn row(label: String, selected: bool, theme: &Theme) -> Line<'static> {
     Line::from(Span::styled(label, style))
 }
 
+fn format_context(tokens: u64) -> String {
+    if tokens >= 1_000_000 {
+        if tokens.is_multiple_of(1_000_000) {
+            format!("{}M", tokens / 1_000_000)
+        } else {
+            format!("{:.1}M", tokens as f64 / 1_000_000.0)
+        }
+    } else if tokens >= 1_000 {
+        format!("{}k", tokens / 1_000)
+    } else {
+        tokens.to_string()
+    }
+}
+
+fn format_price(value: &serde_json::Number) -> String {
+    let raw = value.to_string();
+    if raw.contains('.') {
+        raw.trim_end_matches('0').trim_end_matches('.').to_owned()
+    } else {
+        raw
+    }
+}
+
+fn model_meta(model: &Model) -> String {
+    let mut parts = Vec::new();
+    if model.context_window > 0 {
+        parts.push(format_context(model.context_window));
+    }
+    let in_val = model.cost.input.as_f64().unwrap_or(0.0);
+    let out_val = model.cost.output.as_f64().unwrap_or(0.0);
+    if in_val > 0.0 || out_val > 0.0 {
+        parts.push(format!(
+            "${}/${}",
+            format_price(&model.cost.input),
+            format_price(&model.cost.output)
+        ));
+    }
+    if model.reasoning {
+        parts.push("think".to_owned());
+    }
+    parts.join(" · ")
+}
+
+fn highlighted_label(
+    label: &str,
+    indices: &[usize],
+    cap: usize,
+    selected: bool,
+    theme: &Theme,
+) -> Vec<Span<'static>> {
+    let base = if selected {
+        Style::default()
+            .fg(theme.accent)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(theme.text)
+    };
+    let hit_style = base
+        .fg(theme.accent)
+        .add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
+
+    let mut spans = Vec::new();
+    let mut buf = String::new();
+    let mut cur_hit = false;
+    for (idx, ch) in label.chars().take(cap).enumerate() {
+        let is_hit = indices.binary_search(&idx).is_ok();
+        if !buf.is_empty() && is_hit != cur_hit {
+            spans.push(Span::styled(
+                std::mem::take(&mut buf),
+                if cur_hit { hit_style } else { base },
+            ));
+        }
+        cur_hit = is_hit;
+        buf.push(ch);
+    }
+    if !buf.is_empty() {
+        spans.push(Span::styled(buf, if cur_hit { hit_style } else { base }));
+    }
+    spans
+}
+
 impl BottomView for ModelPopup {
     fn lines(&self, width: usize, theme: &Theme) -> Vec<Line<'static>> {
         match &self.stage {
             None => {
-                let mut out = vec![Line::from(vec![
-                    Span::styled(
-                        format!(" model {}", self.query),
-                        Style::default().fg(theme.text),
-                    ),
+                let all = self.filtered_hits();
+                let matched = all.len();
+                let total = self.models.len();
+                let start = self.scroll.min(matched.saturating_sub(self.max_visible));
+                let shown = matched.saturating_sub(start).min(self.max_visible);
+                let above = start;
+                let below = matched.saturating_sub(start.saturating_add(shown));
+
+                let mut badge = format!("{matched}/{total}");
+                if above > 0 {
+                    badge.push_str(&format!(" ↑{above}"));
+                }
+                if below > 0 {
+                    badge.push_str(&format!(" ↓{below}"));
+                }
+                let left_text = format!(" model {}", self.query);
+                let left_w = left_text.chars().count().saturating_add(1);
+                let badge_w = badge.chars().count();
+                let mut head_spans = vec![
+                    Span::styled(left_text, Style::default().fg(theme.text)),
                     Span::styled("█", Style::default().fg(theme.accent)),
-                ])];
+                ];
+                if width > left_w.saturating_add(badge_w).saturating_add(2) {
+                    let pad = width
+                        .saturating_sub(left_w)
+                        .saturating_sub(badge_w)
+                        .saturating_sub(1);
+                    head_spans.push(Span::raw(" ".repeat(pad)));
+                    head_spans.push(Span::styled(badge, theme.dim_style()));
+                }
+                let mut out = vec![Line::from(head_spans)];
+
+                if matched == 0 {
+                    out.push(Line::from(Span::styled(
+                        "   no matching models",
+                        theme.dim_style(),
+                    )));
+                    return out;
+                }
+
                 let cap = width.saturating_sub(7);
-                let start = self.selected.saturating_sub(MAX_VISIBLE.saturating_sub(1));
-                for (at, model) in self.visible().iter().enumerate() {
+                for (at, (model, indices)) in all.iter().skip(start).take(shown).enumerate() {
                     let label = selector(model);
                     let mark = if label == self.current { '›' } else { ' ' };
-                    let label: String = label.chars().take(cap).collect();
+                    let meta = model_meta(model);
+                    let meta_w = meta.chars().count();
+                    let label_len = label.chars().count();
+                    let show_meta = !meta.is_empty()
+                        && width
+                            > 7usize
+                                .saturating_add(label_len)
+                                .saturating_add(meta_w)
+                                .saturating_add(2);
                     let key = crate::logos::key_for(&model.provider, &model.id);
-                    let selected = start.saturating_add(at) == self.selected;
+                    let idx = start.saturating_add(at);
+                    let selected = idx == self.selected;
+                    let hovered = !selected && self.hovered == Some(idx);
                     let mut line = row(" ".to_owned(), selected, theme);
                     line.spans.push(slot(&key, self.kitty, theme));
                     line.spans
-                        .extend(row(format!(" {mark} {label}"), selected, theme).spans);
+                        .extend(row(format!(" {mark} "), selected, theme).spans);
+                    line.spans
+                        .extend(highlighted_label(&label, indices, cap, selected, theme));
+                    if show_meta {
+                        let used = 6usize.saturating_add(label_len.min(cap));
+                        let pad = width
+                            .saturating_sub(used)
+                            .saturating_sub(meta_w)
+                            .saturating_sub(1);
+                        line.spans.push(Span::raw(" ".repeat(pad)));
+                        line.spans.push(Span::styled(meta, theme.dim_style()));
+                    }
+                    if hovered {
+                        let bg = theme.selection_bg();
+                        for span in &mut line.spans {
+                            span.style = span.style.bg(bg);
+                        }
+                    }
                     out.push(line);
                 }
                 out
@@ -238,16 +479,30 @@ impl BottomView for ModelPopup {
             Some((model, advanced)) => {
                 let (rows, more) = Self::efforts(model, *advanced);
                 let head = format!(
-                    " reasoning for {}{}",
+                    " ← reasoning for {}{}",
                     selector(model),
                     if *advanced { " · higher usage" } else { "" }
                 );
                 let mut out = vec![row(head, false, theme)];
                 for (at, effort) in rows.iter().enumerate() {
-                    out.push(row(format!("   {effort}"), at == self.selected, theme));
+                    let mut line = row(format!("   {effort}"), at == self.selected, theme);
+                    if at != self.selected && self.hovered == Some(at) {
+                        let bg = theme.selection_bg();
+                        for span in &mut line.spans {
+                            span.style = span.style.bg(bg);
+                        }
+                    }
+                    out.push(line);
                 }
                 if more {
-                    out.push(row(format!(" {MORE}"), self.selected == rows.len(), theme));
+                    let mut line = row(format!(" {MORE}"), self.selected == rows.len(), theme);
+                    if self.selected != rows.len() && self.hovered == Some(rows.len()) {
+                        let bg = theme.selection_bg();
+                        for span in &mut line.spans {
+                            span.style = span.style.bg(bg);
+                        }
+                    }
+                    out.push(line);
                 }
                 out
             }
@@ -257,29 +512,140 @@ impl BottomView for ModelPopup {
     fn paste(&mut self, text: &str) {
         if self.stage.is_none() {
             self.query.push_str(&crate::popup::one_line(text));
-            self.selected = 0;
+            self.reset_filter_cursor();
         }
     }
 
     fn handle_key(&mut self, key: &SingleKey) -> PopupResult {
-        let last = self.rows().saturating_sub(1);
+        let total = self.rows();
+        let last = total.saturating_sub(1);
         let typing = self.stage.is_none();
         match key.code {
-            KeyCodeValue::Esc => return PopupResult::Close,
+            KeyCodeValue::Esc => return self.step_back(),
+            KeyCodeValue::Left if !typing => return self.step_back(),
             KeyCodeValue::Enter => return self.enter(),
-            KeyCodeValue::Up => self.selected = self.selected.saturating_sub(1),
-            KeyCodeValue::Down => self.selected = self.selected.saturating_add(1).min(last),
+            KeyCodeValue::Up => {
+                self.selected = self.selected.saturating_sub(1);
+                self.ensure_visible(total);
+            }
+            KeyCodeValue::Down => {
+                self.selected = self.selected.saturating_add(1).min(last);
+                self.ensure_visible(total);
+            }
+            KeyCodeValue::Char('p') if key.ctrl && !key.alt => {
+                self.selected = self.selected.saturating_sub(1);
+                self.ensure_visible(total);
+            }
+            KeyCodeValue::Char('n') if key.ctrl && !key.alt => {
+                self.selected = self.selected.saturating_add(1).min(last);
+                self.ensure_visible(total);
+            }
+            KeyCodeValue::PageUp => {
+                self.selected = self.selected.saturating_sub(self.max_visible);
+                self.ensure_visible(total);
+            }
+            KeyCodeValue::PageDown => {
+                self.selected = self.selected.saturating_add(self.max_visible).min(last);
+                self.ensure_visible(total);
+            }
+            KeyCodeValue::Home => {
+                self.selected = 0;
+                self.ensure_visible(total);
+            }
+            KeyCodeValue::End => {
+                self.selected = last;
+                self.ensure_visible(total);
+            }
+            KeyCodeValue::Char('u') if typing && key.ctrl && !key.alt => {
+                self.query.clear();
+                self.reset_filter_cursor();
+            }
+            KeyCodeValue::Char('w') if typing && key.ctrl && !key.alt => {
+                self.delete_word();
+            }
             KeyCodeValue::Backspace if typing => {
                 self.query.pop();
-                self.selected = 0;
+                self.reset_filter_cursor();
+            }
+            KeyCodeValue::Space if typing && !key.ctrl && !key.alt => {
+                self.query.push(' ');
+                self.reset_filter_cursor();
             }
             KeyCodeValue::Char(character) if typing && !key.ctrl && !key.alt => {
                 self.query.push(character);
-                self.selected = 0;
+                self.reset_filter_cursor();
             }
             _ => {}
         }
         PopupResult::Open
+    }
+
+    fn handle_mouse(&mut self, event: BottomMouse, area: ratatui::layout::Rect) -> PopupResult {
+        let total = self.rows();
+        match event {
+            BottomMouse::ScrollUp => {
+                if self.stage.is_none() {
+                    self.scroll = self.scroll.saturating_sub(3);
+                    self.hovered = None;
+                }
+                PopupResult::Open
+            }
+            BottomMouse::ScrollDown => {
+                if self.stage.is_none() {
+                    let max_scroll = total.saturating_sub(self.max_visible);
+                    self.scroll = self.scroll.saturating_add(3).min(max_scroll);
+                    self.hovered = None;
+                }
+                PopupResult::Open
+            }
+            BottomMouse::Moved(x, y) => {
+                if !area.contains(ratatui::layout::Position::new(x, y)) {
+                    self.hovered = None;
+                    return PopupResult::Open;
+                }
+                let rel_y = usize::from(y.saturating_sub(area.y));
+                self.hovered = if rel_y == 0 {
+                    None
+                } else {
+                    let at = rel_y.saturating_sub(1);
+                    if self.stage.is_none() {
+                        let idx = self.scroll.saturating_add(at);
+                        (at < self.max_visible && idx < total).then_some(idx)
+                    } else {
+                        (at < total).then_some(at)
+                    }
+                };
+                PopupResult::Open
+            }
+            BottomMouse::Down(x, y) => {
+                if !area.contains(ratatui::layout::Position::new(x, y)) {
+                    return PopupResult::Close;
+                }
+                let rel_y = usize::from(y.saturating_sub(area.y));
+                if rel_y == 0 {
+                    return if self.stage.is_some() {
+                        self.hovered = None;
+                        self.step_back()
+                    } else {
+                        PopupResult::Open
+                    };
+                }
+                let at = rel_y.saturating_sub(1);
+                if self.stage.is_none() {
+                    let idx = self.scroll.saturating_add(at);
+                    if at < self.max_visible && idx < total {
+                        self.selected = idx;
+                        self.hovered = None;
+                        return self.enter();
+                    }
+                } else if at < total {
+                    self.selected = at;
+                    self.hovered = None;
+                    return self.enter();
+                }
+                PopupResult::Open
+            }
+        }
     }
 }
 
@@ -357,13 +723,15 @@ pub fn model_or_stub(provider: &str, id: &str) -> Model {
 
 impl App {
     pub(crate) fn open_model_picker(&mut self) {
-        self.bottom = Some(Bottom::Model(Box::new(ModelPopup::new(
+        let mut popup = ModelPopup::new(
             yi_runtime::pickable_models(&self.selection.model),
             &self.selection.model,
             self.selection.effort,
             &self.selection.mru,
             self.kitty,
-        ))));
+        );
+        popup.set_max_visible((self.rows / 2).clamp(4, 12));
+        self.bottom = Some(Bottom::Model(Box::new(popup)));
         self.scheduler.request();
     }
 

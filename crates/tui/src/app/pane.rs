@@ -43,6 +43,7 @@ impl App {
         crate::hits::ChatHits {
             runs: self.run_chips(),
             improve: self.rewrite_slots(),
+            bottom: self.bottom_rect.filter(|_| self.bottom.is_some()),
         }
     }
 
