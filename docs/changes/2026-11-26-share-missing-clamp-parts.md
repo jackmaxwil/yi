@@ -1,5 +1,5 @@
 ---
 issue: Refs #2359
-raise: crate runtime +15
+raise: crate runtime +14
 ---
-The brief report now receives its missing-text prefix and cut row from one mailbox helper.
+The brief report and the answer preview now collapse whitespace and clamp through one helper.

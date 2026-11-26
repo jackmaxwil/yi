@@ -280,15 +280,10 @@ fn missing_of(answer: &str, name: &str) -> Option<(String, String)> {
             .find_map(|line| line.trim().strip_prefix("Missing:"))?;
         Some(line.to_owned())
     };
-    let said = keyed
-        .or_else(lined)?
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    let next = format!("read history://{name}");
+    let said = keyed.or_else(lined)?;
     let (missing, missing_cut) =
-        crate::mailbox::clamp_parts(&said, MISSING_CHARS, "MISSING_CHARS", &next);
-    (!said.is_empty()).then_some((missing, missing_cut))
+        super::record::clamp_words(&said, MISSING_CHARS, "MISSING_CHARS", name);
+    (!missing.is_empty()).then_some((missing, missing_cut))
 }
 
 pub(crate) type See<'a> = dyn FnMut(&AgentMessage) + 'a;
