@@ -925,6 +925,40 @@ fn deny_read_hides_repo_relative_paths_when_run_from_a_subdirectory() -> TestRes
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn deny_read_withholds_symbol_bodies_and_says_why() -> TestResult {
+    const NAME: &str = "deny_read_withholds_symbol_bodies_and_says_why";
+    let Some(dir) = std::env::var_os("YI_FAKE_RIPWIRE") else {
+        return with_fake_ripwire(NAME, false, &[("--expand=", "expand-walled.xml")]);
+    };
+    let dir = Path::new(&dir);
+    let mut input = Map::new();
+    input.insert("symbols".to_owned(), json!(["alpha"]));
+    input.insert("include".to_owned(), json!(["bodies"]));
+    let mut context = ToolContext::new(dir.to_path_buf());
+    context.deny_read = vec![dir.join("src/beta.rs")];
+    let output = GetContextTool.execute(input, &context);
+    let text: String = output
+        .result
+        .content
+        .iter()
+        .map(|content| match content {
+            Content::Text { text, .. } => text.clone(),
+            _ => String::new(),
+        })
+        .collect();
+    assert!(
+        !text.contains("walled_secret_body"),
+        "walled body leaked: {text}"
+    );
+    assert!(
+        text.contains("withheld while deny_read walls paths"),
+        "{text}"
+    );
+    Ok(())
+}
+
 fn wide_fixture(tag: &str) -> Result<Scratch, Box<dyn Error>> {
     let dir = fixture(tag)?;
     let body: String = (0..12)

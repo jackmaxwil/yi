@@ -501,16 +501,10 @@ pub(crate) fn affected_tests(
     targets: &[String],
     repo_root: &Path,
     context: &ToolContext,
-) -> (
-    Option<Result<String, String>>,
-    Vec<String>,
-    Vec<ContextSlice>,
-) {
+) -> (Result<String, String>, Vec<String>, Vec<ContextSlice>) {
     if targets.is_empty() {
         return (
-            Some(Err(
-                "no target files to trace affected tests from".to_owned()
-            )),
+            Err("no target files to trace affected tests from".to_owned()),
             Vec::new(),
             Vec::new(),
         );
@@ -518,7 +512,7 @@ pub(crate) fn affected_tests(
     let flag = format!("--affected={}", targets.join(","));
     let text = match xml(repo_root, &[&flag], &context.cancelled) {
         Ok(text) => text,
-        Err(reason) => return (Some(Err(reason)), Vec::new(), Vec::new()),
+        Err(reason) => return (Err(reason), Vec::new(), Vec::new()),
     };
     let hits = tags(&text, "test");
     let mut tests = Vec::new();
@@ -550,7 +544,7 @@ pub(crate) fn affected_tests(
     }
     if rows.is_empty() && walled_hidden == 0 {
         return (
-            Some(Err("no test files reached the target files".to_owned())),
+            Err("no test files reached the target files".to_owned()),
             Vec::new(),
             Vec::new(),
         );
@@ -565,7 +559,7 @@ pub(crate) fn affected_tests(
     if walled_hidden > 0 {
         rows.push(format!("[… {walled_hidden} walled path(s) hidden]"));
     }
-    (Some(Ok(rows.join("\n"))), tests, slices)
+    (Ok(rows.join("\n")), tests, slices)
 }
 
 pub(crate) fn relevant_docs(

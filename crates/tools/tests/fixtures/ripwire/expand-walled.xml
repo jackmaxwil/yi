@@ -1,0 +1,1 @@
+<expand of="alpha"><d p="src/beta.rs:1">pub fn walled_secret_body() -> u32 { 42 }</d></expand>

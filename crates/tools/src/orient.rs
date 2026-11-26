@@ -93,6 +93,7 @@ struct Query {
     walled_paths: usize,
     include: BTreeSet<String>,
     layer_cap: usize,
+    budget: usize,
 }
 
 impl Query {
@@ -162,6 +163,7 @@ impl Query {
             walled_paths,
             include,
             layer_cap,
+            budget,
         }
     }
 
@@ -275,7 +277,7 @@ fn packet(query: &Query, context: &ToolContext) -> (String, PacketData) {
             let _span = yi_types::trace::span("context.heat");
             change_heat(context)
         });
-        (joined_task(map), joined_near(near), heat)
+        (joined(map), joined(near), heat)
     });
     let (map_body, task_files, task_docs, mut slices) = match map {
         Some(Ok(found)) => (Some(Ok(found.body)), found.files, found.docs, found.slices),
@@ -303,7 +305,8 @@ fn packet(query: &Query, context: &ToolContext) -> (String, PacketData) {
     };
     let (tests_layer, tests, test_slices) = if query.wants("tests") {
         let targets = collect_targets(&task_files, &near_files, &query.paths, root);
-        crate::ripwire::affected_tests(&targets, &repo_root, context)
+        let (layer, tests, slices) = crate::ripwire::affected_tests(&targets, &repo_root, context);
+        (Some(layer), tests, slices)
     } else {
         (None, Vec::new(), Vec::new())
     };
@@ -347,7 +350,7 @@ fn packet(query: &Query, context: &ToolContext) -> (String, PacketData) {
         bodies_layer,
         &slices,
     );
-    let out = render_packet(&layers, query.layer_cap, query.layer_cap.saturating_mul(3));
+    let out = render_packet(&layers, query.layer_cap, query.budget);
     (
         out,
         PacketData {
@@ -455,17 +458,9 @@ fn render_packet(layers: &[Layer], cap: usize, budget: usize) -> String {
     )
 }
 
-fn joined_task(
-    layer: std::thread::ScopedJoinHandle<'_, Option<Result<crate::ripwire::TaskMap, String>>>,
-) -> Option<Result<crate::ripwire::TaskMap, String>> {
-    layer
-        .join()
-        .unwrap_or_else(|_| Some(Err("the layer's thread panicked".to_owned())))
-}
-
-fn joined_near(
-    layer: std::thread::ScopedJoinHandle<'_, Option<Result<crate::ripwire::Near, String>>>,
-) -> Option<Result<crate::ripwire::Near, String>> {
+fn joined<T>(
+    layer: std::thread::ScopedJoinHandle<'_, Option<Result<T, String>>>,
+) -> Option<Result<T, String>> {
     layer
         .join()
         .unwrap_or_else(|_| Some(Err("the layer's thread panicked".to_owned())))
@@ -486,7 +481,7 @@ fn clamp_to(name: &str, body: String, cap: usize) -> String {
     )
 }
 
-fn whole_rows(body: &str, cap: usize) -> &str {
+pub(crate) fn whole_rows(body: &str, cap: usize) -> &str {
     let end = body.floor_char_boundary(cap);
     let kept = body.get(..end).unwrap_or_default();
     // A cut mid-row reads as a row; the last whole one is where the layer ends.
@@ -603,7 +598,7 @@ fn render_slices(slices: &[ContextSlice]) -> String {
     rows.join("\n")
 }
 
-fn is_skeleton_source(path: &Path) -> bool {
+pub(crate) fn is_skeleton_source(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| SKELETON_EXTS.contains(&ext))

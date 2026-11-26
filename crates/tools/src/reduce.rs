@@ -281,8 +281,7 @@ fn ceiling(text: &str, total: usize, room: usize, next: &str) -> String {
     let row = |kept| cut_row(kept, total, what, "VIEW_CEILING", VIEW_CEILING, next);
     let budget = room.saturating_sub(row(total).len().saturating_add(2));
     let head_end = text.floor_char_boundary(budget.saturating_mul(2) / 3);
-    let head = text.get(..head_end).unwrap_or_default();
-    let head = (head.rfind('\n').and_then(|at| head.get(..at))).unwrap_or(head);
+    let head = crate::orient::whole_rows(text, head_end);
     let tail_from = text.len().saturating_sub(budget.saturating_sub(head_end));
     let tail = text
         .get(text.ceil_char_boundary(tail_from)..)
