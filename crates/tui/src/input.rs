@@ -437,15 +437,14 @@ pub(crate) fn handle_slash(app: &mut App, line: &str) {
         "quota" => app.open_quota(args),
         "model" => app.open_model_picker(),
         "theme" => app.open_theme_list(),
-        "advisor" | "plan" | "goal" | "permissions" | "compact" | "sessions" | "heartbeat"
-        | "todo" => {
+        "advisor" | "plan" | "goal" | "permissions" | "sessions" | "heartbeat" | "todo" => {
             app.pending_command = Some(if args.is_empty() {
                 command.to_owned()
             } else {
                 format!("{command} {args}")
             });
         }
-        "lanes" | "land" | "discard" | "pr" | "base" | "queue" => {
+        "compact" | "lanes" | "land" | "discard" | "pr" | "base" | "queue" => {
             app.pending_slash = Some(line.trim().to_owned());
         }
         _ => app.commit_cell(&Cell::Notice {

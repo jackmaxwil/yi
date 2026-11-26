@@ -169,6 +169,24 @@ impl Drop for Closing {
     }
 }
 
+pub(crate) fn wait_guard(
+    events: &tokio::sync::broadcast::Sender<yi_types::event::AgentEvent>,
+    tokens: u64,
+) -> impl Drop + '_ {
+    let _ = events.send(yi_types::event::AgentEvent::Wait {
+        wait: Some(yi_types::event::Wait::Compaction { tokens }),
+    });
+    struct Clear<'a>(&'a tokio::sync::broadcast::Sender<yi_types::event::AgentEvent>);
+    impl Drop for Clear<'_> {
+        fn drop(&mut self) {
+            let _ = self
+                .0
+                .send(yi_types::event::AgentEvent::Wait { wait: None });
+        }
+    }
+    Clear(events)
+}
+
 /// The loop's view stage, cuts included: the compaction sends the bytes the loop last sent.
 pub type Convert = Arc<dyn Fn(&[AgentMessage]) -> Vec<AgentMessage> + Send + Sync>;
 

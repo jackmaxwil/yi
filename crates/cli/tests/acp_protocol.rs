@@ -565,6 +565,62 @@ fn slash_verbs_run_on_the_worker_and_unknown_ones_are_refused() -> TestResult {
     client.finish()
 }
 
+#[test]
+fn slash_compact_compacts_immediately_over_acp() -> TestResult {
+    let dir = temp_dir("slash-compact")?;
+    let script = faux_script(
+        &dir,
+        &[
+            json!({"text": "first reply"}),
+            json!({"text": "second reply"}),
+            json!({"text": "## Goal\nCompacted immediately"}),
+        ],
+    )?;
+    let mut client = AcpClient::spawn_with(&dir, &["--model", "faux/faux-1", "--faux", &script])?;
+    let session_id = new_faux_session(&mut client, &dir)?;
+    for turn in 0..2 {
+        prompt_until_idle(
+            &mut client,
+            &format!("p{turn}"),
+            &session_id,
+            &"z".repeat(100_000),
+        )?;
+    }
+    let reply = client.request(
+        "c",
+        "_yi/slash",
+        json!({"sessionId": session_id, "line": "compact keep the facts"}),
+    )?;
+    let text = reply
+        .last()
+        .and_then(|frame| frame["result"]["text"].as_str());
+    assert_eq!(
+        text,
+        Some("compacted"),
+        "/compact on an idle session must compact immediately, not schedule: {reply:?}"
+    );
+    let mut found_compaction = false;
+    for entry in std::fs::read_dir(dir.join("sessions"))? {
+        let sub = entry?.path();
+        if !sub.is_dir() {
+            continue;
+        }
+        for file in std::fs::read_dir(sub)? {
+            let path = file?.path();
+            if path.extension().is_some_and(|ext| ext == "jsonl")
+                && std::fs::read_to_string(&path)?.contains("Compacted immediately")
+            {
+                found_compaction = true;
+            }
+        }
+    }
+    assert!(
+        found_compaction,
+        "/compact must persist the compaction entry immediately"
+    );
+    client.finish()
+}
+
 fn new_faux_session(
     client: &mut AcpClient,
     dir: &std::path::Path,

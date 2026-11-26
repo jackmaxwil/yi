@@ -960,11 +960,11 @@ impl AgentSession {
         if self.status() == Status::Running {
             return Ok(CompactOutcome::NotApplied);
         }
-        let messages = self.messages();
+        let (messages, store) = (self.messages(), self.store());
         let (model, effort) = hooks::settings_of(&self.shared);
         let request = run::loop_request(self, effort);
-        let store = self.store();
-        let signal = yi_loop::interrupt::InterruptSignal::default();
+        let tokens = compactor.status(&messages, &model).tokens;
+        let _wait = crate::compaction::wait_guard(&self.shared.events, tokens);
         let replaced = compactor
             .maybe_compact(
                 &messages,
@@ -972,7 +972,7 @@ impl AgentSession {
                 &request,
                 self.provider.as_ref(),
                 store.as_ref(),
-                &signal,
+                &Default::default(),
             )
             .await;
         match replaced {

@@ -206,6 +206,14 @@ pub(crate) fn slash_off_thread(
     // Incident: a verb that starts a turn (`/queue` on an idle session) spawns it, and a plain
     // thread has no runtime, so it panicked with "there is no reactor running".
     let runtime = tokio::runtime::Handle::current();
+    if yi_runtime::slash::split(&line).0 == "compact" {
+        runtime.spawn(async move {
+            let (_, args) = yi_runtime::slash::split(&line);
+            let text = yi_runtime::slash::compact(&session, args).await;
+            let _ = reply_tx.send(crate::app::UiEvent::Reply(Reply::Notice(text)));
+        });
+        return;
+    }
     std::thread::spawn(move || {
         let _entered = runtime.enter();
         let (command, args) = yi_runtime::slash::split(&line);
