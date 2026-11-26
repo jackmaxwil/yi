@@ -16,6 +16,7 @@ is a row in what comes back, never a silence.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import shlex
@@ -455,8 +456,53 @@ async def feature(task: str, area: Any = ()) -> Any:
     return outcome(fork, claims, [*left, *await unblock(fork)], findings=await review(fork))
 
 
+# What a cell has before its 600 s ceiling, less the time to say so: `rlm.ask`'s own default wait.
+ROOM = 540.0
+_RUNS: dict[str, Any] = {}
+
+
 async def do(task: Any, area: Any = (), tree: rlm.Tree | None = None) -> Any:
     """One call for a whole piece of work. What you pass picks the recipe.
+
+        r = await yi.recipes.do("rotate() drops the last line when size is 0")
+        r.summary, r.claims, r.left, r.get("asked"), r.get("running")
+
+    Work that is not done when the cell's time is nearly up keeps going without the cell:
+    ``r.running`` names it, you are woken with its summary when it ends, and
+    ``await yi.recipes.result(name)`` returns what it came to. Past its cell it reaches children
+    and trees only, never your own tools, so everything it writes is in a fork.
+    """
+    name = f"run{len(_RUNS) + 1}"
+    run = _RUNS[name] = asyncio.ensure_future(_route(task, area, tree))
+    try:
+        done, _ = await asyncio.wait({run}, timeout=ROOM)
+    except asyncio.CancelledError:
+        run.cancel()
+        raise
+    if done:
+        return run.result()
+
+    def ended(finished: Any) -> None:
+        said = "it was stopped" if finished.cancelled() else f"it failed: {finished.exception()!r}" if finished.exception() else finished.result().get("summary", "")
+        asyncio.ensure_future(rlm.host_request("program.done", {"name": name, "summary": str(said)}))
+
+    run.add_done_callback(ended)
+    said = f"still working as {name!r}: it goes on after this cell and you are woken when it ends; then `r = await yi.recipes.result({name!r})`"
+    return rlm.Reply({"running": name, "summary": said}, "do()", "r.running")
+
+
+async def result(name: str | None = None) -> Any:
+    """What a recipe that outlived its cell came to; the newest when no name is given."""
+    name = name or next(reversed(_RUNS), None)
+    if name not in _RUNS:
+        raise KeyError(f"no recipe ran as {name!r}; these did: {', '.join(_RUNS) or 'none'}")
+    if not _RUNS[name].done():
+        return rlm.Reply({"running": name, "summary": f"{name!r} is still working; you are woken when it ends"}, "result()", "r.running")
+    return _RUNS[name].result()
+
+
+async def _route(task: Any, area: Any = (), tree: rlm.Tree | None = None) -> Any:
+    """What ``do`` runs: the recipe that fits what it was given.
 
         r = await yi.recipes.do("rotate() drops the last line when size is 0")      # a change
         r = await yi.recipes.do("Why does the second reader miss the cache?")        # a question

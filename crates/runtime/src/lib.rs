@@ -71,6 +71,7 @@ pub mod telemetry;
 pub mod title;
 pub mod todo;
 pub mod tools;
+mod wake;
 pub mod wall;
 pub mod web_search;
 pub mod wiring;

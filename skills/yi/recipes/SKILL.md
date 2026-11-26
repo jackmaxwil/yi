@@ -23,6 +23,8 @@ await yi.recipes.feature(task, area=[])          -> tree, claims, left, findings
 
 Start with `do`. `await yi.recipes.do("rotate() drops the last line at size 0")` classes the task with one tool-less call and runs the recipe that fits; a question is investigated, a list is findings answered on `tree`, a `Tree` has its gate repaired. Call a recipe by name when you already know which one, or to pass what only it takes.
 
+`do` is also the one call that outlives its cell. When the work is not done as the cell's time runs out, `r.running` names it and the cell returns; the work goes on, and when it ends you are woken with its summary. `await yi.recipes.result(name)` then returns the same outcome `do` would have. End your turn after a hand-back: there is nothing to poll.
+
 `check` is a shell command whose exit is the verdict, as in `t.check(cmd)`. Keep it narrow: one test, one package. It runs once per step.
 
 | You have | Call | Read |
@@ -57,6 +59,9 @@ The three that write are built from the same steps: one tool-less planner answer
 - Run `refute` on `r.tree` before you merge a fix: red then green says the test notices the change, `refute` says whether it notices all of it.
 
 ## When it goes wrong
+
+- `r.running` is set. Nothing is wrong: the work outlived the cell. Do not call `do` again for the same task; wait to be woken, then read `yi.recipes.result(name)`.
+- `yi.recipes.result(name)` raises. The run failed after its cell returned, and this is its error; the wake said so. A kernel restart loses a run: call `do` again, and every tool-less step it already finished is answered from memory.
 
 - `r.asked` is set and nothing ran. No `area` was given and `get_context` ranked no lines for the task: pass the addresses to start from, such as what a grep found.
 - `r.asked` says the gate is red with only the first site changed. `sweep` stopped before touching the others, and `r.left` holds the rows. The change is wrong for some site the gate knows about: read the rows, then call again with a task that says how it should differ.

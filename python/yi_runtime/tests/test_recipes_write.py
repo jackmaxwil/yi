@@ -6,6 +6,7 @@ The real verbs under them (a worker taking a fork, a fold, a rewind) run in
 """
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import io
 import re
@@ -15,7 +16,7 @@ import unittest
 from unittest import mock
 
 import rlm
-from yi.recipes import answer_review, do, feature, fix, investigate, remove, sweep, unblock
+from yi.recipes import answer_review, do, feature, fix, investigate, remove, result, sweep, unblock
 from yi.recipes import tasks
 from yi.recipes import atoms
 from yi.shapes import SCATTER_MAX_ROUNDS as CAP
@@ -34,6 +35,7 @@ class World:
         self.asked: list[tuple[str, list]] = []
         self.gone: list[str] = []
         self.gate_set = True
+        self.ended: list[dict] = []
         self.ranked: list[dict] = []
         self.pages: dict[str, str] = {}
 
@@ -97,6 +99,9 @@ class World:
             said = self.checks[cmd](self.trees[tree])
             state, output, *code = said if isinstance(said, tuple) else (said, "")
             return {"state": state, "output": output, "why": output if state == "abstain" else None, "exit_code": code[0] if code else int(state == "red")}
+        if kind == "program.done":
+            self.ended.append(payload)
+            return {"woke": True}
         if kind == "tool.call":
             assert payload["name"] == "get_context"
             return {"ok": True, "text": "", "value": {"layers": [], "slices": self.ranked}}
@@ -500,6 +505,45 @@ class Writes(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await do("rename the thing", area=["local://a.txt"]), expected, f"{kind} {more}")
         self.assertEqual(called[-4], ("sweep", ("rename the thing", "old")))
         self.assertIn("nothing was found to read", (await do("rename the thing")).asked)
+
+    def slow_route(self, seconds: float, fails: bool = False):
+        async def route(task, area=(), tree=None):
+            await asyncio.sleep(seconds)
+            if fails:
+                raise RuntimeError("the gate's lane was lost")
+            return tasks.outcome(None, [{"claim": "c"}], [])
+
+        for name, value in (("_route", route), ("ROOM", 0.02)):
+            patch = mock.patch.object(tasks, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    async def test_do_that_ends_in_time_returns_the_outcome_and_wakes_no_one(self) -> None:
+        world = self.world()
+        self.slow_route(0)
+        done = await do("anything")
+        self.assertEqual((done.summary, world.ended), ("1 proven, 0 left", []))
+
+    async def test_do_past_its_cell_hands_back_a_name_goes_on_and_reports_its_end(self) -> None:
+        world = self.world()
+        self.slow_route(0.08)
+        handed = await do("anything")
+        self.assertIn("you are woken when it ends", handed.summary)
+        self.assertEqual((await result(handed.running)).running, handed.running, "asked early, it says it is still working")
+        await asyncio.sleep(0.15)
+        self.assertEqual(world.ended, [{"name": handed.running, "summary": "1 proven, 0 left"}])
+        self.assertEqual((await result()).claims, [{"claim": "c"}], "the newest run is the default")
+        with self.assertRaisesRegex(KeyError, "no recipe ran as 'nope'"):
+            await result("nope")
+
+    async def test_a_recipe_that_fails_past_its_cell_says_so_in_its_wake_and_raises_when_read(self) -> None:
+        world = self.world()
+        self.slow_route(0.05, fails=True)
+        handed = await do("anything")
+        await asyncio.sleep(0.12)
+        self.assertIn("it failed: RuntimeError(\"the gate's lane was lost\")", world.ended[0]["summary"])
+        with self.assertRaisesRegex(RuntimeError, "lane was lost"):
+            await result(handed.running)
 
 
 if __name__ == "__main__":

@@ -800,3 +800,5 @@ kernel + ipython + rlm() subagents | `recipes::investigate_answers_from_a_quote_
 kernel + ipython + rlm() subagents | `recipes::sweep_changes_one_site_first_then_the_rest_and_proves_the_old_form_gone` (T2)
 kernel + ipython + rlm() subagents | `memo::a_stored_answer_is_recalled_for_the_same_brief`
 kernel + ipython + rlm() subagents | `memo::a_kernel_cell_asks_twice_and_the_second_answer_is_the_kept_one` (T2)
+kernel + ipython + rlm() subagents | `recipes::do_goes_on_after_its_cell_returns_and_tells_the_host_when_it_ends` (T2)
+kernel + ipython + rlm() subagents | `wake::tests::a_program_that_ends_wakes_an_idle_session_with_its_summary_cut_at_the_cap`

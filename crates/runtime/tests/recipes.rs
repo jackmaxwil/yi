@@ -16,6 +16,7 @@ type TestResult = Result<(), Box<dyn Error>>;
 struct Rig {
     _root: Scratch,
     family: support::Family,
+    ended: Arc<std::sync::Mutex<Vec<String>>>,
     repo: PathBuf,
     service: Arc<KernelService>,
 }
@@ -53,6 +54,16 @@ fn rig(tag: &str) -> Result<Rig, Box<dyn Error>> {
             Ok(reply)
         })
     });
+    let ended: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+    let told = Arc::clone(&ended);
+    registry.register("program.done", move |payload| {
+        let told = Arc::clone(&told);
+        Box::pin(async move {
+            let said = serde_json::Value::Object(payload).to_string();
+            told.lock().map_err(|_| "poisoned")?.push(said);
+            Ok(serde_json::Map::new())
+        })
+    });
     registry.register_exec((repo.clone(), None), || None);
     let service = Arc::new(KernelService::new(KernelServiceOptions {
         cwd: repo.clone(),
@@ -72,6 +83,7 @@ fn rig(tag: &str) -> Result<Rig, Box<dyn Error>> {
     Ok(Rig {
         _root: root,
         family,
+        ended,
         repo,
         service,
     })
@@ -297,6 +309,41 @@ async fn sweep_changes_one_site_first_then_the_rest_and_proves_the_old_form_gone
         said.contains("changed ['a.txt', 'b.txt'] | self 0 files differ"),
         "{said}"
     );
+    rig.service.dispose().await;
+    Ok(())
+}
+
+/// Dies with a program that stops when its cell returns, or one whose host requests hang until the
+/// next cell: the hand-back would name work that never finishes and wakes no one.
+#[tokio::test]
+#[ignore = "tier-2 journey: `just journeys`"]
+async fn do_goes_on_after_its_cell_returns_and_tells_the_host_when_it_ends() -> TestResult {
+    let rig = rig("outlive")?;
+    rig.family.host.gate_with("sleep 3".to_owned(), None);
+    let handed = rig
+        .cell(
+            "import yi\nyi.recipes.tasks.ROOM = 0.5\nt = await rlm.tree().fork('slow')\nr = await yi.recipes.do(t)\nprint('handed', r.running, '|', r.summary)",
+        )
+        .await?;
+    assert!(
+        handed.contains("handed run1 | still working as 'run1'"),
+        "{handed}"
+    );
+    let waited = async {
+        while rig.ended.lock().is_ok_and(|ended| ended.is_empty()) {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(60), waited).await?;
+    let ended = rig.ended.lock().map_err(|_| "poisoned")?.join("\n");
+    assert!(
+        ended.contains("\"name\":\"run1\"") && ended.contains("0 proven, 0 left"),
+        "{ended}"
+    );
+    let read = rig
+        .cell("r = await yi.recipes.result('run1')\nprint('read', r.left, '|', r.tree.name)")
+        .await?;
+    assert!(read.contains("read [] | slow"), "{read}");
     rig.service.dispose().await;
     Ok(())
 }

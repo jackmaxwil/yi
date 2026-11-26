@@ -13,6 +13,8 @@ use crate::session::AgentSession;
 use crate::subagent::{SubagentHost, SubagentHostOptions};
 use crate::wall::Wall;
 
+pub(crate) use crate::wake::wire_job_completions;
+
 mod child;
 
 /// Carried again by every child one level deeper.
@@ -572,34 +574,6 @@ fn wire_plan_engine(
     );
 }
 
-/// A job this session started reports through its follow-up queue and wakes it when idle; the
-/// loop ends with the session, so a retired child's job starts no paid turn in it.
-pub(crate) fn wire_job_completions(session: &AgentSession) {
-    let (report, owner) = (session.job_report_hook(), session.job_owner());
-    tokio::spawn(crate::session::until(job_settled(), move || {
-        let (ids, texts): (Vec<_>, Vec<_>) = yi_tools::jobs::registry()
-            .take_finished(owner)
-            .into_iter()
-            .map(|report| {
-                let (job, headline, body) = (report.id, report.headline(), report.view());
-                let text = format!("<async_result job=\"{job}\">{headline}\n{body}</async_result>");
-                let unread: crate::session::StillNews =
-                    Arc::new(move || !yi_tools::jobs::registry().delivered(job));
-                (job, (text, unread))
-            })
-            .unzip();
-        let queued = report(texts);
-        for id in ids {
-            yi_tools::jobs::registry().mark_announced(id, queued);
-        }
-        if queued {
-            std::ops::ControlFlow::Continue(None)
-        } else {
-            std::ops::ControlFlow::Break(())
-        }
-    }));
-}
-
 pub(crate) fn journal_into<T: yi_types::entry::CustomRecord + 'static>(
     store: Arc<dyn Fn() -> Option<yi_session::SharedSession> + Send + Sync>,
 ) -> crate::permission::Journal<T> {
@@ -608,25 +582,6 @@ pub(crate) fn journal_into<T: yi_types::entry::CustomRecord + 'static>(
             let _journaled = yi_session::lock_session(&store).append_custom_record(&record);
         }
     })
-}
-
-/// One thread turns the job registry's settles into a wake the per-session loops can await.
-fn job_settled() -> &'static tokio::sync::Notify {
-    static SETTLED: std::sync::OnceLock<tokio::sync::Notify> = std::sync::OnceLock::new();
-    static BRIDGE: std::sync::Once = std::sync::Once::new();
-    BRIDGE.call_once(|| {
-        let bridge = std::thread::Builder::new().name("yi-job-settles".to_owned());
-        let _spawned = bridge.spawn(|| {
-            let mut seen = 0;
-            loop {
-                seen = yi_tools::jobs::registry().wait_settle(seen);
-                SETTLED
-                    .get_or_init(tokio::sync::Notify::new)
-                    .notify_waiters();
-            }
-        });
-    });
-    SETTLED.get_or_init(tokio::sync::Notify::new)
 }
 
 fn wire_kernel(
@@ -680,6 +635,7 @@ fn attach_kernel(
     let calls = Arc::new(crate::kernel_tools::Calls::default());
     let (tools_now, root) = (session.tools_handle(), wiring.parent_link.is_none());
     crate::kernel_tools::register(&mut registry, tools_now, Arc::clone(&calls), root);
+    crate::wake::register_program(session, &mut registry);
     let service = wire_kernel(session, wiring, registry);
     service.attach_events(session.events_sender());
     session.set_kernel_service(Arc::clone(&service));

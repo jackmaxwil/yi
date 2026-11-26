@@ -8,7 +8,8 @@
     gates    the project's own check, as rows
     gather   where to start reading for a task: what get_context ranked, as a Slice
 
-A step never takes a token count, a time limit or a retry count: the host bounds each one.
+A step never takes a token count, a time limit or a retry count: the host bounds each one. Every
+tool-less call is remembered, so a recipe run again pays only for what did not finish.
 """
 from __future__ import annotations
 
@@ -59,13 +60,13 @@ def unrunnable(proof: Any) -> str | None:
 
 async def judge(question: str, evidence: Any, answer: dict) -> Any:
     """One tool-less call with a closed answer shape."""
-    return (await rlm.ask(question, list(evidence), tools=[], schema=answer))["json"]
+    return (await rlm.ask(question, list(evidence), tools=[], schema=answer, remember=True))["json"]
 
 
 async def draft(task: str, evidence: Any = (), found: Any = None, answer: dict = EDITS, asked: str = ASKED) -> Any:
     """The plan every later step inherits. ``found`` is rows the plan must answer, sent as data."""
     rows = "" if found is None else "\n\nWhat was found, as data:\n```json\n" + json.dumps(found, indent=1, default=str) + "\n```"
-    return (await rlm.ask(task + rows + asked, list(evidence), tools=[], schema=answer))["json"]
+    return (await rlm.ask(task + rows + asked, list(evidence), tools=[], schema=answer, remember=True))["json"]
 
 
 async def gather(task: str) -> Slice:
@@ -79,7 +80,7 @@ async def locate(question: str, shards: Any, elsewhere: list | None = None) -> l
     """Readers, one per shard, each given only its shard. Only quotes found on their line survive.
     ``elsewhere`` collects the paths an answer says it was not shown."""
     shards, found = list(shards), []
-    for shard, answer in zip(shards, await rlm.map(question, over=shards, tools=[], schema=QUOTED)):
+    for shard, answer in zip(shards, await rlm.map(question, over=shards, tools=[], schema=QUOTED, remember=True)):
         if "failed" not in answer:
             if elsewhere is not None:
                 elsewhere.extend(path for path in answer["json"].get("elsewhere") or () if isinstance(path, str))
