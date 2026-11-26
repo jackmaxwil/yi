@@ -364,4 +364,24 @@ mod tests {
         assert_eq!(kept.api, "openai-responses");
         Ok(())
     }
+    #[test]
+    fn an_antigravity_cache_under_schema_two_is_stale_inside_its_window()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("yi-refresh-schema-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let path = cache_path(&dir, "antigravity");
+        std::fs::write(&path, json!({"cloudcode": {}, "schema": 2}).to_string())?;
+        let written = std::fs::metadata(&path)?.modified()?;
+        let hour_later = written + Duration::from_secs(3600);
+        let stale_v2 = is_stale(&dir, "antigravity", 24, hour_later);
+        std::fs::write(
+            &path,
+            json!({"cloudcode": {}, "schema": SCHEMA}).to_string(),
+        )?;
+        let stale_current = is_stale(&dir, "antigravity", 24, hour_later);
+        std::fs::remove_dir_all(&dir)?;
+        assert!(stale_v2);
+        assert!(!stale_current);
+        Ok(())
+    }
 }
