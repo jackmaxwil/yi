@@ -1,4 +1,6 @@
 ---
+version: 0.1137.0
+decisions: D625
 issue: Closes #2386
 cut: crates/kernel/src/bootstrap.rs | const SYSTEM_PYTHON_CHECK: &str = "import sys, venv, ensurepip; assert sys.version_info >= (3, 11)"; | a check with no upper bound took Homebrew's 3.15, where dill cannot pickle a function and no checkpoint lands
 shares: #2388 this changes the §9.1 toolchain and venv-key bullets of docs/YI_DESIGN.md near line 766; that pull request changes line 1358, lines this one leaves alone
