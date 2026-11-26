@@ -791,3 +791,5 @@ TUI | `pane_scroll::a_pressed_card_opens_whole_where_it_stands_and_folds_back` (
 TUI | `toolcells::a_long_command_shows_whole_and_one_past_its_cards_rows_is_cut` (T0)
 kernel + ipython + rlm() subagents | `journeys::a_supervisor_runs_its_row_a_level_down_and_answers_the_root_once` (T2)
 kernel + ipython + rlm() subagents | `brief_split::the_fifth_different_brief_in_flight_draws_the_line_and_the_fourth_does_not`
+kernel + ipython + rlm() subagents | `memo::a_stored_answer_is_recalled_for_the_same_brief`
+kernel + ipython + rlm() subagents | `memo::a_kernel_cell_asks_twice_and_the_second_answer_is_the_kept_one` (T2)

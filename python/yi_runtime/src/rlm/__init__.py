@@ -688,6 +688,7 @@ async def ask(
     *,
     schema: dict[str, Any] | None = None,
     timeout: float = 540.0,
+    remember: bool = False,
     **kwargs: Any,
 ) -> dict[str, Any]:
     """Ask one question-child and return its answer; it is reaped either way.
@@ -698,15 +699,37 @@ async def ask(
     ``schema`` goes to the child too: its question names it and the provider is asked for that
     shape where it can enforce one; the answer is checked against it here either way.
     ``kwargs`` are ``run``'s (``tools``, ``turns``, ``model``, ``thinking``, ``context_keys``).
+    ``remember=True`` (only with ``tools=[]``) keys the answer by the brief the host assembles, the
+    partition as it reads now included, with the model, schema and turns: the same ask in this
+    session returns the kept answer and spawns nothing, and a changed file is a new ask. Only an
+    answer that passed ``schema`` is kept; one too large to keep prints the host's row saying so.
     """
+    if remember and kwargs.get("tools") != []:
+        raise ValueError(
+            "remember=True needs tools=[]: a child that can read or grep can look past its brief, "
+            "so its brief does not key its answer"
+        )
     if schema is not None:
         kwargs["schema"] = schema
     urls = [partition] if isinstance(partition, str) else list(partition)
+    digest = None
+    if remember:
+        kwargs = _resolve_context(kwargs)
+        sent = {"role": "reader", "partition": urls, **kwargs}
+        recalled = await host_request("rlm.recall", {"prompt": question, "kwargs": sent})
+        if "answer" in recalled:
+            return recalled["answer"]
+        digest = recalled["digest"]
     handle = await run(question, role="reader", partition=urls, **kwargs)
     try:
-        return await handle.result(schema=schema, timeout=timeout)
+        answer = await handle.result(schema=schema, timeout=timeout)
     finally:
         await delete_subagent(handle)
+    if digest is not None:
+        kept = await host_request("rlm.remember", {"digest": digest, "answer": answer})
+        if kept.get("note"):
+            print(kept["note"])
+    return answer
 
 
 @_public
