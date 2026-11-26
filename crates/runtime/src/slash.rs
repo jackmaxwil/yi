@@ -3,7 +3,7 @@
 use crate::{AgentSession, PermissionMode};
 
 /// The verbs a host advertises; `/pr` and `/base` still answer, as pointers to `/land`.
-pub const SESSION_VERBS: [&str; 13] = [
+pub const SESSION_VERBS: [&str; 14] = [
     "advisor",
     "plan",
     "goal",
@@ -13,6 +13,7 @@ pub const SESSION_VERBS: [&str; 13] = [
     "land",
     "discard",
     "heartbeat",
+    "watch",
     "todo",
     "learn",
     "queue",
@@ -81,6 +82,7 @@ pub fn run(session: &AgentSession, command: &str, args: &str) -> Option<String> 
         "base" => lane_verb(session, "base", args),
         "discard" => lane_verb(session, "discard", args),
         "heartbeat" => heartbeat(session, args),
+        "watch" => watch(session, args),
         "todo" => todo(session, args),
         "learn" => learn(session, args),
         "queue" => queue(session, args),
@@ -155,6 +157,39 @@ fn heartbeat(session: &AgentSession, args: &str) -> String {
     service
         .run(args)
         .unwrap_or_else(|error| format!("/heartbeat: {error}"))
+}
+
+fn watch(session: &AgentSession, args: &str) -> String {
+    let Some(service) = session.heartbeat_service() else {
+        return "/watch: no scheduler is attached to this session".to_owned();
+    };
+    let now_ms = yi_session::now_ms();
+    let (verb, rest) = split(args.trim());
+    match verb {
+        "" | "list" => {
+            let jobs = service.watch_jobs();
+            let refs: Vec<&yi_types::schedule::Job> = jobs.iter().collect();
+            crate::schedule::watcher::render_list(&refs, now_ms)
+        }
+        "show" if !rest.is_empty() => {
+            let jobs = service.watch_jobs();
+            match jobs.iter().find(|job| job.id == rest) {
+                Some(job) => crate::schedule::watcher::render_detail(job, now_ms),
+                None => format!("/watch: no watcher with id {rest:?} in this session"),
+            }
+        }
+        "check" if !rest.is_empty() => {
+            let todos = session.todos();
+            let checker = session.checker(std::path::Path::new(&service.cwd));
+            service
+                .check_watcher_now(rest, todos.as_deref(), Some(&checker), now_ms)
+                .unwrap_or_else(|error| format!("/watch: {error}"))
+        }
+        "cancel" if !rest.is_empty() => service
+            .cancel_watcher(rest, now_ms)
+            .unwrap_or_else(|error| format!("/watch: {error}")),
+        _ => "/watch [list | show <id> | check <id> | cancel <id>]".to_owned(),
+    }
 }
 
 /// Invariant: advice promotion has no host request behind it, so this command is

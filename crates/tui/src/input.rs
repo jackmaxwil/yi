@@ -438,7 +438,7 @@ pub(crate) fn handle_slash(app: &mut App, line: &str) {
         "model" => app.open_model_picker(),
         "theme" => app.open_theme_list(),
         "advisor" | "plan" | "goal" | "permissions" | "compact" | "sessions" | "heartbeat"
-        | "todo" => {
+        | "watch" | "todo" => {
             app.pending_command = Some(if args.is_empty() {
                 command.to_owned()
             } else {

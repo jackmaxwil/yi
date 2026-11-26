@@ -5,6 +5,7 @@ mod cron;
 mod kernel;
 mod lanes;
 pub(crate) mod shared;
+pub mod watcher;
 mod zone;
 
 use std::collections::HashSet;
@@ -154,7 +155,11 @@ pub fn is_heartbeat_job(job: &Job) -> bool {
 /// Holds a due heartbeat back whenever delivering it would stack redundant work or land
 /// mid-operation; steering tolerates plain streaming, a follow-up does not (§15.2).
 pub fn should_defer(job: &Job, activity: &SessionActivity) -> bool {
-    if !is_heartbeat_job(job) && job.unblocks.is_none() && job.channel.is_none() {
+    if !is_heartbeat_job(job)
+        && job.unblocks.is_none()
+        && job.channel.is_none()
+        && job.watcher.is_none()
+    {
         return false;
     }
     if activity.is_compacting || activity.has_pending_session_work {
@@ -510,6 +515,7 @@ pub fn new_job(spec: JobSpec) -> Job {
         halted: false,
         channel: None,
         plan: None,
+        watcher: None,
         extra: serde_json::Map::new(),
     }
 }

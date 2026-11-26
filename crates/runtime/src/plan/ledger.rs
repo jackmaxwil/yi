@@ -440,6 +440,15 @@ pub fn lint(plan: &Plan, width: usize) -> Vec<Finding> {
                     });
                 }
             }
+            Some(BlockedOn::Watch(spec)) => {
+                if let Err(why) = crate::schedule::watcher::validate_spec(spec) {
+                    findings.push(Finding {
+                        todo: Some(todo.label.clone()),
+                        rule: "invalid-watcher",
+                        detail: format!("{why}, so nothing can clear it"),
+                    });
+                }
+            }
             Some(
                 BlockedOn::Child(_) | BlockedOn::User | BlockedOn::External { probe: Some(_) },
             )

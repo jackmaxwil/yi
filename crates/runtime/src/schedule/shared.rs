@@ -153,6 +153,19 @@ fn live() -> Vec<Arc<SharedSchedule>> {
         .collect()
 }
 
+pub(crate) fn store_for(session_id: &str, job_id: &str) -> Option<Arc<JobStore>> {
+    live()
+        .into_iter()
+        .map(|shared| Arc::clone(&shared.store))
+        .find(|store| {
+            store
+                .snapshot()
+                .jobs
+                .iter()
+                .any(|job| job.id == job_id && job.session_id == session_id)
+        })
+}
+
 pub(crate) fn halt_all(on: bool, now: u64) -> (u64, u64) {
     let all = live();
     all.iter().fold((0, 0), |(jobs, sessions), shared| {

@@ -127,6 +127,81 @@ impl HeartbeatService {
         Ok(job)
     }
 
+    fn create_watcher_job(
+        &self,
+        payload: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<Job, String> {
+        let probe = payload
+            .str_of("probe")
+            .ok_or("rlm_watch.create requires a probe command")?
+            .to_owned();
+        let spec = yi_types::schedule::WatcherSpec {
+            probe,
+            every_ms: payload.u64_of("everyMs"),
+            timeout_ms: payload.u64_of("timeoutMs"),
+            success: payload.str_of("success").map(str::to_owned),
+            fail: payload.str_of("fail").map(str::to_owned),
+            fail_probe: payload.str_of("failProbe").map(str::to_owned),
+            progress: payload.str_of("progress").map(str::to_owned),
+            stall_ms: payload.u64_of("stallMs"),
+            extra: serde_json::Map::new(),
+        };
+        super::watcher::validate_spec(&spec)?;
+        if let Some(gate) = self.gate.as_ref() {
+            for cmd in spec.commands() {
+                if let Some(refused) = gate(&cmd) {
+                    return Err(refused);
+                }
+            }
+        }
+        let now = yi_session::now_ms();
+        let interval_ms = spec
+            .every_ms
+            .unwrap_or(super::watcher::DEFAULT_INTERVAL_MS)
+            .max(super::watcher::MIN_INTERVAL_MS);
+        let unblocks = payload
+            .str_of("todo")
+            .map(|text| {
+                yi_types::plan::doc::TodoLabel::new(text).map_err(|error| error.to_string())
+            })
+            .transpose()?;
+        let delivery = match payload.str_of("deliveryMode") {
+            None | Some("follow_up") => Some(DeliveryMode::FollowUp),
+            Some("steer") => Some(DeliveryMode::Steer),
+            Some(_) => {
+                return Err("Watcher delivery mode must be \"steer\" or \"follow_up\"".to_owned());
+            }
+        };
+        let prompt = payload
+            .str_of("label")
+            .map(str::to_owned)
+            .or_else(|| unblocks.as_ref().map(|label| format!("watch {label}")))
+            .unwrap_or_else(|| "watch job".to_owned());
+        let mut job = new_job(JobSpec {
+            id: format!("watch-{}", crate::subagent::random_suffix()?),
+            session_id: self.bound_session_id()?,
+            cwd: self.cwd.clone(),
+            source: yi_types::schedule::JobSource::Heartbeat,
+            delivery_mode: delivery,
+            label: Some("watch".to_owned()),
+            prompt,
+            schedule: yi_types::schedule::CronSchedule {
+                kind: yi_types::schedule::ScheduleKind::Interval,
+                expression: format!("every {}", super::watcher::format_duration_ms(interval_ms)),
+                interval_ms: Some(interval_ms),
+            },
+            next_run_at: now,
+            now_ms: now,
+        });
+        job.source = None;
+        job.unblocks = unblocks;
+        job.watcher = Some(yi_types::schedule::WatcherJob::new(spec, now));
+        if job.intent.is_empty() {
+            job.intent = self.latest_words();
+        }
+        Ok(job)
+    }
+
     /// Registers the kernel-side vocabulary (design §15.2): list, create,
     /// update (pause/resume), delete.
     pub fn register(self: &std::sync::Arc<Self>, registry: &mut crate::kernel::HostRegistry) {
@@ -233,6 +308,96 @@ impl HeartbeatService {
                     return Err(format!("unknown heartbeat job: {id}"));
                 }
                 serde_json::json!({"deleted": true})
+                    .as_object()
+                    .cloned()
+                    .ok_or_else(|| "serialization failed".to_owned())
+            })();
+            Box::pin(async move { result })
+        });
+        self.register_watchers(registry);
+    }
+
+    fn register_watchers(self: &std::sync::Arc<Self>, registry: &mut crate::kernel::HostRegistry) {
+        let w_list = std::sync::Arc::clone(self);
+        registry.register("rlm_watch.list", move |_payload| {
+            let watchers = w_list.watch_jobs();
+            let reply = serde_json::json!({"watchers": watchers})
+                .as_object()
+                .cloned()
+                .unwrap_or_default();
+            Box::pin(async move { Ok(reply) })
+        });
+        let w_show = std::sync::Arc::clone(self);
+        registry.register("rlm_watch.show", move |payload| {
+            let result = (|| {
+                let id = payload
+                    .str_of("id")
+                    .ok_or("rlm_watch.show requires an id")?;
+                let job = w_show
+                    .watch_jobs()
+                    .into_iter()
+                    .find(|job| job.id == id)
+                    .ok_or_else(|| format!("unknown watcher: {id}"))?;
+                serde_json::json!({"watcher": job})
+                    .as_object()
+                    .cloned()
+                    .ok_or_else(|| "serialization failed".to_owned())
+            })();
+            Box::pin(async move { result })
+        });
+        let w_create = std::sync::Arc::clone(self);
+        registry.register("rlm_watch.create", move |payload| {
+            let w_create = std::sync::Arc::clone(&w_create);
+            Box::pin(async move {
+                tokio::task::spawn_blocking(move || {
+                    let job = w_create.create_watcher_job(&payload)?;
+                    w_create
+                        .store()
+                        .mutate(|state| state.jobs.push(job.clone()));
+                    serde_json::json!({"watcher": job})
+                        .as_object()
+                        .cloned()
+                        .ok_or_else(|| "serialization failed".to_owned())
+                })
+                .await
+                .map_err(|error| error.to_string())?
+            })
+        });
+        let w_check = std::sync::Arc::clone(self);
+        registry.register("rlm_watch.check", move |payload| {
+            let w_check = std::sync::Arc::clone(&w_check);
+            Box::pin(async move {
+                let id = payload
+                    .str_of("id")
+                    .ok_or("rlm_watch.check requires an id")?
+                    .to_owned();
+                tokio::task::spawn_blocking(move || {
+                    let now = yi_session::now_ms();
+                    let summary = w_check.check_watcher_now(&id, None, None, now)?;
+                    let job = w_check
+                        .watch_jobs()
+                        .into_iter()
+                        .find(|job| job.id == id)
+                        .ok_or_else(|| format!("unknown watcher: {id}"))?;
+                    serde_json::json!({"watcher": job, "summary": summary})
+                        .as_object()
+                        .cloned()
+                        .ok_or_else(|| "serialization failed".to_owned())
+                })
+                .await
+                .map_err(|error| error.to_string())?
+            })
+        });
+        let w_cancel = std::sync::Arc::clone(self);
+        registry.register("rlm_watch.cancel", move |payload| {
+            let result = (|| {
+                let id = payload
+                    .str_of("id")
+                    .ok_or("rlm_watch.cancel requires an id")?
+                    .to_owned();
+                let now = yi_session::now_ms();
+                w_cancel.cancel_watcher(&id, now)?;
+                serde_json::json!({"cancelled": true, "id": id})
                     .as_object()
                     .cloned()
                     .ok_or_else(|| "serialization failed".to_owned())

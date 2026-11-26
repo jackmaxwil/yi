@@ -54,8 +54,8 @@ into a job and the turn is yours for reads in the meantime. Every timeout
 spends its whole limit and returns the output captured so far, so read it
 before rerunning anything.
 
-Past 600 s, or for anything meant to keep running (a dev server, a watcher),
-detach it and read its log in later calls:
+Past 600 s, or for anything meant to keep running (a dev server, a multi-hour
+job), detach it and arm a durable watcher (the `watch` skill) or read its log in later calls:
 
 ```
 nohup ./serve --port 8123 > serve.log 2>&1 & echo $!
