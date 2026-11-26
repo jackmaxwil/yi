@@ -88,8 +88,8 @@ pub fn build_body(
     if let Some(max_tokens) = options.max_tokens {
         generation.insert("maxOutputTokens".to_owned(), json!(max_tokens));
     }
-    let (wire_id, tiered) = wire_model(model, options.effort);
-    if let Some(thinking) = thinking_config(model, options.effort, tiered) {
+    let wire_id = wire_model(model, options.effort);
+    if let Some(thinking) = thinking_config(model, options.effort, wire_id) {
         generation.insert("thinkingConfig".to_owned(), thinking);
     }
     if !generation.is_empty() {
@@ -353,23 +353,23 @@ fn tool_config(choice: &ToolChoice) -> Option<Value> {
     }
 }
 
-fn wire_model(model: &Model, effort: Option<Effort>) -> (&str, bool) {
+fn wire_model(model: &Model, effort: Option<Effort>) -> &str {
     let effective = model.clamp_effort(effort.unwrap_or_default());
     if let Some(mapped) = crate::openai::mapped_effort(model, effective)
         && mapped
             .strip_prefix(&model.id)
             .is_some_and(|rest| rest.starts_with('-'))
     {
-        return (mapped, true);
+        return mapped;
     }
-    (&model.id, false)
+    &model.id
 }
 
-fn thinking_config(model: &Model, effort: Option<Effort>, tiered: bool) -> Option<Value> {
+fn thinking_config(model: &Model, effort: Option<Effort>, wire_id: &str) -> Option<Value> {
     if !model.reasoning {
         return None;
     }
-    if tiered {
+    if wire_id != model.id {
         return Some(json!({"includeThoughts": true}));
     }
     let effort = effort.filter(|effort| !matches!(effort, Effort::Off))?;

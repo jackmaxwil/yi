@@ -1,8 +1,8 @@
 ---
 issue: Closes #2397
-growth: +190 collapsing Antigravity's per-tier model IDs into per-family entries with thinking_level_map wire resolution; weighed keeping separate tiered IDs with reasoning disabled (would clutter /model and break effort shortcuts)
-raise: crate ai +172, crate runtime +18, tests +132
+growth: +210 collapsing Antigravity's per-tier model IDs into per-family entries with thinking_level_map wire resolution; weighed keeping separate tiered IDs with reasoning disabled (would clutter /model and break effort shortcuts)
 cut: none crates/ai/src/cloudcode/catalog.rs
+raise: crate ai +192, crate runtime +18, tests +152
 ---
 
 Collapse Antigravity's per-tier model IDs (`-low`, `-medium`, `-high`, `-xhigh`) into one catalog
