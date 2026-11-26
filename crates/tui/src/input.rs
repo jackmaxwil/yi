@@ -281,7 +281,7 @@ impl App {
         };
         let Bottom::Model(popup) = &mut bottom else {
             self.bottom = Some(bottom);
-            return false;
+            return true;
         };
         let result = popup.handle_mouse(event, area);
         self.apply_bottom_result(None, bottom, result);
