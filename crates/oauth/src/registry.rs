@@ -220,6 +220,7 @@ pub fn lookup(provider: &str) -> Result<Option<Kind>> {
         Some(kind) => Ok(Some(kind)),
         None if provider == CURSOR_ID => Ok(Some(Kind::Cursor)),
         None if provider == CODEX_ID => Ok(Some(codex_profile()?)),
+        None if provider == crate::antigravity::ID => Ok(Some(crate::antigravity::profile()?)),
         None => Ok(API_KEY_IDS.contains(&provider).then_some(Kind::ApiKey)),
     }
 }
@@ -254,9 +255,13 @@ pub fn load(provider: &str) -> Result<Option<Kind>> {
 }
 
 pub fn ids() -> Vec<String> {
-    let mut found: Vec<String> = API_KEY_IDS
-        .iter()
-        .chain([&CURSOR_ID, &CODEX_ID, &crate::claude::CLAUDE_ID])
+    let mut found: Vec<String> = (API_KEY_IDS.iter())
+        .chain([
+            &CURSOR_ID,
+            &CODEX_ID,
+            &crate::claude::CLAUDE_ID,
+            &crate::antigravity::ID,
+        ])
         .map(|id| (*id).to_owned())
         .collect();
     let Ok(entries) = std::fs::read_dir(profile_root()) else {

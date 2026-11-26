@@ -13,8 +13,9 @@ const CODEX_DATA: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/openai-codex
 const GOOGLE_DATA: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/google.zz"));
 const CURSOR_DATA: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/cursor.zz"));
 const KIMI_DATA: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/kimi.zz"));
+const ANTIGRAVITY_DATA: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/antigravity.zz"));
 
-pub const PROVIDERS: [&str; 7] = yi_types::CATALOG_PROVIDERS;
+pub const PROVIDERS: [&str; 8] = yi_types::CATALOG_PROVIDERS;
 
 /// A fetched file's top-level `"schema"`. One under another is stale and rewritten by the next
 /// session; its entries still load, so a model only the fetch knows keeps resolving.
@@ -81,6 +82,7 @@ impl Catalog {
             GOOGLE_DATA,
             CURSOR_DATA,
             KIMI_DATA,
+            ANTIGRAVITY_DATA,
         ]) {
             let source = format!("bundled {provider}.json");
             match miniz_oxide::inflate::decompress_to_vec_zlib(packed) {
@@ -235,5 +237,33 @@ mod tests {
                 .map(|model| model.api.as_str()),
             Some("openai-responses")
         );
+    }
+
+    #[test]
+    fn the_google_catalog_carries_gemini_4() -> Result<(), Box<dyn std::error::Error>> {
+        let catalog = Catalog::bundled();
+        for id in [
+            "gemini-4-hydrogen",
+            "gemini-4-carbon",
+            "gemini-4-neon",
+            "gemini-4-argon",
+            "gemini-3.8-flash",
+        ] {
+            let model = catalog
+                .get("google", id)
+                .ok_or(format!("google/{id} is not in the bundled catalog"))?;
+            assert_eq!(model.api, "openai-completions");
+            assert_eq!(model.context_window, 1_048_576);
+            assert!(model.reasoning, "google/{id} must reach reasoning_effort");
+        }
+        let carbon = catalog
+            .get("google", "gemini-4-carbon")
+            .ok_or("google/gemini-4-carbon")?;
+        let mut usage = yi_types::message::Usage::zero();
+        usage.input = 1_000_000;
+        usage.output = 1_000_000;
+        calculate_cost(carbon, &mut usage);
+        assert_eq!(usage.cost.total.as_f64(), Some(12.0));
+        Ok(())
     }
 }

@@ -13,6 +13,7 @@ pub fn expired(org: Option<&str>) -> Credential {
         expires: Some(store::now() - Duration::from_secs(60)),
         account: None,
         org: org.map(str::to_owned),
+        project: None,
         extra: Default::default(),
     }
 }

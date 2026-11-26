@@ -22,7 +22,7 @@ from pr_body import LOCK_MISSING, surface_diff, surface_entry  # noqa: E402
 
 LOCK = BASE / "tool_surface.json"
 ROLES = BASE / "role_prefix.json"
-BARE_ROLES = ("root", "leaf", "leaf_orchestrate", "reader", "worker")
+BARE_ROLES = ("root", "leaf", "leaf_orchestrate", "reader", "worker", "supervisor")
 ROLE_LINE = re.compile(
     r"^ROLE_PREFIX workspace=(\w+) role=(\w+) system=\d+ tools=\d+ total=(\d+)", re.M)
 

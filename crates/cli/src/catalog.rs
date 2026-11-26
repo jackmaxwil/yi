@@ -124,33 +124,33 @@ pub(crate) fn run(args: &Args) -> i32 {
             code
         }
         Some("usage") => {
-            let only = words.next();
-            if only != Some("kimi") {
-                eprintln!(
-                    "usage: yi catalog usage kimi (not {:?})",
-                    only.unwrap_or("")
-                );
-                return 2;
-            }
-            let Some(key) = yi_ai_key("kimi") else {
-                eprintln!("error: {}", yi_runtime::auth::missing_message("kimi"));
-                return 1;
-            };
-            match proxy_from_env()
-                .and_then(|proxy| yi_runtime::kimi_usages(key.expose(), proxy.as_ref()))
-            {
-                Ok(line) => {
-                    println!("{line}");
-                    0
-                }
+            let wanted = words.next().unwrap_or("all");
+            let sections = match yi_runtime::quota_view::collect("", wanted) {
+                Ok(sections) => sections,
                 Err(error) => {
+                    eprintln!("usage: yi catalog usage [provider|all] ({error})");
+                    return 2;
+                }
+            };
+            let (good, bad): (Vec<_>, Vec<_>) =
+                sections.into_iter().partition(|(_, result)| result.is_ok());
+            if !good.is_empty() {
+                println!(
+                    "{}",
+                    yi_runtime::quota_view::text(&good, yi_runtime::session_store::now_ms())
+                );
+            }
+            for (_, result) in &bad {
+                if let Err(error) = result {
                     eprintln!("error: {error}");
-                    1
                 }
             }
+            i32::from(!bad.is_empty())
         }
         Some(other) => {
-            eprintln!("usage: yi catalog [refresh [provider] | usage kimi] (not {other:?})");
+            eprintln!(
+                "usage: yi catalog [refresh [provider] | usage [provider|all]] (not {other:?})"
+            );
             2
         }
     }

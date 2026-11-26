@@ -303,6 +303,7 @@ fn every_agent_identifies_as_yi_and_a_profile_header_replaces_it() -> TestResult
         expires: None,
         account: None,
         org: None,
+        project: None,
         extra: Map::new(),
     };
     yi_oauth::flow::refresh(&spec, &stored, None)?;

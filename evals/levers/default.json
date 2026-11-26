@@ -21,6 +21,7 @@
  "family.max_children": 0,
  "family.cap": 0,
  "family.depth": 1,
+ "family.split": 4,
  "family.stuck_idle_s": 300,
  "mail.wait_min_ms": 1000,
  "mail.wait_max_ms": 300000,

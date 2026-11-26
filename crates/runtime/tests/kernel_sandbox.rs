@@ -327,6 +327,7 @@ fn walled_child(
     let link = yi_runtime::ParentLink {
         child_name: name.to_owned(),
         host: std::sync::Weak::new(),
+        supervises: false,
     };
     walled_session(Wired {
         project,

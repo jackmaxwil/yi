@@ -527,6 +527,16 @@ fn slash_verbs_run_on_the_worker_and_unknown_ones_are_refused() -> TestResult {
         Some("no todos to clear"),
         "/todo clear reaches the session's list over the worker: {todos:?}"
     );
+    let quota = client.request(
+        "5q",
+        "_yi/slash",
+        json!({"sessionId": session_id, "line": "quota"}),
+    )?;
+    let said = text_of(&quota).ok_or("/quota never answered")?;
+    assert!(
+        said.starts_with("/quota: "),
+        "/quota answers from its own task even with no quota provider: {quota:?}"
+    );
     let unknown = client.request(
         "5",
         "_yi/slash",

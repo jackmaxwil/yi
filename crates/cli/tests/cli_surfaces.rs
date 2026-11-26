@@ -1653,7 +1653,7 @@ fn catalog_usage_without_a_kimi_login_names_the_login_verb() -> TestResult {
     assert_eq!(other.status.code(), Some(2), "{}", stdout(&other));
     assert_eq!(
         String::from_utf8_lossy(&other.stderr).trim(),
-        r#"usage: yi catalog usage kimi (not "openai")"#
+        r#"usage: yi catalog usage [provider|all] (openai has no subscription quota (providers: anthropic, antigravity, kimi))"#
     );
     Ok(())
 }

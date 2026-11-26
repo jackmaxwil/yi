@@ -423,6 +423,7 @@ fn a_device_profile_refreshes_through_live_oauth_and_keeps_the_rotated_refresh()
             expires: Some(store::now() - Duration::from_secs(60)),
             account: None,
             org: None,
+            project: None,
             extra: Default::default(),
         },
     )?;
