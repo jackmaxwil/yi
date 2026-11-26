@@ -128,3 +128,40 @@ async fn refute_returns_only_the_hunk_the_check_does_not_notice() -> TestResult 
     rig.service.dispose().await;
     Ok(())
 }
+
+/// Dies with a probe that is not the base plus the named tests: a rewind that leaves the change in
+/// reads every test as passing without it, and one that drops a new test file reads as red for want of it.
+#[tokio::test]
+#[ignore = "tier-2 journey: `just journeys`"]
+async fn both_proves_red_then_green_and_absent_names_what_is_left() -> TestResult {
+    let rig = rig("both")?;
+    std::fs::write(rig.repo.join("flag.txt"), "fixed\n")?;
+    std::fs::create_dir_all(rig.repo.join("tests"))?;
+    std::fs::write(rig.repo.join("tests/flag.sh"), "grep -q fixed flag.txt\n")?;
+    let said = rig
+        .cell(
+            "t = await rlm.tree().fork('change')\nb = await t.both('[ ! -f tests/flag.sh ] || sh tests/flag.sh', ['tests/flag.sh'])\nprint('both', b.proven, b.before, b.after)\nidle = await t.both('true', ['tests/flag.sh'])\nprint('idle', idle.proven, idle.before)\ngone = await t.absent(['fine'])\nleft = await t.absent(['fixed'], skip=['tests'])\nprint('absent', gone.state, left.state, [(row['path'], row['line']) for row in left.rows])\nasync with await t.fork('scratch') as s:\n    pass\nprint('after', (await t.diff()).summary)",
+        )
+        .await?;
+    assert!(said.contains("both True red green"), "{said}");
+    assert!(
+        said.contains("idle False green"),
+        "a test that passes without the change proves nothing: {said}"
+    );
+    assert!(
+        said.contains("absent green red [('flag.txt', 1)]"),
+        "{said}"
+    );
+    assert!(
+        said.contains("after 2 files differ"),
+        "the tree itself is untouched: {said}"
+    );
+    let trees = git(&rig.repo, &["worktree", "list", "--porcelain"])?;
+    assert_eq!(
+        trees.matches("/.yi/forks/").count(),
+        1,
+        "only `change` is left: {trees}"
+    );
+    rig.service.dispose().await;
+    Ok(())
+}

@@ -70,6 +70,23 @@ qs = ["Where is the retry budget set?", "Who calls select_parts?"]
 answers = await asyncio.gather(*map(rlm.ask, qs))
 ```
 
+`rlm.map` is the same fan-out when the question is one and the items are many, or when each
+child takes a lane or a tree and the host may have no room for all of them at once:
+
+```python
+found = await rlm.map("Which lines here can panic? Quote each.", shards, tools=[], schema=QUOTED)
+```
+
+Each item is that reader's partition. Answers come back in the items' order, a failed item is
+`{"failed": why}` in its place, and an item the host has no room for waits for one of the others
+to finish. Give it an async function in place of the brief and it calls `f(item, **kwargs)`.
+Reach for `gather` when the calls differ; reach for `rlm.map` when only the item does. It is
+spelled `rlm.map`; a bare `map` is Python's own.
+
+`for _ in rlm.rounds():` is a repair loop the host bounds: `break` when a round changes
+nothing. A loop the cap ended prints a row saying so, and `turn.spent` reads true on
+`turn = rlm.rounds()`.
+
 The cell's 600 s ceiling covers the whole gather. Await everything a cell starts before the cell
 ends: a call made by a task that outlives its cell is refused, and so is one made after an
 interrupt.

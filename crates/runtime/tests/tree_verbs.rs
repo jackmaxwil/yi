@@ -370,6 +370,55 @@ async fn a_check_answers_green_red_and_reads_its_run_once() -> TestResult {
     Ok(())
 }
 
+/// Dies with the gate read as any other command (its budget ignored), or a missing gate run as
+/// an empty command: a recipe would call a project green that nothing judged.
+#[tokio::test]
+async fn a_check_with_no_command_runs_the_configured_gate_under_its_own_budget() -> TestResult {
+    let rig = rig("gate")?;
+    let at = rig.fork("g").await?;
+    std::fs::write(at.join("f0.txt"), "edited\n")?;
+    let refused = rig
+        .ask("tree.check", json!({"tree": "g", "wait_s": 30}))
+        .await;
+    let refused = refused.err().ok_or("a check with no gate must refuse")?;
+    assert!(
+        refused.contains("no gate is configured") && refused.contains("check.gate"),
+        "{refused}"
+    );
+    (rig.family.host).gate_with("sleep 2; grep -q edited f0.txt".to_owned(), Some(1));
+    let cut = rig
+        .ask("tree.check", json!({"tree": "g", "wait_s": 30}))
+        .await?;
+    assert_eq!(cut["state"], "abstain", "{cut:?}");
+    assert!(
+        cut["why"]
+            .as_str()
+            .is_some_and(|why| why.contains("1 s budget")),
+        "{cut:?}"
+    );
+    let named = rig
+        .ask(
+            "tree.check",
+            json!({"tree": "g", "cmd": "sleep 2; grep -q edited f0.txt", "wait_s": 30}),
+        )
+        .await?;
+    assert_eq!(
+        named["state"], "abstain",
+        "the gate by name keeps the gate's budget: {named:?}"
+    );
+    let other = rig
+        .ask(
+            "tree.check",
+            json!({"tree": "g", "cmd": "sleep 2; grep -q edited f0.txt ", "wait_s": 30}),
+        )
+        .await?;
+    assert_eq!(
+        other["state"], "green",
+        "another command keeps the default: {other:?}"
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_discard_removes_a_free_tree_and_a_childs_is_refused() -> TestResult {
     let rig = rig("discard")?;
