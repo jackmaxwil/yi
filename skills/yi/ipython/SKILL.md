@@ -96,6 +96,13 @@ The cell's 600 s ceiling covers the whole gather. Await everything a cell starts
 ends: a call made by a task that outlives its cell is refused, and so is one made after an
 interrupt.
 
+A program you will run again, such as a loop over files or a cell rerun after a fix, passes
+`remember=True` to the readers that are pure judgments over their partition:
+`rlm.ask(q, [url], tools=[], schema=S, remember=True)`. The second run returns the kept answer
+without spawning while the question, the partition's current text, the model and the schema are
+the same; a changed file asks again. It never covers a reader with tools, which raises
+`ValueError` (it could look past its brief), an answer that failed its schema, or another session.
+
 ## Reading a child's brief report
 
 When a child ends, its finish notice and the `brief` key of its `result` say what the child's own
