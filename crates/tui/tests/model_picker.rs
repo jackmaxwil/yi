@@ -227,11 +227,20 @@ fn ctrl_c_closes_the_model_picker_and_other_ctrl_keys_are_not_typed() {
 
 #[test]
 fn model_picker_hides_uncredentialed_providers() -> Result<(), Box<dyn std::error::Error>> {
+    let models: Vec<serde_json::Value> = std::iter::once(json!({
+        "id": "present", "contextWindow": 1, "maxTokens": 1
+    }))
+    .chain((1..15).map(|index| {
+        json!({
+            "id": format!("m-{index:02}"), "contextWindow": 1, "maxTokens": 1
+        })
+    }))
+    .collect();
     let providers: yi_types::config::Providers = serde_json::from_value(json!({
         "keyed": {
             "baseUrl": "https://keyed.invalid/v1",
             "apiKey": "test-key",
-            "models": [{"id": "present", "contextWindow": 1, "maxTokens": 1}]
+            "models": models
         },
         "unkeyed": {
             "baseUrl": "https://unkeyed.invalid/v1",
@@ -453,16 +462,17 @@ fn mouse_scroll_hover_click_back_and_outside_close() {
 }
 
 #[test]
-fn solo_tui_terminal_mouse_event_clicks_open_model_picker() -> Result<(), Box<dyn std::error::Error>>
-{
-    let model = reasoning("solo-m", None);
+fn solo_tui_terminal_mouse_events_scroll_and_hover_the_model_picker()
+-> Result<(), Box<dyn std::error::Error>> {
+    let model = yi_runtime::resolve_model("keyed", "present").ok_or("picker model missing")?;
+    let theme = Theme::new(ColorTier::TrueColor, true);
     let mut app = App::new(
         TuiOptions {
             model,
             session_name: "solo-mouse".to_owned(),
             ..common::options()
         },
-        Theme::new(ColorTier::TrueColor, true),
+        theme,
         default_keymap(),
         80,
     );
@@ -472,9 +482,44 @@ fn solo_tui_terminal_mouse_event_clicks_open_model_picker() -> Result<(), Box<dy
         &tx,
         Event::Key(KeyEvent::new(KeyCode::Char('m'), KeyModifiers::ALT)),
     );
-    assert!(app.bottom_open(), "alt-m opened picker");
     let _ = common::live_rows(&mut app)?;
-    let area = app.chat_hits().bottom.ok_or("bottom hit rect")?;
+    let area = app.bottom_area().ok_or("bottom hit rect")?;
+    handle_terminal_event(
+        &mut app,
+        &tx,
+        Event::Mouse(ratatui::crossterm::event::MouseEvent {
+            kind: ratatui::crossterm::event::MouseEventKind::ScrollDown,
+            column: area.x,
+            row: area.y,
+            modifiers: KeyModifiers::NONE,
+        }),
+    );
+    let scrolled = common::live_rows(&mut app)?.join("\n");
+    assert!(
+        scrolled.contains("↑3"),
+        "wheel did not scroll picker: {scrolled}"
+    );
+    handle_terminal_event(
+        &mut app,
+        &tx,
+        Event::Mouse(ratatui::crossterm::event::MouseEvent {
+            kind: ratatui::crossterm::event::MouseEventKind::Moved,
+            column: area.x,
+            row: area.y.saturating_add(1),
+            modifiers: KeyModifiers::NONE,
+        }),
+    );
+    let mut terminal = yi_tui::terminal::Terminal::new(common::VT100Backend::new(80, 24), 4)?;
+    yi_tui::render::draw(&mut app, &mut terminal, None);
+    let hovered = terminal
+        .backend()
+        .bgcolor(area.y.saturating_add(1), area.x)
+        .ok_or("hovered model cell")?;
+    assert_ne!(
+        hovered,
+        vt100::Color::Default,
+        "hover did not highlight picker row"
+    );
     handle_terminal_event(
         &mut app,
         &tx,

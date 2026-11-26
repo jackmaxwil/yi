@@ -26,9 +26,6 @@ pub trait BottomView {
     /// A view with a text field takes a paste there; one without swallows it, so a paste never
     /// lands in the composer hidden behind the view.
     fn paste(&mut self, _text: &str) {}
-    fn handle_mouse(&mut self, _event: BottomMouse, _area: ratatui::layout::Rect) -> PopupResult {
-        PopupResult::Open
-    }
 }
 
 /// Cut to `width` display cells, ending in `…` when anything was cut.

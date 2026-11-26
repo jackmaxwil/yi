@@ -210,68 +210,27 @@ pub(crate) fn handle_bottom_key(
         Bottom::Model(popup) => popup.handle_key(key),
         Bottom::Theme(picker) => picker.list.handle_key(key),
     };
-    match result {
-        PopupResult::Open => {
-            if let Bottom::Theme(picker) = &mut bottom
-                && let Some(name) = picker
-                    .list
-                    .filtered()
-                    .get(picker.list.selected)
-                    .map(|name| String::from(*name))
-            {
-                app.preview_theme(picker, &name);
-            }
-            app.bottom = Some(bottom);
-        }
-        PopupResult::Close => match bottom {
-            Bottom::Approval(view, reply) => {
-                let _ = reply.send(view.outcome.unwrap_or(AskChoice::Reject));
-            }
-            Bottom::Agents(popup) => {
-                if let Some(child) = popup.stop {
-                    app.stop_child(&child);
-                }
-            }
-            Bottom::Mcp(page) if page.is_busy() => app.bottom = Some(Bottom::Mcp(page)),
-            Bottom::Mcp(_) => {}
-            Bottom::Model(popup) => {
-                if let Some((model, effort)) = popup.chosen {
-                    app.select(model, effort);
-                }
-            }
-            Bottom::Theme(picker) => app.close_theme_list(&picker),
-            Bottom::Question(_) | Bottom::Quota(_) => {}
-        },
-        PopupResult::Insert(text) => match bottom {
-            Bottom::Approval(view, reply) => {
-                let _ = reply.send(view.outcome.unwrap_or(AskChoice::Reject));
-            }
-            Bottom::Question(_) => send_message(app, cmd_tx, text, Vec::new()),
-            Bottom::Theme(mut picker) => app.commit_theme(&mut picker, text.trim()),
-            Bottom::Agents(_) | Bottom::Mcp(_) | Bottom::Model(_) | Bottom::Quota(_) => {}
-        },
-    }
+    app.apply_bottom_result(Some(cmd_tx), bottom, result);
 }
 
 impl App {
-    pub fn handle_bottom_mouse(&mut self, event: BottomMouse) -> bool {
-        let Some(area) = self.bottom_rect else {
-            return false;
-        };
-        let Some(mut bottom) = self.bottom.take() else {
-            return false;
-        };
-        let result = match &mut bottom {
-            Bottom::Approval(view, _) => view.handle_mouse(event, area),
-            Bottom::Question(view) => view.handle_mouse(event, area),
-            Bottom::Agents(popup) => popup.handle_mouse(event, area),
-            Bottom::Mcp(page) => page.handle_mouse(event, area),
-            Bottom::Quota(page) => BottomView::handle_mouse(page.as_mut(), event, area),
-            Bottom::Model(popup) => popup.handle_mouse(event, area),
-            Bottom::Theme(picker) => picker.list.handle_mouse(event, area),
-        };
+    fn apply_bottom_result(
+        &mut self,
+        cmd_tx: Option<&tokio::sync::mpsc::UnboundedSender<Command>>,
+        mut bottom: Bottom,
+        result: PopupResult,
+    ) {
         match result {
             PopupResult::Open => {
+                if let Bottom::Theme(picker) = &mut bottom
+                    && let Some(name) = picker
+                        .list
+                        .filtered()
+                        .get(picker.list.selected)
+                        .map(|name| String::from(*name))
+                {
+                    self.preview_theme(picker, &name);
+                }
                 self.bottom = Some(bottom);
             }
             PopupResult::Close => {
@@ -286,23 +245,46 @@ impl App {
                         }
                     }
                     Bottom::Mcp(page) if page.is_busy() => self.bottom = Some(Bottom::Mcp(page)),
-                    Bottom::Mcp(_) => {}
+                    Bottom::Mcp(_) | Bottom::Question(_) | Bottom::Quota(_) => {}
                     Bottom::Model(popup) => {
                         if let Some((model, effort)) = popup.chosen {
                             self.select(model, effort);
                         }
                     }
                     Bottom::Theme(picker) => self.close_theme_list(&picker),
-                    Bottom::Question(_) | Bottom::Quota(_) => {}
                 }
             }
             PopupResult::Insert(text) => {
                 self.bottom_rect = None;
-                if let Bottom::Theme(mut picker) = bottom {
-                    self.commit_theme(&mut picker, text.trim());
+                match bottom {
+                    Bottom::Approval(view, reply) => {
+                        let _ = reply.send(view.outcome.unwrap_or(AskChoice::Reject));
+                    }
+                    Bottom::Question(_) => {
+                        if let Some(cmd_tx) = cmd_tx {
+                            send_message(self, cmd_tx, text, Vec::new());
+                        }
+                    }
+                    Bottom::Theme(mut picker) => self.commit_theme(&mut picker, text.trim()),
+                    Bottom::Agents(_) | Bottom::Mcp(_) | Bottom::Model(_) | Bottom::Quota(_) => {}
                 }
             }
         }
+    }
+
+    pub fn handle_bottom_mouse(&mut self, event: BottomMouse) -> bool {
+        let Some(area) = self.bottom_rect else {
+            return false;
+        };
+        let Some(mut bottom) = self.bottom.take() else {
+            return false;
+        };
+        let Bottom::Model(popup) = &mut bottom else {
+            self.bottom = Some(bottom);
+            return false;
+        };
+        let result = popup.handle_mouse(event, area);
+        self.apply_bottom_result(None, bottom, result);
         self.scheduler.request();
         true
     }

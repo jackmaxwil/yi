@@ -389,7 +389,7 @@ impl App {
             .and_then(|pane| match &pane.content {
                 PaneContent::Session {
                     chat: Some(chat), ..
-                } => chat.app.chat_hits().bottom,
+                } => chat.app.bottom_area(),
                 _ => None,
             })
             .is_some_and(|rect| rect.contains(at) && y > rect.y)
@@ -418,7 +418,7 @@ impl App {
         let Some(chat) = self.focused_chat() else {
             return false;
         };
-        let Some(area) = chat.app.chat_hits().bottom else {
+        let Some(area) = chat.app.bottom_area() else {
             return false;
         };
         let at = Position::new(x, y);
@@ -687,7 +687,7 @@ mod tests {
             Rect::new(0, 0, 80, 24),
             &mut scroll,
         );
-        let bottom = chat.app.chat_hits().bottom.ok_or("bottom hit rect")?;
+        let bottom = chat.app.bottom_area().ok_or("bottom hit rect")?;
         if let Some(slot) = app.state.panes.get_mut(&pane) {
             slot.content = PaneContent::Session {
                 session: Some(session),

@@ -43,8 +43,11 @@ impl App {
         crate::hits::ChatHits {
             runs: self.run_chips(),
             improve: self.rewrite_slots(),
-            bottom: self.bottom_rect.filter(|_| self.bottom.is_some()),
         }
+    }
+
+    pub fn bottom_area(&self) -> Option<Rect> {
+        self.bottom_rect
     }
 
     pub fn pick_rewrite(&mut self, position: Option<yi_types::config::RewriteLength>) {

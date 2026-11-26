@@ -59,12 +59,17 @@ fn selector(model: &Model) -> String {
 
 /// `Some` once a model is picked: it, and whether advanced tiers are showing.
 type Stage = Option<(Model, bool)>;
+struct ModelHit {
+    model: usize,
+    indices: Vec<usize>,
+}
 
 pub struct ModelPopup {
     stage: Stage,
     kitty: bool,
     query: String,
     models: Vec<Model>,
+    filtered: Vec<ModelHit>,
     current: String,
     effort: Effort,
     selected: usize,
@@ -104,6 +109,7 @@ impl ModelPopup {
             kitty,
             query: String::new(),
             models,
+            filtered: Vec::new(),
             current,
             effort,
             selected,
@@ -113,6 +119,7 @@ impl ModelPopup {
             hovered: None,
             chosen: None,
         };
+        popup.refresh_filtered();
         let total = popup.models.len();
         popup.ensure_visible(total);
         popup
@@ -144,8 +151,8 @@ impl ModelPopup {
         }
     }
 
-    fn filtered_hits(&self) -> Vec<(&Model, Vec<usize>)> {
-        let mut hits: Vec<(i32, usize, &Model, Vec<usize>)> = self
+    fn refresh_filtered(&mut self) {
+        let mut hits: Vec<(i32, usize, Vec<usize>)> = self
             .models
             .iter()
             .enumerate()
@@ -157,41 +164,40 @@ impl ModelPopup {
                     format!("{sel} {}", model.name)
                 };
                 let matched = crate::fuzzy::match_query(&self.query, &haystack)?;
-                Some((matched.score, ord, model, matched.indices))
+                Some((matched.score, ord, matched.indices))
             })
             .collect();
-        hits.sort_by_key(|(score, ord, _, _)| (std::cmp::Reverse(*score), *ord));
-        hits.into_iter()
-            .map(|(_, _, model, indices)| (model, indices))
-            .collect()
+        hits.sort_by_key(|(score, ord, _)| (std::cmp::Reverse(*score), *ord));
+        self.filtered = hits
+            .into_iter()
+            .map(|(_, model, indices)| ModelHit { model, indices })
+            .collect();
     }
 
-    /// The rows on screen, top to bottom, as the picker paints them.
-    fn visible(&self) -> Vec<(&Model, Vec<usize>)> {
-        self.filtered_hits()
-            .into_iter()
-            .skip(self.scroll)
-            .take(self.max_visible)
-            .collect()
+    fn filtered_hits(&self) -> impl Iterator<Item = (&Model, &[usize])> {
+        self.filtered.iter().filter_map(|hit| {
+            self.models
+                .get(hit.model)
+                .map(|model| (model, hit.indices.as_slice()))
+        })
     }
 
     /// One logo key per visible row while models are listed; none in the effort stage.
     pub fn visible_keys(&self) -> Vec<String> {
         match &self.stage {
             None => self
-                .visible()
-                .iter()
+                .filtered_hits()
+                .skip(self.scroll)
+                .take(self.max_visible)
                 .map(|(model, _)| crate::logos::key_for(&model.provider, &model.id))
                 .collect(),
             Some(_) => Vec::new(),
         }
     }
 
-    fn filtered(&self) -> Vec<&Model> {
-        self.filtered_hits()
-            .into_iter()
-            .map(|(model, _)| model)
-            .collect()
+    fn selected_model(&self) -> Option<Model> {
+        let hit = self.filtered.get(self.selected)?;
+        self.models.get(hit.model).cloned()
     }
 
     fn efforts(model: &Model, advanced: bool) -> (Vec<Effort>, bool) {
@@ -204,7 +210,7 @@ impl ModelPopup {
 
     fn rows(&self) -> usize {
         match &self.stage {
-            None => self.filtered().len(),
+            None => self.filtered.len(),
             Some((model, advanced)) => {
                 let (rows, more) = Self::efforts(model, *advanced);
                 rows.len().saturating_add(usize::from(more))
@@ -234,10 +240,10 @@ impl ModelPopup {
     }
 
     fn reset_filter_cursor(&mut self) {
+        self.refresh_filtered();
         self.selected = 0;
         self.scroll = 0;
     }
-
     fn delete_word(&mut self) {
         while self.query.ends_with(char::is_whitespace) {
             self.query.pop();
@@ -256,7 +262,7 @@ impl ModelPopup {
     fn enter(&mut self) -> PopupResult {
         match &self.stage {
             None => {
-                let Some(model) = self.filtered().get(self.selected).map(|m| (*m).clone()) else {
+                let Some(model) = self.selected_model() else {
                     return PopupResult::Close;
                 };
                 let (rows, more) = Self::efforts(&model, false);
@@ -309,20 +315,6 @@ fn row(label: String, selected: bool, theme: &Theme) -> Line<'static> {
     Line::from(Span::styled(label, style))
 }
 
-fn format_context(tokens: u64) -> String {
-    if tokens >= 1_000_000 {
-        if tokens.is_multiple_of(1_000_000) {
-            format!("{}M", tokens / 1_000_000)
-        } else {
-            format!("{:.1}M", tokens as f64 / 1_000_000.0)
-        }
-    } else if tokens >= 1_000 {
-        format!("{}k", tokens / 1_000)
-    } else {
-        tokens.to_string()
-    }
-}
-
 fn format_price(value: &serde_json::Number) -> String {
     let raw = value.to_string();
     if raw.contains('.') {
@@ -335,7 +327,7 @@ fn format_price(value: &serde_json::Number) -> String {
 fn model_meta(model: &Model) -> String {
     let mut parts = Vec::new();
     if model.context_window > 0 {
-        parts.push(format_context(model.context_window));
+        parts.push(crate::status::fmt_tokens(model.context_window));
     }
     let in_val = model.cost.input.as_f64().unwrap_or(0.0);
     let out_val = model.cost.output.as_f64().unwrap_or(0.0);
@@ -394,8 +386,7 @@ impl BottomView for ModelPopup {
     fn lines(&self, width: usize, theme: &Theme) -> Vec<Line<'static>> {
         match &self.stage {
             None => {
-                let all = self.filtered_hits();
-                let matched = all.len();
+                let matched = self.filtered.len();
                 let total = self.models.len();
                 let start = self.scroll.min(matched.saturating_sub(self.max_visible));
                 let shown = matched.saturating_sub(start).min(self.max_visible);
@@ -435,7 +426,9 @@ impl BottomView for ModelPopup {
                 }
 
                 let cap = width.saturating_sub(7);
-                for (at, (model, indices)) in all.iter().skip(start).take(shown).enumerate() {
+                for (at, (model, indices)) in
+                    self.filtered_hits().skip(start).take(shown).enumerate()
+                {
                     let label = selector(model);
                     let mark = if label == self.current { '›' } else { ' ' };
                     let meta = model_meta(model);
@@ -579,8 +572,10 @@ impl BottomView for ModelPopup {
         }
         PopupResult::Open
     }
+}
 
-    fn handle_mouse(&mut self, event: BottomMouse, area: ratatui::layout::Rect) -> PopupResult {
+impl ModelPopup {
+    pub fn handle_mouse(&mut self, event: BottomMouse, area: ratatui::layout::Rect) -> PopupResult {
         let total = self.rows();
         match event {
             BottomMouse::ScrollUp => {
