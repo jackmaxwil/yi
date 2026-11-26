@@ -1,4 +1,5 @@
 ---
+version: 0.1139.0
 issue: Closes #2397
 growth: +210 collapsing Antigravity's per-tier model IDs into per-family entries with thinking_level_map wire resolution; weighed keeping separate tiered IDs with reasoning disabled (would clutter /model and break effort shortcuts)
 cut: none crates/ai/src/cloudcode/catalog.rs
