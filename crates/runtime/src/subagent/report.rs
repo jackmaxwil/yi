@@ -286,13 +286,9 @@ fn missing_of(answer: &str, name: &str) -> Option<(String, String)> {
         .collect::<Vec<_>>()
         .join(" ");
     let next = format!("read history://{name}");
-    let clamped = crate::mailbox::clamp(&said, MISSING_CHARS, "MISSING_CHARS", &next);
-    let at = said
-        .char_indices()
-        .nth(MISSING_CHARS)
-        .map_or(said.len(), |(at, _)| at);
-    let cut = clamped.get(at..).unwrap_or_default().to_owned();
-    (!said.is_empty()).then(|| (said.get(..at).unwrap_or_default().to_owned(), cut))
+    let (missing, missing_cut) =
+        crate::mailbox::clamp_parts(&said, MISSING_CHARS, "MISSING_CHARS", &next);
+    (!said.is_empty()).then_some((missing, missing_cut))
 }
 
 pub(crate) type See<'a> = dyn FnMut(&AgentMessage) + 'a;
