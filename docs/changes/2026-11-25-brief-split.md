@@ -1,4 +1,6 @@
 ---
+version: 0.1135.0
+decisions: D622
 issue: Closes #2358
 growth: +87 the split notice: a shape per spawned child, the count of different shapes in flight and the one line in the spawn reply. Weighed and left out: counting plan rows (each row's brief carries its label, so forty same-rule rows would read as forty briefs), a refusal at the lever, and a second notice per crossing
 decision: A parent with more different briefs in flight than `family.split` (4) is told a supervisor exists, in the reply to the spawn that crossed it | the owner's rule counts areas, not agents, and a rule in the instructions alone was followed 1 time in 3 against 3 in 3 in the payload (#1184) | delete `subagent/split.rs`, the lever and the `shape` field

@@ -1,4 +1,6 @@
 ---
+version: 0.1136.0
+decisions: D623, D624
 issue: Refs #2359
 growth: +224 the supervisor role: a third role value with its spawn refusals, a session wired as a root and cut to three tools, the wait that holds its run open while its rows run, and two additions to the engine's ending line. Weighed and left out: worker routing for plan rows (#937 owns it), a `tools` choice for a supervisor, a new plan actor that writes rows under a parent's row, and a raised default depth; deleting the depth-is-one doctrine line and `fork="all"` for narrow children was weighed and left for the owner, since a cut is discussed first
 decision: `rlm.run(role="supervisor")` is a child that reads, plans and delegates and never edits, and its plan is its own | heavy work that spans areas had no middle: a root either read everything to brief well or its children each gathered again, and only a full child with the root's whole prompt could delegate | delete `Role::Supervisor`, `ParentLink::supervises` and `prompts/supervisor.md`; no stored shape changed
