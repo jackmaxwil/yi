@@ -1,16 +1,19 @@
 ---
 name: recipes
-description: Find a breaking commit or untested change in one kernel call
+description: Whole pieces of work in one kernel call, proven in a fork
 covers: tool:ipython
 ---
 
 # Recipes
 
-A recipe is a loop the kernel runs for you: it forks, checks and throws the fork away, and hands back rows. You make one `ipython` call and read a few lines. Nothing here touches your files or merges anything.
+A recipe is a loop the kernel runs for you: it plans, writes in a fork, checks with code and hands back rows. You make one `ipython` call and read a few lines. Nothing here touches your files or merges anything: you read what came back and merge, or not.
 
 ```text
 await yi.recipes.bisect(check, good)            -> commit, subject, changed, why, checks
 await yi.recipes.refute(tree, check, paths=None) -> unnoticed, untried, tried, summary
+await yi.recipes.fix(task, area=[addresses])     -> tree, claims, left, summary
+await yi.recipes.unblock(tree)                   -> the gate's rows still red, [] when green
+await yi.recipes.answer_review(findings, tree)   -> tree, replies, claims, left, summary
 ```
 
 `check` is a shell command whose exit is the verdict, as in `t.check(cmd)`. Keep it narrow: one test, one package. It runs once per step.
@@ -19,6 +22,9 @@ await yi.recipes.refute(tree, check, paths=None) -> unnoticed, untried, tried, s
 |---|---|---|
 | A test that passed at a commit you can name and fails now | `b = await yi.recipes.bisect("cargo test -p x name", good="1a2b3c4")` | `b.commit`, `b.subject`, `b.changed` |
 | A change with tests, and a doubt the tests would notice it breaking | `r = await yi.recipes.refute(fork, "cargo test -p x")` | `r.unnoticed`, each a `{path, line, hunk}` |
+| One defect you can point at | `r = await yi.recipes.fix("rotate() drops the last line at size 0", area=["local://src/rotate.rs"])` | `r.claims`, `r.left`, then `(await r.tree.diff()).files` |
+| A gate that refused a tree | `left = await yi.recipes.unblock(fork)` | `left`, each a `{path, line, text}` |
+| A reviewer's findings on a tree | `r = await yi.recipes.answer_review(findings, fork)` | `r.replies`, each `{finding, real, fixed, reply}` |
 
 ## How calls combine
 
@@ -26,7 +32,21 @@ await yi.recipes.refute(tree, check, paths=None) -> unnoticed, untried, tried, s
 
 `refute` takes one hunk out at a time and skips test files, Markdown and hunks that add a test. `paths=["crates/x/"]` keeps it to what you changed on purpose.
 
+The three that write are built from the same steps: one tool-less planner answers with edits, each naming what its writer reads and the one command that proves it; each writer is a worker in its own copy of the tree; a copy is merged only when its proof says so; then the project's gate runs and is repaired from its rows. So give them what a planner needs and nothing about how to run: no token count, no time limit, no retry count.
+
+- `fix` plans two edits. The test lands only if its own command is red without the change, and the change only if that command turns green. `r.tree` is the fork: `await rlm.tree().merge(r.tree)` takes it, `await r.tree.discard()` drops it.
+- `unblock` needs the project's gate, `check.gate` in the config. It repairs until the gate is green or a round leaves as many rows as it found.
+- `answer_review` judges every finding real or settled before it edits anything. A finding is a string or `{path, line, text}`; the reply to a settled one is the reason, ready to post.
+- Run `refute` on `r.tree` before you merge a fix: red then green says the test notices the change, `refute` says whether it notices all of it.
+
 ## When it goes wrong
+
+- `r.asked` is set and nothing ran. `fix` was given no `area`: pass the addresses a planner should read, such as what a grep found.
+- `r.left` has a row whose `why` says a proof is green, not red. The planned test passes without the change, so it proves nothing: the defect is not where the task says, or the test does not reach it. Read the row, sharpen the task, call again.
+- `r.left` has a row whose `why` says a proof is red, not green, or that it conflicted. That edit was taken back out and tried once more on top of the others; what you have is the tree without it.
+- `unblock` returns one row with no `path` that says no gate is configured, or that the gate could not be judged. Nothing was repaired. Set `check.gate`, or fix what the row names.
+- A reply reads `not fixed: the plan gave it no edit`. The planner skipped a real finding. Call `answer_review` again with that finding alone.
+- A printed row says a loop stopped at the rounds cap. The rows left are in the result; the same call again goes on from the tree as it now is.
 
 - `b.commit` is `None` and `b.why` says the check passes at the head commit. No commit broke it: the break is in files nobody committed. Run `refute`, or read `rlm.tree().diff()`.
 - `b.why` says `good` is not a good commit. The check fails there too. Pick an older commit, or the check never passed.

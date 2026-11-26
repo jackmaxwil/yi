@@ -15,7 +15,7 @@ type TestResult = Result<(), Box<dyn Error>>;
 
 struct Rig {
     _root: Scratch,
-    _family: support::Family,
+    family: support::Family,
     repo: PathBuf,
     service: Arc<KernelService>,
 }
@@ -32,6 +32,8 @@ fn rig(tag: &str) -> Result<Rig, Box<dyn Error>> {
     git(&repo, &["commit", "-q", "-m", "first"])?;
     let store = support::memory_store("recipes");
     let family = support::family(root.to_path_buf(), repo.clone(), store, Some("true"));
+    let resolver = yi_runtime::fetch::Resolver::new(repo.clone(), yi_runtime::Wall::default());
+    family.host.set_resolver(Arc::new(resolver));
     let mut registry = HostRegistry::default();
     family.host.register(&mut registry);
     registry.register_exec((repo.clone(), None), || None);
@@ -52,7 +54,7 @@ fn rig(tag: &str) -> Result<Rig, Box<dyn Error>> {
     }));
     Ok(Rig {
         _root: root,
-        _family: family,
+        family,
         repo,
         service,
     })
@@ -161,6 +163,56 @@ async fn both_proves_red_then_green_and_absent_names_what_is_left() -> TestResul
         trees.matches("/.yi/forks/").count(),
         1,
         "only `change` is left: {trees}"
+    );
+    rig.service.dispose().await;
+    Ok(())
+}
+
+/// A child that runs one shell command in its own tree and says it is done.
+fn writer(command: &str) -> Vec<yi_types::message::AgentMessage> {
+    let mut args = serde_json::Map::new();
+    args.insert("command".to_owned(), command.into());
+    let call = yi_ai::faux::faux_tool_call("call-1", "bash", args);
+    let ran = yi_types::message::StopReason::ToolUse;
+    vec![
+        yi_ai::faux::faux_assistant_message(vec![call], ran),
+        support::priced_reply("done", 0.0),
+    ]
+}
+
+/// Dies with a worker that cannot take a copy of a fork, a fold that leaves the copy behind so the
+/// writer cannot be reaped, or a test landed without being seen red: each reads as a fix that left
+/// nothing, or one that proved nothing.
+#[tokio::test]
+#[ignore = "tier-2 journey: `just journeys`"]
+async fn fix_lands_a_test_seen_red_then_the_change_in_a_fork_and_merges_nothing() -> TestResult {
+    let rig = rig("fix")?;
+    rig.family.host.gate_with("true".to_owned(), None);
+    let proof = "[ -f tests/flag.sh ] && sh tests/flag.sh";
+    let plan = serde_json::json!({
+        "test": {"brief": "add tests/flag.sh", "read": ["local://flag.txt"], "proof": proof},
+        "change": {"brief": "make flag.txt say fixed", "read": ["local://flag.txt"], "proof": proof},
+    });
+    rig.family
+        .queue(vec![support::priced_reply(&plan.to_string(), 0.0)])?;
+    rig.family.queue(writer(
+        "mkdir -p tests && printf 'grep -q fixed flag.txt\\n' > tests/flag.sh",
+    ))?;
+    rig.family.queue(writer("printf 'fixed\\n' > flag.txt"))?;
+    let said = rig
+        .cell(
+            "import yi\nr = await yi.recipes.fix('flag.txt must say fixed', area=['local://flag.txt'])\nprint('fix', r.claims, '| left', r.left, '|', r.summary)\nprint('fork', sorted((await r.tree.diff()).files))\nprint('self', (await rlm.tree().diff()).summary, '| kids', len(await rlm.list_subagents()))",
+        )
+        .await?;
+    assert!(said.contains("'claim': 'red, then green'"), "{said}");
+    assert!(said.contains("| left [] |"), "{said}");
+    assert!(
+        said.contains("flag.txt") && said.contains("tests/flag.sh"),
+        "{said}"
+    );
+    assert!(
+        said.contains("self 0 files differ | kids 0"),
+        "nothing merged, every child reaped: {said}"
     );
     rig.service.dispose().await;
     Ok(())

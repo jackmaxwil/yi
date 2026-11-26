@@ -1,0 +1,284 @@
+"""The atoms and the recipes that write, over a world small enough to hold in one class: trees are
+dicts of files, a worker is a function of its brief, a check is a function of the files.
+
+The real verbs under them (a worker taking a fork, a fold, a rewind) run in
+`crates/runtime/tests/recipes.rs`; this file holds the order of moves and what is handed back.
+"""
+from __future__ import annotations
+
+import contextlib
+import io
+import types
+import unittest
+from unittest import mock
+
+import rlm
+from yi.recipes import answer_review, fix, unblock
+from yi.recipes import atoms
+from yi.shapes import SCATTER_MAX_ROUNDS as CAP
+
+
+class World:
+    def __init__(self, files: dict[str, str]) -> None:
+        self.trees: dict[str, dict[str, str]] = {"self": dict(files)}
+        self.cut: dict[str, dict[str, str]] = {}
+        self.snaps: dict[str, dict[str, str]] = {}
+        self.writers: dict[str, object] = {}
+        self.checks: dict[str | None, object] = {}
+        self.plans: list[object] = []
+        self.briefs: list[str] = []
+        self.asked: list[tuple[str, list]] = []
+        self.gone: list[str] = []
+        self.gate_set = True
+
+    def changed(self, name: str) -> dict[str, str]:
+        return {path: text for path, text in self.trees[name].items() if self.cut[name].get(path) != text}
+
+    async def request(self, kind: str, payload: dict | None = None) -> dict:
+        payload = payload or {}
+        tree = payload.get("tree")
+        if kind == "tree.fork":
+            name = f"t{len(self.cut)}"
+            self.trees[name] = dict(self.trees[payload["from"]])
+            self.cut[name] = dict(self.trees[name])
+            return {"name": name, "base": "base"}
+        if kind == "tree.head":
+            self.snaps[f"snap{len(self.snaps)}"] = dict(self.trees[tree])
+            return {"tree": f"snap{len(self.snaps) - 1}"}
+        if kind == "tree.rewind":
+            self.trees[tree] = dict(self.snaps[payload["to"]])
+            return {}
+        if kind == "tree.discard":
+            self.gone.append(tree)
+            del self.trees[tree]
+            return {}
+        if kind == "tree.merge":
+            (other,) = payload["others"]
+            mine, theirs = self.trees[tree], self.changed(other)
+            clash = sorted(path for path, text in theirs.items() if mine.get(path) not in (self.cut[other].get(path), text))
+            if clash:
+                return {"merged": [], "summary": "merged 0 of 1", "conflicts": [f"{other}: {path}" for path in clash]}
+            mine.update(theirs)
+            del self.trees[other]
+            return {"merged": [other], "summary": "merged 1 of 1", "conflicts": []}
+        if kind == "tree.check":
+            cmd = payload.get("cmd")
+            if cmd is None and not self.gate_set:
+                raise RuntimeError("no gate is configured: set check.gate")
+            said = self.checks[cmd](self.trees[tree])
+            state, output = said if isinstance(said, tuple) else (said, "")
+            return {"state": state, "output": output, "why": output if state == "abstain" else None}
+        raise AssertionError(f"unexpected {kind}")
+
+    async def run(self, brief: str, **kwargs) -> object:
+        self.briefs.append(brief)
+        name, copy = f"kid{len(self.briefs)}", str(kwargs["tree"])
+        assert kwargs["role"] == "worker"
+        self.trees[name], self.cut[name] = self.trees.pop(copy), self.cut.pop(copy)
+        writer = next(writer for key, writer in self.writers.items() if key in brief)
+
+        async def result() -> dict:
+            writer(self.trees[name])
+            return {"text": "done"}
+
+        return types.SimpleNamespace(name=name, tree=rlm.Tree(name), result=result)
+
+    async def ask(self, question: str, partition=(), **kwargs) -> dict:
+        self.asked.append((question, list(partition)))
+        assert kwargs.get("tools") == [], "every planner and judge is tool-less"
+        answer = self.plans.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return {"json": answer(question) if callable(answer) else answer}
+
+    async def discard(self, name: str, force: bool = False) -> dict:
+        del self.trees[name]
+        return {}
+
+    async def delete(self, handle: object) -> dict:
+        if handle.name in self.trees:
+            raise RuntimeError(f"{handle.name} still holds a tree: merge it or discard it first")
+        self.gone.append(handle.name)
+        return {}
+
+
+def change(brief: str, proof: str, **more) -> dict:
+    return {"brief": brief, "read": ["local://a.txt"], "proof": proof, **more}
+
+
+def sets(path: str, text: str):
+    return lambda files: files.__setitem__(path, text)
+
+
+def holds(path: str, text: str):
+    return lambda files: "green" if files.get(path) == text else "red"
+
+
+class Writes(unittest.IsolatedAsyncioTestCase):
+    def world(self, **files: str) -> World:
+        world = World(files or {"a.txt": "a", "b.txt": "b"})
+        for name, fake in (("host_request", world.request), ("run", world.run), ("ask", world.ask), ("delete_subagent", world.delete), ("discard_worktree", world.discard)):
+            patch = mock.patch.object(rlm, name, fake)
+            patch.start()
+            self.addCleanup(patch.stop)
+        return world
+
+    async def test_edits_that_keep_apart_land_in_the_plans_order_and_every_writer_is_reaped(self) -> None:
+        world = self.world()
+        world.writers = {"first": sets("a.txt", "A"), "second": sets("b.txt", "B")}
+        world.checks = {"pa": holds("a.txt", "A"), "pb": holds("b.txt", "B")}
+        left = await atoms.write([change("first", "pa"), change("second", "pb")], rlm.tree())
+        self.assertEqual((left, world.trees), ([], {"self": {"a.txt": "A", "b.txt": "B"}}))
+        self.assertEqual(world.gone, ["kid1", "kid2"])
+
+    async def test_a_writer_that_conflicts_is_redone_alone_on_what_is_already_in(self) -> None:
+        world = self.world()
+        world.writers = {"A first attempt did not land": sets("a.txt", "one+two"), "first": sets("a.txt", "one"), "second": sets("a.txt", "two")}
+        world.checks = {"p1": lambda files: "green" if "one" in files["a.txt"] else "red", "p2": holds("a.txt", "one+two")}
+        left = await atoms.write([change("first", "p1"), change("second", "p2")], rlm.tree())
+        self.assertEqual((left, world.trees["self"]["a.txt"]), ([], "one+two"))
+        self.assertEqual(len(world.briefs), 3, "the first writer is not run again")
+        self.assertEqual(list(world.trees), ["self"], "the copy that conflicted is not left behind")
+        self.assertIn("second\n\nA first attempt did not land: it conflicted on kid2: a.txt", world.briefs[2])
+
+    async def test_a_proof_red_once_merged_is_taken_back_out_and_a_second_red_is_a_row(self) -> None:
+        world = self.world()
+        world.writers = {"first": sets("a.txt", "A"), "second": sets("b.txt", "wrong")}
+        world.checks = {"pa": holds("a.txt", "A"), "pb": lambda files: ("green" if files["b.txt"] == "B" else "red", "tests/b.rs:3: not B")}
+        left = await atoms.write([change("first", "pa"), change("second", "pb")], rlm.tree())
+        self.assertEqual(world.trees, {"self": {"a.txt": "A", "b.txt": "b"}}, "the red writer's files are not left in")
+        self.assertEqual([row["brief"] for row in left], ["second"])
+        self.assertIn("its proof `pb` is red, not green: tests/b.rs:3: not B", left[0]["why"])
+        self.assertEqual(len(world.briefs), 3)
+
+    async def test_a_writer_that_fails_is_a_row_and_the_others_still_land(self) -> None:
+        world = self.world()
+
+        def dies(files: dict) -> None:
+            raise RuntimeError("the child's lease was spent")
+
+        world.writers = {"first": dies, "second": sets("b.txt", "B")}
+        world.checks = {"pb": holds("b.txt", "B")}
+        left = await atoms.write([change("first", "pa"), change("second", "pb")], rlm.tree())
+        self.assertEqual(left, [{"brief": "first", "why": "RuntimeError: the child's lease was spent"}])
+        self.assertEqual(world.trees["self"]["b.txt"], "B")
+
+    async def test_an_edit_wanted_red_does_not_land_when_its_proof_is_green(self) -> None:
+        world = self.world()
+        world.writers = {"test": sets("t.txt", "a test")}
+        world.checks = {"pt": lambda files: "green"}
+        why = await atoms.edit(change("test", "pt"), rlm.tree(), "red")
+        self.assertIn("its proof `pt` is green, not red", why)
+        self.assertNotIn("t.txt", world.trees["self"])
+
+    def fixing(self, world: World, test_passes_already: bool = False) -> None:
+        world.plans = [{"test": change("write the test", "pt"), "change": change("make the fix", "pt")}]
+        world.writers = {"write the test": sets("t.txt", "a test"), "make the fix": sets("a.txt", "fixed")}
+        world.checks = {"pt": lambda files: "green" if test_passes_already or files["a.txt"] == "fixed" else "red", None: lambda files: "green"}
+
+    async def test_fix_sees_its_test_red_before_the_change_and_green_after_in_a_fork(self) -> None:
+        world = self.world()
+        self.fixing(world)
+        done = await fix("a.txt holds the wrong letter", area=["local://a.txt"])
+        self.assertEqual(world.briefs, ["write the test", "make the fix"])
+        self.assertEqual((done.claims, done.left), ([{"claim": "red, then green", "proof": "pt"}], []))
+        self.assertEqual(world.trees[done.tree.name], {"a.txt": "fixed", "b.txt": "b", "t.txt": "a test"})
+        self.assertEqual(world.trees["self"], {"a.txt": "a", "b.txt": "b"}, "nothing is merged")
+        self.assertEqual(world.asked[0][1], ["local://a.txt"])
+        self.assertIn(f"in tree {done.tree.name!r}", done.summary)
+
+    async def test_fix_stops_at_a_test_that_passes_without_the_change(self) -> None:
+        world = self.world()
+        self.fixing(world, test_passes_already=True)
+        done = await fix("a.txt holds the wrong letter", area=["local://a.txt"])
+        self.assertEqual((world.briefs, done.claims), (["write the test"], []))
+        self.assertIn("is green, not red", done.left[0]["why"])
+
+    async def test_fix_with_nothing_to_read_asks_for_it_and_spends_nothing(self) -> None:
+        world = self.world()
+        done = await fix("something is wrong")
+        self.assertIn("fix needs `area`", done.asked)
+        self.assertEqual((world.asked, world.briefs, done.tree), ([], [], None))
+
+    def red_gate(self, world: World, rows: int) -> None:
+        world.trees["self"] = {f"f{n}.rs": "bad" for n in range(rows)}
+
+        def gate(files: dict) -> tuple[str, str]:
+            bad = [path for path, text in sorted(files.items()) if text == "bad"]
+            return ("red" if bad else "green", "".join(f"{path}:1: bad\n" for path in bad))
+
+        world.checks = {None: gate, "true": lambda files: "green"}
+
+    async def test_unblock_repairs_from_the_rows_until_the_gate_is_green(self) -> None:
+        world = self.world()
+        self.red_gate(world, 2)
+        world.plans = [{"edits": [change("mend f0", "true"), change("mend f1", "true")]}]
+        world.writers = {"mend f0": sets("f0.rs", "ok"), "mend f1": sets("f1.rs", "ok")}
+        self.assertEqual(await unblock(rlm.tree()), [])
+        question, read = world.asked[0]
+        self.assertIn('"path": "f1.rs"', question, "the rows ride the question as data")
+        self.assertEqual(read, ["local://f0.rs", "local://f1.rs"])
+
+    async def test_unblock_stops_on_a_round_that_fixed_nothing(self) -> None:
+        world = self.world()
+        self.red_gate(world, 2)
+        world.plans = [{"edits": [change("mend nothing", "true")]}] * 4
+        world.writers = {"mend nothing": lambda files: None}
+        left = await unblock(rlm.tree())
+        self.assertEqual(([row["path"] for row in left], len(world.asked)), (["f0.rs", "f1.rs"], 1))
+
+    async def test_unblock_is_ended_by_the_cap_with_the_rows_left_and_says_so(self) -> None:
+        world = self.world()
+        self.red_gate(world, CAP + 2)
+        world.plans = [{"edits": [change(f"mend f{n}", "true")]} for n in range(CAP + 2)]
+        world.writers = {f"mend f{n}": sets(f"f{n}.rs", "ok") for n in range(CAP + 2)}
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            left = await unblock(rlm.tree())
+        self.assertEqual((len(left), len(world.asked)), (2, CAP))
+        self.assertIn(f"rounds cap {CAP}", said.getvalue())
+
+    async def test_unblock_with_no_gate_or_no_place_drafts_nothing(self) -> None:
+        world = self.world()
+        world.gate_set = False
+        self.assertIn("no gate is configured", (await unblock(rlm.tree()))[0]["text"])
+        world.gate_set, world.checks = True, {None: lambda files: ("abstain", "the check ran past its 600 s budget")}
+        self.assertIn("could not be judged: the check ran past", (await unblock(rlm.tree()))[0]["text"])
+        self.assertEqual(world.asked, [])
+
+    async def test_answer_review_judges_every_finding_first_and_edits_only_the_real_ones(self) -> None:
+        world = self.world()
+        fork = await rlm.tree().fork()
+        findings = [{"path": "a.txt", "line": 1, "text": "wrong letter"}, "the name is ugly", {"path": "b.txt", "text": "unreadable"}, {"path": "b.txt", "text": "no edit planned"}]
+        world.plans = [{"real": True, "reason": "line 1 holds a"}, {"real": False, "reason": "naming is the owner's rule 12"}, RuntimeError("provider refused"), {"real": True, "reason": "it is"},
+                       {"edits": [change("set the letter", "pa", findings=[0])]}]
+        world.writers = {"set the letter": sets("a.txt", "A")}
+        world.checks = {"pa": holds("a.txt", "A"), None: lambda files: "green"}
+        done = await answer_review(findings, fork)
+        self.assertEqual([(row["real"], row["fixed"]) for row in done.replies], [(True, True), (False, False), (None, False), (True, False)])
+        self.assertEqual(done.replies[0]["reply"], "fixed; its proof is `pa`")
+        self.assertEqual(done.replies[1]["reply"], "naming is the owner's rule 12")
+        self.assertIn("could not be judged: RuntimeError: provider refused", done.replies[2]["reply"])
+        self.assertEqual(done.replies[3]["reply"], "not fixed: the plan gave it no edit")
+        self.assertEqual(world.briefs, ["set the letter"])
+        planned = world.asked[4][0]
+        self.assertTrue("wrong letter" in planned and "the name is ugly" not in planned, "only real findings reach the plan")
+        self.assertEqual([read for _, read in world.asked[:2]], [[f"tree://{fork.name}/a.txt"], []], "a judge sees only its finding's file")
+        self.assertEqual((world.trees[fork.name]["a.txt"], world.trees["self"]["a.txt"]), ("A", "a"))
+
+    async def test_locate_keeps_only_quotes_that_are_on_their_line_in_their_own_shard(self) -> None:
+        world = self.world()
+        pages = {"local://a.rs": "fn one() {}\nfn two() {}\n", "local://b.rs": "fn three() {}\n"}
+        on_line, off_line, elsewhere = ({"url": "local://a.rs", "line": 2, "text": "fn two"}, {"url": "local://a.rs", "line": 1, "text": "fn two"}, {"url": "local://b.rs", "line": 1, "text": "fn three"})
+        world.plans = [{"answer": "x", "quotes": [on_line, off_line, elsewhere]}, RuntimeError("no reply")]
+
+        async def fetch(url: str, **_) -> str:
+            return pages[url]
+
+        with mock.patch.object(rlm, "fetch", fetch):
+            found = await atoms.locate("where is two?", ["local://a.rs", "local://b.rs"])
+        self.assertEqual([(quote["url"], quote["line"]) for quote in found], [("local://a.rs", 2)])
+
+
+if __name__ == "__main__":
+    unittest.main()

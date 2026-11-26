@@ -1,18 +1,24 @@
-"""Whole pieces of work as one call. Each returns rows to read; none merges anything.
+"""Whole pieces of work as one call. Each returns rows to read; none merges into your files.
 
-    bisect   the commit that broke a check, by halving the history. No model.
-    refute   the hunks of a change no test notices, by undoing one at a time. No model.
+    bisect         the commit that broke a check, by halving the history. No model.
+    refute         the hunks of a change no test notices, by undoing one at a time. No model.
+    unblock        a red gate turned green: repair from the rows, repeat until a round fixes nothing.
+    fix            one defect: the failing test first, then the change, in a fork you may merge.
+    answer_review  a reviewer's findings: each judged real or settled, the real ones fixed.
 
-Every probe runs in a fork that is discarded, so this session's files are never touched. A cut
+Every write lands in a fork or a tree you named, so this session's files are never touched. A cut
 is a row in what comes back, never a silence.
 """
 from __future__ import annotations
 
+import json
 import re
 import shlex
 from typing import Any
 
 import rlm
+
+from .atoms import EACH_EDIT, EDIT, addresses, draft, edit, gates, judge, settled, write
 
 # ponytail: a path rule, so a test written inside a source file is found by the line rule below
 # only; a project with another layout passes `paths`.
@@ -29,21 +35,13 @@ async def _git(*args: str) -> str:
     return str(report.get("output", "")).strip()
 
 
-async def _verdict(tree: rlm.Tree, check: str) -> Any:
-    """A check read until it is no longer running."""
-    reply = await tree.check(check)
-    while reply.state == "running":
-        reply = await tree.check(check)
-    return reply
-
-
 async def _probe(source: rlm.Tree, check: str, at: str | None = None, before: Any = None) -> Any:
     """``check`` in a fork of ``source`` that is discarded whatever happens."""
     fork = await source.fork(at=at)
     try:
         if before is not None and (refused := await before(fork)):
             return rlm.Reply({"state": "abstain", "why": refused}, "check", "c.state")
-        return await _verdict(fork, check)
+        return await settled(fork, check)
     finally:
         await fork.discard()
 
@@ -122,7 +120,7 @@ async def refute(tree: rlm.Tree, check: str, paths: list[str] | None = None) -> 
         said = why or f"{len(unnoticed)} of {tried} hunks went unnoticed" + (f"; {len(untried)} not tried" if untried else "")
         return rlm.Reply({"unnoticed": unnoticed, "untried": untried, "tried": tried, "summary": said}, "refute()", "r.unnoticed")
 
-    whole = await _verdict(tree, check)
+    whole = await settled(tree, check)
     if whole.state != "green":
         return reply(f"the check is {whole.state} on the change as it stands, so undoing a hunk proves nothing: {whole.get('why') or whole.get('output', '')[-400:]}")
     listing = await tree.fork()
@@ -159,3 +157,114 @@ async def refute(tree: rlm.Tree, check: str, paths: list[str] | None = None) -> 
             if found_state.state == "green":
                 unnoticed.append({"path": path, "line": line, "hunk": hunk})
     return reply()
+
+
+REPAIR = (
+    "The project's own gate is red. Plan the smallest edits that turn every row below green. Fix the "
+    "code a row points at. Never weaken a check, a baseline or a test to get there, and plan no edit "
+    "for a row that is not this change's to fix: say so in an edit-free answer instead."
+)
+FIX = {"type": "object", "required": ["test", "change"], "properties": {"test": EDIT, "change": EDIT}}
+FIX_ASKED = (
+    f"\n\nAnswer with JSON: `test` and `change`, two edits. Each has {EACH_EDIT}. `test` adds one test that "
+    "fails today for the reason in the task and touches no other file; its `proof` runs just that test. "
+    "`change` makes the fix and touches no test; its `proof` is the same command."
+)
+VERDICT = {"type": "object", "required": ["real", "reason"], "properties": {"real": {"type": "boolean"}, "reason": {"type": "string"}}}
+REAL_OR_SETTLED = (
+    "A reviewer left the finding below on this change. Is it real: does the code do what the finding says, "
+    "and would a user or a later change be hurt by it? Answer `real` true or false and give `reason` in one "
+    "or two sentences a reviewer would accept: the line that shows it, or the rule or line that settles it.\n\n"
+)
+ANSWERS = {
+    "type": "object",
+    "required": ["edits"],
+    "properties": {"edits": {"type": "array", "items": {**EDIT, "required": [*EDIT["required"], "findings"], "properties": {**EDIT["properties"], "findings": {"type": "array", "items": {"type": "integer"}}}}}},
+}
+ANSWER_ASKED = (
+    f"\n\nAnswer with JSON: `edits`, a list. Each edit has {EACH_EDIT}; and `findings`, the numbers of the "
+    "findings it answers. Every finding is answered by exactly one edit, and two edits never change one file."
+)
+
+
+def outcome(tree: rlm.Tree | None, claims: list, left: list, **more: Any) -> Any:
+    """What a recipe hands back: the tree that holds the work, what was proven, what is left."""
+    held = tree is not None and tree.name != "self"
+    said = f"{len(claims)} proven, {len(left)} left" + (f" in tree {tree.name!r}: read t.diff(), then rlm.tree().merge(t) or t.discard()" if held else "")
+    return rlm.Reply({"tree": tree, "claims": claims, "left": left, "summary": said, **more}, "a recipe", "r.left")
+
+
+async def unblock(tree: rlm.Tree) -> list[dict]:
+    """Turn ``tree``'s gate green by repairing from its rows; the rows still red when it stops.
+
+        left = await yi.recipes.unblock(fork)        # [] when the gate is green
+
+    Each round reads the gate, drafts repairs from the failing rows and lands them, a writer a
+    copy. It stops when the gate is green or a round leaves as many rows as it found. The gate
+    is ``check.gate`` from the config; with none set the one row says so.
+    """
+    red = await gates(tree)
+    for _ in rlm.rounds():
+        if not red or all(row["path"] is None for row in red):
+            break
+        plan = await draft(REPAIR, addresses(tree, [row["path"] for row in red]), found=red)
+        await write(plan["edits"], tree)
+        after = await gates(tree)
+        stalled, red = len(after) >= len(red), after
+        if stalled:
+            break
+    return red
+
+
+async def fix(task: str, area: Any = ()) -> Any:
+    """One defect, one place, in a fork: the failing test is written and seen red before the change.
+
+        r = await yi.recipes.fix("rotate() drops the last line when size is 0", area=["local://src/rotate.rs"])
+        r.claims, r.left      # then (await r.tree.diff()).files, and rlm.tree().merge(r.tree) or r.tree.discard()
+
+    ``area`` is the addresses the planner reads. The plan is two edits. The test lands only if
+    its own command is red without the change; the change lands only if that command turns green.
+    Then the gate runs and is repaired. Nothing is merged: ``r.tree`` holds the work.
+    """
+    if not area:
+        return outcome(None, [], [], asked="fix needs `area`: the addresses to read, such as [\"local://src/rotate.rs\"] or what a grep found")
+    plan = await draft(task, area, answer=FIX, asked=FIX_ASKED)
+    fork = await rlm.tree().fork()
+    for change, want in ((plan["test"], "red"), (plan["change"], "green")):
+        if why := await edit(change, fork, want):
+            return outcome(fork, [], [{"brief": change["brief"], "why": why}])
+    return outcome(fork, [{"claim": "red, then green", "proof": plan["change"]["proof"]}], await unblock(fork))
+
+
+async def answer_review(findings: list, tree: rlm.Tree) -> Any:
+    """Answer a review round on ``tree``: each finding judged real or settled, the real ones fixed.
+
+        r = await yi.recipes.answer_review([{"path": "src/a.rs", "line": 40, "text": "the cap is never named"}], fork)
+        r.replies       # one row a finding: {finding, real, reply, fixed}
+
+    A finding is a string or ``{path, line, text}``. Every finding is judged before anything is
+    edited, by a reader that sees only the finding and its file. Real ones go to one plan and are
+    written a copy each; a settled one's reply is the reason. Then the gate runs and is repaired.
+    """
+    findings = [finding if isinstance(finding, dict) else {"text": str(finding)} for finding in findings]
+
+    async def one(finding: dict) -> Any:
+        return await judge(REAL_OR_SETTLED + json.dumps(finding, default=str), addresses(tree, [finding.get("path")]), VERDICT)
+
+    verdicts = await rlm.map(one, over=findings)
+    replies = [
+        {"finding": number, "real": None, "fixed": False, "reply": f"it could not be judged: {verdict['failed']}"} if "failed" in verdict
+        else {"finding": number, "real": verdict["real"], "fixed": False, "reply": verdict["reason"]}
+        for number, verdict in enumerate(verdicts)
+    ]
+    real = [{"finding": row["finding"], **findings[row["finding"]]} for row in replies if row["real"]]
+    if real:
+        plan = await draft("Fix what these review findings say is wrong.", addresses(tree, [finding.get("path") for finding in real]), found=real, answer=ANSWERS, asked=ANSWER_ASKED)
+        failed = {row["brief"]: row["why"] for row in await write(plan["edits"], tree)}
+        answered = {number: change for change in plan["edits"] for number in change.get("findings", ())}
+        for row in replies:
+            if row["real"]:
+                change = answered.get(row["finding"])
+                why = "the plan gave it no edit" if change is None else failed.get(change["brief"])
+                row.update(fixed=why is None, reply=f"not fixed: {why}" if why else f"fixed; its proof is `{change['proof']}`")
+    return outcome(tree, [row for row in replies if row["fixed"]], await unblock(tree), replies=replies)
