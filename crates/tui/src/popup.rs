@@ -22,10 +22,19 @@ pub trait BottomView {
 
 /// Cut to `width` display cells, ending in `…` when anything was cut.
 pub(crate) fn clip(text: &str, width: usize) -> String {
+    use unicode_width::UnicodeWidthChar;
     if unicode_width::UnicodeWidthStr::width(text) <= width {
         return text.to_owned();
     }
-    let kept: String = text.chars().take(width.saturating_sub(1)).collect();
+    let room = width.saturating_sub(1);
+    let mut used = 0;
+    let kept: String = text
+        .chars()
+        .take_while(|c| {
+            used += c.width().unwrap_or(0);
+            used <= room
+        })
+        .collect();
     format!("{kept}…")
 }
 

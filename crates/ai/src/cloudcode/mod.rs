@@ -401,7 +401,6 @@ pub struct Mapper {
     model: Model,
     text_index: Option<usize>,
     thinking_index: Option<usize>,
-    saw_tool: bool,
     calls: usize,
     has_finish: bool,
 }
@@ -413,7 +412,6 @@ impl Mapper {
             model: model.clone(),
             text_index: None,
             thinking_index: None,
-            saw_tool: false,
             calls: 0,
             has_finish: false,
         }
@@ -473,7 +471,7 @@ impl Mapper {
             }
         }
         if let Some(reason) = candidate.get("finishReason").and_then(Value::as_str) {
-            let (stop_reason, error_message) = stop_of(reason, self.saw_tool);
+            let (stop_reason, error_message) = stop_of(reason, self.calls > 0);
             if let AgentMessage::Assistant {
                 stop_reason: output_stop,
                 raw_stop_reason,
@@ -558,7 +556,6 @@ impl Mapper {
                 namespace: None,
             },
         );
-        self.saw_tool = true;
         self.calls += 1;
         events.push(AssistantMessageEvent::ToolCallStart {
             content_index,

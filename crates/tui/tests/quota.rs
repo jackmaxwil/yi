@@ -189,3 +189,21 @@ fn a_narrow_row_drops_the_quota_before_the_model() {
     assert!(row.contains("gemini-4-neon-high"), "{row}");
     assert!(!row.contains("5h 6%"), "{row}");
 }
+
+#[test]
+fn a_cut_models_line_with_wide_characters_still_fits_its_cells() {
+    let mut quota = antigravity();
+    quota.groups[0].models = Some("\u{6A21}\u{578B}".repeat(12));
+    let page = QuotaPage::ready(
+        "antigravity",
+        "",
+        vec![("antigravity".to_owned(), Ok(quota))],
+    );
+    let rows = flat(&page.lines(44, &theme()));
+    let widest = rows
+        .iter()
+        .map(|row| unicode_width::UnicodeWidthStr::width(row.as_str()))
+        .max()
+        .unwrap_or(0);
+    assert!(widest <= 44, "{rows:?}");
+}
