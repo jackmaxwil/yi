@@ -53,20 +53,18 @@ pub fn draw_with_images<B>(
     B: ratatui::backend::Backend + std::io::Write,
 {
     let mut frame = yi_types::trace::frame();
-    term::sync_frame(terminal, |terminal| {
-        draw_frame(app, terminal, port);
+    let drawn = term::sync_frame(terminal, |terminal| {
+        let drawn = draw_frame(app, terminal, port);
         images(app, terminal.backend_mut());
-    });
-    traced_work(&mut frame, terminal);
+        drawn
+    })
+    .unwrap_or(0);
+    traced_work(&mut frame, terminal.viewport_area().height, drawn);
 }
 
-fn traced_work<B: ratatui::backend::Backend>(
-    frame: &mut yi_types::trace::Frame,
-    terminal: &crate::terminal::Terminal<B>,
-) {
-    let rows = terminal.viewport_area().height;
+fn traced_work(frame: &mut yi_types::trace::Frame, rows: u16, drawn: usize) {
     frame.work(yi_types::trace::Work::LaidOut, u64::from(rows));
-    let cells = u64::try_from(terminal.written()).unwrap_or(u64::MAX);
+    let cells = u64::try_from(drawn).unwrap_or(u64::MAX);
     frame.work(yi_types::trace::Work::Drawn, cells);
 }
 
@@ -93,7 +91,8 @@ fn draw_frame<B>(
     app: &mut App,
     terminal: &mut crate::terminal::Terminal<B>,
     port: Option<&dyn SessionPort>,
-) where
+) -> std::io::Result<usize>
+where
     B: ratatui::backend::Backend + std::io::Write,
 {
     if let Some(title) = app.refresh_title() {
@@ -139,15 +138,16 @@ fn draw_frame<B>(
         terminal.invalidate_viewport();
     }
     let mut placed = Placed::default();
-    let _ = terminal.draw(|frame| {
+    let drawn = terminal.draw(|frame| {
         let area = frame.area();
         placed = paint_chat(app, &layout, frame.buffer_mut(), area);
-    });
+    })?;
     app.orb_placement = placed.orb;
     app.logo_rows = logo_rows(placed.bottom);
     app.card_at = placed
         .bottom
         .filter(|_| matches!(app.bottom, Some(Bottom::Question(_))));
+    Ok(drawn)
 }
 
 fn live_lines(app: &mut App, spinner: usize, theme: &crate::colors::Theme) -> Vec<Line<'static>> {

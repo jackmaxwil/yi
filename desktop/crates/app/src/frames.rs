@@ -1,41 +1,16 @@
 //! Yi's frame, key and click spans for the app's windows, written where `YI_TRACE` names.
 
 use std::cell::Cell;
-use std::io::Write;
 use std::rc::Rc;
-use std::sync::Mutex;
 
 use rune::{App, FrameOutcome, Runtime};
 use yd_core::spans::{self, Frame, Work};
 use yd_ui::win::Win;
 
-struct FileSink(Mutex<std::fs::File>);
-
-impl spans::TraceSink for FileSink {
-    fn write(&self, event: &str) {
-        if let Ok(mut file) = self.0.lock() {
-            let _ = file.write_all(format!("{event}\n").as_bytes());
-        }
-    }
-}
-
-/// `YI_TRACE=<dir>`: this run appends its events to `<dir>/<pid>.jsonl`, as every yi process
-/// does, on the wall clock the wire client reads, so the app and its server share a timeline.
+/// `YI_TRACE=<dir>` writes this run's spans on the wall clock its wire client reads.
 pub fn install() {
-    let Some(dir) = std::env::var_os("YI_TRACE").filter(|dir| !dir.is_empty()) else {
-        return;
-    };
-    let dir = std::path::PathBuf::from(dir);
-    let pid = std::process::id();
-    let opened = std::fs::create_dir_all(&dir).and_then(|()| {
-        std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(dir.join(format!("{pid}.jsonl")))
-    });
-    let Ok(file) = opened else { return };
     let epoch_us = yd_sources::server::clock()().0.saturating_mul(1000);
-    spans::install(Box::new(FileSink(Mutex::new(file))), pid, epoch_us);
+    yi_browser::install_from_env(epoch_us);
     spans::init("desktop");
 }
 

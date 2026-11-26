@@ -13,7 +13,6 @@ use serde_json::{Map, Value, json};
 pub trait TraceSink: Send + Sync {
     fn write(&self, event: &str);
 }
-
 struct Sink {
     out: Box<dyn TraceSink>,
     anchor: Instant,

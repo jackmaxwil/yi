@@ -56,9 +56,6 @@ impl App {
     }
 
     pub(super) fn mouse_event(&mut self, outbound: &Outbound, mouse: MouseEvent) {
-        if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
-            yi_types::trace::opened();
-        }
         if crate::title_playing(self) {
             if matches!(mouse.kind, MouseEventKind::Down(_)) {
                 self.skip_title();
