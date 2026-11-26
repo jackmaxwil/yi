@@ -131,7 +131,7 @@ fn stored(
         Some(registry::Kind::Cursor) => {
             return Some(refresh_cursor(store, provider, current, proxy));
         }
-        Some(registry::Kind::OauthCode(spec) | registry::Kind::CloudCode(spec)) => spec,
+        Some(registry::Kind::OauthCode(spec)) => spec,
         Some(registry::Kind::ApiKey) | None => return Some((current, Vec::new())),
     };
     let headers = spec.stream_headers.clone();

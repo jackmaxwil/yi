@@ -66,7 +66,7 @@ fn refresh_only(
     proxy: Option<&ureq::Proxy>,
 ) -> i32 {
     let spec = match kind {
-        registry::Kind::OauthCode(spec) | registry::Kind::CloudCode(spec) => spec,
+        registry::Kind::OauthCode(spec) => spec,
         registry::Kind::Cursor | registry::Kind::ApiKey => {
             eprintln!("error: --refresh requires a provider with an OAuth profile");
             return 2;
@@ -189,10 +189,11 @@ fn login(args: &[String]) -> i32 {
                     registry::profile_path(&provider).display()
                 );
             }
-            flow::login_oauth(&spec, &LoginOptions { no_browser }, proxy.as_ref())
-        }
-        registry::Kind::CloudCode(spec) => {
-            crate::antigravity::login(&spec, no_browser, proxy.as_ref())
+            if provider == crate::antigravity::ID {
+                crate::antigravity::login(&spec, no_browser, proxy.as_ref())
+            } else {
+                flow::login_oauth(&spec, &LoginOptions { no_browser }, proxy.as_ref())
+            }
         }
         registry::Kind::ApiKey => {
             let pasted = if let Some(key) = key {

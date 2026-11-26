@@ -74,12 +74,42 @@ pub fn collect(current: &str, args: &str) -> Result<Vec<Section>, String> {
         .collect())
 }
 
+fn plain(quota: &Quota, when: &dyn Fn(&str) -> String) -> Vec<String> {
+    let mut head = quota.provider.clone();
+    for part in [("", &quota.plan), ("project ", &quota.project)] {
+        if let (prefix, Some(value)) = part {
+            head.push_str(&format!(" · {prefix}{value}"));
+        }
+    }
+    let mut rows = vec![head];
+    for group in &quota.groups {
+        rows.push(match &group.models {
+            Some(models) => format!("{} · {models}", group.name),
+            None => group.name.clone(),
+        });
+        for window in &group.windows {
+            let reset = window
+                .reset
+                .as_deref()
+                .map_or(String::new(), |iso| format!(" · resets {}", when(iso)));
+            rows.push(format!(
+                "{:<13} {} {:>4} used{reset}",
+                window.label,
+                yi_ai::quota::bar(window.used),
+                yi_ai::quota::percent(window.used)
+            ));
+        }
+    }
+    rows.extend(quota.note.clone());
+    rows
+}
+
 pub fn text(sections: &[Section], now_ms: u64) -> String {
     let when = |iso: &str| crate::schedule::reset_label(iso, now_ms);
     sections
         .iter()
         .map(|(provider, result)| match result {
-            Ok(quota) => quota.plain(&when).join("\n"),
+            Ok(quota) => plain(quota, &when).join("\n"),
             Err(error) => format!("{provider}\n{error}"),
         })
         .collect::<Vec<_>>()

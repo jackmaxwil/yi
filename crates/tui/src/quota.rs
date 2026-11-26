@@ -12,7 +12,7 @@ use yi_runtime::quota_view::Section;
 
 use crate::colors::Theme;
 use crate::keymap::{KeyCodeValue, SingleKey};
-use crate::popup::{BottomView, PopupResult};
+use crate::popup::{BottomView, PopupResult, clip};
 
 const REFETCH: Duration = Duration::from_secs(120);
 const SETTLE: Duration = Duration::from_secs(10);
@@ -198,14 +198,6 @@ fn level_style(used: f64, theme: &Theme) -> Style {
         theme.success
     };
     Style::default().fg(color)
-}
-
-fn clip(text: &str, width: usize) -> String {
-    if UnicodeWidthStr::width(text) <= width {
-        return text.to_owned();
-    }
-    let kept: String = text.chars().take(width.saturating_sub(1)).collect();
-    format!("{kept}…")
 }
 
 fn window_lines(window: &Window, width: usize, now_ms: u64, theme: &Theme) -> Vec<Line<'static>> {

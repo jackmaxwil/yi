@@ -402,6 +402,7 @@ pub struct Mapper {
     text_index: Option<usize>,
     thinking_index: Option<usize>,
     saw_tool: bool,
+    calls: usize,
     has_finish: bool,
 }
 
@@ -413,6 +414,7 @@ impl Mapper {
             text_index: None,
             thinking_index: None,
             saw_tool: false,
+            calls: 0,
             has_finish: false,
         }
     }
@@ -540,7 +542,7 @@ impl Mapper {
             .and_then(Value::as_str)
             .filter(|id| !id.is_empty())
             .map(str::to_owned)
-            .unwrap_or_else(|| format!("call_{}", self.saw_tool));
+            .unwrap_or_else(|| format!("call_{}", self.calls));
         let signature = part
             .get("thoughtSignature")
             .or_else(|| call.get("thoughtSignature"))
@@ -557,6 +559,7 @@ impl Mapper {
             },
         );
         self.saw_tool = true;
+        self.calls += 1;
         events.push(AssistantMessageEvent::ToolCallStart {
             content_index,
             name: Some(name.to_owned()),
@@ -897,6 +900,31 @@ mod tests {
             })
             .ok_or("the turn never reported done")?;
         assert_eq!(reason, StopReason::Length);
+        Ok(())
+    }
+
+    #[test]
+    fn parallel_calls_without_an_id_each_get_their_own() -> Result<(), Box<dyn std::error::Error>> {
+        let mut mapper = Mapper::new(&model());
+        mapper.push_frame(&json!({
+            "candidates": [{"content": {"role": "model", "parts": [
+                {"functionCall": {"name": "read", "args": {"path": "a"}}},
+                {"functionCall": {"name": "read", "args": {"path": "b"}}},
+                {"functionCall": {"name": "read", "args": {"path": "c"}}},
+            ]}, "finishReason": "STOP"}],
+        }));
+        let ids: Vec<String> = mapper
+            .finish()
+            .iter()
+            .filter_map(|event| match event {
+                AssistantMessageEvent::ToolCallEnd {
+                    tool_call: Content::ToolCall { id, .. },
+                    ..
+                } => Some(id.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ids, ["call_0", "call_1", "call_2"]);
         Ok(())
     }
 }

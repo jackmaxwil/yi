@@ -679,7 +679,11 @@ impl ChunkMapper {
 
     fn on_thinking_delta(&mut self, delta: &Value, events: &mut Vec<AssistantMessageEvent>) {
         for field in REASONING_FIELDS {
-            if let Some(text) = delta.get(field).and_then(Value::as_str) {
+            if let Some(text) = delta
+                .get(field)
+                .and_then(Value::as_str)
+                .filter(|text| !text.is_empty())
+            {
                 crate::delta::push_thinking(
                     &mut self.output,
                     &mut self.thinking_index,

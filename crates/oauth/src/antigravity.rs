@@ -72,13 +72,6 @@ pub fn profile() -> Result<Kind> {
     )
 }
 
-pub fn kind() -> Result<Kind> {
-    match profile()? {
-        Kind::OauthCode(spec) => Ok(Kind::CloudCode(spec)),
-        _ => Err("antigravity: the built-in profile is not an oauth-code profile".into()),
-    }
-}
-
 pub fn login(
     spec: &OauthCode,
     no_browser: bool,

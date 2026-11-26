@@ -12,8 +12,6 @@ pub const PROFILE_DIR: &str = "oauth";
 #[derive(Debug, Clone)]
 pub enum Kind {
     OauthCode(Box<OauthCode>),
-    /// A login that runs more than the token exchange: Antigravity discovers a project after it.
-    CloudCode(Box<OauthCode>),
     ApiKey,
     Cursor,
 }
@@ -222,7 +220,7 @@ pub fn lookup(provider: &str) -> Result<Option<Kind>> {
         Some(kind) => Ok(Some(kind)),
         None if provider == CURSOR_ID => Ok(Some(Kind::Cursor)),
         None if provider == CODEX_ID => Ok(Some(codex_profile()?)),
-        None if provider == crate::antigravity::ID => Ok(Some(crate::antigravity::kind()?)),
+        None if provider == crate::antigravity::ID => Ok(Some(crate::antigravity::profile()?)),
         None => Ok(API_KEY_IDS.contains(&provider).then_some(Kind::ApiKey)),
     }
 }

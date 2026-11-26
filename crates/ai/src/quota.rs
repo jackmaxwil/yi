@@ -343,41 +343,6 @@ impl Quota {
             .flat_map(|group| &group.windows)
             .max_by(|a, b| a.used.total_cmp(&b.used))
     }
-
-    /// Rows that read the same in a terminal, a notice and a log: every row starts at column
-    /// zero, because a notice trims its rows.
-    pub fn plain(&self, when: &dyn Fn(&str) -> String) -> Vec<String> {
-        let mut head = self.provider.clone();
-        if let Some(plan) = &self.plan {
-            head.push_str(&format!(" · {plan}"));
-        }
-        if let Some(project) = &self.project {
-            head.push_str(&format!(" · project {project}"));
-        }
-        let mut rows = vec![head];
-        for group in &self.groups {
-            rows.push(match &group.models {
-                Some(models) => format!("{} · {models}", group.name),
-                None => group.name.clone(),
-            });
-            for window in &group.windows {
-                let reset = window
-                    .reset
-                    .as_deref()
-                    .map_or(String::new(), |iso| format!(" · resets {}", when(iso)));
-                rows.push(format!(
-                    "{:<13} {} {:>4} used{reset}",
-                    window.label,
-                    bar(window.used),
-                    percent(window.used)
-                ));
-            }
-        }
-        if let Some(note) = &self.note {
-            rows.push(note.clone());
-        }
-        rows
-    }
 }
 
 /// `<1%` for a window that is used but rounds to nothing, so a started window never reads as 0.
@@ -561,21 +526,6 @@ mod tests {
         let known: Vec<&str> = providers().collect();
         assert_eq!(known, ["anthropic", "antigravity", "kimi"]);
         assert!(supports("kimi") && !supports("openai"));
-    }
-
-    #[test]
-    fn the_plain_report_starts_every_row_at_column_zero() -> Result<(), String> {
-        let mut quota = from_summary(&live_summary())?;
-        quota.provider = "antigravity".to_owned();
-        quota.plan = Some("Google AI Pro (g1-pro-tier)".to_owned());
-        let rows = quota.plain(&|iso| format!("at {iso}"));
-        assert!(rows[0].starts_with("antigravity · Google AI Pro (g1-pro-tier)"));
-        assert!(rows.iter().all(|row| !row.starts_with(' ')));
-        let text = rows.join("\n");
-        assert!(text.contains("5-hour"));
-        assert!(text.contains("resets at 2026-11-26T01:15:07Z"));
-        assert!(text.contains("Claude and GPT models · Claude Opus 5.5"));
-        Ok(())
     }
 
     #[test]

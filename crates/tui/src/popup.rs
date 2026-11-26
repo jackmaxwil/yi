@@ -20,6 +20,15 @@ pub trait BottomView {
     fn paste(&mut self, _text: &str) {}
 }
 
+/// Cut to `width` display cells, ending in `…` when anything was cut.
+pub(crate) fn clip(text: &str, width: usize) -> String {
+    if unicode_width::UnicodeWidthStr::width(text) <= width {
+        return text.to_owned();
+    }
+    let kept: String = text.chars().take(width.saturating_sub(1)).collect();
+    format!("{kept}…")
+}
+
 pub(crate) fn one_line(text: &str) -> String {
     let kept: String = text
         .chars()
