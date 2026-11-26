@@ -38,6 +38,7 @@ pub mod popup;
 pub mod port;
 pub mod pycell;
 pub mod question;
+pub mod quota;
 pub mod reflow;
 pub mod render;
 pub mod result_paint;

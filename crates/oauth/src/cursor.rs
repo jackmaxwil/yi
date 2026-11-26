@@ -83,6 +83,7 @@ fn credential(body: &Value, fallback_refresh: Option<String>) -> Result<Credenti
         expires,
         account: None,
         org: None,
+        project: None,
         extra: Default::default(),
     })
 }

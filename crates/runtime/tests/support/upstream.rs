@@ -21,6 +21,7 @@ pub(crate) fn key() -> yi_runtime::auth::Resolved {
         secret: yi_runtime::auth::Secret::new("sk-test".to_owned()),
         kind: yi_runtime::auth::AuthKind::ApiKey,
         org: None,
+        project: None,
         expires: None,
         headers: Vec::new(),
     }
