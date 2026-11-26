@@ -1239,3 +1239,83 @@ fn a_failed_edit_leaves_its_test_unrun() -> TestResult {
     journey.reclaim();
     Ok(())
 }
+
+/// Two levels on the real binary: the root hands an area to a supervisor, whose one plan row
+/// runs a reader under it. Every reply after the row is one text: the reader and the supervisor
+/// read the family's one scripted stream in whichever order they ask.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn a_supervisor_runs_its_row_a_level_down_and_answers_the_root_once() -> TestResult {
+    let journey = Journey::new("supervisor")?;
+    std::fs::write(
+        journey.project().join("notes.txt"),
+        "red sun\nblue sky\ngreen sea\n",
+    )?;
+    let answer = r#"{"outcome": "line 2 names the sky", "evidence": ["local://notes.txt#L2"], "warnings": [], "not_done": []}"#;
+    let code = "h = await rlm.run('Which line of notes.txt names the sky? Hand it to a reader.', role='supervisor', name='area', partition=['local://notes.txt'])\nr = await h.result()\nprint(r['text'])";
+    let plan = json!({"op": "set", "goal": "name the sky line", "todos": [{
+        "label": "find the sky line",
+        "delegation": {"spec": {"role": "reader"},
+            "accept": {"stated": "quotes the line that names the sky"},
+            "context": ["local://notes.txt#L1-3"]}}]});
+    let calls = [
+        ("ipython", json!({"code": code})),
+        ("read", json!({"path": "history://parent/since/0"})),
+        ("plan", plan),
+    ];
+    let lines = crate::tui_drive::cassette_lines;
+    let cassette = journey.root.join("cassette.jsonl");
+    std::fs::write(
+        &cassette,
+        lines(&calls, answer) + &lines(&[], answer).repeat(3),
+    )?;
+    let cassette = cassette.display().to_string();
+    let prompt = "Find the sky line with a supervisor.";
+    let output = journey
+        .command(&["ask", "--yolo", "--here", "--faux", &cassette, prompt])
+        // One venv per target dir, reused by every run rather than rebuilt under each HOME.
+        .env(
+            "YI_KERNEL_VENV",
+            std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("drive-kernel-venv"),
+        )
+        .output()?;
+    let said = succeeded(&output, "yi ask")?;
+    assert!(said.contains("line 2 names the sky"), "{said}");
+
+    let sessions = journey.root.join("home/sessions");
+    let files = crate::session_files::recursive_files(&sessions)?;
+    let depth = |path: &PathBuf| path.display().to_string().matches("/children/").count();
+    let at = |level: usize| {
+        let mut found = files
+            .iter()
+            .filter(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
+            .filter(|path| depth(path) == level);
+        let one = found
+            .next()
+            .ok_or(format!("no session {level} deep: {files:?}"))?;
+        std::fs::read_to_string(one).map_err(|error| error.to_string())
+    };
+    let supervisor = at(1)?;
+    let read = (supervisor.lines())
+        .find(|line| line.contains(r#""toolCallId":"call-1""#))
+        .ok_or("the supervisor's read of its parent left no result")?;
+    assert!(
+        read.contains(r#""isError":false"#) && read.contains(prompt),
+        "a supervisor opens its parent's transcript by the address its brief gives: {read}"
+    );
+    let told = (supervisor.lines())
+        .find(|line| line.contains("plan: not accepted"))
+        .ok_or("the row's ending never reached the supervisor")?;
+    assert!(
+        told.contains("its product is plan://name-the-sky-line/artifacts/")
+            && told.contains("Its brief: "),
+        "{told}"
+    );
+    let reader = at(2)?;
+    assert!(
+        reader.contains(r#"Execute todo \"find the sky line\""#) && reader.contains("2:blue sky"),
+        "the row's child sits two levels down with the row's lines as its brief: {reader}"
+    );
+    journey.reclaim();
+    Ok(())
+}

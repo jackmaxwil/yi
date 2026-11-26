@@ -68,6 +68,13 @@ pub(crate) fn resolve_in(catalog: &Catalog, provider: &str, id: &str) -> Option<
         if provider == "cursor" && !catalog.has_provider("cursor") {
             return Some(yi_ai::cursor::model_for(id));
         }
+        if provider == "antigravity"
+            && let (base, Some(tier)) = yi_ai::cloudcode::split_tier(id)
+            && let Some(model) = catalog.get(provider, base)
+            && model.supported_efforts().contains(&tier)
+        {
+            return Some(model.clone());
+        }
         let (base, _variant) = id.rsplit_once(':').filter(|_| provider == "openrouter")?;
         let mut model = catalog.get(provider, base)?.clone();
         model.id = id.to_owned();
@@ -421,5 +428,16 @@ mod tests {
         let current = registered("faux", "x");
         let kept = crate::subagent::models::usable_models(models, Some(&current), |_| false);
         assert!(kept.is_empty());
+    }
+
+    #[test]
+    fn a_saved_antigravity_tiered_id_resolves_to_its_family() {
+        let catalog = Catalog::bundled();
+        let resolved = resolve_in(&catalog, "antigravity", "gemini-4-neon-high");
+        assert_eq!(
+            resolved.as_ref().map(|model| model.id.as_str()),
+            Some("gemini-4-neon")
+        );
+        assert!(resolve_in(&catalog, "antigravity", "gemini-4-carbon-xhigh").is_none());
     }
 }

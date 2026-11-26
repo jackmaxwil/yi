@@ -535,3 +535,40 @@ fn solo_tui_terminal_mouse_events_scroll_and_hover_the_model_picker()
     assert!(!app.bottom_open(), "mouse click outside closed solo picker");
     Ok(())
 }
+
+#[test]
+fn antigravity_picker_offers_only_the_families_and_their_real_tiers()
+-> Result<(), Box<dyn std::error::Error>> {
+    let neon = yi_runtime::resolve_model("antigravity", "gemini-4-neon")
+        .ok_or("antigravity/gemini-4-neon is missing")?;
+    let mut popup = ModelPopup::new(vec![neon.clone()], &neon, Effort::Medium, &[], false);
+    let list = text(&popup);
+    assert!(list.contains("antigravity/gemini-4-neon"), "{list}");
+    assert!(!list.contains("gemini-4-neon-high"), "{list}");
+    assert!(matches!(
+        popup.handle_key(&key(KeyCodeValue::Enter)),
+        PopupResult::Open
+    ));
+    let shown = text(&popup);
+    assert!(
+        shown.contains("reasoning for antigravity/gemini-4-neon"),
+        "{shown}"
+    );
+    assert!(!shown.contains("\n   off"), "{shown}");
+    assert!(!shown.contains("\n   minimal"), "{shown}");
+    assert!(shown.contains("\n   low"), "{shown}");
+    assert!(shown.contains("\n   medium"), "{shown}");
+    assert!(shown.contains("\n   high"), "{shown}");
+    assert!(shown.contains("More reasoning"), "{shown}");
+    for _ in 0..4 {
+        popup.handle_key(&key(KeyCodeValue::Down));
+    }
+    assert!(matches!(
+        popup.handle_key(&key(KeyCodeValue::Enter)),
+        PopupResult::Open
+    ));
+    let advanced = text(&popup);
+    assert!(advanced.contains("\n   xhigh"), "{advanced}");
+    assert!(!advanced.contains("\n   max"), "{advanced}");
+    Ok(())
+}

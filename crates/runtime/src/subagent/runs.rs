@@ -124,13 +124,37 @@ fn has_tool_blocks(messages: &[AgentMessage]) -> bool {
     })
 }
 
+/// Invariant: a supervisor's rows wake it as they end, so its run is over only once its own
+/// family holds nothing and no such wake is still running. Ended any other way, it closes them.
+async fn released(session: &AgentSession, family: Option<&Arc<SubagentHost>>) {
+    let gone = || session.is_retired() || exit_of(session).0 != ChildExit::Completed;
+    loop {
+        session.wait_idle().await;
+        let Some(family) = family else {
+            return;
+        };
+        if !gone() {
+            family.quiet(&|| session.is_retired()).await;
+        }
+        if gone() {
+            // Incident: a deleted supervisor's rows ran on and spent a lease already handed back.
+            drop(family.close());
+            return;
+        }
+        if session.status() == crate::session::Status::Idle {
+            return;
+        }
+    }
+}
+
 async fn complete(
     session: &AgentSession,
     mut ended: Option<(ChildExit, Option<String>)>,
     start: usize,
+    family: Option<Arc<SubagentHost>>,
 ) -> (ChildExit, Option<String>) {
     if ended.is_none() {
-        session.wait_idle().await;
+        released(session, family.as_ref()).await;
         ended = Some(exit_of(session));
     }
     let (exit, error) = ended.unwrap_or((ChildExit::Completed, None));
@@ -181,6 +205,12 @@ impl SubagentHost {
         let _first_wins = self.checker.set(checker);
     }
 
+    /// A supervisor child's own host; `None` for every other child.
+    fn family_of(&self, child_id: &str) -> Option<Arc<SubagentHost>> {
+        let children = self.children.lock().ok()?;
+        children.get(child_id)?.family.as_ref()?.upgrade()
+    }
+
     pub(super) async fn run_child(
         self: Arc<Self>,
         child_id: String,
@@ -204,18 +234,22 @@ impl SubagentHost {
             Some(block) => format!("{header}\n\n{block}\n\n{prompt}"),
             None => format!("{header}\n\n{prompt}"),
         };
+        let seeded = session.messages();
+        let start = seeded.len();
         if let Ok(mut children) = self.children.lock()
             && let Some(record) = children.get_mut(&child_id)
-            && record.step(Step::Started)
         {
-            children.touch(&child_id, crate::family::Cause::Started);
+            record.rows.brief = super::report::Brief::of(&seeded, &content);
+            if record.step(Step::Started) {
+                children.touch(&child_id, crate::family::Cause::Started);
+            }
         }
-        let start = session.messages().len();
         let outcome = session.prompt_requested(crate::session::task(&content), Some(requested));
         let ended = outcome
             .err()
             .map(|error| failed(FailClass::RefusedSpawn, error));
-        let (exit, error) = complete(&session, ended, start).await;
+        let family = self.family_of(&child_id);
+        let (exit, error) = complete(&session, ended, start, family).await;
         self.conclude(&child_id, &session_name, &session, exit, error);
     }
 
@@ -235,6 +269,7 @@ impl SubagentHost {
         };
         // Invariant: held from before the exit is visible, so `busy` never reads a gap.
         let _settling = crate::plan::finish::Settling::hold(self);
+        let report = self.brief_report(child_id, session_name, &messages);
         // A retired child has no record left: `retire` already published its terminal update,
         // so a second one, a notice or a bill would only echo a closed slot.
         let mut ended = None;
@@ -248,6 +283,7 @@ impl SubagentHost {
                 let service = matches!(record.standing, Standing::Service(_));
                 let (replied, cause) = (record.replied, Cause::ended(exit));
                 let trail = record.trail.clone();
+                record.rows.report = report;
                 record.finish();
                 let last = record.exit.unwrap_or(exit);
                 let journal = !(service && last == ChildExit::Completed);
@@ -260,6 +296,9 @@ impl SubagentHost {
         let Some((replied, service, billed, epoch, trail, last, ending)) = ended else {
             return;
         };
+        let briefed = ending.report.as_ref();
+        let briefed = briefed.map(|report| super::report::render(report, session_name));
+        let briefed = briefed.map_or_else(String::new, |lines| format!("{lines}\n"));
         if !(service && last == ChildExit::Completed) {
             self.trail_ended(trail.as_ref(), ending);
         }
@@ -308,7 +347,7 @@ impl SubagentHost {
                     "; it sent you no message"
                 };
                 format!(
-                    "[subagent {session_name} ({child_id}) {verb}{silent}]\nLast answer: {answer}\n{}",
+                    "[subagent {session_name} ({child_id}) {verb}{silent}]\nLast answer: {answer}\n{briefed}{}",
                     crate::affordance::next(
                         "rlm.run",
                         &[yi_types::graph::CHILD_FINISHED],
@@ -317,14 +356,60 @@ impl SubagentHost {
                 )
             }
             ChildExit::Failed { .. } => format!(
-                "[subagent {session_name} ({child_id}) {verb}]\n{}",
-                error.unwrap_or_default()
+                "[subagent {session_name} ({child_id}) {verb}]\n{}\n{}",
+                error.unwrap_or_default(),
+                briefed.trim_end()
             ),
             _ => format!("[subagent {session_name} ({child_id}) {verb}]"),
         };
         let (host, key) = (Arc::downgrade(self), child_id.to_owned());
         let news = Arc::new(move || host.upgrade().is_some_and(|host| host.unseen(&key, epoch)));
         (self.options.notice)(&notice, Some(news));
+    }
+
+    /// A service has no brief to judge: its transcript spans every incarnation's inbox.
+    fn brief_report(
+        &self,
+        child_id: &str,
+        name: &str,
+        messages: &[AgentMessage],
+    ) -> Option<yi_types::subagent::BriefReport> {
+        let (brief, tree) = {
+            let children = self.children.lock().ok()?;
+            let record = children.get(child_id)?;
+            if matches!(record.standing, Standing::Service(_)) {
+                return None;
+            }
+            let tree = record
+                .worktree
+                .as_ref()
+                .map(|tree| tree.path().to_path_buf());
+            (record.rows.brief, tree)
+        };
+        // Incident: the parent's in-memory history is empty until its run ends, so a real run
+        // saw none of the reads made in the turn that spawned the child; its store is live.
+        let parent = |see: &mut super::report::See<'_>| {
+            let Some(store) = (self.options.store)() else {
+                return;
+            };
+            let collected: Vec<AgentMessage> = yi_session::lock_session(&store)
+                .entries()
+                .filter_map(|entry| match entry {
+                    yi_types::entry::Entry::Message { message, .. } => Some(message.clone()),
+                    _ => None,
+                })
+                .collect();
+            for message in &collected {
+                see(message);
+            }
+        };
+        let family = super::report::Family {
+            parent: &parent,
+            parent_root: &self.options.cwd,
+            looked: &self.looked,
+        };
+        let root = tree.as_deref().unwrap_or(&self.options.cwd);
+        Some(super::report::build(name, brief, messages, root, &family))
     }
 
     /// Invariant: a run stopped at its lease wears that class, whatever its aborted turn reads as.
@@ -384,7 +469,7 @@ impl SubagentHost {
         let (host, key) = (Arc::clone(self), key.to_owned());
         let start = session.messages().len();
         tokio::spawn(async move {
-            let (exit, error) = complete(&session, None, start).await;
+            let (exit, error) = complete(&session, None, start, host.family_of(&key)).await;
             host.conclude(&key, &name, &session, exit, error);
         });
     }

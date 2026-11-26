@@ -301,7 +301,7 @@ impl ToolCell {
             ToolStatus::Awaiting => Style::default().fg(theme.warning),
             ToolStatus::Failed => Style::default().fg(theme.error),
             ToolStatus::Denied => theme.muted_style().add_modifier(Modifier::CROSSED_OUT),
-            ToolStatus::Running | ToolStatus::Done => Style::default().fg(theme.text),
+            ToolStatus::Running | ToolStatus::Done => theme.tool_text(),
         };
         let mut spans = match self.status {
             ToolStatus::Running => vec![Span::styled(
@@ -498,10 +498,10 @@ impl ToolCell {
         self.details.get("patch")?.as_str()
     }
 
-    /// A shell command is code, so it renders as code rather than as a tool
-    /// argument: a dim `$` then the command itself, highlighted.
+    /// A shell command is code: where cards are coloured, a dim `$` then the command highlighted.
     fn summary_spans(&self, summary: &str, theme: &Theme, style: Style) -> Vec<Span<'static>> {
         let command = summary.strip_prefix("$ ");
+        let command = command.filter(|_| theme.tool_color);
         let Some((mut lang, command)) = crate::highlight::lang_for("bash").zip(command) else {
             let name = Style::default()
                 .fg(crate::card::tool_hue(theme, &self.name))

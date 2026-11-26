@@ -178,6 +178,8 @@ pub fn register_child_messaging(
 pub struct ParentLink {
     pub child_name: String,
     pub host: std::sync::Weak<SubagentHost>,
+    /// A supervisor: its plan is its own, run on its own host as a root's is.
+    pub supervises: bool,
 }
 
 impl ParentLink {
@@ -684,7 +686,7 @@ impl SubagentHost {
         target: &str,
         schema: Option<&Value>,
     ) -> Result<Map<String, Value>, String> {
-        let (name, check, text) = {
+        let (name, check, text, briefed) = {
             let mut children = self
                 .children
                 .lock()
@@ -704,6 +706,7 @@ impl SubagentHost {
                 record.session_name.clone(),
                 record.check.clone(),
                 crate::mail::result_answer(&record.session.messages(), schema),
+                record.briefed(),
             )
         };
         let json = Self::json_answer(&text);
@@ -729,6 +732,9 @@ impl SubagentHost {
         reply.insert("text".to_owned(), Value::String(text.clone()));
         if let Some(json) = json {
             reply.insert("json".to_owned(), json);
+        }
+        if let Some(briefed) = briefed {
+            reply.insert("brief".to_owned(), Value::String(briefed));
         }
         if let Some(check) = check {
             let result = serde_json::from_str::<ChildResult>(text.trim()).map_err(|error| {

@@ -668,6 +668,8 @@ pub enum CompleteEngine {
 pub struct ThemeConfig {
     pub dark: Option<String>,
     pub light: Option<String>,
+    /// `theme.toolColor`: colour every tool card's command and result; unset, one grey tone.
+    pub tool_color: Option<bool>,
 }
 
 /// `telemetry.enabled`: write one span per request, tool call, turn and compaction to

@@ -144,6 +144,11 @@ pub(crate) fn write_board(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 impl RuntimeWiring {
+    /// A supervisor is a root to its own plan: its engine stands on its own host and checkout.
+    pub(crate) fn owns_plan(&self) -> bool {
+        self.depth == 0 || (self.parent_link.as_ref()).is_some_and(|link| link.supervises)
+    }
+
     /// The shared board: the root session's `family/<id>` once its store is known (D242), else
     /// the root `rlm_dir`'s `family/`, the first non-`sub-*` ancestor of a child's (D164).
     pub fn family_dir(&self) -> PathBuf {
@@ -379,7 +384,7 @@ fn wire_plan_request(
 ) -> Option<PlanWiring> {
     // Invariant: a child's engine stands on its parent's host and checkout, since its `submit`
     // settles the lane the parent holds and integrates onto the parent's generation (6.6).
-    let (actor, host, cwd) = if wiring.depth == 0 {
+    let (actor, host, cwd) = if wiring.owns_plan() {
         (
             crate::plan::ops::Actor::Owner,
             Arc::clone(host),
@@ -416,7 +421,7 @@ fn wire_plan_request(
     let todos = crate::todo::TodoStore::new(session.store_handle(), todo_actor);
     let mut ops: Arc<dyn crate::plan::ops::OpSink> =
         Arc::new(crate::plan::ledger::SessionOpSink(session.store_handle()));
-    if wiring.depth == 0 {
+    if wiring.owns_plan() {
         todos.set_resync(crate::todo::mirror::Mirror::resync(store.clone()));
         todos.resync();
         ops = Arc::new(crate::todo::mirror::Mirror {
@@ -455,7 +460,7 @@ fn wire_plan_request(
         engine = engine.with_snapshotter(snapshotter);
     }
     let engine = Arc::new(engine);
-    if wiring.depth == 0 {
+    if wiring.owns_plan() {
         todos.set_carry(crate::todo::mirror::carry(Arc::downgrade(&engine)));
     }
     let gate = session.heartbeat_service().and_then(|beat| beat.gate());
@@ -515,7 +520,7 @@ fn wire_plan_engine(
             }
         }));
     }
-    let inner = (wiring.depth == 0).then(|| {
+    let inner = wiring.owns_plan().then(|| {
         crate::plan::finish::install(host, &engine, {
             let hook = session.heartbeat_hook();
             Arc::new(move |message, mode| hook(message, mode))
@@ -850,6 +855,10 @@ pub fn attach_runtime(session: &mut AgentSession, mut wiring: RuntimeWiring) -> 
     // Owner, overriding D340's per-session spills: "I accept the security hole. It has more
     // value than this esoteric risk"; the board is the family's, so every member reads them.
     session.set_spills(board_spills(&wiring.family_dir()));
+    if wiring.depth > 0 && wiring.owns_plan() {
+        let hands = crate::subagent::reader::Role::Supervisor.allowed_tools();
+        tools.retain(|tool| hands.contains(&tool.name()));
+    }
     session.use_tools_with_background(
         tools,
         wiring.cwd.clone(),

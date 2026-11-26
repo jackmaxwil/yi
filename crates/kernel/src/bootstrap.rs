@@ -86,7 +86,7 @@ pub struct BootstrapOptions {
     pub venv_dir: Option<PathBuf>,
 }
 
-/// What builds the venv: `uv` when present, else the machine's own python3 3.11+.
+/// What builds the venv: `uv` when present, else a python3 [`find_system_python`] accepts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Toolchain {
     Uv(PathBuf),
@@ -98,15 +98,18 @@ impl Toolchain {
         match self {
             Self::Uv(uv) => format!("uv {}", uv.display()),
             Self::System(python) => {
-                let version = output(python, &["-c", PYTHON_VERSION_PRINT]).unwrap_or_default();
+                let version = output(python, &["-c", SYSTEM_PYTHON_CHECK]).unwrap_or_default();
                 format!("python3 {} {} (no uv)", version.trim(), python.display())
             }
         }
     }
 }
 
-const SYSTEM_PYTHON_CHECK: &str = "import sys, venv, ensurepip; assert sys.version_info >= (3, 11)";
-const PYTHON_VERSION_PRINT: &str = "import sys; print('%d.%d' % sys.version_info[:2])";
+const SYSTEM_PYTHON_CHECK: &str =
+    "import sys, venv, ensurepip; print('%d.%d' % sys.version_info[:2])";
+/// Incident: dill 0.4.1, the newest, reads `co_lnotab`, gone in 3.15, so a 3.15 kernel never
+/// checkpointed. The range names the dependency venv: moving it rebuilds the venv.
+pub(crate) const SYSTEM_PYTHON_RANGE: std::ops::Range<(u32, u32)> = (3, 11)..(3, 15);
 const SYSTEM_PYTHONS: [&str; 4] = ["python3", "python3.13", "python3.12", "python3.11"];
 
 impl BootstrapOptions {
@@ -378,21 +381,31 @@ fn find_executable(name: &str) -> Option<PathBuf> {
     None
 }
 
-/// The first python3 on PATH that is 3.11+ and carries `venv` and `ensurepip`.
+/// The first supported python3 on PATH that carries `venv` and `ensurepip`.
 pub fn find_system_python() -> Option<PathBuf> {
+    first_supported_python(
+        SYSTEM_PYTHONS
+            .iter()
+            .filter_map(|name| find_executable(name)),
+    )
+}
+
+fn first_supported_python(candidates: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
     // Incident: a python whose `ensurepip` imports but cannot bootstrap pip (Debian without
     // python3-venv, a CI runner's build) failed `-m venv` halfway; the module run is the probe.
-    SYSTEM_PYTHONS
-        .iter()
-        .filter_map(|name| find_executable(name))
-        .find(|python| {
-            run(python, &["-c", SYSTEM_PYTHON_CHECK], false).is_ok()
-                && run(python, &["-m", "ensurepip", "--version"], false).is_ok()
-        })
+    candidates.into_iter().find(|python| {
+        output(python, &["-c", SYSTEM_PYTHON_CHECK]).is_ok_and(|version| {
+            let parsed = version
+                .trim()
+                .split_once('.')
+                .and_then(|(major, minor)| Some((major.parse().ok()?, minor.parse().ok()?)));
+            parsed.is_some_and(|version| SYSTEM_PYTHON_RANGE.contains(&version))
+        }) && run(python, &["-m", "ensurepip", "--version"], false).is_ok()
+    })
 }
 
 /// uv on PATH or under `~/.local/bin`, else the pinned uv Yi installed, else the machine's
-/// python3 3.11+ with venv; `None` leaves only fetching the pinned uv.
+/// python3 that [`find_system_python`] accepts; `None` leaves only fetching the pinned uv.
 pub fn existing_toolchain(home: &Path) -> Option<Toolchain> {
     let local_uv = home.join(".local").join("bin").join("uv");
     find_executable("uv")
@@ -408,10 +421,23 @@ pub fn find_toolchain(options: &BootstrapOptions) -> Result<Toolchain, String> {
     }
     let release = crate::uv_install::Release::pinned()?;
     options.progress(&format!(
-        "› no uv or python3 3.11+; installing uv {} (one-time)…",
+        "› no uv or python3 {}; installing uv {} (one-time)…",
+        supported_system_python_range(),
         crate::uv_install::UV_VERSION
     ));
     crate::uv_install::install(&options.home, &release, crate::pinned::fetch).map(Toolchain::Uv)
+}
+
+pub fn supported_system_python_range() -> String {
+    let start = SYSTEM_PYTHON_RANGE.start;
+    let end = SYSTEM_PYTHON_RANGE.end;
+    format!(
+        "{}.{} to {}.{}",
+        start.0,
+        start.1,
+        end.0,
+        end.1.saturating_sub(1)
+    )
 }
 
 fn create_venv(toolchain: &Toolchain, venv_text: &str) -> Result<(), String> {
@@ -969,17 +995,48 @@ mod tests {
     }
 
     #[cfg(unix)]
+    fn write_executable(root: &Path, name: &str, script: &str) -> Result<PathBuf, String> {
+        let path = root.join(name);
+        std::fs::write(&path, script).map_err(|error| error.to_string())?;
+        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .map_err(|error| error.to_string())?;
+        Ok(path)
+    }
+
+    #[cfg(unix)]
     fn fake_uv(root: &Path) -> Result<(PathBuf, PathBuf), String> {
         let log = root.join("uv.log");
-        let uv = root.join("uv");
         let script = format!(
             "#!/bin/sh\necho \"$@\" >> '{}'\nif [ \"$1\" = venv ]; then mkdir -p \"$2/bin\" \"$2/lib/python3.13/site-packages\"; printf '#!/bin/sh\\nexit 0\\n' > \"$2/bin/python\"; chmod +x \"$2/bin/python\"; fi\n",
             log.display()
         );
-        std::fs::write(&uv, script).map_err(|error| error.to_string())?;
-        std::fs::set_permissions(&uv, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .map_err(|error| error.to_string())?;
+        let uv = write_executable(root, "uv", &script)?;
         Ok((uv, log))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_python_newer_than_dill_supports_falls_through_to_the_next() -> Result<(), String> {
+        let root = Scratch::new("yi-kernel-pythons").map_err(|error| error.to_string())?;
+        let fake = |name: &str, version: &str| -> Result<PathBuf, String> {
+            let script = format!("#!/bin/sh\n[ \"$1\" = -c ] && echo {version}\nexit 0\n");
+            let path = write_executable(&root, name, &script)?;
+            Ok(path)
+        };
+        let (old, new, top, low) = (
+            fake("python3.10", "3.10")?,
+            fake("python3", "3.15")?,
+            fake("python3.14", "3.14")?,
+            fake("python3.11", "3.11")?,
+        );
+        assert_eq!(
+            first_supported_python([old.clone(), new.clone(), top.clone()]),
+            Some(top),
+            "a 3.10 or a 3.15 python was taken over a 3.14"
+        );
+        assert_eq!(first_supported_python([new, low.clone()]), Some(low));
+        assert_eq!(first_supported_python([old]), None);
+        Ok(())
     }
 
     #[cfg(unix)]
@@ -1063,11 +1120,8 @@ mod tests {
             .map_err(|error| error.to_string())?;
         std::fs::create_dir_all(venv.join("bin")).map_err(|error| error.to_string())?;
         let log = root.join("runs");
-        let python = kernel_python(&venv);
         let script = format!("#!/bin/sh\necho run >> '{}'\necho '[]'\n", log.display());
-        std::fs::write(&python, script).map_err(|error| error.to_string())?;
-        std::fs::set_permissions(&python, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .map_err(|error| error.to_string())?;
+        let python = write_executable(&venv.join("bin"), "python", &script)?;
         let runs = || std::fs::read_to_string(&log).map_or(0, |text| text.lines().count());
         assert!(external_python_missing(&root, &python).is_empty());
         let probed = runs();
@@ -1118,11 +1172,8 @@ mod tests {
     fn a_ready_boot_keeps_its_venv_out_of_the_sweep() -> Result<(), String> {
         let root = Scratch::new("yi-kernel-used").map_err(|error| error.to_string())?;
         let venv = root.join("kernel-venv-aaaa0000");
-        let python = venv.join("bin").join("python");
         std::fs::create_dir_all(venv.join("bin")).map_err(|error| error.to_string())?;
-        std::fs::write(&python, "#!/bin/sh\nexit 0\n").map_err(|error| error.to_string())?;
-        std::fs::set_permissions(&python, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .map_err(|error| error.to_string())?;
+        let python = write_executable(&venv.join("bin"), "python", "#!/bin/sh\nexit 0\n")?;
         write_bootstrap_version(&venv, "sha256:old", Vec::new())?;
         #[expect(
             clippy::disallowed_methods,
