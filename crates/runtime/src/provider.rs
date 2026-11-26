@@ -56,7 +56,6 @@ pub fn catalog_rejected(dir: &std::path::Path) -> Vec<String> {
 }
 
 pub use yi_ai::catalog::PROVIDERS as CATALOG_PROVIDERS;
-pub use yi_ai::kimi::usages as kimi_usages;
 pub use yi_ai::refresh::{
     DEFAULT_REFRESH_HOURS, MODELS_DEV, age as catalog_age, is_stale as catalog_is_stale,
     list_url as catalog_list_url, needs_credential as catalog_needs_credential,
@@ -69,6 +68,7 @@ enum ProviderApi {
     OpenAiCompletions,
     OpenAiResponses,
     CursorAgent,
+    CloudCode,
 }
 
 fn provider_api(api: &str) -> Option<ProviderApi> {
@@ -77,6 +77,7 @@ fn provider_api(api: &str) -> Option<ProviderApi> {
         Some(CustomApi::AnthropicMessages) => Some(ProviderApi::AnthropicMessages),
         Some(CustomApi::OpenAiCompletions) => Some(ProviderApi::OpenAiCompletions),
         Some(CustomApi::OpenAiResponses) => Some(ProviderApi::OpenAiResponses),
+        None if api == yi_ai::cloudcode::API => Some(ProviderApi::CloudCode),
         None => (api == yi_types::message::CURSOR_API).then_some(ProviderApi::CursorAgent),
     }
 }
@@ -454,6 +455,23 @@ impl ProviderStream {
                 openai_responses::stream(model, context, &openai(), key)
             }
             ProviderApi::CursorAgent => (self.cursor)(tools, model, context, key, signal),
+            ProviderApi::CloudCode => {
+                let options = yi_ai::cloudcode::CloudcodeOptions {
+                    max_tokens: Some(output_cap(model)),
+                    effort: (effort != Effort::Off).then_some(effort),
+                    session_id: self.session_id.clone(),
+                    proxy: self.proxy.clone(),
+                    stop: Some(signal.cut_flag()),
+                    oauth,
+                };
+                yi_ai::cloudcode::stream(
+                    model,
+                    context,
+                    key,
+                    credential.project.as_deref(),
+                    &options,
+                )
+            }
         }
     }
 
@@ -885,6 +903,7 @@ mod tests {
                 kind: AuthKind::Oauth,
                 headers: Vec::new(),
                 org: None,
+                project: None,
                 expires: None,
             },
         );

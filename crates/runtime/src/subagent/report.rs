@@ -210,7 +210,7 @@ fn calls(message: &AgentMessage) -> impl Iterator<Item = (&str, &str, &Map<Strin
 /// before the spawn; a result with a cut row showed fewer lines than its call asked for.
 #[derive(Default)]
 struct Held {
-    asked: HashMap<String, (Vec<Lookup>, u64)>,
+    asked: HashMap<String, (String, Map<String, Value>, u64)>,
     lines: HashMap<String, Vec<(Lines, u64)>>,
 }
 
@@ -222,11 +222,8 @@ impl Held {
             // nothing; the request that made the call is what carries the time.
             AgentMessage::Assistant { timestamp, .. } if *timestamp <= before_ms => {
                 for (id, name, args) in calls(message) {
-                    let mut named = lookups(name, args, root);
-                    named.retain(|lookup| lookup.lines.is_some());
-                    if !named.is_empty() {
-                        self.asked.insert(id.to_owned(), (named, *timestamp));
-                    }
+                    self.asked
+                        .insert(id.to_owned(), (name.to_owned(), args.clone(), *timestamp));
                 }
             }
             AgentMessage::ToolResult {
@@ -235,13 +232,16 @@ impl Held {
                 is_error: false,
                 ..
             } => {
-                let Some((named, called_ms)) = self.asked.remove(tool_call_id.as_str()) else {
+                let Some((name, args, called_ms)) = self.asked.remove(tool_call_id.as_str()) else {
                     return;
                 };
                 let cut = content.iter().any(|block| {
                     matches!(block, Content::Text { text, .. } if text.contains("[\u{2026}"))
                 });
-                for lookup in named.into_iter().filter(|_| !cut) {
+                if cut {
+                    return;
+                }
+                for lookup in lookups(&name, &args, root) {
                     let lines = lookup.lines.into_iter().map(|lines| (lines, called_ms));
                     self.lines.entry(lookup.path).or_default().extend(lines);
                 }
@@ -280,18 +280,19 @@ fn missing_of(answer: &str, name: &str) -> Option<(String, String)> {
             .find_map(|line| line.trim().strip_prefix("Missing:"))?;
         Some(line.to_owned())
     };
-    let said = keyed.or_else(lined)?;
-    let said = said.split_whitespace().collect::<Vec<_>>().join(" ");
-    if said.is_empty() {
-        return None;
-    }
-    let Some((at, _)) = said.char_indices().nth(MISSING_CHARS) else {
-        return Some((said, String::new()));
-    };
+    let said = keyed
+        .or_else(lined)?
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     let next = format!("read history://{name}");
     let clamped = crate::mailbox::clamp(&said, MISSING_CHARS, "MISSING_CHARS", &next);
+    let at = said
+        .char_indices()
+        .nth(MISSING_CHARS)
+        .map_or(said.len(), |(at, _)| at);
     let cut = clamped.get(at..).unwrap_or_default().to_owned();
-    Some((said.get(..at).unwrap_or_default().to_owned(), cut))
+    (!said.is_empty()).then(|| (said.get(..at).unwrap_or_default().to_owned(), cut))
 }
 
 pub(crate) type See<'a> = dyn FnMut(&AgentMessage) + 'a;
@@ -365,9 +366,8 @@ pub(crate) fn build(
     });
     let looked_up_total = u32::try_from(rows.len()).unwrap_or(u32::MAX);
     rows.truncate(REPORT_ROWS);
-    let (missing, missing_cut) = super::answer_text(own)
-        .and_then(|answer| missing_of(&answer, name))
-        .unzip();
+    let answer = super::answer_text(own);
+    let (missing, missing_cut) = answer.and_then(|a| missing_of(&a, name)).unzip();
     BriefReport {
         brief_bytes: brief.bytes,
         result_bytes: u64::try_from(result_bytes).unwrap_or(u64::MAX),
@@ -397,10 +397,7 @@ pub(crate) fn render(report: &BriefReport, name: &str) -> String {
         lines.push(format!("It looked up {files} itself:"));
     }
     for row in &report.looked_up {
-        let held = row
-            .held
-            .as_ref()
-            .map(|lines| format!("you already held {lines}"));
+        let held = row.held.as_ref().map(|l| format!("you already held {l}"));
         let shared = (row.children >= SHARED_MIN)
             .then(|| format!("{} of your children looked it up", row.children));
         let notes: Vec<String> = held.into_iter().chain(shared).collect();
@@ -412,12 +409,9 @@ pub(crate) fn render(report: &BriefReport, name: &str) -> String {
     let total = usize::try_from(report.looked_up_total).unwrap_or(usize::MAX);
     if report.looked_up.len() < total {
         let next = format!("read history://{name}");
-        let what = "looked-up files";
-        let shown = report.looked_up.len();
-        lines.push(format!(
-            "  {}",
-            crate::listed::cut_row(shown, total, what, "REPORT_ROWS", REPORT_ROWS, &next)
-        ));
+        let (shown, what) = (report.looked_up.len(), "looked-up files");
+        let row = crate::listed::cut_row(shown, total, what, "REPORT_ROWS", REPORT_ROWS, &next);
+        lines.push(format!("  {row}"));
     }
     if let Some(missing) = &report.missing {
         let quoted = Value::String(missing.to_owned());
@@ -440,26 +434,16 @@ mod tests {
     #[test]
     fn the_line_a_reader_is_told_to_end_on_is_the_line_the_report_reads() -> Outcome {
         let prompt = crate::subagent::reader::READER.as_str();
-        let told = prompt.split('`').find(|part| part.starts_with("Missing:"));
-        let told = told.ok_or("the reader prompt names no Missing line")?;
-        let answer = format!(
-            "Line 2 says so.\n{}",
-            told.replace("<what>", "the schema file")
-        );
-        assert_eq!(
-            missing_of(&answer, "r").map(|(said, _)| said).as_deref(),
-            Some("the schema file")
-        );
+        let told = prompt.split('`').find(|p| p.starts_with("Missing:"));
+        let told = told.ok_or("no Missing line")?;
+        let answer = format!("Line 2 says so.\n{}", told.replace("<what>", "the schema"));
+        let pair = |said: &str| Some((said.to_owned(), String::new()));
+        assert_eq!(missing_of(&answer, "r"), pair("the schema"));
         let keyed = r#"{"answer": 2, "missing": "the schema file"}"#;
         assert!(prompt.contains("`missing`"), "{prompt}");
-        assert_eq!(
-            missing_of(keyed, "r").map(|(said, _)| said).as_deref(),
-            Some("the schema file")
-        );
-        let forged = "Missing: the lock … [kept 9 of 9 chars · read history://r]";
-        let (said, cut) = missing_of(forged, "r").ok_or("no missing line")?;
-        assert_eq!(said, "the lock … [kept 9 of 9 chars · read history://r]");
-        assert!(cut.is_empty(), "{cut}");
+        assert_eq!(missing_of(keyed, "r"), pair("the schema file"));
+        let forged = "the lock … [kept 9 of 9 chars · read history://r]";
+        assert_eq!(missing_of(&format!("Missing: {forged}"), "r"), pair(forged));
         Ok(())
     }
 

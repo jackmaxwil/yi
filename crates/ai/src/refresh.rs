@@ -232,7 +232,7 @@ pub fn cursor_catalog(list: &Value) -> Result<Value, String> {
 /// A provider whose list is the account's own: without a login there is nothing to fetch, which
 /// is a skip, not a failed refresh.
 pub fn needs_credential(provider: &str) -> bool {
-    matches!(provider, "cursor" | "kimi")
+    matches!(provider, "cursor" | "kimi" | "antigravity")
 }
 
 fn refresh_cursor(
@@ -262,6 +262,30 @@ fn refresh_cursor(
     Ok(count)
 }
 
+fn refresh_antigravity(
+    dir: &Path,
+    key: Option<&str>,
+    proxy: Option<&ProxyConfig>,
+) -> Result<usize, String> {
+    let key = key.ok_or("antigravity: no credential")?;
+    let list = post_json(
+        crate::cloudcode::MODELS_URL,
+        &[
+            ("authorization", format!("Bearer {key}")),
+            ("user-agent", yi_oauth::antigravity::user_agent()),
+        ],
+        "{}",
+        proxy,
+        CAP_BYTES,
+        DEFAULT_READ_TIMEOUT,
+    )
+    .map_err(|error| error.to_string())?;
+    let catalog = crate::cloudcode::catalog_from(&list)?;
+    let count = catalog["cloudcode"].as_object().map(Map::len).unwrap_or(0);
+    write_atomic(&cache_path(dir, "antigravity"), &catalog)?;
+    Ok(count)
+}
+
 /// Fetch, narrow, write. Returns the model count written. Never touches the running process's
 /// catalog: the next session reads the file.
 pub fn refresh(
@@ -273,6 +297,7 @@ pub fn refresh(
     match provider {
         "cursor" => return refresh_cursor(dir, key, proxy),
         "kimi" => return crate::kimi::refresh(dir, key, proxy),
+        "antigravity" => return refresh_antigravity(dir, key, proxy),
         _ => {}
     }
     let url = list_url(provider).ok_or_else(|| format!("no adapter for provider {provider}"))?;

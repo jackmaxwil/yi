@@ -6,6 +6,7 @@ pub mod cells;
 pub mod daemon;
 mod fork;
 mod forward;
+mod quota;
 pub mod replay;
 mod resident;
 pub mod review;
@@ -976,6 +977,7 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
                         "_yi/prepare_replace" => Some(Ok(state.prepare_replace().await)),
                         "_yi/restore" => Some(Ok(state.restore(&params))),
                         "_yi/rewrite" => state.rewrite(id.clone(), &params),
+                        "_yi/slash" => state.slash(id.clone(), &params),
                         _ => Some(state.handle(&method, &params)),
                     };
                     if let Some(outcome) = outcome {

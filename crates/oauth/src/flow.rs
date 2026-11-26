@@ -54,6 +54,7 @@ pub(crate) fn parse_tokens(body: &Value) -> Result<Credential> {
             .and_then(Value::as_str)
             .map(str::to_owned)
             .or_else(|| id_token_account(body)),
+        project: None,
         extra: Default::default(),
     })
 }
@@ -269,6 +270,7 @@ pub fn login_api_key(key: String) -> Result<Credential> {
         expires: None,
         account: None,
         org: None,
+        project: None,
         extra: Default::default(),
     })
 }
@@ -296,6 +298,7 @@ pub fn refresh(
     }
     next.account = next.account.or_else(|| stored.account.clone());
     next.org = next.org.or_else(|| stored.org.clone());
+    next.project = next.project.or_else(|| stored.project.clone());
     next.extra = stored.extra.clone();
     Ok(next)
 }

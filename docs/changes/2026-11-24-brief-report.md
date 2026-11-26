@@ -1,4 +1,6 @@
 ---
+version: 0.1134.0
+decisions: D621
 issue: Closes #2357
 growth: +655 the brief report: a reader of shell commands, the line-range match against the parent's transcript, the sibling count and the rendered lines, plus two serialized shapes. Weighed and left out: the "never referenced" list, a score, ranges from head and tail, local:// reads, and a guard for a child's own writes; nothing in the notice path was deletable, since no view showed any of this
 decision: A finished child's ending carries a brief report of what it looked up and lacked, as lists with no score | a parent that writes a brief never learned whether it was thin or full; on recorded families fifteen full children were sent 22,678 bytes of brief and pulled 6,763,353 bytes of tool results | delete subagent/report.rs and the optional `report` field of the trail's `ended` line

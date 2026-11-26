@@ -121,6 +121,30 @@ fn chunks() -> Vec<Value> {
 }
 
 #[test]
+fn an_empty_reasoning_field_does_not_hide_the_next_one() -> Result<(), Box<dyn Error>> {
+    let model = model(true);
+    let mut mapper = ChunkMapper::new(&model);
+    mapper.push_chunk(
+        &json!({"id":"c","choices":[{"delta":{"reasoning_content":"","reasoning":"weighing"}}]}),
+    );
+    mapper.push_chunk(
+        &json!({"id":"c","choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}),
+    );
+    let events = mapper.finish();
+    let Some(AssistantMessageEvent::Done { message, .. }) = events.last() else {
+        return Err("the turn did not finish".into());
+    };
+    let AgentMessage::Assistant { content, .. } = message else {
+        return Err("not assistant".into());
+    };
+    match content.first() {
+        Some(Content::Thinking { thinking, .. }) => assert_eq!(thinking, "weighing"),
+        other => return Err(format!("expected thinking: {other:?}").into()),
+    }
+    Ok(())
+}
+
+#[test]
 fn chunk_mapper_replays_stream() -> Result<(), Box<dyn Error>> {
     let model = model(true);
     let mut mapper = ChunkMapper::new(&model);

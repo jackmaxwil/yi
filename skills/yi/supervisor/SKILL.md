@@ -19,6 +19,8 @@ A supervisor is a child that reads one area, writes the split as plan rows and l
 | A few areas you have read well enough to brief | readers and workers of your own, or plan rows |
 | More areas than you can read well enough to brief | one supervisor per large area |
 
+Yi counts the different briefs you have in flight and says so in the reply to the spawn that puts a fifth one there (`family.split`, 4): `[5 different briefs in flight, past family.split 4: a supervisor can take one area …]`. It is a notice, never a refusal. Two children share a brief when their role, tools, schema and prompt text match, so put what varies in the `partition` and same-rule children count once.
+
 It is for heavy, large-scale work, and the decision is yours. A supervisor costs a session that reads before it delegates; work you can already brief gains nothing from it. Forty files under one rule are one brief with forty partitions, not a reason for a supervisor.
 
 ## The brief

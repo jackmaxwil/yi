@@ -241,6 +241,10 @@ fn status_input(app: &App) -> StatusInput {
             .cache_read
             .as_f64()
             .is_some_and(|price| price > 0.0);
+    let quota = app
+        .gauge
+        .reading(&selected.provider)
+        .and_then(|reading| crate::quota::segment(&reading, &selected.name));
     StatusInput {
         model,
         provider,
@@ -256,7 +260,12 @@ fn status_input(app: &App) -> StatusInput {
         landing: app.landing.as_ref().and_then(|landing| {
             crate::status::landing_segment(landing, app.landing_at.map(|at| app.clock.since(at)))
         }),
-        cost: app.spent.label(),
+        cost: if quota.is_some() {
+            None
+        } else {
+            app.spent.label()
+        },
+        quota,
         cache: app.session_tokens.cache_label(expected),
         session_name: app.options.session_name.clone(),
         subagents: app
@@ -303,6 +312,7 @@ pub fn layout_chat(
             Some(Bottom::Question(view)) => Some(view.lines(width, &theme)),
             Some(Bottom::Agents(popup)) => Some(popup.lines(width, &theme)),
             Some(Bottom::Mcp(page)) => Some(page.lines(width, &theme)),
+            Some(Bottom::Quota(page)) => Some(page.lines(width, &theme)),
             Some(Bottom::Model(popup)) => Some(popup.lines(width, &theme)),
             Some(Bottom::Theme(picker)) => Some(picker.list.lines(width, &theme)),
             None => app.composer.assist_lines(width),

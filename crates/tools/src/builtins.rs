@@ -1046,13 +1046,16 @@ mod tests {
         let stages = super::command_segments(cut[1], true);
         assert_eq!(stages, [" grep -n \"sun|sky\" 'a;b.txt' ", " head -3"]);
         assert_eq!(super::command_segments("", true), [""]);
+        assert_eq!(
+            super::command_segments(r"echo \'; find / -name x", false),
+            [r"echo \'", " find / -name x"]
+        );
     }
 
     #[test]
     fn broad_search_refuses_root_walks_and_passes_bounded_ones() {
         let refused = [
             "find / -name slug.py",
-            "echo \\'; find / -name x",
             "find / -name x 2>/dev/null",
             "find ~ -type f",
             "find $HOME -name x",
@@ -1068,6 +1071,8 @@ mod tests {
             "ls -R /",
             "ls -lR ~/",
             "cd x && find / -name y",
+            "echo \\'; find / -name x",
+            "echo \\\"; find / -name x",
         ];
         for command in refused {
             assert!(
