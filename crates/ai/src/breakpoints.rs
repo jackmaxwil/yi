@@ -87,6 +87,9 @@ impl Engine {
     /// The same prior from what an assistant record names, for a replay with no catalog.
     pub fn of_route(api: &str, provider: &str, id: &str) -> Self {
         let id = id.trim_start_matches('~');
+        if api == crate::cloudcode::API {
+            return Self::Prefix;
+        }
         if api == "anthropic-messages" || id.starts_with("anthropic/") || id.starts_with("claude-")
         {
             return Self::Breakpoint {
@@ -428,4 +431,21 @@ pub fn encode(
     }
     append(&mut params, "messages", transient);
     Encoded(params)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Engine;
+
+    #[test]
+    fn cloudcode_gemini_uses_prefix_not_openrouter_snapshot() {
+        assert_eq!(
+            Engine::of_route("cloudcode", "antigravity", "gemini-4-neon"),
+            Engine::Prefix
+        );
+        assert_eq!(
+            Engine::of_route("openai-completions", "openrouter", "google/gemini-2.5-pro"),
+            Engine::Snapshot
+        );
+    }
 }
