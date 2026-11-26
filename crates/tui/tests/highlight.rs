@@ -10,7 +10,7 @@ type TestResult = Result<(), Box<dyn Error>>;
 
 fn theme() -> Theme {
     Theme {
-        tool_colour: true,
+        tool_color: true,
         ..Theme::new(ColorTier::TrueColor, true)
     }
 }

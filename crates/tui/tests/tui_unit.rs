@@ -2595,7 +2595,7 @@ fn prose_marks_its_paths_and_urls() -> TestResult {
 #[test]
 fn a_call_head_splits_its_path_into_context_and_name() -> TestResult {
     let theme = Theme {
-        tool_colour: true,
+        tool_color: true,
         ..theme()
     };
     let cell = ToolCell {

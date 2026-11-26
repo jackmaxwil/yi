@@ -44,7 +44,7 @@ impl Painter {
 }
 
 pub(crate) fn toned(lines: Vec<Line<'static>>, theme: &Theme, tone: Style) -> Vec<Line<'static>> {
-    if theme.tool_colour {
+    if theme.tool_color {
         return lines;
     }
     let words = |line: Line<'static>| -> String {
@@ -249,16 +249,16 @@ pub(crate) fn body(
         _ if anchored || streamed => highlight::lang_for(subject)
             .filter(|_| !subject.is_empty())
             .or_else(|| sniff(&bodies(preview))),
-        _ if theme.tool_colour => sniff(preview),
+        _ if theme.tool_color => sniff(preview),
         _ => None,
     };
-    let mut painter = Painter::new(lang.filter(|_| theme.tool_colour));
+    let mut painter = Painter::new(lang.filter(|_| theme.tool_color));
     let mut next: Option<u64> = None;
     let mut out = Vec::new();
     let mut file: Option<&str> = None;
     let open = |path: &str, out: &mut Vec<Line<'static>>, painter: &mut Painter| {
         out.push(Line::from(text_spans(path, theme, dim)));
-        *painter = Painter::new(highlight::lang_for(path).filter(|_| theme.tool_colour));
+        *painter = Painter::new(highlight::lang_for(path).filter(|_| theme.tool_color));
     };
     for raw in preview {
         // Incident: grep marks a hit `:` and the lines around it `-`, so a gutter that drops

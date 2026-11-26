@@ -219,7 +219,7 @@ fn chips(cell: &ToolCell, theme: &Theme) -> Vec<crate::card::Chip> {
 }
 
 fn gutter_lines(code: &str, width: usize, theme: &Theme) -> Vec<Line<'static>> {
-    let mut lang = highlight::lang_for(chip(code)).filter(|_| theme.tool_colour);
+    let mut lang = highlight::lang_for(chip(code)).filter(|_| theme.tool_color);
     let base = theme.tool_text();
     code.lines()
         .enumerate()
@@ -247,7 +247,7 @@ fn stream_lines(text: &str, style: Style, width: usize, theme: &Theme) -> Vec<Li
         .lines()
         .map(show_controls)
         .collect();
-    let typed = crate::result_paint::sniff(&rows).filter(|_| theme.tool_colour);
+    let typed = crate::result_paint::sniff(&rows).filter(|_| theme.tool_color);
     let mut painter = crate::result_paint::Painter::new(typed);
     let lead = Span::styled(format!("{BODY_INDENT}  "), style);
     let lines =

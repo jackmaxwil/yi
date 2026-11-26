@@ -124,6 +124,24 @@ fn a_new_palette_leaves_a_scrolled_pane_where_it_was() {
 }
 
 #[test]
+fn a_new_palette_keeps_the_tool_color_setting() {
+    let mut coloured = yi_tui::colors::Theme::new(yi_tui::colors::ColorTier::TrueColor, true);
+    coloured.tool_color = true;
+    let mut app = App::new(
+        common::options(),
+        coloured,
+        yi_tui::keymap::default_keymap(),
+        80,
+    );
+    let light = yi_tui::colors::Theme::new(yi_tui::colors::ColorTier::TrueColor, false);
+    app.set_theme(light);
+    assert!(
+        app.tool_color(),
+        "a palette change reset the tool-color setting to grey"
+    );
+}
+
+#[test]
 fn enter_in_theme_saves_the_name_for_this_terminals_ground() -> TestResult {
     let (_scratch, home) = own_home()?;
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
@@ -171,11 +189,11 @@ fn a_launch_paints_the_theme_config_names_for_its_ground() -> TestResult {
     }
     let (dark, light) = (Color::Rgb(1, 2, 3), Color::Rgb(4, 5, 6));
     assert_eq!(painted, [dark, light], "a dark then a light terminal");
-    assert!(!yi_tui::theme_file::startup(Some(&config)).tool_colour);
+    assert!(!yi_tui::theme_file::startup(Some(&config)).tool_color);
     let coloured = yi_types::config::ThemeConfig {
         tool_color: Some(true),
         ..config
     };
-    assert!(yi_tui::theme_file::startup(Some(&coloured)).tool_colour);
+    assert!(yi_tui::theme_file::startup(Some(&coloured)).tool_color);
     Ok(())
 }

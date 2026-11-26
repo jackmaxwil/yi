@@ -122,7 +122,7 @@ pub fn startup(config: Option<&yi_types::config::ThemeConfig>) -> Theme {
         eprintln!("warning: {warning}");
     }
     Theme {
-        tool_colour: config.and_then(|config| config.tool_color) == Some(true),
+        tool_color: config.and_then(|config| config.tool_color) == Some(true),
         ..loaded.theme
     }
 }
@@ -239,9 +239,13 @@ impl App {
     pub fn set_theme(&mut self, mut theme: Theme) {
         theme.run = self.theme.run;
         theme.rows = self.theme.rows;
-        theme.tool_colour = self.theme.tool_colour;
+        theme.tool_color = self.theme.tool_color;
         self.theme = theme;
         self.scheduler.request();
+    }
+
+    pub fn tool_color(&self) -> bool {
+        self.theme.tool_color
     }
 
     pub(crate) fn open_theme_list(&mut self) {
