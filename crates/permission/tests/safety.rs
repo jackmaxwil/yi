@@ -1,8 +1,8 @@
 use std::error::Error;
 
 use yi_permission::{
-    Class, Parsed, Verdict, classify, command_segments, host_need, parse, refused_scopes, verdict,
-    without_redirects, write_targets,
+    Class, Parsed, Verdict, classify, command_segments, host_need, parse, refused_scopes,
+    simple_commands, verdict, without_redirects, write_targets,
 };
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -509,6 +509,24 @@ fn a_word_carrying_a_redirect_keeps_its_word() {
         command_segments("< /dev/null ssh host"),
         [vec!["ssh".to_owned(), "host".to_owned()]]
     );
+}
+
+/// Dies with the quote tracking: a quoted `a|b` pattern would end its command at the bar.
+#[test]
+fn a_command_is_cut_at_its_separators_and_never_inside_quotes() {
+    let command = "cd src && grep -n \"sun|sky\" 'a;b.txt' | head -3; ls || true\nwc -l x";
+    let whole = simple_commands(command, false);
+    let cut = [
+        "cd src ",
+        " grep -n \"sun|sky\" 'a;b.txt' | head -3",
+        " ls ",
+        " true",
+        "wc -l x",
+    ];
+    assert_eq!(whole, cut);
+    let stages = simple_commands(cut[1], true);
+    assert_eq!(stages, [" grep -n \"sun|sky\" 'a;b.txt' ", " head -3"]);
+    assert_eq!(simple_commands("", true), [""]);
 }
 
 /// Only a redirect to `/dev/null` is read down to its word: a redirect to a file names a write, so

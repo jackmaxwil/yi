@@ -82,8 +82,8 @@ const READERS: [&str; 9] = ["cat", "sed", "grep", "rg", "awk", "nl", "bat", "jq"
 pub(crate) fn shell(command: &str, root: &Path) -> Vec<Lookup> {
     let mut out = Vec::new();
     let mut under = Some(PathBuf::new());
-    for segment in yi_tools::command_segments(command, false) {
-        let stages = yi_tools::command_segments(segment, true);
+    for segment in yi_permission::simple_commands(command, false) {
+        let stages = yi_permission::simple_commands(segment, true);
         // ponytail: words split at whitespace; a kept word must be a file that exists, so a
         // quoted space costs only a path that holds one.
         let mut words = stages
@@ -225,9 +225,6 @@ impl Held {
             // nothing; the request that made the call is what carries the time.
             AgentMessage::Assistant { timestamp, .. } if *timestamp <= before_ms => {
                 for (id, name, args) in calls(message) {
-                    if !matches!(name, "read" | "bash") {
-                        continue;
-                    }
                     let mut named = lookups(name, args, root);
                     named.retain(|lookup| lookup.lines.is_some());
                     if !named.is_empty() {
@@ -343,8 +340,7 @@ pub(crate) fn build(
                 holds.as_ref().is_some_and(|held| {
                     held.lines.get(&path).is_some_and(|had| {
                         had.iter().any(|((from, to), at)| {
-                            *at <= brief.spawned_ms
-                                && *from <= asked.0
+                            *from <= asked.0
                                 && asked.1 <= *to
                                 && unchanged_since(&family.parent_root.join(&path), *at)
                         })
