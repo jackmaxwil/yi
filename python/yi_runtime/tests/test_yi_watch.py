@@ -56,8 +56,9 @@ class WatchApiTests(unittest.IsolatedAsyncioTestCase):
             "rlm_watch.cancel",
         ])
         create_payload = calls[0][1]
-        self.assertEqual(create_payload["everyMs"], 120_000)
-        self.assertEqual(create_payload["stallMs"], 1_800_000)
+        self.assertEqual(create_payload["every"], "2m")
+        self.assertEqual(create_payload["stall"], "30m")
+        self.assertEqual(create_payload["timeoutMs"], 30_000)
         self.assertEqual(create_payload["timeoutMs"], 30_000)
         self.assertEqual(create_payload["failProbe"], "ssh buildhost '! kill -0 1234'")
         self.assertEqual(create_payload["progress"], "ssh buildhost 'tail -n 1 /work/progress.log'")

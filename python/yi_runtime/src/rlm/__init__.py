@@ -960,25 +960,11 @@ async def unsubscribe(job: str) -> dict[str, Any]:
 
 
 
-def _duration_ms(value: float | str, name: str) -> int:
-    if isinstance(value, bool):
-        raise TypeError(f"{name} must be seconds (number) or a duration string like '60s'/'5m'")
-    if isinstance(value, (int, float)):
-        return _ms(value)
-    if not isinstance(value, str):
-        raise TypeError(f"{name} must be seconds (number) or a duration string like '60s'/'5m'")
-    text = value.strip().lower()
-    if not text:
-        raise ValueError(f"{name} cannot be empty")
-    if text.endswith("ms"):
-        return int(text[:-2].strip())
-    units = {"s": 1_000, "m": 60_000, "h": 3_600_000}
-    if text[-1] in units:
-        amount = float(text[:-1].strip())
-        if amount <= 0:
-            raise ValueError(f"{name} must be positive")
-        return int(amount * units[text[-1]])
-    return _ms(float(text))
+def _duration(payload: dict[str, Any], key: str, value: float | str) -> None:
+    if isinstance(value, str):
+        payload[key] = value
+    else:
+        payload[f"{key}Ms"] = _ms(value)
 
 
 @_public
@@ -1006,11 +992,11 @@ async def watch(
         raise ValueError("probe must be a non-empty command string")
     payload: dict[str, Any] = {"probe": probe}
     if every is not None:
-        payload["everyMs"] = _duration_ms(every, "every")
+        _duration(payload, "every", every)
     if timeout is not None:
-        payload["timeoutMs"] = _duration_ms(timeout, "timeout")
+        _duration(payload, "timeout", timeout)
     if stall is not None:
-        payload["stallMs"] = _duration_ms(stall, "stall")
+        _duration(payload, "stall", stall)
     for key, value in (
         ("success", success),
         ("fail", fail),

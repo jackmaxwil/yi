@@ -182,7 +182,7 @@ fn watch(session: &AgentSession, args: &str) -> String {
             let todos = session.todos();
             let checker = session.checker(std::path::Path::new(&service.cwd));
             service
-                .check_watcher_now(rest, todos.as_deref(), Some(&checker), now_ms)
+                .check_watcher_now(rest, todos.as_deref(), &checker, now_ms)
                 .unwrap_or_else(|error| format!("/watch: {error}"))
         }
         "cancel" if !rest.is_empty() => service

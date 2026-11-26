@@ -1,8 +1,8 @@
 use std::path::{Path, PathBuf};
 
-use yi_runtime::schedule::watcher::{self, probe_once};
+use yi_runtime::schedule::watcher;
 use yi_runtime::schedule::{JobStore, schedules_root};
-use yi_types::schedule::{Job, JobStatus};
+use yi_types::schedule::Job;
 
 const USAGE: &str =
     "usage: yi watch [list | show <id> | check <id> | cancel <id>] [--json] [--session <id>]";
@@ -93,29 +93,9 @@ pub fn run(args: &crate::Args) -> i32 {
                 eprintln!("no watcher with id {rest:?}");
                 return 1;
             };
-            let Some(mut state) = job.watcher.clone() else {
-                eprintln!("{rest:?} is not a watcher");
-                return 1;
-            };
             let checker = yi_runtime::goal::Checker::default();
-            let wake = probe_once(&mut state, Path::new(&job.cwd), &checker, now_ms);
-            let store = JobStore::open(path);
-            let updated_state = state.clone();
-            store.mutate(|ledger| {
-                if let Some(stored) = ledger.jobs.iter_mut().find(|j| j.id == job.id) {
-                    stored.watcher = Some(updated_state);
-                    stored.updated_at = now_ms;
-                    if wake.is_some() {
-                        stored.next_run_at = Some(now_ms);
-                    }
-                }
-            });
-            let updated_job = store
-                .snapshot()
-                .jobs
-                .into_iter()
-                .find(|j| j.id == job.id)
-                .unwrap_or(job);
+            let (wake, updated_job) =
+                watcher::check_in(&JobStore::open(path), job, &checker, now_ms);
             if args.json {
                 return print_json(serde_json::to_string_pretty(&updated_job));
             }
@@ -136,14 +116,7 @@ pub fn run(args: &crate::Args) -> i32 {
                 eprintln!("no watcher with id {rest:?}");
                 return 1;
             };
-            let store = JobStore::open(path);
-            store.mutate(|ledger| {
-                if let Some(stored) = ledger.jobs.iter_mut().find(|j| j.id == job.id) {
-                    stored.status = JobStatus::Cancelled;
-                    stored.next_run_at = None;
-                    stored.updated_at = now_ms;
-                }
-            });
+            watcher::cancel_in(&JobStore::open(path), &job.id, None, now_ms);
             println!("Cancelled watcher {rest}.");
             0
         }

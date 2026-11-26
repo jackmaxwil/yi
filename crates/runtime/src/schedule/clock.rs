@@ -568,7 +568,8 @@ impl HeartbeatService {
                     && job.unblocks.as_ref() == Some(label)
                     && job.label.as_deref() == Some(address)
                     && (job.plan.is_none() || job.plan.as_ref() == plan)
-                    && matches!(job.status, JobStatus::Active | JobStatus::Paused)
+                    && (matches!(job.status, JobStatus::Active | JobStatus::Paused)
+                        || (address == "watch" && job.status == JobStatus::Cancelled))
             })
         };
         let now = yi_session::now_ms();

@@ -5,6 +5,32 @@ use super::{
 use crate::args::Args;
 use yi_types::schedule::{CatchUp, Job, Overlap};
 
+fn parse_delivery(
+    payload: &serde_json::Map<String, serde_json::Value>,
+    absent: Option<DeliveryMode>,
+    what: &str,
+) -> Result<Option<DeliveryMode>, String> {
+    match payload.str_of("deliveryMode") {
+        None => Ok(absent),
+        Some("steer") => Ok(Some(DeliveryMode::Steer)),
+        Some("follow_up") => Ok(Some(DeliveryMode::FollowUp)),
+        Some(_) => Err(format!(
+            "{what} delivery mode must be \"steer\" or \"follow_up\""
+        )),
+    }
+}
+
+fn duration_of(
+    payload: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+    ms_key: &str,
+) -> Result<Option<u64>, String> {
+    match payload.str_of(key) {
+        Some(text) => super::watcher::parse_duration_ms(text).map(Some),
+        None => Ok(payload.u64_of(ms_key)),
+    }
+}
+
 fn policy(
     job: &mut Job,
     payload: &serde_json::Map<String, serde_json::Value>,
@@ -80,14 +106,7 @@ impl HeartbeatService {
             .str_of("prompt")
             .ok_or("rlm_heartbeat.create requires a prompt")?;
         let label = payload.str_of("label").map(str::to_owned);
-        let delivery = match payload.str_of("deliveryMode") {
-            None => None,
-            Some("steer") => Some(DeliveryMode::Steer),
-            Some("follow_up") => Some(DeliveryMode::FollowUp),
-            Some(_) => {
-                return Err("Heartbeat delivery mode must be \"steer\" or \"follow_up\"".to_owned());
-            }
-        };
+        let delivery = parse_delivery(payload, None, "Heartbeat")?;
         let now = yi_session::now_ms();
         let mut job = match (schedule_text, address) {
             (Some(schedule_text), _) => {
@@ -137,13 +156,13 @@ impl HeartbeatService {
             .to_owned();
         let spec = yi_types::schedule::WatcherSpec {
             probe,
-            every_ms: payload.u64_of("everyMs"),
-            timeout_ms: payload.u64_of("timeoutMs"),
+            every_ms: duration_of(payload, "every", "everyMs")?,
+            timeout_ms: duration_of(payload, "timeout", "timeoutMs")?,
             success: payload.str_of("success").map(str::to_owned),
             fail: payload.str_of("fail").map(str::to_owned),
             fail_probe: payload.str_of("failProbe").map(str::to_owned),
             progress: payload.str_of("progress").map(str::to_owned),
-            stall_ms: payload.u64_of("stallMs"),
+            stall_ms: duration_of(payload, "stall", "stallMs")?,
             extra: serde_json::Map::new(),
         };
         super::watcher::validate_spec(&spec)?;
@@ -165,13 +184,7 @@ impl HeartbeatService {
                 yi_types::plan::doc::TodoLabel::new(text).map_err(|error| error.to_string())
             })
             .transpose()?;
-        let delivery = match payload.str_of("deliveryMode") {
-            None | Some("follow_up") => Some(DeliveryMode::FollowUp),
-            Some("steer") => Some(DeliveryMode::Steer),
-            Some(_) => {
-                return Err("Watcher delivery mode must be \"steer\" or \"follow_up\"".to_owned());
-            }
-        };
+        let delivery = parse_delivery(payload, Some(DeliveryMode::FollowUp), "Watcher")?;
         let prompt = payload
             .str_of("label")
             .map(str::to_owned)
@@ -373,7 +386,12 @@ impl HeartbeatService {
                     .to_owned();
                 tokio::task::spawn_blocking(move || {
                     let now = yi_session::now_ms();
-                    let summary = w_check.check_watcher_now(&id, None, None, now)?;
+                    let summary = w_check.check_watcher_now(
+                        &id,
+                        None,
+                        &crate::goal::Checker::default(),
+                        now,
+                    )?;
                     let job = w_check
                         .watch_jobs()
                         .into_iter()

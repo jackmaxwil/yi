@@ -409,6 +409,10 @@ impl JobStore {
         std::sync::Arc::clone(&self.changed)
     }
 
+    pub(crate) fn holds(&self, found: impl Fn(&Job) -> bool) -> bool {
+        lock_or_poisoned(&self.state).jobs.iter().any(found)
+    }
+
     pub fn snapshot(&self) -> ScheduleState {
         lock_or_poisoned(&self.state).clone()
     }

@@ -105,6 +105,18 @@ fn watcher_success_trigger_exit_file_regex_json() -> TestResult {
 }
 
 #[test]
+fn watcher_fail_pattern_wins_over_transient_phrase_in_log() -> TestResult {
+    let dir = Scratch::new("watcher-fail-over-transient")?;
+    let mut s = spec("printf 'old: connection reset by peer\\nFATAL: loss is nan\\n'; exit 1");
+    s.fail = Some("regex:FATAL".to_owned());
+    let mut job = WatcherJob::new(s, 1_000);
+    let wake = probe_once(&mut job, &dir, &Checker::default(), 2_000)
+        .ok_or("fail pattern should fire despite a transient phrase")?;
+    assert_eq!(wake.trigger, WatcherTrigger::Failed);
+    Ok(())
+}
+
+#[test]
 fn watcher_failure_trigger_fail_probe_and_pattern() -> TestResult {
     let dir = Scratch::new("watcher-failure")?;
     let checker = Checker::default();

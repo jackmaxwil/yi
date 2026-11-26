@@ -59,15 +59,16 @@ pub fn parse_duration_ms(raw: &str) -> Result<u64, String> {
     }
     let (amount, unit) = super::split_amount_unit(text)
         .ok_or_else(|| format!("invalid duration {raw:?}; use e.g. 60s, 5m, 2h"))?;
-    let unit_ms = match unit {
-        "s" | "sec" | "secs" | "second" | "seconds" => super::ONE_SECOND_MS,
-        "m" | "min" | "mins" | "minute" | "minutes" => super::ONE_MINUTE_MS,
-        "h" | "hr" | "hrs" | "hour" | "hours" => super::ONE_MINUTE_MS.saturating_mul(60),
-        _ => {
-            return Err(format!(
-                "unknown duration unit in {raw:?}; use s, m, h, or ms"
-            ));
-        }
+    let unit_ms = if super::cron::is_unit(unit, &super::cron::SECOND_UNITS) {
+        super::ONE_SECOND_MS
+    } else if super::cron::is_unit(unit, &super::cron::MINUTE_UNITS) {
+        super::ONE_MINUTE_MS
+    } else if super::cron::is_unit(unit, &super::cron::HOUR_UNITS) {
+        super::ONE_MINUTE_MS.saturating_mul(60)
+    } else {
+        return Err(format!(
+            "unknown duration unit in {raw:?}; use s, m, h, or ms"
+        ));
     };
     amount
         .checked_mul(unit_ms)
@@ -269,15 +270,12 @@ pub fn probe_once(
 
     let combined = combined_output(&capture);
     let bounded = bound_output(&combined, &watcher.spec.probe, cwd);
-    if let Some(why) = is_transient_error(capture.exit_code, capture.cancelled, &combined) {
+    watcher.last_output = Some(bounded.clone());
+    if let Some(why) = is_transient_error(capture.exit_code, capture.cancelled, &capture.stderr) {
         watcher.transient_errors = watcher.transient_errors.saturating_add(1);
         watcher.last_error = Some(why);
-        watcher.last_output = Some(bounded);
         return None;
     }
-
-    watcher.last_error = None;
-    watcher.last_output = Some(bounded.clone());
 
     let succeeded = match &watcher.spec.success {
         None => capture.exit_code == Some(0),
@@ -285,6 +283,7 @@ pub fn probe_once(
             .unwrap_or(false),
     };
     if succeeded {
+        watcher.last_error = None;
         let reason = match &watcher.spec.success {
             None => "probe exited 0".to_owned(),
             Some(expr) => format!("success condition matched ({expr})"),
@@ -296,9 +295,12 @@ pub fn probe_once(
         && matches_condition(expr, cwd, capture.exit_code, &capture.stdout, &combined)
             .unwrap_or(false)
     {
+        watcher.last_error = None;
         let reason = format!("failure condition matched ({expr})");
         return Some(finish(watcher, WatcherTrigger::Failed, reason, bounded));
     }
+
+    watcher.last_error = None;
 
     if let Some(fail_cmd) = &watcher.spec.fail_probe {
         match crate::goal::ShellCheck::new(fail_cmd, cwd, checker)
@@ -439,7 +441,10 @@ pub(crate) fn fire_with_hooks(
     let now_ms = yi_session::now_ms();
     let wake = probe_once(&mut watcher, Path::new(&job.cwd), checker, now_ms);
 
-    if let Some(store) = store {
+    let mut seen = watcher.clone();
+    seen.last_probe_at = job.watcher.as_ref().and_then(|w| w.last_probe_at);
+    seen.probe_count = job.watcher.as_ref().map_or(0, |w| w.probe_count);
+    if let Some(store) = store.filter(|_| job.watcher.as_ref() != Some(&seen)) {
         let updated = watcher.clone();
         store.mutate(|state| {
             if let Some(stored) = state.jobs.iter_mut().find(|j| j.id == job.id) {
@@ -485,20 +490,16 @@ pub fn render_wake(job: &Job, inner: &Fired, wake: &WatcherWake, now_ms: u64) ->
     if wake.transient_errors > 0 {
         meta.push_str(&format!(" · transient_retries={}", wake.transient_errors));
     }
-    if let Some(progress) = &wake.progress {
-        meta.push_str(&format!(" · last_progress={progress}"));
-    }
-    let output_block = if wake.output.trim().is_empty() {
+    let body = match &wake.progress {
+        Some(progress) => format!("last_progress: {progress}\n{}", wake.output),
+        None => wake.output.clone(),
+    };
+    let output_block = if body.trim().is_empty() {
         String::new()
     } else {
-        let longest = wake
-            .output
-            .split(|ch| ch != '`')
-            .map(str::len)
-            .max()
-            .unwrap_or(0);
+        let longest = body.split(|ch| ch != '`').map(str::len).max().unwrap_or(0);
         let fence = "`".repeat(longest.max(2).saturating_add(1));
-        format!("\n{fence}text\n{}\n{fence}", wake.output)
+        format!("\n{fence}text\n{body}\n{fence}")
     };
     format!(
         "<watcher job=\"{}\" trigger=\"{}\"{todo_attr}>{state_note}. {meta}</watcher>{output_block}",
@@ -608,21 +609,7 @@ impl HeartbeatService {
     }
 
     pub fn cancel_watcher(&self, id: &str, now_ms: u64) -> Result<String, String> {
-        let owner = self.session_id();
-        let found = self.store().mutate(|state| {
-            let Some(job) = state
-                .jobs
-                .iter_mut()
-                .find(|job| job.id == id && job.session_id == owner && job.watcher.is_some())
-            else {
-                return false;
-            };
-            job.status = JobStatus::Cancelled;
-            job.next_run_at = None;
-            job.updated_at = now_ms;
-            true
-        });
-        if found {
+        if cancel_in(&self.store(), id, Some(&self.session_id()), now_ms) {
             Ok(format!("Cancelled watcher {id}."))
         } else {
             Err(format!("no watcher with id {id:?} in this session"))
@@ -633,7 +620,7 @@ impl HeartbeatService {
         &self,
         id: &str,
         todos: Option<&TodoStore>,
-        checker: Option<&crate::goal::Checker>,
+        checker: &crate::goal::Checker,
         now_ms: u64,
     ) -> Result<String, String> {
         let owner = self.session_id();
@@ -644,34 +631,17 @@ impl HeartbeatService {
             .into_iter()
             .find(|job| job.id == id && job.session_id == owner && job.watcher.is_some())
             .ok_or_else(|| format!("no watcher with id {id:?} in this session"))?;
-        let Some(mut watcher) = job.watcher.clone() else {
-            return Err(format!("{id:?} is not a watcher"));
-        };
-        let default_checker = crate::goal::Checker::default();
-        let checker = checker.unwrap_or(&default_checker);
-        let wake = probe_once(&mut watcher, Path::new(&job.cwd), checker, now_ms);
-        let updated_watcher = watcher.clone();
-        self.store().mutate(|state| {
-            if let Some(stored) = state.jobs.iter_mut().find(|j| j.id == job.id) {
-                stored.watcher = Some(updated_watcher);
-                stored.updated_at = now_ms;
-                if wake.is_some() {
-                    stored.next_run_at = Some(now_ms);
-                }
-            }
-        });
-        if let (Some(todos), Some(label), Some(progress)) =
-            (todos, &job.unblocks, &watcher.last_progress)
-        {
+        let (wake, updated_job) = check_in(&self.store(), job, checker, now_ms);
+        if let (Some(todos), Some(label), Some(progress)) = (
+            todos,
+            &updated_job.unblocks,
+            updated_job
+                .watcher
+                .as_ref()
+                .and_then(|w| w.last_progress.as_ref()),
+        ) {
             sync_todo_progress(todos, label, progress);
         }
-        let updated_job = self
-            .store()
-            .snapshot()
-            .jobs
-            .into_iter()
-            .find(|j| j.id == id)
-            .unwrap_or(job);
         match wake {
             Some(wake) => Ok(format!(
                 "Watcher {id} triggered ({}): {}\n{}",
@@ -682,4 +652,42 @@ impl HeartbeatService {
             None => Ok(render_row(&updated_job, now_ms)),
         }
     }
+}
+
+pub fn cancel_in(store: &JobStore, id: &str, owner: Option<&str>, now_ms: u64) -> bool {
+    store.mutate(|state| {
+        let Some(job) = state.jobs.iter_mut().find(|job| {
+            job.id == id
+                && owner.is_none_or(|owner| job.session_id == owner)
+                && job.watcher.is_some()
+        }) else {
+            return false;
+        };
+        job.status = JobStatus::Cancelled;
+        job.next_run_at = None;
+        job.updated_at = now_ms;
+        true
+    })
+}
+
+pub fn check_in(
+    store: &JobStore,
+    job: Job,
+    checker: &crate::goal::Checker,
+    now_ms: u64,
+) -> (Option<WatcherWake>, Job) {
+    let Some(mut watcher) = job.watcher.clone() else {
+        return (None, job);
+    };
+    let wake = probe_once(&mut watcher, Path::new(&job.cwd), checker, now_ms);
+    let updated = store.mutate(|state| {
+        let stored = state.jobs.iter_mut().find(|j| j.id == job.id)?;
+        stored.watcher = Some(watcher);
+        stored.updated_at = now_ms;
+        if wake.is_some() {
+            stored.next_run_at = Some(now_ms);
+        }
+        Some(stored.clone())
+    });
+    (wake, updated.unwrap_or(job))
 }
