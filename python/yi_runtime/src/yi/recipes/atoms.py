@@ -30,7 +30,7 @@ QUOTED = {"type": "object", "required": ["answer", "quotes"], "properties": {"qu
 EACH_EDIT = (
     "`brief`, what one writer who sees nothing else must change and why; `read`, the addresses that "
     "writer needs, copied from the ones you were given; and `proof`, one shell command that exits 0 "
-    "only when that edit is right"
+    "only when that edit is right, run from the repository's root with what is installed there"
 )
 ASKED = f"\n\nAnswer with JSON: `edits`, a list. Each edit has {EACH_EDIT}. Keep edits apart: two edits never change one file."
 
@@ -46,6 +46,15 @@ async def settled(tree: rlm.Tree, cmd: str | None = None) -> Any:
     while reply.state == "running":
         reply = await tree.check(cmd)
     return reply
+
+
+def unrunnable(proof: Any) -> str | None:
+    """Why a check is no verdict: the shell could not find its command. None when it ran."""
+    # ponytail: the shell's own words at exit 127; a runner that hides them reads as red.
+    said = str(proof.get("output", "")).strip()
+    if proof.get("exit_code") == 127 and "command not found" in said:
+        return said[-300:]
+    return None
 
 
 async def judge(question: str, evidence: Any, answer: dict) -> Any:
@@ -99,9 +108,12 @@ async def _land(change: dict, handle: Any, into: rlm.Tree, want: str) -> str | N
         await rlm.discard_worktree(handle.name, force=True)
     else:
         proof = await settled(into, change["proof"])
-        if proof.state != want:
+        if broken := unrunnable(proof):
+            why = f"its proof `{change['proof']}` could not run, so it proves nothing: {broken}"
+        elif proof.state != want:
             said = proof.get("why") or str(proof.get("output", "")).strip()[-600:]
             why = f"its proof `{change['proof']}` is {proof.state}, not {want}: {said}"
+        if why:
             await into.rewind(before)
     await rlm.delete_subagent(handle)
     return why

@@ -24,7 +24,7 @@ from typing import Any
 import rlm
 
 from ..slice import Slice
-from .atoms import EACH_EDIT, EDIT, addresses, draft, edit, gates, gather, judge, locate, settled, write
+from .atoms import EACH_EDIT, EDIT, addresses, draft, edit, gates, gather, judge, locate, settled, unrunnable, write
 from .review_pod import BRIEFS
 
 # ponytail: a path rule, so a test written inside a source file is found by the line rule below
@@ -240,13 +240,20 @@ async def fix(task: str, area: Any = ()) -> Any:
     ``area`` is the addresses the planner reads; without it, what get_context ranks for the
     task. The plan is two edits. The test lands only if
     its own command is red without the change; the change lands only if that command turns green.
-    Then the gate runs and is repaired. Nothing is merged: ``r.tree`` holds the work.
+    A proof whose command the shell cannot find is planned once more, then asked about. Then
+    the gate runs and is repaired. Nothing is merged: ``r.tree`` holds the work.
     """
     area = Slice.of(area) or await gather(task)
     if not area:
         return outcome(None, [], [], asked=NO_AREA)
     plan = await draft(task, area, answer=FIX, asked=FIX_ASKED)
     fork = await rlm.tree().fork()
+    if broken := unrunnable(await settled(fork, plan["test"]["proof"])):
+        tried = {"proof": plan["test"]["proof"], "could not run here": broken}
+        plan = await draft(task, area, found=tried, answer=FIX, asked=FIX_ASKED)
+        if broken := unrunnable(await settled(fork, plan["test"]["proof"])):
+            await fork.discard()
+            return outcome(None, [], [], asked=f"the planned proof `{plan['test']['proof']}` cannot run here ({broken}): say in the task which command runs one test")
     for change, want in ((plan["test"], "red"), (plan["change"], "green")):
         if why := await edit(change, fork, want):
             return outcome(fork, [], [{"brief": change["brief"], "why": why}])

@@ -95,8 +95,8 @@ class World:
                         for at, line in enumerate(text.splitlines(), 1) if any(re.search(rf"\b{re.escape(word)}\b", line) for word in words)]
                 return {"state": "red" if rows else "green", "output": "\n".join(rows)}
             said = self.checks[cmd](self.trees[tree])
-            state, output = said if isinstance(said, tuple) else (said, "")
-            return {"state": state, "output": output, "why": output if state == "abstain" else None}
+            state, output, *code = said if isinstance(said, tuple) else (said, "")
+            return {"state": state, "output": output, "why": output if state == "abstain" else None, "exit_code": code[0] if code else int(state == "red")}
         if kind == "tool.call":
             assert payload["name"] == "get_context"
             return {"ok": True, "text": "", "value": {"layers": [], "slices": self.ranked}}
@@ -210,6 +210,30 @@ class Writes(unittest.IsolatedAsyncioTestCase):
         why = await atoms.edit(change("test", "pt"), rlm.tree(), "red")
         self.assertIn("its proof `pt` is green, not red", why)
         self.assertNotIn("t.txt", world.trees["self"])
+
+    async def test_a_proof_the_shell_cannot_run_lands_nothing_even_when_red_was_wanted(self) -> None:
+        world = self.world()
+        world.writers = {"test": sets("t.txt", "a test")}
+        world.checks = {"py9 tests": lambda files: ("red", "/bin/sh: py9: command not found", 127)}
+        why = await atoms.edit(change("test", "py9 tests"), rlm.tree(), "red")
+        self.assertIn("could not run, so it proves nothing: /bin/sh: py9: command not found", why)
+        self.assertNotIn("t.txt", world.trees["self"])
+        world.checks = {"sh new.sh": lambda files: ("red", "sh: new.sh: No such file or directory", 127)}
+        self.assertIsNone(await atoms.edit(change("test", "sh new.sh"), rlm.tree(), "red"), "a script the edit has yet to make is an honest red")
+
+    async def test_fix_plans_once_more_when_its_proof_cannot_run_then_asks(self) -> None:
+        world = self.world()
+        self.fixing(world)
+        broken = {"test": change("write the test", "py9 t"), "change": change("make the fix", "py9 t")}
+        world.plans = [broken, world.plans[0]]
+        world.checks["py9 t"] = lambda files: ("red", "/bin/sh: py9: command not found", 127)
+        done = await fix("a.txt holds the wrong letter", area=["local://a.txt"])
+        self.assertEqual((len(done.claims), world.briefs), (1, ["write the test", "make the fix"]))
+        self.assertIn("command not found", world.asked[1][0], "the second plan is told what could not run")
+        world.plans, world.briefs = [broken, broken], []
+        asked = await fix("a.txt holds the wrong letter", area=["local://a.txt"])
+        self.assertIn("cannot run here", asked.asked)
+        self.assertEqual((world.briefs, asked.tree), ([], None), "no writer is spent on a proof that cannot run")
 
     def fixing(self, world: World, test_passes_already: bool = False) -> None:
         world.plans = [{"test": change("write the test", "pt"), "change": change("make the fix", "pt")}]

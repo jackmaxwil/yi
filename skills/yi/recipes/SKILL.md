@@ -63,6 +63,7 @@ The three that write are built from the same steps: one tool-less planner answer
 - `r.left` after a sweep or a removal holds rows with a `path` and a `line`. Those lines still hold the old form or the name. Edit them yourself in `r.tree`, or call again on what is left.
 - `r.asked` says the plan holds no edit, or that no reader could quote a line. Nothing was written. The area is the wrong place: pass a better one.
 - `r.answer` is `None` and `r.summary` says no line that was read answers it. The area was the wrong place, or the readers quoted nothing that is on its line. Widen `area` and ask again; `r.read` says what was covered.
+- `r.asked` says the planned proof cannot run here, or a `why` says a proof could not run. The shell did not find the command the planner chose (`python` where only `python3` exists). Say in the task which command runs one test.
 - `r.left` has a row whose `why` says a proof is green, not red. The planned test passes without the change, so it proves nothing: the defect is not where the task says, or the test does not reach it. Read the row, sharpen the task, call again.
 - `r.left` has a row whose `why` says a proof is red, not green, or that it conflicted. That edit was taken back out and tried once more on top of the others; what you have is the tree without it.
 - `unblock` returns one row with no `path` that says no gate is configured, or that the gate could not be judged. Nothing was repaired. Set `check.gate`, or fix what the row names.
