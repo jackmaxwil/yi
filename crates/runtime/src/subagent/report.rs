@@ -210,7 +210,7 @@ fn calls(message: &AgentMessage) -> impl Iterator<Item = (&str, &str, &Map<Strin
 /// before the spawn; a result with a cut row showed fewer lines than its call asked for.
 #[derive(Default)]
 struct Held {
-    asked: HashMap<String, (Vec<Lookup>, u64)>,
+    asked: HashMap<String, (String, Map<String, Value>, u64)>,
     lines: HashMap<String, Vec<(Lines, u64)>>,
 }
 
@@ -222,11 +222,8 @@ impl Held {
             // nothing; the request that made the call is what carries the time.
             AgentMessage::Assistant { timestamp, .. } if *timestamp <= before_ms => {
                 for (id, name, args) in calls(message) {
-                    let mut named = lookups(name, args, root);
-                    named.retain(|lookup| lookup.lines.is_some());
-                    if !named.is_empty() {
-                        self.asked.insert(id.to_owned(), (named, *timestamp));
-                    }
+                    self.asked
+                        .insert(id.to_owned(), (name.to_owned(), args.clone(), *timestamp));
                 }
             }
             AgentMessage::ToolResult {
@@ -235,13 +232,16 @@ impl Held {
                 is_error: false,
                 ..
             } => {
-                let Some((named, called_ms)) = self.asked.remove(tool_call_id.as_str()) else {
+                let Some((name, args, called_ms)) = self.asked.remove(tool_call_id.as_str()) else {
                     return;
                 };
                 let cut = content.iter().any(|block| {
                     matches!(block, Content::Text { text, .. } if text.contains("[\u{2026}"))
                 });
-                for lookup in named.into_iter().filter(|_| !cut) {
+                if cut {
+                    return;
+                }
+                for lookup in lookups(&name, &args, root) {
                     let lines = lookup.lines.into_iter().map(|lines| (lines, called_ms));
                     self.lines.entry(lookup.path).or_default().extend(lines);
                 }
