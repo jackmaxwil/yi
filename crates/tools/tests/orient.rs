@@ -193,7 +193,7 @@ fn the_task_argument_adds_one_layer_to_the_denominator() -> TestResult {
     let packet = run(&dir, input);
     let header = packet.lines().nth(1).unwrap_or_default();
     assert!(
-        header == "COMPLETE" || header.starts_with("PARTIAL - 4 of 5 layers"),
+        header == "COMPLETE" || header.starts_with("PARTIAL - 3 of 4 layers"),
         "a task map is asked for and counted: {packet}"
     );
     assert!(!packet.contains("## task map\nnot asked:"), "{packet}");
@@ -371,7 +371,7 @@ fn took_turns(args: &str) -> bool {
     let done = lines
         .iter()
         .position(|line| Some(line.to_string()) == first);
-    asked.len() == 3 && done.is_some_and(|done| asked.get(1).is_some_and(|&next| done < next))
+    asked.len() >= 3 && done.is_some_and(|done| asked.get(1).is_some_and(|&next| done < next))
 }
 
 /// Reruns `name` with PATH and HOME holding only a fake `ripwire` (a pinned install would win)
@@ -726,7 +726,9 @@ fn a_type_with_no_calls_points_at_grep() -> TestResult {
     };
     let near = ask(Path::new(&dir), "symbol", "HashlineEditTool");
     assert!(
-        near.contains("[HashlineEditTool: no call found either way; ripwire matches calls by name and does not track uses of a type — grep -rn 'HashlineEditTool' for those]"),
+        near.contains(
+            "[HashlineEditTool: no call or use found; grep -rn 'HashlineEditTool' to verify]"
+        ),
         "{near}"
     );
     Ok(())
@@ -762,5 +764,126 @@ fn a_gate_command_is_listed_once() -> TestResult {
     fs::write(dir.join("Justfile"), "check:\n")?;
     let packet = run(&dir, Map::new());
     assert_eq!(packet.matches("just check  (").count(), 1, "{packet}");
+    Ok(())
+}
+
+#[test]
+fn paths_scopes_skeletons_to_requested_directories_and_files() -> TestResult {
+    let dir = fixture("scoped-paths")?;
+    fs::create_dir_all(dir.join("area_a"))?;
+    fs::create_dir_all(dir.join("area_b"))?;
+    fs::write(dir.join("area_a/one.rs"), "pub fn in_a() {}\n")?;
+    fs::write(dir.join("area_b/two.rs"), "pub fn in_b() {}\n")?;
+    let mut input = Map::new();
+    input.insert("paths".to_owned(), json!(["area_a"]));
+    let packet = run(&dir, input);
+    let layer = skeleton_layer(&packet);
+    assert!(layer.contains("area_a/one.rs"), "{layer}");
+    assert!(!layer.contains("area_b/two.rs"), "{layer}");
+    assert!(
+        packet.contains("## git change heat\nnot asked: pass include=[\"heat\"]"),
+        "{packet}"
+    );
+    Ok(())
+}
+
+#[test]
+fn focused_packet_includes_heat_when_explicitly_requested() -> TestResult {
+    let dir = fixture("include-heat")?;
+    let mut input = Map::new();
+    input.insert("paths".to_owned(), json!(["alpha.rs"]));
+    input.insert("include".to_owned(), json!(["heat"]));
+    let packet = run(&dir, input);
+    assert!(packet.contains("   2  alpha.rs"), "{packet}");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn type_uses_affected_tests_and_slices_reach_packet_and_program_value() -> TestResult {
+    const NAME: &str = "type_uses_affected_tests_and_slices_reach_packet_and_program_value";
+    let Some(dir) = std::env::var_os("YI_FAKE_RIPWIRE") else {
+        let answers = [
+            ("--for=", "for.json"),
+            ("--callers=", "callers-type.json"),
+            ("--callees=", "callees-type.json"),
+            ("--uses=", "uses.xml"),
+            ("--affected=", "affected.xml"),
+        ];
+        return with_fake_ripwire(NAME, false, &answers);
+    };
+    let dir = Path::new(&dir);
+    let mut input = Map::new();
+    input.insert("task".to_owned(), json!("change what alpha returns"));
+    input.insert("task".to_owned(), json!("change what alpha returns"));
+    input.insert("symbols".to_owned(), json!(["text_output"]));
+    input.insert("include".to_owned(), json!(["tests"]));
+    let mut context = ToolContext::new(dir.to_path_buf());
+    context.program = true;
+    let output = GetContextTool.execute(input, &context);
+    let text: String = output
+        .result
+        .content
+        .iter()
+        .map(|content| match content {
+            Content::Text { text, .. } => text.clone(),
+            _ => String::new(),
+        })
+        .collect();
+    assert!(text.contains("uses of text_output:"), "{text}");
+    assert!(text.contains("## affected tests"), "{text}");
+    assert!(text.contains("crates/tools/tests/spell.rs"), "{text}");
+    assert!(text.contains("## partition slices"), "{text}");
+    assert!(text.contains("local://src/lib.rs#L1-44"), "{text}");
+    let value = output.value.ok_or("missing program value")?;
+    let slices = value["slices"].as_array().ok_or("missing slices")?;
+    assert!(!slices.is_empty(), "{value}");
+    let tests = value["tests"].as_array().ok_or("missing tests")?;
+    assert!(
+        tests
+            .iter()
+            .any(|t| t.as_str() == Some("crates/tools/tests/spell.rs")),
+        "{value}"
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn deny_read_hides_walled_paths_from_ripwire_layers_and_slices() -> TestResult {
+    const NAME: &str = "deny_read_hides_walled_paths_from_ripwire_layers_and_slices";
+    let Some(dir) = std::env::var_os("YI_FAKE_RIPWIRE") else {
+        let answers = [
+            ("--for=", "for.json"),
+            ("--callers=", "callers.json"),
+            ("--callees=", "callees.json"),
+        ];
+        return with_fake_ripwire(NAME, false, &answers);
+    };
+    let dir = Path::new(&dir);
+    let mut input = Map::new();
+    input.insert("task".to_owned(), json!("change what alpha returns"));
+    input.insert("symbol".to_owned(), json!("alpha"));
+    let mut context = ToolContext::new(dir.to_path_buf());
+    context.deny_read = vec![dir.join("src/beta.rs")];
+    context.program = true;
+    let output = GetContextTool.execute(input, &context);
+    let text: String = output
+        .result
+        .content
+        .iter()
+        .map(|content| match content {
+            Content::Text { text, .. } => text.clone(),
+            _ => String::new(),
+        })
+        .collect();
+    assert!(!text.contains("src/beta.rs"), "walled path leaked: {text}");
+    assert!(text.contains("walled path(s) hidden"), "{text}");
+    let value = output.value.ok_or("missing program value")?;
+    let serialized = value.to_string();
+    assert!(
+        !serialized.contains("src/beta.rs"),
+        "walled path leaked into ContextValue: {serialized}"
+    );
     Ok(())
 }

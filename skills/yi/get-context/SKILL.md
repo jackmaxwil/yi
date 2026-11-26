@@ -12,54 +12,38 @@ covers: tool:get_context
 
 # get_context
 
-`get_context` → read the header → follow the layer that names your target → read, grep, edit
+`get_context(task=..., paths=..., symbols=..., include=..., budget=...)` -> read the header -> follow the ranked slices, symbols, or tests -> `read`, `grep`, `edit`, or build a child `partition`
 
 ## When
 
-Call it once, first, in a repository you have not read, then go to the files it names.
-Skip it when you already know the file (read it) or the exact name you want (grep).
-Pass `task` in plain words and, if you can name one, `symbol`; both are optional but each
-turns on a layer that is otherwise absent.
+Call it at the start of a task, when entering an unfamiliar crate or folder (`paths=["crates/foo"]`), or when building a tight `partition=[...]` for a child.
+Skip it when you already know the exact file (`read`) or exact literal (`grep`).
+
+- `task`: plain words for ripwire's task map, doc mentions, and task-ranked file skeletons.
+- `paths`: directories or files to scope ripwire and skeletons to (a single directory narrows ripwire's index to that subtree).
+- `symbol` / `symbols`: one or up to six function or type names for callers, callees, and `--uses` (type/const/trait uses).
+- `include`: opt-in layers: `"bodies"` (inline top bodies), `"tests"` (reaching test files via `--affected`), `"docs"` (design docs via `--recall`), `"heat"` (repo-wide git churn), `"issues"` (`.yi/mining/issues.jsonl`).
+- `budget`: total packet byte budget (default 12,000, range 2,000..64,000).
+
+## Parent-to-child briefing
+
+Focused calls emit `## partition slices` with `local://path#Lstart-end` URLs. From `ipython`, call `ctx = (await yi.tools.get_context(task=..., paths=[...], include=["tests"])).value` and pass `[s["url"] for s in ctx["slices"]]` directly as a child's `partition`.
 
 ## Read the header first
 
-The packet opens `COMPLETE` or `PARTIAL - k of n layers`. A missing layer is absent, not
-empty: it prints `absent: <reason>` under its heading, and the reason is the recovery.
+The packet opens `COMPLETE` or `PARTIAL - k of n layers`. A missing asked layer prints `absent: <reason>` under its heading. Global `git change heat` is omitted on focused calls unless `include=["heat"]` is passed.
 
 | Layer | Needs | Use it to |
 |---|---|---|
-| task map | `task`, ripwire installed | pick the first files and signatures to read |
-| symbol neighborhood | `symbol`, ripwire installed | see callers and callees before changing it |
-| file skeletons | source files | see declaration heads without opening files |
-| git change heat | a git repository | find where work has been happening |
-| gate commands | a `justfile`, `Makefile`, `Cargo.toml`, `package.json` or `pyproject.toml` | learn the check command |
-| prior issues | `.yi/mining/issues.jsonl` | see recurring defects already mined |
+| task map | `task`, ripwire | pick the first files, signatures, and doc mentions |
+| symbol neighborhood | `symbol` / `symbols`, ripwire | see callers, callees, and `--uses` |
+| file skeletons | source files | see declaration heads ranked by task hits, then symbols, then heat |
+| affected tests | `include=["tests"]`, ripwire | find test files reaching the target files |
+| relevant docs | `task` doc mentions or `include=["docs"]` | surface design docs naming the matched symbols |
+| symbol bodies | `include=["bodies"]`, ripwire | inline top symbol bodies within `budget` |
+| partition slices | `task` / `symbols` / `paths` | hand `local://path#Lstart-end` URLs to children |
+| gate commands | manifest (`justfile`, `Cargo.toml`, ...) | learn the check command |
 
-`absent: no task argument was given` or `absent: no symbol argument was given` means call
-again with that argument. `absent: ripwire binary not runnable: ...` means the map layers
-need ripwire, installed with `yi plugin add ripwire`; the other four layers stand without
-it. The task map is a guide: its rows name where to start, not what is correct.
+## Capped and walled layers
 
-## Following up
-
-- Task map rows are `path:line  signature`; `read` the path. The neighbourhood matches
-  calls by name, so a row can be a same-named function elsewhere; confirm with `grep`
-  before trusting it. When it finds nothing either way, it says so and points to grep for
-  uses of a type.
-- Skeletons are ordered: files defining your `symbol`, then files mentioning it, then
-  change heat, then name. Pass `symbol` to bring its file to the top.
-- The gate line is a guess from the manifest's name (justfile, Makefile, …); confirm the recipe exists before trusting a green run.
-
-## Capped layers
-
-Each layer is clamped, and each cut says what it dropped:
-
-- `[skeletons truncated: N of M files at ...; read a directory for its skeletons, or pass symbol to rank its files first]`; `M` reads `2000+` with `scan stopped at SKELETON_SCAN 2000` when the walk stopped before the last source file.
-- `[N of M heads, cap N per file — grep def=true for all]`: `grep` with `def=true` lists them.
-- `[callers: 20 of N rows, cap 20 — bash: ripwire . --callers=... --json --limit=N]`: run the
-  command it prints.
-- `[task map: N of M signatures, cut at ripwire's byte budget — bash: ripwire . --for=... ]`:
-  likewise.
-- `[<layer> truncated at 4000 bytes]`: the layer was cut at its end; ask the narrower question.
-
-Run the one call a notice gives instead of calling `get_context` again.
+Every cut names what it kept over what existed, the cap, and the follow-up call. Paths denied by `deny_read` are stripped from ripwire output and slices and reported as `[... N walled path(s) hidden]`. Run the follow-up call a notice names instead of repeating the same `get_context` call.
