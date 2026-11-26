@@ -69,10 +69,17 @@ fn watcher_transient_probe_error_retries_without_failing() -> TestResult {
 
     std::fs::write(&flag, "done")?;
     let wake = probe_once(&mut job, &dir, &checker, 15_000).ok_or("expected success wake")?;
-    assert_eq!(wake.trigger, WatcherTrigger::Succeeded);
-    assert_eq!(wake.transient_errors, 2);
-    assert_eq!(wake.probe_count, 3);
-    assert!(wake.output.contains("scored ok"), "{}", wake.output);
+    assert_eq!(wake, WatcherTrigger::Succeeded);
+    assert_eq!(job.transient_errors, 2);
+    assert_eq!(job.probe_count, 3);
+    assert!(
+        job.last_output
+            .as_deref()
+            .unwrap_or_default()
+            .contains("scored ok"),
+        "{}",
+        job.last_output.as_deref().unwrap_or_default()
+    );
     Ok(())
 }
 
@@ -88,19 +95,19 @@ fn watcher_success_trigger_exit_file_regex_json() -> TestResult {
     assert!(probe_once(&mut j_file, &dir, &checker, 2_000).is_none());
     std::fs::write(&marker, "ok")?;
     let wake = probe_once(&mut j_file, &dir, &checker, 3_000).ok_or("file marker should fire")?;
-    assert_eq!(wake.trigger, WatcherTrigger::Succeeded);
+    assert_eq!(wake, WatcherTrigger::Succeeded);
 
     let mut s_regex = spec("printf 'epoch=20 status=SCORED\\n'");
     s_regex.success = Some("regex:status=SCORED".to_owned());
     let mut j_regex = WatcherJob::new(s_regex, 1_000);
     let wake = probe_once(&mut j_regex, &dir, &checker, 2_000).ok_or("regex should fire")?;
-    assert_eq!(wake.trigger, WatcherTrigger::Succeeded);
+    assert_eq!(wake, WatcherTrigger::Succeeded);
 
     let mut s_json = spec("printf '{\"job\":{\"state\":\"completed\"}}\\n'");
     s_json.success = Some("json:job.state=completed".to_owned());
     let mut j_json = WatcherJob::new(s_json, 1_000);
     let wake = probe_once(&mut j_json, &dir, &checker, 2_000).ok_or("json should fire")?;
-    assert_eq!(wake.trigger, WatcherTrigger::Succeeded);
+    assert_eq!(wake, WatcherTrigger::Succeeded);
     Ok(())
 }
 
@@ -112,7 +119,7 @@ fn watcher_fail_pattern_wins_over_transient_phrase_in_log() -> TestResult {
     let mut job = WatcherJob::new(s, 1_000);
     let wake = probe_once(&mut job, &dir, &Checker::default(), 2_000)
         .ok_or("fail pattern should fire despite a transient phrase")?;
-    assert_eq!(wake.trigger, WatcherTrigger::Failed);
+    assert_eq!(wake, WatcherTrigger::Failed);
     Ok(())
 }
 
@@ -125,11 +132,15 @@ fn watcher_failure_trigger_fail_probe_and_pattern() -> TestResult {
     s_pat.fail = Some("regex:CUDA out of memory".to_owned());
     let mut j_pat = WatcherJob::new(s_pat, 1_000);
     let wake = probe_once(&mut j_pat, &dir, &checker, 2_000).ok_or("fail pattern should fire")?;
-    assert_eq!(wake.trigger, WatcherTrigger::Failed);
+    assert_eq!(wake, WatcherTrigger::Failed);
     assert!(
-        wake.reason.contains("CUDA out of memory"),
+        j_pat
+            .trigger_reason
+            .as_deref()
+            .unwrap_or_default()
+            .contains("CUDA out of memory"),
         "{}",
-        wake.reason
+        j_pat.trigger_reason.as_deref().unwrap_or_default()
     );
 
     let dead = dir.join("dead");
@@ -142,8 +153,15 @@ fn watcher_failure_trigger_fail_probe_and_pattern() -> TestResult {
     assert!(probe_once(&mut j_fp, &dir, &checker, 2_000).is_none());
     std::fs::write(&dead, "1")?;
     let wake = probe_once(&mut j_fp, &dir, &checker, 3_000).ok_or("fail_probe should fire")?;
-    assert_eq!(wake.trigger, WatcherTrigger::Failed);
-    assert!(wake.output.contains("pid 4242 died"), "{}", wake.output);
+    assert_eq!(wake, WatcherTrigger::Failed);
+    assert!(
+        j_fp.last_output
+            .as_deref()
+            .unwrap_or_default()
+            .contains("pid 4242 died"),
+        "{}",
+        j_fp.last_output.as_deref().unwrap_or_default()
+    );
     Ok(())
 }
 
@@ -176,11 +194,14 @@ fn watcher_stall_trigger_fires_when_progress_stops_changing() -> TestResult {
     assert!(probe_once(&mut job, &dir, &checker, 120_000).is_none());
 
     let wake = probe_once(&mut job, &dir, &checker, 130_000).ok_or("stall should fire at +60s")?;
-    assert_eq!(wake.trigger, WatcherTrigger::Stalled);
+    assert_eq!(wake, WatcherTrigger::Stalled);
     assert!(
-        wake.reason.contains("pretrain 2000/20000, GPU 99%"),
+        job.trigger_reason
+            .as_deref()
+            .unwrap_or_default()
+            .contains("pretrain 2000/20000, GPU 99%"),
         "{}",
-        wake.reason
+        job.trigger_reason.as_deref().unwrap_or_default()
     );
     Ok(())
 }
@@ -426,16 +447,24 @@ fn watcher_bounded_output_carries_loud_cap() -> TestResult {
     std::fs::write(&log, &big)?;
     let mut job = WatcherJob::new(spec(&format!("cat {}", log.display())), 1_000);
     let checker = Checker::default();
-    let wake = probe_once(&mut job, &dir, &checker, 2_000).ok_or("expected wake")?;
+    probe_once(&mut job, &dir, &checker, 2_000).ok_or("expected wake")?;
     assert!(
-        wake.output.len() <= MAX_OUTPUT_BYTES,
+        job.last_output.as_deref().unwrap_or_default().len() <= MAX_OUTPUT_BYTES,
         "{}",
-        wake.output.len()
+        job.last_output.as_deref().unwrap_or_default().len()
     );
     assert!(
-        wake.output.contains("MAX_OUTPUT_BYTES") && wake.output.contains("[…"),
+        job.last_output
+            .as_deref()
+            .unwrap_or_default()
+            .contains("MAX_OUTPUT_BYTES")
+            && job
+                .last_output
+                .as_deref()
+                .unwrap_or_default()
+                .contains("[…"),
         "expected loud cap notice: {}",
-        wake.output
+        job.last_output.as_deref().unwrap_or_default()
     );
     Ok(())
 }
@@ -504,5 +533,70 @@ async fn watcher_kernel_host_verbs_create_list_show_check_cancel() -> TestResult
 
     let after = host_call(&registry, "rlm_watch.show", json!({"id": id})).await?;
     assert_eq!(after["watcher"]["status"].as_str(), Some("cancelled"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn watcher_kernel_create_parses_duration_strings() -> TestResult {
+    let dir = Scratch::new("watcher-durations")?;
+    let store = Arc::new(JobStore::open(dir.join("scheduled-jobs.json")));
+    let service = Arc::new(HeartbeatService::new(
+        Arc::clone(&store),
+        dir.to_string_lossy().into_owned(),
+    ));
+    service.bind_session("sess-dur".to_owned());
+    let mut registry = yi_runtime::HostRegistry::default();
+    service.register(&mut registry);
+    host_call(
+        &registry,
+        "rlm_watch.create",
+        json!({"probe": "true", "every": "2m", "stall": "30m", "timeout": "1.5m"}),
+    )
+    .await?;
+    let stored = store
+        .snapshot()
+        .jobs
+        .into_iter()
+        .find_map(|job| job.watcher)
+        .ok_or("missing watcher")?;
+    assert_eq!(stored.spec.every_ms, Some(120_000));
+    assert_eq!(stored.spec.stall_ms, Some(1_800_000));
+    assert_eq!(stored.spec.timeout_ms, Some(90_000));
+    Ok(())
+}
+
+#[test]
+fn watcher_cancelled_wait_stays_cancelled_until_reblocked_on_a_new_watch() -> TestResult {
+    let dir = Scratch::new("watcher-rearm")?;
+    let store = Arc::new(JobStore::open(dir.join("scheduled-jobs.json")));
+    let service = HeartbeatService::new(Arc::clone(&store), dir.to_string_lossy().into_owned());
+    service.bind_session("sess-rearm".to_owned());
+    let label = TodoLabel::new("remote eval")?;
+    let wait = |probe: &str| (None, label.clone(), BlockedOn::Watch(Box::new(spec(probe))));
+    let watchers = || {
+        store
+            .snapshot()
+            .jobs
+            .into_iter()
+            .filter(|job| job.watcher.is_some())
+            .collect::<Vec<_>>()
+    };
+    service.arm(&[wait("echo one")]);
+    let id = watchers()
+        .first()
+        .map(|job| job.id.clone())
+        .ok_or("not armed")?;
+    service.cancel_watcher(&id, 1)?;
+    service.arm(&[wait("echo one")]);
+    assert_eq!(watchers().len(), 1, "a cancelled watch re-armed on bind");
+    service.arm(&[wait("echo two")]);
+    let active = watchers()
+        .into_iter()
+        .filter(|job| job.status == JobStatus::Active)
+        .count();
+    assert_eq!(
+        active, 1,
+        "a new watch on the re-blocked todo was not armed"
+    );
     Ok(())
 }

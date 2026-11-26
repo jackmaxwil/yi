@@ -33,16 +33,6 @@ const TRANSIENT_PATTERNS: [&str; 13] = [
     "client_loop: send disconnect",
 ];
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WatcherWake {
-    pub trigger: WatcherTrigger,
-    pub reason: String,
-    pub progress: Option<String>,
-    pub probe_count: u64,
-    pub transient_errors: u64,
-    pub output: String,
-}
-
 pub fn parse_duration_ms(raw: &str) -> Result<u64, String> {
     let text = raw.trim();
     if text.is_empty() {
@@ -57,21 +47,28 @@ pub fn parse_duration_ms(raw: &str) -> Result<u64, String> {
             .parse::<u64>()
             .map_err(|_| format!("invalid duration {raw:?}"));
     }
-    let (amount, unit) = super::split_amount_unit(text)
-        .ok_or_else(|| format!("invalid duration {raw:?}; use e.g. 60s, 5m, 2h"))?;
-    let unit_ms = if super::cron::is_unit(unit, &super::cron::SECOND_UNITS) {
-        super::ONE_SECOND_MS
+    let invalid = || format!("invalid duration {raw:?}; use e.g. 60s, 1.5m, 2h");
+    let split = text
+        .find(|ch: char| !ch.is_ascii_digit() && ch != '.')
+        .filter(|&at| at > 0)
+        .ok_or_else(invalid)?;
+    let (amount, unit) = text.split_at_checked(split).ok_or_else(invalid)?;
+    let amount: f64 = amount.parse().map_err(|_| invalid())?;
+    let unit = unit.trim();
+    let unit_secs: u32 = if super::cron::is_unit(unit, &super::cron::SECOND_UNITS) {
+        1
     } else if super::cron::is_unit(unit, &super::cron::MINUTE_UNITS) {
-        super::ONE_MINUTE_MS
+        60
     } else if super::cron::is_unit(unit, &super::cron::HOUR_UNITS) {
-        super::ONE_MINUTE_MS.saturating_mul(60)
+        3_600
     } else {
         return Err(format!(
             "unknown duration unit in {raw:?}; use s, m, h, or ms"
         ));
     };
-    amount
-        .checked_mul(unit_ms)
+    std::time::Duration::try_from_secs_f64(amount * f64::from(unit_secs))
+        .ok()
+        .and_then(|duration| u64::try_from(duration.as_millis()).ok())
         .ok_or_else(|| format!("duration {raw:?} overflows"))
 }
 
@@ -251,7 +248,7 @@ pub fn probe_once(
     cwd: &Path,
     checker: &crate::goal::Checker,
     now_ms: u64,
-) -> Option<WatcherWake> {
+) -> Option<WatcherTrigger> {
     let timeout_ms = watcher.spec.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS);
     watcher.last_probe_at = Some(now_ms);
     watcher.probe_count = watcher.probe_count.saturating_add(1);
@@ -383,20 +380,11 @@ fn finish(
     trigger: WatcherTrigger,
     reason: String,
     output: String,
-) -> WatcherWake {
-    if !output.is_empty() {
-        watcher.last_output = Some(output.clone());
-    }
+) -> WatcherTrigger {
+    watcher.last_output = (!output.is_empty()).then_some(output);
     watcher.triggered = Some(trigger.clone());
-    watcher.trigger_reason = Some(reason.clone());
-    WatcherWake {
-        trigger,
-        reason,
-        progress: watcher.last_progress.clone(),
-        probe_count: watcher.probe_count,
-        transient_errors: watcher.transient_errors,
-        output,
-    }
+    watcher.trigger_reason = Some(reason);
+    trigger
 }
 
 pub fn sync_todo_progress(todos: &TodoStore, label: &TodoLabel, progress: &str) {
@@ -441,10 +429,7 @@ pub(crate) fn fire_with_hooks(
     let now_ms = yi_session::now_ms();
     let wake = probe_once(&mut watcher, Path::new(&job.cwd), checker, now_ms);
 
-    let mut seen = watcher.clone();
-    seen.last_probe_at = job.watcher.as_ref().and_then(|w| w.last_probe_at);
-    seen.probe_count = job.watcher.as_ref().map_or(0, |w| w.probe_count);
-    if let Some(store) = store.filter(|_| job.watcher.as_ref() != Some(&seen)) {
+    if let Some(store) = store {
         let updated = watcher.clone();
         store.mutate(|state| {
             if let Some(stored) = state.jobs.iter_mut().find(|j| j.id == job.id) {
@@ -458,17 +443,24 @@ pub(crate) fn fire_with_hooks(
         sync_todo_progress(todos, label, progress);
     }
 
-    let Some(wake) = wake else {
+    let Some(trigger) = wake else {
         return Ok(Fired::Idle);
     };
     let inner = match &job.unblocks {
         Some(label) => clock::unblock(todos, job, label, WATCHER_ACTOR)?,
         None => Fired::Held("watcher has no linked todo".to_owned()),
     };
-    Ok(Fired::Watched(Box::new(inner), wake))
+    let text = render_wake(job, &inner, &trigger, &watcher, now_ms);
+    Ok(Fired::Delivered(Box::new(inner), text))
 }
 
-pub fn render_wake(job: &Job, inner: &Fired, wake: &WatcherWake, now_ms: u64) -> String {
+pub fn render_wake(
+    job: &Job,
+    inner: &Fired,
+    trigger: &WatcherTrigger,
+    watcher: &WatcherJob,
+    now_ms: u64,
+) -> String {
     let todo_attr = job
         .unblocks
         .as_ref()
@@ -482,29 +474,32 @@ pub fn render_wake(job: &Job, inner: &Fired, wake: &WatcherWake, now_ms: u64) ->
     let elapsed = format_duration_ms(now_ms.saturating_sub(job.created_at));
     let mut meta = format!(
         "trigger={} · reason={} · elapsed={} · probes={}",
-        wake.trigger.as_str(),
-        wake.reason,
+        trigger.as_str(),
+        watcher.trigger_reason.as_deref().unwrap_or_default(),
         elapsed,
-        wake.probe_count
+        watcher.probe_count
     );
-    if wake.transient_errors > 0 {
-        meta.push_str(&format!(" · transient_retries={}", wake.transient_errors));
+    if watcher.transient_errors > 0 {
+        meta.push_str(&format!(
+            " · transient_retries={}",
+            watcher.transient_errors
+        ));
     }
-    let body = match &wake.progress {
-        Some(progress) => format!("last_progress: {progress}\n{}", wake.output),
-        None => wake.output.clone(),
+    let output = watcher.last_output.as_deref().unwrap_or_default();
+    let body = match &watcher.last_progress {
+        Some(progress) => format!("last_progress: {progress}\n{output}"),
+        None => output.to_owned(),
     };
     let output_block = if body.trim().is_empty() {
         String::new()
     } else {
-        let longest = body.split(|ch| ch != '`').map(str::len).max().unwrap_or(0);
-        let fence = "`".repeat(longest.max(2).saturating_add(1));
+        let fence = super::channel::backtick_fence(&body);
         format!("\n{fence}text\n{body}\n{fence}")
     };
     format!(
         "<watcher job=\"{}\" trigger=\"{}\"{todo_attr}>{state_note}. {meta}</watcher>{output_block}",
         job.id,
-        wake.trigger.as_str()
+        trigger.as_str()
     )
 }
 
@@ -642,11 +637,15 @@ impl HeartbeatService {
         ) {
             sync_todo_progress(todos, label, progress);
         }
+        let reason = updated_job
+            .watcher
+            .as_ref()
+            .and_then(|w| w.trigger_reason.as_deref())
+            .unwrap_or_default();
         match wake {
-            Some(wake) => Ok(format!(
-                "Watcher {id} triggered ({}): {}\n{}",
-                wake.trigger.as_str(),
-                wake.reason,
+            Some(trigger) => Ok(format!(
+                "Watcher {id} triggered ({}): {reason}\n{}",
+                trigger.as_str(),
                 render_row(&updated_job, now_ms)
             )),
             None => Ok(render_row(&updated_job, now_ms)),
@@ -675,7 +674,7 @@ pub fn check_in(
     job: Job,
     checker: &crate::goal::Checker,
     now_ms: u64,
-) -> (Option<WatcherWake>, Job) {
+) -> (Option<WatcherTrigger>, Job) {
     let Some(mut watcher) = job.watcher.clone() else {
         return (None, job);
     };

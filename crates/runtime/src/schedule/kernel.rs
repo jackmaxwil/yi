@@ -386,12 +386,7 @@ impl HeartbeatService {
                     .to_owned();
                 tokio::task::spawn_blocking(move || {
                     let now = yi_session::now_ms();
-                    let summary = w_check.check_watcher_now(
-                        &id,
-                        None,
-                        &crate::goal::Checker::default(),
-                        now,
-                    )?;
+                    let summary = w_check.check_watcher_now(&id, None, &w_check.checker, now)?;
                     let job = w_check
                         .watch_jobs()
                         .into_iter()

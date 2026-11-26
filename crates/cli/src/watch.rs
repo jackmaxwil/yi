@@ -100,11 +100,15 @@ pub fn run(args: &crate::Args) -> i32 {
                 return print_json(serde_json::to_string_pretty(&updated_job));
             }
             if let Some(wake) = wake {
+                let reason = updated_job
+                    .watcher
+                    .as_ref()
+                    .and_then(|w| w.trigger_reason.as_deref())
+                    .unwrap_or_default();
                 println!(
-                    "Watcher {} triggered ({}): {}",
+                    "Watcher {} triggered ({}): {reason}",
                     updated_job.id,
-                    wake.trigger.as_str(),
-                    wake.reason
+                    wake.as_str()
                 );
             }
             println!("{}", watcher::render_detail(&updated_job, now_ms));

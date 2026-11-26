@@ -2,7 +2,8 @@ use serde_json::Value;
 use yi_types::message::{AgentMessage, UserContent};
 use yi_types::plan::doc::{BlockedOn, Note, PlanId, TODO_LABEL_MAX, Todo, TodoLabel, TodoState};
 use yi_types::schedule::{
-    CLOCK_KEY, CatchUp, ClockStamp, CronSchedule, HaltRecord, Job, JobStatus, Overlap, ScheduleKind,
+    CLOCK_KEY, CatchUp, ClockStamp, CronSchedule, HaltRecord, Job, JobStatus, Overlap,
+    ScheduleKind, WatcherSpec,
 };
 use yi_types::todo::TodoList;
 use yi_types::url::Url;
@@ -96,7 +97,6 @@ pub enum Fired {
     Held(String),
     /// A channel delivery: what it did to the list, and its messages rendered as fenced data.
     Delivered(Box<Fired>, String),
-    Watched(Box<Fired>, super::watcher::WatcherWake),
     /// A channel tick that found nothing past its ack.
     Idle,
     /// The channel's adapter is past its restart intensity; the subscription pauses.
@@ -370,12 +370,8 @@ fn todo_for(
 pub fn outcome(fired: &Fired) -> RunOutcome {
     match fired {
         Fired::Created(_) | Fired::Followed(..) | Fired::Unblocked(_) => RunOutcome::Ran,
-        Fired::Delivered(inner, _) | Fired::Watched(inner, _)
-            if matches!(**inner, Fired::Held(_)) =>
-        {
-            RunOutcome::Idle
-        }
-        Fired::Delivered(..) | Fired::Watched(..) => RunOutcome::Ran,
+        Fired::Delivered(inner, _) if matches!(**inner, Fired::Held(_)) => RunOutcome::Idle,
+        Fired::Delivered(..) => RunOutcome::Ran,
         Fired::Held(_) => RunOutcome::Skipped,
         Fired::Idle => RunOutcome::Idle,
         Fired::Stopped(_) => RunOutcome::Paused,
@@ -401,12 +397,10 @@ pub fn wake_message(job: &Job, fired: &Fired, now_ms: u64) -> Option<AgentMessag
         }
         Fired::Unblocked(label) => format!("unblocked todo {label}, which waited on it"),
         Fired::Held(why) => format!("left it blocked: {why}"),
-        Fired::Delivered(..) | Fired::Watched(..) | Fired::Idle | Fired::Stopped(_) => {
-            String::new()
-        }
+        Fired::Delivered(..) | Fired::Idle | Fired::Stopped(_) => String::new(),
     };
     let text = match (fired, &job.channel) {
-        (Fired::Watched(inner, wake), _) => super::watcher::render_wake(job, inner, wake, now_ms),
+        (Fired::Delivered(_, text), None) if job.watcher.is_some() => text.clone(),
         (Fired::Delivered(inner, data), Some(sub)) => format!(
             "<channel job=\"{}\" address=\"{}\">messages arrived and {}.</channel>\n{data}",
             job.id,
@@ -562,20 +556,25 @@ impl HeartbeatService {
             return;
         }
         let state = self.store().snapshot();
-        let armed = |plan: Option<&PlanId>, label: &TodoLabel, address: &str| {
+        let armed = |plan: Option<&PlanId>,
+                     label: &TodoLabel,
+                     address: &str,
+                     spec: Option<&WatcherSpec>| {
             state.jobs.iter().any(|job| {
                 job.session_id == session
                     && job.unblocks.as_ref() == Some(label)
                     && job.label.as_deref() == Some(address)
                     && (job.plan.is_none() || job.plan.as_ref() == plan)
                     && (matches!(job.status, JobStatus::Active | JobStatus::Paused)
-                        || (address == "watch" && job.status == JobStatus::Cancelled))
+                        || (job.status == JobStatus::Cancelled
+                            && spec.is_some()
+                            && job.watcher.as_ref().map(|w| &w.spec) == spec))
             })
         };
         let now = yi_session::now_ms();
         let mut fresh: Vec<Job> = channel_waits
             .iter()
-            .filter(|(plan, label, address, _)| !armed(*plan, label, address))
+            .filter(|(plan, label, address, _)| !armed(*plan, label, address, None))
             .filter_map(|(plan, label, address, filter)| {
                 let mut job = self.wait_job(&session, label, address, filter, now)?;
                 job.plan = plan.cloned();
@@ -583,7 +582,7 @@ impl HeartbeatService {
             })
             .collect();
         for (plan, label, spec) in watcher_waits {
-            if armed(plan, label, "watch") {
+            if armed(plan, label, "watch", Some(spec)) {
                 continue;
             }
             if let Some(mut job) = self.watcher_job(&session, label, spec, now) {

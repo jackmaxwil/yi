@@ -984,8 +984,8 @@ async def watch(
 ) -> dict[str, Any]:
     """Arm a durable multi-hour watcher; returns the created watcher job dict.
 
-    ``every``, ``stall`` and ``timeout`` take seconds or duration strings (``"60s"``,
-    ``"5m"``, ``"30m"``). Probes poll with zero LLM tokens across disconnects and sleep,
+    ``every``, ``stall`` and ``timeout`` take seconds or duration strings: an amount,
+    decimals allowed, then ``ms``, ``s``, ``m`` or ``h`` (``"60s"``, ``"1.5m"``, ``"2h"``). Probes poll with zero LLM tokens across disconnects and sleep,
     retrying transient errors and waking the session on success, failure or stall.
     """
     if not isinstance(probe, str) or not probe.strip():

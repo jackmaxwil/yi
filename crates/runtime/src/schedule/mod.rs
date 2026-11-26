@@ -546,6 +546,8 @@ pub struct HeartbeatService {
     /// The machine's channel buffers, `<sessions>/channels/`.
     channels: Option<std::path::PathBuf>,
     gate: Option<std::sync::Arc<GateFn>>,
+    /// The session's hooks, sandbox and wall, so a manual watcher probe runs where a tick would.
+    checker: crate::goal::Checker,
     /// Bound to a store every session of this process shares, so a halt reaches them all.
     interned: bool,
     /// Invariant: this session owns its interned timer from wiring until [`HeartbeatService::end`],
@@ -567,6 +569,7 @@ impl HeartbeatService {
             words: None,
             channels: None,
             gate: None,
+            checker: crate::goal::Checker::default(),
             interned: false,
             wiring: std::sync::Mutex::new(None),
         }
@@ -574,6 +577,11 @@ impl HeartbeatService {
 
     pub fn with_channels(mut self, home: std::path::PathBuf) -> Self {
         self.channels = Some(home);
+        self
+    }
+
+    pub(crate) fn with_checker(mut self, checker: crate::goal::Checker) -> Self {
+        self.checker = checker;
         self
     }
 
