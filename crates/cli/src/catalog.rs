@@ -27,6 +27,17 @@ fn walled(provider: &str) -> Option<String> {
         .find_map(|url| wall.check_url(&url, &workspace))
 }
 
+fn refresh_targets(provider: &str) -> Vec<&str> {
+    if !yi_runtime::CATALOG_PROVIDERS.contains(&provider) {
+        return Vec::new();
+    }
+    let mut targets = vec![provider];
+    if provider != "anthropic" {
+        targets.push("anthropic");
+    }
+    targets
+}
+
 /// A refresh runs beside the session, never in it: the file it writes is read by the next
 /// process, so a slow or failing fetch costs this turn nothing.
 pub(crate) fn spawn_refresh(
@@ -34,24 +45,26 @@ pub(crate) fn spawn_refresh(
     key: Option<&yi_runtime::auth::Secret>,
     proxy: Option<&yi_runtime::ProxyConfig>,
 ) {
-    let Some(hours) = refresh_hours(config().catalog.as_ref())
-        .filter(|_| yi_runtime::CATALOG_PROVIDERS.contains(&provider))
-    else {
+    let Some(hours) = refresh_hours(config().catalog.as_ref()) else {
         return;
     };
     let Some(dir) = yi_runtime::catalog_cache_dir() else {
         return;
     };
-    if !yi_runtime::catalog_is_stale(dir, provider, hours, clock()) || walled(provider).is_some() {
-        return;
+    for target in refresh_targets(provider) {
+        if !yi_runtime::catalog_is_stale(dir, target, hours, clock()) || walled(target).is_some() {
+            continue;
+        }
+        let session = (target == provider).then(|| key.map(|secret| secret.expose().to_owned()));
+        let target = target.to_owned();
+        let proxy = proxy.cloned();
+        std::thread::spawn(move || {
+            let key =
+                session.unwrap_or_else(|| yi_ai_key(&target).map(|key| key.expose().to_owned()));
+            let _next_session_reads_it =
+                yi_runtime::refresh_catalog(dir, &target, key.as_deref(), proxy.as_ref());
+        });
     }
-    let provider = provider.to_owned();
-    let key = key.map(|secret| secret.expose().to_owned());
-    let proxy = proxy.cloned();
-    std::thread::spawn(move || {
-        let _next_session_reads_it =
-            yi_runtime::refresh_catalog(dir, &provider, key.as_deref(), proxy.as_ref());
-    });
 }
 
 pub(crate) fn run(args: &Args) -> i32 {
@@ -153,5 +166,16 @@ pub(crate) fn run(args: &Args) -> i32 {
             );
             2
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_session_on_another_listed_provider_still_refreshes_claude() {
+        let targets = super::refresh_targets;
+        assert_eq!(targets("openrouter"), ["openrouter", "anthropic"]);
+        assert_eq!(targets("anthropic"), ["anthropic"]);
+        assert!(targets("my-local-box").is_empty());
     }
 }
