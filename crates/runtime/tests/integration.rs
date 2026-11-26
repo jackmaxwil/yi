@@ -107,6 +107,7 @@ mod provider_keys;
 mod reader_e2e;
 mod reader_retry;
 mod reap_kernel;
+mod recipes;
 mod recursion_e2e;
 mod requests_e2e;
 mod retention;
