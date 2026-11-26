@@ -6,6 +6,10 @@
     fix            one defect: the failing test first, then the change, in a fork you may merge.
     answer_review  a reviewer's findings: each judged real or settled, the real ones fixed.
     investigate    a question about the code, answered from quoted lines; changes nothing.
+    sweep          the same change at every site: one first, then the rest with it as the example.
+    remove         a deletion: detach every user, delete, then prove nothing names it.
+    feature        a change across files: planned once, written a copy an edit, gated, reviewed.
+    do             the one call: what you pass picks which of the above runs.
 
 Every write lands in a fork or a tree you named, so this session's files are never touched. A cut
 is a row in what comes back, never a silence.
@@ -21,6 +25,7 @@ import rlm
 
 from ..slice import Slice
 from .atoms import EACH_EDIT, EDIT, addresses, draft, edit, gates, gather, judge, locate, settled, write
+from .review_pod import BRIEFS
 
 # ponytail: a path rule, so a test written inside a source file is found by the line rule below
 # only; a project with another layout passes `paths`.
@@ -308,3 +313,166 @@ async def investigate(question: str, area: Any = ()) -> Any:
     rows = [{key: quote[key] for key in ("url", "line", "text")} for quote in quotes]
     said = await judge(question + CONCLUDE + "\n```json\n" + json.dumps(rows, indent=1) + "\n```", (), FOUND)
     return rlm.Reply({"answer": said["answer"], "quotes": rows, "read": list(seen), "summary": f"{len(rows)} quoted lines from {len(seen)} addresses"}, "investigate()", "r.answer")
+
+
+QUESTION = re.compile(r"^\s*(why|where|whether|how|what|which|who|when|does|do|is|are|can|could|should)\b|\?\s*$", re.I)
+KIND = {
+    "type": "object",
+    "required": ["kind"],
+    "properties": {"kind": {"type": "string", "enum": ["fix", "sweep", "remove", "feature"]}, "old_form": {"type": "string"}, "names": {"type": "array", "items": {"type": "string"}}},
+}
+KIND_ASKED = (
+    "\n\nSay which kind of change this is. Answer with JSON: `kind` is `fix` for one defect in one place; "
+    "`sweep` for the same edit at many sites, with `old_form`, the exact text every site holds today; "
+    "`remove` for deleting something, with `names`, the identifiers that must be gone; `feature` for anything else."
+)
+REMOVE_ASKED = (
+    f"\n\nAnswer with JSON: `edits`, a list. Each edit has {EACH_EDIT}. First the edits that stop each user "
+    "from naming what is removed, one file an edit; last, the one edit that deletes it. Two edits never change one file."
+)
+WHICH = (
+    "\n\nWhich of these lines would a change for this task read or alter? `quotes`: each such line as "
+    "{url, line, text}, the url copied from its fence. `answer`: one sentence on what this text is for, or null."
+)
+LENS_ASKED = " `quotes`: each line that shows it, as {url, line, text}, the url copied from its fence. `answer`: the finding in one sentence, or null when you find nothing."
+
+
+def _path(site: Slice) -> str:
+    return next(iter(site)).removeprefix("local://").split("#")[0]
+
+
+async def changed(tree: rlm.Tree) -> list[str]:
+    """Every path ``tree``'s change touches, read inside a fork so the list is never cut."""
+    async with await tree.fork() as listing:
+        report = await listing.bash("git status --porcelain --untracked-files=all")
+    return [row[3:].split(" -> ")[-1] for row in str(report.get("output", "")).splitlines() if len(row) > 3]
+
+
+async def review(tree: rlm.Tree) -> list[dict]:
+    """Readers over what ``tree`` changed, one lens each; a finding stands only on a quote found on its line."""
+    area = Slice.of(addresses(tree, await changed(tree)))
+    found = []
+    for lens, brief in BRIEFS.items():
+        for quote in await locate(brief + LENS_ASKED, [list(shard) for shard in await area.shards()]):
+            found.append({"lens": lens, **{key: quote[key] for key in ("url", "line", "text")}})
+    return found
+
+
+async def _proven(tree: rlm.Tree, edits: list[dict], left: list[dict]) -> list[dict]:
+    """A claim for each edit that landed: its proof, and whether the new tests are red without the change."""
+    missed = {row["brief"] for row in left}
+    tests = [path for path in await changed(tree) if TEST_PATH.search(path)]
+    claims = []
+    for proof in dict.fromkeys(change["proof"] for change in edits if change["brief"] not in missed):
+        seen = await tree.both(proof, tests) if tests else None
+        claims.append({"proof": proof, "claim": "red without the change, green with it" if seen and seen.proven else "green; not seen red without the change"})
+    return claims
+
+
+async def sweep(task: str, old_form: str) -> Any:
+    """The same change at every place that holds ``old_form``: one site first, then the rest with it as the example.
+
+        r = await yi.recipes.sweep("Rename retry_budget to retry_limit", old_form="retry_budget")
+        r.claims, r.left          # the claim is that no tracked line holds old_form any more
+
+    ``old_form`` is a name, matched as a whole word. One writer does the first file and the gate
+    runs on it; a red gate there stops the sweep with ``asked`` and the rows, before the other
+    files are touched. The rest are written a copy each, each shown the first file's patch.
+    """
+    sites = Slice.of((await rlm.tree().absent([old_form])).get("rows")).by_file()
+    if not sites:
+        return outcome(None, [], [], asked=f"no tracked line holds `{old_form}` as a whole word, so there is nothing to sweep")
+    fork = await rlm.tree().fork()
+
+    def at(site: Slice, example: str = "") -> dict:
+        path = _path(site)
+        gone = f"git grep -qFw -e {shlex.quote(old_form)} -- {shlex.quote(path)}; found=$?; [ $found -eq 1 ]"
+        return {"brief": f"{task}\n\nDo it in `{path}` only, at every place that holds `{old_form}`.{example}", "read": addresses(fork, [path]), "proof": gone}
+
+    first = at(sites[0])
+    if why := await edit(first, fork):
+        return outcome(fork, [], [{"brief": first["brief"], "why": why}], asked="the first site did not land, so no other was tried: read why, sharpen the task, call again")
+    if red := await gates(fork):
+        return outcome(fork, [], red, asked="the gate is red with only the first site changed, so no other was tried: read the rows, then say how the change should differ")
+    shown = (await fork.diff(path=_path(sites[0]))).patch
+    left = await write([at(site, f"\n\nThe same change, already made in another file:\n```diff\n{shown}\n```") for site in sites[1:]], fork)
+    still = await fork.absent([old_form])
+    claims = [{"claim": f"no tracked line holds `{old_form}`", "proof": "t.absent"}] if still.state == "green" else []
+    return outcome(fork, claims, [*left, *(still.get("rows") or []), *await unblock(fork)])
+
+
+async def remove(task: str, names: list[str]) -> Any:
+    """Delete something and prove nothing names it: detach every user, delete, then search.
+
+        r = await yi.recipes.remove("Remove the legacy exporter", names=["LegacyExporter", "export_legacy"])
+        r.claims, r.left          # the claim is that no tracked line names them
+
+    Every place that names one of ``names`` is found first and sent to the plan as data. The plan
+    orders its edits users first and the deletion last; they are written a copy each and merged
+    in that order. What still names them afterwards is in ``left``, each with its place.
+    """
+    uses = (await rlm.tree().absent(names)).get("rows") or []
+    if not uses:
+        return outcome(None, [], [], asked=f"no tracked line names {', '.join(names)}, so there is nothing to remove")
+    plan = await draft(task, addresses(rlm.tree(), [row["path"] for row in uses]), found=uses, asked=REMOVE_ASKED)
+    fork = await rlm.tree().fork()
+    left = await write(plan["edits"], fork)
+    still = await fork.absent(names)
+    claims = [{"claim": f"no tracked line names {', '.join(names)}", "proof": "t.absent"}] if still.state == "green" else []
+    return outcome(fork, claims, [*left, *(still.get("rows") or []), *await unblock(fork)])
+
+
+async def feature(task: str, area: Any = ()) -> Any:
+    """A change across files, in a fork: planned once, written a copy an edit, gated, then reviewed.
+
+        r = await yi.recipes.feature("Add a --since flag to yi log", area=hits)
+        r.claims, r.left, r.findings
+
+    An area too big for one brief is first narrowed by readers to the lines the task touches.
+    A plan with no edits, or an area no reader could quote from, stops with ``asked`` before
+    anything is written. ``findings`` are a reviewer's, each on a quoted line; none is acted on.
+    """
+    area = Slice.of(area) or await gather(task)
+    if not area:
+        return outcome(None, [], [], asked=NO_AREA)
+    if not await area.atomic():
+        area = Slice.of(await locate(task + WHICH, [list(shard) for shard in await area.shards()]))
+        if not area:
+            return outcome(None, [], [], asked="no reader could quote a line this task touches: the area is the wrong place, so pass a better one")
+    plan = await draft(task, area)
+    if not plan["edits"]:
+        return outcome(None, [], [], asked="the plan holds no edit: the task names nothing to change in what was read")
+    fork = await rlm.tree().fork()
+    left = await write(plan["edits"], fork)
+    claims = await _proven(fork, plan["edits"], left)
+    return outcome(fork, claims, [*left, *await unblock(fork)], findings=await review(fork))
+
+
+async def do(task: Any, area: Any = (), tree: rlm.Tree | None = None) -> Any:
+    """One call for a whole piece of work. What you pass picks the recipe.
+
+        r = await yi.recipes.do("rotate() drops the last line when size is 0")      # a change
+        r = await yi.recipes.do("Why does the second reader miss the cache?")        # a question
+        r = await yi.recipes.do(findings, tree=fork)                                 # a review round
+        r = await yi.recipes.do(fork)                                                # a red gate
+
+    A question is investigated. A list is findings, answered on ``tree``. A Tree has its gate
+    repaired. Any other task is classed by one tool-less call as a fix, a sweep, a removal or a
+    feature. Work on this session's own files is done in a fork of them: ``r.tree`` holds it,
+    nothing is merged, and ``r.asked`` is set when the recipe stopped for you to decide.
+    """
+    if isinstance(task, (rlm.Tree, list, tuple)):
+        tree = task if isinstance(task, rlm.Tree) else tree or rlm.tree()
+        tree = await tree.fork() if tree.name == "self" else tree
+        return await answer_review(list(task), tree) if not isinstance(task, rlm.Tree) else outcome(tree, [], await unblock(tree))
+    if QUESTION.search(task):
+        return await investigate(task, area)
+    area = Slice.of(area) or await gather(task)
+    if not area:
+        return outcome(None, [], [], asked=NO_AREA)
+    kind = await judge(task + KIND_ASKED, area, KIND)
+    if kind["kind"] == "sweep" and kind.get("old_form"):
+        return await sweep(task, kind["old_form"])
+    if kind["kind"] == "remove" and kind.get("names"):
+        return await remove(task, kind["names"])
+    return await (fix if kind["kind"] == "fix" else feature)(task, area)

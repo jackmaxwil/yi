@@ -9,13 +9,19 @@ covers: tool:ipython
 A recipe is a loop the kernel runs for you: it plans, writes in a fork, checks with code and hands back rows. You make one `ipython` call and read a few lines. Nothing here touches your files or merges anything: you read what came back and merge, or not.
 
 ```text
+await yi.recipes.do(task, area=[], tree=None)      -> picks one of the calls below from what it is given
 await yi.recipes.bisect(check, good)            -> commit, subject, changed, why, checks
 await yi.recipes.refute(tree, check, paths=None) -> unnoticed, untried, tried, summary
 await yi.recipes.fix(task, area=[addresses])     -> tree, claims, left, summary
 await yi.recipes.unblock(tree)                   -> the gate's rows still red, [] when green
 await yi.recipes.answer_review(findings, tree)   -> tree, replies, claims, left, summary
 await yi.recipes.investigate(question, area=[])  -> answer, quotes, read, summary
+await yi.recipes.sweep(task, old_form)           -> tree, claims, left, summary
+await yi.recipes.remove(task, names)             -> tree, claims, left, summary
+await yi.recipes.feature(task, area=[])          -> tree, claims, left, findings, summary
 ```
+
+Start with `do`. `await yi.recipes.do("rotate() drops the last line at size 0")` classes the task with one tool-less call and runs the recipe that fits; a question is investigated, a list is findings answered on `tree`, a `Tree` has its gate repaired. Call a recipe by name when you already know which one, or to pass what only it takes.
 
 `check` is a shell command whose exit is the verdict, as in `t.check(cmd)`. Keep it narrow: one test, one package. It runs once per step.
 
@@ -26,6 +32,9 @@ await yi.recipes.investigate(question, area=[])  -> answer, quotes, read, summar
 | One defect you can point at | `r = await yi.recipes.fix("rotate() drops the last line at size 0", area=["local://src/rotate.rs"])` | `r.claims`, `r.left`, then `(await r.tree.diff()).files` |
 | A gate that refused a tree | `left = await yi.recipes.unblock(fork)` | `left`, each a `{path, line, text}` |
 | A question about the code: why, where, whether | `r = await yi.recipes.investigate("Where is the retry budget set?")` | `r.answer`, `r.quotes`, each `{url, line, text}` found on its line |
+| The same edit at many sites | `r = await yi.recipes.sweep("Rename retry_budget to retry_limit", old_form="retry_budget")` | `r.claims`: no tracked line holds the old form |
+| Something to delete | `r = await yi.recipes.remove("Remove the legacy exporter", names=["LegacyExporter"])` | `r.claims`: no tracked line names it |
+| A change across files | `r = await yi.recipes.feature("Add a --since flag to yi log", area=hits)` | `r.claims`, `r.left`, `r.findings` |
 | A reviewer's findings on a tree | `r = await yi.recipes.answer_review(findings, fork)` | `r.replies`, each `{finding, real, fixed, reply}` |
 
 ## How calls combine
@@ -41,11 +50,18 @@ The three that write are built from the same steps: one tool-less planner answer
 - `answer_review` judges every finding real or settled before it edits anything. A finding is a string or `{path, line, text}`; the reply to a settled one is the reason, ready to post.
 - `investigate` changes nothing. Readers get one shard each and no tools, a quote survives only when the host finds it on its line, and the answer is drawn from the surviving quotes alone. Reach for it before `fix` when you cannot yet point at the defect, and pass what it read on: `area=r.read`.
 - `area` is where reading starts: addresses, rows from a grep or a red check, or a `yi.slice.Slice`. Leave it out and the recipe takes what `get_context` ranks for the task.
+- `sweep` does one file, runs the gate on it, and only then the rest, each writer shown the first file's patch. `old_form` is a name, matched as a whole word.
+- `remove` finds every place that names what goes, plans users first and the deletion last, and searches again at the end.
+- `feature` narrows an area too big for one brief with readers, plans once, writes a copy an edit, gates, and returns a reviewer's `findings`, each on a quoted line. It acts on none of them: pass the ones you agree with to `answer_review` with `r.tree`.
+- A claim that reads `green; not seen red without the change` means the change added no test file, so nothing showed its proof failing before. `r.tree.both(cmd, [test paths])` is how you check one yourself.
 - Run `refute` on `r.tree` before you merge a fix: red then green says the test notices the change, `refute` says whether it notices all of it.
 
 ## When it goes wrong
 
 - `r.asked` is set and nothing ran. No `area` was given and `get_context` ranked no lines for the task: pass the addresses to start from, such as what a grep found.
+- `r.asked` says the gate is red with only the first site changed. `sweep` stopped before touching the others, and `r.left` holds the rows. The change is wrong for some site the gate knows about: read the rows, then call again with a task that says how it should differ.
+- `r.left` after a sweep or a removal holds rows with a `path` and a `line`. Those lines still hold the old form or the name. Edit them yourself in `r.tree`, or call again on what is left.
+- `r.asked` says the plan holds no edit, or that no reader could quote a line. Nothing was written. The area is the wrong place: pass a better one.
 - `r.answer` is `None` and `r.summary` says no line that was read answers it. The area was the wrong place, or the readers quoted nothing that is on its line. Widen `area` and ask again; `r.read` says what was covered.
 - `r.left` has a row whose `why` says a proof is green, not red. The planned test passes without the change, so it proves nothing: the defect is not where the task says, or the test does not reach it. Read the row, sharpen the task, call again.
 - `r.left` has a row whose `why` says a proof is red, not green, or that it conflicted. That edit was taken back out and tried once more on top of the others; what you have is the tree without it.

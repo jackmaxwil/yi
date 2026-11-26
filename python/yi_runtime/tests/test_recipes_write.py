@@ -8,12 +8,15 @@ from __future__ import annotations
 
 import contextlib
 import io
+import re
+import shlex
 import types
 import unittest
 from unittest import mock
 
 import rlm
-from yi.recipes import answer_review, fix, investigate, unblock
+from yi.recipes import answer_review, do, feature, fix, investigate, remove, sweep, unblock
+from yi.recipes import tasks
 from yi.recipes import atoms
 from yi.shapes import SCATTER_MAX_ROUNDS as CAP
 
@@ -21,8 +24,9 @@ from yi.shapes import SCATTER_MAX_ROUNDS as CAP
 class World:
     def __init__(self, files: dict[str, str]) -> None:
         self.trees: dict[str, dict[str, str]] = {"self": dict(files)}
+        self.snaps: dict[str, dict[str, str]] = {"base": dict(files)}
+        self.jobs: list[dict] = []
         self.cut: dict[str, dict[str, str]] = {}
-        self.snaps: dict[str, dict[str, str]] = {}
         self.writers: dict[str, object] = {}
         self.checks: dict[str | None, object] = {}
         self.plans: list[object] = []
@@ -48,8 +52,25 @@ class World:
             self.snaps[f"snap{len(self.snaps)}"] = dict(self.trees[tree])
             return {"tree": f"snap{len(self.snaps) - 1}"}
         if kind == "tree.rewind":
-            self.trees[tree] = dict(self.snaps[payload["to"]])
+            then, paths = self.snaps[payload["to"]], payload.get("paths")
+            if paths is None:
+                self.trees[tree] = dict(then)
+            for path in paths or ():
+                self.trees[tree].pop(path, None)
+                if path in then:
+                    self.trees[tree][path] = then[path]
             return {}
+        if kind == "tree.diff":
+            return {"patch": f"--- a/{payload['path']}\n+++ b/{payload['path']}\n+{self.trees[tree][payload['path']]}"}
+        if kind == "exec.spawn":
+            assert payload["command"].startswith("git status --porcelain")
+            rows = "".join(f" M {path}\n" for path, text in sorted(self.trees[tree].items()) if self.snaps["base"].get(path) != text)
+            self.jobs.append({"exit_code": 0, "output": rows, "killed": False})
+            return {"job_id": len(self.jobs) - 1}
+        if kind == "exec.poll":
+            return {"running": False}
+        if kind == "exec.release":
+            return self.jobs[payload["job_id"]]
         if kind == "tree.discard":
             self.gone.append(tree)
             del self.trees[tree]
@@ -67,6 +88,12 @@ class World:
             cmd = payload.get("cmd")
             if cmd is None and not self.gate_set:
                 raise RuntimeError("no gate is configured: set check.gate")
+            if cmd and cmd.startswith("git grep"):
+                words = [word for flag, word in zip(shlex.split(cmd.split(" -- ")[0]), shlex.split(cmd.split(" -- ")[0])[1:]) if flag == "-e"]
+                only = shlex.split(cmd.split(" -- ")[1].split(";")[0])[0]
+                rows = [f"{path}:{at}:{line}" for path, text in sorted(self.trees[tree].items()) if only in (".", path)
+                        for at, line in enumerate(text.splitlines(), 1) if any(re.search(rf"\b{re.escape(word)}\b", line) for word in words)]
+                return {"state": "red" if rows else "green", "output": "\n".join(rows)}
             said = self.checks[cmd](self.trees[tree])
             state, output = said if isinstance(said, tuple) else (said, "")
             return {"state": state, "output": output, "why": output if state == "abstain" else None}
@@ -74,7 +101,13 @@ class World:
             assert payload["name"] == "get_context"
             return {"ok": True, "text": "", "value": {"layers": [], "slices": self.ranked}}
         if kind == "fetch":
-            return {"text": self.pages[payload["url"]]}
+            url = payload["url"]
+            if url in self.pages:
+                return {"text": self.pages[url]}
+            name, _, path = url.removeprefix("tree://").partition("/") if url.startswith("tree://") else ("self", "", url.removeprefix("local://").split("#")[0])
+            lines, span = self.trees[name][path].splitlines(), url.partition("#L")[2].split("@")[0]
+            first, _, last = span.partition("-")
+            return {"text": "\n".join(lines[int(first) - 1:int(last or first)] if span else lines)}
         raise AssertionError(f"unexpected {kind}")
 
     async def run(self, brief: str, **kwargs) -> object:
@@ -322,6 +355,127 @@ class Writes(unittest.IsolatedAsyncioTestCase):
         found = await investigate("what is the retry budget?")
         self.assertIn("nothing was found to read", found.asked)
         self.assertEqual(world.asked, [])
+
+    def swept(self, world: World) -> None:
+        world.trees["self"] = {f"f{n}.rs": "let old_name = 1;\nlet other = 2;" for n in range(3)}
+        world.snaps["base"] = dict(world.trees["self"])
+        for n in range(3):
+            world.writers[f"Do it in `f{n}.rs` only"] = sets(f"f{n}.rs", "let new_name = 1;\nlet other = 2;")
+        world.checks = {None: lambda files: "green"}
+
+    async def test_sweep_does_one_site_gates_it_then_shows_the_rest_its_patch(self) -> None:
+        world = self.world()
+        self.swept(world)
+        done = await sweep("Rename old_name to new_name", old_form="old_name")
+        self.assertIn("Do it in `f0.rs` only, at every place that holds `old_name`", world.briefs[0])
+        self.assertNotIn("```diff", world.briefs[0])
+        self.assertTrue(all("already made in another file" in brief and "+let new_name = 1;" in brief for brief in world.briefs[1:]))
+        self.assertEqual((len(world.briefs), done.left), (3, []))
+        self.assertEqual(done.claims, [{"claim": "no tracked line holds `old_name`", "proof": "t.absent"}])
+        self.assertNotIn("old_name", "".join(world.trees[done.tree.name].values()))
+        self.assertIn("old_name", world.trees["self"]["f0.rs"], "nothing is merged")
+
+    async def test_sweep_stops_for_judgment_when_the_gate_is_red_on_the_first_site_alone(self) -> None:
+        world = self.world()
+        self.swept(world)
+        world.checks = {None: lambda files: ("red", "f9.rs:3: old_name is still imported here")}
+        done = await sweep("Rename old_name to new_name", old_form="old_name")
+        self.assertEqual(len(world.briefs), 1, "no other site is touched")
+        self.assertIn("only the first site changed", done.asked)
+        self.assertEqual([row["path"] for row in done.left], ["f9.rs"])
+
+    async def test_sweep_with_nothing_to_sweep_and_a_site_that_will_not_change_say_so(self) -> None:
+        world = self.world()
+        none = await sweep("Rename absent to present", old_form="absent")
+        self.assertIn("no tracked line holds `absent`", none.asked)
+        self.assertEqual((none.tree, world.briefs), (None, []))
+        self.swept(world)
+        world.writers["Do it in `f2.rs` only"] = lambda files: None
+        done = await sweep("Rename old_name to new_name", old_form="old_name")
+        self.assertEqual(done.claims, [])
+        self.assertIn("f2.rs", str(done.left), "the site left over is named, with its place")
+        self.assertTrue(any(row.get("path") == "f2.rs" and row.get("line") == 1 for row in done.left))
+
+    async def test_remove_plans_from_every_use_and_proves_the_names_are_gone(self) -> None:
+        world = self.world(**{"lib.rs": "pub fn legacy() {}\npub fn keep() {}", "main.rs": "legacy();\nkeep();"})
+        world.plans = [{"edits": [change("stop calling it in main.rs", "true"), change("delete it from lib.rs", "true")]}]
+        world.writers = {"stop calling": sets("main.rs", "keep();"), "delete it": sets("lib.rs", "pub fn keep() {}")}
+        world.checks = {"true": lambda files: "green", None: lambda files: "green"}
+        done = await remove("Remove legacy()", names=["legacy"])
+        question, read = world.asked[0]
+        self.assertTrue('"path": "main.rs"' in question and '"path": "lib.rs"' in question, "every use rides the plan as data")
+        self.assertEqual(read, ["local://lib.rs", "local://main.rs"])
+        self.assertEqual(world.briefs, ["stop calling it in main.rs", "delete it from lib.rs"], "users first, the deletion last")
+        self.assertEqual((done.claims, done.left), ([{"claim": "no tracked line names legacy", "proof": "t.absent"}], []))
+
+    async def test_remove_names_each_place_still_left_and_claims_nothing(self) -> None:
+        world = self.world(**{"lib.rs": "pub fn legacy() {}", "main.rs": "legacy();"})
+        world.plans = [{"edits": [change("delete it from lib.rs", "true")]}]
+        world.writers = {"delete it": sets("lib.rs", "")}
+        world.checks = {"true": lambda files: "green", None: lambda files: "green"}
+        done = await remove("Remove legacy()", names=["legacy"])
+        self.assertEqual((done.claims, [(row["path"], row["line"]) for row in done.left]), ([], [("main.rs", 1)]))
+        self.assertIn("nothing to remove", (await remove("Remove nothing", names=["never_named"])).asked)
+
+    async def test_feature_plans_writes_proves_gates_and_returns_a_reviewers_quotes(self) -> None:
+        world = self.world(**{"src/a.rs": "fn a() { old }", "tests/a.rs": ""})
+        world.plans = [{"edits": [change("change a", "pt"), change("test a", "pt")]},
+                       {"answer": "a() has no test for the empty case", "quotes": [{"url": "tree://t0/src/a.rs", "line": 1, "text": "fn a()"}]}, {"answer": None, "quotes": []}, {"answer": None, "quotes": []}]
+        world.writers = {"change a": sets("src/a.rs", "fn a() { new }"), "test a": sets("tests/a.rs", "assert new")}
+        world.checks = {"pt": lambda files: "green" if "new" in files["src/a.rs"] or not files.get("tests/a.rs") else "red", None: lambda files: "green"}
+        done = await feature("make a() new", area=["local://src/a.rs"])
+        self.assertEqual(done.claims, [{"proof": "pt", "claim": "red without the change, green with it"}])
+        self.assertEqual(done.left, [])
+        self.assertEqual(len(done.findings), 1)
+        self.assertEqual(done.findings[0]["url"], f"tree://{done.tree.name}/src/a.rs")
+        self.assertEqual(world.trees["self"]["src/a.rs"], "fn a() { old }")
+        self.assertEqual(world.asked[1][1], [f"tree://{done.tree.name}/src/a.rs", f"tree://{done.tree.name}/tests/a.rs"], "a reviewer reads what changed, in the fork")
+
+    async def test_feature_with_no_new_test_says_its_proof_was_not_seen_red(self) -> None:
+        world = self.world(**{"src/a.rs": "fn a() { old }"})
+        world.plans = [{"edits": [change("change a", "pt")]}, {"answer": None, "quotes": []}, {"answer": None, "quotes": []}, {"answer": None, "quotes": []}]
+        world.writers = {"change a": sets("src/a.rs", "fn a() { new }")}
+        world.checks = {"pt": lambda files: "green", None: lambda files: "green"}
+        done = await feature("make a() new", area=["local://src/a.rs"])
+        self.assertEqual(done.claims, [{"proof": "pt", "claim": "green; not seen red without the change"}])
+
+    async def test_feature_narrows_an_area_too_big_for_one_brief_and_stops_on_an_empty_plan(self) -> None:
+        big = "\n".join(f"line {n} " + "x" * 90 for n in range(1, 1201))
+        world = self.world(**{"big.rs": big})
+        quoted = [{"url": "local://big.rs#L1-600", "line": 7, "text": "line 7 "}]
+        world.plans = [{"answer": "x", "quotes": quoted}, {"answer": None, "quotes": []}, {"edits": []}]
+        done = await feature("touch line 7", area=["local://big.rs#L1-1200"])
+        self.assertEqual([read for _, read in world.asked], [["local://big.rs#L1-600"], ["local://big.rs#L601-1200"], ["local://big.rs#L7-7"]])
+        self.assertIn("the plan holds no edit", done.asked)
+        self.assertEqual((done.tree, world.briefs), (None, []))
+
+    async def test_do_picks_the_recipe_from_what_it_is_given(self) -> None:
+        world = self.world()
+        called: list = []
+
+        def recorder(name: str):
+            async def recipe(*args, **kwargs):
+                called.append((name, args))
+                return name
+            return recipe
+
+        patches = [mock.patch.object(tasks, name, recorder(name)) for name in ("fix", "sweep", "remove", "feature", "investigate", "answer_review", "unblock")]
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.assertEqual(await do("Why is the cache cold?"), "investigate")
+        self.assertEqual(await do("the cap is wrong, is it not?"), "investigate")
+        self.assertEqual(await do(["a finding"]), "answer_review")
+        self.assertNotEqual(called[-1][1][1].name, "self", "a review round on this session's files is answered in a fork")
+        fork = await rlm.tree().fork()
+        self.assertEqual((await do(fork)).tree, fork)
+        self.assertEqual(called[-1], ("unblock", (fork,)))
+        self.assertNotEqual((await do(rlm.tree())).tree.name, "self")
+        for kind, more, expected in (("fix", {}, "fix"), ("feature", {}, "feature"), ("sweep", {"old_form": "old"}, "sweep"), ("remove", {"names": ["x"]}, "remove"), ("sweep", {}, "feature"), ("remove", {"names": []}, "feature")):
+            world.plans = [{"kind": kind, **more}]
+            self.assertEqual(await do("rename the thing", area=["local://a.txt"]), expected, f"{kind} {more}")
+        self.assertEqual(called[-4], ("sweep", ("rename the thing", "old")))
+        self.assertIn("nothing was found to read", (await do("rename the thing")).asked)
 
 
 if __name__ == "__main__":

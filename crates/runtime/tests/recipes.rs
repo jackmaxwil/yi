@@ -33,7 +33,9 @@ fn rig(tag: &str) -> Result<Rig, Box<dyn Error>> {
     let store = support::memory_store("recipes");
     let family = support::family(root.to_path_buf(), repo.clone(), store, Some("true"));
     let wall = yi_runtime::Wall::default();
-    let resolver = Arc::new(yi_runtime::fetch::Resolver::new(repo.clone(), wall));
+    let trees = Arc::clone(&family.host) as Arc<dyn yi_runtime::fetch::MemberTrees>;
+    let resolver = yi_runtime::fetch::Resolver::new(repo.clone(), wall).with_member_trees(trees);
+    let resolver = Arc::new(resolver);
     family.host.set_resolver(Arc::clone(&resolver));
     let mut registry = HostRegistry::default();
     family.host.register(&mut registry);
@@ -257,6 +259,43 @@ async fn investigate_answers_from_a_quote_the_host_finds_on_its_line() -> TestRe
     assert!(
         said.contains("answer it is on line 8 | [(8, 'line 7')] | ['local://lib.txt#L1-40']"),
         "the quote on its line is kept and the one off it dropped: {said}"
+    );
+    rig.service.dispose().await;
+    Ok(())
+}
+
+/// Dies with sites read from a search the host cannot run, a per-site proof that is green while
+/// the old form is still there, or a change list that misses what a fork holds uncommitted.
+#[tokio::test]
+#[ignore = "tier-2 journey: `just journeys`"]
+async fn sweep_changes_one_site_first_then_the_rest_and_proves_the_old_form_gone() -> TestResult {
+    let rig = rig("sweep")?;
+    rig.family.host.gate_with("true".to_owned(), None);
+    std::fs::write(rig.repo.join("a.txt"), "let old_name = 1;\n")?;
+    std::fs::write(
+        rig.repo.join("b.txt"),
+        "use old_name;\nlet old_names = 2;\n",
+    )?;
+    git(&rig.repo, &["add", "-A"])?;
+    git(&rig.repo, &["commit", "-q", "-m", "two sites"])?;
+    for file in ["a.txt", "b.txt"] {
+        rig.family.queue(writer(&format!(
+            "sed 's/old_name\\([ ;]\\)/new_name\\1/' {file} > {file}.new && mv {file}.new {file}"
+        )))?;
+    }
+    let said = rig
+        .cell(
+            "import yi\nr = await yi.recipes.sweep('Rename old_name to new_name', old_form='old_name')\nprint('sweep', r.claims, '| left', r.left, '| asked', r.get('asked'))\nprint('changed', sorted(await yi.recipes.tasks.changed(r.tree)), '| self', (await rlm.tree().diff()).summary)",
+        )
+        .await?;
+    assert!(
+        said.contains("'claim': 'no tracked line holds `old_name`'"),
+        "{said}"
+    );
+    assert!(said.contains("| left [] | asked None"), "{said}");
+    assert!(
+        said.contains("changed ['a.txt', 'b.txt'] | self 0 files differ"),
+        "{said}"
     );
     rig.service.dispose().await;
     Ok(())

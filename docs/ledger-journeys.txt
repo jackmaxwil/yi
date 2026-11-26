@@ -797,3 +797,4 @@ kernel + ipython + rlm() subagents | `recipes::both_proves_red_then_green_and_ab
 kernel + ipython + rlm() subagents | `tree_verbs::a_check_with_no_command_runs_the_configured_gate_under_its_own_budget`
 kernel + ipython + rlm() subagents | `recipes::fix_lands_a_test_seen_red_then_the_change_in_a_fork_and_merges_nothing` (T2)
 kernel + ipython + rlm() subagents | `recipes::investigate_answers_from_a_quote_the_host_finds_on_its_line` (T2)
+kernel + ipython + rlm() subagents | `recipes::sweep_changes_one_site_first_then_the_rest_and_proves_the_old_form_gone` (T2)
