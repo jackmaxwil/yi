@@ -11,7 +11,7 @@ use yi_types::tool_value::ContextSlice;
 use crate::process::{CommandCapture, OUTPUT_CAP, command, run_captured};
 use crate::tool::{CancelFlag, ToolContext};
 
-const MAX_SYMBOLS: usize = 6;
+const MAX_SYMBOLS: usize = 3;
 const NEAR_ROWS: usize = 20;
 const TEST_ROWS: usize = 15;
 const DOC_ROWS: usize = 10;
@@ -241,6 +241,7 @@ pub(crate) fn task_map(
     cwd: &Path,
     context: &ToolContext,
 ) -> Result<TaskMap, String> {
+    let base = if prefix.is_some() { cwd } else { scope_root };
     let answer = json(scope_root, &[&format!("--for={task}")], &context.cancelled)?;
     let rows = answer.get("sigs").and_then(Value::as_array);
     let mut out = vec![format!(
@@ -255,7 +256,7 @@ pub(crate) fn task_map(
     for row in rows.into_iter().flatten() {
         let raw_path = field(row, "p");
         let path = qualify(&raw_path, prefix);
-        if is_walled(cwd, &path, context) {
+        if is_walled(base, &path, context) {
             walled_hidden = walled_hidden.saturating_add(1);
             continue;
         }
@@ -281,7 +282,7 @@ pub(crate) fn task_map(
                 .or_else(|| item.get("path").and_then(Value::as_str));
             let Some(doc) = doc else { continue };
             let doc = qualify(doc, prefix);
-            if is_walled(cwd, &doc, context) {
+            if is_walled(base, &doc, context) {
                 walled_hidden = walled_hidden.saturating_add(1);
                 continue;
             }
@@ -327,14 +328,13 @@ pub(crate) fn neighborhood(
     symbols: &[String],
     dropped_symbols: usize,
     repo_root: &Path,
-    cwd: &Path,
     context: &ToolContext,
 ) -> Result<Near, String> {
     let mut sections = Vec::new();
     let mut files = Vec::new();
     let mut slices = Vec::new();
     for raw in symbols {
-        let one = neighborhood_one(raw, repo_root, cwd, context)?;
+        let one = neighborhood_one(raw, repo_root, context)?;
         sections.push(one.body);
         for file in one.files {
             if !files.iter().any(|existing| existing == &file) {
@@ -357,12 +357,7 @@ pub(crate) fn neighborhood(
     })
 }
 
-fn neighborhood_one(
-    symbol: &str,
-    repo_root: &Path,
-    cwd: &Path,
-    context: &ToolContext,
-) -> Result<Near, String> {
+fn neighborhood_one(symbol: &str, repo_root: &Path, context: &ToolContext) -> Result<Near, String> {
     let symbol = bare(symbol);
     let ask = |verb: &str| -> Result<(String, bool, Vec<String>, Vec<ContextSlice>), String> {
         let flag = format!("--{verb}={symbol}");
@@ -382,7 +377,7 @@ fn neighborhood_one(
         for row in rows {
             let at = field(row, "p");
             let (path, line) = split_path_line(&at);
-            if is_walled(cwd, path, context) {
+            if is_walled(repo_root, path, context) {
                 walled_hidden = walled_hidden.saturating_add(1);
                 continue;
             }
@@ -428,7 +423,7 @@ fn neighborhood_one(
             let at = attr(hit, "p");
             let role = attr(hit, "role");
             let (path, line) = split_path_line(&at);
-            if is_walled(cwd, path, context) {
+            if is_walled(repo_root, path, context) {
                 walled_hidden = walled_hidden.saturating_add(1);
                 continue;
             }
@@ -505,8 +500,6 @@ fn neighborhood_one(
 pub(crate) fn affected_tests(
     targets: &[String],
     repo_root: &Path,
-    cwd: &Path,
-    explicit: bool,
     context: &ToolContext,
 ) -> (
     Option<Result<String, String>>,
@@ -515,18 +508,17 @@ pub(crate) fn affected_tests(
 ) {
     if targets.is_empty() {
         return (
-            explicit.then(|| Err("no target files to trace affected tests from".to_owned())),
+            Some(Err(
+                "no target files to trace affected tests from".to_owned()
+            )),
             Vec::new(),
             Vec::new(),
         );
     }
-    if !explicit && !installed() {
-        return (None, Vec::new(), Vec::new());
-    }
     let flag = format!("--affected={}", targets.join(","));
     let text = match xml(repo_root, &[&flag], &context.cancelled) {
         Ok(text) => text,
-        Err(reason) => return (explicit.then_some(Err(reason)), Vec::new(), Vec::new()),
+        Err(reason) => return (Some(Err(reason)), Vec::new(), Vec::new()),
     };
     let hits = tags(&text, "test");
     let mut tests = Vec::new();
@@ -538,7 +530,7 @@ pub(crate) fn affected_tests(
         if path == "?" || path.is_empty() {
             continue;
         }
-        if is_walled(cwd, &path, context) {
+        if is_walled(repo_root, &path, context) {
             walled_hidden = walled_hidden.saturating_add(1);
             continue;
         }
@@ -558,7 +550,7 @@ pub(crate) fn affected_tests(
     }
     if rows.is_empty() && walled_hidden == 0 {
         return (
-            explicit.then(|| Err("no test files reached the target files".to_owned())),
+            Some(Err("no test files reached the target files".to_owned())),
             Vec::new(),
             Vec::new(),
         );
@@ -580,7 +572,6 @@ pub(crate) fn relevant_docs(
     task_docs: &[String],
     task: Option<&str>,
     repo_root: &Path,
-    cwd: &Path,
     explicit: bool,
     context: &ToolContext,
 ) -> (
@@ -610,7 +601,7 @@ pub(crate) fn relevant_docs(
             if path.is_empty() {
                 continue;
             }
-            if is_walled(cwd, path, context) {
+            if is_walled(repo_root, path, context) {
                 walled_hidden = walled_hidden.saturating_add(1);
                 continue;
             }
@@ -656,6 +647,7 @@ pub(crate) fn symbol_bodies(
     cwd: &Path,
     context: &ToolContext,
 ) -> Result<String, String> {
+    let base = if prefix.is_some() { cwd } else { scope_root };
     if let Some(task) = task {
         let answer = json(
             scope_root,
@@ -673,7 +665,7 @@ pub(crate) fn symbol_bodies(
                         .and_then(Value::as_str)
                         .map(|p| qualify(p, prefix))
                         .unwrap_or_default();
-                    if !path.is_empty() && is_walled(cwd, &path, context) {
+                    if !path.is_empty() && is_walled(base, &path, context) {
                         walled_hidden = walled_hidden.saturating_add(1);
                         continue;
                     }
@@ -696,6 +688,9 @@ pub(crate) fn symbol_bodies(
             return Ok(rows.join("\n\n"));
         }
         return Err("ripwire --pack-task returned no inline bodies".to_owned());
+    }
+    if !symbols.is_empty() && !context.deny_read.is_empty() {
+        return Err("symbol bodies are withheld while deny_read walls paths: ripwire --expand cannot be filtered by file; read the definitions from the symbol neighborhood slices".to_owned());
     }
     if !symbols.is_empty() {
         let joined: Vec<String> = symbols.iter().map(|s| bare(s)).collect();

@@ -887,3 +887,82 @@ fn deny_read_hides_walled_paths_from_ripwire_layers_and_slices() -> TestResult {
     );
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn deny_read_hides_repo_relative_paths_when_run_from_a_subdirectory() -> TestResult {
+    const NAME: &str = "deny_read_hides_repo_relative_paths_when_run_from_a_subdirectory";
+    let Some(dir) = std::env::var_os("YI_FAKE_RIPWIRE") else {
+        let answers = [
+            ("--for=", "for.json"),
+            ("--callers=", "callers.json"),
+            ("--callees=", "callees.json"),
+        ];
+        return with_fake_ripwire(NAME, false, &answers);
+    };
+    let dir = Path::new(&dir);
+    fs::create_dir_all(dir.join(".git"))?;
+    fs::create_dir_all(dir.join("sub"))?;
+    let mut input = Map::new();
+    input.insert("task".to_owned(), json!("change what alpha returns"));
+    input.insert("symbol".to_owned(), json!("alpha"));
+    let mut context = ToolContext::new(dir.join("sub"));
+    context.deny_read = vec![dir.join("src/beta.rs")];
+    context.program = true;
+    let output = GetContextTool.execute(input, &context);
+    let text: String = output
+        .result
+        .content
+        .iter()
+        .map(|content| match content {
+            Content::Text { text, .. } => text.clone(),
+            _ => String::new(),
+        })
+        .collect();
+    assert!(!text.contains("src/beta.rs"), "walled path leaked: {text}");
+    let value = output.value.ok_or("missing program value")?;
+    assert!(!value.to_string().contains("src/beta.rs"), "{value}");
+    Ok(())
+}
+
+fn wide_fixture(tag: &str) -> Result<Scratch, Box<dyn Error>> {
+    let dir = fixture(tag)?;
+    let body: String = (0..12)
+        .map(|n| format!("pub fn a_rather_long_generated_function_name_{n:02}() {{}}\n"))
+        .collect();
+    for index in 0..30 {
+        fs::write(dir.join(format!("wide{index:02}.rs")), &body)?;
+    }
+    Ok(dir)
+}
+
+#[test]
+fn a_budget_below_the_default_bounds_the_whole_packet_and_says_so() -> TestResult {
+    let dir = wide_fixture("budget-small")?;
+    let mut input = Map::new();
+    input.insert("budget".to_owned(), json!(2_000));
+    let packet = run(&dir, input);
+    let layer = skeleton_layer(&packet);
+    assert!(layer.len() <= 2_000 / 3 + 64, "{}: {layer}", layer.len());
+    let body = match packet.rsplit_once("\n[packet: ") {
+        Some((kept, notice)) => {
+            assert!(notice.contains("budget 2000"), "{packet}");
+            kept
+        }
+        None => packet.as_str(),
+    };
+    assert!(body.len() <= 2_000, "{} bytes: {packet}", body.len());
+    Ok(())
+}
+
+#[test]
+fn a_budget_above_the_default_keeps_a_layer_past_four_kilobytes() -> TestResult {
+    let dir = wide_fixture("budget-large")?;
+    let mut input = Map::new();
+    input.insert("budget".to_owned(), json!(30_000));
+    let packet = run(&dir, input);
+    let layer = skeleton_layer(&packet);
+    assert!(layer.len() > 4_000, "{}: {layer}", layer.len());
+    assert!(!packet.contains("[packet: "), "{packet}");
+    Ok(())
+}

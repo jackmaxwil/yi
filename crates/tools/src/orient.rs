@@ -8,11 +8,12 @@ use crate::hashline::blocks::{INDENT_LEVEL, indent_width};
 use crate::process::{OUTPUT_CAP, host_command, run_captured};
 use crate::tool::{Tool, ToolContext, ToolKind, ToolOutput, text_output};
 
+#[cfg(test)]
 const LAYER_CAP: usize = 4_000;
 const DEFAULT_BUDGET: usize = 12_000;
 const MIN_BUDGET: usize = 2_000;
 const MAX_BUDGET: usize = 64_000;
-const MAX_SYMBOLS: usize = 6;
+const MAX_SYMBOLS: usize = 3;
 const SLICE_ROWS: usize = 20;
 const AFFECTED_FILES: usize = 8;
 /// The skeleton footer's longest form, held back from the layer so the footer always fits.
@@ -152,11 +153,7 @@ impl Query {
             .and_then(Value::as_u64)
             .and_then(|n| usize::try_from(n).ok())
             .map_or(DEFAULT_BUDGET, |n| n.clamp(MIN_BUDGET, MAX_BUDGET));
-        let layer_cap = if budget <= DEFAULT_BUDGET {
-            LAYER_CAP
-        } else {
-            (budget / 3).max(LAYER_CAP)
-        };
+        let layer_cap = budget / 3;
         Self {
             task,
             symbols,
@@ -270,7 +267,6 @@ fn packet(query: &Query, context: &ToolContext) -> (String, PacketData) {
                     &query.symbols,
                     query.dropped_symbols,
                     &repo_root,
-                    root,
                     context,
                 )
             })
@@ -307,7 +303,7 @@ fn packet(query: &Query, context: &ToolContext) -> (String, PacketData) {
     };
     let (tests_layer, tests, test_slices) = if query.wants("tests") {
         let targets = collect_targets(&task_files, &near_files, &query.paths, root);
-        crate::ripwire::affected_tests(&targets, &repo_root, root, true, context)
+        crate::ripwire::affected_tests(&targets, &repo_root, context)
     } else {
         (None, Vec::new(), Vec::new())
     };
@@ -316,7 +312,6 @@ fn packet(query: &Query, context: &ToolContext) -> (String, PacketData) {
         &task_docs,
         query.task.as_deref(),
         &repo_root,
-        root,
         query.wants("docs"),
         context,
     );
@@ -334,7 +329,7 @@ fn packet(query: &Query, context: &ToolContext) -> (String, PacketData) {
     });
     dedup_slices(&mut slices);
     let heat_body = if !query.focused() || query.wants("heat") {
-        Some(git_heat(heat.unwrap_or_else(|| change_heat(context))))
+        heat.map(git_heat)
     } else {
         None
     };
@@ -352,7 +347,7 @@ fn packet(query: &Query, context: &ToolContext) -> (String, PacketData) {
         bodies_layer,
         &slices,
     );
-    let out = render_packet(&layers, query.layer_cap);
+    let out = render_packet(&layers, query.layer_cap, query.layer_cap.saturating_mul(3));
     (
         out,
         PacketData {
@@ -435,7 +430,7 @@ fn assemble_layers(
     layers
 }
 
-fn render_packet(layers: &[Layer], cap: usize) -> String {
+fn render_packet(layers: &[Layer], cap: usize, budget: usize) -> String {
     let present = layers.iter().filter(|layer| layer.shown()).count();
     let total = layers.iter().filter(|layer| layer.asked()).count();
     let mut out = String::from("# orientation packet\n");
@@ -449,7 +444,15 @@ fn render_packet(layers: &[Layer], cap: usize) -> String {
         out.push_str(&layer.render(cap));
         out.push('\n');
     }
-    out
+    if out.len() <= budget {
+        return out;
+    }
+    let kept = whole_rows(&out, budget);
+    format!(
+        "{kept}\n[packet: {} of {} bytes, budget {budget}; pass budget up to {MAX_BUDGET} or fewer include layers for the rest]",
+        kept.len(),
+        out.len()
+    )
 }
 
 fn joined_task(
@@ -477,13 +480,19 @@ fn clamp_to(name: &str, body: String, cap: usize) -> String {
     if body.len() <= cap {
         return body;
     }
-    let mut end = body.floor_char_boundary(cap);
-    // A cut mid-row reads as a row; the last whole one is where the layer ends.
-    if let Some(row_end) = body.get(..end).and_then(|kept| kept.rfind('\n')) {
-        end = row_end;
-    }
+    format!(
+        "{}\n[{name} truncated at {cap} bytes]",
+        whole_rows(&body, cap)
+    )
+}
+
+fn whole_rows(body: &str, cap: usize) -> &str {
+    let end = body.floor_char_boundary(cap);
     let kept = body.get(..end).unwrap_or_default();
-    format!("{kept}\n[{name} truncated at {cap} bytes]")
+    // A cut mid-row reads as a row; the last whole one is where the layer ends.
+    kept.rfind('\n')
+        .and_then(|row_end| kept.get(..row_end))
+        .unwrap_or(kept)
 }
 
 fn normalize_rel(raw: &str) -> String {
@@ -517,11 +526,16 @@ fn collect_targets(
     targets
 }
 
-fn parse_range_url(url: &str) -> Option<(&str, u64, u64)> {
-    let rest = url.strip_prefix("local://")?;
-    let (path, frag) = rest.split_once("#L")?;
-    let (start, end) = frag.split_once('-')?;
-    Some((path, start.parse().ok()?, end.parse().ok()?))
+fn parse_range_url(url: &str) -> Option<(String, u64, u64)> {
+    let url: yi_types::url::Url = url.parse().ok()?;
+    let range = url.fragment()?;
+    (url.scheme() == &yi_types::url::Scheme::Local).then(|| {
+        (
+            url.path().to_owned(),
+            u64::from(range.start().get()),
+            u64::from(range.end().get()),
+        )
+    })
 }
 type SliceWindow = (u64, u64, Option<String>, String);
 
@@ -531,8 +545,7 @@ fn dedup_slices(slices: &mut Vec<ContextSlice>) {
     let mut plain: Vec<ContextSlice> = Vec::new();
     let mut seen_plain = BTreeSet::new();
     for slice in slices.drain(..) {
-        if let Some((path, start, end)) = parse_range_url(&slice.url) {
-            let key = path.to_owned();
+        if let Some((key, start, end)) = parse_range_url(&slice.url) {
             if !ranged.contains_key(&key) {
                 file_order.push(key.clone());
             }
@@ -590,6 +603,12 @@ fn render_slices(slices: &[ContextSlice]) -> String {
     rows.join("\n")
 }
 
+fn is_skeleton_source(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| SKELETON_EXTS.contains(&ext))
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "skeleton ranking joins scope, task hits, symbols, heat, and budget"
@@ -609,10 +628,7 @@ fn skeletons(
     let mut wall_notices = Vec::new();
     if paths.is_empty() {
         let walled = crate::builtins::walk_files(root, &context.deny_read, &mut |path| {
-            let interesting = path
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .is_some_and(|ext| SKELETON_EXTS.contains(&ext));
+            let interesting = is_skeleton_source(path);
             unscanned = interesting && files.len() == SKELETON_SCAN;
             if interesting && !unscanned {
                 files.push(path.to_path_buf());
@@ -630,10 +646,7 @@ fn skeletons(
             } else if target.is_dir() {
                 let walled =
                     crate::builtins::walk_files(&target, &context.deny_read, &mut |path| {
-                        let interesting = path
-                            .extension()
-                            .and_then(|ext| ext.to_str())
-                            .is_some_and(|ext| SKELETON_EXTS.contains(&ext));
+                        let interesting = is_skeleton_source(path);
                         unscanned = interesting && files.len() == SKELETON_SCAN;
                         if interesting && !unscanned && !files.contains(&path.to_path_buf()) {
                             files.push(path.to_path_buf());
