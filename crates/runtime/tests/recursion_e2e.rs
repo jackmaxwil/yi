@@ -1725,6 +1725,7 @@ async fn a_programs_ask_user_value_is_the_parents_answer_and_the_models_has_none
     let link = yi_runtime::mailbox::ParentLink {
         child_name: "busy".to_owned(),
         host: Arc::downgrade(&harness.host),
+        supervises: false,
     };
     for (program, want) in [(true, Some(json!({"answer": "notes.md"}))), (false, None)] {
         let ask = yi_runtime::ask_user::AskUserTool::default().asking(Some(link.clone()));
@@ -2178,6 +2179,7 @@ async fn a_child_reports_upward_and_the_parent_waits_for_it() -> TestResult {
     let link = yi_runtime::ParentLink {
         child_name: "scout".to_owned(),
         host: Arc::downgrade(&harness.host),
+        supervises: false,
     };
     link.send("parent", "found the leak in run.rs", false)
         .map_err(|error| error.to_string())?;
@@ -2286,6 +2288,7 @@ async fn a_child_that_messaged_its_parent_finishes_without_the_silent_note() -> 
     yi_runtime::ParentLink {
         child_name: "scout".to_owned(),
         host: Arc::downgrade(&harness.host),
+        supervises: false,
     }
     .send("parent", "hello", false)
     .map_err(|error| error.to_string())?;

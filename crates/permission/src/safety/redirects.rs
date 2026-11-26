@@ -95,39 +95,3 @@ pub(crate) fn redirect_targets(command: &str) -> Vec<RedirectTarget> {
     }
     files
 }
-
-/// Where a shell ends one simple command: `;`, a newline, `&&`, `||`, and `|` too when `pipes`.
-/// Never inside quotes, so a quoted `a|b` pattern stays in the command that searches for it.
-pub fn simple_commands(command: &str, pipes: bool) -> Vec<&str> {
-    let (mut out, mut from, mut quote) = (Vec::new(), 0_usize, None);
-    let mut chars = command.char_indices().peekable();
-    while let Some((at, c)) = chars.next() {
-        let twin = chars.peek().is_some_and(|(_, next)| *next == c);
-        let width = match (quote, c) {
-            (Some('\''), '\'') | (Some('"'), '"') => {
-                quote = None;
-                continue;
-            }
-            (Some('\''), _) => continue,
-            (_, '\\') => {
-                chars.next();
-                continue;
-            }
-            (None, '\'' | '"') => {
-                quote = Some(c);
-                continue;
-            }
-            (None, ';' | '\n') => 1,
-            (None, '&' | '|') if twin => 2,
-            (None, '|') if pipes => 1,
-            _ => continue,
-        };
-        out.push(command.get(from..at).unwrap_or_default());
-        from = at.saturating_add(width);
-        if width == 2 {
-            chars.next();
-        }
-    }
-    out.push(command.get(from..).unwrap_or_default());
-    out
-}

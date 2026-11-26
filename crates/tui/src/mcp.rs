@@ -8,7 +8,7 @@ pub use yi_runtime::mcp_page::McpRow;
 
 use crate::colors::Theme;
 use crate::keymap::{KeyCodeValue, SingleKey};
-use crate::popup::{BottomView, PopupResult};
+use crate::popup::{BottomView, PopupResult, clip};
 
 enum Outcome {
     Rows(String, Vec<McpRow>),
@@ -41,14 +41,6 @@ impl crate::app::App {
             self.scheduler.request();
         }
     }
-}
-
-fn clip(text: &str, width: usize) -> String {
-    if text.chars().count() <= width {
-        return text.to_owned();
-    }
-    let kept: String = text.chars().take(width.saturating_sub(1)).collect();
-    format!("{kept}…")
 }
 
 fn mark(row: &McpRow) -> &'static str {

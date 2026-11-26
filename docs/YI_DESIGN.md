@@ -12,8 +12,8 @@ D-rows in [ARCHITECTURE.md](ARCHITECTURE.md) that settle it.
 | Language | Rust workspace of 17 crates (§2); every dependency declared once in `[workspace.dependencies]` (§18) | D31 |
 | Session file | Pi's v4 session JSONL format: a header, then one `Mutation` per line; any other version is rejected (§4.1) | D32 |
 | Pi RPC | `yi rpc` serves Pi's RPC JSONL command names plus Yi's own (§17.1) | |
-| Providers | Four wire APIs (Anthropic messages, OpenAI completions, OpenAI responses, Cursor agent) plus `faux`; a compiled-in model catalog, plus providers `config.json` declares on any of the first three (§5) | |
-| Login | `yi login` / `yi logout` in `yi-oauth`; no provider identity is compiled in except `cursor`, `openai-codex` and `claude` | D191 |
+| Providers | Five wire APIs (Anthropic messages, OpenAI completions, OpenAI responses, Cursor agent, Antigravity Code Assist) plus `faux`; a compiled-in model catalog, plus providers `config.json` declares on any of the first three (§5) | |
+| Login | `yi login` / `yi logout` in `yi-oauth`; no provider identity is compiled in except `cursor`, `openai-codex`, `claude` and `antigravity` | D191 |
 | MCP | A one-shot CLI (`yi mcp`), compiled into every build, refused unless `mcp.enabled` is true; the agent reaches it through `bash` and the kernel, never a registered tool (§7.6) | D36, D71 |
 | Python | A Jupyter kernel over ZeroMQ, its package embedded in the binary, its toolchain a pinned, verified uv (§9) | D156, D238 |
 | Permission | Modes and rules, a per-segment command classifier, a catastrophic denylist, Seatbelt containment on macOS (§8) | D81, D205 |
@@ -914,6 +914,26 @@ A detached `AgentSession` admitted by `SubagentHost` under a lease, a wall and a
   four by default), `turns` 12 (at most 40). Its writes pass its wall, the broker and the user's
   gate rules as a root child's do, reminder rules reach it, and it compacts. It holds a worker
   slot, may take `isolation`, and refuses `fork` and `check`.
+- A supervisor (`role="supervisor"`, #2359) reads one area, plans it and delegates, and never
+  edits: `prompts/supervisor.md` and the skill pointer are its whole system prompt, and its tools
+  are `read`, `grep` and `plan`. It is a session wired as a root is, cut down to those three: its
+  plan is its own (`Actor::Owner` on its own host, in the family's one plan store), so the engine
+  starts, verifies and retries its rows as it does a root's, and a row's child sits one level
+  under it. Its host's depth cap is `rlm.maxDepth` or two, whichever is more, so the default of
+  one still seats a supervisor under a root; one that could spawn nothing is refused at admission,
+  as are `fork`, `isolation`, `check` and `tools`. Its run ends when its own family holds nothing
+  (a run that ends any other way, or a retired supervisor, closes that family):
+  each row's ending is the engine's line, which wakes it, names the product's address even where
+  no command judged the row, and carries the row's brief report (a root's line stays one short
+  line). It answers once with `{outcome, evidence, warnings, not_done}`, holds a worker slot, and
+  its children draw on its lease. A row that is not read-only still spawns a `root` child (#937).
+- The split notice (#2358): `rlm.run` marks each child it spawns with its brief's shape, a hash
+  of role, tools, schema and prompt text with the partition left out, and counts the different
+  shapes among the parent's live children. The spawn that puts a new one past lever
+  `family.split` (4) carries one line in its reply's `next` and in a host notice, naming
+  `role="supervisor"`. It never refuses, a supervisor's own spawn is not counted, and a parent
+  whose depth could seat no supervisor is told nothing. A plan row's child is not counted: its
+  brief carries its row's label.
 - A child's ending carries a brief report (#2357), so the parent that wrote the brief sees what it
   cost: the bytes of brief sent and of tool results pulled, the brief's own cut rows, the
   repository files the child's `read`, `grep` and shell calls read, which of them the parent's own
@@ -1256,7 +1276,7 @@ Owner: [`advisor/mod.rs`](../crates/runtime/src/advisor/mod.rs). Shapes:
 | `sessions list\|show\|rm`, `stats [id]`, `undo` | The cwd's sessions; one session file replayed for per-tool latency, failures and tokens; restore the files the last turn changed. `stats --since <span> --by model\|upstream\|day [--top N]` folds every session, children and legacy `rlm-*/sub-*` files included, into requests, billed dollars, hit rate, reads per write, write share, reasoning share and prompt p50/p90; `stats --by prices` fits each (model, upstream) route's price per million tokens from the replies' billed totals (30 replies at least) and marks drift past 20% from the catalog; `stats --by plan` counts every applied plan-engine op by kind and actor class from the sessions' `plan_op` entries and the plans directory's `ops.jsonl` journals, with totals for delegations, acceptances, `done_refused` and retries |
 | `lanes [reap <slot>]`, `gc [--fix]`, `trust [list\|revoke]`, `gate <cmd>`, `fetch <url>` | Lane slots (§14); the retention sweep (§7.7); repository trust (§8); the permission decision for a command, exit 1 when refused (§8); one resolve through the wall (§10) |
 | `plan lint\|report\|fuse reset\|repair\|accept\|resolve\|<op>`, `why <file>:<line>\|<plan>/<todo>`, `todo [list]` | Plan ops as the owner; blame to commit to todo to goal; the newest todo list (§13) |
-| `memory list\|show\|search\|forget\|import\|import-claude\|stats\|check\|rebuild`, `catalog [refresh [provider]]`, `models [recommend [--role R]\|refresh]`, `doctor [--fix]` | Memory stores (docs/memory.md); the model catalog (§5); model suggestions per role (§5); session invariants checked, safe ones repaired |
+| `memory list\|show\|search\|forget\|import\|import-claude\|stats\|check\|rebuild`, `catalog [refresh [provider] \| usage [provider\|all]]`, `models [recommend [--role R]\|refresh]`, `doctor [--fix]` | Memory stores (docs/memory.md); the model catalog (§5); model suggestions per role (§5); session invariants checked, safe ones repaired; subscription quota per provider (`yi_ai::quota`, also `/quota`) |
 | `plugin list\|add <name>\|--all\|remove <name>\|sync` | Pinned external programs (`yi_tools::plugin::PLUGINS`: a version and one sha256 per target, and the member's own): `add` downloads, verifies and publishes one, with the skill directories its row names, into `~/.yi/plugins/<name>/<version>/` and deletes its older versions; `sync` brings each installed one to this binary's pin. A row is a `Program` (a tar.gz member, or with an empty member the download itself, published as its name) or a `Tree` (a zip unpacked whole by the in-tree reader, its member the executable inside, its digest checked before the one rename): `chrome`, Chrome for Testing's headless shell, is the one tree, and the `agent-browser` plugin's daemon is the other thing that starts it. Yi uses only the pinned version, else a program on PATH; spawns through `yi_tools::command` (the bash tool, the post-edit check) and the kernel, at boot, put the installed programs first on PATH, and a tree is neither on PATH nor carded: the console starts it, never the model. A `Host` is a program the model runs that drives this machine: `add --all` and the eval containers skip it, so `agent-desktop` arrives only by name. The sandbox refuses it, and `yi_permission`'s desktop table lets only its plain name out: one yes per app per session, read from `--app` or from the app a ref's snapshot record names; a terminal, an editor, settings or a password app, and any verb or flag the table does not name, ask every time and keep nothing; a browser is refused in every mode; what it prints returns in a `yi-external` fence `agent-browser` is the second `Host`: its daemon cannot run in the sandbox, which bans unix sockets, and a Chrome outside it would read every file while any contained program drives it over its loopback debug port, so `add` also installs `chrome` and writes a script that runs it inside a sandbox with its own sandbox off (the two cannot nest), reading what a contained command reads, writing only temp. Unlike the others it has no route through a program on PATH: the gate refuses the plain name in every mode until the pinned program, its config and that script all stand, so a copy on PATH or an interrupted `add` starts no Chrome outside the box. The default session's Chrome has loopback alone and needs no question; `--session web` adds the internet by address, and one yes covers it for the session. `yi_permission`'s browser table lets only the plain name out, asks every time for what the daemon itself would do, and refuses real logins and a visible window in every mode. |
 | `tool import just [recipe ...]` | One exec tool per recipe of the project's justfile, under `~/.yi/tools`, its schema the recipe's parameters (§7.1) |
 | `update` | the installed binary, and the release's skills written over `~/.yi/skills`, each top-level directory the release ships (`yi/`) replaced whole so a skill it dropped goes (other skills kept), from the latest signed release, only when this process is that install; a token in `~/.config/fgj` for this forge is sent with the request |
@@ -1366,8 +1386,8 @@ ledger `~/.yi/daemon.ledger.json` is rewritten whole by rename and reloads with 
   streams its newest rows in a window of rows/4 (4..=12, never shrinking while live) under
   `thinking · <elapsed> · <chars>`, which adds `last N rows · ctrl+o` once the window cuts;
   settled, it commits one `thought · <elapsed> · <chars> · ctrl+o` row, never a model summary.
-  Verbose (ctrl+o) keeps thoughts whole; the console opens a folded thought beside the chat on a
-  press.
+  Verbose (ctrl+o) keeps thoughts whole; in the console a press on a folded thought or a tool card
+  opens that one cell whole where it stands, and the next press folds it.
 - A tool call is a card: an outcome-coloured `│` rail, per-tool hue, right-aligned chips, rows/6
   result rows (4..=12, doubled for a failed call; the whole result when it is at most one row
   more) then `… N more lines` when collapsed, a failed cut keeping its tail after that count. Running tool cards reserve that bounded preview

@@ -775,7 +775,6 @@ pub fn refused_scopes(command: &str) -> Vec<String> {
 
 mod redirects;
 pub(crate) use redirects::redirect_targets;
-pub use redirects::simple_commands;
 
 /// What a command writes as an honest agent spells it: redirects (which the lenient splitter
 /// skips), in-place edits, file verbs. `2>&1` names no file.

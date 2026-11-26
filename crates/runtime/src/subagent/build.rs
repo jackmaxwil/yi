@@ -230,7 +230,8 @@ impl SubagentHost {
         cwd: Option<&Path>,
         lease: &yi_types::lease::Lease,
         kept: Option<yi_session::SharedSession>,
-    ) -> Result<crate::session::AgentSession, String> {
+    ) -> Result<(crate::session::AgentSession, Option<std::sync::Weak<Self>>), String> {
+        let family = std::sync::OnceLock::new();
         let clock = lease
             .deadline_ms
             .map(|ends| std::time::Duration::from_millis(ends.saturating_sub(lease.granted_at)));
@@ -242,11 +243,14 @@ impl SubagentHost {
             link: ParentLink {
                 child_name: name.to_owned(),
                 host: std::sync::Arc::downgrade(self),
+                supervises: (reader.as_ref())
+                    .is_some_and(|reader| reader.role == super::reader::Role::Supervisor),
             },
             wall,
             deadline: clock,
             tokens: lease.tokens,
             reader,
+            family: &family,
         })?;
         let bill = Some(std::sync::Arc::clone(&self.options.attribute));
         child.provider().settle_into(child.settle_hook(bill));
@@ -268,7 +272,7 @@ impl SubagentHost {
         store
             .and_then(|store| child.attach_store(store))
             .map_err(|error| error.to_string())?;
-        Ok(child)
+        Ok((child, family.into_inner()))
     }
 
     /// A lagged watch missed events: counters and activity are read again from the session, and

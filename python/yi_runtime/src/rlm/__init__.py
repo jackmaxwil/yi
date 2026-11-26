@@ -637,7 +637,10 @@ async def run(prompt: str, **kwargs: Any) -> RLMSpawnHandle:
     ``["read", "grep", "edit", "write"]`` and taking any tool the worker role allows (``bash``,
     ``get_context``), ``turns`` 12 (at most 40), its writes behind the same wall, permissions and
     rules as a root child's; it holds a child slot, may take ``isolation``, and refuses ``fork``
-    and ``check``. ``partition`` is
+    and ``check``. ``role="supervisor"`` reads an area, plans it and delegates, and never edits: a
+    short supervisor prompt, ``read``, ``grep`` and ``plan``, one level of children under it run as
+    its plan's rows, and one JSON answer (``outcome``, ``evidence``, ``warnings``, ``not_done``); it
+    holds a child slot and refuses ``fork``, ``isolation``, ``check`` and ``tools``. ``partition`` is
     a list of URLs (``local://path#L1-40`` for those lines as they are now, ``#L1-40@TAG`` to refuse a changed
     file, ``history://…``, ``plan://…``) resolved now and
     inlined into its brief as numbered, fenced lines, for any role; a kernel value rides

@@ -733,6 +733,25 @@ impl Drop for HeartbeatService {
     }
 }
 
+/// `in 4h 40m · 2026-11-25 17:15 PST` for a provider's RFC 3339 reset instant, so a reset reads
+/// both ways: how long, and on whose clock.
+pub fn reset_label(iso: &str, now_ms: u64) -> String {
+    let Some(reset) = parse_local_ms(iso, &Zone::default()) else {
+        return iso.to_owned();
+    };
+    let Some(left) = reset.checked_sub(now_ms).filter(|left| *left > 0) else {
+        return format!("due · {}", local_time(reset));
+    };
+    let minutes = left / 60_000;
+    let span = match (minutes / 1_440, (minutes % 1_440) / 60, minutes % 60) {
+        (0, 0, 0) => "under 1m".to_owned(),
+        (0, 0, m) => format!("{m}m"),
+        (0, h, m) => format!("{h}h {m}m"),
+        (d, h, _) => format!("{d}d {h}h"),
+    };
+    format!("in {span} · {}", local_time(reset))
+}
+
 fn local_time(utc_ms: u64) -> String {
     let zone = Zone::local();
     let wall = zone.wall_ms(utc_ms);

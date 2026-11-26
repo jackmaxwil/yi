@@ -178,6 +178,8 @@ pub fn register_child_messaging(
 pub struct ParentLink {
     pub child_name: String,
     pub host: std::sync::Weak<SubagentHost>,
+    /// A supervisor: its plan is its own, run on its own host as a root's is.
+    pub supervises: bool,
 }
 
 impl ParentLink {

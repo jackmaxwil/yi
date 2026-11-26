@@ -25,6 +25,7 @@ mod record;
 pub(crate) mod report;
 mod runs;
 pub(crate) mod service;
+pub(crate) mod split;
 pub(crate) mod trail;
 pub(crate) use record::{AMBIGUOUS, INTERRUPTED, Step, preview};
 pub use record::{ChildFeed, PARENT_CLOSED, PARENT_NAME};
@@ -35,6 +36,8 @@ pub(crate) use service::Standing;
 // Admission is by host load, memory and disk; family ceilings are optional, 0 meaning none.
 
 pub(crate) struct ChildRecord {
+    /// A supervisor child's own host: its rows hold its run open.
+    pub(crate) family: Option<std::sync::Weak<SubagentHost>>,
     pub(crate) session_name: String,
     session_dir: PathBuf,
     pub(crate) trail: Option<PathBuf>,
@@ -160,6 +163,9 @@ pub struct ChildBuild<'a> {
     pub deadline: Option<std::time::Duration>,
     pub tokens: Option<u64>,
     pub reader: Option<reader::Reader>,
+    /// Filled by a factory that gives the child a host of its own: a supervisor's rows hold
+    /// its run open through it.
+    pub family: &'a std::sync::OnceLock<std::sync::Weak<SubagentHost>>,
 }
 
 pub type ChildFactory = dyn Fn(ChildBuild<'_>) -> Result<AgentSession, String> + Send + Sync;
@@ -225,7 +231,7 @@ pub struct SubagentHost {
     pub(crate) mailboxes: std::sync::OnceLock<PathBuf>,
     pub(crate) partitions: Mutex<HashMap<String, std::time::Instant>>,
     pub(crate) leads: Mutex<HashMap<String, tokio::sync::watch::Receiver<bool>>>,
-    pub(crate) brief_reports: (report::Looked, report::Holds),
+    pub(crate) brief_reports: (report::Looked, Mutex<report::Held>),
     /// Invariant: a `check` runs `sh -c` on the host at `rlm.result`, so the host gate judges it
     /// at spawn, then again as the same attempt before it runs, since a rule can arrive between.
     pub(crate) check_gate: std::sync::OnceLock<(Arc<GateFn>, Arc<GateFn>)>,
@@ -462,17 +468,8 @@ impl SubagentHost {
         let ask = crate::lease::Ask::from_kwargs(&kwargs)?;
         let overrides =
             optional_string(&kwargs, "model")?.or(optional_string(&kwargs, "thinking")?);
-        match role {
-            Some(reader::Role::Reader) if fork != Fork::None || isolation != Isolation::None => {
-                return Err(reader::full_child(
-                    "a reader gets a partition, not a fork, and writes nothing to isolate",
-                ));
-            }
-            Some(reader::Role::Worker) if fork != Fork::None => {
-                return Err(reader::full_child("a worker gets a partition, not a fork"));
-            }
-            _ => {}
-        }
+        let shape = (fork != Fork::None, isolation != Isolation::None);
+        reader::admits(role, shape, self.options.depth, self.options.max_depth)?;
         if fork == Fork::All && overrides.is_some() {
             return Err(
                 "fork=all inherits the parent's model and thinking; drop the override".to_owned(),
@@ -533,7 +530,8 @@ impl SubagentHost {
             _ => None,
         };
         cast.2.container = container.as_ref().map(|held| held.name().to_owned());
-        let child = self.build(cast, &session_name, spawn_dir.path(), cwd, &lease, None)?;
+        let (child, family) =
+            self.build(cast, &session_name, spawn_dir.path(), cwd, &lease, None)?;
         let (trail, rows) =
             self.trail_admission(&session_name, &child_id, &child, &prompt, role, &standing);
 
@@ -587,6 +585,7 @@ impl SubagentHost {
                     concluded_runs: 0,
                     attributed: 0,
                     session: Arc::clone(&session),
+                    family,
                 },
             );
             // The record now carries the lease: a build still listed would reserve it twice,
@@ -923,7 +922,7 @@ impl SubagentHost {
             let host = Arc::clone(&host);
             Box::pin(async move {
                 let prompt = prompt.ok_or("rlm.run requires a prompt")?;
-                off_executor("rlm.run", move || host.spawn(prompt, kwargs)).await
+                off_executor("rlm.run", move || host.spawn_counted(prompt, kwargs)).await
             })
         });
         let host = Arc::clone(self);
