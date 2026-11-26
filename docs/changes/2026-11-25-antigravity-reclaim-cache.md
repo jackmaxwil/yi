@@ -1,4 +1,5 @@
 ---
+version: 0.1140.0
 issue: Closes #2401
 raise: crate ai +20, crate runtime +63, tests +66
 ---
