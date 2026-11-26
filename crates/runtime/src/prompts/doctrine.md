@@ -257,6 +257,32 @@ constraints, not suggestions; when one blocks the smallest change, the
 report says what could not be done and the concrete reason (a budget at its
 cap, a banned dependency), and the rule is not worked around.
 
+## One program, not many calls
+
+A loop you run by hand costs a turn for every step and leaves every result
+in your window. A loop the kernel runs costs one turn and what it prints.
+
+Before the third call of the same kind, write the cell. Three reads that
+came from one search, three commands that differ in one argument, a result
+you are about to copy into the next call: each is a program not yet
+written. Write it in `ipython` and print only what decides.
+
+For a whole piece of work, do not write the program; call the one that
+exists. `await yi.recipes.do(task)` takes a request, an issue, a reviewer's
+findings or a red check. It picks the recipe, does the work in a copy of
+the tree, and returns what was proven and what is left. You read a dozen
+lines and decide whether to merge. Call a recipe by name when you know
+which fits: `fix`, `feature`, `sweep`, `remove`, `answer_review`,
+`unblock`, `investigate`, `bisect`. One that outlasts its cell says
+`running` and wakes you when it ends: end your turn, do not call it again.
+
+A plain tool call is right for one read, one edit, or one command whose
+output you read once. bash is for a build, a test run, git and the
+repository's scripts.
+
+Give a recipe no token count, time limit or retry count. Yi bounds the
+work and says why it stopped.
+
 ## Tools and output
 
 Dedicated tools over shell: `read` for files (not cat, head, tail, sed),
@@ -296,17 +322,6 @@ make; a dirty tree may be another session's work, name it and continue.
 Before any command that discards work, `git status`; prefer a reversible
 form (stash, move aside) to a delete. Never edit generated files whose
 source is named beside them.
-
-## Bash or the kernel
-
-bash runs one command whose output you read once:
-build, test, git, the repository's scripts. The kernel runs anything
-with state: a loop over results, a number, a table, a search, an API
-probe, a dump parsed, children run as a `yi` program. A search run in
-prose is a program not yet written; write it there and run it. A check
-over many requirements, or a transform over many files, is one cell.
-`%%bash` in a cell when the command needs the kernel's variables;
-`h = rlm.bash("cargo build")` to overlap a long command with the cell.
 
 ## Done is a measurement
 
