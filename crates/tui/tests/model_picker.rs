@@ -225,8 +225,7 @@ fn ctrl_c_closes_the_model_picker_and_other_ctrl_keys_are_not_typed() {
     assert!(!app.bottom_open(), "the picker stays after ctrl-c");
 }
 
-#[test]
-fn model_picker_hides_uncredentialed_providers() -> Result<(), Box<dyn std::error::Error>> {
+fn install_keyed_and_unkeyed_providers() -> Result<(), Box<dyn std::error::Error>> {
     let models: Vec<serde_json::Value> = std::iter::once(json!({
         "id": "present", "contextWindow": 1, "maxTokens": 1
     }))
@@ -248,6 +247,12 @@ fn model_picker_hides_uncredentialed_providers() -> Result<(), Box<dyn std::erro
         }
     }))?;
     yi_runtime::set_custom_providers(&providers);
+    Ok(())
+}
+
+#[test]
+fn model_picker_hides_uncredentialed_providers() -> Result<(), Box<dyn std::error::Error>> {
+    install_keyed_and_unkeyed_providers()?;
     assert!(
         yi_runtime::available_models()
             .iter()
@@ -464,6 +469,7 @@ fn mouse_scroll_hover_click_back_and_outside_close() {
 #[test]
 fn solo_tui_terminal_mouse_events_scroll_and_hover_the_model_picker()
 -> Result<(), Box<dyn std::error::Error>> {
+    install_keyed_and_unkeyed_providers()?;
     let model = yi_runtime::resolve_model("keyed", "present").ok_or("picker model missing")?;
     let theme = Theme::new(ColorTier::TrueColor, true);
     let mut app = App::new(
