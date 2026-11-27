@@ -4,6 +4,6 @@ decision: a session on any listed catalog provider also refreshes the `anthropic
 cut: none crates/cli/src/catalog.rs
 shares: #2408 separate hunks: it changes the antigravity refresh and `yi catalog usage`, this changes the effort ladder and the session-start refresh; both append a test module to catalog.rs, so the later one keeps both
 ledger=: model catalog refresh | 5 | core | M | S | a session on any built-in catalog provider refreshes that provider and `anthropic` in the background once stale (`catalog.refreshHours`), for the next process to read
-raise: crate ai +18, crate cli +58, tests +49
+raise: crate ai +18, crate cli +58, tests +132
 ---
 The Claude catalog now refreshes by itself from a session on any built-in provider, once it is older than `catalog.refreshHours`. The bundled list gains Claude Fable 5.1 and 5.2, Opus 5.5, Sonnet 5.5 and Haiku 5.5, and follows models.dev's 200k context window for Sonnet 4.5. A refresh no longer adds an effort ladder to a known model that has none.

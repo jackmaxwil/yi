@@ -3733,6 +3733,89 @@ fn loopback(
 
 const OK_STREAM: &str = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
 
+#[test]
+fn an_openrouter_session_starts_a_stale_claude_refresh() -> TestResult {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let workspace = Workspace::new("claude-refresh")?;
+    let model = TcpListener::bind("127.0.0.1:0")?;
+    let model_address = model.local_addr()?;
+    let proxy = TcpListener::bind("127.0.0.1:0")?;
+    let proxy_address = proxy.local_addr()?;
+    let (release, held) = mpsc::channel();
+    std::thread::spawn(move || -> std::io::Result<()> {
+        let (stream, _) = model.accept()?;
+        stream.set_read_timeout(Some(Duration::from_secs(15)))?;
+        let mut reader = BufReader::new(stream);
+        let _request = crate::loopback::read_request(&mut reader);
+        let _released = held.recv_timeout(Duration::from_secs(15));
+        reader
+            .into_inner()
+            .write_all(crate::loopback::reply("200 OK", "text/event-stream", OK_STREAM).as_bytes())
+    });
+    let (seen, requests) = mpsc::channel();
+    let proxy_thread = std::thread::spawn(move || -> std::io::Result<()> {
+        let (stream, _) = proxy.accept()?;
+        stream.set_read_timeout(Some(Duration::from_secs(15)))?;
+        let mut line = String::new();
+        BufReader::new(stream).read_line(&mut line)?;
+        let _sent = seen.send(line);
+        Ok(())
+    });
+    let catalog = workspace.0.join("home/.yi/catalog");
+    std::fs::create_dir_all(&catalog)?;
+    let entry = json!({"schema": 2, "openai-completions": {"probe/flash": {
+        "id": "probe/flash", "name": "probe", "api": "openai-completions", "provider": "openrouter",
+        "baseUrl": format!("http://{model_address}/api/v1"), "reasoning": false, "input": ["text"],
+        "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
+        "contextWindow": 100000, "maxTokens": 256}}});
+    std::fs::write(catalog.join("openrouter.json"), entry.to_string())?;
+    let now = std::time::UNIX_EPOCH + Duration::from_millis(yi_runtime::session_store::now_ms());
+    std::fs::File::open(catalog.join("openrouter.json"))?.set_modified(
+        now.checked_sub(Duration::from_secs(60))
+            .ok_or("clock before epoch")?,
+    )?;
+    assert!(
+        !yi_runtime::catalog_is_stale(&catalog, "openrouter", 24, now),
+        "openrouter cache age: {:?}, contents: {}",
+        yi_runtime::catalog_age(&catalog, "openrouter", now),
+        std::fs::read_to_string(catalog.join("openrouter.json"))?
+    );
+    assert!(!catalog.join("anthropic.json").exists());
+    let mut command = yi_command(&workspace.0.join("home"));
+    let child = command
+        .args(["ask", "--model", "openrouter/probe/flash", "--json", "hi"])
+        .arg("--session-dir")
+        .arg(workspace.0.join("home/sessions"))
+        .arg("--cwd")
+        .arg(workspace.project())
+        .current_dir(workspace.project())
+        .env("OPENROUTER_API_KEY", "sk-test")
+        .env("HTTPS_PROXY", format!("http://{proxy_address}"))
+        .env("NO_PROXY", "127.0.0.1,localhost")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()?;
+    let request = requests.recv_timeout(Duration::from_secs(10));
+    let _released = release.send(());
+    if request.is_err() {
+        drop(TcpStream::connect(proxy_address));
+    }
+    let output = child.wait_with_output()?;
+    proxy_thread.join().map_err(|_| "proxy thread panicked")??;
+    let request = request.unwrap_or_default();
+    assert!(
+        request.starts_with("CONNECT models.dev:443"),
+        "Claude refresh did not contact models.dev: {request:?}; stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.status.code(), Some(0), "{}", stdout(&output));
+    Ok(())
+}
+
 /// A root session sends its own id as OpenRouter's affinity key, the one its children inherit
 /// (D314): `build_session` hands the session id to the stream.
 #[test]
