@@ -1,4 +1,5 @@
 ---
+version: 0.1141.0
 issue: Closes #2398
 growth: +794 Zero-dep fuzzy scorer, keyboard and mouse navigation, and loud-cap metadata for the /model picker; weighed adding a fuzzy crate (rejected per dependency budget) and kept the inline bottom view rather than adding a second modal surface.
 cut: none crates/tui/src/model.rs
