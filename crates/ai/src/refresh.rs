@@ -346,13 +346,17 @@ pub fn refresh(
 mod tests {
     use super::*;
 
+    fn bundled_model(provider: &str, id: &str) -> Result<Model, Box<dyn std::error::Error>> {
+        Catalog::bundled()
+            .get(provider, id)
+            .cloned()
+            .ok_or_else(|| format!("the bundle no longer carries {provider}/{id}").into())
+    }
+
     #[test]
     fn a_known_model_without_a_ladder_gains_none_on_refresh()
     -> Result<(), Box<dyn std::error::Error>> {
-        let known = Catalog::bundled()
-            .get("anthropic", "claude-haiku-4-5")
-            .cloned()
-            .ok_or("the bundle no longer carries claude-haiku-4-5")?;
+        let known = bundled_model("anthropic", "claude-haiku-4-5")?;
         let entry = Map::new();
         let model = |known| model_from("anthropic", "claude-haiku-4-5", &entry, known);
         let kept = model(Some(&known)).ok_or("anthropic no longer has an adapter")?;
@@ -365,10 +369,7 @@ mod tests {
     #[test]
     fn a_refreshed_model_carries_the_deadline_the_cache_held()
     -> Result<(), Box<dyn std::error::Error>> {
-        let known = Catalog::bundled()
-            .get("openai", "gpt-5.6-luna")
-            .cloned()
-            .ok_or("the bundle no longer carries gpt-5.6-luna")?;
+        let known = bundled_model("openai", "gpt-5.6-luna")?;
         let entry = Map::new();
         let refreshed = model_from("openai", "gpt-5.6-luna", &entry, Some(&known))
             .ok_or("openai no longer has an adapter")?;

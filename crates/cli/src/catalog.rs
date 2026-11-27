@@ -38,6 +38,19 @@ fn refresh_targets(provider: &str) -> Vec<&str> {
     targets
 }
 
+fn due_targets<'a>(
+    provider: &'a str,
+    dir: &std::path::Path,
+    hours: u64,
+    now: std::time::SystemTime,
+    refused: impl Fn(&str) -> bool,
+) -> Vec<&'a str> {
+    refresh_targets(provider)
+        .into_iter()
+        .filter(|target| yi_runtime::catalog_is_stale(dir, target, hours, now) && !refused(target))
+        .collect()
+}
+
 /// A refresh runs beside the session, never in it: the file it writes is read by the next
 /// process, so a slow or failing fetch costs this turn nothing.
 pub(crate) fn spawn_refresh(
@@ -51,10 +64,9 @@ pub(crate) fn spawn_refresh(
     let Some(dir) = yi_runtime::catalog_cache_dir() else {
         return;
     };
-    for target in refresh_targets(provider) {
-        if !yi_runtime::catalog_is_stale(dir, target, hours, clock()) || walled(target).is_some() {
-            continue;
-        }
+    for target in due_targets(provider, dir, hours, clock(), |target| {
+        walled(target).is_some()
+    }) {
         let session = (target == provider).then(|| key.map(|secret| secret.expose().to_owned()));
         let target = target.to_owned();
         let proxy = proxy.cloned();
@@ -177,5 +189,27 @@ mod tests {
         assert_eq!(targets("openrouter"), ["openrouter", "anthropic"]);
         assert_eq!(targets("anthropic"), ["anthropic"]);
         assert!(targets("my-local-box").is_empty());
+    }
+
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the staleness check is judged against the real clock, as the refresh itself is"
+    )]
+    fn a_session_on_another_provider_refreshes_a_stale_claude_catalog() {
+        let dir = std::env::temp_dir().join(format!("yi-catalog-due-{}", std::process::id()));
+        let now = std::time::SystemTime::now();
+        assert_eq!(
+            super::due_targets("openrouter", &dir, 24, now, |_| false),
+            ["openrouter", "anthropic"]
+        );
+        assert_eq!(
+            super::due_targets("openrouter", &dir, 24, now, |target| target == "anthropic"),
+            ["openrouter"]
+        );
+        assert_eq!(
+            super::due_targets("anthropic", &dir, 24, now, |_| false),
+            ["anthropic"]
+        );
     }
 }
