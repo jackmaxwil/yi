@@ -161,7 +161,14 @@ pub enum CompactError {
     NoSummary(String),
 }
 
-struct Closing(Arc<WaitFn>);
+pub(crate) struct Closing(Arc<WaitFn>);
+
+impl Closing {
+    pub(crate) fn compaction(waiting: Arc<WaitFn>, tokens: u64) -> Self {
+        waiting(Some(yi_types::event::Wait::Compaction { tokens }));
+        Self(waiting)
+    }
+}
 
 impl Drop for Closing {
     fn drop(&mut self) {
@@ -236,8 +243,7 @@ pub fn loop_hook(
             let due = compactor.wanted(&messages, &model);
             let closing = due.then(|| {
                 let tokens = estimate_context(&messages).tokens.0;
-                waiting(Some(yi_types::event::Wait::Compaction { tokens }));
-                Closing(Arc::clone(&waiting))
+                Closing::compaction(Arc::clone(&waiting), tokens)
             });
             let replaced = compactor
                 .maybe_compact(
