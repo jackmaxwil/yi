@@ -45,6 +45,18 @@ pub(super) fn is_unit(unit: &str, table: &[&str]) -> bool {
     table.iter().any(|entry| unit.eq_ignore_ascii_case(entry))
 }
 
+pub(super) fn interval_unit_secs(unit: &str) -> Option<u32> {
+    if is_unit(unit, &SECOND_UNITS) {
+        Some(1)
+    } else if is_unit(unit, &MINUTE_UNITS) {
+        Some(60)
+    } else if is_unit(unit, &HOUR_UNITS) {
+        Some(3_600)
+    } else {
+        None
+    }
+}
+
 fn parse_in_clause(text: &str) -> Option<u64> {
     let rest = text
         .strip_prefix("in ")
@@ -69,15 +81,7 @@ fn parse_every_clause(text: &str) -> Option<Result<u64, String>> {
         .strip_prefix("every ")
         .or_else(|| lowered.strip_prefix("each "))?;
     let (amount, unit) = split_amount_unit(rest.trim())?;
-    let unit_secs = if is_unit(unit, &SECOND_UNITS) {
-        1
-    } else if is_unit(unit, &MINUTE_UNITS) {
-        60
-    } else if is_unit(unit, &HOUR_UNITS) {
-        3_600
-    } else {
-        return None;
-    };
+    let unit_secs = interval_unit_secs(unit)?;
     let interval_ms = scaled_ms(amount, unit_secs)?;
     if interval_ms < 10 * ONE_SECOND_MS {
         return Some(Err(

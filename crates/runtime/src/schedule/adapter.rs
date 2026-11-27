@@ -69,12 +69,7 @@ pub fn scheme(uri: &str) -> Option<&str> {
 pub fn every(uri: &str) -> Option<u64> {
     let (_, text) = uri.rsplit_once("?every=")?;
     let (amount, unit) = super::split_amount_unit(text)?;
-    let unit_secs = match unit {
-        "s" => 1,
-        "m" => 60,
-        "h" => 3_600,
-        _ => return None,
-    };
+    let unit_secs = super::cron::interval_unit_secs(unit)?;
     super::scaled_ms(amount, unit_secs).filter(|ms| *ms >= super::ONE_SECOND_MS)
 }
 
@@ -525,6 +520,18 @@ mod tests {
             every("exec://./ci.sh?every=1.5m"),
             crate::schedule::watcher::parse_duration_ms("1.5m").ok()
         );
+    }
+
+    #[test]
+    fn a_channel_cadence_takes_every_unit_spelling_a_watcher_takes() {
+        for text in ["2min", "2 minutes", "1hr", "30sec"] {
+            let uri = format!("exec://./ci.sh?every={text}");
+            assert_eq!(
+                every(&uri),
+                crate::schedule::watcher::parse_duration_ms(text).ok(),
+                "{text}"
+            );
+        }
     }
 
     #[test]

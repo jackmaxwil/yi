@@ -49,17 +49,8 @@ pub fn parse_duration_ms(raw: &str) -> Result<u64, String> {
     }
     let invalid = || format!("invalid duration {raw:?}; use e.g. 60s, 1.5m, 2h");
     let (amount, unit) = super::cron::split_amount_unit(text).ok_or_else(invalid)?;
-    let unit_secs: u32 = if super::cron::is_unit(unit, &super::cron::SECOND_UNITS) {
-        1
-    } else if super::cron::is_unit(unit, &super::cron::MINUTE_UNITS) {
-        60
-    } else if super::cron::is_unit(unit, &super::cron::HOUR_UNITS) {
-        3_600
-    } else {
-        return Err(format!(
-            "unknown duration unit in {raw:?}; use s, m, h, or ms"
-        ));
-    };
+    let unit_secs = super::cron::interval_unit_secs(unit)
+        .ok_or_else(|| format!("unknown duration unit in {raw:?}; use s, m, h, or ms"))?;
     super::cron::scaled_ms(amount, unit_secs).ok_or_else(|| format!("duration {raw:?} overflows"))
 }
 
