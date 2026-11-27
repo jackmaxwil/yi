@@ -681,3 +681,124 @@ pub fn check_in(
     });
     (wake, updated.unwrap_or(job))
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use serde_json::json;
+    use yi_kernel::client::HostHandlers;
+    use yi_types::plan::doc::BlockedOn;
+
+    use super::*;
+    use crate::scratch::Scratch;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn spec(probe: &str) -> WatcherSpec {
+        WatcherSpec {
+            probe: probe.to_owned(),
+            every_ms: Some(60_000),
+            timeout_ms: Some(5_000),
+            success: None,
+            fail: None,
+            fail_probe: None,
+            progress: None,
+            stall_ms: None,
+            extra: serde_json::Map::new(),
+        }
+    }
+
+    /// Dies with a scheduled poll stored only on a state change: `yi watch show` then reads an
+    /// idle watcher's probe count and last probe time from before its latest poll.
+    #[test]
+    fn an_idle_scheduled_poll_stores_its_probe_count_and_time() -> TestResult {
+        let dir = Scratch::new("watcher-idle-poll")?;
+        let store = Arc::new(JobStore::open(dir.join("scheduled-jobs.json")));
+        let service = HeartbeatService::new(Arc::clone(&store), dir.to_string_lossy().into_owned());
+        service.bind_session("sess-idle".to_owned());
+        let watch = BlockedOn::Watch(Box::new(spec("exit 1")));
+        service.arm(&[(None, TodoLabel::new("remote eval")?, watch)]);
+        let todos = TodoStore::new(Arc::new(|| None), "agent");
+        let stored = || {
+            store
+                .snapshot()
+                .jobs
+                .into_iter()
+                .find(|job| job.watcher.is_some())
+        };
+        let job = stored().ok_or("watcher not armed")?;
+        fire_with_hooks(&todos, Some(&store), &job, None)?;
+        let job = stored().ok_or("watcher gone")?;
+        let first = job.watcher.as_ref().and_then(|w| w.last_probe_at);
+        fire_with_hooks(&todos, Some(&store), &job, None)?;
+        let watcher = stored().and_then(|job| job.watcher).ok_or("watcher gone")?;
+        assert_eq!(watcher.probe_count, 2, "{watcher:?}");
+        assert!(
+            first.is_some() && watcher.last_probe_at >= first,
+            "{watcher:?}"
+        );
+        Ok(())
+    }
+
+    /// Dies with a manual check probing under the default checker: a probe the session's
+    /// PreToolUse hook denies runs anyway.
+    #[tokio::test]
+    async fn a_manual_check_probes_under_the_session_hooks() -> TestResult {
+        let dir = Scratch::new("watcher-check-hooked")?;
+        let deny = dir.join("deny.sh");
+        std::fs::write(
+            &deny,
+            "#!/bin/sh\nprintf '%s' '{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"no probes here\"}}'\n",
+        )?;
+        let settings = json!({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
+            {"type": "command", "command": format!("sh '{}'", deny.display())}
+        ]}]}});
+        let home = dir.join("hook-home");
+        std::fs::create_dir_all(home.join(".claude"))?;
+        std::fs::write(
+            home.join(".claude/settings.json"),
+            serde_json::to_vec(&settings)?,
+        )?;
+        let hooks = crate::claude_hooks::Hooks::load_from(&dir, Some(&home), &dir.join("managed"));
+        let store = Arc::new(JobStore::open(dir.join("scheduled-jobs.json")));
+        let service = Arc::new(
+            HeartbeatService::new(Arc::clone(&store), dir.to_string_lossy().into_owned())
+                .with_checker(crate::goal::Checker::from_hooks(Some(hooks))),
+        );
+        service.bind_session("sess-hooked".to_owned());
+        let mut registry = crate::kernel::HostRegistry::default();
+        service.register(&mut registry);
+        let marker = dir.join("probed");
+        let probe = json!({"probe": format!("touch '{}'", marker.display())});
+        let created = registry
+            .dispatch(
+                "rlm_watch.create",
+                probe.as_object().cloned().unwrap_or_default(),
+            )
+            .ok_or("no create handler")?
+            .await?;
+        let id = created
+            .get("watcher")
+            .and_then(|w| w.get("id"))
+            .and_then(Value::as_str)
+            .ok_or("missing watcher id")?
+            .to_owned();
+        let checked = registry
+            .dispatch(
+                "rlm_watch.check",
+                json!({"id": id}).as_object().cloned().unwrap_or_default(),
+            )
+            .ok_or("no check handler")?
+            .await?;
+        assert!(!marker.exists(), "a hook-denied probe ran: {checked:?}");
+        let error = checked
+            .get("watcher")
+            .and_then(|job| job.get("watcher"))
+            .and_then(|w| w.get("lastError"))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        assert!(error.contains("hook refused"), "{checked:?}");
+        Ok(())
+    }
+}

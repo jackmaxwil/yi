@@ -1,11 +1,11 @@
 ---
 issue: Closes #2403
-growth: +1346 built on existing JobStore/Scheduler/TodoStore/DeliveryHub primitives instead of a parallel daemon; weighed reusing exec:// channel adapters directly, but multi-condition triggers (success/fail/fail_probe/stall), transient SSH-255 retry classification, live progress mirroring, CLI/slash controls, and Python host verbs needed dedicated watcher state
+growth: +1467 built on existing JobStore/Scheduler/TodoStore/DeliveryHub primitives instead of a parallel daemon; weighed reusing exec:// channel adapters directly, but multi-condition triggers (success/fail/fail_probe/stall), transient SSH-255 retry classification, live progress mirroring, CLI/slash controls, and Python host verbs needed dedicated watcher state
 cut: none crates/runtime/src/schedule/clock.rs
 cut: none crates/runtime/src/todo/tool.rs
 shares: #2400 adds only "watch" to the slash-command match arm in crates/tui/src/input.rs
 shares: #2396 adds only "watch" to the slash-command match arm in crates/tui/src/input.rs
-raise: crate cli +135, crate runtime +1101, crate tui +2, crate types +108, tests +613, comments +2
+raise: crate cli +135, crate runtime +1222, crate tui +2, crate types +108, tests +733, comments +2
 ---
 Yi now supports first-class durable watchers for multi-hour local and remote jobs past `bash`'s
 600 s ceiling, built on the existing `JobStore`/`Scheduler`/`TodoStore` wake path (Closes #2403).
