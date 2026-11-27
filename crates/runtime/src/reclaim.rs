@@ -548,14 +548,16 @@ pub(crate) fn decide(
     let mut picked: Vec<usize> = (0..messages.len())
         .filter(|index| eligible(*index))
         .collect();
+    let full_rewrite = full_history_rewrite(model);
     // The oldest pick sets how much is rewritten: drop picks from the front until the rest pays.
     while let Some(&first) = picked.first() {
         let dropped = (picked.iter())
             .filter_map(|index| sizes.get(*index))
             .map(|size| size.saturating_sub(PLACEHOLDER_TOKENS))
             .fold(0, u64::saturating_add);
+        let start = if full_rewrite { 0 } else { first };
         let rewritten = sizes
-            .get(first..)
+            .get(start..)
             .unwrap_or_default()
             .iter()
             .fold(0_u64, |sum, size| sum.saturating_add(*size));
@@ -581,9 +583,20 @@ pub(crate) fn decide(
                 extra: serde_json::Map::new(),
             });
         }
+        if full_rewrite {
+            break;
+        }
         picked.remove(0);
     }
     None
+}
+
+fn full_history_rewrite(model: &Model) -> bool {
+    model.api == yi_ai::cloudcode::API
+        || matches!(
+            yi_ai::breakpoints::Engine::of(model),
+            yi_ai::breakpoints::Engine::Snapshot
+        )
 }
 
 /// Cache reads a rewrite costs: the route's own write price (twice input on an hour cache) over
@@ -1817,6 +1830,56 @@ pub(crate) mod tests {
             cuts_call_zero(&messages)?,
             "a read stayed at 40% of the window"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_hot_cloudcode_session_prices_the_whole_history_on_breakeven() -> Fallible {
+        let mut messages = vec![AgentMessage::user_input(
+            UserContent::Text("x".repeat(120_000)),
+            0,
+        )];
+        calls(0..30, 300, &mut messages);
+        let tail_id = "call-tail".to_owned();
+        let args = json!({"command": "cargo test"});
+        messages.push(assistant(&[(tail_id.clone(), "bash", args)], 60_000 * 30));
+        messages.push(result(&tail_id, "bash", 16_000));
+        calls(31..37, 300, &mut messages);
+        set_usage(&mut messages, |usage| usage.cache_read = 50_000);
+        let now = REPLIED + 60_000 * 36 + 10_000;
+        let prefix = unpriced()?;
+        let mut cloudcode = unpriced()?;
+        cloudcode.api = yi_ai::cloudcode::API.to_owned();
+        cloudcode.provider = "antigravity".to_owned();
+        cloudcode.id = "gemini-4-neon".to_owned();
+        assert_eq!(
+            decide(&messages, &Cut::default(), &prefix, now).map(|record| record.reason),
+            Some("breakeven".to_owned())
+        );
+        assert_eq!(decide(&messages, &Cut::default(), &cloudcode, now), None);
+        Ok(())
+    }
+
+    #[test]
+    fn an_expired_cloudcode_session_still_reclaims_aged_results() -> Fallible {
+        let mut messages = vec![AgentMessage::user_input(
+            UserContent::Text("x".repeat(120_000)),
+            0,
+        )];
+        calls(0..30, 300, &mut messages);
+        let tail_id = "call-tail".to_owned();
+        let args = json!({"command": "cargo test"});
+        messages.push(assistant(&[(tail_id.clone(), "bash", args)], 60_000 * 30));
+        messages.push(result(&tail_id, "bash", 16_000));
+        calls(31..37, 300, &mut messages);
+        set_usage(&mut messages, |usage| usage.cache_read = 50_000);
+        let late = REPLIED + 60_000 * 36 + 6 * 60_000;
+        let mut cloudcode = unpriced()?;
+        cloudcode.api = yi_ai::cloudcode::API.to_owned();
+        cloudcode.provider = "antigravity".to_owned();
+        cloudcode.id = "gemini-4-neon".to_owned();
+        let record = decide(&messages, &Cut::default(), &cloudcode, late).ok_or("no cut")?;
+        assert_eq!(record.reason, "expired");
         Ok(())
     }
 }

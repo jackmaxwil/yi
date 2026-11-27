@@ -6,8 +6,8 @@ use std::ops::Range;
 use ratatui::backend::{ClearType, WindowSize};
 use ratatui::buffer::Cell;
 use ratatui::crossterm::event::{
-    DisableBracketedPaste, EnableBracketedPaste, KeyboardEnhancementFlags,
-    PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+    DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+    KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{
@@ -57,7 +57,16 @@ pub fn enter_terminal(writer: &mut impl Write) -> std::io::Result<()> {
     Ok(())
 }
 
+pub fn set_mouse_capture(writer: &mut impl Write, enabled: bool) {
+    if enabled {
+        let _ = execute!(writer, EnableMouseCapture);
+    } else {
+        let _ = execute!(writer, DisableMouseCapture);
+    }
+}
+
 pub fn restore_terminal(writer: &mut impl Write) {
+    let _ = execute!(writer, DisableMouseCapture);
     if let Err(error) = execute!(writer, PopKeyboardEnhancementFlags) {
         eprintln!("yi: failed to pop keyboard flags: {error}");
     }

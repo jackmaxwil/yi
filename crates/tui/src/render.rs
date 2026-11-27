@@ -132,10 +132,12 @@ fn draw_frame<B>(
         placed = paint_chat(app, &layout, frame.buffer_mut(), area);
     });
     app.orb_placement = placed.orb;
+    app.bottom_rect = placed.bottom.filter(|_| app.bottom.is_some());
     app.logo_rows = logo_rows(placed.bottom);
     app.card_at = placed
         .bottom
-        .filter(|_| matches!(app.bottom, Some(Bottom::Question(_))));
+        .filter(|_| matches!(app.bottom, Some(Bottom::Question(_))))
+        .map(|rect| (rect.x, rect.y));
 }
 
 fn live_lines(app: &mut App, spinner: usize, theme: &crate::colors::Theme) -> Vec<Line<'static>> {
@@ -454,12 +456,12 @@ pub fn layout_chat(
 #[derive(Default)]
 pub struct Placed {
     pub orb: Option<(u16, u16)>,
-    pub bottom: Option<(u16, u16)>,
+    pub bottom: Option<Rect>,
 }
 
 /// The picker's first model row is one below its query line; the slot is its second cell.
-fn logo_rows(bottom_at: Option<(u16, u16)>) -> Option<(u16, u16)> {
-    bottom_at.map(|(col, row)| (col.saturating_add(1), row.saturating_add(1)))
+fn logo_rows(bottom_at: Option<Rect>) -> Option<(u16, u16)> {
+    bottom_at.map(|rect| (rect.x.saturating_add(1), rect.y.saturating_add(1)))
 }
 
 /// Paints a layout into any rectangle of a buffer; returns where the orb and the bottom
@@ -491,8 +493,10 @@ pub fn paint_chat(app: &App, layout: &ChatLayout, buffer: &mut Buffer, area: Rec
     put(buffer, &layout.hud, &mut y);
     let composer = match &layout.bottom {
         Some(lines) => {
-            bottom_at = Some((area.left(), y));
+            let start_y = y;
             put(buffer, lines, &mut y);
+            let height = y.saturating_sub(start_y);
+            bottom_at = (height > 0).then(|| Rect::new(area.left(), start_y, area.width, height));
             layout.composer_too
         }
         None => true,
@@ -758,10 +762,12 @@ pub fn paint_pane(
     }
     app.orb_slot = top_orb.or(placed.orb);
     app.orb_placement = app.orb_slot.filter(|_| !app.title_cover);
+    app.bottom_rect = placed.bottom.filter(|_| app.bottom.is_some());
     app.logo_rows = logo_rows(placed.bottom);
     app.card_at = placed
         .bottom
-        .filter(|_| matches!(app.bottom, Some(Bottom::Question(_))));
+        .filter(|_| matches!(app.bottom, Some(Bottom::Question(_))))
+        .map(|rect| (rect.x, rect.y));
     thumb
 }
 

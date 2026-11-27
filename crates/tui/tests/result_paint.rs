@@ -12,10 +12,28 @@ type TestResult = Result<(), Box<dyn Error>>;
 type Spans = Vec<(String, Style)>;
 
 fn theme() -> Theme {
-    Theme::new(ColorTier::TrueColor, true)
+    Theme {
+        tool_color: true,
+        ..Theme::new(ColorTier::TrueColor, true)
+    }
 }
 
 fn card(name: &str, argument: &str, preview: &[&str], status: ToolStatus, details: Value) -> Spans {
+    card_in(&theme(), name, argument, preview, (status, details))
+}
+
+/// The theme the app starts with: `theme.toolColor` unset, so tool cards are grey.
+fn grey() -> Theme {
+    Theme::new(ColorTier::TrueColor, true)
+}
+
+fn card_in(
+    theme: &Theme,
+    name: &str,
+    argument: &str,
+    preview: &[&str],
+    (status, details): (ToolStatus, Value),
+) -> Spans {
     let cell = ToolCell {
         name: name.to_owned(),
         call_id: String::new(),
@@ -28,7 +46,7 @@ fn card(name: &str, argument: &str, preview: &[&str], status: ToolStatus, detail
         details,
     };
     Cell::Tool(cell)
-        .lines(100, &theme(), TranscriptMode::Verbose, 0)
+        .lines(100, theme, TranscriptMode::Verbose, 0)
         .iter()
         .flat_map(|line| line.spans.clone())
         .map(|span| (span.content.into_owned(), span.style))
@@ -293,18 +311,59 @@ fn notebook_colour_codes_render_as_colour() {
 }
 
 #[test]
-fn shell_rows_are_one_tone_whatever_their_shape() {
+fn grey_cards_take_one_tone_whatever_a_row_holds() {
     let rows = [
         "--- kimi",
         "163:let x = 4;",
         "\u{1b}[31mE\u{1b}[0m a/b.rs:5",
         &"x".repeat(2400),
     ];
-    let spans = done("bash", "x", &rows);
+    let done = (ToolStatus::Done, json!({}));
+    let spans = card_in(&grey(), "bash", "ls -la && echo 'hi'", &rows, done.clone());
     let dim = Some(theme().dim);
-    let grey = |row: &str| spans.iter().any(|(t, s)| t.contains(row) && s.fg == dim);
-    assert!(rows.into_iter().take(2).all(grey), "{spans:?}");
-    assert!(grey("E a/b.rs:5") && grey("… 24 of 27 rows"), "{spans:?}");
+    let grey_row = |row: &str| spans.iter().any(|(t, s)| t.contains(row) && s.fg == dim);
+    assert!(rows.into_iter().take(2).all(grey_row), "{spans:?}");
+    assert!(
+        grey_row("E a/b.rs:5") && grey_row("… 24 of 27 rows"),
+        "{spans:?}"
+    );
+    assert!(grey_row("$ ls -la && echo 'hi'"), "{spans:?}");
+    let read = card_in(&grey(), "read", "src/lib.rs", &["40:    let n = 1;"], done);
+    assert!(!carries(&read, "let", Token::Keyword), "{read:?}");
+    assert!(
+        read.iter().any(|(t, s)| t.contains("let n") && s.fg == dim),
+        "{read:?}"
+    );
+    let ran = json!({ "code": "import os", "stdout": "\u{1b}[31mred\u{1b}[0m a/b.rs:5\n" });
+    let cell = card_in(&grey(), "ipython", "x", &[], (ToolStatus::Done, ran));
+    assert!(!carries(&cell, "import", Token::Keyword), "{cell:?}");
+    assert!(
+        cell.iter().any(|(t, _)| t.contains("red a/b.rs:5")),
+        "{cell:?}"
+    );
+}
+
+#[test]
+fn coloured_shell_rows_are_typed_by_content_and_keep_the_programs_colour() {
+    let spans = done("bash", "curl", &["{\"count\": 3}"]);
+    assert!(carries(&spans, "3", Token::Number), "{spans:?}");
+    let rows = [
+        "--- kimi",
+        "163:let x = 4;",
+        "\u{1b}[31mE\u{1b}[0m a/b.rs:5",
+    ];
+    let spans = done("bash", "x", &rows);
+    let bright = |row: &str| {
+        spans
+            .iter()
+            .any(|(t, s)| t == row && s.fg == Some(theme().text))
+    };
+    assert!(bright("--- kimi") && bright("163:let x = 4;"), "{spans:?}");
+    let red = |(t, s): &(String, Style)| t == "E" && s.fg == Some(Color::Indexed(1));
+    assert!(
+        spans.iter().any(red) && pathed(&spans, "a/b.rs:5"),
+        "{spans:?}"
+    );
 }
 
 #[test]
