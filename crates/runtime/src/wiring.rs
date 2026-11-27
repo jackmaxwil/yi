@@ -805,6 +805,9 @@ pub fn attach_runtime(session: &mut AgentSession, mut wiring: RuntimeWiring) -> 
     // are installed, so a rule promoted mid-session (§16) arms immediately.
     let engine = Arc::new(crate::rules::RuleEngine::new(rule_set.rules));
     engine.set_fetch(fetch_log);
+    if wiring.depth == 0 {
+        engine.count_repeats();
+    }
     crate::rules::attach_rules(session, Arc::clone(&engine));
     session.set_rules_engine(Arc::clone(&engine));
     wire_compacted(session, &service, &plans_dir, engine);

@@ -810,7 +810,12 @@ impl ToolAdapter {
                             }
                         }
                     }
-                    let holds = facts_of(&name, &output);
+                    let mut holds = facts_of(&name, &output);
+                    if !output.is_error
+                        && rules.as_ref().is_some_and(|rules| rules.third_call(&name))
+                    {
+                        holds.push(yi_types::graph::REPEATED_CALLS.to_owned());
+                    }
                     let facts = crate::affordance::Facts {
                         holds: &holds.iter().map(String::as_str).collect::<Vec<_>>(),
                         name: "",
