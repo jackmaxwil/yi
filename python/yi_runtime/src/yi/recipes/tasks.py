@@ -175,8 +175,9 @@ REPAIR = (
 FIX = {"type": "object", "required": ["test", "change"], "properties": {"test": EDIT, "change": EDIT}}
 FIX_ASKED = (
     f"\n\nAnswer with JSON: `test` and `change`, two edits. Each has {EACH_EDIT}. `test` adds one test that "
-    "fails today for the reason in the task and touches no other file; its `proof` runs just that test. "
-    "`change` makes the fix and touches no test; its `proof` is the same command."
+    "fails today for the reason in the task and touches no other file. `change` makes the fix and touches "
+    "no test. Both carry one `proof`: the plain command that runs just that test, which fails today and "
+    "passes after the change. Never invert its exit code."
 )
 VERDICT = {"type": "object", "required": ["real", "reason"], "properties": {"real": {"type": "boolean"}, "reason": {"type": "string"}}}
 REAL_OR_SETTLED = (
@@ -204,11 +205,35 @@ CONCLUDE = "\n\nAnswer from the quoted lines below and nothing else. `quotes` li
 NO_PROOF = "the planned proof cannot run here ({}): say in the task which command runs one test"
 
 
-def outcome(tree: rlm.Tree | None, claims: list, left: list, **more: Any) -> Any:
-    """What a recipe hands back: the tree that holds the work, what was proven, what is left."""
-    held = tree is not None and tree.name != "self"
-    said = f"{len(claims)} proven, {len(left)} left" + (f" in tree {tree.name!r}: read t.diff(), then rlm.tree().merge(t) or t.discard()" if held else "")
-    return rlm.Reply({"tree": tree, "claims": claims, "left": left, "summary": said, **more}, "a recipe", "r.left")
+# What one printed summary shows of the copy's patch and of each row; the rest is one call away.
+DIFF_CHARS = 12_000
+ROW_CHARS = 400
+
+
+def _row(row: Any, *keys: str) -> str:
+    return str(next((row[key] for key in keys if isinstance(row, dict) and row.get(key)), row))[:ROW_CHARS]
+
+
+async def outcome(tree: rlm.Tree | None, claims: list, left: list, **more: Any) -> Any:
+    """What a recipe hands back: the tree that holds the work, what was proven, what is left.
+    ``summary`` is the whole of it to print once: the counts, each row, the patch, the next call."""
+    said = [f"{len(claims)} proven, {len(left)} left"]
+    said += [f"proven: {_row(row, 'proof', 'claim')}" for row in claims]
+    said += [f"left: {_row(row, 'why', 'text')}" for row in left]
+    if more.get("asked"):
+        said.append(f"asked: {more['asked']}")
+    patch = None
+    if tree is not None and tree.name != "self":
+        patch = "".join([str((await tree.diff(path=path)).get("patch") or "") for path in await changed(tree)])
+        said[0] += f" in tree {tree.name!r}"
+        if patch:
+            said.append("Your files are unchanged: the work is in a copy. Take it with `await rlm.tree().merge(r.tree)`, drop it with `await r.tree.discard()`. Its patch:")
+            said.append(patch[:DIFF_CHARS])
+            if len(patch) > DIFF_CHARS:
+                said.append(f"[… kept {DIFF_CHARS} of {len(patch)} characters of the patch: recipe diff {DIFF_CHARS}; `(await r.tree.diff(path=p)).patch` has one file whole]")
+        else:
+            said.append("The copy holds no change: `await r.tree.discard()`, then do what is left by hand.")
+    return rlm.Reply({"tree": tree, "claims": claims, "left": left, "summary": "\n".join(said), "patch": patch, **more}, "a recipe", "r.summary")
 
 
 async def unblock(tree: rlm.Tree) -> list[dict]:
@@ -247,16 +272,18 @@ async def fix(task: str, area: Any = ()) -> Any:
     """
     area = Slice.of(area) or await gather(task)
     if not area:
-        return outcome(None, [], [], asked=NO_AREA)
+        return await outcome(None, [], [], asked=NO_AREA)
     fork = await rlm.tree().fork()
     plan = await draft(task, area, answer=FIX, asked=FIX_ASKED, tree=fork)
     if plan["unrunnable"]:
         await fork.discard()
-        return outcome(None, [], [], asked=NO_PROOF.format(plan["unrunnable"]))
-    for change, want in ((plan["test"], "red"), (plan["change"], "green")):
+        return await outcome(None, [], [], asked=NO_PROOF.format(plan["unrunnable"]))
+    # A planner told a proof exits 0 when its edit is right wrote the test's as `cmd; [ $? -ne 0 ]`,
+    # which reads green while the test fails; the change's command is the one both are read by.
+    for change, want in (({**plan["test"], "proof": plan["change"]["proof"]}, "red"), (plan["change"], "green")):
         if why := await edit(change, fork, want):
-            return outcome(fork, [], [{"brief": change["brief"], "why": why}])
-    return outcome(fork, [{"claim": "red, then green", "proof": plan["change"]["proof"]}], await unblock(fork))
+            return await outcome(fork, [], [{"brief": change["brief"], "why": why}])
+    return await outcome(fork, [{"claim": "red, then green", "proof": plan["change"]["proof"]}], await unblock(fork))
 
 
 async def answer_review(findings: list, tree: rlm.Tree) -> Any:
@@ -290,7 +317,7 @@ async def answer_review(findings: list, tree: rlm.Tree) -> Any:
                 change = answered.get(row["finding"])
                 why = "the plan gave it no edit" if change is None else failed.get(change["brief"])
                 row.update(fixed=why is None, reply=f"not fixed: {why}" if why else f"fixed; its proof is `{change['proof']}`")
-    return outcome(tree, [row for row in replies if row["fixed"]], await unblock(tree), replies=replies)
+    return await outcome(tree, [row for row in replies if row["fixed"]], await unblock(tree), replies=replies)
 
 
 async def investigate(question: str, area: Any = ()) -> Any:
@@ -305,7 +332,7 @@ async def investigate(question: str, area: Any = ()) -> Any:
     """
     area = Slice.of(area) or await gather(question)
     if not area:
-        return outcome(None, [], [], asked=NO_AREA)
+        return await outcome(None, [], [], asked=NO_AREA)
     seen, quotes = Slice(), []
     for _ in rlm.rounds():
         fresh = area - seen
@@ -315,10 +342,10 @@ async def investigate(question: str, area: Any = ()) -> Any:
         quotes.extend(await locate(question + LOOK, [list(shard) for shard in await fresh.shards()], pointed))
         seen, area = seen | fresh, area | Slice.of([f"local://{path}" for path in pointed])
     if not quotes:
-        return outcome(None, [], [], answer=None, quotes=[], read=list(seen), summary="no line that was read answers it")
+        return await outcome(None, [], [], answer=None, quotes=[], read=list(seen), summary="no line that was read answers it")
     rows = [{key: quote[key] for key in ("url", "line", "text")} for quote in quotes]
     said = await judge(question + CONCLUDE + "\n```json\n" + json.dumps(rows, indent=1) + "\n```", (), FOUND)
-    return outcome(None, [], [], answer=said["answer"], quotes=rows, read=list(seen), summary=f"{len(rows)} quoted lines from {len(seen)} addresses: read r.answer")
+    return await outcome(None, [], [], answer=said["answer"], quotes=rows, read=list(seen), summary=f"{len(rows)} quoted lines from {len(seen)} addresses: read r.answer")
 
 
 QUESTION = re.compile(r"^\s*(why|where|whether|how|what|which|who|when|does|do|is|are|can|could|should)\b|\?\s*$", re.I)
@@ -357,11 +384,9 @@ async def changed(tree: rlm.Tree) -> list[str]:
 async def review(tree: rlm.Tree) -> list[dict]:
     """Readers over what ``tree`` changed, one lens each; a finding stands only on a quote found on its line."""
     area = Slice.of(addresses(tree, await changed(tree)))
-    found = []
-    for lens, brief in BRIEFS.items():
-        for quote in await locate(brief + LENS_ASKED, [list(shard) for shard in await area.shards()]):
-            found.append({"lens": lens, **{key: quote[key] for key in ("url", "line", "text")}})
-    return found
+    shards = [list(shard) for shard in await area.shards()]
+    read = await asyncio.gather(*(locate(brief + LENS_ASKED, shards) for brief in BRIEFS.values()))
+    return [{"lens": lens, **{key: quote[key] for key in ("url", "line", "text")}} for lens, quotes in zip(BRIEFS, read) for quote in quotes]
 
 
 async def _proven(tree: rlm.Tree, edits: list[dict], left: list[dict]) -> list[dict]:
@@ -387,7 +412,7 @@ async def sweep(task: str, old_form: str) -> Any:
     """
     sites = Slice.of((await rlm.tree().absent([old_form])).get("rows")).by_file()
     if not sites:
-        return outcome(None, [], [], asked=f"no tracked line holds `{old_form}` as a whole word, so there is nothing to sweep")
+        return await outcome(None, [], [], asked=f"no tracked line holds `{old_form}` as a whole word, so there is nothing to sweep")
     fork = await rlm.tree().fork()
 
     def at(site: Slice, example: str = "") -> dict:
@@ -397,12 +422,12 @@ async def sweep(task: str, old_form: str) -> Any:
 
     first = at(sites[0])
     if why := await edit(first, fork):
-        return outcome(fork, [], [{"brief": first["brief"], "why": why}], asked="the first site did not land, so no other was tried: read why, sharpen the task, call again")
+        return await outcome(fork, [], [{"brief": first["brief"], "why": why}], asked="the first site did not land, so no other was tried: read why, sharpen the task, call again")
     shown = (await fork.diff(path=_path(sites[0]))).patch
     left = await write([at(site, f"\n\nThe same change, already made in another file:\n```diff\n{shown}\n```") for site in sites[1:]], fork)
     still = await fork.absent([old_form])
     claims = [{"claim": f"no tracked line holds `{old_form}`", "proof": "t.absent"}] if still.state == "green" else []
-    return outcome(fork, claims, [*left, *(still.get("rows") or []), *await unblock(fork)])
+    return await outcome(fork, claims, [*left, *(still.get("rows") or []), *await unblock(fork)])
 
 
 async def remove(task: str, names: list[str]) -> Any:
@@ -417,13 +442,13 @@ async def remove(task: str, names: list[str]) -> Any:
     """
     uses = (await rlm.tree().absent(names)).get("rows") or []
     if not uses:
-        return outcome(None, [], [], asked=f"no tracked line names {', '.join(names)}, so there is nothing to remove")
+        return await outcome(None, [], [], asked=f"no tracked line names {', '.join(names)}, so there is nothing to remove")
     fork = await rlm.tree().fork()
     plan = await draft(task, addresses(rlm.tree(), [row["path"] for row in uses]), found=uses, asked=REMOVE_ASKED, tree=fork)
     left = await write(plan["edits"], fork)
     still = await fork.absent(names)
     claims = [{"claim": f"no tracked line names {', '.join(names)}", "proof": "t.absent"}] if still.state == "green" else []
-    return outcome(fork, claims, [*left, *(still.get("rows") or []), *await unblock(fork)])
+    return await outcome(fork, claims, [*left, *(still.get("rows") or []), *await unblock(fork)])
 
 
 async def feature(task: str, area: Any = ()) -> Any:
@@ -438,19 +463,19 @@ async def feature(task: str, area: Any = ()) -> Any:
     """
     area = Slice.of(area) or await gather(task)
     if not area:
-        return outcome(None, [], [], asked=NO_AREA)
+        return await outcome(None, [], [], asked=NO_AREA)
     if not await area.atomic():
         area = Slice.of(await locate(task + WHICH, [list(shard) for shard in await area.shards()]))
         if not area:
-            return outcome(None, [], [], asked="no reader could quote a line this task touches: the area is the wrong place, so pass a better one")
+            return await outcome(None, [], [], asked="no reader could quote a line this task touches: the area is the wrong place, so pass a better one")
     fork = await rlm.tree().fork()
     plan = await draft(task, area, tree=fork)
     if not plan["edits"]:
         await fork.discard()
-        return outcome(None, [], [], asked="the plan holds no edit: the task names nothing to change in what was read")
+        return await outcome(None, [], [], asked="the plan holds no edit: the task names nothing to change in what was read")
     left = await write(plan["edits"], fork)
     claims = await _proven(fork, plan["edits"], left)
-    return outcome(fork, claims, [*left, *await unblock(fork)], findings=await review(fork))
+    return await outcome(fork, claims, [*left, *await unblock(fork)], findings=await review(fork))
 
 
 # What a cell has before its 600 s ceiling, less the time to say so: `rlm.ask`'s own default wait.
@@ -480,10 +505,12 @@ async def do(task: Any, area: Any = (), tree: rlm.Tree | None = None) -> Any:
         try:
             return run.result()
         except rlm.NoRoom as refused:
-            return outcome(None, [], [], asked=f"the host has no room to start this now: {refused}")
+            return await outcome(None, [], [], asked=f"the host has no room to start this now: {refused}")
+        except RuntimeError as failed:
+            return await outcome(None, [], [], asked=f"the recipe stopped before any change, so do this by hand: {str(failed)[:ROW_CHARS]}")
 
     def ended(finished: Any) -> None:
-        said = "it was stopped" if finished.cancelled() else f"it failed: {finished.exception()!r}" if finished.exception() else finished.result().get("summary", "")
+        said = "it was stopped" if finished.cancelled() else f"it failed: {finished.exception()!r}" if finished.exception() else str(finished.result().get("summary", "")).split("\n")[0]
         asyncio.ensure_future(rlm.host_request("program.done", {"name": name, "summary": str(said)}))
 
     run.add_done_callback(ended)
@@ -517,12 +544,12 @@ async def _route(task: Any, area: Any = (), tree: rlm.Tree | None = None) -> Any
     if isinstance(task, (rlm.Tree, list, tuple)):
         tree = task if isinstance(task, rlm.Tree) else tree or rlm.tree()
         tree = await tree.fork() if tree.name == "self" else tree
-        return await answer_review(list(task), tree) if not isinstance(task, rlm.Tree) else outcome(tree, [], await unblock(tree))
+        return await answer_review(list(task), tree) if not isinstance(task, rlm.Tree) else await outcome(tree, [], await unblock(tree))
     if QUESTION.search(task):
         return await investigate(task, area)
     area = Slice.of(area) or await gather(task)
     if not area:
-        return outcome(None, [], [], asked=NO_AREA)
+        return await outcome(None, [], [], asked=NO_AREA)
     kind = await judge(task + KIND_ASKED, area, KIND)
     if kind["kind"] == "sweep" and kind.get("old_form"):
         return await sweep(task, kind["old_form"])

@@ -269,9 +269,9 @@ written. Write it in `ipython` and print only what decides.
 
 For a whole piece of work, do not write the program; call the one that
 exists. `await yi.recipes.do(task)` takes a request, an issue, a reviewer's
-findings or a red check. It picks the recipe, does the work in a copy of
-the tree, and returns what was proven and what is left. You read a dozen
-lines and decide whether to merge. Call a recipe by name when you know
+findings or a red check. `print(r.summary)` shows what was proven, what
+is left, the patch from its copy of the tree and the call that merges it.
+Call a recipe by name when you know
 which fits: `fix`, `feature`, `sweep`, `remove`, `answer_review`,
 `unblock`, `investigate`, `bisect`. One that outlasts its cell says
 `running` and wakes you when it ends: end your turn, do not call it again.

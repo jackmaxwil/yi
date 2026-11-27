@@ -36,6 +36,10 @@ EACH_EDIT = (
     "writer needs, copied from the ones you were given; and `proof`, one shell command that exits 0 "
     "only when that edit is right, run from the repository's root with what is installed there"
 )
+# A planner answers a closed question from text it was handed. Measured on hy4-flash: one such
+# call spent 16,000 tokens reasoning and answered nothing at low, minimal and medium alike, and
+# answered in 4 s with reasoning off. A model that cannot turn it off gets its lowest level.
+PLANNER: dict[str, Any] = {"tools": [], "remember": True, "thinking": "off"}
 ASKED = f"\n\nAnswer with JSON: `edits`, a list. Each edit has {EACH_EDIT}. Keep edits apart: two edits never change one file."
 
 
@@ -63,7 +67,7 @@ def unrunnable(proof: Any) -> str | None:
 
 async def judge(question: str, evidence: Any, answer: dict) -> Any:
     """One tool-less call with a closed answer shape."""
-    return (await rlm.ask(question, list(evidence), tools=[], schema=answer, remember=True))["json"]
+    return (await rlm.ask(question, list(evidence), schema=answer, **PLANNER))["json"]
 
 
 def _proofs(plan: Any) -> list[str]:
@@ -76,13 +80,13 @@ async def draft(task: str, evidence: Any = (), found: Any = None, answer: dict =
     Given ``tree``, each planned proof is tried there first, and a plan whose proof the shell
     cannot run is drafted once more with the shell's own words; ``unrunnable`` says what still is."""
     rows = "" if found is None else "\n\nWhat was found, as data:\n```json\n" + json.dumps(found, indent=1, default=str) + "\n```"
-    plan = (await rlm.ask(task + rows + asked, list(evidence), tools=[], schema=answer, remember=True))["json"]
+    plan = (await rlm.ask(task + rows + asked, list(evidence), schema=answer, **PLANNER))["json"]
     for again in (True, False):
         broken = [{"proof": proof, "could not run here": said} for proof in (_proofs(plan) if tree is not None else ()) if (said := unrunnable(await settled(tree, proof)))]
         if not broken or not again:
             return {**plan, "unrunnable": broken}
         tried = "\n\nThese proofs could not run here, as data; plan with commands that exist:\n```json\n" + json.dumps(broken, indent=1) + "\n```"
-        plan = (await rlm.ask(task + rows + tried + asked, list(evidence), tools=[], schema=answer, remember=True))["json"]
+        plan = (await rlm.ask(task + rows + tried + asked, list(evidence), schema=answer, **PLANNER))["json"]
     return plan
 
 
@@ -118,7 +122,7 @@ async def locate(question: str, shards: Any, elsewhere: list | None = None) -> l
     """Readers, one per shard, each given only its shard. Only quotes found on their line survive.
     ``elsewhere`` collects the paths an answer says it was not shown."""
     shards, found = list(shards), []
-    for shard, answer in zip(shards, await rlm.map(question, over=shards, tools=[], schema=QUOTED, remember=True)):
+    for shard, answer in zip(shards, await rlm.map(question, over=shards, schema=QUOTED, **PLANNER)):
         if "failed" not in answer:
             if elsewhere is not None:
                 elsewhere.extend(path for path in answer["json"].get("elsewhere") or () if isinstance(path, str))
@@ -126,17 +130,26 @@ async def locate(question: str, shards: Any, elsewhere: list | None = None) -> l
     return found
 
 
-async def apart(change: dict, base: rlm.Tree) -> Any:
-    """One worker on one change, in its own copy of ``base``. The handle's ``tree`` holds what it wrote."""
-    copy = await base.fork()
+# A writer never saw the command its edit is read by: one changed an existing test's assertion
+# where the plan's proof named a new test, so the proof found no test and nothing landed.
+JUDGED = {
+    "green": "\n\nJudged by this command, run from the repository's root, which must exit 0 after your edit: `{}`",
+    "red": "\n\nJudged by this command, run from the repository's root: `{}`. Name your test so the command runs it; it must fail today on its own assertion, never on a missing name.",
+}
+
+
+async def apart(change: dict, base: rlm.Tree, want: str = "green") -> Any:
+    """One worker on one change, in its own copy of ``base``, told the command it is judged by.
+    The handle's ``tree`` holds what it wrote."""
+    copy, brief = await base.fork(), change["brief"] + JUDGED[want].format(change["proof"])
     read = [entry if "://" in entry else addresses(base, [entry])[0] for entry in change.get("read", ()) if isinstance(entry, str) and entry]
     try:
         try:
-            handle = await rlm.run(change["brief"], role="worker", tree=copy, partition=read)
+            handle = await rlm.run(brief, role="worker", tree=copy, partition=read)
         except RuntimeError as refused:
             if isinstance(refused, rlm.NoRoom) or "partition" not in str(refused):
                 raise
-            handle = await rlm.run(change["brief"], role="worker", tree=copy, partition=[])
+            handle = await rlm.run(brief, role="worker", tree=copy, partition=[])
     except BaseException:
         await copy.discard()
         raise
@@ -166,7 +179,7 @@ async def _land(change: dict, handle: Any, into: rlm.Tree, want: str) -> str | N
 
 async def edit(change: dict, into: rlm.Tree, want: str = "green") -> str | None:
     """One change by one worker, landed in ``into`` when its proof reads ``want``. Why it did not, or None."""
-    return await _land(change, await apart(change, into), into, want)
+    return await _land(change, await apart(change, into, want), into, want)
 
 
 async def write(edits: list[dict], into: rlm.Tree) -> list[dict]:

@@ -116,7 +116,9 @@ class World:
         raise AssertionError(f"unexpected {kind}")
 
     async def run(self, brief: str, **kwargs) -> object:
+        brief, _, judged = brief.partition("\n\nJudged by ")
         self.briefs.append(brief)
+        self.judged = getattr(self, "judged", []) + [judged]
         if any("://" not in entry for entry in kwargs.get("partition", ())) or kwargs.get("partition") == ["local://missing.rs"]:
             raise RuntimeError(f"partition {kwargs['partition'][0]}: no such file")
         self.read = getattr(self, "read", []) + [kwargs.get("partition")]
@@ -134,6 +136,7 @@ class World:
     async def ask(self, question: str, partition=(), **kwargs) -> dict:
         self.asked.append((question, list(partition)))
         assert kwargs.get("tools") == [], "every planner and judge is tool-less"
+        assert kwargs.get("thinking") == "off", "and asks with reasoning off"
         answer = self.plans.pop(0)
         if isinstance(answer, Exception):
             raise answer
@@ -274,6 +277,38 @@ class Writes(unittest.IsolatedAsyncioTestCase):
         done = await fix("a.txt holds the wrong letter", area=["local://a.txt"])
         self.assertEqual((world.briefs, done.claims), (["write the test"], []))
         self.assertIn("is green, not red", done.left[0]["why"])
+
+    async def test_fix_reads_the_tests_red_by_the_changes_command_when_the_planner_inverted_its_own(self) -> None:
+        world = self.world()
+        self.fixing(world)
+        world.plans = [{"test": change("write the test", "pt; [ $? -ne 0 ]"), "change": change("make the fix", "pt")}]
+        world.checks["pt; [ $? -ne 0 ]"] = lambda files: "red" if files["a.txt"] == "fixed" else "green"
+        done = await fix("a.txt holds the wrong letter", area=["local://a.txt"])
+        self.assertEqual((world.briefs, done.left), (["write the test", "make the fix"], []))
+        self.assertEqual(done.claims, [{"claim": "red, then green", "proof": "pt"}])
+        self.assertTrue(world.judged[0].startswith("this command, run from the repository's root: `pt`. Name your test so the command runs it"))
+        self.assertEqual(world.judged[1], "this command, run from the repository's root, which must exit 0 after your edit: `pt`")
+
+    async def test_a_summary_alone_shows_what_was_proven_the_patch_and_the_call_that_takes_it(self) -> None:
+        world = self.world()
+        self.fixing(world)
+        done = await fix("a.txt holds the wrong letter", area=["local://a.txt"])
+        first, *rest = done.summary.split("\n")
+        self.assertEqual((first, rest[0]), (f"1 proven, 0 left in tree {done.tree.name!r}", "proven: pt"))
+        self.assertIn("Your files are unchanged", rest[1])
+        self.assertIn("`await rlm.tree().merge(r.tree)`", rest[1])
+        self.assertIn("+++ b/a.txt\n+fixed", done.summary)
+        self.assertIn("+++ b/t.txt\n+a test", done.summary)
+        self.fixing(world)
+        with mock.patch.object(tasks, "DIFF_CHARS", 30):
+            cut = await fix("a.txt holds the wrong letter", area=["local://a.txt"])
+        self.assertTrue(cut.summary.endswith(f"[… kept 30 of {len(cut.patch)} characters of the patch: recipe diff 30; `(await r.tree.diff(path=p)).patch` has one file whole]"))
+        self.assertNotIn("+a test", cut.summary)
+        self.assertIn("+a test", cut.patch)
+        self.fixing(world, test_passes_already=True)
+        empty = await fix("a.txt holds the wrong letter", area=["local://a.txt"])
+        self.assertIn("left: its proof `pt` is green, not red", empty.summary)
+        self.assertIn("The copy holds no change: `await r.tree.discard()`", empty.summary)
 
     async def test_fix_with_nothing_to_read_asks_for_it_and_spends_nothing(self) -> None:
         world = self.world()
@@ -544,12 +579,23 @@ class Writes(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(seconds)
             if fails:
                 raise RuntimeError("the gate's lane was lost")
-            return tasks.outcome(None, [{"claim": "c"}], [])
+            return await tasks.outcome(None, [{"claim": "c"}], [])
 
         for name, value in (("_route", route), ("ROOM", 0.02)):
             patch = mock.patch.object(tasks, name, value)
             patch.start()
             self.addCleanup(patch.stop)
+
+    async def test_do_that_fails_in_time_asks_for_hand_work_in_one_row_instead_of_raising(self) -> None:
+        world = self.world()
+
+        async def route(task, area=(), tree=None):
+            raise RuntimeError("schema retry: answer contains no JSON value")
+
+        with mock.patch.object(tasks, "_route", route):
+            done = await do("anything")
+        self.assertEqual(done.summary, "0 proven, 0 left\nasked: the recipe stopped before any change, so do this by hand: schema retry: answer contains no JSON value")
+        self.assertEqual((done.tree, world.ended), (None, []))
 
     async def test_do_with_no_room_on_the_host_asks_instead_of_raising(self) -> None:
         world = self.world()
@@ -566,7 +612,7 @@ class Writes(unittest.IsolatedAsyncioTestCase):
         world = self.world()
         self.slow_route(0)
         done = await do("anything")
-        self.assertEqual((done.summary, world.ended), ("1 proven, 0 left", []))
+        self.assertEqual((done.summary, world.ended), ("1 proven, 0 left\nproven: c", []))
 
     async def test_do_past_its_cell_hands_back_a_name_goes_on_and_reports_its_end(self) -> None:
         world = self.world()
