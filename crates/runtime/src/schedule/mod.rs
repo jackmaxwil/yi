@@ -945,6 +945,21 @@ impl HeartbeatService {
 }
 
 #[cfg(test)]
+pub(crate) fn hooked_checker(
+    dir: &std::path::Path,
+    command: &str,
+) -> std::io::Result<crate::goal::Checker> {
+    let home = dir.join("hook-home");
+    std::fs::create_dir_all(home.join(".claude"))?;
+    let settings = serde_json::json!({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
+        {"type": "command", "command": command}
+    ]}]}});
+    std::fs::write(home.join(".claude/settings.json"), settings.to_string())?;
+    let hooks = crate::claude_hooks::Hooks::load_from(dir, Some(&home), &dir.join("managed"));
+    Ok(crate::goal::Checker::from_hooks(Some(hooks)))
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::scratch::Scratch;

@@ -742,20 +742,11 @@ mod tests {
             &deny,
             "#!/bin/sh\nprintf '%s' '{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"no probes here\"}}'\n",
         )?;
-        let settings = json!({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
-            {"type": "command", "command": format!("sh '{}'", deny.display())}
-        ]}]}});
-        let home = dir.join("hook-home");
-        std::fs::create_dir_all(home.join(".claude"))?;
-        std::fs::write(
-            home.join(".claude/settings.json"),
-            serde_json::to_vec(&settings)?,
-        )?;
-        let hooks = crate::claude_hooks::Hooks::load_from(&dir, Some(&home), &dir.join("managed"));
+        let checker = crate::schedule::hooked_checker(&dir, &format!("sh '{}'", deny.display()))?;
         let store = Arc::new(JobStore::open(dir.join("scheduled-jobs.json")));
         let service = Arc::new(
             HeartbeatService::new(Arc::clone(&store), dir.to_string_lossy().into_owned())
-                .with_checker(crate::goal::Checker::from_hooks(Some(hooks))),
+                .with_checker(checker),
         );
         service.bind_session("sess-hooked".to_owned());
         let mut registry = crate::kernel::HostRegistry::default();

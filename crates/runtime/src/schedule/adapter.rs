@@ -537,15 +537,11 @@ mod tests {
     #[test]
     fn an_exec_check_runs_each_shell_hook_once() -> Result<(), Box<dyn Error>> {
         let scratch = crate::scratch::Scratch::new("exec-hook-once")?;
-        let home = scratch.join("home");
         let marker = scratch.join("calls");
-        std::fs::create_dir_all(home.join(".claude"))?;
-        let hook = format!("printf x >> {}", marker.display());
-        let settings = serde_json::json!({"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":hook}]}]}});
-        std::fs::write(home.join(".claude/settings.json"), settings.to_string())?;
-        let hooks =
-            crate::claude_hooks::Hooks::load_from(&scratch, Some(&home), &scratch.join("managed"));
-        let checker = crate::goal::Checker::from_hooks(Some(hooks));
+        let checker = crate::schedule::hooked_checker(
+            &scratch,
+            &format!("printf x >> {}", marker.display()),
+        )?;
         assert_eq!(exec("true", &scratch, &checker)["ok"], true);
         assert_eq!(std::fs::read_to_string(&marker)?, "x");
         Ok(())
