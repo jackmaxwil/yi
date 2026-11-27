@@ -1991,8 +1991,28 @@ fn committed_updates_include_ordered_model_and_tool_entries() -> TestResult {
     let notice = update["ancestors_notice"]
         .as_str()
         .ok_or("no committed ancestors cap notice")?;
+    let saved = session_files(&dir.join("sessions"))?
+        .first()
+        .map(std::fs::read_to_string)
+        .transpose()?
+        .ok_or("no session file")?;
+    let main: Vec<serde_json::Value> = saved
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|entry| entry["kind"] == "entry" && entry["lane"] == "main")
+        .collect();
+    let call = main
+        .iter()
+        .position(|entry| entry["message"]["content"][0]["id"] == "wait")
+        .ok_or("no saved tool call")?;
+    let answer = main
+        .iter()
+        .position(|entry| entry["message"]["content"][0]["text"] == "finished")
+        .ok_or("no saved answer")?;
+    let total = answer.saturating_sub(call).saturating_sub(1);
+    assert!(total > 512, "the branch outgrew the entry budget: {total}");
     assert!(
-        notice.starts_with("[…] kept 512 of 515 committed ancestors"),
+        notice.starts_with(&format!("[…] kept 512 of {total} committed ancestors")),
         "{notice}"
     );
     assert!(notice.contains("512 entries"), "{notice}");

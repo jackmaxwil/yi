@@ -16,6 +16,7 @@ complete -c yi -n __fish_use_subcommand -a debug -d 'info, paths, config, profil
 complete -c yi -n __fish_use_subcommand -a why -d 'trace a line or a todo back to its goal'
 complete -c yi -n __fish_use_subcommand -a plan -d 'plan ops as the owner'
 complete -c yi -n __fish_use_subcommand -a todo -d 'print the newest todo list'
+complete -c yi -n __fish_use_subcommand -a watch -d 'list, inspect, probe, or cancel durable watchers'
 complete -c yi -n __fish_use_subcommand -a memory -d 'list, search, import or forget memories'
 complete -c yi -n __fish_use_subcommand -a sessions -d 'list, show, or remove stored sessions'
 complete -c yi -n __fish_use_subcommand -a stats -d 'tools and tokens of a session, or a rollup'

@@ -155,10 +155,8 @@ fn a_launch_paints_the_theme_config_names_for_its_ground() -> TestResult {
         themes.join("theirs.json"),
         r##"{"colors":{"accent":"#040506"}}"##,
     )?;
-    let config = yi_types::config::ThemeConfig {
-        dark: Some("mine".to_owned()),
-        light: Some("theirs".to_owned()),
-    };
+    let config: yi_types::config::ThemeConfig =
+        serde_json::from_value(serde_json::json!({"dark": "mine", "light": "theirs"}))?;
     let mut painted = Vec::new();
     for ground in ["15;0", "0;15"] {
         // Invariant: nextest runs one test per process and the fallback lane one thread.
