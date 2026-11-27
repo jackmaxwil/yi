@@ -62,7 +62,7 @@ REVIEW_THINKING = "xhigh"
 # The fixer may not touch what judges it: the gates, the workflows and the baselines.
 # Incident: round 3 on #765 found the hooks outside the wall, and the commit hook is the
 # fixer's accept, so a fixer could weaken its own judge before the host committed.
-WALL = (".forgejo/", "scripts/guardrails/", "scripts/hooks/", "justfile", ".github/", "skills/yi/pr-review/")
+WALL = (".forgejo/", "scripts/guardrails/", "scripts/hooks/", "justfile", "scripts/lane_needs.sh", ".github/", "skills/yi/pr-review/")
 # Rows every PR adds and baselines every PR moves are unique text, not a sign of a twin.
 # Incident: #2297's imported Cargo.lock shared 12 package windows with #2239's, and that twin held a 13-PR stack.
 DUP_SKIP = re.compile(r"^(docs/CHANGELOG\.md|docs/ARCHITECTURE\.md|docs/solutions/|scripts/guardrails/baselines/"

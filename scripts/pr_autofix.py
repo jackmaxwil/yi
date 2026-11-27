@@ -273,12 +273,22 @@ def held_rows(notes, sha, stop, round_=""):
     return [row for row in head_rows(notes, sha, "handoff") if row.get("stop") == stop and row.get("round", "") == str(round_)]
 
 
+def held(rows, now):
+    """Whether these stops of one head still hold it: inside the newest one's window, or past their retries for good."""
+    newest = max(rows, key=lambda row: pr_review.when(row.get("at")), default=None)
+    return bool(newest) and (len(rows) > RETRIES or pr_review.when(newest.get("at")) + RETRY_AFTER > now)
+
+
 def handed_off(notes, sha, stop, now, round_=""):
     """Whether this head waits on its hand-off of this kind of fix: until a new head, a new round, or
     the window its comment named, twice per head. A streak is a limit, and a limit only delays."""
-    rows = held_rows(notes, sha, stop, round_)
-    newest = max(rows, key=lambda row: pr_review.when(row.get("at")), default=None)
-    return bool(newest) and (len(rows) > RETRIES or pr_review.when(newest.get("at")) + RETRY_AFTER > now)
+    return held(held_rows(notes, sha, stop, round_), now)
+
+
+def failed_on(notes, sha, now):
+    """Whether this head waits on its own failed fixes, read from the ledger: a label anyone can lift is not the stop.
+    Incident: a loop lifted `autofix:failed` from #2396 every half hour, and each lift bought the same failed fix, $23 in a day."""
+    return held(head_rows(notes, sha, "failed"), now)
 
 
 def restart_from(notes):
@@ -639,6 +649,44 @@ def failures(output):
     return text if len(blocks) <= 60 else text + f"\n[… {len(blocks) - 60} more lines cut at 60; the job log holds them]"
 
 
+# Main's copy of what each lane needs of the machine; a head's own copy is the PR's to edit.
+NEEDS = ROOT / "scripts/lane_needs.sh"
+BOX = "the fixer's runner cannot be readied for the {} lane(s), so no head's fix of them can be judged:\n"
+WORKER = ("the fixer's worker cannot run the {} lane(s) over this head, which no model can change: it may install nothing, "
+          "so a toolchain pin or a package main does not have is a person's:\n")
+BOX_TITLE = "The fixer's runner cannot run a gate lane"
+# What main's needs script said of this runner, once per pass and lane set: a broken mirror is asked once, not per PR.
+LACKS = {}
+
+
+class Unready(RuntimeError):
+    """The runner itself cannot run a lane: its fault and no pull request's, so no head is ledgered for it."""
+
+
+def unready(tree, lanes):
+    """What this box lacks to run `lanes` over `tree`, by main's lane_needs.sh: "" when it can run them all.
+    Incident: #2396's worker had no desktop toolchain, and thirteen attempts each paid a model to fix that."""
+    lacks = []
+    for lane in lanes:
+        try:
+            ran = subprocess.run(("bash", str(NEEDS), lane), cwd=tree, capture_output=True, text=True, env=scrubbed(), timeout=SETUP_SECS)
+            said = "" if not ran.returncode else (ran.stdout + ran.stderr).strip()[-600:] or f"exit {ran.returncode}"
+        except (OSError, subprocess.TimeoutExpired) as err:
+            said = str(err)[-600:]
+        if said:
+            lacks.append(f"`scripts/lane_needs.sh {lane}` failed:\n{said}")
+    return "\n\n".join(lacks)
+
+
+def ready(lanes):
+    """Ready this runner for `lanes` from main's tree, as the side that may install; raises Unready when it cannot."""
+    key = tuple(lanes)
+    if key not in LACKS:
+        LACKS[key] = unready(ROOT, lanes)
+    if LACKS[key]:
+        raise Unready(BOX.format(", ".join(lanes)) + LACKS[key])
+
+
 def hopeless(refused):
     """Refusals a model turn cannot change: a subject in the branch's history, which the fixer never
     rewrites. Incident: #1702 climbed tiers on a commit named `seed`."""
@@ -985,6 +1033,9 @@ def gate_in(clone, pr, lanes, answer, tried=0):
     """Make the red lanes pass in the clone, the deterministic repairs first; a model only for what
     they leave. Returns (summary, model, touched, merged), `merged` when the base's own merge is what
     clears them: that merge is made here, on the clone this gate already built."""
+    lacking = unready(clone, lanes)
+    if lacking:
+        raise Handoff(WORKER.format(", ".join(lanes)) + lacking)
     reprice(clone, f"origin/{pr['base']['ref']}")
     measured(clone)
     refused, shared, own = lane_failures(clone, lanes, pr["base"]["ref"])
@@ -1263,6 +1314,9 @@ def fix(pr, ask=None, root=ROOT, kind="conflict", rnd=None, tried=0, meter=None,
     sha, ref = pr["head"]["sha"], pr["head"]["ref"]
     meter = meter or bot_meter.Meter()
     job = {"kind": kind, "rnd": rnd, "tried": tried, "stopped": stopped, "lanes": list(lanes), "split": split, "rooms": rooms}
+    # Invariant: only this side may install what a lane needs, so it readies the box before the worker, which cannot.
+    if kind == "gate" and not ask:
+        ready(lanes)
     with workspace(root, sha) as work:
         try:
             fields = attempt_fix(work, pr, ask, meter, **job) if ask else in_worker(work, "fix", {"pr": pr, **job})
@@ -1426,7 +1480,8 @@ def render(n, fields, verdict, reason="", status="", meter=None):
         lines += ["**Autofix missed**; the next pass tries again a tier up while one is left, and a miss on the top tier stops it.",
                   "", "```", reason.strip(), "```"]
     else:
-        lines += ["**Autofix failed**; " + (fields.get("retry") or "`autofix:failed` stops it until the label is removed."),
+        lines += ["**Autofix failed**; " + (fields.get("retry") or "`autofix:failed` stops it until the label is removed.")
+                  + " Lifting the label does not retry this head; `just pr autofix N` does.",
                   "", "```", reason.strip(), "```"]
     if fields.get("touched"):
         lines += ["", "Files the fixer wrote: " + ", ".join(f"`{p}`" for p in fields["touched"])]
@@ -1834,6 +1889,10 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0):
         if sh(ROOT, "git", "merge-base", "--is-ancestor", f"origin/{pr['base']['ref']}", sha, check=False).returncode:
             kind = "conflict"
     # The `autofix` label asks for a try now, and a hand-off below takes it off so it asks once.
+    # Invariant: only a person's ask passes a failed head's hold. The queue labels `autofix` itself, on queued PRs alone.
+    person = asked or "autofix" in labels and "queue" not in labels
+    if not person and failed_on(notes, sha, time.time()):
+        return "waiting"
     if not now_asked and handed_off(notes, sha, kind, time.time(), rnd["n"] if rnd and kind == "findings" else ""):
         return "waiting"
     # Invariant: a PR that edits the bots deploys them the moment it lands, so no bot answers it (the owner, 2026-11-24).
@@ -1873,6 +1932,12 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0):
         post(render(number, {"from": sha[:12], "price": f"{err.price:.2f}"}, "capped", cap_reason(spent, reopens, err.price),
                     bot_meter.status_line(meter, *bot_meter.totals(repo, notes, meter), "autofix"), meter))
         return "capped"
+    except Unready as err:
+        print(f"#{number}: {err}"[:700])
+        if red_issue(repo, None, BOX_TITLE, pr_queue.FORGE_SECS) is None:
+            alarm(repo, ids, BOX_TITLE, f"{err}\n\nFirst met on #{number}. Gate fixes of those lanes wait, with no comment, label or model call, "
+                  "until main's `scripts/lane_needs.sh` passes on the runner. Close this once it does; the fixer opens it again if it does not.")
+        return "waiting"
     except (Flaky, BaseRed) as err:
         # One rerun per head: a lane that fails again on the same head is a person's to read. A base that keeps
         # going red and green around one head stops being the base's to explain.
@@ -1927,7 +1992,7 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0):
     if verdict == "handoff" and "queue" in labels:
         set_label(repo, number, ids, "queue", False)
         reason = f"{reason} It left the merge queue; add the `queue` label again once that is answered."
-    if verdict in ("handoff", "base-red") and "autofix" in labels:
+    if verdict in ("handoff", "base-red", "failed") and "autofix" in labels:
         set_label(repo, number, ids, "autofix", False)
     what = f"autofix ({fields.get('kind') or KINDS[said]})"
     status = bot_meter.status_line(meter, *bot_meter.totals(repo, notes, meter), what)
@@ -2094,6 +2159,13 @@ def gate_selfcheck():
     errs, tmp, saved = [], pathlib.Path(tempfile.mkdtemp(prefix="yi-autofix-gate-")), TEST_LANE
     bare = tmp.parent / (tmp.name + "-remote.git")
     git = lambda *a: sh(tmp, "git", "-c", "user.name=t", "-c", "user.email=t@t", *a)
+    # A stand-in rustc answers as the rustup proxy does where installs are off, so no case needs a toolchain or a network.
+    bins, path = tmp.parent / (tmp.name + "-bin"), os.environ.get("PATH", "")
+    bins.mkdir()
+    (bins / "rustc").write_text("#!/bin/sh\nif grep -qs 1.0.0 rust-toolchain.toml; then echo \"error: toolchain '1.0.0' is not installed\" >&2; exit 1; fi\n"
+                                "echo 'rustc stand-in'\n")
+    (bins / "rustc").chmod(0o755)
+    os.environ["PATH"] = f"{bins}{os.pathsep}{path}"
     try:
         git("init", "-q", "-b", "main")
         (tmp / "justfile").write_text("lane name:\n    sh lane.sh {{name}}\n")
@@ -2271,12 +2343,42 @@ def gate_selfcheck():
         text = "FAIL comments (1)\n  z"
         if hopeless(text):
             errs.append(f"a refusal a model can change was handed to a person: {text!r}")
+        # A lane this box cannot run is a person's before any model: a head pinning a toolchain the worker may not install.
+        git("checkout", "-q", "-f", "-b", "pinned", "origin/topic"); (tmp / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.0.0"\n')
+        git("add", "-A"); git("commit", "-qm", "pinned"); git("push", "-q", "origin", "pinned"); git("fetch", "-q", "origin")
+        asked.clear()
+        boxed = run("pinned", "ok\n")
+        git("checkout", "-q", "-f", "main")
+        if unready(tmp, ["test"]):
+            errs.append(f"a tree whose toolchain is installed read as lacking it: {unready(tmp, ['test'])[:200]}")
+        if asked or not (isinstance(boxed, Handoff) and "cannot run the test lane(s) over this head" in str(boxed) and "1.0.0" in str(boxed)):
+            errs.append(f"a head whose toolchain the worker lacks asked {len(asked)} model turn(s) and read {boxed!r}")
+        if "no lane named 'bench'" not in unready(tmp, ["test", "bench"]):
+            errs.append(f"a lane nobody said the needs of read as runnable: {unready(tmp, ['bench'])!r}")
+        # The trusted side readies the box before the worker, which may install nothing.
+        real_needs, real_worker, reached = NEEDS, in_worker, []
+        (tmp / "broken.sh").write_text("echo 'E: Unable to locate package libxkbcommon-dev'; exit 100\n")
+        globals().update(NEEDS=tmp / "broken.sh", in_worker=lambda *a: reached.append(a) or {})
+        LACKS.clear()
+        try:
+            fix({"number": 7, "title": "t", "head": {"sha": head, "ref": "ruled"}, "base": {"ref": "main"}}, root=tmp, kind="gate", lanes=["desktop"])
+            errs.append("a gate fix on a runner that cannot be readied went to the worker")
+        except Unready as err:
+            if reached or "Unable to locate package" not in str(err):
+                errs.append(f"a runner that cannot be readied reached the worker {len(reached)} time(s) and read {err}")
+        except Handoff as err:
+            errs.append(f"a runner that cannot be readied was ledgered against the head as a hand-off: {err}")
+        finally:
+            globals().update(NEEDS=real_needs, in_worker=real_worker)
+            LACKS.clear()
         with without_env("TMPDIR"):
             os.environ["TMPDIR"] = str(tmp / ".." / "autofix-tmp")
             if ".." in pathlib.Path(scrubbed()["TMPDIR"]).parts:
                 errs.append(f"a dotted TMPDIR reached the PR's code as {scrubbed()['TMPDIR']}")
     finally:
         TEST_LANE = saved
+        os.environ["PATH"] = path
+        shutil.rmtree(bins, ignore_errors=True)
         shutil.rmtree(tmp, ignore_errors=True)
         shutil.rmtree(bare, ignore_errors=True)
     return errs
@@ -2550,6 +2652,33 @@ def waits_selfcheck():
                 errs.append(f"{len(rows)} deferral(s) read {said} with labels {labelled}, not {want}: {posted[-1][:160]!r}")
         if f"deferred {DEFERS} times on this head: yi ask exited 1" not in posted[-1]:
             errs.append(f"a stopped deferral does not quote its count and last evidence: {posted[-1][-200:]!r}")
+        # A failed fix holds its head from the ledger, whoever lifts the label: its window, then for good past its retries.
+        module.fix = raising(RuntimeError("the lanes still fail"))
+        for rows, want, why in (([meta(now - 60, "failed")], "waiting", "inside its window with the label lifted"),
+                                ([meta(now - RETRY_AFTER - 60, "failed")], "failed", "past its window"),
+                                ([meta(now - 60, "failed", "b" * 12)], "failed", "on a new head"),
+                                ([meta(now - RETRY_AFTER - 60, "failed")] * (RETRIES + 1), "waiting", "past its retries, however old")):
+            notes[:], calls[:] = rows, []
+            if attempt("o/r", pr, AREA) != want or bool(calls) != (want == "failed"):
+                errs.append(f"a failed fix {why} did not read {want}: {len(calls)} fix(es) ran")
+        # A person's `autofix` label asks past the hold, once: a failure takes it off, or the next lift pays again.
+        notes[:], calls[:], labelled[:] = [meta(now - 60, "failed")], [], []
+        if attempt("o/r", dict(pr, labels=[{"name": "autofix"}]), AREA) != "failed" or not calls or ("autofix", False) not in labelled:
+            errs.append(f"the `autofix` label on a held failure ran {len(calls)} fix(es) and left labels {labelled}")
+        if "`just pr autofix N` does" not in posted[-1]:
+            errs.append(f"a failure does not say what asks for a try once the label no longer does: {posted[-1][:200]!r}")
+        # The queue labels `autofix` on a queued PR it cannot merge: that is a bot's ask, and a failed head stays held.
+        calls[:] = []
+        if attempt("o/r", dict(pr, labels=[{"name": "autofix"}, {"name": "queue"}]), AREA) != "waiting" or calls:
+            errs.append(f"the queue's own `autofix` label bought a held failure {len(calls)} more fix(es)")
+        # A runner that cannot be readied is nobody's head: one alarm, no comment, no label, no ledger row.
+        module.fix = raising(Unready("the fixer's runner cannot be readied for the desktop lane(s)"))
+        notes[:], labelled[:], forge["issues"][:], count = [], [], [], len(posted)
+        said = [attempt("o/r", dict(pr, labels=[{"name": "queue"}]), AREA) for _ in range(2)]
+        if said != ["waiting"] * 2 or len(posted) != count or [i["title"] for i in forge["issues"]] != [BOX_TITLE] or any(
+                name != "autofix:working" for name, _ in labelled):
+            errs.append(f"an unready runner read {said}, posted {len(posted) - count} comment(s), opened "
+                        f"{len(forge['issues'])} alarm(s) and moved labels {labelled}")
     finally:
         for (mod, name), value in zip(stub, saved):
             setattr(mod, name, value)

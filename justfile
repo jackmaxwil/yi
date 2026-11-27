@@ -183,17 +183,18 @@ desktop:
     #!/usr/bin/env bash
     set -euo pipefail
     base=$(git merge-base HEAD origin/main)
-    if git diff --quiet "$base" -- desktop crates/types crates/browser justfile .forgejo/workflows/pr.yml; then
+    if git diff --quiet "$base" -- desktop crates/types crates/browser justfile scripts/lane_needs.sh .forgejo/workflows/pr.yml; then
       echo "desktop: nothing the app builds from changed since ${base:0:10}"
       exit 0
     fi
-    # Incident: without xkbcommon the app's test binaries do not link, and with no system font to
-    # find, the code view's tests measure nothing: ten failed in a bare Ubuntu 22.04.
-    need="libxkbcommon-dev fontconfig fonts-dejavu-core"
-    if command -v dpkg >/dev/null && ! dpkg -s $need >/dev/null 2>&1; then
-      apt-get update -qq && apt-get install -y -qq --no-install-recommends $need
-    fi
-    cd desktop && rustup show active-toolchain && just gate
+    just needs desktop
+    cd desktop && just gate
+
+# What a lane needs of the machine before it can judge code: its packages and the toolchain its
+# directory pins. The gate runs it as root; the fixer runs main's as root, then over a head as its
+# unprivileged worker, where a failure is the runner's and no model's to fix (scripts/lane_needs.sh).
+needs name:
+    scripts/lane_needs.sh {{name}}
 
 # Tier 3, every version tag: check the tag against the version of record, then the artifact.
 prerelease version:
