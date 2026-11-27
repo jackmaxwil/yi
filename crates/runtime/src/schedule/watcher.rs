@@ -48,13 +48,7 @@ pub fn parse_duration_ms(raw: &str) -> Result<u64, String> {
             .map_err(|_| format!("invalid duration {raw:?}"));
     }
     let invalid = || format!("invalid duration {raw:?}; use e.g. 60s, 1.5m, 2h");
-    let split = text
-        .find(|ch: char| !ch.is_ascii_digit() && ch != '.')
-        .filter(|&at| at > 0)
-        .ok_or_else(invalid)?;
-    let (amount, unit) = text.split_at_checked(split).ok_or_else(invalid)?;
-    let amount: f64 = amount.parse().map_err(|_| invalid())?;
-    let unit = unit.trim();
+    let (amount, unit) = super::cron::split_amount_unit(text).ok_or_else(invalid)?;
     let unit_secs: u32 = if super::cron::is_unit(unit, &super::cron::SECOND_UNITS) {
         1
     } else if super::cron::is_unit(unit, &super::cron::MINUTE_UNITS) {
@@ -66,10 +60,7 @@ pub fn parse_duration_ms(raw: &str) -> Result<u64, String> {
             "unknown duration unit in {raw:?}; use s, m, h, or ms"
         ));
     };
-    std::time::Duration::try_from_secs_f64(amount * f64::from(unit_secs))
-        .ok()
-        .and_then(|duration| u64::try_from(duration.as_millis()).ok())
-        .ok_or_else(|| format!("duration {raw:?} overflows"))
+    super::cron::scaled_ms(amount, unit_secs).ok_or_else(|| format!("duration {raw:?} overflows"))
 }
 
 pub fn format_duration_ms(ms: u64) -> String {

@@ -69,15 +69,13 @@ pub fn scheme(uri: &str) -> Option<&str> {
 pub fn every(uri: &str) -> Option<u64> {
     let (_, text) = uri.rsplit_once("?every=")?;
     let (amount, unit) = super::split_amount_unit(text)?;
-    let unit_ms = match unit {
-        "s" => super::ONE_SECOND_MS,
-        "m" => super::ONE_MINUTE_MS,
-        "h" => super::ONE_MINUTE_MS.saturating_mul(60),
+    let unit_secs = match unit {
+        "s" => 1,
+        "m" => 60,
+        "h" => 3_600,
         _ => return None,
     };
-    amount
-        .checked_mul(unit_ms)
-        .filter(|ms| *ms >= super::ONE_SECOND_MS)
+    super::scaled_ms(amount, unit_secs).filter(|ms| *ms >= super::ONE_SECOND_MS)
 }
 
 fn command_of(uri: &str, scheme: &str) -> String {
@@ -518,7 +516,16 @@ fn landed(channel: &Channel, appended: &Appended) {
 mod tests {
     use std::error::Error;
 
-    use super::exec;
+    use super::{every, exec};
+
+    #[test]
+    fn a_channel_cadence_takes_the_decimal_amounts_a_watcher_takes() {
+        assert_eq!(every("exec://./ci.sh?every=1.5m"), Some(90_000));
+        assert_eq!(
+            every("exec://./ci.sh?every=1.5m"),
+            crate::schedule::watcher::parse_duration_ms("1.5m").ok()
+        );
+    }
 
     #[test]
     fn an_exec_check_runs_each_shell_hook_once() -> Result<(), Box<dyn Error>> {

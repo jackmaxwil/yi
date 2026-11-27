@@ -18,7 +18,7 @@ pub use shared::{release_unloaded, schedules_root};
 pub use zone::Zone;
 
 use cron::{
-    HOUR_UNITS, MINUTE_UNITS, SECOND_UNITS, civil_of, is_unit, parse_cron_expression,
+    HOUR_UNITS, MINUTE_UNITS, SECOND_UNITS, civil_of, is_unit, parse_cron_expression, scaled_ms,
     split_amount_unit,
 };
 use yi_kernel::client::civil_from_days;
