@@ -208,9 +208,13 @@ pub(crate) fn slash_off_thread(
     let runtime = tokio::runtime::Handle::current();
     std::thread::spawn(move || {
         let (command, args) = yi_runtime::slash::split(&line);
-        let text = runtime
-            .block_on(yi_runtime::slash::run_async(&session, command, args))
-            .unwrap_or_else(|| format!("unknown command: /{command}"));
+        let text = if command == "compact" {
+            Some(runtime.block_on(yi_runtime::slash::compact(&session, args)))
+        } else {
+            let _entered = runtime.enter();
+            yi_runtime::slash::run(&session, command, args)
+        }
+        .unwrap_or_else(|| format!("unknown command: /{command}"));
         let _ = reply_tx.send(crate::app::UiEvent::Reply(Reply::Notice(text)));
     });
 }

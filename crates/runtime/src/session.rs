@@ -199,19 +199,7 @@ struct CompactionRun(RunParts);
 
 impl Drop for CompactionRun {
     fn drop(&mut self) {
-        if let Ok(mut status) = self.0.shared.status.lock() {
-            *status = Status::Idle;
-        }
-        run::kick(&self.0);
-        if self
-            .0
-            .shared
-            .status
-            .lock()
-            .is_ok_and(|status| *status == Status::Idle)
-        {
-            self.0.shared.idle.notify_waiters();
-        }
+        run::end_compaction(&self.0);
     }
 }
 

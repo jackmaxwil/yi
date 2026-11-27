@@ -87,13 +87,6 @@ pub fn run(session: &AgentSession, command: &str, args: &str) -> Option<String> 
     })
 }
 
-pub async fn run_async(session: &AgentSession, command: &str, args: &str) -> Option<String> {
-    if command == "compact" {
-        return Some(compact(session, args).await);
-    }
-    run(session, command, args)
-}
-
 /// Invariant: the verb writes nothing itself; the turn it starts follows the learn skill, which
 /// writes memory and the refine queue only, never a prompt, rule or skill.
 pub const LEARN: &str = "/learn: read(\"yi://skills/learn\") and follow it over this session: save what should outlive it as memory, and queue at most three refine variants, each quoting the line of this session that backs it.";
