@@ -1,4 +1,5 @@
 ---
+version: 0.1145.0
 issue: Closes #2403
 growth: +1471 built on existing JobStore/Scheduler/TodoStore/DeliveryHub primitives instead of a parallel daemon; weighed reusing exec:// channel adapters directly, but multi-condition triggers (success/fail/fail_probe/stall), transient SSH-255 retry classification, live progress mirroring, CLI/slash controls, and Python host verbs needed dedicated watcher state
 cut: none crates/runtime/src/schedule/clock.rs
