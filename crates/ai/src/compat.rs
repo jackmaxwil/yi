@@ -96,7 +96,7 @@ pub fn anthropic_thinking(model: &Model, effort: Effort) -> Thinking {
         Effort::Off => Thinking::Off,
         effort if claude_generation(&model.id).is_none_or(|generation| generation >= (4, 6)) => {
             Thinking::Adaptive {
-                effort: Some(effort.to_string()),
+                effort: Some(effort.max(Effort::Low).to_string()),
             }
         }
         Effort::Minimal | Effort::Low => Thinking::Budget { tokens: 1024 },
