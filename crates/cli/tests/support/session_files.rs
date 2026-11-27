@@ -44,12 +44,17 @@ pub fn session_text(sessions: &Path) -> std::io::Result<String> {
 }
 
 #[allow(dead_code)]
-pub fn first_session_text(sessions: &Path) -> Result<String, Box<dyn Error>> {
+pub fn first_session_file(sessions: &Path) -> Result<PathBuf, Box<dyn Error>> {
     let first = session_files(sessions)?
         .into_iter()
         .next()
         .ok_or("no session file")?;
-    Ok(std::fs::read_to_string(first)?)
+    Ok(first)
+}
+
+#[allow(dead_code)]
+pub fn first_session_text(sessions: &Path) -> Result<String, Box<dyn Error>> {
+    Ok(std::fs::read_to_string(first_session_file(sessions)?)?)
 }
 
 pub fn frame_entries(dir: &Path) -> std::io::Result<Vec<std::fs::DirEntry>> {
