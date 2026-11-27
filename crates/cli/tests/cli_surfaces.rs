@@ -13,7 +13,7 @@ use crate::repo::{git, init_repo};
 use crate::yi_bin::{yi_command, yi_command_homeless};
 
 use crate::prompt_slots_support::prompt_slots;
-use crate::session_files::{recursive_files, session_files, session_text};
+use crate::session_files::{first_session_file, recursive_files, session_files, session_text};
 use crate::workspace::Workspace;
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -761,10 +761,7 @@ fn undo_without_a_turn_end_restores_unscoped_and_says_so() -> TestResult {
     std::fs::write(project.join("b.txt"), "hand\n")?;
 
     let sessions = workspace.0.join("home/sessions");
-    let file = session_files(&sessions)?
-        .into_iter()
-        .next()
-        .ok_or("no session file")?;
+    let file = first_session_file(&sessions)?;
     let log = std::fs::read_to_string(&file)?;
     let (kept, last) = log.trim_end().rsplit_once('\n').ok_or("one-line session")?;
     assert!(last.contains(r#""at":"turnEnd""#), "{last}");

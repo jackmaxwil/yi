@@ -136,6 +136,7 @@ mod tree_verbs;
 mod undo_to;
 mod wall_e2e;
 mod warm_checks;
+mod watcher_e2e;
 mod web_search;
 mod worker_prompt;
 mod write_scope;

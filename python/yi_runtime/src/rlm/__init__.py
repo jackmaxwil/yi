@@ -959,6 +959,83 @@ async def unsubscribe(job: str) -> dict[str, Any]:
     return await host_request("rlm_heartbeat.delete", {"id": job})
 
 
+
+def _duration(payload: dict[str, Any], key: str, value: float | str) -> None:
+    if isinstance(value, str):
+        payload[key] = value
+    else:
+        payload[f"{key}Ms"] = _ms(value)
+
+
+@_public
+async def watch(
+    probe: str,
+    *,
+    every: float | str | None = None,
+    success: str | None = None,
+    fail: str | None = None,
+    fail_probe: str | None = None,
+    progress: str | None = None,
+    stall: float | str | None = None,
+    timeout: float | str | None = None,
+    todo: str | None = None,
+    label: str | None = None,
+    delivery_mode: str | None = None,
+) -> dict[str, Any]:
+    """Arm a durable multi-hour watcher; returns the created watcher job dict.
+
+    ``every``, ``stall`` and ``timeout`` take seconds or duration strings: a whole number of
+    ``ms``, or an amount in ``s``, ``m`` or ``h``, decimals allowed (``"60s"``, ``"1.5m"``, ``"2h"``). Probes poll with zero LLM tokens across disconnects and sleep,
+    retrying transient errors and waking the session on success, failure or stall.
+    """
+    if not isinstance(probe, str) or not probe.strip():
+        raise ValueError("probe must be a non-empty command string")
+    payload: dict[str, Any] = {"probe": probe}
+    if every is not None:
+        _duration(payload, "every", every)
+    if timeout is not None:
+        _duration(payload, "timeout", timeout)
+    if stall is not None:
+        _duration(payload, "stall", stall)
+    for key, value in (
+        ("success", success),
+        ("fail", fail),
+        ("failProbe", fail_probe),
+        ("progress", progress),
+        ("todo", todo),
+        ("label", label),
+        ("deliveryMode", delivery_mode),
+    ):
+        if value is not None:
+            payload[key] = value
+    reply = await host_request("rlm_watch.create", payload)
+    return reply.get("watcher") or reply
+
+
+@_public
+async def watchers() -> list[dict[str, Any]]:
+    """List this session's durable watchers as stored by the host."""
+    return (await host_request("rlm_watch.list", {})).get("watchers") or []
+
+
+@_public
+async def watcher(job: str) -> dict[str, Any]:
+    """Return one durable watcher by ``id``, including its latest probe state and output."""
+    reply = await host_request("rlm_watch.show", {"id": job})
+    return reply.get("watcher") or reply
+
+
+@_public
+async def check_watcher(job: str) -> dict[str, Any]:
+    """Run one immediate probe on watcher ``job`` and return ``{watcher, summary}``."""
+    return await host_request("rlm_watch.check", {"id": job})
+
+
+@_public
+async def cancel_watcher(job: str) -> dict[str, Any]:
+    """Cancel durable watcher ``job`` by ``id``; it stops polling."""
+    return await host_request("rlm_watch.cancel", {"id": job})
+
 @_public
 async def receive(timeout: float = 300.0) -> list[dict[str, Any]]:
     """Block until mail for you arrives; returns every envelope not yet shown to you.

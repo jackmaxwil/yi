@@ -26,6 +26,7 @@ mod trace_sink;
 mod tty;
 mod update;
 mod user_config;
+mod watch;
 mod why;
 mod worker;
 

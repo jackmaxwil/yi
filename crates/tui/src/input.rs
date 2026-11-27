@@ -490,7 +490,8 @@ pub(crate) fn handle_slash(app: &mut App, line: &str) {
         "quota" => app.open_quota(args),
         "model" => app.open_model_picker(),
         "theme" => app.open_theme_list(),
-        "advisor" | "plan" | "goal" | "permissions" | "sessions" | "heartbeat" | "todo" => {
+        "advisor" | "plan" | "goal" | "permissions" | "sessions" | "heartbeat" | "watch"
+        | "todo" => {
             app.pending_command = Some(if args.is_empty() {
                 command.to_owned()
             } else {

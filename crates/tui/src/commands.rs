@@ -1,5 +1,5 @@
 /// Invariant: the list offers what [`crate::input::handle_slash`] routes, plus `learn`, a prompt.
-pub(crate) const SLASH_COMMANDS: [(&str, &str); 24] = [
+pub(crate) const SLASH_COMMANDS: [(&str, &str); 25] = [
     ("new", "start a session"),
     ("undo", "restore the last turn's files"),
     ("quit", "leave the session"),
@@ -19,6 +19,7 @@ pub(crate) const SLASH_COMMANDS: [(&str, &str); 24] = [
     ("land", "land the lane"),
     ("discard", "discard the lane"),
     ("heartbeat", "show the heartbeat"),
+    ("watch", "list, check, or cancel durable watchers"),
     ("todo", "show the todo list"),
     ("theme", "choose a theme"),
     ("learn", "read a skill"),

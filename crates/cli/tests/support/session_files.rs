@@ -43,6 +43,20 @@ pub fn session_text(sessions: &Path) -> std::io::Result<String> {
         .map(|lines| lines.join("\n"))
 }
 
+#[allow(dead_code)]
+pub fn first_session_file(sessions: &Path) -> Result<PathBuf, Box<dyn Error>> {
+    let first = session_files(sessions)?
+        .into_iter()
+        .next()
+        .ok_or("no session file")?;
+    Ok(first)
+}
+
+#[allow(dead_code)]
+pub fn first_session_text(sessions: &Path) -> Result<String, Box<dyn Error>> {
+    Ok(std::fs::read_to_string(first_session_file(sessions)?)?)
+}
+
 pub fn frame_entries(dir: &Path) -> std::io::Result<Vec<std::fs::DirEntry>> {
     let mut entries: Vec<_> = std::fs::read_dir(dir)?.filter_map(Result::ok).collect();
     entries.sort_by_key(std::fs::DirEntry::file_name);

@@ -343,6 +343,7 @@ fn blocked_tag(on: &BlockedOn) -> String {
         BlockedOn::User => "user".to_owned(),
         BlockedOn::External { .. } => "external".to_owned(),
         BlockedOn::Channel { address, .. } => address.clone(),
+        BlockedOn::Watch(_) => "watch".to_owned(),
         BlockedOn::Other(tag) => tag.clone(),
     }
 }

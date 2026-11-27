@@ -282,7 +282,11 @@ twice is a hypothesis, not a retry.
 Long commands: pass `wait`; a command still running then becomes a job.
 To wait on it, end the turn: its exit starts your next one. `bash job=N
 wait=S` waits now instead. `timeout_secs` still bounds it. Never sleep,
-loop or poll to wait.
+loop or poll to wait. For detached multi-hour local or remote jobs past
+`bash`'s 600 s ceiling, arm a durable watcher with `todo` `block`
+(`watch: {probe, every, success, fail, fail_probe, progress, stall}`) so
+Yi polls with zero tokens and wakes you with evidence; never ask the
+user to check back and type "resume".
 
 ## Git, lanes, and the tree
 
