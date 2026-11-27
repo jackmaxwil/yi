@@ -5,7 +5,7 @@ cut: none crates/runtime/src/schedule/clock.rs
 cut: none crates/runtime/src/todo/tool.rs
 shares: #2400 adds only "watch" to the slash-command match arm in crates/tui/src/input.rs
 shares: #2396 adds only "watch" to the slash-command match arm in crates/tui/src/input.rs
-raise: crate cli +135, crate runtime +1226, crate tui +2, crate types +108, tests +766, comments +2
+raise: crate cli +135, crate runtime +1226, crate tui +2, crate types +108, tests +767, comments +2
 ---
 Yi now supports first-class durable watchers for multi-hour local and remote jobs past `bash`'s
 600 s ceiling, built on the existing `JobStore`/`Scheduler`/`TodoStore` wake path (Closes #2403).

@@ -8,7 +8,7 @@ use crate::scratch::Scratch;
 use crate::yi_bin::yi_command;
 
 use crate::acp_schema::Schema;
-use crate::session_files::session_files;
+use crate::session_files::{first_session_text, session_files};
 #[path = "../../runtime/tests/support/faux_model.rs"]
 mod faux_model;
 
@@ -1991,11 +1991,7 @@ fn committed_updates_include_ordered_model_and_tool_entries() -> TestResult {
     let notice = update["ancestors_notice"]
         .as_str()
         .ok_or("no committed ancestors cap notice")?;
-    let saved = session_files(&dir.join("sessions"))?
-        .first()
-        .map(std::fs::read_to_string)
-        .transpose()?
-        .ok_or("no session file")?;
+    let saved = first_session_text(&dir.join("sessions"))?;
     let main: Vec<serde_json::Value> = saved
         .lines()
         .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
