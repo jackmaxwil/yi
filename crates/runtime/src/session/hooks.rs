@@ -812,7 +812,7 @@ mod tests {
             let reader = crate::subagent::reader::parse(kwargs.as_object().ok_or("kwargs")?)?;
             let model = settle_test_config().model;
             let cast = (model, Effort::Low, crate::wall::Wall::default(), reader);
-            let child = host.build(cast, role, &dir.join(role), None, &lease, None)?;
+            let (child, _) = host.build(cast, role, &dir.join(role), None, &lease, None)?;
             let hook = child.provider().settle_wired_for_test().ok_or("no hook")?;
             let mut usage = Usage::zero();
             usage.output = output;

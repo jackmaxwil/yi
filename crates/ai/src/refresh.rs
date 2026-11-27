@@ -232,7 +232,7 @@ pub fn cursor_catalog(list: &Value) -> Result<Value, String> {
 /// A provider whose list is the account's own: without a login there is nothing to fetch, which
 /// is a skip, not a failed refresh.
 pub fn needs_credential(provider: &str) -> bool {
-    matches!(provider, "cursor" | "kimi")
+    matches!(provider, "cursor" | "kimi" | "antigravity")
 }
 
 fn refresh_cursor(
@@ -262,6 +262,30 @@ fn refresh_cursor(
     Ok(count)
 }
 
+fn refresh_antigravity(
+    dir: &Path,
+    key: Option<&str>,
+    proxy: Option<&ProxyConfig>,
+) -> Result<usize, String> {
+    let key = key.ok_or("antigravity: no credential")?;
+    let list = post_json(
+        crate::cloudcode::MODELS_URL,
+        &[
+            ("authorization", format!("Bearer {key}")),
+            ("user-agent", yi_oauth::antigravity::user_agent()),
+        ],
+        "{}",
+        proxy,
+        CAP_BYTES,
+        DEFAULT_READ_TIMEOUT,
+    )
+    .map_err(|error| error.to_string())?;
+    let catalog = crate::cloudcode::catalog_from(&list)?;
+    let count = catalog["cloudcode"].as_object().map(Map::len).unwrap_or(0);
+    write_atomic(&cache_path(dir, "antigravity"), &catalog)?;
+    Ok(count)
+}
+
 /// Fetch, narrow, write. Returns the model count written. Never touches the running process's
 /// catalog: the next session reads the file.
 pub fn refresh(
@@ -273,6 +297,7 @@ pub fn refresh(
     match provider {
         "cursor" => return refresh_cursor(dir, key, proxy),
         "kimi" => return crate::kimi::refresh(dir, key, proxy),
+        "antigravity" => return refresh_antigravity(dir, key, proxy),
         _ => {}
     }
     let url = list_url(provider).ok_or_else(|| format!("no adapter for provider {provider}"))?;
@@ -337,6 +362,26 @@ mod tests {
         assert_eq!(refreshed.read_timeout_secs, None);
         assert_eq!(kept.read_timeout_secs, Some(600));
         assert_eq!(kept.api, "openai-responses");
+        Ok(())
+    }
+    #[test]
+    fn an_antigravity_cache_under_schema_two_is_stale_inside_its_window()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("yi-refresh-schema-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let path = cache_path(&dir, "antigravity");
+        std::fs::write(&path, json!({"cloudcode": {}, "schema": 2}).to_string())?;
+        let written = std::fs::metadata(&path)?.modified()?;
+        let hour_later = written + Duration::from_secs(3600);
+        let stale_v2 = is_stale(&dir, "antigravity", 24, hour_later);
+        std::fs::write(
+            &path,
+            json!({"cloudcode": {}, "schema": SCHEMA}).to_string(),
+        )?;
+        let stale_current = is_stale(&dir, "antigravity", 24, hour_later);
+        std::fs::remove_dir_all(&dir)?;
+        assert!(stale_v2);
+        assert!(!stale_current);
         Ok(())
     }
 }

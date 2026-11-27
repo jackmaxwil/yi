@@ -4,6 +4,14 @@ use ratatui::text::{Line, Span};
 use crate::colors::Theme;
 use crate::keymap::{KeyCodeValue, SingleKey};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BottomMouse {
+    Down(u16, u16),
+    Moved(u16, u16),
+    ScrollUp,
+    ScrollDown,
+}
+
 #[derive(Debug)]
 pub enum PopupResult {
     Open,
@@ -18,6 +26,24 @@ pub trait BottomView {
     /// A view with a text field takes a paste there; one without swallows it, so a paste never
     /// lands in the composer hidden behind the view.
     fn paste(&mut self, _text: &str) {}
+}
+
+/// Cut to `width` display cells, ending in `…` when anything was cut.
+pub(crate) fn clip(text: &str, width: usize) -> String {
+    use unicode_width::UnicodeWidthChar;
+    if unicode_width::UnicodeWidthStr::width(text) <= width {
+        return text.to_owned();
+    }
+    let room = width.saturating_sub(1);
+    let mut used = 0;
+    let kept: String = text
+        .chars()
+        .take_while(|c| {
+            used += c.width().unwrap_or(0);
+            used <= room
+        })
+        .collect();
+    format!("{kept}…")
 }
 
 pub(crate) fn one_line(text: &str) -> String {

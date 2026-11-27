@@ -48,6 +48,7 @@ fn a_child_that_ended_before_this_app_looked_is_listed_from_the_threads_trail() 
         elapsed_ms: Some(360_000),
         cost: serde_json::Number::from_f64(0.03),
         answer_preview: Some("Three tests written.".to_owned()),
+        report: None,
     });
     let entries = [
         trail_entry("e-spawn", 100, &spawned)?,

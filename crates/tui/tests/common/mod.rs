@@ -253,6 +253,13 @@ impl VT100Backend {
             })
             .unwrap_or_default()
     }
+    pub fn bgcolor(&self, row: u16, col: u16) -> Option<vt100::Color> {
+        self.parser
+            .0
+            .lock()
+            .ok()
+            .and_then(|parser| parser.screen().cell(row, col).map(vt100::Cell::bgcolor))
+    }
 
     fn cursor(&self) -> (u16, u16) {
         self.parser

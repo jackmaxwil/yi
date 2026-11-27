@@ -318,7 +318,8 @@ impl App {
     }
 
     /// Every open chat and cached pane row repaints: their caches are keyed on the palette.
-    fn install_theme(&mut self, theme: Theme) {
+    fn install_theme(&mut self, mut theme: Theme) {
+        theme.tool_color = self.theme.tool_color;
         self.theme = theme;
         for pane in self.state.panes.values_mut() {
             if let PaneContent::Session {

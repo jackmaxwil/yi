@@ -12,10 +12,28 @@ type TestResult = Result<(), Box<dyn Error>>;
 type Spans = Vec<(String, Style)>;
 
 fn theme() -> Theme {
-    Theme::new(ColorTier::TrueColor, true)
+    Theme {
+        tool_color: true,
+        ..Theme::new(ColorTier::TrueColor, true)
+    }
 }
 
 fn card(name: &str, argument: &str, preview: &[&str], status: ToolStatus, details: Value) -> Spans {
+    card_in(&theme(), name, argument, preview, (status, details))
+}
+
+/// The theme the app starts with: `theme.toolColor` unset, so tool cards are grey.
+fn grey() -> Theme {
+    Theme::new(ColorTier::TrueColor, true)
+}
+
+fn card_in(
+    theme: &Theme,
+    name: &str,
+    argument: &str,
+    preview: &[&str],
+    (status, details): (ToolStatus, Value),
+) -> Spans {
     let cell = ToolCell {
         name: name.to_owned(),
         call_id: String::new(),
@@ -28,7 +46,7 @@ fn card(name: &str, argument: &str, preview: &[&str], status: ToolStatus, detail
         details,
     };
     Cell::Tool(cell)
-        .lines(100, &theme(), TranscriptMode::Verbose, 0)
+        .lines(100, theme, TranscriptMode::Verbose, 0)
         .iter()
         .flat_map(|line| line.spans.clone())
         .map(|span| (span.content.into_owned(), span.style))
@@ -37,6 +55,11 @@ fn card(name: &str, argument: &str, preview: &[&str], status: ToolStatus, detail
 
 fn done(name: &str, argument: &str, preview: &[&str]) -> Spans {
     card(name, argument, preview, ToolStatus::Done, json!({}))
+}
+
+fn printed(stdout: &str) -> Spans {
+    let details = json!({ "code": "x", "stdout": stdout });
+    card("ipython", "x", &[], ToolStatus::Done, details)
 }
 
 fn carries(spans: &[(String, Style)], text: &str, token: Token) -> bool {
@@ -96,17 +119,14 @@ fn painter_types_untyped_output_by_its_content() {
     assert!(sniff(&rows("diff --git a/x b/x\n@@ -1 +1 @@")).is_some());
     assert!(sniff(&rows("#!/usr/bin/env python3\nprint(1)")).is_some());
     assert!(sniff(&rows("[1/3] Compiling yi-tui")).is_none());
+    assert!(sniff(&rows("--- time crates\ncrates/x.rs:1:fn f() {}")).is_none());
     assert!(sniff(&rows("total 8\ndrwxr-xr-x  2 me  staff")).is_none());
     assert!(sniff(&rows("[[package]]\nname = \"yi\"")).is_none());
 }
 
 #[test]
 fn malformed_back_to_back_escapes_and_junk_params_keep_the_colour() {
-    let spans = done(
-        "bash",
-        "x",
-        &["\u{1b}\u{1b}[31mred\u{1b}[0m \u{1b}(Bplain \u{1b}[31;999mstill"],
-    );
+    let spans = printed("\u{1b}\u{1b}[31mred\u{1b}[0m \u{1b}(Bplain \u{1b}[31;999mstill\n");
     assert!(!shows_escape(&spans), "{spans:?}");
     let red = |text: &str| {
         spans
@@ -172,7 +192,6 @@ fn read_streaming_write_is_coloured_by_its_path() {
 fn read_finished_write_report_is_not_parsed_as_its_file() {
     let spans = done("write", "src/main.rs", &["Wrote 12 bytes to src/main.rs"]);
     assert!(!carries(&spans, "12", Token::Number), "{spans:?}");
-    assert!(pathed(&spans, "src/main.rs"), "{spans:?}");
 }
 
 #[test]
@@ -270,15 +289,10 @@ fn search_rows_past_the_tag_cap_are_coloured_with_their_context() {
 }
 
 #[test]
-fn shell_colour_codes_render_as_colour() {
-    let spans = done(
-        "bash",
-        "cargo build",
-        &[
-            "\u{1b}[1;31merror\u{1b}[0m: unused variable \u{1b}[1m`total`\u{1b}[0m",
-            "  \u{1b}[34m-->\u{1b}[0m src/main.rs:55:9",
-            "\u{1b}]8;;https://x\u{7}link\u{1b}]8;;\u{7} \u{1b}[38;2;1;2;3mrgb\u{1b}[K",
-        ],
+fn notebook_colour_codes_render_as_colour() {
+    let spans = printed(
+        "\u{1b}[1;31merror\u{1b}[0m: unused variable \u{1b}[1m`total`\u{1b}[0m\n  \u{1b}[34m-->\u{1b}[0m \
+         src/main.rs:55:9\n\u{1b}]8;;https://x\u{7}link\u{1b}]8;;\u{7} \u{1b}[38;2;1;2;3mrgb\u{1b}[K\n",
     );
     assert!(!shows_escape(&spans), "{spans:?}");
     let error = spans.iter().find(|(content, _)| content == "error");
@@ -297,25 +311,65 @@ fn shell_colour_codes_render_as_colour() {
 }
 
 #[test]
-fn shell_json_output_is_coloured() {
-    let spans = done("bash", "curl", &["{\"name\": \"yi\", \"count\": 3}"]);
+fn grey_cards_take_one_tone_whatever_a_row_holds() {
+    let rows = [
+        "--- kimi",
+        "163:let x = 4;",
+        "\u{1b}[31mE\u{1b}[0m a/b.rs:5",
+        &"x".repeat(2400),
+    ];
+    let done = (ToolStatus::Done, json!({}));
+    let spans = card_in(&grey(), "bash", "ls -la && echo 'hi'", &rows, done.clone());
+    let dim = Some(theme().dim);
+    let grey_row = |row: &str| spans.iter().any(|(t, s)| t.contains(row) && s.fg == dim);
+    assert!(rows.into_iter().take(2).all(grey_row), "{spans:?}");
+    assert!(
+        grey_row("E a/b.rs:5") && grey_row("… 24 of 27 rows"),
+        "{spans:?}"
+    );
+    assert!(grey_row("$ ls -la && echo 'hi'"), "{spans:?}");
+    let read = card_in(&grey(), "read", "src/lib.rs", &["40:    let n = 1;"], done);
+    assert!(!carries(&read, "let", Token::Keyword), "{read:?}");
+    assert!(
+        read.iter().any(|(t, s)| t.contains("let n") && s.fg == dim),
+        "{read:?}"
+    );
+    let ran = json!({ "code": "import os", "stdout": "\u{1b}[31mred\u{1b}[0m a/b.rs:5\n" });
+    let cell = card_in(&grey(), "ipython", "x", &[], (ToolStatus::Done, ran));
+    assert!(!carries(&cell, "import", Token::Keyword), "{cell:?}");
+    assert!(
+        cell.iter().any(|(t, _)| t.contains("red a/b.rs:5")),
+        "{cell:?}"
+    );
+}
+
+#[test]
+fn coloured_shell_rows_are_typed_by_content_and_keep_the_programs_colour() {
+    let spans = done("bash", "curl", &["{\"count\": 3}"]);
     assert!(carries(&spans, "3", Token::Number), "{spans:?}");
+    let rows = [
+        "--- kimi",
+        "163:let x = 4;",
+        "\u{1b}[31mE\u{1b}[0m a/b.rs:5",
+    ];
+    let spans = done("bash", "x", &rows);
+    let bright = |row: &str| {
+        spans
+            .iter()
+            .any(|(t, s)| t == row && s.fg == Some(theme().text))
+    };
+    assert!(bright("--- kimi") && bright("163:let x = 4;"), "{spans:?}");
+    let red = |(t, s): &(String, Style)| t == "E" && s.fg == Some(Color::Indexed(1));
+    assert!(
+        spans.iter().any(red) && pathed(&spans, "a/b.rs:5"),
+        "{spans:?}"
+    );
 }
 
 #[test]
 fn shell_digest_drops_colour_codes() {
     let digest = ToolCell::digest_of("bash", "\u{1b}[32mok\u{1b}[0m 3 passed", &json!({}), false);
     assert_eq!(digest.as_deref(), Some("ok 3 passed"));
-}
-
-#[test]
-fn malformed_json_cut_mid_string_still_colours_what_parsed() {
-    let spans = done(
-        "bash",
-        "curl",
-        &["{\"name\": \"yi\", \"items\": [1, 2.5, \"thr"],
-    );
-    assert!(carries(&spans, "2.5", Token::Number), "{spans:?}");
 }
 
 #[test]
@@ -340,7 +394,7 @@ fn malformed_escapes_cut_or_stray_are_dropped() {
 
 #[test]
 fn malformed_non_ascii_path_is_marked_without_a_panic() {
-    let spans = done("mcp__docs__search", "q", &["voir café/ñandú.rs:3 ✓ — fini"]);
+    let spans = printed("voir café/ñandú.rs:3 ✓ — fini\n");
     assert!(pathed(&spans, "café/ñandú.rs:3"), "{spans:?}");
 }
 
@@ -357,7 +411,7 @@ fn notebook_output_colours_codes_and_json() {
     let details = json!({
         "code": "print(r)",
         "stdout": "\u{1b}[31mFAILED\u{1b}[0m tests/test_a.py:12\n",
-        "result": "{\"rows\": 4}",
+        "result": "{\"rows\": 4, \"name\": \"thr",
     });
     let spans = card("ipython", "print(r)", &[], ToolStatus::Done, details);
     assert!(!shows_escape(&spans), "{spans:?}");

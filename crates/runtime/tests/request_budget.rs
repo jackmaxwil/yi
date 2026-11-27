@@ -791,7 +791,7 @@ enum Workspace {
 
 /// Each role's brief and spawn kwargs, `None` for the root's own turn. A brief is the needle
 /// its request is found by, so none is a substring of another.
-const ROLES: [(&str, &str, Option<&str>); 6] = [
+const ROLES: [(&str, &str, Option<&str>); 7] = [
     ("root", "Say hello to the root.", None),
     (
         "leaf",
@@ -817,6 +817,11 @@ const ROLES: [(&str, &str, Option<&str>); 6] = [
         "worker_editor",
         "Edit the sea line without reading it.",
         Some(r#"{"role":"worker","partition":["local://notes.txt"],"tools":["edit"]}"#),
+    ),
+    (
+        "supervisor",
+        "Split the notes into rows for readers.",
+        Some(r#"{"role":"supervisor","partition":["local://notes.txt"]}"#),
     ),
 ];
 
@@ -984,6 +989,39 @@ fn role_text(rows: &[(&str, Value)], role: &str) -> Result<String, Box<dyn Error
         .find(|(name, _)| *name == role)
         .ok_or(format!("no {role} row"))?;
     Ok(system_text(body))
+}
+
+/// What a supervisor can reach is its request: its own prompt, three tools and no doctrine. An
+/// edit tool here is a supervisor that changes files itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_supervisor_is_sent_its_own_prompt_and_only_read_grep_and_plan() -> TestResult {
+    let rows = role_bodies(Workspace::Bare, 1).await?;
+    let (_, body) =
+        (rows.iter().find(|(role, _)| *role == "supervisor")).ok_or("no supervisor row")?;
+    let mut tools: Vec<&str> = (body["tools"].as_array().into_iter().flatten())
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    tools.sort_unstable();
+    assert_eq!(tools, ["grep", "plan", "read"]);
+    let prefix = system_text(body);
+    assert!(
+        prefix.starts_with(include_str!("../src/prompts/supervisor.md")),
+        "the supervisor is sent its own identity: {prefix}"
+    );
+    assert!(
+        prefix.contains(yi_runtime::skills::CHILD_POINTER),
+        "{prefix}"
+    );
+    assert!(
+        !lines_of(yi_runtime::doctrine_fragment(), &prefix, false),
+        "a supervisor reads no root doctrine: {prefix}"
+    );
+    let seeded = body["messages"].to_string();
+    assert!(
+        seeded.contains("red sun"),
+        "its partition is inlined: {seeded}"
+    );
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]

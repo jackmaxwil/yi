@@ -536,12 +536,7 @@ fn status_labels_the_worktree_branch_and_session_and_keeps_a_lane_branch_head() 
         ..StatusInput::default()
     };
     let wide = flat(&yi_tui::status::render(&input, 160, &theme()));
-    for needle in [
-        "worktree yi ",
-        "branch ⎇ yi/01a1b3a",
-        "session ",
-        "1b9c1059",
-    ] {
+    for needle in ["worktree yi ", "branch ⎇ yi/01a1b3a", "session 1b9c1059"] {
         assert!(wide.contains(needle), "{needle:?} missing: {wide}");
     }
     let other = StatusInput {
@@ -2599,7 +2594,10 @@ fn prose_marks_its_paths_and_urls() -> TestResult {
 /// Incident: the space after a call's name kept its subject from ever reading as a path.
 #[test]
 fn a_call_head_splits_its_path_into_context_and_name() -> TestResult {
-    let theme = theme();
+    let theme = Theme {
+        tool_color: true,
+        ..theme()
+    };
     let cell = ToolCell {
         name: "read".to_owned(),
         call_id: "t1".to_owned(),

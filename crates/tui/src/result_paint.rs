@@ -43,6 +43,20 @@ impl Painter {
     }
 }
 
+pub(crate) fn toned(lines: Vec<Line<'static>>, theme: &Theme, tone: Style) -> Vec<Line<'static>> {
+    if theme.tool_color {
+        return lines;
+    }
+    let words = |line: Line<'static>| -> String {
+        line.spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect()
+    };
+    let grey = |line| Line::from(Span::styled(words(line), tone));
+    lines.into_iter().map(grey).collect()
+}
+
 pub fn sniff(rows: &[String]) -> Option<Lang> {
     let first = rows
         .iter()
@@ -61,7 +75,7 @@ pub fn sniff(rows: &[String]) -> Option<Lang> {
     if first.starts_with('{') || opens_array || (first.starts_with('[') && parses()) {
         return highlight::lang_for("json");
     }
-    highlight::lang_for_first_line(first)
+    highlight::lang_for_first_line(first).filter(|_| !first.starts_with("--- "))
 }
 
 pub fn text_spans(row: &str, theme: &Theme, base: Style) -> Vec<Span<'static>> {
@@ -235,16 +249,16 @@ pub(crate) fn body(
         _ if anchored || streamed => highlight::lang_for(subject)
             .filter(|_| !subject.is_empty())
             .or_else(|| sniff(&bodies(preview))),
-        _ if searchy => None,
-        _ => sniff(preview),
+        _ if theme.tool_color => sniff(preview),
+        _ => None,
     };
-    let mut painter = Painter::new(lang);
+    let mut painter = Painter::new(lang.filter(|_| theme.tool_color));
     let mut next: Option<u64> = None;
     let mut out = Vec::new();
     let mut file: Option<&str> = None;
     let open = |path: &str, out: &mut Vec<Line<'static>>, painter: &mut Painter| {
         out.push(Line::from(text_spans(path, theme, dim)));
-        *painter = Painter::new(highlight::lang_for(path));
+        *painter = Painter::new(highlight::lang_for(path).filter(|_| theme.tool_color));
     };
     for raw in preview {
         // Incident: grep marks a hit `:` and the lines around it `-`, so a gutter that drops
@@ -286,8 +300,9 @@ pub(crate) fn body(
                     .then(|| crate::rows::context_numbered(raw))
                     .flatten()
                     .map(|(number, row)| (number, '-', row))
-            });
-        if !streamed && let Some((number, sep, row)) = numbered {
+            })
+            .filter(|_| anchored || searchy);
+        if let Some((number, sep, row)) = numbered {
             let at = number.parse::<u64>().ok();
             if at.is_none() || at != next {
                 painter.restart();
@@ -314,13 +329,9 @@ pub(crate) fn body(
             out.push(Line::from(text_spans(raw, theme, dim)));
             continue;
         }
-        out.push(Line::from(painter.row(
-            raw,
-            theme,
-            if streamed { text } else { dim },
-        )));
+        out.push(Line::from(painter.row(raw, theme, text)));
     }
-    out
+    toned(out, theme, dim)
 }
 
 fn bodies(preview: &[String]) -> Vec<String> {
