@@ -565,6 +565,101 @@ fn slash_verbs_run_on_the_worker_and_unknown_ones_are_refused() -> TestResult {
     client.finish()
 }
 
+#[test]
+fn slash_compact_compacts_immediately_over_acp() -> TestResult {
+    let dir = temp_dir("slash-compact")?;
+    let script = faux_script(
+        &dir,
+        &[
+            json!({"text": "first reply"}),
+            json!({"text": "second reply"}),
+            json!({"text": "## Goal\nCompacted immediately"}),
+        ],
+    )?;
+    let mut client = AcpClient::spawn_with(&dir, &["--model", "faux/faux-1", "--faux", &script])?;
+    let session_id = new_faux_session(&mut client, &dir)?;
+    for turn in 0..2 {
+        prompt_until_idle(
+            &mut client,
+            &format!("p{turn}"),
+            &session_id,
+            &"z".repeat(100_000),
+        )?;
+    }
+    let reply = client.request(
+        "c",
+        "_yi/slash",
+        json!({"sessionId": session_id, "line": "compact keep the facts"}),
+    )?;
+    let text = reply
+        .last()
+        .and_then(|frame| frame["result"]["text"].as_str());
+    assert_eq!(
+        text,
+        Some("compacted"),
+        "/compact on an idle session must compact immediately, not schedule: {reply:?}"
+    );
+    let mut found_compaction = false;
+    for path in session_files(&dir.join("sessions"))? {
+        if std::fs::read_to_string(&path)?.contains("Compacted immediately") {
+            found_compaction = true;
+        }
+    }
+    assert!(
+        found_compaction,
+        "/compact must persist the compaction entry immediately"
+    );
+    client.finish()
+}
+
+/// Dies with `/compact` handled inline: the compact reply blocks the request loop before its
+/// `session/cancel` request can be answered.
+#[test]
+fn slash_compact_keeps_cancel_responsive() -> TestResult {
+    let dir = temp_dir("slash-compact-cancel")?;
+    let script = paced_faux_script(
+        &dir,
+        &[
+            "first reply",
+            "second reply",
+            "## Goal\nCompacted immediately",
+        ],
+        600,
+    )?;
+    let mut client = AcpClient::spawn_with(&dir, &["--model", "faux/faux-1", "--faux", &script])?;
+    let session_id = new_faux_session(&mut client, &dir)?;
+    for turn in 0..2 {
+        prompt_until_idle(
+            &mut client,
+            &format!("p{turn}"),
+            &session_id,
+            &"z".repeat(100_000),
+        )?;
+    }
+    client.send(&json!({
+        "jsonrpc": "2.0", "id": "compact", "method": "_yi/slash",
+        "params": {"sessionId": session_id, "line": "compact"},
+    }))?;
+    client.send(&json!({
+        "jsonrpc": "2.0", "id": "cancel", "method": "session/cancel",
+        "params": {"sessionId": session_id},
+    }))?;
+    let frames = client.read_until(|frame| frame["id"] == "compact")?;
+    let cancel = frames
+        .iter()
+        .position(|frame| frame["id"] == "cancel")
+        .ok_or("session/cancel never answered")?;
+    let compact = frames
+        .iter()
+        .position(|frame| frame["id"] == "compact")
+        .ok_or("compact never answered")?;
+    assert!(
+        cancel < compact,
+        "cancel must answer before the paced compact reply: {frames:?}"
+    );
+    client.finish()
+}
+
 fn new_faux_session(
     client: &mut AcpClient,
     dir: &std::path::Path,
@@ -1231,6 +1326,41 @@ fn faux_script(dir: &std::path::Path, turns: &[Value]) -> Result<String, Box<dyn
         })
         .collect::<Result<Vec<_>, _>>()?;
     let path = dir.join("script.jsonl");
+    std::fs::write(&path, lines.join("\n"))?;
+    Ok(path.display().to_string())
+}
+
+fn paced_faux_script(
+    dir: &std::path::Path,
+    replies: &[&str],
+    lag_ms: u64,
+) -> Result<String, Box<dyn Error>> {
+    use yi_runtime::faux::{faux_assistant_message, faux_text};
+    use yi_types::message::StopReason;
+
+    let mut at = 0_u64;
+    let mut lines = Vec::new();
+    for (index, text) in replies.iter().enumerate() {
+        at = at.saturating_add(100);
+        lines.push(
+            json!({
+                "kind": "entry", "lane": "main", "type": "message", "id": format!("u{index}"),
+                "parentId": null, "seq": 1, "timestamp": at,
+                "message": {"role": "user", "content": "prompt", "timestamp": at},
+            })
+            .to_string(),
+        );
+        at = at.saturating_add(lag_ms);
+        let message = faux_assistant_message(vec![faux_text(text)], StopReason::Stop);
+        lines.push(
+            json!({
+                "kind": "entry", "lane": "main", "type": "message", "id": format!("a{index}"),
+                "parentId": null, "seq": 1, "timestamp": at, "message": message,
+            })
+            .to_string(),
+        );
+    }
+    let path = dir.join("paced-script.jsonl");
     std::fs::write(&path, lines.join("\n"))?;
     Ok(path.display().to_string())
 }
