@@ -187,14 +187,9 @@ desktop:
       echo "desktop: nothing the app builds from changed since ${base:0:10}"
       exit 0
     fi
-    just needs desktop
+    # What the lane needs of the machine is a script of its own, which the fixer runs too (pr_autofix.unready).
+    scripts/lane_needs.sh desktop
     cd desktop && just gate
-
-# What a lane needs of the machine before it can judge code: its packages and the toolchain its
-# directory pins. The gate runs it as root; the fixer runs main's as root, then over a head as its
-# unprivileged worker, where a failure is the runner's and no model's to fix (scripts/lane_needs.sh).
-needs name:
-    scripts/lane_needs.sh {{name}}
 
 # Tier 3, every version tag: check the tag against the version of record, then the artifact.
 prerelease version:
