@@ -26,7 +26,7 @@ from typing import Any
 import rlm
 
 from ..slice import Slice
-from .atoms import EACH_EDIT, EDIT, NEWS, addresses, draft, edit, gates, gather, judge, locate, own, settled, write
+from .atoms import EACH_EDIT, EDIT, NEWS, addresses, draft, edit, gates, gather, judge, listing, locate, note, own, settled, write
 from .review_pod import BRIEFS
 
 # ponytail: a path rule, so a test written inside a source file is found by the line rule below
@@ -203,6 +203,10 @@ LOOK = (
 )
 FOUND = {"type": "object", "required": ["answer", "quotes"], "properties": {"answer": {"type": "string"}, "quotes": {"type": "array"}}}
 CONCLUDE = "\n\nAnswer from the quoted lines below and nothing else. `quotes` lists the ones your answer rests on, copied whole. Say what they do not settle."
+FROM_NAMES = (
+    "\n\nNo file here holds this task's words, so you are shown the folder's files by name only, as data "
+    "below. Plan the files to create or change from the task itself, and give each writer the paths it must read."
+)
 NO_PROOF = "the planned proof cannot run here ({}): say in the task which command runs one test"
 
 
@@ -212,7 +216,8 @@ ROW_CHARS = 400
 
 
 def _row(row: Any, *keys: str) -> str:
-    return str(next((row[key] for key in keys if isinstance(row, dict) and row.get(key)), row))[:ROW_CHARS]
+    said = str(next((row[key] for key in keys if isinstance(row, dict) and row.get(key)), row))
+    return said if len(said) <= ROW_CHARS else f"{said[:ROW_CHARS]} [… kept {ROW_CHARS} of {len(said)} characters of this row: recipe row {ROW_CHARS}; `r.left` and `r.claims` hold each row whole]"
 
 
 async def outcome(tree: rlm.Tree | None, claims: list, left: list, **more: Any) -> Any:
@@ -245,7 +250,7 @@ async def unblock(tree: rlm.Tree) -> list[dict]:
 
     Each round reads the gate, drafts repairs from the failing rows and lands them, a writer a
     copy. It stops when the gate is green or a round leaves as many rows as it found. The gate
-    is ``check.gate`` from the config; with none set the one row says so.
+    is ``check.gate`` from the config; with none set nothing is left and the summary says so.
     """
     red = await gates(tree)
     for _ in rlm.rounds():
@@ -460,18 +465,25 @@ async def feature(task: str, area: Any = ()) -> Any:
         r.claims, r.left, r.findings
 
     An area too big for one brief is first narrowed by readers to the lines the task touches.
+    A task no file matches, a build from nothing, is planned from the folder's file names alone.
     A plan with no edits, or an area no reader could quote from, stops with ``asked`` before
     anything is written. ``findings`` are a reviewer's, each on a quoted line; none is acted on.
     """
-    area = Slice.of(area) or await gather(task)
+    return await _feature(task, Slice.of(area) or await gather(task))
+
+
+async def _feature(task: str, area: Slice) -> Any:
+    names = None
     if not area:
-        return await outcome(None, [], [], asked=NO_AREA)
-    if not await area.atomic():
+        await own()
+        names = await listing()
+        note(f"No file here holds this task's words, so it was planned from the folder's {sum('path' in row for row in names)} file names alone.")
+    elif not await area.atomic():
         area = Slice.of(await locate(task + WHICH, [list(shard) for shard in await area.shards()]))
         if not area:
             return await outcome(None, [], [], asked="no reader could quote a line this task touches: the area is the wrong place, so pass a better one")
     fork = await (await own()).fork()
-    plan = await draft(task, area, tree=fork)
+    plan = await draft(task + (FROM_NAMES if names is not None else ""), area, found=names, tree=fork)
     if not plan["edits"]:
         await fork.discard()
         return await outcome(None, [], [], asked="the plan holds no edit: the task names nothing to change in what was read")
@@ -540,7 +552,8 @@ async def _route(task: Any, area: Any = (), tree: rlm.Tree | None = None) -> Any
 
     A question is investigated. A list is findings, answered on ``tree``. A Tree has its gate
     repaired. Any other task is classed by one tool-less call as a fix, a sweep, a removal or a
-    feature. Work on this session's own files is done in a fork of them: ``r.tree`` holds it,
+    feature; one no file matches is built from the folder's file names. Work on this session's
+    own files is done in a fork of them: ``r.tree`` holds it,
     nothing is merged, and ``r.asked`` is set when the recipe stopped for you to decide.
     """
     if isinstance(task, (rlm.Tree, list, tuple)):
@@ -552,10 +565,10 @@ async def _route(task: Any, area: Any = (), tree: rlm.Tree | None = None) -> Any
     await own()
     area = Slice.of(area) or await gather(task)
     if not area:
-        return await outcome(None, [], [], asked=NO_AREA)
+        return await _feature(task, area)
     kind = await judge(task + KIND_ASKED, area, KIND)
     if kind["kind"] == "sweep" and kind.get("old_form"):
         return await sweep(task, kind["old_form"])
     if kind["kind"] == "remove" and kind.get("names"):
         return await remove(task, kind["names"])
-    return await (fix if kind["kind"] == "fix" else feature)(task, area)
+    return await (fix if kind["kind"] == "fix" else _feature)(task, area)

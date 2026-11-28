@@ -75,6 +75,9 @@ class World:
             if self.start:
                 raise RuntimeError(self.start)
             return {}
+        if kind == "exec.spawn" and payload["command"] == "git ls-files":
+            self.jobs.append({"exit_code": 0, "output": "".join(f"{path}\n" for path in sorted(self.trees["self"])), "killed": False})
+            return {"job_id": len(self.jobs) - 1}
         if kind == "exec.spawn":
             assert payload["command"].startswith("git status --porcelain")
             rows = "".join(f" M {path}\n" for path, text in sorted(self.trees[tree].items()) if self.snaps["base"].get(path) != text)
@@ -134,7 +137,7 @@ class World:
             raise RuntimeError(f"partition {kwargs['partition'][0]}: no such file")
         self.read = getattr(self, "read", []) + [kwargs.get("partition")]
         name, copy = f"kid{len(self.briefs)}", str(kwargs["tree"])
-        assert kwargs["role"] == "worker"
+        assert (kwargs["role"], kwargs["turns"]) == ("worker", atoms.WRITER_TURNS), "a writer gets a recipe's turns, not the role's 12"
         self.trees[name], self.cut[name] = self.trees.pop(copy), self.cut.pop(copy)
         writer = next(writer for key, writer in self.writers.items() if key in brief)
 
@@ -180,6 +183,7 @@ class Writes(unittest.IsolatedAsyncioTestCase):
     def world(self, **files: str) -> World:
         world = World(files or {"a.txt": "a", "b.txt": "b"})
         atoms._in_repo.clear()
+        atoms._root.clear()
         atoms.NEWS.clear()
         for name, fake in (("host_request", world.request), ("run", world.run), ("ask", world.ask), ("delete_subagent", world.delete), ("discard_worktree", world.discard)):
             patch = mock.patch.object(rlm, name, fake)
@@ -212,7 +216,7 @@ class Writes(unittest.IsolatedAsyncioTestCase):
         left = await atoms.write([change("first", "pa"), change("second", "pb")], rlm.tree())
         self.assertEqual(world.trees, {"self": {"a.txt": "A", "b.txt": "b"}}, "the red writer's files are not left in")
         self.assertEqual([row["brief"] for row in left], ["second"])
-        self.assertIn("its proof `pb` is red, not green: tests/b.rs:3: not B", left[0]["why"])
+        self.assertEqual(left[0]["why"], "its proof is red, not green: tests/b.rs:3: not B; the proof was `pb`")
         self.assertEqual(len(world.briefs), 3)
 
     async def test_a_writer_is_given_addresses_whatever_the_plan_wrote_and_runs_without_one_it_cannot_read(self) -> None:
@@ -241,7 +245,7 @@ class Writes(unittest.IsolatedAsyncioTestCase):
         world.writers = {"test": sets("t.txt", "a test")}
         world.checks = {"pt": lambda files: "green"}
         why = await atoms.edit(change("test", "pt"), rlm.tree(), "red")
-        self.assertIn("its proof `pt` is green, not red", why)
+        self.assertIn("its proof is green, not red", why)
         self.assertNotIn("t.txt", world.trees["self"])
 
     async def test_a_proof_the_shell_cannot_run_lands_nothing_even_when_red_was_wanted(self) -> None:
@@ -300,7 +304,7 @@ class Writes(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((world.briefs, done.left), (["write the test", "make the fix"], []))
         self.assertEqual(done.claims, [{"claim": "red, then green", "proof": "pt"}])
         self.assertTrue(world.judged[0].startswith("this command, run from the repository's root: `pt`. Name your test so the command runs it"))
-        self.assertEqual(world.judged[1], "this command, run from the repository's root, which must exit 0 after your edit: `pt`")
+        self.assertEqual(world.judged[1], "this command, run from the repository's root, which must exit 0 after your edit: `pt`" + atoms.COPY)
 
     async def test_a_summary_alone_shows_what_was_proven_the_patch_and_the_call_that_takes_it(self) -> None:
         world = self.world()
@@ -320,12 +324,12 @@ class Writes(unittest.IsolatedAsyncioTestCase):
         self.assertIn("+a test", cut.patch)
         self.fixing(world, test_passes_already=True)
         empty = await fix("a.txt holds the wrong letter", area=["local://a.txt"])
-        self.assertIn("left: its proof `pt` is green, not red", empty.summary)
+        self.assertIn("left: its proof is green, not red", empty.summary)
         self.assertIn("The copy holds no change: `await r.tree.discard()`", empty.summary)
 
     async def test_a_plain_folder_at_the_cap_gets_a_repository_once_and_the_summary_says_so(self) -> None:
         world = self.world()
-        world.probe = (3, f"{atoms.START_MB * 1024}\n")
+        world.probe = (3, f"/work\n{atoms.START_MB * 1024}\n")
         self.fixing(world)
         done = await fix("a.txt holds the wrong letter", area=["local://a.txt"])
         self.assertEqual(world.shell, ["probe", "start"])
@@ -339,15 +343,19 @@ class Writes(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_plain_folder_past_the_cap_or_with_no_git_is_asked_about_and_nothing_is_started(self) -> None:
         world = self.world()
-        world.probe = (3, f"{atoms.START_MB * 1024 + 1}\n")
+        world.probe = (3, f"/work\n{atoms.START_MB * 1024 + 1}\n")
         big = await do("a.txt holds the wrong letter", area=["local://a.txt"])
         self.assertEqual(big.asked, "the recipe stopped before any change, so do this by hand: this folder is not a git repository and holds 500 MB: recipe start 500 MB is the most a recipe puts under git on its own, since every fork copies the folder. Run `git init` with a .gitignore that leaves the data out, then call again")
         world.probe = (127, "")
         none = await do([{"path": "a.txt", "line": 1, "text": "wrong"}])
         self.assertIn("git is not installed here", none.asked)
-        world.probe, world.start = (3, "10\n"), "git init -q: fatal: cannot mkdir .git: Permission denied"
+        world.probe, world.start = (3, "/work\n10\n"), "git init -q: fatal: cannot mkdir .git: Permission denied"
         refused = await do([{"path": "a.txt", "line": 1, "text": "wrong"}])
         self.assertIn("so do this by hand: git init -q: fatal: cannot mkdir .git: Permission denied", refused.asked)
+        atoms._in_repo.clear()
+        world.probe = (4, "/work\n")
+        shut = await do("a.txt holds the wrong letter", area=["local://a.txt"])
+        self.assertEqual(shut.asked, "the recipe stopped before any change, so do this by hand: this folder is not a git repository and this user cannot write to it, so no repository can be started here and nothing a recipe makes could be merged into it")
         self.assertEqual((world.shell.count("start"), world.asked, world.briefs, list(world.trees)), (1, [], [], ["self"]), "no model call is paid for before the folder is known")
 
     async def test_fix_with_nothing_to_read_asks_for_it_and_spends_nothing(self) -> None:
@@ -404,7 +412,14 @@ class Writes(unittest.IsolatedAsyncioTestCase):
     async def test_unblock_with_no_gate_or_no_place_drafts_nothing(self) -> None:
         world = self.world()
         world.gate_set = False
-        self.assertIn("no gate is configured", (await unblock(rlm.tree()))[0]["text"])
+        self.assertEqual(await unblock(rlm.tree()), [], "a gate nobody set is no work left")
+        self.assertEqual(atoms.NEWS, ["The project's own gate did not run, so each change stands on its own proof alone: no gate is configured: set check.gate"])
+        self.fixing(world)
+        done = await fix("a.txt holds the wrong letter", area=["local://a.txt"])
+        first, second, *_ = done.summary.split("\n")
+        self.assertEqual((first, done.summary.count("gate did not run")), (f"1 proven, 0 left in tree {done.tree.name!r}", 1))
+        self.assertTrue(second.startswith("The project's own gate did not run"))
+        world.asked = []
         world.gate_set, world.checks = True, {None: lambda files: ("abstain", "the check ran past its 600 s budget")}
         self.assertIn("could not be judged: the check ran past", (await unblock(rlm.tree()))[0]["text"])
         self.assertEqual(world.asked, [])
@@ -596,7 +611,7 @@ class Writes(unittest.IsolatedAsyncioTestCase):
                 return name
             return recipe
 
-        patches = [mock.patch.object(tasks, name, recorder(name)) for name in ("fix", "sweep", "remove", "feature", "investigate", "answer_review", "unblock")]
+        patches = [mock.patch.object(tasks, name, recorder(name)) for name in ("fix", "sweep", "remove", "_feature", "investigate", "answer_review", "unblock")]
         for patch in patches:
             patch.start()
             self.addCleanup(patch.stop)
@@ -608,11 +623,12 @@ class Writes(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await do(fork)).tree, fork)
         self.assertEqual(called[-1], ("unblock", (fork,)))
         self.assertNotEqual((await do(rlm.tree())).tree.name, "self")
-        for kind, more, expected in (("fix", {}, "fix"), ("feature", {}, "feature"), ("sweep", {"old_form": "old"}, "sweep"), ("remove", {"names": ["x"]}, "remove"), ("sweep", {}, "feature"), ("remove", {"names": []}, "feature")):
+        for kind, more, expected in (("fix", {}, "fix"), ("feature", {}, "_feature"), ("sweep", {"old_form": "old"}, "sweep"), ("remove", {"names": ["x"]}, "remove"), ("sweep", {}, "_feature"), ("remove", {"names": []}, "_feature")):
             world.plans = [{"kind": kind, **more}]
             self.assertEqual(await do("rename the thing", area=["local://a.txt"]), expected, f"{kind} {more}")
         self.assertEqual(called[-4], ("sweep", ("rename the thing", "old")))
-        self.assertIn("nothing was found to read", (await do("rename the thing")).asked)
+        world.plans = []
+        self.assertEqual((await do("rename the thing"), len(called[-1][1][1])), ("_feature", 0), "a task no file matches is built, and no call is spent classing it")
 
     def slow_route(self, seconds: float, fails: bool = False):
         async def route(task, area=(), tree=None):
@@ -692,6 +708,66 @@ class Writes(unittest.IsolatedAsyncioTestCase):
                 found = await atoms.gather("where is the widget made")
             self.assertEqual(len(found), atoms.GATHER_FILES)
             self.assertEqual(f"kept {atoms.GATHER_FILES} of {files} files a word search found: gather files {atoms.GATHER_FILES}" in said.getvalue(), files > atoms.GATHER_FILES)
+
+    async def test_a_task_no_file_matches_is_planned_from_the_folders_file_names(self) -> None:
+        world = self.world(**{"policy.yaml": "k: v", "input/users.csv": "id,email"})
+        world.plans = [{"edits": [{"brief": "write anon.py", "read": ["policy.yaml"], "proof": "pt"}]}, *[{"answer": None, "quotes": []}] * 3]
+        world.writers = {"write anon.py": sets("anon.py", "print()")}
+        world.checks = {"pt": holds("anon.py", "print()"), None: lambda files: "green"}
+        done = await do("Build a tool that anonymizes the tables")
+        question, read = world.asked[0]
+        self.assertEqual((read, len(world.asked)), ([], 4), "the plan reads no file, and no call classes a task there is nothing to class from")
+        self.assertTrue('"path": "input/users.csv"' in question and "by name only" in question)
+        self.assertEqual((world.trees[done.tree.name]["anon.py"], world.read[0]), ("print()", [f"tree://{done.tree.name}/policy.yaml"]))
+        self.assertEqual(done.summary.split("\n")[1], "No file here holds this task's words, so it was planned from the folder's 2 file names alone.")
+
+    async def test_a_folders_names_are_cut_at_the_cap_with_a_row_that_says_so(self) -> None:
+        for files in (atoms.LISTING, atoms.LISTING + 1):
+            self.world(**{f"d/f{n:03}.csv": "x" for n in range(files)})
+            rows = await atoms.listing()
+            self.assertEqual(len([row for row in rows if "path" in row]), atoms.LISTING)
+            said = f"[… kept {atoms.LISTING} of {files} file names: recipe listing {atoms.LISTING}; pass `area=` to choose what is read]"
+            self.assertEqual(([row.get("cut") for row in rows[atoms.LISTING:]], said in atoms.NEWS), ([said], True) if files > atoms.LISTING else ([], False))
+
+    async def test_a_path_written_from_this_sessions_folder_is_read_written_and_judged_in_the_copy(self) -> None:
+        world = self.world(**{"src/a.py": "old"})
+        world.probe = (0, "/work/py\n")
+        planned = {"brief": "set /work/py/src/a.py to new; /work/python/x and /work/py-old are not yours", "read": ["/work/py/src/a.py"], "proof": "make -C /work/py check && grep -q new '/work/py/src/a.py'"}
+        world.plans = [{"edits": [planned]}, *[{"answer": None, "quotes": []}] * 3]
+        world.writers = {"set src/a.py to new": sets("src/a.py", "new")}
+        world.checks = {"make -C . check && grep -q new 'src/a.py'": holds("src/a.py", "new"), None: lambda files: "green"}
+        done = await feature("make a new", area=["local://src/a.py"])
+        self.assertEqual(world.briefs[0], "set src/a.py to new; /work/python/x and /work/py-old are not yours")
+        self.assertIn("The repository's root is `/work/py`: a file the task calls `/work/py/src/a.py` is `src/a.py`.", world.asked[0][0])
+        self.assertIn("your own copy of the repository", world.judged[0])
+        self.assertEqual((world.read[0], done.left), ([f"tree://{done.tree.name}/src/a.py"], []))
+        self.assertEqual(done.claims[0]["proof"], "make -C . check && grep -q new 'src/a.py'")
+        self.assertEqual(world.trees["self"]["src/a.py"], "old")
+
+    async def test_a_proof_no_shell_or_python_here_can_start_gets_no_writer_and_says_why(self) -> None:
+        # The shapes are a Debian container's, read from the 2026-11-28 runs: dash at exit 127, and python -m at exit 1.
+        dash, module = "/bin/sh: 1: Missing:: not found", "/usr/local/bin/python: No module named pytest"
+        self.assertEqual([atoms.unrunnable(said) for said in ({"exit_code": 127, "output": dash}, {"exit_code": 1, "output": module + "\n"})], [dash, module])
+        ran = ({"exit_code": 1, "output": "x: not found"}, {"exit_code": 1, "output": f"E   {module}\n1 failed"}, {"exit_code": 127, "output": ""})
+        self.assertEqual([atoms.unrunnable(said) for said in ran], [None, None, None], "a test that ran and failed is a verdict")
+        world = self.world()
+        prose = "Missing: the intended semantics are not in the material"
+        world.plans = [{"edits": [change("first", prose), change("second", "pb")]}] * 2
+        world.writers = {"second": sets("b.txt", "B")}
+        world.checks = {prose: lambda files: ("red", dash, 127), "pb": holds("b.txt", "B")}
+        plan = await atoms.draft("do both", tree=rlm.tree())
+        left = await atoms.write(plan["edits"], rlm.tree())
+        self.assertEqual((world.briefs, world.trees["self"]["b.txt"]), (["second"], "B"), "the edit with a runnable proof is still written")
+        self.assertEqual(left, [{"brief": "first", "why": f"no writer was started, since its proof could not run here: {dash}; the proof was `{prose}`"}])
+
+    async def test_a_row_or_an_output_past_its_cap_says_what_was_kept_and_where_the_rest_is(self) -> None:
+        self.world()
+        done = await tasks.outcome(None, [], [{"why": "x" * tasks.ROW_CHARS}, {"why": "y" * (tasks.ROW_CHARS + 1)}])
+        rows = done.summary.split("\n")
+        self.assertEqual(rows[1], "left: " + "x" * tasks.ROW_CHARS)
+        self.assertEqual(rows[2], "left: " + "y" * tasks.ROW_CHARS + f" [… kept {tasks.ROW_CHARS} of {tasks.ROW_CHARS + 1} characters of this row: recipe row {tasks.ROW_CHARS}; `r.left` and `r.claims` hold each row whole]")
+        self.assertEqual(atoms.tail("z" * atoms.TAIL), "z" * atoms.TAIL)
+        self.assertEqual(atoms.tail("a" + "z" * atoms.TAIL), f"[… kept the last {atoms.TAIL} of {atoms.TAIL + 1} characters: recipe output {atoms.TAIL}; `(await r.tree.check(cmd)).output` has it whole]\n" + "z" * atoms.TAIL)
 
 
 if __name__ == "__main__":
