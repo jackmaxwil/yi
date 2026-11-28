@@ -21,3 +21,7 @@ pub mod settings;
 pub mod tokens;
 pub mod trace;
 pub mod wire;
+
+/// Yi's one span API, named apart from the Trace pane's [`trace`]: the console times its
+/// frames, keys and clicks through the same names.
+pub use yi_types::trace as spans;

@@ -3,5 +3,6 @@
 
 pub mod long;
 pub mod scene;
+pub mod spans;
 #[path = "../../../ui/tests/support/tree.rs"]
 pub mod tree;

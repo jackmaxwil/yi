@@ -399,6 +399,7 @@ impl Composer<'_> {
             .on_input_change(move |win: &mut Win, _tx: &mut Tx| sync(win, pane))
             .on_submit(move |win: &mut Win, _tx: &mut Tx| send(win, pane, &to))
             .on_input_key(move |win: &mut Win, event: &KeyEvent, _tx: &mut Tx| {
+                yd_core::spans::key();
                 keys(win, pane, event, page)
             });
         // A run held by a lost approval takes no prompt: say so rather than queued for ever.

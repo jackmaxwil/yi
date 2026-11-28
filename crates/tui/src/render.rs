@@ -52,10 +52,20 @@ pub fn draw_with_images<B>(
 ) where
     B: ratatui::backend::Backend + std::io::Write,
 {
-    term::sync_frame(terminal, |terminal| {
-        draw_frame(app, terminal, port);
+    let mut frame = yi_types::trace::frame();
+    let drawn = term::sync_frame(terminal, |terminal| {
+        let drawn = draw_frame(app, terminal, port);
         images(app, terminal.backend_mut());
-    });
+        drawn
+    })
+    .unwrap_or(0);
+    traced_work(&mut frame, terminal.viewport_area().height, drawn);
+}
+
+fn traced_work(frame: &mut yi_types::trace::Frame, rows: u16, drawn: usize) {
+    frame.work(yi_types::trace::Work::LaidOut, u64::from(rows));
+    let cells = u64::try_from(drawn).unwrap_or(u64::MAX);
+    frame.work(yi_types::trace::Work::Drawn, cells);
 }
 
 /// Incident: without the else arm the orb froze mid-morph once a turn ended, as nothing ran its
@@ -81,7 +91,8 @@ fn draw_frame<B>(
     app: &mut App,
     terminal: &mut crate::terminal::Terminal<B>,
     port: Option<&dyn SessionPort>,
-) where
+) -> std::io::Result<usize>
+where
     B: ratatui::backend::Backend + std::io::Write,
 {
     if let Some(title) = app.refresh_title() {
@@ -127,10 +138,10 @@ fn draw_frame<B>(
         terminal.invalidate_viewport();
     }
     let mut placed = Placed::default();
-    let _ = terminal.draw(|frame| {
+    let drawn = terminal.draw(|frame| {
         let area = frame.area();
         placed = paint_chat(app, &layout, frame.buffer_mut(), area);
-    });
+    })?;
     app.orb_placement = placed.orb;
     app.bottom_rect = placed.bottom.filter(|_| app.bottom.is_some());
     app.logo_rows = logo_rows(placed.bottom);
@@ -138,6 +149,7 @@ fn draw_frame<B>(
         .bottom
         .filter(|_| matches!(app.bottom, Some(Bottom::Question(_))))
         .map(|rect| (rect.x, rect.y));
+    Ok(drawn)
 }
 
 fn live_lines(app: &mut App, spinner: usize, theme: &crate::colors::Theme) -> Vec<Line<'static>> {

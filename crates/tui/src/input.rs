@@ -68,6 +68,7 @@ pub fn handle_terminal_event(
             }
         }
         CtEvent::Key(key_event) if key_event.kind != KeyEventKind::Release => {
+            yi_types::trace::key();
             let Some(key) = SingleKey::from_event(&key_event) else {
                 return;
             };
