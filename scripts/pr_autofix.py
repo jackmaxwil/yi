@@ -285,6 +285,19 @@ def handed_off(notes, sha, stop, now, round_=""):
     return held(held_rows(notes, sha, stop, round_), now)
 
 
+def person_asked(number, labels):
+    """Whether the `autofix` label here is a person's ask: its newest add in the forge's own timeline is not the bot's.
+    Incident: the queue labels `autofix` itself on a PR it cannot merge, and that label skipped every hold on a head."""
+    if "autofix" not in labels:
+        return False
+    try:
+        events = pr_queue.timeline(number, pr_queue.FORGE_SECS)
+    except (Exception, SystemExit):
+        return False
+    adds = [e for e in events if e.get("type") == "label" and (e.get("label") or {}).get("name") == "autofix" and e.get("body")]
+    return bool(adds) and (adds[-1].get("user") or {}).get("login") != pr_review.BOT
+
+
 def failed_on(notes, sha, now):
     """Whether this head waits on its own failed fixes, read from the ledger: a label anyone can lift is not the stop.
     Incident: a loop lifted `autofix:failed` from #2396 every half hour, and each lift bought the same failed fix, $23 in a day."""
@@ -1889,9 +1902,8 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0):
         if sh(ROOT, "git", "merge-base", "--is-ancestor", f"origin/{pr['base']['ref']}", sha, check=False).returncode:
             kind = "conflict"
     # The `autofix` label asks for a try now, and a hand-off below takes it off so it asks once.
-    # Invariant: only a person's ask passes a failed head's hold. The queue labels `autofix` itself, on queued PRs alone.
-    person = asked or "autofix" in labels and "queue" not in labels
-    if not person and failed_on(notes, sha, time.time()):
+    # Invariant: only a person's ask passes a failed head's hold; the label is a person's when the forge says who added it.
+    if not asked and failed_on(notes, sha, time.time()) and not person_asked(number, labels):
         return "waiting"
     if not now_asked and handed_off(notes, sha, kind, time.time(), rnd["n"] if rnd and kind == "findings" else ""):
         return "waiting"
@@ -2406,6 +2418,8 @@ def waits_selfcheck():
             return {"id": len(posted)}
         if method == "GET" and "/issues?" in path:
             return [i for i in forge["issues"] if i.get("state") != "closed"] if forge["listing"] else {"message": "busy"}
+        if method == "GET" and "/timeline?" in path:
+            return forge.get("timeline", []) if "page=1" in path else []
         if method == "GET" and (m := re.search(r"/commits/(\d+)/status$", path)):
             status, said = forge["base"][int(m.group(1))]
             return {"statuses": [{"context": "postmerge / warm (test) (push)", "status": status, "description": said}]} if forge["listing"] else {"message": "busy"}
@@ -2662,15 +2676,17 @@ def waits_selfcheck():
             if attempt("o/r", pr, AREA) != want or bool(calls) != (want == "failed"):
                 errs.append(f"a failed fix {why} did not read {want}: {len(calls)} fix(es) ran")
         # A person's `autofix` label asks past the hold, once: a failure takes it off, or the next lift pays again.
-        notes[:], calls[:], labelled[:] = [meta(now - 60, "failed")], [], []
-        if attempt("o/r", dict(pr, labels=[{"name": "autofix"}]), AREA) != "failed" or not calls or ("autofix", False) not in labelled:
-            errs.append(f"the `autofix` label on a held failure ran {len(calls)} fix(es) and left labels {labelled}")
+        added = lambda who: {"type": "label", "label": {"name": "autofix"}, "body": "1", "user": {"login": who}}
+        notes[:], calls[:], labelled[:], forge["timeline"] = [meta(now - 60, "failed")], [], [], [added(pr_review.BOT), added("jack")]
+        if attempt("o/r", dict(pr, labels=[{"name": "autofix"}, {"name": "queue"}]), AREA) != "failed" or not calls or ("autofix", False) not in labelled:
+            errs.append(f"a person's `autofix` label on a held failure ran {len(calls)} fix(es) and left labels {labelled}")
         if "`just pr autofix N` does" not in posted[-1]:
             errs.append(f"a failure does not say what asks for a try once the label no longer does: {posted[-1][:200]!r}")
-        # The queue labels `autofix` on a queued PR it cannot merge: that is a bot's ask, and a failed head stays held.
-        calls[:] = []
-        if attempt("o/r", dict(pr, labels=[{"name": "autofix"}, {"name": "queue"}]), AREA) != "waiting" or calls:
-            errs.append(f"the queue's own `autofix` label bought a held failure {len(calls)} more fix(es)")
+        # The queue labels `autofix` on a PR it cannot merge: that is the bot's ask, and a failed head stays held.
+        for events, why in (([added("jack"), added(pr_review.BOT)], "the bot's own label"), ([], "a label nobody is on record adding")):
+            calls[:], forge["timeline"] = [], events
+            if attempt("o/r", dict(pr, labels=[{"name": "autofix"}]), AREA) != "waiting" or calls:
+                errs.append(f"{why} bought a held failure {len(calls)} more fix(es)")
         # A runner that cannot be readied is nobody's head: one alarm, no comment, no label, no ledger row.
         module.fix = raising(Unready("the fixer's runner cannot be readied for the desktop lane(s)"))
         notes[:], labelled[:], forge["issues"][:], count = [], [], [], len(posted)
