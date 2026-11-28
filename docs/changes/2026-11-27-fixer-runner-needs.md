@@ -1,4 +1,5 @@
 ---
+version: 0.1146.0
 issue: Closes #2428
 shares: #2408 both change scripts/pr_autofix.py and scripts/pr_review.py; that pull request changes the model tiers, the cap wait, the worker's environment and how a model call is made, this one changes the wall list, the failed-head hold, the gate fix's readiness checks and their selfcheck cases, and the two merge without conflict
 ---
