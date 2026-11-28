@@ -56,7 +56,7 @@ _NO_SUCH_CHILD = "No RLM child matches"
 _HOP_LIMIT = "hop limit:"
 # The host's refusal of a spawn or a fork for want of room or a lane, raised as NoRoom.
 _NO_ROOM = ("the host has no room", "no free lane:")
-PLACE = re.compile(r'File "(?P<quoted>[^"\n]+)", line (?P<at>\d+)|(?<![\w/.-])(?P<path>[\w./-]*[\w-]\.[A-Za-z]\w*):(?P<line>\d+)(?![\w.])')
+PLACE = re.compile(r'File "(?P<quoted>[^"\n<][^"\n]*)", line (?P<at>\d+)|(?<![\w/.-])(?P<path>[\w./-]*[\w-]\.[A-Za-z]\w*):(?P<line>\d+)(?![\w.])')
 
 
 class HopLimit(RuntimeError):

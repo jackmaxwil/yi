@@ -106,6 +106,9 @@ class Places(unittest.TestCase):
         self.assertEqual(self.rows("pytest.txt"), [("tests/test_doubles.py", 13, "tests/test_doubles.py:13: ValueError"), ("tests/test_doubles.py", 10, "tests/test_doubles.py:10: AssertionError")])
         self.assertEqual(self.rows("unittest.txt"), [("/work/py/tests/test_doubles.py", 13, 'raise ValueError("boom")'), ("/work/py/tests/test_doubles.py", 10, "self.assertEqual(double(2), 4)")])
 
+    def test_a_frame_python_names_in_angle_brackets_is_no_file_and_no_place(self) -> None:
+        self.assertEqual(self.rows("python_module.txt"), [("/work/py/test_rotate.py", 2, "from rotate import rotate")])
+
     def test_output_with_no_place_gives_no_rows_and_a_clock_or_a_version_is_not_a_place(self) -> None:
         self.assertEqual(rlm.places("error: linking failed at 12:30:01 with ld 2.41:7\nexit 1\n"), [])
         self.assertEqual(rlm.places(""), [])

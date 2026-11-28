@@ -6,7 +6,7 @@ covers: tool:ipython
 
 # Recipes
 
-A recipe is a loop the kernel runs for you: it plans, writes in a fork, checks with code and hands back rows. You make one `ipython` call and `print(r.summary)`: the counts, each proven and left row, the patch held in the fork and the call that takes it. A recipe that could not start says so in `r.asked` and changes nothing. Nothing here touches your files or merges anything: you read what came back and merge, or not.
+A recipe is a loop the kernel runs for you: it plans, writes in a fork, checks with code and hands back rows. You make one `ipython` call and `print(r.summary)`: the counts, each proven and left row, the patch held in the fork and the call that takes it. A recipe that could not start says so in `r.asked` and changes nothing. Nothing here touches your files or merges anything: you read what came back and merge, or not. A recipe's fork, diff and merge are git's. Called in a folder that is no git repository, it first has the host run `git init` there and commit the folder as it stands, and the summary's second row says it did. A folder over 500 MB, or a machine with no git, gets `r.asked` instead and nothing is started.
 
 ```text
 await yi.recipes.do(task, area=[], tree=None)      -> picks one of the calls below from what it is given

@@ -38,6 +38,8 @@ class World:
         self.ended: list[dict] = []
         self.ranked: list[dict] = []
         self.pages: dict[str, str] = {}
+        self.shell: list[str] = []
+        self.probe, self.start = (0, ""), None
 
     def changed(self, name: str) -> dict[str, str]:
         return {path: text for path, text in self.trees[name].items() if self.cut[name].get(path) != text}
@@ -64,6 +66,15 @@ class World:
             return {}
         if kind == "tree.diff":
             return {"patch": f"--- a/{payload['path']}\n+++ b/{payload['path']}\n+{self.trees[tree][payload['path']]}"}
+        if kind == "exec.spawn" and payload["command"] == atoms.PROBE:
+            self.shell.append("probe")
+            self.jobs.append({"exit_code": self.probe[0], "output": self.probe[1], "killed": False})
+            return {"job_id": len(self.jobs) - 1}
+        if kind == "tree.start":
+            self.shell.append("start")
+            if self.start:
+                raise RuntimeError(self.start)
+            return {}
         if kind == "exec.spawn":
             assert payload["command"].startswith("git status --porcelain")
             rows = "".join(f" M {path}\n" for path, text in sorted(self.trees[tree].items()) if self.snaps["base"].get(path) != text)
@@ -168,6 +179,8 @@ def holds(path: str, text: str):
 class Writes(unittest.IsolatedAsyncioTestCase):
     def world(self, **files: str) -> World:
         world = World(files or {"a.txt": "a", "b.txt": "b"})
+        atoms._in_repo.clear()
+        atoms.NEWS.clear()
         for name, fake in (("host_request", world.request), ("run", world.run), ("ask", world.ask), ("delete_subagent", world.delete), ("discard_worktree", world.discard)):
             patch = mock.patch.object(rlm, name, fake)
             patch.start()
@@ -309,6 +322,33 @@ class Writes(unittest.IsolatedAsyncioTestCase):
         empty = await fix("a.txt holds the wrong letter", area=["local://a.txt"])
         self.assertIn("left: its proof `pt` is green, not red", empty.summary)
         self.assertIn("The copy holds no change: `await r.tree.discard()`", empty.summary)
+
+    async def test_a_plain_folder_at_the_cap_gets_a_repository_once_and_the_summary_says_so(self) -> None:
+        world = self.world()
+        world.probe = (3, f"{atoms.START_MB * 1024}\n")
+        self.fixing(world)
+        done = await fix("a.txt holds the wrong letter", area=["local://a.txt"])
+        self.assertEqual(world.shell, ["probe", "start"])
+        first, second, third, *_ = done.summary.split("\n")
+        self.assertEqual((first, third), (f"1 proven, 0 left in tree {done.tree.name!r}", "proven: pt"))
+        self.assertEqual(second, "This folder was not a git repository, so one was started in it with one commit, the folder as found: a recipe's copy, diff and merge are git's.")
+        self.fixing(world)
+        again = await fix("a.txt holds the wrong letter", area=["local://a.txt"])
+        self.assertEqual(world.shell, ["probe", "start"], "the folder is asked about once")
+        self.assertNotIn("was not a git repository", again.summary)
+
+    async def test_a_plain_folder_past_the_cap_or_with_no_git_is_asked_about_and_nothing_is_started(self) -> None:
+        world = self.world()
+        world.probe = (3, f"{atoms.START_MB * 1024 + 1}\n")
+        big = await do("a.txt holds the wrong letter", area=["local://a.txt"])
+        self.assertEqual(big.asked, "the recipe stopped before any change, so do this by hand: this folder is not a git repository and holds 500 MB: recipe start 500 MB is the most a recipe puts under git on its own, since every fork copies the folder. Run `git init` with a .gitignore that leaves the data out, then call again")
+        world.probe = (127, "")
+        none = await do([{"path": "a.txt", "line": 1, "text": "wrong"}])
+        self.assertIn("git is not installed here", none.asked)
+        world.probe, world.start = (3, "10\n"), "git init -q: fatal: cannot mkdir .git: Permission denied"
+        refused = await do([{"path": "a.txt", "line": 1, "text": "wrong"}])
+        self.assertIn("so do this by hand: git init -q: fatal: cannot mkdir .git: Permission denied", refused.asked)
+        self.assertEqual((world.shell.count("start"), world.asked, world.briefs, list(world.trees)), (1, [], [], ["self"]), "no model call is paid for before the folder is known")
 
     async def test_fix_with_nothing_to_read_asks_for_it_and_spends_nothing(self) -> None:
         world = self.world()

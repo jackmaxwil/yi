@@ -56,6 +56,30 @@ async def settled(tree: rlm.Tree, cmd: str | None = None) -> Any:
     return reply
 
 
+# The most a recipe puts under git on its own: every fork copies the folder again.
+START_MB = 500
+PROBE = "command -v git >/dev/null || exit 127; git rev-parse --is-inside-work-tree >/dev/null 2>&1 && exit 0; du -sk . 2>/dev/null | cut -f1; exit 3"
+STARTED = "This folder was not a git repository, so one was started in it with one commit, the folder as found: a recipe's copy, diff and merge are git's."
+NEWS: list[str] = []
+_in_repo: list[bool] = []
+
+
+async def own() -> rlm.Tree:
+    """This session's tree, inside a repository: a plain folder gets one first, and ``r.summary`` says so."""
+    if not _in_repo:
+        found = await rlm.bash(PROBE)
+        if found.get("exit_code") == 3:
+            kb = int(str(found.get("output", "")).strip() or 0)
+            if kb > START_MB * 1024:
+                raise RuntimeError(f"this folder is not a git repository and holds {kb // 1024} MB: recipe start {START_MB} MB is the most a recipe puts under git on its own, since every fork copies the folder. Run `git init` with a .gitignore that leaves the data out, then call again")
+            await rlm.host_request("tree.start", {})
+            NEWS.append(STARTED)
+        elif found.get("exit_code") != 0:
+            raise RuntimeError("git is not installed here, and a recipe's copy, diff and merge are git's" if found.get("exit_code") == 127 else f"git could not be asked about this folder: {str(found.get('output', '')).strip()}")
+        _in_repo.append(True)
+    return rlm.tree()
+
+
 def unrunnable(proof: Any) -> str | None:
     """Why a check is no verdict: the shell could not find its command. None when it ran."""
     # ponytail: the shell's own words at exit 127; a runner that hides them reads as red.
@@ -110,7 +134,7 @@ async def gather(task: str) -> Slice:
     if ranked or not words:
         return ranked
     hits: dict[str, list[str]] = {}
-    for row in (await rlm.tree().absent(words, fold=True)).get("rows") or ():
+    for row in (await (await own()).absent(words, fold=True)).get("rows") or ():
         hits.setdefault(row["path"], []).append(row["text"])
     best = sorted(hits, key=lambda path: (-sum(any(re.search(rf"\b{re.escape(word)}\b", line, re.I) for line in hits[path]) for word in words), -len(hits[path]), path))
     if len(best) > GATHER_FILES:

@@ -11,8 +11,9 @@
     feature        a change across files: planned once, written a copy an edit, gated, reviewed.
     do             the one call: what you pass picks which of the above runs.
 
-Every write lands in a fork or a tree you named, so this session's files are never touched. A cut
-is a row in what comes back, never a silence.
+Every write lands in a fork or a tree you named, so this session's files are never touched. A
+folder that is no git repository gets one first, in one commit of the folder as found. A cut is a
+row in what comes back, never a silence.
 """
 from __future__ import annotations
 
@@ -25,7 +26,7 @@ from typing import Any
 import rlm
 
 from ..slice import Slice
-from .atoms import EACH_EDIT, EDIT, addresses, draft, edit, gates, gather, judge, locate, settled, write
+from .atoms import EACH_EDIT, EDIT, NEWS, addresses, draft, edit, gates, gather, judge, locate, own, settled, write
 from .review_pod import BRIEFS
 
 # ponytail: a path rule, so a test written inside a source file is found by the line rule below
@@ -217,7 +218,8 @@ def _row(row: Any, *keys: str) -> str:
 async def outcome(tree: rlm.Tree | None, claims: list, left: list, **more: Any) -> Any:
     """What a recipe hands back: the tree that holds the work, what was proven, what is left.
     ``summary`` is the whole of it to print once: the counts, each row, the patch, the next call."""
-    said = [f"{len(claims)} proven, {len(left)} left"]
+    said = [f"{len(claims)} proven, {len(left)} left", *NEWS]
+    NEWS.clear()
     said += [f"proven: {_row(row, 'proof', 'claim')}" for row in claims]
     said += [f"left: {_row(row, 'why', 'text')}" for row in left]
     if more.get("asked"):
@@ -273,7 +275,7 @@ async def fix(task: str, area: Any = ()) -> Any:
     area = Slice.of(area) or await gather(task)
     if not area:
         return await outcome(None, [], [], asked=NO_AREA)
-    fork = await rlm.tree().fork()
+    fork = await (await own()).fork()
     plan = await draft(task, area, answer=FIX, asked=FIX_ASKED, tree=fork)
     if plan["unrunnable"]:
         await fork.discard()
@@ -410,10 +412,10 @@ async def sweep(task: str, old_form: str) -> Any:
     file that will not change stops the sweep with ``asked`` before any other is touched. The
     rest are written a copy each, each shown the first file's patch; then the gate runs.
     """
-    sites = Slice.of((await rlm.tree().absent([old_form])).get("rows")).by_file()
+    sites = Slice.of((await (await own()).absent([old_form])).get("rows")).by_file()
     if not sites:
         return await outcome(None, [], [], asked=f"no tracked line holds `{old_form}` as a whole word, so there is nothing to sweep")
-    fork = await rlm.tree().fork()
+    fork = await (await own()).fork()
 
     def at(site: Slice, example: str = "") -> dict:
         path = _path(site)
@@ -440,10 +442,10 @@ async def remove(task: str, names: list[str]) -> Any:
     orders its edits users first and the deletion last; they are written a copy each and merged
     in that order. What still names them afterwards is in ``left``, each with its place.
     """
-    uses = (await rlm.tree().absent(names)).get("rows") or []
+    uses = (await (await own()).absent(names)).get("rows") or []
     if not uses:
         return await outcome(None, [], [], asked=f"no tracked line names {', '.join(names)}, so there is nothing to remove")
-    fork = await rlm.tree().fork()
+    fork = await (await own()).fork()
     plan = await draft(task, addresses(rlm.tree(), [row["path"] for row in uses]), found=uses, asked=REMOVE_ASKED, tree=fork)
     left = await write(plan["edits"], fork)
     still = await fork.absent(names)
@@ -468,7 +470,7 @@ async def feature(task: str, area: Any = ()) -> Any:
         area = Slice.of(await locate(task + WHICH, [list(shard) for shard in await area.shards()]))
         if not area:
             return await outcome(None, [], [], asked="no reader could quote a line this task touches: the area is the wrong place, so pass a better one")
-    fork = await rlm.tree().fork()
+    fork = await (await own()).fork()
     plan = await draft(task, area, tree=fork)
     if not plan["edits"]:
         await fork.discard()
@@ -543,10 +545,11 @@ async def _route(task: Any, area: Any = (), tree: rlm.Tree | None = None) -> Any
     """
     if isinstance(task, (rlm.Tree, list, tuple)):
         tree = task if isinstance(task, rlm.Tree) else tree or rlm.tree()
-        tree = await tree.fork() if tree.name == "self" else tree
+        tree = await (await own()).fork() if tree.name == "self" else tree
         return await answer_review(list(task), tree) if not isinstance(task, rlm.Tree) else await outcome(tree, [], await unblock(tree))
     if QUESTION.search(task):
         return await investigate(task, area)
+    await own()
     area = Slice.of(area) or await gather(task)
     if not area:
         return await outcome(None, [], [], asked=NO_AREA)

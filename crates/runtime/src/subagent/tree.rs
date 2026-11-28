@@ -186,6 +186,11 @@ impl SubagentHost {
         Ok(reply)
     }
 
+    fn tree_start(&self, _: &Map<String, Value>) -> Result<Map<String, Value>, String> {
+        ops::start(&self.options.cwd).map_err(|error| error.to_string())?;
+        Ok(Map::new())
+    }
+
     fn tree_head(&self, payload: &Map<String, Value>) -> Result<Map<String, Value>, String> {
         let path = self.tree_path(text(payload, "tree")?)?;
         let tree = warm::snapshot(&path, None).map_err(|error| error.to_string())?;
@@ -472,8 +477,9 @@ impl SubagentHost {
 
     pub(super) fn register_tree(self: &Arc<Self>, registry: &mut crate::kernel::HostRegistry) {
         type Verb = fn(&SubagentHost, &Map<String, Value>) -> Result<Map<String, Value>, String>;
-        let verbs: [(&'static str, Verb); 8] = [
+        let verbs: [(&'static str, Verb); 9] = [
             ("tree.fork", Self::tree_fork),
+            ("tree.start", Self::tree_start),
             ("tree.head", Self::tree_head),
             ("tree.log", Self::tree_log),
             ("tree.diff", Self::tree_diff),

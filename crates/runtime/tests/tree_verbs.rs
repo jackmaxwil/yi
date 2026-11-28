@@ -20,16 +20,22 @@ struct Rig {
 }
 
 fn rig(tag: &str) -> Result<Rig, Box<dyn Error>> {
+    let rig = plain(tag)?;
+    git(&rig.repo, &["init", "-q", "-b", "main"])?;
+    std::fs::write(rig.repo.join(".gitignore"), "target/\n.env\n")?;
+    git(&rig.repo, &["add", "-A"])?;
+    git(&rig.repo, &["commit", "-q", "-m", "first"])?;
+    Ok(rig)
+}
+
+/// Three files in a folder that is no repository.
+fn plain(tag: &str) -> Result<Rig, Box<dyn Error>> {
     let root = Scratch::new(&format!("yi-tree-{tag}"))?;
     let repo = root.join("repo");
     std::fs::create_dir_all(&repo)?;
-    git(&repo, &["init", "-q", "-b", "main"])?;
-    std::fs::write(repo.join(".gitignore"), "target/\n.env\n")?;
     for n in 0..3 {
         std::fs::write(repo.join(format!("f{n}.txt")), format!("{n}\n"))?;
     }
-    git(&repo, &["add", "-A"])?;
-    git(&repo, &["commit", "-q", "-m", "first"])?;
     let store = support::memory_store("tree-verbs");
     let family = support::family(root.to_path_buf(), repo.clone(), store, Some("true"));
     let mut registry = yi_runtime::HostRegistry::default();
@@ -122,6 +128,27 @@ async fn a_fork_has_the_dirt_its_parent_keeps_and_shares_nothing_after() -> Test
     assert!(!at.join(".env").exists(), "ignored files take carry=");
     std::fs::write(at.join("f1.txt"), "the fork's\n")?;
     assert_eq!(read(&rig.repo.join("f1.txt"))?, "1\n");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_plain_folder_is_started_as_one_commit_of_its_files_and_then_forks() -> TestResult {
+    let rig = plain("plain")?;
+    let early = rig.ask("tree.fork", json!({"name": "early"})).await;
+    assert!(
+        early
+            .as_ref()
+            .is_err_and(|why| why.contains("is not inside a git repository")),
+        "{early:?}"
+    );
+    rig.ask("tree.start", json!({})).await?;
+    assert_eq!(git(&rig.repo, &["ls-files"])?, "f0.txt\nf1.txt\nf2.txt");
+    let tree = rig.fork("after").await?;
+    assert_eq!(read(&tree.join("f1.txt"))?, "1\n");
+    rig.ask("tree.start", json!({})).await?;
+    let commits = git(&rig.repo, &["rev-list", "--count", "main"])
+        .or_else(|_| git(&rig.repo, &["rev-list", "--count", "master"]))?;
+    assert_eq!(commits.trim(), "1", "a second start commits nothing");
     Ok(())
 }
 
