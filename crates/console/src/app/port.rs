@@ -86,10 +86,7 @@ impl RemotePort {
         let every = self.every();
         let by_id: std::collections::HashMap<&str, &Entry> =
             every.iter().map(|entry| (entry.id(), *entry)).collect();
-        // Invariant: colliding ids (a scrubbed recording) leave no branch to walk.
-        if by_id.len() < every.len() {
-            return every;
-        }
+        let collided = by_id.len() < every.len();
         let mut branch = Vec::new();
         let mut cursor = self.leaf.as_deref();
         while let Some(entry) = cursor.and_then(|id| by_id.get(id)) {
@@ -101,9 +98,16 @@ impl RemotePort {
             cursor = entry.parent_id();
         }
         let broken = branch.last().is_some_and(|root| {
-            root.parent_id().is_none() && every.first().is_some_and(|first| first.id() != root.id())
+            root.parent_id().is_none()
+                && every.first().is_some_and(|first| first.id() != root.id())
+                && every
+                    .iter()
+                    .filter(|entry| entry.parent_id().is_none())
+                    .count()
+                    .saturating_sub(1)
+                    > every.len().saturating_sub(branch.len()) / 2
         });
-        if broken {
+        if collided || broken {
             return every;
         }
         branch.reverse();
@@ -617,5 +621,42 @@ mod branch_tests {
         let drawn: Vec<&str> = port.drawn().into_iter().map(Entry::id).collect();
         assert_eq!(drawn, ["a", "b", "c"]);
         assert!(port.pruned().is_none());
+    }
+
+    #[test]
+    fn a_new_root_after_rewind_draws_only_its_branch() {
+        let mut port = RemotePort {
+            entries: vec![
+                model_change("a", None),
+                model_change("b", Some("a")),
+                model_change("c", None),
+            ],
+            leaf: Some("c".to_owned()),
+            ..Default::default()
+        };
+        let drawn: Vec<&str> = port.drawn().into_iter().map(Entry::id).collect();
+        assert_eq!(drawn, ["c"]);
+        port.entries.push(model_change("d", Some("c")));
+        port.leaf = Some("d".to_owned());
+        let drawn: Vec<&str> = port.drawn().into_iter().map(Entry::id).collect();
+        assert_eq!(drawn, ["c", "d"]);
+        let pruned = port.pruned().unwrap_or_default();
+        assert_eq!(pruned.iter().map(Entry::id).collect::<Vec<_>>(), ["c", "d"]);
+        port.entries = vec![
+            model_change("a", None),
+            model_change("b", None),
+            model_change("c", Some("b")),
+            model_change("d", None),
+        ];
+        let drawn: Vec<&str> = port.drawn().into_iter().map(Entry::id).collect();
+        assert_eq!(drawn, ["a", "b", "c", "d"]);
+        port.entries = vec![
+            model_change("a", None),
+            model_change("b", Some("a")),
+            model_change("b", Some("b")),
+        ];
+        port.leaf = Some("b".to_owned());
+        let drawn: Vec<&str> = port.drawn().into_iter().map(Entry::id).collect();
+        assert_eq!(drawn, ["a", "b", "b"]);
     }
 }

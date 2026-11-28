@@ -5409,6 +5409,42 @@ fn a_resume_draws_the_leaf_branch_alone() -> TestResult {
     Ok(())
 }
 
+fn resume_after_rewind_to_start(frame: &Value) -> Vec<Value> {
+    vec![
+        replay(
+            "s-alpha",
+            &[
+                entry("e1", None, 1, &user_message("old question")),
+                entry("e2", Some("e1"), 2, &assistant("old answer")),
+                entry("e3", None, 4, &user_message("new question")),
+                entry("e4", Some("e3"), 5, &assistant("new answer")),
+            ],
+            0,
+            None,
+        ),
+        session_result(frame, "s-alpha", None, json!({"replayedTo": 4})),
+    ]
+}
+
+#[test]
+fn a_resume_after_rewind_to_start_draws_the_new_branch_alone() -> TestResult {
+    let frame = run_frames(
+        "resume-new-root",
+        probe_steps(resume_after_rewind_to_start),
+        "wait-frame 5000 s-alpha\nkey enter\nwait-frame 5000 new answer\n\
+         wait-frame 5000 !old answer\nquit\n",
+    )?;
+    assert!(
+        frame.contains("new question"),
+        "missing active question:\n{frame}"
+    );
+    assert!(
+        !frame.contains("old question"),
+        "abandoned question returned:\n{frame}"
+    );
+    Ok(())
+}
+
 /// A live reply is available for Inspect after its committed notice names its ledger entry.
 #[test]
 fn a_live_reply_is_inspectable_once_committed() -> TestResult {
