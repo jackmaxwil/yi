@@ -1,7 +1,7 @@
 # Yi — Architecture Map
 
 ```
-version: 0.1146.0         # the recorder bumps it once per change file in docs/changes/
+version: 0.1147.0         # the recorder bumps it once per change file in docs/changes/
 design:  YI_DESIGN.md   # the law; § refs below point into it
 status:  a Rust coding agent: one `yi` binary and a Python kernel beside it; open work is forge issues
 ```
@@ -358,6 +358,7 @@ Rows D1–D199 are archived verbatim in [archive/decisions-D1-to-D199.md](archiv
 
 | id | decision | why | reversible via |
 |---|---|---|---|
+| D627 | the file sink and the YI_TRACE read move from yi-cli to yi-browser, which yi-cli and Yi Desktop both call with their own wall-clock epoch (amends D461) | the desktop app reaches Yi only through crates/types and crates/browser, and yi-types may do no file IO or env read, so yi-browser is the one crate both processes can share a sink from | move trace_sink.rs back into crates/cli and give the desktop its own sink |
 | D626 | one setting, `theme.toolColor`, off unless set, decides every tool card at once: off, the command and the result of every tool call are one grey tone with no language colour, no colour the program printed and no path hue; on, all of them are coloured, shell output by what it holds (revises colouring every tool result, which becomes the setting's on side) | the owner: "actually i want a change: either full tool call color or grey. it should be configurable. default to grey" | reversible by starting `tool_color` true in `Theme::new` |
 | D625 | the kernel venv is built only on a system python from 3.11 up to but not including 3.15, the first minor where `dill` cannot pickle a function; a newer `python3` falls through to `python3.13`, `python3.12`, `python3.11`, then to uv's managed 3.11, and the range is part of the dependency venv's name so moving it never reuses a venv built under the old one (amends D238's "python3 3.11+") | Homebrew's `python3` became 3.15.2, dill 0.4.1 (the newest on PyPI, classifiers to 3.14) raises `AttributeError: 'code' object has no attribute 'co_lnotab'` on any function there, and the kernel built on it never checkpointed; a dill pin cannot help since no release supports 3.15, and a build-time pickle probe would cost a second interpreter pass per candidate to learn what the version already says | raise the range's end in `SYSTEM_PYTHON_RANGE` once a dill release pickles on 3.15 |
 | D624 | The default depth stays one, and a supervisor's own host gets a cap of two where the setting grants less | the owner had not chosen between two levels for everyone and two levels on request, and on request changes no session that asks for no supervisor | replace `SUPERVISED_DEPTH` with a raised `DEFAULT_MAX_DEPTH` |

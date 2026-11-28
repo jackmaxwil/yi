@@ -1,4 +1,6 @@
 ---
+version: 0.1147.0
+decisions: D627
 issue: Refs #2391
 shares: #2387 a frame span in render.rs and a key arm in input.rs, hunks apart from its quota rows
 shares: #2388 a click arm at the top of mouse.rs's mouse_event, apart from its open-in-place hunks
