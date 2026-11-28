@@ -292,7 +292,8 @@ def person_asked(number, labels):
         return False
     try:
         events = pr_queue.timeline(number, pr_queue.FORGE_SECS)
-    except (Exception, SystemExit):
+    except (Exception, SystemExit) as err:
+        print(f"#{number}: the forge did not say who added `autofix`, so its failed head waits for the next pass: {err}"[:300])
         return False
     adds = [e for e in events if e.get("type") == "label" and (e.get("label") or {}).get("name") == "autofix" and e.get("body")]
     return bool(adds) and (adds[-1].get("user") or {}).get("login") != pr_review.BOT
@@ -2682,6 +2683,12 @@ def waits_selfcheck():
             errs.append(f"a person's `autofix` label on a held failure ran {len(calls)} fix(es) and left labels {labelled}")
         if "`just pr autofix N` does" not in posted[-1]:
             errs.append(f"a failure does not say what asks for a try once the label no longer does: {posted[-1][:200]!r}")
+        # A timeline the forge will not list keeps the head held this pass, and the pass's log says why.
+        calls[:], forge["timeline"], heard = [], {"message": "busy"}, io.StringIO()
+        with contextlib.redirect_stdout(heard):
+            said = attempt("o/r", dict(pr, labels=[{"name": "autofix"}]), AREA)
+        if said != "waiting" or calls or "did not say who added `autofix`" not in heard.getvalue():
+            errs.append(f"an unread timeline read {said} with {len(calls)} fix(es) and said {heard.getvalue()[:160]!r}")
         # The queue labels `autofix` on a PR it cannot merge: that is the bot's ask, and a failed head stays held.
         for events, why in (([added("jack"), added(pr_review.BOT)], "the bot's own label"), ([], "a label nobody is on record adding")):
             calls[:], forge["timeline"] = [], events
