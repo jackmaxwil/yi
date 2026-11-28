@@ -100,6 +100,12 @@ impl RemotePort {
             branch.push(*entry);
             cursor = entry.parent_id();
         }
+        let broken = branch.last().is_some_and(|root| {
+            root.parent_id().is_none() && every.first().is_some_and(|first| first.id() != root.id())
+        });
+        if broken {
+            return every;
+        }
         branch.reverse();
         branch
     }
@@ -579,5 +585,37 @@ mod ask_tests {
             grant_labels(&options),
             ["edits under crates/tui/src", "edits anywhere in this tree"]
         );
+    }
+}
+
+#[cfg(test)]
+mod branch_tests {
+    use super::*;
+
+    fn model_change(id: &str, parent: Option<&str>) -> Entry {
+        Entry::ModelChange {
+            id: id.to_owned(),
+            provider: "faux".to_owned(),
+            model_id: "faux-1".to_owned(),
+            parent_id: parent.map(str::to_owned),
+            seq: 0,
+            timestamp: 0,
+        }
+    }
+
+    #[test]
+    fn a_session_without_parent_ids_draws_every_entry() {
+        let port = RemotePort {
+            entries: vec![
+                model_change("a", None),
+                model_change("b", None),
+                model_change("c", None),
+            ],
+            leaf: Some("c".to_owned()),
+            ..Default::default()
+        };
+        let drawn: Vec<&str> = port.drawn().into_iter().map(Entry::id).collect();
+        assert_eq!(drawn, ["a", "b", "c"]);
+        assert!(port.pruned().is_none());
     }
 }
