@@ -69,9 +69,8 @@ impl RemotePort {
         self.committed.push(entry);
     }
 
-    /// Every entry in the order the transcript drew it: a replay draws abandoned branches too,
-    /// so matching a cell against the leaf's chain alone found the wrong turn after a rewind.
-    pub fn drawn(&self) -> Vec<&Entry> {
+    /// Every entry, abandoned branches included: `/tree` lists them all.
+    fn every(&self) -> Vec<&Entry> {
         let replayed: std::collections::HashSet<&str> =
             self.entries.iter().map(Entry::id).collect();
         let live = self
@@ -79,6 +78,37 @@ impl RemotePort {
             .iter()
             .filter(|entry| !replayed.contains(entry.id()));
         self.entries.iter().chain(live).collect()
+    }
+
+    /// The leaf's ancestry, oldest first: what the transcript draws once
+    /// [`RemotePort::pruned`] redrew it, so a cell is matched against this list.
+    pub fn drawn(&self) -> Vec<&Entry> {
+        let every = self.every();
+        let by_id: std::collections::HashMap<&str, &Entry> =
+            every.iter().map(|entry| (entry.id(), *entry)).collect();
+        // Invariant: colliding ids (a scrubbed recording) leave no branch to walk.
+        if by_id.len() < every.len() {
+            return every;
+        }
+        let mut branch = Vec::new();
+        let mut cursor = self.leaf.as_deref();
+        while let Some(entry) = cursor.and_then(|id| by_id.get(id)) {
+            // Invariant: a parent cycle in a damaged file ends the walk.
+            if branch.len() == by_id.len() {
+                break;
+            }
+            branch.push(*entry);
+            cursor = entry.parent_id();
+        }
+        branch.reverse();
+        branch
+    }
+
+    /// Incident: a replay sends every entry in the file, so a rewound turn was drawn again.
+    /// The leaf's branch when the replay drew entries off it, else `None`.
+    pub fn pruned(&self) -> Option<Vec<Entry>> {
+        let branch = self.drawn();
+        (branch.len() < self.every().len()).then(|| branch.into_iter().cloned().collect())
     }
 
     pub fn set_goal(&mut self, goal: Option<GoalView>) {
@@ -105,7 +135,7 @@ impl SessionPort for RemotePort {
 
     fn entries(&mut self) -> Answer {
         Answer::now(Reply::Entries {
-            entries: self.drawn().into_iter().cloned().collect(),
+            entries: self.every().into_iter().cloned().collect(),
             leaf: self.leaf.clone(),
         })
     }

@@ -160,6 +160,7 @@ impl App {
     }
 
     pub(super) fn absorb_rewind(&mut self, session: &SessionId, result: &Value) {
+        self.redraw_branch(session);
         if let Some(restored) = result.get("restored").and_then(Value::as_str) {
             self.note(&format!("files: {restored}"));
         }

@@ -376,6 +376,25 @@ impl App {
         });
     }
 
+    /// Runs on the reply to a resume or a rewind, which the daemon sends after the replay's last
+    /// frame: only then is the leaf known and the branch walkable.
+    pub(super) fn redraw_branch(&mut self, id: &SessionId) {
+        let pruned = self
+            .state
+            .chats_mut(id)
+            .first()
+            .and_then(|chat| chat.port.pruned());
+        if let Some(entries) = pruned {
+            self.fan_out(id, || {
+                UiEvent::Reply(Reply::Rewound {
+                    entries: entries.clone(),
+                    unsent: None,
+                    abandoned: None,
+                })
+            });
+        }
+    }
+
     pub(super) fn apply_config(&mut self, id: &SessionId, config: &Config, announce: bool) {
         self.state
             .session_options
