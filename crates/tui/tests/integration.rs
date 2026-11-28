@@ -39,6 +39,7 @@ mod reveal;
 mod run_chip;
 mod settled;
 mod streaming;
+mod suggest;
 mod theme_list;
 mod title;
 mod toolcells;

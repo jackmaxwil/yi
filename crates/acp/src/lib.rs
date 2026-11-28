@@ -12,6 +12,7 @@ mod resident;
 pub mod review;
 mod rewrite;
 pub mod show;
+mod suggest;
 pub(crate) mod swap;
 pub mod update;
 
@@ -332,9 +333,8 @@ impl AcpState {
         meta.yi.name = self
             .store_of(session_id)
             .and_then(|store| session_name(&store));
-        meta.yi.rewriter = (self.sessions.get(session_id))
-            .and_then(|handle| handle.session.rewriter())
-            .map(|rewriter| rewriter.start());
+        meta.yi.rewriter = self.rewriter_start(session_id);
+        meta.yi.suggester = self.suggester_on(session_id);
         meta
     }
 
@@ -403,10 +403,8 @@ impl AcpState {
                     "contextWindow",
                     Value::from(handle.session.model().context_window),
                 ),
-                (
-                    "rewriter",
-                    json!(handle.session.rewriter().map(|rewriter| rewriter.start())),
-                ),
+                ("rewriter", json!(self.rewriter_start(session_id))),
+                ("suggester", json!(self.suggester_on(session_id))),
             ],
         );
         (self.sink)(&update_notification(session_id, update));
@@ -977,6 +975,7 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
                         "_yi/prepare_replace" => Some(Ok(state.prepare_replace().await)),
                         "_yi/restore" => Some(Ok(state.restore(&params))),
                         "_yi/rewrite" => state.rewrite(id.clone(), &params),
+                        "_yi/suggest" => state.suggest(id.clone(), &params),
                         "_yi/slash" => state.slash(id.clone(), &params),
                         _ => Some(state.handle(&method, &params)),
                     };

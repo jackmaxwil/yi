@@ -1,0 +1,165 @@
+use serde_json::{Value, json};
+use yi_tui::{Reply, UiEvent};
+
+use super::{App, RequestKind};
+use crate::client::Outbound;
+use crate::model::SessionId;
+
+impl App {
+    pub(super) fn send_suggest(&mut self, outbound: &Outbound, session: &SessionId, ask: u64) {
+        if !self.connected() {
+            return self.answer_suggest(
+                session,
+                ask,
+                Err("not connected to the daemon".to_owned()),
+            );
+        }
+        let params = json!({"sessionId": session.0});
+        let kind = RequestKind::Suggest(session.clone(), ask);
+        self.send_request(outbound, kind, "_yi/suggest", params);
+    }
+
+    pub(super) fn absorb_suggest(&mut self, session: &SessionId, ask: u64, reply: &Value) {
+        let outcome = match (
+            reply.pointer("/result/reason"),
+            reply.pointer("/result/text"),
+        ) {
+            (Some(reason), _) => Err(reason.as_str().unwrap_or("no reason given").to_owned()),
+            (None, Some(text)) => Ok(text.as_str().map(str::to_owned)),
+            (None, None) => Err(reply
+                .pointer("/error/message")
+                .and_then(Value::as_str)
+                .unwrap_or("the daemon sent no suggestion")
+                .to_owned()),
+        };
+        self.answer_suggest(session, ask, outcome);
+    }
+
+    pub(super) fn absorb_side(&mut self, kind: &RequestKind, reply: &Value) -> bool {
+        if let RequestKind::Rewrite(session, ask) = kind {
+            self.absorb_rewrite(session, *ask, reply);
+            return true;
+        }
+        if let RequestKind::Suggest(session, ask) = kind {
+            self.absorb_suggest(session, *ask, reply);
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn expired(&mut self, kind: &RequestKind) {
+        let gone = || "the daemon did not answer".to_owned();
+        if let RequestKind::Rewrite(session, ask) = kind {
+            return self.answer_rewrite(session, *ask, Err(gone()));
+        }
+        if let RequestKind::Suggest(session, ask) = kind {
+            return self.answer_suggest(session, *ask, Err(gone()));
+        }
+        self.note(&format!("request timed out: {kind:?}"));
+    }
+
+    pub(super) fn answer_suggest(
+        &mut self,
+        session: &SessionId,
+        ask: u64,
+        outcome: Result<Option<String>, String>,
+    ) {
+        self.fan_out(session, || {
+            UiEvent::Reply(Reply::Suggested {
+                ask,
+                outcome: outcome.clone(),
+            })
+        });
+    }
+
+    pub(super) fn learn_suggester(&mut self, session: &SessionId) {
+        self.state.suggesters.insert(session.clone());
+        self.fan_out(session, || UiEvent::Reply(Reply::Suggester));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+    use yi_tui::colors::{ColorTier, Theme};
+    use yi_tui::{Reply, UiEvent};
+
+    use super::super::App;
+    use crate::model::{PaneContent, SessionId};
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn app_with_chat() -> Result<(App, SessionId), Box<dyn std::error::Error>> {
+        let mut app = App::new("/repo".to_owned(), Theme::new(ColorTier::TrueColor, true));
+        let session = SessionId("s-suggest".to_owned());
+        let pane = app.state.focused_pane_id().ok_or("a pane")?;
+        let chat = app.make_chat(&session);
+        if let Some(slot) = app.state.panes.get_mut(&pane) {
+            slot.content = PaneContent::Session {
+                session: Some(session.clone()),
+                chat: Some(chat),
+            };
+        }
+        Ok((app, session))
+    }
+
+    fn arrived(app: &mut App) -> Vec<(u64, Result<Option<String>, String>)> {
+        let mut out = Vec::new();
+        for pane in app.state.panes.values_mut() {
+            if let PaneContent::Session {
+                chat: Some(chat), ..
+            } = &mut pane.content
+            {
+                while let Ok(event) = chat.events.1.try_recv() {
+                    if let UiEvent::Reply(Reply::Suggested { ask, outcome }) = event {
+                        out.push((ask, outcome));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn the_daemons_three_answers_reach_the_chat_as_text_nothing_or_a_reason() -> TestResult {
+        let (mut app, session) = app_with_chat()?;
+        let replies = [
+            (
+                json!({"result": {"text": "Run the tests"}}),
+                Ok(Some("Run the tests".to_owned())),
+            ),
+            (json!({"result": {"text": null}}), Ok(None)),
+            (
+                json!({"result": {"reason": "no suggester model is configured"}}),
+                Err("no suggester model is configured".to_owned()),
+            ),
+            (
+                json!({"error": {"message": "Method not found"}}),
+                Err("Method not found".to_owned()),
+            ),
+        ];
+        for (n, (reply, _)) in replies.iter().enumerate() {
+            app.absorb_suggest(&session, n as u64, reply);
+        }
+        let got = arrived(&mut app);
+        let want: Vec<_> = replies
+            .into_iter()
+            .enumerate()
+            .map(|(n, (_, outcome))| (n as u64, outcome))
+            .collect();
+        assert_eq!(got, want);
+        Ok(())
+    }
+
+    #[test]
+    fn a_session_the_daemon_announced_gives_its_next_chat_the_suggester() -> TestResult {
+        let (mut app, session) = app_with_chat()?;
+        app.learn_suggester(&session);
+        assert!(app.state.suggesters.contains(&session));
+        let chat = app.make_chat(&session);
+        let told = std::iter::from_fn(|| chat.events.1.try_recv().ok())
+            .any(|event| matches!(event, UiEvent::Reply(Reply::Suggester)));
+        assert!(told, "a chat built after the announcement was never told");
+        Ok(())
+    }
+}

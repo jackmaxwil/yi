@@ -297,6 +297,7 @@ fn build_session(
         .map(|model| yi_runtime::select::Selector::new(std::sync::Arc::clone(&provider), model));
     session.set_selector(selector);
     session.set_rewriter(roles::rewriter(&provider, &work, &home));
+    session.set_suggester(roles::suggester(&provider));
     session.set_shower(shower);
     let search = roles::web_search_provider(proxy.clone()).map_err(|reason| Refused {
         code: 2,

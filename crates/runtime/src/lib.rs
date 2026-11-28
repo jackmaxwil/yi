@@ -67,6 +67,7 @@ pub mod slash;
 pub mod spec;
 pub mod spend;
 pub mod subagent;
+pub mod suggest;
 pub mod telemetry;
 pub mod title;
 pub mod todo;

@@ -177,6 +177,7 @@ pub struct Config {
     pub effort: Option<Effort>,
     pub context_window: Option<u64>,
     pub rewriter: Option<yi_types::config::RewriteLength>,
+    pub suggester: bool,
     /// Every option as the worker sent it, which the settings page's Session tab lists.
     pub options: Vec<acp::SessionConfigOption>,
 }
@@ -347,6 +348,7 @@ pub fn decode(extension: acp::OtherSessionUpdate) -> Result<Decoded, Malformed> 
             config.rewriter = fields
                 .remove("rewriter")
                 .and_then(|value| serde_json::from_value(value).ok());
+            config.suggester = fields.get("suggester").and_then(Value::as_bool) == Some(true);
             Ok(Decoded::Config(config))
         }
         "_yi/committed" => serde_json::from_value::<yi_types::acp::AcpCommitted>(Value::Object(

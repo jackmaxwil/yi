@@ -157,3 +157,39 @@ fn a_console_pane_shows_the_control_and_sends_the_rewrite_with_the_typed_words()
     assert!(session.contains(sent), "not sent: {session}");
     Ok(())
 }
+
+#[test]
+fn a_suggested_line_appears_after_a_turn_and_enter_sends_it() -> TestResult {
+    let keys = "wait-frame 20000 faux-1\ntype hello\nkey enter\n\
+                wait-frame 20000 the main model answered\n\
+                wait-frame 20000 Run the tests for yi-tui\n\
+                wait 500\nkey enter\n\
+                wait-frame 20000 the suggestion was sent\nwait-idle 20000\nquit\n";
+    let replies = [
+        "the main model answered",
+        "Run the tests for yi-tui.",
+        "the suggestion was sent",
+    ];
+    let config = Some(serde_json::json!({"models": {"suggester": "faux/faux-1"}}));
+    let (output, dir) = drive("yi-suggest-send", config, &replies, keys)?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "drive run must exit 0: {stderr}");
+    let session = session_text(&dir.join("sessions"))?;
+    assert!(
+        session.contains("Run the tests for yi-tui."),
+        "not sent: {session}"
+    );
+    Ok(())
+}
+
+#[test]
+fn with_no_suggester_role_no_line_is_offered() -> TestResult {
+    let keys = "wait-frame 20000 faux-1\ntype hello\nkey enter\n\
+                wait-frame 20000 the main model answered\nwait-idle 20000\nwait 3000\nquit\n";
+    let replies = ["the main model answered", "Run the tests for yi-tui."];
+    let (output, dir) = drive("yi-suggest-absent", None, &replies, keys)?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "drive run must exit 0: {stderr}");
+    assert!(!frames_text(&dir.join("frames"))?.contains("Run the tests for yi-tui"));
+    Ok(())
+}

@@ -29,6 +29,7 @@ pub fn handle_terminal_event(
             } else if let Some(bottom) = app.bottom.as_mut() {
                 paste_into(bottom, &text);
             } else if !app.composer.search_active() {
+                app.composer.suggest.cancel();
                 let held = app.composer.text();
                 if app.composer.rewrite.locked(&held) {
                 } else if text.is_empty() {
@@ -100,6 +101,10 @@ pub fn handle_terminal_event(
                 && key.code == KeyCodeValue::Char('v')
             {
                 attach_clipboard_image(app, true);
+                return;
+            }
+            if app.suggest_key(&key, cmd_tx) {
+                app.sync_assist();
                 return;
             }
             match app.keymap.resolve(&KeyInput::Single(key), &ctx) {
@@ -272,7 +277,7 @@ fn enter(app: &mut App, cmd_tx: &tokio::sync::mpsc::UnboundedSender<Command>) {
 }
 
 /// Invariant: Enter in the composer and in the `/` list both submit here, so `//word` prompts.
-fn submit_line(
+pub(crate) fn submit_line(
     app: &mut App,
     cmd_tx: &tokio::sync::mpsc::UnboundedSender<Command>,
     text: String,

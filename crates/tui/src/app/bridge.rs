@@ -87,6 +87,9 @@ pub(crate) fn spawn_runtime_bridge(
     if let Some(rewriter) = session.rewriter() {
         let _ = ui_tx.send(UiEvent::Reply(Reply::Rewriter(rewriter.start())));
     }
+    if session.suggester().is_some() {
+        let _ = ui_tx.send(UiEvent::Reply(Reply::Suggester));
+    }
 
     let ask_tx = ui_tx.clone();
     std::thread::spawn(move || {
@@ -158,6 +161,13 @@ pub(crate) fn spawn_runtime_bridge(
                         tokio::spawn(async move {
                             let outcome = session.rewrite_draft(length, &draft).await;
                             let _ = tx.send(UiEvent::Reply(Reply::Rewritten { ask, outcome }));
+                        });
+                    }
+                    Command::Suggest { ask } => {
+                        let (session, tx) = (Arc::clone(&driver_session), reply_tx.clone());
+                        tokio::spawn(async move {
+                            let outcome = session.suggest_prompt().await;
+                            let _ = tx.send(UiEvent::Reply(Reply::Suggested { ask, outcome }));
                         });
                     }
                     Command::Slash(line) => {
