@@ -94,7 +94,8 @@ STATES = (
     ("external", "person", 22, unqueued("external"), None),
     ("held", "person", 22, unqueued("autofix:hold"), None),
     ("fixer working", "fixer", 1, lambda f: "autofix:working" in f["labels"], None),
-    ("fixer failed", "fixer", 12, lambda f: "autofix:failed" in f["labels"], None),
+    # Incident: #2396 read "gate red, waiting on fixer" while its failed head, the label lifted, was nobody's to fix.
+    ("fixer failed", "fixer", 12, lambda f: "autofix:failed" in f["labels"] or f["fix"] == "failed", None),
     ("fixer asked", "fixer", 12, lambda f: "autofix" in f["labels"], None),
     ("fixer declined", "person", 22, lambda f: f["fix"] == "declined", None),
     ("fixer handed off", "person", 22, lambda f: f["fix"] == "handoff", None),
@@ -201,7 +202,8 @@ def marker(sha):
 
 
 BOT_PATHS = (".forgejo/workflows/", "scripts/hooks/", "scripts/pr_review.py", "scripts/pr_autofix.py", "scripts/pr_queue.py",
-             "scripts/forge_pr.py", "scripts/forge_tracking.py", "scripts/forgejo_pr_comment.py", "scripts/runner_retry.py", "scripts/bot_meter.py")
+             "scripts/forge_pr.py", "scripts/forge_tracking.py", "scripts/forgejo_pr_comment.py", "scripts/runner_retry.py", "scripts/bot_meter.py",
+             "scripts/lane_needs.sh")
 
 
 def timeline(number, timeout=None):
@@ -1532,6 +1534,7 @@ STATE_CASES = (
     ("queued", dict(labels={"queue"})),
     ("based off a closed branch", dict(base="jack/q-desk", parent="closed")),
     ("parent red", dict(base="jack/q-desk", parent="open", fix="base-red")),
+    ("fixer failed", dict(fix="failed", gate="red")),
     ("unknown", dict(verdict="none such")),
 )
 
