@@ -8,11 +8,8 @@ use crate::model::SessionId;
 impl App {
     pub(super) fn send_suggest(&mut self, outbound: &Outbound, session: &SessionId, ask: u64) {
         if !self.connected() {
-            return self.answer_suggest(
-                session,
-                ask,
-                Err("not connected to the daemon".to_owned()),
-            );
+            let outcome = Err("not connected to the daemon".to_owned());
+            return self.answer_suggest(session, ask, outcome);
         }
         let params = json!({"sessionId": session.0});
         let kind = RequestKind::Suggest(session.clone(), ask);
@@ -20,18 +17,7 @@ impl App {
     }
 
     pub(super) fn absorb_suggest(&mut self, session: &SessionId, ask: u64, reply: &Value) {
-        let outcome = match (
-            reply.pointer("/result/reason"),
-            reply.pointer("/result/text"),
-        ) {
-            (Some(reason), _) => Err(reason.as_str().unwrap_or("no reason given").to_owned()),
-            (None, Some(text)) => Ok(text.as_str().map(str::to_owned)),
-            (None, None) => Err(reply
-                .pointer("/error/message")
-                .and_then(Value::as_str)
-                .unwrap_or("the daemon sent no suggestion")
-                .to_owned()),
-        };
+        let outcome = super::rewrite::side_outcome(reply, true);
         self.answer_suggest(session, ask, outcome);
     }
 
@@ -64,11 +50,9 @@ impl App {
         ask: u64,
         outcome: Result<Option<String>, String>,
     ) {
-        self.fan_out(session, || {
-            UiEvent::Reply(Reply::Suggested {
-                ask,
-                outcome: outcome.clone(),
-            })
+        self.answer_side(session, || Reply::Suggested {
+            ask,
+            outcome: outcome.clone(),
         });
     }
 

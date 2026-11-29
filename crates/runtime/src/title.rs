@@ -99,11 +99,8 @@ pub fn clean(text: &str) -> Option<String> {
 }
 
 fn clean_within(text: &str, max: usize) -> Option<String> {
-    let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
-    let line = line
-        .trim_start_matches(['#', '*', ' '])
-        .trim_matches(['"', '\'', '`', '*', ' '])
-        .trim_end_matches('.');
+    let line =
+        first_line(text, &['#', '*', ' '], &['"', '\'', '`', '*', ' '])?.trim_end_matches('.');
     let mut title = String::new();
     for word in line.split_whitespace() {
         let word: String = word.chars().filter(|&ch| !invisible(ch)).collect();
@@ -119,6 +116,17 @@ fn clean_within(text: &str, max: usize) -> Option<String> {
         title.push_str(&word);
     }
     (!title.is_empty()).then_some(title)
+}
+
+pub(crate) fn first_line<'a>(
+    text: &'a str,
+    markers: &[char],
+    wrappers: &[char],
+) -> Option<&'a str> {
+    text.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(|line| line.trim_start_matches(markers).trim_matches(wrappers))
 }
 
 /// Invariant: a title never carries a character that reorders or hides text; controls are
