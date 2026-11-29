@@ -60,7 +60,7 @@ pub fn rewind_to(session: &AgentSession, entry_id: &str) -> Result<Rewound, Stri
     };
     // Collected before the move: afterwards the orphaned span is off the lane
     // and the branch walk can no longer reach it.
-    let (abandoned, switched) = abandoned_span(&store, leaf.as_deref()).unwrap_or_default();
+    let (abandoned, switched) = abandoned_span(&store, leaf.as_deref())?;
     yi_session::lock_session(&store)
         .move_lane("main", leaf.as_deref())
         .map_err(|error| error.to_string())?;
@@ -81,7 +81,7 @@ pub fn rewind_to(session: &AgentSession, entry_id: &str) -> Result<Rewound, Stri
 fn abandoned_span(
     store: &yi_session::SharedSession,
     new_leaf: Option<&str>,
-) -> Option<(Option<BranchStub>, bool)> {
+) -> Result<(Option<BranchStub>, bool), String> {
     let entries = yi_session::lock_session(store)
         .find_entries_on_branch(
             "main",
@@ -91,16 +91,22 @@ fn abandoned_span(
             },
             &yi_session::BranchBounds::default(),
         )
-        .ok()?;
-    let from_id = entries.last()?.id().to_owned();
+        .map_err(|error| error.to_string())?;
+    let Some(last) = entries.last() else {
+        return Ok((None, false));
+    };
+    let from_id = last.id().to_owned();
     let start = match new_leaf {
         Some(leaf) => entries
             .iter()
-            .position(|entry| entry.id() == leaf)?
-            .checked_add(1)?,
+            .position(|entry| entry.id() == leaf)
+            .and_then(|index| index.checked_add(1))
+            .ok_or_else(|| format!("the new leaf {leaf} is not on the main branch"))?,
         None => 0,
     };
-    let tail = entries.get(start..)?;
+    let tail = entries
+        .get(start..)
+        .ok_or("the rewind point is past the main branch")?;
     let switched = tail.iter().any(|entry| {
         matches!(
             entry,
@@ -108,7 +114,7 @@ fn abandoned_span(
         )
     });
     let messages = yi_context::project(tail);
-    Some((
+    Ok((
         (!messages.is_empty()).then_some(BranchStub { from_id, messages }),
         switched,
     ))

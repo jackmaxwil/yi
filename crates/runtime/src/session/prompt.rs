@@ -1,8 +1,8 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use yi_types::message::{AgentMessage, UserContent};
 
-use super::{Shared, extensions_of};
+use super::Shared;
 use crate::ext::Host;
 
 pub(super) fn assembled_prompt(
@@ -33,4 +33,50 @@ pub(super) fn prompt_text(prompt: &AgentMessage) -> String {
         } => yi_types::message::join_text(blocks, "\n"),
         _ => String::new(),
     }
+}
+
+pub(super) fn extensions_of(shared: &Arc<Shared>) -> Option<Arc<Mutex<crate::ext::Host>>> {
+    shared
+        .ext
+        .lock()
+        .ok()
+        .and_then(|slot| slot.as_ref().map(Arc::clone))
+}
+
+pub(super) fn store_of(shared: &Arc<Shared>) -> Option<yi_session::SharedSession> {
+    shared
+        .store
+        .lock()
+        .map(|handle| handle.clone())
+        .unwrap_or_default()
+}
+
+pub(super) fn dispatch_ext(shared: &Arc<Shared>, event: &crate::ext::Event) {
+    let Some(host) = extensions_of(shared) else {
+        return;
+    };
+    let store = store_of(shared);
+    if let Ok(mut host) = host.lock() {
+        host.dispatch(event, store.as_ref());
+    }
+}
+
+pub(super) fn start_ext(shared: &Arc<Shared>, prompt: &str) {
+    let Some(host) = extensions_of(shared) else {
+        return;
+    };
+    let store = store_of(shared);
+    let resumed = shared
+        .messages
+        .lock()
+        .map(|messages| !messages.is_empty())
+        .unwrap_or(false);
+    let event = {
+        let Ok(mut host) = host.lock() else {
+            return;
+        };
+        host.start(store.as_ref(), resumed);
+        host.prompt_event(prompt)
+    };
+    dispatch_ext(shared, &event);
 }

@@ -113,6 +113,17 @@ impl AgentSession {
     }
 
     pub(crate) fn restore_choice(&self, model: Model, effort: Effort) {
+        self.record_model(&model);
+        self.record_effort(effort);
+        if let Ok(mut slot) = self.shared.model.lock() {
+            *slot = model;
+        }
+        if let Ok(mut slot) = self.shared.effort.lock() {
+            *slot = effort;
+        }
+    }
+
+    pub(super) fn record_model(&self, model: &Model) {
         self.append_state_entry(Entry::ModelChange {
             id: String::new(),
             provider: model.provider.clone(),
@@ -121,6 +132,9 @@ impl AgentSession {
             seq: 0,
             timestamp: 0,
         });
+    }
+
+    pub(super) fn record_effort(&self, effort: Effort) {
         self.append_state_entry(Entry::ThinkingLevelChange {
             id: String::new(),
             thinking_level: effort.to_string(),
@@ -128,12 +142,6 @@ impl AgentSession {
             seq: 0,
             timestamp: 0,
         });
-        if let Ok(mut slot) = self.shared.model.lock() {
-            *slot = model;
-        }
-        if let Ok(mut slot) = self.shared.effort.lock() {
-            *slot = effort;
-        }
     }
 
     pub(super) fn restore_from_ledger(&self, entries: &[Entry]) {
