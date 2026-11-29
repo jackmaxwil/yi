@@ -1,5 +1,8 @@
 ---
 issue: Closes #2437
+shares: #2434 this branch edits the usage-window test in acp_protocol.rs and the status window in port.rs, not the composer code that PR changes
+shares: #2424 this branch edits only the Cursor tooltip window in refresh.rs, not the Claude refresh that PR changes
+shares: #2408 this branch edits only the Cursor tooltip window in refresh.rs, not the Antigravity fallback that PR changes
 raise: comments +2, crate acp +1, crate ai +18, crate runtime +41, crate tui +3, tests +171
 ledger+: rewind while a turn runs | a rewind re-applies the model and effort the session held and records them on the kept branch when the abandoned branch switched either, so the next prompt and a resume stay on the chosen model
 ledger+: cursor login and models | each model's context window is read from the tooltip in the account's AvailableModels list, 200K only where none is stated
