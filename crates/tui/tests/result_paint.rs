@@ -327,7 +327,12 @@ fn grey_cards_take_one_tone_whatever_a_row_holds() {
         grey_row("E a/b.rs:5") && grey_row("… 24 of 27 rows"),
         "{spans:?}"
     );
-    assert!(grey_row("$ ls -la && echo 'hi'"), "{spans:?}");
+    assert!(
+        spans
+            .iter()
+            .any(|(t, s)| t.contains("ls -la") && s.fg != dim),
+        "{spans:?}"
+    );
     let read = card_in(&grey(), "read", "src/lib.rs", &["40:    let n = 1;"], done);
     assert!(!carries(&read, "let", Token::Keyword), "{read:?}");
     assert!(

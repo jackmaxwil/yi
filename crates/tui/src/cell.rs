@@ -301,7 +301,7 @@ impl ToolCell {
             ToolStatus::Awaiting => Style::default().fg(theme.warning),
             ToolStatus::Failed => Style::default().fg(theme.error),
             ToolStatus::Denied => theme.muted_style().add_modifier(Modifier::CROSSED_OUT),
-            ToolStatus::Running | ToolStatus::Done => theme.tool_text(),
+            ToolStatus::Running | ToolStatus::Done => Style::default().fg(theme.text),
         };
         let mut spans = match self.status {
             ToolStatus::Running => vec![Span::styled(
