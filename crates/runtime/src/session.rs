@@ -783,13 +783,7 @@ impl AgentSession {
             return;
         }
         let effort = model.clamp_effort(self.effort());
-        self.record_model(&model);
-        if let Ok(mut slot) = self.shared.model.lock() {
-            *slot = model;
-        }
-        if let Ok(mut slot) = self.shared.effort.lock() {
-            *slot = effort;
-        }
+        self.commit_choice(hooks::Choice::Switch(model), effort);
     }
 
     pub fn effort(&self) -> Effort {
@@ -802,17 +796,7 @@ impl AgentSession {
 
     pub fn set_effort(&self, effort: Effort) -> Effort {
         let effective = self.model().clamp_effort(effort);
-        let changed = match self.shared.effort.lock() {
-            Ok(mut slot) => {
-                let changed = *slot != effective;
-                *slot = effective;
-                changed
-            }
-            Err(_) => false,
-        };
-        if changed {
-            self.record_effort(effective);
-        }
+        self.commit_choice(hooks::Choice::Effort, effective);
         effective
     }
 
