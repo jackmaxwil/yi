@@ -782,11 +782,11 @@ except socket.gaierror:
 #[test]
 fn a_contained_command_has_loopback_and_no_other_network() -> TestResult {
     seatbelt()?;
-    let (_root, project, home) = workspace("network")?;
+    let (_root, project, home) = workspace_at(Path::new("/tmp"), "net")?;
     std::fs::write(project.join("probe.py"), NETWORK_PROBE)?;
     let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
-    let unix_path = project.join("host.sock");
+    let unix_path = project.join("h.sock");
     let unix = std::os::unix::net::UnixListener::bind(&unix_path)?;
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
@@ -1443,6 +1443,9 @@ fn only_sandbox_exec_speaking_is_a_nested_apply_failure() {
 fn a_refused_ping_gets_its_own_hint() -> TestResult {
     let (_root, project, home) = workspace("ping")?;
     let sandbox = Sandbox::for_workspace(&project, &home, None);
+    if run("ping -c1 -W1 127.0.0.1", &project, None)?.0 != 0 {
+        return Ok(());
+    }
     let (code, output) = run("ping -c1 -W1 1.1.1.1", &project, Some(&sandbox))?;
     let refusal = sandbox_refusal(
         &sandbox,

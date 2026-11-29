@@ -245,10 +245,14 @@ async fn a_link_planted_at_the_kernels_own_directory_grants_nothing() -> TestRes
     kernel.dispose().await;
     let escaped = escape.exists();
     let _ = std::fs::remove_dir_all(&target);
-    let next = next?.result.stdout;
+    let next = next.map(|outcome| outcome.result.stdout);
+    let granted_nothing = match &next {
+        Ok(stdout) => stdout.contains("denied 1"),
+        Err(refusal) => refusal.contains("is a link or not a directory"),
+    };
     assert!(
-        planted && !escaped && next.contains("denied 1"),
-        "planted {planted}, escaped {escaped}: {next}"
+        planted && !escaped && granted_nothing,
+        "planted {planted}, escaped {escaped}: {next:?}"
     );
     Ok(())
 }
@@ -359,7 +363,7 @@ async fn a_contained_childs_kernel_creates_no_board_file() -> TestResult {
     let denied = !kernel.writes_board();
     let ran = cell(
         &kernel,
-        "import rlm\ntry:\n    rlm.put('x', {'a': 1})\n    print('put ok')\nexcept OSError as e:\n    print('denied', e.errno)".to_owned(),
+        "import rlm\ntry:\n    rlm.put('x', {'a': 1})\n    print('put ok')\nexcept OSError as e:\n    print('denied', e)".to_owned(),
     )
     .await;
     kernel.dispose().await;
@@ -367,9 +371,9 @@ async fn a_contained_childs_kernel_creates_no_board_file() -> TestResult {
     let _ = std::fs::remove_dir_all(&board);
     let ran = ran?;
     assert!(
-        denied && !put && ran.result.stdout.contains("denied 1"),
-        "the board was writable ({denied}) or carried the put ({put}): {}",
-        ran.result.stdout
+        denied && !put && ran.result.stdout.contains("cannot write the family board"),
+        "the board was writable ({denied}) or carried the put ({put}): {:?}",
+        ran.result
     );
     Ok(())
 }

@@ -22,7 +22,11 @@ pub fn spawn_daemon_with(
     home: &Path,
     flags: &[&str],
 ) -> Result<(Child, PathBuf), Box<dyn Error>> {
-    let socket = dir.join("yi.sock");
+    // Incident: a long test name under the temp dir put yi.sock past macOS's 104-byte sun_path.
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let socket = PathBuf::from(format!("/tmp/yi-d-{}-{n}.sock", std::process::id()));
+    let _ = std::fs::remove_file(&socket);
     let child = yi_command(home)
         .args([
             "serve",
