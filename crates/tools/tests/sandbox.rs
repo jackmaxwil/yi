@@ -1443,9 +1443,6 @@ fn only_sandbox_exec_speaking_is_a_nested_apply_failure() {
 fn a_refused_ping_gets_its_own_hint() -> TestResult {
     let (_root, project, home) = workspace("ping")?;
     let sandbox = Sandbox::for_workspace(&project, &home, None);
-    if run("ping -c1 -W1 127.0.0.1", &project, None)?.0 != 0 {
-        return Ok(());
-    }
     let (code, output) = run("ping -c1 -W1 1.1.1.1", &project, Some(&sandbox))?;
     let refusal = sandbox_refusal(
         &sandbox,

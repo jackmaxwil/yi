@@ -245,14 +245,10 @@ async fn a_link_planted_at_the_kernels_own_directory_grants_nothing() -> TestRes
     kernel.dispose().await;
     let escaped = escape.exists();
     let _ = std::fs::remove_dir_all(&target);
-    let next = next.map(|outcome| outcome.result.stdout);
-    let granted_nothing = match &next {
-        Ok(stdout) => stdout.contains("denied 1"),
-        Err(refusal) => refusal.contains("is a link or not a directory"),
-    };
+    let next = next?.result.stdout;
     assert!(
-        planted && !escaped && granted_nothing,
-        "planted {planted}, escaped {escaped}: {next:?}"
+        planted && !escaped && next.contains("denied 1"),
+        "planted {planted}, escaped {escaped}: {next}"
     );
     Ok(())
 }
