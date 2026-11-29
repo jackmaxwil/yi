@@ -2,6 +2,7 @@ use std::error::Error;
 
 use ratatui::style::{Color, Modifier, Style};
 use serde_json::{Value, json};
+use yi_tui::card::RAIL;
 use yi_tui::cell::{Cell, ToolCell, ToolStatus, TranscriptMode};
 use yi_tui::colors::{ColorTier, Theme};
 use yi_tui::highlight::Token;
@@ -77,9 +78,7 @@ fn pathed(spans: &[(String, Style)], text: &str) -> bool {
 }
 
 fn shows_escape(spans: &[(String, Style)]) -> bool {
-    spans
-        .iter()
-        .any(|(content, _)| content.contains('\u{241b}') || content.contains('\u{1b}'))
+    spans.iter().any(|(t, _)| t.contains(['␛', '\x1b']))
 }
 
 #[test]
@@ -228,10 +227,7 @@ fn search_context_rows_keep_the_separator_that_marks_the_hit() {
             "20:    pub fn new() -> Self {",
         ],
     );
-    assert!(
-        spans.iter().any(|(content, _)| content == "  19-"),
-        "{spans:?}"
-    );
+    assert!(spans.iter().any(|(t, _)| t == "  19-"), "{spans:?}");
     assert!(
         spans.iter().any(|(content, _)| content == "  20 "),
         "{spans:?}"
@@ -311,7 +307,7 @@ fn notebook_colour_codes_render_as_colour() {
 }
 
 #[test]
-fn grey_cards_take_one_tone_whatever_a_row_holds() {
+fn grey_cards_keep_call_text_bright() {
     let rows = [
         "--- kimi",
         "163:let x = 4;",
@@ -321,16 +317,15 @@ fn grey_cards_take_one_tone_whatever_a_row_holds() {
     let done = (ToolStatus::Done, json!({}));
     let spans = card_in(&grey(), "bash", "ls -la && echo 'hi'", &rows, done.clone());
     let dim = Some(theme().dim);
-    let grey_row = |row: &str| spans.iter().any(|(t, s)| t.contains(row) && s.fg == dim);
-    assert!(rows.into_iter().take(2).all(grey_row), "{spans:?}");
+    let has = |row: &str, fg| spans.iter().any(|(t, s)| t.contains(row) && s.fg == fg);
+    assert!(rows.into_iter().take(2).all(|r| has(r, dim)), "{spans:?}");
     assert!(
-        grey_row("E a/b.rs:5") && grey_row("… 24 of 27 rows"),
+        has("E a/b.rs:5", dim) && has("… 24 of 27 rows", dim),
         "{spans:?}"
     );
+    let mut call = spans.iter().skip(1).take_while(|(t, _)| t != RAIL);
     assert!(
-        spans
-            .iter()
-            .any(|(t, s)| t.contains("ls -la") && s.fg != dim),
+        has("ls -la", Some(grey().text)) && call.all(|(_, s)| s.fg == Some(grey().text)),
         "{spans:?}"
     );
     let read = card_in(&grey(), "read", "src/lib.rs", &["40:    let n = 1;"], done);

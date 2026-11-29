@@ -455,12 +455,7 @@ pub fn lines(
 ) -> Vec<Line<'static>> {
     let failed = matches!(cell.status, ToolStatus::Failed | ToolStatus::Denied);
     let expanded = mode == TranscriptMode::Verbose;
-    let style = match cell.status {
-        ToolStatus::Awaiting => Style::default().fg(theme.warning),
-        ToolStatus::Failed => Style::default().fg(theme.error),
-        ToolStatus::Denied => theme.muted_style().add_modifier(Modifier::CROSSED_OUT),
-        ToolStatus::Running | ToolStatus::Done => Style::default().fg(theme.text),
-    };
+    let style = crate::card::call_style(theme, cell.status);
     let text = head(cell, spinner_phase);
     let (lead, rest) = text.split_at(text.find('⊙').unwrap_or(0));
     let (name, rest) = rest.split_once(" · ").unwrap_or((rest, ""));
