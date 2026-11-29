@@ -432,7 +432,7 @@ impl App {
         if let Some(start) = meta.as_ref().and_then(|meta| meta.yi.rewriter) {
             self.learn_rewriter(id, start);
         }
-        if meta.and_then(|meta| meta.yi.suggester) == Some(true) {
+        if meta.is_some_and(|meta| meta.yi.suggester) {
             self.learn_suggester(id);
         }
     }

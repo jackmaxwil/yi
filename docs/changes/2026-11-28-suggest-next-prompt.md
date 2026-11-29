@@ -4,7 +4,7 @@ growth: +696 one small model role, its one-line reply cleaner, the `_yi/suggest`
 ledger+: TUI | after a turn that ended normally, an empty composer, no popup and two seconds with no key, a model named in `models.suggester` proposes one line of at most 100 characters, dimmed in the box; Enter sends it (not in the first 300 ms), Space puts it in the box to go on, Backspace or Esc dismisses it until the next turn ends, and any other key dismisses it and does its usual thing
 cut: none crates/runtime/src/title.rs
 cut: none crates/console/src/app.rs
-raise: crate acp +43, crate cli +12, crate console +178, crate runtime +215, crate tui +240, crate types +7, tests +493, comments +12
+raise: crate acp +44, crate cli +12, crate console +178, crate runtime +215, crate tui +240, crate types +7, tests +493, comments +12
 ---
 `models.suggester` turns on next-prompt suggestions (#2433). The role is built in yi-cli like the rewriter, held on the session, and asked through `AgentSession::suggest_prompt`, which reads the last person message and the last answer, fences them as data, and books the call as `side:suggest`. The reply is cleaned to one visible line that fits whole, or none: `NONE`, an empty reply, a `/command` and a line past 100 characters are all no suggestion.
 

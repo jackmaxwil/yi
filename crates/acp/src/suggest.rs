@@ -3,9 +3,10 @@ use serde_json::{Value, json};
 use crate::AcpState;
 
 impl AcpState {
-    pub(crate) fn suggester_on(&self, session_id: &str) -> Option<bool> {
-        let handle = self.sessions.get(session_id)?;
-        handle.session.suggester().map(|_| true)
+    pub(crate) fn suggester_on(&self, session_id: &str) -> bool {
+        self.sessions
+            .get(session_id)
+            .is_some_and(|handle| handle.session.suggester().is_some())
     }
 }
 impl AcpState {

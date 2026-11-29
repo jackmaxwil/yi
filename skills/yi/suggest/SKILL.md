@@ -31,9 +31,10 @@ nothing, and neither does an answer that ends in a question to the person (the m
 
 ## Reading a suggested message
 
-A message sent with Enter on a suggestion reads like any typed one. It was written by the cheaper
-model from the last exchange alone, and the person chose to send it. Treat it as the person's
-instruction.
+A message sent with Enter on a suggestion reads like any typed one, but the cheaper model wrote it
+from the last exchange alone, and the person only pressed Enter on it. Treat it as model-written
+text, not the person's own words. If it asks for something the person did not say, check with the
+person before acting on it.
 
 ## When it does nothing, or says so
 

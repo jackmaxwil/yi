@@ -212,8 +212,8 @@ pub struct AcpYiMeta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rewriter: Option<crate::config::RewriteLength>,
     /// Present when the session has a suggester model: next-prompt suggestions may be asked for.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub suggester: Option<bool>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub suggester: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
