@@ -3069,3 +3069,30 @@ fn prompts_sent_across_the_idle_gap_run_in_the_order_sent() -> TestResult {
     }
     Ok(())
 }
+
+/// Dies with the context gauge keeping the window of the model the session opened on: the
+/// `usage_update` size was fixed when the session attached, so a switch changed the picker and
+/// left the gauge dividing by the old model's window.
+#[test]
+fn the_usage_window_follows_a_model_switch() -> TestResult {
+    let dir = temp_dir("window-switch")?;
+    let script = faux_script(&dir, &[json!({"text": "ok"})])?;
+    let mut client = AcpClient::spawn_with(&dir, &["--model", "faux/faux-1", "--faux", &script])?;
+    let session_id = new_faux_session(&mut client, &dir)?;
+    client.request(
+        "3",
+        "session/set_config_option",
+        json!({"sessionId": session_id, "configId": "model", "type": "id", "value": "anthropic/claude-opus-4-5"}),
+    )?;
+    let frames = prompt_until_idle(&mut client, "4", &session_id, "hello")?;
+    let sizes: Vec<u64> = updates_of(&frames, "usage_update")
+        .iter()
+        .filter_map(|frame| frame["params"]["update"]["size"].as_u64())
+        .collect();
+    assert_eq!(
+        sizes,
+        [200_000],
+        "the gauge kept the opening model's window"
+    );
+    client.finish()
+}

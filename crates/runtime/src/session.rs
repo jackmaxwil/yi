@@ -20,7 +20,7 @@ pub mod run;
 
 pub(crate) use answer::{AnswerHandle, FINISH, StatusLine, headed};
 use deadline::Deadline;
-use prompt::{assembled_prompt, prompt_text};
+use prompt::{assembled_prompt, dispatch_ext, extensions_of, prompt_text, start_ext, store_of};
 use run::Queued;
 pub use run::StillNews;
 
@@ -762,6 +762,14 @@ impl AgentSession {
             .unwrap_or_else(|poisoned| poisoned.into_inner().clone())
     }
 
+    pub fn context_window(&self) -> u64 {
+        self.shared
+            .model
+            .lock()
+            .map(|model| model.context_window)
+            .unwrap_or_else(|poisoned| poisoned.into_inner().context_window)
+    }
+
     pub fn summarizer(&self) -> Model {
         self.compactor
             .as_ref()
@@ -775,20 +783,7 @@ impl AgentSession {
             return;
         }
         let effort = model.clamp_effort(self.effort());
-        if let Ok(mut slot) = self.shared.model.lock() {
-            *slot = model.clone();
-        }
-        if let Ok(mut slot) = self.shared.effort.lock() {
-            *slot = effort;
-        }
-        self.append_state_entry(Entry::ModelChange {
-            id: String::new(),
-            provider: model.provider,
-            model_id: model.id,
-            parent_id: None,
-            seq: 0,
-            timestamp: 0,
-        });
+        self.commit_choice(hooks::Choice::Switch(model), effort);
     }
 
     pub fn effort(&self) -> Effort {
@@ -801,23 +796,7 @@ impl AgentSession {
 
     pub fn set_effort(&self, effort: Effort) -> Effort {
         let effective = self.model().clamp_effort(effort);
-        let changed = match self.shared.effort.lock() {
-            Ok(mut slot) => {
-                let changed = *slot != effective;
-                *slot = effective;
-                changed
-            }
-            Err(_) => false,
-        };
-        if changed {
-            self.append_state_entry(Entry::ThinkingLevelChange {
-                id: String::new(),
-                thinking_level: effective.to_string(),
-                parent_id: None,
-                seq: 0,
-                timestamp: 0,
-            });
-        }
+        self.commit_choice(hooks::Choice::Effort, effective);
         effective
     }
 
@@ -1010,52 +989,6 @@ impl AgentSession {
     pub fn provider_arc(&self) -> &Arc<ProviderStream> {
         &self.provider
     }
-}
-
-fn extensions_of(shared: &Arc<Shared>) -> Option<Arc<Mutex<crate::ext::Host>>> {
-    shared
-        .ext
-        .lock()
-        .ok()
-        .and_then(|slot| slot.as_ref().map(Arc::clone))
-}
-
-fn store_of(shared: &Arc<Shared>) -> Option<yi_session::SharedSession> {
-    shared
-        .store
-        .lock()
-        .map(|handle| handle.clone())
-        .unwrap_or_default()
-}
-
-fn dispatch_ext(shared: &Arc<Shared>, event: &crate::ext::Event) {
-    let Some(host) = extensions_of(shared) else {
-        return;
-    };
-    let store = store_of(shared);
-    if let Ok(mut host) = host.lock() {
-        host.dispatch(event, store.as_ref());
-    }
-}
-
-fn start_ext(shared: &Arc<Shared>, prompt: &str) {
-    let Some(host) = extensions_of(shared) else {
-        return;
-    };
-    let store = store_of(shared);
-    let resumed = shared
-        .messages
-        .lock()
-        .map(|messages| !messages.is_empty())
-        .unwrap_or(false);
-    let event = {
-        let Ok(mut host) = host.lock() else {
-            return;
-        };
-        host.start(store.as_ref(), resumed);
-        host.prompt_event(prompt)
-    };
-    dispatch_ext(shared, &event);
 }
 
 /// The request a parent, a reviewer's host or a test runs on: read bare, never via `user://`.
