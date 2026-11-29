@@ -160,7 +160,7 @@ pub struct IdMap {
     next_message: u64,
     current_message: Option<String>,
     last_stop: Option<acp::StopReason>,
-    context_window: u64,
+    pub(crate) context_window: u64,
     prompts: PendingPrompts,
     inserted: Vec<PendingPrompt>,
 }

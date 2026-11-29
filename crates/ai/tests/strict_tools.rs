@@ -238,6 +238,25 @@ fn anthropic_marks_tools_strict_up_to_its_caps_and_no_further() {
     );
 }
 
+/// Dies with strict tools sent to Claude 4.5 through 4.7, which answer the session's tool set
+/// with HTTP 400 "The compiled grammar is too large" on every request (seen live on OAuth).
+#[test]
+fn claude_before_4_8_gets_loose_tools() {
+    for id in [
+        "claude-opus-4-5",
+        "claude-sonnet-4-5",
+        "claude-haiku-4-5",
+        "claude-opus-4-6",
+        "claude-sonnet-4-6",
+        "claude-opus-4-7",
+    ] {
+        assert_eq!(claude_strict(id, vec![optional("a", 1)]), [false], "{id}");
+    }
+    for id in ["claude-opus-4-8", "claude-sonnet-5", "claude-opus-5-5"] {
+        assert_eq!(claude_strict(id, vec![optional("a", 1)]), [true], "{id}");
+    }
+}
+
 /// Dies with the session's own tools marked past Anthropic's caps: read, grep and bash spend
 /// all 24 optional properties, so get_context and ask_user go loose and the free-form two stay.
 #[test]

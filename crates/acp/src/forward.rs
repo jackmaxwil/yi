@@ -292,6 +292,7 @@ impl Parent {
 
     fn reduce(&mut self, event: &AgentEvent) {
         self.forward.event(event);
+        self.ids.context_window = self.session.model().context_window;
         for update in to_updates(event, &mut self.ids) {
             self.forward.emit(update);
         }

@@ -581,6 +581,9 @@ impl App {
             }
             Reply::Selected { model, effort } => {
                 let label = format!("{}/{}", model.provider, model.id);
+                if model.context_window > 0 {
+                    self.options.context_window = model.context_window;
+                }
                 self.selection.model = model;
                 self.selection.effort = effort;
                 self.notice(if effort == Effort::Off {
