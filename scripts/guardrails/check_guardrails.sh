@@ -181,6 +181,9 @@ run "$PY" scripts/catalog_drift.py --selfcheck
 # divides wrong writes a plausible date nobody can catch by eye; only this flag
 # exercises the window, the weighting and the PATCH routing.
 run "$PY" scripts/forge_tracking.py --selfcheck
+# Every bot reaches the forge through scripts/forge.py; only this flag reruns their selfchecks with each call's
+# timeout recorded, so a call with none, or a stand-in a selfcheck no longer intercepts, fails here.
+run "$PY" scripts/forge.py --selfcheck
 # The PR metadata gate only ever runs in CI (040), so the tree's own check of it
 # is this flag: a fake transport walks every branch — each issue defect, each fgj
 # fix line, and the exempt path that must ask the forge nothing at all.

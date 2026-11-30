@@ -21,6 +21,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "scripts/guardrails"))
 import check_public_surface as surface
 import checkout_guard
+import forge
 import forge_pr
 import pr_review
 
@@ -854,10 +855,10 @@ class RealTransport:
             return json.load(response)
 
     def forge(self, method: str, path: str, payload: Optional[dict[str, Any]] = None) -> Any:
-        return forge_pr.fgj_api(method, path, payload)
+        return forge.answered(forge_pr.fgj_api, method, path, payload, timeout=forge_pr.FORGE_SECS)
 
     def actor(self) -> str:
-        return (forge_pr.fgj_api("GET", "user") or {}).get("login", "")
+        return (forge.answered(forge_pr.fgj_api, "GET", "user", timeout=forge_pr.FORGE_SECS) or {}).get("login", "")
 
     def mirror_sha(self, forge_sha: str) -> Optional[str]:
         return {forge: mirror for mirror, forge in self.mirror_to_forge.items()}.get(forge_sha)

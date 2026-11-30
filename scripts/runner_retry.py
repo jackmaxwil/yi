@@ -12,8 +12,8 @@ from unittest import mock
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import bot_meter
+import forge
 import forge_pr
-import forge_tracking
 import pr_autofix
 import pr_review
 
@@ -91,17 +91,15 @@ def failed_tasks(name, sha, jobs):
     found = {}
 
     def transport(method, path, payload):
-        answer = forge_pr.fgj_api(method, path, payload)
-        rows = answer.get("workflow_runs") if isinstance(answer, dict) else None
-        if rows is None:
-            raise RetryError(f"the forge did not list failed tasks: {answer}")
+        answer = forge_pr.fgj_api(method, path, payload, timeout=forge_pr.FORGE_SECS)
+        rows = forge.listed(answer, "the forge did not list failed tasks", "workflow_runs")
         for row in rows:
             job = row.get("name")
             if row.get("head_sha") == sha and job in wanted and job not in found:
                 found[job] = row
         return [] if wanted == found.keys() else rows
 
-    list(forge_tracking.paged(transport, f"repos/{name}/actions/tasks?status=failure"))
+    list(forge.paged(transport, f"repos/{name}/actions/tasks?status=failure"))
     missing = wanted - found.keys()
     if missing:
         raise RetryError(f"no failed task on {sha[:12]} for {', '.join(sorted(missing))}")
@@ -129,7 +127,7 @@ def read_log(task):
 
 
 def workflow_run_id(name, run_number, sha):
-    answer = forge_pr.fgj_api("GET", f"repos/{name}/actions/runs?run_number={run_number}")
+    answer = forge_pr.fgj_api("GET", f"repos/{name}/actions/runs?run_number={run_number}", timeout=forge_pr.FORGE_SECS)
     rows = answer.get("workflow_runs") if isinstance(answer, dict) else None
     matches = [row for row in rows or []
                if row.get("index_in_repo") == run_number and row.get("commit_sha") == sha]
@@ -139,13 +137,7 @@ def workflow_run_id(name, run_number, sha):
 
 
 def rerun(run_id):
-    return subprocess.run(
-        ("fgj", "actions", "run", "rerun", str(run_id), *forge_pr.scope()),
-        capture_output=True,
-        text=True,
-        errors="replace",
-        check=False,
-    )
+    return forge.fgj(("fgj", "actions", "run", "rerun", str(run_id), *forge_pr.scope()), errors="replace", timeout=forge_pr.FORGE_SECS)
 
 
 def retry(args):
@@ -194,7 +186,7 @@ def retry(args):
         f"Runner retry {attempt} of {MAX_RETRIES} for run(s) "
         f"{', '.join(str(run_id) for run_id in run_ids)}: {', '.join(reasons)}."
     )
-    answer = forge_pr.fgj_api("POST", f"repos/{forge_pr.repo()}/issues/{number}/comments", {"body": body})
+    answer = forge_pr.fgj_api("POST", f"repos/{forge_pr.repo()}/issues/{number}/comments", {"body": body}, timeout=forge_pr.FORGE_SECS)
     if not isinstance(answer, dict) or answer.get("message") or "id" not in answer:
         raise RetryError(f"the retry ledger was not written: {answer}")
     ok = True

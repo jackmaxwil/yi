@@ -17,6 +17,7 @@ from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
+import forge  # noqa: E402
 import forge_pr  # noqa: E402
 import forge_tracking  # noqa: E402
 
@@ -139,7 +140,7 @@ def authors():
     named = os.environ.get("YI_ROUND_AUTHORS")
     if named:
         return set(named.split(","))
-    me = forge_pr.fgj_api("GET", "user") or {}
+    me = forge.answered(forge_pr.fgj_api, "GET", "user", timeout=forge_pr.FORGE_SECS) or {}
     return {BOT, me.get("login") if isinstance(me, dict) else None} - {None}
 
 
@@ -179,17 +180,17 @@ def spent(found):
     return sum(cost(row) for row in found)
 
 
-def since(repo, start, timeout=None):
+def since(repo, start, timeout=forge_pr.FORGE_SECS):
     """Every comment on the repository since `start`."""
     transport = lambda method, url, body: forge_pr.fgj_api(method, url, body, timeout=timeout)
-    return [c for c in forge_tracking.paged(transport, f"repos/{repo}/issues/comments?since={start}") if isinstance(c, dict)]
+    return [c for c in forge.paged(transport, f"repos/{repo}/issues/comments?since={start}") if isinstance(c, dict)]
 
 
 def midnight():
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT00:00:00Z")
 
 
-def totals(repo, pr_comments, meter, timeout=None):
+def totals(repo, pr_comments, meter, timeout=forge_pr.FORGE_SECS):
     """(this PR's bot spend, today's bot spend), each including the comment about to be posted. Invariant: the forge
     lists a comment edited today under `since=`, so only the attempts that ran today count toward today."""
     today = [r for r in per_attempt(rows(since(repo, midnight(), timeout))) if r["at"] >= midnight()]

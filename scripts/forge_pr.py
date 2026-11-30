@@ -35,7 +35,7 @@ def job_secs(workflow):
     return int(found.group(1)) * 60
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "scripts/guardrails"))
-import forge_tracking  # noqa: E402
+import forge  # noqa: E402
 import checkout_guard  # noqa: E402
 from check_pr_metadata import DRAFT  # noqa: E402
 from _common import base_commit  # noqa: E402
@@ -47,8 +47,8 @@ SUBJECT_LIMIT = 72
 LINUX_TARGET = "x86_64-unknown-linux-gnu"
 PLATFORM = sys.platform
 POLL = 20
-WEB = "https://git.example.invalid"
-HOST = WEB.removeprefix("https://")
+HOST = forge.HOST
+WEB = f"https://{HOST}"
 # Invariant: a bot pass gives every forge call one of these, so a hung fgj or fetch ends that one PR's step;
 # a fetch moves history and gets the longer one.
 FORGE_SECS, GIT_SECS = 60, 300
@@ -84,38 +84,21 @@ def scope():
     return ("-R", repo(), "--hostname", HOST)
 
 
-def fgj_api(method, path, payload=None, timeout=None):
-    """A missing resource is None, the way check_pr_metadata's transport expects.
-
-    fgj prints the response body on stdout whatever the status and `HTTP <code>` on
-    stderr with exit 1 when it is not 2xx, so a 404 is read from stderr, not parsed."""
-    command = ["fgj", "api", "--hostname", HOST, "-X", method, path.lstrip("/")]
-    body = None
-    if payload is not None:
-        command += ["--input", "-"]
-        body = json.dumps(payload)
-    out = subprocess.run(command, input=body, capture_output=True, text=True, check=False, timeout=timeout)
-    if out.returncode and "HTTP 404" in out.stderr:
-        return None
-    text = (out.stdout or out.stderr).strip()
-    try:
-        return json.loads(text)
-    except json.JSONDecodeError:
-        return {"message": text}
+fgj_api = forge.api
 
 
 def branch():
     return git("rev-parse", "--abbrev-ref", "HEAD")
 
 
-def pull(number, timeout=None):
+def pull(number, timeout=FORGE_SECS):
     pr = fgj_api("GET", f"repos/{repo()}/pulls/{number}", timeout=timeout)
     if not pr or "number" not in pr:
         raise SystemExit(f"#{number}: {pr.get('message') if pr else 'no such pull request'}")
     return pr
 
 
-def open_pulls(timeout=None):
+def open_pulls(timeout=FORGE_SECS):
     """Every open pull request, page by page: the forge returns 50 a page, and a reader of page one
     alone never sees the oldest. Incident: 102 were open and a pass saw #1830..#1891 only."""
     bad = []
@@ -126,7 +109,7 @@ def open_pulls(timeout=None):
             bad.append(batch)
         return batch
 
-    found = list(forge_tracking.paged(transport, f"repos/{repo()}/pulls?state=open"))
+    found = list(forge.paged(transport, f"repos/{repo()}/pulls?state=open"))
     # Incident: an unsigned fgj answered the listing with an error object the loop then indexed, so
     # every page's reply is judged, and a 404 (None) is a failed page, not an empty one.
     return bad[0] if bad else found
@@ -398,7 +381,8 @@ def check_problems(title, body):
     ledger_added, changelog_added, src_net, (surface_added, surface_changed) = measured
     errs += gate.surface_problems(body, surface_added, surface_changed)
     errs += gate.body_problems(
-        fgj_api, "", repo(), body, [gate.row_key(row) for row in ledger_added], changelog_added, src_net
+        lambda method, url, payload=None: forge.answered(fgj_api, method, url, payload, timeout=FORGE_SECS),
+        "", repo(), body, [gate.row_key(row) for row in ledger_added], changelog_added, src_net
     )
     return errs
 
@@ -467,10 +451,12 @@ def cmd_open(args):
     if not pushed():
         print("open: this branch is not pushed — just push first")
         return 1
-    out = subprocess.run(
-        ("fgj", "pr", "create", *scope(), "--head", branch(), "--base", "main", "--title", title, "--body", body),
-        capture_output=True, text=True, check=False,
-    )
+    try:
+        out = forge.fgj(("fgj", "pr", "create", *scope(), "--head", branch(), "--base", "main", "--title", title, "--body", body),
+                        timeout=FORGE_SECS)
+    except subprocess.TimeoutExpired:
+        print(f"open: the forge did not answer within {FORGE_SECS} s; just pr status before opening it again")
+        return 1
     found = re.search(r"#(\d+)", out.stdout + out.stderr)
     if not found:
         print((out.stdout + out.stderr).strip())
@@ -503,7 +489,7 @@ def cmd_edit(args):
     if not payload:
         print("edit: nothing to change (--title, --body)")
         return 1
-    answer = fgj_api("PATCH", f"repos/{repo()}/pulls/{args.number}", payload)
+    answer = forge.answered(fgj_api, "PATCH", f"repos/{repo()}/pulls/{args.number}", payload, timeout=FORGE_SECS)
     if not answer or answer.get("message"):
         print(f"#{args.number} not edited: {(answer or {}).get('message', 'the forge answered 404')}")
         return 1
@@ -511,12 +497,12 @@ def cmd_edit(args):
     return 0
 
 
-def comment(number, text, timeout=None):
+def comment(number, text, timeout=FORGE_SECS):
     """Post `text` on the pull request; the forge's answer, which carries an `id` once it took it."""
     return fgj_api("POST", f"repos/{repo()}/issues/{number}/comments", {"body": text}, timeout=timeout)
 
 
-def undraft(number, title, timeout=None):
+def undraft(number, title, timeout=FORGE_SECS):
     """Take the pull request titled `title` out of draft: the forge's refusal, or None once it left."""
     answer = fgj_api("PATCH", f"repos/{repo()}/pulls/{number}", {"title": title.removeprefix(DRAFT)}, timeout=timeout) or {}
     return None if answer.get("number") else answer.get("message", "the forge answered 404")
@@ -555,7 +541,7 @@ def is_behind(pr):
     return check.returncode != 0
 
 
-def required(timeout=None):
+def required(timeout=FORGE_SECS):
     """Invariant: a merge waits on every gate lane whatever the protection rule lists, because the
     rule is a setting someone can shorten and the merge verb is where red must stop."""
     import pr_review
@@ -590,7 +576,7 @@ def needed(pr, jobs):
 UNREAD = "the commit's statuses, unreadable"
 
 
-def status_rows(name, sha, timeout=None):
+def status_rows(name, sha, timeout=FORGE_SECS):
     """The forge's own status objects on one head, in its order; None when the forge did not say."""
     combined = fgj_api("GET", f"repos/{name}/commits/{sha}/status", timeout=timeout)
     if not isinstance(combined, dict) or "message" in combined:
@@ -603,7 +589,7 @@ def as_jobs(rows):
     return [(required_jobs([s["context"]])[0], s["status"], s.get("description") or "") for s in rows]
 
 
-def head_statuses(name, sha, timeout=None):
+def head_statuses(name, sha, timeout=FORGE_SECS):
     """(job, state, description) for each status on one head, in the forge's order; None when the forge did not say."""
     rows = status_rows(name, sha, timeout)
     return None if rows is None else as_jobs(rows)
@@ -614,14 +600,14 @@ def job_states(rows):
     return {job: "failure" if status == "error" else status for job, status, _ in rows}
 
 
-def head_jobs(name, sha, timeout=None):
+def head_jobs(name, sha, timeout=FORGE_SECS):
     """Job name to its newest status on one head. Incident: the task list has no row until a runner
     claims a job, so #1887's waiting rerun read as its old failure, and 60 rows is an hour or two."""
     rows = head_statuses(name, sha, timeout)
     return {UNREAD: "pending"} if rows is None else job_states(rows)
 
 
-def jobs_of(pr, timeout=None):
+def jobs_of(pr, timeout=FORGE_SECS):
     return head_jobs(repo(), pr["head"]["sha"], timeout)
 
 
@@ -658,7 +644,7 @@ def cmd_status(args):
     return 0
 
 
-def merge_main(number, timeout=None):
+def merge_main(number, timeout=FORGE_SECS):
     """The forge's refusal to merge main into the pull request, or None once it did."""
     answer = fgj_api("POST", f"repos/{repo()}/pulls/{number}/update?style=merge", timeout=timeout)
     return answer.get("message") if answer else None
@@ -673,7 +659,7 @@ def cmd_update(args):
     return 0
 
 
-def rerun_waits(pr, timeout=None):
+def rerun_waits(pr, timeout=FORGE_SECS):
     """The gate's jobs still waiting on this head. The review job is left out: a round runs for hours."""
     jobs = jobs_of(pr, timeout)
     return [job for job in (*required(timeout), UNREAD) if jobs.get(job) == "pending"]
@@ -687,7 +673,7 @@ RERUN_SECS = FORGE_SECS // 4
 def fgj_pr(verb, number, secs):
     """(exit, words) of `fgj pr <verb>`: 0 once done, a refusal's code and words, None when it did not answer in `secs`."""
     try:
-        out = subprocess.run(("fgj", "pr", verb, *scope(), str(number)), capture_output=True, text=True, check=False, timeout=secs)
+        out = forge.fgj(("fgj", "pr", verb, *scope(), str(number)), timeout=secs)
     except subprocess.TimeoutExpired:
         return None, f"no answer within {secs} s"
     return out.returncode, (out.stderr or out.stdout).strip()[-200:]
@@ -752,7 +738,7 @@ def cmd_retry(args):
 def queue_mode():
     """The queue's switch as the tick reads it: the forge's repository variable, and the environment only
     when that read fails, because a workflow exports the variable to the tick and a shell has nothing."""
-    answer = fgj_api("GET", f"repos/{repo()}/actions/variables/MERGE_QUEUE")
+    answer = forge.answered(fgj_api, "GET", f"repos/{repo()}/actions/variables/MERGE_QUEUE", timeout=FORGE_SECS)
     mode = answer.get("data") if isinstance(answer, dict) else None
     if mode in ("off", "shadow", "on"):
         return mode
@@ -809,8 +795,8 @@ def cmd_merge(args):
                 print(f"merge: refused — #{number} needs a review round clean on its head")
                 return 1
             # The head the gates were read on: the forge refuses a head that moved since.
-            answer = fgj_api("POST", f"repos/{repo()}/pulls/{number}/merge",
-                             {"Do": "merge", "head_commit_id": pr["head"]["sha"]})
+            answer = forge.answered(fgj_api, "POST", f"repos/{repo()}/pulls/{number}/merge",
+                                    {"Do": "merge", "head_commit_id": pr["head"]["sha"]}, timeout=FORGE_SECS)
             if answer and answer.get("message"):
                 print(f"merge refused: {answer['message']}")
                 if "behind" not in answer["message"]:

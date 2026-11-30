@@ -36,7 +36,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 PYTHON = os.path.realpath(sys.executable)
 sys.path.insert(0, str(ROOT / "scripts"))
 import bot_meter  # noqa: E402
-import forge_tracking  # noqa: E402
+import forge  # noqa: E402
 sys.path.insert(0, str(ROOT / "scripts/guardrails"))
 import _common  # noqa: E402
 import forge_pr  # noqa: E402
@@ -1712,19 +1712,20 @@ def render(n, fields, verdict, reason="", status="", meter=None):
 
 
 def label_ids(repo):
-    have = {label["name"]: label["id"] for label in forge_pr.fgj_api("GET", f"repos/{repo}/labels?limit=100") or []}
+    have = {label["name"]: label["id"] for label in forge_pr.fgj_api("GET", f"repos/{repo}/labels?limit=100", timeout=pr_queue.FORGE_SECS) or []}
     for name, (color, description) in LABELS.items():
         if name not in have:
-            made = forge_pr.fgj_api("POST", f"repos/{repo}/labels", {"name": name, "color": color, "description": description})
+            made = forge.answered(forge_pr.fgj_api, "POST", f"repos/{repo}/labels", {"name": name, "color": color, "description": description},
+                                   timeout=pr_queue.FORGE_SECS)
             have[name] = (made or {}).get("id")
     return have
 
 
 def set_label(repo, number, ids, name, on):
     if on:
-        forge_pr.fgj_api("POST", f"repos/{repo}/issues/{number}/labels", {"labels": [ids[name]]})
+        forge.answered(forge_pr.fgj_api, "POST", f"repos/{repo}/issues/{number}/labels", {"labels": [ids[name]]}, timeout=pr_queue.FORGE_SECS)
     else:
-        forge_pr.fgj_api("DELETE", f"repos/{repo}/issues/{number}/labels/{ids[name]}")
+        forge.answered(forge_pr.fgj_api, "DELETE", f"repos/{repo}/issues/{number}/labels/{ids[name]}", timeout=pr_queue.FORGE_SECS)
 
 
 def spent_today(repo):
@@ -1737,22 +1738,19 @@ RED_TITLE, RED_TEST = "The {} lane of {} is red", re.compile(r"^- `([\w:.-]+) ([
 NO_TESTS_RAN = 4
 
 
-def red_issues(repo, timeout=None):
+def red_issues(repo, timeout=pr_queue.FORGE_SECS):
     """The bot's own open forge-plumbing issues, every page, False when the forge did not say. Not `q`: a search page
     of a 2,000-issue repo can miss one, which reads as a green base, and so would a first page of 50 alone."""
     def transport(method, path, _):
-        found = forge_pr.fgj_api(method, path, timeout=timeout)
-        if not isinstance(found, list):
-            raise LookupError(found)
-        return found
+        return forge.listed(forge_pr.fgj_api(method, path, timeout=timeout), "the forge did not list the alarms")
     try:
-        found = list(forge_tracking.paged(transport, f"repos/{repo}/issues?state=open&type=issues&labels=area:forge-ci&created_by={pr_review.BOT}"))
-    except LookupError:
+        found = list(forge.paged(transport, f"repos/{repo}/issues?state=open&type=issues&labels=area:forge-ci&created_by={pr_review.BOT}"))
+    except forge.Unanswered:
         return False
     return [i for i in found if (i.get("user") or {}).get("login") == pr_review.BOT]
 
 
-def red_issue(repo, base_ref, title=None, timeout=None, lane="test"):
+def red_issue(repo, base_ref, title=None, timeout=pr_queue.FORGE_SECS, lane="test"):
     """The bot's one open issue saying this base's `lane` is red, or carrying `title`; None for none, False when the forge did not say."""
     found = red_issues(repo, timeout)
     return found if found is False else next((i for i in found if i.get("title") == (title or RED_TITLE.format(lane, base_ref))), None)
@@ -1794,7 +1792,7 @@ def report_base_red(repo, ids, base_ref, tests, lane="test"):
             + ("they pass there or " if named else "") + "that lane is green again" + (f":\n\n{named}\n" if named else ".\n"))
     if have:
         if not tests <= known:
-            forge_pr.fgj_api("PATCH", f"repos/{repo}/issues/{have['number']}", {"body": body})
+            forge.answered(forge_pr.fgj_api, "PATCH", f"repos/{repo}/issues/{have['number']}", {"body": body}, timeout=pr_queue.FORGE_SECS)
         return have["number"]
     return alarm(repo, ids, RED_TITLE.format(lane, base_ref), body)
 
@@ -1836,7 +1834,7 @@ def settle_base_red(repo, bases):
             print(f"autofix: could not read {RED_TITLE.format(lane, base_ref)!r}: {err}")
             continue
         if ran in (0, NO_TESTS_RAN):
-            forge_pr.fgj_api("PATCH", f"repos/{repo}/issues/{have['number']}", {"state": "closed"})
+            forge.answered(forge_pr.fgj_api, "PATCH", f"repos/{repo}/issues/{have['number']}", {"state": "closed"}, timeout=pr_queue.FORGE_SECS)
             print(f"autofix: {RED_TITLE.format(lane, base_ref)} no longer holds; #{have['number']} closed")
 
 
@@ -2268,11 +2266,11 @@ def tidy(repo, pr):
     """When `title` failed on the head, take closed-issue citations out of the body and rerun."""
     if forge_pr.jobs_of(pr).get("title") != "failure" or forge_pr.rerun_waits(pr):
         return False
-    body = tidied(pr.get("body"), lambda n: (forge_pr.fgj_api("GET", f"repos/{repo}/issues/{n}") or {}).get("state"))
+    body = tidied(pr.get("body"), lambda n: (forge.answered(forge_pr.fgj_api, "GET", f"repos/{repo}/issues/{n}", timeout=pr_queue.FORGE_SECS) or {}).get("state"))
     if body is None:
         return False
     gone = sorted(set(CITED.findall(pr["body"])) - set(CITED.findall(body)), key=int)
-    forge_pr.fgj_api("PATCH", f"repos/{repo}/pulls/{pr['number']}", {"body": body})
+    forge.answered(forge_pr.fgj_api, "PATCH", f"repos/{repo}/pulls/{pr['number']}", {"body": body}, timeout=pr_queue.FORGE_SECS)
     post = poster(pr["number"])
     # Invariant: a rerun's row goes first and is the head's rerun every rerunning path counts; refused, nothing reruns.
     if not post(f"<!-- yi-autofix -->\n<!-- yi-autofix-meta pr={pr['number']} kind=title from={pr['head']['sha'][:12]} verdict=rerun -->\n"

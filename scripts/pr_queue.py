@@ -12,7 +12,7 @@ from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "scripts/guardrails")]
-import bot_meter, forge_pr, forge_tracking, pr_review
+import bot_meter, forge, forge_pr, pr_review
 from check_pr_metadata import CITE
 from _common import scratch_repo
 
@@ -210,21 +210,21 @@ def marker(sha):
 
 
 BOT_PATHS = (".forgejo/workflows/", "scripts/hooks/", "scripts/pr_review.py", "scripts/pr_autofix.py", "scripts/pr_queue.py",
-             "scripts/forge_pr.py", "scripts/forge_tracking.py", "scripts/forgejo_pr_comment.py", "scripts/runner_retry.py", "scripts/bot_meter.py",
+             "scripts/forge.py", "scripts/forge_pr.py", "scripts/forge_tracking.py", "scripts/forgejo_pr_comment.py", "scripts/runner_retry.py", "scripts/bot_meter.py",
              "scripts/lane_needs.sh")
 # What the fixer's worker runs or is built from: a change to any of these is proven in that worker before it lands (box.yml).
 BOX_PATHS = (*BOT_PATHS, "justfile", "desktop/justfile", "rust-toolchain.toml", "desktop/rust-toolchain.toml")
 
 
-def timeline(number, timeout=None):
+def timeline(number, timeout=FORGE_SECS):
     transport = lambda method, url, _: listing(forge_pr.fgj_api(method, url, timeout=timeout) or [], f"#{number}'s timeline")
-    return list(forge_tracking.paged(transport, f"repos/{forge_pr.repo()}/issues/{number}/timeline?x=1"))
+    return list(forge.paged(transport, f"repos/{forge_pr.repo()}/issues/{number}/timeline?x=1"))
 
 
 def bots(number, among=BOT_PATHS):
     """Invariant: the workflows run main's scripts, so landing a PR that edits a bot deploys it; only the owner's label does."""
     transport = lambda method, url, _: listing(forge_pr.fgj_api(method, url, timeout=FORGE_SECS) or [], f"#{number}'s changed files")
-    paths = (f.get(key) or "" for f in forge_tracking.paged(transport, f"repos/{forge_pr.repo()}/pulls/{number}/files?x=1")
+    paths = (f.get(key) or "" for f in forge.paged(transport, f"repos/{forge_pr.repo()}/pulls/{number}/files?x=1")
              for key in ("filename", "previous_filename"))
     return any(path.startswith(among) for path in paths)
 
@@ -387,16 +387,16 @@ def job_records(watched, now, want, keep=None):
     found, pages, keep = [], [], keep or (lambda r: r.get("workflow_id") == watched)
 
     def transport(method, path, payload):
-        answer = forge_pr.fgj_api(method, path, payload, timeout=FORGE_SECS)
-        rows = answer.get("workflow_runs") if isinstance(answer, dict) else None
-        if rows is None:
-            raise SystemExit(f"the forge did not list the job records: {answer}")
+        try:
+            rows = forge.listed(forge_pr.fgj_api(method, path, payload, timeout=FORGE_SECS), "the forge did not list the job records", "workflow_runs")
+        except forge.Unanswered as err:
+            raise SystemExit(str(err)) from None
         pages.append(path)
         found.extend(filter(keep, rows))
         old = any(now - pr_review.when(r["created_at"]) > LOOKBACK_HOURS * 3600 for r in rows)
         return [] if want(found) or old or len(pages) >= PAGES else rows
 
-    list(forge_tracking.paged(transport, f"repos/{forge_pr.repo()}/actions/tasks?x=1"))
+    list(forge.paged(transport, f"repos/{forge_pr.repo()}/actions/tasks?x=1"))
     return sorted(found, key=lambda r: r["created_at"], reverse=True)
 
 
@@ -515,23 +515,24 @@ def main_conflict(pr):
         return merge_member(tree, *recipe_of(pr), pr.get("body") or "")
 
 
-def api(method, path, payload=None, timeout=None):
+def api(method, path, payload=None, timeout=FORGE_SECS):
     return forge_pr.fgj_api(method, f"repos/{forge_pr.repo()}/{path}", payload, timeout=timeout)
 
 
 def listing(batch, what):
     """Incident: `database is locked` came back as an object whose keys the tick iterated, and 21 ticks
     died on an AttributeError that never said what the forge answered. The next tick starts over."""
-    if isinstance(batch, list):
-        return batch
-    raise SystemExit(f"queue: the forge did not list {what}: {batch.get('message') if isinstance(batch, dict) else batch}")
+    try:
+        return forge.listed(batch, f"queue: the forge did not list {what}")
+    except forge.Unanswered as err:
+        raise SystemExit(str(err)) from None
 
 
-def label_ids(timeout=None):
+def label_ids(timeout=FORGE_SECS):
     return {label["name"]: label["id"] for label in listing(api("GET", "labels?limit=100", None, timeout) or [], "the labels")}
 
 
-def set_label(number, name, present, timeout=None):
+def set_label(number, name, present, timeout=FORGE_SECS):
     ids = label_ids(timeout)
     if name not in ids:
         raise SystemExit(f"queue: no `{name}` label on {forge_pr.repo()}")
@@ -966,8 +967,8 @@ def cmd_merge_now(number):
     """The owner's "merge it now": lands on a possibly old base, so explicit asks only."""
     pr = forge_pr.pull(number)
     set_label(number, LABEL, False)
-    answer = forge_pr.fgj_api("POST", f"repos/{forge_pr.repo()}/pulls/{number}/merge",
-                              {"Do": "merge", "force_merge": True, "head_commit_id": pr["head"]["sha"]})
+    answer = forge.answered(forge_pr.fgj_api, "POST", f"repos/{forge_pr.repo()}/pulls/{number}/merge",
+                             {"Do": "merge", "force_merge": True, "head_commit_id": pr["head"]["sha"]}, timeout=FORGE_SECS)
     if answer and answer.get("message"):
         print(f"merge refused: {answer['message']}")
         return 1
@@ -1715,7 +1716,7 @@ def tick_call_cases():
                 os.environ.pop("QUEUE_ROWS", None)
                 os.environ.update({} if rows is None else {"QUEUE_ROWS": rows})
                 main([])
-            if [list(c) for c in calls] != run["calls"]:
+            if [list(c) for c in calls] != [[*c[:3], FORGE_SECS if c[3] is None else c[3]] for c in run["calls"]]:
                 bad.append(f"QUEUE_ROWS {rows} under {env} made {calls}, not main's {run['calls']}")
     comments = {switch: [c[1] for c in calls if "/issues/1/comments" in c[1]] for switch, calls in seen.items()}
     if comments["on"] != comments["off"]:
