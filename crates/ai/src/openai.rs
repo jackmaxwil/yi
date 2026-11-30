@@ -362,11 +362,9 @@ pub fn build_params(model: &Model, context: &LlmContext, options: &OpenAiOptions
     if let Some(routing) = routing_params(model, options, context.schema.is_some()) {
         params["provider"] = routing;
     }
-    if let Some(schema) = context
-        .schema
-        .as_ref()
-        .filter(|_| model.provider != "lyber")
-    {
+    if let Some(schema) = context.schema.as_ref().filter(|_| {
+        model.provider != "lyber" || crate::request::host_of(&model.base_url) != "api.lyber.ai"
+    }) {
         params["response_format"] = crate::schema::chat(schema);
     }
     if let Some(max_tokens) = options.max_tokens {

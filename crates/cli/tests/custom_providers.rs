@@ -598,6 +598,95 @@ fn a_custom_provider_named_like_a_built_in_one_is_refused_at_load() -> TestResul
     Ok(())
 }
 
+#[test]
+fn a_legacy_lyber_provider_uses_its_models_and_key() -> TestResult {
+    let (port, seen) = fake_gateway()?;
+    let providers = json!({"lyber": {
+        "baseUrl": format!("http://127.0.0.1:{port}/v1"),
+        "apiKey": "sk-custom-lyber", "models": [{"id": "m1"}]}});
+    let home = Home::new("lyber-static", &providers)?;
+    let catalog = home.dir.join("home/.yi/catalog");
+    std::fs::create_dir_all(&catalog)?;
+    let cached = json!({"schema": 3, "openai-completions": {"m2": {
+        "id": "m2", "name": "built-in", "api": "openai-completions", "provider": "lyber",
+        "baseUrl": "http://127.0.0.1:9/v1", "reasoning": false, "input": ["text"],
+        "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
+        "contextWindow": 1000, "maxTokens": 256}}});
+    std::fs::write(catalog.join("lyber.json"), cached.to_string())?;
+    let ask = home.yi(
+        &["ask", "--here", "--model", "lyber/m1", "hi"],
+        &[("LYBER_API_KEY", "sk-built-in")],
+    )?;
+    assert_eq!(ask.status.code(), Some(0), "{}", text(&ask));
+    assert!(String::from_utf8_lossy(&ask.stdout).contains("pong"));
+    let requests = seen.lock().map_err(|_| "fake lock")?.clone();
+    let request = requests.first().ok_or("no request")?;
+    assert!(
+        request.starts_with("POST /v1/chat/completions "),
+        "{request}"
+    );
+    assert!(
+        request
+            .lines()
+            .any(|line| line.eq_ignore_ascii_case("authorization: Bearer sk-custom-lyber"))
+    );
+    let unknown = home.yi(&["ask", "--here", "--model", "lyber/m2", "hi"], &[])?;
+    assert_ne!(unknown.status.code(), Some(0), "{}", text(&unknown));
+    assert!(
+        text(&unknown).contains("unknown model lyber/m2"),
+        "{}",
+        text(&unknown)
+    );
+    let refresh = home.yi(&["catalog", "refresh", "lyber"], &[])?;
+    assert_eq!(refresh.status.code(), Some(0), "{}", text(&refresh));
+    assert!(
+        text(&refresh).contains("custom provider"),
+        "{}",
+        text(&refresh)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_legacy_dynamic_lyber_provider_discoveries_override_cached_builtins() -> TestResult {
+    let (port, seen) = fake_gateway()?;
+    let providers = json!({"lyber": {
+        "baseUrl": format!("http://127.0.0.1:{port}/v1"),
+        "apiKey": "sk-custom-lyber", "models": []}});
+    let home = Home::new("lyber-dynamic", &providers)?;
+    let catalog = home.dir.join("home/.yi/catalog");
+    std::fs::create_dir_all(&catalog)?;
+    let cached = json!({"schema": 3, "openai-completions": {"m2": {
+        "id": "m2", "name": "built-in", "api": "openai-completions", "provider": "lyber",
+        "baseUrl": "http://127.0.0.1:9/v1", "reasoning": false, "input": ["text"],
+        "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
+        "contextWindow": 1000, "maxTokens": 256}}});
+    std::fs::write(catalog.join("lyber.json"), cached.to_string())?;
+    let ask = home.yi(
+        &["ask", "--here", "--model", "lyber/m2", "hi"],
+        &[("LYBER_API_KEY", "sk-built-in")],
+    )?;
+    assert_eq!(ask.status.code(), Some(0), "{}", text(&ask));
+    let requests = seen.lock().map_err(|_| "fake lock")?.clone();
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    assert!(
+        requests
+            .first()
+            .is_some_and(|request| request.starts_with("GET /v1/models "))
+    );
+    assert!(
+        requests
+            .get(1)
+            .is_some_and(|request| request.starts_with("POST /v1/chat/completions "))
+    );
+    assert!(requests.iter().all(|request| {
+        request
+            .lines()
+            .any(|line| line.eq_ignore_ascii_case("authorization: Bearer sk-custom-lyber"))
+    }));
+    Ok(())
+}
+
 /// A catalog cache that claims the custom id never replaces or drops what config declared.
 #[test]
 fn a_catalog_cache_leaves_the_declared_models_in_place() -> TestResult {

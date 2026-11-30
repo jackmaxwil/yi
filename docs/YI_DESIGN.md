@@ -277,7 +277,8 @@ yi-ai streams one assistant message per request as `AssistantMessageEvent`s on a
 - Custom providers: `providers.<id>{baseUrl,api,apiKeyEnv,apiKey,models[{id,name,reasoning,input,
   contextWindow,maxTokens,cost,readTimeoutSecs}]}` in `~/.yi/config.json`, addressed `<id>/<model>`, each speaking
   `api`: `openai-completions` (unset), `openai-responses` or `anthropic-messages`, any other value
-  refused at load; an id a built-in provider, `laya` or `faux` holds refuses at load. Explicit
+  refused at load; an id a built-in provider, `laya` or `faux` holds refuses at load, except
+  `lyber`, whose existing custom entries take precedence over the built-in provider. Explicit
   models merge after the cache, so no refresh rewrites or drops them. An empty or omitted list
   instead discovers `baseUrl/models` on first selection or model listing, caches the result for
   the process, and never delays startup for an unrelated provider.

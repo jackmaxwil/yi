@@ -76,6 +76,14 @@ fn other_provider_keeps_response_format() -> Result<(), Box<dyn Error>> {
 }
 
 #[test]
+fn custom_lyber_endpoint_keeps_response_format() {
+    let mut custom = model("lyber");
+    custom.base_url = "http://127.0.0.1:1/v1".to_owned();
+    let params = build_params(&custom, &context(), &OpenAiOptions::default());
+    assert!(params.get("response_format").is_some());
+}
+
+#[test]
 fn lyber_catalog_keeps_only_ids_the_key_can_reach() -> Result<(), Box<dyn Error>> {
     let models_dev = json!({"lyber": {"models": {
         "kimi-k31-pro-abliterated": entry("kimi-k31-pro-abliterated"),

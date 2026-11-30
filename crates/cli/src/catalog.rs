@@ -34,9 +34,9 @@ pub(crate) fn spawn_refresh(
     key: Option<&yi_runtime::auth::Secret>,
     proxy: Option<&yi_runtime::ProxyConfig>,
 ) {
-    let Some(hours) = refresh_hours(config().catalog.as_ref())
-        .filter(|_| yi_runtime::CATALOG_PROVIDERS.contains(&provider))
-    else {
+    let Some(hours) = refresh_hours(config().catalog.as_ref()).filter(|_| {
+        yi_runtime::CATALOG_PROVIDERS.contains(&provider) && !yi_runtime::auth::is_custom(provider)
+    }) else {
         return;
     };
     let Some(dir) = yi_runtime::catalog_cache_dir() else {
@@ -88,6 +88,10 @@ pub(crate) fn run(args: &Args) -> i32 {
             let mut code = 0;
             for provider in yi_runtime::CATALOG_PROVIDERS {
                 if only.is_some_and(|name| name != provider) {
+                    continue;
+                }
+                if yi_runtime::auth::is_custom(provider) {
+                    println!("{provider:<width$} custom provider");
                     continue;
                 }
                 // A provider with no list adapter is bundled by design; there is

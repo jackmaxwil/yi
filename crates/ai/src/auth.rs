@@ -60,6 +60,10 @@ fn custom_key(provider: &str) -> Option<&'static CustomKey> {
         .map(|(_, key)| key)
 }
 
+pub fn is_custom(provider: &str) -> bool {
+    custom_key(provider).is_some()
+}
+
 fn env_var(provider: &str) -> Option<&'static str> {
     if let Some(custom) = custom_key(provider) {
         return custom.env.as_deref();

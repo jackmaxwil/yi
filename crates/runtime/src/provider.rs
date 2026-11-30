@@ -28,11 +28,7 @@ pub fn set_catalog_cache_dir(dir: std::path::PathBuf) {
 /// The config's `providers`, installed before the first model lookup or credential resolve.
 pub fn set_custom_providers(providers: &yi_types::config::Providers) {
     discover::install(providers);
-    Catalog::set_custom(
-        (providers.iter())
-            .flat_map(|(id, provider)| provider.catalog(id))
-            .collect(),
-    );
+    Catalog::set_custom(providers);
     yi_ai::auth::set_custom_keys(
         (providers.iter())
             .map(|(id, provider)| {

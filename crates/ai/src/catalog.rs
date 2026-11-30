@@ -30,24 +30,36 @@ pub struct Catalog {
 
 static SHARED: OnceLock<Catalog> = OnceLock::new();
 static CACHE_DIR: OnceLock<PathBuf> = OnceLock::new();
-static CUSTOM: OnceLock<Vec<Model>> = OnceLock::new();
+static CUSTOM: OnceLock<yi_types::config::Providers> = OnceLock::new();
 
 impl Catalog {
     /// The bundled catalog under the cache dir's overlay and the config's own providers, parsed
     /// once per process; model lookup runs per turn and per subagent spawn.
     pub fn shared() -> &'static Self {
         SHARED.get_or_init(|| {
-            let catalog = match CACHE_DIR.get() {
+            let mut catalog = match CACHE_DIR.get() {
                 Some(dir) => Self::bundled().with_cache(dir),
                 None => Self::bundled(),
             };
-            catalog.with_custom(CUSTOM.get().map(Vec::as_slice).unwrap_or_default())
+            if let Some(providers) = CUSTOM.get() {
+                if providers.iter().any(|(id, _)| id == "lyber") {
+                    catalog
+                        .models
+                        .retain(|(provider, _), _| provider != "lyber");
+                }
+                let models: Vec<Model> = providers
+                    .iter()
+                    .flat_map(|(id, provider)| provider.catalog(id))
+                    .collect();
+                catalog = catalog.with_custom(&models);
+            }
+            catalog
         })
     }
 
     /// Set before the first lookup, beside [`Catalog::set_cache_dir`].
-    pub fn set_custom(models: Vec<Model>) {
-        let _already_set = CUSTOM.set(models);
+    pub fn set_custom(providers: &yi_types::config::Providers) {
+        let _already_set = CUSTOM.set(providers.clone());
     }
 
     /// Invariant: applied after the cache, so no fetched file can replace or drop a model the
