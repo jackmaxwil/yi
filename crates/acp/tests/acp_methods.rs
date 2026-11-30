@@ -25,8 +25,8 @@ type Build = dyn Fn(&Value, &str) -> Result<Option<Value>, Box<dyn Error>>;
 fn pairs(name: &str) -> Result<Vec<(Value, String)>, Box<dyn Error>> {
     let fixtures =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../types/tests/fixtures/acp");
-    let path = match name.strip_prefix("daemon/") {
-        Some(name) => fixtures.join("daemon").join(name),
+    let path = match name.split_once('/') {
+        Some((dir, name)) => fixtures.join(dir).join(name),
         None => fixtures.join("methods").join(name),
     };
     let text = std::fs::read_to_string(path)?;
@@ -470,4 +470,45 @@ fn every_recorded_daemon_reply_is_what_the_daemon_writes() -> TestResult {
     check("daemon/session-list-v1.jsonl", &|_, reply| {
         Ok(result!(AcpDaemonSessionList, reply).map(|(list, _)| method::daemon_session_list(list)))
     })
+}
+
+/// Dies with a `_yi/host` reply drifting off what the worker wrote (a key renamed, reordered or
+/// dropped by its shape), or a refusal the allowlist and payload check give differently. The
+/// pairs were recorded from `yi acp --model faux/faux-1` on this change (fixtures/acp/host).
+#[test]
+fn every_recorded_host_reply_is_what_the_worker_writes() -> TestResult {
+    let (mut rebuilt, mut refused) = (0_usize, 0_usize);
+    for (request, reply) in pairs("host/host-v1.jsonl")? {
+        let params = &request["params"];
+        let verb = params["verb"].as_str().ok_or("a verb")?;
+        let admitted = yi_acp::host::admit(verb, &params["payload"]);
+        let frame: Value = serde_json::from_str(&reply)?;
+        match (result_bytes(&reply), admitted) {
+            (Some(bytes), Ok(_)) => {
+                let result = frame["result"].as_object().cloned().ok_or("an object")?;
+                let built = method::host(verb, result)?;
+                assert_eq!(serde_json::to_string(&built)?, bytes, "{verb}");
+                rebuilt = rebuilt.saturating_add(1);
+            }
+            (None, Err((code, message))) => {
+                let error = &frame["error"];
+                assert_eq!(
+                    (error["code"].as_i64(), error["message"].as_str()),
+                    (Some(code), Some(message.as_str()))
+                );
+                refused = refused.saturating_add(1);
+            }
+            (None, Ok(_)) => {
+                let code = frame["error"]["code"].as_i64();
+                assert_eq!(code, Some(yi_types::acp_method::HOST_FAILED), "{reply}");
+            }
+            (Some(_), Err(refusal)) => return Err(format!("{verb} refused {refusal:?}").into()),
+        }
+    }
+    assert_eq!(
+        (rebuilt, refused),
+        (7, 7),
+        "every recorded reply and admission refusal"
+    );
+    Ok(())
 }

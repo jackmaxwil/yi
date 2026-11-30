@@ -18,13 +18,13 @@ type TestResult = Result<(), Box<dyn Error>>;
 const WORKERS: usize = 2;
 const SESSIONS_PER_WORKER: usize = 2;
 
-struct DaemonClient {
+pub(crate) struct DaemonClient {
     stream: UnixStream,
     lines: Lines<BufReader<UnixStream>>,
 }
 
 impl DaemonClient {
-    fn connect(socket: &Path) -> Result<Self, Box<dyn Error>> {
+    pub(crate) fn connect(socket: &Path) -> Result<Self, Box<dyn Error>> {
         let stream = UnixStream::connect(socket)?;
         let reader = stream.try_clone()?;
         // A frame that never arrives must fail the test, not hang the suite
@@ -43,7 +43,10 @@ impl DaemonClient {
         Ok(())
     }
 
-    fn read_until(&mut self, stop: impl Fn(&Value) -> bool) -> Result<Vec<Value>, Box<dyn Error>> {
+    pub(crate) fn read_until(
+        &mut self,
+        stop: impl Fn(&Value) -> bool,
+    ) -> Result<Vec<Value>, Box<dyn Error>> {
         let mut seen = Vec::new();
         for line in self.lines.by_ref() {
             let frame: Value = serde_json::from_str(&line?)?;
@@ -56,7 +59,12 @@ impl DaemonClient {
         Err(format!("stream ended before the expected frame; saw {seen:?}").into())
     }
 
-    fn request(&mut self, id: &str, method: &str, params: Value) -> Result<Value, Box<dyn Error>> {
+    pub(crate) fn request(
+        &mut self,
+        id: &str,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, Box<dyn Error>> {
         let frame = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
         serde_json::to_writer(&mut self.stream, &frame)?;
         self.stream.write_all(b"\n")?;

@@ -27,6 +27,7 @@ pub mod host;
 pub mod journal;
 pub mod kernel;
 mod kernel_bootstrap;
+mod kernel_client;
 mod kernel_doctor;
 mod kernel_state;
 pub mod kernel_tools;

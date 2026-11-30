@@ -266,6 +266,7 @@ mod tests {
         let (sender, mut wakes) = tokio::sync::mpsc::unbounded_channel();
         let mut state = AcpState {
             user_cells: crate::cells::UserCells::default(),
+            host_requests: crate::host::HostRequests::default(),
             repo,
             schedules_root: root.join("schedules"),
             sessions: HashMap::new(),

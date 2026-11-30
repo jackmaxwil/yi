@@ -6,6 +6,7 @@ pub mod cells;
 pub mod daemon;
 mod fork;
 mod forward;
+pub mod host;
 pub mod method;
 mod quota;
 pub mod replay;
@@ -126,6 +127,7 @@ impl Drop for SessionHandle {
 
 struct AcpState {
     user_cells: crate::cells::UserCells,
+    host_requests: crate::host::HostRequests,
     repo: JsonlRepo,
     schedules_root: std::path::PathBuf,
     sessions: HashMap<String, SessionHandle>,
@@ -524,8 +526,9 @@ impl AcpState {
                 Ok(json!(result))
             }
             "session/cancel" => {
-                let (handle, _) = self.session(params)?;
+                let (handle, id) = self.session(params)?;
                 handle.session.abort();
+                self.host_requests.cancel(&id, &self.sink);
                 Ok(json!({}))
             }
             "session/list" => {
@@ -579,6 +582,7 @@ impl AcpState {
                     crate::resident::forget(&id);
                 }
                 self.user_cells.close(&id);
+                self.host_requests.cancel(&id, &self.sink);
                 self.drop_session(&id);
                 self.closed.insert(id);
                 Ok(json!({}))
@@ -859,6 +863,7 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
     let (line_tx, mut line_rx) = tokio::sync::mpsc::unbounded_channel::<attach::Incoming>();
     let mut state = AcpState {
         user_cells: crate::cells::UserCells::default(),
+        host_requests: crate::host::HostRequests::default(),
         repo,
         schedules_root,
         sessions: HashMap::new(),
@@ -953,6 +958,7 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
                         "_yi/restore" => Some(Ok(state.restore(&params))),
                         "_yi/rewrite" => state.rewrite(id.clone(), &params),
                         "_yi/slash" => state.slash(id.clone(), &params),
+                        "_yi/host" => state.host(id.clone(), &params),
                         _ => Some(state.handle(&method, &params)),
                     };
                     if let Some(outcome) = outcome {

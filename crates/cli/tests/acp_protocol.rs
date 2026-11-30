@@ -22,7 +22,7 @@ fn temp_dir(tag: &str) -> Result<Scratch, Box<dyn Error>> {
     Ok(dir)
 }
 
-fn blocking_tool(dir: &std::path::Path) -> (std::path::PathBuf, String) {
+pub(crate) fn blocking_tool(dir: &std::path::Path) -> (std::path::PathBuf, String) {
     let go = dir.join("go");
     let wait = format!(
         "i=0; until [ -e {} ] || [ $i -ge 400 ]; do sleep 0.05; i=$((i+1)); done",
@@ -31,12 +31,12 @@ fn blocking_tool(dir: &std::path::Path) -> (std::path::PathBuf, String) {
     (go, wait)
 }
 
-struct AcpClient {
+pub(crate) struct AcpClient {
     child: Child,
     stdin: ChildStdin,
     lines: Lines<BufReader<ChildStdout>>,
     asked: std::collections::HashMap<String, String>,
-    log: Vec<Value>,
+    pub(crate) log: Vec<Value>,
 }
 
 impl AcpClient {
@@ -48,7 +48,7 @@ impl AcpClient {
         Self::spawn_in(yi_command(&dir.join("home")), dir, model)
     }
 
-    fn spawn_in(
+    pub(crate) fn spawn_in(
         mut command: std::process::Command,
         dir: &std::path::Path,
         model: &[&str],
@@ -78,7 +78,7 @@ impl AcpClient {
         })
     }
 
-    fn send(&mut self, frame: &Value) -> Result<(), Box<dyn Error>> {
+    pub(crate) fn send(&mut self, frame: &Value) -> Result<(), Box<dyn Error>> {
         if let (Some(id), Some(method)) = (frame["id"].as_str(), frame["method"].as_str()) {
             self.asked.insert(id.to_owned(), method.to_owned());
         }
@@ -88,7 +88,7 @@ impl AcpClient {
         Ok(())
     }
 
-    fn request(
+    pub(crate) fn request(
         &mut self,
         id: &str,
         method: &str,
@@ -100,7 +100,10 @@ impl AcpClient {
 
     /// Reads frames until `stop` matches; returns every frame read,
     /// the matching one last.
-    fn read_until(&mut self, stop: impl Fn(&Value) -> bool) -> Result<Vec<Value>, Box<dyn Error>> {
+    pub(crate) fn read_until(
+        &mut self,
+        stop: impl Fn(&Value) -> bool,
+    ) -> Result<Vec<Value>, Box<dyn Error>> {
         let mut seen = Vec::new();
         for line in self.lines.by_ref() {
             let frame: Value = serde_json::from_str(&line?)?;
@@ -114,7 +117,7 @@ impl AcpClient {
         Err(format!("stream ended before the expected frame; saw {seen:?}").into())
     }
 
-    fn finish(mut self) -> Result<(), Box<dyn Error>> {
+    pub(crate) fn finish(mut self) -> Result<(), Box<dyn Error>> {
         drop(self.stdin);
         self.child.wait()?;
         Ok(())
@@ -698,7 +701,7 @@ fn slash_compact_keeps_cancel_responsive() -> TestResult {
     client.finish()
 }
 
-fn new_faux_session(
+pub(crate) fn new_faux_session(
     client: &mut AcpClient,
     dir: &std::path::Path,
 ) -> Result<String, Box<dyn Error>> {
@@ -1340,7 +1343,10 @@ fn strict_breaks(client: &AcpClient) -> Result<Vec<String>, Box<dyn Error>> {
     Ok(broken)
 }
 
-fn faux_script(dir: &std::path::Path, turns: &[Value]) -> Result<String, Box<dyn Error>> {
+pub(crate) fn faux_script(
+    dir: &std::path::Path,
+    turns: &[Value],
+) -> Result<String, Box<dyn Error>> {
     use yi_runtime::faux::{faux_assistant_message, faux_text, faux_tool_call};
     use yi_types::message::StopReason;
     let lines = turns
@@ -2728,7 +2734,7 @@ fn a_session_whose_turn_just_ended_is_not_the_idlest() -> TestResult {
 }
 
 /// A user cell's settled `tool_call_update`, read until the cell ends.
-fn cell(
+pub(crate) fn cell(
     client: &mut AcpClient,
     n: usize,
     session: &str,

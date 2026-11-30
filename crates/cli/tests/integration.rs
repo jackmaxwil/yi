@@ -35,6 +35,7 @@ mod workspace;
 #[path = "support/yi_bin.rs"]
 mod yi_bin;
 
+mod acp_host;
 mod acp_protocol;
 mod ask_check;
 mod browser;
