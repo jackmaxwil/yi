@@ -100,19 +100,9 @@ pub enum Intent {
 
 pub const LOCAL_TAB: &str = "Local";
 
-/// The engine a Local row drives: its config key names it.
-pub fn engine_of(id: &str) -> Option<&'static str> {
-    match id {
-        "local.splash" => Some("splash"),
-        "local.llamaCpp" => Some("llama-cpp"),
-        "local.mlx" => Some("mlx"),
-        _ => None,
-    }
-}
-
 fn engine_row(settings: &Settings) -> Option<&'static str> {
     let row = settings.tab_rows().get(settings.cursor).copied()?;
-    engine_of(&row.id)
+    yi_types::config::local_engine_of(&row.id)
 }
 
 fn engine_state<'a>(settings: &'a Settings, engine: &str) -> Option<&'a Value> {
@@ -753,7 +743,7 @@ fn shown_rows<'a>(
         _ => settings
             .tab_rows()
             .into_iter()
-            .map(|row| match engine_of(&row.id) {
+            .map(|row| match yi_types::config::local_engine_of(&row.id) {
                 Some(engine) => (
                     row.label.clone(),
                     engine_shown(settings, engine),

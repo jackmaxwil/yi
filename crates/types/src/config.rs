@@ -100,6 +100,21 @@ pub struct LocalEngine {
     pub args: Option<Vec<String>>,
 }
 
+/// Each local engine's plugin and provider name beside its key under `local` in config.json.
+pub const LOCAL_ENGINES: [(&str, &str); 3] = [
+    ("splash", "splash"),
+    ("llama-cpp", "llamaCpp"),
+    ("mlx", "mlx"),
+];
+
+/// The engine a settings row drives: `local.llamaCpp` is `llama-cpp`.
+pub fn local_engine_of(setting: &str) -> Option<&'static str> {
+    let key = setting.strip_prefix("local.")?;
+    (LOCAL_ENGINES.iter())
+        .find(|(_, each)| *each == key)
+        .map(|(name, _)| *name)
+}
+
 impl LocalConfig {
     pub fn engine(&self, name: &str) -> Option<&LocalEngine> {
         match name {

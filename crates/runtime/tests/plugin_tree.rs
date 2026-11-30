@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use yi_runtime::plugin::{Plugin, Shape, State, add, state};
 use yi_tools::plugin::Asset;
 
+use crate::archive::{gzip_stored, ustar};
 use crate::scratch::Scratch;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -194,35 +195,6 @@ fn a_tar_gz_tree_keeps_its_long_paths_and_links_and_a_link_out_publishes_nothing
     assert!(error.contains("outside its directory"), "{error}");
     assert!(!home.join(".yi/plugins/tool/2.0").exists());
     Ok(())
-}
-
-fn ustar(members: &[(&str, u8, &str, &[u8])]) -> Vec<u8> {
-    let mut tar = Vec::new();
-    for (name, kind, link, body) in members {
-        let mut header = vec![0u8; 512];
-        header[..name.len()].copy_from_slice(name.as_bytes());
-        header[100..108].copy_from_slice(b"0000755\0");
-        header[124..136].copy_from_slice(format!("{:011o}\0", body.len()).as_bytes());
-        header[156] = *kind;
-        header[157..157 + link.len()].copy_from_slice(link.as_bytes());
-        header[257..262].copy_from_slice(b"ustar");
-        tar.extend(header);
-        tar.extend_from_slice(body);
-        tar.resize(tar.len().div_ceil(512) * 512, 0);
-    }
-    tar.extend([0; 1024]);
-    tar
-}
-
-/// One stored deflate block: the unpacker reads it as any gzip, and the digest is what yi checks.
-fn gzip_stored(tar: &[u8]) -> Result<Vec<u8>, std::num::TryFromIntError> {
-    let mut out = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3, 1];
-    let len = u16::try_from(tar.len())?;
-    out.extend(len.to_le_bytes());
-    out.extend((!len).to_le_bytes());
-    out.extend(tar);
-    out.extend([0; 8]);
-    Ok(out)
 }
 
 /// The same entry under another name of the same length, in its local and central headers.

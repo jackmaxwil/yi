@@ -391,3 +391,19 @@ fn web_search_role_and_engine_load_from_config() -> Result<(), Box<dyn std::erro
     assert_eq!(search.engine.as_deref(), Some("exa"));
     Ok(())
 }
+
+/// Every `local.*` engine row resolves to an engine, and each engine has its row: a rename on
+/// one side would leave a Local row that installs and starts nothing.
+#[test]
+fn every_local_engine_has_its_settings_row() {
+    let rows = yi_types::settings::rows();
+    let engines: Vec<&str> = (rows.iter())
+        .filter(|row| row.tab == "Local" && row.id != "local.autoStart")
+        .filter_map(|row| yi_types::config::local_engine_of(&row.id))
+        .collect();
+    let named: Vec<&str> = yi_types::config::LOCAL_ENGINES
+        .iter()
+        .map(|(name, _)| *name)
+        .collect();
+    assert_eq!(engines, named);
+}

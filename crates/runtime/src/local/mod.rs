@@ -76,20 +76,27 @@ impl Engine {
     }
 
     fn config_key(self) -> &'static str {
-        match self {
-            Self::Splash => "splash",
-            Self::LlamaCpp => "llamaCpp",
-            Self::Mlx => "mlx",
-        }
+        (yi_types::config::LOCAL_ENGINES.iter())
+            .find(|(name, _)| *name == self.name())
+            .map_or("", |(_, key)| *key)
     }
 }
 
 pub fn config(home: &Path) -> LocalConfig {
-    std::fs::read_to_string(crate::settings::config_path(home))
-        .ok()
-        .and_then(|raw| yi_types::config::parse(&raw).ok())
-        .and_then(|(config, _)| config.local)
+    user_config(home)
+        .and_then(|config| config.local)
         .unwrap_or_default()
+}
+
+fn user_config(home: &Path) -> Option<yi_types::config::UserConfig> {
+    let raw = std::fs::read_to_string(crate::settings::config_path(home)).ok()?;
+    yi_types::config::parse(&raw).ok().map(|(config, _)| config)
+}
+
+/// A provider the person declared under an engine's name is theirs: never started for them.
+fn declared(home: &Path, provider: &str) -> bool {
+    (user_config(home).and_then(|config| config.providers))
+        .is_some_and(|providers| providers.iter().any(|(id, _)| id == provider))
 }
 
 fn state_dir(home: &Path) -> PathBuf {
@@ -357,7 +364,7 @@ pub fn spawn(home: &Path, engine: Engine, launch: &Launch) -> Result<u32, String
         .map_err(|error| format!("{}: {error}", log_path.display()))?;
     let err = log.try_clone().map_err(|error| error.to_string())?;
     let (program, args) = launch.argv.split_first().ok_or("an empty command line")?;
-    let mut command = yi_tools::command(program);
+    let mut command = yi_tools::keyless_command(program);
     command
         .args(args)
         .envs(launch.env.iter().map(|(key, value)| (*key, value)))
@@ -475,16 +482,23 @@ pub fn providers(user: Option<&Providers>, home: &Path) -> Option<Providers> {
 }
 
 /// A session picked `provider/id` and nothing answered: start that engine on that model, unless
-/// `local.autoStart` is off. `None` when `provider` is no engine.
+/// `local.autoStart` is off. `None` when `provider` is no engine or one the person declared.
 pub fn on_demand(provider: &str, id: &str) -> Option<Result<(), String>> {
-    let engine = Engine::named(provider).filter(|e| e.name() == provider)?;
     let home = yi_tools::plugin::home()?;
-    if config(&home).auto_start == Some(false) {
+    on_demand_in(&home, provider, id)
+}
+
+fn on_demand_in(home: &Path, provider: &str, id: &str) -> Option<Result<(), String>> {
+    let engine = Engine::named(provider).filter(|e| e.name() == provider)?;
+    if declared(home, provider) {
+        return None;
+    }
+    if config(home).auto_start == Some(false) {
         return Some(Err(format!(
             "local.autoStart is off: yi local start {provider} {id}"
         )));
     }
-    Some(start(&home, engine, Some(id), None, FIRST_START).map(|_| ()))
+    Some(start(home, engine, Some(id), None, FIRST_START).map(|_| ()))
 }
 
 /// `/local` and `yi local`: one line of words in, the reply's text out.

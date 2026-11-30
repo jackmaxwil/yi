@@ -1,6 +1,6 @@
 ---
 issue: Closes #2472
-raise: tests +188, comments +51, crate acp +21, crate cli +38, crate console +239, crate kernel +97, crate runtime +843, crate tools +63, crate tui +4, crate types +45
+raise: tests +215, comments +53, crate acp +21, crate cli +38, crate console +229, crate kernel +97, crate runtime +866, crate tools +63, crate tui +4, crate types +60
 growth: +1350 three engine plugins, the shared `local` module, and its CLI, slash, console and desktop surfaces; weighed for deletion: a combined engine plugin (refused by the owner), a separate model registry (the engines resolve repos themselves)
 decision: Yi starts and stops local inference engines as loopback servers it records under ~/.yi/local, each engine a plugin and a provider of its own name | the owner asked for one-click install, start, stop and remove of Splash, llama.cpp and MLX, and for Inkling-2-Mini-Unbound | reversible via removing the three plugin rows and the local module
 ledger=: local inference engines | 17.1 | core | M | M | splash, llama-cpp and mlx plugins, each its own provider on a loopback port, installed, started, stopped and removed by `yi local`, `/local` and the settings Local tab, and started on demand when a session picks one of their models

@@ -1,6 +1,6 @@
 use super::{
-    CustomApi, Duration, Engine, Path, Providers, alive, config, providers, served, start, stop,
-    verb,
+    CustomApi, Duration, Engine, Path, Providers, alive, config, on_demand_in, providers, served,
+    start, stop, verb,
 };
 use crate::scratch::Scratch;
 
@@ -150,5 +150,28 @@ fn an_installed_engine_is_a_provider_unless_the_user_declared_that_id() -> TestR
         "the user's own wins"
     );
     assert_eq!(Engine::Splash.api(), CustomApi::AnthropicMessages);
+    Ok(())
+}
+
+/// A person's own provider named `splash` that fails to list a model must not start the local
+/// engine: that would spawn a process, download a model and rewrite `local.splash.model`.
+#[test]
+fn a_declared_provider_with_an_engine_name_is_never_started_on_demand() -> TestResult {
+    let scratch = Scratch::new("local-declared")?;
+    let home = scratch.home()?;
+    let declared =
+        serde_json::json!({"providers": {"splash": {"baseUrl": "http://192.0.2.2:9000"}}});
+    std::fs::create_dir_all(home.join(".yi"))?;
+    std::fs::write(home.join(".yi/config.json"), declared.to_string())?;
+    assert!(
+        on_demand_in(&home, "splash", "a/b").is_none(),
+        "the person's provider was started"
+    );
+    std::fs::write(home.join(".yi/config.json"), "{}")?;
+    let error = on_demand_in(&home, "splash", "a/b")
+        .ok_or("an undeclared engine was not routed")?
+        .err()
+        .ok_or("started with no install")?;
+    assert!(error.contains("yi local install splash"), "{error}");
     Ok(())
 }

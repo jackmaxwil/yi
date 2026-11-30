@@ -36,16 +36,6 @@ pub struct Look {
     pub engines: Vec<LocalEngine>,
 }
 
-/// The engine a `local.*` row drives.
-pub fn engine_of(key: &str) -> Option<&'static str> {
-    match key {
-        "local.splash" => Some("splash"),
-        "local.llamaCpp" => Some("llama-cpp"),
-        "local.mlx" => Some("mlx"),
-        _ => None,
-    }
-}
-
 /// Asks Yi to run one engine verb; its answer redraws every engine row.
 pub fn local(win: &mut Win, args: String) {
     let run = Run {
@@ -118,7 +108,7 @@ fn setting_row(look: &Look, win: &Win, setting: &Setting, first: bool) -> El {
     let field = editing
         .then(|| win.edits.get(&field(pane, Part::Row.name())))
         .flatten();
-    let control = match engine_of(skey).filter(|_| !editing) {
+    let control = match yd_core::local_engine_of(skey).filter(|_| !editing) {
         Some(engine) => engine_control(look, engine, setting.key.clone()),
         None => controls::control(
             &Drawn {

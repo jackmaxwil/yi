@@ -24,4 +24,5 @@ pub mod wire;
 
 /// Yi's one span API, named apart from the Trace pane's [`trace`]: the console times its
 /// frames, keys and clicks through the same names.
+pub use yi_types::config::local_engine_of;
 pub use yi_types::trace as spans;

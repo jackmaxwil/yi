@@ -74,7 +74,7 @@ fn build(uv: &Path, staging: &Path) -> Result<(), String> {
 }
 
 fn run(uv: &Path, args: &[&str]) -> Result<(), String> {
-    let output = yi_tools::command(uv)
+    let output = yi_tools::keyless_command(uv)
         .args(args)
         .env("MACOSX_DEPLOYMENT_TARGET", "14.0")
         .stdin(std::process::Stdio::null())
