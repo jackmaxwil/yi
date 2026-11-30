@@ -1,4 +1,6 @@
 ---
+version: 0.1161.0
+decisions: D629
 issue: Closes #2472
 raise: tests +215, comments +54, crate acp +21, crate cli +38, crate console +229, crate kernel +97, crate runtime +864, crate tools +63, crate tui +4, crate types +62
 growth: +1350 three engine plugins, the shared `local` module, and its CLI, slash, console and desktop surfaces; weighed for deletion: a combined engine plugin (refused by the owner), a separate model registry (the engines resolve repos themselves)
