@@ -13,18 +13,31 @@ impl App {
         }
     }
 
-    /// Beside the focused pane, at the last local URL its session printed; on a browser pane
-    /// the same chord closes it.
+    /// Beside the focused pane, at the last local URL its session printed, else the newest
+    /// `.html` file it wrote (the console's report view); on a browser pane the chord closes it.
     pub(super) fn open_browser(&mut self) {
         if self.focused_browser().is_some() {
             self.state.close_focused_pane();
             return;
         }
-        let url = self
-            .state
-            .focused_session()
-            .and_then(|id| self.state.chat(&id))
+        let session = self.state.focused_session();
+        let printed = (session.as_ref())
+            .and_then(|id| self.state.chat(id))
             .and_then(|chat| crate::browser::last_local_url(chat.app.sources()));
+        let url = printed.or_else(|| {
+            let id = session.as_ref()?;
+            let diff = self.state.diffs.get(id)?;
+            let page = newest_page(
+                diff.files
+                    .iter()
+                    .map(|(path, file)| (path.as_str(), file.turn)),
+            )?;
+            let root = self.root_of(id);
+            Some(format!(
+                "file://{}",
+                std::path::Path::new(&root).join(page).display()
+            ))
+        });
         let home = self.state.focused_pane_id();
         self.split_share(Direction::Horizontal, 0.5);
         if self.state.focused_pane_id() == home {
@@ -261,5 +274,30 @@ mod tests {
             "an address nobody asked for: {bar:?}"
         );
         Ok(())
+    }
+}
+
+/// The `.html` file written in the latest turn, the last of them when a turn wrote several.
+fn newest_page<'p>(written: impl Iterator<Item = (&'p str, u64)>) -> Option<&'p str> {
+    written
+        .filter(|(path, _)| path.to_ascii_lowercase().ends_with(".html"))
+        .enumerate()
+        .max_by_key(|(at, (_, turn))| (*turn, *at))
+        .map(|(_, (path, _))| path)
+}
+
+#[cfg(test)]
+mod page_tests {
+    /// Dies with the browser key opening an older report, or a written `.rs` file as a page.
+    #[test]
+    fn the_newest_written_html_file_is_the_page_the_browser_key_opens() {
+        let written = [
+            ("a.html", 2),
+            ("src/lib.rs", 5),
+            ("out/b.HTML", 4),
+            ("c.html", 4),
+        ];
+        assert_eq!(super::newest_page(written.into_iter()), Some("c.html"));
+        assert_eq!(super::newest_page([("x.rs", 1)].into_iter()), None);
     }
 }
