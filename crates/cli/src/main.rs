@@ -11,6 +11,7 @@ mod debug;
 mod doctor;
 mod fetch;
 mod lanes;
+mod local;
 mod memory;
 mod models;
 mod plan;
@@ -353,6 +354,11 @@ fn build_session(
         },
     );
     drop(wiring);
+    if let Some(check) = &config().check
+        && let Some(gate) = check.gate.clone().filter(|gate| !gate.trim().is_empty())
+    {
+        host.gate_with(gate, check.gate_budget_s);
+    }
     let at = config().compaction.as_ref().and_then(|at| at.at);
     if let Some(why) = session.compactor().and_then(|c| c.set_ceiling(at)) {
         eprintln!("warning: {why}");
@@ -825,6 +831,7 @@ fn main() {
     doctor::early();
     update::early();
     plugin::early();
+    local::early();
     if let Err(error) = load_config() {
         eprintln!("error: {error}");
         std::process::exit(2);

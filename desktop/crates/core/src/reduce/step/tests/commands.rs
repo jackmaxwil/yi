@@ -13,8 +13,8 @@ use crate::model::Model;
 use crate::msg::{Msg, step};
 use crate::reduce::state::{Asked, Failure};
 use crate::reduce::step::commands::{
-    CANCEL, FORK, NEW, OPEN, PIN, PROMPT, REWIND, SEEN, SET_OPTION, SETTINGS_READ, SETTINGS_WRITE,
-    SLASH, STEER, message_address,
+    CANCEL, FORK, LOCAL_RUN, NEW, OPEN, PIN, PROMPT, REWIND, SEEN, SET_OPTION, SETTINGS_READ,
+    SETTINGS_WRITE, SLASH, STEER, message_address,
 };
 use crate::wire::event::{Down, WireEvent};
 use crate::wire::frame::Refusal;
@@ -69,6 +69,22 @@ fn each_command_sends_what_the_recorded_client_sent() -> Check {
     assert_eq!(option(m, "model=faux/faux-1")?, recorded(45)?);
     assert_eq!(option(m, "thought_level=high")?, recorded(47)?);
     assert_eq!(option(m, "mode=ask")?, recorded(50)?);
+    Ok(())
+}
+
+/// A press on an engine's Start button reaches Yi as the one verb `yi local` takes; with no
+/// words the pane is asking for every engine's state.
+#[test]
+fn an_engine_button_sends_its_verb_and_a_bare_run_asks_for_status() -> Check {
+    let (mut model, _) = played(&head("lists.jsonl", 27)?)?;
+    assert_eq!(
+        call(&mut model, LOCAL_RUN, Target::App, Some("start splash"))?,
+        (json!("_yi/local"), json!({"args": "start splash"}))
+    );
+    assert_eq!(
+        call(&mut model, LOCAL_RUN, Target::App, None)?,
+        (json!("_yi/local"), json!({"args": "status"}))
+    );
     Ok(())
 }
 

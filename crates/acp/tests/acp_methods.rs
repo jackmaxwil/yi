@@ -512,3 +512,15 @@ fn every_recorded_host_reply_is_what_the_worker_writes() -> TestResult {
     );
     Ok(())
 }
+
+/// Dies with `_yi/stats` drifting off the bytes the worker answered with (fixtures/acp/turn).
+#[test]
+fn the_recorded_stats_reply_is_what_the_worker_writes() -> TestResult {
+    check("turn/stats-v1.jsonl", &|params, reply| {
+        assert_eq!(
+            parse::<AcpSeenParams>(params).session_id,
+            old_text(params, "sessionId")
+        );
+        Ok(result!(yi_types::wire::SessionStats, reply).map(|(stats, _)| method::stats(stats)))
+    })
+}

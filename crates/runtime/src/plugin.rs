@@ -23,7 +23,7 @@ pub fn state(plugin: &Plugin, home: &Path) -> State {
     }
     match plugin.found(home) {
         Some(path) => State::OnPath(path),
-        None if plugin.asset().is_none() => State::Unsupported,
+        None if !plugin.supported() => State::Unsupported,
         None => State::Missing,
     }
 }
@@ -35,6 +35,9 @@ pub fn add(
     home: &Path,
     fetch: impl Fn(&str) -> Result<Vec<u8>, String>,
 ) -> Result<PathBuf, String> {
+    if plugin.name == yi_tools::plugin::MLX {
+        return crate::local::install_mlx(home);
+    }
     if plugin.name != yi_tools::plugin::BROWSER {
         return add_pin(plugin, home, &fetch);
     }
@@ -91,7 +94,7 @@ fn install_pin(
     }
     let asset = plugin.asset().ok_or_else(|| unsupported(plugin))?;
     let label = format!("{} {}", plugin.name, plugin.version);
-    if plugin.shape == Shape::Tree {
+    if matches!(plugin.shape, Shape::Tree | Shape::Engine) {
         let tree = yi_kernel::pinned::Unzipped {
             label: &label,
             url: asset.url,
@@ -199,28 +202,11 @@ mod tests {
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-    /// Ustar members in a gzip of stored deflate blocks, which is what a release tarball is to
-    /// the unpacker; the digest, not the CRC, is what yi checks.
     fn archive(members: &[(&str, &[u8])]) -> Result<Vec<u8>, std::num::TryFromIntError> {
-        let mut tar = Vec::new();
-        for (member, body) in members {
-            let mut header = vec![0u8; 512];
-            header[..member.len()].copy_from_slice(member.as_bytes());
-            header[124..136].copy_from_slice(format!("{:011o}\0", body.len()).as_bytes());
-            header[156] = b'0';
-            header[257..262].copy_from_slice(b"ustar");
-            tar.extend(header);
-            tar.extend_from_slice(body);
-            tar.resize(tar.len().div_ceil(512) * 512, 0);
-        }
-        tar.extend([0; 1024]);
-        let mut out = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3, 1];
-        let len = u16::try_from(tar.len())?;
-        out.extend(len.to_le_bytes());
-        out.extend((!len).to_le_bytes());
-        out.extend(&tar);
-        out.extend([0; 8]);
-        Ok(out)
+        let members: Vec<_> = (members.iter())
+            .map(|(name, body)| (*name, b'0', "", *body))
+            .collect();
+        crate::test_archive::gzip_stored(&crate::test_archive::ustar(&members))
     }
 
     const BINARY: (&str, &[u8]) = ("tool-2.0/tool", b"#!/bin/sh\necho tool\n");

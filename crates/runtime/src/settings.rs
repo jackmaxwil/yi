@@ -12,6 +12,12 @@ pub fn config_path(home: &Path) -> PathBuf {
     home.join(".yi/config.json")
 }
 
+/// The config as parsed, or `None` when it is missing or does not parse.
+pub fn user_config(home: &Path) -> Option<yi_types::config::UserConfig> {
+    let raw = std::fs::read_to_string(config_path(home)).ok()?;
+    yi_types::config::parse(&raw).ok().map(|(config, _)| config)
+}
+
 fn read(path: &Path) -> Result<Value, String> {
     match std::fs::read_to_string(path) {
         Ok(raw) => {

@@ -15,6 +15,7 @@ pub mod review;
 mod rewrite;
 pub mod show;
 pub(crate) mod swap;
+mod turn;
 pub mod update;
 
 use std::collections::{HashMap, HashSet};
@@ -40,7 +41,7 @@ use yi_types::subagent::ChildId;
 
 use crate::forward::{Forward, Parent, forward_parent, session_name};
 use crate::permission::PendingAsks;
-use crate::update::{IdMap, PendingPrompt, PendingPrompts, update_notification};
+use crate::update::{IdMap, PendingPrompts, update_notification};
 
 pub const PROTOCOL_VERSION: u16 = 2;
 pub const VERSION_MISMATCH_ERROR: &str =
@@ -137,6 +138,7 @@ struct AcpState {
     closed: HashSet<String>,
     /// The sessions a client opened saying it can show things: built with the `show` tool.
     shows: HashSet<String>,
+    opened: crate::turn::Opened,
     wake: tokio::sync::mpsc::WeakUnboundedSender<attach::Incoming>,
     defaults: Arc<dyn Fn() -> Option<SessionDefaults> + Send + Sync>,
     build: SessionBuilder,
@@ -258,6 +260,7 @@ impl AcpState {
             self.cwd.clone(),
             Arc::clone(&last_active),
         );
+        parent.turns = self.opened.flag(&session_id);
         parent.watch_workdir();
         parent.watch_claims();
         parent.watch_plan();
@@ -357,44 +360,6 @@ impl AcpState {
             let _missing_fails_in_session = self.open_later(id);
         }
         self.settle(id);
-    }
-
-    /// Answered by the forwarder once the prompt is inserted; only a refusal answers here.
-    fn prompt(&mut self, request: Value, params: &Value) -> Option<Result<Value, (i64, String)>> {
-        if let Some(id) = params.get("sessionId").and_then(Value::as_str) {
-            let id = id.to_owned();
-            self.ensure_loaded(&id);
-        }
-        self.prompt_serial = self.prompt_serial.saturating_add(1);
-        let message_id = format!("msg_p{}", self.prompt_serial);
-        let (handle, _) = match self.session(params) {
-            Ok(found) => found,
-            Err(refused) => return Some(Err(refused)),
-        };
-        (handle.last_active).store(daemon::now_ms(), std::sync::atomic::Ordering::Relaxed);
-        let (text, images) = crate::replay::prompt_parts(params);
-        let pending = PendingPrompt {
-            text: text.clone(),
-            message_id: message_id.clone(),
-            request: Some(request),
-        };
-        crate::update::queued(&handle.prompts).push(pending);
-        let prompt = yi_types::message::AgentMessage::user_input_with_images(&text, images);
-        match handle.session.submit_message(prompt) {
-            Ok(Some(place)) => {
-                // The forwarder may have inserted it first and answered with the request.
-                crate::update::queued(&handle.prompts)
-                    .iter_mut()
-                    .find(|held| held.message_id == message_id)
-                    .and_then(|held| held.request.take())?;
-                let answer = yi_types::acp::AcpPromptResult {
-                    message_id,
-                    queue_place: u64::try_from(place).ok(),
-                };
-                Some(Ok(json!(answer)))
-            }
-            _ => None,
-        }
     }
 
     fn emit_config(&self, session_id: &str) {
@@ -584,6 +549,7 @@ impl AcpState {
                 self.user_cells.close(&id);
                 self.host_requests.cancel(&id, &self.sink);
                 self.drop_session(&id);
+                self.opened.forget(&id);
                 self.closed.insert(id);
                 Ok(json!({}))
             }
@@ -593,6 +559,7 @@ impl AcpState {
                 let loaded = self.sessions.contains_key(&id);
                 self.host_requests.cancel(&id, &self.sink);
                 self.drop_session(&id);
+                self.opened.forget(&id);
                 if !loaded {
                     self.release_parked(&id);
                 }
@@ -605,8 +572,10 @@ impl AcpState {
             }
             "session/set_config_option" => self.set_config_option(params),
             "_yi/fork" => self.fork(params),
-            "_yi/steer" | "_yi/rewind" | "_yi/plan" | "_yi/todo" | "_yi/child_replay"
-            | "_yi/child_abort" | "_yi/child_answer" => self.handle_control(method, params),
+            "_yi/steer" | "_yi/rewind" | "_yi/plan" | "_yi/todo" | "_yi/stats"
+            | "_yi/child_replay" | "_yi/child_abort" | "_yi/child_answer" => {
+                self.handle_control(method, params)
+            }
             // Incident: a hand-kept list here missed `_yi/why`, so every review chain was refused.
             other if other.starts_with("_yi/") => self.handle_extension(method, params),
             other => Err((METHOD_NOT_FOUND, format!("unknown method {other}"))),
@@ -649,6 +618,11 @@ impl AcpState {
                     summarizing,
                     restored,
                 ))
+            }
+            "_yi/stats" => {
+                let store =
+                    (handle.session.store()).ok_or((INTERNAL_ERROR, "no store".to_owned()))?;
+                Ok(method::stats(lock_session(&store).stats()))
             }
             "_yi/todo" => {
                 let list = handle.session.todos().map(|store| store.list());
@@ -872,6 +846,7 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
         failed: HashMap::new(),
         closed: HashSet::new(),
         shows: HashSet::new(),
+        opened: crate::turn::Opened::default(),
         wake: line_tx.downgrade(),
         defaults: options.defaults,
         build: options.build,
