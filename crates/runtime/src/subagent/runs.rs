@@ -388,25 +388,25 @@ impl SubagentHost {
         };
         // Incident: the parent's in-memory history is empty until its run ends, so a real run
         // saw none of the reads made in the turn that spawned the child; its store is live.
-        let parent = |see: &mut super::report::See<'_>| {
+        let parent = |spawned_ms: u64, see: &mut super::report::See<'_>| {
             let Some(store) = (self.options.store)() else {
                 return;
             };
-            let collected: Vec<AgentMessage> = yi_session::lock_session(&store)
+            let collected: Vec<(String, AgentMessage)> = yi_session::lock_session(&store)
                 .entries()
+                .take_while(|entry| !matches!(entry, yi_types::entry::Entry::Message { message: AgentMessage::Assistant { timestamp, .. }, .. } if *timestamp > spawned_ms))
                 .filter_map(|entry| match entry {
-                    yi_types::entry::Entry::Message { message, .. } => Some(message.clone()),
+                    yi_types::entry::Entry::Message { id, message, .. } => Some((id.clone(), message.clone())),
                     _ => None,
                 })
                 .collect();
-            for message in &collected {
-                see(message);
-            }
+            collected.iter().for_each(|(id, message)| see(id, message));
         };
         let family = super::report::Family {
             parent: &parent,
             parent_root: &self.options.cwd,
-            looked: &self.looked,
+            holds: &self.brief_reports.1,
+            looked: &self.brief_reports.0,
         };
         let root = tree.as_deref().unwrap_or(&self.options.cwd);
         Some(super::report::build(name, brief, messages, root, &family))
