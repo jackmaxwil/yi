@@ -678,7 +678,7 @@ fn a_saved_project_order_lands_in_config_json_as_a_list() -> TestResult {
 fn a_returning_client_sees_one_unseen_and_the_branch_verbatim() -> TestResult {
     let dir = Scratch::new("yi-serve-replay")?;
     let (daemon, socket) = spawn_daemon(&dir)?;
-    let _daemon = crate::daemon::Reaped(daemon);
+    let _daemon = crate::reaped::Reaped(daemon);
 
     (|| -> TestResult {
         let mut first = DaemonClient::connect(&socket)?;
@@ -1163,7 +1163,7 @@ fn replacing_a_worker_keeps_the_session_and_the_daemon_serving_it() -> TestResul
     let root = dir.join("repo");
     std::fs::create_dir_all(&root)?;
     let (daemon, socket) = spawn_daemon(&dir)?;
-    let _daemon = crate::daemon::Reaped(daemon);
+    let _daemon = crate::reaped::Reaped(daemon);
 
     (|| -> TestResult {
         let mut client = DaemonClient::connect(&socket)?;

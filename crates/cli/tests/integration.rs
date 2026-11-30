@@ -14,6 +14,8 @@ mod loopback;
 mod prompt_slots_support;
 #[path = "support/pty.rs"]
 mod pty;
+#[path = "support/reaped.rs"]
+mod reaped;
 #[path = "../../types/tests/support/recorded_read.rs"]
 mod recorded_read;
 #[path = "../../types/tests/support/repo.rs"]
