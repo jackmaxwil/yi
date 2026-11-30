@@ -1,5 +1,8 @@
 ---
 issue: Closes #2444
+cut: none crates/cli/src/ask.rs
+cut: none crates/cli/src/ask_check.rs
+cut: none crates/session/src/state.rs
 shares: #2446 both change crates/types/src/lib.rs; that pull request adds a provider's module, this one adds the line for the closing-line shapes
 shares: #2424 both change crates/cli/tests/cli_surfaces.rs; that pull request adds catalog refresh cases, this one adds two cases for the final line's usage and session id
 growth: +360 the five closing-line shapes and their kind vocabularies and a SessionId in yi-types (+186 raw lines), a run-scoped usage sum over the session log that shares one billed-row rule with the session's stats (+34 in types, +34 net in session), the CLI building typed values where it built json! and summing after shutdown (+57 raw lines), and the shutdown-seam unit test, which sits in src because the seam is private (+42). Weighed and left out: a hand-written Serialize to drop the double Option on window and reset, a summed-usage walk in the CLI instead of the session (a second copy of the billed-row rule), and an as_str on FinalKind via serde, which costs a Value per call
