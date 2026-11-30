@@ -12,7 +12,7 @@ from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "scripts/guardrails")]
-import bot_meter, forge, forge_pr, pr_review
+import bot_meter, forge, forge_pr, ledger, pr_review
 from check_pr_metadata import CITE
 from _common import scratch_repo
 
@@ -205,12 +205,10 @@ def parent_of(base, every):
     return "open" if found.get("state") == "open" else "closed"
 
 
-def marker(sha):
-    return f"<!-- yi-repoint {sha} -->"
 
 
 BOT_PATHS = (".forgejo/workflows/", "scripts/hooks/", "scripts/pr_review.py", "scripts/pr_autofix.py", "scripts/pr_queue.py",
-             "scripts/forge.py", "scripts/forge_pr.py", "scripts/forge_tracking.py", "scripts/forgejo_pr_comment.py", "scripts/runner_retry.py", "scripts/bot_meter.py",
+             "scripts/forge.py", "scripts/forge_pr.py", "scripts/ledger.py", "scripts/forge_tracking.py", "scripts/forgejo_pr_comment.py", "scripts/runner_retry.py", "scripts/bot_meter.py",
              "scripts/lane_needs.sh")
 # What the fixer's worker runs or is built from: a change to any of these is proven in that worker before it lands (box.yml).
 BOX_PATHS = (*BOT_PATHS, "justfile", "desktop/justfile", "rust-toolchain.toml", "desktop/rust-toolchain.toml")
@@ -257,7 +255,7 @@ def owed(pr, state, notes, rows, holds, who):
     if act == "promote":
         return act if pr_review.promotes(pr_review.rounds_of(notes, who, pr["number"]), head, holds) else None
     if act == "repoint":
-        return None if any(marker(head) in (c.get("body") or "") for c in notes) else act
+        return None if any(ledger.repoint(head) in (c.get("body") or "") for c in notes) else act
     return act
 
 
@@ -303,7 +301,7 @@ def repoint(number, head):
         why = f"its base is main now, but the forge refused to merge main in ({refused}). Run `just pr update {number}`"
     else:
         return
-    comment(number, f"{marker(head)}\nThe branch this pull request was based on has merged, but {why}.", FORGE_SECS)
+    comment(number, f"{ledger.repoint(head)}\nThe branch this pull request was based on has merged, but {why}.", FORGE_SECS)
 
 
 def tend(pr, state, act, since, rows, notes, mode):

@@ -23,6 +23,7 @@ import check_public_surface as surface
 import checkout_guard
 import forge
 import forge_pr
+import ledger
 import pr_review
 
 ALLOW = "ALLOW"
@@ -693,7 +694,7 @@ def import_case(case: Case, transport: Any, override: Optional[dict[str, str]] =
         transport.forge("PATCH", f"repos/{FORGE_REPO}/pulls/{number}", {"state": "closed"})
         return ImportResult(refusal("hold", f"{FORGE_REPO}#{number} did not answer its autofix:hold label, so it is closed"))
     audit = audit_payload(case, imported, outcome, transport.actor(), override)
-    comment = "<!-- yi-intake -->\n```json\n" + json.dumps(audit, indent=2, sort_keys=True) + "\n```"
+    comment = ledger.INTAKE + "\n```json\n" + json.dumps(audit, indent=2, sort_keys=True) + "\n```"
     transport.forge("POST", f"repos/{FORGE_REPO}/issues/{number}/comments", {"body": comment})
     transport.forge("POST", f"repos/{FORGE_REPO}/issues/{number}/comments", {"body": f"GitHub source: {GITHUB_REPO}#{case.number}"})
     transport.github("POST", f"repos/{GITHUB_REPO}/issues/{case.number}/comments", {"body": f"Imported for owner review as {FORGE_REPO}#{number}; no CI runs before owner approval.\n\n{comment}"})
@@ -980,7 +981,7 @@ class DryRunTransport:
         return value
 
 
-AUDIT_MARK = "<!-- yi-intake -->"
+AUDIT_MARK = ledger.INTAKE
 REBASE = "git fetch https://github.com/jackmaxwil/yi.git main && git rebase FETCH_HEAD"
 
 

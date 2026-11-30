@@ -43,6 +43,7 @@ import bot_meter  # noqa: E402
 import check_intent  # noqa: E402
 import forge  # noqa: E402
 import forge_pr  # noqa: E402
+import ledger  # noqa: E402
 import forge_tracking  # noqa: E402
 from check_commit_style import subject_errors  # noqa: E402
 from check_pr_metadata import CITE, DRAFT, section, template_problems  # noqa: E402
@@ -153,7 +154,6 @@ LENS_SCHEMA = {"type": "object", "required": ["findings"], "properties": {"findi
 REFUTE_SCHEMA = {"type": "object", "required": ["refuted", "reason"], "properties": {"refuted": {"type": "boolean"}, "reason": {"type": "string"}}}
 
 ROUND_KEY = re.compile(r"^<!-- yi-round (\d+) -->$")
-ROUND_META = re.compile(r"^<!-- yi-round-meta (.*) -->$")
 ROUND_FINDINGS = re.compile(r"^<!-- yi-round-findings (.*) -->$", re.M)
 OVERRIDE = re.compile(r"^/override\s+(\S.*)$")
 
@@ -172,10 +172,9 @@ def parse_round(comment, authors, pr=None):
     lines = (comment.get("body") or "").splitlines()
     if len(lines) < 2:
         return None
-    key, meta = ROUND_KEY.match(lines[0]), ROUND_META.match(lines[1])
-    if not key or not meta:
+    key, fields = ROUND_KEY.match(lines[0]), ledger.fields(lines[1], "yi-round")
+    if not key or fields is None:
         return None
-    fields = dict(part.split("=", 1) for part in meta.group(1).split() if "=" in part)
     if not re.fullmatch(r"[0-9a-f]{7,40}", fields.get("sha", "")) or fields.get("verdict") not in ("clean", "blocked", "override", "partial"):
         return None
     # A round posted on one PR says so; copied onto another it reviews nothing there.
@@ -476,14 +475,14 @@ def render(n, pr, sha, base, findings, dropped, overridden, mode, outside=0, una
     own = {"dropped": dropped, "refused": list(refused), "cleared": cleared, "outside": outside}
     every = [*(earlier or []), own]
     kept = earlier is not None or any(who.endswith(" lens") for who in unanswered)
-    meta = " ".join([f"pr={pr}", f"sha={sha}", f"base={base}", f"verdict={said}", f"mode={mode}"]
-                    + [f"{s}={counts[s]}" for s in SEVERITIES]
-                    + ([bot_meter.meta(meter.fields())] if meter else []) + ([f"tries={tries}"] if tries > 1 else [])
-                    + ([f"notes={urllib.parse.quote(json.dumps(every, separators=(',', ':')), safe='')}"] if kept else []))
+    meta = ledger.line("yi-round", *[f"pr={pr}", f"sha={sha}", f"base={base}", f"verdict={said}", f"mode={mode}"],
+                       *[f"{s}={counts[s]}" for s in SEVERITIES],
+                       *([bot_meter.meta(meter.fields())] if meter else []), *([f"tries={tries}"] if tries > 1 else []),
+                       *([f"notes={urllib.parse.quote(json.dumps(every, separators=(',', ':')), safe='')}"] if kept else []))
     note = "shadow: nothing blocks yet" if mode == "shadow" else "a blocked round keeps this draft"
     lines = [
-        f"<!-- yi-round {n} -->",
-        f"<!-- yi-round-meta {meta} -->",
+        ledger.head("yi-round", n),
+        meta,
         f"**Review round {n}** on `{sha[:8]}`, reading `{base[:8]}..{sha[:8]}`: **{said}** ({note}).",
         "",
     ]
@@ -1285,8 +1284,8 @@ def review_cap(notes):
 def void_body(number, sha, err, pr_total, day_total):
     """A round that a model left unanswered: no verdict, but its spend is on the record."""
     return "\n".join([
-        "<!-- yi-round-void -->",
-        f"<!-- yi-round-void-meta pr={number} sha={sha} {bot_meter.meta(METER.fields())} -->",
+        ledger.head("yi-round-void"),
+        ledger.line("yi-round-void", f"pr={number}", f"sha={sha}", bot_meter.meta(METER.fields())),
         f"**Review round voided** on `{sha[:8]}`: a lens or refuter did not answer, so no verdict was posted. "
         "The next push or `just pr review --again` reads it again.", "", "```", str(err)[-600:], "```", "",
         bot_meter.status_line(METER, pr_total, day_total, "voided round"),
@@ -1683,7 +1682,7 @@ def written_cases(notes, head):
 
 def retried(body):
     """A recorded round's body as the round reads once it finished in place on its second try."""
-    return "\n".join(line[:-4] + " tries=2 -->" if ROUND_META.match(line) else line for line in body.splitlines())
+    return "\n".join(line[:-4] + " tries=2 -->" if ledger.fields(line, "yi-round") is not None else line for line in body.splitlines())
 
 
 def honest_cases():
@@ -1803,8 +1802,34 @@ def fetch_cases():
             return [f"fetch: a hung fetch raised {err!r}, not Unanswered"]
 
 
+def ledger_bytes_cases():
+    """Every review row the forge holds in today's shape is the row `render` or `void_body` writes from its fields."""
+    bad = []
+    for row in json.loads(ledger.RECORDED.read_text())["rows"]:
+        kind = row["row"][5:].split("-meta ", 1)[0]
+        got = ledger.fields(row["row"], kind)
+        if kind not in ("yi-round", "yi-round-void") or got is None or "skipped" in got:
+            continue
+        meter = type("Recorded", (), {"fields": lambda self, got=got: {"skills": "none", **{k: v for k, v in got.items() if k in bot_meter.FIELDS}}})()
+        if kind == "yi-round-void":
+            with mock.patch.object(sys.modules[__name__], "METER", meter):
+                written = void_body(got["pr"], got["sha"], "", 0.0, 0.0).splitlines()[:2]
+        else:
+            notes = json.loads(urllib.parse.unquote(got["notes"])) if "notes" in got else None
+            own = notes[-1] if notes else {"dropped": 0, "refused": [], "cleared": 0, "outside": 0}
+            findings = [{"severity": s, "claim": "", "lens": "", "path": "", "line": 0} for s in SEVERITIES for _ in range(int(got[s]))]
+            # The verdict rule has moved since some of these were written; the row's bytes are the subject here.
+            with mock.patch.object(sys.modules[__name__], "verdict", lambda *a, got=got: got["verdict"]):
+                written = render(int(row["marker"].split()[2]), got["pr"], got["sha"], got["base"], findings, own["dropped"], None, got["mode"],
+                                 outside=own["outside"], meter=meter, cleared=own["cleared"], refused=own["refused"], tries=int(got.get("tries", 1)),
+                                 earlier=notes[:-1] if notes else None).splitlines()[:2]
+        if written != [row["marker"], row["row"]]:
+            bad.append(f"#{row['pr']}'s recorded {kind} row is written as {written[1]!r}, not {row['row']!r}")
+    return bad
+
+
 def selfcheck():
-    bad = honest_cases() + fetch_cases()
+    bad = honest_cases() + fetch_cases() + ledger_bytes_cases()
     with mock.patch.object(forge_pr, "GIT_SECS", None):
         bad += [] if fetch_cases() else ["refute: the fetch's timeout disabled and the fetch case still passes"]
     real = verdict

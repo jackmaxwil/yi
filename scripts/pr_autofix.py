@@ -40,6 +40,7 @@ import forge  # noqa: E402
 sys.path.insert(0, str(ROOT / "scripts/guardrails"))
 import _common  # noqa: E402
 import forge_pr  # noqa: E402
+import ledger  # noqa: E402
 import merge_baseline  # noqa: E402
 import pr_review  # noqa: E402
 import pr_queue  # noqa: E402
@@ -1653,7 +1654,7 @@ def render(n, fields, verdict, reason="", status="", meter=None):
     # space or a newline in one would write fields, or a whole row, of its own.
     head = " ".join(f"{k}={fields[k]}" for k in ("kind", "from", "to", "base", "stop", "model", "tier", "round", "arm", "lanes", "price", "ev", "shadow", "owed")
                     if fields.get(k) not in (None, "") and WORD.fullmatch(str(fields[k])))
-    lines = ["<!-- yi-autofix -->", f"<!-- yi-autofix-meta pr={n} {head} {meter} verdict={verdict} -->"]
+    lines = [ledger.head("yi-autofix"), ledger.line("yi-autofix", f"pr={n}", head, meter, f"verdict={verdict}")]
     if verdict == "pushed" and fields["kind"] == "conflict":
         lines += [f"**Autofix** merged `origin/{fields['base']}` into this branch: `{fields['from'][:8]}` → "
                   f"`{fields['to'][:8]}`, {fields['files']} file(s) resolved"
@@ -2283,7 +2284,8 @@ def tidy(repo, pr):
         return False
     post = poster(pr["number"])
     # Invariant: a rerun's row goes first and is the head's rerun every rerunning path counts; refused, nothing reruns.
-    if not post(f"<!-- yi-autofix -->\n<!-- yi-autofix-meta pr={pr['number']} kind=title from={pr['head']['sha'][:12]} verdict=rerun -->\n"
+    row = ledger.line("yi-autofix", f"pr={pr['number']}", "kind=title", f"from={pr['head']['sha'][:12]}", "verdict=rerun")
+    if not post(f"{ledger.head('yi-autofix')}\n{row}\n"
                 f"Autofix took the citations of closed issues {', '.join('#' + n for n in gone)} out of the body; the checks rerun."):
         print(f"#{pr['number']}: the tidy's comment was refused, so its checks are not rerun")
         return False
@@ -3652,6 +3654,20 @@ def merge_selfcheck():
     return errs
 
 
+def ledger_bytes_cases():
+    """Every fixer row the forge holds is the row `render` writes from the same fields, byte for byte."""
+    errs = []
+    for row in json.loads(ledger.RECORDED.read_text())["rows"]:
+        got = ledger.fields(row["row"], "yi-autofix")
+        if got is None or "cost" not in got:
+            continue
+        meter = type("Recorded", (), {"fields": lambda self, got=got: {k: v for k, v in got.items() if k in bot_meter.FIELDS}})()
+        written = render(int(got["pr"]), {"files": 1, "summary": "", "retry": "", **got}, got["verdict"], meter=meter).splitlines()[:2]
+        if written != [row["marker"], row["row"]]:
+            errs.append(f"#{row['pr']}'s recorded row is written as {written[1]!r}, not {row['row']!r}")
+    return errs
+
+
 def unanswered_cases():
     """A write the fixer does not read says when it went unconfirmed and never reads as done, a base-red read that did
     not answer keeps the head waiting, and the forge calls no pass in these checks reaches name their timeouts."""
@@ -4259,7 +4275,7 @@ def checks():
     installed_passwd, box = PASSWD, pathlib.Path(tempfile.mkdtemp(prefix="yi-autofix-passwd-"))
     try:
         PASSWD = box / "passwd"
-        errs = unanswered_cases() + merge_selfcheck() + gate_selfcheck() + waits_selfcheck() + confined_selfcheck() + base_lane_selfcheck() + stops_selfcheck()
+        errs = ledger_bytes_cases() + unanswered_cases() + merge_selfcheck() + gate_selfcheck() + waits_selfcheck() + confined_selfcheck() + base_lane_selfcheck() + stops_selfcheck()
         errs += [f"the shared-red rule's {name} condition disabled and every case still passes" for name in refuted_conditions()]
         errs += outage_cases() + outage_flow_selfcheck() + tier_selfcheck() + day_sign_selfcheck() + foreign_status_cases()
         module = sys.modules[__name__]

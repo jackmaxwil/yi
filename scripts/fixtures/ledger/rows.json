@@ -1,0 +1,221 @@
+{
+ "source": "read-only GET repos/apex/yi/issues/comments?since=2026-10-15 on git.example.invalid, 2026-11-30: the first three lines of each comment, one row per distinct (kind, field names, author, verdict); written by the bots and by `just pr` on the owner's login, never by this change",
+ "rows": [
+  {
+   "comment": 45098,
+   "pr": 2396,
+   "login": "yi-bot",
+   "created_at": "2026-11-27T00:31:04Z",
+   "marker": "<!-- yi-autofix -->",
+   "row": "<!-- yi-autofix-meta pr=2396 from=5504d7709084 cost=0.0000 tin=0 tout=0 tcache=0 calls=0 turns=0 secs=87 models=none verdict=failed -->"
+  },
+  {
+   "comment": 45110,
+   "pr": 2400,
+   "login": "yi-bot",
+   "created_at": "2026-11-27T01:15:19Z",
+   "marker": "<!-- yi-autofix -->",
+   "row": "<!-- yi-autofix-meta pr=2400 kind=gate from=1a9c103a2dce to=638beac8d878 base=main model=openrouter/anthropic/claude-haiku-5.5 tier=low round=4 cost=0.0526 tin=13739 tout=43184 tcache=1920528 calls=1 turns=30 secs=1813 models=claude-haiku-5.5 verdict=pushed -->"
+  },
+  {
+   "comment": 45114,
+   "pr": 2400,
+   "login": "yi-bot",
+   "created_at": "2026-11-27T01:19:31Z",
+   "marker": "<!-- yi-round 5 -->",
+   "row": "<!-- yi-round-meta pr=2400 sha=638beac8d8789106a1899bfc3357cad5aa8153ff base=1a9c103a2dce3c630fdf1b30a93da13d1ee7a131 verdict=clean mode=blocking high=0 medium=0 low=0 cost=0.1156 tin=26819 tout=68960 tcache=2519584 calls=8 turns=49 secs=228 models=claude-haiku-5.5 -->"
+  },
+  {
+   "comment": 45419,
+   "pr": 2424,
+   "login": "yi-bot",
+   "created_at": "2026-11-27T12:21:47Z",
+   "marker": "<!-- yi-autofix -->",
+   "row": "<!-- yi-autofix-meta pr=2424 kind=findings from=92e3e3879c9e round=3 cost=0.6216 tin=4534 tout=6677 tcache=578004 calls=1 turns=10 secs=243 models=claude-opus-5.5 verdict=declined -->"
+  },
+  {
+   "comment": 45575,
+   "pr": 2375,
+   "login": "yi-bot",
+   "created_at": "2026-11-27T16:16:43Z",
+   "marker": "<!-- yi-autofix -->",
+   "row": "<!-- yi-autofix-meta pr=2375 from=5e89640e4d44 price=1.29 cost=0.0000 tin=0 tout=0 tcache=0 calls=0 turns=0 secs=0 models=none verdict=capped -->"
+  },
+  {
+   "comment": 46105,
+   "pr": 2446,
+   "login": "yi-bot",
+   "created_at": "2026-11-30T14:45:08Z",
+   "marker": "<!-- yi-autofix -->",
+   "row": "<!-- yi-autofix-meta pr=2446 kind=findings from=f86767782f56 stop=findings round=7 cost=0.0000 tin=0 tout=0 tcache=0 calls=0 turns=0 secs=2 models=none verdict=handoff -->"
+  },
+  {
+   "comment": 46138,
+   "pr": 2462,
+   "login": "yi-bot",
+   "created_at": "2026-11-30T15:50:05Z",
+   "marker": "<!-- yi-autofix -->",
+   "row": "<!-- yi-autofix-meta pr=2462 kind=conflict from=85424d61aeb7 to=16e57ac05e36 base=main model=none tier=none cost=0.0000 tin=0 tout=0 tcache=0 calls=0 turns=0 secs=1120 models=none verdict=pushed -->"
+  },
+  {
+   "comment": 26640,
+   "pr": 1696,
+   "login": "yi-bot",
+   "created_at": "2026-10-28T01:10:44Z",
+   "marker": "<!-- yi-round-void -->",
+   "row": "<!-- yi-round-void-meta pr=1696 sha=c731332f87d4107b54b7f73691f971d874c718c1 cost=0.0000 tin=0 tout=0 tcache=0 calls=18 turns=0 secs=126 models=none -->"
+  },
+  {
+   "comment": 22280,
+   "pr": 1419,
+   "login": "yi-bot",
+   "created_at": "2026-10-15T06:28:30Z",
+   "marker": "<!-- yi-round 1 -->",
+   "row": "<!-- yi-round-meta pr=1419 sha=4a2cd0d858e9c89ca339adf5df5937e3dcf757cb base=4a2cd0d858e9c89ca339adf5df5937e3dcf757cb verdict=blocked mode=blocking high=1 medium=0 low=0 cost=0.0000 tin=0 tout=0 tcache=0 calls=0 turns=0 secs=5 models=none -->"
+  },
+  {
+   "comment": 22350,
+   "pr": 1391,
+   "login": "yi-bot",
+   "created_at": "2026-10-15T07:47:52Z",
+   "marker": "<!-- yi-autofix -->",
+   "row": "<!-- yi-autofix-meta pr=1391  cost=0.0000 tin=0 tout=0 tcache=0 calls=0 turns=0 secs=0 models=none verdict=failed -->"
+  },
+  {
+   "comment": 22568,
+   "pr": 1424,
+   "login": "jack",
+   "created_at": "2026-10-16T02:38:51Z",
+   "marker": "<!-- yi-round 2 -->",
+   "row": "<!-- yi-round-meta pr=1424 sha=a8c47238d4b80607b1177b8a961f4b3b47aa2023 base=44fcc49fff6922bc6734339d3b025c7b7b123f41 verdict=blocked mode=blocking high=2 medium=8 low=0 cost=0.4825 tin=1328614 tout=326273 tcache=6006016 calls=27 turns=187 secs=961 models=glm-5.3-flash -->"
+  },
+  {
+   "comment": 22572,
+   "pr": 1427,
+   "login": "jack",
+   "created_at": "2026-10-16T02:57:40Z",
+   "marker": "<!-- yi-round 2 -->",
+   "row": "<!-- yi-round-meta pr=1427 sha=77b0a4085834268b1f65841bf33be5dc5ff744dd base=44fcc49fff6922bc6734339d3b025c7b7b123f41 verdict=clean mode=blocking high=0 medium=14 low=0 cost=0.5285 tin=1733864 tout=249252 tcache=7581312 calls=36 turns=233 secs=449 models=glm-5.3-flash -->"
+  },
+  {
+   "comment": 26309,
+   "pr": 1685,
+   "login": "yi-bot",
+   "created_at": "2026-10-27T19:29:23Z",
+   "marker": "<!-- yi-autofix -->",
+   "row": "<!-- yi-autofix-meta pr=1685  cost=0.3674 tin=281431 tout=164150 tcache=1710872 calls=1 turns=48 secs=1046 models=glm-5.3 verdict=missed -->"
+  },
+  {
+   "comment": 26533,
+   "pr": 1697,
+   "login": "yi-bot",
+   "created_at": "2026-10-27T23:29:52Z",
+   "marker": "<!-- yi-round 2 -->",
+   "row": "<!-- yi-round-meta pr=1697 sha=db4e4192b069ea00580eeb8422159db9e59d2d39 base=d5ed0f7bc475a70767568458526af6713688d9df verdict=blocked mode=blocking high=3 medium=1 low=0 skipped=1 cost=0.5425 tin=2073192 tout=238223 tcache=10157312 calls=35 turns=303 secs=448 models=glm-5.3-flash -->"
+  },
+  {
+   "comment": 26536,
+   "pr": 1435,
+   "login": "yi-bot",
+   "created_at": "2026-10-27T23:31:38Z",
+   "marker": "<!-- yi-round 10 -->",
+   "row": "<!-- yi-round-meta pr=1435 sha=63799176ebdf11fe34013068b4b11f218eb87565 base=f32d53a4f6d74a8aff399859a031eee40927498c verdict=clean mode=blocking high=0 medium=6 low=0 skipped=1 cost=0.3273 tin=1236344 tout=125765 tcache=6558016 calls=26 turns=231 secs=296 models=glm-5.3-flash -->"
+  },
+  {
+   "comment": 26735,
+   "pr": 1669,
+   "login": "jack",
+   "created_at": "2026-10-28T03:24:17Z",
+   "marker": "<!-- yi-round-void -->",
+   "row": "<!-- yi-round-void-meta pr=1669 sha=0b0ca243f0859af42549362a4892eecd40572e2e cost=6.6711 tin=28473402 tout=1580170 tcache=226454777 calls=5 turns=1197 secs=4282 models=deepseek-v4.1-flash-1017 -->"
+  },
+  {
+   "comment": 27814,
+   "pr": 1789,
+   "login": "jack",
+   "created_at": "2026-10-29T20:15:50Z",
+   "marker": "<!-- yi-round 4 -->",
+   "row": "<!-- yi-round-meta pr=1789 sha=5a7c36de3de0963d5841a9ba7b2fe3f9a34eb724 base=d0e1738fd6379d3cd8cbfd53b6fb72b046f210cd verdict=clean mode=blocking high=0 medium=1 low=0 skipped=1 cost=0.2344 tin=785689 tout=138564 tcache=7868544 calls=24 turns=175 secs=121 models=deepseek-v4.1-flash-1017 -->"
+  },
+  {
+   "comment": 27816,
+   "pr": 1732,
+   "login": "jack",
+   "created_at": "2026-10-29T20:18:56Z",
+   "marker": "<!-- yi-round 6 -->",
+   "row": "<!-- yi-round-meta pr=1732 sha=7b1763f3bf0f56dea765c07fc60fc12c8d7365d5 base=d49e010113603122e1f9dbef6e08a7d2b2b857f0 verdict=blocked mode=blocking high=2 medium=7 low=0 skipped=1 cost=0.4299 tin=1429920 tout=250340 tcache=14851584 calls=52 turns=343 secs=184 models=deepseek-v4.1-flash-1017 -->"
+  },
+  {
+   "comment": 29597,
+   "pr": 1733,
+   "login": "yi-bot",
+   "created_at": "2026-10-31T01:48:49Z",
+   "marker": "<!-- yi-autofix -->",
+   "row": "<!-- yi-autofix-meta pr=1733 kind=gate from=248d90492d61 cost=0.0000 tin=0 tout=0 tcache=0 calls=0 turns=0 secs=205 models=none verdict=rerun -->"
+  },
+  {
+   "comment": 31242,
+   "pr": 1733,
+   "login": "yi-bot",
+   "created_at": "2026-11-01T15:27:05Z",
+   "marker": "<!-- yi-autofix -->",
+   "row": "<!-- yi-autofix-meta pr=1733 kind=conflict from=248d90492d61 stop=conflict cost=0.0000 tin=0 tout=0 tcache=0 calls=0 turns=0 secs=2 models=none verdict=handoff -->"
+  },
+  {
+   "comment": 33574,
+   "pr": 2004,
+   "login": "yi-bot",
+   "created_at": "2026-11-04T04:17:15Z",
+   "marker": "<!-- yi-autofix -->",
+   "row": "<!-- yi-autofix-meta pr=2004  cost=0.0000 tin=0 tout=0 tcache=0 calls=0 turns=0 secs=58 models=none verdict=deferred -->"
+  },
+  {
+   "comment": 39540,
+   "pr": 2096,
+   "login": "yi-bot",
+   "created_at": "2026-11-08T21:06:00Z",
+   "marker": "<!-- yi-autofix -->",
+   "row": "<!-- yi-autofix-meta pr=2096 kind=findings from=009cedece275 cost=0.0789 tin=223216 tout=44940 tcache=6420736 calls=1 turns=91 secs=1195 models=deepseek-v4.1-flash-1017 verdict=reversed -->"
+  },
+  {
+   "comment": 41150,
+   "pr": 2167,
+   "login": "yi-bot",
+   "created_at": "2026-11-14T06:18:02Z",
+   "marker": "<!-- yi-autofix -->",
+   "row": "<!-- yi-autofix-meta pr=2167  cost=0.0000 tin=0 tout=0 tcache=0 calls=0 turns=0 secs=0 models=none verdict=capped -->"
+  },
+  {
+   "comment": 41623,
+   "pr": 2237,
+   "login": "yi-bot",
+   "created_at": "2026-11-14T21:35:51Z",
+   "marker": "<!-- yi-autofix -->",
+   "row": "<!-- yi-autofix-meta pr=2237 kind=gate from=9bc4542594f1 cost=0.0000 tin=0 tout=0 tcache=0 calls=0 turns=0 secs=721 models=none verdict=base-red -->"
+  },
+  {
+   "comment": 41703,
+   "pr": 2237,
+   "login": "jack",
+   "created_at": "2026-11-15T01:11:49Z",
+   "marker": "<!-- yi-autofix -->",
+   "row": "<!-- yi-autofix-meta pr=2237 kind=conflict from=9bc4542594f1 to=8e6b0de695c1 base=main model=none tier=none round=6 cost=0.0000 tin=0 tout=0 tcache=0 calls=0 turns=0 secs=72 models=none verdict=pushed -->"
+  },
+  {
+   "comment": 43837,
+   "pr": 2345,
+   "login": "yi-bot",
+   "created_at": "2026-11-24T23:22:59Z",
+   "marker": "<!-- yi-autofix -->",
+   "row": "<!-- yi-autofix-meta pr=2345 from=5cd0369f65a8 cost=0.3946 tin=41785 tout=122281 tcache=7146878 calls=2 turns=86 secs=1318 models=claude-haiku-5.5 verdict=missed -->"
+  },
+  {
+   "comment": 44838,
+   "pr": 2396,
+   "login": "yi-bot",
+   "created_at": "2026-11-26T12:11:04Z",
+   "marker": "<!-- yi-round 3 -->",
+   "row": "<!-- yi-round-meta pr=2396 sha=5504d7709084e87c9193e118baef6e45cf4d588f base=85147a686e062f6593f03376c1fd63f9aa528333 verdict=clean mode=blocking high=0 medium=0 low=0 cost=0.1079 tin=24776 tout=61274 tcache=2170591 calls=8 turns=46 secs=29 models=claude-haiku-5.5,claude-haiku-5.5 spends=0.1005@2026-11-26T12:11:04Z,0.0074@2026-11-26T12:11:34Z tries=2 notes=%5B%7B%22dropped%22%3A0%2C%22refused%22%3A%5B%5D%2C%22cleared%22%3A1%2C%22outside%22%3A0%7D%2C%7B%22dropped%22%3A0%2C%22refused%22%3A%5B%5D%2C%22cleared%22%3A0%2C%22outside%22%3A0%7D%5D -->"
+  }
+ ]
+}
