@@ -310,7 +310,7 @@ impl AcpState {
         });
         self.user_cells
             .track(&session_id, crate::cells::UserCell { cancelled, task });
-        Ok(json!({ "callId": call_id }))
+        Ok(method::kernel_execute(call_id))
     }
 
     fn session(&self, params: &Value) -> Result<(&SessionHandle, String), (i64, String)> {

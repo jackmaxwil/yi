@@ -9,7 +9,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-use yi_types::acp_method::AcpWorkerReplaceParams;
+use yi_types::acp_method::{AcpWorkerReplaceParams, AcpWorkerReplaceResult};
 
 use crate::AcpState;
 use crate::daemon::{ClientId, Input, Supervisor, Worker, error_frame, result_frame};
@@ -443,9 +443,14 @@ impl Supervisor {
                 format!("worker replacement failed for {root}: {why}; generation {to} is serving");
             return self.send_client(swap.client, error_frame(swap.request, BUSY, &refused));
         }
-        let binary = swap.binary.display().to_string();
-        let result =
-            crate::method::worker_replace(swap.id, (swap.generation, to), binary, sessions);
+        let result = crate::method::worker_replace(AcpWorkerReplaceResult {
+            replacement_id: swap.id,
+            from: swap.generation,
+            to,
+            binary: swap.binary.display().to_string(),
+            sessions,
+            extra: serde_json::Map::new(),
+        });
         self.send_client(swap.client, result_frame(swap.request, result));
     }
 

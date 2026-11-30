@@ -677,9 +677,10 @@ fn a_saved_project_order_lands_in_config_json_as_a_list() -> TestResult {
 #[ignore = "tier-2 journey: `just journeys`"]
 fn a_returning_client_sees_one_unseen_and_the_branch_verbatim() -> TestResult {
     let dir = Scratch::new("yi-serve-replay")?;
-    let (mut daemon, socket) = spawn_daemon(&dir)?;
+    let (daemon, socket) = spawn_daemon(&dir)?;
+    let _daemon = crate::daemon::Reaped(daemon);
 
-    let outcome = (|| -> TestResult {
+    (|| -> TestResult {
         let mut first = DaemonClient::connect(&socket)?;
         first.request("1", "initialize", json!({"protocolVersion": 2}))?;
         let session_id = new_session(&mut first, "2", &dir)?;
@@ -750,11 +751,7 @@ fn a_returning_client_sees_one_unseen_and_the_branch_verbatim() -> TestResult {
         let response = frames.last().ok_or("no response")?;
         assert_eq!(response["result"]["_meta"]["yi"]["name"], "fan this out");
         Ok(())
-    })();
-
-    let _cleanup = daemon.kill();
-    let _reaped = daemon.wait();
-    outcome
+    })()
 }
 
 fn listed_row(
@@ -1165,9 +1162,10 @@ fn replacing_a_worker_keeps_the_session_and_the_daemon_serving_it() -> TestResul
     let dir = Scratch::new("yi-worker-replace")?;
     let root = dir.join("repo");
     std::fs::create_dir_all(&root)?;
-    let (mut daemon, socket) = spawn_daemon(&dir)?;
+    let (daemon, socket) = spawn_daemon(&dir)?;
+    let _daemon = crate::daemon::Reaped(daemon);
 
-    let outcome = (|| -> TestResult {
+    (|| -> TestResult {
         let mut client = DaemonClient::connect(&socket)?;
         client.request("i1", "initialize", json!({"protocolVersion": 2}))?;
         let session_id = new_session(&mut client, "n1", &root)?;
@@ -1236,11 +1234,7 @@ fn replacing_a_worker_keeps_the_session_and_the_daemon_serving_it() -> TestResul
             client.read_until(chunk)?;
         }
         Ok(())
-    })();
-
-    let _ = daemon.kill();
-    let _ = daemon.wait();
-    outcome
+    })()
 }
 
 /// Killing the daemon mid-session and starting a new one (or killing its worker) leaves the

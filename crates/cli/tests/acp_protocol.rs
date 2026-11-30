@@ -45,7 +45,15 @@ impl AcpClient {
     }
 
     fn spawn_with(dir: &std::path::Path, model: &[&str]) -> Result<Self, Box<dyn Error>> {
-        let mut child = yi_command(&dir.join("home"))
+        Self::spawn_in(yi_command(&dir.join("home")), dir, model)
+    }
+
+    fn spawn_in(
+        mut command: std::process::Command,
+        dir: &std::path::Path,
+        model: &[&str],
+    ) -> Result<Self, Box<dyn Error>> {
+        let mut child = command
             // Invariant: a harness never claims from the person's pool.
             .arg("acp")
             .args(model)
@@ -3165,5 +3173,75 @@ fn a_malformed_method_request_is_refused_as_it_was_recorded() -> TestResult {
         }
     }
     assert_eq!(refused, 19, "every recorded refusal");
+    client.finish()
+}
+
+/// A live child's replay streams its transcript under its childId and answers `{}`, and an abort
+/// of it answers `{}`, as the worker answered before its replies were typed (child-live-v1).
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn a_live_childs_replay_and_abort_are_answered_as_recorded() -> TestResult {
+    let dir = temp_dir("child-live")?;
+    let code = "h = await rlm.run('say hi', name='kid')\nr = await h.result()\nprint(r['text'])";
+    let mut turns = vec![json!({"tool": "ipython", "args": {"code": code}})];
+    turns.extend(std::iter::repeat_n(json!({"text": "hi from the child"}), 4));
+    let script = faux_script(&dir, &turns)?;
+    let mut command = yi_command(&dir.join("home"));
+    // One venv per target dir, reused by every run rather than rebuilt under each HOME.
+    let venv = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("drive-kernel-venv");
+    command.env("YI_KERNEL_VENV", venv);
+    let model = ["--model", "faux/faux-1", "--yolo", "--faux", &script];
+    let mut client = AcpClient::spawn_in(command, &dir, &model)?;
+    let session_id = new_faux_session(&mut client, &dir)?;
+    prompt_until_idle(&mut client, "3", &session_id, "spawn a child")?;
+    let spawned =
+        |frame: &Value| frame["params"]["update"]["sessionUpdate"] == "_yi/subagent_update";
+    let seen = client
+        .log
+        .iter()
+        .rev()
+        .find(|frame| spawned(frame))
+        .cloned();
+    let update = match seen {
+        Some(update) => update,
+        None => client.read_until(spawned)?.pop().ok_or("no child")?,
+    };
+    let child = update["params"]["update"]["id"]
+        .as_str()
+        .ok_or("a child id")?
+        .to_owned();
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../types/tests/fixtures/acp/methods/child-live-v1.jsonl");
+    let text = std::fs::read_to_string(fixtures)?
+        .replace("01a22c15-bbb1-7c4f-95c1-3a98dc2563f3", &session_id)
+        .replace("sub-b50e10a8", &child);
+    let lines: Vec<&str> = text.lines().collect();
+    for pair in lines.chunks(2) {
+        let [request, reply] = pair else {
+            return Err("a request without its reply".into());
+        };
+        let request: Value = serde_json::from_str(request)?;
+        let id = request["id"].clone();
+        client.send(&request)?;
+        let frames =
+            client.read_until(|frame| frame["id"] == id && frame.get("method").is_none())?;
+        assert_eq!(
+            serde_json::to_string(frames.last().ok_or("no reply")?)?,
+            *reply
+        );
+        if request["method"] == "_yi/child_replay" {
+            let replayed = frames.iter().find(|frame| {
+                frame["params"]["update"]["sessionUpdate"] == "_yi/replay"
+                    && frame["params"]["update"]["childId"] == child.as_str()
+            });
+            let entries = replayed.map(|frame| &frame["params"]["update"]["entries"]);
+            assert!(
+                entries
+                    .and_then(Value::as_array)
+                    .is_some_and(|rows| !rows.is_empty()),
+                "the child's transcript replays before the answer: {frames:?}"
+            );
+        }
+    }
     client.finish()
 }

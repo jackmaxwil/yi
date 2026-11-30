@@ -6,6 +6,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
 use crate::plan::doc::Plan;
+use crate::present;
 use crate::todo::TodoList;
 
 /// Params that are not an object read as all-absent, as a field lookup on them always did; the
@@ -435,11 +436,6 @@ pub struct AcpListedYi {
 /// A JSON `true` or `false`; `None` for anything else or nothing.
 fn some_bool<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<bool>, D::Error> {
     Ok(Value::deserialize(deserializer)?.as_bool())
-}
-
-/// A key written as `null` is present: `Some(Value::Null)`, never folded into an absent key.
-fn present<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Value>, D::Error> {
-    Value::deserialize(deserializer).map(Some)
 }
 
 /// `_yi/pending` params: without a `sessionId`, every attached session's asks.

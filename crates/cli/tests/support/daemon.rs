@@ -49,3 +49,13 @@ pub fn spawn_daemon_with(
     }
     Ok((child, socket))
 }
+
+/// Kills the daemon however the test ends; an assert that panics skips a trailing kill.
+pub struct Reaped(pub Child);
+
+impl Drop for Reaped {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}

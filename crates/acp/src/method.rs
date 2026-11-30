@@ -163,52 +163,61 @@ pub fn open(argv: Vec<String>) -> Value {
     })
 }
 
-pub fn worker_replace(
-    replacement_id: u64,
-    (from, to): (u64, u64),
-    binary: String,
-    sessions: Vec<String>,
-) -> Value {
-    let extra = Map::new();
-    reply!(&AcpWorkerReplaceResult {
-        replacement_id,
-        from,
-        to,
-        binary,
-        sessions,
-        extra
-    })
+pub fn worker_replace(result: AcpWorkerReplaceResult) -> Value {
+    reply!(&result)
 }
 
-pub fn daemon_session_list(sessions: Vec<AcpDaemonListedSession>) -> Value {
-    reply!(&AcpDaemonSessionList {
-        sessions,
-        extra: Map::new()
-    })
+pub fn daemon_session_list(list: AcpDaemonSessionList) -> Value {
+    reply!(&list)
 }
 
-pub fn daemon_listed(
-    (session_id, cwd, title): (String, String, Option<String>),
-    attached: bool,
-    (unseen, last_state, last_event_ms, pinned_ms): (u64, Option<String>, u64, Option<u64>),
-) -> AcpDaemonListedSession {
-    let yi = AcpDaemonListedYi {
-        attached,
-        unseen,
-        last_state,
-        last_event_ms,
-        pinned_ms,
+pub(crate) fn daemon_listed(
+    sessions: &std::collections::HashMap<String, crate::daemon::SessionEntry>,
+) -> AcpDaemonSessionList {
+    let rows = sessions.iter().filter(|(_, entry)| !entry.provisional);
+    let sessions = rows.map(|(session_id, entry)| AcpDaemonListedSession {
+        session_id: session_id.clone(),
+        cwd: entry.root.clone(),
+        title: entry.name.clone(),
+        meta: AcpDaemonListedMeta {
+            yi: AcpDaemonListedYi {
+                attached: !entry.attached.is_empty(),
+                unseen: entry.unseen,
+                last_state: entry.last_state.clone(),
+                last_event_ms: entry.last_event_ms,
+                pinned_ms: entry.pinned_ms,
+                extra: Map::new(),
+            },
+            extra: Map::new(),
+        },
         extra: Map::new(),
-    };
-    let meta = AcpDaemonListedMeta {
-        yi,
+    });
+    AcpDaemonSessionList {
+        sessions: sessions.collect(),
         extra: Map::new(),
-    };
-    AcpDaemonListedSession {
-        session_id,
-        cwd,
-        title,
-        meta,
-        extra: Map::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::daemon::SessionEntry;
+
+    /// Dies with a daemon row field fed from its neighbour: every value here is distinct.
+    #[test]
+    fn each_daemon_row_value_lands_in_its_own_field() -> Result<(), serde_json::Error> {
+        let mut entry = SessionEntry::new("/repo".to_owned(), Some(4));
+        entry.unseen = 3;
+        entry.last_event_ms = 5;
+        entry.pinned_ms = Some(7);
+        entry.last_state = Some("idle".to_owned());
+        entry.name = Some("named".to_owned());
+        let mut hidden = SessionEntry::new("/other".to_owned(), None);
+        hidden.provisional = true;
+        let sessions = [("s1".to_owned(), entry), ("s2".to_owned(), hidden)];
+        let listed = daemon_session_list(daemon_listed(&sessions.into_iter().collect()));
+        let wire = r#"{"sessions":[{"sessionId":"s1","cwd":"/repo","title":"named","_meta":{"yi":{"attached":true,"unseen":3,"lastState":"idle","lastEventMs":5,"pinnedMs":7}}}]}"#;
+        assert_eq!(serde_json::to_string(&listed)?, wire);
+        Ok(())
     }
 }

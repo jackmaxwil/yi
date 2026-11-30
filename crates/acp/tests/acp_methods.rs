@@ -2,13 +2,14 @@
 //! on a faux-model run (crates/types/tests/fixtures/acp/methods), against the worker's own code.
 use std::error::Error;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use yi_acp::method::{self, parse};
 use yi_types::acp_method::{
-    AcpChildAnswerParams, AcpChildParams, AcpGoalParams, AcpHeartbeatParams, AcpPlanParams,
-    AcpPlanResult, AcpRewindParams, AcpRewindResult, AcpRewriteParams, AcpRewriteResult,
-    AcpSessionList, AcpSessionParams, AcpSlashParams, AcpSteerParams, AcpTextResult, AcpTodoResult,
-    AcpTrackedParams, AcpTrackedResult, AcpWhyParams, AcpWhyResult,
+    AcpChildAnswerParams, AcpChildParams, AcpGoalParams, AcpHeartbeatParams,
+    AcpKernelExecuteParams, AcpPlanParams, AcpPlanResult, AcpRewindParams, AcpRewindResult,
+    AcpRewriteParams, AcpRewriteResult, AcpSessionList, AcpSessionParams, AcpSlashParams,
+    AcpSteerParams, AcpTextResult, AcpTodoResult, AcpTrackedParams, AcpTrackedResult, AcpWhyParams,
+    AcpWhyResult,
 };
 use yi_types::acp_method::{
     AcpDaemonSessionList, AcpOpenParams, AcpPendingParams, AcpPinParams, AcpPinResult,
@@ -65,9 +66,8 @@ macro_rules! result {
     };
 }
 
-/// Dies with a reply drifting off its recorded bytes: a key renamed or reordered, a null
-/// dropped, `cap` or `summarizing` miscomputed, or a field the handler read differently.
-/// Rebuilds each recorded reply of `name` the worker's way, comparing bytes; at least one.
+/// Dies with a recorded reply's bytes drifting: a key renamed or reordered, a null dropped, `cap`
+/// miscomputed, a param read differently. Other values come from the record; live tests own them.
 fn check(name: &str, build: &Build) -> TestResult {
     let mut built = 0_usize;
     for (request, reply) in pairs(name)? {
@@ -129,6 +129,11 @@ fn every_recorded_reply_is_what_the_worker_writes() -> TestResult {
             );
         }
     }
+    check("child-live-v1.jsonl", &|params, reply| {
+        let asked: AcpChildParams = parse(params);
+        assert_eq!(asked.child_id, old_text(params, "childId"));
+        Ok(result_bytes(reply).map(|_| method::empty()))
+    })?;
     check("kernel-execute-v1.jsonl", &|params, reply| {
         let code = yi_acp::cells::cell_code(params);
         let old = old_text(params, "code");
@@ -267,7 +272,7 @@ fn every_recorded_reply_is_what_the_worker_writes() -> TestResult {
 #[test]
 fn params_read_as_leniently_as_the_old_handlers() -> TestResult {
     let odd = serde_json::json!({"text": 7, "files": "yes", "paths": ["a", 1, null, "b"],
-        "lines": [1, -1, 4294967296_u64, "2", 3], "draft": ["x"], "length": "huge", "zz": {},
+        "lines": [1, -1, 4294967296_u64, "2", 3.0, 3], "draft": ["x"], "length": "huge", "zz": {},
         "sessionId": "s1", "entryId": "e1"});
     assert_eq!(parse::<AcpSteerParams>(&odd).session_id, "s1");
     assert_eq!(parse::<AcpRewindParams>(&odd).entry_id, "e1");
@@ -291,9 +296,116 @@ fn params_read_as_leniently_as_the_old_handlers() -> TestResult {
         );
         assert!(parse::<AcpSessionParams>(&params).meta.yi.replay_updates);
     }
-    let meta = serde_json::json!({"_meta": {"yi": "not an object"}, "replayFrom": null});
-    let asked: AcpSessionParams = parse(&meta);
-    assert!(!asked.meta.yi.shows && asked.meta.yi.replay_updates && asked.replay_from.is_null());
+    for odd_meta in [json!(5), json!({"yi": 5}), json!({"yi": "x"}), json!([])] {
+        let params = json!({"sessionId": "s1", "replayFrom": 3, "_meta": odd_meta});
+        let asked: AcpSessionParams = parse(&params);
+        assert_eq!(
+            (asked.session_id.as_str(), asked.replay_from),
+            ("s1", json!(3))
+        );
+        assert!(
+            !asked.meta.yi.shows && asked.meta.yi.replay_updates,
+            "{params}"
+        );
+    }
+    for replay in [Value::Null, json!("x"), json!(0), json!(true), json!(false)] {
+        let params = json!({"_meta": {"yi": {"replayUpdates": replay}}});
+        let standard = params
+            .pointer("/_meta/yi/replayUpdates")
+            .and_then(Value::as_bool);
+        let asked: AcpSessionParams = parse(&params);
+        assert_eq!(
+            asked.meta.yi.replay_updates,
+            standard != Some(false),
+            "{params}"
+        );
+    }
+    for params in [
+        json!({"id": "thinking", "value": null}),
+        json!({"id": "thinking"}),
+    ] {
+        let asked: AcpSetDefaultParams = parse(&params);
+        assert_eq!(asked.value, params.get("value").cloned(), "{params}");
+    }
+    Ok(())
+}
+
+/// Dies when a params type gains a field that can refuse an object: `parse` would then read the
+/// whole request as empty, where the old lookups read the other fields.
+#[test]
+fn no_params_type_blanks_a_request_over_one_odd_field() -> TestResult {
+    let keys = [
+        "sessionId",
+        "text",
+        "prompt",
+        "entryId",
+        "files",
+        "childId",
+        "questionId",
+        "action",
+        "code",
+        "root",
+        "paths",
+        "path",
+        "lines",
+        "line",
+        "command",
+        "draft",
+        "length",
+        "replayFrom",
+        "_meta",
+        "pinned",
+        "cwd",
+        "id",
+        "value",
+        "name",
+        "binary",
+    ];
+    let odd = [
+        Value::Null,
+        json!(-1),
+        json!(2.5),
+        json!("x"),
+        json!([1]),
+        json!({"yi": 1}),
+        json!(true),
+    ];
+    for value in odd {
+        let params = Value::Object(
+            keys.iter()
+                .map(|key| ((*key).to_owned(), value.clone()))
+                .collect(),
+        );
+        let strict = |name: &str, refused: Result<(), serde_json::Error>| {
+            refused.map_err(|error| format!("{name} refused {params}: {error}"))
+        };
+        macro_rules! reads {
+            ($($ty:ty),*) => {$(
+                strict(stringify!($ty), serde_json::from_value::<$ty>(params.clone()).map(drop))?;
+            )*};
+        }
+        reads!(
+            AcpSteerParams,
+            AcpRewindParams,
+            AcpChildParams,
+            AcpChildAnswerParams,
+            AcpPlanParams,
+            AcpKernelExecuteParams,
+            AcpTrackedParams,
+            AcpWhyParams,
+            AcpSlashParams,
+            AcpHeartbeatParams,
+            AcpGoalParams,
+            AcpRewriteParams,
+            AcpSessionParams,
+            AcpPendingParams,
+            AcpSeenParams,
+            AcpPinParams,
+            AcpSetDefaultParams,
+            AcpOpenParams,
+            AcpWorkerReplaceParams
+        );
+    }
     Ok(())
 }
 
@@ -353,21 +465,9 @@ fn every_recorded_daemon_reply_is_what_the_daemon_writes() -> TestResult {
         );
     }
     check("daemon/worker-replace-cli-v1.jsonl", &|_, reply| {
-        Ok(result!(AcpWorkerReplaceResult, reply).map(|(r, _)| {
-            method::worker_replace(r.replacement_id, (r.from, r.to), r.binary, r.sessions)
-        }))
+        Ok(result!(AcpWorkerReplaceResult, reply).map(|(r, _)| method::worker_replace(r)))
     })?;
     check("daemon/session-list-v1.jsonl", &|_, reply| {
-        Ok(result!(AcpDaemonSessionList, reply).map(|(list, _)| {
-            let rows = list.sessions.into_iter().map(|row| {
-                let yi = row.meta.yi;
-                method::daemon_listed(
-                    (row.session_id, row.cwd, row.title),
-                    yi.attached,
-                    (yi.unseen, yi.last_state, yi.last_event_ms, yi.pinned_ms),
-                )
-            });
-            method::daemon_session_list(rows.collect())
-        }))
+        Ok(result!(AcpDaemonSessionList, reply).map(|(list, _)| method::daemon_session_list(list)))
     })
 }

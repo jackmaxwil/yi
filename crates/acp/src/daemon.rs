@@ -73,14 +73,14 @@ pub(crate) struct Worker {
 pub(crate) struct SessionEntry {
     pub(crate) root: String,
     pub(crate) attached: std::collections::HashSet<ClientId>,
-    unseen: u64,
-    last_state: Option<String>,
-    last_event_ms: u64,
-    name: Option<String>,
-    pinned_ms: Option<u64>,
+    pub(crate) unseen: u64,
+    pub(crate) last_state: Option<String>,
+    pub(crate) last_event_ms: u64,
+    pub(crate) name: Option<String>,
+    pub(crate) pinned_ms: Option<u64>,
     /// Invariant: true only for a row the pre-attach path invented so a resume's replay
     /// could route. The worker's result confirms it; an unconfirmed row dies with its client.
-    provisional: bool,
+    pub(crate) provisional: bool,
     /// Invariant: true only while the daemon started this session for a mailed request and no
     /// client has attached since, so its asks are refused instead of parked for nobody.
     headless: bool,
@@ -97,7 +97,7 @@ impl SessionEntry {
         }
     }
 
-    fn new(root: String, attached: Option<ClientId>) -> Self {
+    pub(crate) fn new(root: String, attached: Option<ClientId>) -> Self {
         Self {
             root,
             attached: attached.into_iter().collect(),
@@ -473,16 +473,9 @@ impl Supervisor {
                     return;
                 }
                 let Some(id) = id else { return };
-                let sessions = (self.sessions.iter())
-                    .filter(|(_, entry)| !entry.provisional)
-                    .map(|(session_id, entry)| {
-                        let named = (session_id.clone(), entry.root.clone(), entry.name.clone());
-                        let (seen, state) = (entry.unseen, entry.last_state.clone());
-                        let times = (seen, state, entry.last_event_ms, entry.pinned_ms);
-                        crate::method::daemon_listed(named, !entry.attached.is_empty(), times)
-                    })
-                    .collect();
-                let list = crate::method::daemon_session_list(sessions);
+                let list = crate::method::daemon_session_list(crate::method::daemon_listed(
+                    &self.sessions,
+                ));
                 self.send_client(client, result_frame(id, list));
             }
             "_yi/shutdown" => {
