@@ -44,16 +44,9 @@ impl DaemonClient {
     }
 
     fn read_until(&mut self, stop: impl Fn(&Value) -> bool) -> Result<Vec<Value>, Box<dyn Error>> {
-        let mut seen = Vec::new();
-        for line in self.lines.by_ref() {
-            let frame: Value = serde_json::from_str(&line?)?;
-            let done = stop(&frame);
-            seen.push(frame);
-            if done {
-                return Ok(seen);
-            }
-        }
-        Err(format!("stream ended before the expected frame; saw {seen:?}").into())
+        let lines = self.raw_until(stop)?;
+        let frames = lines.iter().map(|line| serde_json::from_str(line));
+        Ok(frames.collect::<Result<_, _>>()?)
     }
 
     /// The lines as the daemon wrote them, up to and including the one `stop` matches.

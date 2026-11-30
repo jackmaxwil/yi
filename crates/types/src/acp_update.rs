@@ -429,8 +429,8 @@ pub struct AcpTurn {
     pub class: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
-    /// Every charge after the previous run's last message through this run's last; the one
-    /// exception, a late `settled` row naming no run, is in `_yi/stats` only.
+    /// Every charge after the previous run's end through this run's end, less every `settled`
+    /// row (a cut turn's cost, booked after the cut), which is in `_yi/stats` only.
     pub usage: Usage,
     /// A prompt's schema yields the matching value (null is one) or the checker's whole text.
     #[serde(
@@ -441,6 +441,10 @@ pub struct AcpTurn {
     pub answer: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer_error: Option<String>,
+    /// Events the reader lost before this end: `end`, `kind` and `messageIds` may be partial, or
+    /// name a run whose own end was lost; `usage` still covers every charge since the last record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub events_dropped: Option<u64>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }

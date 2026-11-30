@@ -87,12 +87,15 @@ fn checked(
 }
 
 /// Dies with the turn record or the new request fields renamed, a null `answer` folded into an
-/// absent one, or a newer key dropped (fixtures/acp/turn, recorded from the worker).
+/// absent one, or a newer key dropped (fixtures/acp/turn, recorded from the worker; the gap
+/// line is built from a recorded one, since no run can force the update stream to lag).
 #[test]
 fn every_recorded_turn_record_and_request_keeps_its_body() -> Result<(), Box<dyn Error>> {
     let dir = crate::workspace_root()?.join("crates/types/tests/fixtures/acp/turn");
     let mut kinds = Vec::new();
-    for line in std::fs::read_to_string(dir.join("idle-v1.jsonl"))?.lines() {
+    let recorded = std::fs::read_to_string(dir.join("idle-v1.jsonl"))?;
+    let gap = std::fs::read_to_string(dir.join("idle-gap-v1.jsonl"))?;
+    for line in recorded.lines().chain(gap.lines()) {
         let frame: Value = serde_json::from_str(line)?;
         let turn = &frame["params"]["update"]["_meta"]["yi"]["turn"];
         let typed: yi_types::acp_update::AcpTurn = serde_json::from_value(turn.clone())?;
@@ -100,7 +103,11 @@ fn every_recorded_turn_record_and_request_keeps_its_body() -> Result<(), Box<dyn
         assert_eq!(through::<yi_types::acp_update::AcpTurn>(turn)?, newer(turn));
         kinds.push(typed.kind);
     }
-    assert_eq!(kinds.len(), 5);
+    assert_eq!(kinds.len(), 6);
+    let gap: Value = serde_json::from_str(gap.trim())?;
+    let typed: yi_types::acp_update::AcpTurn =
+        serde_json::from_value(gap["params"]["update"]["_meta"]["yi"]["turn"].clone())?;
+    assert_eq!(typed.events_dropped, Some(7));
     let null: yi_types::acp_update::AcpTurn = serde_json::from_value(serde_json::json!({
         "end": "stop", "kind": "stop", "usage": serde_json::to_value(yi_types::message::Usage::zero())?,
         "answer": null}))?;

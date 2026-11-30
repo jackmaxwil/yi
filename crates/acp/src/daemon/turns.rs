@@ -25,7 +25,36 @@ pub(super) fn closing(entry: &mut SessionEntry, client: ClientId, method: &str) 
 
 pub(super) fn forget(entry: &mut SessionEntry, client: ClientId) {
     entry.turns.remove(&client);
-    entry.schemas.retain(|_, asker| *asker != client);
+    entry.schemas.retain(|(_, asker)| *asker != client);
+}
+
+/// A fuse, not a limit a client meets: a run's record or its prompt's drop ends each entry.
+const SCHEMAS_PER_CLIENT: usize = 64;
+
+/// A schema prompt the worker took: its run's record goes to `client`.
+pub(super) fn schema(entry: &mut SessionEntry, id: &str, client: ClientId) {
+    let own = |(_, asker): &&(String, ClientId)| *asker == client;
+    if entry.schemas.iter().filter(own).count() >= SCHEMAS_PER_CLIENT
+        && let Some(oldest) = entry.schemas.iter().position(|row| own(&row))
+    {
+        entry.schemas.remove(oldest);
+    }
+    entry.schemas.push_back((id.to_owned(), client));
+}
+
+fn take(entry: &mut SessionEntry, id: &str) -> Option<ClientId> {
+    let at = entry.schemas.iter().position(|(held, _)| held == id)?;
+    entry.schemas.remove(at).map(|(_, client)| client)
+}
+
+/// A queued prompt that will never run takes no record: a schema's entry ends with it.
+pub(super) fn dropped(entry: &mut SessionEntry, frame: &Value) {
+    let update = frame.pointer("/params/update");
+    if update.and_then(|update| update.get("sessionUpdate")) == Some(&json!("_yi/prompt_dropped"))
+        && let Some(id) = update.and_then(|update| update["messageId"].as_str())
+    {
+        take(entry, id);
+    }
 }
 
 /// Who reads `frame`'s record: every standing opt-in, and the client of a schema prompt its run
@@ -34,7 +63,7 @@ pub(super) fn readers(entry: &mut SessionEntry, frame: &Value) -> HashSet<Client
     let mut readers = entry.turns.clone();
     let ids = frame.pointer("/params/update/_meta/yi/turn/messageIds");
     for id in ids.and_then(Value::as_array).into_iter().flatten() {
-        readers.extend(id.as_str().and_then(|id| entry.schemas.remove(id)));
+        readers.extend(id.as_str().and_then(|id| take(entry, id)));
     }
     readers
 }

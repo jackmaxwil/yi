@@ -386,7 +386,12 @@ impl AcpState {
         };
         crate::update::queued(&handle.prompts).push(pending);
         let prompt = yi_types::message::AgentMessage::user_input_with_images(&text, images);
-        match crate::turn::submit(&handle.session, prompt, alone) {
+        let submitted = if alone {
+            handle.session.submit_alone(prompt)
+        } else {
+            handle.session.submit_message(prompt)
+        };
+        match submitted {
             Ok(Some(place)) => {
                 // The forwarder may have inserted it first and answered with the request.
                 crate::update::queued(&handle.prompts)
@@ -624,11 +629,6 @@ impl AcpState {
         let (handle, session_id) = self.session(params)?;
         match method {
             "_yi/steer" => {
-                if handle.session.runs_alone() {
-                    let refused =
-                        "a schema run takes no steering: send it as a prompt, which runs after it";
-                    return Err((INVALID_PARAMS, refused.to_owned()));
-                }
                 let (_, images) = crate::replay::prompt_parts(params);
                 let steer: AcpSteerParams = method::parse(params);
                 let prompt =

@@ -484,17 +484,17 @@ impl SessionStore {
     pub fn usage_between(
         &self,
         span: (crate::state::LogMark, crate::state::LogMark),
-        skip: impl Fn(&yi_types::record::LaneRecord) -> bool,
+        cause: &str,
     ) -> yi_types::message::Usage {
-        self.state.usage_between(span, skip)
+        self.state.usage_between(span, cause)
     }
 
-    pub fn run_span(
-        &self,
-        first: Option<&yi_types::message::AgentMessage>,
-        last: Option<&yi_types::message::AgentMessage>,
-    ) -> (crate::state::LogMark, crate::state::LogMark) {
-        self.state.run_span(first, last)
+    pub fn end_run(&mut self) {
+        self.state.end_run();
+    }
+
+    pub fn run_ends(&self) -> impl Iterator<Item = (u64, crate::state::LogMark)> + '_ {
+        self.state.run_ends()
     }
 
     pub fn fork_mutations(&self, scope: &ForkScope) -> Result<Vec<Mutation>, SessionError> {

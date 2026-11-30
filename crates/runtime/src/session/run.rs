@@ -24,8 +24,18 @@ pub(super) struct Queued {
     pub(super) message: AgentMessage,
     wakes: bool,
     news: Option<StillNews>,
-    /// A prompt that runs on its own: no running run takes it in, and its run takes none in.
-    alone: bool,
+    intake: Intake,
+}
+
+/// How an entry came in: a schema prompt shares a run with no other session prompt.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Intake {
+    /// A steer, a wake, mail, a note or a `/queue` follow-up: joins any run, a schema run too.
+    Note,
+    /// A prompt through [`super::AgentSession::submit_message`].
+    Prompt,
+    /// A schema prompt: joins no running run, and no prompt joins its run.
+    Alone,
 }
 
 impl Queued {
@@ -34,7 +44,7 @@ impl Queued {
             message,
             wakes,
             news,
-            alone: false,
+            intake: Intake::Note,
         }
     }
 
@@ -105,15 +115,9 @@ impl super::AgentSession {
         self.submit_queued(prompt, false)
     }
 
-    /// As [`Self::submit_message`], for a prompt whose run must hold it and nothing else.
+    /// As [`Self::submit_message`], for a prompt whose run takes in no other prompt.
     pub fn submit_alone(&self, prompt: AgentMessage) -> Result<Option<usize>, SessionError> {
         self.submit_queued(prompt, true)
-    }
-
-    /// A run that [`Self::submit_alone`] started is running: no prompt or steer may join it.
-    pub fn runs_alone(&self) -> bool {
-        self.status() == Status::Running
-            && self.shared.alone.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     fn submit_queued(
@@ -124,8 +128,9 @@ impl super::AgentSession {
         if self.status() == Status::Idle {
             super::start_ext(&self.shared, &super::prompt::prompt_text(&prompt));
         }
+        let intake = if alone { Intake::Alone } else { Intake::Prompt };
         let queued = Queued {
-            alone,
+            intake,
             ..Queued::new(prompt, false, None)
         };
         submit(self.parts(), queued)
@@ -226,7 +231,9 @@ pub(super) fn drain(shared: &Shared) -> Vec<AgentMessage> {
         .steer
         .lock()
         .map(|mut queue| {
-            let cut = queue.iter().position(|queued| queued.alone);
+            let cut = queue
+                .iter()
+                .position(|queued| queued.intake == Intake::Alone);
             let cut = cut.unwrap_or(queue.len());
             queue.drain(..cut).collect::<Vec<_>>()
         })
@@ -268,14 +275,20 @@ fn owed(shared: &Shared, follow_ups: bool, ended_clean: bool) -> Option<AgentMes
         };
         if queue.iter().any(waking) {
             let next = queue.pop_front()?;
-            (shared.alone).store(next.alone, std::sync::atomic::Ordering::SeqCst);
+            (shared.alone).store(
+                next.intake == Intake::Alone,
+                std::sync::atomic::Ordering::SeqCst,
+            );
             return Some(next.message);
         }
     }
     let mut follow = shared.follow_up.lock().ok()?;
     follow.retain(Queued::current);
     let next = (follow_ups && !follow.is_empty()).then(|| follow.remove(0))?;
-    (shared.alone).store(next.alone, std::sync::atomic::Ordering::SeqCst);
+    (shared.alone).store(
+        next.intake == Intake::Alone,
+        std::sync::atomic::Ordering::SeqCst,
+    );
     Some(next.message)
 }
 
@@ -369,7 +382,8 @@ fn submit(parts: RunParts, prompt: Queued) -> Result<Option<usize>, SessionError
             return Ok(Some(queue.len()));
         }
         admit(&parts.shared, &mut status);
-        (parts.shared.alone).store(prompt.alone, std::sync::atomic::Ordering::SeqCst);
+        let alone = prompt.intake == Intake::Alone;
+        (parts.shared.alone).store(alone, std::sync::atomic::Ordering::SeqCst);
     }
     if launch(parts, prompt.message, None) {
         Ok(None)
@@ -424,8 +438,9 @@ fn abandon_admit(shared: &Shared, prompt: AgentMessage) {
         .alone
         .swap(false, std::sync::atomic::Ordering::SeqCst);
     if let Ok(mut queue) = shared.steer.lock() {
+        let intake = if alone { Intake::Alone } else { Intake::Note };
         queue.push_front(Queued {
-            alone,
+            intake,
             ..Queued::new(prompt, true, None)
         });
     }
@@ -730,6 +745,12 @@ fn emit_event(
         if let Some(telemetry) = shared.telemetry.lock().ok().and_then(|slot| slot.clone()) {
             telemetry.on_event(&event);
         }
+        if let AgentEvent::AgentEnd { .. } = &event
+            && let Some(store) = store_of(&shared)
+        {
+            // Invariant: marked before the end is broadcast, so its reader finds where it ended.
+            yi_session::lock_session(&store).end_run();
+        }
         crate::environment::GitSummary::note_event(&shared.tree_generation, &event);
         if let Some(spec) = shared.spec.lock().ok().and_then(|slot| slot.clone()) {
             crate::spec::note_event(&spec, &event);
@@ -876,6 +897,24 @@ fn wire_environment(config: &mut LoopConfig, shared: &Arc<Shared>) {
     }));
 }
 
+/// A prompt never joins a schema run or overtakes a queued one; every other entry does.
+fn take_follow_ups(shared: &Shared) -> Vec<Queued> {
+    let alone = shared.alone.load(std::sync::atomic::Ordering::SeqCst);
+    (shared.follow_up.lock())
+        .map(|mut queue| {
+            let mut held = false;
+            let (kept, taken): (Vec<_>, Vec<_>) =
+                std::mem::take(&mut *queue).into_iter().partition(|queued| {
+                    held |= queued.intake == Intake::Alone;
+                    queued.intake == Intake::Alone
+                        || (queued.intake == Intake::Prompt && (alone || held))
+                });
+            *queue = kept;
+            taken
+        })
+        .unwrap_or_default()
+}
+
 fn wire_queues_and_coupling(config: &mut LoopConfig, shared: &Arc<Shared>, prompt: &AgentMessage) {
     let steer = Arc::clone(shared);
     let follow = Arc::clone(shared);
@@ -891,21 +930,7 @@ fn wire_queues_and_coupling(config: &mut LoopConfig, shared: &Arc<Shared>, promp
     }));
     config.get_follow_up_messages = Some(Box::new(move || {
         purge_after_answer(&follow);
-        let alone = follow.alone.load(std::sync::atomic::Ordering::SeqCst);
-        // A prompt never joins a schema run or overtakes a queued one; the agent's own notes do.
-        let taken = (follow.follow_up.lock())
-            .map(|mut queue| {
-                let mut held = false;
-                let (kept, taken): (Vec<_>, Vec<_>) =
-                    std::mem::take(&mut *queue).into_iter().partition(|queued| {
-                        held |= queued.alone;
-                        queued.alone || (queued.typed() && (alone || held))
-                    });
-                *queue = kept;
-                taken
-            })
-            .unwrap_or_default();
-        let taken: Vec<AgentMessage> = after_answer(&follow, taken)
+        let taken: Vec<AgentMessage> = after_answer(&follow, take_follow_ups(&follow))
             .into_iter()
             .filter(Queued::current)
             .map(|queued| queued.message)
@@ -1042,16 +1067,24 @@ mod tests {
         Ok(())
     }
 
-    /// Dies with a run started straight (a slash command's) after a schema run inheriting
-    /// that run's solitude, so a steer sent into it waits for a run of its own.
-    #[tokio::test]
-    async fn a_run_started_after_a_schema_run_reads_its_steering() -> TestResult {
-        let session = session(1);
-        let parts = session.parts();
-        (parts.shared.alone).store(true, std::sync::atomic::Ordering::SeqCst);
-        spawn_run(parts.clone(), user_input("go"), None)?;
-        session.steer("and this");
-        assert_eq!(drain(&parts.shared).len(), 1, "the steer waits");
+    /// Dies with a schema run holding back a `/queue` follow-up it should read, or taking in a
+    /// prompt queued behind it: only a session prompt waits for a run of its own.
+    #[test]
+    fn a_schema_run_takes_a_queued_note_and_holds_a_prompt() -> TestResult {
+        let session = session(0);
+        let shared = Arc::clone(&session.parts().shared);
+        *shared.status.lock().map_err(|_| "status poisoned")? = Status::Running;
+        shared
+            .alone
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        session.submit_message(user_input("a prompt"))?;
+        session.follow_up("a note");
+        let taken: Vec<String> = take_follow_ups(&shared)
+            .iter()
+            .map(|queued| super::super::prompt::prompt_text(&queued.message))
+            .collect();
+        assert_eq!(taken, ["a note"]);
+        assert_eq!(shared.follow_up.lock().map_err(|_| "poisoned")?.len(), 1);
         Ok(())
     }
 

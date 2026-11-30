@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 use crate::SHUTDOWN_GRACE;
 
 use yi_runtime::Status;
-use yi_runtime::run_close::RunClose;
+use yi_runtime::run_close::{RunClose, error_final};
 #[cfg(test)]
 use yi_runtime::run_close::{final_event, quota_window};
 use yi_runtime::session_store::LogMark;
@@ -209,14 +209,6 @@ fn early_final(json: bool, code: i32, class: &ErrorClass, message: &str) -> i32 
 pub(super) fn refuse(json: bool, code: i32, class: &ErrorClass, message: &str) -> i32 {
     eprintln!("error: {message}");
     early_final(json, code, class, message)
-}
-
-fn error_final(class: &ErrorClass, message: &str) -> FinalLine {
-    FinalLine {
-        class: Some(class.to_string()),
-        message: Some(message.to_owned()),
-        ..FinalLine::new(FinalKind::Error)
-    }
 }
 
 /// D10: `--schema` answers are JSON or a non-zero exit, never prose. The answer is the newest

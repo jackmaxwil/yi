@@ -88,6 +88,7 @@ pub(crate) struct Parent {
     pub(crate) last_committed_id: Option<String>,
     pub(crate) turns: Arc<std::sync::atomic::AtomicBool>,
     turn: crate::turn::Turn,
+    ledger: crate::turn::Ledger,
 }
 
 impl Parent {
@@ -103,6 +104,7 @@ impl Parent {
         let store = lock_session(store);
         let titled = store.name().is_some();
         let last_committed_id = store.find_on_branch("main", |entry| Some(entry.id().to_owned()));
+        let ledger = crate::turn::Ledger::new(&store);
         Self {
             forward,
             session,
@@ -120,6 +122,7 @@ impl Parent {
             last_committed_id,
             turns: Arc::default(),
             turn: crate::turn::Turn::default(),
+            ledger,
         }
     }
 
@@ -293,10 +296,18 @@ impl Parent {
         self.ids.context_window = self.session.context_window();
         self.turn.observe(event);
         let mut updates = to_updates(event, &mut self.ids);
-        if let AgentEvent::AgentEnd { messages, .. } = event {
+        if matches!(event, AgentEvent::AgentEnd { .. }) {
             let turn = std::mem::take(&mut self.turn);
-            if turn.wanted(self.turns.load(Ordering::Relaxed)) {
-                let usage = crate::turn::run_usage(self.session.store().as_ref(), messages);
+            let wanted = turn.wanted(self.turns.load(Ordering::Relaxed));
+            let usage = self.session.store().map(|store| {
+                let store = lock_session(&store);
+                let span = self.ledger.next(&store, turn.lost_events());
+                wanted.then(|| crate::turn::run_usage(&store, span))
+            });
+            if wanted {
+                let usage = usage
+                    .flatten()
+                    .unwrap_or_else(yi_types::message::Usage::zero);
                 let record = turn.record(usage);
                 for update in &mut updates {
                     crate::update::with_turn(update, &record);
@@ -356,8 +367,7 @@ pub(crate) async fn forward_parent(
             Ok(event) => parent.reduce(&event),
             Err(gap) => {
                 parent.forward.gap(gap.dropped);
-                // A dropped run end would merge two runs' prompts into one record.
-                parent.turn = crate::turn::Turn::default();
+                parent.turn.lagged(gap.dropped);
                 // Invariant: a lag may have dropped an insertion; a refusal beats a success naming it.
                 let lost = "the update stream lagged past this prompt's insertion";
                 crate::resident::refuse_requests(
