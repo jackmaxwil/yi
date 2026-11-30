@@ -4,6 +4,15 @@ growth: +697 one small model role, its one-line reply cleaner, the `_yi/suggest`
 ledger+: TUI | after a turn that ended normally, an empty composer, no popup and two seconds with no key, a model named in `models.suggester` proposes one line of at most 100 characters, dimmed in the box; Enter sends it (not in the first 300 ms), Space puts it in the box to go on, Backspace or Esc dismisses it until the next turn ends, and any other key dismisses it and does its usual thing
 cut: none crates/runtime/src/title.rs
 cut: none crates/console/src/app.rs
+cut: none crates/console/src/app/rewrite.rs
+cut: none crates/runtime/src/rewrite.rs
+shares: #2490 both add a config key and a settings row; this adds `models.suggester` only
+shares: #2489 both touch the ACP session meta and the console chat; this adds the `suggester` flag only
+shares: #2483 both register a module in crates/runtime/src/lib.rs and crates/acp/src/lib.rs; this adds `suggest` only
+shares: #2480 both add a typed `_yi/` method reply; this adds `_yi/suggest` only
+shares: #2475 both change the TUI composer and input path; this adds the suggestion state only
+shares: #2449 both add a config key and a settings row; this adds `models.suggester` only
+shares: #2446 both edit crates/types/src/config.rs; this adds the `suggester` role only
 raise: crate acp +63, crate cli +12, crate console +174, crate runtime +213, crate tui +240, crate types +19, tests +511, comments +12
 ---
 `models.suggester` turns on next-prompt suggestions (#2433). The role is built in yi-cli like the rewriter, held on the session, and asked through `AgentSession::suggest_prompt`, which reads the last person message and the last answer, fences them as data, and books the call as `side:suggest`. The reply is cleaned to one visible line that fits whole, or none: `NONE`, an empty reply, a `/command` and a line past 100 characters are all no suggestion.
