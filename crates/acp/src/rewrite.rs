@@ -4,7 +4,10 @@ use yi_types::acp_method::AcpRewriteParams;
 use crate::{AcpState, INVALID_PARAMS, respond};
 
 impl AcpState {
-    pub(crate) fn rewriter_start(&self, session_id: &str) -> Option<RewriteLength> {
+    pub(crate) fn rewriter_start(
+        &self,
+        session_id: &str,
+    ) -> Option<yi_types::config::RewriteLength> {
         let handle = self.sessions.get(session_id)?;
         handle.session.rewriter().map(|rewriter| rewriter.start())
     }

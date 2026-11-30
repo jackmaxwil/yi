@@ -1,4 +1,4 @@
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::AcpState;
 
@@ -27,10 +27,7 @@ impl AcpState {
         let session = std::sync::Arc::clone(&handle.session);
         let sink = std::sync::Arc::clone(&self.sink);
         tokio::spawn(async move {
-            let answer = match session.suggest_prompt().await {
-                Ok(text) => json!({"text": text}),
-                Err(reason) => json!({"reason": reason}),
-            };
+            let answer = crate::method::suggest(session.suggest_prompt().await);
             crate::respond(&sink, request, Ok(answer));
         });
         None
