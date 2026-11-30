@@ -116,10 +116,12 @@ pub fn local_engine_of(setting: &str) -> Option<&'static str> {
 }
 
 impl LocalConfig {
+    /// An engine's block by its plugin name, resolved through [`LOCAL_ENGINES`].
     pub fn engine(&self, name: &str) -> Option<&LocalEngine> {
-        match name {
+        let (_, key) = LOCAL_ENGINES.iter().find(|(each, _)| *each == name)?;
+        match *key {
             "splash" => self.splash.as_ref(),
-            "llama-cpp" => self.llama_cpp.as_ref(),
+            "llamaCpp" => self.llama_cpp.as_ref(),
             "mlx" => self.mlx.as_ref(),
             _ => None,
         }

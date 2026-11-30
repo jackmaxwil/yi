@@ -76,26 +76,23 @@ impl Engine {
     }
 
     fn config_key(self) -> &'static str {
-        (yi_types::config::LOCAL_ENGINES.iter())
-            .find(|(name, _)| *name == self.name())
-            .map_or("", |(_, key)| *key)
+        match self {
+            Self::Splash => "splash",
+            Self::LlamaCpp => "llamaCpp",
+            Self::Mlx => "mlx",
+        }
     }
 }
 
 pub fn config(home: &Path) -> LocalConfig {
-    user_config(home)
+    crate::settings::user_config(home)
         .and_then(|config| config.local)
         .unwrap_or_default()
 }
 
-fn user_config(home: &Path) -> Option<yi_types::config::UserConfig> {
-    let raw = std::fs::read_to_string(crate::settings::config_path(home)).ok()?;
-    yi_types::config::parse(&raw).ok().map(|(config, _)| config)
-}
-
 /// A provider the person declared under an engine's name is theirs: never started for them.
 fn declared(home: &Path, provider: &str) -> bool {
-    (user_config(home).and_then(|config| config.providers))
+    (crate::settings::user_config(home).and_then(|config| config.providers))
         .is_some_and(|providers| providers.iter().any(|(id, _)| id == provider))
 }
 
