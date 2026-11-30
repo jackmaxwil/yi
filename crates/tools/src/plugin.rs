@@ -225,7 +225,7 @@ pub const PLUGINS: [Plugin; 7] = [
 pub const BROWSER: &str = "agent-browser";
 
 /// The page engine Yi fetches on first use. Invariant: never in [`PLUGINS`], so `yi plugin`
-/// neither lists, syncs nor removes it, and nothing puts it on a spawn's PATH.
+/// neither lists, syncs nor removes it; once installed it leads a spawn's PATH as a plugin does.
 pub const ENGINE: Plugin = Plugin {
     name: "moli",
     version: "1.1.28",
@@ -401,6 +401,7 @@ pub fn home() -> Option<PathBuf> {
 pub fn installed_dirs(home: &Path) -> Vec<PathBuf> {
     PLUGINS
         .iter()
+        .chain([&ENGINE])
         .filter(|plugin| plugin.shape.on_path() && plugin.installed(home).is_some())
         .map(|plugin| plugin.dir(home))
         .collect()

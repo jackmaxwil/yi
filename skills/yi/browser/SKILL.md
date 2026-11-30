@@ -51,3 +51,20 @@ clip=, full=, path=)`, `pdf(path, **printToPDF options)`, `events()`, `errors()`
 - A session holds 8 pages at once and each keeps its last 200 events; both caps are named in
   the refusal or as a `dropped` event. Close pages you are done with.
 - Prefer `read()` or `tree()` over screenshots for what a page says: text is cheaper than pixels.
+
+## Moli's command line in bash
+
+Once installed, `moli` is on the PATH of bash and the kernel. One-shot reads, flags checked
+against `moli fetch --help` (1.1.28); a page on disk goes through `yi.browser`, since Moli
+refuses `file://`:
+
+    moli fetch --dump markdown --wait done https://docs.rs/serde
+    moli fetch --dump semantic_tree_text --wait-selector main http://localhost:5173
+    moli fetch --eval 'document.querySelector("form").checkValidity()' http://localhost:5173/signup
+    moli fetch --layout --dump screenshot http://localhost:5173 > shot.png
+    moli fetch --layout --dump pdf http://localhost:5173/report > report.pdf
+
+A fetch asks once as any network read does. `import`, a `serve` bound off loopback, and flags
+that weaken a page's guards or carry credentials (`--disable-web-security`, `--cookie-jar`,
+`--profile-dir`, `--client-key` …) ask every time. Markdown is about a quarter the size of the
+semantic tree for the same page: read markdown unless you need roles or refs.
