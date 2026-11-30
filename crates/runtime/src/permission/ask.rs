@@ -10,6 +10,12 @@ pub enum AskOutcome {
     Reject,
 }
 
+impl AskOutcome {
+    pub fn allows(self) -> bool {
+        matches!(self, Self::AllowOnce | Self::AllowAlways(_))
+    }
+}
+
 /// One approval request. `description` and `patch` are separate so a structured consumer
 /// (ACP, §17.2) sends the patch as content while a text one renders `text()` over both.
 pub struct PermissionAsk<'a> {

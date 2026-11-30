@@ -6,6 +6,7 @@ each run them with their own pipes, so the logic exists once."""
 import dataclasses, json, os, re, types, typing
 
 from . import _wire
+from ._version import VERSION
 
 ALLOW, ALWAYS, DENY = "allow", "always", "deny"
 MODES = {"auto": "--auto", "ask": "--confirm", "yolo": "--yolo"}
@@ -658,7 +659,7 @@ class Core:
             raise raised
 
     def hello(self):
-        init = yield from self.call("initialize", {"protocolVersion": 2, "info": {"name": "yi-sdk", "version": "0.1.0"}})
+        init = yield from self.call("initialize", {"protocolVersion": 2, "info": {"name": "yi-sdk", "version": VERSION}})
         if init.get("protocolVersion") != 2:
             raise Failed(f"yi acp speaks ACP protocol version {init.get('protocolVersion')!r}; yi-sdk speaks 2")
         self.info = init.get("info") or {}

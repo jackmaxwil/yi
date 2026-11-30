@@ -1,0 +1,33 @@
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 2 tests
+an_option_is_there --- FAILED
+double_two_is_four --- FAILED
+
+failures:
+
+---- an_option_is_there stdout ----
+
+thread 'an_option_is_there' (76297744) panicked at tests/doubles.rs:9:10:
+nothing here
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- double_two_is_four stdout ----
+
+thread 'double_two_is_four' (76297745) panicked at tests/doubles.rs:3:5:
+assertion `left == right` failed: ünïcode in the message
+  left: 5
+ right: 4
+
+
+failures:
+    an_option_is_there
+    double_two_is_four
+
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--test doubles`

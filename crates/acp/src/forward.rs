@@ -365,20 +365,17 @@ pub(crate) async fn forward_parent(
     while let Some(next) = yi_runtime::next_event(&mut events).await {
         match next {
             Ok(event) => parent.reduce(&event),
-            Err(gap) => {
-                parent.forward.gap(gap.dropped);
-                parent.turn.lagged(gap.dropped);
-                // Invariant: a lag may have dropped an insertion; a refusal beats a success naming it.
-                let lost = "the update stream lagged past this prompt's insertion";
-                crate::resident::refuse_requests(
-                    &parent.forward.sink,
-                    parent.ids.waiting(),
-                    -32603,
-                    lost,
-                );
-            }
+            Err(gap) => lag(&parent.forward, &mut parent.turn, &parent.ids, gap.dropped),
         }
     }
+}
+
+pub(crate) fn lag(forward: &Forward, turn: &mut crate::turn::Turn, ids: &IdMap, dropped: u64) {
+    forward.gap(dropped);
+    turn.lagged(dropped);
+    // Invariant: a lag may have dropped an insertion; a refusal beats a success naming it.
+    let lost = "the update stream lagged past this prompt's insertion";
+    crate::resident::refuse_requests(&forward.sink, ids.waiting(), -32603, lost);
 }
 
 pub(crate) fn session_name(store: &SharedSession) -> Option<String> {

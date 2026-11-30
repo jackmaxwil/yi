@@ -20,11 +20,11 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import forge  # noqa: E402
 import forge_pr  # noqa: E402
+import ledger  # noqa: E402
 import forge_tracking  # noqa: E402
 
 BOT = forge_tracking.BOT
 # The meta lines whose `cost=` the totals sum: a review round, a voided round, an autofix attempt.
-MARKERS = ("<!-- yi-round-meta ", "<!-- yi-round-void-meta ", "<!-- yi-autofix-meta ")
 FIELDS = ("cost", "tin", "tout", "tcache", "calls", "turns", "secs", "models", "spends")
 
 
@@ -165,19 +165,16 @@ def rows(comments):
     for comment in comments:
         login = (comment.get("user") or {}).get("login")
         bot = login == BOT
-        for line in (comment.get("body") or "").splitlines()[:3]:
-            for marker in MARKERS:
-                if line.startswith(marker) and line.endswith(" -->"):
-                    fields = dict(p.split("=", 1) for p in line[len(marker):-4].split() if "=" in p)
-                    if not bot:
-                        if fields.get("verdict") != "rerun":
-                            continue
-                        allowed = authors() if allowed is None else allowed
-                        if login not in allowed:
-                            continue
-                    url = comment.get("pull_request_url") or comment.get("issue_url") or ""
-                    out.append({**fields, "kind": marker[5:].split("-meta")[0], "at": comment.get("created_at", ""), "id": comment.get("id", 0),
-                                "pr": fields.get("pr") or url.rsplit("/", 1)[-1]})
+        for kind, fields in ledger.found(comment.get("body")):
+            if not bot:
+                if fields.get("verdict") != "rerun":
+                    continue
+                allowed = authors() if allowed is None else allowed
+                if login not in allowed:
+                    continue
+            url = comment.get("pull_request_url") or comment.get("issue_url") or ""
+            out.append({**fields, "kind": kind, "at": comment.get("created_at", ""), "id": comment.get("id", 0),
+                        "pr": fields.get("pr") or url.rsplit("/", 1)[-1]})
     return out
 
 

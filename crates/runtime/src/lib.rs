@@ -35,6 +35,7 @@ pub mod lane;
 pub mod lease;
 pub mod levers;
 mod listed;
+pub mod local;
 mod mail;
 pub mod mailbox;
 pub mod mcp_page;
@@ -69,9 +70,13 @@ pub mod spec;
 pub mod spend;
 pub mod subagent;
 pub mod telemetry;
+#[cfg(test)]
+#[path = "../tests/support/archive.rs"]
+mod test_archive;
 pub mod title;
 pub mod todo;
 pub mod tools;
+mod wake;
 pub mod wall;
 pub mod web_search;
 pub mod wiring;

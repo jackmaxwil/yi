@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use yi_runtime::plugin::{Plugin, Shape, State, add, state};
 use yi_tools::plugin::Asset;
 
+use crate::archive::{gzip_stored, ustar};
 use crate::scratch::Scratch;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -140,6 +141,59 @@ fn eight_threads_adding_one_new_tree_end_with_one_valid_install() -> TestResult 
         PROGRAM
     );
     assert_eq!(leftovers(&home)?, ["2.0"]);
+    Ok(())
+}
+
+/// bsdtar 3.5.3's `--format pax -czf` of a program, a library with its versioned link, and a
+/// resource whose path passes ustar's 100 bytes: the shape of the Splash and llama.cpp releases.
+const TAR_GZ: &[u8] = include_bytes!("fixtures/plugin/tool-2.0.tar.gz");
+
+fn tar_tree(archive: &[u8]) -> Result<Plugin, &'static str> {
+    let tool = tree(archive, &program_sha());
+    let first = tool.assets.first().ok_or("no asset")?;
+    let asset = Asset {
+        url: "https://example.invalid/tool-2.0.tar.gz",
+        ..*first
+    };
+    Ok(Plugin {
+        assets: Box::leak(Box::new([asset])),
+        ..tool
+    })
+}
+
+#[test]
+fn a_tar_gz_tree_keeps_its_long_paths_and_links_and_a_link_out_publishes_nothing() -> TestResult {
+    let scratch = Scratch::new("plugin-tar-tree")?;
+    let home = scratch.home()?;
+    let tool = tar_tree(TAR_GZ)?;
+    let path = add(&tool, &home, |_| Ok(TAR_GZ.to_vec()))?;
+    assert_eq!(std::fs::read(&path)?, PROGRAM);
+    let lib = tool.dir(&home).join("tool-2.0/lib");
+    assert_eq!(
+        std::fs::read_link(lib.join("libtool.dylib"))?,
+        PathBuf::from("libtool.1.dylib")
+    );
+    assert_eq!(std::fs::read(lib.join("libtool.dylib"))?, b"lib\n");
+    let deep = lib
+        .join("d".repeat(60))
+        .join("e".repeat(50))
+        .join("resource.pak");
+    assert_eq!(
+        std::fs::read(deep)?,
+        b"deep\n",
+        "the pax path was not followed"
+    );
+    let scratch = Scratch::new("plugin-tar-link-out")?;
+    let home = scratch.home()?;
+    let escaping = gzip_stored(&ustar(&[
+        ("tool-2.0/tool", b'0', "", PROGRAM),
+        ("tool-2.0/lib/libc.dylib", b'2', "../../../etc/passwd", b""),
+    ]))?;
+    let error = add(&tar_tree(&escaping)?, &home, |_| Ok(escaping.clone()))
+        .err()
+        .ok_or("a link out of the tree installed")?;
+    assert!(error.contains("outside its directory"), "{error}");
+    assert!(!home.join(".yi/plugins/tool/2.0").exists());
     Ok(())
 }
 

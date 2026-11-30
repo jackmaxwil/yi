@@ -208,6 +208,25 @@ fn a_provider_without_models_discovers_them_on_first_use() -> TestResult {
     Ok(())
 }
 
+/// An Anthropic-messages gateway lists its models beside `/v1/messages`, as Splash does: a
+/// request for `{base}/models` there is a 404 and the provider offers nothing.
+#[test]
+fn an_anthropic_messages_provider_discovers_its_models_at_v1_models() -> TestResult {
+    let (port, seen) = fake_gateway()?;
+    let providers = json!({"localgw": {
+        "baseUrl": format!("http://127.0.0.1:{port}"), "api": "anthropic-messages",
+        "apiKey": "sk-placeholder", "models": []}});
+    let home = Home::new("discover-anthropic", &providers)?;
+    let ask = home.yi(&["ask", "--here", "--model", "localgw/m2", "hi"], &[])?;
+    assert_eq!(ask.status.code(), Some(0), "{}", text(&ask));
+    let requests = seen.lock().map_err(|_| "fake lock")?.clone();
+    let discovery = requests.first().ok_or("no discovery request")?;
+    assert!(discovery.starts_with("GET /v1/models "), "{discovery}");
+    let turn = requests.get(1).ok_or("no messages request")?;
+    assert!(turn.starts_with("POST /v1/messages "), "{turn}");
+    Ok(())
+}
+
 #[test]
 fn a_down_models_endpoint_is_named_instead_of_an_unknown_model() -> TestResult {
     let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
