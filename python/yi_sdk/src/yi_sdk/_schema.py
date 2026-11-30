@@ -2,7 +2,8 @@
 
 Over `yi acp`, `--schema` puts the instruction in the session's system text but nothing checks the
 reply (only `yi ask` validates), so the check runs here, on the same keyword subset Yi's own
-validator implements: type, properties, required, items, enum."""
+validator implements: type, properties, required, items, enum, plus `anyOf` for an Optional field
+(Yi's own subset cannot say "or null", and a keyword it does not implement it leaves unchecked)."""
 import dataclasses, json, re, types, typing
 
 PRIMITIVES = {str: "string", int: "integer", float: "number", bool: "boolean"}
@@ -34,7 +35,7 @@ def schema_of(tp):
         return tp
     inner = _optional(tp)
     if inner is not None:
-        return schema_of(inner)
+        return {"anyOf": [schema_of(inner), {"type": "null"}]}
     if tp in PRIMITIVES:
         return {"type": PRIMITIVES[tp]}
     origin = typing.get_origin(tp)
@@ -54,6 +55,9 @@ def schema_of(tp):
 
 def check(schema, value, path="$"):
     """None when `value` matches; else the first mismatch, worded as Yi's validator words it."""
+    if "anyOf" in schema:
+        misses = [check(sub, value, path) for sub in schema["anyOf"]]
+        return None if None in misses else misses[0]
     expected = schema.get("type")
     kinds = {"object": dict, "array": list, "string": str, "boolean": bool, "null": type(None)}
     if expected == "integer":
@@ -64,7 +68,7 @@ def check(schema, value, path="$"):
         ok = expected is None or isinstance(value, kinds.get(expected, object))
     if not ok:
         return f"{path}: expected {expected}, found {type(value).__name__}"
-    if "enum" in schema and value not in schema["enum"]:
+    if "enum" in schema and not any(type(value) is type(v) and value == v for v in schema["enum"]):
         return f"{path}: {value!r} is not one of the allowed values"
     if isinstance(value, dict):
         for name in schema.get("required", ()):
@@ -102,7 +106,7 @@ def extract(text):
         return json.loads(text)
     except ValueError:
         pass
-    for block in reversed(re.findall(r"```(?:json)?\s*\n(.*?)```", text, re.S)):
+    for block in reversed(re.findall(r"```[^\n]*\n(.*?)```", text, re.S)):
         try:
             return json.loads(block)
         except ValueError:

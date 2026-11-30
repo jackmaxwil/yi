@@ -3,29 +3,50 @@
     import yi_sdk as yi
     print(yi.ask("What does this repository do?"))
 """
-import json, os, shutil, subprocess, weakref
+import collections, json, os, shutil, signal, subprocess, threading, weakref
 
-from ._core import (ALLOW, ALWAYS, DENY, QUEUE, Answer, Ask, ChildUpdate, Core, Denied, Failed, NotYet,
-                    Text, ToolCall, ToolEnd, ToolStart, argv)
+from ._core import (ALLOW, ALWAYS, DENY, QUEUE, Answer, Ask, AskOption, ChildUpdate, Core, Denied, Failed,
+                    NotYet, Text, ToolCall, ToolEnd, ToolStart, argv)
 from ._wire import AgentEvent
 
-__all__ = ["ALLOW", "ALWAYS", "DENY", "AgentEvent", "Answer", "Ask", "ChildUpdate", "Denied", "Failed",
-           "NotYet", "Session", "Text", "ToolCall", "ToolEnd", "ToolStart", "Turn", "Yi", "ask", "run", "session"]
+__all__ = ["ALLOW", "ALWAYS", "DENY", "AgentEvent", "Answer", "Ask", "AskOption", "ChildUpdate", "Denied",
+           "Failed", "NotYet", "Session", "Text", "ToolCall", "ToolEnd", "ToolStart", "Turn", "Yi", "ask", "run",
+           "session"]
+TAIL = 40
 
 
-def _kill(proc):
-    if proc.poll() is None:
-        proc.kill()
+def kill_group(proc):
+    """Last resort: the child leads its own process group (its kernel and tools are in it)."""
+    if proc.returncode is None:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+
+def _reap(proc):
+    kill_group(proc)
+    if isinstance(proc, subprocess.Popen):
         proc.wait()
 
 
+def with_tail(error, tail):
+    said = "".join(tail).strip()
+    return Failed(f"{error}; yi acp said: {said}" if said else str(error), getattr(error, "answer", None))
+
+
 class Pipe:
-    """The blocking twin's effects over one child process; the child is killed on every exit path."""
+    """The blocking twin's effects over one child process; the child is killed on every exit path.
+    It runs in its own session, so a Ctrl-C reaches the program, which kills it and re-raises."""
 
     def __init__(self, args, env, cwd):
         self.proc = subprocess.Popen(args, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                     stderr=subprocess.DEVNULL, text=True, encoding="utf-8", bufsize=1)
-        self.reaper = weakref.finalize(self, _kill, self.proc)
+                                     stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
+                                     bufsize=1, start_new_session=True)
+        self.tail = collections.deque(maxlen=TAIL)
+        self.drain = threading.Thread(target=self.tail.extend, args=(self.proc.stderr,), daemon=True)
+        self.drain.start()
+        self.reaper = weakref.finalize(self, _reap, self.proc)
 
     def run(self, gen):
         value = None
@@ -34,7 +55,11 @@ class Pipe:
                 effect = gen.send(value)
             except StopIteration as stop:
                 return stop.value
-            value = self.do(effect)
+            try:
+                value = self.do(effect)
+            except KeyboardInterrupt:
+                self.reaper()
+                raise
 
     def do(self, effect):
         if effect[0] == "send":
@@ -51,7 +76,10 @@ class Pipe:
                 except ValueError:
                     continue
             return None
-        return effect[1](effect[2])
+        try:
+            return True, effect[1](effect[2])
+        except Exception as error:
+            return False, error
 
     def close(self):
         try:
@@ -60,7 +88,9 @@ class Pipe:
         except (OSError, ValueError, subprocess.TimeoutExpired):
             pass
         self.reaper()
+        self.drain.join(timeout=5)
         self.proc.stdout.close()
+        self.proc.stderr.close()
 
 
 class Yi:
@@ -71,10 +101,15 @@ class Yi:
         self.home, self.bin = home, bin
 
     def binary(self):
-        found = self.bin or os.environ.get("YI_BIN") or shutil.which("yi")
+        """An absolute path, resolved against this program's working directory: `Popen` would resolve
+        a relative one inside the session's, which may be a repository that is not the program's."""
+        given = self.bin or os.environ.get("YI_BIN")
+        found = os.path.abspath(os.fspath(given)) if given else shutil.which("yi")
         if not found:
             raise FileNotFoundError("no yi binary: pass Yi(bin=...), set YI_BIN, or put yi on PATH")
-        return os.fspath(found)
+        if not os.path.isabs(found):
+            raise FileNotFoundError(f"PATH found yi at the relative path {found!r}; give an absolute bin=")
+        return found
 
     def env(self):
         return {**os.environ, **({"HOME": os.fspath(self.home)} if self.home is not None else {})}
@@ -105,6 +140,9 @@ class Session:
         self._pipe = Pipe(argv(yi.binary(), options), yi.env(), self._core.cwd)
         try:
             self._pipe.run(self._core.open(id, last))
+        except Failed as error:
+            self._pipe.close()
+            raise with_tail(error, self._pipe.tail) from None
         except BaseException:
             self._pipe.close()
             raise
@@ -112,6 +150,11 @@ class Session:
     @property
     def id(self):
         return self._core.sid
+
+    @property
+    def version(self):
+        """The version the binary reported at `initialize`."""
+        return self._core.info.get("version")
 
     def start(self, text):
         return Turn(self, self._pipe.run(self._core.start(text)))
@@ -152,7 +195,7 @@ class Turn:
             while (item := self._session._pipe.run(self._session._core.next(self._state))) is not None:
                 yield item
         finally:
-            if self._state.answer is not None and self._owner:
+            if self._owner:
                 self._owner.close()
                 self._owner = None
 
@@ -161,10 +204,12 @@ class Turn:
         return (event.delta for event in self if isinstance(event, Text))
 
     def steer(self, text):
-        self._session.steer(text)
+        """Raises [Failed], sending nothing, once this turn has ended."""
+        self._session._pipe.run(self._session._core.steer(text, self._state))
 
     def cancel(self):
-        self._session.cancel()
+        """Raises [Failed], sending nothing, once this turn has ended."""
+        self._session._pipe.run(self._session._core.cancel(self._state))
 
     def result(self):
         """The Answer, after the turn ends; every ending makes one and nothing is raised after it."""

@@ -13,11 +13,13 @@ BIN = str(ROOT / "target" / "debug" / "yi")
 KEYS = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY", "EXA_API_KEY", "GEMINI_API_KEY")
 
 
-def reply(text=None, tool=None, args=None, call="c1"):
+def reply(text=None, tool=None, args=None, call="c1", spent=0, unknown=False):
+    """`spent` gives the reply `spent` input and output tokens at a cent each."""
     content = [{"type": "toolCall", "id": call, "name": tool, "arguments": args or {}}] if tool \
         else [{"type": "text", "text": text}]
-    zero = {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0}
-    usage = {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 0, "cost": zero}
+    cost = {"input": spent / 100, "output": spent / 100, "cacheRead": 0, "cacheWrite": 0, "total": spent / 50}
+    usage = {"input": spent, "output": spent, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 2 * spent,
+             "cost": cost, **({"unknown": True} if unknown else {})}
     return {"role": "assistant", "content": content, "api": "faux", "provider": "faux", "model": "faux-1",
             "usage": usage, "stopReason": "toolUse" if tool else "stop", "timestamp": 0}
 
@@ -31,6 +33,7 @@ class Client:
             args += ["--faux", str(path)]
         env = {k: v for k, v in os.environ.items() if k not in KEYS}
         env["HOME"] = str(place / "home")
+        env["YI_KERNEL_VENV"] = str(ROOT / "target" / "tmp" / "drive-kernel-venv")
         self.p = subprocess.Popen(args, cwd=place / "repo", env=env, stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
         self.log, self.n = log, 0
@@ -54,8 +57,9 @@ class Client:
             frame = json.loads(line)
             self.log.append({"dir": "in", "frame": frame})
             if frame.get("method") == "session/request_permission" and answer:
+                option = answer(frame["params"]) if callable(answer) else answer
                 self.send({"jsonrpc": "2.0", "id": frame["id"],
-                           "result": {"outcome": {"outcome": "selected", "optionId": answer}}})
+                           "result": {"outcome": {"outcome": "selected", "optionId": option}}})
             if stop(frame):
                 return frame
 
@@ -163,6 +167,74 @@ def asked(where, log):
     c.close(sid)
 
 
+def paced(replies):
+    """Cassette entries that replay each reply `lag` ms after the message that prompted it."""
+    lines, at = [], 0
+    for index, (message, lag) in enumerate(replies):
+        at += 100
+        lines.append({"kind": "entry", "lane": "main", "type": "message", "id": f"u{index}", "parentId": None,
+                      "seq": 1, "timestamp": at, "message": {"role": "user", "content": "prompt", "timestamp": at}})
+        at += lag
+        lines.append({"kind": "entry", "lane": "main", "type": "message", "id": f"a{index}", "parentId": None,
+                      "seq": 1, "timestamp": at, "message": message})
+    return lines
+
+
+def child(where, log):
+    code = "h = await rlm.run('Tidy the note.', name='kid', role='worker')\nr = await h.result()\nprint(r['text'])"
+    script = [reply(tool="ipython", args={"code": code}, call="root1", spent=3),
+              reply(tool="write", args={"path": "kid.txt", "content": "k\n"}, call="k1", spent=5),
+              reply("kid done", spent=7), reply("root done", spent=11)]
+    c = Client(where, log, flags=["--confirm"], cassette=script)
+    sid = c.open()
+    asker = lambda p: "reject_once" if ((p.get("_meta") or {}).get("yi") or {}).get("asker") else "allow_once"
+    c.turn(sid, "Delegate the tidy.", answer=asker)
+    c.close(sid)
+
+
+def usage(where, log):
+    c = Client(where, log, cassette=[reply(tool="read", args={"path": "README.md"}, spent=10), reply("Read it.", spent=20),
+                                     reply("No usage reported.", unknown=True)])
+    sid = c.open()
+    c.turn(sid, "Read the readme.")
+    c.turn(sid, "Again.")
+    c.close(sid)
+
+
+def guard(where, log):
+    same = [reply(tool="read", args={"path": "README.md"}, call=f"g{i}") for i in range(30)]
+    c = Client(where, log, cassette=[reply("All done, tests pass."), *same])
+    sid = c.open()
+    c.turn(sid, "Finish.")
+    c.turn(sid, "Check again.")
+    c.close(sid)
+
+
+def bash_ask(where, log):
+    c = Client(where, log, flags=["--confirm"], cassette=[reply(tool="bash", args={"command": "echo hi"}, call="b1"),
+                                                         reply("said hi")])
+    sid = c.open()
+    c.turn(sid, "Say hi.", answer="allow_once")
+    c.close(sid)
+
+
+def self_started(where, log):
+    code = "h = await rlm.run('Slow job.', name='bg', role='worker')\nimport asyncio\nawait asyncio.sleep(0.5)"
+    script = paced([(reply(tool="ipython", args={"code": code}, call="root1"), 0), (reply("bg done", spent=2), 2500),
+                    (reply("started it"), 0), (reply("woke on the child", spent=3), 2500),
+                    (reply("answer to next", spent=4), 0)])
+    c = Client(where, log, flags=["--yolo"], cassette=script)
+    sid = c.open()
+    c.turn(sid, "Start the slow job.")
+    c.until(lambda f: ((f.get("params") or {}).get("update") or {}).get("state") == "running")
+    log.append({"dir": "note", "frame": "the root woke on its own, then the program prompted"})
+    c.n += 1
+    c.send({"jsonrpc": "2.0", "id": f"r{c.n}", "method": "session/prompt",
+            "params": {"sessionId": sid, "prompt": [{"type": "text", "text": "next"}]}})
+    c.until(lambda f: ((f.get("params") or {}).get("update") or {}).get("state") == "idle")
+    c.close(sid)
+
+
 SAY = {
     "plain_turn": "one prompt on a new session, the stand-in's default reply",
     "two_turns": "two prompts on one session, a two-reply cassette",
@@ -170,12 +242,18 @@ SAY = {
     "permission_denied": "--confirm, a cassette `write` call, the ask answered reject_once",
     "permission_allowed": "--confirm, a cassette `write` call, the ask answered allow_once",
     "ask_user": "a cassette `ask_user` call ends the turn; the next prompt answers it",
+    "child": "--confirm, the root's ipython starts a worker child whose `write` asks; the root's ask allowed, the child's rejected",
+    "usage": "two turns whose replies report tokens and cost, the last with no usage reported (`unknown`)",
+    "guard": "a text reply then thirty identical `read` calls: the second turn is stopped by the loop guard",
+    "bash_ask": "--confirm, a cassette `bash` call whose ask has no subject, answered allow_once",
+    "self_started": "a background child wakes the root on its own; the program prompts during that run (queuePlace 1)",
 }
 
 if __name__ == "__main__":
     scenarios = {"plain_turn": plain, "two_turns": two_turns, "resumed": resumed,
                  "permission_denied": permission("reject_once"), "permission_allowed": permission("allow_once"),
-                 "ask_user": asked}
+                 "ask_user": asked, "child": child, "usage": usage, "guard": guard, "bash_ask": bash_ask,
+                 "self_started": self_started}
     for name in sys.argv[1:] or scenarios:
         record(name, scenarios[name])
         print("recorded", name)

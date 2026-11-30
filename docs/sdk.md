@@ -3,7 +3,8 @@
 `yi-sdk` (import `yi_sdk`) is a Python package for driving Yi from a program. It is standard
 library only, Python 3.11 or newer, and lives in `python/yi_sdk/`. Each session it opens is a
 private `yi acp` child process on stdio (ACP v2, newline-delimited JSON-RPC), so the binary it
-finds — `bin=`, then `YI_BIN`, then `yi` on `PATH` — is the whole server. This is version 0.1,
+finds — `bin=`, then `YI_BIN`, then `yi` on `PATH`, made absolute against the program's own
+working directory and never the session's — is the whole server. This is version 0.1,
 stage B of the design in apex/yi#2450: one root session at a time, its turns, its events and
 the answer each turn ends with.
 
@@ -26,15 +27,22 @@ program against the built binary on the stand-in model.
 | `Session.prompt(text)` | `Answer` | one turn on this session |
 | `Session.start(text)` | `Turn` | one turn, handed back while it runs |
 | `Session.steer(text)`, `Session.cancel()` | | steer the running turn, or cancel it |
-| `Session.id`, `Session.close()` | | the session id; reap the child (the `with` block does this) |
+| `Session.id`, `Session.version`, `Session.close()` | | the session id; the version the binary reported; reap the child (the `with` block does this) |
 | `Turn` iteration, `Turn.text` | events, text deltas | the turn's typed events, or only its text |
 | `Turn.steer(text)`, `Turn.cancel()`, `Turn.result()` | `Answer` | `result()` waits for the turn to end |
 | `yi.Yi(home=None, bin=None)` | client | a hermetic home or a specific binary; the module functions use a default one |
 | `yi.testing.faux(replies=[...])` | model | Yi's stand-in provider answering from a script: no key, no spend |
 | `yi_sdk.aio` | | the same verbs with `await` |
 
-A turn has ended at the idle state update that follows its own running update: `session/prompt`
-is answered when the prompt is queued, not when the turn ends.
+`session/prompt` is answered when the prompt is queued, not when the turn ends, and a session can
+run on its own (a background child's mail or a heartbeat wakes it). So a turn's events begin at
+the `user_message` update carrying the message id its prompt's reply names, and it ends at the
+next idle: a run ahead of the prompt, or one the session started itself, is never taken for it.
+
+The child process leads its own process group: closing a session, leaving a turn early (a `break`,
+an exception) or dropping the last handle reaps it, and a Ctrl-C reaches the program, which kills
+the child and re-raises. When a session cannot open, the error carries the last lines the child
+wrote to stderr.
 
 ### An answer
 
@@ -44,16 +52,26 @@ print(yi.ask("What does this repository do?"))
 
 `Answer` is a frozen record: `text`, `value` (from `schema=`), `final`, `usage`, `cost`,
 `session`, `denied`, `asked`. `str(answer)` is the text. `bool(answer)` is true only when `final`
-is `stop`. `final` is one of `stop`, `no_answer` (no text), `cancelled` (ended by `cancel()`),
-`error` (the turn stopped on an error, or its reply broke `schema=`), `denied` (an ask was
-refused), `asked` (the model asked a question nobody answered). Every ending makes one Answer and
+is `stop`. `final` follows the run's own end: `stop`, `error` (the run failed, or its reply broke
+`schema=`), `length`, `guard` (Yi's loop guard stopped it), `drained`, `cancelled` (ended by
+`cancel()`); then the SDK's own `denied` (an ask was refused), `asked` (the model asked a question
+nobody answered) and `no_answer` (it stopped with no text). Every ending makes one Answer and
 nothing is raised after it.
 
 `yi.Failed` is the one exception for a caller who wants one: `answer.require()` returns the
 answer when `final` is `stop` and raises `Failed` otherwise, with the answer on `.answer` and how
 it ended in the message. Opening a session raises it too, when `session/new` or
-`session/resume` is refused (an unknown id) or no stored session exists here for `last=True`. `usage` and `cost` are summed by
-the SDK over the turn's replies, and `cost` adds each child's last reported cost.
+`session/resume` is refused (an unknown id), when no stored session exists for `last=True`, or when
+the binary speaks an ACP protocol other than 2; and `Turn.steer`/`Turn.cancel` (and the session's)
+raise it, sending nothing, once that turn has ended. An exception raised by your own `approve` or
+`on_ask` is not wrapped: the ask it was answering is refused and recorded, the child is reaped, and
+the exception propagates.
+
+`usage` and `cost` are summed by the SDK over the turn's replies, children included: a child reports
+its running total, so each is charged what grew since its last report in the session, its cost into
+`cost` and its token count into `usage.total_tokens` (a child reports no input/output split). When
+any reply reported no usage at all (`usage.unknown`, as a subscription login does), `cost` is
+`None`, never a made-up 0. `last=True` picks the stored session with the newest `createdAt`.
 
 ### Watch it work (`examples/stream.py`)
 
@@ -105,10 +123,21 @@ for refused in a.denied:
 ```
 
 `approve=` is `"auto"` (the default: Yi's auto policy), `"ask"`, `"yolo"`, or a function of one
-`ToolCall` (`tool`, `args`, `id`, `title`, `description`, `rules`, `child`) returning `yi.ALLOW`,
-`yi.ALWAYS`, `yi.DENY` or a bool. A function puts the session in Yi's `ask` mode so it sees
-every call Yi would ask about. It fails closed: with no function, every permission request is
-refused and listed in `answer.denied`, and the SDK never accepts one on its own.
+`ToolCall` (`tool`, `args`, `id`, `title`, `description`, `rules`, `child`, `patch`) returning
+`yi.ALLOW`, `yi.ALWAYS`, `yi.DENY` or a bool; anything else, `None` included, refuses. A function
+puts the session in Yi's `ask` mode so it sees every call Yi would ask about. It fails closed: with
+no function, every permission request is refused and listed in `answer.denied`, and the SDK never
+accepts one on its own.
+
+A `ToolCall` is built only from what the request names: an edit's subject (its call id and
+`patch`), or, for an ask with no subject, the root's own `PermissionRequested` event with the same
+title, whose call id names a call this turn started. An ask the SDK cannot tie to such a call is
+refused without calling the function, and so is every ask from a child (`call.child` is its name):
+`session/request_permission` carries no tool or arguments for a child's call.
+
+A steer that loses the race with its turn's end is refused with `Failed` only if the SDK has
+already read that end; one sent in the last moment before it lands in the next prompt, as Yi queues
+input for an idle session.
 
 ### A typed answer (`examples/typed.py`)
 
@@ -127,18 +156,26 @@ for r in yi.ask("List the three riskiest functions.", schema=list[Risk]).value:
 is derived with the standard library and passed as `yi acp --schema`, which puts the instruction
 in the session's system text. Over ACP nothing checks the reply (only `yi ask` does), so the SDK
 finds the JSON in the reply and checks it with the subset Yi's own validator implements (`type`,
-`properties`, `required`, `items`, `enum`); a reply that fails ends `error` with `value` None.
+`properties`, `required`, `items`, `enum`); a reply that fails ends `error` with `value` None. An
+`Optional` field becomes `anyOf` with `null`, which the SDK checks; other keywords (`minimum`,
+`pattern`, …) in a schema dict are ignored, as Yi ignores them.
 
 ### A person in the loop (`examples/person.py`)
 
 ```python
-a = yi.ask("Upgrade the database driver.", on_ask=lambda ask: ask.options[0])
+a = yi.ask("Upgrade the database driver.", on_ask=lambda ask: ask.options[0].label)
 ```
 
 A root's `ask_user` ends its turn, and the next prompt is the answer. `on_ask=` is handed one
-`Ask` (`question`, `options`, `default`, `id`) and its return value is sent as that prompt, so
-the same `Turn` goes on to the model's reply. Without `on_ask`, or when it returns None, the turn
-ends `asked` with the question in `answer.asked`, and `session.prompt(reply)` answers it later.
+`Ask` (`question`, `options`, `default`, `id`; each option an `AskOption` with `label`,
+`description`, `preview`) and its return value is sent as that prompt, so the same `Turn` goes on
+to the model's reply. Without `on_ask`, or when it returns None, the turn ends `asked` with the
+question in `answer.asked`, and `session.prompt(reply)` answers it later. `on_ask` is never called
+while a session closes.
+
+A child's question does not reach `on_ask`: it goes to its parent's kernel, and the one door a
+client has, `_yi/child_answer`, needs a question id that no frame the SDK reads carries (the child
+update shows only a `needs_you` flag with a note).
 
 ### Test your own program (`examples/faux_test.py`)
 
@@ -182,6 +219,8 @@ A word or verb whose door the wire lacks raises `yi.NotYet` naming the door; not
 | Children, mail, plans, trees, watchers, memory on a session | `role=`, `partition=` | C (the host verbs opened to a client) |
 | Your Python functions as tools | `tools=` | D (`_meta.yi.tools` and `_yi/tool_call`) |
 | Attaching to `yi serve`, live session totals, `yi.stats` | | E |
+| `Answer.leftovers` (children and services still running) | | no turn-end record lists them (R3) |
+| A session by name (`yi.session("release-notes")`) | a name for `id` | `session/resume` takes an id, and `session/list` has titles, not names |
 | Per-session rules, scope and the wall | `allow=`, `scope=`, `deny_write=`, `deny_read=`, `deny_url=` | R2 on `session/new` |
 | Check loops, deadlines, token limits, isolation, names | `check=`, `deadline_s=`, `tokens=`, `isolation=`, `name=` | `yi ask` only today |
 | The bot kit (`yi_sdk.kit`) | | F |

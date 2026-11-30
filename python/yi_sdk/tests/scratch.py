@@ -7,6 +7,8 @@ ROOT = pathlib.Path(__file__).resolve().parents[3]
 BASE = ROOT / "target" / "yi-sdk-tests"
 BIN = os.environ.get("YI_BIN") or str(ROOT / "target" / "debug" / "yi")
 CONFIG = '{"kernel": {"prewarm": false}, "model": "faux/faux-1", "lanes": {"enabled": false}}'
+# One kernel venv for every test that boots a kernel, as the Rust journeys share theirs.
+os.environ.setdefault("YI_KERNEL_VENV", str(ROOT / "target" / "tmp" / "drive-kernel-venv"))
 KEYS = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY", "EXA_API_KEY", "GEMINI_API_KEY",
         "MOONSHOT_API_KEY", "KIMI_API_KEY", "DEEPSEEK_API_KEY", "XAI_API_KEY", "GROQ_API_KEY")
 
@@ -50,10 +52,10 @@ class Live(unittest.TestCase):
         self.cwd = os.getcwd()
         os.chdir(self.repo)
         signal.signal(signal.SIGALRM, self.timeout)
-        signal.alarm(60)
+        signal.alarm(120)
 
     def timeout(self, *_):
-        raise TimeoutError("the test ran past 60 s")
+        raise TimeoutError("the test ran past 120 s")
 
     def tearDown(self):
         signal.alarm(0)

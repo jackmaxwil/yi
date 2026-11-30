@@ -1,10 +1,11 @@
 """The design's use cases against the real binary on the stand-in model, and every example file run
 as a program. Not picked up by `unittest discover` (no `test` prefix): it needs a built `yi`, so
 crates/cli/tests/python_sdk.rs runs it with YI_BIN pointing at the binary cargo built."""
-import asyncio, dataclasses, os, pathlib, subprocess, sys, unittest
+import asyncio, dataclasses, gc, json, os, pathlib, subprocess, sys, unittest
 
 import yi_sdk as yi
-from scratch import BIN, Live, children
+from record import reply
+from scratch import BIN, Live, children, cmdline
 
 EXAMPLES = pathlib.Path(__file__).resolve().parents[1] / "examples"
 WRITE = {"tool": "write", "args": {"path": "note.txt", "content": "tidy\n"}}
@@ -84,11 +85,11 @@ class UseCases(Live):
         question = {"question": "Which driver?", "options": [{"label": "postgres"}, {"label": "sqlite"}]}
         with yi.testing.faux(replies=[{"tool": "ask_user", "args": question}, "Using postgres."]) as model:
             a = self.yi.ask("Upgrade the database driver.", model=model, here=True,
-                            on_ask=lambda ask: ask.options[0])
+                            on_ask=lambda ask: ask.options[0].label)
         self.assertEqual((a.final, a.text), ("stop", "Using postgres."))
         with yi.testing.faux(replies=[{"tool": "ask_user", "args": question}]) as model:
             b = self.yi.ask("Upgrade the database driver.", model=model, here=True)
-        self.assertEqual((b.final, b.asked[0].options), ("asked", ("postgres", "sqlite")))
+        self.assertEqual((b.final, [o.label for o in b.asked[0].options]), ("asked", ["postgres", "sqlite"]))
 
     def test_18_faux_answers_from_its_script_with_no_spend(self):
         with yi.testing.faux(replies=["LGTM"]) as model:
@@ -137,6 +138,84 @@ class UseCases(Live):
                         turn.cancel()
                 a = turn.result()
         self.assertEqual((a.final, bool(a)), ("cancelled", False))
+
+
+class Cassette:
+    """A recorded-shape cassette (paced entries or bare replies) passed as `model=`."""
+
+    def __init__(self, where, lines):
+        self.path = where / "cassette.jsonl"
+        self.path.write_text("".join(json.dumps(line) + "\n" for line in lines))
+
+    def flags(self):
+        return ["--model", "faux/faux-1", "--faux", str(self.path)]
+
+
+def kid(role="worker"):
+    return f"h = await rlm.run('Tidy the note.', name='kid', role='{role}')\nr = await h.result()\nprint(r['text'])"
+
+
+class Review(Live):
+    def test_the_default_launches_auto_and_refuses_what_auto_asks_about(self):
+        with yi.testing.faux(replies=[{"tool": "bash", "args": {"command": "rm -rf ../outside"}}, "done"]) as model:
+            with self.yi.session(model=model, here=True) as s:
+                launched = cmdline(str(s._pipe.proc.pid))
+                a = s.prompt("Clean up.")
+        self.assertIn("--auto", launched)
+        self.assertEqual((a.final, [d.call.args for d in a.denied]), ("denied", [{"command": "rm -rf ../outside"}]))
+
+    def test_a_callback_returning_none_refuses_and_always_is_asked_once(self):
+        with yi.testing.faux(replies=[WRITE, "could not"]) as model:
+            a = self.yi.ask("Tidy.", model=model, here=True, approve=lambda call: None)
+        self.assertEqual((a.final, (self.repo / "note.txt").exists()), ("denied", False))
+        asked = []
+        with yi.testing.faux(replies=[WRITE, {**WRITE, "id": "again"}, "wrote twice"]) as model:
+            b = self.yi.ask("Tidy twice.", model=model, here=True, approve=lambda call: asked.append(call) or yi.ALWAYS)
+        self.assertEqual((b.final, len(asked)), ("stop", 1))
+
+    def test_a_raising_callback_is_re_raised_after_the_child_is_reaped(self):
+        with yi.testing.faux(replies=[WRITE, "could not"]) as model:
+            with self.assertRaises(ZeroDivisionError):
+                self.yi.ask("Tidy.", model=model, here=True, approve=lambda call: 1 / 0)
+        self.assertEqual((children(), (self.repo / "note.txt").exists()), ([], False))
+
+    def test_breaking_out_of_a_turn_early_leaves_no_child_in_either_twin(self):
+        slow = [{"tool": "bash", "args": {"command": "sleep 15"}}, "done"]
+        with yi.testing.faux(replies=slow) as model:
+            turn = self.yi.run("Wait.", model=model, here=True, approve="yolo")
+            for event in turn:
+                break
+            self.assertEqual(children(), [], "the blocking twin kept the child after a break")
+
+        async def main():
+            with yi.testing.faux(replies=slow) as model:
+                turn = await yi.aio.Yi(home=self.home, bin=BIN).run("Wait.", model=model, here=True, approve="yolo")
+                async for event in turn:
+                    break
+                gc.collect()
+                for _ in range(100):
+                    if not children():
+                        break
+                    await asyncio.sleep(0.1)
+                return turn, children()
+        self.assertEqual(asyncio.run(main())[1], [], "the async twin kept the child after a break")
+
+    def test_a_childs_ask_never_reaches_the_callback(self):
+        seen, cell = [], []
+        script = [reply(tool="ipython", args={"code": kid()}, call="root1"),
+                  reply(tool="write", args={"path": "kid.txt", "content": "k\n"}, call="k1"),
+                  reply("kid done"), reply("root done")]
+        turn = self.yi.run("Delegate the tidy.", model=Cassette(self.where, script), here=True,
+                           approve=lambda call: seen.append(call) or yi.ALLOW)
+        for event in turn:
+            if isinstance(event, yi.ToolEnd) and event.name == "ipython":
+                cell.append(str(event.result))
+        a = turn.result()
+        if "no room for another session" in cell[0]:
+            self.skipTest(f"host admission refused the child, so no child asked: {cell[0][:200]}")
+        self.assertEqual([c.tool for c in seen], ["ipython"])
+        self.assertEqual([(d.call.child, d.call.id) for d in a.denied], [("kid", "k1")])
+        self.assertFalse((self.repo / "kid.txt").exists())
 
 
 class Examples(Live):

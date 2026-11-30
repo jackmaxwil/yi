@@ -1,5 +1,5 @@
 """The Answer's truthiness and require(), schema-from-class, and the generated wire classes."""
-import dataclasses, json, pathlib, sys, typing, unittest
+import dataclasses, json, os, pathlib, sys, typing, unittest
 
 import yi_sdk
 from yi_sdk import _schema
@@ -57,11 +57,11 @@ class SchemaFromClass(unittest.TestCase):
         self.assertEqual(_schema.schema_of({"type": "integer"}), {"type": "integer"})
 
     def test_the_schema_is_one_yis_validator_accepts(self):
-        allowed = {"type", "properties", "required", "items", "enum"}
+        allowed = {"type", "properties", "required", "items", "enum", "anyOf"}
 
         def keys(schema):
             yield from schema
-            for sub in schema.get("properties", {}).values():
+            for sub in [*schema.get("properties", {}).values(), *schema.get("anyOf", ())]:
                 yield from keys(sub)
             if "items" in schema:
                 yield from keys(schema["items"])
@@ -76,6 +76,73 @@ class SchemaFromClass(unittest.TestCase):
 
     def test_a_bool_is_not_an_integer(self):
         self.assertIsNotNone(_schema.check({"type": "integer"}, True))
+
+
+    def test_an_optional_field_is_nullable_and_a_null_reply_validates(self):
+        @dataclasses.dataclass
+        class Maybe:
+            x: int | None = None
+        self.assertEqual(_schema.schema_of(Maybe)["properties"]["x"], {"anyOf": [{"type": "integer"}, {"type": "null"}]})
+        self.assertEqual(_schema.value_of(Maybe, '{"x": null}'), (Maybe(None), None))
+        self.assertEqual(_schema.value_of(Maybe, '{"x": 4}'), (Maybe(4), None))
+        self.assertIsNotNone(_schema.value_of(Maybe, '{"x": "four"}')[1])
+
+    def test_an_enum_matches_by_type_and_any_fence_language_is_read(self):
+        self.assertIsNotNone(_schema.check({"enum": [1]}, True))
+        self.assertIsNone(_schema.check({"enum": ["a", 1]}, 1))
+        self.assertEqual(_schema.extract('Here.\n```JSON\n{"a": 1}\n```'), {"a": 1})
+
+
+class Callbacks(unittest.TestCase):
+    def test_only_an_allow_allows_and_always_is_the_rule(self):
+        table = [(yi_sdk.ALLOW, "allow_once"), (True, "allow_once"), (yi_sdk.ALWAYS, "allow_always"),
+                 (yi_sdk.DENY, "reject_once"), (False, "reject_once"), (None, "reject_once"),
+                 ("allow_once", "reject_once"), (1, "reject_once")]
+        for choice, option in table:
+            self.assertEqual(yi_sdk._core.verdict(choice), option, choice)
+
+    def test_the_default_launches_in_yis_auto_mode_never_yolo(self):
+        args = yi_sdk._core.argv("/bin/yi", {})
+        self.assertIn("--auto", args)
+        self.assertNotIn("--yolo", args)
+        self.assertIn("--confirm", yi_sdk._core.argv("/bin/yi", {"approve": lambda call: True}))
+
+
+class Binary(unittest.TestCase):
+    def test_a_relative_binary_is_made_absolute_against_the_programs_directory(self):
+        found = yi_sdk.Yi(bin="bin/yi").binary()
+        self.assertEqual(found, str(pathlib.Path.cwd() / "bin" / "yi"))
+
+    def test_a_relative_path_search_result_is_refused(self):
+        saved, os_env = yi_sdk.shutil.which, dict(os.environ)
+        os.environ.pop("YI_BIN", None)
+        yi_sdk.shutil.which = lambda name: "./yi"
+        try:
+            with self.assertRaises(FileNotFoundError):
+                yi_sdk.Yi().binary()
+        finally:
+            yi_sdk.shutil.which = saved
+            os.environ.clear()
+            os.environ.update(os_env)
+
+
+class TwinSurface(unittest.TestCase):
+    def test_the_async_twin_reads_a_line_longer_than_any_stream_limit(self):
+        import asyncio
+
+        async def main():
+            stdout = asyncio.StreamReader(limit=1024)
+            stdout.feed_data(json.dumps({"big": "x" * 200_000}).encode() + b"\n")
+            stdout.feed_eof()
+            pipe = yi_sdk.aio.Pipe.__new__(yi_sdk.aio.Pipe)
+            pipe.proc = type("Proc", (), {"stdout": stdout})()
+            return await pipe.do(("read",))
+        self.assertEqual(len(asyncio.run(main())["big"]), 200_000)
+
+    def test_the_async_twin_exports_every_public_name(self):
+        self.assertLessEqual(set(yi_sdk.__all__), set(yi_sdk.aio.__all__))
+        for name in yi_sdk.aio.__all__:
+            self.assertTrue(hasattr(yi_sdk.aio, name), name)
 
 
 class GeneratedWire(unittest.TestCase):

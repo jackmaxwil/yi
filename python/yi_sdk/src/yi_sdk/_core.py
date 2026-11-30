@@ -1,8 +1,8 @@
 """The protocol core both twins share: ACP v2 frames in, typed events and one Answer out, no I/O.
 
 Every method that talks to `yi acp` is a generator yielding effects, ("send", line), ("read",),
-("call", fn, arg); the blocking twin and `aio` each run them with their own pipes, so the logic
-exists once."""
+("call", fn, arg) answered (True, result) or (False, the exception); the blocking twin and `aio`
+each run them with their own pipes, so the logic exists once."""
 import dataclasses, json, os, re
 
 from . import _schema, _wire
@@ -28,6 +28,13 @@ NOT_YET = {
 QUEUE = ("queue(): input held for after the running turn waits on a turn-end record that names its prompt "
          "(R3, apex/yi#2444); without it a queued prompt's answer cannot be told from the running turn's")
 WORDS = {"schema", "model", "thinking", "cwd", "here", "system", "approve", "on_ask"}
+SESSION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+BY_NAME = ("a session by name: `session/resume` takes an id, and `session/list` carries a title, "
+           "not a name a lookup can trust")
+# `AgentEnd.reason` (a RunEnd) is the run's own end; the idle update's stopReason is only the last reply's.
+RUN_ENDS = {"error": "error", "length": "length", "guard": "guard", "drained": "drained", "aborted": "cancelled"}
+CHILD_ASK = ("a child's ask: `session/request_permission` names no tool or arguments for it, so it was "
+             "refused without asking approve")
 
 
 class NotYet(Exception):
@@ -35,7 +42,8 @@ class NotYet(Exception):
 
 
 class Failed(Exception):
-    """Raised by [Answer.require] for a turn that did not stop cleanly, and when a session cannot open."""
+    """Raised by [Answer.require] for a turn that did not stop cleanly, by a verb on a turn that has
+    ended, and when a session cannot open."""
 
     def __init__(self, message, answer=None):
         super().__init__(message)
@@ -51,12 +59,23 @@ class ToolCall:
     description: str
     rules: tuple = ()
     child: str | None = None
+    patch: str | None = None
 
 
 @dataclasses.dataclass(frozen=True)
 class Denied:
     call: ToolCall
     reason: str
+
+
+@dataclasses.dataclass(frozen=True)
+class AskOption:
+    label: str
+    description: str | None = None
+    preview: str | None = None
+
+    def __str__(self):
+        return self.label
 
 
 @dataclasses.dataclass(frozen=True)
@@ -102,7 +121,7 @@ class Answer:
     value: object
     final: str
     usage: object
-    cost: float
+    cost: float | None
     session: str
     denied: tuple = ()
     asked: tuple = ()
@@ -165,24 +184,67 @@ def _text(message):
     return "".join(c.text or "" for c in message.content or () if isinstance(c, _wire.Content.Text))
 
 
-class TurnState:
-    """One prompt's run. It has ended only at the idle update after its own running one: a prompt
-    is answered when queued, and an idle left from the turn before can arrive first."""
+def _option(raw):
+    if isinstance(raw, dict):
+        return AskOption(str(raw.get("label", "")), raw.get("description"), raw.get("preview"))
+    return AskOption(str(raw))
 
-    def __init__(self, options, session):
-        self.options, self.session = options, session
-        self.items, self.ran, self.done, self.stop, self.error = [], False, False, None, None
-        self.calls, self.open_calls, self.denied, self.asked = {}, [], [], []
-        self.text, self.prompt_id, self.answer, self.run_end = "", None, None, None
-        self.usage, self.cost, self.child_cost = [0, 0, 0, 0, 0], 0.0, {}
+
+def _held_idle(update):
+    return update.get("sessionUpdate") == "state_update" and update.get("state") == "idle"
+
+
+class TurnState:
+    """One prompt's run. Its events begin at the `user_message` update carrying the message id
+    the prompt's reply names, so a run the session started on its own, or one ahead of a queued
+    prompt, is never taken for it; it ends at the next idle."""
+
+    def __init__(self, options, session, children=None):
+        self.options, self.session, self.children = options, session, {} if children is None else children
+        self.items, self.held, self.mine, self.done, self.stop, self.error = [], [], False, False, None, None
+        self.calls, self.requested, self.denied, self.asked = {}, [], [], []
+        self.text, self.prompt_id, self.msg_id, self.answer, self.run_end = "", None, None, None, None
+        self.replied_to = False
+        self.usage, self.cost, self.unknown, self.gaps = [0, 0, 0, 0, 0], 0.0, False, 0
+        self.child_cost, self.child_tokens = 0.0, 0
+
+    def replied(self, result):
+        """The prompt's reply: its message id marks where this turn's events begin."""
+        self.msg_id, self.replied_to = result.get("messageId"), True
+        if self.msg_id is None and result.get("queuePlace"):
+            self.done, self.stop, self.error = True, "_yi/error", "queued behind another run, with no message id"
+            return
+        self.claim()
 
     def feed(self, update):
+        if self.mine:
+            self.take(update)
+        else:
+            self.held.append(update)
+            self.claim()
+
+    def claim(self):
+        if not self.replied_to or self.done:
+            return
+        mark = [at for at, u in enumerate(self.held)
+                if u.get("sessionUpdate") == "user_message" and u.get("messageId") == self.msg_id]
+        if self.msg_id is None:
+            mark = [0]
+        if mark:
+            held, self.held, self.mine = self.held[mark[0]:], [], True
+            for update in held:
+                self.take(update)
+            return
+        idles = [at for at, u in enumerate(self.held) if _held_idle(u)]
+        if idles:
+            del self.held[:idles[-1] + 1]
+
+    def take(self, update):
         kind = update.get("sessionUpdate")
-        if kind == "state_update":
-            state = update.get("state")
-            self.ran = self.ran or state == "running"
-            if state == "idle" and self.ran:
-                self.done, self.stop = True, update.get("stopReason") or "end_turn"
+        if _held_idle(update):
+            self.done, self.stop = True, update.get("stopReason") or "end_turn"
+        elif kind == "_yi/event_gap":
+            self.gaps += 1
         elif kind == "_yi/event" and not update.get("childId"):
             ev = event(update.get("event"))
             self.track(ev)
@@ -193,40 +255,68 @@ class TurnState:
         match ev:
             case ToolStart(name=n, args=a, id=i):
                 self.calls[i] = (n, a if isinstance(a, dict) else {})
-                self.open_calls.append(i)
             case ToolEnd(name="ask_user", id=i, is_error=False, result=r) if getattr(r, "terminate", None):
                 args = self.calls.get(i, ("", {}))[1]
-                options = tuple(o.get("label") if isinstance(o, dict) else o for o in args.get("options") or ())
+                options = tuple(_option(o) for o in args.get("options") or ())
                 self.asked.append(Ask(args.get("question", ""), options, args.get("default"), i))
-            case ToolEnd(id=i) if i in self.open_calls:
-                self.open_calls.remove(i)
+            case E.PermissionRequested(tool_call_id=i, title=t):
+                self.requested.append((i, t))
             case E.MessageEnd(message=_wire.AgentMessage.Assistant(usage=u, error_message=err) as m):
                 self.text, self.error = _text(m), err or self.error
                 if isinstance(u, _wire.Usage):
+                    self.unknown = self.unknown or u.unknown is True
                     for at, n in enumerate((u.input, u.output, u.cache_read, u.cache_write, u.total_tokens)):
                         self.usage[at] += n if isinstance(n, int) else 0
                     total = getattr(u.cost, "total", 0)
                     self.cost += total if isinstance(total, (int, float)) else 0
             case E.AgentEnd(reason=r):
                 self.run_end = r
-            case ChildUpdate(id=i, cost=c) if isinstance(c, (int, float)):
-                self.child_cost[str(i)] = c
+            case ChildUpdate(id=i, cost=c, update=u):
+                self.charge(str(i), c, getattr(u, "token_count", 0))
+
+    def charge(self, child, cost, tokens):
+        """A child reports its incarnation's running total: charge what grew since its last report
+        in this session, and a smaller total as a new incarnation's whole."""
+        cost = cost if isinstance(cost, (int, float)) else None
+        tokens = tokens if isinstance(tokens, int) else 0
+        was_cost, was_tokens = self.children.get(child, (0, 0))
+        if cost is not None:
+            self.child_cost += cost - was_cost if cost >= was_cost else cost
+        self.child_tokens += tokens - was_tokens if tokens >= was_tokens else tokens
+        self.children[child] = (was_cost if cost is None else cost, tokens)
 
     def call_of(self, params):
-        subject = ((params.get("subject") or {}).get("toolCall") or {}).get("toolCallId")
-        cid = subject or (self.open_calls[-1] if self.open_calls else "")
-        tool, args = self.calls.get(cid, ("", {}))
+        """(the asked call, why it cannot be judged or None). Only what the request itself names
+        counts: an edit's subject, or this root's `PermissionRequested` event with the same title."""
+        subject = (params.get("subject") or {}).get("toolCall") or {}
+        diff = next((c for c in subject.get("content") or () if c.get("type") == "diff"), {})
+        patch = (diff.get("patch") or {}).get("text")
+        title = params.get("title", "")
         rules = tuple(o.get("name", "") for o in params.get("options") or () if o.get("kind") == "allow_always")
-        asker = (((params.get("_meta") or {}).get("yi") or {}).get("asker") or {}).get("childId")
-        return ToolCall(tool, args, cid, params.get("title", ""), params.get("description", ""), rules, asker)
+        child = (((params.get("_meta") or {}).get("yi") or {}).get("asker") or {}).get("childId")
+        sid = subject.get("toolCallId")
+        named = [i for i, t in self.requested if t == title and (sid is None or i == sid)]
+        self.requested = [(i, t) for i, t in self.requested if i not in named[:1]]
+        cid = sid or (named[0] if len(named) == 1 else "")
+        call = ToolCall("", {}, cid, title, params.get("description", ""), rules, child, patch)
+        if child is not None:
+            return call, CHILD_ASK
+        if cid not in self.calls or (sid is None and len(named) != 1):
+            return call, "the ask names no call this session started, so it was refused without asking approve"
+        tool, args = self.calls[cid]
+        return dataclasses.replace(call, tool=tool, args=args), None
 
     def end(self, final=None):
-        stop = self.stop or "end_turn"
-        value, why = None, None
-        if final is None and (stop == "cancelled" or self.run_end == "aborted"):
-            final = "cancelled"
-        if final is None and (stop != "end_turn" or self.error):
-            final = "error"
+        stop, value = self.stop or "end_turn", None
+        if final is None:
+            if self.run_end in RUN_ENDS:
+                final = RUN_ENDS[self.run_end]
+            elif self.run_end not in (None, "stop") or stop not in ("end_turn", "cancelled", "max_tokens"):
+                final = "error"
+            elif stop != "end_turn":
+                final = {"cancelled": "cancelled", "max_tokens": "length"}[stop]
+            elif self.error:
+                final = "error"
         if final is None and self.asked:
             final = "asked"
         if final is None and self.denied:
@@ -237,18 +327,18 @@ class TurnState:
         if final is None:
             final = "stop" if self.text.strip() else "no_answer"
         i, o, r, w, t = self.usage
-        usage = _wire.Usage(input=i, output=o, cache_read=r, cache_write=w, total_tokens=t,
-                            cost=_wire.Cost(total=self.cost))
-        self.answer = Answer(self.text, value, final, usage, float(self.cost + sum(self.child_cost.values())),
-                             self.session, tuple(self.denied), tuple(self.asked))
+        cost = None if self.unknown else float(self.cost + self.child_cost)
+        usage = _wire.Usage(input=i, output=o, cache_read=r, cache_write=w, total_tokens=t + self.child_tokens,
+                            cost=_wire.Cost(total=cost), unknown=self.unknown or None)
+        self.answer = Answer(self.text, value, final, usage, cost, self.session, tuple(self.denied), tuple(self.asked))
         return self.answer
 
 
 def verdict(choice):
     """The ACP option id for what a callback returned; anything but an allow is a refusal."""
-    if choice is True or choice == ALLOW:
+    if choice is True or (isinstance(choice, str) and choice == ALLOW):
         return "allow_once"
-    if choice == ALWAYS:
+    if isinstance(choice, str) and choice == ALWAYS:
         return "allow_always"
     return "reject_once"
 
@@ -284,14 +374,16 @@ class Core:
     """One `yi acp` child holding one root session."""
 
     def __init__(self, options):
-        self.options, self.sid, self.turn, self.dead = options, None, None, False
-        self.replies, self.serial = {}, 0
+        self.options, self.sid, self.turn, self.dead, self.closing = options, None, None, False, False
+        self.replies, self.forget, self.serial, self.children, self.info = {}, set(), 0, {}, {}
         self.cwd = os.path.abspath(os.fspath(options.get("cwd") or os.getcwd()))
 
-    def send(self, method, params, notify=False):
+    def send(self, method, params, forget=False):
         self.serial += 1
-        rid = None if notify else f"sdk{self.serial}"
-        frame = {"jsonrpc": "2.0", "method": method, "params": params, **({} if notify else {"id": rid})}
+        rid = f"sdk{self.serial}"
+        if forget:
+            self.forget.add(rid)
+        frame = {"jsonrpc": "2.0", "method": method, "params": params, "id": rid}
         self.dead = self.dead or not (yield ("send", json.dumps(frame)))
         return rid
 
@@ -313,45 +405,70 @@ class Core:
         if frame is None:
             self.dead = True
             return
-        method, rid = frame.get("method"), frame.get("id")
+        if not isinstance(frame, dict):
+            return
+        method, rid, turn = frame.get("method"), frame.get("id"), self.turn
         if method is None and rid is not None:
-            self.replies[rid] = frame
-            turn = self.turn
-            if turn and rid == turn.prompt_id and "error" in frame:
-                turn.done, turn.stop = True, "_yi/error"
+            if rid in self.forget:
+                self.forget.discard(rid)
+            elif turn and rid == turn.prompt_id:
+                if "error" in frame:
+                    turn.done, turn.stop = True, "_yi/error"
+                else:
+                    turn.replied(frame.get("result") or {})
+            else:
+                self.replies[rid] = frame
         elif method == "session/request_permission" and rid is not None:
             yield from self.permission(rid, frame.get("params") or {})
         elif rid is not None:
             yield ("send", json.dumps({"jsonrpc": "2.0", "id": rid,
                                        "error": {"code": -32601, "message": f"{method}: not served by yi-sdk"}}))
-        elif method == "session/update" and self.turn:
+        elif method == "session/update" and turn:
             params = frame.get("params") or {}
             if params.get("sessionId") == self.sid:
-                self.turn.feed(params.get("update") or {})
+                turn.feed(params.get("update") or {})
 
     def permission(self, rid, params):
-        """Fail closed: with no callable, every ask is refused and recorded."""
-        turn = self.turn or TurnState(self.options, self.sid)
-        call = turn.call_of(params)
-        approve = self.options.get("approve", "auto")
-        if callable(approve):
-            choice = yield ("call", approve, call)
-            option = verdict(choice)
-            reason = "the approve callback refused it"
+        """Fail closed: with no callable, every ask is refused and recorded, and so is an ask the
+        request does not tie to a call this session started. A callback that raises refuses too."""
+        turn = self.turn or TurnState(self.options, self.sid, self.children)
+        subject = (params.get("subject") or {}).get("toolCall")
+        is_child = (((params.get("_meta") or {}).get("yi") or {}).get("asker") or {}).get("childId")
+        # Invariant: Yi emits PermissionRequested before it sends the ask, so the event is on its way.
+        while not (subject or is_child or not turn.mine or self.dead or turn.done or turn.answer is not None
+                   or any(t == params.get("title") for _, t in turn.requested)):
+            yield from self.pump()
+        call, why = turn.call_of(params)
+        approve, raised = self.options.get("approve", "auto"), None
+        if why is not None:
+            option, reason = "reject_once", why
+        elif self.closing:
+            option, reason = "reject_once", "the session was closing, so the ask was refused"
+        elif callable(approve):
+            ok, choice = yield ("call", approve, call)
+            raised = None if ok else choice
+            option = "reject_once" if raised else verdict(choice)
+            reason = f"the approve callback raised {type(raised).__name__}" if raised else "the approve callback refused it"
         else:
             option, reason = "reject_once", "no approve callback was given, so the ask was refused"
         if option == "reject_once":
             turn.denied.append(Denied(call, reason))
         yield from self.reply(rid, {"outcome": {"outcome": "selected", "optionId": option}})
+        if raised is not None:
+            raise raised
 
     def open(self, sid=None, last=False):
-        yield from self.call("initialize", {"protocolVersion": 2, "info": {"name": "yi-sdk", "version": "0.1.0"}})
+        if sid is not None and not SESSION_ID.fullmatch(str(sid)):
+            raise NotYet(BY_NAME)
+        init = yield from self.call("initialize", {"protocolVersion": 2, "info": {"name": "yi-sdk", "version": "0.1.0"}})
+        if init.get("protocolVersion") != 2:
+            raise Failed(f"yi acp speaks ACP protocol version {init.get('protocolVersion')!r}; yi-sdk speaks 2")
+        self.info = init.get("info") or {}
         if last:
             listed = (yield from self.call("session/list", {})).get("sessions") or []
-            here = [s for s in listed if s.get("cwd") in (None, self.cwd)]
-            if not here:
+            if not listed:
                 raise Failed(f"no stored session in {self.cwd}")
-            sid = max(here, key=lambda s: ((s.get("_meta") or {}).get("yi") or {}).get("createdAt") or 0)["sessionId"]
+            sid = max(listed, key=lambda s: ((s.get("_meta") or {}).get("yi") or {}).get("createdAt") or 0)["sessionId"]
         if sid:
             yield from self.call("session/resume", {"sessionId": sid, "cwd": self.cwd})
             self.sid = sid
@@ -362,7 +479,7 @@ class Core:
     def start(self, text):
         if self.turn and self.turn.answer is None:
             yield from self.finish(self.turn)
-        turn = self.turn = TurnState(self.options, self.sid)
+        turn = self.turn = TurnState(self.options, self.sid, self.children)
         turn.prompt_id = yield from self.prompt(text)
         return turn
 
@@ -387,15 +504,17 @@ class Core:
 
     def answer_asks(self, turn):
         """A root's `ask_user` ends its turn and the next prompt is the answer, so `on_ask` replies
-        with one more prompt on the same turn."""
+        with one more prompt on the same turn; never while the session is closing."""
         on_ask = self.options.get("on_ask")
-        if not (on_ask and turn.asked and turn.stop == "end_turn") or self.dead:
+        if not (on_ask and turn.asked and turn.stop == "end_turn") or self.dead or self.closing:
             return False
-        reply = yield ("call", on_ask, turn.asked[-1])
+        ok, reply = yield ("call", on_ask, turn.asked[-1])
+        if not ok:
+            raise reply
         if reply is None:
             return False
         turn.asked.clear()
-        turn.ran, turn.done, turn.stop = False, False, None
+        turn.held, turn.mine, turn.done, turn.stop, turn.msg_id, turn.replied_to = [], False, False, None, None, False
         turn.prompt_id = yield from self.prompt(str(reply))
         return True
 
@@ -404,13 +523,22 @@ class Core:
             pass
         return turn.answer
 
-    def steer(self, text):
-        yield from self.send("_yi/steer", {"sessionId": self.sid, "text": text})
+    def live(self, verb, turn):
+        turn = turn or self.turn
+        if turn is None or turn.answer is not None:
+            raise Failed(f"{verb}(): the turn has ended, so nothing was sent")
+        return turn
 
-    def cancel(self):
-        yield from self.send("session/cancel", {"sessionId": self.sid})
+    def steer(self, text, turn=None):
+        self.live("steer", turn)
+        yield from self.send("_yi/steer", {"sessionId": self.sid, "text": text}, forget=True)
+
+    def cancel(self, turn=None):
+        self.live("cancel", turn)
+        yield from self.send("session/cancel", {"sessionId": self.sid}, forget=True)
 
     def close(self):
+        self.closing = True
         if self.turn and self.turn.answer is None and not self.dead:
             yield from self.cancel()
             yield from self.finish(self.turn)
