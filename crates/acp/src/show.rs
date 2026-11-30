@@ -48,10 +48,11 @@ pub fn bridge_shower(
 }
 
 impl AcpState {
-    /// Notes that the client opening `session_id` said, in `_meta.yi.shows`, that it can show
-    /// things. Read when the session is built: its tool set is frozen from then on.
+    /// Notes what the client opening `session_id` asked: in `_meta.yi.shows`, that it can show
+    /// things, read when the session is built, its tool set frozen from then on; and its turns.
     pub(crate) fn note_shows(&mut self, session_id: &str, params: &Value) {
         let asked: AcpSessionParams = crate::method::parse(params);
+        self.opened.note(session_id, &asked.meta.yi);
         if asked.meta.yi.shows {
             self.shows.insert(session_id.to_owned());
         }

@@ -58,6 +58,7 @@ pub struct UserConfig {
     /// `rlm.maxDepth`, how deep a family may nest (default 1, ceiling 3) (D165).
     pub rlm: Option<RlmConfig>,
     pub spend: Option<SpendConfig>,
+    pub check: Option<CheckConfig>,
     pub compaction: Option<CompactionConfig>,
     pub node: Option<NodeConfig>,
     pub skills: Option<SkillsConfig>,
@@ -602,6 +603,15 @@ pub struct SpendConfig {
     pub alert_tokens: Option<u64>,
     pub alert_usd: Option<serde_json::Number>,
     pub day_alert_usd: Option<serde_json::Number>,
+}
+
+/// `check.gate`: the project's own check command, what a tree check with no command runs.
+/// `check.gateBudgetS`: seconds that command may run (absent, the 600 a tree check gets).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CheckConfig {
+    pub gate: Option<String>,
+    pub gate_budget_s: Option<u64>,
 }
 
 /// `compaction.at`: compact once a request passes this many tokens, when that comes before the

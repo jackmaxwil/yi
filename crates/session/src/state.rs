@@ -20,8 +20,11 @@ pub(crate) fn validate_limit(limit: Option<usize>) -> Result<(), SessionError> {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct LogMark(usize);
+
+/// Run ends kept for a reader that lags behind the runs: past this many, the oldest goes.
+const RUN_ENDS: usize = 64;
 
 pub struct SessionState {
     sequence: u64,
@@ -37,6 +40,8 @@ pub struct SessionState {
     name: Option<String>,
     labels: HashMap<String, String>,
     goal: Option<yi_types::goal::Goal>,
+    /// Where each run ended in the log, numbered from 1 in this process; never written to disk.
+    run_ends: std::collections::VecDeque<(u64, LogMark)>,
 }
 
 impl Default for SessionState {
@@ -59,6 +64,7 @@ impl SessionState {
             name: None,
             goal: None,
             labels: HashMap::new(),
+            run_ends: std::collections::VecDeque::new(),
         }
     }
 
@@ -428,6 +434,31 @@ impl SessionState {
             .filter_map(billed)
             .for_each(|usage| sum.absorb(usage));
         sum
+    }
+
+    /// What the mutations in `from..to` billed, by the same rule, less the usage rows of `cause`.
+    pub fn usage_between(&self, (from, to): (LogMark, LogMark), cause: &str) -> Usage {
+        let mut sum = Usage::zero();
+        let other = |mutation: &&Mutation| !matches!(mutation, Mutation::Record { record: LaneRecord::Usage { cause: row, .. } } if row == cause);
+        (self.log.get(from.0..to.0).unwrap_or_default().iter())
+            .filter(other)
+            .filter_map(billed)
+            .for_each(|usage| sum.absorb(usage));
+        sum
+    }
+
+    /// Called by the run itself as it ends, after its last message is saved.
+    pub fn end_run(&mut self) {
+        let ordinal = (self.run_ends.back()).map_or(1, |(n, _)| n.saturating_add(1));
+        self.run_ends.push_back((ordinal, self.mark()));
+        if self.run_ends.len() > RUN_ENDS {
+            self.run_ends.pop_front();
+        }
+    }
+
+    /// The kept run ends, oldest first: `(ordinal, the log's mark as that run ended)`.
+    pub fn run_ends(&self) -> impl Iterator<Item = (u64, LogMark)> + '_ {
+        self.run_ends.iter().copied()
     }
 
     pub fn fork_mutations(&self, scope: &ForkScope) -> Result<Vec<Mutation>, SessionError> {

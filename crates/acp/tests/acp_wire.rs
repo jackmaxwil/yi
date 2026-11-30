@@ -162,3 +162,35 @@ fn only_a_replays_last_frame_carries_the_leaf_and_totals() -> TestResult {
     assert_eq!(last["stats"]["messageCount"], 0);
     Ok(())
 }
+
+/// Dies with the idle update a run's record rides drifting off the bytes the worker wrote: a
+/// record key renamed or reordered, `_meta` placed anywhere but where the record frames held it.
+#[test]
+fn the_worker_writes_every_recorded_turn_record_byte_for_byte() -> TestResult {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../types/tests/fixtures/acp/turn/idle-v1.jsonl");
+    let mut checked = 0_usize;
+    for line in std::fs::read_to_string(path)?.lines() {
+        let recorded: Value = serde_json::from_str(line)?;
+        let session = recorded["params"]["sessionId"]
+            .as_str()
+            .ok_or("no session")?;
+        let turn =
+            serde_json::from_value(recorded["params"]["update"]["_meta"]["yi"]["turn"].clone())?;
+        let end = AgentEvent::AgentEnd {
+            messages: Vec::new(),
+            reason: None,
+        };
+        let mut idle = to_updates(&end, &mut IdMap::default());
+        idle.iter_mut()
+            .for_each(|update| build::with_turn(update, &turn));
+        let idle = idle.pop().ok_or("no idle update")?;
+        assert_eq!(
+            serde_json::to_string(&update_notification(session, idle))?,
+            line
+        );
+        checked = checked.saturating_add(1);
+    }
+    assert_eq!(checked, 5, "every recorded record");
+    Ok(())
+}

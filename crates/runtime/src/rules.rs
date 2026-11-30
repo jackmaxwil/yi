@@ -348,6 +348,7 @@ pub struct RuleEngine {
     deliver: Mutex<Option<DeliverFn>>,
     fetch: Mutex<Option<Arc<FetchLog>>>,
     classifier: Mutex<Option<Arc<crate::classifier::SkillClassifier>>>,
+    repeats: Mutex<Option<BTreeMap<String, u32>>>,
 }
 
 fn matches(rule: &RuleDoc, haystack: &str) -> bool {
@@ -455,6 +456,7 @@ impl RuleEngine {
             deliver: Mutex::new(None),
             fetch: Mutex::new(None),
             classifier: Mutex::new(None),
+            repeats: Mutex::new(None),
         }
     }
 
@@ -505,6 +507,28 @@ impl RuleEngine {
         {
             classifier.rearm();
         }
+    }
+
+    /// Invariant: armed for a root session only; a helper told to start its own program
+    /// multiplies the work it was spawned to bound.
+    pub fn count_repeats(&self) {
+        if let Ok(mut slot) = self.repeats.lock() {
+            slot.get_or_insert_with(BTreeMap::new);
+        }
+    }
+
+    /// True on exactly the third counted call of `tool`, so its line is said once a session.
+    pub fn third_call(&self, tool: &str) -> bool {
+        // ponytail: counts the session, not the turn; clear on a typed message if it fires late.
+        let Ok(mut slot) = self.repeats.lock() else {
+            return false;
+        };
+        let Some(counts) = slot.as_mut() else {
+            return false;
+        };
+        let count = counts.entry(tool.to_owned()).or_insert(0);
+        *count = count.saturating_add(1);
+        *count == 3
     }
 
     pub fn check_tool(&self, tool: &str, args_json: &str) -> Option<String> {

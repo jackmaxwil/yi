@@ -44,11 +44,18 @@ impl DaemonClient {
     }
 
     fn read_until(&mut self, stop: impl Fn(&Value) -> bool) -> Result<Vec<Value>, Box<dyn Error>> {
+        let lines = self.raw_until(stop)?;
+        let frames = lines.iter().map(|line| serde_json::from_str(line));
+        Ok(frames.collect::<Result<_, _>>()?)
+    }
+
+    /// The lines as the daemon wrote them, up to and including the one `stop` matches.
+    fn raw_until(&mut self, stop: impl Fn(&Value) -> bool) -> Result<Vec<String>, Box<dyn Error>> {
         let mut seen = Vec::new();
         for line in self.lines.by_ref() {
-            let frame: Value = serde_json::from_str(&line?)?;
-            let done = stop(&frame);
-            seen.push(frame);
+            let line = line?;
+            let done = stop(&serde_json::from_str(&line)?);
+            seen.push(line);
             if done {
                 return Ok(seen);
             }
@@ -1456,4 +1463,154 @@ fn a_malformed_daemon_request_is_refused_as_it_was_recorded() -> TestResult {
     let _ = daemon.kill();
     let _ = daemon.wait();
     outcome
+}
+
+/// Dies with a session's turn record lost on the way through the daemon, or reaching a sibling
+/// session the daemon's one worker also serves.
+#[test]
+fn the_daemon_carries_a_sessions_turn_record_to_that_session_alone() -> TestResult {
+    let dir = Scratch::new("yi-serve-record")?;
+    let (home, root) = (dir.join("home"), dir.join("repo"));
+    std::fs::create_dir_all(&root)?;
+    let (port, _seen) = crate::gateway::chat_gateway()?;
+    crate::gateway::use_gateway(&home, port)?;
+    let (daemon, socket) = spawn_daemon_with(&dir, &home, &["--model", "localgw/m1"])?;
+    let _daemon = crate::reaped::Reaped(daemon);
+    let mut client = DaemonClient::connect(&socket)?;
+    client.request("i", "initialize", json!({"protocolVersion": 2}))?;
+    let cwd = root.display().to_string();
+    let meta = json!({"yi": {"turns": true}});
+    let a = session_id_from(&client.request(
+        "a",
+        "session/new",
+        json!({"cwd": cwd, "_meta": meta}),
+    )?)?;
+    let b = session_id_from(&client.request("b", "session/new", json!({"cwd": cwd}))?)?;
+    let idle = |frame: &Value| frame["params"]["update"]["state"] == "idle";
+    let mut records = Vec::new();
+    for (session, word) in [(&a, "alpha"), (&b, "bravo")] {
+        let prompt = json!({"sessionId": session, "prompt": [{"type": "text", "text": word}]});
+        client.send(word, "session/prompt", prompt)?;
+        let frames = client.read_until(idle)?;
+        records.push(
+            frames
+                .last()
+                .map(|frame| frame["params"]["update"]["_meta"].clone()),
+        );
+    }
+    let turn = records.first().cloned().flatten().ok_or("no idle for a")?;
+    assert_eq!(turn["yi"]["turn"]["kind"], "stop", "{turn}");
+    assert_eq!(
+        records.get(1).cloned().flatten(),
+        Some(Value::Null),
+        "b asked for no record"
+    );
+    Ok(())
+}
+
+/// Dies with a client that never asked for a turn record reading a byte other than what a run
+/// nobody asked about writes, or with its plain resume switching the record off for the client
+/// that asked: two real clients on one session through one daemon.
+#[test]
+fn only_the_client_that_asked_reads_a_shared_sessions_turn_record() -> TestResult {
+    let dir = Scratch::new("yi-serve-turns")?;
+    let (home, root) = (dir.join("home"), dir.join("repo"));
+    std::fs::create_dir_all(&root)?;
+    let (port, _seen) = crate::gateway::chat_gateway()?;
+    crate::gateway::use_gateway(&home, port)?;
+    let (daemon, socket) = spawn_daemon_with(&dir, &home, &["--model", "localgw/m1"])?;
+    let _daemon = crate::reaped::Reaped(daemon);
+    let (mut asks, mut plain) = (
+        DaemonClient::connect(&socket)?,
+        DaemonClient::connect(&socket)?,
+    );
+    for client in [&mut asks, &mut plain] {
+        client.request("i", "initialize", json!({"protocolVersion": 2}))?;
+    }
+    let cwd = root.display().to_string();
+    let new = json!({"cwd": cwd, "_meta": {"yi": {"turns": true}}});
+    let shared = session_id_from(&asks.request("n", "session/new", new)?)?;
+    let resume =
+        json!({"sessionId": shared, "cwd": cwd, "_meta": {"yi": {"replayUpdates": false}}});
+    plain.request("r", "session/resume", resume)?;
+    let idle = |frame: &Value| frame["params"]["update"]["state"] == "idle";
+    let last = |lines: Vec<String>| lines.last().cloned().ok_or("no idle line");
+    let mut seen = Vec::new();
+    for (id, meta) in [
+        ("p1", json!({})),
+        ("p2", json!({"yi": {"schema": {"type": "object"}}})),
+    ] {
+        let prompt = json!({"sessionId": shared, "prompt": [{"type": "text", "text": id}],
+            "_meta": meta});
+        asks.send(id, "session/prompt", prompt)?;
+        seen.push((last(asks.raw_until(idle)?)?, last(plain.raw_until(idle)?)?));
+    }
+    let alone = session_id_from(&plain.request("m", "session/new", json!({"cwd": cwd}))?)?;
+    let prompt = json!({"sessionId": alone, "prompt": [{"type": "text", "text": "p3"}]});
+    plain.send("p3", "session/prompt", prompt)?;
+    let untouched = last(plain.raw_until(idle)?)?.replace(&alone, &shared);
+    for (asked, other) in seen {
+        let record: Value = serde_json::from_str(&asked)?;
+        let turn = &record["params"]["update"]["_meta"]["yi"]["turn"];
+        assert!(
+            turn["messageIds"].is_array(),
+            "the client that asked: {asked}"
+        );
+        assert_eq!(other, untouched, "a client that asked for nothing");
+    }
+    Ok(())
+}
+
+/// Dies with a schema prompt opting its client in past its own run, or a schema the worker
+/// refused opting anyone in: its client's later plain prompts, after another client's plain
+/// resume of the session, come back without a record.
+#[test]
+fn a_schema_prompt_opts_its_client_in_for_its_own_run_alone() -> TestResult {
+    let dir = Scratch::new("yi-serve-schema-once")?;
+    let (home, root) = (dir.join("home"), dir.join("repo"));
+    std::fs::create_dir_all(&root)?;
+    let (port, _seen) = crate::gateway::chat_gateway()?;
+    crate::gateway::use_gateway(&home, port)?;
+    let (daemon, socket) = spawn_daemon_with(&dir, &home, &["--model", "localgw/m1"])?;
+    let _daemon = crate::reaped::Reaped(daemon);
+    let (mut asks, mut other) = (
+        DaemonClient::connect(&socket)?,
+        DaemonClient::connect(&socket)?,
+    );
+    for client in [&mut asks, &mut other] {
+        client.request("i", "initialize", json!({"protocolVersion": 2}))?;
+    }
+    let cwd = root.display().to_string();
+    let shared = session_id_from(&asks.request("n", "session/new", json!({"cwd": cwd}))?)?;
+    let idle = |frame: &Value| frame["params"]["update"]["state"] == "idle";
+    let mut prompt = |id: &str, meta: Value| -> Result<Value, Box<dyn Error>> {
+        let prompt = json!({"sessionId": shared, "prompt": [{"type": "text", "text": id}],
+            "_meta": meta});
+        asks.send(id, "session/prompt", prompt)?;
+        let frames = asks.read_until(|frame| idle(frame) || frame.get("error").is_some())?;
+        let last = frames.last().ok_or("no frame")?;
+        Ok(last
+            .get("error")
+            .cloned()
+            .unwrap_or_else(|| last["params"]["update"]["_meta"].clone()))
+    };
+    let schema = json!({"yi": {"schema": {"type": "object"}}});
+    let record = prompt("p1", schema)?;
+    assert!(record["yi"]["turn"].is_object(), "its own run: {record}");
+    let resume =
+        json!({"sessionId": shared, "cwd": cwd, "_meta": {"yi": {"replayUpdates": false}}});
+    other.request("r", "session/resume", resume)?;
+    assert_eq!(
+        prompt("p2", json!({}))?,
+        Value::Null,
+        "a later plain prompt"
+    );
+    let refused = prompt("p3", json!({"yi": {"schema": 30}}))?;
+    assert_eq!(refused["code"], -32602, "{refused}");
+    assert_eq!(
+        prompt("p4", json!({}))?,
+        Value::Null,
+        "after a refused schema"
+    );
+    Ok(())
 }

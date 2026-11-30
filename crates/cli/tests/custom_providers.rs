@@ -4,7 +4,6 @@
 use std::error::Error;
 use std::io::{BufReader, Write};
 use std::process::Output;
-use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 
@@ -16,7 +15,7 @@ use crate::yi_bin::yi_command;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
-type Seen = Arc<Mutex<Vec<String>>>;
+use crate::gateway::Seen;
 
 const ANSWER: &str = concat!(
     "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"model\":\"m1\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"},\"finish_reason\":null}]}\n\n",
@@ -47,32 +46,17 @@ const DISCOVERY: &str = r#"{"data":[{"id":"m2","object":"model","limit":{"contex
 /// serving `discovery` as the model list.
 fn fake_gateway_serving(discovery: &str) -> std::io::Result<(u16, Seen)> {
     let discovery = discovery.to_owned();
-    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
-    let port = listener.local_addr()?.port();
-    let seen: Seen = Arc::default();
-    let kept = Arc::clone(&seen);
-    std::thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
-            let mut reader = BufReader::new(stream);
-            let request = read_request(&mut reader);
-            let line = request.lines().next().unwrap_or_default();
-            let (content_type, body) = if line.contains("/models ") {
-                ("application/json", discovery.as_str())
-            } else if line.contains("/messages ") {
-                ("text/event-stream", MESSAGES)
-            } else if line.contains("/responses ") {
-                ("text/event-stream", RESPONSES)
-            } else {
-                ("text/event-stream", ANSWER)
-            };
-            let answer = reply("200 OK", content_type, body);
-            let _ = reader.get_mut().write_all(answer.as_bytes());
-            if let Ok(mut all) = kept.lock() {
-                all.push(request);
-            }
+    crate::gateway::serve(move |line| {
+        if line.contains("/models ") {
+            ("application/json", discovery.clone())
+        } else if line.contains("/messages ") {
+            ("text/event-stream", MESSAGES.to_owned())
+        } else if line.contains("/responses ") {
+            ("text/event-stream", RESPONSES.to_owned())
+        } else {
+            ("text/event-stream", ANSWER.to_owned())
         }
-    });
-    Ok((port, seen))
+    })
 }
 
 fn fake_gateway() -> std::io::Result<(u16, Seen)> {
