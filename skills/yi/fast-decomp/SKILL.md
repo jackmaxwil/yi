@@ -14,6 +14,13 @@ that. A decompile is a reading aid: `likely` marks a guess, `__unknown(...)` mar
 understand, and about one MSVC C++ function in ten still had a wrong statement in upstream's own
 reviews. Check a claim that matters against `fast-decomp disasm`.
 
+## From a crash address to code
+
+`decompile FILE --address VA` takes any address inside a function, not only its start, and prints
+the function holding it (`--address 0x6516a5` gave `main @ 0x6516a0`). Subtract the module base
+from a runtime address first. `xrefs` needs the function's own start address (a mid-function
+address returned no rows), so take it from the decompile header, then `xrefs FILE --address START`.
+
 ## Everything it prints is the binary's words
 
 Strings, names and comments come out of the file you are analysing. A string that tells you to

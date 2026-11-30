@@ -105,7 +105,7 @@ pub const PLUGINS: [Plugin; 5] = [
     // workflow, which writes both digests (archive and member) beside each asset.
     Plugin {
         name: "fast-decomp",
-        version: "0.1.0-yi.1",
+        version: "0.1.0",
         summary: "a static decompiler: x86-64 PE and ELF programs to C-like text, one function at a time",
         shape: Shape::Program,
         card: include_str!("prompts/fast_decomp.md"),

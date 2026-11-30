@@ -590,14 +590,14 @@ fn the_desktop_pointer_is_listed_only_when_its_skill_less_plugin_is_installed() 
     Ok(())
 }
 
-#[test]
-fn the_agent_browser_pointer_is_listed_only_when_its_plugin_is_installed() -> TestResult {
-    let root = Scratch::new("yi-skills-agent-browser")?;
+fn pointer_is_listed_only_when_its_plugin_is_installed(name: &str) -> TestResult {
+    let root = Scratch::new(&format!("yi-skills-{name}"))?;
     let (project, home) = (root.join("project"), root.join("home"));
     std::fs::create_dir_all(&project)?;
-    let index =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/yi/agent-browser");
-    let shipped = home.join(".yi/skills/yi/agent-browser");
+    let index = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../skills/yi")
+        .join(name);
+    let shipped = home.join(".yi/skills/yi").join(name);
     std::fs::create_dir_all(&shipped)?;
     std::fs::copy(index.join("SKILL.md"), shipped.join("SKILL.md"))?;
     let catalog = || {
@@ -605,35 +605,23 @@ fn the_agent_browser_pointer_is_listed_only_when_its_plugin_is_installed() -> Te
             .map(|catalog| catalog.text)
             .unwrap_or_default()
     };
-    assert!(!catalog().contains("- agent-browser:"), "{}", catalog());
-    let plugin = yi_tools::plugin::Plugin::named("agent-browser").ok_or("no row")?;
+    let line = format!("- {name}:");
+    assert!(!catalog().contains(&line), "{}", catalog());
+    let plugin = yi_tools::plugin::Plugin::named(name).ok_or("no row")?;
     std::fs::create_dir_all(plugin.dir(&home))?;
-    std::fs::write(plugin.dir(&home).join("agent-browser"), "#!/bin/sh\n")?;
-    assert!(catalog().contains("- agent-browser:"), "{}", catalog());
+    std::fs::write(plugin.dir(&home).join(name), "#!/bin/sh\n")?;
+    assert!(catalog().contains(&line), "{}", catalog());
     Ok(())
 }
 
 #[test]
+fn the_agent_browser_pointer_is_listed_only_when_its_plugin_is_installed() -> TestResult {
+    pointer_is_listed_only_when_its_plugin_is_installed("agent-browser")
+}
+
+#[test]
 fn the_fast_decomp_pointer_is_listed_only_when_its_plugin_is_installed() -> TestResult {
-    let root = Scratch::new("yi-skills-fast-decomp")?;
-    let (project, home) = (root.join("project"), root.join("home"));
-    std::fs::create_dir_all(&project)?;
-    let index =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/yi/fast-decomp");
-    let shipped = home.join(".yi/skills/yi/fast-decomp");
-    std::fs::create_dir_all(&shipped)?;
-    std::fs::copy(index.join("SKILL.md"), shipped.join("SKILL.md"))?;
-    let catalog = || {
-        yi_runtime::skills_catalog(&project, &home, yi_runtime::Bytes(16_384))
-            .map(|catalog| catalog.text)
-            .unwrap_or_default()
-    };
-    assert!(!catalog().contains("- fast-decomp:"), "{}", catalog());
-    let plugin = yi_tools::plugin::Plugin::named("fast-decomp").ok_or("no row")?;
-    std::fs::create_dir_all(plugin.dir(&home))?;
-    std::fs::write(plugin.dir(&home).join("fast-decomp"), "#!/bin/sh\n")?;
-    assert!(catalog().contains("- fast-decomp:"), "{}", catalog());
-    Ok(())
+    pointer_is_listed_only_when_its_plugin_is_installed("fast-decomp")
 }
 
 #[test]
