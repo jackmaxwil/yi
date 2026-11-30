@@ -186,7 +186,7 @@ def retry(args):
         f"Runner retry {attempt} of {MAX_RETRIES} for run(s) "
         f"{', '.join(str(run_id) for run_id in run_ids)}: {', '.join(reasons)}."
     )
-    answer = forge_pr.fgj_api("POST", f"repos/{forge_pr.repo()}/issues/{number}/comments", {"body": body}, timeout=forge_pr.FORGE_SECS)
+    answer = forge_pr.comment(number, body)
     if not isinstance(answer, dict) or answer.get("message") or "id" not in answer:
         raise RetryError(f"the retry ledger was not written: {answer}")
     ok = True
@@ -210,7 +210,7 @@ def retry(args):
 def cmd_retry(args):
     try:
         return retry(args)
-    except (RetryError, pr_review.Unanswered, subprocess.TimeoutExpired) as err:
+    except (RetryError, forge.Unanswered, subprocess.TimeoutExpired) as err:
         print(f"retry: {err}")
         return 1
 
@@ -460,6 +460,8 @@ def check_merge_flow():
     def api(method, path, payload=None, timeout=None):
         if "actions/variables/MERGE_QUEUE" in path:
             return {"data": "off"}
+        if "/files?" in path:
+            return []
         state["merged"] = True
         return {}
 
@@ -472,7 +474,7 @@ def check_merge_flow():
         mock.patch.object(forge_pr, "jobs_of", jobs),
         mock.patch.object(forge_pr, "required", lambda timeout=None: ["gate (test)"]),
         mock.patch.object(forge_pr, "is_behind", lambda value: False),
-        mock.patch.object(forge_pr, "unreviewed", lambda *args: []),
+        mock.patch.object(pr_review, "unreviewed", lambda *args: []),
         mock.patch.object(forge_pr, "fgj_api", api),
         mock.patch.object(sys.modules[__name__], "retry", retried),
         mock.patch.object(forge_pr, "POLL", 0),

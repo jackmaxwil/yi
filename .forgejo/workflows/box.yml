@@ -1,7 +1,7 @@
 # The box proves itself: on a pull request that changes what the fixer's worker runs or is built from, every gate
 # lane runs in that worker over the pull request's tree, the way a gate fix would run it (pr_autofix.cmd_box).
 # Incident: #2344's desktop lane first met the worker after it merged; it could install nothing, and 42 paid fixes followed.
-# The paths are pr_queue.BOX_PATHS, which pr_autofix's selfcheck holds this list to.
+# The paths are forge_pr.BOX_PATHS, which pr_autofix's selfcheck holds this list to.
 name: box
 
 on:
