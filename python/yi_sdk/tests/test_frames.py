@@ -289,5 +289,93 @@ class Verbs(unittest.TestCase):
         self.assertEqual(core.info["version"], frames("plain_turn")[2]["frame"]["result"]["info"]["version"])
 
 
+def joined(name, **options):
+    """A program's client of the recorded daemon, joined to the person's session as recorded."""
+    pipe, core = Replay(name), _core.Core(options, attached=True)
+    sid = next(f["params"]["sessionId"] for f in pipe.requests if f["method"] == "session/resume")
+    pipe.run(core.hello())
+    if pipe.requests[0]["method"] == "session/list":
+        core.listed = pipe.run(core.listing())
+    pipe.run(core.join(sid))
+    return pipe, core
+
+
+def until_asked(pipe, core):
+    core.tailing = True
+    while not isinstance(pipe.run(core.tail()), _wire.AgentEvent.PermissionRequested):
+        pass
+
+
+class Attached(unittest.TestCase):
+    """A program joined to a session through the daemon, beside the person's client that started it."""
+
+    def test_the_daemons_list_reads_as_session_records(self):
+        _, core = joined("attach_ask")
+        (row,) = core.listed
+        self.assertEqual((row.id, row.attached, row.unseen, row.pinned), (core.sid, True, 0, False))
+        self.assertTrue(row.cwd.endswith("/attach_ask/repo"))
+
+    def test_with_no_callable_an_ask_is_left_for_the_person_and_listed_pending(self):
+        pipe, core = joined("attach_ask")
+        until_asked(pipe, core)
+        (pending,) = pipe.run(core.pending())
+        self.assertEqual(pipe.answers(), [], "an attached program answered an ask it was not given approve= for")
+        self.assertEqual((pending.tool, pending.args, pending.title),
+                         ("bash", {"command": "touch made"}, "bash requires permission"))
+
+    def test_a_callable_answers_an_ask_whose_call_it_saw_start_once(self):
+        seen = []
+        pipe, core = joined("attach_ask", approve=lambda call: seen.append(call) or yi_sdk.ALLOW)
+        until_asked(pipe, core)
+        pipe.run(core.pending())
+        while pipe.run(core.tail()) is not None:
+            pass
+        self.assertEqual([(c.tool, c.args) for c in seen], [("bash", {"command": "touch made"})])
+        self.assertEqual(pipe.answers(), ["allow_once"])
+
+    def test_an_ask_held_before_joining_is_left_even_with_a_callable(self):
+        seen = []
+        pipe, core = joined("attach_held", approve=lambda call: seen.append(call) or yi_sdk.ALLOW)
+        (pending,) = pipe.run(core.pending())
+        self.assertEqual((seen, pipe.answers()), ([], []))
+        self.assertEqual((pending.tool, pending.description), ("", "tool invocation is not read-only: touch held"))
+
+    def test_a_prompt_beside_the_persons_run_gets_its_own_answer_and_events_see_both(self):
+        pipe, core = joined("attach_turn")
+        core.tailing = True
+        a = pipe.run(core.finish(pipe.run(core.start("the program's prompt"))))
+        self.assertEqual((a.text, a.final), ("gateway: the program's prompt", "stop"))
+        texts = []
+        while (item := pipe.run(core.tail())) is not None:
+            texts += [item.delta] if isinstance(item, yi_sdk.Text) else []
+        self.assertEqual(texts, ["gateway: the person's prompt", "gateway: the program's prompt"])
+
+    def test_leaving_sends_nothing_so_the_session_and_its_run_go_on(self):
+        pipe, core = joined("attach_turn")
+        pipe.run(core.start("the program's prompt"))
+        sent = len(pipe.sent)
+        pipe.run(core.close())
+        self.assertEqual(pipe.sent[sent:], [], "leaving a joined session cancelled or closed it")
+
+    def test_a_request_for_the_person_is_left_unanswered(self):
+        pipe, core = joined("attach_turn")
+        pipe.incoming.insert(0, {"jsonrpc": "2.0", "id": "show_s_0", "method": "_yi/show", "params": {"sessionId": core.sid}})
+        pipe.run(core.finish(pipe.run(core.start("the program's prompt"))))
+        self.assertEqual([f for f in pipe.sent if "method" not in f], [], "a program answered the person's request")
+
+    def test_a_word_the_daemons_session_cannot_take_names_its_door(self):
+        for options, door in (({"system": "Be terse."}, "apex/yi#2460"), ({"here": True}, "lanes.enabled"),
+                              ({"model": yi_sdk.testing.faux(["x"])}, "--faux")):
+            with self.assertRaises(yi_sdk.NotYet) as raised:
+                _core.Core(options, attached=True)
+            self.assertIn(door, str(raised.exception))
+
+    def test_connect_with_no_daemon_says_how_to_start_one(self):
+        path = str(FIXTURES / "no-daemon.sock")
+        with self.assertRaises(yi_sdk.Failed) as raised:
+            yi_sdk.connect(path)
+        self.assertIn(f"`yi serve --socket {path}`", str(raised.exception))
+
+
 if __name__ == "__main__":
     unittest.main()

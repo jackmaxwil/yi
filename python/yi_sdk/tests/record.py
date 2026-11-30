@@ -4,7 +4,9 @@ Run from the repository root after `cargo build -p yi-cli` (it records target/de
     python3 python/yi_sdk/tests/record.py
 It writes tests/fixtures/<name>.jsonl, one `{"dir": "in"|"out", "frame": ...}` line per frame, with
 no SDK code in the loop: the fixtures are the binary's own output, recorded before the parser."""
-import json, os, pathlib, shutil, subprocess, sys
+import contextlib, json, os, pathlib, shutil, signal, socket, subprocess, sys, time
+
+import gateway
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
 FIXTURES = pathlib.Path(__file__).parent / "fixtures"
@@ -25,7 +27,16 @@ def reply(text=None, tool=None, args=None, call="c1", spent=0, unknown=False):
 
 
 class Client:
-    def __init__(self, place, log, flags=(), cassette=None):
+    """A raw client of `yi acp` on stdio, or of a running daemon when `socket` is given."""
+
+    def __init__(self, place, log, flags=(), cassette=None, socket_path=None):
+        self.log, self.n = log, 0
+        if socket_path is not None:
+            self.sock = socket.socket(socket.AF_UNIX)
+            self.sock.settimeout(30)
+            self.sock.connect(str(socket_path))
+            self.r, self.w = self.sock.makefile("r", encoding="utf-8"), self.sock.makefile("w", encoding="utf-8")
+            return
         args = [BIN, "acp", "--model", "faux/faux-1", "--here", "--cwd", str(place / "repo"), *flags]
         if cassette is not None:
             path = place / "cassette.jsonl"
@@ -36,12 +47,12 @@ class Client:
         env["YI_KERNEL_VENV"] = str(ROOT / "target" / "tmp" / "drive-kernel-venv")
         self.p = subprocess.Popen(args, cwd=place / "repo", env=env, stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-        self.log, self.n = log, 0
+        self.r, self.w = self.p.stdout, self.p.stdin
 
     def send(self, frame):
         self.log.append({"dir": "out", "frame": frame})
-        self.p.stdin.write(json.dumps(frame) + "\n")
-        self.p.stdin.flush()
+        self.w.write(json.dumps(frame) + "\n")
+        self.w.flush()
 
     def call(self, method, params):
         self.n += 1
@@ -51,7 +62,7 @@ class Client:
 
     def until(self, stop, answer=None):
         while True:
-            line = self.p.stdout.readline()
+            line = self.r.readline()
             if not line:
                 raise RuntimeError("yi acp closed its stream")
             frame = json.loads(line)
@@ -64,9 +75,7 @@ class Client:
                 return frame
 
     def turn(self, sid, text, answer=None):
-        self.n += 1
-        self.send({"jsonrpc": "2.0", "id": f"r{self.n}", "method": "session/prompt",
-                   "params": {"sessionId": sid, "prompt": [{"type": "text", "text": text}]}})
+        self.ask(sid, text)
         ran = []
 
         def ended(f):
@@ -76,6 +85,15 @@ class Client:
                 return u.get("state") == "idle" and "running" in ran
             return False
         self.until(ended, answer)
+
+    def hang_up(self):
+        for stream in (self.r, self.w, self.sock):
+            stream.close()
+
+    def ask(self, sid, text):
+        self.n += 1
+        self.send({"jsonrpc": "2.0", "id": f"r{self.n}", "method": "session/prompt",
+                   "params": {"sessionId": sid, "prompt": [{"type": "text", "text": text}]}})
 
     def open(self):
         self.call("initialize", {"protocolVersion": 2})
@@ -104,6 +122,91 @@ def place(name):
     return where
 
 
+@contextlib.contextmanager
+def serve(where):
+    """A real `yi serve` on a private socket and home, its workers' model the loopback gateway."""
+    server, providers = gateway.serve()
+    config = {"kernel": {"prewarm": False}, "model": "loop/m1", "lanes": {"enabled": False}, "providers": providers}
+    (where / "home" / ".yi" / "config.json").write_text(json.dumps(config))
+    env = {k: v for k, v in os.environ.items() if k not in KEYS}
+    env["HOME"] = str(where / "home")
+    path = where / "yi.sock"
+    daemon = subprocess.Popen([BIN, "serve", "--socket", str(path), "--session-dir", str(where / "sessions")],
+                              env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, start_new_session=True)
+    try:
+        for _ in range(500):
+            with contextlib.suppress(OSError), socket.socket(socket.AF_UNIX) as probe:
+                probe.connect(str(path))
+                break
+            time.sleep(0.01)
+        yield path
+    finally:
+        os.killpg(daemon.pid, signal.SIGKILL)
+        daemon.wait()
+        server.shutdown()
+        server.server_close()
+
+
+def joined(sid):
+    return {"jsonrpc": "2.0", "id": "j1", "method": "session/resume", "params": {"sessionId": sid}}
+
+
+def started(socket_path, where):
+    """A person's client: a new session in ask mode, which a program then joins."""
+    person = Client(where, [], socket_path=socket_path)
+    person.call("initialize", {"protocolVersion": 2})
+    sid = person.call("session/new", {"cwd": str(where / "repo"), "mcpServers": []})["result"]["sessionId"]
+    person.call("session/set_config_option", {"sessionId": sid, "configId": "mode", "type": "id", "value": "ask"})
+    return person, sid
+
+
+def answered(person, option="allow_once"):
+    """The person answers the ask the program left."""
+    asked = person.until(lambda f: f.get("method") == "session/request_permission")
+    person.send({"jsonrpc": "2.0", "id": asked["id"],
+                 "result": {"outcome": {"outcome": "selected", "optionId": option}}})
+
+
+def attach_ask(where, log):
+    with serve(where) as path:
+        person, sid = started(path, where)
+        program = Client(where, log, socket_path=path)
+        program.call("initialize", {"protocolVersion": 2})
+        program.call("session/list", {})
+        program.call("session/resume", {"sessionId": sid})
+        person.ask(sid, "run touch made")
+        program.until(lambda f: f.get("method") == "session/request_permission")
+        program.call("_yi/pending", {"sessionId": sid})
+        answered(person)
+        program.until(lambda f: (f.get("params") or {}).get("update", {}).get("state") == "idle")
+
+
+def attach_held(where, log):
+    with serve(where) as path:
+        person, sid = started(path, where)
+        person.ask(sid, "run touch held")
+        person.until(lambda f: f.get("method") == "session/request_permission")
+        program = Client(where, log, socket_path=path)
+        program.call("initialize", {"protocolVersion": 2})
+        program.call("session/resume", {"sessionId": sid})
+        program.call("_yi/pending", {"sessionId": sid})
+
+
+def attach_turn(where, log):
+    with serve(where) as path:
+        person, sid = started(path, where)
+        program = Client(where, log, socket_path=path)
+        program.call("initialize", {"protocolVersion": 2})
+        program.call("session/resume", {"sessionId": sid})
+        person.ask(sid, "the person's prompt")
+        program.ask(sid, "the program's prompt")
+        update = lambda f: (f.get("params") or {}).get("update") or {}
+        program.until(lambda f: update(f).get("sessionUpdate") == "user_message"
+                      and "program" in json.dumps(update(f).get("content")))
+        program.until(lambda f: update(f).get("state") == "idle")
+
+
 def save(name, log):
     FIXTURES.mkdir(exist_ok=True)
     text = "".join(json.dumps(e) + "\n" for e in log)
@@ -112,7 +215,8 @@ def save(name, log):
 
 def record(name, body):
     how = SAY[name]
-    log, where = [{"dir": "note", "frame": f"provenance: tests/record.py ran the real `yi acp` on faux/faux-1; {how}"}], place(name)
+    model = "`yi serve` with the loopback gateway as its model" if name.startswith("attach") else "`yi acp` on faux/faux-1"
+    log, where = [{"dir": "note", "frame": f"provenance: tests/record.py ran the real {model}; {how}"}], place(name)
     try:
         body(where, log)
     finally:
@@ -246,6 +350,11 @@ SAY = {
     "usage": "two turns whose replies report tokens and cost, the last with no usage reported (`unknown`)",
     "guard": "a text reply then thirty identical `read` calls: the second turn is stopped by the loop guard",
     "bash_ask": "--confirm, a cassette `bash` call whose ask has no subject, answered allow_once",
+    "attach_ask": "a person's client starts a session in ask mode; the program lists and joins it, the person "
+                  "prompts `run touch made`, the program sees the ask and lists it pending, the person allows it",
+    "attach_held": "the person's prompt is asking already when the program joins; the daemon sends the held ask, "
+                   "then the program lists it pending",
+    "attach_turn": "the person prompts, then the joined program prompts; the program reads its own turn",
     "self_started": "a background child wakes the root on its own; the program prompts during that run (queuePlace 1)",
 }
 
@@ -253,7 +362,8 @@ if __name__ == "__main__":
     scenarios = {"plain_turn": plain, "two_turns": two_turns, "resumed": resumed,
                  "permission_denied": permission("reject_once"), "permission_allowed": permission("allow_once"),
                  "ask_user": asked, "child": child, "usage": usage, "guard": guard, "bash_ask": bash_ask,
-                 "self_started": self_started}
+                 "self_started": self_started, "attach_ask": attach_ask, "attach_held": attach_held,
+                 "attach_turn": attach_turn}
     for name in sys.argv[1:] or scenarios:
         record(name, scenarios[name])
         print("recorded", name)

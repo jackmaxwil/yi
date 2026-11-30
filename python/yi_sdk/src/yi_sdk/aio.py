@@ -6,30 +6,38 @@
 import asyncio, collections, inspect, json, weakref
 
 from . import (ALLOW, ALWAYS, DENY, TAIL, AgentEvent, Answer, Ask, AskOption, ChildUpdate, Denied, Failed,
-               NotYet, Text, ToolCall, ToolEnd, ToolStart, kill_group, with_tail)
+               NotYet, SessionInfo, Text, ToolCall, ToolEnd, ToolStart, kill_group, refused, socket_path, with_tail)
 from . import Yi as _BlockingYi
 from ._core import Core, argv
 
-__all__ = ["ALLOW", "ALWAYS", "DENY", "AgentEvent", "Answer", "Ask", "AskOption", "ChildUpdate", "Denied",
-           "Failed", "NotYet", "Session", "Text", "ToolCall", "ToolEnd", "ToolStart", "Turn", "Yi", "ask", "run",
-           "session"]
+__all__ = ["ALLOW", "ALWAYS", "DENY", "AgentEvent", "Answer", "Ask", "AskOption", "ChildUpdate", "Daemon",
+           "Denied", "Failed", "NotYet", "Session", "SessionInfo", "Text", "ToolCall", "ToolEnd", "ToolStart",
+           "Turn", "Yi", "ask", "connect", "run", "session"]
 
 
 class Pipe:
     """The async twin's effects; a callback may return an awaitable, which is awaited. Lines of any
-    length are read, and a finalizer kills the child's process group if nothing closed it."""
+    length are read, and a finalizer kills a child's process group, or drops a daemon's socket, if
+    nothing closed it."""
 
-    def __init__(self, proc):
-        self.proc, self.tail = proc, collections.deque(maxlen=TAIL)
-        self.reaper = weakref.finalize(self, kill_group, proc)
-        self.drain = asyncio.ensure_future(self.keep_tail())
+    def __init__(self, reader, writer, proc=None):
+        self.r, self.w, self.proc, self.tail = reader, writer, proc, collections.deque(maxlen=TAIL)
+        self.reaper = weakref.finalize(self, kill_group, proc) if proc else weakref.finalize(self, writer.transport.abort)
+        self.drain = asyncio.ensure_future(self.keep_tail()) if proc else None
 
     @classmethod
     async def spawn(cls, args, env, cwd):
         proc = await asyncio.create_subprocess_exec(*args, cwd=cwd, env=env, stdin=asyncio.subprocess.PIPE,
                                                     stdout=asyncio.subprocess.PIPE,
                                                     stderr=asyncio.subprocess.PIPE, start_new_session=True)
-        return cls(proc)
+        return cls(proc.stdout, proc.stdin, proc)
+
+    @classmethod
+    async def connect(cls, path):
+        try:
+            return cls(*await asyncio.open_unix_connection(path))
+        except OSError as error:
+            raise refused(path, error) from None
 
     async def keep_tail(self):
         while line := await self.proc.stderr.readline():
@@ -49,7 +57,7 @@ class Pipe:
                 raise
 
     async def line(self):
-        buf, out = b"", self.proc.stdout
+        buf, out = b"", self.r
         while True:
             try:
                 return buf + await out.readuntil(b"\n")
@@ -61,8 +69,8 @@ class Pipe:
     async def do(self, effect):
         if effect[0] == "send":
             try:
-                self.proc.stdin.write((effect[1] + "\n").encode())
-                await self.proc.stdin.drain()
+                self.w.write((effect[1] + "\n").encode())
+                await self.w.drain()
                 return True
             except (BrokenPipeError, ConnectionResetError, OSError):
                 return False
@@ -80,6 +88,10 @@ class Pipe:
             return False, error
 
     async def close(self):
+        if self.proc is None:
+            self.w.close()
+            self.reaper()
+            return
         try:
             self.proc.stdin.close()
             await asyncio.wait_for(self.proc.wait(), 10)
@@ -111,16 +123,51 @@ class Yi(_BlockingYi):
     async def ask(self, prompt, **options):
         return await (await self.run(prompt, **options)).result()
 
+    def pipe(self, core):
+        return Pipe.spawn(argv(self.binary(), core.options), self.env(), core.cwd)
+
+
+class Daemon:
+    """The async client of a running `yi serve`; made by [connect]."""
+
+    attached = True
+
+    def __init__(self, socket):
+        self.socket = socket
+
+    def pipe(self, core):
+        return Pipe.connect(self.socket)
+
+    async def sessions(self):
+        core, pipe = Core({}, attached=True), await Pipe.connect(self.socket)
+        try:
+            await pipe.run(core.hello())
+            return await pipe.run(core.listing())
+        finally:
+            await pipe.close()
+
+    def session(self, id=None, **options):
+        return Session(self, id, False, options)
+
+
+async def connect(socket=None):
+    """`yi_sdk.connect` with `await`: raises [Failed] when nothing listens, and never starts a daemon."""
+    path = socket_path(socket)
+    await (await Pipe.connect(path)).close()
+    return Daemon(path)
+
 
 class Session:
     """`await session(...)` or `async with session(...) as s`."""
 
     def __init__(self, yi, id, last, options):
-        self._yi, self._args, self._core, self._pipe = yi, (id, last), Core(options), None
-        self._argv = argv(yi.binary(), options)
+        self._yi, self._args, self._pipe = yi, (id, last), None
+        self._core = Core(options, getattr(yi, "attached", False))
+        if not self._core.attached:
+            yi.binary()
 
     async def _open(self):
-        self._pipe = await Pipe.spawn(self._argv, self._yi.env(), self._core.cwd)
+        self._pipe = await self._yi.pipe(self._core)
         try:
             await self._pipe.run(self._core.open(*self._args))
         except Failed as error:
@@ -165,6 +212,17 @@ class Session:
 
     async def cancel(self):
         await self.pipe.run(self._core.cancel())
+
+    async def events(self):
+        self._core.tailing, self._core.watch.items = True, []
+        try:
+            while (item := await self.pipe.run(self._core.tail())) is not None:
+                yield item
+        finally:
+            self._core.tailing = False
+
+    async def pending(self):
+        return await self.pipe.run(self._core.pending())
 
     async def close(self):
         try:
