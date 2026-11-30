@@ -796,3 +796,4 @@ rewind while a turn runs | `drive::a_resume_draws_the_leaf_branch_alone` (T2)
 yi-sdk Python package | `python_sdk::the_sdk_use_cases_and_every_example_run_on_the_built_binary` (T2)
 yi-sdk Python package | `python_sdk::the_sdk_hello_world_prints_the_answer_from_the_built_binary`
 yi-sdk Python package | `python_sdk::the_sdk_joins_a_daemon_session_beside_another_client` (T2)
+local inference engines | `local::tests::a_started_engine_serves_its_model_writes_the_config_and_stops_with_its_group`
