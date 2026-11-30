@@ -130,7 +130,7 @@ pub(super) async fn chase(
         checks,
         &tally,
         &evidence,
-        run.line.kind.as_str(),
+        &name(&run.line.kind),
         screen.modes.json,
     );
     Outcome {
@@ -192,6 +192,11 @@ fn report(
             extra: serde_json::Map::new(),
         }));
     }
+}
+
+fn name(kind: &FinalKind) -> String {
+    let quoted = serde_json::to_string(kind).unwrap_or_default();
+    quoted.trim_matches('"').to_owned()
 }
 
 fn first_line(text: &str) -> String {
