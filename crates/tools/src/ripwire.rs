@@ -407,57 +407,22 @@ fn neighborhood_one(symbol: &str, repo_root: &Path, context: &ToolContext) -> Re
         }
         Ok((out.join("\n"), rows.is_empty(), kept_files, kept_slices))
     };
-    let ask_uses = || -> Option<(String, Vec<String>, Vec<ContextSlice>)> {
-        let flag = format!("--uses={symbol}");
-        let text = xml(repo_root, &[&flag], &context.cancelled).ok()?;
-        let hits = tags(&text, "u");
-        if hits.is_empty() {
-            return None;
-        }
-        let mut out = vec![format!("uses of {symbol}: {}", hits.len())];
-        let mut kept_files = Vec::new();
-        let mut kept_slices = Vec::new();
-        let mut walled_hidden = 0_usize;
-        let mut shown = 0_usize;
-        for hit in &hits {
-            let at = attr(hit, "p");
-            let role = attr(hit, "role");
-            let (path, line) = split_path_line(&at);
-            if is_walled(repo_root, path, context) {
-                walled_hidden = walled_hidden.saturating_add(1);
-                continue;
-            }
-            if shown < NEAR_ROWS {
-                out.push(format!("  [{role}] {at}"));
-                shown = shown.saturating_add(1);
-                if !kept_files.iter().any(|f| f == path) {
-                    kept_files.push(path.to_owned());
-                }
-                kept_slices.push(line_slice(path, line, Some(symbol.clone()), "use"));
-            }
-        }
-        if hits.len() > NEAR_ROWS {
-            out.push(format!(
-                "[uses: {NEAR_ROWS} of {} rows, cap {NEAR_ROWS} — bash: ripwire . --uses={} --limit={}]",
-                hits.len(),
-                crate::process::quoted(&symbol),
-                hits.len()
-            ));
-        }
-        if walled_hidden > 0 {
-            out.push(format!("[… {walled_hidden} walled path(s) hidden]"));
-        }
-        Some((out.join("\n"), kept_files, kept_slices))
-    };
     let (callers, callees, uses) = std::thread::scope(|scope| {
         let callees = scope.spawn(|| ask("callees"));
-        let uses = scope.spawn(ask_uses);
+        let uses = scope.spawn(|| uses_of(&symbol, repo_root, context));
         let callers = ask("callers");
         let panicked = |_| Err("the layer's thread panicked".to_owned());
         (
             callers,
             callees.join().unwrap_or_else(panicked),
-            uses.join().ok().flatten(),
+            uses.join().unwrap_or_else(|_| {
+                Some((
+                    format!("uses of {symbol}: absent: the layer's thread panicked"),
+                    false,
+                    vec![],
+                    vec![],
+                ))
+            }),
         )
     });
     let (
@@ -471,7 +436,7 @@ fn neighborhood_one(symbol: &str, repo_root: &Path, context: &ToolContext) -> Re
     }
     slices.extend(callee_slices);
     let mut out = format!("{callers}\n{callees}");
-    let has_uses = if let Some((uses_text, use_files, use_slices)) = uses {
+    let has_uses = if let Some((uses_text, found, use_files, use_slices)) = uses {
         out.push('\n');
         out.push_str(&uses_text);
         for file in use_files {
@@ -480,7 +445,7 @@ fn neighborhood_one(symbol: &str, repo_root: &Path, context: &ToolContext) -> Re
             }
         }
         slices.extend(use_slices);
-        true
+        found
     } else {
         false
     };
@@ -495,6 +460,64 @@ fn neighborhood_one(symbol: &str, repo_root: &Path, context: &ToolContext) -> Re
         files,
         slices,
     })
+}
+
+/// The bool is whether a use was found: an absent answer proves none.
+fn uses_of(
+    symbol: &str,
+    repo_root: &Path,
+    context: &ToolContext,
+) -> Option<(String, bool, Vec<String>, Vec<ContextSlice>)> {
+    let flag = format!("--uses={symbol}");
+    let text = match xml(repo_root, &[&flag], &context.cancelled) {
+        Ok(text) => text,
+        Err(why) => {
+            return Some((
+                format!("uses of {symbol}: absent: {why}"),
+                false,
+                vec![],
+                vec![],
+            ));
+        }
+    };
+    let hits = tags(&text, "u");
+    if hits.is_empty() {
+        return None;
+    }
+    let mut out = vec![format!("uses of {symbol}: {}", hits.len())];
+    let mut kept_files = Vec::new();
+    let mut kept_slices = Vec::new();
+    let mut walled_hidden = 0_usize;
+    let mut shown = 0_usize;
+    for hit in &hits {
+        let at = attr(hit, "p");
+        let role = attr(hit, "role");
+        let (path, line) = split_path_line(&at);
+        if is_walled(repo_root, path, context) {
+            walled_hidden = walled_hidden.saturating_add(1);
+            continue;
+        }
+        if shown < NEAR_ROWS {
+            out.push(format!("  [{role}] {at}"));
+            shown = shown.saturating_add(1);
+            if !kept_files.iter().any(|f| f == path) {
+                kept_files.push(path.to_owned());
+            }
+            kept_slices.push(line_slice(path, line, Some(symbol.to_owned()), "use"));
+        }
+    }
+    if hits.len() > NEAR_ROWS {
+        out.push(format!(
+            "[uses: {NEAR_ROWS} of {} rows, cap {NEAR_ROWS} — bash: ripwire . --uses={} --limit={}]",
+            hits.len(),
+            crate::process::quoted(symbol),
+            hits.len()
+        ));
+    }
+    if walled_hidden > 0 {
+        out.push(format!("[… {walled_hidden} walled path(s) hidden]"));
+    }
+    Some((out.join("\n"), true, kept_files, kept_slices))
 }
 
 pub(crate) fn affected_tests(
@@ -575,14 +598,32 @@ pub(crate) fn relevant_docs(
 ) {
     let mut docs = task_docs.to_vec();
     let mut walled_hidden = 0_usize;
-    if explicit
-        && let Some(task) = task
-        && let Ok(capture) = run(
+    let mut notices = Vec::new();
+    let recall = (explicit.then_some(task).flatten()).map(|task| {
+        let answer = run(
             repo_root,
             &[&format!("--recall={task}")],
             &context.cancelled,
-        )
-    {
+        );
+        (task, answer)
+    });
+    if let Some((_, Err(why))) = &recall {
+        notices.push(format!("[recall absent: {why}]"));
+    }
+    if let Some((task, Ok(capture))) = &recall {
+        let head = capture.stdout.lines().next().unwrap_or_default();
+        let count = |key: &str| {
+            head.split_whitespace()
+                .find_map(|word| word.strip_prefix(key)?.parse::<usize>().ok())
+        };
+        if let (Some(shown), Some(total)) = (count("shown="), count("total="))
+            && shown < total
+        {
+            notices.push(format!(
+                "[recall: {shown} of {total} doc files, cut at ripwire's token budget — bash: ripwire . --recall={} --max-tokens=16000]",
+                crate::process::quoted(task)
+            ));
+        }
         for line in capture.stdout.lines() {
             let Some(rest) = line.strip_prefix("━━ ") else {
                 continue;
@@ -604,7 +645,7 @@ pub(crate) fn relevant_docs(
             }
         }
     }
-    if docs.is_empty() && walled_hidden == 0 {
+    if docs.is_empty() && walled_hidden == 0 && notices.is_empty() {
         return (
             explicit.then(|| Err("no matching docs found".to_owned())),
             Vec::new(),
@@ -622,13 +663,14 @@ pub(crate) fn relevant_docs(
         .collect();
     if docs.len() > DOC_ROWS {
         rows.push(format!(
-            "[relevant docs: {DOC_ROWS} of {} paths, cap {DOC_ROWS}]",
+            "[relevant docs: {DOC_ROWS} of {} paths, cap {DOC_ROWS} — yi.tools.get_context(...)[\"docs\"] holds all]",
             docs.len()
         ));
     }
     if walled_hidden > 0 {
         rows.push(format!("[… {walled_hidden} walled path(s) hidden]"));
     }
+    rows.extend(notices);
     (Some(Ok(rows.join("\n"))), docs, slices)
 }
 
@@ -650,33 +692,41 @@ pub(crate) fn symbol_bodies(
         )?;
         let mut rows = Vec::new();
         let mut walled_hidden = 0_usize;
-        for key in ["bodies", "packed", "files"] {
-            if let Some(items) = answer.get(key).and_then(Value::as_array) {
-                for item in items {
-                    let path = item
-                        .get("p")
-                        .or_else(|| item.get("path"))
-                        .and_then(Value::as_str)
-                        .map(|p| qualify(p, prefix))
-                        .unwrap_or_default();
-                    if !path.is_empty() && is_walled(base, &path, context) {
-                        walled_hidden = walled_hidden.saturating_add(1);
-                        continue;
-                    }
-                    let body = item
-                        .get("body")
-                        .or_else(|| item.get("code"))
-                        .or_else(|| item.get("text"))
-                        .and_then(Value::as_str);
-                    if let Some(body) = body {
-                        let line = field(item, "l");
-                        rows.push(format!("{path}:{line}\n{body}"));
-                    }
-                }
+        let items = answer.get("bodies").and_then(Value::as_array);
+        for item in items.into_iter().flatten() {
+            let path = item
+                .get("p")
+                .or_else(|| item.get("path"))
+                .and_then(Value::as_str)
+                .map(|p| qualify(p, prefix))
+                .unwrap_or_default();
+            if !path.is_empty() && is_walled(base, &path, context) {
+                walled_hidden = walled_hidden.saturating_add(1);
+                continue;
+            }
+            let body = item
+                .get("body")
+                .or_else(|| item.get("code"))
+                .or_else(|| item.get("text"))
+                .and_then(Value::as_str);
+            if let Some(body) = body {
+                let line = field(item, "l");
+                rows.push(format!("{path}:{line}\n{body}"));
             }
         }
         if walled_hidden > 0 {
             rows.push(format!("[… {walled_hidden} walled path(s) hidden]"));
+        }
+        let kept = answer.get("bodies_kept").and_then(Value::as_u64);
+        if let (Some(kept), Some(total)) =
+            (kept, answer.get("bodies_total").and_then(Value::as_u64))
+            && kept < total
+        {
+            // Invariant: first, because the layer clamp cuts from the end.
+            rows.insert(0, format!(
+                "[symbol bodies: {kept} of {total}, cut at ripwire's byte budget — bash: ripwire . --pack-task={} --json --token-budget=12000]",
+                crate::process::quoted(task)
+            ));
         }
         if !rows.is_empty() {
             return Ok(rows.join("\n\n"));

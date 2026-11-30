@@ -304,8 +304,19 @@ fn packet(query: &Query, context: &ToolContext) -> (String, PacketData) {
         )
     };
     let (tests_layer, tests, test_slices) = if query.wants("tests") {
-        let targets = collect_targets(&task_files, &near_files, &query.paths, root);
-        let (layer, tests, slices) = crate::ripwire::affected_tests(&targets, &repo_root, context);
+        let mut targets = collect_targets(&task_files, &near_files, &query.paths, root);
+        let found = targets.len();
+        targets.truncate(AFFECTED_FILES);
+        let (mut layer, tests, slices) =
+            crate::ripwire::affected_tests(&targets, &repo_root, context);
+        if found > AFFECTED_FILES {
+            let notice = format!(
+                "\n[affected tests: traced from {AFFECTED_FILES} of {found} target files, cap {AFFECTED_FILES} — pass paths=[...] naming the files to trace]"
+            );
+            match &mut layer {
+                Ok(body) | Err(body) => body.push_str(&notice),
+            }
+        }
         (Some(layer), tests, slices)
     } else {
         (None, Vec::new(), Vec::new())
@@ -475,9 +486,11 @@ fn clamp_to(name: &str, body: String, cap: usize) -> String {
     if body.len() <= cap {
         return body;
     }
+    let kept = whole_rows(&body, cap);
     format!(
-        "{}\n[{name} truncated at {cap} bytes]",
-        whole_rows(&body, cap)
+        "{kept}\n[{name}: {} of {} bytes, layer cap {cap} (a third of budget) — pass budget up to {MAX_BUDGET}, or read the layer whole from yi.tools.get_context(...)]",
+        kept.len(),
+        body.len()
     )
 }
 
@@ -501,21 +514,11 @@ fn collect_targets(
     paths: &[String],
     cwd: &Path,
 ) -> Vec<String> {
-    let mut targets = Vec::new();
-    for file in task_files.iter().chain(near_files.iter()) {
-        if targets.len() >= AFFECTED_FILES {
-            break;
-        }
-        if !targets.iter().any(|existing| existing == file) {
+    let mut targets: Vec<String> = Vec::new();
+    let files = paths.iter().filter(|path| cwd.join(path).is_file());
+    for file in task_files.iter().chain(near_files).chain(files) {
+        if !targets.contains(file) {
             targets.push(file.clone());
-        }
-    }
-    for path in paths {
-        if targets.len() >= AFFECTED_FILES {
-            break;
-        }
-        if cwd.join(path).is_file() && !targets.iter().any(|existing| existing == path) {
-            targets.push(path.clone());
         }
     }
     targets
@@ -591,7 +594,7 @@ fn render_slices(slices: &[ContextSlice]) -> String {
         .collect();
     if slices.len() > SLICE_ROWS {
         rows.push(format!(
-            "[partition slices: {SLICE_ROWS} of {} URLs, cap {SLICE_ROWS}]",
+            "[partition slices: {SLICE_ROWS} of {} URLs, cap {SLICE_ROWS} — yi.tools.get_context(...)[\"slices\"] holds all]",
             slices.len()
         ));
     }
@@ -649,6 +652,8 @@ fn skeletons(
                         !unscanned
                     });
                 wall_notices.extend(walled.notices());
+            } else {
+                wall_notices.push(format!("[paths: {rel} not found, skipped]\n"));
             }
         }
     }
@@ -1014,7 +1019,10 @@ mod tests {
     fn a_clamped_layer_ends_on_a_whole_row() {
         let clamped = super::clamp("heat", "abcdef\n".repeat(1_000));
         let (kept, marker) = clamped.rsplit_once('\n').unwrap_or_default();
-        assert_eq!(marker, "[heat truncated at 4000 bytes]");
+        assert!(
+            marker.starts_with("[heat: 3996 of 7000 bytes, layer cap 4000"),
+            "{marker}"
+        );
         assert!(kept.lines().all(|row| row == "abcdef"), "{kept}");
     }
 

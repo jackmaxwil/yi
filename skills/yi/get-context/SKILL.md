@@ -21,7 +21,7 @@ Skip it when you already know the exact file (`read`) or exact literal (`grep`).
 
 - `task`: plain words for ripwire's task map, doc mentions, and task-ranked file skeletons.
 - `paths`: directories or files to scope ripwire and skeletons to (a single directory narrows ripwire's index to that subtree).
-- `symbol` / `symbols`: one or up to six function or type names for callers, callees, and `--uses` (type/const/trait uses).
+- `symbol` / `symbols`: one or up to three function or type names for callers, callees, and `--uses` (type/const/trait uses).
 - `include`: opt-in layers: `"bodies"` (inline top bodies), `"tests"` (reaching test files via `--affected`), `"docs"` (design docs via `--recall`), `"heat"` (repo-wide git churn), `"issues"` (`.yi/mining/issues.jsonl`).
 - `budget`: total packet byte budget (default 12,000, range 2,000..64,000).
 

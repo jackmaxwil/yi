@@ -1,0 +1,8 @@
+ripwire recall — "ceiling cuts output" — 6 relevant of 6 document files, best-first — total=6 shown=1 capped=1 max_tokens=300 est_tokens=177
+
+━━ docs/reduce.md  (relevance 2.221) ━━  [sections: 1 of 1, section-granular; whole doc 43 B; lines="1-2"]
+# Reduce
+The ceiling function cuts output.
+
+
+(capped: 5 of 6 relevant document files omitted — raise --max-tokens/budget_tokens or narrow the query for 5 more (~637-byte budget))
