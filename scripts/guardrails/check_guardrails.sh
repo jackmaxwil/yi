@@ -127,6 +127,10 @@ else
 fi
 run "$PY" scripts/guardrails/check_prompt_examples.py
 run env PYTHONPATH=python/yi_runtime/src "$PY" -m unittest discover -q -s python/yi_runtime/tests
+# The SDK's event classes are generated from schemas.lock; a lock change that skips the
+# generator would ship classes for a wire that no longer exists.
+run "$PY" python/yi_sdk/gen_wire.py --check
+run env PYTHONPATH=python/yi_sdk/src "$PY" -m unittest discover -q -s python/yi_sdk/tests
 run "$PY" -m unittest discover -q -s adapters
 run "$PY" evals/selftest.py
 # A prompt's rules are text, so a rewording that drops one passes every other gate; the
