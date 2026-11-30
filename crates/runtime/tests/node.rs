@@ -29,6 +29,21 @@ fn write_card(home: &Path, slots: u8, isolation: &[&str]) -> TestResult {
     Ok(())
 }
 
+fn one() -> Option<NonZeroU8> {
+    NonZeroU8::new(1)
+}
+
+fn two() -> Option<NonZeroU8> {
+    NonZeroU8::new(2)
+}
+
+fn capped_at(slots: u8) {
+    node::configure(NodeConfig {
+        slots: NonZeroU8::new(slots),
+        isolation: None,
+    });
+}
+
 fn never() -> CancelFlag {
     Arc::new(|| false)
 }
@@ -124,12 +139,42 @@ fn the_config_overrides_the_card_field_by_field() -> TestResult {
 }
 
 #[tokio::test]
+async fn without_node_slots_in_config_no_kernel_ever_waits() -> TestResult {
+    let dir = Scratch::new("yi-node-unbounded")?;
+    write_card(&dir, 1, &["worktree"])?;
+    let mut boots = Vec::new();
+    for index in 0..12 {
+        let who = format!("pid {index}");
+        let told: Arc<Mutex<Vec<String>>> = Arc::default();
+        let sink = Arc::clone(&told);
+        let progress = move |text: &str| {
+            if let Ok(mut told) = sink.lock() {
+                told.push(text.to_owned());
+            }
+        };
+        let admitted = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            node::admit(&dir, &who, None, &progress, &at_once()),
+        )
+        .await
+        .map_err(|_| format!("kernel {index} waited on a node with no cap"))??;
+        assert!(
+            admitted.waited.is_none(),
+            "kernel {index} was told it waited"
+        );
+        assert!(told.lock().map_err(|_| "poisoned")?.is_empty());
+        boots.push(admitted);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_third_kernel_waits_for_a_slot_and_proceeds_when_one_exits() -> TestResult {
     let dir = Scratch::new("yi-node-admit")?;
     write_card(&dir, 2, &["worktree"])?;
     let quiet = |_: &str| {};
-    let first = node::admit(&dir, "pid 1 first", None, &quiet, &never()).await?;
-    let second = node::admit(&dir, "pid 2 second", None, &quiet, &never()).await?;
+    let first = node::admit_under(&dir, two(), "pid 1 first", None, &quiet, &never()).await?;
+    let second = node::admit_under(&dir, two(), "pid 2 second", None, &quiet, &never()).await?;
     assert!(first.waited.is_none() && second.waited.is_none());
 
     let seen: Arc<Mutex<Vec<String>>> = Arc::default();
@@ -141,7 +186,7 @@ async fn a_third_kernel_waits_for_a_slot_and_proceeds_when_one_exits() -> TestRe
                 seen.push(text.to_owned());
             }
         };
-        node::admit(&home, "pid 3 third", None, &progress, &never()).await
+        node::admit_under(&home, two(), "pid 3 third", None, &progress, &never()).await
     });
     tokio::time::sleep(std::time::Duration::from_millis(600)).await;
     assert!(
@@ -174,20 +219,13 @@ async fn a_third_kernel_waits_for_a_slot_and_proceeds_when_one_exits() -> TestRe
         "{waited}"
     );
     let home = dir.to_path_buf();
-    let fourth =
-        tokio::spawn(
-            async move { node::admit(&home, "pid 4", None, &|_: &str| {}, &never()).await },
-        );
+    let fourth = tokio::spawn(async move {
+        node::admit_under(&home, two(), "pid 4", None, &|_: &str| {}, &never()).await
+    });
     tokio::time::sleep(std::time::Duration::from_millis(600)).await;
     assert!(
         !fourth.is_finished(),
         "the third holds slot 0, so the node is full again"
-    );
-    write_card(&dir, 3, &["worktree"])?;
-    let raised = tokio::time::timeout(std::time::Duration::from_secs(10), fourth).await??;
-    assert!(
-        raised.is_ok_and(|admitted| admitted.slot.is_some()),
-        "the notice's remedy, a higher slots in node.json, admits the waiting boot"
     );
     Ok(())
 }
@@ -218,13 +256,27 @@ fn a_crashed_holders_slot_is_reclaimed() -> TestResult {
         .build()?;
     let quiet = |_: &str| {};
     let full = runtime
-        .block_on(node::admit(&dir, "pid parent", None, &quiet, &at_once()))
+        .block_on(node::admit_under(
+            &dir,
+            one(),
+            "pid parent",
+            None,
+            &quiet,
+            &at_once(),
+        ))
         .err()
         .ok_or("the slot was free while the holder lived")?;
     assert!(full.contains(&format!("pid {}", child.id())), "{full}");
     child.kill()?;
     child.wait()?;
-    let reclaimed = runtime.block_on(node::admit(&dir, "pid parent", None, &quiet, &at_once()));
+    let reclaimed = runtime.block_on(node::admit_under(
+        &dir,
+        one(),
+        "pid parent",
+        None,
+        &quiet,
+        &at_once(),
+    ));
     assert!(
         reclaimed.is_ok(),
         "a killed holder's slot is free: {:?}",
@@ -238,16 +290,18 @@ async fn a_kernel_whose_family_holds_a_slot_never_waits_and_another_family_does(
     let dir = Scratch::new("yi-node-family")?;
     write_card(&dir, 1, &["worktree"])?;
     let (quiet, ours, theirs) = (|_: &str| {}, dir.join("family-a"), dir.join("family-b"));
-    let parent = node::admit(&dir, "pid 1 parent", Some(&ours), &quiet, &never()).await?;
+    let parent =
+        node::admit_under(&dir, one(), "pid 1 parent", Some(&ours), &quiet, &never()).await?;
     assert!(parent.slot.is_some(), "a free slot is taken");
-    let child = node::admit(&dir, "pid 1 child", Some(&ours), &quiet, &at_once()).await;
+    let child =
+        node::admit_under(&dir, one(), "pid 1 child", Some(&ours), &quiet, &at_once()).await;
     let child = child.map_err(|full| format!("the child waited on its own family: {full}"))?;
     assert!(child.slot.is_none(), "the child shares its family's slot");
     for (family, who) in [
         (Some(theirs.as_path()), "another family"),
         (None, "no family"),
     ] {
-        let refused = node::admit(&dir, "pid 2", family, &quiet, &at_once()).await;
+        let refused = node::admit_under(&dir, one(), "pid 2", family, &quiet, &at_once()).await;
         let full = refused
             .err()
             .ok_or(format!("{who} rode a slot it does not hold"))?;
@@ -267,7 +321,14 @@ fn node_holder_child() -> TestResult {
         .enable_time()
         .build()?;
     let holder = format!("pid {}", std::process::id());
-    let _held = runtime.block_on(node::admit(&home, &holder, None, &|_: &str| {}, &never()))?;
+    let _held = runtime.block_on(node::admit_under(
+        &home,
+        one(),
+        &holder,
+        None,
+        &|_: &str| {},
+        &never(),
+    ))?;
     std::fs::write(home.join("held"), "")?;
     std::thread::sleep(std::time::Duration::from_secs(120));
     Ok(())
@@ -693,6 +754,7 @@ async fn eight_container_children_fill_the_node_and_a_ninth_kernel_waits() -> Te
     let root = Scratch::new("yi-node-demo-root")?;
     let home = root.join("home");
     write_card(&home, 8, &["worktree", "container"])?;
+    capped_at(8);
     link_kernel_venv(&home)?;
     let demo = demo_family(
         &root,
@@ -780,6 +842,7 @@ async fn a_parent_cell_waiting_on_its_childs_kernel_completes_on_one_slot() -> T
     let root = Scratch::new("yi-node-family-root")?;
     let home = root.join("home");
     write_card(&home, 1, &["worktree"])?;
+    capped_at(1);
     link_kernel_venv(&home)?;
     let (up, booted) = (root.join("parent-up"), root.join("child-booted"));
     let child_cell = format!(

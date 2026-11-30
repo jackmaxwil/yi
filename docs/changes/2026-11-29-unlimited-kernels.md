@@ -1,0 +1,9 @@
+---
+raise: tests +66, crate runtime +16
+decision: Kernel admission is unbounded unless the config sets node.slots, and the node card's slots size only the warm check pool | the computed cores-less-one clamp of 1 to 8 left a root session with seven sibling lanes unable to boot a kernel, and a card already on disk holds that 8 where it cannot be told from an owner's edit | pass the card's slots back into node::admit in kernel.rs. Amends D285
+cut: none crates/runtime/src/node.rs
+cut: none crates/runtime/tests/node.rs
+ledger~: node card, kernel admission, container placement | every live kernel holds one of the card's slots, taken before | with `node.slots` unset no kernel is bounded or waits, the card's own `slots` sizing only the warm check pool; with it set, every live kernel holds one of its slots, taken before
+ledger~: node card, kernel admission, container placement | `node.slots`/`node.isolation` in config over it; | `node.slots`/`node.isolation` in config over it (`node::without_node_slots_in_config_no_kernel_ever_waits`);
+---
+A kernel boot no longer waits for a free slot by default. Before, every machine capped its live kernels at the cores less one (at most 8), and a session beside seven other lanes could not run a cell. Now the cap is the `node.slots` key in config and nothing else: set it and the wait, its notice naming each holder and a family's shared slot work as before; leave it unset and a boot takes no slot and never waits. The `slots` in `~/.yi/node.json` still sizes the pool of warm check directories, which is disk, not kernels. The host-room check on new children (load, memory, disk) is unchanged.
