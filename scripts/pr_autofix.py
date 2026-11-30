@@ -3517,6 +3517,12 @@ def box_selfcheck(tmp):
             globals()["lane_failures"] = real_lanes
         if "`just lane lint` did not finish in the 900 seconds" not in both or "the app gate ran" not in both:
             errs.append(f"a lane that outlasted its limit hid itself or the lane after it: {both[:300]!r}")
+        # The limit a lane's own run is given is the lane's, not the one every lane had.
+        given, real_run = {}, subprocess.run
+        with mock.patch.object(subprocess, "run", lambda command, *a, **kw: given.update({command[-1]: kw.get("timeout")}) or real_run(["true"], capture_output=True, text=True)):
+            lane_failures(repo, ["desktop always", "lint"])
+        if given != {"desktop always": 1800, "lint": LANE_SECS}:
+            errs.append(f"a lane's run was given {given}, not the desktop lane's 1800 seconds and {LANE_SECS} for the rest")
         if (lane_secs("desktop always"), lane_secs("desktop"), lane_secs("test")) != (1800, 1800, LANE_SECS):
             errs.append(f"the desktop lane's own limit reads {lane_secs('desktop always')}, {lane_secs('desktop')} and a lane without one {lane_secs('test')}")
         # The side that may install readies the runner first, and the command is red for whatever stops the run.
