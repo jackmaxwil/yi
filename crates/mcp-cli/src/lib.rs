@@ -5,6 +5,7 @@ pub mod args;
 pub mod callargs;
 pub mod client;
 pub mod config;
+pub mod edit;
 pub mod grep;
 pub mod http;
 pub mod oauth;
@@ -394,6 +395,60 @@ pub fn run(
                 parsed.flags.max_chars,
             );
             0
+        }
+        Command::Add {
+            name,
+            target,
+            project,
+        } => {
+            let path = edit::scope_path(project, &home_dir());
+            let done = edit::entry_from(&target).and_then(|entry| edit::add(&path, &name, entry));
+            match done {
+                Ok(()) => {
+                    output::emit(
+                        &json!({"server": name, "path": path.display().to_string(), "state": "added"}),
+                        parsed.flags.json,
+                        parsed.flags.max_chars,
+                    );
+                    0
+                }
+                Err(error) => fail(&error, 2),
+            }
+        }
+        Command::Remove { name } => {
+            let done = edit::owner(&name, &home_dir()).and_then(|path| {
+                edit::remove(&path, &name)?;
+                Ok(path)
+            });
+            match done {
+                Ok(path) => {
+                    output::emit(
+                        &json!({"server": name, "path": path.display().to_string(), "state": "removed"}),
+                        parsed.flags.json,
+                        parsed.flags.max_chars,
+                    );
+                    0
+                }
+                Err(error) => fail(&error, 2),
+            }
+        }
+        Command::SetDisabled { name, disabled } => {
+            let done = edit::owner(&name, &home_dir()).and_then(|path| {
+                edit::set_disabled(&path, &name, disabled)?;
+                Ok(path)
+            });
+            match done {
+                Ok(path) => {
+                    let state = if disabled { "disabled" } else { "enabled" };
+                    output::emit(
+                        &json!({"server": name, "path": path.display().to_string(), "state": state}),
+                        parsed.flags.json,
+                        parsed.flags.max_chars,
+                    );
+                    0
+                }
+                Err(error) => fail(&error, 2),
+            }
         }
         Command::Skill => {
             println!("{SKILL}");

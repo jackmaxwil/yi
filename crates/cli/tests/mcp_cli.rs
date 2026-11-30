@@ -88,6 +88,27 @@ fn disabled_config_hides_the_subcommand() -> TestResult {
 }
 
 #[test]
+fn disabled_server_is_refused_by_connect() -> TestResult {
+    let home = mcp_home()?;
+    let off = yi_mcp(&home, &["disable", "fixture", "--json"])?;
+    assert_eq!(off.code, 0, "{}", off.stderr);
+    let refused = yi_mcp(&home, &["connect", "fixture", "@s"])?;
+    assert_eq!(refused.code, 2);
+    assert!(
+        refused
+            .stderr
+            .contains("is disabled; run: yi mcp enable fixture"),
+        "{}",
+        refused.stderr
+    );
+    let on = yi_mcp(&home, &["enable", "fixture"])?;
+    assert_eq!(on.code, 0, "{}", on.stderr);
+    let connected = yi_mcp(&home, &["connect", "fixture", "@s"])?;
+    assert_eq!(connected.code, 0, "{}", connected.stderr);
+    Ok(())
+}
+
+#[test]
 fn connect_list_call_grep_flow_matches_the_mcpc_examples() -> TestResult {
     let home = mcp_home()?;
 
@@ -786,7 +807,7 @@ fn mcp_page_probe_key_moves_the_tool_count_to_the_result() -> TestResult {
     std::fs::write(
         &keys,
         "type /mcp\nkey enter\nwait-frame 20000 not probed\nkey p\n\
-         wait-frame 30000 probed fixture\nwait-frame 5000 tools     2\nquit\n",
+         wait-frame 30000 probe fixture: done\nwait-frame 5000 live · 2 tools\nquit\n",
     )?;
     let frames = home.home.join("frames");
     let output = yi_command(&home.home)
@@ -817,7 +838,7 @@ fn mcp_page_probe_key_moves_the_tool_count_to_the_result() -> TestResult {
         "the page must open with the fixture unprobed"
     );
     assert!(
-        drawn.contains("tools     2"),
+        drawn.contains("live · 2 tools"),
         "the probe must carry the fixture's two tools"
     );
     Ok(())

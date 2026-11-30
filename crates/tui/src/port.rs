@@ -681,7 +681,7 @@ pub fn tick(
     cmd_tx: &tokio::sync::mpsc::UnboundedSender<crate::app::Command>,
 ) {
     app.poll_assist();
-    app.poll_mcp();
+    app.poll_manage();
     app.poll_quota();
     app.pacing.receive(events);
     while let Some(ui_event) = app.pacing.held.pop_front() {

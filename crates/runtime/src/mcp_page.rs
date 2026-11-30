@@ -97,6 +97,10 @@ fn run(
     })
 }
 
+pub fn command(args: &[&str]) -> Result<String, String> {
+    run(&own_exe()?, None, args, LIST_TIMEOUT)
+}
+
 pub fn servers() -> Result<Vec<McpRow>, String> {
     servers_via(&own_exe()?, None)
 }

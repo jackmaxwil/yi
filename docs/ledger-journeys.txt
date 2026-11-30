@@ -793,3 +793,4 @@ kernel + ipython + rlm() subagents | `journeys::a_supervisor_runs_its_row_a_leve
 kernel + ipython + rlm() subagents | `brief_split::the_fifth_different_brief_in_flight_draws_the_line_and_the_fourth_does_not`
 rewind while a turn runs | `drive::a_tree_rewind_takes_the_abandoned_turn_off_the_screen` (T2)
 rewind while a turn runs | `drive::a_resume_draws_the_leaf_branch_alone` (T2)
+plugins and MCP management | `mcp_cli::disabled_server_is_refused_by_connect`

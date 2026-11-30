@@ -46,6 +46,10 @@ pub const DENY: CommandId = CommandId("approval.deny");
 pub const ANSWER: CommandId = CommandId("approval.answer");
 /// Answers every waiting ask `cancelled`: what the app does as it quits.
 pub const CANCEL_ASKS: CommandId = CommandId("approval.cancel-all");
+/// Asks for the Plugins and MCP rows.
+pub const MANAGE_READ: CommandId = CommandId("manage.read");
+/// The text is the action as JSON: `{kind, id, action, target?}`, as `_yi/ext_act` takes it.
+pub const MANAGE_ACT: CommandId = CommandId("manage.act");
 pub const SETTINGS_READ: CommandId = CommandId("settings.read");
 /// The setting a `setting` address names takes the text as its value, read as JSON.
 pub const SETTINGS_WRITE: CommandId = CommandId("settings.write");
@@ -164,6 +168,15 @@ impl Wire {
             }
             SETTINGS_READ => {
                 self.call(request::SETTINGS, json!({}), at, out);
+            }
+            MANAGE_READ => {
+                self.call(request::EXT_LIST, json!({}), at, out);
+            }
+            MANAGE_ACT => {
+                let params = text.and_then(|text| serde_json::from_str::<Value>(text).ok());
+                if let Some(params) = params {
+                    self.call(request::EXT_ACT, params, at, out);
+                }
             }
             SETTINGS_WRITE => {
                 if let (Some(setting), Some(text)) = (aimed(&run.target, Kind::Setting), text) {

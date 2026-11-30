@@ -469,3 +469,29 @@ fn a_long_search_stays_inside_the_search_box() -> Check {
     );
     Ok(())
 }
+
+#[test]
+fn a_plugin_row_installs_in_one_press_and_a_removal_asks_before_it_sends() -> Check {
+    let mut rt = draw(scenes::manage)?;
+    let sent = sink(&rt)?;
+    assert!(words(&rt, &format!("{PANE}.row.ripwire")).is_ok());
+    tap(&mut rt, &format!("{PANE}.ripwire.Install"))?;
+    assert!(
+        sent.borrow().iter().any(|line| line.contains("_yi/ext_act")
+            && line.contains(r#""id":"ripwire""#)
+            && line.contains(r#""action":"install""#)),
+        "{:?}",
+        sent.borrow()
+    );
+    let before = sent.borrow().len();
+    tap(&mut rt, &format!("{PANE}.agent-desktop.Remove"))?;
+    assert_eq!(sent.borrow().len(), before, "a removal went out unasked");
+    tap(&mut rt, &format!("{PANE}.agent-desktop.Remove"))?;
+    assert!(
+        sent.borrow()
+            .iter()
+            .any(|line| line.contains(r#""action":"remove""#)),
+        "the second press did not send"
+    );
+    Ok(())
+}

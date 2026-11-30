@@ -277,7 +277,6 @@ pub enum PaneContent {
     Terminal(Box<crate::pty::Pty>),
     Editor(Box<crate::editor_view::Tabs>),
     Settings(Box<crate::settings::Settings>),
-    Mcp(Box<yi_tui::mcp::McpPage>),
     Browser(Box<crate::browser::BrowserPane>),
 }
 
@@ -463,7 +462,6 @@ impl Pane {
             | PaneContent::Terminal(_)
             | PaneContent::Editor(_)
             | PaneContent::Settings(_)
-            | PaneContent::Mcp(_)
             | PaneContent::Browser(_) => None,
         }
     }

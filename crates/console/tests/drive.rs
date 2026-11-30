@@ -4886,7 +4886,7 @@ fn a_press_on_a_settings_row_saves_the_control_it_names() -> TestResult {
          type firefox\nkey enter\nwait-frame 3000 saved\nwait-frame 500 !not saved\n\
          mouse down 110 12\nmouse up 110 12\nwait-frame 3000 ▌\n\
          type 40\nkey enter\nwait-frame 3000 saved\nwait-frame 500 !not saved\n\
-         mouse down 116 3\nmouse up 116 3\nwait-frame 3000 Permissions\n\
+         mouse down 98 3\nmouse up 98 3\nwait-frame 3000 Permissions\n\
          mouse down 110 5\nmouse up 110 5\nwait-frame 3000 saved\nwait-frame 500 !not saved\n\
          quit\n",
         SidebarMode::Full,
