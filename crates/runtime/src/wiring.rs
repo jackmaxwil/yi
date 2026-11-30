@@ -636,6 +636,7 @@ fn attach_kernel(
     let calls = Arc::new(crate::kernel_tools::Calls::default());
     let (tools_now, root) = (session.tools_handle(), wiring.parent_link.is_none());
     crate::kernel_tools::register(&mut registry, tools_now, Arc::clone(&calls), root);
+    crate::browser_host::register(&mut registry, wiring.home.clone());
     crate::wake::register_program(session, &mut registry);
     let service = wire_kernel(session, wiring, registry);
     service.attach_events(session.events_sender());

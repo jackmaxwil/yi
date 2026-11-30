@@ -478,6 +478,7 @@ pub fn serve<P: Page>(
                     tab.failed = Some(cut(&why));
                 }
                 Update::Skipped(why) | Update::PageError(why) => tab.note = Some(cut(&why)),
+                Update::Answer(..) => {}
                 Update::Failed(why) => {
                     page = None;
                     out.send(FeedEvent::Status(FeedStatus::Error(cut(&why))))?;

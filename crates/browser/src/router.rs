@@ -20,6 +20,9 @@ pub enum Update {
     Failed(String),
     /// The page's own script threw or logged an error; only a watching router reports it.
     PageError(String),
+    /// The answer to a command sent with [`Router::raw`], by its id: the result, or the
+    /// engine's own error message.
+    Answer(u64, Result<Value, String>),
 }
 
 /// Incident: Moli never sends `Runtime.exceptionThrown`, so an uncaught error reaches the
@@ -33,6 +36,7 @@ enum Waiting {
     Attach,
     Navigate,
     History(i64),
+    Raw,
     Other,
 }
 
@@ -69,11 +73,9 @@ impl Router {
         router
     }
 
-    /// Reports the page's script errors as [`Update::PageError`] once it attaches.
-    #[must_use]
-    pub fn watching(mut self) -> Self {
+    /// Reports the page's script errors as [`Update::PageError`]; set before the page attaches.
+    pub fn watch(&mut self) {
         self.watching = true;
-        self
     }
 
     /// Stops the screencast; the last frame stays the page's picture until [`Router::thaw`].
@@ -90,9 +92,27 @@ impl Router {
             self.cast();
         }
     }
-
     pub fn take(&mut self) -> Vec<CdpCommand> {
         std::mem::take(&mut self.queued)
+    }
+
+    /// True once the page target is attached and page commands can be sent.
+    #[must_use]
+    pub fn attached(&self) -> bool {
+        self.session.is_some()
+    }
+
+    /// Sends any CDP command and returns its id; the answer arrives as [`Update::Answer`].
+    /// `Browser.*` and `Target.*` go to the browser, every other domain to the page.
+    pub fn raw(&mut self, method: &str, params: Value) -> u64 {
+        let browser_level = method.starts_with("Browser.") || method.starts_with("Target.");
+        let session = std::mem::take(&mut self.session);
+        if !browser_level {
+            self.session.clone_from(&session);
+        }
+        self.call(Waiting::Raw, method, params);
+        self.session = session;
+        self.next
     }
 
     fn call(&mut self, waiting: Waiting, method: &str, params: Value) {
@@ -109,6 +129,13 @@ impl Router {
     pub fn feed(&mut self, message: CdpMessage) -> Option<Update> {
         if let Some(id) = message.id {
             let (waiting, method) = self.waiting.remove(&id)?;
+            if waiting == Waiting::Raw {
+                let answer = match message.error {
+                    Some(error) => Err(error.message),
+                    None => Ok(message.result),
+                };
+                return Some(Update::Answer(id, answer));
+            }
             if let Some(error) = message.error {
                 // Invariant: a navigation Chrome refused is a page outcome, never a dead engine.
                 if waiting == Waiting::Navigate {
@@ -194,7 +221,7 @@ impl Router {
                 let params = json!({ "entryId": entry });
                 self.call(Waiting::Other, "Page.navigateToHistoryEntry", params);
             }
-            Waiting::Other => {}
+            Waiting::Raw | Waiting::Other => {}
         }
         None
     }

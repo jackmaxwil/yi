@@ -316,6 +316,7 @@ impl BrowserPane {
                 Update::PageError(why) => {
                     self.notice = Some(format!("[the page's script failed: {why}]"));
                 }
+                Update::Answer(..) => {}
                 Update::Failed(why) => self.engine = Engine::Failed(why),
             }
         }

@@ -55,6 +55,7 @@ fn a_recorded_pipe_replays_into_the_commands_chrome_answered()
             Update::Skipped(_) => "skipped",
             Update::Failed(_) => "failed",
             Update::PageError(_) => "page error",
+            Update::Answer(..) => "answer",
         })
         .collect();
     assert_eq!(shapes, ["png", "second", "png"]);
@@ -202,7 +203,8 @@ fn a_watching_router_installs_the_listener_and_reports_the_error_it_logs()
             .collect()
     };
     assert!(!methods(&attached(&mut plain)?).contains(&"Runtime.enable".to_owned()));
-    let mut router = Router::new("about:blank", (10, 10), 1).watching();
+    let mut router = Router::new("about:blank", (10, 10), 1);
+    router.watch();
     let commands = attached(&mut router)?;
     let named = methods(&commands);
     let install = named

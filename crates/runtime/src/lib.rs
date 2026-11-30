@@ -8,6 +8,7 @@ mod annotate;
 mod answer;
 mod args;
 pub mod ask_user;
+mod browser_host;
 pub mod cache_miss;
 mod cell_live;
 pub mod checkpoint;

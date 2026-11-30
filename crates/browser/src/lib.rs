@@ -296,6 +296,35 @@ impl Browser {
         size: (u32, u32),
         scale: u32,
     ) -> std::io::Result<Self> {
+        Self::launch_with(
+            shim,
+            engine,
+            program,
+            pinned,
+            profile,
+            url,
+            size,
+            scale,
+            &[],
+        )
+    }
+
+    /// [`Browser::launch`] with `flags` passed to the engine after Yi's own.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one launch of one page: the engine, its program and pin, the page's shape and flags"
+    )]
+    pub fn launch_with(
+        shim: &Path,
+        engine: BrowserEngine,
+        program: &Path,
+        pinned: Option<&Path>,
+        profile: &Path,
+        url: &str,
+        size: (u32, u32),
+        scale: u32,
+        flags: &[String],
+    ) -> std::io::Result<Self> {
         let root = rustix::process::geteuid().is_root();
         #[expect(
             clippy::disallowed_methods,
@@ -305,6 +334,7 @@ impl Browser {
             .arg("__fds")
             .arg(program)
             .args(args(engine, no_sandbox(root, program, pinned), profile))
+            .args(flags)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -339,6 +369,11 @@ impl Browser {
             profile: profile.to_owned(),
             origins,
         })
+    }
+
+    /// `url` as this page can open it: a `file://` one under Moli becomes its folder's origin.
+    pub fn local_url(&mut self, url: &str) -> String {
+        served(self.engine, &mut self.origins, url)
     }
 
     /// Opens `url` in the page; a `file://` one under Moli through its folder's origin.
