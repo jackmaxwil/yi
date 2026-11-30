@@ -975,6 +975,48 @@ mod tests {
         Ok(())
     }
 
+    /// Dies with a run held for its children answering `--schema` from what it said before the
+    /// hold: only the texts of the run that closes it count, as before the shared fold.
+    #[test]
+    fn a_held_runs_schema_answer_is_read_from_the_run_that_closes_it()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use yi_runtime::faux::{faux_assistant_message, faux_text};
+        use yi_types::message::StopReason;
+        let schema = yi_runtime::schema::Schema::from_value(
+            serde_json::json!({"type": "object", "required": ["n"]}),
+        )?;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let (events, receiver) = tokio::sync::broadcast::channel(16);
+        for text in ["{\"n\": 1}", "the child is still working"] {
+            events.send(AgentEvent::AgentStart)?;
+            let said = faux_assistant_message(vec![faux_text(text)], StopReason::Stop);
+            events.send(AgentEvent::MessageEnd { message: said })?;
+            events.send(AgentEvent::AgentEnd {
+                messages: Vec::new(),
+                reason: None,
+            })?;
+        }
+        let ends = std::cell::Cell::new(0_u8);
+        let held = || {
+            ends.set(ends.get().saturating_add(1));
+            ends.get() == 1
+        };
+        let working = || false;
+        let modes = super::Modes {
+            json: true,
+            eval: false,
+            no_deltas: false,
+            headless: true,
+        };
+        let run = super::follow(receiver, [&held, &working], modes, Some(&schema), None);
+        let (code, line) = runtime.block_on(run);
+        assert_ne!(code, 0, "the closing run said no value");
+        assert_eq!(line.class.as_deref(), Some("harness:schema"));
+        Ok(())
+    }
+
     /// Dies with a later provider error replacing the distinct refusal exit a script depends on.
     #[test]
     fn a_refusal_followed_by_a_provider_error_still_exits_4()

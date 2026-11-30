@@ -56,6 +56,20 @@ impl DaemonClient {
         Err(format!("stream ended before the expected frame; saw {seen:?}").into())
     }
 
+    /// The lines as the daemon wrote them, up to and including the one `stop` matches.
+    fn raw_until(&mut self, stop: impl Fn(&Value) -> bool) -> Result<Vec<String>, Box<dyn Error>> {
+        let mut seen = Vec::new();
+        for line in self.lines.by_ref() {
+            let line = line?;
+            let done = stop(&serde_json::from_str(&line)?);
+            seen.push(line);
+            if done {
+                return Ok(seen);
+            }
+        }
+        Err(format!("stream ended before the expected frame; saw {seen:?}").into())
+    }
+
     fn request(&mut self, id: &str, method: &str, params: Value) -> Result<Value, Box<dyn Error>> {
         let frame = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
         serde_json::to_writer(&mut self.stream, &frame)?;
@@ -1468,7 +1482,7 @@ fn the_daemon_carries_a_sessions_system_text_and_turn_record_to_that_session_alo
     let (port, seen) = crate::gateway::chat_gateway()?;
     crate::gateway::use_gateway(&home, port)?;
     let (daemon, socket) = spawn_daemon_with(&dir, &home, &["--model", "localgw/m1"])?;
-    let _daemon = crate::daemon::Reaped(daemon);
+    let _daemon = crate::reaped::Reaped(daemon);
     let mut client = DaemonClient::connect(&socket)?;
     client.request("i", "initialize", json!({"protocolVersion": 2}))?;
     let pirate = "Speak like a pirate.";
@@ -1511,5 +1525,58 @@ fn the_daemon_carries_a_sessions_system_text_and_turn_record_to_that_session_alo
         Some(Value::Null),
         "b asked for no record"
     );
+    Ok(())
+}
+
+/// Dies with a client that never asked for a turn record reading a byte other than what a run
+/// nobody asked about writes, or with its plain resume switching the record off for the client
+/// that asked: two real clients on one session through one daemon.
+#[test]
+fn only_the_client_that_asked_reads_a_shared_sessions_turn_record() -> TestResult {
+    let dir = Scratch::new("yi-serve-turns")?;
+    let (home, root) = (dir.join("home"), dir.join("repo"));
+    std::fs::create_dir_all(&root)?;
+    let (port, _seen) = crate::gateway::chat_gateway()?;
+    crate::gateway::use_gateway(&home, port)?;
+    let (daemon, socket) = spawn_daemon_with(&dir, &home, &["--model", "localgw/m1"])?;
+    let _daemon = crate::reaped::Reaped(daemon);
+    let (mut asks, mut plain) = (
+        DaemonClient::connect(&socket)?,
+        DaemonClient::connect(&socket)?,
+    );
+    for client in [&mut asks, &mut plain] {
+        client.request("i", "initialize", json!({"protocolVersion": 2}))?;
+    }
+    let cwd = root.display().to_string();
+    let new = json!({"cwd": cwd, "_meta": {"yi": {"turns": true}}});
+    let shared = session_id_from(&asks.request("n", "session/new", new)?)?;
+    let resume =
+        json!({"sessionId": shared, "cwd": cwd, "_meta": {"yi": {"replayUpdates": false}}});
+    plain.request("r", "session/resume", resume)?;
+    let idle = |frame: &Value| frame["params"]["update"]["state"] == "idle";
+    let last = |lines: Vec<String>| lines.last().cloned().ok_or("no idle line");
+    let mut seen = Vec::new();
+    for (id, meta) in [
+        ("p1", json!({})),
+        ("p2", json!({"yi": {"schema": {"type": "object"}}})),
+    ] {
+        let prompt = json!({"sessionId": shared, "prompt": [{"type": "text", "text": id}],
+            "_meta": meta});
+        asks.send(id, "session/prompt", prompt)?;
+        seen.push((last(asks.raw_until(idle)?)?, last(plain.raw_until(idle)?)?));
+    }
+    let alone = session_id_from(&plain.request("m", "session/new", json!({"cwd": cwd}))?)?;
+    let prompt = json!({"sessionId": alone, "prompt": [{"type": "text", "text": "p3"}]});
+    plain.send("p3", "session/prompt", prompt)?;
+    let untouched = last(plain.raw_until(idle)?)?.replace(&alone, &shared);
+    for (asked, other) in seen {
+        let record: Value = serde_json::from_str(&asked)?;
+        let turn = &record["params"]["update"]["_meta"]["yi"]["turn"];
+        assert!(
+            turn["messageIds"].is_array(),
+            "the client that asked: {asked}"
+        );
+        assert_eq!(other, untouched, "a client that asked for nothing");
+    }
     Ok(())
 }

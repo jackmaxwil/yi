@@ -419,9 +419,9 @@ mod tests {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AcpTurn {
-    /// The newest prompt the run took in; absent for a run no prompt started.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub message_id: Option<String>,
+    /// Every prompt the run took in, oldest first; absent for a run no prompt started.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub message_ids: Vec<String>,
     pub end: RunEnd,
     /// The vocabulary of `yi ask`'s `final` line; `class` and `message` ride an error.
     pub kind: FinalKind,
@@ -429,7 +429,7 @@ pub struct AcpTurn {
     pub class: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
-    /// This run's own usage, its late settled charges included.
+    /// What the run billed up to its end; a charge settled after it is in `_yi/stats` only.
     pub usage: Usage,
     /// A prompt's schema yields the matching value (null is one) or the checker's whole text.
     #[serde(

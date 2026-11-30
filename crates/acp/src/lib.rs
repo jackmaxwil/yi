@@ -259,7 +259,7 @@ impl AcpState {
             self.cwd.clone(),
             Arc::clone(&last_active),
         );
-        parent.turns = self.opened.turns(&session_id);
+        parent.turns = self.opened.flag(&session_id);
         parent.watch_workdir();
         parent.watch_claims();
         parent.watch_plan();
@@ -369,30 +369,25 @@ impl AcpState {
         }
         self.prompt_serial = self.prompt_serial.saturating_add(1);
         let message_id = format!("msg_p{}", self.prompt_serial);
-        let (handle, session_id) = match self.session(params) {
+        let (handle, _) = match self.session(params) {
             Ok(found) => found,
             Err(refused) => return Some(Err(refused)),
         };
         (handle.last_active).store(daemon::now_ms(), std::sync::atomic::Ordering::Relaxed);
-        let schema = match crate::turn::prompt_schema(&handle.session, params) {
-            Ok(schema) => schema,
+        let (text, images, schema) = match crate::turn::prompt_parts(params) {
+            Ok(parts) => parts,
             Err(error) => return Some(Err((INVALID_PARAMS, format!("_meta.yi.schema: {error}")))),
         };
-        let mark = crate::turn::mark(
-            &handle.session,
-            self.opened.turns(&session_id) || schema.is_some(),
-        );
-        let (text, images) = crate::replay::prompt_parts(params);
+        let alone = schema.is_some();
         let pending = PendingPrompt {
             text: text.clone(),
             message_id: message_id.clone(),
             request: Some(request),
             schema,
-            mark,
         };
         crate::update::queued(&handle.prompts).push(pending);
         let prompt = yi_types::message::AgentMessage::user_input_with_images(&text, images);
-        match handle.session.submit_message(prompt) {
+        match crate::turn::submit(&handle.session, prompt, alone) {
             Ok(Some(place)) => {
                 // The forwarder may have inserted it first and answered with the request.
                 crate::update::queued(&handle.prompts)
@@ -518,7 +513,7 @@ impl AcpState {
                     .create(CreateOptions::default())
                     .map_err(|error| (INTERNAL_ERROR, error.to_string()))?;
                 drop(creating);
-                self.note_shows(&lock_session(&store).metadata().id.clone(), params);
+                self.note_shows(&lock_session(&store).metadata().id.clone(), params)?;
                 let Some(defaults) = (self.defaults)() else {
                     let session_id = self
                         .attach(&store)
@@ -594,6 +589,7 @@ impl AcpState {
                 }
                 self.user_cells.close(&id);
                 self.drop_session(&id);
+                self.opened.forget(&id);
                 self.closed.insert(id);
                 Ok(json!({}))
             }
@@ -602,6 +598,7 @@ impl AcpState {
                 self.building.remove(&id);
                 let loaded = self.sessions.contains_key(&id);
                 self.drop_session(&id);
+                self.opened.forget(&id);
                 if !loaded {
                     self.release_parked(&id);
                 }

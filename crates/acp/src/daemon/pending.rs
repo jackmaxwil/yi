@@ -97,11 +97,14 @@ impl Supervisor {
     }
 
     pub(super) fn flush_parked(&mut self, session_id: &str, client: ClientId) {
+        let mut opted = false;
         if let Some(entry) = self.sessions.get_mut(session_id) {
             (entry.headless, entry.owed) = (false, Vec::new());
+            opted = entry.turns.contains(&client);
         }
         for frame in self.parked.remove(session_id).unwrap_or_default() {
-            self.send_client(client, frame.to_string());
+            let bare = (!opted).then(|| super::without_turn(&frame)).flatten();
+            self.send_client(client, bare.unwrap_or(frame).to_string());
         }
         let mut held: Vec<&mut Held> = self
             .worker_requests

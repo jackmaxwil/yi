@@ -24,6 +24,8 @@ pub(super) struct Queued {
     pub(super) message: AgentMessage,
     wakes: bool,
     news: Option<StillNews>,
+    /// A prompt that runs on its own: no running run takes it in, and its run takes none in.
+    alone: bool,
 }
 
 impl Queued {
@@ -32,6 +34,7 @@ impl Queued {
             message,
             wakes,
             news,
+            alone: false,
         }
     }
 
@@ -71,11 +74,48 @@ impl super::AgentSession {
 
     /// Starts an idle session's turn, or queues behind the running one.
     /// `Some(place)` is the queue place (1 is next after the turn); `None` means it started.
+    pub(crate) fn adopt_pending(&self, dead: &super::AgentSession) {
+        let taken = dead
+            .shared
+            .steer
+            .lock()
+            .map(|mut queue| std::mem::take(&mut *queue));
+        if let (Ok(taken), Ok(mut queue)) = (taken, self.shared.steer.lock()) {
+            taken.into_iter().for_each(|entry| push(&mut queue, entry));
+            self.shared.mail.notify_waiters();
+        }
+        let follow_ups = dead
+            .shared
+            .follow_up
+            .lock()
+            .map(|mut queue| std::mem::take(&mut *queue));
+        if let (Ok(taken), Ok(mut queue)) = (follow_ups, self.shared.follow_up.lock()) {
+            queue.extend(taken);
+        }
+    }
+
     pub fn submit_message(&self, prompt: AgentMessage) -> Result<Option<usize>, SessionError> {
+        self.submit_queued(prompt, false)
+    }
+
+    /// As [`Self::submit_message`], for a prompt whose run must hold it and nothing else.
+    pub fn submit_alone(&self, prompt: AgentMessage) -> Result<Option<usize>, SessionError> {
+        self.submit_queued(prompt, true)
+    }
+
+    fn submit_queued(
+        &self,
+        prompt: AgentMessage,
+        alone: bool,
+    ) -> Result<Option<usize>, SessionError> {
         if self.status() == Status::Idle {
             super::start_ext(&self.shared, &super::prompt::prompt_text(&prompt));
         }
-        submit(self.parts(), prompt)
+        let queued = Queued {
+            alone,
+            ..Queued::new(prompt, false, None)
+        };
+        submit(self.parts(), queued)
     }
 
     pub fn steer(&self, text: &str) {
@@ -216,12 +256,17 @@ fn owed(shared: &Shared, follow_ups: bool, ended_clean: bool) -> Option<AgentMes
             queued.wakes || (ended_clean && queued.message.attribution() == Attribution::User)
         };
         if queue.iter().any(waking) {
+            shared
+                .alone
+                .store(false, std::sync::atomic::Ordering::SeqCst);
             return queue.pop_front().map(|queued| queued.message);
         }
     }
     let mut follow = shared.follow_up.lock().ok()?;
     follow.retain(Queued::current);
-    (follow_ups && !follow.is_empty()).then(|| follow.remove(0).message)
+    let next = (follow_ups && !follow.is_empty()).then(|| follow.remove(0))?;
+    (shared.alone).store(next.alone, std::sync::atomic::Ordering::SeqCst);
+    Some(next.message)
 }
 
 /// The answer is what happened, decided under the lock a run's end takes to go idle.
@@ -303,19 +348,20 @@ pub(super) fn follow(parts: &RunParts, message: AgentMessage, news: Option<Still
 
 /// Incident: starting, then queuing on Busy, let a prompt sent between the two calls start
 /// ahead of the queue. One status lock decides both.
-fn submit(parts: RunParts, prompt: AgentMessage) -> Result<Option<usize>, SessionError> {
+fn submit(parts: RunParts, prompt: Queued) -> Result<Option<usize>, SessionError> {
     {
         let Ok(mut status) = parts.shared.status.lock() else {
             return Err(SessionError::Busy);
         };
         if *status == Status::Running {
             let mut queue = (parts.shared.follow_up.lock()).map_err(|_| SessionError::Busy)?;
-            queue.push(Queued::new(prompt, false, None));
+            queue.push(prompt);
             return Ok(Some(queue.len()));
         }
         admit(&parts.shared, &mut status);
+        (parts.shared.alone).store(prompt.alone, std::sync::atomic::Ordering::SeqCst);
     }
-    if launch(parts, prompt, None) {
+    if launch(parts, prompt.message, None) {
         Ok(None)
     } else {
         Err(SessionError::Detached)
@@ -828,8 +874,15 @@ fn wire_queues_and_coupling(config: &mut LoopConfig, shared: &Arc<Shared>, promp
     }));
     config.get_follow_up_messages = Some(Box::new(move || {
         purge_after_answer(&follow);
+        if follow.alone.load(std::sync::atomic::Ordering::SeqCst) {
+            return Vec::new();
+        }
         let taken = (follow.follow_up.lock())
-            .map(|mut queue| std::mem::take(&mut *queue))
+            .map(|mut queue| {
+                let cut = queue.iter().position(|queued| queued.alone);
+                let cut = cut.unwrap_or(queue.len());
+                queue.drain(..cut).collect::<Vec<_>>()
+            })
             .unwrap_or_default();
         let taken: Vec<AgentMessage> = after_answer(&follow, taken)
             .into_iter()

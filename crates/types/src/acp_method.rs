@@ -352,22 +352,24 @@ pub struct AcpRequestYiMeta {
     pub shows: bool,
     #[serde(default = "yes", deserialize_with = "not_false")]
     pub replay_updates: bool,
-    /// Each run's idle `state_update` carries its [`crate::acp_update::AcpTurn`]; kept by the
-    /// worker that heard it, so a resume in another worker sends it again, as it does `system`.
+    /// Each run's idle `state_update` carries its [`crate::acp_update::AcpTurn`], for this
+    /// client's attachment only: every `session/new` or `session/resume` sets it afresh.
     #[serde(
         default,
         deserialize_with = "flag",
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub turns: bool,
-    /// This session's own system text, in the slot `--system` fills.
+    /// This session's own system text, in the slot `--system` fills; blank counts as absent. A
+    /// resume naming it once the session's first request in this worker fixed the prompt is refused.
     #[serde(
         default,
         deserialize_with = "some_text",
         skip_serializing_if = "Option::is_none"
     )]
     pub system: Option<String>,
-    /// A prompt's JSON schema: its run's answer is checked against it and named in the record.
+    /// A prompt's JSON schema: its instruction rides that prompt's own message, the prompt runs
+    /// alone, and its run's answer is checked against it and named in the record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schema: Option<Value>,
     #[serde(flatten)]

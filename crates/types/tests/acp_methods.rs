@@ -100,7 +100,7 @@ fn every_recorded_turn_record_and_request_keeps_its_body() -> Result<(), Box<dyn
         assert_eq!(through::<yi_types::acp_update::AcpTurn>(turn)?, newer(turn));
         kinds.push(typed.kind);
     }
-    assert_eq!(kinds.len(), 4);
+    assert_eq!(kinds.len(), 5);
     let null: yi_types::acp_update::AcpTurn = serde_json::from_value(serde_json::json!({
         "end": "stop", "kind": "stop", "usage": serde_json::to_value(yi_types::message::Usage::zero())?,
         "answer": null}))?;

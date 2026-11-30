@@ -421,13 +421,41 @@ impl SessionState {
 
     /// What the mutations after `mark` billed, by the rule [`Self::stats`] sums.
     pub fn usage_since(&self, mark: LogMark) -> Usage {
+        self.usage_between((mark, self.mark()), |_| false)
+    }
+
+    /// What the mutations in `from..to` billed, by the same rule, less the records `skip` names.
+    pub fn usage_between(
+        &self,
+        (from, to): (LogMark, LogMark),
+        skip: impl Fn(&LaneRecord) -> bool,
+    ) -> Usage {
         let mut sum = Usage::zero();
-        let after = self.log.get(mark.0..).unwrap_or_default();
-        after
-            .iter()
+        let kept =
+            |mutation: &&Mutation| !matches!(mutation, Mutation::Record { record } if skip(record));
+        (self.log.get(from.0..to.0).unwrap_or_default().iter())
+            .filter(kept)
             .filter_map(billed)
             .for_each(|usage| sum.absorb(usage));
         sum
+    }
+
+    /// The mutations a run wrote: from the first entry at or after `floor` holding `first`
+    /// through the next one holding `last`; `None` when either is not there.
+    pub fn span(
+        &self,
+        floor: LogMark,
+        first: &yi_types::message::AgentMessage,
+        last: &yi_types::message::AgentMessage,
+    ) -> Option<(LogMark, LogMark)> {
+        let at = |from: usize, message: &yi_types::message::AgentMessage| {
+            let holds = |mutation: &Mutation| matches!(mutation, Mutation::Entry { entry: Entry::Message { message: saved, .. }, .. } if saved == message);
+            let found = self.log.get(from..)?.iter().position(holds)?;
+            from.checked_add(found)
+        };
+        let start = at(floor.0, first)?;
+        let end = at(start, last)?.checked_add(1)?;
+        Some((LogMark(start), LogMark(end)))
     }
 
     pub fn fork_mutations(&self, scope: &ForkScope) -> Result<Vec<Mutation>, SessionError> {

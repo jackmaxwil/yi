@@ -287,6 +287,11 @@ impl Host {
         }
     }
 
+    /// True once the first request has fixed the system prompt for this host's life.
+    pub fn frozen(&self) -> bool {
+        self.frozen.get().is_some()
+    }
+
     pub fn state(&self) -> &PromptState {
         &self.state
     }
