@@ -1,0 +1,14 @@
+---
+issue: Closes #2445
+shares: #2477 both change scripts/guardrails/check_guardrails.sh; that pull request adds the SDK release lane, this branch inherits the ledger and git selfcheck lines from the one it stacks on
+cut: none scripts/forge.py
+---
+The forge bots keep one copy of each forge helper they share, and no bot script imports another in a cycle a library call can run. The label calls (`label_ids`, `set_label`), the alarm calls (`alarms`, `alarm_of`, `alarm`, `close_alarm`), the changed-files rule (`bots`, `BOT_PATHS`, `BOX_PATHS`), the gate lanes (`GATE_LANES`, `head_lanes`) and one paged listing reader (`every`) now live in `scripts/forge_pr.py`, beside the transport they call; the fixer's and the queue's copies of the label and alarm calls are gone, the runner retry posts its row through `forge_pr.comment`, and the queue reads a candidate's statuses through `forge_pr.status_rows`. `unreviewed` moved into `scripts/pr_review.py`, where the rounds it reads live. The bytes the bots write to the forge do not change: every label, alarm, close and comment payload is the one the old copy sent.
+
+Where the old copies read a failure differently, the safer reading for an unattended bot is kept:
+
+- A label write that did not answer, or names a label the repository lacks, is said and returns False; it never raises. The queue still stops a step when the label is its first live act (dequeue, eject, enqueue, `just pr queue`, `just pr merge --now`), and goes on when it comes after a point of no return: an eject's `autofix` label after main merged in no longer skips deleting the candidate, and the same holds for a build's `autofix` label, a landing's `queue` label and a merge-now's restored label.
+- The fixer's label listing that answers an error object raises `forge.Unanswered` naming it, where it died on a TypeError, and a label the forge never made is never sent as id None.
+- An alarm whose opening did not answer is said and returns None; the fixer's copy raised out of the base-red handler, the box check and the day cap. An alarm close the forge refused or did not answer is never logged as closed: the heartbeat logged a refused close as closed, and the day cap's close of an earlier day's alarm raised when the forge did not answer.
+
+The bot scripts' imports are walked by `forge.py --selfcheck`, which fails on a cycle through a module-level import or a lazy import in a library function; a verb handing off (`cmd_*`, `main`, `build_parser`) and selfcheck code may still import lazily. It found `bot_meter`, `forge_pr`, `pr_queue` and back before this change. The aliases the shared modules made redundant are gone: `pr_review.Unanswered` (now `forge.Unanswered` everywhere), `forge_pr.HOST`, `pr_autofix.fenced`, the intake bridge's `AUDIT_MARK`, and the single-use `head_statuses`.
