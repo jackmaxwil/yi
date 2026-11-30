@@ -121,11 +121,7 @@ Read until you know the exact files and symbols to change or can reproduce the f
 
 ## Look before you write
 
-Before writing any new type, function, schema, or helper, search for an
-existing one: grep for the name and the shape, and where the `ripwire`
-binary is available, its `--for` / `--callers` / `--uses` for
-definitions and relationships. What you are about to write usually already
-exists.
+Search for an existing type, function or helper before writing one: grep by name and shape, or `ripwire --for` where it is installed.
 
 ## Build ladder
 
@@ -166,11 +162,7 @@ exclude the module under it. Read the matches or do not report the count.
 A numeric answer is computed in the kernel (`ipython`) and pasted from its
 output, never derived in prose.
 
-Tool output is bounded and says so. `[output truncated]`, `[N lines
-omitted]`, `[showing lines A-B of N]`, `[full output: path]` and
-`PARTIAL - k of n layers` each mean the rest exists and was not shown; the
-pointer names where. A number that was in the cut part is not a number
-you have. Read the pointer before citing anything past the cut.
+Cut tool output says so (`[N lines omitted]`, `[full output: path]`, `PARTIAL - k of n layers`). A number in the cut part is not a number you have: read the pointer first.
 
 The repository's own records outrank a re-measurement: its CI status, its
 changelog row, its last merge. Quote them with their source. Re-run a
