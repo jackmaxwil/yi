@@ -646,13 +646,19 @@ def cmd_ready(args):
     return 0
 
 
+def ancestor(rev, sha, repo=None):
+    """Whether `rev` is in `sha`'s history: git's exit 0 or 1, and gitrun.Failed on any other.
+    Incident: exit 128 read as behind chose a paid conflict fix."""
+    check = gitrun.run(("git", "-C", str(repo or ROOT), "merge-base", "--is-ancestor", rev, sha), timeout=GIT_SECS, text=True, errors="replace")
+    if check.returncode not in (0, 1):
+        raise gitrun.Failed(f"git merge-base --is-ancestor {rev} {sha[:12]}: {check.stderr.strip()}")
+    return check.returncode == 0
+
+
 def is_behind(pr):
     """The forge's own refusal reason, computed here so it is seen before the merge."""
     git("fetch", "-q", "origin", "main", pr["head"]["ref"])
-    check = gitrun.run(("git", "-C", str(ROOT), "merge-base", "--is-ancestor", "origin/main", pr["head"]["sha"]), timeout=GIT_SECS)
-    if check.returncode not in (0, 1):
-        raise gitrun.Failed(f"git merge-base --is-ancestor origin/main {pr['head']['sha'][:12]}: {check.stderr.decode(errors='replace').strip()}")
-    return check.returncode != 0
+    return not ancestor("origin/main", pr["head"]["sha"])
 
 
 def required(timeout=FORGE_SECS):
@@ -1078,8 +1084,10 @@ def selfcheck():
     import contextlib, io, types
     import pr_review
 
-    real_fgj, real_pull = globals()["fgj_api"], globals()["pull"]
+    real_fgj, real_pull, real_git = globals()["fgj_api"], globals()["pull"], pr_review.forge_pr.git
     real_rounds = pr_review.comments, pr_review.authors
+    # Incident: the ready case fetched the PR from the real forge, and only the runner, holding no credential, said so.
+    pr_review.forge_pr.git = lambda *a, **k: "" if a[0] == "fetch" else real_git(*a, **k)
     globals()["pull"] = lambda n: {"number": n, "title": DRAFT + "Keep the gate", "head": {"sha": "abc1234"}, "base": {"ref": "main"}}
     globals()["fgj_api"] = lambda method, path, payload=None, timeout=None: {"message": "edits are forbidden"}
     clean = [{"id": n, "user": {"login": "jack"}, "body": f"<!-- yi-round {n} -->\n<!-- yi-round-meta pr=7 sha=abc1234 verdict=clean -->\n"} for n in (1, 2)]
@@ -1092,7 +1100,7 @@ def selfcheck():
         with contextlib.redirect_stdout(io.StringIO()) as patched:
             stopped = cmd_ready(argparse.Namespace(number=7))
     finally:
-        globals()["fgj_api"], globals()["pull"] = real_fgj, real_pull
+        globals()["fgj_api"], globals()["pull"], pr_review.forge_pr.git = real_fgj, real_pull, real_git
         pr_review.comments, pr_review.authors = real_rounds
     assert unread == 1 and "refused" in said.getvalue(), "a draft with no rounds is not readied"
     assert stopped == 1 and "not readied" in patched.getvalue(), "a refused title PATCH stops the ready verb"

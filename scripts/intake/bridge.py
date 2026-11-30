@@ -901,19 +901,12 @@ class RealTransport:
         time.sleep(2)
         self.forge("PATCH", f"repos/{FORGE_REPO}/pulls/{number}", {"state": "open"})
 
-    def drop(self, work: pathlib.Path) -> None:
-        # Invariant: a cleanup that did not answer is printed, never raised over what the block raised.
-        try:
-            git(["-C", str(self.source_repo), "worktree", "remove", "--force", str(work)], check=False)
-        except subprocess.TimeoutExpired as err:
-            print(f"intake: worktree {work} stays: {err}")
-
     def apply_and_commit(self, case: Case) -> str:
         work = self.worktree(case.forge_base)
         try:
             return commit_import(work, case)
         finally:
-            self.drop(work)
+            gitrun.drop_worktree(work)
 
     def supersede(self, case: Case, number: int) -> None:
         prefix = f"gh/{case.login}/{case.number}-"
@@ -973,7 +966,7 @@ class RealTransport:
                 return (out.stderr or out.stdout).decode("utf-8", "replace")
             return None
         finally:
-            self.drop(work)
+            gitrun.drop_worktree(work)
 
 
 def default_lens(prompt: str) -> Any:
