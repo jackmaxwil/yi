@@ -15,7 +15,7 @@ fn fixture_lines() -> Result<Vec<String>, Box<dyn Error>> {
     let mut lines = Vec::new();
     for entry in std::fs::read_dir(dir)? {
         let path = entry?.path();
-        if !path.ends_with("permission-closed-v1.jsonl") {
+        if path.is_file() && !path.ends_with("permission-closed-v1.jsonl") {
             lines.extend(std::fs::read_to_string(path)?.lines().map(str::to_owned));
         }
     }

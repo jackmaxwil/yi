@@ -3130,3 +3130,40 @@ fn the_usage_window_follows_a_model_switch() -> TestResult {
     );
     client.finish()
 }
+
+/// Dies with a malformed `_yi/*` request answered off its recorded error: a code or message
+/// moved, or a field read as given where the old handler read it as absent (fixtures at e90d332b6).
+#[test]
+fn a_malformed_method_request_is_refused_as_it_was_recorded() -> TestResult {
+    let dir = temp_dir("method-errors")?;
+    let mut client = AcpClient::spawn(&dir)?;
+    let session_id = new_faux_session(&mut client, &dir)?;
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../types/tests/fixtures/acp/methods");
+    let mut refused = 0_usize;
+    for entry in std::fs::read_dir(fixtures)? {
+        let text = std::fs::read_to_string(entry?.path())?;
+        let lines: Vec<&str> = text.lines().collect();
+        for pair in lines.chunks(2) {
+            let [request, reply] = pair else {
+                return Err("a request without its reply".into());
+            };
+            let recorded: Value = serde_json::from_str(request)?;
+            let refusal = serde_json::from_str::<Value>(reply)?.get("error").is_some();
+            if !refusal || recorded["params"]["files"] == true {
+                continue;
+            }
+            let request = request.replace("01a22be3-5766-78a5-8871-d142132c58d9", &session_id);
+            client.send(&serde_json::from_str(&request)?)?;
+            let id = recorded["id"].clone();
+            let frames =
+                client.read_until(|frame| frame["id"] == id && frame.get("method").is_none())?;
+            let answer = serde_json::to_string(frames.last().ok_or("no reply")?)?;
+            let cwd = dir.display().to_string();
+            assert_eq!(answer.replace(&cwd, "/scratch/run/methods/repo"), *reply);
+            refused = refused.saturating_add(1);
+        }
+    }
+    assert_eq!(refused, 19, "every recorded refusal");
+    client.finish()
+}

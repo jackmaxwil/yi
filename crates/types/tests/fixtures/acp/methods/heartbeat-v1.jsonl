@@ -1,0 +1,4 @@
+{"jsonrpc":"2.0","id":"r31","method":"_yi/heartbeat","params":{"sessionId":"01a22be3-5766-78a5-8871-d142132c58d9","command":"--every 10s check on the build"}}
+{"jsonrpc":"2.0","id":"r31","result":{"text":"Heartbeat set: hb-d7d831f6 [active] every 10s — check on the build (runs: 0, next: 2026-11-30 01:57 PST)"}}
+{"jsonrpc":"2.0","id":"r32","method":"_yi/heartbeat","params":{"sessionId":"01a22be3-5766-78a5-8871-d142132c58d9","command":"--every never"}}
+{"jsonrpc":"2.0","id":"r32","error":{"code":-32602,"message":"Usage: /heartbeat [--every <interval> | <minute hour day month weekday>] [--steer|--follow-up] <instruction>"}}
