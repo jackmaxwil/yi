@@ -22,14 +22,17 @@ http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
 ' "$port"
 "#;
 
-fn fake_llama(home: &Path) -> Result<(), Box<dyn std::error::Error>> {
+/// Invariant: false where llama.cpp pins no build for this platform, so there is nothing to fake.
+fn fake_llama(home: &Path) -> Result<bool, Box<dyn std::error::Error>> {
     use std::os::unix::fs::PermissionsExt;
     let plugin = Engine::LlamaCpp.plugin().ok_or("no llama-cpp row")?;
-    let program = plugin.program(home).ok_or("no pinned path")?;
+    let Some(program) = plugin.program(home) else {
+        return Ok(false);
+    };
     std::fs::create_dir_all(program.parent().ok_or("no parent")?)?;
     std::fs::write(&program, FAKE_SERVER)?;
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))?;
-    Ok(())
+    Ok(true)
 }
 
 fn free_port() -> std::io::Result<u16> {
@@ -42,7 +45,9 @@ fn free_port() -> std::io::Result<u16> {
 fn a_started_engine_serves_its_model_writes_the_config_and_stops_with_its_group() -> TestResult {
     let scratch = Scratch::new("local-start")?;
     let home = scratch.home()?;
-    fake_llama(&home)?;
+    if !fake_llama(&home)? {
+        return Ok(());
+    }
     let port = free_port()?;
     let started = start(
         &home,
@@ -79,7 +84,9 @@ fn an_engine_that_exits_before_serving_names_its_own_last_words() -> TestResult 
     let scratch = Scratch::new("local-dies")?;
     let home = scratch.home()?;
     let plugin = Engine::LlamaCpp.plugin().ok_or("no row")?;
-    let program = plugin.program(&home).ok_or("no path")?;
+    let Some(program) = plugin.program(&home) else {
+        return Ok(());
+    };
     std::fs::create_dir_all(program.parent().ok_or("no parent")?)?;
     std::fs::write(
         &program,
@@ -110,7 +117,10 @@ fn an_engine_not_installed_or_with_no_model_says_what_to_run() -> TestResult {
         .err()
         .ok_or("started with no install")?;
     assert!(error.contains("yi local install splash"), "{error}");
-    fake_llama(&home)?;
+    assert!(verb(&home, "start nope").contains("no engine named `nope`"));
+    if !fake_llama(&home)? {
+        return Ok(());
+    }
     let error = start(&home, Engine::LlamaCpp, None, None, Duration::ZERO)
         .err()
         .ok_or("started with no model")?;
@@ -118,7 +128,6 @@ fn an_engine_not_installed_or_with_no_model_says_what_to_run() -> TestResult {
         error.contains("yi local start llama-cpp <owner/repo"),
         "{error}"
     );
-    assert!(verb(&home, "start nope").contains("no engine named `nope`"));
     Ok(())
 }
 
@@ -128,7 +137,10 @@ fn an_installed_engine_is_a_provider_unless_the_user_declared_that_id() -> TestR
     let scratch = Scratch::new("local-providers")?;
     let home = scratch.home()?;
     assert!(providers(None, &home).is_none(), "no engine, no provider");
-    fake_llama(&home)?;
+    assert_eq!(Engine::Splash.api(), CustomApi::AnthropicMessages);
+    if !fake_llama(&home)? {
+        return Ok(());
+    }
     let all = providers(None, &home).ok_or("no providers")?;
     let (_, llama) = all
         .iter()
@@ -149,7 +161,6 @@ fn an_installed_engine_is_a_provider_unless_the_user_declared_that_id() -> TestR
         llama.base_url, "http://192.0.2.2:9000/v1",
         "the user's own wins"
     );
-    assert_eq!(Engine::Splash.api(), CustomApi::AnthropicMessages);
     Ok(())
 }
 
