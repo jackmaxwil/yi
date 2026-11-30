@@ -281,7 +281,7 @@ def do(pr, act, notes):
         if LABEL in {label["name"] for label in fresh.get("labels") or []}:
             print(f"queue: #{number} skipped enqueue: it already carries `{LABEL}`")
             return
-        set_label(number, LABEL, True, FORGE_SECS)
+        set_label(number, LABEL, True)
     elif act == "promote" and fresh["title"].startswith(forge_pr.DRAFT):
         if refused := forge_pr.undraft(number, fresh["title"], FORGE_SECS):
             raise SystemExit(f"the forge refused to take #{number} out of draft: {refused}")
@@ -415,30 +415,23 @@ def dark(records, now):
 def heartbeat(watched, mode):
     """Under QUEUE_ROWS on, keep one issue open while the other scheduled job is dark and close it once that job runs
     green: the queue tick watches the fixer's pass and the pass the tick, each after its own work."""
-    import pr_autofix
-
     if mode != "on":
         return
     try:
         now, repo, title = time.time(), forge_pr.repo(), f"The {watched} job is dark"
         records = job_records(watched, now, lambda found: len(finished(found)) >= 3)
-        why, have = dark(records, now), pr_autofix.red_issue(repo, None, title, FORGE_SECS)
+        why, have = dark(records, now), forge_pr.alarm_of(repo, title)
         if have is False:
             raise SystemExit("the forge did not list the open issues")
         body = f"The scheduled `{watched}` job is dark: {why}. Its newest records:\n\n" + "".join(
             f"- {r['created_at']} {r['status']}\n" for r in records[:5]) if why else ""
         if why and not have:
-            # Invariant: an alarm is no planned work, so no size or milestone; `area:forge-ci` is how red_issue finds it.
-            area = label_ids(FORGE_SECS).get("area:forge-ci")
-            if area is None:
-                raise SystemExit("no `area:forge-ci` label, which is how the next run finds the issue")
-            made = api("POST", "issues", {"title": title, "body": body, "labels": [area]}, FORGE_SECS)
-            print(f"heartbeat: {watched} is dark ({why}); opening its issue answered {(made or {}).get('number') or made}")
+            print(f"heartbeat: {watched} is dark ({why})")
+            forge_pr.alarm(repo, forge_pr.label_ids(repo), title, body)
         elif why and why not in (have.get("body") or ""):
-            api("PATCH", f"issues/{have['number']}", {"body": body}, FORGE_SECS)
+            forge.wrote(forge_pr.fgj_api, f"heartbeat: #{have['number']}'s body", "PATCH", f"repos/{repo}/issues/{have['number']}", {"body": body}, timeout=FORGE_SECS)
         elif have and not why and finished(records)[:1] and finished(records)[0]["status"] == "success":
-            api("PATCH", f"issues/{have['number']}", {"state": "closed"}, FORGE_SECS)
-            print(f"heartbeat: {watched} ran green again; #{have['number']} closed")
+            forge_pr.close_alarm(repo, have["number"], f"heartbeat: {watched} ran green again")
     except (Exception, SystemExit) as err:
         print(f"heartbeat: {watched} unread, so nothing is said of it: {err}"[:300])
 
@@ -524,18 +517,15 @@ def listing(batch, what):
         raise SystemExit(str(err)) from None
 
 
-def label_ids(timeout=FORGE_SECS):
-    return {label["name"]: label["id"] for label in listing(api("GET", "labels?limit=100", None, timeout) or [], "the labels")}
-
-
-def set_label(number, name, present, timeout=FORGE_SECS):
-    ids = label_ids(timeout)
-    if name not in ids:
-        raise SystemExit(f"queue: no `{name}` label on {forge_pr.repo()}")
-    if present:
-        api("POST", f"issues/{number}/labels", {"labels": [ids[name]]}, timeout)
-    else:
-        api("DELETE", f"issues/{number}/labels/{ids[name]}", None, timeout)
+def set_label(number, name, on, after=False):
+    """Before anything live happened, a label that did not move ends the step; `after` a point of no return (a comment
+    posted, main pushed, a merge sent) it is said and the step goes on."""
+    try:
+        moved = forge_pr.set_label(forge_pr.repo(), number, None, name, on)
+    except forge.Unanswered as err:
+        raise SystemExit(f"queue: {err}") from None
+    if moved is False and not after:
+        raise SystemExit(f"queue: #{number}'s `{name}` label did not move, so the step stops")
 
 
 comment = forge_pr.comment
@@ -773,7 +763,7 @@ def build(obs, mode):
                     continue
             names = ", ".join(f"`{path}`" for path in left)
             comment(pr["number"], f"The queue could not merge this onto main: {names}. The fixer takes it from here, and the label stays.")
-            set_label(pr["number"], "autofix", True)
+            set_label(pr["number"], "autofix", True, after=True)
             continue
         built.append(pr["number"])
     if not built:
@@ -813,8 +803,7 @@ def split(obs, mode):
 
 
 def statuses_url(sha, lane):
-    answer = api("GET", f"commits/{sha}/status") or {}
-    for status in answer.get("statuses") or []:
+    for status in forge_pr.status_rows(forge_pr.repo(), sha) or []:
         if forge_pr.required_jobs([status["context"]])[0] == lane and status.get("target_url"):
             return status["target_url"]
     return ""
@@ -837,7 +826,7 @@ def eject(obs):
             print(f"queue: #{number}: {err}; updating it as behind")
             behind = True
         if behind and forge_pr.cmd_update(argparse.Namespace(number=number)):
-            set_label(number, "autofix", True)
+            set_label(number, "autofix", True, after=True)
     delete_ref()
 
 
@@ -885,7 +874,7 @@ def finish(obs, recorded=False):
             if refused:
                 print(f"queue: gave up closing #{issue}: {refused}")
                 comment(number, f"Landed, but the forge refused to close #{issue}: {refused}. It needs closing by hand.")
-        set_label(number, LABEL, False)
+        set_label(number, LABEL, False, after=True)
     if not recorded and not record_main():
         print("queue: the recorder's push was refused; the next push to main records")
     delete_ref()
@@ -976,7 +965,7 @@ def cmd_merge_now(number):
     except subprocess.TimeoutExpired:
         # Invariant: a merge that did not answer leaves the PR as queued as it was, so a tick still lands it if this did not.
         if any(label.get("name") == LABEL for label in pr.get("labels") or []):
-            set_label(number, LABEL, True)
+            set_label(number, LABEL, True, after=True)
         return forge_pr.unanswered_merge(number)
     if answer and answer.get("message"):
         print(f"merge refused: {answer['message']}")
@@ -1108,7 +1097,7 @@ def scenario_repo(numbers, shared=False):
                 pushes.append(args)
             return real_git(*args, cwd=cwd, check=check)
 
-        def label(number, name, present):
+        def label(number, name, present, after=False):
             if name == LABEL and not present:
                 queued.discard(number)
             if name == "autofix" and present:
@@ -1421,7 +1410,7 @@ def forge_cases():
     """A forge that answers with an error object, as `database is locked` did for 100 minutes on 2026-11-02."""
     bad = []
     locked = {"message": "database is locked", "url": "https://git.example.invalid/api/swagger"}
-    calls = {"queued_pulls": queued_pulls, "enqueued_at": lambda: enqueued_at(1), "label_ids": label_ids,
+    calls = {"queued_pulls": queued_pulls, "enqueued_at": lambda: enqueued_at(1), "set_label": lambda: set_label(1, LABEL, True),
              "tick": lambda: tick("on")}
     with mock.patch.object(forge_pr, "repo", lambda: "o/r"), mock.patch.object(sys.modules[__name__], "git", mock.Mock()):
         # A body that is JSON but not an object still has to reach the log.
@@ -1525,7 +1514,7 @@ def queue_verb_cases():
             mock.patch.object(forge_pr, "pull", lambda number: pr), \
             mock.patch.object(forge_pr, "jobs_of", lambda number: []), \
             mock.patch.multiple(sys.modules[__name__], eligible_problem=lambda p, j: None,
-                                set_label=lambda number, name, present: labels.append((number, name, present))):
+                                set_label=lambda number, name, present, after=False: labels.append((number, name, present))):
         with contextlib.redirect_stdout(io.StringIO()) as told:
             refused = cmd_queue(argparse.Namespace(number=7), "off")
         off_label = list(labels)
@@ -2129,10 +2118,10 @@ def heartbeat_order_cases():
     if seen != [("autofix.yml", "on", len(calls))] or not calls:
         bad.append(f"the tick watched the fixer as {seen} after {len(calls)} calls, not last under on")
     seen.clear()
-    tried, keep = [], {name: getattr(pr_autofix, name) for name in ("attempt", "label_ids", "spent_today", "tidy", "settle_base_red", "lock_job")}
+    tried, keep, ids = [], {name: getattr(pr_autofix, name) for name in ("attempt", "spent_today", "tidy", "settle_base_red", "lock_job")}, forge_pr.label_ids
     try:
         pr_autofix.attempt = lambda repo, pr, ids, asked=False, seen=None, day=0.0: tried.append(pr["number"]) or "clean"
-        pr_autofix.label_ids, pr_autofix.spent_today, pr_autofix.tidy = (lambda repo: {}), (lambda repo: 0.0), (lambda repo, pr: False)
+        forge_pr.label_ids, pr_autofix.spent_today, pr_autofix.tidy = (lambda repo, made=None: {}), (lambda repo: 0.0), (lambda repo, pr: False)
         pr_autofix.settle_base_red, pr_autofix.lock_job = (lambda repo, bases: None), (lambda root=None: None)
         fresh = {"number": 4, "labels": [], "head": {"repo": {"full_name": "o/r"}}, "base": {"ref": "main"}}
         record = lambda watched, mode=None: seen.append((watched, mode, list(tried)))
@@ -2147,6 +2136,7 @@ def heartbeat_order_cases():
     finally:
         for name, value in keep.items():
             setattr(pr_autofix, name, value)
+        forge_pr.label_ids = ids
     want = [("queue.yml", "off", [4]), ("queue.yml", "on", [4]), ("queue.yml", "off", [])]
     if seen != want:
         bad.append(f"the fixer's pass watched the tick as {seen}, not {want}")
@@ -2237,7 +2227,7 @@ def eject_cases():
     def behind(pr):
         raise gitrun.Failed("git fetch -q origin main gone: couldn't find remote ref")
     obs = {"lanes": {"test": "failure"}, "candidate": "c" * 40, "members": [(1, "a"), (2, "b")]}
-    with mock.patch.multiple(sys.modules[__name__], set_label=lambda n, name, on: done.append((name, n, on)), comment=record("comment"),
+    with mock.patch.multiple(sys.modules[__name__], set_label=lambda n, name, on, after=False: done.append((name, n, on)), comment=record("comment"),
                              statuses_url=lambda *a: "", delete_ref=record("delete_ref")), \
             mock.patch.multiple(forge_pr, pull=lambda n: {"number": n}, is_behind=behind, cmd_update=lambda a: done.append(("update", a.number)) or a.number - 1), \
             contextlib.redirect_stdout(io.StringIO()):
@@ -2246,7 +2236,18 @@ def eject_cases():
         except Exception as err:
             return [f"eject stopped half done on {err!r}: {done}"]
     want = [(LABEL, 1, False), ("comment", 1), ("update", 1), (LABEL, 2, False), ("comment", 2), ("update", 2), ("autofix", 2, True), ("delete_ref",)]
-    return [] if done == want else [f"eject with an unread is_behind did {done}"]
+    bad = [] if done == want else [f"eject with an unread is_behind did {done}"]
+    # After main merged in, an `autofix` label the forge did not take is said, and the candidate still goes.
+    done.clear()
+    moved = lambda name, n, ids, label, on: done.append((label, n, on)) or (label != "autofix" and {})
+    with mock.patch.multiple(sys.modules[__name__], comment=record("comment"), statuses_url=lambda *a: "", delete_ref=record("delete_ref")), \
+            mock.patch.multiple(forge_pr, pull=lambda n: {"number": n}, is_behind=lambda pr: True, cmd_update=lambda a: 1, set_label=moved,
+                                repo=lambda: "o/r"), contextlib.redirect_stdout(io.StringIO()):
+        try:
+            eject(dict(obs, members=[(1, "a")]))
+        except SystemExit as err:
+            bad.append(f"an eject whose `autofix` label did not move stopped before its candidate went: {err}")
+    return bad if done[-1:] == [("delete_ref",)] else bad + [f"an eject whose `autofix` label did not move did {done}"]
 
 
 def selfcheck():

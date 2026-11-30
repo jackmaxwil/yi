@@ -186,7 +186,7 @@ def retry(args):
         f"Runner retry {attempt} of {MAX_RETRIES} for run(s) "
         f"{', '.join(str(run_id) for run_id in run_ids)}: {', '.join(reasons)}."
     )
-    answer = forge_pr.fgj_api("POST", f"repos/{forge_pr.repo()}/issues/{number}/comments", {"body": body}, timeout=forge_pr.FORGE_SECS)
+    answer = forge_pr.comment(number, body)
     if not isinstance(answer, dict) or answer.get("message") or "id" not in answer:
         raise RetryError(f"the retry ledger was not written: {answer}")
     ok = True

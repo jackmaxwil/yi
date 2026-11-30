@@ -1730,25 +1730,6 @@ def render(n, fields, verdict, reason="", status="", meter=None):
 # --- the forge -------------------------------------------------------------------------------
 
 
-def label_ids(repo):
-    have = {label["name"]: label["id"] for label in forge_pr.fgj_api("GET", f"repos/{repo}/labels?limit=100", timeout=pr_queue.FORGE_SECS) or []}
-    for name, (color, description) in LABELS.items():
-        if name not in have:
-            made = forge.answered(forge_pr.fgj_api, "POST", f"repos/{repo}/labels", {"name": name, "color": color, "description": description},
-                                   timeout=pr_queue.FORGE_SECS)
-            have[name] = (made or {}).get("id")
-    return have
-
-
-def set_label(repo, number, ids, name, on):
-    if on:
-        forge.wrote(forge_pr.fgj_api, f"autofix: #{number}'s label {name} on", "POST", f"repos/{repo}/issues/{number}/labels", {"labels": [ids[name]]},
-                    timeout=pr_queue.FORGE_SECS)
-    else:
-        forge.wrote(forge_pr.fgj_api, f"autofix: #{number}'s label {name} off", "DELETE", f"repos/{repo}/issues/{number}/labels/{ids[name]}",
-                    timeout=pr_queue.FORGE_SECS)
-
-
 def spent_today(repo):
     return fix_spend(bot_meter.since(repo, bot_meter.midnight()))
 
@@ -1757,25 +1738,6 @@ def spent_today(repo):
 RED_TITLE, RED_TEST = "The {} lane of {} is red", re.compile(r"^- `([\w:.-]+) ([\w:.-]+)`\s*$", re.M)
 # nextest's exit when the filter matches nothing. By name, not binary, so a moved test still runs: gone means deleted.
 NO_TESTS_RAN = 4
-
-
-def red_issues(repo, timeout=pr_queue.FORGE_SECS):
-    """The bot's own open forge-plumbing issues, every page, False when the forge did not say. Not `q`: a search page
-    of a 2,000-issue repo can miss one, which reads as a green base, and so would a first page of 50 alone."""
-    def transport(method, path, _):
-        return forge.listed(forge_pr.fgj_api(method, path, timeout=timeout), "the forge did not list the alarms")
-    try:
-        found = list(forge.paged(transport, f"repos/{repo}/issues?state=open&type=issues&labels=area:forge-ci&created_by={pr_review.BOT}"))
-    except (forge.Unanswered, subprocess.TimeoutExpired):
-        # Invariant: False keeps a head red on its base waiting; an empty list would read as a green base.
-        return False
-    return [i for i in found if (i.get("user") or {}).get("login") == pr_review.BOT]
-
-
-def red_issue(repo, base_ref, title=None, timeout=pr_queue.FORGE_SECS, lane="test"):
-    """The bot's one open issue saying this base's `lane` is red, or carrying `title`; None for none, False when the forge did not say."""
-    found = red_issues(repo, timeout)
-    return found if found is False else next((i for i in found if i.get("title") == (title or RED_TITLE.format(lane, base_ref))), None)
 
 
 # Invariant: the forge writes a cancelled job as `failure` and a skipped one as `success`; only the
@@ -1809,7 +1771,7 @@ def base_lane(repo, base_ref, lane="test"):
 def report_base_red(repo, ids, base_ref, tests, lane="test"):
     """The only thing that says the base is red: `warm (test)` on main is cancelled by the next merge's
     record commit, so nothing did when #1924 broke it. One issue per base and lane, its body the tests the pass closes it by."""
-    have = red_issue(repo, base_ref, lane=lane)
+    have = forge_pr.alarm_of(repo, RED_TITLE.format(lane, base_ref))
     if have is False:
         return None
     known = set(RED_TEST.findall((have or {}).get("body") or ""))
@@ -1823,20 +1785,7 @@ def report_base_red(repo, ids, base_ref, tests, lane="test"):
             forge.wrote(forge_pr.fgj_api, f"autofix: #{have['number']}'s list of red tests", "PATCH", f"repos/{repo}/issues/{have['number']}", {"body": body},
                         timeout=pr_queue.FORGE_SECS)
         return have["number"]
-    return alarm(repo, ids, RED_TITLE.format(lane, base_ref), body)
-
-
-def alarm(repo, ids, title, body):
-    """Open one of the bot's alarms, the number or None. Invariant: an alarm is no planned work, so no size or
-    milestone (tracking hygiene exempts it); `area:forge-ci` is how red_issue finds it again."""
-    if "area:forge-ci" not in ids:
-        print(f"autofix: no `area:forge-ci` label, which is how the next pass finds {title!r}, so it is not opened")
-        return None
-    made = forge_pr.fgj_api("POST", f"repos/{repo}/issues", {"title": title, "body": body, "labels": [ids["area:forge-ci"]]},
-                            timeout=pr_queue.FORGE_SECS)
-    number = made.get("number") if isinstance(made, dict) else None
-    print(f"autofix: opening {title!r} answered {number or made}")
-    return number
+    return forge_pr.alarm(repo, ids, RED_TITLE.format(lane, base_ref), body)
 
 
 def settle_base_red(repo, bases):
@@ -1844,7 +1793,7 @@ def settle_base_red(repo, bases):
     there, which releases the PRs waiting on it. A build that broke prints no FAIL row, so only the run's
     exit says passed. In a token-free clone: a stacked PR's branch is a base too, and a worktree of the
     checkout shares its credentials. Incident: #2330 named two tests only the fixer's clone fails."""
-    for have in red_issues(repo) or []:
+    for have in forge_pr.alarms(repo) or []:
         named = re.fullmatch(RED_TITLE.format(r"(\w+)", "(.+)"), have.get("title") or "")
         lane, base_ref = named.groups() if named else (None, None)
         tests = set(RED_TEST.findall(have.get("body") or ""))
@@ -1863,12 +1812,7 @@ def settle_base_red(repo, bases):
             print(f"autofix: could not read {RED_TITLE.format(lane, base_ref)!r}: {err}")
             continue
         if ran in (0, NO_TESTS_RAN):
-            closed = forge.wrote(forge_pr.fgj_api, f"autofix: closing #{have['number']}", "PATCH", f"repos/{repo}/issues/{have['number']}", {"state": "closed"},
-                                 timeout=pr_queue.FORGE_SECS)
-            if isinstance(closed, dict) and closed.get("message"):
-                print(f"autofix: {RED_TITLE.format(lane, base_ref)} no longer holds; closing #{have['number']} was refused: {closed['message']}"[:300])
-            elif closed is not False:
-                print(f"autofix: {RED_TITLE.format(lane, base_ref)} no longer holds; #{have['number']} closed")
+            forge_pr.close_alarm(repo, have["number"], f"autofix: {RED_TITLE.format(lane, base_ref)} no longer holds")
 
 
 def pass_records(heads, now=None):
@@ -2089,7 +2033,7 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0):
     # A stop is a delay: the label clears itself once the window its comment named has run out,
     # twice per PR. Incident: seven PRs sat on it until a person read them.
     if "autofix:failed" in labels and retry_due(notes, time.time()):
-        set_label(repo, number, ids, "autofix:failed", False)
+        forge_pr.set_label(repo, number, ids, "autofix:failed", False)
         labels.discard("autofix:failed")
     rounds = pr_review.rounds_of(notes, pr_review.authors(), number)
     rnd = round_on(rounds, pr["head"]["sha"], pr_review.holds_for(number, pr["base"]["ref"]))
@@ -2110,7 +2054,7 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0):
         if mode == "shadow":
             print(f"#{number}: FIXER_STOPS shadow: no row holds this head, so `autofix:failed` would come off and its fix would be tried")
         else:
-            set_label(repo, number, ids, "autofix:failed", False)
+            forge_pr.set_label(repo, number, ids, "autofix:failed", False)
     if mode == "on":
         labels.discard("autofix:failed")
         if held and (conflicted or blocked or lanes or stale) and not person():
@@ -2133,13 +2077,13 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0):
             return outage
     said = decide(labels, conflicted, quiet_for(pr, notes, time.time()), asked, blocked, bool(lanes), stale)
     if said == "clean" and "autofix" in labels:
-        set_label(repo, number, ids, "autofix", False)
+        forge_pr.set_label(repo, number, ids, "autofix", False)
     if said not in ("fix", "findings", "gate"):
         return said
     sha, kind = pr["head"]["sha"], KINDS[said]
     now_asked = asked or "autofix" in labels
     if said == "gate" and head_rows(notes, sha, "base-red"):
-        if not now_asked and any(red_issue(repo, pr["base"]["ref"], lane=lane) is not None for lane in lanes):
+        if not now_asked and any(forge_pr.alarm_of(repo, RED_TITLE.format(lane, pr["base"]["ref"])) is not None for lane in lanes):
             return "waiting"
         # Incident: the PR still lacked the fix main landed, and a model would be paid to write it again.
         if not ancestor(ROOT, f"origin/{pr['base']['ref']}", sha):
@@ -2162,7 +2106,7 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0):
         post(render(number, {"kind": kind, "from": sha[:12], "stop": "bots", "retry": "it waits for a head that changes no bot"}, "handoff",
                     "This PR changes the bots' own scripts or workflows, which run live from main once it lands; a person answers it."))
         if "autofix" in labels:
-            set_label(repo, number, ids, "autofix", False)
+            forge_pr.set_label(repo, number, ids, "autofix", False)
         return "handoff"
     # A cap refuses a model call, not an attempt; once it refused one, the day or this head waits until it reopens.
     now = time.time()
@@ -2173,7 +2117,7 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0):
     split = split_mode() == "on"
     saw = lambda said: clean(said) if mode != "off" else {}
     trial = trial_arm(notes, pr, rnd, split) if kind == "findings" else {}
-    set_label(repo, number, ids, "autofix:working", True)
+    forge_pr.set_label(repo, number, ids, "autofix:working", True)
     fields, verdict, reason, meter, rerun = {}, "failed", "", bot_meter.Meter(), False
     try:
         fields = fix(pr, kind=kind, rnd=rnd, tried=misses(notes), meter=meter, stopped=restart_from(notes), lanes=lanes, split=split,
@@ -2193,9 +2137,9 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0):
         return "capped"
     except Unready as err:
         print(f"#{number}: {err}"[:700])
-        if red_issue(repo, None, BOX_TITLE, pr_queue.FORGE_SECS) is None:
-            alarm(repo, ids, BOX_TITLE, f"{err}\n\nFirst met on #{number}. Gate fixes of those lanes wait, with no comment, label or model call, "
-                  "until main's `scripts/lane_needs.sh` passes on the runner. Close this once it does; the fixer opens it again if it does not.")
+        if forge_pr.alarm_of(repo, BOX_TITLE) is None:
+            forge_pr.alarm(repo, ids, BOX_TITLE, f"{err}\n\nFirst met on #{number}. Gate fixes of those lanes wait, with no comment, label or model call, "
+                           "until main's `scripts/lane_needs.sh` passes on the runner. Close this once it does; the fixer opens it again if it does not.")
         return "waiting"
     except (Flaky, BaseRed) as err:
         # One rerun per head: a lane that fails again on the same head is a person's to read. A base that keeps
@@ -2238,7 +2182,7 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0):
         if verdict == "deferred" and len(head_rows(notes, sha, "deferred")) >= DEFERS:
             reason, verdict = f"deferred {DEFERS} times on this head: {reason}", "failed"
     finally:
-        set_label(repo, number, ids, "autofix:working", False)
+        forge_pr.set_label(repo, number, ids, "autofix:working", False)
     # What the comment promises: twice it names the hour the label clears itself, then it stays.
     if verdict == "failed":
         fields["retry"] = (f"`autofix:failed` clears itself at {hourly(time.time() + RETRY_AFTER)}, when the next pass tries again"
@@ -2256,10 +2200,10 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0):
     # Incident: the queue re-adds `autofix` to a PR it still cannot merge, which skips the hand-off's hold
     # and, with queued PRs first in the pass, would pay for the same stop in every pass.
     if verdict == "handoff" and "queue" in labels:
-        set_label(repo, number, ids, "queue", False)
+        forge_pr.set_label(repo, number, ids, "queue", False)
         reason = f"{reason} It left the merge queue; add the `queue` label again once that is answered."
     if verdict in ("handoff", "base-red", "failed") and "autofix" in labels:
-        set_label(repo, number, ids, "autofix", False)
+        forge_pr.set_label(repo, number, ids, "autofix", False)
     what = f"autofix ({fields.get('kind') or KINDS[said]})"
     status = bot_meter.footer(repo, notes, meter, what)
     # Incident: #1732 and #1733 were labelled `autofix:failed` with no comment; the label means "its comment
@@ -2271,9 +2215,9 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0):
     elif rerun and not rerun_head(pr, post):
         verdict = "handoff"
     if verdict == "failed" or fields.get("declined"):
-        set_label(repo, number, ids, "autofix:failed", True)
+        forge_pr.set_label(repo, number, ids, "autofix:failed", True)
     if verdict == "pushed" and "autofix" in labels:
-        set_label(repo, number, ids, "autofix", False)
+        forge_pr.set_label(repo, number, ids, "autofix", False)
     print(status)
     return verdict
 
@@ -2348,14 +2292,14 @@ DAY_TITLE = "The fixer's day cap is spent"
 def day_sign(repo, ids, today, spent=None):
     """The day cap's one visible sign: an alarm naming the UTC day a model call met the cap, closed by the first pass
     of a later day. True while it stands for `today`; `spent` opens it. Only the job log said so before."""
-    have = red_issue(repo, None, DAY_TITLE, pr_queue.FORGE_SECS)
+    have = forge_pr.alarm_of(repo, DAY_TITLE)
     if have and today not in (have.get("body") or ""):
-        forge_pr.fgj_api("PATCH", f"repos/{repo}/issues/{have['number']}", {"state": "closed"}, timeout=pr_queue.FORGE_SECS)
+        forge_pr.close_alarm(repo, have["number"], f"autofix: {DAY_TITLE!r} was an earlier day's")
         have = None
     if have is None and spent is not None:
-        have = alarm(repo, ids, DAY_TITLE, f"The fixer's model calls met the ${CAP_DAY:.2f} day cap on {today} (UTC), with "
-                     f"${spent:.2f} spent. A fix that needs a model waits for 00:00 UTC; comments, reruns and the repairs the host makes alone go on. "
-                     "The first pass of a later day closes this.")
+        have = forge_pr.alarm(repo, ids, DAY_TITLE, f"The fixer's model calls met the ${CAP_DAY:.2f} day cap on {today} (UTC), with "
+                              f"${spent:.2f} spent. A fix that needs a model waits for 00:00 UTC; comments, reruns and the repairs the host makes alone go on. "
+                              "The first pass of a later day closes this.")
     return bool(have)
 
 
@@ -2364,7 +2308,7 @@ def cmd_autofix(args):
     sys.stdout.reconfigure(line_buffering=True)
     lock_job()
     repo = forge_pr.repo()
-    ids = label_ids(repo)
+    ids = forge_pr.label_ids(repo, LABELS)
     if args.number:
         pr = forge_pr.pull(forge_pr.pull_number(args.number))
         print(f"#{pr['number']}: {attempt(repo, pr, ids, asked=True)}")
@@ -2378,7 +2322,7 @@ def cmd_autofix(args):
     # One pass at a time (the workflow's concurrency group), so a working label left here is a dead run's.
     for pr in ours:
         if any(label["name"] == "autofix:working" for label in pr.get("labels") or []):
-            set_label(repo, pr["number"], ids, "autofix:working", False)
+            forge_pr.set_label(repo, pr["number"], ids, "autofix:working", False)
     fixed = 0
     started = time.monotonic()
     settle_base_red(repo, {p["base"]["ref"] for p in ours})
@@ -2763,7 +2707,7 @@ def waits_selfcheck():
             raise err
         return run
     stub = ((forge_pr, "git"), (forge_pr, "fgj_api"), (forge_pr, "cmd_rerun"), (forge_pr, "rerun_waits"), (pr_review, "comments"), (pr_review, "authors"),
-            (bot_meter, "since"), (pr_review, "rounds_of"), (module, "conflicts"), (module, "set_label"), (module, "quiet_for"),
+            (bot_meter, "since"), (pr_review, "rounds_of"), (module, "conflicts"), (forge_pr, "set_label"), (module, "quiet_for"),
             (module, "red_lanes"), (module, "fix"), (module, "in_worker"), (module, "workspace"), (module, "sh"), (module, "files_read"),
             (module, "ancestor"), (module, "stale_lane"))
     saved = [getattr(mod, name) for mod, name in stub]
@@ -2776,7 +2720,7 @@ def waits_selfcheck():
         forge_pr.rerun_waits, module.files_read = (lambda pr: forge.get("waits", [])), (lambda repo, pr: None)
         pr_review.comments, pr_review.authors, bot_meter.since = (lambda repo, n: notes), (lambda: {"jack"}), (lambda *a: [])
         pr_review.rounds_of, module.conflicts, module.quiet_for = (lambda *a: []), (lambda pr, push=False: []), (lambda *a: QUIET)
-        module.set_label = lambda repo, n, ids, name, on: labelled.append((name, on))
+        forge_pr.set_label = lambda repo, n, ids, name, on: labelled.append((name, on))
         module.red_lanes = lambda repo, sha: ["test"]
         # The case head is no commit git holds: it stands behind its base, with no stale lane.
         module.ancestor, module.stale_lane = (lambda *a: False), (lambda *a: False)
@@ -2910,7 +2854,7 @@ def waits_selfcheck():
             errs.append("an issue the forge refused still posted `#None tracks it`")
         forge.pop("refuse")
         forge["issues"][:] = [{"number": 7, "title": RED_TITLE.format("test", "main"), "user": {"login": "jack"}, "body": ""}]
-        if red_issue("o/r", "main") is not None:
+        if forge_pr.alarm_of("o/r", RED_TITLE.format("test", "main")) is not None:
             errs.append("a person's issue of the same title was taken for the bot's")
         if not re.search(r"labels=area:forge-ci.*created_by=", seen_paths[-1]):
             errs.append(f"the red issue is looked up by {seen_paths[-1]}")
@@ -3739,10 +3683,10 @@ def unanswered_cases():
         raise subprocess.TimeoutExpired("fgj", timeout)
     lane = LANES[0]
     with mock.patch.object(forge_pr, "fgj_api", slow), contextlib.redirect_stdout(io.StringIO()) as said:
-        set_label("o/r", 1, {"autofix": 3}, "autofix", True)
-        set_label("o/r", 1, {"autofix": 3}, "autofix", False)
-        found = red_issues("o/r"), red_issue("o/r", "main")
-        with mock.patch.object(module, "red_issues", lambda repo: [{"number": 9, "title": RED_TITLE.format(lane, "main"), "body": ""}]), \
+        forge_pr.set_label("o/r", 1, {"autofix": 3}, "autofix", True)
+        forge_pr.set_label("o/r", 1, {"autofix": 3}, "autofix", False)
+        found = forge_pr.alarms("o/r"), forge_pr.alarm_of("o/r", RED_TITLE.format(lane, "main"))
+        with mock.patch.object(forge_pr, "alarms", lambda repo: [{"number": 9, "title": RED_TITLE.format(lane, "main"), "body": ""}]), \
                 mock.patch.object(module, "base_lane", lambda *a: "success"), mock.patch.object(forge_pr, "git", lambda *a, **k: ""):
             settle_base_red("o/r", {"main"})
     if found != (False, False):
@@ -3764,9 +3708,9 @@ def unanswered_cases():
     # The sites the pass checks never reach, run once each against an answering forge the recorder watches.
     with mock.patch.object(forge_pr, "fgj_api", lambda method, path, payload=None, timeout=None: [] if method == "GET" else {"id": 1}), \
             contextlib.redirect_stdout(io.StringIO()):
-        ids = label_ids("o/r")
-        set_label("o/r", 1, ids, "autofix", True)
-        set_label("o/r", 1, ids, "autofix", False)
+        ids = forge_pr.label_ids("o/r", LABELS)
+        forge_pr.set_label("o/r", 1, ids, "autofix", True)
+        forge_pr.set_label("o/r", 1, ids, "autofix", False)
         spent_today("o/r")
     return errs
 
@@ -3933,7 +3877,7 @@ def outage_flow_selfcheck():
         calls.append(kw["kind"])
         raise Handoff("the stand-in model")
     stub = ((forge_pr, "git"), (forge_pr, "fgj_api"), (forge_pr, "cmd_rerun"), (forge_pr, "rerun_waits"), (forge_pr, "repo"), (pr_review, "comments"),
-            (pr_review, "authors"), (bot_meter, "since"), (pr_review, "rounds_of"), (module, "conflicts"), (module, "set_label"), (module, "quiet_for"),
+            (pr_review, "authors"), (bot_meter, "since"), (pr_review, "rounds_of"), (module, "conflicts"), (forge_pr, "set_label"), (module, "quiet_for"),
             (module, "red_lanes"), (module, "fix"), (module, "stale_lane"), (module, "sh"))
     saved = [getattr(mod, name) for mod, name in stub]
     sweep, own = recorded("kill-11-24", "2026-11-24T12:55:00Z"), recorded("own-11-14", "2026-11-14T10:47:00Z")
@@ -3950,7 +3894,7 @@ def outage_flow_selfcheck():
         forge_pr.cmd_rerun, forge_pr.rerun_waits = (lambda ns: reruns.append(ns.number)), (lambda pr: [])
         pr_review.comments, pr_review.authors, bot_meter.since = (lambda repo, n, *a: notes), (lambda: {"jack"}), (lambda *a: [])
         pr_review.rounds_of, module.conflicts, module.quiet_for = (lambda *a: []), (lambda pr, push=False: []), (lambda *a: quiet["for"])
-        module.set_label, module.red_lanes, module.fix = (lambda *a: None), (lambda repo, sha: ["guardrails", "lint", "test"]), fixing
+        forge_pr.set_label, module.red_lanes, module.fix = (lambda *a: None), (lambda repo, sha: ["guardrails", "lint", "test"]), fixing
         module.stale_lane = lambda *a: False
         # Every head here holds main, so no pass merges it in.
         module.sh = lambda cwd, *a, **k: subprocess.CompletedProcess(a, 0) if a[1:3] == ("merge-base", "--is-ancestor") else saved_sh(cwd, *a, **k)
@@ -4118,7 +4062,7 @@ def outage_flow_selfcheck():
         # Past 50 open alarms the bot's own issue sits on a later page, and a first page alone opens its twin.
         issues[:] = [{"number": n, "title": f"other {n}", "user": {"login": pr_review.BOT}, "labels": []} for n in range(100, 160)]
         issues.append({"number": 7, "title": RED_TITLE.format("test", "main"), "user": {"login": pr_review.BOT}, "labels": []})
-        if (red_issue("o/r", "main") or {}).get("number") != 7:
+        if (forge_pr.alarm_of("o/r", RED_TITLE.format("test", "main")) or {}).get("number") != 7:
             errs.append("the red-main issue on the second page of alarms was not found")
         issues[:], notes[:] = [], []
         quiet["for"], forge["files"] = QUIET, [{"filename": "scripts/pr_autofix.py"}]
@@ -4801,10 +4745,10 @@ def checks():
         errs.append("a claim that closes the findings fence reaches the prompt as a fence")
     # attempt() end to end over stand-ins: a failed try since the last push reaches fix() as a tier step.
     saved = {name: getattr(mod, name) for mod, name in ((forge_pr, "git"), (forge_pr, "fgj_api"), (pr_review, "comments"),
-                                                        (pr_review, "authors"), (bot_meter, "since"), (pr_review, "rounds_of"))}
+                                                        (pr_review, "authors"), (bot_meter, "since"), (pr_review, "rounds_of"), (forge_pr, "set_label"))}
     passed, module = {}, sys.modules[__name__]
     # The head `abc` is no commit git holds: it stands behind its base, with no stale lane and no fix before it.
-    stand = {"conflicts": lambda pr, push=False: ["a.rs"], "set_label": lambda *a: None, "quiet_for": lambda *a: 0,
+    stand = {"conflicts": lambda pr, push=False: ["a.rs"], "quiet_for": lambda *a: 0,
              "ancestor": lambda *a: False, "stale_lane": lambda *a: False, "prior_fixes": lambda *a: 0, "last_tier": lambda *a: -1,
              "fix": lambda pr, **kw: passed.update(kw) or {"kind": "conflict", "from": "a", "to": "b", "base": "main",
                                                             "model": TIERS[1][0], "tier": "medium", "round": "", "files": 1,
@@ -4909,7 +4853,7 @@ def checks():
         # A provider's 429 defers: no failed label, and the next try is no tier step.
         pr_review.rounds_of = lambda *a: [{"n": 2, "sha": "abc", "verdict": "blocked", "findings": []}]
         labelled = []
-        module.set_label = lambda repo, n, ids, name, on: labelled.append((name, on))
+        forge_pr.set_label = lambda repo, n, ids, name, on: labelled.append((name, on))
         def busy(pr, **kw):
             raise pr_review.Unanswered("yi ask exited 1: openai/gpt-6.1-sol is temporarily rate-limited upstream (code 429)")
         module.fix = busy
@@ -5007,7 +4951,7 @@ def checks():
             errs.append("a round declined whole counted as a miss, so the next head would start a tier up")
     finally:
         for (mod, name), value in zip(((forge_pr, "git"), (forge_pr, "fgj_api"), (pr_review, "comments"),
-                                       (pr_review, "authors"), (bot_meter, "since"), (pr_review, "rounds_of")), saved.values()):
+                                       (pr_review, "authors"), (bot_meter, "since"), (pr_review, "rounds_of"), (forge_pr, "set_label")), saved.values()):
             setattr(mod, name, value)
         for name, value in kept.items():
             setattr(module, name, value)
@@ -5108,15 +5052,15 @@ def checks():
         errs.append("a round the review job holds for a merge-only head is not the fixer's round, or an unrelated head is")
     # A pass: PRs already labelled failed are skipped without spending its quota of fixes.
     module, tried_prs, climbed = sys.modules[__name__], [], []
-    keep, settled_bases = {name: getattr(module, name) for name in ("attempt", "label_ids", "spent_today", "tidy", "settle_base_red")}, []
-    keep_api, keep_repo = forge_pr.fgj_api, forge_pr.repo
+    keep, settled_bases = {name: getattr(module, name) for name in ("attempt", "spent_today", "tidy", "settle_base_red")}, []
+    keep_api, keep_repo, keep_ids = forge_pr.fgj_api, forge_pr.repo, forge_pr.label_ids
     try:
         with without_env("CI"):
             stale = [{"number": n, "labels": [{"name": "autofix:failed"}], "head": {"sha": str(n), "repo": {"full_name": "o/r"}}, "base": {"ref": "main"}} for n in (1, 2, 3)]
             fresh = {"number": 4, "labels": [], "head": {"sha": "4", "repo": {"full_name": "o/r"}}, "base": {"ref": "main"}}
             queued = {"number": 5, "labels": [{"name": "queue"}], "head": {"sha": "5", "repo": {"full_name": "o/r"}}, "base": {"ref": "main"}}
             forge_pr.fgj_api, forge_pr.repo = (lambda *a, **k: stale + [fresh, queued]), (lambda: "o/r")
-            module.label_ids, module.spent_today, module.tidy = (lambda repo: {}), (lambda repo: 0.0), (lambda repo, pr: False)
+            forge_pr.label_ids, module.spent_today, module.tidy = (lambda repo, made=None: {}), (lambda repo: 0.0), (lambda repo, pr: False)
             module.settle_base_red = lambda repo, bases: settled_bases.append(bases)
             module.attempt = lambda repo, pr, ids, asked=False, **_: (tried_prs.append(pr["number"]) or
                                                                   decide({l["name"] for l in pr["labels"]}, [], 9e9, False, True))
@@ -5159,7 +5103,7 @@ def checks():
             days, opened, reached[:] = [], [], []
             module.attempt = lambda repo, pr, ids, asked=False, seen=None, day=0.0: reached.append(pr["number"]) or days.append(day) or (
                 "day-capped" if pr["number"] == 11 else "unread")
-            module.label_ids = lambda repo: {"area:forge-ci": 9}
+            forge_pr.label_ids = lambda repo, made=None: {"area:forge-ci": 9}
             forge_pr.fgj_api = lambda method, path, *a, **k: (opened.append(path) or {"number": 60}) if method == "POST" else \
                 [dict(fresh, number=n) for n in range(10, 10 + PER_RUN + 3)] if "/pulls" in path else []
             cmd_autofix(type("A", (), {"number": None})())
@@ -5173,7 +5117,7 @@ def checks():
             if reached != list(range(10, 10 + PER_RUN + 3)) or set(days) != {CAP_DAY} or opened != ["repos/o/r/issues"]:
                 errs.append(f"a pass opening past the day cap reached {reached} with day spends {days}, opening {opened}")
     finally:
-        forge_pr.fgj_api, forge_pr.repo = keep_api, keep_repo
+        forge_pr.fgj_api, forge_pr.repo, forge_pr.label_ids = keep_api, keep_repo, keep_ids
         for name, value in keep.items():
             setattr(module, name, value)
     if 4 not in tried_prs:
