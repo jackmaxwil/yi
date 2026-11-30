@@ -1,4 +1,4 @@
-use super::{Duration, Engine, on_demand_in, start, verb};
+use super::{CustomApi, Duration, Engine, on_demand_in, providers, start, verb};
 use crate::scratch::Scratch;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -12,6 +12,16 @@ fn an_engine_not_installed_or_unknown_says_what_to_run() -> TestResult {
         .ok_or("started with no install")?;
     assert!(error.contains("yi local install splash"), "{error}");
     assert!(verb(&home, "start nope").contains("no engine named `nope`"));
+    Ok(())
+}
+
+/// Splash's state resumes past a reply only on Anthropic messages; llama.cpp and MLX speak chat.
+#[test]
+fn no_installed_engine_is_no_provider_and_splash_speaks_messages() -> TestResult {
+    let scratch = Scratch::new("local-none")?;
+    let home = scratch.home()?;
+    assert!(providers(None, &home).is_none(), "no engine, no provider");
+    assert_eq!(Engine::Splash.api(), CustomApi::AnthropicMessages);
     Ok(())
 }
 
@@ -64,12 +74,12 @@ http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
 ' "$port"
 "#;
 
-    fn fake_llama(home: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    fn llama_at(home: &Path, script: &str) -> Result<(), Box<dyn std::error::Error>> {
         use std::os::unix::fs::PermissionsExt;
         let plugin = Engine::LlamaCpp.plugin().ok_or("no llama-cpp row")?;
         let program = plugin.program(home).ok_or("no pinned path")?;
         std::fs::create_dir_all(program.parent().ok_or("no parent")?)?;
-        std::fs::write(&program, FAKE_SERVER)?;
+        std::fs::write(&program, script)?;
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))?;
         Ok(())
     }
@@ -85,7 +95,7 @@ http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
     {
         let scratch = Scratch::new("local-start")?;
         let home = scratch.home()?;
-        fake_llama(&home)?;
+        llama_at(&home, FAKE_SERVER)?;
         let port = free_port()?;
         let started = start(
             &home,
@@ -118,17 +128,10 @@ http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
 
     #[test]
     fn an_engine_that_exits_before_serving_names_its_own_last_words() -> TestResult {
-        use std::os::unix::fs::PermissionsExt;
         let scratch = Scratch::new("local-dies")?;
         let home = scratch.home()?;
-        let plugin = Engine::LlamaCpp.plugin().ok_or("no row")?;
-        let program = plugin.program(&home).ok_or("no path")?;
-        std::fs::create_dir_all(program.parent().ok_or("no parent")?)?;
-        std::fs::write(
-            &program,
-            "#!/bin/sh\necho 'error: unknown model architecture: inkling2_loop'\nexit 1\n",
-        )?;
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))?;
+        let dies = "#!/bin/sh\necho 'error: unknown model architecture: inkling2_loop'\nexit 1\n";
+        llama_at(&home, dies)?;
         let error = start(
             &home,
             Engine::LlamaCpp,
@@ -149,7 +152,7 @@ http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
     fn a_llama_cpp_start_with_no_model_says_what_to_run() -> TestResult {
         let scratch = Scratch::new("local-no-model")?;
         let home = scratch.home()?;
-        fake_llama(&home)?;
+        llama_at(&home, FAKE_SERVER)?;
         let error = start(&home, Engine::LlamaCpp, None, None, Duration::ZERO)
             .err()
             .ok_or("started with no model")?;
@@ -160,13 +163,11 @@ http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
         Ok(())
     }
 
-    /// Splash's state resumes past a reply only on Anthropic messages; llama.cpp and MLX speak chat.
     #[test]
     fn an_installed_engine_is_a_provider_unless_the_user_declared_that_id() -> TestResult {
         let scratch = Scratch::new("local-providers")?;
         let home = scratch.home()?;
-        assert!(providers(None, &home).is_none(), "no engine, no provider");
-        fake_llama(&home)?;
+        llama_at(&home, FAKE_SERVER)?;
         let all = providers(None, &home).ok_or("no providers")?;
         let (_, llama) = all
             .iter()
@@ -187,7 +188,6 @@ http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
             llama.base_url, "http://192.0.2.2:9000/v1",
             "the user's own wins"
         );
-        assert_eq!(Engine::Splash.api(), CustomApi::AnthropicMessages);
         Ok(())
     }
 }
