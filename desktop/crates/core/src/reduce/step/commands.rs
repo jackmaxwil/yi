@@ -53,6 +53,8 @@ pub const MANAGE_ACT: CommandId = CommandId("manage.act");
 pub const SETTINGS_READ: CommandId = CommandId("settings.read");
 /// The setting a `setting` address names takes the text as its value, read as JSON.
 pub const SETTINGS_WRITE: CommandId = CommandId("settings.write");
+/// A local engine verb, the text (`status`, `install splash`, `start mlx <model>`, `stop llama-cpp`).
+pub const LOCAL_RUN: CommandId = CommandId("local.run");
 /// Asks for a child agent's whole conversation, aimed at [`child_address`].
 pub const CHILD_REPLAY: CommandId = CommandId("agent.replay");
 /// The text answers the question the child waits on.
@@ -185,6 +187,10 @@ impl Wire {
                     let params = request::set_default(setting, value);
                     self.call(request::SET_DEFAULT, params, at, out);
                 }
+            }
+            LOCAL_RUN => {
+                let args = text.unwrap_or("status");
+                self.call(request::LOCAL, json!({"args": args}), at, out);
             }
             ALLOW => self.choose(&run.target, Choice::Allow, out),
             ALWAYS => self.choose(&run.target, Choice::Always, out),

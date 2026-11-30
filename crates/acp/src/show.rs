@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde_json::{Value, json};
 use yi_runtime::{ShowAsk, Shower};
 use yi_types::acp::{AcpShowParams, AcpShowResult, SHOW_METHOD};
+use yi_types::acp_method::AcpSessionParams;
 
 use crate::permission::{PendingAsks, PendingWait, with_pending_ask};
 use crate::{AcpState, LineSink};
@@ -50,8 +51,8 @@ impl AcpState {
     /// Notes that the client opening `session_id` said, in `_meta.yi.shows`, that it can show
     /// things. Read when the session is built: its tool set is frozen from then on.
     pub(crate) fn note_shows(&mut self, session_id: &str, params: &Value) {
-        let shows = params.pointer("/_meta/yi/shows").and_then(Value::as_bool);
-        if shows == Some(true) {
+        let asked: AcpSessionParams = crate::method::parse(params);
+        if asked.meta.yi.shows {
             self.shows.insert(session_id.to_owned());
         }
     }

@@ -83,6 +83,7 @@ pub const SETTINGS: &str = "_yi/settings";
 pub const SET_DEFAULT: &str = "_yi/set_default";
 pub const EXT_LIST: &str = "_yi/ext_list";
 pub const EXT_ACT: &str = "_yi/ext_act";
+pub const LOCAL: &str = "_yi/local";
 pub const CHILD_REPLAY: &str = "_yi/child_replay";
 pub const CHILD_ANSWER: &str = "_yi/child_answer";
 pub const CHILD_ABORT: &str = "_yi/child_abort";

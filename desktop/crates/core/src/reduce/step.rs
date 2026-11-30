@@ -101,6 +101,14 @@ fn options(result: &Value) -> Option<Vec<AcpConfigOption>> {
     (!options.is_empty()).then_some(options)
 }
 
+fn local_engine(row: &Value) -> crate::reduce::state::LocalEngine {
+    crate::reduce::state::LocalEngine {
+        engine: text(row, "/engine").unwrap_or_default(),
+        state: text(row, "/state").unwrap_or_default(),
+        model: text(row, "/model"),
+    }
+}
+
 fn text(result: &Value, at: &str) -> Option<String> {
     result
         .pointer(at)
@@ -278,6 +286,12 @@ impl Wire {
                 self.listed |= !self.listing();
                 self.merge(&result, folder.as_deref());
             }
+            Asked::Local => {
+                if let Some(Value::Array(engines)) = result.get("engines") {
+                    self.local = engines.iter().map(local_engine).collect();
+                }
+                self.local_said = text(&result, "/text").filter(|said| said.lines().count() == 1);
+            }
             Asked::Settings => {
                 if let Some(Value::Array(rows)) = result.get("rows") {
                     self.settings = rows.iter().cloned().map(Kept::read).collect();
@@ -399,6 +413,7 @@ impl Wire {
                 Asked::Threads(_)
                 | Asked::Settings
                 | Asked::Manage
+                | Asked::Local
                 | Asked::New { .. }
                 | Asked::Options(_)
                 | Asked::Pin(_)

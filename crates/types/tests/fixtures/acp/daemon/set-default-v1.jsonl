@@ -1,0 +1,4 @@
+{"jsonrpc":"2.0","id":"r14","method":"_yi/set_default","params":{"id":"nope.key","value":1}}
+{"jsonrpc":"2.0","id":"r14","error":{"code":-32602,"message":"no setting named nope.key"}}
+{"jsonrpc":"2.0","id":"r15","method":"_yi/set_default","params":{"id":"thinking"}}
+{"jsonrpc":"2.0","id":"r15","error":{"code":-32602,"message":"a save names an id and a value; null unsets"}}

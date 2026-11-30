@@ -1,4 +1,5 @@
-use serde_json::{Value, json};
+use serde_json::Value;
+use yi_types::acp_method::AcpSlashParams;
 
 use crate::{AcpState, respond};
 
@@ -10,13 +11,9 @@ impl AcpState {
         request: Value,
         params: &Value,
     ) -> Option<Result<Value, (i64, String)>> {
-        let line = params
-            .get("line")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .trim()
-            .to_owned();
-        let (command, args) = yi_runtime::slash::split(&line);
+        let asked: AcpSlashParams = crate::method::parse(params);
+        let line = asked.line.trim();
+        let (command, args) = yi_runtime::slash::split(line);
         if !matches!(command, "quota" | "compact") {
             return Some(self.handle("_yi/slash", params));
         }
@@ -33,12 +30,12 @@ impl AcpState {
         if command == "compact" {
             tokio::spawn(async move {
                 let text = yi_runtime::slash::compact(&session, &args).await;
-                respond(&sink, request, Ok(json!({"text": text})));
+                respond(&sink, request, Ok(crate::method::text(text)));
             });
         } else {
             tokio::task::spawn_blocking(move || {
                 let text = yi_runtime::quota_view::verb(&session, &args);
-                respond(&sink, request, Ok(json!({"text": text})));
+                respond(&sink, request, Ok(crate::method::text(text)));
             });
         }
         None

@@ -1,11 +1,13 @@
 //! The Plugins and MCP tabs: rows from `_yi/ext_list`, one action a key, and a confirm before
-//! anything that removes a program or starts one on this machine.
+//! anything that removes a program or starts one on this machine; the Local tab's engine rows.
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
+use serde_json::Value;
 use yi_tui::manage::{self, Step, confirm_text, key_action, primary_action, step};
 pub use yi_tui::manage::{Ask, help, value};
 use yi_tui::wizard::{Move, Wizard};
 use yi_types::manage::{ManageAction as Act, ManageKind, ManageRow};
+use yi_types::settings::SettingRow;
 
 use super::{Control, Intent, MCP, PLUGINS, Settings, Shown, applies};
 
@@ -235,6 +237,63 @@ pub fn key(settings: &mut Settings, key: KeyEvent) -> Option<Intent> {
             Some(request(settings, action))
         }
     }
+}
+
+pub fn engine_row(settings: &Settings) -> Option<&'static str> {
+    let row = settings.tab_rows().get(settings.cursor).copied()?;
+    yi_types::config::local_engine_of(&row.id)
+}
+
+pub fn engine_state<'a>(settings: &'a Settings, engine: &str) -> Option<&'a Value> {
+    (settings.engines.iter())
+        .find(|state| state.get("engine").and_then(Value::as_str) == Some(engine))
+}
+
+/// What an engine row shows: its state and the model it serves or will serve.
+fn engine_shown(settings: &Settings, engine: &str) -> String {
+    let Some(state) = engine_state(settings, engine) else {
+        return "checking…".to_owned();
+    };
+    let field = |key: &str| state.get(key).and_then(Value::as_str).unwrap_or_default();
+    match field("model") {
+        "" => field("state").to_owned(),
+        model => format!("{} · {model}", field("state")),
+    }
+}
+
+/// An engine row's one-key actions; `None` when the key means nothing there.
+pub fn engine_key(settings: &Settings, code: KeyCode) -> Option<Intent> {
+    let engine = engine_row(settings)?;
+    let state = engine_state(settings, engine);
+    let field = |key: &str| {
+        state
+            .and_then(|s| s.get(key))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+    };
+    let running = matches!(field("state"), "serving" | "starting");
+    Some(match code {
+        KeyCode::Char('i') => Intent::Local(format!("install {engine}")),
+        KeyCode::Char('s') if running => Intent::Local(format!("stop {engine}")),
+        KeyCode::Char('s') => Intent::Local(format!("start {engine}")),
+        KeyCode::Char('x') => Intent::Local(format!("remove {engine}")),
+        _ => return None,
+    })
+}
+
+pub fn engine_shown_row<'a>(settings: &Settings, row: &SettingRow, engine: &str) -> Shown<'a> {
+    (
+        row.label.clone(),
+        engine_shown(settings, engine),
+        "now".to_owned(),
+        format!(
+            "{engine} serves as provider `{engine}`; its model, port and flags are {} in \
+             config.json, and the first start downloads the model",
+            row.id
+        ),
+        false,
+        Control::Note,
+    )
 }
 
 #[cfg(test)]

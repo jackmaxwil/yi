@@ -24,6 +24,14 @@ impl App {
     }
 }
 
+/// What a settings request asked: the rows, a saved default, or a local engine verb.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ask {
+    Read,
+    Save,
+    Local,
+}
+
 impl App {
     pub(super) fn on_settings(&self) -> bool {
         self.state
@@ -79,7 +87,7 @@ impl App {
         }
         self.send_request(
             outbound,
-            RequestKind::Settings(pane, false),
+            RequestKind::Settings(pane, Ask::Read),
             "_yi/settings",
             json!({}),
         );
@@ -131,6 +139,18 @@ impl App {
         let intent = crate::settings::key(settings, key, &options);
         self.dirty = true;
         self.settings_intent(outbound, pane, session, intent);
+        self.local_status(outbound, pane);
+    }
+
+    /// The Local tab shows each engine's live state: asked once when the tab comes into view.
+    fn local_status(&mut self, outbound: &Outbound, pane: PaneId) {
+        let Some(settings) = self.settings_pane(pane) else {
+            return;
+        };
+        let on_local = crate::settings::tab_name(settings.tab) == crate::settings::LOCAL_TAB;
+        if on_local && settings.engines.is_empty() {
+            self.settings_intent(outbound, pane, None, Intent::Local("status".to_owned()));
+        }
     }
 
     /// A press on a tab opens it; a press on a row focuses it and works its control.
@@ -148,6 +168,7 @@ impl App {
                     let session = self.settings_options(pane).0;
                     self.settings_intent(outbound, pane, session, intent);
                 }
+                self.local_status(outbound, pane);
             }
             Target::Row(row) => {
                 let (session, options) = self.settings_options(pane);
@@ -215,7 +236,7 @@ impl App {
                 });
                 self.send_request(
                     outbound,
-                    RequestKind::Settings(pane, true),
+                    RequestKind::Settings(pane, Ask::Save),
                     "_yi/set_default",
                     json!({"id": "mcp.enabled", "value": !on}),
                 );
@@ -244,7 +265,7 @@ impl App {
                 }
                 self.send_request(
                     outbound,
-                    RequestKind::Settings(pane, true),
+                    RequestKind::Settings(pane, Ask::Save),
                     "_yi/set_default",
                     json!({"id": id, "value": value}),
                 );
@@ -259,6 +280,20 @@ impl App {
                     );
                 }
             }
+            Intent::Local(args) => {
+                if let Some(settings) = self.settings_pane(pane) {
+                    let verb = args.split_whitespace().next().unwrap_or("status");
+                    if verb != "status" {
+                        settings.status = Some(format!("{args}…"));
+                    }
+                }
+                self.send_request(
+                    outbound,
+                    RequestKind::Settings(pane, Ask::Local),
+                    "_yi/local",
+                    json!({"args": args}),
+                );
+            }
         }
     }
 
@@ -269,8 +304,11 @@ impl App {
         kind: &RequestKind,
         reply: &Value,
     ) -> bool {
-        if let RequestKind::Settings(pane, saved) = kind {
-            self.absorb_settings(*pane, *saved, reply);
+        if let RequestKind::Settings(pane, ask) = kind {
+            match ask {
+                Ask::Local => self.absorb_local(*pane, reply),
+                Ask::Read | Ask::Save => self.absorb_settings(*pane, *ask == Ask::Save, reply),
+            }
             return true;
         }
         if let RequestKind::Manage(pane) = kind {
@@ -284,7 +322,29 @@ impl App {
         false
     }
 
-    /// The daemon's rows, or its refusal named on the pane; the console's own rows apply here.
+    /// The engines' states and the verb's own words, or the daemon's refusal, on the pane.
+    fn absorb_local(&mut self, pane: PaneId, reply: &Value) {
+        self.dirty = true;
+        let Some(settings) = self.settings_pane(pane) else {
+            return;
+        };
+        if let Some(why) = reply.pointer("/error/message").and_then(Value::as_str) {
+            settings.status = Some(format!("local: {why}"));
+            return;
+        }
+        if let Some(engines) = reply.pointer("/result/engines").and_then(Value::as_array) {
+            settings.engines.clone_from(engines);
+        }
+        let text = reply
+            .pointer("/result/text")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let shown = text.lines().count() == 1 || text.starts_with("error: ");
+        if shown && !text.is_empty() {
+            settings.status = Some(text.lines().next().unwrap_or_default().to_owned());
+        }
+    }
+
     pub(super) fn absorb_settings(&mut self, pane: PaneId, saved: bool, reply: &Value) {
         self.dirty = true;
         let theme_saved = self

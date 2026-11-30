@@ -139,6 +139,15 @@ pub fn cancel(win: &mut Win, pane: PaneId) {
 /// Sets the row from its field; a word its control refuses is said and the field stays open.
 pub fn commit(win: &mut Win, pane: PaneId, key: &SettingKey) {
     let words = field(win, pane, Part::Row).text.clone();
+    if let Some(engine) = yd_core::local_engine_of(key.as_str()) {
+        let model = words.trim();
+        if model.is_empty() || model.contains(char::is_whitespace) {
+            let why = "a model is one word: owner/repo[:variant] or a path".to_owned();
+            return with_state(win, pane, |state| state.problem = Some(why));
+        }
+        cancel(win, pane);
+        return super::rows::local(win, format!("model {engine} {model}"));
+    }
     let Ok(hub) = win.hub.try_borrow() else {
         return;
     };

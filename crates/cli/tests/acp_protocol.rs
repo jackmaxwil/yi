@@ -45,7 +45,15 @@ impl AcpClient {
     }
 
     fn spawn_with(dir: &std::path::Path, model: &[&str]) -> Result<Self, Box<dyn Error>> {
-        let mut child = yi_command(&dir.join("home"))
+        Self::spawn_in(yi_command(&dir.join("home")), dir, model)
+    }
+
+    fn spawn_in(
+        mut command: std::process::Command,
+        dir: &std::path::Path,
+        model: &[&str],
+    ) -> Result<Self, Box<dyn Error>> {
+        let mut child = command
             // Invariant: a harness never claims from the person's pool.
             .arg("acp")
             .args(model)
@@ -288,9 +296,39 @@ fn a_schedule_mutation_notifies_the_client() -> TestResult {
         json!({"sessionId": session_id, "command": "--every 10s check on the build"}),
     )?;
     let changed = updates_of(&frames, "_yi/heartbeat_changed");
+    let reply = &frames.last().ok_or("no reply")?["result"]["text"];
     assert!(
-        !changed.is_empty(),
-        "a schedule mutation must notify the client (C9): {frames:?}"
+        changed
+            .iter()
+            .any(|frame| &frame["params"]["update"]["text"] == reply),
+        "a schedule mutation must notify the client with the reply (C9): {frames:?}"
+    );
+    client.finish()
+}
+
+/// Dies with a goal change the client is never told of, or a `_yi/config` that misstates the
+/// model's window: the console's goal row and context meter read nothing else.
+#[test]
+fn a_goal_and_a_config_change_reach_the_client_as_sent() -> TestResult {
+    let dir = temp_dir("goal-config")?;
+    let mut client = AcpClient::spawn(&dir)?;
+    let session_id = new_faux_session(&mut client, &dir)?;
+    let goal = json!({"sessionId": session_id, "action": "create", "objective": "ship it",
+        "tokenBudget": 5000});
+    let frames = client.request("3", "_yi/goal", goal)?;
+    let answer = &frames.last().ok_or("no reply")?["result"]["goal"];
+    let told = updates_of(&frames, "_yi/goal");
+    let told = told.last().ok_or("no _yi/goal update")?;
+    assert_eq!(&told["params"]["update"]["goal"], answer, "{told}");
+    assert_eq!(answer["remainingTokens"], 5000, "{answer}");
+    let effort = json!({"sessionId": session_id, "configId": "thought_level", "type": "id",
+        "value": "off"});
+    let frames = client.request("4", "session/set_config_option", effort)?;
+    let config = updates_of(&frames, "_yi/config");
+    let config = config.last().ok_or("no _yi/config update")?;
+    assert_eq!(
+        config["params"]["update"]["contextWindow"], 128_000,
+        "{config}"
     );
     client.finish()
 }
@@ -1609,6 +1647,10 @@ fn a_prompt_queued_mid_turn_is_answered_at_once_and_dropped_by_a_close() -> Test
     assert_eq!(
         dropped["params"]["update"]["messageId"], queued_message_id,
         "the close must name the prompt it dropped: {dropped}"
+    );
+    assert_eq!(
+        dropped["params"]["update"]["reason"],
+        "the session closed before this prompt was inserted"
     );
     // The transcript says whether the cancelled prompt ran: unfixed,
     // it lands once `sleep 2` ends; a negative wait has no state to wait on, so it is 4x that.
@@ -3094,5 +3136,112 @@ fn the_usage_window_follows_a_model_switch() -> TestResult {
         [200_000],
         "the gauge kept the opening model's window"
     );
+    client.finish()
+}
+
+/// Dies with a malformed `_yi/*` request answered off its recorded error: a code or message
+/// moved, or a field read as given where the old handler read it as absent (fixtures at e90d332b6).
+#[test]
+fn a_malformed_method_request_is_refused_as_it_was_recorded() -> TestResult {
+    let dir = temp_dir("method-errors")?;
+    let mut client = AcpClient::spawn(&dir)?;
+    let session_id = new_faux_session(&mut client, &dir)?;
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../types/tests/fixtures/acp/methods");
+    let mut refused = 0_usize;
+    for entry in std::fs::read_dir(fixtures)? {
+        let text = std::fs::read_to_string(entry?.path())?;
+        let lines: Vec<&str> = text.lines().collect();
+        for pair in lines.chunks(2) {
+            let [request, reply] = pair else {
+                return Err("a request without its reply".into());
+            };
+            let recorded: Value = serde_json::from_str(request)?;
+            let refusal = serde_json::from_str::<Value>(reply)?.get("error").is_some();
+            if !refusal || recorded["params"]["files"] == true {
+                continue;
+            }
+            let request = request.replace("01a22be3-5766-78a5-8871-d142132c58d9", &session_id);
+            client.send(&serde_json::from_str(&request)?)?;
+            let id = recorded["id"].clone();
+            let frames =
+                client.read_until(|frame| frame["id"] == id && frame.get("method").is_none())?;
+            let answer = serde_json::to_string(frames.last().ok_or("no reply")?)?;
+            let cwd = dir.display().to_string();
+            assert_eq!(answer.replace(&cwd, "/scratch/run/methods/repo"), *reply);
+            refused = refused.saturating_add(1);
+        }
+    }
+    assert_eq!(refused, 19, "every recorded refusal");
+    client.finish()
+}
+
+/// A live child's replay streams its transcript under its childId and answers `{}`, and an abort
+/// of it answers `{}`, as the worker answered before its replies were typed (child-live-v1).
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn a_live_childs_replay_and_abort_are_answered_as_recorded() -> TestResult {
+    let dir = temp_dir("child-live")?;
+    let code = "h = await rlm.run('say hi', name='kid')\nr = await h.result()\nprint(r['text'])";
+    let mut turns = vec![json!({"tool": "ipython", "args": {"code": code}})];
+    turns.extend(std::iter::repeat_n(json!({"text": "hi from the child"}), 4));
+    let script = faux_script(&dir, &turns)?;
+    let mut command = yi_command(&dir.join("home"));
+    // One venv per target dir, reused by every run rather than rebuilt under each HOME.
+    let venv = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("drive-kernel-venv");
+    command.env("YI_KERNEL_VENV", venv);
+    let model = ["--model", "faux/faux-1", "--yolo", "--faux", &script];
+    let mut client = AcpClient::spawn_in(command, &dir, &model)?;
+    let session_id = new_faux_session(&mut client, &dir)?;
+    prompt_until_idle(&mut client, "3", &session_id, "spawn a child")?;
+    let spawned =
+        |frame: &Value| frame["params"]["update"]["sessionUpdate"] == "_yi/subagent_update";
+    let seen = client
+        .log
+        .iter()
+        .rev()
+        .find(|frame| spawned(frame))
+        .cloned();
+    let update = match seen {
+        Some(update) => update,
+        None => client.read_until(spawned)?.pop().ok_or("no child")?,
+    };
+    let child = update["params"]["update"]["id"]
+        .as_str()
+        .ok_or("a child id")?
+        .to_owned();
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../types/tests/fixtures/acp/methods/child-live-v1.jsonl");
+    let text = std::fs::read_to_string(fixtures)?
+        .replace("01a22c15-bbb1-7c4f-95c1-3a98dc2563f3", &session_id)
+        .replace("sub-b50e10a8", &child);
+    let lines: Vec<&str> = text.lines().collect();
+    for pair in lines.chunks(2) {
+        let [request, reply] = pair else {
+            return Err("a request without its reply".into());
+        };
+        let request: Value = serde_json::from_str(request)?;
+        let id = request["id"].clone();
+        client.send(&request)?;
+        let frames =
+            client.read_until(|frame| frame["id"] == id && frame.get("method").is_none())?;
+        assert_eq!(
+            serde_json::to_string(frames.last().ok_or("no reply")?)?,
+            *reply
+        );
+        if request["method"] == "_yi/child_replay" {
+            let replayed = frames.iter().find(|frame| {
+                frame["params"]["update"]["sessionUpdate"] == "_yi/replay"
+                    && frame["params"]["update"]["childId"] == child.as_str()
+            });
+            let entries = replayed.map(|frame| &frame["params"]["update"]["entries"]);
+            assert!(
+                entries
+                    .and_then(Value::as_array)
+                    .is_some_and(|rows| !rows.is_empty()),
+                "the child's transcript replays before the answer: {frames:?}"
+            );
+        }
+    }
     client.finish()
 }

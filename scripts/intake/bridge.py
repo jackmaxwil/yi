@@ -21,6 +21,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "scripts/guardrails"))
 import check_public_surface as surface
 import checkout_guard
+import forge
 import forge_pr
 import pr_review
 
@@ -685,7 +686,12 @@ def import_case(case: Case, transport: Any, override: Optional[dict[str, str]] =
     draft = draft_payload(case)
     created = transport.forge("POST", f"repos/{FORGE_REPO}/pulls", draft)
     number = created["number"]
-    transport.forge("POST", f"repos/{FORGE_REPO}/issues/{number}/labels", {"labels": ["external", "autofix:hold"]})
+    try:
+        transport.forge("POST", f"repos/{FORGE_REPO}/issues/{number}/labels", {"labels": ["external", "autofix:hold"]})
+    except subprocess.TimeoutExpired:
+        # Invariant: an import the fixer may not touch is never left open without `autofix:hold`.
+        transport.forge("PATCH", f"repos/{FORGE_REPO}/pulls/{number}", {"state": "closed"})
+        return ImportResult(refusal("hold", f"{FORGE_REPO}#{number} did not answer its autofix:hold label, so it is closed"))
     audit = audit_payload(case, imported, outcome, transport.actor(), override)
     comment = "<!-- yi-intake -->\n```json\n" + json.dumps(audit, indent=2, sort_keys=True) + "\n```"
     transport.forge("POST", f"repos/{FORGE_REPO}/issues/{number}/comments", {"body": comment})
@@ -854,10 +860,10 @@ class RealTransport:
             return json.load(response)
 
     def forge(self, method: str, path: str, payload: Optional[dict[str, Any]] = None) -> Any:
-        return forge_pr.fgj_api(method, path, payload)
+        return forge_pr.fgj_api(method, path, payload, timeout=forge_pr.FORGE_SECS)
 
     def actor(self) -> str:
-        return (forge_pr.fgj_api("GET", "user") or {}).get("login", "")
+        return (forge.answered(forge_pr.fgj_api, "GET", "user", timeout=forge_pr.FORGE_SECS) or {}).get("login", "")
 
     def mirror_sha(self, forge_sha: str) -> Optional[str]:
         return {forge: mirror for mirror, forge in self.mirror_to_forge.items()}.get(forge_sha)
@@ -1082,7 +1088,8 @@ def cli(argv: Optional[list[str]] = None) -> int:
     args = parser.parse_args(argv)
     if args.selfcheck:
         import test_bridge
-        return test_bridge.selfcheck()
+        with forge.watched():
+            return test_bridge.selfcheck()
     if args.dry_run and (args.run_ci or args.land or args.poll):
         parser.error("--dry-run seals every write; use it alone or with a number")
     transport = RealTransport()

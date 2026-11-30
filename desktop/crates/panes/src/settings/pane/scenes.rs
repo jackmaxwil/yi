@@ -26,6 +26,7 @@ pub const SCENES: &[Scene] = &[
     scene("settings/search", search),
     scene("settings/bad-line", bad_line),
     scene("settings/yi", yi),
+    scene("settings/local", local),
     // The same pane under the fixtures of its two side columns: parity reads a scene by name.
     scene("settings-groups/mockup", mockup),
     scene("settings-text/mockup", mockup),
@@ -242,5 +243,51 @@ fn yi(hub: &mut Hub) {
     }
     if let Some(state) = state(hub) {
         state.group = Some("Permissions".to_owned());
+    }
+}
+
+/// The Local group: one engine serving, one stopped, one not installed, so every button shows.
+/// The recording predates the Local rows, so they ride its `_yi/settings` answer as text.
+fn local(hub: &mut Hub) {
+    let row = |id: &str, label: &str, kind: &str| {
+        format!(
+            r#"{{"id":"{id}","label":"{label}","tab":"Local","help":"","kind":{{"type":"{kind}"}},"applies":"live","value":null,"default":null}},"#
+        )
+    };
+    let rows = [
+        row("local.autoStart", "Start engines on demand", "toggle"),
+        row("local.splash", "Splash engine", "json"),
+        row("local.llamaCpp", "llama.cpp engine", "json"),
+        row("local.mlx", "MLX engine", "json"),
+    ]
+    .concat();
+    let recording: Vec<&str> = LISTS.lines().take(SETTINGS_READ).collect();
+    let played = recording
+        .join("\n")
+        .replace(r#""rows":["#, &format!(r#""rows":[{rows}"#));
+    if play(&mut hub.model, &played).is_err() {
+        return;
+    }
+    let engine =
+        |engine: &str, state: &str, model: Option<&str>| yd_core::reduce::state::LocalEngine {
+            engine: engine.to_owned(),
+            state: state.to_owned(),
+            model: model.map(str::to_owned),
+        };
+    hub.model.wire.local = vec![
+        engine(
+            "splash",
+            "serving",
+            Some("nokeepai/Inkling-2-Mini-Unbound-GGUF:v3.1-Q4_K_M"),
+        ),
+        engine(
+            "llama-cpp",
+            "stopped",
+            Some("unsloth/Qwen3-0.6B-GGUF:Q4_K_M"),
+        ),
+        engine("mlx", "not installed", None),
+    ];
+    if let Some(state) = state(hub) {
+        state.group = Some("Local".to_owned());
     }
 }

@@ -6,6 +6,7 @@ pub mod cells;
 pub mod daemon;
 mod fork;
 mod forward;
+pub mod method;
 mod quota;
 pub mod replay;
 mod resident;
@@ -29,12 +30,16 @@ use yi_runtime::session_store::{
 };
 use yi_runtime::{AgentSession, Asker, Shower, SubagentHost, pickable_models, select_model};
 use yi_types::acp::AcpMeta;
+use yi_types::acp_method::{
+    AcpChildAnswerParams, AcpChildParams, AcpGoalParams, AcpHeartbeatParams, AcpPlanParams,
+    AcpRewindParams, AcpSessionParams, AcpSlashParams, AcpSteerParams, AcpTrackedParams,
+};
 use yi_types::event::AgentEvent;
 use yi_types::subagent::ChildId;
 
 use crate::forward::{Forward, Parent, forward_parent, session_name};
 use crate::permission::PendingAsks;
-use crate::update::{IdMap, PendingPrompt, PendingPrompts, extension, update_notification};
+use crate::update::{IdMap, PendingPrompt, PendingPrompts, update_notification};
 
 pub const PROTOCOL_VERSION: u16 = 2;
 pub const VERSION_MISMATCH_ERROR: &str =
@@ -227,11 +232,10 @@ impl AcpState {
             let sink = Arc::clone(&self.sink);
             let id = session_id.clone();
             todos.on_change(Arc::new(move |list| {
-                let update = extension(
-                    "_yi/todo",
-                    [("list", serde_json::to_value(list).unwrap_or(Value::Null))],
-                );
-                (sink)(&update_notification(&id, update));
+                (sink)(&update_notification(
+                    &id,
+                    crate::update::todo_update(Some(list)),
+                ));
             }));
         }
         let events = session.subscribe();
@@ -306,7 +310,7 @@ impl AcpState {
         });
         self.user_cells
             .track(&session_id, crate::cells::UserCell { cancelled, task });
-        Ok(json!({ "callId": call_id }))
+        Ok(method::kernel_execute(call_id))
     }
 
     fn session(&self, params: &Value) -> Result<(&SessionHandle, String), (i64, String)> {
@@ -395,25 +399,19 @@ impl AcpState {
         let Some(handle) = self.sessions.get(session_id) else {
             return;
         };
-        let update = extension(
-            "_yi/config",
-            [
-                ("configOptions", json!(config_options(&handle.session))),
-                (
-                    "contextWindow",
-                    Value::from(handle.session.model().context_window),
-                ),
-                (
-                    "rewriter",
-                    json!(handle.session.rewriter().map(|rewriter| rewriter.start())),
-                ),
-            ],
+        let options = config_options(&handle.session)
+            .into_iter()
+            .map(|option| json!(option));
+        let update = crate::update::config_update(
+            options.collect(),
+            handle.session.model().context_window,
+            handle.session.rewriter().map(|rewriter| rewriter.start()),
         );
         (self.sink)(&update_notification(session_id, update));
     }
 
     fn emit_goal(&self, session_id: &str, goal: &Value) {
-        let update = extension("_yi/goal", [("goal", goal.clone())]);
+        let update = crate::update::goal_update(goal.clone());
         (self.sink)(&update_notification(session_id, update));
     }
 
@@ -532,25 +530,13 @@ impl AcpState {
             }
             "session/list" => {
                 let _listing = yi_types::trace::span("acp.repo_list");
-                let sessions: Vec<Value> = self
-                    .repo
-                    .list()
-                    .map_err(|error| (INTERNAL_ERROR, error.to_string()))?
-                    .iter()
-                    .map(|metadata| {
-                        json!({
-                            "sessionId": metadata.id,
-                            "cwd": self.cwd,
-                            "title": metadata.name,
-                            "_meta": {"yi": {
-                                "attached": self.sessions.contains_key(&metadata.id)
-                                    || self.building.contains_key(&metadata.id),
-                                "createdAt": metadata.created_at,
-                            }},
-                        })
-                    })
-                    .collect();
-                Ok(json!({"sessions": sessions}))
+                let listed =
+                    (self.repo.list()).map_err(|error| (INTERNAL_ERROR, error.to_string()))?;
+                let live =
+                    |id: &str| self.sessions.contains_key(id) || self.building.contains_key(id);
+                Ok(method::session_list_reply(method::session_list(
+                    listed, &self.cwd, live,
+                )))
             }
             "session/resume" => {
                 let id = self.reopened(params)?;
@@ -564,14 +550,11 @@ impl AcpState {
                 let mut meta = self.session_meta(&id);
                 // v2 clients send `{"type": "start"}`; a bare number is the
                 // entry-offset extension. Anything non-null replays.
-                if let Some(replay_from) = params.get("replayFrom").filter(|v| !v.is_null()) {
-                    let from = replay_from.as_u64().unwrap_or(0);
+                let asked: AcpSessionParams = method::parse(params);
+                if !asked.replay_from.is_null() {
+                    let from = asked.replay_from.as_u64().unwrap_or(0);
                     let window = self.context_window(&id);
-                    let standard = params
-                        .pointer("/_meta/yi/replayUpdates")
-                        .and_then(Value::as_bool)
-                        != Some(false);
-                    let replayed = if standard {
+                    let replayed = if asked.meta.yi.replay_updates {
                         Some(self.replay(&id, &store, from, window)?)
                     } else {
                         None
@@ -627,23 +610,23 @@ impl AcpState {
 
     fn handle_control(&mut self, method: &str, params: &Value) -> Result<Value, (i64, String)> {
         let (handle, session_id) = self.session(params)?;
-        let text = |key: &str| params.get(key).and_then(Value::as_str).unwrap_or("");
         match method {
             "_yi/steer" => {
                 let (_, images) = crate::replay::prompt_parts(params);
+                let steer: AcpSteerParams = method::parse(params);
                 let prompt =
-                    yi_types::message::AgentMessage::user_input_with_images(text("text"), images);
+                    yi_types::message::AgentMessage::user_input_with_images(&steer.text, images);
                 handle.session.steer_message(prompt);
-                Ok(json!({}))
+                Ok(method::empty())
             }
             "_yi/rewind" => {
-                let files = params.get("files").and_then(Value::as_bool) == Some(true);
-                let (rewound, restored) = if files {
+                let asked: AcpRewindParams = method::parse(params);
+                let (rewound, restored) = if asked.files {
                     let (rewound, restored) =
-                        crate::review::restore_before(&handle.session, text("entryId"), &self.cwd)?;
+                        crate::review::restore_before(&handle.session, &asked.entry_id, &self.cwd)?;
                     (rewound, Some(restored))
                 } else {
-                    let rewound = yi_runtime::rewind_to(&handle.session, text("entryId"))
+                    let rewound = yi_runtime::rewind_to(&handle.session, &asked.entry_id)
                         .map_err(|error| (INVALID_PARAMS, error))?;
                     (rewound, None)
                 };
@@ -655,40 +638,42 @@ impl AcpState {
                     });
                 }
                 self.emit_replay(&session_id, 0, None)?;
-                Ok(json!({
-                    "leafId": rewound.leaf,
-                    "unsent": rewound.unsent,
-                    "summarizing": summarizing,
-                    "restored": restored,
-                }))
+                Ok(method::rewind(
+                    rewound.leaf,
+                    rewound.unsent,
+                    summarizing,
+                    restored,
+                ))
             }
             "_yi/todo" => {
                 let list = handle.session.todos().map(|store| store.list());
-                Ok(json!({"list": list}))
+                Ok(method::todo(list))
             }
             "_yi/plan" => {
                 let service = handle
                     .session
                     .plan_service()
                     .ok_or((INTERNAL_ERROR, "no plan service is attached".to_owned()))?;
-                if text("action") == "submit" {
+                if method::parse::<AcpPlanParams>(params).action == "submit" {
                     return submit_plan(&service, params);
                 }
                 let plan = service
                     .read_plan()
                     .map_err(|error| (INVALID_PARAMS, error.to_string()))?;
                 let subplans = yi_runtime::plan::subplans_of(&plan, service.plans_dir());
-                Ok(json!({"plan": plan, "subplans": subplans}))
+                Ok(method::plan(plan, subplans))
             }
             "_yi/child_answer" => {
-                let told =
-                    handle
-                        .host
-                        .answer_told(text("childId"), text("questionId"), text("text"));
-                Ok(json!({ "text": told }))
+                let asked: AcpChildAnswerParams = method::parse(params);
+                let (child, question) = (&asked.child_id, &asked.question_id);
+                Ok(method::text(handle.host.answer_told(
+                    child,
+                    question,
+                    &asked.text,
+                )))
             }
             "_yi/child_replay" | "_yi/child_abort" => {
-                let child_id = ChildId(text("childId").to_owned());
+                let child_id = ChildId(method::parse::<AcpChildParams>(params).child_id);
                 let child = handle
                     .host
                     .children_view()
@@ -697,7 +682,7 @@ impl AcpState {
                     .ok_or((INVALID_PARAMS, format!("unknown child {}", child_id.0)))?;
                 if method == "_yi/child_abort" {
                     let _stopped = handle.host.interrupt(&child_id.0);
-                    return Ok(json!({}));
+                    return Ok(method::empty());
                 }
                 let store = child
                     .session
@@ -705,7 +690,7 @@ impl AcpState {
                     .ok_or((INTERNAL_ERROR, "the child has no store".to_owned()))?;
                 let context_window = child.session.model().context_window;
                 self.emit_replay_from(&session_id, &store, 0, context_window, Some(&child_id))?;
-                Ok(json!({}))
+                Ok(method::empty())
             }
             other => Err((METHOD_NOT_FOUND, format!("unknown method {other}"))),
         }
@@ -717,7 +702,6 @@ impl AcpState {
         let found = self
             .session(params)
             .map(|(handle, id)| (Arc::clone(&handle.session), id));
-        let text = |key: &str| params.get(key).and_then(Value::as_str).unwrap_or("");
         match method {
             "_yi/kernel_execute" => {
                 let (session, session_id) = found?;
@@ -729,22 +713,15 @@ impl AcpState {
                 self.spawn_user_cell(session_id, service, events, code)
             }
             "_yi/tracked" => {
-                let paths: Vec<String> = params
-                    .get("paths")
-                    .and_then(Value::as_array)
-                    .map(|items| {
-                        items
-                            .iter()
-                            .filter_map(Value::as_str)
-                            .map(str::to_owned)
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                if paths.len() > 64 {
+                let asked: AcpTrackedParams = method::parse(params);
+                if asked.paths.len() > 64 {
                     return Err((INVALID_PARAMS, "at most 64 paths per call".to_owned()));
                 }
-                let root = std::path::Path::new(text("root"));
-                Ok(json!({"tracked": yi_runtime::environment::tracked(root, &paths)}))
+                let root = std::path::Path::new(&asked.root);
+                Ok(method::tracked(yi_runtime::environment::tracked(
+                    root,
+                    &asked.paths,
+                )))
             }
             "_yi/why" => {
                 let (session, _) = found?;
@@ -758,7 +735,8 @@ impl AcpState {
             }
             "_yi/slash" => {
                 let (session, session_id) = found?;
-                let line = text("line").trim();
+                let asked: AcpSlashParams = method::parse(params);
+                let line = asked.line.trim();
                 let (command, args) = yi_runtime::slash::split(line);
                 let before = (session.model().id, session.effort());
                 let reply = match command {
@@ -781,17 +759,17 @@ impl AcpState {
                 if after.is_some_and(|after| after != before) {
                     self.emit_config(&session_id);
                 }
-                Ok(json!({"text": reply}))
+                Ok(method::text(reply))
             }
             "_yi/heartbeat" => {
                 let (session, session_id) = found?;
                 let service = session
                     .heartbeat_service()
                     .ok_or((INTERNAL_ERROR, "no scheduler is attached".to_owned()))?;
-                match service.run(text("command")) {
+                match service.run(&method::parse::<AcpHeartbeatParams>(params).command) {
                     Ok(reply) => {
                         self.emit_heartbeat_changed(&session_id, &reply);
-                        Ok(json!({"text": reply}))
+                        Ok(method::text(reply))
                     }
                     Err(error) => Err((INVALID_PARAMS, error)),
                 }
@@ -806,10 +784,10 @@ impl AcpState {
                 let outcome = service.act(params.as_object().unwrap_or(&serde_json::Map::new()));
                 match outcome {
                     Ok(goal) => {
-                        if text("action") != "get" {
+                        if method::parse::<AcpGoalParams>(params).action != "get" {
                             self.emit_goal(&session_id, &goal);
                         }
-                        Ok(json!({"goal": goal}))
+                        Ok(method::goal(goal))
                     }
                     Err(error) => Err((INVALID_PARAMS, error)),
                 }
@@ -829,10 +807,7 @@ impl AcpState {
     /// A schedule mutation is a fact the client cannot infer from the
     /// method reply alone, since a heartbeat also fires without one.
     fn emit_heartbeat_changed(&self, session_id: &str, reply: &str) {
-        let update = extension(
-            "_yi/heartbeat_changed",
-            [("text", Value::String(reply.to_owned()))],
-        );
+        let update = crate::update::heartbeat_changed(reply.to_owned());
         (self.sink)(&update_notification(session_id, update));
     }
 
