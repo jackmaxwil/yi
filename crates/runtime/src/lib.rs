@@ -54,6 +54,7 @@ pub mod rewind;
 pub mod rewrite;
 pub mod rollup;
 pub mod rules;
+pub mod run_close;
 pub mod schedule;
 pub mod schema;
 #[cfg(test)]
@@ -75,6 +76,7 @@ mod test_archive;
 pub mod title;
 pub mod todo;
 pub mod tools;
+mod wake;
 pub mod wall;
 pub mod web_search;
 pub mod wiring;

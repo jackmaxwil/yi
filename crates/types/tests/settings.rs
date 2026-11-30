@@ -1,8 +1,8 @@
 use serde_json::{Value, json};
 use yi_types::config::{
-    BashConfig, BrowserConfig, CatalogConfig, ClassifierConfig, CompactionConfig, ConsoleConfig,
-    EditConfig, KernelConfig, LocalConfig, MailConfig, McpConfig, MemoryConfig, ModelRoles,
-    NodeConfig, PermissionsConfig, PlanConfig, PlansConfig, RewriteConfig, RlmConfig,
+    BashConfig, BrowserConfig, CatalogConfig, CheckConfig, ClassifierConfig, CompactionConfig,
+    ConsoleConfig, EditConfig, KernelConfig, LocalConfig, MailConfig, McpConfig, MemoryConfig,
+    ModelRoles, NodeConfig, PermissionsConfig, PlanConfig, PlansConfig, RewriteConfig, RlmConfig,
     SandboxConfig, SkillsConfig, SpendConfig, TelemetryConfig, ThemeConfig, TuiConfig, UserConfig,
     WebSearchConfig,
 };
@@ -51,6 +51,7 @@ fn leaves() -> Vec<String> {
         routing,
         rlm,
         spend,
+        check,
         compaction,
         node,
         skills,
@@ -143,6 +144,13 @@ fn leaves() -> Vec<String> {
         ),
         ("telemetry", fields!(TelemetryConfig { enabled })),
         ("rlm", fields!(RlmConfig { max_depth })),
+        (
+            "check",
+            fields!(CheckConfig {
+                gate,
+                gate_budget_s
+            }),
+        ),
         (
             "spend",
             fields!(SpendConfig {

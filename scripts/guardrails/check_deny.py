@@ -57,7 +57,9 @@ def selfcheck():
 if "--selfcheck" in sys.argv:
     selfcheck()
     sys.exit(0)
-p = subprocess.run(["cargo", "deny", "check", "-s"], capture_output=True, text=True)
+# Incident: the gates' git is held to local paths, and deny's own clone of the public advisory database was refused
+# with it ("transport 'https' not allowed"); this one call reaches a remote on purpose, so it runs without the hold.
+p = subprocess.run(["cargo", "deny", "check", "-s"], capture_output=True, text=True, env={k: v for k, v in os.environ.items() if k != "GIT_ALLOW_PROTOCOL"})
 out = p.stdout + p.stderr
 rc, row = judge(p.returncode, out, bool(os.environ.get("CI")))
 if row:
