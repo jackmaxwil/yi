@@ -83,14 +83,12 @@ impl App {
         ask: u64,
         outcome: Result<String, String>,
     ) {
-        self.answer_side(session, || Reply::Rewritten {
-            ask,
-            outcome: outcome.clone(),
+        self.fan_out(session, || {
+            UiEvent::Reply(Reply::Rewritten {
+                ask,
+                outcome: outcome.clone(),
+            })
         });
-    }
-
-    pub(super) fn answer_side(&mut self, session: &SessionId, make: impl Fn() -> Reply) {
-        self.fan_out(session, || UiEvent::Reply(make()));
     }
 
     /// The session's chats learn their composer control from its open result; a chat built

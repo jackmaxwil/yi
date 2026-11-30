@@ -50,9 +50,11 @@ impl App {
         ask: u64,
         outcome: Result<Option<String>, String>,
     ) {
-        self.answer_side(session, || Reply::Suggested {
-            ask,
-            outcome: outcome.clone(),
+        self.fan_out(session, || {
+            UiEvent::Reply(Reply::Suggested {
+                ask,
+                outcome: outcome.clone(),
+            })
         });
     }
 
