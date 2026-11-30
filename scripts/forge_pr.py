@@ -144,6 +144,31 @@ def pull_number(arg):
 # --- the pure decisions ----------------------------------------------------------
 
 
+GATE_LANES = ("gate (desktop)", "gate (guardrails)", "gate (lint)", "gate (test)")
+
+
+def head_lanes(jobs, lanes=GATE_LANES):
+    """Invariant: the forge makes every lane of the gate a `Waiting to run` status in the second it
+    makes the run, so a head whose other lanes have one and whose desktop lane has none predates it."""
+    predates = "gate (desktop)" not in jobs and all(lane in jobs for lane in GATE_LANES if lane != "gate (desktop)")
+    return [lane for lane in lanes if lane != "gate (desktop)" or not predates]
+
+
+BOT_PATHS = (".forgejo/workflows/", "scripts/hooks/", "scripts/pr_review.py", "scripts/pr_autofix.py", "scripts/pr_queue.py",
+             "scripts/forge.py", "scripts/forge_pr.py", "scripts/gitrun.py", "scripts/ledger.py", "scripts/forge_tracking.py", "scripts/forgejo_pr_comment.py", "scripts/runner_retry.py", "scripts/bot_meter.py",
+             "scripts/lane_needs.sh")
+# What the fixer's worker runs or is built from: a change to any of these is proven in that worker before it lands (box.yml).
+BOX_PATHS = (*BOT_PATHS, "justfile", "desktop/justfile", "rust-toolchain.toml", "desktop/rust-toolchain.toml")
+
+
+def bots(number, among=BOT_PATHS):
+    """Invariant: the workflows run main's scripts, so landing a PR that edits a bot deploys it; only the owner's label does."""
+    transport = lambda method, url, _: forge.listed(fgj_api(method, url, timeout=FORGE_SECS) or [], f"the forge did not list #{number}'s changed files")
+    paths = (f.get(key) or "" for f in forge.paged(transport, f"repos/{repo()}/pulls/{number}/files?x=1")
+             for key in ("filename", "previous_filename"))
+    return any(path.startswith(among) for path in paths)
+
+
 def required_jobs(contexts):
     """`pr / gate (test) (pull_request)` is the job named `gate (test)`."""
     jobs = []
@@ -161,9 +186,7 @@ def decide(pr, jobs, required, behind):
         return "closed"
     if behind:
         return "behind"
-    import pr_review
-
-    required = pr_review.head_lanes(jobs, required)
+    required = head_lanes(jobs, required)
     failed = [job for job in required if jobs.get(job) == "failure"]
     if "title" in failed:
         return "failed:title"
@@ -625,15 +648,13 @@ def is_behind(pr):
 def required(timeout=FORGE_SECS):
     """Invariant: a merge waits on every gate lane whatever the protection rule lists, because the
     rule is a setting someone can shorten and the merge verb is where red must stop."""
-    import pr_review
-
     protections = fgj_api("GET", f"repos/{repo()}/branch_protections", timeout=timeout)
     protected = ["title"]
     for protection in protections if isinstance(protections, list) else []:
         if protection.get("branch_name") == "main":
             protected = required_jobs(protection.get("status_check_contexts") or [])
     # Rounds are the review's check (unreviewed): an /override leaves the job's status red for good.
-    return [job for job in dict.fromkeys([*pr_review.GATE_LANES, *protected]) if job != "review"]
+    return [job for job in dict.fromkeys([*GATE_LANES, *protected]) if job != "review"]
 
 
 BOX = "box"
@@ -647,10 +668,8 @@ def with_box(need, jobs):
 def needed(pr, jobs):
     """What a merge of `pr` waits on: `required`, and the box job where it ran or where the pull request changes what the
     fixer's worker runs, so a head that predates the job or deletes it is not merged unproven."""
-    import pr_queue
-
     need = with_box(required(), jobs)
-    return need if BOX in need or not pr_queue.bots(pr["number"], pr_queue.BOX_PATHS) else [*need, BOX]
+    return need if BOX in need or not bots(pr["number"], BOX_PATHS) else [*need, BOX]
 
 
 # Invariant: a 403 or 500 answers with a message and no statuses, which must not read as nothing waiting.
@@ -843,21 +862,11 @@ def queue_mode():
     return told
 
 
-def unreviewed(number, pr):
-    """What the rounds still owe before a merge; nothing while rounds only report (shadow)."""
-    import pr_review
-
-    if pr_review.MODE != "blocking":
-        return []
-    rounds = pr_review.rounds_of(pr_review.comments(repo(), number), pr_review.authors(), number)
-    return pr_review.ready_problems(rounds, pr["head"]["sha"], pr_review.holds_for(number, pr["base"]["ref"]))
-
-
 def cmd_merge(args):
+    import pr_queue, pr_review
+
     number = pull_number(args.number)
     if getattr(args, "now", False):
-        import pr_queue
-
         return pr_queue.cmd_merge_now(number)
     mode = queue_mode()
     deadline = time.monotonic() + args.timeout * 60
@@ -879,12 +888,10 @@ def cmd_merge(args):
                     print(f"merge: stopped — the forge refused to update #{number}; merge origin/main by hand")
                     return 1
             else:
-                import pr_queue
-
                 print(f"#{number} is behind main without a conflict; queueing it")
                 return pr_queue.cmd_queue(argparse.Namespace(number=number), mode)
         elif verdict == "green":
-            if errs := unreviewed(number, pr):
+            if errs := pr_review.unreviewed(number, pr):
                 for err in errs:
                     print(f"  {err}")
                 print(f"merge: refused — #{number} needs a review round clean on its head")
@@ -1090,7 +1097,11 @@ def selfcheck():
         pr_review.comments, pr_review.authors = real_rounds
     assert unread == 1 and "refused" in said.getvalue(), "a draft with no rounds is not readied"
     assert stopped == 1 and "not readied" in patched.getvalue(), "a refused title PATCH stops the ready verb"
-    fakes = {name: globals()[name] for name in ("pull", "jobs_of", "required", "is_behind", "decide", "unreviewed", "fgj_api")}
+    def stub(**names):
+        """Stand in for this module's names and for the review's `unreviewed`, which the merge verb asks."""
+        pr_review.unreviewed = names.pop("unreviewed", pr_review.unreviewed)
+        globals().update(names)
+    fakes = {**{name: globals()[name] for name in ("pull", "jobs_of", "required", "is_behind", "decide", "fgj_api")}, "unreviewed": pr_review.unreviewed}
     def forge_variable(mode, sink=None, merge=None):
         """A forge whose MERGE_QUEUE answers `mode` (None: the token may not read it); other calls land in `sink`."""
         def forge(method, path, payload=None, timeout=None):
@@ -1102,7 +1113,7 @@ def selfcheck():
         return forge
 
     posted = []
-    globals().update(pull=lambda n: {"number": n, "title": "Keep the gate", "head": {"sha": "abc1234"}, "base": {"ref": "main"}},
+    stub(pull=lambda n: {"number": n, "title": "Keep the gate", "head": {"sha": "abc1234"}, "base": {"ref": "main"}},
                      jobs_of=lambda pr: {}, required=lambda: [], is_behind=lambda pr: False, decide=lambda *a: "green",
                      unreviewed=lambda n, pr: ["0 review round(s); a PR needs one"],
                      fgj_api=forge_variable("off", posted))
@@ -1110,9 +1121,9 @@ def selfcheck():
         with contextlib.redirect_stdout(io.StringIO()) as merging:
             held = cmd_merge(argparse.Namespace(number=7, timeout=1, wait=False))
     finally:
-        globals().update(fakes)
+        stub(**fakes)
     assert held == 1 and not posted and "needs a review round" in merging.getvalue(), "a green PR without rounds is not merged"
-    globals().update(pull=lambda n: {"number": n, "title": "Keep the gate", "mergeable": False,
+    stub(pull=lambda n: {"number": n, "title": "Keep the gate", "mergeable": False,
                                      "head": {"sha": "abc1234"}, "base": {"ref": "main"}},
                      jobs_of=lambda pr: {}, required=lambda: [], is_behind=lambda pr: True, decide=lambda *a: "behind",
                      fgj_api=lambda method, path, payload=None, timeout=None: {"message": "merge conflict"})
@@ -1120,39 +1131,39 @@ def selfcheck():
         with contextlib.redirect_stdout(io.StringIO()) as conflicted, __import__("unittest.mock").mock.patch.dict(__import__("os").environ, {"MERGE_QUEUE": "off"}):
             refused = cmd_merge(argparse.Namespace(number=7, timeout=0, wait=True))
     finally:
-        globals().update(fakes)
+        stub(**fakes)
     assert refused == 1 and "refused to update" in conflicted.getvalue(), "a refused update stops the merge loop"
     import os, pr_queue
     from unittest import mock
 
     # The switch is the forge's repository variable: queue.yml exports it to the tick, and a shell has nothing.
-    globals().update(fgj_api=forge_variable("on"))
+    stub(fgj_api=forge_variable("on"))
     try:
         with mock.patch.dict(os.environ, {"MERGE_QUEUE": "off"}), contextlib.redirect_stdout(io.StringIO()):
             told = queue_mode()
     finally:
-        globals().update(fakes)
+        stub(**fakes)
     assert told == "on", f"the queue's switch was read from the shell while the forge said on: {told}"
-    globals().update(fgj_api=forge_variable(None))
+    stub(fgj_api=forge_variable(None))
     try:
         with mock.patch.dict(os.environ, {"MERGE_QUEUE": "shadow"}), contextlib.redirect_stdout(io.StringIO()) as unread:
             told = queue_mode()
     finally:
-        globals().update(fakes)
+        stub(**fakes)
     assert told == "shadow" and "403 the token may not read variables" in unread.getvalue() and "shadow" in unread.getvalue(), (
         f"a forge that cannot answer MERGE_QUEUE fell back without saying which it used: {told}, {unread.getvalue()!r}")
     # A switch nothing names is never "off": unread with no environment, the merge says so and lands nothing.
     def slow(method, path, payload=None, timeout=None):
         raise subprocess.TimeoutExpired("fgj", timeout)
     for unread_forge in (forge_variable(None), slow):
-        globals().update(fgj_api=unread_forge)
+        stub(fgj_api=unread_forge)
         try:
             with mock.patch.dict(os.environ, {"MERGE_QUEUE": ""}), contextlib.redirect_stdout(io.StringIO()):
                 told = queue_mode()
         except forge.Unanswered as err:
             told = str(err)
         finally:
-            globals().update(fakes)
+            stub(**fakes)
         assert "did not say whether the queue is on" in told, f"an unread queue switch with no environment read as {told!r}"
     merges = []
     def timed_out(method, path, payload=None, timeout=None):
@@ -1160,30 +1171,30 @@ def selfcheck():
             merges.append(timeout)
             raise subprocess.TimeoutExpired("fgj", timeout)
         return forge_variable("off")(method, path, payload, timeout)
-    globals().update(pull=lambda n: {"number": n, "title": "Keep the gate", "head": {"sha": "abc1234"}, "base": {"ref": "main"}},
+    stub(pull=lambda n: {"number": n, "title": "Keep the gate", "head": {"sha": "abc1234"}, "base": {"ref": "main"}},
                      jobs_of=lambda pr: {}, required=lambda: [], is_behind=lambda pr: False, decide=lambda *a: "green",
                      unreviewed=lambda n, pr: [], fgj_api=timed_out)
     try:
         with contextlib.redirect_stdout(io.StringIO()) as slow_merge:
             got = cmd_merge(argparse.Namespace(number=7, timeout=0, wait=False)), cmd_update(argparse.Namespace(number=7))
     finally:
-        globals().update(fakes)
+        stub(**fakes)
     assert got == (1, 1) and merges == [GIT_SECS] * 2 and "merge refused" not in slow_merge.getvalue() \
         and slow_merge.getvalue().count("may still land; just pr status 7") == 2, \
         f"a merge and an update that did not answer said {slow_merge.getvalue()!r} with limits {merges}, exits {got}"
-    globals().update(fgj_api=slow)
+    stub(fgj_api=slow)
     try:
         issue_reader("GET", "repos/o/r/issues/5")
         read = "an answer"
     except forge.Unanswered as err:
         read = str(err)
     finally:
-        globals().update(fakes)
+        stub(**fakes)
     assert "did not answer" in read, f"an issue read that did not answer read as {read}"
 
     behind = {"number": 7, "title": "Keep the gate", "mergeable": True, "head": {"sha": "abc1234"}, "base": {"ref": "main"}}
     queued = []
-    globals().update(pull=lambda n: behind, jobs_of=lambda pr: {}, required=lambda: [], is_behind=lambda pr: True,
+    stub(pull=lambda n: behind, jobs_of=lambda pr: {}, required=lambda: [], is_behind=lambda pr: True,
                      decide=lambda pr, jobs, need, is_behind: "behind" if is_behind else "green", unreviewed=lambda n, pr: [],
                      fgj_api=forge_variable("on", queued))
     try:
@@ -1192,11 +1203,11 @@ def selfcheck():
                 contextlib.redirect_stdout(io.StringIO()):
             clean = cmd_merge(argparse.Namespace(number=7, timeout=0, wait=False))
     finally:
-        globals().update(fakes)
+        stub(**fakes)
     assert clean == 0 and queued == [(7, "on")], (
         f"a behind, clean PR did not reach the queue the forge says is on: exit={clean}, calls={queued}")
     merged = []
-    globals().update(pull=lambda n: {"number": n, "title": "Keep the gate", "mergeable": True, "merged": bool(merged),
+    stub(pull=lambda n: {"number": n, "title": "Keep the gate", "mergeable": True, "merged": bool(merged),
                                      "state": "open", "head": {"sha": "abc1234"}, "base": {"ref": "main"}},
                      jobs_of=lambda pr: {}, required=lambda: [], is_behind=lambda pr: True, unreviewed=lambda n, pr: [],
                      decide=lambda pr, jobs, need, behind: "merged" if pr["merged"] else "behind" if behind else "green",
@@ -1205,11 +1216,11 @@ def selfcheck():
         with mock.patch.dict(os.environ, {"MERGE_QUEUE": "on"}), contextlib.redirect_stdout(io.StringIO()):
             cmd_merge(argparse.Namespace(number=7, timeout=0, wait=False))
     finally:
-        globals().update(fakes)
+        stub(**fakes)
     assert merged and merged[-1].endswith("pulls/7/merge"), (
         f"a behind, clean PR was queued for a forge whose variable is off: {merged}")
     updated = []
-    globals().update(pull=lambda n: {"number": n, "title": "Keep the gate", "mergeable": True, "merged": False,
+    stub(pull=lambda n: {"number": n, "title": "Keep the gate", "mergeable": True, "merged": False,
                                      "state": "open", "head": {"sha": "abc1234"}, "base": {"ref": "main"}},
                      jobs_of=lambda pr: {}, required=lambda: [], is_behind=lambda pr: False,
                      decide=lambda pr, jobs, need, behind: "green", unreviewed=lambda n, pr: [],
@@ -1218,7 +1229,7 @@ def selfcheck():
         with mock.patch.dict(os.environ, {"MERGE_QUEUE": "off"}), contextlib.redirect_stdout(io.StringIO()):
             code = cmd_merge(argparse.Namespace(number=7, timeout=0, wait=True))
     finally:
-        globals().update(fakes)
+        stub(**fakes)
     assert code == 0 and [path.rsplit("/pulls/7/", 1)[-1] for path in updated] == ["merge", "update?style=merge"], (
         f"a green merge the forge refused as out of date never reached the update: exit={code}, calls={updated}")
 
@@ -1238,19 +1249,17 @@ def selfcheck():
             return {"number": 7, "title": "Keep the gate", "state": "closed" if posts else "open", "merged": bool(posts),
                     "head": {"sha": "abc1234", "ref": "x"}, "base": {"ref": "main"}}
 
-        saved = {name: globals()[name] for name in ("fgj_api", "repo", "is_behind", "unreviewed", "POLL")}
-        globals().update(fgj_api=forge, repo=lambda: "apex/yi", is_behind=lambda pr: False,
+        saved = {**{name: globals()[name] for name in ("fgj_api", "repo", "is_behind", "POLL")}, "unreviewed": pr_review.unreviewed}
+        stub(fgj_api=forge, repo=lambda: "apex/yi", is_behind=lambda pr: False,
                          unreviewed=lambda n, pr: [], POLL=0)
         try:
             with contextlib.redirect_stdout(io.StringIO()), __import__("unittest.mock").mock.patch.dict(__import__("os").environ, {"MERGE_QUEUE": "off"}):
                 code = cmd_merge(argparse.Namespace(number=7, timeout=1, wait=False))
         finally:
-            globals().update(saved)
+            stub(**saved)
         return code, posts
 
-    import pr_review
-
-    green = {**dict.fromkeys(pr_review.GATE_LANES, "success"), "title": "success"}
+    green = {**dict.fromkeys(GATE_LANES, "success"), "title": "success"}
     listed = ["pr / title (pull_request)"]
     code, posts = merge_on_fake_forge(listed, green)
     assert code == 0 and posts == [{"Do": "merge", "head_commit_id": "abc1234"}], ("the merge names the head the gates ran on", posts)
@@ -1299,24 +1308,22 @@ def selfcheck():
                          ([{"branch_name": "main", "status_check_contexts": ["pr / title (pull_request)", "review / review (pull_request_target)"]}], ["title"])):
         globals().update(fgj_api=lambda *a, **k: answer, repo=lambda: "o/r")
         try:
-            assert required() == [*pr_review.GATE_LANES, *want], ("required()", answer, required())
+            assert required() == [*GATE_LANES, *want], ("required()", answer, required())
             assert "gate (desktop)" in required(), "a merge does not wait on the desktop lane"
         finally:
             globals().update(fgj_api=saved_forge[0], repo=saved_forge[1])
     # The box job is waited on where it ran, and where the pull request's own paths start it and it never did.
-    import pr_queue
-
-    passed, real_bots = {**dict.fromkeys(pr_review.GATE_LANES, "success"), "title": "success"}, pr_queue.bots
+    passed, real_bots = {**dict.fromkeys(GATE_LANES, "success"), "title": "success"}, bots
     globals().update(fgj_api=lambda *a, **k: None, repo=lambda: "o/r")
     try:
         for touched, jobs, waits in ((False, passed, False), (False, {**passed, BOX: "pending"}, True), (True, passed, True), (True, {**passed, BOX: "success"}, True)):
-            pr_queue.bots = lambda number, among=None: touched and among == pr_queue.BOX_PATHS
+            globals()["bots"] = lambda number, among=None: touched and among == BOX_PATHS
             need = needed({"number": 7}, jobs)
             assert (BOX in need) == waits and need.count(BOX) <= 1, ("needed()", touched, jobs.get(BOX), need)
             green = decide({"state": "open", "title": "t"}, jobs, need, False) == "green"
             assert green == (not waits or jobs.get(BOX) == "success"), ("a merge's verdict with the box job", touched, jobs.get(BOX))
     finally:
-        pr_queue.bots = real_bots
+        globals()["bots"] = real_bots
         globals().update(fgj_api=saved_forge[0], repo=saved_forge[1])
     real_measure, _ = fake_measure(([], [], 0, ([], [])))
     body_file = pathlib.Path(tempfile.gettempdir()) / "forge_pr_selfcheck_body.md"
@@ -1854,10 +1861,8 @@ def build_parser():
 
 def main(argv):
     if "--selfcheck" in argv:
-        import pr_queue
-
         # Invariant: a case's stand-in forge serves no file list, so the box rule's read of one answers "none" unless the case says.
-        with __import__("unittest.mock").mock.patch.object(pr_queue, "bots", lambda number, among=None: False), forge.watched():
+        with __import__("unittest.mock").mock.patch.object(sys.modules[__name__], "bots", lambda number, among=None: False), forge.watched():
             selfcheck()
         return 0
     parser = build_parser()

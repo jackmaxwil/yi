@@ -161,26 +161,48 @@ def untimed_caller(transport):
     return transport("GET", "user")
 
 
-def imports(name):
-    """The bot scripts `name` loads, read from a fresh interpreter's modules after importing it."""
-    import pathlib
+def graph(here=None):
+    """Bot script to the bot scripts it imports at module level or in a function a library call runs: not a verb handing off
+    (`cmd_*`, `main`, `build_parser`) and not a selfcheck's (`*selfcheck*`, `*cases`), whose lazy imports run no bot's tick."""
+    import ast, pathlib
 
-    scripts = pathlib.Path(__file__).resolve().parent
-    out = subprocess.run([sys.executable, "-c", f"import sys; sys.path[:0] = [{str(scripts)!r}, {str(scripts / 'intake')!r}, "
-                          f"{str(scripts / 'guardrails')!r}]; import {name}; print(' '.join(sorted(sys.modules)))"],
-                         capture_output=True, text=True, check=False, timeout=60)
-    if out.returncode:
-        raise RuntimeError(f"import {name}: {out.stderr.strip()[-300:]}")
-    return set(out.stdout.split()) & set(BOTS) - {name}
+    here, names, found = pathlib.Path(here or pathlib.Path(__file__).resolve().parent), {*BOTS, "forge", "gitrun", "ledger"}, {}
+    for path in (p for p in [*here.glob("*.py"), *here.glob("*/*.py")] if p.stem in names):
+        found[path.stem] = set()
+        for top in ast.parse(path.read_text()).body:
+            name = getattr(top, "name", "")
+            if not (name.startswith("cmd_") or name in ("main", "build_parser") or "selfcheck" in name or name.endswith("cases")):
+                found[path.stem] |= {a.name for node in ast.walk(top) if isinstance(node, ast.Import) for a in node.names}
+                found[path.stem] |= {node.module for node in ast.walk(top) if isinstance(node, ast.ImportFrom)}
+    return {stem: imported & names for stem, imported in found.items()}
+
+
+def cycle(edges):
+    """One import cycle in `edges`, as the path that closes it, or None."""
+    def walk(path):
+        for nxt in sorted(edges.get(path[-1], ())):
+            if nxt in path:
+                return path[path.index(nxt):] + [nxt]
+            if found := walk(path + [nxt]):
+                return found
+    return next((found for start in sorted(edges) if (found := walk([start]))), None)
 
 
 def selfcheck():
-    import io, itertools
+    import io, itertools, pathlib, tempfile
     from unittest import mock
 
     bad, ran = [], []
-    if loaded := imports("forge"):
-        bad.append(f"the forge module imports the bot scripts {sorted(loaded)}, which import it")
+    edges = graph()
+    if edges["forge"]:
+        bad.append(f"the forge module imports the bot scripts {sorted(edges['forge'])}, which import it")
+    if found := cycle(edges):
+        bad.append(f"the bot scripts import each other in a cycle a library call runs: {' -> '.join(found)}")
+    with tempfile.TemporaryDirectory() as tmp:
+        for stem, text in (("forge_pr", "import pr_queue\n"), ("pr_queue", "def tick():\n    import forge_pr\n"), ("owners", "def cmd_open():\n    import forge_pr\n")):
+            pathlib.Path(tmp, f"{stem}.py").write_text(text)
+        if cycle(graph(tmp)) != ["forge_pr", "pr_queue", "forge_pr"]:
+            bad.append(f"a library function's lazy import closing a cycle went unseen, or a verb's was counted: {graph(tmp)}")
     with mock.patch.object(subprocess, "run", lambda *a, **k: ran.append(k.get("timeout")) or subprocess.CompletedProcess(a, 0, "[]", "")):
         for call in (lambda: api("GET", "user"), lambda: api("GET", "user", timeout=None), lambda: fgj(["fgj", "pr"], timeout=None)):
             try:

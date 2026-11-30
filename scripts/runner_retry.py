@@ -472,7 +472,7 @@ def check_merge_flow():
         mock.patch.object(forge_pr, "jobs_of", jobs),
         mock.patch.object(forge_pr, "required", lambda timeout=None: ["gate (test)"]),
         mock.patch.object(forge_pr, "is_behind", lambda value: False),
-        mock.patch.object(forge_pr, "unreviewed", lambda *args: []),
+        mock.patch.object(pr_review, "unreviewed", lambda *args: []),
         mock.patch.object(forge_pr, "fgj_api", api),
         mock.patch.object(sys.modules[__name__], "retry", retried),
         mock.patch.object(forge_pr, "POLL", 0),

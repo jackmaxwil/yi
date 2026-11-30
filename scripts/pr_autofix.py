@@ -1037,7 +1037,7 @@ def red_lanes(repo, sha):
                   if status == "failure" and (m := re.fullmatch(r"gate \((\w+)\)", name)))
 
 
-LANES = tuple(job[6:-1] for job in pr_review.GATE_LANES)
+LANES = tuple(job[6:-1] for job in forge_pr.GATE_LANES)
 MAY = "If that rerun stays red, this pull request may need main merged in: `just pr update {}` does it."
 # Invariant: a red no diff caused shows in the job records: the lane red on three heads and main within BURST_SECS
 # either side (an hour-wide window), or in a SWEEP_SECS sweep across workflows after the 12:40Z VM rollback.
@@ -2096,7 +2096,7 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0):
         return "waiting"
     # Invariant: a PR that edits the bots deploys them the moment it lands, so no bot answers it (the owner, 2026-11-24).
     try:
-        touches = pr_queue.bots(number)
+        touches = forge_pr.bots(number)
         files_read(repo, pr)
     except (Exception, SystemExit) as err:
         return files_unread(repo, pr, post, err)
@@ -3566,8 +3566,8 @@ def box_selfcheck(tmp):
         if (ROOT / WORKFLOWS / name).read_text().count(DESKTOP_JOB) != 1:
             errs.append(f"{name}'s gate job does not give the desktop lane its own limit: {DESKTOP_JOB.strip()!r}")
     listed = re.search(r"^    paths: (\[.*\])$", BOX_YML.read_text(), re.M)
-    if not listed or sorted(json.loads(listed.group(1))) != box_globs(pr_queue.BOX_PATHS):
-        errs.append(f"box.yml starts on {listed and listed.group(1)}, not on pr_queue.BOX_PATHS: {box_globs(pr_queue.BOX_PATHS)}")
+    if not listed or sorted(json.loads(listed.group(1))) != box_globs(forge_pr.BOX_PATHS):
+        errs.append(f"box.yml starts on {listed and listed.group(1)}, not on forge_pr.BOX_PATHS: {box_globs(forge_pr.BOX_PATHS)}")
     return errs
 
 
@@ -4285,7 +4285,7 @@ def checks():
         errs += [f"the shared-red rule's {name} condition disabled and every case still passes" for name in refuted_conditions()]
         errs += outage_cases() + outage_flow_selfcheck() + tier_selfcheck() + day_sign_selfcheck() + foreign_status_cases()
         module = sys.modules[__name__]
-        for name, off in (("the bots rule", mock.patch.object(pr_queue, "bots", lambda number: False)),
+        for name, off in (("the bots rule", mock.patch.object(forge_pr, "bots", lambda number: False)),
                           ("the model call's price", mock.patch.object(module, "charge", lambda *a: None)),
                           ("the shared-red wait", mock.patch.object(module, "shared_wait", lambda *a: None))):
             with off, contextlib.redirect_stdout(io.StringIO()):
@@ -4922,7 +4922,7 @@ def checks():
             refused = "raised"
         if refused != "unread" or ("autofix:failed", True) in labelled:
             errs.append(f"a forge down before any model call read {refused} with labels {labelled}, not unread and no label")
-        with mock.patch.object(pr_queue, "bots", lambda number: False), mock.patch.object(module, "files_read", lambda *a: None):
+        with mock.patch.object(forge_pr, "bots", lambda number: False), mock.patch.object(module, "files_read", lambda *a: None):
             try:
                 attempt("o/r", draft, {})
                 refused = "returned"

@@ -28,7 +28,7 @@ CLOSE_PATIENCE = 240
 INFRA_RETRIES = 2
 IDENTITY = ("-c", "user.name=yi-queue", "-c", "user.email=queue@yi")
 CI = ("-c", "user.name=yi-ci", "-c", "user.email=ci@yi")
-LANES = pr_review.GATE_LANES
+LANES = forge_pr.GATE_LANES
 RETRY = re.compile(r"^Queue retry (\d+)\.$", re.M)
 FORK = re.compile(r"^Queue base ([0-9a-f]{40})\.$", re.M)
 MEMBER = re.compile(r"\(#(\d+)\) from ")
@@ -205,24 +205,9 @@ def parent_of(base, every):
     return "open" if found.get("state") == "open" else "closed"
 
 
-BOT_PATHS = (".forgejo/workflows/", "scripts/hooks/", "scripts/pr_review.py", "scripts/pr_autofix.py", "scripts/pr_queue.py",
-             "scripts/forge.py", "scripts/forge_pr.py", "scripts/gitrun.py", "scripts/ledger.py", "scripts/forge_tracking.py", "scripts/forgejo_pr_comment.py", "scripts/runner_retry.py", "scripts/bot_meter.py",
-             "scripts/lane_needs.sh")
-# What the fixer's worker runs or is built from: a change to any of these is proven in that worker before it lands (box.yml).
-BOX_PATHS = (*BOT_PATHS, "justfile", "desktop/justfile", "rust-toolchain.toml", "desktop/rust-toolchain.toml")
-
-
 def timeline(number, timeout=FORGE_SECS):
     transport = lambda method, url, _: listing(forge_pr.fgj_api(method, url, timeout=timeout) or [], f"#{number}'s timeline")
     return list(forge.paged(transport, f"repos/{forge_pr.repo()}/issues/{number}/timeline?x=1"))
-
-
-def bots(number, among=BOT_PATHS):
-    """Invariant: the workflows run main's scripts, so landing a PR that edits a bot deploys it; only the owner's label does."""
-    transport = lambda method, url, _: listing(forge_pr.fgj_api(method, url, timeout=FORGE_SECS) or [], f"#{number}'s changed files")
-    paths = (f.get(key) or "" for f in forge.paged(transport, f"repos/{forge_pr.repo()}/pulls/{number}/files?x=1")
-             for key in ("filename", "previous_filename"))
-    return any(path.startswith(among) for path in paths)
 
 
 def stops(events, notes, rows):
@@ -264,7 +249,7 @@ def judge(pr, found, notes, rows, holds, who, events=None):
         found = {**found, **stops(timeline(pr["number"], FORGE_SECS) if events is None else events, notes, rows)}
         act = owed(pr, state_of(found)[0], notes, rows, holds, who)
     if act == "enqueue":
-        found = {**found, "bots": bots(pr["number"])}
+        found = {**found, "bots": forge_pr.bots(pr["number"])}
         act = owed(pr, state_of(found)[0], notes, rows, holds, who)
     return found, act
 
@@ -583,7 +568,7 @@ def eligible_problem(pr, jobs, errs=None):
     verdict = forge_pr.decide(pr, jobs, forge_pr.with_box([*LANES, "title"], jobs), False)
     if verdict != "green":
         return f"its own gate reads {verdict}"
-    if errs := forge_pr.unreviewed(pr["number"], pr) if errs is None else errs:
+    if errs := pr_review.unreviewed(pr["number"], pr) if errs is None else errs:
         return errs[0].strip()
     return None
 
@@ -660,7 +645,7 @@ def observe(mode):
                 obs["stale_member"] = f"#{number} left the queue"
             elif pr["head"]["sha"] != head:
                 obs["stale_member"] = f"#{number}'s head moved"
-            elif errs := forge_pr.unreviewed(number, pr):
+            elif errs := pr_review.unreviewed(number, pr):
                 obs["stale_member"] = f"#{number}: {errs[0].strip()}"
     else:
         for pr in order(pulls):
@@ -1118,8 +1103,8 @@ def scenario_repo(numbers, shared=False):
                                  comment=lambda number, text: comments.append((number, text)), set_label=label, delete_ref=remove,
                                  statuses_url=lambda sha, lane: ""), \
                 mock.patch.multiple(forge_pr, pull=lambda number: pulls[number], is_behind=lambda pr: False, repo=lambda: "r",
-                                    head_jobs=jobs, unreviewed=lambda number, pr: [], open_pulls=lambda: []), \
-                mock.patch.object(pr_review, "comments", lambda repo, number: []):
+                                    head_jobs=jobs, open_pulls=lambda: []), \
+                mock.patch.multiple(pr_review, comments=lambda repo, number: [], unreviewed=lambda number, pr: []):
             state = {"base": base, "pulls": pulls, "queued": queued, "comments": comments, "autofix": autofix, "pushes": pushes}
             yield state
 
@@ -1604,7 +1589,7 @@ def capped_readers(notes, pr, off=""):
             mock.patch.object(forge_pr, "jobs_of", lambda pr, timeout=None: green), contextlib.redirect_stdout(io.StringIO()):
         read = {"ready_problems": pr_review.ready_problems(pr_review.rounds_of(notes, who, 1694), head),
                 "promote": ["stays a draft"] if not pr_review.promote("o/r", draft, pr_review.rounds_of(notes, who, 1694)) and not writes else [],
-                "unreviewed": forge_pr.unreviewed(1694, pr), "eligible_problem": eligible_problem(dict(pr, state="open"), green)}
+                "unreviewed": pr_review.unreviewed(1694, pr), "eligible_problem": eligible_problem(dict(pr, state="open"), green)}
     bad += [f"#1694 at the review cap reads ready by {name}" for name, said in read.items() if not said]
     for verdict, findings, want in (("clean", [], "clean, not queued"), ("blocked", [{"lens": "reuse", "severity": "high", "claim": "c",
                                                                                      "path": "a.py", "line": 1, "quote": "x = 1"}], "blocked round, ready")):
