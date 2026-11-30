@@ -6,6 +6,7 @@ cut: none crates/cli/src/ask.rs
 cut: none crates/runtime/src/session.rs
 cut: none crates/runtime/src/session/run.rs
 cut: none crates/cli/tests/acp_protocol.rs
+cut: none crates/cli/tests/custom_providers.rs
 shares: #2442 both change crates/runtime/src/lib.rs; that pull request runs kernel recipes, this branch's `run_close` module line sits beside it
 shares: #2434 both change crates/acp/src/lib.rs, crates/acp/src/update.rs, crates/acp/tests/acp_wire.rs, crates/cli/tests/acp_protocol.rs and crates/runtime/src/lib.rs; that pull request suggests a next prompt, this one adds the turn record beside it
 shares: #2473 both change crates/runtime/src/lib.rs; that pull request fixes the console drive socket path, this branch's `run_close` module line sits beside its edit
