@@ -38,6 +38,7 @@ sys.path.insert(0, str(ROOT / "scripts/guardrails"))
 import forge  # noqa: E402
 import gitrun  # noqa: E402
 import checkout_guard  # noqa: E402
+import check_pr_metadata as gate  # noqa: E402
 from check_pr_metadata import DRAFT  # noqa: E402
 from forge_tracking import BOT  # noqa: E402
 from _common import base_commit  # noqa: E402
@@ -49,8 +50,7 @@ SUBJECT_LIMIT = 72
 LINUX_TARGET = "x86_64-unknown-linux-gnu"
 PLATFORM = sys.platform
 POLL = 20
-HOST = forge.HOST
-WEB = f"https://{HOST}"
+WEB = f"https://{forge.HOST}"
 # Invariant: a bot pass gives every forge call one of these, so a hung fgj or fetch ends that one PR's step;
 # a fetch moves history and gets the longer one.
 FORGE_SECS, GIT_SECS = 60, gitrun.SECS
@@ -91,7 +91,7 @@ def repo():
 
 def scope():
     """`-R` and `--hostname` on every fgj verb: a worktree's `.git` is a file fgj cannot read."""
-    return ("-R", repo(), "--hostname", HOST)
+    return ("-R", repo(), "--hostname", forge.HOST)
 
 
 fgj_api = forge.api
@@ -161,10 +161,14 @@ BOT_PATHS = (".forgejo/workflows/", "scripts/hooks/", "scripts/pr_review.py", "s
 BOX_PATHS = (*BOT_PATHS, "justfile", "desktop/justfile", "rust-toolchain.toml", "desktop/rust-toolchain.toml")
 
 
+def every(path, words, timeout=FORGE_SECS):
+    """Every page of the listing at `path`; Unanswered in the caller's `words` when a page is no listing."""
+    return list(forge.paged(lambda method, url, _: forge.listed(fgj_api(method, url, timeout=timeout) or [], words), path))
+
+
 def bots(number, among=BOT_PATHS):
     """Invariant: the workflows run main's scripts, so landing a PR that edits a bot deploys it; only the owner's label does."""
-    transport = lambda method, url, _: forge.listed(fgj_api(method, url, timeout=FORGE_SECS) or [], f"the forge did not list #{number}'s changed files")
-    paths = (f.get(key) or "" for f in forge.paged(transport, f"repos/{repo()}/pulls/{number}/files?x=1")
+    paths = (f.get(key) or "" for f in every(f"repos/{repo()}/pulls/{number}/files?x=1", f"the forge did not list #{number}'s changed files")
              for key in ("filename", "previous_filename"))
     return any(path.startswith(among) for path in paths)
 
@@ -413,8 +417,6 @@ def issue_reader(method, url, payload=None):
 
 
 def check_problems(title, body):
-    import check_pr_metadata as gate
-
     errs = [f"title: {err}" for err in gate.title_errors(title.strip())]
     errs += gate.template_problems(body)
     measured, why = gate.measure()
@@ -508,8 +510,6 @@ def cmd_open(args):
 def cmd_edit(args):
     payload = {}
     if args.title:
-        import check_pr_metadata as gate
-
         errs = gate.title_errors(args.title)
         if errs:
             for err in errs:
@@ -689,12 +689,6 @@ def as_jobs(rows):
     return [(required_jobs([s["context"]])[0], s["status"], s.get("description") or "") for s in rows]
 
 
-def head_statuses(name, sha, timeout=FORGE_SECS):
-    """(job, state, description) for each status on one head, in the forge's order; None when the forge did not say."""
-    rows = status_rows(name, sha, timeout)
-    return None if rows is None else as_jobs(rows)
-
-
 def job_states(rows):
     """Job name to its newest state among `as_jobs` rows; an `error` is a failure."""
     return {job: "failure" if status == "error" else status for job, status, _ in rows}
@@ -703,8 +697,8 @@ def job_states(rows):
 def head_jobs(name, sha, timeout=FORGE_SECS):
     """Job name to its newest status on one head. Incident: the task list has no row until a runner
     claims a job, so #1887's waiting rerun read as its old failure, and 60 rows is an hour or two."""
-    rows = head_statuses(name, sha, timeout)
-    return {UNREAD: "pending"} if rows is None else job_states(rows)
+    rows = status_rows(name, sha, timeout)
+    return {UNREAD: "pending"} if rows is None else job_states(as_jobs(rows))
 
 
 def jobs_of(pr, timeout=FORGE_SECS):
@@ -730,6 +724,8 @@ def report(pr, jobs, need, verdict):
         hints[verdict] = (f"{verdict[7:]} failed — `just pr retry {pr['number']}` classifies its logs and retries "
                           "only runner failures; push a fix for a code failure")
     print(f"  {hints.get(verdict, verdict)}")
+    if verdict == "failed:title":
+        print("".join(f"  {err}\n" for err in check_problems(pr["title"], pr.get("body") or "")), end="")
 
 
 def cmd_status(args):
@@ -738,9 +734,6 @@ def cmd_status(args):
     need = needed(pr, jobs)
     verdict = decide(pr, jobs, need, is_behind(pr))
     report(pr, jobs, need, verdict)
-    if verdict == "failed:title":
-        for err in check_problems(pr["title"], pr.get("body") or ""):
-            print(f"  {err}")
     return 0
 
 
@@ -916,9 +909,6 @@ def cmd_merge(args):
                 time.sleep(POLL)
                 continue
             report(pr, jobs, need, verdict)
-            if verdict == "failed:title":
-                for err in check_problems(pr["title"], pr.get("body") or ""):
-                    print(f"  {err}")
             return 1
         elif not args.wait:
             report(pr, jobs, need, verdict)
@@ -1057,7 +1047,6 @@ def selfcheck():
     assert dedupe_counted("## Summary\n\na\n\n## Files edited\n\nb\n", counted) == "", "nothing owed, nothing appended"
     # Incident: measure() grew the surface delta and this unpack still took three, so
     # `just pr open`, `pr check` and `land` died on a ValueError before asking anything.
-    import check_pr_metadata as gate
     def fake_measure(measured):
         """Replaces check_pr_metadata.measure with one returning `measured`; returns (the saved measure, the body with every REQUIRED section)."""
         saved = gate.measure

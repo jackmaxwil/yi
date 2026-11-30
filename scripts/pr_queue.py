@@ -889,7 +889,7 @@ def land(obs, mode):
 def tick(mode, rows=None):
     try:
         obs = observe(mode)
-    except pr_review.Unanswered as err:
+    except forge.Unanswered as err:
         raise SystemExit(f"queue: {err}") from err
     action, why = step(obs)
     print(f"queue: {action} ({why}){' ' + obs['stale_member'] if obs['stale_member'] else ''}")
@@ -1433,16 +1433,16 @@ def forge_cases():
             try:
                 pr_review.comments("o/r", 1)
                 bad.append("comments took an error object for an answer")
-            except pr_review.Unanswered as err:
+            except forge.Unanswered as err:
                 if "database is locked" not in str(err):
                     bad.append(f"comments' miss lost the forge's words: {err}")
             except BaseException as err:
                 bad.append(f"comments stopped outside the handlers that retry a miss: {err!r}")
         # A refused close holds the ref inside the patience, so the `landed` rule retries it, and never wedges past it.
-        forge = lambda method, path, payload=None, timeout=None: locked if method == "PATCH" else {"body": "Closes #5"}
+        refusing = lambda method, path, payload=None, timeout=None: locked if method == "PATCH" else {"body": "Closes #5"}
         for age, keeps in ((CLOSE_PATIENCE - 1, True), (CLOSE_PATIENCE, False)):
             obs = {"members": [(1, "a" * 40)], "age_minutes": age}
-            with mock.patch.object(forge_pr, "fgj_api", forge), mock.patch.object(forge_pr, "pull", lambda n: {"body": "Closes #5"}), \
+            with mock.patch.object(forge_pr, "fgj_api", refusing), mock.patch.object(forge_pr, "pull", lambda n: {"body": "Closes #5"}), \
                     mock.patch.multiple(sys.modules[__name__], delete_ref=mock.DEFAULT, record_main=mock.DEFAULT, set_label=mock.DEFAULT, comment=mock.DEFAULT) as stubs:
                 try:
                     with contextlib.redirect_stdout(io.StringIO()):

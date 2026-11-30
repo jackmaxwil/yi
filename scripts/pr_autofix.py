@@ -166,7 +166,7 @@ def verdict_of(err, notes):
     """A miss retries one tier up until the top tier has missed too; a disk or provider blip waits."""
     if pr_review.throttled(str(err)) or TRANSIENT.search(str(err)):
         return "deferred"
-    if isinstance(err, (Missed, pr_review.Unanswered, subprocess.TimeoutExpired)) and misses(notes) + 1 < len(TIERS):
+    if isinstance(err, (Missed, forge.Unanswered, subprocess.TimeoutExpired)) and misses(notes) + 1 < len(TIERS):
         return "missed"
     return "failed"
 
@@ -892,15 +892,12 @@ def push_url_env(repo=ROOT):
             "GIT_CONFIG_KEY_1": key, "GIT_CONFIG_VALUE_1": f"Authorization: token {token}"}
 
 
-fenced = pr_review.fenced
-
-
 def findings_prompt(pr, n, todo):
-    listed = "\n".join(fenced(f"{i}. [{f['lens']}, {f['severity']}] {f['claim']} at {f.get('path')}:{f.get('line')}"
+    listed = "\n".join(pr_review.fenced(f"{i}. [{f['lens']}, {f['severity']}] {f['claim']} at {f.get('path')}:{f.get('line')}"
                                + (f" (open since round {f['since']}; its line may have moved)" if f.get("since") else "")
                                + (f" — suggested: {f['fix']}" if f.get("fix") else "")) for i, f in enumerate(todo, 1))
     return (
-        f"{pr_review.har_note(' '.join(str(f.get('path')) for f in todo))}Your working directory is pull request #{pr['number']} ({fenced(pr['title'])!r}). Review round {n} left it "
+        f"{pr_review.har_note(' '.join(str(f.get('path')) for f in todo))}Your working directory is pull request #{pr['number']} ({pr_review.fenced(pr['title'])!r}). Review round {n} left it "
         "with the findings below. Fix every one, high and medium, with the smallest change that does it. A finding "
         "you can show is wrong after reading the code: change nothing for it and decline it in `declined`, naming "
         "the file:line that shows why; a person decides those. Scope is no reason to decline: these are the work.\n"
@@ -1472,7 +1469,7 @@ def in_worker(work, op, args):
 
 # What a worker may raise, each with how its arguments cross as JSON. The reply is never a pickle: the
 # worker shares a user with the PR's code, so whatever it says is that code's to forge.
-CROSSING = {Missed: None, Handoff: None, Flaky: None, pr_review.Unanswered: None, Capped: (lambda err: [err.cap, err.price], lambda args: args),
+CROSSING = {Missed: None, Handoff: None, Flaky: None, forge.Unanswered: None, Capped: (lambda err: [err.cap, err.price], lambda args: args),
             Declined: (lambda err: [str(err), err.highs], lambda args: args),
             BaseRed: (lambda err: [err.base_ref, sorted(err.tests)], lambda args: [args[0], {tuple(t) for t in args[1]}]),
             subprocess.TimeoutExpired: (lambda err: [str(err.cmd), err.timeout], lambda args: args)}
@@ -1495,7 +1492,7 @@ def worker():
     request = json.load(sys.stdin)
     try:
         reply = {"value": OPS[request["op"]](**request["args"])}
-    except (RuntimeError, pr_review.Unanswered, subprocess.TimeoutExpired) as err:
+    except (RuntimeError, forge.Unanswered, subprocess.TimeoutExpired) as err:
         reply = sent(err)
     print(json.dumps(reply))
     return 0
@@ -1571,7 +1568,7 @@ def attempt_fix(work, pr, ask, meter, **job):
     seen = {}
     try:
         return {**fixed(work, pr, ask, meter, seen=seen, **job), **seen}
-    except (RuntimeError, pr_review.Unanswered, subprocess.TimeoutExpired) as err:
+    except (RuntimeError, forge.Unanswered, subprocess.TimeoutExpired) as err:
         err.seen = seen
         raise
 
@@ -2177,7 +2174,7 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0):
         # A declined high is the owner's call, as when a fix declines one beside its edits.
         fields = {"kind": "findings", "from": pr["head"]["sha"][:12], "round": rnd["n"], "declined": err.highs}
         reason, verdict = str(err), "declined"
-    except (RuntimeError, pr_review.Unanswered, subprocess.TimeoutExpired) as err:
+    except (RuntimeError, forge.Unanswered, subprocess.TimeoutExpired) as err:
         fields, reason, verdict = {"from": sha[:12], **saw(getattr(err, "seen", None))}, str(err), verdict_of(err, notes)
         if verdict == "deferred" and len(head_rows(notes, sha, "deferred")) >= DEFERS:
             reason, verdict = f"deferred {DEFERS} times on this head: {reason}", "failed"
@@ -3301,7 +3298,7 @@ sys.exit(7)
                 errs.append(f"the PR's code left a process running past its worker: {live}")
         if fixer.read_text() != "the binary\n" or trusted.read_text() != "the rule\n":
             errs.append("the PR's code changed what the next fix trusts")
-        for err in (Missed("m"), Handoff("h"), Flaky("f"), pr_review.Unanswered("u"), Declined("r", [[1, "f", "w"]]),
+        for err in (Missed("m"), Handoff("h"), Flaky("f"), forge.Unanswered("u"), Declined("r", [[1, "f", "w"]]),
                     BaseRed("main", {("b", "t")}), subprocess.TimeoutExpired("yi", 1)):
             def raises(err=err):
                 raise err
@@ -4855,7 +4852,7 @@ def checks():
         labelled = []
         forge_pr.set_label = lambda repo, n, ids, name, on: labelled.append((name, on))
         def busy(pr, **kw):
-            raise pr_review.Unanswered("yi ask exited 1: openai/gpt-6.1-sol is temporarily rate-limited upstream (code 429)")
+            raise forge.Unanswered("yi ask exited 1: openai/gpt-6.1-sol is temporarily rate-limited upstream (code 429)")
         module.fix = busy
         said = attempt("o/r", {"number": 1, "title": forge_pr.DRAFT + "t", "labels": [{"name": "autofix"}],
                                "head": {"sha": "abc", "repo": {"full_name": "o/r"}}, "base": {"ref": "main"}}, {})

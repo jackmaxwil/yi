@@ -210,7 +210,7 @@ def retry(args):
 def cmd_retry(args):
     try:
         return retry(args)
-    except (RetryError, pr_review.Unanswered, subprocess.TimeoutExpired) as err:
+    except (RetryError, forge.Unanswered, subprocess.TimeoutExpired) as err:
         print(f"retry: {err}")
         return 1
 
