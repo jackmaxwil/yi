@@ -1,6 +1,7 @@
 ---
 issue: Closes #2455
 cut: none crates/runtime/tests/skills_e2e.rs
+shares: #2490 both add a row to the PLUGINS table in crates/tools/src/plugin.rs; that pull request pins Moli, this one pins fast-decomp, and the rows are separate
 ledger+: `yi plugin` | `fast-decomp` is a fifth pinned program row, a static x86-64 PE and ELF decompiler built unmodified from upstream b64727a by jackmaxwil/fast-decomp's release workflow, with a card and a `fast-decomp` skill; `add --all` installs it, and the sandbox let it run offline with writes in the workspace and temp
 raise: crate tools +36, tests +59, comments +2
 ---
