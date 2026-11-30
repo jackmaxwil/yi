@@ -614,6 +614,29 @@ fn the_agent_browser_pointer_is_listed_only_when_its_plugin_is_installed() -> Te
 }
 
 #[test]
+fn the_fast_decomp_pointer_is_listed_only_when_its_plugin_is_installed() -> TestResult {
+    let root = Scratch::new("yi-skills-fast-decomp")?;
+    let (project, home) = (root.join("project"), root.join("home"));
+    std::fs::create_dir_all(&project)?;
+    let index =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/yi/fast-decomp");
+    let shipped = home.join(".yi/skills/yi/fast-decomp");
+    std::fs::create_dir_all(&shipped)?;
+    std::fs::copy(index.join("SKILL.md"), shipped.join("SKILL.md"))?;
+    let catalog = || {
+        yi_runtime::skills_catalog(&project, &home, yi_runtime::Bytes(16_384))
+            .map(|catalog| catalog.text)
+            .unwrap_or_default()
+    };
+    assert!(!catalog().contains("- fast-decomp:"), "{}", catalog());
+    let plugin = yi_tools::plugin::Plugin::named("fast-decomp").ok_or("no row")?;
+    std::fs::create_dir_all(plugin.dir(&home))?;
+    std::fs::write(plugin.dir(&home).join("fast-decomp"), "#!/bin/sh\n")?;
+    assert!(catalog().contains("- fast-decomp:"), "{}", catalog());
+    Ok(())
+}
+
+#[test]
 fn the_ripwire_index_is_the_one_line_for_an_installed_plugins_skills() -> TestResult {
     let root = Scratch::new("yi-skills-plugin")?;
     let (project, home) = (root.join("project"), root.join("home"));
