@@ -1,7 +1,7 @@
 """A hermetic place for a real-binary test: a home and a small git repository of its own under the
 worktree's target/, never the real home and never /tmp (Yi's checkpointer adds the working
 directory to git). The repository has its own .git, so no lane can reach the shared one."""
-import json, os, pathlib, shutil, signal, socket, subprocess, time, unittest, zlib
+import json, os, pathlib, pwd, shutil, signal, socket, subprocess, time, unittest, zlib
 
 import gateway
 
@@ -46,12 +46,20 @@ class Live(unittest.TestCase):
     60 s alarm, and a check that no `yi acp` child outlived it."""
 
     def setUp(self):
+        # Incident: a test started by hand with the real HOME reached the owner's live daemon.
+        real = pwd.getpwuid(os.getuid()).pw_dir
+        if not OUTER_HOME or os.path.realpath(OUTER_HOME) == os.path.realpath(real):
+            self.fail(f"refusing to run with the real HOME {real}: set HOME to a fresh directory under "
+                      f"{ROOT / 'target'} first, as crates/cli/tests/python_sdk.rs does")
         if not pathlib.Path(BIN).exists():
             self.fail(f"no yi binary at {BIN}: build it with `cargo build -p yi-cli` or set YI_BIN")
         import yi_sdk
         self.where = place(self.slot())
         self.addCleanup(shutil.rmtree, self.where, ignore_errors=True)
         self.repo, self.home = self.where / "repo", self.where / "home"
+        outer = os.environ.get("HOME")
+        os.environ["HOME"] = str(self.home)
+        self.addCleanup(lambda: os.environ.__setitem__("HOME", outer) if outer else os.environ.pop("HOME", None))
         self.yi = yi_sdk.Yi(home=self.home, bin=BIN)
         self.saved = {k: os.environ.pop(k) for k in KEYS if k in os.environ}
         self.cwd = os.getcwd()
@@ -97,10 +105,6 @@ class Served(Live):
 
     def setUp(self):
         super().setUp()
-        # Incident: `connect()` reads HOME, and a test run by hand reached the user's own daemon.
-        real = os.environ.get("HOME")
-        os.environ["HOME"] = str(self.home)
-        self.addCleanup(lambda: os.environ.__setitem__("HOME", real) if real else os.environ.pop("HOME", None))
         server, providers = gateway.serve()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
