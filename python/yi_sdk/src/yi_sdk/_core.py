@@ -42,6 +42,7 @@ OWN_END = ("on today's wire a prompt has no end record of its own, so a program 
 JOINED_NOT_YET = {
     "prompt": f"prompting a joined session: {OWN_END}",
     "approve": f"approvals on a joined session: only this program's own runs are its to judge, and {OWN_END}",
+    "mode": "a mode word on a joined session: it would change the person's session",
     "on_ask": f"on_ask on a joined session: {OWN_END}",
     "model": "model= on a joined session: it would change the person's session",
     "thinking": "thinking= on a joined session: it would change the person's session",
@@ -492,35 +493,20 @@ class Core:
         request does not tie to a call this session started. A callback that raises refuses too.
         Attached, only an ask from this program's own running turn is its to answer; the rest,
         the person's, a child's or one held from before, get nothing, and so does a None."""
-        if self.attached:
-            turn = self.turn
-            own = turn is not None and turn.mine and not turn.done and turn.answer is None and not self.closing
-            call, why = turn.call_of(params) if own else (None, "")
-            if why is not None:
-                return
-            approve = self.options.get("approve")
-            if callable(approve):
-                ok, choice = yield ("call", approve, call)
-                if not ok:
-                    raise choice
-                if choice is None:
-                    return
-                option, reason = verdict(choice), "the approve callback refused it"
-            else:
-                option, reason = "reject_once", "no approve callback was given, so the ask was refused"
-            if option == "reject_once":
-                turn.denied.append(Denied(call, reason))
-            yield from self.reply(rid, {"outcome": {"outcome": "selected", "optionId": option}})
+        turn = self.turn if self.attached else self.turn or TurnState(self.options, self.sid, self.children)
+        own = turn is not None and turn.mine and not turn.done and turn.answer is None and not self.closing
+        if self.attached and not own:
             return
-        turn = self.turn or TurnState(self.options, self.sid, self.children)
         subject = (params.get("subject") or {}).get("toolCall")
         is_child = (((params.get("_meta") or {}).get("yi") or {}).get("asker") or {}).get("childId")
-        # Invariant: Yi emits PermissionRequested before it sends the ask, so the event is on its way.
+        # Invariant: Yi emits PermissionRequested around the ask; through the daemon it can land after it.
         while not (subject or is_child or not turn.mine or self.dead or turn.done or turn.answer is not None
                    or any(t == params.get("title") for _, t in turn.requested)):
             yield from self.pump()
         call, why = turn.call_of(params)
-        approve, raised = self.options.get("approve", "auto"), None
+        if self.attached and why is not None:
+            return
+        approve, raised = self.options.get("approve", None if self.attached else "auto"), None
         if why is not None:
             option, reason = "reject_once", why
         elif self.closing:
@@ -528,6 +514,10 @@ class Core:
         elif callable(approve):
             ok, choice = yield ("call", approve, call)
             raised = None if ok else choice
+            if self.attached and (raised is not None or choice is None):
+                if raised is not None:
+                    raise raised
+                return
             option = "reject_once" if raised else verdict(choice)
             reason = f"the approve callback raised {type(raised).__name__}" if raised else "the approve callback refused it"
         else:
@@ -544,9 +534,12 @@ class Core:
             raise Failed(f"yi acp speaks ACP protocol version {init.get('protocolVersion')!r}; yi-sdk speaks 2")
         self.info = init.get("info") or {}
 
+    def listed(self):
+        return (yield from self.call("session/list", {})).get("sessions") or []
+
     def listing(self):
         """A daemon's sessions: live ones and those its ledger remembers."""
-        rows = (yield from self.call("session/list", {})).get("sessions") or []
+        rows = yield from self.listed()
         meta = lambda row: (row.get("_meta") or {}).get("yi") or {}
         return [SessionInfo(r.get("sessionId", ""), r.get("title"), r.get("cwd", ""), meta(r).get("lastState"),
                             bool(meta(r).get("attached")), meta(r).get("unseen") or 0,
@@ -559,10 +552,11 @@ class Core:
         if self.attached and sid is not None:
             if self.cwd:
                 raise ValueError("cwd= names where a new session opens; a session joined by id keeps its own")
-            for word in JOINED_NOT_YET:
-                if self.options.get(word) is not None:
-                    why = JOINED_NOT_YET["model"].replace("model=", "a mode word") \
-                        if word == "approve" and isinstance(self.options[word], str) else JOINED_NOT_YET[word]
+            for word, why in JOINED_NOT_YET.items():
+                value = self.options.get("approve" if word == "mode" else word)
+                if word in ("approve", "mode") and isinstance(value, str) != (word == "mode"):
+                    value = None
+                if value is not None:
                     raise NotYet(why)
         yield from self.hello()
         if named:
@@ -577,7 +571,7 @@ class Core:
             yield from self.join(sid)
             return self.sid
         if last:
-            listed = (yield from self.call("session/list", {})).get("sessions") or []
+            listed = yield from self.listed()
             if not listed:
                 raise Failed(f"no stored session in {self.cwd}")
             sid = max(listed, key=lambda s: ((s.get("_meta") or {}).get("yi") or {}).get("createdAt") or 0)["sessionId"]

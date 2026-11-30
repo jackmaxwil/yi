@@ -206,11 +206,7 @@ def connect(socket=None):
     """A [Daemon] client for the `yi serve` listening on `socket` (default `$HOME/.yi/daemon.sock`).
     Raises [Failed] naming how to start one when nothing listens; it never starts a daemon."""
     path = socket_path(socket)
-    with sockets.socket(sockets.AF_UNIX) as probe:
-        try:
-            probe.connect(path)
-        except OSError as error:
-            raise refused(path, error) from None
+    Pipe.connect(path).close()
     return Daemon(path)
 
 

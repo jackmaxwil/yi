@@ -411,6 +411,16 @@ class Created(unittest.TestCase):
         self.assertEqual(pipe.answers(), ["allow_once"], "the program answered the person's ask")
         self.assertEqual((a.final, a.text, a.denied), ("stop", "ran", ()))
 
+    def test_an_ask_that_lands_before_its_permission_event_is_still_judged(self):
+        seen = []
+        pipe, core = created("attach_own_ask", "ask", approve=lambda call: seen.append(call) or yi_sdk.ALLOW)
+        ask = next(i for i, f in enumerate(pipe.incoming) if f.get("method") == "session/request_permission")
+        event = max(i for i, f in enumerate(pipe.incoming[:ask])
+                    if (update := (f.get("params") or {}).get("update") or {}).get("event", {}).get("type") == "permission_requested")
+        pipe.incoming.insert(ask, pipe.incoming.pop(event))
+        a = pipe.run(core.finish(pipe.run(core.start("run touch mine"))))
+        self.assertEqual(([c.args for c in seen], pipe.answers(), a.final), ([{"command": "touch mine"}], ["allow_once"], "stop"))
+
     def test_a_function_returning_none_or_raising_sends_nothing(self):
         pipe, core = created("attach_own_ask", "ask", approve=lambda call: None)
         a = pipe.run(core.finish(pipe.run(core.start("run touch mine"))))
