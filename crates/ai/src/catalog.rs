@@ -42,11 +42,9 @@ impl Catalog {
                 None => Self::bundled(),
             };
             if let Some(providers) = CUSTOM.get() {
-                if providers.iter().any(|(id, _)| id == "lyber") {
-                    catalog
-                        .models
-                        .retain(|(provider, _), _| provider != "lyber");
-                }
+                catalog
+                    .models
+                    .retain(|(provider, _), _| !providers.iter().any(|(id, _)| id == provider));
                 let models: Vec<Model> = providers
                     .iter()
                     .flat_map(|(id, provider)| provider.catalog(id))

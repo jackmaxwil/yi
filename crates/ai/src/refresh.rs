@@ -14,6 +14,7 @@ use crate::request::{DEFAULT_READ_TIMEOUT, ProxyConfig, get_json, post_json};
 pub const MODELS_DEV: &str = "https://models.dev/api.json";
 pub const CAP_BYTES: usize = 16 * 1024 * 1024;
 pub const DEFAULT_REFRESH_HOURS: u64 = 24;
+pub const LYBER_BASE_URL: &str = "https://api.lyber.ai/v1";
 
 /// The per-provider facts models.dev does not carry: yi's adapter, its endpoint and the effort
 /// ladder a new id inherits; the request shape is derived (`compat`), so no flag is copied.
@@ -30,13 +31,13 @@ fn adapter(provider: &str) -> Option<(&'static str, &'static str, Value)> {
             "https://openrouter.ai/api/v1",
             json!({"off": null}),
         ),
-        "lyber" => (
-            "openai-completions",
-            "https://api.lyber.ai/v1",
-            json!({"off": null}),
-        ),
+        "lyber" => ("openai-completions", LYBER_BASE_URL, json!({"off": null})),
         _ => return None,
     })
+}
+
+pub(crate) fn base_url(provider: &str) -> Option<&'static str> {
+    adapter(provider).map(|(_, url, _)| url)
 }
 
 pub fn list_url(provider: &str) -> Option<String> {
@@ -45,7 +46,7 @@ pub fn list_url(provider: &str) -> Option<String> {
             "anthropic" => "https://api.anthropic.com/v1/models",
             "openai" => "https://api.openai.com/v1/models",
             "openrouter" => "https://openrouter.ai/api/v1/models",
-            "lyber" => "https://api.lyber.ai/v1/models",
+            "lyber" => return Some(format!("{LYBER_BASE_URL}/models")),
             "cursor" => crate::cursor::MODELS_URL,
             "kimi" => return crate::kimi::api_base().map(|base| format!("{base}/models")),
             _ => return None,

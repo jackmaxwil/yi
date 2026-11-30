@@ -45,6 +45,7 @@ pub struct Resolved {
 pub struct CustomKey {
     pub env: Option<String>,
     pub literal: Option<Secret>,
+    pub base_url: String,
 }
 
 static CUSTOM_KEYS: std::sync::OnceLock<Vec<(String, CustomKey)>> = std::sync::OnceLock::new();
@@ -65,9 +66,15 @@ pub fn is_custom(provider: &str) -> bool {
 }
 
 /// Incident: a config entry reusing a built-in id with no key of its own sent that id's
-/// `yi login` token to the entry's own base URL, a host the login was never issued for.
+/// `yi login` token to the entry's own base URL, so it goes only to the built-in's own host.
 fn uses_store(provider: &str) -> bool {
-    !(is_custom(provider) && yi_types::CATALOG_PROVIDERS.contains(&provider))
+    let Some(custom) = custom_key(provider) else {
+        return true;
+    };
+    !yi_types::CATALOG_PROVIDERS.contains(&provider)
+        || crate::refresh::base_url(provider).is_some_and(|url| {
+            crate::request::host_of(url) == crate::request::host_of(&custom.base_url)
+        })
 }
 
 fn env_var(provider: &str) -> Option<&'static str> {

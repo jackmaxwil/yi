@@ -714,6 +714,27 @@ fn a_keyless_custom_lyber_never_sends_the_stored_login() -> TestResult {
     Ok(())
 }
 
+/// A keyless custom `lyber` entry on Lyber's own host keeps the `yi login lyber` token it had.
+#[test]
+fn a_keyless_custom_lyber_on_its_own_host_keeps_the_stored_login() -> TestResult {
+    let providers = json!({"lyber": {
+        "baseUrl": "https://api.lyber.ai/v1", "models": [{"id": "m1"}]}});
+    let home = Home::new("lyber-own-host", &providers)?;
+    let tokens = home.dir.join("home/.yi/providers/tokens");
+    std::fs::create_dir_all(&tokens)?;
+    std::fs::write(
+        tokens.join("lyber.json"),
+        json!({"version": 1, "kind": "key", "access": "sk-lyber-login"}).to_string(),
+    )?;
+    let row = providers_row(&home, &[])?;
+    let detail = row["detail"].as_str().unwrap_or_default();
+    assert!(
+        detail.contains("key from the yi-oauth store in ~/.yi/providers/tokens"),
+        "{row}"
+    );
+    Ok(())
+}
+
 /// A catalog cache that claims the custom id never replaces or drops what config declared.
 #[test]
 fn a_catalog_cache_leaves_the_declared_models_in_place() -> TestResult {
