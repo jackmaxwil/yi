@@ -52,17 +52,17 @@ HOST = forge.HOST
 WEB = f"https://{HOST}"
 # Invariant: a bot pass gives every forge call one of these, so a hung fgj or fetch ends that one PR's step;
 # a fetch moves history and gets the longer one.
-FORGE_SECS, GIT_SECS = 60, 300
+FORGE_SECS, GIT_SECS = 60, gitrun.SECS
 # A merge or an update is a git merge on the forge, hooks and a status fan-out, so it gets the longest limit here.
 MERGE_SECS = GIT_SECS
 # A person's commit and push run the repository's hooks, which run the gates, so they get two hours.
 HOOK_SECS = 2 * 3600
 
 
-def git(*args, check=False, timeout=GIT_SECS, quiet=False):
+def git(*args, check=False, timeout=None, quiet=False):
     """git in this checkout, its stdout stripped. A nonzero exit is SystemExit under `check` (a person's verb), the output
     as it stands under `quiet` (the caller reads a failure as an answer and says why), else gitrun.Failed."""
-    out = gitrun.run(("git", "-C", str(ROOT)) + args, timeout=timeout, text=True, errors="replace")
+    out = gitrun.run(("git", "-C", str(ROOT)) + args, timeout=timeout or GIT_SECS, text=True, errors="replace")
     if check and out.returncode != 0:
         raise SystemExit(f"git {' '.join(args)}: {out.stderr.strip()}")
     if out.returncode and not quiet:
@@ -1304,7 +1304,7 @@ def selfcheck():
     import runner_retry
     assert runner_retry.selfcheck() == 0, "runner retry selfcheck"
     land_guard_selfcheck()
-    assert not (bad := rerun_cases()), bad
+    assert not (bad := rerun_cases() + git_failure_cases("forge_pr.git", git) + behind_cases()), bad
     for off in ("timeout", "close-timeout", "close-short", "close", "read"):
         assert rerun_cases(off), f"a rerun with its {off} rule disabled passes every case, so the case refutes nothing"
     assert (spent := rerun_worst()) <= 270, f"a rerun whose every call answers at its limit takes {spent} s, past 270"
@@ -1408,6 +1408,51 @@ def rerun_cases(off=""):
                 or read == "prehang" and acts or read == "hang" and acts.count("reopen") > 1:
             bad.append(f"close {close}, reopen {reopen}, read {read}: answered {got} saying {out.getvalue().strip()!r} with {acts}, "
                        f"not {code} naming {said!r} {'with' if reopened else 'without'} a reopen; the PR ends {state[0]}")
+    return bad
+
+
+def git_failure_cases(name, call):
+    """`call(*args)`, a wrapper running git in ROOT, against a scratch repository: a failure is never its answer."""
+    from unittest import mock
+    bad = []
+    with tempfile.TemporaryDirectory() as tmp, mock.patch.object(sys.modules[__name__], "ROOT", pathlib.Path(tmp)):
+        gitrun.run(("git", "init", "-q", tmp), timeout=30)
+        path = os.environ.get("PATH", "")
+        for why, args, secs, path in (("exit 1", ("config", "--get", "no.such.key"), GIT_SECS, path), ("exit 128", ("rev-parse", "nope"), GIT_SECS, path),
+                                      ("a timeout", ("-c", "alias.slow=!sleep 5", "slow"), 0.5, path), ("git missing from PATH", ("status",), GIT_SECS, tmp)):
+            with mock.patch.dict(os.environ, {"PATH": path}), mock.patch.object(sys.modules[__name__], "GIT_SECS", secs):
+                try:
+                    bad.append(f"{name}: {why} read as the answer {call(*args)!r}")
+                except (gitrun.Failed, SystemExit, subprocess.TimeoutExpired, OSError):
+                    pass
+    return bad
+
+
+def behind_cases():
+    """`is_behind` against a real origin: exit 0 and 1 are its answers, and a fetch or an ancestry check that failed is none."""
+    from unittest import mock
+    bad = []
+    with tempfile.TemporaryDirectory() as tmp:
+        origin, here = pathlib.Path(tmp, "origin"), pathlib.Path(tmp, "here")
+        run = lambda *a: gitrun.out(("git", "-C", str(origin), "-c", "user.name=t", "-c", "user.email=t@t", *a), timeout=30).strip()
+        gitrun.run(("git", "init", "-q", "-b", "main", str(origin)), timeout=30)
+        run("commit", "-q", "--allow-empty", "-m", "fork")
+        run("checkout", "-q", "-b", "topic")
+        run("commit", "-q", "--allow-empty", "-m", "topic")
+        topic = run("rev-parse", "HEAD")
+        run("checkout", "-q", "main")
+        run("commit", "-q", "--allow-empty", "-m", "main moved")
+        gitrun.run(("git", "clone", "-q", str(origin), str(here)), timeout=30)
+        with mock.patch.object(sys.modules[__name__], "ROOT", here):
+            for head, want in (({"ref": "main", "sha": run("rev-parse", "main")}, False), ({"ref": "topic", "sha": topic}, True),
+                               ({"ref": "gone", "sha": topic}, "a fetch that failed"), ({"ref": "topic", "sha": "f" * 40}, "exit 128")):
+                try:
+                    said = is_behind({"head": head})
+                    if said is not want:
+                        bad.append(f"is_behind: {want if isinstance(want, str) else head['ref']} read as behind={said}")
+                except gitrun.Failed:
+                    if not isinstance(want, str):
+                        bad.append(f"is_behind: {head['ref']} raised where git answered")
     return bad
 
 

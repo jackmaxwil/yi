@@ -205,8 +205,6 @@ def parent_of(base, every):
     return "open" if found.get("state") == "open" else "closed"
 
 
-
-
 BOT_PATHS = (".forgejo/workflows/", "scripts/hooks/", "scripts/pr_review.py", "scripts/pr_autofix.py", "scripts/pr_queue.py",
              "scripts/forge.py", "scripts/forge_pr.py", "scripts/gitrun.py", "scripts/ledger.py", "scripts/forge_tracking.py", "scripts/forgejo_pr_comment.py", "scripts/runner_retry.py", "scripts/bot_meter.py",
              "scripts/lane_needs.sh")
@@ -678,6 +676,7 @@ def observe(mode):
         for pr in order(pulls):
             head = pr["head"]["sha"]
             problem = eligible_problem(pr, forge_pr.jobs_of(pr))
+            # Main is fetched, so a head git lacks (exit 128) is in no history main holds: a true "not in main".
             if problem is None and git("merge-base", "--is-ancestor", head, "origin/main", check=False).returncode == 0:
                 problem = "its head is already in main"
             if problem is None and mode == "shadow" and already_said(pr["number"], head):
@@ -831,7 +830,13 @@ def eject(obs):
         # Without this the fixer sees a green head with no conflict and decides it is clean, so the
         # failure has to reproduce on the PR's own head.
         pr = forge_pr.pull(number)
-        if forge_pr.is_behind(pr) and forge_pr.cmd_update(argparse.Namespace(number=number)):
+        try:
+            behind = forge_pr.is_behind(pr)
+        except (gitrun.Failed, subprocess.TimeoutExpired) as err:
+            # Invariant: its label is already off, so an unread check reads as behind and the update still runs.
+            print(f"queue: #{number}: {err}; updating it as behind")
+            behind = True
+        if behind and forge_pr.cmd_update(argparse.Namespace(number=number)):
             set_label(number, "autofix", True)
     delete_ref()
 
@@ -2224,8 +2229,28 @@ def offline_cases():
     return bad
 
 
+def eject_cases():
+    """An eject that has taken a member's label finishes every member: a fetch that failed reads as behind, so main merges in."""
+    done = []
+    record = lambda what: lambda *a, **k: done.append((what, *a[:1]))
+
+    def behind(pr):
+        raise gitrun.Failed("git fetch -q origin main gone: couldn't find remote ref")
+    obs = {"lanes": {"test": "failure"}, "candidate": "c" * 40, "members": [(1, "a"), (2, "b")]}
+    with mock.patch.multiple(sys.modules[__name__], set_label=lambda n, name, on: done.append((name, n, on)), comment=record("comment"),
+                             statuses_url=lambda *a: "", delete_ref=record("delete_ref")), \
+            mock.patch.multiple(forge_pr, pull=lambda n: {"number": n}, is_behind=behind, cmd_update=lambda a: done.append(("update", a.number)) or a.number - 1), \
+            contextlib.redirect_stdout(io.StringIO()):
+        try:
+            eject(obs)
+        except Exception as err:
+            return [f"eject stopped half done on {err!r}: {done}"]
+    want = [(LABEL, 1, False), ("comment", 1), ("update", 1), (LABEL, 2, False), ("comment", 2), ("update", 2), ("autofix", 2, True), ("delete_ref",)]
+    return [] if done == want else [f"eject with an unread is_behind did {done}"]
+
+
 def selfcheck():
-    bad = offline_cases()
+    bad = offline_cases() + eject_cases() + forge_pr.git_failure_cases("pr_queue.git", lambda *a: git(*a, cwd=forge_pr.ROOT))
     bad += [f"rule `{name}` disabled and every case still passes, so it refutes nothing"
             for name, _, _ in RULES if not rule_cases(name)]
     bad += [f"state `{name}` disabled and every case still reads its state, so it refutes nothing"

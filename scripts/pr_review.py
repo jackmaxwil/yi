@@ -155,7 +155,6 @@ LENS_SCHEMA = {"type": "object", "required": ["findings"], "properties": {"findi
 REFUTE_SCHEMA = {"type": "object", "required": ["refuted", "reason"], "properties": {"refuted": {"type": "boolean"}, "reason": {"type": "string"}}}
 
 ROUND_KEY = re.compile(r"^<!-- yi-round (\d+) -->$")
-ROUND_FINDINGS = re.compile(r"^<!-- yi-round-findings (.*) -->$", re.M)
 OVERRIDE = re.compile(r"^/override\s+(\S.*)$")
 
 
@@ -181,12 +180,7 @@ def parse_round(comment, authors, pr=None):
     # A round posted on one PR says so; copied onto another it reviews nothing there.
     if pr is not None and fields.get("pr") != str(pr):
         return None
-    found = ROUND_FINDINGS.search(comment.get("body") or "")
-    try:
-        findings = json.loads(found.group(1).replace("--\\u003e", "-->")) if found else []
-    except json.JSONDecodeError:
-        findings = []
-    r = {"n": int(key.group(1)), "id": comment.get("id", 0), "findings": findings, **fields, "at": comment.get("created_at") or "",
+    r = {"n": int(key.group(1)), "id": comment.get("id", 0), "findings": ledger.findings_of(comment.get("body")), **fields, "at": comment.get("created_at") or "",
          "edited": comment["updated_at"] if comment.get("updated_at") not in (None, comment.get("created_at")) else None}
     # Incident: one refuter seat in 141 of 388 rounds counted as an unread head, so every lens read it
     # again. A lens read the head whatever its refuters did; only a lost lens left part of it unread.
@@ -510,7 +504,7 @@ def render(n, pr, sha, base, findings, dropped, overridden, mode, outside=0, una
         lines += [note] if note.startswith("- ") else ["", note]
     if status:
         lines += ["", status]
-    lines += ["", "<!-- yi-round-findings " + json.dumps(findings).replace("-->", "--\\u003e") + " -->"]
+    lines += ["", ledger.findings_row(findings)]
     return "\n".join(lines) + "\n"
 
 
@@ -1012,7 +1006,11 @@ def scratch_worktree(run, rev, prefix, name="w"):
         run("worktree", "add", "-q", "--detach", "-f", str(tree), rev, check=True)
         yield tree
     finally:
-        run("worktree", "remove", "--force", str(tree), check=False)
+        # Incident: a failed remove replaced the block's Unanswered, so the voided round's spend row was never posted.
+        try:
+            run("worktree", "remove", "--force", str(tree), check=False)
+        except (RuntimeError, subprocess.TimeoutExpired) as err:
+            print(f"scratch worktree {tree} stays registered: {err}"[:300])
         shutil.rmtree(tmp, ignore_errors=True)
 
 
@@ -1829,8 +1827,28 @@ def ledger_bytes_cases():
     return bad
 
 
+def scratch_cases():
+    """A scratch worktree's cleanup failing never replaces what the block raised, and its temp dir goes either way."""
+    bad = []
+    with tempfile.TemporaryDirectory() as repo, mock.patch.object(forge_pr, "ROOT", pathlib.Path(repo)):
+        run = functools.partial(forge_pr.git, timeout=forge_pr.GIT_SECS)
+        run("init", "-q"), run("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "seed")
+        prefix = f"yi-scratch-{os.getpid()}-"
+        for why, rev, want in (("a checkout of a missing commit", "f" * 40, SystemExit), ("a block that raised Unanswered", "HEAD", Unanswered)):
+            try:
+                with contextlib.redirect_stdout(io.StringIO()), scratch_worktree(run, rev, prefix) as tree:
+                    run("worktree", "lock", str(tree))
+                    raise Unanswered("a lens did not answer")
+            except BaseException as err:
+                if type(err) is not want:
+                    bad.append(f"scratch: {why} came back as {err!r}")
+            if list(pathlib.Path(tempfile.gettempdir()).glob(prefix + "*")):
+                bad.append(f"scratch: {why} left its temp dir")
+    return bad
+
+
 def selfcheck():
-    bad = honest_cases() + fetch_cases() + ledger_bytes_cases()
+    bad = honest_cases() + fetch_cases() + ledger_bytes_cases() + scratch_cases()
     with mock.patch.object(forge_pr, "GIT_SECS", None):
         bad += [] if fetch_cases() else ["refute: the fetch's timeout disabled and the fetch case still passes"]
     real = verdict

@@ -785,8 +785,13 @@ def parse_commit_map(path: pathlib.Path) -> dict[str, str]:
     return mapping
 
 
-def git(args: list[str], cwd: Optional[pathlib.Path] = None, data: Optional[bytes] = None, check: bool = True, env: Optional[dict] = None) -> Any:
-    out = gitrun.run(["git", *args], cwd=cwd, input=data, env=env, timeout=forge_pr.GIT_SECS)
+# The whole-history clone and GitHub fetch had no limit before; 900 s is unmeasured, a ceiling not a measurement.
+CLONE_SECS = 900
+
+
+def git(args: list[str], cwd: Optional[pathlib.Path] = None, data: Optional[bytes] = None, check: bool = True, env: Optional[dict] = None,
+        secs: float = forge_pr.GIT_SECS) -> Any:
+    out = gitrun.run(["git", *args], cwd=cwd, input=data, env=env, timeout=secs)
     if check and out.returncode:
         raise subprocess.CalledProcessError(out.returncode, ["git", *args], out.stdout, out.stderr)
     return out
@@ -844,10 +849,10 @@ class RealTransport:
         self.source = os.environ.get("MIRROR_SOURCE", f"ssh://git@{forge_pr.HOST}:2222/apex/yi.git")
         self.source_repo = self.work / "source.git"
         self.mirror_repo = self.work / "mirror.git"
-        git(["clone", "--quiet", "--bare", "--single-branch", "--branch", "main", "--no-tags", self.source, str(self.source_repo)])
+        git(["clone", "--quiet", "--bare", "--single-branch", "--branch", "main", "--no-tags", self.source, str(self.source_repo)], secs=CLONE_SECS)
         cloned = subprocess.run(["bash", str(ROOT / "scripts/mirror/rewrite.sh"), self.source, str(self.mirror_repo)], capture_output=True, text=True, check=True).stdout.strip()
         self.current_main = cloned
-        git(["-C", str(self.mirror_repo), "fetch", "--quiet", f"https://github.com/{GITHUB_REPO}.git", "main"])
+        git(["-C", str(self.mirror_repo), "fetch", "--quiet", f"https://github.com/{GITHUB_REPO}.git", "main"], secs=CLONE_SECS)
         self.mirror_tip = git_text(["-C", str(self.mirror_repo), "rev-parse", "FETCH_HEAD"])
         self.mirror_to_forge = {mirror: forge for forge, mirror in parse_commit_map(self.mirror_repo / "filter-repo/commit-map").items()}
 
@@ -896,12 +901,19 @@ class RealTransport:
         time.sleep(2)
         self.forge("PATCH", f"repos/{FORGE_REPO}/pulls/{number}", {"state": "open"})
 
+    def drop(self, work: pathlib.Path) -> None:
+        # Invariant: a cleanup that did not answer is printed, never raised over what the block raised.
+        try:
+            git(["-C", str(self.source_repo), "worktree", "remove", "--force", str(work)], check=False)
+        except subprocess.TimeoutExpired as err:
+            print(f"intake: worktree {work} stays: {err}")
+
     def apply_and_commit(self, case: Case) -> str:
         work = self.worktree(case.forge_base)
         try:
             return commit_import(work, case)
         finally:
-            git(["-C", str(self.source_repo), "worktree", "remove", "--force", str(work)], check=False)
+            self.drop(work)
 
     def supersede(self, case: Case, number: int) -> None:
         prefix = f"gh/{case.login}/{case.number}-"
@@ -961,7 +973,7 @@ class RealTransport:
                 return (out.stderr or out.stdout).decode("utf-8", "replace")
             return None
         finally:
-            git(["-C", str(self.source_repo), "worktree", "remove", "--force", str(work)], check=False)
+            self.drop(work)
 
 
 def default_lens(prompt: str) -> Any:

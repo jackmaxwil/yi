@@ -426,13 +426,19 @@ def scrubbed():
 
 
 def sh(cwd, *args, env=None, input=None, check=True):
+    """`check` raises on a nonzero exit; a tuple names the exits that are answers, for a git whose exit 1 says something."""
     if args[0] == "git":
         out = gitrun.run(args, cwd=cwd, text=True, env=env, input=input, timeout=forge_pr.GIT_SECS)
     else:
         out = subprocess.run(args, cwd=cwd, capture_output=True, text=True, env=env, input=input)
-    if check and out.returncode:
+    if check and out.returncode not in (check if isinstance(check, tuple) else (0,)):
         raise RuntimeError(f"{' '.join(args[:3])} failed: {(out.stdout + out.stderr).strip()[-800:]}")
     return out
+
+
+def ancestor(repo, rev, sha):
+    """Whether `rev` is in `sha`'s history: git's exit 0 or 1. Incident: exit 128 read as behind chose a paid conflict fix."""
+    return sh(repo, "git", "merge-base", "--is-ancestor", rev, sha, check=(0, 1)).returncode == 0
 
 
 def conflicts(pr, repo=ROOT, push=False):
@@ -460,12 +466,13 @@ def stale_lane(base_ref, sha, repo=ROOT):
     merged main kept running their own copy on `ubuntu-latest`, holding five of six runners (2026-10-12).
     A workflow absent at the fork or at the base is no lane the branch ran."""
     base = f"origin/{base_ref}"
-    # Undecided (#2445): a head git cannot place reads as no fork, so no lane retires; the attempt cases drive heads git does not hold.
-    fork = sh(repo, "git", "merge-base", base, sha, check=False).stdout.strip()
+    # Exit 1 is git's "no common history", an answer; a head it does not hold raises.
+    fork = sh(repo, "git", "merge-base", base, sha, check=(0, 1)).stdout.strip()
     if not fork:
         return False
 
     def lane(rev, path):
+        # The revs here are ones merge-base just read, so a failed show is a path absent at that rev.
         shown = sh(repo, "git", "show", f"{rev}:{path}", check=False)
         return None if shown.returncode else RUNS_ON.findall(shown.stdout)
 
@@ -603,6 +610,9 @@ def reprice(clone, base="MERGE_HEAD"):
     """The branch's change file raises what the gates now measure; its own file is the one `base`
     lacks. Incident: a findings fix has no MERGE_HEAD, so every file read as the branch's, and
     #1025's fix rewrote a change file main holds, which the hook refused."""
+    # Incident: a base git did not hold read every change file as the branch's, and #1025's fix rewrote main's.
+    sh(clone, "git", "rev-parse", "--verify", "-q", f"{base}^{{commit}}")
+    # A base it holds makes a failed cat-file a path the base lacks.
     pending = [p for p in sorted((clone / "docs/changes").glob("*.md"))
                if sh(clone, "git", "cat-file", "-e", f"{base}:docs/changes/{p.name}", check=False).returncode]
     if not pending:
@@ -666,15 +676,14 @@ def measured(clone):
     carry them, so they ride in a `Ratchet:` commit of their own after it. Incident: #1412's two fixes
     each edited a prompt, the hook refused the stale request budget, and the edit was backed out."""
     remeasure(clone)
-    # Undecided (#2445): the gate cases' scratch clones hold no baselines, where this fails and is passed over.
-    sh(clone, "git", "restore", "--staged", "--", "scripts/guardrails/baselines", check=False)
+    # Exit 1 is a pathspec that matched nothing: no baselines to unstage.
+    sh(clone, "git", "restore", "--staged", "--", "scripts/guardrails/baselines", check=(0, 1))
 
 
 def unmeasured(clone):
     """The baselines back at HEAD before a model turn, so what `measured` wrote is not read as the
     model's edit and put back with a note the model never earned."""
-    # Undecided (#2445): as above.
-    sh(clone, "git", "checkout", "HEAD", "--", "scripts/guardrails/baselines", check=False)
+    sh(clone, "git", "checkout", "HEAD", "--", "scripts/guardrails/baselines", check=(0, 1))
 
 
 def ratchet(clone, base="HEAD"):
@@ -976,8 +985,7 @@ def prior_fixes(repo, sha, stopped=0.0, signed=SIGNED):
     last stop (a Unix time): a person removing `autofix:failed` restarts the count. Incident: four
     PRs stopped at two fixes, and lifting the label would have stopped them again at once. Only
     fixes signed `signed` count: #1111's two findings fixes stopped its first gate fix unrun."""
-    # Undecided (#2445): an unread log counts no prior fix, which the attempt cases' unheld heads rely on.
-    log = sh(repo, "git", "log", "--first-parent", "-n", "16", "--format=%ct%x00%an%x00%B%x1e", sha, check=False).stdout
+    log = sh(repo, "git", "log", "--first-parent", "-n", "16", "--format=%ct%x00%an%x00%B%x1e", sha).stdout
     count = 0
     for record in filter(str.strip, log.split("\x1e")):
         when, author, body = (record.strip("\n").split("\x00", 2) + ["", ""])[:3]
@@ -995,8 +1003,7 @@ STOP_AT, GATE_STREAK = 6, 3
 
 def last_tier(repo, sha):
     """The tier index of the newest findings fix at the head of `sha`, from its signature, or -1."""
-    # Undecided (#2445): an unread log reads as no tier yet, as above.
-    log = sh(repo, "git", "log", "--first-parent", "-n", "16", "--format=%B%x1e", sha, check=False).stdout
+    log = sh(repo, "git", "log", "--first-parent", "-n", "16", "--format=%B%x1e", sha).stdout
     names = [model for model, _ in TIERS]
     for body in log.split("\x1e"):
         # The signature closes the body; a summary that quotes one comes before it. A model the
@@ -1180,7 +1187,7 @@ def base_clears(clone, base_ref, tests):
     once the base is merged there, and nothing pushed. Only that says so: main moves on most merges, and a
     head merely behind it, or a flake, must not earn merge after merge. A trial that cannot run says no.
     Incident: 19 PRs lacked the fix #1927 landed on main, and a model would have been paid to write it again."""
-    if not tests or not sh(clone, "git", "merge-base", "--is-ancestor", f"origin/{base_ref}", "HEAD", check=False).returncode:
+    if not tests or ancestor(clone, f"origin/{base_ref}", "HEAD"):
         return False
     expr = filter_of(tests)
     try:
@@ -1781,7 +1788,13 @@ def base_lane(repo, base_ref, lane="test"):
     recent commit carries that lane's status, UNREAD when the forge did not say or that newest run was
     cancelled, skipped or unfinished. First-parent, so a merged PR's own red heads are not the base's.
     The job log, which names the tests, is not served to a runner."""
-    for sha in forge_pr.git("rev-list", "--first-parent", "-n", "8", f"origin/{base_ref}").split():
+    try:
+        history = forge_pr.git("rev-list", "--first-parent", "-n", "8", f"origin/{base_ref}").split()
+    except (gitrun.Failed, subprocess.TimeoutExpired) as err:
+        # Invariant: this runs inside the base-red handler, where a raise posts no row; an unread base waits.
+        print(f"autofix: origin/{base_ref}'s history went unread: {err}"[:300])
+        return forge_pr.UNREAD
+    for sha in history:
         rows = forge_pr.status_rows(repo, sha, timeout=pr_queue.FORGE_SECS)
         if rows is None:
             return forge_pr.UNREAD
@@ -1872,8 +1885,7 @@ def pass_records(heads, now=None):
 def quiet_for(pr, notes, now):
     """Seconds since a person last touched the PR: a comment, or a head commit not the bot's."""
     times = [pr_review.when(c.get("created_at")) for c in notes if (c.get("user") or {}).get("login") != pr_review.BOT]
-    # Undecided (#2445): an unread head commit leaves the comments alone to say when a person last acted; the attempt cases rely on it.
-    head = sh(ROOT, "git", "log", "-1", "--format=%ct%x00%cn", pr["head"]["sha"], check=False).stdout.strip()
+    head = sh(ROOT, "git", "log", "-1", "--format=%ct%x00%cn", pr["head"]["sha"]).stdout.strip()
     if "\x00" in head and head.split("\x00", 1)[1] != pr_review.BOT:
         times.append(float(head.split("\x00", 1)[0]))
     return now - max(times) if times else float("inf")
@@ -2052,7 +2064,7 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0):
     if "autofix:hold" in labels:
         return "hold"
     forge_pr.git("fetch", "-q", "origin", f"refs/pull/{number}/head", pr["base"]["ref"])
-    behind = sh(ROOT, "git", "merge-base", "--is-ancestor", f"origin/{pr['base']['ref']}", pr["head"]["sha"], check=False).returncode != 0
+    behind = not ancestor(ROOT, f"origin/{pr['base']['ref']}", pr["head"]["sha"])
     if behind and time.time() - pr_review.when(pr.get("updated_at")) < 5 * 60:
         return "recent"
     # Incident: a clean main merge into a queued PR moved its head and the queue dropped a green
@@ -2130,7 +2142,7 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0):
         if not now_asked and any(red_issue(repo, pr["base"]["ref"], lane=lane) is not None for lane in lanes):
             return "waiting"
         # Incident: the PR still lacked the fix main landed, and a model would be paid to write it again.
-        if sh(ROOT, "git", "merge-base", "--is-ancestor", f"origin/{pr['base']['ref']}", sha, check=False).returncode:
+        if not ancestor(ROOT, f"origin/{pr['base']['ref']}", sha):
             kind = "conflict"
     # The `autofix` label asks for a try now, and a hand-off below takes it off so it asks once.
     # Invariant: only a person's ask passes a failed head's hold; the label is a person's when the forge says who added it.
@@ -2753,7 +2765,7 @@ def waits_selfcheck():
     stub = ((forge_pr, "git"), (forge_pr, "fgj_api"), (forge_pr, "cmd_rerun"), (forge_pr, "rerun_waits"), (pr_review, "comments"), (pr_review, "authors"),
             (bot_meter, "since"), (pr_review, "rounds_of"), (module, "conflicts"), (module, "set_label"), (module, "quiet_for"),
             (module, "red_lanes"), (module, "fix"), (module, "in_worker"), (module, "workspace"), (module, "sh"), (module, "files_read"),
-            )
+            (module, "ancestor"), (module, "stale_lane"))
     saved = [getattr(mod, name) for mod, name in stub]
     pr = {"number": 1, "title": "t", "labels": [], "head": {"sha": "a" * 40, "repo": {"full_name": "o/r"}}, "base": {"ref": "main"}}
     meta = lambda at, verdict, sha="a" * 12, extra="": dict(bot, created_at=ISO(at), body=f"<!-- yi-autofix -->\n<!-- yi-autofix-meta pr=1 from={sha}{extra} verdict={verdict} -->\n")
@@ -2766,6 +2778,8 @@ def waits_selfcheck():
         pr_review.rounds_of, module.conflicts, module.quiet_for = (lambda *a: []), (lambda pr, push=False: []), (lambda *a: QUIET)
         module.set_label = lambda repo, n, ids, name, on: labelled.append((name, on))
         module.red_lanes = lambda repo, sha: ["test"]
+        # The case head is no commit git holds: it stands behind its base, with no stale lane.
+        module.ancestor, module.stale_lane = (lambda *a: False), (lambda *a: False)
         t1, t2 = ("yi-cli::integration", "console_drive::a_hidden_sidebar"), ("yi", "t::two")
         # A run still waiting refuses the rerun: the head keeps its one rerun and nothing is said.
         forge["waits"], count = ["gate (lint)"], len(posted)
@@ -2877,7 +2891,7 @@ def waits_selfcheck():
         if attempt("o/r", pr, AREA) != "waiting" or calls:
             errs.append("a hand-off on the merge after a red base was not held")
         # A head that already holds the base has nothing to merge: the gate runs, up to its cap.
-        module.sh = lambda *a, **k: subprocess.CompletedProcess((), 0)
+        module.ancestor = lambda *a: True
         notes[:] = [meta(now - 60, "base-red"), meta(now - 60, "rerun")]
         attempt("o/r", pr, AREA)
         if [k for k, _ in calls] != ["gate"]:
@@ -3667,6 +3681,41 @@ def merge_selfcheck():
     return errs
 
 
+def unread_git_cases():
+    """A git read that did not answer is no answer: a head or base git does not hold raises before a label, a push or a model."""
+    errs, nowhere = [], "f" * 40
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = pathlib.Path(tmp)
+        git = lambda *a: sh(repo, "git", "-c", "user.name=t", "-c", "user.email=t@t", *a)
+        git("init", "-q"), git("commit", "-q", "--allow-empty", "-m", "seed"), git("update-ref", "refs/remotes/origin/main", "HEAD")
+        (repo / "docs/changes").mkdir(parents=True)
+        (repo / "docs/changes/main.md").write_text("---\nraise: comments +1\n---\nmain's\n")
+        git("add", "-A"), git("commit", "-q", "-m", "a change file main holds")
+        for why, call in (("is-ancestor of a head git does not hold", lambda: ancestor(repo, "origin/main", nowhere)),
+                          ("the stale-lane fork", lambda: stale_lane("main", nowhere, repo)),
+                          ("the prior-fix count", lambda: prior_fixes(repo, nowhere)), ("the last tier", lambda: last_tier(repo, nowhere)),
+                          ("a person's last touch", lambda: quiet_for({"head": {"sha": nowhere}}, [], 0.0)),
+                          ("a reprice against a base git does not hold", lambda: reprice(repo, "MERGE_HEAD"))):
+            try:
+                with mock.patch.object(sys.modules[__name__], "ROOT", repo):
+                    errs.append(f"{why} read as {call()!r}")
+            except RuntimeError:
+                pass
+        if (repo / "docs/changes/main.md").read_text() != "---\nraise: comments +1\n---\nmain's\n":
+            errs.append("a reprice against no base rewrote a change file main holds")
+        try:
+            unmeasured(repo)
+        except RuntimeError as err:
+            errs.append(f"a clone with no baselines to put back raised {err}")
+        with mock.patch.object(forge_pr, "ROOT", repo), contextlib.redirect_stdout(io.StringIO()):
+            try:
+                if (said := base_lane("o/r", "gone")) != forge_pr.UNREAD:
+                    errs.append(f"a base history git could not list read as {said!r}")
+            except Exception as err:
+                errs.append(f"a base history git could not list raised {err!r} inside the base-red handler")
+    return errs
+
+
 def ledger_bytes_cases():
     """Every fixer row the forge holds is the row `render` writes from the same fields, byte for byte."""
     errs = []
@@ -4288,7 +4337,7 @@ def checks():
     installed_passwd, box = PASSWD, pathlib.Path(tempfile.mkdtemp(prefix="yi-autofix-passwd-"))
     try:
         PASSWD = box / "passwd"
-        errs = ledger_bytes_cases() + unanswered_cases() + merge_selfcheck() + gate_selfcheck() + waits_selfcheck() + confined_selfcheck() + base_lane_selfcheck() + stops_selfcheck()
+        errs = ledger_bytes_cases() + unread_git_cases() + unanswered_cases() + merge_selfcheck() + gate_selfcheck() + waits_selfcheck() + confined_selfcheck() + base_lane_selfcheck() + stops_selfcheck()
         errs += [f"the shared-red rule's {name} condition disabled and every case still passes" for name in refuted_conditions()]
         errs += outage_cases() + outage_flow_selfcheck() + tier_selfcheck() + day_sign_selfcheck() + foreign_status_cases()
         module = sys.modules[__name__]
@@ -4457,7 +4506,9 @@ def checks():
             or hourly(now + 3 * 3600) not in wait or "this PR $3.50" not in wait):
         errs.append(f"the wait comment says nothing a person can act on, or parks the PR: {wait!r}")
     # One ISO parse for the module: a comment the forge returned without a created_at is no time, not a crash.
-    if quiet_for({"head": {"sha": "abc"}}, [{"user": {"login": "someone"}, "body": "x"}], now) != now:
+    with mock.patch.object(sys.modules[__name__], "sh", lambda *a, **k: subprocess.CompletedProcess(a, 0, "", "")):
+        untimed = quiet_for({"head": {"sha": "abc"}}, [{"user": {"login": "someone"}, "body": "x"}], now)
+    if untimed != now:
         errs.append("quiet_for does not read a comment the forge returned without a created_at")
     lost = render(1, {"retry": f"`autofix:failed` clears itself at {hourly(now + RETRY_AFTER)}, when the next pass tries again"},
                   "failed", "the lane stayed red", status)
@@ -4752,7 +4803,9 @@ def checks():
     saved = {name: getattr(mod, name) for mod, name in ((forge_pr, "git"), (forge_pr, "fgj_api"), (pr_review, "comments"),
                                                         (pr_review, "authors"), (bot_meter, "since"), (pr_review, "rounds_of"))}
     passed, module = {}, sys.modules[__name__]
+    # The head `abc` is no commit git holds: it stands behind its base, with no stale lane and no fix before it.
     stand = {"conflicts": lambda pr, push=False: ["a.rs"], "set_label": lambda *a: None, "quiet_for": lambda *a: 0,
+             "ancestor": lambda *a: False, "stale_lane": lambda *a: False, "prior_fixes": lambda *a: 0, "last_tier": lambda *a: -1,
              "fix": lambda pr, **kw: passed.update(kw) or {"kind": "conflict", "from": "a", "to": "b", "base": "main",
                                                             "model": TIERS[1][0], "tier": "medium", "round": "", "files": 1,
                                                             "summary": "s", "touched": [], "declined": []}}

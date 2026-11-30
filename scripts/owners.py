@@ -12,6 +12,7 @@ A new lane passes the files it will change with --paths; land-fix passes the PR 
 Exit 1 names each overlap and the way past.
 """
 import argparse
+import functools
 import json
 import pathlib
 import subprocess
@@ -20,7 +21,6 @@ import tempfile
 
 sys.path[:0] = [str(pathlib.Path(__file__).parent), str(pathlib.Path(__file__).parent / "guardrails")]
 import forge  # noqa: E402
-import gitrun  # noqa: E402
 import forge_pr  # noqa: E402
 from check_changes import pending  # noqa: E402
 
@@ -44,12 +44,8 @@ def overlaps(me, mine, others, shares, off=""):
     return out
 
 
-def git(*args):
-    out = gitrun.run(("git", "-C", str(forge_pr.ROOT)) + args, text=True, errors="replace", timeout=forge_pr.GIT_SECS)
-    if out.returncode:
-        # Incident: a failed fetch left each PR's diff empty, so every open PR read as owning no file.
-        raise SystemExit(f"owners: git {' '.join(args)[:100]} failed: {out.stderr.strip()[:200]}")
-    return out.stdout
+# Incident: a failed fetch left each PR's diff empty, so every open PR read as owning no file.
+git = functools.partial(forge_pr.git, check=True)
 
 
 def changed(base, head):
@@ -62,12 +58,12 @@ def taken(base="origin/main", pr=None, paths=None, off=""):
     if not isinstance(pulls, list):
         why = pulls.get("message") if isinstance(pulls, dict) else "a listing page answered 404"
         raise SystemExit(f"owners: the forge did not list the open pull requests: {why}")
-    branch = git("rev-parse", "--abbrev-ref", "HEAD").strip()
+    branch = git("rev-parse", "--abbrev-ref", "HEAD")
     mine_pr = next((p["number"] for p in pulls if p["number"] == pr or p["head"]["ref"] == branch), pr)
     others = [p for p in pulls if p["number"] != mine_pr]
     if others:
         git("fetch", "-q", "origin", *(f"+refs/pull/{p['number']}/head:refs/remotes/origin/pull/{p['number']}" for p in others))
-    fork = git("merge-base", base, "HEAD").strip()
+    fork = git("merge-base", base, "HEAD")
     mine = paths if paths is not None else changed(base, "HEAD")
     own = set() if paths is not None else forge_pr.ahead("HEAD", base, check=True)
     shares = {int(v.split()[0][1:]) for _, fields in pending(fork) for v in fields.get("shares", [])}
@@ -151,7 +147,7 @@ def selfcheck(off=""):
 def main():
     if "--selfcheck" in sys.argv:
         with forge.watched():
-            errs = selfcheck() + [f"selfcheck passes with the {off} check off, so it refutes nothing"
+            errs = selfcheck() + forge_pr.git_failure_cases("owners.git", git) + [f"selfcheck passes with the {off} check off, so it refutes nothing"
                                   for off in ("stack", "shares", "mechanical") if not selfcheck(off)]
         print("\n".join(errs) or "ok   owners selfcheck")
         return 1 if errs else 0

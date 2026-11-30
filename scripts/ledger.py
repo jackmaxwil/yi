@@ -40,6 +40,20 @@ def found(body, lines=3):
     return [(kind, got) for text in (body or "").splitlines()[:lines] for kind in KINDS if (got := fields(text, kind)) is not None]
 
 
+def findings_row(findings):
+    """The line a round's comment ends on; a `-->` in a claim is escaped so the line stays one HTML comment."""
+    return "<!-- yi-round-findings " + json.dumps(findings).replace("-->", "--\\u003e") + " -->"
+
+
+def findings_of(body):
+    """The findings a round's comment recorded, on whichever line it sits; [] when none parse."""
+    found = re.search(r"^<!-- yi-round-findings (.*) -->$", body or "", re.M)
+    try:
+        return json.loads(found.group(1).replace("--\\u003e", "-->")) if found else []
+    except json.JSONDecodeError:
+        return []
+
+
 def repoint(sha):
     """The queue's marker that it said a child's base merged, once per head."""
     return f"<!-- yi-repoint {sha} -->"
@@ -58,6 +72,19 @@ def cases(off=""):
             bad.append(f"#{row['pr']}'s {kind} row was not written back byte for byte")
         if [k for k, _ in found(f"{row['marker']}\n{row['row']}\n")] != [kind]:
             bad.append(f"#{row['pr']}'s comment read as {found(row['marker'] + chr(10) + row['row'])}")
+    # Invariant: the bots write a row on a comment's second line; a person's paste below the third is no row (the old parsers' cut).
+    row = "<!-- yi-autofix-meta cost=7 -->"
+    if [len(found("\n".join(["x"] * at + [row]))) for at in (2, 3)] != [1, 0]:
+        bad.append("a row on a comment's third line went unread, or one on its fourth was read")
+    data = json.loads(RECORDED.read_text())
+    for row in data["findings"]:
+        if findings_row(findings_of(f"x\n{row['row']}\n")) != row["row"]:
+            bad.append(f"#{row['pr']}'s findings row was not written back byte for byte")
+        if findings_of(row["row"]) != json.loads(row["row"][len("<!-- yi-round-findings "):-4]):
+            bad.append(f"#{row['pr']}'s findings row read otherwise than its JSON")
+    quoted = [{"claim": "a `-->` in a claim"}]
+    if "-->" in findings_row(quoted)[5:-4] or findings_of(findings_row(quoted)) != quoted:
+        bad.append(f"a claim holding `-->` wrote {findings_row(quoted)!r}")
     for text, why in (("prose that mentions <!-- yi-autofix-meta cost=7 --> later", "a row quoted mid-line"),
                       ("<!-- yi-autofix-meta cost=7 -->x", "a row with text after it"),
                       ("said <!-- yi-autofix-meta cost=7 -->", "a row after prose on its line"),

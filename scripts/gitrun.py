@@ -6,9 +6,13 @@ never read as output: `run` hands back the whole outcome, `out` raises `Failed` 
 that reads a failure as an answer says so where it calls. This module imports none of the bot scripts.
 """
 import collections
+import os
+import signal
 import subprocess
 import sys
 
+# The bots' and the gates' one limit on a git call; a person's hooked commit and push name their own.
+SECS = 300
 Ran = collections.namedtuple("Ran", "returncode stdout stderr")
 
 
@@ -18,13 +22,25 @@ class Failed(RuntimeError):
 
 def run(command, *, timeout, capture=True, **options):
     """`command` (it starts with git), bounded by `timeout` seconds: its exit, stdout and stderr, whatever the exit.
-    TimeoutExpired when it did not answer. `capture=False` leaves the output on the terminal, for a person's verb."""
+    TimeoutExpired when it did not answer. `capture=False` is a person's verb: output, stdin and prompts stay on the
+    terminal, and a timeout kills git alone, since its hooks share the person's process group."""
     if command[0] != "git":
         raise TypeError(f"not a git command: {command[0]}")
     if timeout is None:
         raise TypeError(f"a git call names its timeout: {' '.join(map(str, command[:4]))}")
-    done = subprocess.run(command, capture_output=capture, check=False, timeout=timeout, **options)
-    return Ran(done.returncode, done.stdout, done.stderr)
+    data, piped = options.pop("input", None), subprocess.PIPE if capture else None
+    if capture:
+        # Invariant: no terminal and no stdin, so a credential prompt fails at once; its own session, so a timeout kills its hooks too.
+        options = {**options, "env": {**(options.get("env") or os.environ), "GIT_TERMINAL_PROMPT": "0"}, "start_new_session": True}
+    stdin = subprocess.PIPE if data is not None else subprocess.DEVNULL if capture else None
+    with subprocess.Popen(command, stdin=stdin, stdout=piped, stderr=piped, **options) as child:
+        try:
+            stdout, stderr = child.communicate(data, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            os.killpg(child.pid, signal.SIGKILL) if capture else child.kill()
+            child.wait()
+            raise
+    return Ran(child.returncode, stdout, stderr)
 
 
 def out(command, *, timeout, **options):
@@ -36,7 +52,9 @@ def out(command, *, timeout, **options):
 
 
 def selfcheck():
+    import pathlib
     import tempfile
+    import time
 
     bad = []
     for call in (lambda: run(("git", "--version"), timeout=None), lambda: run(("ls",), timeout=5)):
@@ -58,11 +76,16 @@ def selfcheck():
         run(("git", "init", "-q", tmp), timeout=30)
         if out(("git", "-C", tmp, "rev-parse", "--is-inside-work-tree"), timeout=30) != "true\n":
             bad.append("a call that answered was not read")
-    try:
-        run(("git", "--version"), timeout=1e-9)
-        bad.append("a call past its timeout answered")
-    except subprocess.TimeoutExpired:
-        pass
+        pid = pathlib.Path(tmp) / "sleeper"
+        try:
+            run(("git", "-C", tmp, "-c", f"alias.slowhook=!sh -c 'sleep 30 & echo $! > {pid}; wait'", "slowhook"), timeout=1)
+            bad.append("a call past its timeout answered")
+        except subprocess.TimeoutExpired:
+            if not any(time.sleep(0.1) or subprocess.run(("ps", "-p", pid.read_text().strip()), capture_output=True).returncode for _ in range(30)):
+                bad.append("a timed-out call left the hook it started running")
+        said = run(("git", "-C", tmp, "-c", "alias.ask=!echo $GIT_TERMINAL_PROMPT; cat", "ask"), timeout=10, text=True).stdout
+        if said != "0\n":
+            bad.append(f"an unattended call could prompt or read a terminal: it said {said!r}")
     for err in bad:
         print(f"FAIL gitrun selfcheck: {err}")
     if bad:
