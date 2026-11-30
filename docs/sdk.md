@@ -50,7 +50,7 @@ wrote to stderr.
 print(yi.ask("What does this repository do?"))
 ```
 
-`Answer` is a frozen record: `text`, `value` (None until typed answers are built), `final`, `usage`, `cost`,
+`Answer` is a frozen record: `text`, `final`, `usage`, `cost`,
 `session`, `denied`, `asked`. `str(answer)` is the text. `bool(answer)` is true only when `final`
 is `stop`. `final` follows the run's own end: `stop`, `error` (the run failed), `length`, `guard` (Yi's loop guard stopped it), `drained`, `cancelled` (ended by
 `cancel()`); then the SDK's own `denied` (an ask was refused), `asked` (the model asked a question
@@ -195,7 +195,7 @@ A word or verb whose door the wire lacks raises `yi.NotYet` naming the door; not
 | Not yet | Raised for | Which stage |
 |---|---|---|
 | Children, mail, plans, trees, watchers, memory on a session | `role=`, `partition=` | C (the host verbs opened to a client) |
-| A typed answer: `schema=` taking a dataclass, a TypedDict, `list[...]` of one or a JSON schema dict, with `Answer.value` an instance | `schema=` | apex/yi#2460: `yi acp` puts `--schema` in the session's system text but neither checks the reply nor hands back the checked value at turn end, and the SDK does not re-implement Yi's checker; `schema_of` (class to JSON schema) and the builder from checked JSON are kept for it |
+| A typed answer: `schema=` taking a dataclass, a TypedDict, `list[...]` of one or a JSON schema dict, with a typed value on the `Answer` | `schema=` | apex/yi#2460: `yi acp` puts `--schema` in the session's system text but neither checks the reply nor hands back the checked value at turn end, and the SDK does not re-implement Yi's checker |
 | Your Python functions as tools | `tools=` | D (`_meta.yi.tools` and `_yi/tool_call`) |
 | Attaching to `yi serve`, live session totals, `yi.stats` | | E |
 | `Answer.leftovers` (children and services still running) | | no turn-end record lists them (R3) |

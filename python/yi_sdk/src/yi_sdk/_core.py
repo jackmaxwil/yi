@@ -118,7 +118,6 @@ class ChildUpdate:
 @dataclasses.dataclass(frozen=True)
 class Answer:
     text: str
-    value: object
     final: str
     usage: object
     cost: float | None
@@ -307,7 +306,7 @@ class TurnState:
         return dataclasses.replace(call, tool=tool, args=args), None
 
     def end(self, final=None):
-        stop, value = self.stop or "end_turn", None
+        stop = self.stop or "end_turn"
         if final is None:
             if self.run_end in RUN_ENDS:
                 final = RUN_ENDS[self.run_end]
@@ -327,7 +326,7 @@ class TurnState:
         cost = None if self.unknown else float(self.cost + self.child_cost)
         usage = _wire.Usage(input=i, output=o, cache_read=r, cache_write=w, total_tokens=t + self.child_tokens,
                             cost=_wire.Cost(total=cost), unknown=self.unknown or None)
-        self.answer = Answer(self.text, value, final, usage, cost, self.session, tuple(self.denied), tuple(self.asked))
+        self.answer = Answer(self.text, final, usage, cost, self.session, tuple(self.denied), tuple(self.asked))
         return self.answer
 
 

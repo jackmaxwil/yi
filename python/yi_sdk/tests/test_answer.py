@@ -1,28 +1,16 @@
-"""The Answer's truthiness and require(), schema-from-class, and the generated wire classes."""
-import dataclasses, json, os, pathlib, sys, typing, unittest
+"""The Answer's truthiness and require(), callbacks, the binary path, both twins' surface, and the
+generated wire classes."""
+import json, os, pathlib, sys, unittest
 
 import yi_sdk
-from yi_sdk import _schema
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 import gen_wire  # noqa: E402
 
 
-@dataclasses.dataclass
-class Risk:
-    file: str
-    line: int
-    why: str = ""
-
-
-class Finding(typing.TypedDict):
-    path: str
-    claim: typing.NotRequired[str]
-
-
 def answer(final, text="done"):
-    return yi_sdk.Answer(text, None, final, None, 0.0, "s")
+    return yi_sdk.Answer(text, final, None, 0.0, "s")
 
 
 class AnswerShape(unittest.TestCase):
@@ -43,38 +31,6 @@ class AnswerShape(unittest.TestCase):
     def test_str_is_the_text(self):
         self.assertEqual(str(answer("stop", "héllo")), "héllo")
 
-
-class SchemaFromClass(unittest.TestCase):
-    def test_a_list_of_dataclasses(self):
-        self.assertEqual(_schema.schema_of(list[Risk]), {"type": "array", "items": {
-            "type": "object", "properties": {"file": {"type": "string"}, "line": {"type": "integer"},
-                                             "why": {"type": "string"}}, "required": ["file", "line"]}})
-
-    def test_a_typed_dict_keeps_its_required_keys(self):
-        self.assertEqual(_schema.schema_of(Finding)["required"], ["path"])
-
-    def test_a_schema_dict_passes_through(self):
-        self.assertEqual(_schema.schema_of({"type": "integer"}), {"type": "integer"})
-
-    def test_the_schema_is_one_yis_validator_accepts(self):
-        allowed = {"type", "properties", "required", "items", "enum", "anyOf"}
-
-        def keys(schema):
-            yield from schema
-            for sub in [*schema.get("properties", {}).values(), *schema.get("anyOf", ())]:
-                yield from keys(sub)
-            if "items" in schema:
-                yield from keys(schema["items"])
-        self.assertLessEqual(set(keys(_schema.schema_of(list[Risk | None] | None))), allowed)
-
-    def test_checked_json_becomes_an_instance_and_an_optional_field_is_nullable(self):
-        @dataclasses.dataclass
-        class Maybe:
-            x: int | None = None
-        self.assertEqual(_schema.schema_of(Maybe)["properties"]["x"], {"anyOf": [{"type": "integer"}, {"type": "null"}]})
-        self.assertEqual(_schema.build(list[Risk], [{"file": "a.rs", "line": 3}]), [Risk("a.rs", 3)])
-        self.assertEqual((_schema.build(Maybe, {"x": None}), _schema.build(Maybe, {"x": 4})), (Maybe(None), Maybe(4)))
-        self.assertEqual(_schema.build(Finding, {"path": "a.rs", "claim": "x", "extra": 1}), {"path": "a.rs", "claim": "x"})
 
 class Callbacks(unittest.TestCase):
     def test_only_an_allow_allows_and_always_is_the_rule(self):
