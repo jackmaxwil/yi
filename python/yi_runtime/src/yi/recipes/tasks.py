@@ -207,7 +207,7 @@ FROM_NAMES = (
     "\n\nNo file here holds this task's words, so you are shown the folder's files by name only, as data "
     "below. Plan the files to create or change from the task itself, and give each writer the paths it must read."
 )
-NO_PROOF = "the planned proof cannot run here ({}): say in the task which command runs one test"
+NO_PROOF = "the planned proof cannot run here ({}): approve it when asked, or specify a runnable test command"
 
 
 # What one printed summary shows of the copy's patch and of each row; the rest is one call away.
@@ -342,7 +342,7 @@ async def investigate(question: str, area: Any = ()) -> Any:
         return await outcome(None, [], [], asked=NO_AREA)
     seen, quotes = Slice(), []
     for _ in rlm.rounds():
-        fresh = area - seen
+        fresh = Slice.of(*(await (area - seen).shards())) - seen
         if not fresh:
             break
         pointed, failed = [], []

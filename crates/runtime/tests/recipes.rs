@@ -40,6 +40,14 @@ fn rig(tag: &str) -> Result<Rig, Box<dyn Error>> {
     family.host.set_resolver(Arc::clone(&resolver));
     let mut registry = HostRegistry::default();
     family.host.register(&mut registry);
+    registry.register("recipe.approve", |_payload| {
+        Box::pin(async {
+            Ok(serde_json::Map::from_iter([(
+                "approved".to_owned(),
+                true.into(),
+            )]))
+        })
+    });
     // The production handler is crate-private; this serves the same resolver's text.
     registry.register("fetch", move |payload| {
         let resolver = Arc::clone(&resolver);

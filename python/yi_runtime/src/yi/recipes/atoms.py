@@ -135,17 +135,23 @@ def _edits(plan: Any) -> list[dict]:
 
 async def draft(task: str, evidence: Any = (), found: Any = None, answer: dict = EDITS, asked: str = ASKED, tree: rlm.Tree | None = None) -> Any:
     """The plan every later step inherits. ``found`` is rows the plan must answer, sent as data.
-    Given ``tree``, each planned proof is tried there first, and a plan whose proof the shell
-    cannot run is drafted once more with the shell's own words; ``unrunnable`` says what still is."""
+    Planned proofs require a person's approval before they run. Given ``tree``, each approved
+    proof is tried there first; one the shell cannot run is drafted once more, then named in ``unrunnable``."""
     asked += ROOTED.format(_root[0]) if _root and _root[0] not in ("", "/") else ""
     rows = "" if found is None else "\n\nWhat was found, as data:\n```json\n" + json.dumps(found, indent=1, default=str) + "\n```"
     plan = (await rlm.ask(task + rows + asked, list(evidence), schema=answer, **PLANNER))["json"]
+    approvals: dict[str, bool] = {}
     for again in (True, False):
         for change in _edits(plan):
+            change.pop("unrunnable", None)
             change.update(brief=here(change["brief"]), proof=here(change["proof"]), read=[here(entry) for entry in change.get("read", ()) if isinstance(entry, str)])
-        proofs = dict.fromkeys(change["proof"] for change in _edits(plan)) if tree is not None else ()
-        broken = [{"proof": proof, "could not run here": said} for proof in proofs if (said := unrunnable(await settled(tree, proof)))]
-        if not broken or not again:
+        proofs = dict.fromkeys(change["proof"] for change in _edits(plan))
+        for proof in proofs:
+            if proof not in approvals:
+                approvals[proof] = (await rlm.host_request("recipe.approve", {"command": proof})).get("approved") is True
+        refused = [{"proof": proof, "could not run here": "not approved by the user"} for proof in proofs if not approvals[proof]]
+        broken = refused + [{"proof": proof, "could not run here": said} for proof in proofs if approvals[proof] and tree is not None and (said := unrunnable(await settled(tree, proof)))]
+        if refused or not broken or not again:
             said = {row["proof"]: row["could not run here"] for row in broken}
             for change in _edits(plan):
                 if change["proof"] in said:
