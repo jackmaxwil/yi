@@ -263,17 +263,15 @@ impl AcpState {
         parent.watch_workdir();
         parent.watch_claims();
         parent.watch_plan();
-        let running = Arc::clone(&parent.running);
-        let forwarder = tokio::spawn(forward_parent(events, parent));
         self.sessions.insert(
             session_id.clone(),
             SessionHandle {
                 session,
                 host,
-                forwarder,
+                running: Arc::clone(&parent.running),
+                forwarder: tokio::spawn(forward_parent(events, parent)),
                 prompts,
                 last_active,
-                running,
             },
         );
         self.evict_idle(&session_id);
@@ -343,8 +341,9 @@ impl AcpState {
             .store_of(session_id)
             .and_then(|store| session_name(&store));
         let handle = self.sessions.get(session_id);
-        meta.yi.rewriter = (handle.and_then(|h| h.session.rewriter())).map(|r| r.start());
-        meta.yi.running = handle.is_some_and(|h| h.running.load(Ordering::SeqCst));
+        meta.yi.rewriter =
+            (handle.and_then(|handle| handle.session.rewriter())).map(|rewriter| rewriter.start());
+        meta.yi.running = handle.is_some_and(|handle| handle.running.load(Ordering::SeqCst));
         meta
     }
 
