@@ -69,5 +69,9 @@
 {"id": "theme.toolColor", "label": "Tool card colour", "tab": "Interface", "help": "colour every tool call's command and result; off draws them in one grey tone", "kind": {"type": "toggle"}, "applies": "consoleRestart", "default": false},
 {"id": "keys", "label": "Solo keymap", "tab": "Interface", "help": "the solo TUI's key bindings; edit in config.json", "kind": {"type": "json"}, "applies": "soloTui"},
 {"id": "open", "label": "Open in apps", "tab": "Interface", "help": "a name and a command per app, `{path}` standing for the message saved as markdown; edit in config.json", "kind": {"type": "json"}, "applies": "consoleRestart"},
-{"id": "providers", "label": "Custom providers", "tab": "Models", "help": "endpoints you declare, each speaking one API, addressed provider/id, read once per process; edit in config.json", "kind": {"type": "json"}, "applies": "daemonRestart"}
+{"id": "providers", "label": "Custom providers", "tab": "Models", "help": "endpoints you declare, each speaking one API, addressed provider/id, read once per process; edit in config.json", "kind": {"type": "json"}, "applies": "daemonRestart"},
+{"id": "local.autoStart", "label": "Start engines on demand", "tab": "Local", "help": "start a local engine when a session picks one of its models and nothing answers; unset is on", "kind": {"type": "toggle"}, "applies": "live", "default": true},
+{"id": "local.splash", "label": "Splash engine", "tab": "Local", "help": "model, port and extra flags `yi local start splash` serves; set from /local or yi local", "kind": {"type": "json"}, "applies": "live"},
+{"id": "local.llamaCpp", "label": "llama.cpp engine", "tab": "Local", "help": "model, port and extra flags `yi local start llama-cpp` serves; set from /local or yi local", "kind": {"type": "json"}, "applies": "live"},
+{"id": "local.mlx", "label": "MLX engine", "tab": "Local", "help": "model, port and extra flags `yi local start mlx` serves; set from /local or yi local", "kind": {"type": "json"}, "applies": "live"}
 ]

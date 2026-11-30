@@ -23,7 +23,7 @@ pub fn state(plugin: &Plugin, home: &Path) -> State {
     }
     match plugin.found(home) {
         Some(path) => State::OnPath(path),
-        None if plugin.asset().is_none() => State::Unsupported,
+        None if !plugin.supported() => State::Unsupported,
         None => State::Missing,
     }
 }
@@ -35,6 +35,9 @@ pub fn add(
     home: &Path,
     fetch: impl Fn(&str) -> Result<Vec<u8>, String>,
 ) -> Result<PathBuf, String> {
+    if plugin.name == yi_tools::plugin::MLX {
+        return crate::local::install_mlx(home);
+    }
     if plugin.name != yi_tools::plugin::BROWSER {
         return add_pin(plugin, home, &fetch);
     }
@@ -91,7 +94,7 @@ fn install_pin(
     }
     let asset = plugin.asset().ok_or_else(|| unsupported(plugin))?;
     let label = format!("{} {}", plugin.name, plugin.version);
-    if plugin.shape == Shape::Tree {
+    if matches!(plugin.shape, Shape::Tree | Shape::Engine) {
         let tree = yi_kernel::pinned::Unzipped {
             label: &label,
             url: asset.url,

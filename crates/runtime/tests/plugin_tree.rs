@@ -143,6 +143,88 @@ fn eight_threads_adding_one_new_tree_end_with_one_valid_install() -> TestResult 
     Ok(())
 }
 
+/// bsdtar 3.5.3's `--format pax -czf` of a program, a library with its versioned link, and a
+/// resource whose path passes ustar's 100 bytes: the shape of the Splash and llama.cpp releases.
+const TAR_GZ: &[u8] = include_bytes!("fixtures/plugin/tool-2.0.tar.gz");
+
+fn tar_tree(archive: &[u8]) -> Result<Plugin, &'static str> {
+    let tool = tree(archive, &program_sha());
+    let first = tool.assets.first().ok_or("no asset")?;
+    let asset = Asset {
+        url: "https://example.invalid/tool-2.0.tar.gz",
+        ..*first
+    };
+    Ok(Plugin {
+        assets: Box::leak(Box::new([asset])),
+        ..tool
+    })
+}
+
+#[test]
+fn a_tar_gz_tree_keeps_its_long_paths_and_links_and_a_link_out_publishes_nothing() -> TestResult {
+    let scratch = Scratch::new("plugin-tar-tree")?;
+    let home = scratch.home()?;
+    let tool = tar_tree(TAR_GZ)?;
+    let path = add(&tool, &home, |_| Ok(TAR_GZ.to_vec()))?;
+    assert_eq!(std::fs::read(&path)?, PROGRAM);
+    let lib = tool.dir(&home).join("tool-2.0/lib");
+    assert_eq!(
+        std::fs::read_link(lib.join("libtool.dylib"))?,
+        PathBuf::from("libtool.1.dylib")
+    );
+    assert_eq!(std::fs::read(lib.join("libtool.dylib"))?, b"lib\n");
+    let deep = lib
+        .join("d".repeat(60))
+        .join("e".repeat(50))
+        .join("resource.pak");
+    assert_eq!(
+        std::fs::read(deep)?,
+        b"deep\n",
+        "the pax path was not followed"
+    );
+    let scratch = Scratch::new("plugin-tar-link-out")?;
+    let home = scratch.home()?;
+    let escaping = gzip_stored(&ustar(&[
+        ("tool-2.0/tool", b'0', "", PROGRAM),
+        ("tool-2.0/lib/libc.dylib", b'2', "../../../etc/passwd", b""),
+    ]))?;
+    let error = add(&tar_tree(&escaping)?, &home, |_| Ok(escaping.clone()))
+        .err()
+        .ok_or("a link out of the tree installed")?;
+    assert!(error.contains("outside its directory"), "{error}");
+    assert!(!home.join(".yi/plugins/tool/2.0").exists());
+    Ok(())
+}
+
+fn ustar(members: &[(&str, u8, &str, &[u8])]) -> Vec<u8> {
+    let mut tar = Vec::new();
+    for (name, kind, link, body) in members {
+        let mut header = vec![0u8; 512];
+        header[..name.len()].copy_from_slice(name.as_bytes());
+        header[100..108].copy_from_slice(b"0000755\0");
+        header[124..136].copy_from_slice(format!("{:011o}\0", body.len()).as_bytes());
+        header[156] = *kind;
+        header[157..157 + link.len()].copy_from_slice(link.as_bytes());
+        header[257..262].copy_from_slice(b"ustar");
+        tar.extend(header);
+        tar.extend_from_slice(body);
+        tar.resize(tar.len().div_ceil(512) * 512, 0);
+    }
+    tar.extend([0; 1024]);
+    tar
+}
+
+/// One stored deflate block: the unpacker reads it as any gzip, and the digest is what yi checks.
+fn gzip_stored(tar: &[u8]) -> Result<Vec<u8>, std::num::TryFromIntError> {
+    let mut out = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3, 1];
+    let len = u16::try_from(tar.len())?;
+    out.extend(len.to_le_bytes());
+    out.extend((!len).to_le_bytes());
+    out.extend(tar);
+    out.extend([0; 8]);
+    Ok(out)
+}
+
 /// The same entry under another name of the same length, in its local and central headers.
 fn rename_entry(zip: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
     let mut out = zip.to_vec();

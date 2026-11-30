@@ -75,6 +75,40 @@ pub struct UserConfig {
     /// `providers`: endpoints the user declares, each speaking one API, addressed `<id>/<model>`.
     pub providers: Option<Providers>,
     pub rewrite: Option<RewriteConfig>,
+    /// `local`: the inference engines `yi local` serves, each its own plugin and provider.
+    pub local: Option<LocalConfig>,
+}
+
+/// `local.autoStart` (on unless false) starts an engine when a session picks one of its models
+/// and nothing answers; each engine keeps the model it last served and its own flags.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LocalConfig {
+    pub auto_start: Option<bool>,
+    pub splash: Option<LocalEngine>,
+    pub llama_cpp: Option<LocalEngine>,
+    pub mlx: Option<LocalEngine>,
+}
+
+/// One engine: `model` is `owner/repo[:variant]` or a local path, `port` its loopback port, and
+/// `args` flags passed to the engine after Yi's own.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LocalEngine {
+    pub model: Option<String>,
+    pub port: Option<u16>,
+    pub args: Option<Vec<String>>,
+}
+
+impl LocalConfig {
+    pub fn engine(&self, name: &str) -> Option<&LocalEngine> {
+        match name {
+            "splash" => self.splash.as_ref(),
+            "llama-cpp" => self.llama_cpp.as_ref(),
+            "mlx" => self.mlx.as_ref(),
+            _ => None,
+        }
+    }
 }
 
 /// `rewrite`: the skill whose body guides the rewriter (unset, its own rules alone), the length
@@ -226,6 +260,11 @@ pub struct DiscoveredCustomModel {
     pub id: String,
     pub name: Option<String>,
     pub context_window: Option<u64>,
+    /// Splash and vLLM name the served window `context_length` and `max_model_len`.
+    #[serde(default, deserialize_with = "lenient_u64")]
+    pub context_length: Option<u64>,
+    #[serde(default, deserialize_with = "lenient_u64")]
+    pub max_model_len: Option<u64>,
     pub max_tokens: Option<u64>,
     #[serde(default, deserialize_with = "lenient_reasoning")]
     pub reasoning: Option<bool>,
@@ -339,7 +378,12 @@ impl CustomProvider {
                     context: None,
                     output: None,
                 });
-                let context_window = advertised([model.context_window, limit.context]);
+                let context_window = advertised([
+                    model.context_window,
+                    limit.context,
+                    model.context_length,
+                    model.max_model_len,
+                ]);
                 let max_tokens =
                     advertised([model.max_tokens, model.max_output_tokens, limit.output])
                         .or(context_window);

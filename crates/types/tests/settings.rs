@@ -1,9 +1,9 @@
 use serde_json::{Value, json};
 use yi_types::config::{
     BashConfig, BrowserConfig, CatalogConfig, ClassifierConfig, CompactionConfig, ConsoleConfig,
-    EditConfig, KernelConfig, MailConfig, McpConfig, MemoryConfig, ModelRoles, NodeConfig,
-    PermissionsConfig, PlanConfig, PlansConfig, RewriteConfig, RlmConfig, SandboxConfig,
-    SkillsConfig, SpendConfig, TelemetryConfig, ThemeConfig, TuiConfig, UserConfig,
+    EditConfig, KernelConfig, LocalConfig, MailConfig, McpConfig, MemoryConfig, ModelRoles,
+    NodeConfig, PermissionsConfig, PlanConfig, PlansConfig, RewriteConfig, RlmConfig,
+    SandboxConfig, SkillsConfig, SpendConfig, TelemetryConfig, ThemeConfig, TuiConfig, UserConfig,
     WebSearchConfig,
 };
 use yi_types::lane::LanesConfig;
@@ -64,6 +64,7 @@ fn leaves() -> Vec<String> {
         providers,
         web_search,
         rewrite,
+        local,
     });
     let nested = [
         (
@@ -195,6 +196,15 @@ fn leaves() -> Vec<String> {
             }),
         ),
         ("routing", vec!["order", "only"]),
+        (
+            "local",
+            fields!(LocalConfig {
+                auto_start,
+                splash,
+                llama_cpp,
+                mlx
+            }),
+        ),
     ];
     top.into_iter()
         .flat_map(

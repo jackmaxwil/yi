@@ -38,6 +38,8 @@ pub struct Settings {
     pub status: Option<String>,
     /// `~/.yi/themes`, listed beside the shipped themes each time a theme row opens.
     pub themes: Option<std::path::PathBuf>,
+    /// Each engine's state as `_yi/local` last answered, keyed by engine name.
+    pub engines: Vec<Value>,
 }
 
 impl Settings {
@@ -50,6 +52,7 @@ impl Settings {
             edit: None,
             status: None,
             themes: None,
+            engines: Vec::new(),
         }
     }
 
@@ -77,11 +80,76 @@ pub struct ThemePreview {
 /// What a key asks the app to send; the pane itself only moves its cursor and edit.
 pub enum Intent {
     None,
-    SaveDefault { id: String, value: Value },
-    SetSession { config_id: String, value: String },
-    PreviewTheme { id: String, name: String },
+    SaveDefault {
+        id: String,
+        value: Value,
+    },
+    SetSession {
+        config_id: String,
+        value: String,
+    },
+    PreviewTheme {
+        id: String,
+        name: String,
+    },
     RestoreTheme,
     Note(String),
+    /// An engine verb for `_yi/local`: `status`, `install splash`, `start mlx <model>`, …
+    Local(String),
+}
+
+pub const LOCAL_TAB: &str = "Local";
+
+/// The engine a Local row drives: its config key names it.
+pub fn engine_of(id: &str) -> Option<&'static str> {
+    match id {
+        "local.splash" => Some("splash"),
+        "local.llamaCpp" => Some("llama-cpp"),
+        "local.mlx" => Some("mlx"),
+        _ => None,
+    }
+}
+
+fn engine_row(settings: &Settings) -> Option<&'static str> {
+    let row = settings.tab_rows().get(settings.cursor).copied()?;
+    engine_of(&row.id)
+}
+
+fn engine_state<'a>(settings: &'a Settings, engine: &str) -> Option<&'a Value> {
+    (settings.engines.iter())
+        .find(|state| state.get("engine").and_then(Value::as_str) == Some(engine))
+}
+
+/// What an engine row shows: its state and the model it serves or will serve.
+fn engine_shown(settings: &Settings, engine: &str) -> String {
+    let Some(state) = engine_state(settings, engine) else {
+        return "checking…".to_owned();
+    };
+    let field = |key: &str| state.get(key).and_then(Value::as_str).unwrap_or_default();
+    match field("model") {
+        "" => field("state").to_owned(),
+        model => format!("{} · {model}", field("state")),
+    }
+}
+
+/// An engine row's one-key actions; `None` when the key means nothing there.
+fn engine_key(settings: &Settings, code: KeyCode) -> Option<Intent> {
+    let engine = engine_row(settings)?;
+    let state = engine_state(settings, engine);
+    let field = |key: &str| {
+        state
+            .and_then(|s| s.get(key))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+    };
+    let running = matches!(field("state"), "serving" | "starting");
+    Some(match code {
+        KeyCode::Char('i') => Intent::Local(format!("install {engine}")),
+        KeyCode::Char('s') if running => Intent::Local(format!("stop {engine}")),
+        KeyCode::Char('s') => Intent::Local(format!("start {engine}")),
+        KeyCode::Char('x') => Intent::Local(format!("remove {engine}")),
+        _ => return None,
+    })
 }
 
 /// The config default a session option mirrors, for "make this the default".
@@ -242,6 +310,11 @@ pub fn key(settings: &mut Settings, key: KeyEvent, options: &[acp::SessionConfig
         }
         None => {}
     }
+    if tab_name(settings.tab) == LOCAL_TAB
+        && let Some(intent) = engine_key(settings, key.code)
+    {
+        return intent;
+    }
     match key.code {
         KeyCode::Left | KeyCode::Right => {
             let tabs = KEYS.saturating_add(1);
@@ -331,6 +404,13 @@ fn begin(settings: &mut Settings, options: &[acp::SessionConfigOption], how: How
         });
         return Intent::None;
     }
+    if let Some(engine) = engine_row(settings) {
+        let model = engine_state(settings, engine)
+            .and_then(|s| s.get("model"))
+            .and_then(Value::as_str);
+        settings.edit = Some(Edit::Type(model.unwrap_or_default().to_owned()));
+        return Intent::None;
+    }
     let Some(row) = settings
         .tab_rows()
         .get(settings.cursor)
@@ -411,6 +491,12 @@ fn commit(settings: &Settings, options: &[acp::SessionConfigOption], value: Valu
 }
 
 fn commit_typed(settings: &Settings, options: &[acp::SessionConfigOption], text: &str) -> Intent {
+    if let Some(engine) = engine_row(settings) {
+        return match text.split_whitespace().collect::<Vec<_>>().as_slice() {
+            [model] => Intent::Local(format!("model {engine} {model}")),
+            _ => Intent::Note("a model is one word: owner/repo[:variant] or a path".to_owned()),
+        };
+    }
     let Some(row) = settings
         .tab_rows()
         .get(settings.cursor)
@@ -667,8 +753,20 @@ fn shown_rows<'a>(
         _ => settings
             .tab_rows()
             .into_iter()
-            .map(|row| {
-                (
+            .map(|row| match engine_of(&row.id) {
+                Some(engine) => (
+                    row.label.clone(),
+                    engine_shown(settings, engine),
+                    "now".to_owned(),
+                    format!(
+                        "{engine} serves as provider `{engine}`; its model, port and flags are {} in \
+                         config.json, and the first start downloads the model",
+                        row.id
+                    ),
+                    false,
+                    Control::Note,
+                ),
+                None => (
                     row.label.clone(),
                     shown(row),
                     applies(row.applies).to_owned(),
@@ -680,7 +778,7 @@ fn shown_rows<'a>(
                     ),
                     row.value.is_null() || row.value == row.default,
                     control(row),
-                )
+                ),
             })
             .collect(),
     }
@@ -817,6 +915,9 @@ pub fn view(
         (Some(Edit::Pick { .. }), _) => " ↑↓ choose · enter save · esc cancel",
         (None, SESSION) => " ↑↓ move · ←→ tab · space next · enter pick · d make default",
         (None, KEYS) => " ↑↓ move · ←→ tab",
+        (None, _) if engine_row(settings).is_some() => {
+            " enter model · i install · s start/stop · x remove"
+        }
         (None, _) => match control {
             Control::Step => " ↑↓ move · ←→ tab · space toggle · u unset",
             Control::Pick(_) | Control::Theme => {
@@ -1022,6 +1123,81 @@ mod tests {
         not_edited("skills.global", serde_json::json!(2))?;
         not_edited("lanes.land", Value::Null)?;
         not_edited("keys", Value::Null)
+    }
+}
+
+#[cfg(test)]
+mod local_rows {
+    use super::*;
+    use ratatui::crossterm::event::KeyModifiers;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn on_engine(id: &str, state: &str) -> Result<Settings, Box<dyn std::error::Error>> {
+        let tab = TABS
+            .iter()
+            .position(|tab| *tab == LOCAL_TAB)
+            .ok_or("no Local tab")?
+            + 1;
+        let mut settings = Settings::new(None, tab);
+        settings.rows = Some(yi_types::settings::rows());
+        settings.cursor = (settings.tab_rows().iter())
+            .position(|row| row.id == id)
+            .ok_or("no engine row")?;
+        settings.engines =
+            vec![serde_json::json!({"engine": "splash", "state": state, "model": "a/b"})];
+        Ok(settings)
+    }
+
+    fn verb(settings: &mut Settings, ch: char) -> Option<String> {
+        match key(
+            settings,
+            KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE),
+            &[],
+        ) {
+            Intent::Local(args) => Some(args),
+            _ => None,
+        }
+    }
+
+    /// A person on the Local tab installs, starts, stops and removes an engine by one key; a
+    /// stopped engine's `s` starts it and a serving one's stops it, so one key toggles.
+    #[test]
+    fn an_engine_row_installs_toggles_and_removes_its_engine_by_one_key() -> TestResult {
+        let mut settings = on_engine("local.splash", "stopped")?;
+        assert_eq!(verb(&mut settings, 'i').as_deref(), Some("install splash"));
+        assert_eq!(verb(&mut settings, 's').as_deref(), Some("start splash"));
+        assert_eq!(verb(&mut settings, 'x').as_deref(), Some("remove splash"));
+        let mut serving = on_engine("local.splash", "serving")?;
+        assert_eq!(verb(&mut serving, 's').as_deref(), Some("stop splash"));
+        let shown = shown_rows(&serving, &[], false);
+        let row = shown.get(serving.cursor).ok_or("no shown row")?;
+        assert_eq!(row.1, "serving · a/b");
+        let enter = key(
+            &mut settings,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &[],
+        );
+        assert!(
+            matches!(enter, Intent::None)
+                && matches!(settings.edit, Some(Edit::Type(ref t)) if t == "a/b")
+        );
+        settings.edit = Some(Edit::Type("nokeepai/Inkling:Q4".to_owned()));
+        let saved = key(
+            &mut settings,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &[],
+        );
+        assert!(
+            matches!(saved, Intent::Local(ref a) if a == "model splash nokeepai/Inkling:Q4"),
+            "the model went to config.json raw"
+        );
+        let mut toggle = on_engine("local.autoStart", "stopped")?;
+        assert!(
+            verb(&mut toggle, 's').is_none(),
+            "a non-engine row took an engine key"
+        );
+        Ok(())
     }
 }
 
