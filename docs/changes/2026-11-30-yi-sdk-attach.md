@@ -1,5 +1,13 @@
 ---
 issue: Closes #2461
+cut: none docs/sdk.md
+cut: none docs/sdk.md
+cut: none docs/sdk.md
+cut: none docs/sdk.md
+cut: none docs/sdk.md
+cut: none docs/sdk.md
+cut: none docs/sdk.md
+cut: none docs/sdk.md
 cut: none python/yi_sdk/src/yi_sdk/__init__.py
 cut: none python/yi_sdk/src/yi_sdk/_core.py
 cut: none python/yi_sdk/src/yi_sdk/aio.py
