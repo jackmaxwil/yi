@@ -307,6 +307,37 @@ fn waits_are_capped_and_a_delete_releases_them() -> TestResult {
     client.finish()
 }
 
+/// Dies with a `session/close` that leaves an open wait to run out its timeout.
+#[test]
+fn a_close_answers_an_open_wait_at_once() -> TestResult {
+    let dir = scratch_repo("yi-host-close")?;
+    let (go, wait) = blocking_tool(&dir);
+    let turns = [
+        json!({"tool": "bash", "args": {"command": wait}}),
+        json!({"text": "b is done"}),
+    ];
+    let script = faux_script(&dir, &turns)?;
+    let mut client = spawn(
+        &dir,
+        &["--model", "faux/faux-1", "--yolo", "--faux", &script],
+    )?;
+    let session = new_faux_session(&mut client, &dir)?;
+    let worker = json!({"prompt": "wait for go", "kwargs": {"name": "b", "role": "worker", "tools": ["bash"]}});
+    result_of(&host(&mut client, "run", &session, "rlm.run", worker)?)?;
+    let long = json!({"timeout_ms": 60_000, "cursor": still(&mut client, &session, "still")?});
+    let started = Instant::now();
+    client.send(&wait_frame("w-close", &session, &long))?;
+    client.request("close", "session/close", json!({"sessionId": session}))?;
+    let closed = first(&mut client, |frame| frame["id"] == "w-close")?;
+    assert_eq!(closed["error"]["code"], -32800, "{closed}");
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "the close left the wait open"
+    );
+    std::fs::write(&go, "")?;
+    client.finish()
+}
+
 /// Dies with a refused verb or a malformed payload reopening the stored session it names.
 #[test]
 fn a_refused_host_request_loads_no_session() -> TestResult {

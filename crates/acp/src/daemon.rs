@@ -763,15 +763,10 @@ impl Supervisor {
         }
         self.sessions
             .retain(|_, entry| !entry.provisional || !entry.attached.is_empty());
-        let mut gone: Vec<u64> = (self.requests.iter())
-            .filter(|(_, request)| request.client == client)
-            .map(|(id, _)| *id)
+        let mut gone: Vec<(u64, ClientRequest)> = (self.requests)
+            .extract_if(|_, request| request.client == client)
             .collect();
-        gone.sort_unstable();
-        let gone = gone
-            .into_iter()
-            .filter_map(|id| Some((id, self.requests.remove(&id)?)));
-        let gone: Vec<(u64, ClientRequest)> = gone.collect();
+        gone.sort_unstable_by_key(|(id, _)| *id);
         self.release_host(gone).await;
     }
 }
