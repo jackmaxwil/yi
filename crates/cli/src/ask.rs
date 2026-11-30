@@ -149,8 +149,7 @@ pub(super) fn run(args: &Args) -> i32 {
         release_lane(lane.as_deref());
         yi_runtime::spend::drain_settled(deadline);
     };
-    let last = last.map(|line| after_shutdown(line, ledger, shutdown));
-    if let Some(line) = last.filter(|_| json) {
+    if let Some(line) = after_shutdown(last, ledger, shutdown).filter(|_| json) {
         print_line(AskLine::Final(line));
     }
     code
@@ -159,17 +158,18 @@ pub(super) fn run(args: &Args) -> i32 {
 /// Invariant: the run's usage is summed only once every row it can still bill has landed:
 /// settled cost drains and revoked children attribute theirs during `shutdown`.
 fn after_shutdown(
-    mut line: FinalLine,
+    line: Option<FinalLine>,
     ledger: Option<(yi_runtime::session_store::SharedSession, LogMark)>,
     shutdown: impl FnOnce(),
-) -> FinalLine {
+) -> Option<FinalLine> {
     shutdown();
+    let mut line = line?;
     if let Some((store, mark)) = ledger {
         let store = yi_runtime::session_store::lock_session(&store);
         line.usage = Some(store.usage_since(mark));
         line.session_id = Some(yi_types::wire::SessionId(store.metadata().id.clone()));
     }
-    line
+    Some(line)
 }
 
 /// The family a run leaves live, named once after its last turn.
@@ -772,10 +772,21 @@ mod tests {
             assert!(session.append_record(settled).is_ok());
         };
         let line = super::FinalLine::new(FinalKind::Stop);
-        let line = super::after_shutdown(line, Some((std::sync::Arc::clone(&store), mark)), settle);
+        let ledger = Some((std::sync::Arc::clone(&store), mark));
+        let line = super::after_shutdown(Some(line), ledger, settle).ok_or("no line")?;
         assert_eq!(line.usage.map(|usage| usage.output), Some(3089));
         assert_eq!(line.session_id.map(|id| id.0), Some("s-1".to_owned()));
         Ok(())
+    }
+
+    /// Dies with shutdown tied to a closing line: a run refused as busy has none, and its host
+    /// was never ended nor its lane released.
+    #[test]
+    fn a_run_with_no_closing_line_still_shuts_down() {
+        let ran = std::cell::Cell::new(false);
+        let line = super::after_shutdown(None, None, || ran.set(true));
+        assert!(line.is_none());
+        assert!(ran.get(), "shutdown skipped on a run with no closing line");
     }
 
     /// Dies with the deadline unread: a finish that never settles holds `yi ask` open forever.

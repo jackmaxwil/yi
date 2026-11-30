@@ -32,7 +32,8 @@ pub struct SessionState {
     open_ops_by_lane: HashMap<String, Vec<usize>>,
     lanes: Vec<(String, Option<String>)>,
     log: Vec<Mutation>,
-    stats: SessionStats,
+    message_count: u64,
+    usage: Usage,
     name: Option<String>,
     labels: HashMap<String, String>,
     goal: Option<yi_types::goal::Goal>,
@@ -53,7 +54,8 @@ impl SessionState {
             used_ids: HashSet::new(),
             lanes: vec![("main".to_owned(), None)],
             log: Vec::new(),
-            stats: SessionStats::zero(),
+            message_count: 0,
+            usage: Usage::zero(),
             name: None,
             goal: None,
             labels: HashMap::new(),
@@ -122,17 +124,6 @@ impl SessionState {
             .map(LaneRecord::id)
     }
 
-    fn absorb_usage(&mut self, usage: &Usage) {
-        self.stats.cached_tokens = self.stats.cached_tokens.saturating_add(usage.cache_read);
-        self.stats.uncached_tokens = self
-            .stats
-            .uncached_tokens
-            .saturating_add(usage.input.saturating_add(usage.cache_write));
-        self.stats.total_tokens = self.stats.total_tokens.saturating_add(usage.total_tokens);
-        self.stats.cost_total += usage.cost.total.as_f64().unwrap_or(0.0);
-        self.stats.unknown_usage |= usage.unknown;
-    }
-
     pub fn apply_mutation(&mut self, mutation: Mutation) -> Result<(), SessionError> {
         let invalid = |message: String| {
             SessionError::InvalidEntry(format!("Invalid session mutation: {message}"))
@@ -171,7 +162,7 @@ impl SessionState {
                     slot.1 = Some(entry.id().to_owned());
                 }
                 if matches!(entry, Entry::Message { .. }) {
-                    self.stats.message_count = self.stats.message_count.saturating_add(1);
+                    self.message_count = self.message_count.saturating_add(1);
                 }
             }
             Mutation::Record { record } => {
@@ -247,7 +238,7 @@ impl SessionState {
             Mutation::Other(_) => self.sequence = seq,
         }
         if let Some(usage) = billed(&mutation) {
-            self.absorb_usage(usage);
+            self.usage.absorb(usage);
         }
         self.log.push(mutation);
         Ok(())
@@ -410,8 +401,18 @@ impl SessionState {
         self.labels.get(id).map(String::as_str)
     }
 
+    /// Invariant: read off the one [`Usage`] sum [`Self::usage_since`] also takes, so the two
+    /// cannot disagree on a row.
     pub fn stats(&self) -> SessionStats {
-        self.stats.clone()
+        let usage = &self.usage;
+        SessionStats {
+            message_count: self.message_count,
+            cached_tokens: usage.cache_read,
+            uncached_tokens: usage.input.saturating_add(usage.cache_write),
+            total_tokens: usage.total_tokens,
+            cost_total: usage.cost.total.as_f64().unwrap_or(0.0),
+            unknown_usage: usage.unknown,
+        }
     }
 
     pub fn mark(&self) -> LogMark {

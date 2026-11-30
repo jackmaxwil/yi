@@ -44,20 +44,6 @@ pub enum FinalKind {
     Other(String),
 }
 
-impl FinalKind {
-    pub fn as_str(&self) -> &str {
-        match self {
-            Self::Stop => "stop",
-            Self::Error => "error",
-            Self::Quota => "quota",
-            Self::Timeout => "timeout",
-            Self::Deadline => "deadline",
-            Self::NoAnswer => "no_answer",
-            Self::Other(kind) => kind,
-        }
-    }
-}
-
 /// The `final` line. `class` and `message` ride an error, quota or timeout; `window` and
 /// `reset` ride a quota line only, `null` when the provider's text named none.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
