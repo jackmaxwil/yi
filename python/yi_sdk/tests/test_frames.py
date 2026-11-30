@@ -22,10 +22,11 @@ class Replay:
     """Serves the recorded incoming frames; maps each recorded request id onto the id the core
     chose for the same request, and refuses a request the recorder did not make next."""
 
-    def __init__(self, name):
+    def __init__(self, name, skip=()):
         log = frames(name)
         self.incoming = [e["frame"] for e in log if e["dir"] == "in"]
-        self.requests = [e["frame"] for e in log if e["dir"] == "out" and "method" in e["frame"]]
+        self.requests = [e["frame"] for e in log if e["dir"] == "out" and "method" in e["frame"]
+                         and e["frame"]["method"] not in skip]
         self.ids, self.sent = {}, []
 
     def run(self, gen):
@@ -287,6 +288,203 @@ class Verbs(unittest.TestCase):
         pipe, core = Replay("plain_turn"), _core.Core({"cwd": "/scratch/plain_turn/repo"})
         pipe.run(core.open())
         self.assertEqual(core.info["version"], frames("plain_turn")[2]["frame"]["result"]["info"]["version"])
+
+
+def joined(name, **options):
+    """A program's client of the recorded daemon, joined to the person's session as recorded."""
+    pipe, core = Replay(name), _core.Core(options, attached=True)
+    sid = next(f["params"]["sessionId"] for f in pipe.requests if f["method"] == "session/resume")
+    pipe.run(core.hello())
+    if pipe.requests[0]["method"] == "session/list":
+        core.listed = pipe.run(core.listing())
+    pipe.run(core.join(sid))
+    return pipe, core
+
+
+def created(name, mode, **options):
+    """A program's client that created the recorded session, which a person then joined. The
+    recording set `mode`, as a core given `approve=` does (a function sets ask)."""
+    pipe = Replay(name, skip=() if "approve" in options else ("session/set_config_option",))
+    core = _core.Core(options, attached=True)
+    pipe.run(core.hello())
+    pipe.run(core.join(None))
+    return pipe, core
+
+
+def until_asked(pipe, core):
+    core.tailing = True
+    while not isinstance(pipe.run(core.tail()), _wire.AgentEvent.PermissionRequested):
+        pass
+
+
+def drain(pipe, core):
+    core.tailing, seen = True, []
+    try:
+        while (item := pipe.run(core.tail())) is not None:
+            seen.append(item)
+    except yi_sdk.Failed:
+        pass
+    return seen
+
+
+class Joined(unittest.TestCase):
+    """A program joined to a person's session: it watches and nudges, and answers nothing."""
+
+    def test_the_daemons_list_reads_as_session_records(self):
+        _, core = joined("attach_ask")
+        (row,) = core.listed
+        self.assertEqual((row.id, row.attached, row.unseen, row.pinned), (core.sid, True, 0, False))
+        self.assertTrue(row.cwd.endswith("/attach_ask/repo"))
+
+    def test_the_persons_ask_is_left_and_listed_pending_for_this_session(self):
+        pipe, core = joined("attach_ask")
+        until_asked(pipe, core)
+        (pending,) = pipe.run(core.pending())
+        asked = [f for f in pipe.sent if f.get("method") == "_yi/pending"]
+        self.assertEqual(pipe.answers(), [], "a joined program answered the person's ask")
+        self.assertEqual([f["params"] for f in asked], [{"sessionId": core.sid}])
+        self.assertEqual((pending.tool, pending.args, pending.title),
+                         ("bash", {"command": "touch made"}, "bash requires permission"))
+
+    def test_events_start_from_now_and_replay_nothing_earlier(self):
+        pipe, core = joined("attach_ask")
+        pipe.run(core.pending())
+        kinds = {type(e) for e in drain(pipe, core)}
+        self.assertNotIn(_wire.AgentEvent.AgentStart, kinds, "events() replayed a run's start it read before")
+        self.assertNotIn(_wire.AgentEvent.PermissionRequested, kinds)
+        self.assertIn(_wire.AgentEvent.AgentEnd, kinds)
+
+    def test_an_ask_held_from_before_joining_is_left(self):
+        pipe, core = joined("attach_held")
+        (pending,) = pipe.run(core.pending())
+        self.assertEqual(pipe.answers(), [])
+        self.assertEqual(pending.description, "tool invocation is not read-only: touch held")
+
+    def test_a_request_for_the_person_is_left_unanswered(self):
+        pipe, core = joined("attach_ask")
+        pipe.incoming.insert(0, {"jsonrpc": "2.0", "id": "show_s_0", "method": "_yi/show", "params": {"sessionId": core.sid}})
+        drain(pipe, core)
+        self.assertEqual([f for f in pipe.sent if "method" not in f], [], "a program answered the person's request")
+
+    def test_a_joined_session_takes_no_prompt_and_no_word_that_changes_it_and_sends_nothing(self):
+        sid = "01a22c77-1fb2-7db3-a378-fde3760811a5"
+        for options, door in (({"approve": lambda c: True}, "apex/yi#2460"), ({"approve": "auto"}, "person's session"),
+                              ({"model": "loop/m1"}, "person's session"), ({"thinking": "off"}, "person's session"),
+                              ({"on_ask": print}, "apex/yi#2460")):
+            pipe = Replay("attach_held")
+            with self.assertRaises(yi_sdk.NotYet) as raised:
+                pipe.run(_core.Core(options, attached=True).open(sid))
+            self.assertIn(door, str(raised.exception))
+            self.assertEqual(pipe.sent, [])
+        with self.assertRaises(ValueError):
+            Replay("attach_held").run(_core.Core({"cwd": "/elsewhere"}, attached=True).open(sid))
+        pipe, core = joined("attach_held")
+        with self.assertRaises(yi_sdk.NotYet) as raised:
+            pipe.run(core.start("hello"))
+        self.assertIn("apex/yi#2460", str(raised.exception))
+
+    def test_leaving_sends_nothing_so_the_session_and_its_run_go_on(self):
+        pipe, core = created("attach_created_turn", "ask")
+        pipe.run(core.start("the program's prompt"))
+        sent = len(pipe.sent)
+        pipe.run(core.close())
+        self.assertEqual(pipe.sent[sent:], [], "leaving a session cancelled or closed it")
+
+
+class Created(unittest.TestCase):
+    """A session the program created, which a person joined: its own runs are its own."""
+
+    def test_a_prompt_beside_the_persons_run_gets_its_own_answer_and_events_see_both(self):
+        pipe, core = created("attach_created_turn", "ask")
+        core.tailing = True
+        a = pipe.run(core.finish(pipe.run(core.start("the program's prompt"))))
+        self.assertEqual((a.text, a.final), ("gateway: the program's prompt", "stop"))
+        texts = [e.delta for e in drain(pipe, core) if isinstance(e, yi_sdk.Text)]
+        self.assertEqual(texts, ["gateway: the person's prompt", "gateway: the program's prompt"])
+
+    def test_a_function_answers_its_own_runs_ask_once_and_never_the_persons(self):
+        seen = []
+        pipe, core = created("attach_own_ask", "ask", approve=lambda call: seen.append(call) or yi_sdk.ALLOW)
+        a = pipe.run(core.finish(pipe.run(core.start("run touch mine"))))
+        drain(pipe, core)
+        self.assertEqual([(c.tool, c.args) for c in seen], [("bash", {"command": "touch mine"})])
+        self.assertEqual(pipe.answers(), ["allow_once"], "the program answered the person's ask")
+        self.assertEqual((a.final, a.text, a.denied), ("stop", "ran", ()))
+
+    def test_an_ask_that_lands_before_its_permission_event_is_still_judged(self):
+        seen = []
+        pipe, core = created("attach_own_ask", "ask", approve=lambda call: seen.append(call) or yi_sdk.ALLOW)
+        ask = next(i for i, f in enumerate(pipe.incoming) if f.get("method") == "session/request_permission")
+        event = max(i for i, f in enumerate(pipe.incoming[:ask])
+                    if (update := (f.get("params") or {}).get("update") or {}).get("event", {}).get("type") == "permission_requested")
+        pipe.incoming.insert(ask, pipe.incoming.pop(event))
+        a = pipe.run(core.finish(pipe.run(core.start("run touch mine"))))
+        self.assertEqual(([c.args for c in seen], pipe.answers(), a.final), ([{"command": "touch mine"}], ["allow_once"], "stop"))
+
+    def test_a_function_returning_none_or_raising_sends_nothing(self):
+        pipe, core = created("attach_own_ask", "ask", approve=lambda call: None)
+        a = pipe.run(core.finish(pipe.run(core.start("run touch mine"))))
+        self.assertEqual((pipe.answers(), a.denied), ([], ()))
+        pipe, core = created("attach_own_ask", "ask", approve=lambda call: 1 / 0)
+        turn = pipe.run(core.start("run touch mine"))
+        with self.assertRaises(ZeroDivisionError):
+            pipe.run(core.finish(turn))
+        self.assertEqual(pipe.answers(), [])
+
+    def test_with_no_function_its_own_runs_ask_is_refused_and_listed(self):
+        pipe, core = created("attach_own_ask", "ask")
+        a = pipe.run(core.finish(pipe.run(core.start("run touch mine"))))
+        drain(pipe, core)
+        self.assertEqual(pipe.answers(), ["reject_once"])
+        self.assertEqual((a.final, [d.call.args for d in a.denied]), ("denied", [{"command": "touch mine"}]))
+
+    def test_another_clients_prompt_inside_the_run_ends_the_turn_shared(self):
+        pipe, core = created("attach_shared", "yolo", approve="yolo")
+        a = pipe.run(core.finish(pipe.run(core.start("run sleep 2"))))
+        self.assertEqual((a.final, a.text), ("shared", "ran"), "another prompt's reply was taken as this turn's")
+
+    def test_a_prompt_dropped_when_the_run_ahead_is_cancelled_ends_dropped(self):
+        pipe, core = created("attach_dropped", "yolo", approve="yolo")
+        a = pipe.run(core.finish(pipe.run(core.start("the program's queued prompt"))))
+        self.assertEqual((a.final, bool(a)), ("dropped", False))
+
+    def test_a_prompt_the_daemon_says_it_dropped_ends_dropped(self):
+        turn = _core.TurnState({}, "s")
+        turn.replied({"messageId": "msg_p9", "queuePlace": 1})
+        turn.feed({"sessionUpdate": "_yi/prompt_dropped", "messageId": "msg_p9", "reason": "the session closed"})
+        self.assertEqual(turn.end().final, "dropped")
+
+    def test_a_queued_turns_steer_and_cancel_refuse_and_never_reach_the_run_ahead(self):
+        pipe, core = created("attach_dropped", "yolo", approve="yolo")
+        turn = pipe.run(core.start("the program's queued prompt"))
+        sent = len(pipe.sent)
+        for verb in (lambda: core.cancel(turn), lambda: core.steer("x", turn)):
+            with self.assertRaises(yi_sdk.Failed) as raised:
+                pipe.run(verb())
+            self.assertIn("queued behind another run", str(raised.exception))
+        self.assertEqual(pipe.sent[sent:], [])
+
+    def test_a_closed_connection_names_the_daemon(self):
+        pipe, core = created("attach_created_turn", "ask")
+        pipe.incoming = pipe.incoming[:1]
+        with self.assertRaises(yi_sdk.Failed) as raised:
+            pipe.run(core.finish(pipe.run(core.start("the program's prompt"))))
+        self.assertIn("the daemon closed this connection", str(raised.exception))
+
+    def test_ask_mode_with_no_function_and_a_missing_door_raise_at_the_call(self):
+        with self.assertRaises(ValueError):
+            _core.Core({"approve": "ask"}, attached=True)
+        for options, door in (({"system": "Be terse."}, "apex/yi#2460"), ({"here": True}, "lanes.enabled"),
+                              ({"model": yi_sdk.testing.faux(["x"])}, "--faux")):
+            with self.assertRaises(yi_sdk.NotYet) as raised:
+                _core.Core(options, attached=True)
+            self.assertIn(door, str(raised.exception))
+
+    def test_connect_with_no_daemon_says_how_to_start_one(self):
+        path = str(FIXTURES / "no-daemon.sock")
+        with self.assertRaises(yi_sdk.Failed) as raised:
+            yi_sdk.connect(path)
+        self.assertIn(f"`yi serve --socket {path}`", str(raised.exception))
 
 
 if __name__ == "__main__":
