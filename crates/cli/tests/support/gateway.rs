@@ -11,8 +11,11 @@ const ANSWER: &str = concat!(
     "data: [DONE]\n\n",
 );
 
-/// A chat-completions server on loopback that answers `pong` and keeps every request whole.
-pub fn chat_gateway() -> std::io::Result<(u16, Seen)> {
+/// A server on loopback that keeps every request whole and answers each with `answer`'s
+/// content type and body for its request line.
+pub fn serve(
+    answer: impl Fn(&str) -> (&'static str, String) + Send + 'static,
+) -> std::io::Result<(u16, Seen)> {
     let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
     let seen: Seen = Arc::default();
@@ -21,7 +24,8 @@ pub fn chat_gateway() -> std::io::Result<(u16, Seen)> {
         for stream in listener.incoming().flatten() {
             let mut reader = BufReader::new(stream);
             let request = read_request(&mut reader);
-            let answer = reply("200 OK", "text/event-stream", ANSWER);
+            let (content_type, body) = answer(request.lines().next().unwrap_or_default());
+            let answer = reply("200 OK", content_type, &body);
             let _ = reader.get_mut().write_all(answer.as_bytes());
             if let Ok(mut all) = kept.lock() {
                 all.push(request);
@@ -29,6 +33,11 @@ pub fn chat_gateway() -> std::io::Result<(u16, Seen)> {
         }
     });
     Ok((port, seen))
+}
+
+/// A chat-completions server on loopback that answers `pong` and keeps every request whole.
+pub fn chat_gateway() -> std::io::Result<(u16, Seen)> {
+    serve(|_| ("text/event-stream", ANSWER.to_owned()))
 }
 
 /// A `config.json` under `home` naming the gateway on `port` as provider `localgw`, model `m1`.

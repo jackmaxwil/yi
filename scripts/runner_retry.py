@@ -12,8 +12,8 @@ from unittest import mock
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import bot_meter
+import forge
 import forge_pr
-import forge_tracking
 import pr_autofix
 import pr_review
 
@@ -91,17 +91,15 @@ def failed_tasks(name, sha, jobs):
     found = {}
 
     def transport(method, path, payload):
-        answer = forge_pr.fgj_api(method, path, payload)
-        rows = answer.get("workflow_runs") if isinstance(answer, dict) else None
-        if rows is None:
-            raise RetryError(f"the forge did not list failed tasks: {answer}")
+        answer = forge_pr.fgj_api(method, path, payload, timeout=forge_pr.FORGE_SECS)
+        rows = forge.listed(answer, "the forge did not list failed tasks", "workflow_runs")
         for row in rows:
             job = row.get("name")
             if row.get("head_sha") == sha and job in wanted and job not in found:
                 found[job] = row
         return [] if wanted == found.keys() else rows
 
-    list(forge_tracking.paged(transport, f"repos/{name}/actions/tasks?status=failure"))
+    list(forge.paged(transport, f"repos/{name}/actions/tasks?status=failure"))
     missing = wanted - found.keys()
     if missing:
         raise RetryError(f"no failed task on {sha[:12]} for {', '.join(sorted(missing))}")
@@ -129,9 +127,8 @@ def read_log(task):
 
 
 def workflow_run_id(name, run_number, sha):
-    answer = forge_pr.fgj_api("GET", f"repos/{name}/actions/runs?run_number={run_number}")
-    rows = answer.get("workflow_runs") if isinstance(answer, dict) else None
-    matches = [row for row in rows or []
+    answer = forge_pr.fgj_api("GET", f"repos/{name}/actions/runs?run_number={run_number}", timeout=forge_pr.FORGE_SECS)
+    matches = [row for row in forge.listed(answer, "the forge did not list the workflow runs", "workflow_runs")
                if row.get("index_in_repo") == run_number and row.get("commit_sha") == sha]
     if len(matches) != 1 or not isinstance(matches[0].get("id"), int):
         raise RetryError(f"run sequence {run_number} did not resolve to one run on {sha[:12]}")
@@ -139,13 +136,7 @@ def workflow_run_id(name, run_number, sha):
 
 
 def rerun(run_id):
-    return subprocess.run(
-        ("fgj", "actions", "run", "rerun", str(run_id), *forge_pr.scope()),
-        capture_output=True,
-        text=True,
-        errors="replace",
-        check=False,
-    )
+    return forge.fgj(("fgj", "actions", "run", "rerun", str(run_id), *forge_pr.scope()), errors="replace", timeout=forge_pr.FORGE_SECS)
 
 
 def retry(args):
@@ -194,12 +185,18 @@ def retry(args):
         f"Runner retry {attempt} of {MAX_RETRIES} for run(s) "
         f"{', '.join(str(run_id) for run_id in run_ids)}: {', '.join(reasons)}."
     )
-    answer = forge_pr.fgj_api("POST", f"repos/{forge_pr.repo()}/issues/{number}/comments", {"body": body})
+    answer = forge_pr.fgj_api("POST", f"repos/{forge_pr.repo()}/issues/{number}/comments", {"body": body}, timeout=forge_pr.FORGE_SECS)
     if not isinstance(answer, dict) or answer.get("message") or "id" not in answer:
         raise RetryError(f"the retry ledger was not written: {answer}")
     ok = True
     for run_id in run_ids:
-        out = rerun(run_id)
+        try:
+            out = rerun(run_id)
+        except subprocess.TimeoutExpired as err:
+            # Invariant: the row above already counts this retry, so one silent run never costs the runs after it.
+            ok = False
+            print(f"#{number}: run {run_id} rerun did not answer within {err.timeout} s, so it may not have rerun")
+            continue
         if out.returncode:
             ok = False
             detail = (out.stderr or out.stdout).strip()
@@ -328,6 +325,26 @@ def check_retry_flow():
                 contextlib.redirect_stdout(io.StringIO()):
             waiting = cmd_retry(argparse.Namespace(number=str(number)))
         assert waiting == 1 and not posts and not runs, "a gate run still in flight was rerun"
+        # A rerun that does not answer is that run's alone: the runs after it still rerun, and the outcome names it.
+        notes.clear()
+        posts.clear()
+        tasks[:] = [{"id": 6 + n, "name": job, "run_number": 42 + n} for n, job in enumerate(("gate (test)", "gate (lint)", "gate (desktop)"))]
+        logs.update({8: "No such image: yi-term"})
+        tried = []
+
+        def slow(run_id, **kwargs):
+            tried.append(run_id)
+            if run_id == 17843:
+                raise subprocess.TimeoutExpired("fgj", forge_pr.FORGE_SECS)
+            return subprocess.CompletedProcess((run_id,), 0, "", "")
+        with mock.patch.object(sys.modules[__name__], "rerun", slow), \
+                mock.patch.object(forge_pr, "jobs_of", lambda value: dict.fromkeys(("gate (test)", "gate (lint)", "gate (desktop)"), "failure")), \
+                mock.patch.object(forge_pr, "required", lambda timeout=None: ["gate (test)", "gate (lint)", "gate (desktop)"]), \
+                contextlib.redirect_stdout(io.StringIO()) as said:
+            stalled = cmd_retry(argparse.Namespace(number=str(number)))
+        assert stalled == 1 and tried == [17842, 17843, 17844] and len(posts) == 1 \
+            and "run 17843 rerun did not answer" in said.getvalue() and "reran run 17844" in said.getvalue(), \
+            f"a rerun that did not answer exited {stalled} after trying {tried}, saying {said.getvalue()!r}"
 
 
 def check_ledger():
@@ -362,6 +379,13 @@ def check_workflow_run_id():
             pass
         else:
             raise AssertionError("a sequence resolved on another head")
+    with mock.patch.object(forge_pr, "fgj_api", lambda *args, **k: {"message": "database is locked"}):
+        try:
+            workflow_run_id("o/r", 13269, sha)
+            said = "an id"
+        except (RetryError, forge.Unanswered) as err:
+            said = str(err)
+    assert said == "the forge did not list the workflow runs: {'message': 'database is locked'}", f"an unread listing said {said!r}"
 
 
 def check_rerun_command():

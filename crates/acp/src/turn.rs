@@ -5,15 +5,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::Value;
-use yi_runtime::AgentSession;
 use yi_runtime::run_close::{RunClose, schema_failed};
 use yi_runtime::schema::Schema;
-use yi_runtime::session_store::{SharedSession, lock_session};
+use yi_runtime::session_store::{LogMark, SessionStore};
 use yi_types::acp_method::{AcpRequestYiMeta, AcpSessionParams};
 use yi_types::acp_update::AcpTurn;
 use yi_types::event::AgentEvent;
 use yi_types::message::{AgentMessage, Usage};
-use yi_types::record::LaneRecord;
 
 use crate::update::PendingPrompt;
 
@@ -54,29 +52,40 @@ pub(crate) fn prompt_parts(params: &Value) -> Result<Parts, String> {
     Ok((text, images, Some(Arc::new(schema))))
 }
 
-/// A schema's prompt runs alone: it joins no running run, and no later prompt joins its run.
-pub(crate) fn submit(
-    session: &AgentSession,
-    prompt: AgentMessage,
-    alone: bool,
-) -> Result<Option<usize>, yi_runtime::SessionError> {
-    if alone {
-        session.submit_alone(prompt)
-    } else {
-        session.submit_message(prompt)
-    }
+/// What a run billed in `span`, less every settled row: a cut turn's cost, booked after the cut
+/// and in `_yi/stats` only. Every settled row names no run, so none is told apart.
+pub(crate) fn run_usage(store: &SessionStore, span: (LogMark, LogMark)) -> Usage {
+    store.usage_between(span, yi_runtime::spend::SETTLED_CAUSE)
 }
 
-/// What a run billed: every charge after the previous run's last message through this run's
-/// last, less a settled row naming no run, which lands after its run and is in `_yi/stats` only.
-pub(crate) fn run_usage(store: Option<&SharedSession>, messages: &[AgentMessage]) -> Usage {
-    let Some(store) = store else {
-        return Usage::zero();
-    };
-    let store = lock_session(store);
-    let span = store.run_span(messages.first(), messages.last());
-    let late = |record: &LaneRecord| matches!(record, LaneRecord::Usage { cause, run_id: None, .. } if cause == yi_runtime::spend::SETTLED_CAUSE);
-    store.usage_between(span, late)
+/// Invariant: each run takes the log after the previous run's end through its own, so
+/// consecutive spans partition the log: no row is counted twice or skipped.
+pub(crate) struct Ledger {
+    ordinal: u64,
+    end: LogMark,
+}
+
+impl Ledger {
+    pub(crate) fn new(store: &SessionStore) -> Self {
+        let ordinal = store.run_ends().last().map_or(0, |(ordinal, _)| ordinal);
+        Self {
+            ordinal,
+            end: store.mark(),
+        }
+    }
+
+    /// The span of the run whose end was just read: the next end a run marked, or after lost
+    /// events the newest; with none kept, the log as it stands.
+    pub(crate) fn next(&mut self, store: &SessionStore, lagged: bool) -> (LogMark, LogMark) {
+        let mut ends = store
+            .run_ends()
+            .filter(|(ordinal, _)| *ordinal > self.ordinal);
+        let found = if lagged { ends.last() } else { ends.next() };
+        let (ordinal, end) = found.unwrap_or((self.ordinal, store.mark()));
+        let span = (self.end, end.max(self.end));
+        (self.ordinal, self.end) = (ordinal, span.1);
+        span
+    }
 }
 
 #[derive(Default)]
@@ -84,11 +93,34 @@ pub(crate) struct Turn {
     close: RunClose,
     message_ids: Vec<String>,
     schema: Option<Arc<Schema>>,
+    dropped: u64,
 }
 
 impl Turn {
     pub(crate) fn observe(&mut self, event: &AgentEvent) {
         self.close.observe(event);
+        if let AgentEvent::AgentEnd { messages, .. } = event
+            && self.dropped > 0
+            && !messages.is_empty()
+        {
+            self.close.said = (messages.iter())
+                .filter_map(|message| match message {
+                    AgentMessage::Assistant { content, .. } => {
+                        Some(yi_types::message::join_text(content, ""))
+                    }
+                    _ => None,
+                })
+                .collect();
+        }
+    }
+
+    /// Invariant: a gap loses folded events only; the prompts and schema came from admission.
+    pub(crate) fn lagged(&mut self, dropped: u64) {
+        self.dropped = self.dropped.saturating_add(dropped);
+    }
+
+    pub(crate) fn lost_events(&self) -> bool {
+        self.dropped > 0
     }
 
     pub(crate) fn took(&mut self, prompt: &PendingPrompt) {
@@ -123,6 +155,7 @@ impl Turn {
             usage,
             answer,
             answer_error,
+            events_dropped: (self.dropped > 0).then_some(self.dropped),
             extra: serde_json::Map::new(),
         }
     }
@@ -130,10 +163,11 @@ impl Turn {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
 
     use yi_runtime::faux::{faux_assistant_message, faux_text};
-    use yi_runtime::session_store::{SessionMetadata, SessionStore, lock_session};
+    use yi_runtime::session_store::{SessionMetadata, SessionStore};
+    use yi_types::event::{AgentEvent, RunEnd};
     use yi_types::message::{AgentMessage, StopReason, Usage, UserContent};
     use yi_types::record::LaneRecord;
 
@@ -170,51 +204,125 @@ mod tests {
         }
     }
 
-    /// Dies with a side call between two runs (a title, a compaction) in no record, a charge
-    /// settled after an earlier run counted in a later one, or a reader that lags behind the
-    /// session summing the next run's replies into this run's record: the records and the
-    /// settled rows no longer add up to the session's statistics.
-    #[test]
-    fn the_records_and_the_settled_rows_add_up_to_the_sessions_stats()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let metadata = SessionMetadata {
+    fn store() -> SessionStore {
+        SessionStore::in_memory(SessionMetadata {
             id: "turn".to_owned(),
             created_at: 0,
             parent_session_id: None,
             name: None,
-        };
-        let store = Arc::new(Mutex::new(SessionStore::in_memory(metadata)));
-        let ask = |text: &str| AgentMessage::user_input(UserContent::Text(text.to_owned()), 0);
-        let (one, two, three) = (ask("one"), ask("two"), ask("three"));
-        let (first, second, third) = (reply("a1", 10), reply("a2", 20), reply("a3", 400));
-        {
-            let mut session = lock_session(&store);
-            for message in [&one, &first] {
-                session.append_message("main", message.clone())?;
-            }
-            let id = session.next_id();
-            session.append_record(charge(id, 777, "side:title"))?;
-            session.append_message("main", two.clone())?;
-            let id = session.next_id();
-            let settled = yi_runtime::spend::SETTLED_CAUSE;
-            session.append_record(charge(id, 5000, settled))?;
-            for message in [&second, &three, &third] {
-                session.append_message("main", message.clone())?;
-            }
+        })
+    }
+
+    fn ask(text: &str) -> AgentMessage {
+        AgentMessage::user_input(UserContent::Text(text.to_owned()), 0)
+    }
+
+    fn records(store: &SessionStore, ledger: &mut super::Ledger, runs: usize) -> Vec<i64> {
+        (0..runs)
+            .map(|_| super::run_usage(store, ledger.next(store, false)).total_tokens)
+            .collect()
+    }
+
+    /// Dies with a run found by comparing messages: two identical prompts (an ACP prompt's
+    /// timestamp is 0) made the second the run's start, and the first reply was in no record.
+    #[test]
+    fn identical_prompts_never_move_a_runs_rows() -> Result<(), Box<dyn std::error::Error>> {
+        let mut store = store();
+        let mut ledger = super::Ledger::new(&store);
+        for message in [ask("go"), reply("a1", 10), ask("go"), reply("a2", 20)] {
+            store.append_message("main", message)?;
         }
-        let used = |run: &[AgentMessage]| super::run_usage(Some(&store), run).total_tokens;
-        let records = [
-            used(&[one, first]),
-            used(&[two, second]),
-            used(&[three, third]),
-        ];
-        assert_eq!(records, [10, 797, 400], "a side row is the next run's");
-        let stats = lock_session(&store).stats().total_tokens;
-        assert_eq!(
-            records.iter().sum::<i64>() + 5000,
-            stats,
-            "records + settled = stats"
-        );
+        store.end_run();
+        for message in [ask("go"), reply("a3", 400)] {
+            store.append_message("main", message)?;
+        }
+        store.end_run();
+        assert_eq!(records(&store, &mut ledger, 2), [30, 400]);
+        Ok(())
+    }
+
+    /// Dies with a row counted by two records or by none: a side call between runs, a run that
+    /// saved no message (its prompt unsaved, or a zero-message run), a settled row inside or
+    /// between runs, identical prompts, or a reader that lost events and skipped ahead. Over
+    /// generated logs, consecutive records partition the log and add up to the statistics.
+    #[test]
+    fn records_partition_the_log_and_add_up_to_the_stats_with_the_settled_rows()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut seed: u64 = 0x2460;
+        let mut roll = |n: u64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 33) % n
+        };
+        for _ in 0..200 {
+            let mut store = store();
+            let mut ledger = super::Ledger::new(&store);
+            let (mut settled, mut ends, mut cost) = (0, 0, 1);
+            for _ in 0..roll(40) {
+                cost += 1;
+                match roll(6) {
+                    0 => store.append_message("main", ask("go")).map(drop)?,
+                    1 => store.append_message("main", reply("a", cost)).map(drop)?,
+                    2 => {
+                        let id = store.next_id();
+                        store.append_record(charge(id, cost, "side:title"))?;
+                    }
+                    3 => {
+                        let id = store.next_id();
+                        store.append_record(charge(id, cost, yi_runtime::spend::SETTLED_CAUSE))?;
+                        settled += cost;
+                    }
+                    _ => {
+                        store.end_run();
+                        ends += 1;
+                    }
+                }
+            }
+            store.end_run();
+            ends += 1;
+            let (mut sum, mut at) = (0, ledger.end);
+            for run in 0..ends {
+                let span = ledger.next(&store, run == ends / 2 && roll(2) == 0);
+                assert_eq!(span.0, at, "a record starts where the last ended");
+                at = span.1;
+                sum += super::run_usage(&store, span).total_tokens;
+            }
+            assert_eq!(at, store.mark(), "the records reach the last run's end");
+            assert_eq!(
+                sum + settled,
+                store.stats().total_tokens,
+                "records + settled = stats"
+            );
+        }
+        Ok(())
+    }
+
+    /// Dies with lost events emptying a run's record: the prompt it took and its schema came
+    /// from admission, so a client waiting on that prompt still reads its record, flagged, with
+    /// the answer checked from the reply the run's end carries.
+    #[test]
+    fn a_record_after_lost_events_keeps_its_prompt_and_says_so()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let schema = yi_runtime::schema::Schema::from_value(
+            serde_json::json!({"type": "object", "required": ["n"]}),
+        )?;
+        let prompt = crate::update::PendingPrompt {
+            text: "p1".to_owned(),
+            message_id: "msg_p1".to_owned(),
+            request: None,
+            schema: Some(Arc::new(schema)),
+        };
+        let mut turn = super::Turn::default();
+        turn.observe(&AgentEvent::AgentStart);
+        turn.took(&prompt);
+        turn.lagged(7);
+        turn.observe(&AgentEvent::AgentEnd {
+            messages: vec![ask("p1"), reply("{\"n\": 1}", 0)],
+            reason: Some(RunEnd::Stop),
+        });
+        let record = turn.record(Usage::zero());
+        assert_eq!(record.message_ids, ["msg_p1"]);
+        assert_eq!(record.answer, Some(serde_json::json!({"n": 1})));
+        assert_eq!(record.events_dropped, Some(7));
         Ok(())
     }
 }

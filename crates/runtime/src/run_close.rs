@@ -84,9 +84,14 @@ pub fn schema_failed(line: FinalLine) -> FinalLine {
     if !matches!(line.kind, FinalKind::Stop | FinalKind::NoAnswer) {
         return line;
     }
+    let class = ErrorClass::Harness("schema".to_owned());
+    error_final(&class, "answer does not match --schema")
+}
+
+pub fn error_final(class: &ErrorClass, message: &str) -> FinalLine {
     FinalLine {
-        class: Some(ErrorClass::Harness("schema".to_owned()).to_string()),
-        message: Some("answer does not match --schema".to_owned()),
+        class: Some(class.to_string()),
+        message: Some(message.to_owned()),
         ..FinalLine::new(FinalKind::Error)
     }
 }

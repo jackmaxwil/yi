@@ -20,8 +20,11 @@ pub(crate) fn validate_limit(limit: Option<usize>) -> Result<(), SessionError> {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct LogMark(usize);
+
+/// Run ends kept for a reader that lags behind the runs: past this many, the oldest goes.
+const RUN_ENDS: usize = 64;
 
 pub struct SessionState {
     sequence: u64,
@@ -37,6 +40,8 @@ pub struct SessionState {
     name: Option<String>,
     labels: HashMap<String, String>,
     goal: Option<yi_types::goal::Goal>,
+    /// Where each run ended in the log, numbered from 1 in this process; never written to disk.
+    run_ends: std::collections::VecDeque<(u64, LogMark)>,
 }
 
 impl Default for SessionState {
@@ -59,6 +64,7 @@ impl SessionState {
             name: None,
             goal: None,
             labels: HashMap::new(),
+            run_ends: std::collections::VecDeque::new(),
         }
     }
 
@@ -421,55 +427,38 @@ impl SessionState {
 
     /// What the mutations after `mark` billed, by the rule [`Self::stats`] sums.
     pub fn usage_since(&self, mark: LogMark) -> Usage {
-        self.usage_between((mark, self.mark()), |_| false)
-    }
-
-    /// What the mutations in `from..to` billed, by the same rule, less the records `skip` names.
-    pub fn usage_between(
-        &self,
-        (from, to): (LogMark, LogMark),
-        skip: impl Fn(&LaneRecord) -> bool,
-    ) -> Usage {
         let mut sum = Usage::zero();
-        let kept =
-            |mutation: &&Mutation| !matches!(mutation, Mutation::Record { record } if skip(record));
-        (self.log.get(from.0..to.0).unwrap_or_default().iter())
-            .filter(kept)
+        let after = self.log.get(mark.0..).unwrap_or_default();
+        after
+            .iter()
             .filter_map(billed)
             .for_each(|usage| sum.absorb(usage));
         sum
     }
 
-    /// After the last message before a run's newest `first` (else the log's start) through its
-    /// newest `last` (else the end): newest, so a reader behind the log never takes the next run.
-    pub fn run_span(
-        &self,
-        first: Option<&yi_types::message::AgentMessage>,
-        last: Option<&yi_types::message::AgentMessage>,
-    ) -> (LogMark, LogMark) {
-        let message = |mutation: &Mutation| {
-            matches!(
-                mutation,
-                Mutation::Entry {
-                    entry: Entry::Message { .. },
-                    ..
-                }
-            )
-        };
-        let holding = |wanted: &yi_types::message::AgentMessage, mutation: &Mutation| matches!(mutation, Mutation::Entry { entry: Entry::Message { message, .. }, .. } if message == wanted);
-        let newest = |to: usize, hit: &dyn Fn(&Mutation) -> bool| {
-            self.log.get(..to).and_then(|log| log.iter().rposition(hit))
-        };
-        let len = self.log.len();
-        let after = |at: usize| at.saturating_add(1);
-        let end = last
-            .and_then(|last| newest(len, &|mutation| holding(last, mutation)))
-            .map_or(len, after);
-        let begin = first
-            .and_then(|first| newest(end, &|mutation| holding(first, mutation)))
-            .unwrap_or(end);
-        let start = newest(begin, &message).map_or(0, after);
-        (LogMark(start), LogMark(end))
+    /// What the mutations in `from..to` billed, by the same rule, less the usage rows of `cause`.
+    pub fn usage_between(&self, (from, to): (LogMark, LogMark), cause: &str) -> Usage {
+        let mut sum = Usage::zero();
+        let other = |mutation: &&Mutation| !matches!(mutation, Mutation::Record { record: LaneRecord::Usage { cause: row, .. } } if row == cause);
+        (self.log.get(from.0..to.0).unwrap_or_default().iter())
+            .filter(other)
+            .filter_map(billed)
+            .for_each(|usage| sum.absorb(usage));
+        sum
+    }
+
+    /// Called by the run itself as it ends, after its last message is saved.
+    pub fn end_run(&mut self) {
+        let ordinal = (self.run_ends.back()).map_or(1, |(n, _)| n.saturating_add(1));
+        self.run_ends.push_back((ordinal, self.mark()));
+        if self.run_ends.len() > RUN_ENDS {
+            self.run_ends.pop_front();
+        }
+    }
+
+    /// The kept run ends, oldest first: `(ordinal, the log's mark as that run ended)`.
+    pub fn run_ends(&self) -> impl Iterator<Item = (u64, LogMark)> + '_ {
+        self.run_ends.iter().copied()
     }
 
     pub fn fork_mutations(&self, scope: &ForkScope) -> Result<Vec<Mutation>, SessionError> {

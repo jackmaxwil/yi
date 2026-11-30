@@ -1,6 +1,6 @@
 use std::error::Error;
 use std::io::{BufRead, BufReader, Lines, Write};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{ChildStdin, ChildStdout, Command, Stdio};
 
 use serde_json::{Value, json};
 
@@ -32,7 +32,7 @@ fn blocking_tool(dir: &std::path::Path) -> (std::path::PathBuf, String) {
 }
 
 struct AcpClient {
-    child: Child,
+    child: crate::reaped::Reaped,
     stdin: Option<ChildStdin>,
     lines: Lines<BufReader<ChildStdout>>,
     asked: std::collections::HashMap<String, String>,
@@ -70,7 +70,7 @@ impl AcpClient {
         let stdin = child.stdin.take().ok_or("no stdin")?;
         let stdout = child.stdout.take().ok_or("no stdout")?;
         Ok(Self {
-            child,
+            child: crate::reaped::Reaped(child),
             stdin: Some(stdin),
             lines: BufReader::new(stdout).lines(),
             asked: std::collections::HashMap::new(),
@@ -117,18 +117,8 @@ impl AcpClient {
 
     fn finish(mut self) -> Result<(), Box<dyn Error>> {
         drop(self.stdin.take());
-        self.child.wait()?;
+        self.child.0.wait()?;
         Ok(())
-    }
-}
-
-/// A test that fails mid-run still takes its worker down with it.
-impl Drop for AcpClient {
-    fn drop(&mut self) {
-        if self.stdin.is_some() {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
-        }
     }
 }
 
@@ -1723,7 +1713,7 @@ fn a_client_that_hangs_up_on_an_ask_lets_the_agent_exit() -> TestResult {
     )?;
     client.read_until(|frame| frame["method"] == "session/request_permission")?;
     drop(client.stdin.take());
-    let child = &mut client.child;
+    let child = &mut client.child.0;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while child.try_wait()?.is_none() {
         if std::time::Instant::now() > deadline {
@@ -3689,37 +3679,72 @@ fn a_schema_instruction_rides_its_own_prompt_and_never_the_system_prompt() -> Te
     client.finish()
 }
 
-/// Dies with a client's steer joining a run a schema prompt holds alone, where the answer
-/// checked could be an answer to the steer: refused, and the record names the schema prompt.
+/// Dies with a client's steer refused by a schema run, or joining it and then named by its
+/// record or answered past: the record names the schema prompt alone, with the checked reply
+/// written after the steer.
 #[test]
-fn a_steer_into_a_schema_run_is_refused() -> TestResult {
+fn a_steer_during_a_schema_run_joins_it_and_the_record_names_the_prompt_alone() -> TestResult {
     let dir = temp_dir("turn-steer")?;
     let sleep = json!({"tool": "bash", "id": "s1", "args": {"command": "sleep 2"}});
-    let script = faux_script(&dir, &[sleep, json!({"text": "{\"n\": 1}"})])?;
+    let script = faux_script(&dir, &[sleep, json!({"text": "{\"n\": 2}"})])?;
     let model = ["--model", "faux/faux-1", "--yolo", "--faux", &script];
     let mut client = AcpClient::spawn_with(&dir, &model)?;
     let session = session_with(&mut client, &dir, json!({}))?;
     let schema = json!({"yi": {"schema": {"type": "object", "required": ["n"]}}});
     send_prompt(&mut client, "p1", &session, schema)?;
-    client
+    let mut frames = client
         .read_until(|frame| frame["params"]["update"]["event"]["type"] == "tool_execution_start")?;
     let steer = json!({"sessionId": session, "text": "STEERED IN"});
-    let frames = client.request("st", "_yi/steer", steer)?;
-    let error = &frames.last().ok_or("no reply")?["error"];
-    assert_eq!(error["code"], -32602, "{frames:?}");
+    frames.extend(client.request("st", "_yi/steer", steer)?);
+    let answer = frames.iter().find(|frame| frame["id"] == "st");
     assert!(
-        error["message"]
-            .as_str()
-            .is_some_and(|text| text.contains("schema run takes no steering")),
-        "{error}"
+        answer.is_some_and(|frame| frame.get("error").is_none()),
+        "steer refused: {answer:?}"
     );
-    let frames = client.read_until(|frame| frame["params"]["update"]["state"] == "idle")?;
+    frames.extend(client.read_until(|frame| frame["params"]["update"]["state"] == "idle")?);
+    let p1 = (frames.iter().find(|frame| frame["id"] == "p1"))
+        .map(|frame| frame["result"]["messageId"].clone())
+        .ok_or("no answer to p1")?;
     let turn = turn_of(&frames)?;
+    assert_eq!(turn["messageIds"], json!([p1]), "{turn}");
+    assert_eq!(turn["answer"], json!({"n": 2}), "{turn}");
+    let steered = serde_json::to_string(&frames)?;
+    let reply = steered.find("{\\\"n\\\": 2}").ok_or("no reply")?;
+    assert!(
+        steered.find("STEERED IN").is_some_and(|at| at < reply),
+        "the run read the steer before its reply"
+    );
+    client.finish()
+}
+
+/// Dies with the agent's own wake (a background job's report) held out of the schema run that
+/// started the job, which then ends on a premature answer and leaves the report to a second run.
+#[test]
+fn a_host_wake_during_a_schema_run_joins_it_and_the_answer_follows_it() -> TestResult {
+    let dir = temp_dir("turn-wake")?;
+    let job = json!({"tool": "bash", "id": "j1",
+        "args": {"command": "sleep 7; echo JOBDONE", "wait": 5}});
+    let hold = json!({"tool": "bash", "id": "s1", "args": {"command": "sleep 4"}});
+    let turns = [
+        job,
+        hold,
+        json!({"text": "still waiting"}),
+        json!({"text": "{\"n\": 1}"}),
+    ];
+    let script = faux_script(&dir, &turns)?;
+    let model = ["--model", "faux/faux-1", "--yolo", "--faux", &script];
+    let mut client = AcpClient::spawn_with(&dir, &model)?;
+    let session = session_with(&mut client, &dir, json!({}))?;
+    let schema = json!({"yi": {"schema": {"type": "object", "required": ["n"]}}});
+    let frames = prompt_meta(&mut client, "p1", &session, schema)?;
+    let turn = turn_of(&frames)?;
+    assert_eq!(turn["answer"], json!({"n": 1}), "{turn}");
     assert_eq!(
         turn["messageIds"].as_array().map(Vec::len),
         Some(1),
         "{turn}"
     );
-    assert_eq!(turn["answer"], json!({"n": 1}), "{turn}");
+    let report = serde_json::to_string(&frames)?;
+    assert!(report.contains("JOBDONE"), "the run read the job's report");
     client.finish()
 }

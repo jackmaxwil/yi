@@ -81,8 +81,9 @@ pub(crate) struct SessionEntry {
     pub(crate) attached: std::collections::HashSet<ClientId>,
     /// The attached clients that asked for turn records; every other one reads the old idle bytes.
     turns: HashSet<ClientId>,
-    /// Each schema prompt the worker took, by message id: its run's record goes to its client.
-    schemas: HashMap<String, ClientId>,
+    /// Each schema prompt the worker took, by message id, oldest first: its run's record goes
+    /// to its client.
+    schemas: std::collections::VecDeque<(String, ClientId)>,
     pub(crate) unseen: u64,
     pub(crate) last_state: Option<String>,
     pub(crate) last_event_ms: u64,
@@ -112,7 +113,7 @@ impl SessionEntry {
             root,
             attached: attached.into_iter().collect(),
             turns: HashSet::new(),
-            schemas: HashMap::new(),
+            schemas: std::collections::VecDeque::new(),
             unseen: 0,
             last_state: None,
             last_event_ms: 0,
@@ -636,7 +637,7 @@ impl Supervisor {
             if let Some(id) = frame.pointer("/result/messageId").and_then(Value::as_str)
                 && let Some(entry) = schema.and_then(|session| self.sessions.get_mut(&session))
             {
-                entry.schemas.insert(id.to_owned(), client);
+                turns::schema(entry, id, client);
             }
             let viewer = (client != SUPERVISOR).then_some(client);
             if client == SUPERVISOR && !answered {
@@ -731,6 +732,7 @@ impl Supervisor {
             entry.unseen = entry.unseen.saturating_add(1);
         }
         let watchers: Vec<ClientId> = entry.attached.iter().copied().collect();
+        turns::dropped(entry, &frame);
         let bare = without_turn(&frame).map(|bare| (bare.to_string(), readers(entry, &frame)));
         if transition || renamed {
             self.persist();
@@ -1235,6 +1237,30 @@ mod tests {
             let want = if own { frame.to_string() } else { bare };
             assert_eq!(seen.try_recv().ok(), Some(want), "{ids:?}");
         }
+        Ok(())
+    }
+
+    /// Dies with a dropped schema prompt keeping its client's entry until the client leaves: the
+    /// drop notice ends it, so the record of a later run naming that id reaches nobody bare.
+    #[test]
+    fn a_dropped_schema_prompt_ends_its_clients_entry() -> Result<(), String> {
+        let mut supervisor = supervisor_with_rows();
+        let (client, mut seen) = mpsc::channel(4);
+        supervisor.clients.insert(7, client);
+        ask(&mut supervisor, 1, None, Some("pinned"));
+        let reply = json!({"jsonrpc": "2.0", "id": "sup_1", "result": {"messageId": "msg_p9"}});
+        supervisor.handle_worker_line("/repo".to_owned(), reply.clone(), reply.to_string());
+        seen.try_recv().map_err(|error| error.to_string())?;
+        let dropped = crate::update::update_notification(
+            "pinned",
+            crate::update::prompt_dropped_update("msg_p9".to_owned(), "closed".to_owned()),
+        );
+        supervisor.handle_worker_line("/repo".to_owned(), dropped.clone(), dropped.to_string());
+        let schemas = supervisor
+            .sessions
+            .get("pinned")
+            .map(|entry| entry.schemas.len());
+        assert_eq!(schemas, Some(0));
         Ok(())
     }
 
