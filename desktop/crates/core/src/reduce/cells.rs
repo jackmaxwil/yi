@@ -34,6 +34,11 @@ pub enum Output<'a> {
     Stdout(&'a str),
     Stderr(&'a str),
     Picture(Picture<'a>),
+    /// An `text/html` or `image/svg+xml` display, its body as the kernel kept it.
+    Display {
+        mime: &'a str,
+        body: &'a str,
+    },
     Value(Mime<'a>, &'a str),
     Error {
         name: &'a str,
@@ -83,6 +88,12 @@ impl ToolCall {
             _ => None,
         });
         outputs.extend(pictures.map(Output::Picture));
+        let shown = self.details.get("displays").and_then(Value::as_array);
+        outputs.extend(shown.into_iter().flatten().filter_map(|display| {
+            let mime = display.get("mime_type")?.as_str()?;
+            let body = display.get("data")?.as_str()?;
+            matches!(mime, "text/html" | "image/svg+xml").then_some(Output::Display { mime, body })
+        }));
         if let Some(value) = text("result") {
             outputs.push(Output::Value(mime(text("resultMime")), value));
         }
@@ -150,7 +161,42 @@ fn sextet(byte: u8) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
-    use super::Picture;
+    use super::{Output, Picture};
+    use crate::reduce::turns::{ToolCall, ToolState};
+
+    /// Dies with a cell's html or svg display dropped before the pane (it drew nothing where
+    /// the kernel showed a chart), or a kind no engine draws let through.
+    #[test]
+    fn a_cells_html_and_svg_displays_are_outputs_and_other_kinds_are_not() {
+        let call = ToolCall {
+            id: crate::reduce::turns::CallId::new("c1"),
+            name: super::TOOL.to_owned(),
+            args: serde_json::json!({"code": "display(HTML('<b>tide</b>'))"}),
+            state: ToolState::Done,
+            output: Vec::new(),
+            details: serde_json::json!({"displays": [
+                {"mime_type": "text/html", "data": "<b>tide</b>"},
+                {"mime_type": "image/svg+xml", "data": "<svg/>"},
+                {"mime_type": "text/latex", "data": "x"},
+            ]}),
+            started: None,
+            ended: None,
+            gate: None,
+        };
+        assert_eq!(
+            call.outputs(),
+            [
+                Output::Display {
+                    mime: "text/html",
+                    body: "<b>tide</b>"
+                },
+                Output::Display {
+                    mime: "image/svg+xml",
+                    body: "<svg/>"
+                },
+            ]
+        );
+    }
 
     /// A chart decodes to the PNG it was, or the pane draws nothing where it should be. The
     /// body is the head of the chart in `fixtures/wire/kernel-cells.jsonl`.

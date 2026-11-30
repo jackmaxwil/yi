@@ -22,6 +22,7 @@ impl App {
 
     pub(in crate::app) fn pump_panes(&mut self) {
         self.pump_browsers();
+        self.pump_notebook_page();
         self.poll_mcp();
     }
 

@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use yd_core::command::table::Run;
 use yd_core::command::tools::remote;
-use yd_core::feed::{ASSETS, CONTAINERS, DAEMONS, REMOTE, REPORT, SourceCmd, VMS, WEB};
+use yd_core::feed::{ASSETS, CONTAINERS, DAEMONS, NOTEBOOK, REMOTE, REPORT, SourceCmd, VMS, WEB};
 use yd_core::ids::FeedId;
 use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
@@ -27,6 +27,7 @@ const PAGES: &[(FeedId, PaneKind)] = &[
     (WEB, PaneKind::Web),
     (REPORT, PaneKind::Report),
     (REMOTE, PaneKind::Remote),
+    (NOTEBOOK, PaneKind::IPython),
 ];
 
 /// What the sources were last told, kept in the hub so every window's poll agrees.

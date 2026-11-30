@@ -4,6 +4,8 @@ use serde_json::Value;
 const TEXT_CAP: usize = 8 * 1024;
 const RESULT_CAP: usize = 2 * 1024;
 use crate::model::{IMAGE_BYTES_MAX, IMAGES_PER_CELL};
+/// The display kinds a notebook draws through the page engine.
+pub(crate) const PAGE_MIMES: [&str; 2] = ["text/html", "image/svg+xml"];
 
 fn clamp_bytes(text: &str, cap: usize) -> (String, bool) {
     if text.len() <= cap {
@@ -135,6 +137,20 @@ pub(super) fn apply_notebook(
                     .map(str::to_owned)
                     .collect();
                 cell.image_bytes = cell.images.iter().map(String::len).collect();
+                cell.displays = (details.get("displays").and_then(Value::as_array))
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|shown| {
+                        let mime = shown.get("mime_type")?.as_str()?;
+                        let data = shown.get("data")?.as_str()?;
+                        PAGE_MIMES
+                            .contains(&mime)
+                            .then(|| (mime.to_owned(), data.to_owned()))
+                    })
+                    .collect();
+                cell.display_bytes = (cell.displays.iter())
+                    .map(|(mime, data)| (mime.clone(), data.len()))
+                    .collect();
             }
             if !status.is_undefined() || !raw_output.is_undefined() {
                 cell.running = false;
@@ -142,6 +158,9 @@ pub(super) fn apply_notebook(
             if !cell.images.is_empty() {
                 let older = cells.iter_mut().filter(|cell| cell.call_id != call_id);
                 older.for_each(|cell| cell.images = Vec::new());
+            } else if !cell.displays.is_empty() {
+                let older = cells.iter_mut().filter(|cell| cell.call_id != call_id);
+                older.for_each(|cell| cell.displays = Vec::new());
             }
             true
         }
@@ -556,6 +575,49 @@ mod tests {
         assert_eq!(at_limit[0].images.len(), 4, "the limit itself is kept");
         assert!(at_limit[0].dropped_image_bytes.is_empty());
         assert_eq!(at_limit[0].images_past_limit, 0);
+        Ok(())
+    }
+
+    /// Dies with a cell's html or svg display dropped on the way to the pane (it drew as
+    /// nothing), an older cell holding its body after a newer one made one, or the size row gone.
+    #[test]
+    fn a_cells_html_and_svg_displays_reach_the_pane_and_only_the_newest_keeps_its_body()
+    -> TestResult {
+        let mut cells = Vec::new();
+        let shown = |n: usize| {
+            json!({"displays": [
+                {"mime_type": "text/html", "data": format!("<b>tide {n}</b>")},
+                {"mime_type": "image/svg+xml", "data": "<svg/>"},
+                {"mime_type": "text/latex", "data": "x"},
+            ]})
+        };
+        for n in 1..=2 {
+            let id = format!("c{n}");
+            apply_notebook(&mut cells, &start(&id, json!({"code": "display()"})));
+            apply_notebook(&mut cells, &end(&id, shown(n)));
+        }
+        let (old, new) = (
+            cells.first().ok_or("no cell")?,
+            cells.last().ok_or("no cell")?,
+        );
+        assert!(old.displays.is_empty(), "an older cell kept its bodies");
+        assert_eq!(
+            old.display_bytes.len(),
+            2,
+            "the older cell lost its size rows"
+        );
+        assert_eq!(
+            new.displays
+                .first()
+                .map(|(mime, body)| (mime.as_str(), body.as_str())),
+            Some(("text/html", "<b>tide 2</b>"))
+        );
+        assert_eq!(new.displays.len(), 2, "a kind no engine draws was kept");
+        let drawn = rows(&cells, 80, false);
+        let html = drawn
+            .iter()
+            .filter(|row| row.trim() == "▲ html display · 1 KB");
+        assert_eq!(html.count(), 2, "{drawn:#?}");
         Ok(())
     }
 

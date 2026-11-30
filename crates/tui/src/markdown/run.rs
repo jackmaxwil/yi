@@ -6,23 +6,34 @@ use super::{OPTIONS, paint};
 use crate::colors::Theme;
 
 const RUN_CHIP: &str = " ▶ run ";
+const VIEW_CHIP: &str = " ◆ view ";
 const SHELL_LANGS: [&str; 4] = ["bash", "sh", "shell", "zsh"];
 
-/// An answer's rows, with a [`run_chip`] on each shell fence's header when `theme.run` says
-/// the surface can press one.
+/// What a pressed chip stands for: a shell block to run, or an html or svg page to view.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Block {
+    Shell(String),
+    Visual(&'static str, String),
+}
+
+/// An answer's rows, with a [`run_chip`] on each shell or visual fence's header when
+/// `theme.run` says the surface can press one.
 pub fn render_answer(source: &str, width: usize, theme: &Theme) -> Vec<Line<'static>> {
     paint(source, width, theme, false, &mut None, false, theme.run)
 }
 
-/// Ends a fence's header row in the chip when the fence is a shell's.
+/// Ends a fence's header row in its chip when the fence is a shell's or a page's.
 pub(super) fn offer(head: &mut Line<'static>, info: &str, theme: &Theme) {
-    if is_shell(info) {
-        let chip = Style::default()
-            .fg(theme.accent)
-            .add_modifier(Modifier::REVERSED);
-        head.spans.push(Span::raw(" "));
-        head.spans.push(Span::styled(RUN_CHIP, chip));
-    }
+    let chip = match (is_shell(info), visual(info)) {
+        (true, _) => RUN_CHIP,
+        (false, Some(_)) => VIEW_CHIP,
+        (false, None) => return,
+    };
+    let style = Style::default()
+        .fg(theme.accent)
+        .add_modifier(Modifier::REVERSED);
+    head.spans.push(Span::raw(" "));
+    head.spans.push(Span::styled(chip, style));
 }
 
 fn is_shell(info: &str) -> bool {
@@ -32,33 +43,48 @@ fn is_shell(info: &str) -> bool {
         .any(|shell| lang.eq_ignore_ascii_case(shell))
 }
 
-/// The code of each shell fence in `source`, in the order [`render_answer`] draws their chips.
-pub fn shell_blocks(source: &str) -> Vec<String> {
+fn visual(info: &str) -> Option<&'static str> {
+    match info.split_whitespace().next().unwrap_or_default() {
+        lang if lang.eq_ignore_ascii_case("html") => Some("text/html"),
+        lang if lang.eq_ignore_ascii_case("svg") => Some("image/svg+xml"),
+        _ => None,
+    }
+}
+
+/// The body of each chipped fence in `source`, in the order [`render_answer`] draws chips.
+pub fn chip_blocks(source: &str) -> Vec<Block> {
     let mut blocks = Vec::new();
-    let mut open: Option<String> = None;
+    let mut open: Option<(Option<&'static str>, String)> = None;
     for event in Parser::new_ext(source, OPTIONS) {
         match event {
-            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(lang))) if is_shell(&lang) => {
-                open = Some(String::new());
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(lang))) => {
+                open = (is_shell(&lang) || visual(&lang).is_some())
+                    .then(|| (visual(&lang), String::new()));
             }
             Event::Text(text) => {
-                if let Some(code) = &mut open {
+                if let Some((_, code)) = &mut open {
                     code.push_str(&text);
                 }
             }
-            Event::End(TagEnd::CodeBlock) => blocks.extend(open.take()),
+            Event::End(TagEnd::CodeBlock) => {
+                blocks.extend(open.take().map(|(kind, code)| match kind {
+                    Some(mime) => Block::Visual(mime, code),
+                    None => Block::Shell(code),
+                }))
+            }
             _ => {}
         }
     }
     blocks
 }
 
-/// The columns a row's run chip covers, when its last span is one; no markdown text is
+/// The columns a row's chip covers, when its last span is one; no markdown text is
 /// reversed, so a paragraph that spells the chip is not mistaken for it.
 pub fn run_chip(line: &Line<'_>) -> Option<(usize, usize)> {
     let (chip, before) = line.spans.split_last()?;
     let reversed = chip.style.add_modifier.contains(Modifier::REVERSED);
-    (chip.content == RUN_CHIP && reversed).then(|| {
+    let ours = chip.content == RUN_CHIP || chip.content == VIEW_CHIP;
+    (ours && reversed).then(|| {
         let start = (before.iter()).fold(0usize, |at, span| at.saturating_add(span.width()));
         (start, start.saturating_add(chip.width()))
     })

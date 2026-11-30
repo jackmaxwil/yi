@@ -62,7 +62,7 @@ impl Page for Browser {
         Browser::poll(self)
     }
     fn navigate(&mut self, url: &str) {
-        self.router.navigate(url);
+        Browser::navigate(self, url);
     }
     fn go(&mut self, step: i64) {
         self.router.go(step);
@@ -89,8 +89,10 @@ impl Page for Browser {
 pub enum Missing {
     #[error("yi was not found at {0}; the browser starts through `yi __fds`")]
     Yi(PathBuf),
-    #[error("Chrome was not found; looked in {}", .0.join(", "))]
+    #[error("the page engine was not found; looked in {}", .0.join(", "))]
     Chrome(Vec<String>),
+    #[error("installing the page engine failed: {0}")]
+    Install(String),
     #[error("Chrome did not start: {0}")]
     Start(#[source] std::io::Error),
     /// What the shim said on stderr when it would not start a program: Chrome's own start
@@ -155,23 +157,27 @@ fn probe(yi: &std::path::Path) -> Result<(), Missing> {
     }))
 }
 
-/// How to start Chrome: the installed `yi` as the pipe shim, a Chrome, a profile of its own.
+/// How to start the page engine: the installed `yi` as the pipe shim and the engine's
+/// installer, the chosen engine or a program to use instead, a profile of its own.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Chrome {
     pub yi: PathBuf,
-    /// A Chrome to use instead of looking for one.
+    pub engine: yi_browser::BrowserEngine,
+    /// A program to use instead of looking for one.
     pub chrome: Option<PathBuf>,
     /// Where each browser's profile folder goes; the browser removes its own when it ends.
     pub profiles: PathBuf,
 }
 
 impl Chrome {
-    /// The installed `yi` and the first Chrome or Chromium found, profiles under the temp folder.
+    /// The installed `yi`, the engine and path Yi's config names, profiles under the temp folder.
     pub fn installed() -> Self {
         let yi = crate::server::installed_yi();
+        let home = std::env::var_os("HOME").map(PathBuf::from);
         Self {
             yi: yi.unwrap_or_else(|missing| missing.fallback),
-            chrome: std::env::var_os("HOME").and_then(|home| configured_chrome(Path::new(&home))),
+            engine: home.as_deref().map(configured_engine).unwrap_or_default(),
+            chrome: home.as_deref().and_then(configured_chrome),
             profiles: std::env::temp_dir(),
         }
     }
@@ -180,21 +186,72 @@ impl Chrome {
         if !self.yi.is_file() {
             return Err(Missing::Yi(self.yi.clone()));
         }
-        let chrome = yi_browser::find(self.chrome.as_deref(), None).map_err(Missing::Chrome)?;
+        let program = self.program()?;
         probe(&self.yi)?;
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let name = format!("yi-desktop-browser-{}-{n}", std::process::id());
         let profile = self.profiles.join(name);
-        Browser::launch(&self.yi, &chrome, None, &profile, url, size, scale).map_err(Missing::Start)
+        Browser::launch(
+            &self.yi,
+            self.engine,
+            &program,
+            None,
+            &profile,
+            url,
+            size,
+            scale,
+        )
+        .map_err(Missing::Start)
+    }
+
+    /// Chrome is looked for; Moli is Yi's pin, which `yi browser install` verifies (or fetches)
+    /// and names once a run, unless a configured path or a `moli` on PATH stands in for it.
+    fn program(&self) -> Result<PathBuf, Missing> {
+        let found = yi_browser::find(self.engine, self.chrome.as_deref(), None);
+        match (self.engine, found) {
+            (_, Ok(program)) => Ok(program),
+            (yi_browser::BrowserEngine::Chrome, Err(looked)) => Err(Missing::Chrome(looked)),
+            (yi_browser::BrowserEngine::Moli, Err(_)) if self.chrome.is_some() => {
+                Err(Missing::Chrome(
+                    self.chrome
+                        .iter()
+                        .map(|p| p.display().to_string())
+                        .collect(),
+                ))
+            }
+            (yi_browser::BrowserEngine::Moli, Err(_)) => {
+                static PINNED: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+                if let Some(program) = PINNED.get() {
+                    return Ok(program.clone());
+                }
+                let program =
+                    yi_browser::add_pinned(&self.yi, self.engine).map_err(Missing::Install)?;
+                Ok(PINNED.get_or_init(|| program).clone())
+            }
+        }
     }
 }
 
-/// The `browser.path` of Yi's own config under `home`, the Chrome Yi's console runs too.
+/// The `browser.path` of Yi's own config under `home`, the program Yi's console runs too.
 pub fn configured_chrome(home: &Path) -> Option<PathBuf> {
     let config = std::fs::read(home.join(".yi/config.json")).ok()?;
     let config: serde_json::Value = serde_json::from_slice(&config).ok()?;
     config.pointer("/browser/path")?.as_str().map(PathBuf::from)
+}
+
+/// The `browser.engine` of Yi's own config under `home`; unset or unreadable is Moli.
+pub fn configured_engine(home: &Path) -> yi_browser::BrowserEngine {
+    let config = std::fs::read(home.join(".yi/config.json")).ok();
+    let config: Option<serde_json::Value> = config.and_then(|c| serde_json::from_slice(&c).ok());
+    match config
+        .as_ref()
+        .and_then(|c| c.pointer("/browser/engine"))
+        .and_then(|v| v.as_str())
+    {
+        Some("chrome") => yi_browser::BrowserEngine::Chrome,
+        _ => yi_browser::BrowserEngine::Moli,
+    }
 }
 
 /// What the tab bar names a page by: its host, or a file's name.
@@ -420,7 +477,7 @@ pub fn serve<P: Page>(
                     (tab.asked, tab.step) = (None, None);
                     tab.failed = Some(cut(&why));
                 }
-                Update::Skipped(why) => tab.note = Some(cut(&why)),
+                Update::Skipped(why) | Update::PageError(why) => tab.note = Some(cut(&why)),
                 Update::Failed(why) => {
                     page = None;
                     out.send(FeedEvent::Status(FeedStatus::Error(cut(&why))))?;

@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use rune::AppHandle;
 use yd_core::command::table::{Route, Run};
-use yd_core::feed::{FeedEvent, FeedStatus, REMOTE, REPORT, SourceCmd, TERMINAL, WEB};
+use yd_core::feed::{FeedEvent, FeedStatus, NOTEBOOK, REMOTE, REPORT, SourceCmd, TERMINAL, WEB};
 use yd_core::findings::triage::{self, Triage, TriageMsg};
 use yd_core::ids::{FeedId, SettingKey};
 use yd_core::inbox::{Sender, inbox};
@@ -450,13 +450,14 @@ impl Running {
     /// The screen a page is drawn to: the web pane's for the first page of the browser
     /// source, the report pane's for its second. The first pane of the kind has the page.
     fn page(&self, feed: FeedId) -> Option<yd_ui::screen::surface::Screen> {
-        use yd_panes::{remote, report, web};
+        use yd_panes::{ipython, remote, report, web};
         let hub = self.hub.upgrade()?;
         let hub = hub.try_borrow().ok()?;
         let kind = match feed {
             WEB => PaneKind::Web,
             REPORT => PaneKind::Report,
             REMOTE => PaneKind::Remote,
+            NOTEBOOK => PaneKind::IPython,
             _ => return None,
         };
         // ponytail: one page a kind; a page a pane when two web panes are wanted at once.
@@ -471,6 +472,12 @@ impl Running {
                 PaneKind::Remote => {
                     Some(hub.panes.get::<remote::pane::State>(pane)?.screen.clone())
                 }
+                PaneKind::IPython => Some(
+                    hub.panes
+                        .get::<ipython::pane::Notebook>(pane)?
+                        .screen
+                        .clone(),
+                ),
                 _ => Some(hub.panes.get::<web::pane::State>(pane)?.screen.clone()),
             }
         })

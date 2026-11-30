@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-pub use yi_tools::plugin::{PLUGINS, Plugin, Shape};
+pub use yi_tools::plugin::{ENGINE, PLUGINS, Plugin, Shape};
 
 pub use yi_kernel::pinned::fetch;
 
@@ -153,10 +153,16 @@ fn verified(plugin: &Plugin, path: &Path) -> Result<PathBuf, String> {
     let Some(asset) = plugin.asset() else {
         return Ok(path.to_path_buf());
     };
-    let remedy = format!(
-        ": `yi plugin remove {}` then `yi plugin add {}`",
-        plugin.name, plugin.name
-    );
+    let remedy = match plugin.name == ENGINE.name {
+        true => format!(
+            ": delete {} then `yi browser install`",
+            path.parent().unwrap_or(path).display()
+        ),
+        false => format!(
+            ": `yi plugin remove {}` then `yi plugin add {}`",
+            plugin.name, plugin.name
+        ),
+    };
     yi_kernel::pinned::checked_file(path, asset.member_sha256, &remedy)?;
     Ok(path.to_path_buf())
 }

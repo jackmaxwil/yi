@@ -10,7 +10,7 @@ use words::{code_hue, marked_words};
 mod run;
 mod settled;
 pub(crate) mod words;
-pub use run::{render_answer, run_chip, shell_blocks};
+pub use run::{Block, chip_blocks, render_answer, run_chip};
 pub use settled::Settled;
 
 const CODE_RAIL_INDENT: &str = "│ ";

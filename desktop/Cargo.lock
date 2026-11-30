@@ -4392,6 +4392,7 @@ dependencies = [
  "rune-luau",
  "yd-core",
  "yd-ui",
+ "yi-browser",
 ]
 
 [[package]]

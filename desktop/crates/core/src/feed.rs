@@ -32,6 +32,8 @@ pub const DAEMONS: FeedId = FeedId::new("daemons");
 pub const WEB: FeedId = FeedId::new("web");
 /// The page the Report pane shows: the `browser` source's second page.
 pub const REPORT: FeedId = WEB.instance(1);
+/// The IPython pane's newest html or svg display: the `browser` source's third page.
+pub const NOTEBOOK: FeedId = WEB.instance(2);
 
 /// The browser source's page row for `feed`.
 pub fn page_row_id(feed: FeedId) -> RowId {

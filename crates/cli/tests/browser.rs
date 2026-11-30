@@ -110,7 +110,8 @@ fn a_click_on_a_served_link_brings_its_page_and_a_new_frame() -> TestResult {
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    let chrome = yi_browser::find(None, pinned_chrome().as_deref())
+    let engine = yi_browser::BrowserEngine::Chrome;
+    let chrome = yi_browser::find(engine, None, pinned_chrome().as_deref())
         .map_err(|looked| format!("no Chrome: looked in {}", looked.join(", ")))?;
     let url = format!("http://127.0.0.1:{port}/");
     let shim = dir.join("yi-shim");
@@ -125,6 +126,7 @@ fn a_click_on_a_served_link_brings_its_page_and_a_new_frame() -> TestResult {
     std::fs::set_permissions(&shim, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
     let mut browser = Browser::launch(
         &shim,
+        engine,
         &chrome,
         pinned_chrome().as_deref(),
         &dir.join("profile"),

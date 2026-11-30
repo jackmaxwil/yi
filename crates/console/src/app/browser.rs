@@ -36,6 +36,55 @@ impl App {
         self.state.focus_panes();
     }
 
+    /// A chip under a reply's fence: a shell block types into the terminal, a page opens beside.
+    pub(super) fn press_chip(&mut self, pane: crate::layout::PaneId, cell: usize, ordinal: usize) {
+        let looking = self.state.focused_pane_id();
+        let block = match self.state.panes.get(&pane).map(|pane| &pane.content) {
+            Some(PaneContent::Session {
+                chat: Some(chat), ..
+            }) => chat.app.chip_block(cell, ordinal),
+            _ => None,
+        };
+        match block {
+            Some(yi_tui::markdown::Block::Shell(code)) => {
+                self.run_in_terminal(looking, pane, &code)
+            }
+            Some(yi_tui::markdown::Block::Visual(mime, body)) => {
+                self.focus_pane(pane);
+                self.open_page(mime, &body);
+            }
+            None => {}
+        }
+    }
+
+    /// A reply's html or svg fence as a page, in a browser pane beside the chat that wrote it;
+    /// a fence past the cap or a page that cannot be written says so in the pane.
+    pub(super) fn open_page(&mut self, mime: &str, body: &str) {
+        let url = match body.chars().count() {
+            n if n > yi_browser::MAX_FENCE => Err(format!(
+                "[page not drawn: the fence is {n} characters, past the {} cap · write it to a \
+                 file and link it]",
+                yi_browser::MAX_FENCE
+            )),
+            _ => yi_browser::page_file(&yi_browser::page_html(mime, body))
+                .map(|file| format!("file://{}", file.display()))
+                .map_err(|error| format!("[page not drawn: {error}]")),
+        };
+        let home = self.state.focused_pane_id();
+        self.split_share(Direction::Horizontal, 0.5);
+        if self.state.focused_pane_id() == home {
+            return;
+        }
+        if let Some(pane) = self.state.focused_pane_mut() {
+            let mut page = BrowserPane::new(url.as_ref().ok().cloned());
+            if let Err(why) = url {
+                page.fail(why);
+            }
+            pane.content = PaneContent::Browser(Box::new(page));
+        }
+        self.state.focus_panes();
+    }
+
     /// Only the panes the screen shows: a hidden pane's frames wait in Chrome's unacked queue.
     pub(super) fn pump_browsers(&mut self) {
         if !self
@@ -55,6 +104,47 @@ impl App {
             {
                 self.dirty |= browser.pump(kitty, cell, &mut state.chrome);
             }
+        }
+    }
+
+    /// The focused notebook's newest html or svg display, when no newer cell made a plot: one
+    /// page in the engine, reopened only when the display changes, dropped when none is due.
+    pub(super) fn pump_notebook_page(&mut self) {
+        let due = (|| {
+            let pane = self.state.focused_pane_id()?;
+            let PaneContent::Notebook {
+                session: Some(session),
+                ..
+            } = &self.state.panes.get(&pane)?.content
+            else {
+                return None;
+            };
+            let cells = crate::panes::notebook_cells(&self.state.notebooks, session);
+            let cell = (cells.iter().rev())
+                .find(|cell| !cell.images.is_empty() || !cell.displays.is_empty())?;
+            let (mime, body) = cell.displays.last().filter(|_| cell.images.is_empty())?;
+            let key = crate::browser::body_key(mime, body);
+            let open = matches!(&self.state.notebook_page, Some((at, page)) if *at == pane && page.shows(key));
+            let fresh = (!open).then(|| (mime.clone(), body.clone()));
+            Some((pane, fresh, crate::notebook_half(self, pane)?))
+        })();
+        let Some((pane, fresh, area)) = due else {
+            self.dirty |= self.state.notebook_page.take().is_some();
+            return;
+        };
+        if let Some((mime, body)) = fresh {
+            self.state.notebook_page = crate::browser::NotebookPage::open(&mime, &body)
+                .ok()
+                .map(|page| (pane, page));
+            self.dirty = true;
+        }
+        if !self.kitty {
+            return;
+        }
+        let cell = crate::chrome::cell_pixels();
+        let state = &mut self.state;
+        if let Some((_, page)) = &mut state.notebook_page {
+            self.dirty |= page.pump(area, cell, &mut state.chrome);
         }
     }
 

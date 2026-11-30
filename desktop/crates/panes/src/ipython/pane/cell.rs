@@ -37,7 +37,13 @@ pub struct Drawn<'a> {
     pub tokens: &'a Tokens,
     pub look: &'a Look,
     pub full: Option<&'a BTreeSet<String>>,
+    /// The cell and output of the one html or svg display drawn live.
+    pub live: Option<(yd_core::reduce::turns::CallId, usize)>,
+    pub screen: Option<&'a yd_ui::screen::surface::Screen>,
 }
+
+/// The live display's height in points; its width is the pane's.
+const DISPLAY_H: f32 = 320.0;
 
 impl Drawn<'_> {
     /// The cell keyed `<pane key>.cell.<call id>`: input, what it is doing, then its outputs.
@@ -45,6 +51,9 @@ impl Drawn<'_> {
         let key = format!("{}.cell.{}", self.key, call.id.as_str());
         let outputs = call.outputs();
         let doing = self.doing(&key, call.state, outputs.is_empty());
+        let live = (self.live.as_ref())
+            .filter(|(id, _)| *id == call.id)
+            .map(|(_, at)| *at);
         let drawn = outputs.iter().enumerate();
         col()
             .key(key.clone())
@@ -52,7 +61,49 @@ impl Drawn<'_> {
             .gap(4.0)
             .child(self.input(&key, call))
             .children(doing)
-            .children(drawn.map(|(n, output)| self.output(&key, n, output)))
+            .children(drawn.map(|(n, output)| match output {
+                Output::Display { mime, body } => {
+                    self.display(&key, n, mime, body, live == Some(n))
+                }
+                other => self.output(&key, n, other),
+            }))
+    }
+
+    /// The newest display runs live in the page engine; an older one is a row naming its kind
+    /// and size, since only one page is drawn a pane.
+    fn display(&self, key: &str, n: usize, mime: &str, body: &str, live: bool) -> El {
+        let kind = if mime == "image/svg+xml" {
+            "svg"
+        } else {
+            "html"
+        };
+        let kb = body.len().div_ceil(1024);
+        let key = format!("{key}.display.{n}");
+        let (Some(screen), true) = (self.screen, live) else {
+            let words = format!("{kind} display · {kb} KB · only the newest display is drawn");
+            let said = text(words)
+                .key(key)
+                .font(META)
+                .color(colour(self.tokens.faint));
+            return self.beside("Out", said);
+        };
+        let pane = self.pane;
+        let (mime, body) = (mime.to_owned(), body.to_owned());
+        let on = move |win: &mut Win, input| super::display_input(win, pane, input);
+        let page = col()
+            .key(key.clone())
+            .w_full()
+            .h(DISPLAY_H)
+            .clip_rounded(RADIUS_CHIP.of(self.tokens))
+            .on_layout_tx(move |win: &mut Win, _: [f32; 4], _: &mut Tx| {
+                super::show_display(win, pane, &mime, &body);
+            })
+            .child(yd_ui::screen::surface::surface(
+                &format!("{key}.page"),
+                screen,
+                on,
+            ));
+        self.beside("Out", page)
     }
 
     fn prompt(&self, words: &str, ink: Color) -> El {
@@ -157,6 +208,7 @@ impl Drawn<'_> {
             Output::Picture(picture) => {
                 self.beside("", self.picture(&format!("{key}.picture.{n}"), picture))
             }
+            Output::Display { mime, body } => self.display(key, n, mime, body, false),
             Output::Value(Mime::Markdown, said) => {
                 let style = MarkdownStyle::neutral(true).body_font(BODY);
                 let body = Markdown::new(*said).selectable(true).render(&style);

@@ -411,6 +411,10 @@ impl Frame<'_> {
 
     fn written(&self, key: &str, words: &str, streaming: bool) -> El {
         let (shown, total) = clean(words, MAX_CHARS);
+        let fences = match streaming {
+            true => Vec::new(),
+            false => yi_browser::visual_fences(&shown),
+        };
         let style = MarkdownStyle::neutral(true).body_font(BODY.lh(17.25));
         // Markdown sets inline code between direction isolates; the label is the plain words.
         let words = shown.replace('`', "");
@@ -435,10 +439,51 @@ impl Frame<'_> {
         if total > MAX_CHARS {
             answer = answer.child(self.cut(total));
         }
+        for (n, (mime, body)) in fences.into_iter().enumerate() {
+            answer = answer.child(self.view_link(key, n, mime, body));
+        }
         if streaming {
             answer = answer.child(self.caret());
         }
         answer
+    }
+
+    /// Under a finished answer's html or svg fence: a press opens it as a page in the web pane.
+    fn view_link(&self, key: &str, n: usize, mime: &'static str, body: String) -> El {
+        let words = if mime == "image/svg+xml" {
+            "View the SVG"
+        } else {
+            "View the page"
+        };
+        text(words)
+            .key(format!("{key}.view.{n}"))
+            .font(META)
+            .color(colour(self.tokens.accent))
+            .cursor(Cursor::Pointer)
+            .label(words)
+            .on_press_tx(move |win: &mut Win, tx: &mut rune::Tx| {
+                Self::open_page(win, tx, mime, &body)
+            })
+    }
+
+    /// Writes an html or svg fence as a page file and shows it in the window's web pane, which runs
+    /// it in the page engine; a fence past the cap opens nothing.
+    fn open_page(win: &mut Win, tx: &mut rune::Tx, mime: &str, body: &str) {
+        use yd_core::command::table::{Run, Target};
+        use yd_core::command::tools::web;
+        if body.chars().count() > yi_browser::MAX_FENCE {
+            return;
+        }
+        let Ok(file) = yi_browser::page_file(&yi_browser::page_html(mime, body)) else {
+            return;
+        };
+        let kind = yd_core::pane::PaneKind::Web;
+        let Some(pane) = yd_ui::grid_view::view::show_pane(win, tx, kind) else {
+            return;
+        };
+        let mut asked = Run::new(web::OPEN).on(Target::Pane(pane));
+        asked.text = Some(format!("file://{}", file.display()));
+        yd_ui::menu::command_box::run(win, tx, asked);
     }
 
     /// The working caret: it blinks while the answer streams, and holds still under reduced
