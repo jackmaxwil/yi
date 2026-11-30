@@ -141,7 +141,7 @@ class SessionInfo:
 @dataclasses.dataclass(frozen=True)
 class Answer:
     """`value` is the host-checked answer to a `schema=`, built as that type; `error` says why a
-    turn failed, a schema miss included."""
+    turn failed, a schema miss included; `events_dropped` counts events lost mid-run."""
     text: str
     final: str
     usage: object
@@ -151,6 +151,7 @@ class Answer:
     asked: tuple = ()
     value: object = None
     error: str | None = None
+    events_dropped: int | None = None
 
     def __str__(self):
         return self.text
@@ -317,9 +318,9 @@ class TurnState:
             return
         dropped = [u for u in self.held if u.get("sessionUpdate") == "_yi/prompt_dropped"
                    and u.get("messageId") == self.msg_id]
-        # A record ending a run ahead normally is not a drop: a schema prompt waits for its own run.
+        # Invariant: a run ahead's record is no drop; a cancel keeps a queued prompt, a close drops it.
         idles = [at for at, u in enumerate(self.held) if _held_idle(u)]
-        cut = [at for at in idles if (_record(self.held[at]) or {}).get("end", "aborted") == "aborted"]
+        cut = [at for at in idles if _record(self.held[at]) is None]
         if dropped or (cut and cut[-1] >= self.reply_at):
             # Invariant: a run that ends after the reply without taking the prompt has dropped it.
             self.done, self.stop = True, "dropped"
@@ -332,7 +333,8 @@ class TurnState:
         if self.done:
             return
         record = _record(update)
-        if record is not None and self.msg_id is not None and self.msg_id not in record.get("messageIds", ()):
+        if record is not None and self.msg_id is not None and self.msg_id not in record.get("messageIds", ()) \
+                and not record.get("eventsDropped"):
             return
         if _held_idle(update):
             self.done, self.stop, self.record = True, update.get("stopReason") or "end_turn", record
@@ -441,7 +443,7 @@ class TurnState:
             usage = _wire.Usage(input=i, output=o, cache_read=r, cache_write=w, total_tokens=t + self.child_tokens,
                                 cost=_wire.Cost(total=cost), unknown=self.unknown or None)
         self.answer = Answer(self.text, final, usage, cost, self.session, tuple(self.denied), tuple(self.asked),
-                             value, why if final != "stop" else None)
+                             value, why if final != "stop" else None, record.get("eventsDropped"))
         return self.answer
 
 

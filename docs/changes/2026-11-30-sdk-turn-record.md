@@ -1,5 +1,7 @@
 ---
 issue: Closes #2468
+shares: #2477 both change docs/sdk.md and yi_sdk's __init__.py and _core.py; that pull request releases yi-sdk to the forge package index, this one reads the turn record
+shares: #2446 both change crates/cli/tests/custom_providers.rs through the main merged into the turn-record branch this stands on; that pull request adds a built-in provider
 cut: none docs/sdk.md
 cut: none python/yi_sdk/src/yi_sdk/__init__.py
 cut: none python/yi_sdk/src/yi_sdk/_core.py
@@ -7,9 +9,6 @@ cut: none python/yi_sdk/src/yi_sdk/aio.py
 cut: none python/yi_sdk/tests/live_daemon.py
 cut: none python/yi_sdk/tests/live_sdk.py
 cut: none python/yi_sdk/tests/test_frames.py
-shares: #2473 both change crates/runtime/src/lib.rs through the turn-record commits this branch stands on; that pull request fixes the console drive socket path
-shares: #2474 both change crates/acp/src/daemon.rs and crates/runtime/src/lib.rs through the turn-record commits this branch stands on; that pull request adds local inference engines
-shares: #2475 both change crates/acp/src/daemon.rs and crates/runtime/src/lib.rs through the turn-record commits this branch stands on; that pull request manages plugins and MCP servers from settings
 ---
 yi-sdk reads a run's end record (Closes #2468). Every session it opens or resumes asks for records
 (`_meta.yi.turns`), and a turn ends at the record whose `messageIds` name its prompt, so a program

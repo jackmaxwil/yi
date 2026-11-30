@@ -147,7 +147,7 @@ class Attach(Served):
             self.assertEqual((pending.tool, pending.args), ("bash", {"command": "touch left"}))
         self.assertFalse((self.repo / "left").exists())
 
-    def test_a_queued_turns_cancel_refuses_and_a_dropped_prompt_ends_dropped(self):
+    def test_a_queued_turns_cancel_refuses_and_a_prompt_behind_a_cancelled_run_waits_for_the_next(self):
         with self.client().session(cwd=self.repo, approve="yolo") as program:
             person = self.joins(program.id)
             person.ask(program.id, "run sleep 2")
@@ -159,11 +159,13 @@ class Attach(Served):
             self.assertEqual((turn.result().final, turn.result().text), ("stop", "gateway: behind the person"))
             person.ask(program.id, "run sleep 3")
             person.until(lambda f: (update(f).get("event") or {}).get("type") == "tool_execution_start")
-            turn = program.start("dropped behind the person")
+            turn = program.start("queued behind the person")
             with self.assertRaises(yi.Failed):
                 turn.cancel()
             person.send({"jsonrpc": "2.0", "id": "c1", "method": "session/cancel", "params": {"sessionId": program.id}})
-            self.assertEqual(turn.result().final, "dropped")
+            person.until(lambda f: update(f).get("state") == "idle")
+            person.ask(program.id, "the person's next prompt")
+            self.assertEqual((turn.result().final, turn.result().text), ("stop", "gateway: queued behind the person"))
         ends = [update(e["frame"])["event"].get("reason") for e in person.log if e["dir"] == "in"
                 and (update(e["frame"]).get("event") or {}).get("type") == "agent_end"]
         self.assertEqual(ends[0], "stop", "the queued turn's cancel reached the person's run")

@@ -57,12 +57,14 @@ print(yi.ask("What does this repository do?"))
 ```
 
 `Answer` is a frozen record: `text`, `final`, `usage`, `cost`,
-`session`, `denied`, `asked`, `value` (the checked answer to `schema=`, else None) and `error` (why
-the turn failed, from the run's record, when it did). `str(answer)` is the text. `bool(answer)` is true only when `final`
+`session`, `denied`, `asked`, `value` (the checked answer to `schema=`, else None), `error` (why
+the turn failed, from the run's record, when it did) and `events_dropped` (None, or how many events
+were lost mid-run: the events the caller saw are incomplete, but the answer and usage are right). `str(answer)` is the text. `bool(answer)` is true only when `final`
 is `stop`. `final` follows the run's own end: `stop`, `error` (the run failed), `length`, `guard` (Yi's loop guard stopped it), `drained`, `cancelled` (ended by
 `cancel()`); then the SDK's own `denied` (an ask was refused), `asked` (the model asked a question
 nobody answered) and `no_answer` (it stopped with no text); and, when another client shares the
-session, `dropped` (the prompt waited behind another run that was cancelled, so it never ran) and,
+session, `dropped` (the session closed before the prompt ran, `_yi/prompt_dropped`; a prompt
+waiting behind a cancelled run stays queued and runs with the session's next run) and,
 only on a binary that sends no record, `shared` (another client's prompt arrived inside this
 turn's run: the answer holds the text up to that point). Every ending makes one Answer and
 nothing is raised after it.
@@ -77,8 +79,10 @@ raise it, sending nothing, once that turn has ended. An exception raised by your
 the exception propagates.
 
 `usage` and `cost` are the run's record: everything charged to the session after the previous run's
-last message through this run's last, so a title, a compaction or a background child's report
-between two runs is in the next run's record. The one exception: a cancelled run's settled cost
+end through this run's end (a worker's first run counts from when that worker opened the session),
+so a title, a compaction or a background child's report between two runs is in the next run's
+record. When one run took several clients' prompts, each of their answers holds that whole run's
+usage, so summing answers counts it more than once: `stats()` is the session's total. The one exception: a cancelled run's settled cost
 lands seconds after the run on a row that names no run, and only `stats()` counts it. So once a
 session is idle with nothing charged since, its answers' usage plus those settled rows is
 `stats()`. When the run reported no usage at all (`usage.unknown`, as a subscription login does),
@@ -258,8 +262,8 @@ one turn at a time: a second `start()` waits for the first's answer.
 | `Session.pending()` | tuple of `ToolCall` | this session's asks no client has answered (`_yi/pending`); `tool` and `args` are filled when this client saw the call start. A private session answers each ask as it comes, so it has none |
 
 Another client may join any session and prompt it. A prompt waiting behind a run that is then
-cancelled ends `dropped`; `result()` never waits on a run that will not
-come. When the daemon closes the connection (it stopped, or it dropped a client more than 4096
+cancelled stays queued: Yi runs it with the session's next run, so `result()` waits for that run
+(a binary that sends no record reads the cancel as `dropped`). When the daemon closes the connection (it stopped, or it dropped a client more than 4096
 lines behind, as it does to one that stops reading), every wait raises `Failed` saying so.
 
 Every daemon example takes the socket as its first argument and prints its usage without one.

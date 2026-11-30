@@ -406,8 +406,9 @@ class AcpTurn:
     usage: object = None
     answer: object = None
     answer_error: object = None
+    events_dropped: object = None
     extra: object = None
-    WIRE = {'message_ids': ('messageIds', 'Vec<String>'), 'end': ('end', 'RunEnd'), 'kind': ('kind', 'FinalKind'), 'class_': ('class', 'Option<String>'), 'message': ('message', 'Option<String>'), 'usage': ('usage', 'Usage'), 'answer': ('answer', 'Option<Value>'), 'answer_error': ('answerError', 'Option<String>'), 'extra': ('extra', 'Map<String, Value>')}
+    WIRE = {'message_ids': ('messageIds', 'Vec<String>'), 'end': ('end', 'RunEnd'), 'kind': ('kind', 'FinalKind'), 'class_': ('class', 'Option<String>'), 'message': ('message', 'Option<String>'), 'usage': ('usage', 'Usage'), 'answer': ('answer', 'Option<Value>'), 'answer_error': ('answerError', 'Option<String>'), 'events_dropped': ('eventsDropped', 'Option<u64>'), 'extra': ('extra', 'Map<String, Value>')}
 
 
 @dataclass(frozen=True)

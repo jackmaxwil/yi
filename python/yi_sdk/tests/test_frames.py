@@ -443,6 +443,18 @@ class Created(unittest.TestCase):
         a = pipe.run(core.finish(pipe.run(core.start("the program's queued prompt"))))
         self.assertEqual((a.final, bool(a)), ("dropped", False))
 
+    def test_a_record_after_an_event_gap_says_how_many_events_were_lost(self):
+        turns = pathlib.Path(__file__).resolve().parents[3] / "crates/types/tests/fixtures/acp/turn"
+        for name, lost, value in (("idle-gap-v1", 7, {"n": 1}), ("idle-v1", None, None)):
+            update = json.loads((turns / f"{name}.jsonl").read_text().splitlines()[0])["params"]["update"]
+            msg = update["_meta"]["yi"]["turn"]["messageIds"][0]
+            turn = _core.TurnState({}, "s", schema=dict)
+            turn.replied({"messageId": msg})
+            turn.feed({"sessionUpdate": "user_message", "messageId": msg})
+            turn.feed(update)
+            a = turn.end()
+            self.assertEqual((a.events_dropped, a.value, a.usage.total_tokens), (lost, value, 10020), name)
+
     def test_a_prompt_the_daemon_says_it_dropped_ends_dropped(self):
         turn = _core.TurnState({}, "s")
         turn.replied({"messageId": "msg_p9", "queuePlace": 1})

@@ -116,6 +116,16 @@ class UseCases(Live):
                     a.require()
                 self.assertIn(why, str(raised.exception))
 
+    def test_a_steer_joins_a_schema_turn_and_the_value_is_its_final_reply_checked(self):
+        script = [reply(tool="bash", args={"command": "sleep 1"}), reply('{"n": 2}')]
+        with self.yi.session(model=Cassette(self.where, script), here=True, approve="yolo") as s:
+            turn = s.start("Give n.", schema={"type": "object", "required": ["n"]})
+            for event in turn:
+                if isinstance(event, yi.ToolStart):
+                    turn.steer("Make n two.")
+            a = turn.result()
+        self.assertEqual((a.final, a.value, a.events_dropped), ("stop", {"n": 2}, None))
+
     def test_usage_from_each_record_adds_up_to_the_sessions_stats(self):
         script = [reply("one", spent=100), reply(tool="bash", args={"command": "true"}, spent=30),
                   reply("two", spent=200), reply("three", spent=7)]
