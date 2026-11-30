@@ -2,6 +2,8 @@
 issue: Closes #2447
 shares: #2442 in crates/types/src/config.rs and settings.json this rewords one doc comment and the node.slots help line; that pull request adds lines elsewhere in both
 shares: #2434 in crates/types/src/config.rs and settings.json this rewords one doc comment and the node.slots help line; that pull request adds lines elsewhere in both
+shares: #2490 in crates/types/src/config.rs and settings.json this rewords one doc comment and the node.slots help line; that pull request edits other lines
+shares: #2446 in crates/types/src/config.rs and docs/YI_DESIGN.md this rewords one doc comment and the node admission bullet and table cell; that pull request edits other lines
 shares: #2377 in docs/YI_DESIGN.md this rewrites the node admission bullet in section 9 and one table cell; that pull request edits other sections
 decision: Kernel admission is unbounded unless the config sets node.slots, and the node card's slots size only the warm check pool | the computed cores-less-one clamp of 1 to 8 left a root session with seven sibling lanes unable to boot a kernel, and a card already on disk holds that 8 where it cannot be told from an owner's edit | pass the card's slots back into node::admit in kernel.rs. Amends D285
 cut: none crates/runtime/src/node.rs
