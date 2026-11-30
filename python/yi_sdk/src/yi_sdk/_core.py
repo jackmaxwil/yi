@@ -174,41 +174,81 @@ def _optional(shape):
     return None
 
 
-def json_schema(shape):
+SCALARS = {str: "string", int: "integer", float: "number", bool: "boolean"}
+
+
+def _hints(shape):
+    try:
+        return typing.get_type_hints(shape)
+    except Exception as error:
+        raise TypeError(f"schema=: the annotations of {shape.__qualname__} do not resolve: {error}") from None
+
+
+def _fields(shape):
+    """The fields a constructor takes; an `init=False` field is neither asked for nor built."""
+    return [f for f in dataclasses.fields(shape) if f.init]
+
+
+def _defaulted(field):
+    return field.default is not dataclasses.MISSING or field.default_factory is not dataclasses.MISSING
+
+
+def _required(field, hint):
+    return not _defaulted(field) and _optional(hint) is None
+
+
+def json_schema(shape, seen=()):
     """The JSON schema `schema=` names, in the subset Yi checks (`type`, `properties`, `required`,
-    `items`): a dict is sent as given; a dataclass, `list[...]`, `dict` or scalar type is built."""
+    `items`). `X | None` sends X's schema, since the subset has no union: absent is None, null refused."""
     if isinstance(shape, dict):
         return shape
     if _optional(shape) is not None:
-        return {}
+        return json_schema(_optional(shape), seen)
     if dataclasses.is_dataclass(shape) and isinstance(shape, type):
-        hints, fields = typing.get_type_hints(shape), dataclasses.fields(shape)
-        return {"type": "object", "properties": {f.name: json_schema(hints[f.name]) for f in fields},
-                "required": [f.name for f in fields if f.default is dataclasses.MISSING
-                             and f.default_factory is dataclasses.MISSING and _optional(hints[f.name]) is None]}
-    origin = typing.get_origin(shape) or shape
-    if origin is list:
-        (item,) = typing.get_args(shape) or (object,)
-        return {"type": "array", **({} if item is object else {"items": json_schema(item)})}
-    scalar = {dict: "object", str: "string", int: "integer", float: "number", bool: "boolean"}.get(origin)
-    if scalar is None:
-        raise TypeError(f"schema= takes a dataclass, list[...], dict, str, int, float, bool or a JSON schema "
-                        f"dict, not {shape!r}")
-    return {"type": scalar}
+        if shape in seen:
+            raise TypeError(f"schema=: {shape.__qualname__} is a recursive dataclass, which a schema cannot describe")
+        hints, fields = _hints(shape), _fields(shape)
+        return {"type": "object", "properties": {f.name: json_schema(hints[f.name], (*seen, shape)) for f in fields},
+                "required": [f.name for f in fields if _required(f, hints[f.name])]}
+    origin, args = typing.get_origin(shape) or shape, typing.get_args(shape)
+    if origin is list and len(args) <= 1:
+        return {"type": "array", **({"items": json_schema(args[0], seen)} if args else {})}
+    if origin is dict and (not args or args[0] is str):
+        if args:
+            json_schema(args[1], seen)
+        return {"type": "object"}
+    if args or origin not in SCALARS:
+        raise TypeError(f"schema= takes a dataclass, list[...], dict[str, ...], str, int, float, bool, X | None or "
+                        f"a JSON schema dict, not {shape!r}")
+    return {"type": SCALARS[origin]}
 
 
 def typed(shape, value):
-    """A checked answer as the type `schema=` named; Yi checked it, so this only builds."""
-    inner = _optional(shape)
-    if inner is not None:
-        return None if value is None else typed(inner, value)
-    if dataclasses.is_dataclass(shape) and isinstance(shape, type) and isinstance(value, dict):
-        hints = typing.get_type_hints(shape)
-        return shape(**{f.name: typed(hints[f.name], value[f.name])
-                        for f in dataclasses.fields(shape) if f.name in value})
-    if typing.get_origin(shape) is list and isinstance(value, list) and typing.get_args(shape):
-        return [typed(typing.get_args(shape)[0], v) for v in value]
-    return value
+    """A checked answer built as the type `schema=` named. Yi checks no map's values, so a value
+    that is not the type raises TypeError, which ends the turn in error."""
+    if isinstance(shape, dict):
+        return value
+    if _optional(shape) is not None:
+        return None if value is None else typed(_optional(shape), value)
+    if dataclasses.is_dataclass(shape) and isinstance(shape, type):
+        if not isinstance(value, dict):
+            raise TypeError(f"{shape.__qualname__} needs an object, not {value!r}")
+        hints, made = _hints(shape), {}
+        for f in _fields(shape):
+            if f.name in value:
+                made[f.name] = typed(hints[f.name], value[f.name])
+            elif not _defaulted(f) and _optional(hints[f.name]) is not None:
+                made[f.name] = None
+        return shape(**made)
+    origin, args = typing.get_origin(shape) or shape, typing.get_args(shape)
+    if not isinstance(value, {list: list, dict: dict, float: (int, float)}.get(origin, origin)) or \
+            (isinstance(value, bool) and origin is not bool):
+        raise TypeError(f"{value!r} is not a {getattr(shape, '__name__', shape)}")
+    if origin is list and args:
+        return [typed(args[0], v) for v in value]
+    if origin is dict and args:
+        return {k: typed(args[1], v) for k, v in value.items()}
+    return float(value) if origin is float else value
 
 
 def decode(kind, value):
@@ -280,6 +320,7 @@ class TurnState:
     def __init__(self, options, session, children=None, schema=None):
         self.options, self.session, self.children = options, session, {} if children is None else children
         self.schema, self.sent_schema, self.record, self.shared_text = schema, None, None, None
+        self.binary, self.ahead_cancelled = None, False
         self.items, self.held, self.mine, self.done, self.stop, self.error = [], [], False, False, None, None
         self.calls, self.requested, self.denied, self.asked = {}, [], [], []
         self.text, self.prompt_id, self.msg_id, self.answer, self.run_end = "", None, None, None, None
@@ -325,6 +366,8 @@ class TurnState:
             # Invariant: a run that ends after the reply without taking the prompt has dropped it.
             self.done, self.stop = True, "dropped"
         elif idles:
+            if idles[-1] >= self.reply_at:
+                self.ahead_cancelled = (_record(self.held[idles[-1]]) or {}).get("end") == "aborted"
             del self.held[:idles[-1] + 1]
             self.reply_at = max(0, self.reply_at - idles[-1] - 1)
 
@@ -408,12 +451,16 @@ class TurnState:
         return dataclasses.replace(call, tool=tool, args=args), None
 
     def end(self, final=None):
-        record, value, why = self.record or {}, None, self.error
+        record, value, why, unbuilt = self.record or {}, None, self.error, None
         if record:
             self.run_end = record.get("end", self.run_end)
-            why = ": ".join(filter(None, (record.get("message"), record.get("answerError")))) or why
+            said, miss = record.get("message"), record.get("answerError")
+            why = (miss if said and miss and miss.startswith(said) else ": ".join(filter(None, (said, miss)))) or why
             if "answer" in record and self.schema is not None:
-                value = typed(self.schema, record["answer"])
+                try:
+                    value = typed(self.schema, record["answer"])
+                except Exception as error:
+                    unbuilt = f"the checked answer did not build as {self.schema!r}: {error}"
         stop = self.stop or "end_turn"
         if final is None and stop in ("dropped", "shared"):
             final = stop
@@ -434,6 +481,12 @@ class TurnState:
             final = "denied"
         if final is None:
             final = "stop" if self.text.strip() else "no_answer"
+        if unbuilt is not None:
+            final, why = "error", unbuilt
+        elif self.schema is not None and not record and final in ("stop", "no_answer"):
+            # Invariant: a schema the binary ignored never reads as success.
+            final, why = "error", (f"this yi ({self.binary or 'version unknown'}) did not answer the schema: "
+                                   "its run ended with no turn record")
         if "usage" in record:
             usage = decode("Usage", record["usage"])
             cost = None if usage.unknown else float(getattr(usage.cost, "total", 0) or 0)
@@ -545,6 +598,7 @@ class Core:
             elif turn and rid == turn.prompt_id:
                 if "error" in frame:
                     turn.done, turn.stop = True, "_yi/error"
+                    turn.error = (frame.get("error") or {}).get("message") or turn.error
                 else:
                     turn.replied(frame.get("result") or {})
             else:
@@ -698,7 +752,7 @@ class Core:
         if self.turn and self.turn.answer is None:
             yield from self.finish(self.turn)
         turn = self.turn = TurnState(self.options, self.sid, self.children, schema)
-        turn.shared_ends, turn.sent_schema = self.attached, sent
+        turn.shared_ends, turn.sent_schema, turn.binary = self.attached, sent, self.info.get("version")
         turn.prompt_id = yield from self.prompt(text, sent)
         return turn
 
@@ -709,7 +763,19 @@ class Core:
         return (yield from self.send("session/prompt", params))
 
     def stats(self):
-        return decode("SessionStats", (yield from self.call("_yi/stats", {"sessionId": self.sid})))
+        stats = decode("SessionStats", (yield from self.call("_yi/stats", {"sessionId": self.sid})))
+        return dataclasses.replace(stats, unknown_usage=bool(stats.unknown_usage))
+
+    def waiting(self, turn):
+        """What a turn still waits for, for a timeout's message."""
+        if not turn.replied_to:
+            return "its prompt's reply"
+        if turn.mine:
+            return "its run's end record"
+        if turn.ahead_cancelled:
+            return ("its prompt, queued behind a cancelled run: Yi keeps it queued until something starts the "
+                    "session's next run")
+        return "its prompt, queued behind another run"
 
     def next(self, turn):
         """The turn's next event, or None once its Answer is made."""

@@ -126,6 +126,42 @@ class UseCases(Live):
             a = turn.result()
         self.assertEqual((a.final, a.value, a.events_dropped), ("stop", {"n": 2}, None))
 
+    def test_a_timeout_raises_and_leaves_the_turn_live_in_both_twins(self):
+        slow = [reply(tool="bash", args={"command": "sleep 2"}), reply("done")]
+        with self.yi.session(model=Cassette(self.where, slow), here=True, approve="yolo") as s:
+            turn = s.start("Wait.")
+            with self.assertRaises(TimeoutError) as raised:
+                turn.result(timeout=0.3)
+            self.assertIn("its run's end record", str(raised.exception))
+            self.assertEqual(turn.result().text, "done")
+
+        async def main():
+            async with yi.aio.Yi(home=self.home, bin=BIN).session(model=Cassette(self.where, slow), here=True,
+                                                                    approve="yolo") as s:
+                turn = await s.start("Wait.")
+                with self.assertRaises(TimeoutError):
+                    await turn.result(timeout=0.3)
+                return (await turn.result()).text
+        self.assertEqual(asyncio.run(main()), "done")
+
+    def test_an_optional_schema_still_refuses_the_wrong_type(self):
+        for said, final, value in (('"abc"', "error", None), ("5", "stop", 5)):
+            with self.subTest(said), yi.testing.faux(replies=[said]) as model:
+                a = self.yi.ask("n?", model=model, here=True, schema=int | None)
+                self.assertEqual((a.final, a.value), (final, value))
+
+    def test_an_answer_that_does_not_build_ends_in_error_and_the_session_goes_on(self):
+        @dataclasses.dataclass
+        class Inner:
+            x: int
+        with yi.testing.faux(replies=['{"a": 5}', "next"]) as model, \
+                self.yi.session(model=model, here=True) as s:
+            a = s.prompt("Map it.", schema=dict[str, Inner])
+            b = s.prompt("And now?")
+        self.assertEqual((a.final, a.value), ("error", None))
+        self.assertIn("did not build", a.error)
+        self.assertEqual((b.final, b.text), ("stop", "next"))
+
     def test_usage_from_each_record_adds_up_to_the_sessions_stats(self):
         script = [reply("one", spent=100), reply(tool="bash", args={"command": "true"}, spent=30),
                   reply("two", spent=200), reply("three", spent=7)]

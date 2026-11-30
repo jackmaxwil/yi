@@ -4,15 +4,15 @@
     import yi_sdk as yi
     print(yi.ask("What does this repository do?"))
 """
-import collections, json, os, shutil, signal, socket as sockets, subprocess, threading, weakref
+import collections, json, os, queue, shutil, signal, socket as sockets, subprocess, threading, time, weakref
 
 from ._core import (ALLOW, ALWAYS, DENY, Answer, Ask, AskOption, ChildUpdate, Core, Denied, Failed,
                     NotYet, SessionInfo, Text, ToolCall, ToolEnd, ToolStart, argv)
-from ._wire import AgentEvent
+from ._wire import AgentEvent, SessionStats
 
 __all__ = ["ALLOW", "ALWAYS", "DENY", "AgentEvent", "Answer", "Ask", "AskOption", "ChildUpdate", "Daemon",
-           "Denied", "Failed", "NotYet", "Session", "SessionInfo", "Text", "ToolCall", "ToolEnd", "ToolStart",
-           "Turn", "Yi", "ask", "connect", "run", "session"]
+           "Denied", "Failed", "NotYet", "Session", "SessionInfo", "SessionStats", "Text", "ToolCall", "ToolEnd",
+           "ToolStart", "Turn", "Yi", "ask", "connect", "run", "session"]
 TAIL = 40
 
 
@@ -40,6 +40,21 @@ def hang_up(sock):
     sock.close()
 
 
+def _read_lines(stream, lines):
+    """The reader thread: holds only the stream and the queue, so a dropped Pipe is still reaped."""
+    try:
+        for line in stream:
+            lines.put(line)
+    except (OSError, ValueError):
+        pass
+    lines.put(None)
+
+
+def timed_out(timeout, core, state):
+    return TimeoutError(f"result(timeout={timeout}): the turn still waits for {core.waiting(state)}; it is still "
+                        "live, so call result() again to keep waiting")
+
+
 def with_tail(error, tail):
     said = "".join(tail).strip()
     return Failed(f"{error}; yi acp said: {said}" if said else str(error), getattr(error, "answer", None))
@@ -62,7 +77,9 @@ class Pipe:
 
     def __init__(self, r, w, proc=None, sock=None):
         self.r, self.w, self.proc, self.sock = r, w, proc, sock
-        self.tail = collections.deque(maxlen=TAIL)
+        self.tail, self.lines = collections.deque(maxlen=TAIL), queue.Queue()
+        self.reader = threading.Thread(target=_read_lines, args=(r, self.lines), daemon=True)
+        self.reader.start()
         self.drain = None
         if proc is not None:
             self.drain = threading.Thread(target=self.tail.extend, args=(proc.stderr,), daemon=True)
@@ -87,7 +104,7 @@ class Pipe:
         return cls(sock.makefile("r", encoding="utf-8", errors="replace"), sock.makefile("w", encoding="utf-8"),
                    sock=sock)
 
-    def run(self, gen):
+    def run(self, gen, deadline=None):
         value = None
         while True:
             try:
@@ -95,12 +112,12 @@ class Pipe:
             except StopIteration as stop:
                 return stop.value
             try:
-                value = self.do(effect)
+                value = self.do(effect, deadline)
             except KeyboardInterrupt:
                 self.reaper()
                 raise
 
-    def do(self, effect):
+    def do(self, effect, deadline=None):
         if effect[0] == "send":
             try:
                 self.w.write(effect[1] + "\n")
@@ -109,12 +126,18 @@ class Pipe:
             except (BrokenPipeError, OSError, ValueError):
                 return False
         if effect[0] == "read":
-            while line := self.r.readline():
+            while True:
+                try:
+                    line = self.lines.get(timeout=None if deadline is None else max(0, deadline - time.monotonic()))
+                except queue.Empty:
+                    raise TimeoutError from None
+                if line is None:
+                    self.lines.put(None)
+                    return None
                 try:
                     return json.loads(line)
                 except ValueError:
                     continue
-            return None
         try:
             return True, effect[1](effect[2])
         except Exception as error:
@@ -131,6 +154,7 @@ class Pipe:
         if self.drain is not None:
             self.drain.join(timeout=5)
             self.proc.stderr.close()
+        self.reader.join(timeout=5)
         self.r.close()
 
 
@@ -171,8 +195,14 @@ class Yi:
         turn._owner = s
         return turn
 
-    def ask(self, prompt, *, schema=None, **options):
-        return self.run(prompt, schema=schema, **options).result()
+    def ask(self, prompt, *, schema=None, timeout=None, **options):
+        """`timeout=` raises TimeoutError and closes the session: an ask leaves no turn to wait on."""
+        turn = self.run(prompt, schema=schema, **options)
+        try:
+            return turn.result(timeout=timeout)
+        except TimeoutError:
+            turn._release()
+            raise
 
 
 class Daemon:
@@ -241,8 +271,8 @@ class Session:
         answer: Yi checks the reply and `Answer.value` holds it. It never shares a run with another prompt."""
         return Turn(self, self._pipe.run(self._core.start(text, schema)))
 
-    def prompt(self, text, *, schema=None):
-        return self.start(text, schema=schema).result()
+    def prompt(self, text, *, schema=None, timeout=None):
+        return self.start(text, schema=schema).result(timeout=timeout)
 
     def stats(self):
         """The session's totals (`_yi/stats`): every run's record plus the late settled charges."""
@@ -291,13 +321,24 @@ class Turn:
         self._session, self._state, self._owner = session, state, None
 
     def __iter__(self):
+        return self._events(None)
+
+    def _events(self, deadline):
+        """A timeout leaves the turn and its session live; every other way out closes an owned one."""
         try:
-            while (item := self._session._pipe.run(self._session._core.next(self._state))) is not None:
+            while (item := self._session._pipe.run(self._session._core.next(self._state), deadline)) is not None:
                 yield item
-        finally:
-            if self._owner:
-                self._owner.close()
-                self._owner = None
+        except TimeoutError:
+            raise
+        except BaseException:
+            self._release()
+            raise
+        self._release()
+
+    def _release(self):
+        if self._owner:
+            owner, self._owner = self._owner, None
+            owner.close()
 
     @property
     def text(self):
@@ -311,15 +352,15 @@ class Turn:
         """Raises [Failed], sending nothing, once this turn has ended or while its prompt waits behind another run."""
         self._session._pipe.run(self._session._core.cancel(self._state))
 
-    def result(self):
-        """The Answer, after the turn ends; every ending makes one and nothing is raised after it."""
+    def result(self, *, timeout=None):
+        """The Answer, after the turn ends; every ending makes one and nothing is raised after it.
+        Past `timeout` seconds it raises TimeoutError saying what the turn waits for, and stays live."""
+        deadline = None if timeout is None else time.monotonic() + timeout
         try:
-            for _ in self:
+            for _ in self._events(deadline):
                 pass
-        finally:
-            if self._owner:
-                self._owner.close()
-                self._owner = None
+        except TimeoutError:
+            raise timed_out(timeout, self._session._core, self._state) from None
         return self._state.answer
 
 
@@ -331,9 +372,9 @@ def _client(options):
     return _DEFAULT if home is None and binary is None else Yi(home=home, bin=binary)
 
 
-def ask(prompt, *, schema=None, **options):
+def ask(prompt, *, schema=None, timeout=None, **options):
     """One question, one Answer: `run(prompt).result()` with the session closed after."""
-    return _client(options).ask(prompt, schema=schema, **options)
+    return _client(options).ask(prompt, schema=schema, timeout=timeout, **options)
 
 
 def run(prompt, *, schema=None, **options):

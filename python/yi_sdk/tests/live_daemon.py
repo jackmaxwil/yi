@@ -95,18 +95,23 @@ class Attach(Served):
             a = program.prompt("the program's prompt")
         self.assertEqual((a.text, a.final), ("gateway: the program's prompt", "stop"))
 
-    def test_two_clients_prompting_one_session_each_end_at_the_record_naming_their_prompt(self):
+    def test_plain_prompts_one_run_takes_share_its_answer_and_schema_prompts_each_get_their_own(self):
         with self.client().session(cwd=self.repo, approve="yolo") as program, \
-                self.client().session(program.id) as joined:
+                self.client().session(program.id) as joined, self.client().session(program.id) as third:
             first = program.start("run sleep 2")
             for event in first:
                 if isinstance(event, yi.ToolStart):
                     second = joined.start("the joined client's prompt")
             a, b = first.result(), second.result()
-            c = joined.prompt("after the shared run")
+            first = program.start("run sleep 2")
+            for event in first:
+                if isinstance(event, yi.ToolStart):
+                    two = joined.start('say {"n": 2}', schema={"type": "object", "required": ["n"]})
+                    three = third.start('say {"n": 3}', schema={"type": "object", "required": ["n"]})
+            c, d, e = first.result(), two.result(), three.result()
         self.assertEqual((a.final, b.final), ("stop", "stop"))
-        self.assertEqual((a.text, a.usage), (b.text, b.usage), "one run took both prompts, so one record ends both")
-        self.assertEqual((c.final, c.text), ("stop", "gateway: after the shared run"))
+        self.assertEqual((a.text, a.usage), (b.text, b.usage), "one run took both plain prompts, so one record ends both")
+        self.assertEqual([(x.final, x.value) for x in (c, d, e)], [("stop", None), ("stop", {"n": 2}), ("stop", {"n": 3})])
 
     def test_a_schema_prompt_sent_during_a_run_waits_for_a_run_of_its_own(self):
         with self.client().session(cwd=self.repo, approve="yolo") as program, \
@@ -164,6 +169,9 @@ class Attach(Served):
                 turn.cancel()
             person.send({"jsonrpc": "2.0", "id": "c1", "method": "session/cancel", "params": {"sessionId": program.id}})
             person.until(lambda f: update(f).get("state") == "idle")
+            with self.assertRaises(TimeoutError) as raised:
+                turn.result(timeout=1)
+            self.assertIn("queued behind a cancelled run", str(raised.exception))
             person.ask(program.id, "the person's next prompt")
             self.assertEqual((turn.result().final, turn.result().text), ("stop", "gateway: queued behind the person"))
         ends = [update(e["frame"])["event"].get("reason") for e in person.log if e["dir"] == "in"

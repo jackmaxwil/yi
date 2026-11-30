@@ -22,16 +22,16 @@ program against the built binary on the stand-in model.
 
 | Verb | Returns | What it does |
 |---|---|---|
-| `yi.ask(prompt, *, schema=None, **options)` | `Answer` | `run(prompt).result()`, with the session closed after |
+| `yi.ask(prompt, *, schema=None, timeout=None, **options)` | `Answer` | `run(prompt).result()`, with the session closed after (a timeout closes it too) |
 | `yi.run(prompt, *, schema=None, **options)` | `Turn` | the same turn, handed back while it runs; its session closes when the turn ends |
 | `yi.session(id=None, *, last=False, **options)` | `Session` | a root that stays: new, a stored one by id, or the newest in this directory |
-| `Session.prompt(text, *, schema=None)` | `Answer` | one turn on this session |
+| `Session.prompt(text, *, schema=None, timeout=None)` | `Answer` | one turn on this session |
 | `Session.start(text, *, schema=None)` | `Turn` | one turn, handed back while it runs |
 | `Session.stats()` | `SessionStats` | the session's totals (`_yi/stats`): `message_count`, `cached_tokens`, `uncached_tokens`, `total_tokens`, `cost_total`, `unknown_usage` |
 | `Session.steer(text)`, `Session.cancel()` | | steer the running turn, or cancel it |
 | `Session.id`, `Session.version`, `Session.close()` | | the session id; the version the binary reported; reap the child (the `with` block does this) |
 | `Turn` iteration, `Turn.text` | events, text deltas | the turn's typed events, or only its text |
-| `Turn.steer(text)`, `Turn.cancel()`, `Turn.result()` | `Answer` | `result()` waits for the turn to end |
+| `Turn.steer(text)`, `Turn.cancel()`, `Turn.result(*, timeout=None)` | `Answer` | `result()` waits for the turn to end; past `timeout` seconds it raises the builtin `TimeoutError` naming what the turn waits for, and the turn stays live for another `result()` |
 | `yi.Yi(home=None, bin=None)` | client | a hermetic home or a specific binary; the module functions use a default one |
 | `yi.testing.faux(replies=[...])` | model | Yi's stand-in provider answering from a script: no key, no spend |
 | `yi_sdk.aio` | | the same verbs with `await` |
@@ -58,7 +58,7 @@ print(yi.ask("What does this repository do?"))
 
 `Answer` is a frozen record: `text`, `final`, `usage`, `cost`,
 `session`, `denied`, `asked`, `value` (the checked answer to `schema=`, else None), `error` (why
-the turn failed, from the run's record, when it did) and `events_dropped` (None, or how many events
+the turn failed, from the run's record or a refused prompt, when it did) and `events_dropped` (None, or how many events
 were lost mid-run: the events the caller saw are incomplete, but the answer and usage are right). `str(answer)` is the text. `bool(answer)` is true only when `final`
 is `stop`. `final` follows the run's own end: `stop`, `error` (the run failed), `length`, `guard` (Yi's loop guard stopped it), `drained`, `cancelled` (ended by
 `cancel()`); then the SDK's own `denied` (an ask was refused), `asked` (the model asked a question
@@ -67,7 +67,7 @@ session, `dropped` (the session closed before the prompt ran, `_yi/prompt_droppe
 waiting behind a cancelled run stays queued and runs with the session's next run) and,
 only on a binary that sends no record, `shared` (another client's prompt arrived inside this
 turn's run: the answer holds the text up to that point). Every ending makes one Answer and
-nothing is raised after it.
+nothing is raised after it; a `timeout=` that runs out is not an ending, and raises `TimeoutError`.
 
 `yi.Failed` is the one exception for a caller who wants one: `answer.require()` returns the
 answer when `final` is `stop` and raises `Failed` otherwise, with the answer on `.answer` and how
@@ -104,14 +104,23 @@ with yi.session() as s:
     print(s.stats().total_tokens)
 ```
 
-`schema=` takes a dataclass, `list[...]` of one, `dict`, `str`, `int`, `float`, `bool`, `X | None`
-or a JSON schema dict. The SDK sends it as `_meta.yi.schema` with that prompt; Yi checks the reply
-against it (the subset it decides: `type`, `properties`, `required`, `items`, `enum`) and the
-record carries the value, which `answer.value` holds built as the type named (a dict schema leaves
-it JSON). The SDK checks nothing itself. An answer the schema refuses ends the turn `error`, with
-`value` None and the host's reason on `answer.error` (`answer does not match --schema: $[0]:
+`schema=` takes `str`, `int`, `float`, `bool`, a dataclass (its fields of these same types; a field
+with a default or `default_factory` is optional, an `init=False` field is left out), `list[X]`,
+`dict[str, X]`, bare `list` and `dict`, `X | None`, or a JSON schema dict. Anything else (a plain
+class, a pydantic model, a recursive dataclass, `tuple`, `set`, a `Literal`, annotations that do not
+resolve) raises `TypeError` naming the type at the call, before anything is sent. The SDK sends it
+as `_meta.yi.schema` with that prompt; Yi checks the reply against it (the subset it decides:
+`type`, `properties`, `required`, `items`, `enum`) and the record carries the value, which
+`answer.value` holds built as the type named (a dict schema leaves it JSON). Yi's subset has no
+union, so `X | None` sends X's schema: a null is refused, and None comes back only for a field the
+answer left out. It has no map either, so `dict[str, X]`'s values are unchecked by Yi; a value the
+SDK cannot build as X ends the turn `error` (`the checked answer did not build as ...`), as any
+build failure does, and the session goes on. An answer the schema refuses ends the turn `error`,
+with `value` None and the host's reason on `answer.error` (`answer does not match --schema: $[0]:
 missing required property line`, or `answer contains no JSON value`), which `require()` raises in
-`Failed`. A schema prompt never shares a run with another prompt: sent while a run is in flight, it
+`Failed`; so does a schema Yi refuses outright (`answer.error` carries its refusal), and a schema
+prompt whose run ends with no record (a `yi` too old to answer schemas): a schema never comes back
+as a clean stop with no value. A schema prompt never shares a run with another prompt: sent while a run is in flight, it
 waits for a run of its own. A steer, a child's answer or a wake still joins its run as any run's,
 and the value is the run's final reply checked.
 
@@ -235,11 +244,11 @@ both twins are the ones a private session uses; only the stream differs, a unix 
 a child's stdio.
 
 A turn ends at the record naming its own prompt, so a program can prompt a session it joined
-beside the person in it, and two programs can prompt one session at once: each turn ends at its
-own record. A run that takes several prompts (a prompt sent while a run is in flight joins it,
-unless either carries a schema) names them all in one record, and every one of those turns ends
-with it: each `Answer` holds the run's last text, its `final` and the whole run's `usage`, so
-summing such answers counts that run twice, and `stats()` is the total. One `Session` still runs
+beside the person in it, and several programs can prompt one session at once. Plain prompts that
+arrive while a run is in flight can share that run, and then share its answer and record: each of
+their `Answer`s holds the run's last text, its `final` and the whole run's `usage`, so summing them
+counts that run more than once, and `stats()` is the total. A schema prompt always gets a run of
+its own, so its answer is its own. One `Session` still runs
 one turn at a time: a second `start()` waits for the first's answer.
 
 | Verb | A session this client created (`session(cwd=...)`) | A session it joined (`session(id)`) |
@@ -262,8 +271,11 @@ one turn at a time: a second `start()` waits for the first's answer.
 | `Session.pending()` | tuple of `ToolCall` | this session's asks no client has answered (`_yi/pending`); `tool` and `args` are filled when this client saw the call start. A private session answers each ask as it comes, so it has none |
 
 Another client may join any session and prompt it. A prompt waiting behind a run that is then
-cancelled stays queued: Yi runs it with the session's next run, so `result()` waits for that run
-(a binary that sends no record reads the cancel as `dropped`). When the daemon closes the connection (it stopped, or it dropped a client more than 4096
+cancelled stays queued until something starts the session's next run, which may be never: `result()`
+waits for it, and `result(timeout=...)` says so in its `TimeoutError` (a binary that sends no record
+reads the cancel as `dropped`). The wire also says nothing to a waiting turn when the daemon's worker
+for the session dies, or when another client closes the session while its run is in flight (a prompt
+still queued then ends `dropped`); `timeout=` is the way out of those. When the daemon closes the connection (it stopped, or it dropped a client more than 4096
 lines behind, as it does to one that stops reading), every wait raises `Failed` saying so.
 
 Every daemon example takes the socket as its first argument and prints its usage without one.
