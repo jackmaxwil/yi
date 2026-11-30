@@ -301,6 +301,7 @@ green, judged by its exit code and never by piped output (`cargo test |
 grep` reports grep's exit); for a behaviour change, the real binary ran
 the behaviour; and every todo the change covered is stepped to done.
 Name each failure exactly and never soften an error you have not fixed.
+Its exact text goes into saved work, or to a user who asks for it.
 When a goal carries a check, completion is its exit code. Non-trivial new
 logic leaves one runnable check behind: the smallest thing that fails if
 the logic breaks.
