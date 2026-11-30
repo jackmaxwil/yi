@@ -50,10 +50,9 @@ wrote to stderr.
 print(yi.ask("What does this repository do?"))
 ```
 
-`Answer` is a frozen record: `text`, `value` (from `schema=`), `final`, `usage`, `cost`,
+`Answer` is a frozen record: `text`, `value` (None until typed answers are built), `final`, `usage`, `cost`,
 `session`, `denied`, `asked`. `str(answer)` is the text. `bool(answer)` is true only when `final`
-is `stop`. `final` follows the run's own end: `stop`, `error` (the run failed, or its reply broke
-`schema=`), `length`, `guard` (Yi's loop guard stopped it), `drained`, `cancelled` (ended by
+is `stop`. `final` follows the run's own end: `stop`, `error` (the run failed), `length`, `guard` (Yi's loop guard stopped it), `drained`, `cancelled` (ended by
 `cancel()`); then the SDK's own `denied` (an ask was refused), `asked` (the model asked a question
 nobody answered) and `no_answer` (it stopped with no text). Every ending makes one Answer and
 nothing is raised after it.
@@ -139,27 +138,6 @@ A steer that loses the race with its turn's end is refused with `Failed` only if
 already read that end; one sent in the last moment before it lands in the next prompt, as Yi queues
 input for an idle session.
 
-### A typed answer (`examples/typed.py`)
-
-```python
-@dataclass
-class Risk:
-    file: str
-    line: int
-    why: str
-
-for r in yi.ask("List the three riskiest functions.", schema=list[Risk]).value:
-    print(r.file, r.line, r.why)
-```
-
-`schema=` takes a dataclass, a TypedDict, `list[...]` of one, or a JSON schema dict. The schema
-is derived with the standard library and passed as `yi acp --schema`, which puts the instruction
-in the session's system text. Over ACP nothing checks the reply (only `yi ask` does), so the SDK
-finds the JSON in the reply and checks it with the subset Yi's own validator implements (`type`,
-`properties`, `required`, `items`, `enum`); a reply that fails ends `error` with `value` None. An
-`Optional` field becomes `anyOf` with `null`, which the SDK checks; other keywords (`minimum`,
-`pattern`, …) in a schema dict are ignored, as Yi ignores them.
-
 ### A person in the loop (`examples/person.py`)
 
 ```python
@@ -204,11 +182,11 @@ The blocking and async twins share one protocol core; only the pipes differ, and
 
 ## Options
 
-`schema=`, `model=` (`"provider/id"` or a `testing.faux` model), `thinking=`, `cwd=`, `here=`
+`model=` (`"provider/id"` or a `testing.faux` model), `thinking=`, `cwd=`, `here=`
 (work in this directory, not a lane), `system=` (extra system text), `approve=`, `on_ask=`, and on
 the module functions `home=` and `bin=` (a `Yi` for that one call). One `yi acp` process holds one
-root session, so these launch flags are that session's own; `--system` and `--schema` were
-checked to reach an ACP session's system text.
+root session, so these launch flags are that session's own; `--system` was checked to reach an
+ACP session's system text.
 
 ## Not built yet
 
@@ -217,6 +195,7 @@ A word or verb whose door the wire lacks raises `yi.NotYet` naming the door; not
 | Not yet | Raised for | Which stage |
 |---|---|---|
 | Children, mail, plans, trees, watchers, memory on a session | `role=`, `partition=` | C (the host verbs opened to a client) |
+| A typed answer: `schema=` taking a dataclass, a TypedDict, `list[...]` of one or a JSON schema dict, with `Answer.value` an instance | `schema=` | apex/yi#2460: `yi acp` puts `--schema` in the session's system text but neither checks the reply nor hands back the checked value at turn end, and the SDK does not re-implement Yi's checker; `schema_of` (class to JSON schema) and the builder from checked JSON are kept for it |
 | Your Python functions as tools | `tools=` | D (`_meta.yi.tools` and `_yi/tool_call`) |
 | Attaching to `yi serve`, live session totals, `yi.stats` | | E |
 | `Answer.leftovers` (children and services still running) | | no turn-end record lists them (R3) |
@@ -226,7 +205,6 @@ A word or verb whose door the wire lacks raises `yi.NotYet` naming the door; not
 | The bot kit (`yi_sdk.kit`) | | F |
 | A package index release and the skill | | G |
 
-`Session.queue(text)` (input held for after the running turn) raises `NotYet`: it waits on a
-turn-end record that names its prompt (R3, apex/yi#2444), without which a queued prompt's answer
-cannot be told from the running turn's. A second `start()` waits for the running turn's answer
-first.
+`queue` (input held for after the running turn) is not built: it waits on a turn-end record that
+names its prompt (R3, apex/yi#2444), without which a queued prompt's answer cannot be told from the
+running turn's. A second `start()` waits for the running turn's answer first.

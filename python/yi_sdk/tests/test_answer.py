@@ -67,31 +67,14 @@ class SchemaFromClass(unittest.TestCase):
                 yield from keys(schema["items"])
         self.assertLessEqual(set(keys(_schema.schema_of(list[Risk | None] | None))), allowed)
 
-    def test_a_reply_becomes_an_instance_and_a_wrong_one_says_where(self):
-        value, why = _schema.value_of(list[Risk], 'Here:\n```json\n[{"file": "a.rs", "line": 3}]\n```')
-        self.assertEqual((value, why), ([Risk("a.rs", 3)], None))
-        value, why = _schema.value_of(list[Risk], '[{"file": "a.rs", "line": "3"}]')
-        self.assertEqual((value, why), (None, "$[0].line: expected integer, found str"))
-        self.assertEqual(_schema.value_of(Risk, "no json here")[0], None)
-
-    def test_a_bool_is_not_an_integer(self):
-        self.assertIsNotNone(_schema.check({"type": "integer"}, True))
-
-
-    def test_an_optional_field_is_nullable_and_a_null_reply_validates(self):
+    def test_checked_json_becomes_an_instance_and_an_optional_field_is_nullable(self):
         @dataclasses.dataclass
         class Maybe:
             x: int | None = None
         self.assertEqual(_schema.schema_of(Maybe)["properties"]["x"], {"anyOf": [{"type": "integer"}, {"type": "null"}]})
-        self.assertEqual(_schema.value_of(Maybe, '{"x": null}'), (Maybe(None), None))
-        self.assertEqual(_schema.value_of(Maybe, '{"x": 4}'), (Maybe(4), None))
-        self.assertIsNotNone(_schema.value_of(Maybe, '{"x": "four"}')[1])
-
-    def test_an_enum_matches_by_type_and_any_fence_language_is_read(self):
-        self.assertIsNotNone(_schema.check({"enum": [1]}, True))
-        self.assertIsNone(_schema.check({"enum": ["a", 1]}, 1))
-        self.assertEqual(_schema.extract('Here.\n```JSON\n{"a": 1}\n```'), {"a": 1})
-
+        self.assertEqual(_schema.build(list[Risk], [{"file": "a.rs", "line": 3}]), [Risk("a.rs", 3)])
+        self.assertEqual((_schema.build(Maybe, {"x": None}), _schema.build(Maybe, {"x": 4})), (Maybe(None), Maybe(4)))
+        self.assertEqual(_schema.build(Finding, {"path": "a.rs", "claim": "x", "extra": 1}), {"path": "a.rs", "claim": "x"})
 
 class Callbacks(unittest.TestCase):
     def test_only_an_allow_allows_and_always_is_the_rule(self):

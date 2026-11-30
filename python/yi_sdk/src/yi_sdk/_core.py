@@ -5,7 +5,7 @@ Every method that talks to `yi acp` is a generator yielding effects, ("send", li
 each run them with their own pipes, so the logic exists once."""
 import dataclasses, json, os, re
 
-from . import _schema, _wire
+from . import _wire
 
 ALLOW, ALWAYS, DENY = "allow", "always", "deny"
 MODES = {"auto": "--auto", "ask": "--confirm", "yolo": "--yolo"}
@@ -24,10 +24,10 @@ NOT_YET = {
     "deadline_s": "deadlines: `--deadline` is `yi ask` only",
     "tokens": "token limits: no per-session token budget on ACP",
     "partition": "readers over a partition are children, stage C",
+    "schema": "typed answers: `yi acp` does not check a reply against `--schema` or hand back the value "
+              "(apex/yi#2460)",
 }
-QUEUE = ("queue(): input held for after the running turn waits on a turn-end record that names its prompt "
-         "(R3, apex/yi#2444); without it a queued prompt's answer cannot be told from the running turn's")
-WORDS = {"schema", "model", "thinking", "cwd", "here", "system", "approve", "on_ask"}
+WORDS = {"model", "thinking", "cwd", "here", "system", "approve", "on_ask"}
 SESSION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 BY_NAME = ("a session by name: `session/resume` takes an id, and `session/list` carries a title, "
            "not a name a lookup can trust")
@@ -321,9 +321,6 @@ class TurnState:
             final = "asked"
         if final is None and self.denied:
             final = "denied"
-        if final is None and self.options.get("schema") is not None:
-            value, why = _schema.value_of(self.options["schema"], self.text)
-            final = "error" if why else None
         if final is None:
             final = "stop" if self.text.strip() else "no_answer"
         i, o, r, w, t = self.usage
@@ -361,8 +358,6 @@ def argv(binary, options):
         args += ["--cwd", os.fspath(options["cwd"])]
     if options.get("system"):
         args += ["--system", options["system"]]
-    if options.get("schema") is not None:
-        args += ["--schema", json.dumps(_schema.schema_of(options["schema"]))]
     approve = options.get("approve", "auto")
     args.append(MODES.get(approve, "--confirm") if not callable(approve) else "--confirm")
     if not callable(approve) and approve not in MODES:

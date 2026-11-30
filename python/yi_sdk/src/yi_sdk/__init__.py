@@ -5,7 +5,7 @@
 """
 import collections, json, os, shutil, signal, subprocess, threading, weakref
 
-from ._core import (ALLOW, ALWAYS, DENY, QUEUE, Answer, Ask, AskOption, ChildUpdate, Core, Denied, Failed,
+from ._core import (ALLOW, ALWAYS, DENY, Answer, Ask, AskOption, ChildUpdate, Core, Denied, Failed,
                     NotYet, Text, ToolCall, ToolEnd, ToolStart, argv)
 from ._wire import AgentEvent
 
@@ -161,9 +161,6 @@ class Session:
 
     def prompt(self, text):
         return self.start(text).result()
-
-    def queue(self, text):
-        raise NotYet(QUEUE)
 
     def steer(self, text):
         self._pipe.run(self._core.steer(text))

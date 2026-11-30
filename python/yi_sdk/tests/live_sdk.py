@@ -97,12 +97,11 @@ class UseCases(Live):
         self.assertEqual((a.text, a.cost, a.final), ("LGTM", 0, "stop"))
         self.assertTrue(list((self.home / ".yi" / "sessions").glob(f"*/*{a.session}.jsonl")), "home= was not used")
 
-    def test_2_a_typed_answer_over_acp(self):
-        with yi.testing.faux(replies=['[{"file": "a.rs", "line": 3}]', "three"]) as model:
-            with self.yi.session(model=model, here=True, schema=list[Risk]) as s:
-                good, bad = s.prompt("List risks."), s.prompt("Again.")
-        self.assertEqual((good.final, good.value), ("stop", [Risk("a.rs", 3)]))
-        self.assertEqual((bad.final, bad.value, bad.text), ("error", None, "three"))
+    def test_2_a_typed_answer_waits_on_the_binary_and_says_so(self):
+        with self.assertRaises(yi.NotYet) as raised:
+            self.yi.ask("List risks.", here=True, schema=list[Risk])
+        self.assertIn("apex/yi#2460", str(raised.exception))
+        self.assertEqual(children(), [])
 
     def test_the_async_twin_runs_the_same_turns(self):
         async def main():
@@ -125,9 +124,6 @@ class UseCases(Live):
         self.assertIn("_yi/tool_call", str(raised.exception))
         with self.assertRaises(TypeError):
             self.yi.ask("x", here=True, modle="typo")
-        with self.yi.session(here=True) as s, self.assertRaises(yi.NotYet) as raised:
-            s.queue("after this")
-        self.assertIn("apex/yi#2444", str(raised.exception))
 
     def test_a_cancelled_turn_ends_cancelled_not_error(self):
         with yi.testing.faux(replies=[{"tool": "bash", "args": {"command": "sleep 20"}}, "done"]) as model:
@@ -231,7 +227,7 @@ class Examples(Live):
 
     def test_every_example_file_runs(self):
         expected = {"ask.py": "faux: \n", "conversation.py": "\n", "resume.py": "True\n",
-                    "approve.py": "faux: \n", "typed.py": "src/parse.rs 88 unchecked index\n",
+                    "approve.py": "faux: \n",
                     "person.py": "Using postgres.\n", "faux_test.py": "ok\n", "stream.py": "faux: \n",
                     "aio_ask.py": "faux: \nfaux: \nstop\n"}
         self.assertEqual(sorted(expected), sorted(p.name for p in EXAMPLES.glob("*.py")))

@@ -8,7 +8,7 @@ import asyncio, collections, inspect, json, weakref
 from . import (ALLOW, ALWAYS, DENY, TAIL, AgentEvent, Answer, Ask, AskOption, ChildUpdate, Denied, Failed,
                NotYet, Text, ToolCall, ToolEnd, ToolStart, kill_group, with_tail)
 from . import Yi as _BlockingYi
-from ._core import QUEUE, Core, argv
+from ._core import Core, argv
 
 __all__ = ["ALLOW", "ALWAYS", "DENY", "AgentEvent", "Answer", "Ask", "AskOption", "ChildUpdate", "Denied",
            "Failed", "NotYet", "Session", "Text", "ToolCall", "ToolEnd", "ToolStart", "Turn", "Yi", "ask", "run",
@@ -159,9 +159,6 @@ class Session:
 
     async def prompt(self, text):
         return await (await self.start(text)).result()
-
-    async def queue(self, text):
-        raise NotYet(QUEUE)
 
     async def steer(self, text):
         await self.pipe.run(self._core.steer(text))
