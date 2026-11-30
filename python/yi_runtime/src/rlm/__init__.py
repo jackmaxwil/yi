@@ -19,6 +19,7 @@ import pathlib
 import threading
 import time
 import re
+import shlex
 import types
 import uuid
 from dataclasses import dataclass
@@ -53,6 +54,9 @@ _NO_SUCH_CHILD = "No RLM child matches"
 
 # The host's refusal of a letter past mail.hopLimit, raised as HopLimit.
 _HOP_LIMIT = "hop limit:"
+# The host's refusal of a spawn or a fork for want of room or a lane, raised as NoRoom.
+_NO_ROOM = ("the host has no room", "no free lane:")
+PLACE = re.compile(r'File "(?P<quoted>[^"\n<][^"\n]*)", line (?P<at>\d+)|(?<![\w/.-])(?P<path>[\w./-]*[\w-]\.[A-Za-z]\w*):(?P<line>\d+)(?![\w.])')
 
 
 class HopLimit(RuntimeError):
@@ -63,6 +67,11 @@ class HopLimit(RuntimeError):
         except rlm.HopLimit as stopped:
             print(stopped)
     """
+
+
+class NoRoom(RuntimeError):
+    """The host admitted no new child or tree: load, memory, disk, or every lane held.
+    ``rlm.map`` waits on this for one of its own to finish; a lone call can try again later."""
 
 
 class NoSuchChild(RuntimeError, KeyError):
@@ -502,7 +511,8 @@ async def host_request(request_type: str, payload: dict[str, Any] | None = None)
                 if not future.done():
                     text = str(message)
                     refused = (NoSuchChild if text.startswith(_NO_SUCH_CHILD)
-                               else HopLimit if text.startswith(_HOP_LIMIT) else RuntimeError)
+                               else HopLimit if text.startswith(_HOP_LIMIT)
+                               else NoRoom if text.startswith(_NO_ROOM) else RuntimeError)
                     future.set_exception(refused(str(message)))
                     comm.close()
 
@@ -688,6 +698,7 @@ async def ask(
     *,
     schema: dict[str, Any] | None = None,
     timeout: float = 540.0,
+    remember: bool = False,
     **kwargs: Any,
 ) -> dict[str, Any]:
     """Ask one question-child and return its answer; it is reaped either way.
@@ -698,15 +709,128 @@ async def ask(
     ``schema`` goes to the child too: its question names it and the provider is asked for that
     shape where it can enforce one; the answer is checked against it here either way.
     ``kwargs`` are ``run``'s (``tools``, ``turns``, ``model``, ``thinking``, ``context_keys``).
+    ``remember=True`` (only with ``tools=[]``) keys the answer by the brief the host assembles, the
+    partition as it reads now included, with the model, schema and turns: the same ask in this
+    session returns the kept answer and spawns nothing, and a changed file is a new ask. Only an
+    answer that passed ``schema`` is kept; one too large to keep prints the host's row saying so.
     """
+    if remember and kwargs.get("tools") != []:
+        raise ValueError(
+            "remember=True needs tools=[]: a child that can read or grep can look past its brief, "
+            "so its brief does not key its answer"
+        )
     if schema is not None:
         kwargs["schema"] = schema
     urls = [partition] if isinstance(partition, str) else list(partition)
+    digest = None
+    if remember:
+        kwargs = _resolve_context(kwargs)
+        sent = {"role": "reader", "partition": urls, **kwargs}
+        recalled = await host_request("rlm.recall", {"prompt": question, "kwargs": sent})
+        if "answer" in recalled:
+            return recalled["answer"]
+        digest = recalled["digest"]
     handle = await run(question, role="reader", partition=urls, **kwargs)
     try:
-        return await handle.result(schema=schema, timeout=timeout)
+        answer = await handle.result(schema=schema, timeout=timeout)
     finally:
         await delete_subagent(handle)
+    if digest is not None:
+        kept = await host_request("rlm.remember", {"digest": digest, "answer": answer})
+        if kept.get("note"):
+            print(kept["note"])
+    return answer
+
+
+@_public
+async def map(what: Any, over: Any, **kwargs: Any) -> list[Any]:
+    """One brief, or one async function, over every item of ``over``; the answers in ``over``'s order.
+
+        found = await rlm.map("Which lines here can panic? Quote each.", shards, tools=[], schema=QUOTED)
+        trees = await rlm.map(attempt, over=changes, base=fork)       # attempt(change, base=fork)
+
+    A brief is asked of each item as ``rlm.ask(what, item, **kwargs)``, the item being that
+    reader's partition. An item that fails is ``{"failed": why}`` in its place, never a raise
+    that loses the rest. When the host has no room for one more, that item waits for another of
+    this call's to finish and tries again; you never choose a width.
+    """
+    items = list(over)
+    answers: list[Any] = [None] * len(items)
+    busy: set[Any] = set()
+
+    async def one(at: int, item: Any) -> None:
+        me = asyncio.current_task()
+        while True:
+            busy.add(me)
+            try:
+                call = what(item, **kwargs) if callable(what) else ask(what, [item] if isinstance(item, str) else list(item), **kwargs)
+                answers[at] = await call
+                return
+            except NoRoom as refused:
+                busy.discard(me)
+                if not busy:
+                    answers[at] = {"failed": str(refused)}
+                    return
+                await asyncio.wait(busy, return_when=asyncio.FIRST_COMPLETED)
+            except Exception as error:
+                answers[at] = {"failed": f"{type(error).__name__}: {error}"}
+                return
+            finally:
+                busy.discard(me)
+
+    await asyncio.gather(*(one(at, item) for at, item in enumerate(items)))
+    return answers
+
+
+class Rounds:
+    """A loop the host bounds. ``spent`` is true once the cap, not the work, ended it."""
+
+    def __init__(self, cap: int) -> None:
+        self.cap, self.done, self.spent = cap, 0, False
+
+    def __iter__(self) -> Any:
+        for number in range(1, self.cap + 1):
+            self.done = number
+            yield number
+        self.spent = True
+        print(f"[… stopped after {self.cap} of {self.cap} rounds: rounds cap {self.cap}; what is left is in the result, and the same call again goes on from it]")
+
+
+@_public
+def rounds() -> Rounds:
+    """``for _ in rlm.rounds():`` repeats until you ``break``, and at most as often as the host allows.
+
+    Break when a round changes nothing. A loop the cap ended says so in a row, and its ``spent``
+    reads true: ``turn = rlm.rounds()``, loop over ``turn``, then read ``turn.spent``.
+    """
+    from yi.shapes import SCATTER_MAX_ROUNDS  # the one cap, which the plan.scatter_rounds lever pins
+
+    return Rounds(SCATTER_MAX_ROUNDS)
+
+
+@_public
+def places(output: str) -> list[dict[str, Any]]:
+    """Each ``path:line`` a check printed, once, with the line that says what failed there.
+
+        rows = rlm.places(c.output)        # [{"path": "src/lib.rs", "line": 9, "text": "error[E0308]: mismatched types"}]
+
+    Reads a compiler's ``--> path:line:col``, a test runner's ``path:line: Error`` and a Python
+    ``File "path", line N``. Output with no place in it gives no rows.
+    """
+    lines, rows, seen = output.splitlines(), [], set()
+    for at, text in enumerate(lines):
+        for found in PLACE.finditer(text):
+            where = (found["quoted"] or found["path"], int(found["at"] or found["line"]))
+            if where in seen:
+                continue
+            seen.add(where)
+            said = text.strip()
+            if said.startswith("-->"):
+                said = next((line.strip() for line in reversed(lines[:at]) if line.strip()), said)
+            elif found["quoted"] and at + 1 < len(lines):
+                said = lines[at + 1].strip()
+            rows.append({"path": where[0], "line": where[1], "text": said})
+    return rows
 
 
 @_public
@@ -1573,8 +1697,15 @@ class Tree:
     any worktree child's. A name is a label, never a path.
     """
 
-    def __init__(self, name: str = "self", next: str = "") -> None:
-        self.name, self.next = name, next
+    def __init__(self, name: str = "self", next: str = "", base: str | None = None) -> None:
+        self.name, self.next, self.base = name, next, base
+
+    async def __aenter__(self) -> "Tree":
+        return self
+
+    async def __aexit__(self, *_: Any) -> None:
+        """``async with await t.fork() as f:`` discards ``f`` when the block ends, however it ends."""
+        await self.discard()
 
     def __str__(self) -> str:
         return self.name
@@ -1591,7 +1722,7 @@ class Tree:
     async def fork(self, name: str | None = None, *, at: str | None = None, carry: list[str] | None = None) -> "Tree":
         """A new tree from this one, or from ``at``, a tree id from ``t.head()``, cut clean."""
         reply = await host_request("tree.fork", {k: v for k, v in {"from": self.name, "name": name, "at": at, "carry": carry}.items() if v is not None})
-        return Tree(reply["name"], reply.get("next", ""))
+        return Tree(reply["name"], reply.get("next", ""), reply.get("base"))
 
     @_handed_out
     async def head(self) -> str:
@@ -1610,10 +1741,50 @@ class Tree:
         return Reply(await self._ask("diff", against=against, path=path), "t.diff()", "d.files")
 
     @_handed_out
-    async def check(self, cmd: str, wait_s: float | None = None) -> Reply:
+    async def check(self, cmd: str | None = None, wait_s: float | None = None) -> Reply:
         """``cmd`` on these files in a warm directory: ``state`` is green, red, abstain or running.
-        Running means call again with the same ``cmd``; it reads the same run."""
-        return Reply(await self._ask("check", cmd=cmd, wait_s=wait_s), "t.check()", "c.state")
+        Running means call again with the same ``cmd``; it reads the same run. A red reply has
+        ``rows``, each failure's ``path``, ``line`` and ``text``. No ``cmd`` runs the project's
+        gate, the command and budget its config names under ``check``."""
+        reply = await self._ask("check", cmd=cmd, wait_s=wait_s)
+        if reply.get("state") == "red":
+            found = places(str(reply.get("output", "")))
+            reply["rows"] = found or [{"path": None, "line": None, "text": str(reply.get("output", "")).strip()[-600:]}]
+        return Reply(reply, "t.check()", "c.state")
+
+    async def _settled(self, cmd: str | None) -> Reply:
+        reply = await self.check(cmd)
+        while reply.state == "running":
+            reply = await self.check(cmd)
+        return reply
+
+    @_handed_out
+    async def both(self, cmd: str, paths: list[str]) -> Reply:
+        """``cmd`` where only ``paths`` of this tree's change exist, and on this tree. ``proven``
+        when the first is red and the second green: the tests in ``paths`` fail without the rest
+        of the change and pass with it. ``before`` and ``after`` are the two states."""
+        head = await self.head()
+        async with await self.fork() as probe:
+            await probe.rewind(probe.base)
+            await probe.rewind(head, paths)
+            before = await probe._settled(cmd)
+        after = await self._settled(cmd)
+        reply = {"proven": (before.state, after.state) == ("red", "green"), "before": before.state, "after": after.state}
+        for state, name in ((before, "before"), (after, "after")):
+            if state.state == "abstain":
+                reply["why"] = f"{name} could not be judged: {state.get('why')}"
+        if after.state == "red":
+            reply["rows"] = after.rows
+        return Reply(reply, "t.both()", "b.proven")
+
+    @_handed_out
+    async def absent(self, names: list[str], skip: list[str] | tuple[str, ...] = (), fold: bool = False) -> Reply:
+        """Green when no tracked line of this tree holds any of ``names`` as a whole word; red
+        with ``rows``, each place one is still named. ``skip`` is paths left out; ``fold``
+        ignores case, for a search and never for a proof."""
+        words = " ".join(f"-e {shlex.quote(name)}" for name in names)
+        outside = " ".join(shlex.quote(f":!{path}") for path in skip)
+        return await self._settled(f"git grep -nIFw{'i' if fold else ''} {words} -- . {outside}; found=$?; [ $found -eq 1 ]")
 
     @_handed_out
     async def merge(self, *others: Any) -> Reply:
@@ -1638,9 +1809,9 @@ class Tree:
 
 
 @_public
-def tree(name: str = "self") -> Tree:
-    """A tree by name, ``self`` being this session's own. See ``Tree``."""
-    return Tree(name)
+def tree(name: "str | Tree" = "self") -> Tree:
+    """A tree by name, ``self`` being this session's own. A ``Tree`` is handed back as it is. See ``Tree``."""
+    return name if isinstance(name, Tree) else Tree(name)
 
 
 @_public

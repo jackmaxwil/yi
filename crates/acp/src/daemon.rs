@@ -19,7 +19,9 @@ mod mail;
 mod pending;
 mod settings;
 mod show;
+mod turns;
 use mail::SUPERVISOR;
+use turns::{ask_turns, opt_in, readers, without_turn};
 
 pub struct DaemonOptions {
     pub socket: PathBuf,
@@ -60,6 +62,10 @@ struct ClientRequest {
     original: Value,
     root: String,
     resumed: Option<String>,
+    /// What a `session/new` or `session/resume` asked of the turn record, for its client alone.
+    turns: Option<bool>,
+    /// The session a prompt naming a schema went to: its run's record is its client's.
+    schema: Option<String>,
 }
 
 pub(crate) struct Worker {
@@ -73,6 +79,11 @@ pub(crate) struct Worker {
 pub(crate) struct SessionEntry {
     pub(crate) root: String,
     pub(crate) attached: std::collections::HashSet<ClientId>,
+    /// The attached clients that asked for turn records; every other one reads the old idle bytes.
+    turns: HashSet<ClientId>,
+    /// Each schema prompt the worker took, by message id, oldest first: its run's record goes
+    /// to its client.
+    schemas: std::collections::VecDeque<(String, ClientId)>,
     pub(crate) unseen: u64,
     pub(crate) last_state: Option<String>,
     pub(crate) last_event_ms: u64,
@@ -101,6 +112,8 @@ impl SessionEntry {
         Self {
             root,
             attached: attached.into_iter().collect(),
+            turns: HashSet::new(),
+            schemas: std::collections::VecDeque::new(),
             unseen: 0,
             last_state: None,
             last_event_ms: 0,
@@ -358,11 +371,33 @@ impl Supervisor {
                 .then(|| frame.pointer("/params/sessionId").and_then(Value::as_str))
                 .flatten()
                 .map(str::to_owned);
+            let opens = matches!(
+                frame["method"].as_str(),
+                Some("session/new" | "session/resume")
+            );
+            let turns =
+                opens.then(|| frame.pointer("/params/_meta/yi/turns") == Some(&json!(true)));
+            // The worker keeps one opt-in per session: it stays on while any client wants it.
+            let others = (resumed.as_ref())
+                .and_then(|id| self.sessions.get(id))
+                .is_some_and(|entry| entry.turns.iter().any(|other| *other != client));
+            if others && turns == Some(false) {
+                ask_turns(&mut frame);
+            }
+            let schema = (frame["method"] == "session/prompt"
+                && frame
+                    .pointer("/params/_meta/yi/schema")
+                    .is_some_and(|s| !s.is_null()))
+            .then(|| frame.pointer("/params/sessionId").and_then(Value::as_str))
+            .flatten()
+            .map(str::to_owned);
             let request = ClientRequest {
                 client,
                 original,
                 root: root.to_owned(),
                 resumed,
+                turns,
+                schema,
             };
             self.requests.insert(rewritten, request);
             if let Some(map) = frame.as_object_mut() {
@@ -489,6 +524,7 @@ impl Supervisor {
             "_yi/seen" => self.mark_seen(client, id, &frame),
             "_yi/pin" => self.pin(client, id, &frame),
             "_yi/settings" | "_yi/set_default" => self.settings(client, id, &method, &frame),
+            "_yi/local" => self.local(client, id, &frame),
             "_yi/open" => self.open(client, id, &frame),
             "_yi/worker_replace" => self.replace(client, id, &frame).await,
             _ => self.route_session_frame(client, id, &method, frame).await,
@@ -521,6 +557,7 @@ impl Supervisor {
             && let Some(entry) = self.sessions.get_mut(&session_id)
         {
             entry.attached.insert(client);
+            turns::closing(entry, client, method);
             if entry.name.is_none() && method == "session/prompt" {
                 entry.name = prompt_title(&frame);
                 self.persist();
@@ -591,11 +628,18 @@ impl Supervisor {
                 original,
                 root: request_root,
                 resumed,
+                turns,
+                schema,
             }) = self.requests.remove(&rewritten)
             else {
                 return;
             };
             let answered = frame.get("result").is_some();
+            if let Some(id) = frame.pointer("/result/messageId").and_then(Value::as_str)
+                && let Some(entry) = schema.and_then(|session| self.sessions.get_mut(&session))
+            {
+                turns::schema(entry, id, client);
+            }
             let viewer = (client != SUPERVISOR).then_some(client);
             if client == SUPERVISOR && !answered {
                 return self.forget_failed_wake(resumed, &frame);
@@ -614,6 +658,7 @@ impl Supervisor {
                     Some(entry) => {
                         entry.root = request_root;
                         entry.attached.extend(viewer);
+                        opt_in(entry, viewer, turns);
                         entry.provisional = false;
                         entry.loaded = true;
                         entry.name = name.or(entry.name.take());
@@ -621,6 +666,7 @@ impl Supervisor {
                     None => {
                         let mut entry = SessionEntry::new(request_root, viewer);
                         (entry.name, entry.loaded) = (name, true);
+                        opt_in(&mut entry, viewer, turns);
                         self.sessions.insert(session_id.clone(), entry);
                     }
                 }
@@ -687,6 +733,8 @@ impl Supervisor {
             entry.unseen = entry.unseen.saturating_add(1);
         }
         let watchers: Vec<ClientId> = entry.attached.iter().copied().collect();
+        turns::dropped(entry, &frame);
+        let bare = without_turn(&frame).map(|bare| (bare.to_string(), readers(entry, &frame)));
         if transition || renamed {
             self.persist();
         }
@@ -700,7 +748,12 @@ impl Supervisor {
         // and the stale ids of the rest fall out of `worker_requests` with it.
         self.mark_sent(frame.get("id").and_then(Value::as_str), &watchers);
         for client in watchers {
-            self.send_client(client, line.clone());
+            match &bare {
+                Some((bare, turns)) if !turns.contains(&client) => {
+                    self.send_client(client, bare.clone());
+                }
+                _ => self.send_client(client, line.clone()),
+            }
         }
     }
 
@@ -740,6 +793,8 @@ impl Supervisor {
             .retain(|_, entry| entry.root != root || entry.pinned_ms.is_some());
         for entry in self.sessions.values_mut().filter(|e| e.root == root) {
             entry.attached.clear();
+            entry.turns.clear();
+            entry.schemas.clear();
             entry.loaded = false;
             entry.last_state = entry.last_state.take().map(|_| "idle".to_owned());
         }
@@ -752,6 +807,7 @@ impl Supervisor {
         self.clients.remove(&client);
         for entry in self.sessions.values_mut() {
             entry.attached.remove(&client);
+            turns::forget(entry, client);
         }
         self.sessions
             .retain(|_, entry| !entry.provisional || !entry.attached.is_empty());
@@ -1037,6 +1093,175 @@ mod tests {
         let line = r#"{"params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"text":"h\u00e9 "}},"sessionId":"pinned"},"jsonrpc":"2.0", "method":"session/update"}"#;
         supervisor.relay_notification("/repo".to_owned(), "pinned".to_owned(), line.to_owned());
         assert_eq!(seen.try_recv().map_err(|e| e.to_string())?, line);
+        Ok(())
+    }
+
+    /// Dies with a client that asked for no turn record reading anything but the bytes the worker
+    /// wrote for an idle update with no record, while the client that asked reads the record.
+    #[test]
+    fn only_the_client_that_asked_reads_the_turn_record() -> Result<(), String> {
+        use yi_types::event::AgentEvent;
+        let mut supervisor = supervisor_with_rows();
+        let (asked, mut asked_seen) = mpsc::channel(4);
+        let (plain, mut plain_seen) = mpsc::channel(4);
+        supervisor.clients.extend([(7, asked), (8, plain)]);
+        if let Some(entry) = supervisor.sessions.get_mut("pinned") {
+            entry.attached.insert(8);
+            entry.turns.insert(7);
+        }
+        let end = AgentEvent::AgentEnd {
+            messages: Vec::new(),
+            reason: None,
+        };
+        let idle = || crate::update::to_updates(&end, &mut crate::update::IdMap::default());
+        let old = (idle().pop()).map(|update| crate::update::update_notification("pinned", update));
+        let mut updates = idle();
+        let line: Value = serde_json::from_str(
+            include_str!("../../types/tests/fixtures/acp/turn/idle-v1.jsonl")
+                .lines()
+                .next()
+                .ok_or("no fixture")?,
+        )
+        .map_err(|error| error.to_string())?;
+        let turn = serde_json::from_value(line["params"]["update"]["_meta"]["yi"]["turn"].clone())
+            .map_err(|error| error.to_string())?;
+        updates
+            .iter_mut()
+            .for_each(|update| crate::update::with_turn(update, &turn));
+        let frame = (updates.pop())
+            .map(|update| crate::update::update_notification("pinned", update))
+            .ok_or("no idle")?;
+        supervisor.handle_worker_line("/repo".to_owned(), frame.clone(), frame.to_string());
+        assert_eq!(asked_seen.try_recv().ok(), Some(frame.to_string()));
+        assert_eq!(plain_seen.try_recv().ok(), old.map(|old| old.to_string()));
+        Ok(())
+    }
+
+    /// `pinned`'s idle update with a record naming `ids`, and the bytes a run nobody asked about writes.
+    fn idle_naming(session: &str, ids: &[&str]) -> Result<(Value, String), String> {
+        use yi_types::event::AgentEvent;
+        let end = AgentEvent::AgentEnd {
+            messages: Vec::new(),
+            reason: None,
+        };
+        let idle = || crate::update::to_updates(&end, &mut crate::update::IdMap::default());
+        let bare = (idle().pop()).map(|update| crate::update::update_notification(session, update));
+        let line: Value = serde_json::from_str(
+            include_str!("../../types/tests/fixtures/acp/turn/idle-v1.jsonl")
+                .lines()
+                .next()
+                .ok_or("no fixture")?,
+        )
+        .map_err(|error| error.to_string())?;
+        let mut turn: yi_types::acp_update::AcpTurn =
+            serde_json::from_value(line["params"]["update"]["_meta"]["yi"]["turn"].clone())
+                .map_err(|error| error.to_string())?;
+        turn.message_ids = ids.iter().map(|id| (*id).to_owned()).collect();
+        let mut updates = idle();
+        updates
+            .iter_mut()
+            .for_each(|update| crate::update::with_turn(update, &turn));
+        let frame = (updates.pop())
+            .map(|update| crate::update::update_notification(session, update))
+            .ok_or("no idle")?;
+        Ok((frame, bare.ok_or("no bare idle")?.to_string()))
+    }
+
+    fn ask(supervisor: &mut Supervisor, at: u64, turns: Option<bool>, schema: Option<&str>) {
+        let request = ClientRequest {
+            client: 7,
+            original: json!(format!("r{at}")),
+            root: "/repo".to_owned(),
+            resumed: turns.map(|_| "pinned".to_owned()),
+            turns,
+            schema: schema.map(str::to_owned),
+        };
+        supervisor.requests.insert(at, request);
+    }
+
+    /// Dies with a record the worker wrote before the client attached reaching a client that
+    /// never asked for one: the parked idle update is flushed to it bare.
+    #[test]
+    fn a_parked_record_reaches_a_client_that_asked_for_none_bare() -> Result<(), String> {
+        let mut supervisor = supervisor_with_rows();
+        let (plain, mut seen) = mpsc::channel(4);
+        supervisor.clients.insert(8, plain);
+        let (frame, bare) = idle_naming("fresh", &["msg_p1"])?;
+        supervisor.handle_worker_line("/repo".to_owned(), frame.clone(), frame.to_string());
+        let entry = SessionEntry::new("/repo".to_owned(), Some(8));
+        supervisor.sessions.insert("fresh".to_owned(), entry);
+        supervisor.flush_parked("fresh", 8);
+        assert_eq!(seen.try_recv().ok(), Some(bare));
+        Ok(())
+    }
+
+    /// Dies with a client's plain resume, or its close, leaving it reading the records it asked
+    /// for on an earlier open of the session.
+    #[test]
+    fn a_plain_resume_or_a_close_ends_a_clients_record() -> Result<(), String> {
+        for ends in ["session/resume", "session/close"] {
+            let mut supervisor = supervisor_with_rows();
+            let (client, mut seen) = mpsc::channel(4);
+            supervisor.clients.insert(7, client);
+            if let Some(entry) = supervisor.sessions.get_mut("pinned") {
+                entry.turns.insert(7);
+            }
+            if ends == "session/resume" {
+                ask(&mut supervisor, 1, Some(false), None);
+                let reply = json!({"jsonrpc": "2.0", "id": "sup_1", "result": {}});
+                supervisor.handle_worker_line("/repo".to_owned(), reply.clone(), reply.to_string());
+                seen.try_recv().map_err(|error| error.to_string())?;
+            } else if let Some(entry) = supervisor.sessions.get_mut("pinned") {
+                super::turns::closing(entry, 7, ends);
+            }
+            let (frame, bare) = idle_naming("pinned", &["msg_p1"])?;
+            supervisor.handle_worker_line("/repo".to_owned(), frame.clone(), frame.to_string());
+            assert_eq!(seen.try_recv().ok(), Some(bare), "after {ends}");
+        }
+        Ok(())
+    }
+
+    /// Dies with a schema prompt opting its client in past its own run: the record of that run
+    /// reaches it, the next run's does not.
+    #[test]
+    fn a_schema_prompt_opts_its_client_in_for_its_own_run_only() -> Result<(), String> {
+        let mut supervisor = supervisor_with_rows();
+        let (client, mut seen) = mpsc::channel(4);
+        supervisor.clients.insert(7, client);
+        ask(&mut supervisor, 1, None, Some("pinned"));
+        let reply = json!({"jsonrpc": "2.0", "id": "sup_1", "result": {"messageId": "msg_p9"}});
+        supervisor.handle_worker_line("/repo".to_owned(), reply.clone(), reply.to_string());
+        seen.try_recv().map_err(|error| error.to_string())?;
+        for (ids, own) in [(["msg_p9"], true), (["msg_p10"], false)] {
+            let (frame, bare) = idle_naming("pinned", &ids)?;
+            supervisor.handle_worker_line("/repo".to_owned(), frame.clone(), frame.to_string());
+            let want = if own { frame.to_string() } else { bare };
+            assert_eq!(seen.try_recv().ok(), Some(want), "{ids:?}");
+        }
+        Ok(())
+    }
+
+    /// Dies with a dropped schema prompt keeping its client's entry until the client leaves: the
+    /// drop notice ends it, so the record of a later run naming that id reaches nobody bare.
+    #[test]
+    fn a_dropped_schema_prompt_ends_its_clients_entry() -> Result<(), String> {
+        let mut supervisor = supervisor_with_rows();
+        let (client, mut seen) = mpsc::channel(4);
+        supervisor.clients.insert(7, client);
+        ask(&mut supervisor, 1, None, Some("pinned"));
+        let reply = json!({"jsonrpc": "2.0", "id": "sup_1", "result": {"messageId": "msg_p9"}});
+        supervisor.handle_worker_line("/repo".to_owned(), reply.clone(), reply.to_string());
+        seen.try_recv().map_err(|error| error.to_string())?;
+        let dropped = crate::update::update_notification(
+            "pinned",
+            crate::update::prompt_dropped_update("msg_p9".to_owned(), "closed".to_owned()),
+        );
+        supervisor.handle_worker_line("/repo".to_owned(), dropped.clone(), dropped.to_string());
+        let schemas = supervisor
+            .sessions
+            .get("pinned")
+            .map(|entry| entry.schemas.len());
+        assert_eq!(schemas, Some(0));
         Ok(())
     }
 
