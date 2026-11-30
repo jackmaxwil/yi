@@ -521,6 +521,25 @@ impl ToolAdapter {
         let ext = self.ext.clone();
         let call_id = tool_call_id.to_owned();
         Box::pin(async move {
+            // Incident: a cell's interrupt never reached a lent call, which held the kernel for
+            // the client's whole wait; only the model's turn, which cancel stops, calls one.
+            if context.program && tool.lent() {
+                let why = format!(
+                    "{} is a tool a client lent the session, so only the model calls it: a cell's interrupt could not release the client's call",
+                    tool.name()
+                );
+                let result = yi_loop::tool::error_tool_result_kind(
+                    &why,
+                    yi_types::event::ToolErrorKind::Denied,
+                );
+                return (
+                    ToolOutcome {
+                        result,
+                        is_error: true,
+                    },
+                    None,
+                );
+            }
             let cancel = Arc::clone(&context.cancelled);
             let mut template = template;
             if hooks.as_ref().is_some_and(|hooks| {
@@ -663,12 +682,9 @@ impl ToolAdapter {
                     drop(span);
                     let _span = yi_types::trace::span("tool.decide").arg("tool", gate_tool.name());
                     let (name, kind) = (gate_tool.name(), gate_tool.kind());
-                    let call = (
-                        name,
-                        kind,
-                        gate_tool.irreversible(&gate_args),
-                        gate_call_id.as_str(),
-                    );
+                    let irreversible = gate_tool.irreversible(&gate_args);
+                    let lent = gate_tool.lent();
+                    let call = (name, kind, irreversible, gate_call_id.as_str(), lent);
                     broker.decide_hooked(call, &gate_args, preview.as_deref(), &hook)
                 })
                 .await;

@@ -277,6 +277,7 @@ mod tests {
             closed: std::collections::HashSet::new(),
             shows: std::collections::HashSet::new(),
             opened: crate::turn::Opened::default(),
+            lent: HashMap::new(),
             wake: sender.downgrade(),
             defaults: Arc::new(|| None),
             build: Arc::new(|_, _, _| Err("not built".to_owned())),

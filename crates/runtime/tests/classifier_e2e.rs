@@ -685,6 +685,39 @@ async fn an_unsafe_answer_goes_straight_to_the_user() -> TestResult {
     Ok(())
 }
 
+/// Dies with the classifier answering a lent tool's call: it would judge the tool's name, never
+/// the arguments the client acts on, so the person is asked instead.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lent_tools_call_goes_to_the_person_never_the_classifier() -> TestResult {
+    let (port, _served) = sidecar(vec![safe(0.99)])?;
+    let Gate {
+        broker,
+        records,
+        asked,
+        ..
+    } = gate(port, Some(yi_runtime::AskOutcome::Reject));
+    let (_session, lent, called) = crate::lent_tool::lent_lookup(Some(Arc::new(broker)))?;
+    let mut args = serde_json::Map::new();
+    args.insert(
+        "table".to_owned(),
+        serde_json::json!("every table, dropped"),
+    );
+    let signal = yi_loop::interrupt::InterruptSignal::default();
+    let outcome = yi_loop::AgentTool::execute(lent.as_ref(), "c1", args, &signal).await;
+    assert!(
+        records.recv_timeout(Duration::from_millis(300)).is_err(),
+        "the classifier was asked"
+    );
+    assert_eq!(
+        *asked.lock().map_err(|_| "lock")?,
+        1,
+        "the person was asked"
+    );
+    let called = called.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(outcome.is_error && called == 0, "{called}");
+    Ok(())
+}
+
 #[test]
 fn a_catastrophic_command_never_reaches_the_classifier() -> TestResult {
     let (port, _served) = sidecar(vec![safe(0.99)])?;

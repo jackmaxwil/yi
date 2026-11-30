@@ -18,6 +18,37 @@ Every example below is a file under `python/yi_sdk/examples/`, and
 `python_sdk::the_sdk_use_cases_and_every_example_run_on_the_built_binary` runs each one as a
 program against the built binary on the stand-in model.
 
+## Install
+
+From the forge's package index (the registry for owner `apex`; the repository is private, so the index
+asks for a login: your forge user name and a token with `read:package`):
+
+```sh
+uv pip install --index-url https://USER:TOKEN@git.example.invalid/api/packages/apex/pypi/simple yi-sdk
+pip install --index-url https://USER:TOKEN@git.example.invalid/api/packages/apex/pypi/simple yi-sdk
+```
+
+From a checkout: `uv pip install ./python/yi_sdk`, or with no install, `PYTHONPATH=python/yi_sdk/src`.
+Either way the program also needs the `yi` binary (`bin=`, `YI_BIN`, or `PATH`). Check an install with
+`python -c "import yi_sdk; print(yi_sdk.__version__)"`.
+
+A release is a tag `yi-sdk-v<version>`, which the `sdk-release` workflow builds and uploads; the tag must say
+the version in `python/yi_sdk/pyproject.toml`, the one place the version is written (`yi_sdk.__version__`
+reads it back). The binary's `v<version>` tags are a different series and start nothing here. Public PyPI is
+not a target. The `yi-sdk` skill (`.ruler/skills/yi-sdk`) teaches an assistant to write programs with it.
+
+## Stability and the binary
+
+The SDK is 0.x. Only `ask`, `run`, `session`, `Session.prompt` and `Answer` are promised stable: a change
+to them is a deliberate break, made with a minor version bump. Everything else (events, `connect()` and the
+daemon surface, `testing`, `aio`, option words, the `Yi` class) may change in any release.
+
+The SDK's version is its own and is not the binary's. 0.1 is built and tested against the `yi` of the
+tree it is tagged from; older binaries are not tested. At open it checks one thing,
+that `yi acp` answers `initialize` with ACP protocol 2, and raises `Failed` otherwise. It does not compare
+version numbers, so an older binary that speaks protocol 2 but lacks a method the SDK calls fails at that
+call. To check up front: `with yi.session() as s: print(s.version)` prints the binary's reported version.
+
 ## The verbs
 
 | Verb | Returns | What it does |
@@ -370,7 +401,6 @@ A word or verb whose door the wire lacks raises `yi.NotYet` naming the door; not
 | Per-session rules, scope and the wall | `allow=`, `scope=`, `deny_write=`, `deny_read=`, `deny_url=` | R2 on `session/new` |
 | Check loops, deadlines, token limits, isolation, names | `check=`, `deadline_s=`, `tokens=`, `isolation=`, `name=` | `yi ask` only today |
 | The bot kit (`yi_sdk.kit`) | | F |
-| A package index release and the skill | | G |
 
 `queue` (input held for after the running turn) is not built. A second `start()` waits for the
 running turn's answer first.

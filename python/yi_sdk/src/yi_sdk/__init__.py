@@ -8,6 +8,7 @@ import collections, json, os, queue, shutil, signal, socket as sockets, subproce
 
 from ._core import (ALLOW, ALWAYS, DENY, Answer, Ask, AskOption, ChildUpdate, Core, Denied, Failed,
                     NotYet, SessionInfo, Text, ToolCall, ToolEnd, ToolStart, argv)
+from ._version import VERSION as __version__
 from ._wire import AgentEvent, SessionStats
 
 __all__ = ["ALLOW", "ALWAYS", "DENY", "AgentEvent", "Answer", "Ask", "AskOption", "ChildUpdate", "Daemon",

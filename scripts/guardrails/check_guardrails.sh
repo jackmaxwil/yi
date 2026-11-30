@@ -143,6 +143,7 @@ run "$PY" skills/yi/session-mining/extract.py --selfcheck
 # The PR narrative's net-src number is what the growth budget is argued against, and
 # a path in the wrong bucket misprices it silently; only this flag exercises the split.
 run "$PY" scripts/pr_body.py --selfcheck
+run "$PY" scripts/sdk_release.py --selfcheck
 run "$PY" scripts/test_sign.py
 run "$PY" scripts/test_fgj_step.py
 # A checked-in filter over test names rots silently, so only this flag proves a stale row is

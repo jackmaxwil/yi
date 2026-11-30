@@ -3,6 +3,7 @@
 
 mod attach;
 pub mod cells;
+pub mod client_tools;
 pub mod daemon;
 mod fork;
 mod forward;
@@ -139,6 +140,7 @@ struct AcpState {
     /// The sessions a client opened saying it can show things: built with the `show` tool.
     shows: HashSet<String>,
     opened: crate::turn::Opened,
+    lent: HashMap<String, Vec<yi_types::acp::AcpClientTool>>,
     wake: tokio::sync::mpsc::WeakUnboundedSender<attach::Incoming>,
     defaults: Arc<dyn Fn() -> Option<SessionDefaults> + Send + Sync>,
     build: SessionBuilder,
@@ -231,6 +233,7 @@ impl AcpState {
         if let Some(lane) = session.lane() {
             lane.reattach();
         }
+        self.relend(&session_id, &session);
         let session = Arc::new(session);
         if let Some(todos) = session.todos() {
             let sink = Arc::clone(&self.sink);
@@ -465,6 +468,7 @@ impl AcpState {
         match method {
             "initialize" => self.initialize(params),
             "session/new" => {
+                let lent = client_tools::declared(params)?;
                 let creating = yi_types::trace::span("acp.repo_create");
                 let store = self
                     .repo
@@ -476,6 +480,7 @@ impl AcpState {
                     let session_id = self
                         .attach(&store)
                         .map_err(|error| (INTERNAL_ERROR, error))?;
+                    self.lend_new(&session_id, lent)?;
                     self.emit_servers_notice(&session_id, params);
                     return Ok(json!(self.session_result(&session_id)));
                 };
@@ -485,6 +490,7 @@ impl AcpState {
                     mode_value(Some(defaults.mode)),
                 );
                 let session_id = self.attach_later(&store);
+                self.lend_new(&session_id, lent)?;
                 self.emit_servers_notice(&session_id, params);
                 let mut result = self.session_result(&session_id);
                 result.config_options = options;
@@ -507,6 +513,7 @@ impl AcpState {
                 )))
             }
             "session/resume" => {
+                let lent = client_tools::declared(params)?;
                 let id = self.reopened(params)?;
                 let store = match self.store_of(&id) {
                     Some(store) => store,
@@ -514,6 +521,7 @@ impl AcpState {
                         .open_later(&id)
                         .map_err(|error| (INVALID_PARAMS, error))?,
                 };
+                self.lend_resumed(&id, lent)?;
                 self.emit_servers_notice(&id, params);
                 let mut meta = self.session_meta(&id);
                 // v2 clients send `{"type": "start"}`; a bare number is the
@@ -550,6 +558,7 @@ impl AcpState {
                 self.host_requests.cancel(&id, &self.sink);
                 self.drop_session(&id);
                 self.opened.forget(&id);
+                self.lent.remove(&id);
                 self.closed.insert(id);
                 Ok(json!({}))
             }
@@ -847,6 +856,7 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
         closed: HashSet::new(),
         shows: HashSet::new(),
         opened: crate::turn::Opened::default(),
+        lent: HashMap::new(),
         wake: line_tx.downgrade(),
         defaults: options.defaults,
         build: options.build,
@@ -943,6 +953,9 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
                 }
                 None if method == "session/cancel" => {
                     let _ = state.handle("session/cancel", &params);
+                }
+                None if method == yi_types::acp::TOOLS_WITHDRAWN_METHOD => {
+                    state.withdraw(&params);
                 }
                 None if method == yi_types::acp_method::HOST_RELEASE_METHOD => {
                     state.host_requests.release(&params, &sink);
