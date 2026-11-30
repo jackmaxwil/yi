@@ -3428,38 +3428,6 @@ fn a_resumed_sessions_turn_reports_only_its_own_usage() -> TestResult {
     second.finish()
 }
 
-/// Dies with a session's own system text missing from its requests or reaching a sibling session
-/// of the same worker.
-#[test]
-fn a_sessions_system_text_reaches_it_and_no_other_session() -> TestResult {
-    let dir = temp_dir("turn-system")?;
-    let (port, seen) = crate::gateway::chat_gateway()?;
-    crate::gateway::use_gateway(&dir.join("home"), port)?;
-    let mut client = AcpClient::spawn_with(&dir, &["--model", "localgw/m1"])?;
-    let pirate = "Speak like a pirate.";
-    let a = session_with(&mut client, &dir, json!({"system": pirate}))?;
-    let new = json!({"cwd": dir.display().to_string()});
-    let b = client.request("3", "session/new", new)?;
-    let b = b
-        .last()
-        .and_then(|frame| frame["result"]["sessionId"].as_str())
-        .ok_or("no b")?
-        .to_owned();
-    prompt_meta(&mut client, "alpha", &a, json!({}))?;
-    prompt_meta(&mut client, "bravo", &b, json!({}))?;
-    assert!(
-        crate::gateway::asked_with(&seen, "alpha", pirate),
-        "the session's own text is sent"
-    );
-    let bravo = crate::gateway::asked_with(&seen, "bravo", "bravo");
-    assert!(bravo, "the sibling asked too");
-    assert!(
-        !crate::gateway::asked_with(&seen, "bravo", pirate),
-        "a sibling never gets it"
-    );
-    client.finish()
-}
-
 /// Dies with `_yi/stats` drifting from what `yi rpc`'s `get_session_stats` says of the session.
 #[test]
 fn stats_over_acp_equal_what_yi_rpc_says_of_the_session() -> TestResult {
@@ -3492,36 +3460,21 @@ fn stats_over_acp_equal_what_yi_rpc_says_of_the_session() -> TestResult {
     Ok(())
 }
 
-/// Pins a limit: a session's own system text and record opt-in live in the worker that heard
-/// them, so a resume in another worker that sends neither runs without them.
+/// Pins a limit: a record opt-in lives in the worker that heard it, so a resume in another
+/// worker that does not send it again gets no record.
 #[test]
-fn a_resume_in_another_worker_without_the_fields_has_no_system_text_or_record() -> TestResult {
+fn a_resume_in_another_worker_without_the_opt_in_has_no_record() -> TestResult {
     let dir = temp_dir("turn-forget")?;
-    let (port, seen) = crate::gateway::chat_gateway()?;
-    crate::gateway::use_gateway(&dir.join("home"), port)?;
-    let pirate = "Speak like a pirate.";
-    let mut first = AcpClient::spawn_with(&dir, &["--model", "localgw/m1"])?;
-    let id = session_with(&mut first, &dir, json!({"system": pirate, "turns": true}))?;
+    let mut first = AcpClient::spawn(&dir)?;
+    let id = session_with(&mut first, &dir, json!({"turns": true}))?;
     turn_of(&prompt_meta(&mut first, "alpha", &id, json!({}))?)?;
     first.finish()?;
-    let mut second = AcpClient::spawn_with(&dir, &["--model", "localgw/m1"])?;
+    let mut second = AcpClient::spawn(&dir)?;
     second.request("1", "initialize", json!({"protocolVersion": 2}))?;
     let resume = json!({"sessionId": id, "cwd": dir.display().to_string(),
         "_meta": {"yi": {"replayUpdates": false}}});
     second.request("2", "session/resume", resume)?;
     let frames = prompt_meta(&mut second, "charlie", &id, json!({}))?;
-    assert!(
-        crate::gateway::asked_with(&seen, "alpha", pirate),
-        "the first worker sent it"
-    );
-    assert!(
-        crate::gateway::asked_with(&seen, "charlie", "charlie"),
-        "the resumed run asked"
-    );
-    assert!(
-        !crate::gateway::asked_with(&seen, "charlie", pirate),
-        "the second never heard it"
-    );
     let idle = &frames.last().ok_or("no idle")?["params"]["update"];
     assert!(idle.get("_meta").is_none(), "{idle}");
     second.finish()
@@ -3688,52 +3641,6 @@ fn system_of(seen: &crate::gateway::Seen, marker: &str) -> Vec<String> {
         .collect()
 }
 
-/// Dies with a resume's system text lost before the session's first request, or taken after it,
-/// where the prompt is already fixed: refused, and the text the session had still sent.
-#[test]
-fn a_resume_sets_system_text_until_the_first_request_and_is_refused_after() -> TestResult {
-    let dir = temp_dir("turn-system-resume")?;
-    let (port, seen) = crate::gateway::chat_gateway()?;
-    crate::gateway::use_gateway(&dir.join("home"), port)?;
-    let mut client = AcpClient::spawn_with(&dir, &["--model", "localgw/m1"])?;
-    let session = session_with(&mut client, &dir, json!({}))?;
-    let resume = |system: &str| {
-        json!({"sessionId": session, "cwd": dir.display().to_string(),
-            "_meta": {"yi": {"system": system, "replayUpdates": false}}})
-    };
-    let (pirate, parrot) = ("Speak like a pirate.", "Squawk like a parrot.");
-    let taken = client.request("r1", "session/resume", resume(pirate))?;
-    assert!(
-        taken
-            .last()
-            .is_some_and(|frame| frame.get("result").is_some()),
-        "{taken:?}"
-    );
-    prompt_meta(&mut client, "alpha", &session, json!({}))?;
-    let refused = client.request("r2", "session/resume", resume(parrot))?;
-    let error = &refused.last().ok_or("no reply")?["error"];
-    assert_eq!(error["code"], -32602, "{error}");
-    assert!(
-        error["message"]
-            .as_str()
-            .is_some_and(|text| text.contains("already fixed")),
-        "{error}"
-    );
-    prompt_meta(&mut client, "bravo", &session, json!({}))?;
-    for (marker, has, lacks) in [("alpha", pirate, parrot), ("bravo", pirate, parrot)] {
-        let systems = system_of(&seen, marker);
-        assert!(
-            systems.iter().any(|system| system.contains(has)),
-            "{marker}: {systems:?}"
-        );
-        assert!(
-            systems.iter().all(|system| !system.contains(lacks)),
-            "{marker}: {systems:?}"
-        );
-    }
-    client.finish()
-}
-
 /// Dies with a schema's instruction missing from its own prompt, frozen into the session's
 /// system prompt for every later request, or reaching another session.
 #[test]
@@ -3782,43 +3689,37 @@ fn a_schema_instruction_rides_its_own_prompt_and_never_the_system_prompt() -> Te
     client.finish()
 }
 
-/// Dies with a session's own system text reaching the child it spawns, whose requests the
-/// gateway sees beside the parent's.
+/// Dies with a client's steer joining a run a schema prompt holds alone, where the answer
+/// checked could be an answer to the steer: refused, and the record names the schema prompt.
 #[test]
-#[ignore = "tier-2 journey: `just journeys`"]
-fn a_child_never_inherits_its_parents_system_text() -> TestResult {
-    let dir = temp_dir("turn-system-child")?;
-    let spawns = |request: &str| {
-        let opens = request.contains("spawnkid") && request.contains("\"tools\"");
-        if opens && !request.contains("\"role\":\"tool\"") {
-            let code =
-                "h = await rlm.run('kidtask', name='kid')\nr = await h.result()\nprint(r['text'])";
-            return crate::gateway::ipython_call(code);
-        }
-        crate::gateway::gateway_pong()
-    };
-    let (port, seen) = crate::gateway::gateway_with(spawns)?;
-    crate::gateway::use_gateway(&dir.join("home"), port)?;
-    let mut command = yi_command(&dir.join("home"));
-    let venv = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("drive-kernel-venv");
-    command.env("YI_KERNEL_VENV", venv);
-    let model = ["--model", "localgw/m1", "--yolo"];
-    let mut client = AcpClient::spawn_in(command, &dir, &model)?;
-    let pirate = "Speak like a pirate.";
-    let session = session_with(&mut client, &dir, json!({"system": pirate}))?;
-    prompt_meta(&mut client, "spawnkid", &session, json!({}))?;
-    let requests = seen.lock().map(|all| all.clone()).unwrap_or_default();
-    let child: Vec<&String> = (requests.iter())
-        .filter(|request| request.contains("kidtask") && !request.contains("spawnkid"))
-        .collect();
-    assert!(!child.is_empty(), "the child asked the gateway");
+fn a_steer_into_a_schema_run_is_refused() -> TestResult {
+    let dir = temp_dir("turn-steer")?;
+    let sleep = json!({"tool": "bash", "id": "s1", "args": {"command": "sleep 2"}});
+    let script = faux_script(&dir, &[sleep, json!({"text": "{\"n\": 1}"})])?;
+    let model = ["--model", "faux/faux-1", "--yolo", "--faux", &script];
+    let mut client = AcpClient::spawn_with(&dir, &model)?;
+    let session = session_with(&mut client, &dir, json!({}))?;
+    let schema = json!({"yi": {"schema": {"type": "object", "required": ["n"]}}});
+    send_prompt(&mut client, "p1", &session, schema)?;
+    client
+        .read_until(|frame| frame["params"]["update"]["event"]["type"] == "tool_execution_start")?;
+    let steer = json!({"sessionId": session, "text": "STEERED IN"});
+    let frames = client.request("st", "_yi/steer", steer)?;
+    let error = &frames.last().ok_or("no reply")?["error"];
+    assert_eq!(error["code"], -32602, "{frames:?}");
     assert!(
-        child.iter().all(|request| !request.contains(pirate)),
-        "{child:?}"
+        error["message"]
+            .as_str()
+            .is_some_and(|text| text.contains("schema run takes no steering")),
+        "{error}"
     );
-    assert!(
-        crate::gateway::asked_with(&seen, "spawnkid", pirate),
-        "the parent has it"
+    let frames = client.read_until(|frame| frame["params"]["update"]["state"] == "idle")?;
+    let turn = turn_of(&frames)?;
+    assert_eq!(
+        turn["messageIds"].as_array().map(Vec::len),
+        Some(1),
+        "{turn}"
     );
+    assert_eq!(turn["answer"], json!({"n": 1}), "{turn}");
     client.finish()
 }

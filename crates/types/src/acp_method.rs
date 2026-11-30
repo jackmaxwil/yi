@@ -360,16 +360,8 @@ pub struct AcpRequestYiMeta {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub turns: bool,
-    /// This session's own system text, in the slot `--system` fills; blank counts as absent. A
-    /// resume naming it once the session's first request in this worker fixed the prompt is refused.
-    #[serde(
-        default,
-        deserialize_with = "some_text",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub system: Option<String>,
     /// A prompt's JSON schema: its instruction rides that prompt's own message, the prompt runs
-    /// alone, and its run's answer is checked against it and named in the record.
+    /// alone, and that run's record, for this prompt's client only, names its checked answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schema: Option<Value>,
     #[serde(flatten)]
@@ -386,7 +378,6 @@ impl Default for AcpRequestYiMeta {
             shows: false,
             replay_updates: true,
             turns: false,
-            system: None,
             schema: None,
             extra: Map::new(),
         }

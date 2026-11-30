@@ -440,22 +440,36 @@ impl SessionState {
         sum
     }
 
-    /// The mutations a run wrote: from the first entry at or after `floor` holding `first`
-    /// through the next one holding `last`; `None` when either is not there.
-    pub fn span(
+    /// After the last message before a run's newest `first` (else the log's start) through its
+    /// newest `last` (else the end): newest, so a reader behind the log never takes the next run.
+    pub fn run_span(
         &self,
-        floor: LogMark,
-        first: &yi_types::message::AgentMessage,
-        last: &yi_types::message::AgentMessage,
-    ) -> Option<(LogMark, LogMark)> {
-        let at = |from: usize, message: &yi_types::message::AgentMessage| {
-            let holds = |mutation: &Mutation| matches!(mutation, Mutation::Entry { entry: Entry::Message { message: saved, .. }, .. } if saved == message);
-            let found = self.log.get(from..)?.iter().position(holds)?;
-            from.checked_add(found)
+        first: Option<&yi_types::message::AgentMessage>,
+        last: Option<&yi_types::message::AgentMessage>,
+    ) -> (LogMark, LogMark) {
+        let message = |mutation: &Mutation| {
+            matches!(
+                mutation,
+                Mutation::Entry {
+                    entry: Entry::Message { .. },
+                    ..
+                }
+            )
         };
-        let start = at(floor.0, first)?;
-        let end = at(start, last)?.checked_add(1)?;
-        Some((LogMark(start), LogMark(end)))
+        let holding = |wanted: &yi_types::message::AgentMessage, mutation: &Mutation| matches!(mutation, Mutation::Entry { entry: Entry::Message { message, .. }, .. } if message == wanted);
+        let newest = |to: usize, hit: &dyn Fn(&Mutation) -> bool| {
+            self.log.get(..to).and_then(|log| log.iter().rposition(hit))
+        };
+        let len = self.log.len();
+        let after = |at: usize| at.saturating_add(1);
+        let end = last
+            .and_then(|last| newest(len, &|mutation| holding(last, mutation)))
+            .map_or(len, after);
+        let begin = first
+            .and_then(|first| newest(end, &|mutation| holding(first, mutation)))
+            .unwrap_or(end);
+        let start = newest(begin, &message).map_or(0, after);
+        (LogMark(start), LogMark(end))
     }
 
     pub fn fork_mutations(&self, scope: &ForkScope) -> Result<Vec<Mutation>, SessionError> {

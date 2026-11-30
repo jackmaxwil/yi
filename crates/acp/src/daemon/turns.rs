@@ -1,6 +1,8 @@
 //! The daemon's half of a run's end record: which attached client asked for it, and the idle
 //! update every other client reads instead, as it was before records existed (#2460).
 
+use std::collections::HashSet;
+
 use serde_json::{Value, json};
 
 use super::{ClientId, SessionEntry};
@@ -12,6 +14,29 @@ pub(super) fn opt_in(entry: &mut SessionEntry, client: Option<ClientId>, turns: 
         (Some(client), Some(false)) => entry.turns.remove(&client),
         _ => false,
     };
+}
+
+/// A client's close or delete of the session ends every record it asked for there.
+pub(super) fn closing(entry: &mut SessionEntry, client: ClientId, method: &str) {
+    if matches!(method, "session/close" | "session/delete") {
+        forget(entry, client);
+    }
+}
+
+pub(super) fn forget(entry: &mut SessionEntry, client: ClientId) {
+    entry.turns.remove(&client);
+    entry.schemas.retain(|_, asker| *asker != client);
+}
+
+/// Who reads `frame`'s record: every standing opt-in, and the client of a schema prompt its run
+/// took, for that run alone.
+pub(super) fn readers(entry: &mut SessionEntry, frame: &Value) -> HashSet<ClientId> {
+    let mut readers = entry.turns.clone();
+    let ids = frame.pointer("/params/update/_meta/yi/turn/messageIds");
+    for id in ids.and_then(Value::as_array).into_iter().flatten() {
+        readers.extend(id.as_str().and_then(|id| entry.schemas.remove(id)));
+    }
+    readers
 }
 
 pub(super) fn ask_turns(frame: &mut Value) {

@@ -12,10 +12,10 @@ pub struct RunClose {
     /// Each assistant message's text since the run started, oldest first.
     pub said: Vec<String>,
     pub last_stop: Option<(StopReason, bool)>,
-    pub last_error: Option<String>,
+    last_error: Option<String>,
     pub said_anything: bool,
-    pub answered: bool,
-    pub run_end: Option<RunEnd>,
+    answered: bool,
+    run_end: Option<RunEnd>,
 }
 
 impl RunClose {

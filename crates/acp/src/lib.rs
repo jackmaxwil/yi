@@ -229,7 +229,6 @@ impl AcpState {
         if let Some(lane) = session.lane() {
             lane.reattach();
         }
-        self.opened.apply(&session_id, &session);
         let session = Arc::new(session);
         if let Some(todos) = session.todos() {
             let sink = Arc::clone(&self.sink);
@@ -513,7 +512,7 @@ impl AcpState {
                     .create(CreateOptions::default())
                     .map_err(|error| (INTERNAL_ERROR, error.to_string()))?;
                 drop(creating);
-                self.note_shows(&lock_session(&store).metadata().id.clone(), params)?;
+                self.note_shows(&lock_session(&store).metadata().id.clone(), params);
                 let Some(defaults) = (self.defaults)() else {
                     let session_id = self
                         .attach(&store)
@@ -625,6 +624,11 @@ impl AcpState {
         let (handle, session_id) = self.session(params)?;
         match method {
             "_yi/steer" => {
+                if handle.session.runs_alone() {
+                    let refused =
+                        "a schema run takes no steering: send it as a prompt, which runs after it";
+                    return Err((INVALID_PARAMS, refused.to_owned()));
+                }
                 let (_, images) = crate::replay::prompt_parts(params);
                 let steer: AcpSteerParams = method::parse(params);
                 let prompt =

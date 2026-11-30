@@ -1472,22 +1472,21 @@ fn a_malformed_daemon_request_is_refused_as_it_was_recorded() -> TestResult {
     outcome
 }
 
-/// Dies with a session's own system text or its turn record lost on the way through the daemon,
-/// or the text reaching a sibling session the daemon's one worker also serves.
+/// Dies with a session's turn record lost on the way through the daemon, or reaching a sibling
+/// session the daemon's one worker also serves.
 #[test]
-fn the_daemon_carries_a_sessions_system_text_and_turn_record_to_that_session_alone() -> TestResult {
-    let dir = Scratch::new("yi-serve-system")?;
+fn the_daemon_carries_a_sessions_turn_record_to_that_session_alone() -> TestResult {
+    let dir = Scratch::new("yi-serve-record")?;
     let (home, root) = (dir.join("home"), dir.join("repo"));
     std::fs::create_dir_all(&root)?;
-    let (port, seen) = crate::gateway::chat_gateway()?;
+    let (port, _seen) = crate::gateway::chat_gateway()?;
     crate::gateway::use_gateway(&home, port)?;
     let (daemon, socket) = spawn_daemon_with(&dir, &home, &["--model", "localgw/m1"])?;
     let _daemon = crate::reaped::Reaped(daemon);
     let mut client = DaemonClient::connect(&socket)?;
     client.request("i", "initialize", json!({"protocolVersion": 2}))?;
-    let pirate = "Speak like a pirate.";
     let cwd = root.display().to_string();
-    let meta = json!({"yi": {"system": pirate, "turns": true}});
+    let meta = json!({"yi": {"turns": true}});
     let a = session_id_from(&client.request(
         "a",
         "session/new",
@@ -1506,18 +1505,6 @@ fn the_daemon_carries_a_sessions_system_text_and_turn_record_to_that_session_alo
                 .map(|frame| frame["params"]["update"]["_meta"].clone()),
         );
     }
-    assert!(
-        crate::gateway::asked_with(&seen, "alpha", pirate),
-        "the session's own text is sent"
-    );
-    assert!(
-        crate::gateway::asked_with(&seen, "bravo", "bravo"),
-        "the sibling asked too"
-    );
-    assert!(
-        !crate::gateway::asked_with(&seen, "bravo", pirate),
-        "a sibling never gets it"
-    );
     let turn = records.first().cloned().flatten().ok_or("no idle for a")?;
     assert_eq!(turn["yi"]["turn"]["kind"], "stop", "{turn}");
     assert_eq!(
@@ -1578,5 +1565,59 @@ fn only_the_client_that_asked_reads_a_shared_sessions_turn_record() -> TestResul
         );
         assert_eq!(other, untouched, "a client that asked for nothing");
     }
+    Ok(())
+}
+
+/// Dies with a schema prompt opting its client in past its own run, or a schema the worker
+/// refused opting anyone in: its client's later plain prompts, after another client's plain
+/// resume of the session, come back without a record.
+#[test]
+fn a_schema_prompt_opts_its_client_in_for_its_own_run_alone() -> TestResult {
+    let dir = Scratch::new("yi-serve-schema-once")?;
+    let (home, root) = (dir.join("home"), dir.join("repo"));
+    std::fs::create_dir_all(&root)?;
+    let (port, _seen) = crate::gateway::chat_gateway()?;
+    crate::gateway::use_gateway(&home, port)?;
+    let (daemon, socket) = spawn_daemon_with(&dir, &home, &["--model", "localgw/m1"])?;
+    let _daemon = crate::reaped::Reaped(daemon);
+    let (mut asks, mut other) = (
+        DaemonClient::connect(&socket)?,
+        DaemonClient::connect(&socket)?,
+    );
+    for client in [&mut asks, &mut other] {
+        client.request("i", "initialize", json!({"protocolVersion": 2}))?;
+    }
+    let cwd = root.display().to_string();
+    let shared = session_id_from(&asks.request("n", "session/new", json!({"cwd": cwd}))?)?;
+    let idle = |frame: &Value| frame["params"]["update"]["state"] == "idle";
+    let mut prompt = |id: &str, meta: Value| -> Result<Value, Box<dyn Error>> {
+        let prompt = json!({"sessionId": shared, "prompt": [{"type": "text", "text": id}],
+            "_meta": meta});
+        asks.send(id, "session/prompt", prompt)?;
+        let frames = asks.read_until(|frame| idle(frame) || frame.get("error").is_some())?;
+        let last = frames.last().ok_or("no frame")?;
+        Ok(last
+            .get("error")
+            .cloned()
+            .unwrap_or_else(|| last["params"]["update"]["_meta"].clone()))
+    };
+    let schema = json!({"yi": {"schema": {"type": "object"}}});
+    let record = prompt("p1", schema)?;
+    assert!(record["yi"]["turn"].is_object(), "its own run: {record}");
+    let resume =
+        json!({"sessionId": shared, "cwd": cwd, "_meta": {"yi": {"replayUpdates": false}}});
+    other.request("r", "session/resume", resume)?;
+    assert_eq!(
+        prompt("p2", json!({}))?,
+        Value::Null,
+        "a later plain prompt"
+    );
+    let refused = prompt("p3", json!({"yi": {"schema": 30}}))?;
+    assert_eq!(refused["code"], -32602, "{refused}");
+    assert_eq!(
+        prompt("p4", json!({}))?,
+        Value::Null,
+        "after a refused schema"
+    );
     Ok(())
 }

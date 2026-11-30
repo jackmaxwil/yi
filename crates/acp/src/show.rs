@@ -50,29 +50,19 @@ pub fn bridge_shower(
 impl AcpState {
     /// Notes what the client opening `session_id` asked: in `_meta.yi.shows`, that it can show
     /// things, read when the session is built, its tool set frozen from then on; and its turns.
-    pub(crate) fn note_shows(
-        &mut self,
-        session_id: &str,
-        params: &Value,
-    ) -> Result<(), (i64, String)> {
+    pub(crate) fn note_shows(&mut self, session_id: &str, params: &Value) {
         let asked: AcpSessionParams = crate::method::parse(params);
-        let built = self
-            .sessions
-            .get(session_id)
-            .map(|handle| handle.session.as_ref());
-        (self.opened.note(session_id, &asked.meta.yi, built))
-            .map_err(|e| (crate::INVALID_PARAMS, e))?;
+        self.opened.note(session_id, &asked.meta.yi);
         if asked.meta.yi.shows {
             self.shows.insert(session_id.to_owned());
         }
-        Ok(())
     }
 
     /// The session a resume names, closed no longer, with its client's word on showing noted.
     pub(crate) fn reopened(&mut self, params: &Value) -> Result<String, (i64, String)> {
         let id = Self::session_id(params)?;
-        self.note_shows(&id, params)?;
         self.closed.remove(&id);
+        self.note_shows(&id, params);
         Ok(id)
     }
 

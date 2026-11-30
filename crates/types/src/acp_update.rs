@@ -415,7 +415,7 @@ mod tests {
 }
 
 /// How one run of a session ended: `_meta.yi.turn` on the idle `state_update` that ends it, for
-/// a client that opened the session with `turns` or prompted with a `schema`.
+/// a client that opened the session with `turns`, or whose `schema` prompt the run took.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AcpTurn {
@@ -429,7 +429,8 @@ pub struct AcpTurn {
     pub class: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
-    /// What the run billed up to its end; a charge settled after it is in `_yi/stats` only.
+    /// Every charge after the previous run's last message through this run's last; the one
+    /// exception, a late `settled` row naming no run, is in `_yi/stats` only.
     pub usage: Usage,
     /// A prompt's schema yields the matching value (null is one) or the checker's whole text.
     #[serde(

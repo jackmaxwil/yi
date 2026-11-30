@@ -489,13 +489,12 @@ impl SessionStore {
         self.state.usage_between(span, skip)
     }
 
-    pub fn span(
+    pub fn run_span(
         &self,
-        floor: crate::state::LogMark,
-        first: &yi_types::message::AgentMessage,
-        last: &yi_types::message::AgentMessage,
-    ) -> Option<(crate::state::LogMark, crate::state::LogMark)> {
-        self.state.span(floor, first, last)
+        first: Option<&yi_types::message::AgentMessage>,
+        last: Option<&yi_types::message::AgentMessage>,
+    ) -> (crate::state::LogMark, crate::state::LogMark) {
+        self.state.run_span(first, last)
     }
 
     pub fn fork_mutations(&self, scope: &ForkScope) -> Result<Vec<Mutation>, SessionError> {

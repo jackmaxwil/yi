@@ -103,6 +103,12 @@ impl super::AgentSession {
         self.submit_queued(prompt, true)
     }
 
+    /// A run that [`Self::submit_alone`] started is running: no steer or wake may join it.
+    pub fn runs_alone(&self) -> bool {
+        self.status() == Status::Running
+            && self.shared.alone.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     fn submit_queued(
         &self,
         prompt: AgentMessage,
@@ -213,14 +219,23 @@ pub(super) fn take_mail(queue: &mut VecDeque<Queued>) -> Vec<AgentMessage> {
     mail.into_iter().map(|queued| queued.message).collect()
 }
 
+/// Invariant: a run a schema prompt holds alone reads nothing queued; a wake, a report or mail
+/// waits for the next run, and a client's steer is refused before it is queued.
 pub(super) fn drain(shared: &Shared) -> Vec<AgentMessage> {
     purge_after_answer(shared);
+    if shared.alone.load(std::sync::atomic::Ordering::SeqCst) {
+        return Vec::new();
+    }
     let taken = shared
         .steer
         .lock()
-        .map(|mut queue| std::mem::take(&mut *queue))
+        .map(|mut queue| {
+            let cut = queue.iter().position(|queued| queued.alone);
+            let cut = cut.unwrap_or(queue.len());
+            queue.drain(..cut).collect::<Vec<_>>()
+        })
         .unwrap_or_default();
-    after_answer(shared, taken.into())
+    after_answer(shared, taken)
         .into_iter()
         .filter(Queued::current)
         .map(|queued| queued.message)
@@ -256,10 +271,9 @@ fn owed(shared: &Shared, follow_ups: bool, ended_clean: bool) -> Option<AgentMes
             queued.wakes || (ended_clean && queued.message.attribution() == Attribution::User)
         };
         if queue.iter().any(waking) {
-            shared
-                .alone
-                .store(false, std::sync::atomic::Ordering::SeqCst);
-            return queue.pop_front().map(|queued| queued.message);
+            let next = queue.pop_front()?;
+            (shared.alone).store(next.alone, std::sync::atomic::Ordering::SeqCst);
+            return Some(next.message);
         }
     }
     let mut follow = shared.follow_up.lock().ok()?;
@@ -381,6 +395,7 @@ pub(super) fn spawn_run(
             return Err(SessionError::Busy);
         }
         admit(&parts.shared, &mut status);
+        (parts.shared.alone).store(false, std::sync::atomic::Ordering::SeqCst);
     }
     if launch(parts, prompt, requested) {
         Ok(())
@@ -409,8 +424,14 @@ fn abandon_admit(shared: &Shared, prompt: AgentMessage) {
         std::sync::atomic::Ordering::SeqCst,
         |n| Some(n.saturating_sub(1)),
     );
+    let alone = shared
+        .alone
+        .swap(false, std::sync::atomic::Ordering::SeqCst);
     if let Ok(mut queue) = shared.steer.lock() {
-        queue.push_front(Queued::new(prompt, true, None));
+        queue.push_front(Queued {
+            alone,
+            ..Queued::new(prompt, true, None)
+        });
     }
     shared.idle.notify_waiters();
 }
@@ -1018,6 +1039,56 @@ mod tests {
         session.follow_up("later");
         session.wait_idle().await;
         assert_eq!(user_texts(&session), ["later", "one more thing"]);
+        Ok(())
+    }
+
+    /// Dies with a host wake (a child's report, mail, a heartbeat) joining a run a schema prompt
+    /// holds alone: it waits in the queue, and the run after the schema run takes it.
+    #[tokio::test]
+    async fn a_schema_run_reads_no_wake_and_the_next_run_takes_it() -> TestResult {
+        let session = session(1);
+        let parts = session.parts();
+        *parts.shared.status.lock().map_err(|_| "status poisoned")? = Status::Running;
+        (parts.shared.alone).store(true, std::sync::atomic::Ordering::SeqCst);
+        session.deliver(user_input("the child reports"), true);
+        assert!(drain(&parts.shared).is_empty(), "the schema run read it");
+        settle(parts, true).await;
+        session.wait_idle().await;
+        assert_eq!(user_texts(&session), ["the child reports"]);
+        Ok(())
+    }
+
+    /// Dies with a run started straight (a slash command's) after a schema run inheriting
+    /// that run's solitude, so a steer sent into it waits for a run of its own.
+    #[tokio::test]
+    async fn a_run_started_after_a_schema_run_reads_its_steering() -> TestResult {
+        let session = session(1);
+        let parts = session.parts();
+        (parts.shared.alone).store(true, std::sync::atomic::Ordering::SeqCst);
+        spawn_run(parts.clone(), user_input("go"), None)?;
+        session.steer("and this");
+        assert_eq!(drain(&parts.shared).len(), 1, "the steer waits");
+        Ok(())
+    }
+
+    /// Dies with a schema prompt whose run could not start coming back from the queue as a
+    /// prompt other prompts may join.
+    #[test]
+    fn a_requeued_schema_prompt_still_runs_alone() -> TestResult {
+        let session = session(0);
+        let shared = Arc::clone(&session.parts().shared);
+        shared
+            .alone
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        abandon_admit(&shared, user_input("schema"));
+        shared
+            .alone
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        assert!(
+            owed(&shared, true, false).is_some(),
+            "the prompt comes back"
+        );
+        assert!(shared.alone.load(std::sync::atomic::Ordering::SeqCst));
         Ok(())
     }
 }

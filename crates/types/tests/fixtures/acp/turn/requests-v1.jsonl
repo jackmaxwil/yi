@@ -1,4 +1,4 @@
-{"jsonrpc":"2.0","id":"r2","method":"session/new","params":{"cwd":"/scratch/run/turn/repo","_meta":{"yi":{"turns":true,"system":"Answer tersely."}}}}
+{"jsonrpc":"2.0","id":"r2","method":"session/new","params":{"cwd":"/scratch/run/turn/repo","_meta":{"yi":{"turns":true}}}}
 {"jsonrpc":"2.0","id":"p4","method":"session/prompt","params":{"sessionId":"01a22c29-b397-7ab4-b937-15b7181ba409","prompt":[{"type":"text","text":"give n"}],"_meta":{"yi":{"schema":{"type":"object","required":["n"]}}}}}
 {"jsonrpc":"2.0","id":"p5","method":"session/prompt","params":{"sessionId":"01a22c29-b397-7ab4-b937-15b7181ba409","prompt":[{"type":"text","text":"give n again"}],"_meta":{"yi":{"schema":{"type":"object","required":["n"]}}}}}
 {"jsonrpc":"2.0","id":"r9","method":"session/prompt","params":{"sessionId":"01a22c29-b397-7ab4-b937-15b7181ba409","prompt":[{"type":"text","text":"x"}],"_meta":{"yi":{"schema":30}}}}

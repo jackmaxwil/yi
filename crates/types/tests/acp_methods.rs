@@ -110,7 +110,6 @@ fn every_recorded_turn_record_and_request_keeps_its_body() -> Result<(), Box<dyn
         let asked: yi_types::acp_method::AcpSessionParams =
             yi_types::acp_method::parse_params(&frame["params"]);
         let yi = &frame["params"]["_meta"]["yi"];
-        assert_eq!(asked.meta.yi.system.as_deref(), yi["system"].as_str());
         assert_eq!(asked.meta.yi.turns, yi["turns"] == true);
         assert_eq!(asked.meta.yi.schema, yi.get("schema").cloned());
     }

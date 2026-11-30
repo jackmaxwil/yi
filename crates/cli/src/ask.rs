@@ -386,6 +386,7 @@ async fn follow(
     ends: Option<Instant>,
 ) -> (i32, FinalLine) {
     let (mut close, mut exit, mut due) = (RunClose::default(), 0, false);
+    let (mut answer, mut said) = (String::new(), Vec::new());
     let (mut holding, mut ended) = (false, false);
     let (mut finished, mut schema_failed) = (false, false);
     let (mut calls, mut denied) = (std::collections::HashMap::new(), None);
@@ -430,20 +431,22 @@ async fn follow(
             println!("{line}");
         }
         close.observe(&event);
-        if schema.is_none()
-            && !json
-            && let Some(chunk) = render_text(&event)
-        {
-            let apart = if std::mem::take(&mut due) { "\n\n" } else { "" };
-            print!("{apart}{chunk}");
-            use std::io::Write;
-            let _ = std::io::stdout().flush();
+        if let Some(chunk) = render_text(&event) {
+            if schema.is_some() {
+                answer.push_str(&chunk);
+            } else if !json {
+                let apart = if std::mem::take(&mut due) { "\n\n" } else { "" };
+                print!("{apart}{chunk}");
+                use std::io::Write;
+                let _ = std::io::stdout().flush();
+            }
         }
         if let AgentEvent::MessageEnd {
             message: AgentMessage::Assistant { content, .. },
         } = &event
         {
             due |= yi_types::message::has_text(content);
+            said.push(std::mem::take(&mut answer));
         }
         match &event {
             AgentEvent::ToolExecutionStart {
@@ -484,7 +487,10 @@ async fn follow(
                     eprintln!("{warning}");
                 }
             }
-            AgentEvent::AgentStart if holding => holding = false,
+            AgentEvent::AgentStart if holding => {
+                holding = false;
+                said.clear();
+            }
             AgentEvent::AgentEnd { .. } if held() => holding = true,
             AgentEvent::AgentEnd { .. } => {
                 (ended, finished) = (true, true);
@@ -494,7 +500,7 @@ async fn follow(
         }
     }
     if ended && let Some(schema) = schema {
-        exit = emit_structured(schema, &close.said, json);
+        exit = emit_structured(schema, &said, json);
         schema_failed = exit != 0;
     } else if ended && !json {
         println!();
@@ -1014,6 +1020,47 @@ mod tests {
         let (code, line) = runtime.block_on(run);
         assert_ne!(code, 0, "the closing run said no value");
         assert_eq!(line.class.as_deref(), Some("harness:schema"));
+        Ok(())
+    }
+
+    /// Dies with `--schema` reading a reply anywhere but its streamed text, as it did before
+    /// `yi ask` and the ACP worker shared a run's fold: the pieces hold the value, the final
+    /// message does not.
+    #[test]
+    fn a_schema_answer_is_read_from_the_streamed_text() -> Result<(), Box<dyn std::error::Error>> {
+        use yi_runtime::faux::{faux_assistant_message, faux_text};
+        use yi_types::event::AssistantMessageEvent;
+        use yi_types::message::StopReason;
+        let schema = yi_runtime::schema::Schema::from_value(
+            serde_json::json!({"type": "object", "required": ["n"]}),
+        )?;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let (events, receiver) = tokio::sync::broadcast::channel(16);
+        events.send(AgentEvent::AgentStart)?;
+        events.send(AgentEvent::MessageUpdate {
+            assistant_message_event: AssistantMessageEvent::TextDelta {
+                content_index: 0,
+                delta: "{\"n\": 1}".to_owned(),
+            },
+        })?;
+        let said = faux_assistant_message(vec![faux_text("prose")], StopReason::Stop);
+        events.send(AgentEvent::MessageEnd { message: said })?;
+        events.send(AgentEvent::AgentEnd {
+            messages: Vec::new(),
+            reason: None,
+        })?;
+        let (held, working) = (|| false, || false);
+        let modes = super::Modes {
+            json: true,
+            eval: false,
+            no_deltas: false,
+            headless: true,
+        };
+        let run = super::follow(receiver, [&held, &working], modes, Some(&schema), None);
+        let (code, line) = runtime.block_on(run);
+        assert_eq!((code, line.kind), (0, FinalKind::Stop));
         Ok(())
     }
 
