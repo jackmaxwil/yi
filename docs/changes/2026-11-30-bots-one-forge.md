@@ -1,5 +1,6 @@
 ---
 issue: Refs #2445
+cut: none scripts/bot_meter.py
 cut: none scripts/forge_pr.py
 cut: none scripts/forge_tracking.py
 cut: none scripts/pr_autofix.py
