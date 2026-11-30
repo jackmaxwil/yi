@@ -161,18 +161,18 @@ class Yi:
     def session(self, id=None, *, last=False, **options):
         return Session(self, id, last, options)
 
-    def run(self, prompt, **options):
+    def run(self, prompt, *, schema=None, **options):
         s = self.session(**options)
         try:
-            turn = s.start(prompt)
+            turn = s.start(prompt, schema=schema)
         except BaseException:
             s.close()
             raise
         turn._owner = s
         return turn
 
-    def ask(self, prompt, **options):
-        return self.run(prompt, **options).result()
+    def ask(self, prompt, *, schema=None, **options):
+        return self.run(prompt, schema=schema, **options).result()
 
 
 class Daemon:
@@ -236,11 +236,17 @@ class Session:
         """The version the binary reported at `initialize`."""
         return self._core.info.get("version")
 
-    def start(self, text):
-        return Turn(self, self._pipe.run(self._core.start(text)))
+    def start(self, text, *, schema=None):
+        """`schema=` (a dataclass, `list[...]`, a scalar type or a JSON schema dict) asks for a typed
+        answer: Yi checks the reply and `Answer.value` holds it. It never shares a run with another prompt."""
+        return Turn(self, self._pipe.run(self._core.start(text, schema)))
 
-    def prompt(self, text):
-        return self.start(text).result()
+    def prompt(self, text, *, schema=None):
+        return self.start(text, schema=schema).result()
+
+    def stats(self):
+        """The session's totals (`_yi/stats`): every run's record plus the late settled charges."""
+        return self._pipe.run(self._core.stats())
 
     def steer(self, text):
         """Steer this session's turn; on a joined session, the run in flight, whoever started it."""
@@ -325,14 +331,14 @@ def _client(options):
     return _DEFAULT if home is None and binary is None else Yi(home=home, bin=binary)
 
 
-def ask(prompt, **options):
+def ask(prompt, *, schema=None, **options):
     """One question, one Answer: `run(prompt).result()` with the session closed after."""
-    return _client(options).ask(prompt, **options)
+    return _client(options).ask(prompt, schema=schema, **options)
 
 
-def run(prompt, **options):
+def run(prompt, *, schema=None, **options):
     """The same turn as `ask`, returned while it runs; its session closes when the turn ends."""
-    return _client(options).run(prompt, **options)
+    return _client(options).run(prompt, schema=schema, **options)
 
 
 def session(id=None, *, last=False, **options):

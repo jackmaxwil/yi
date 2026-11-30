@@ -7,7 +7,7 @@ finds — `bin=`, then `YI_BIN`, then `yi` on `PATH`, made absolute against the 
 working directory and never the session's — is the whole server. This is version 0.1,
 stages B and E of the design in apex/yi#2450: one root session at a time, its turns, its events
 and the answer each turn ends with, and, through a running `yi serve`, sessions a program creates
-there and sessions it joins to watch and nudge (see [Joining a running daemon](#joining-a-running-daemon)).
+there and sessions it joins (see [Joining a running daemon](#joining-a-running-daemon)).
 
 ```python
 import yi_sdk as yi
@@ -22,11 +22,12 @@ program against the built binary on the stand-in model.
 
 | Verb | Returns | What it does |
 |---|---|---|
-| `yi.ask(prompt, **options)` | `Answer` | `run(prompt).result()`, with the session closed after |
-| `yi.run(prompt, **options)` | `Turn` | the same turn, handed back while it runs; its session closes when the turn ends |
+| `yi.ask(prompt, *, schema=None, **options)` | `Answer` | `run(prompt).result()`, with the session closed after |
+| `yi.run(prompt, *, schema=None, **options)` | `Turn` | the same turn, handed back while it runs; its session closes when the turn ends |
 | `yi.session(id=None, *, last=False, **options)` | `Session` | a root that stays: new, a stored one by id, or the newest in this directory |
-| `Session.prompt(text)` | `Answer` | one turn on this session |
-| `Session.start(text)` | `Turn` | one turn, handed back while it runs |
+| `Session.prompt(text, *, schema=None)` | `Answer` | one turn on this session |
+| `Session.start(text, *, schema=None)` | `Turn` | one turn, handed back while it runs |
+| `Session.stats()` | `SessionStats` | the session's totals (`_yi/stats`): `message_count`, `cached_tokens`, `uncached_tokens`, `total_tokens`, `cost_total`, `unknown_usage` |
 | `Session.steer(text)`, `Session.cancel()` | | steer the running turn, or cancel it |
 | `Session.id`, `Session.version`, `Session.close()` | | the session id; the version the binary reported; reap the child (the `with` block does this) |
 | `Turn` iteration, `Turn.text` | events, text deltas | the turn's typed events, or only its text |
@@ -39,7 +40,10 @@ program against the built binary on the stand-in model.
 `session/prompt` is answered when the prompt is queued, not when the turn ends, and a session can
 run on its own (a background child's mail or a heartbeat wakes it). So a turn's events begin at
 the `user_message` update carrying the message id its prompt's reply names, and it ends at the
-next idle: a run ahead of the prompt, or one the session started itself, is never taken for it.
+run's end record (`_meta.yi.turn` on the idle `state_update`) whose `messageIds` name that id: a
+run ahead of the prompt, one the session started itself, or another client's, is never taken for
+it. Every session the SDK opens or resumes asks for these records (`_meta.yi.turns`). A binary
+that sends none falls back to the next idle, as 0.1 did.
 
 The child process leads its own process group: closing a session, leaving a turn early (a `break`,
 an exception) or dropping the last handle reaps it, and a Ctrl-C reaches the program, which kills
@@ -53,29 +57,59 @@ print(yi.ask("What does this repository do?"))
 ```
 
 `Answer` is a frozen record: `text`, `final`, `usage`, `cost`,
-`session`, `denied`, `asked`. `str(answer)` is the text. `bool(answer)` is true only when `final`
+`session`, `denied`, `asked`, `value` (the checked answer to `schema=`, else None) and `error` (why
+the turn failed, from the run's record, when it did). `str(answer)` is the text. `bool(answer)` is true only when `final`
 is `stop`. `final` follows the run's own end: `stop`, `error` (the run failed), `length`, `guard` (Yi's loop guard stopped it), `drained`, `cancelled` (ended by
 `cancel()`); then the SDK's own `denied` (an ask was refused), `asked` (the model asked a question
 nobody answered) and `no_answer` (it stopped with no text); and, when another client shares the
-session, `dropped` (the prompt waited behind another run that was cancelled, so it never ran) and
-`shared` (another client's prompt arrived inside this turn's run: the answer holds the text up to
-that point, never the other prompt's reply). Every ending makes one Answer and
+session, `dropped` (the prompt waited behind another run that was cancelled, so it never ran) and,
+only on a binary that sends no record, `shared` (another client's prompt arrived inside this
+turn's run: the answer holds the text up to that point). Every ending makes one Answer and
 nothing is raised after it.
 
 `yi.Failed` is the one exception for a caller who wants one: `answer.require()` returns the
 answer when `final` is `stop` and raises `Failed` otherwise, with the answer on `.answer` and how
-it ended in the message. Opening a session raises it too, when `session/new` or
+it ended, and `answer.error` when there is one, in the message. Opening a session raises it too, when `session/new` or
 `session/resume` is refused (an unknown id), when no stored session exists for `last=True`, or when
 the binary speaks an ACP protocol other than 2; and `Turn.steer`/`Turn.cancel` (and the session's)
 raise it, sending nothing, once that turn has ended. An exception raised by your own `approve` or
 `on_ask` is not wrapped: the ask it was answering is refused and recorded, the child is reaped, and
 the exception propagates.
 
-`usage` and `cost` are summed by the SDK over the turn's replies, children included: a child reports
-its running total, so each is charged what grew since its last report in the session, its cost into
-`cost` and its token count into `usage.total_tokens` (a child reports no input/output split). When
-any reply reported no usage at all (`usage.unknown`, as a subscription login does), `cost` is
-`None`, never a made-up 0. `last=True` picks the stored session with the newest `createdAt`.
+`usage` and `cost` are the run's record: everything charged to the session after the previous run's
+last message through this run's last, so a title, a compaction or a background child's report
+between two runs is in the next run's record. The one exception: a cancelled run's settled cost
+lands seconds after the run on a row that names no run, and only `stats()` counts it. So once a
+session is idle with nothing charged since, its answers' usage plus those settled rows is
+`stats()`. When the run reported no usage at all (`usage.unknown`, as a subscription login does),
+`cost` is `None`, never a made-up 0. On a binary that sends no record, the SDK sums the turn's
+replies and its children's growth instead; it never adds the two. `last=True` picks the stored
+session with the newest `createdAt`.
+
+### A typed answer (`examples/typed.py`)
+
+```python
+@dataclasses.dataclass
+class Risk:
+    file: str
+    line: int
+
+with yi.session() as s:
+    for r in s.prompt("List the riskiest functions.", schema=list[Risk]).require().value:
+        print(r.file, r.line)
+    print(s.stats().total_tokens)
+```
+
+`schema=` takes a dataclass, `list[...]` of one, `dict`, `str`, `int`, `float`, `bool`, `X | None`
+or a JSON schema dict. The SDK sends it as `_meta.yi.schema` with that prompt; Yi checks the reply
+against it (the subset it decides: `type`, `properties`, `required`, `items`, `enum`) and the
+record carries the value, which `answer.value` holds built as the type named (a dict schema leaves
+it JSON). The SDK checks nothing itself. An answer the schema refuses ends the turn `error`, with
+`value` None and the host's reason on `answer.error` (`answer does not match --schema: $[0]:
+missing required property line`, or `answer contains no JSON value`), which `require()` raises in
+`Failed`. A schema prompt never shares a run with another prompt: sent while a run is in flight, it
+waits for a run of its own. A steer, a child's answer or a wake still joins its run as any run's,
+and the value is the run's final reply checked.
 
 ### Watch it work (`examples/stream.py`)
 
@@ -196,18 +230,23 @@ real sessions. The daemon's surface hangs off the client, `connect(socket).sessi
 both twins are the ones a private session uses; only the stream differs, a unix socket in place of
 a child's stdio.
 
-On today's wire a prompt has no end record of its own (apex/yi#2460): the end of a run says
-nothing about whose prompt it answered. So what a program may do depends on who made the session:
+A turn ends at the record naming its own prompt, so a program can prompt a session it joined
+beside the person in it, and two programs can prompt one session at once: each turn ends at its
+own record. A run that takes several prompts (a prompt sent while a run is in flight joins it,
+unless either carries a schema) names them all in one record, and every one of those turns ends
+with it: each `Answer` holds the run's last text, its `final` and the whole run's `usage`, so
+summing such answers counts that run twice, and `stats()` is the total. One `Session` still runs
+one turn at a time: a second `start()` waits for the first's answer.
 
 | Verb | A session this client created (`session(cwd=...)`) | A session it joined (`session(id)`) |
 |---|---|---|
-| `prompt`, `start` | yes | `NotYet` (apex/yi#2460) |
-| `Turn.steer`, `Turn.cancel` | its own turn, once that turn's prompt has started; `Failed`, sending nothing, while it waits behind another run | no turn |
-| `Session.steer`, `Session.cancel` | its own running turn, as on a private session | the run in flight, whoever started it: the person's |
-| `events()`, `pending()` | yes | yes |
-| `approve=` | a function judges only asks raised in this program's own runs; a mode word sets the session's mode | `NotYet` |
+| `prompt`, `start` | yes | yes |
+| `Turn.steer`, `Turn.cancel` | its own turn, once that turn's prompt has started; `Failed`, sending nothing, while it waits behind another run | the same |
+| `Session.steer`, `Session.cancel` | its own running turn, as on a private session | its own running turn, else the run in flight, whoever started it |
+| `events()`, `pending()`, `stats()` | yes | yes |
+| `approve=` | a function judges only asks raised in this program's own runs; a mode word sets the session's mode | a function, as on a created session; a mode word is `NotYet` |
 | `model=`, `thinking=` | set the session's model and thinking level | `NotYet`: they would change the person's session |
-| `on_ask=` | as on a private session | `NotYet` (apex/yi#2460) |
+| `on_ask=` | as on a private session | the same |
 | `close()` | detaches; the session, its worker and any run go on | the same |
 
 | Verb | Returns | What it does |
@@ -218,9 +257,8 @@ nothing about whose prompt it answered. So what a program may do depends on who 
 | `Session.events()` | events | every event of every run on the session from the call on, any client's; it ends only when the stream does, so leave it with `break` |
 | `Session.pending()` | tuple of `ToolCall` | this session's asks no client has answered (`_yi/pending`); `tool` and `args` are filled when this client saw the call start. A private session answers each ask as it comes, so it has none |
 
-Even on a session the program created, another client may join and prompt. A `user_message` that
-is not the program's own arriving inside its turn ends that turn `shared`, and a prompt waiting
-behind a run that is then cancelled ends `dropped`; `result()` never waits on a run that will not
+Another client may join any session and prompt it. A prompt waiting behind a run that is then
+cancelled ends `dropped`; `result()` never waits on a run that will not
 come. When the daemon closes the connection (it stopped, or it dropped a client more than 4096
 lines behind, as it does to one that stops reading), every wait raises `Failed` saying so.
 
@@ -258,9 +296,15 @@ with yi.connect(sys.argv[1]).session(sys.argv[2]) as s:    # a session a person 
             break
 ```
 
-Use case 19 is watch and nudge today: `steer` and `cancel` act on the person's run, and the
-program reads every event. Prompting beside the person waits on apex/yi#2460, a prompt's own end
-record.
+`steer` and `cancel` act on the person's run, and the program reads every event.
+
+### Prompt a session a person is in (`examples/daemon_prompt.py`)
+
+```python
+with yi.connect(sys.argv[1]).session(sys.argv[2]) as s:    # a session a person is in
+    a = s.prompt("Summarise what changed so far.")  # ends at the record naming this prompt
+    print(a, a.final)
+```
 
 ### Approvals on a session the program created (`examples/daemon_approve.py`)
 
@@ -300,13 +344,10 @@ A word or verb whose door the wire lacks raises `yi.NotYet` naming the door; not
 | Not yet | Raised for | Which stage |
 |---|---|---|
 | Children, mail, plans, trees, watchers, memory on a session | `role=`, `partition=` | C (the host verbs opened to a client) |
-| A typed answer: `schema=` taking a dataclass, a TypedDict, `list[...]` of one or a JSON schema dict, with a typed value on the `Answer` | `schema=` | apex/yi#2460: `yi acp` puts `--schema` in the session's system text but neither checks the reply nor hands back the checked value at turn end, and the SDK does not re-implement Yi's checker |
 | Your Python functions as tools | `tools=` | D (`_meta.yi.tools` and `_yi/tool_call`) |
-| Prompting, approving and answering questions on a joined session | `prompt`, `start`, `approve=`, `on_ask=` | apex/yi#2460: a prompt's own end record, without which a program cannot tell its run from the person's |
 | Changing a joined session's mode, model or thinking | `approve="auto"` and the other mode words, `model=`, `thinking=` | not planned: they would change the person's session |
-| System text on a daemon session | `system=` with `connect()` | apex/yi#2460: `yi serve` refuses `--system` and `session/new` takes none |
+| System text on a daemon session | `system=` with `connect()` | apex/yi#2469: `yi serve` refuses `--system` and `session/new` takes none |
 | The lane choice on a daemon session | `here=` with `connect()` | the daemon's workers take no `--here`; `lanes.enabled` in its config decides |
-| Live session totals (`_yi/stats`) | | apex/yi#2460 |
 | `events()` from a cursor | | `session/resume`'s `replayFrom` replays stored entries, not the event stream, so `events()` tails from now |
 | `Answer.leftovers` (children and services still running) | | no turn-end record lists them (R3) |
 | A private session by name (`yi.session("release-notes")`) | a name for `id` | `yi acp` lists stored sessions with no name to look up; through `connect()` the daemon's exact listed name works |
@@ -315,6 +356,5 @@ A word or verb whose door the wire lacks raises `yi.NotYet` naming the door; not
 | The bot kit (`yi_sdk.kit`) | | F |
 | A package index release and the skill | | G |
 
-`queue` (input held for after the running turn) is not built: it waits on a turn-end record that
-names its prompt (R3, apex/yi#2444), without which a queued prompt's answer cannot be told from the
-running turn's. A second `start()` waits for the running turn's answer first.
+`queue` (input held for after the running turn) is not built. A second `start()` waits for the
+running turn's answer first.

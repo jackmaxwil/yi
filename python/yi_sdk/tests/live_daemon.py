@@ -73,8 +73,8 @@ class Attach(Served):
         self.assertEqual((row.id, row.cwd, row.state, row.attached), (first.id, str(self.repo), "idle", False))
         with self.client().session(first.id) as by_id, self.client().session(row.name) as by_name:
             self.assertEqual((by_id.id, by_name.id), (first.id, first.id))
-            with self.assertRaises(yi.NotYet):
-                by_id.prompt("a prompt on a joined session")
+            a = by_id.prompt("a prompt on a joined session")
+        self.assertEqual((a.final, a.text, a.session), ("stop", "gateway: a prompt on a joined session", first.id))
 
     def test_a_name_two_sessions_share_raises_listing_both(self):
         for _ in range(2):
@@ -95,15 +95,29 @@ class Attach(Served):
             a = program.prompt("the program's prompt")
         self.assertEqual((a.text, a.final), ("gateway: the program's prompt", "stop"))
 
-    def test_another_clients_prompt_during_the_run_ends_the_turn_shared(self):
-        with self.client().session(cwd=self.repo, approve="yolo") as program:
-            person = self.joins(program.id)
-            turn = program.start("run sleep 2")
-            for event in turn:
+    def test_two_clients_prompting_one_session_each_end_at_the_record_naming_their_prompt(self):
+        with self.client().session(cwd=self.repo, approve="yolo") as program, \
+                self.client().session(program.id) as joined:
+            first = program.start("run sleep 2")
+            for event in first:
                 if isinstance(event, yi.ToolStart):
-                    person.ask(program.id, "the person's prompt")
-            a = turn.result()
-        self.assertEqual((a.final, a.text), ("shared", "ran"))
+                    second = joined.start("the joined client's prompt")
+            a, b = first.result(), second.result()
+            c = joined.prompt("after the shared run")
+        self.assertEqual((a.final, b.final), ("stop", "stop"))
+        self.assertEqual((a.text, a.usage), (b.text, b.usage), "one run took both prompts, so one record ends both")
+        self.assertEqual((c.final, c.text), ("stop", "gateway: after the shared run"))
+
+    def test_a_schema_prompt_sent_during_a_run_waits_for_a_run_of_its_own(self):
+        with self.client().session(cwd=self.repo, approve="yolo") as program, \
+                self.client().session(program.id) as joined:
+            first = program.start("run sleep 2")
+            for event in first:
+                if isinstance(event, yi.ToolStart):
+                    b = joined.prompt('say {"n": 1}', schema={"type": "object", "required": ["n"]})
+            a = first.result()
+        self.assertEqual((a.final, a.text, a.value), ("stop", "ran", None))
+        self.assertEqual((b.final, b.value, b.text), ("stop", {"n": 1}, '{"n": 1}'))
 
     def test_the_persons_ask_is_never_judged_and_the_programs_own_ask_is(self):
         calls = []
@@ -156,7 +170,7 @@ class Attach(Served):
 
     def test_words_that_change_a_session_and_cwd_with_an_id_are_refused_on_a_join(self):
         person, sid = self.person()
-        for options in ({"approve": "auto"}, {"model": "loop/m1"}, {"approve": lambda c: True}):
+        for options in ({"approve": "auto"}, {"model": "loop/m1"}, {"thinking": "off"}):
             with self.assertRaises(yi.NotYet):
                 self.client().session(sid, **options)
         with self.assertRaises(ValueError):
@@ -192,7 +206,7 @@ class Attach(Served):
 
     def test_every_daemon_example_runs_against_the_daemon_it_is_given(self):
         run = lambda name, *args: live_sdk.Examples.run_example(self, name, *args)
-        for name in ("daemon_outlives.py", "daemon_list.py", "daemon_approve.py", "daemon_attach.py"):
+        for name in ("daemon_outlives.py", "daemon_list.py", "daemon_approve.py", "daemon_attach.py", "daemon_prompt.py"):
             with self.assertRaises(AssertionError, msg=name):
                 run(name)
         sid = run("daemon_outlives.py", str(self.socket)).strip()
@@ -207,8 +221,10 @@ class Attach(Served):
         person.ask(sid, "run sleep 3")
         person.until(lambda f: (update(f).get("event") or {}).get("type") == "tool_execution_start")
         self.assertEqual(run("daemon_attach.py", str(self.socket), sid), "gateway: Keep it under 200 words.\n")
+        self.assertEqual(run("daemon_prompt.py", str(self.socket), sid), "gateway: Summarise what changed so far. stop\n")
         names = {p.name for p in live_sdk.EXAMPLES.glob("daemon_*.py")}
-        self.assertEqual(names, {"daemon_outlives.py", "daemon_list.py", "daemon_approve.py", "daemon_attach.py"})
+        self.assertEqual(names, {"daemon_outlives.py", "daemon_list.py", "daemon_approve.py", "daemon_attach.py",
+                                 "daemon_prompt.py"})
 
     def said(self, text):
         return any(text in path.read_text() for path in (self.where / "sessions").rglob("*.jsonl"))

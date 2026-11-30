@@ -2,6 +2,7 @@
 as a program. Not picked up by `unittest discover` (no `test` prefix): it needs a built `yi`, so
 crates/cli/tests/python_sdk.rs runs it with YI_BIN pointing at the binary cargo built."""
 import asyncio, dataclasses, gc, json, os, pathlib, subprocess, sys, unittest
+from unittest import mock
 
 import yi_sdk as yi
 from record import reply
@@ -97,11 +98,44 @@ class UseCases(Live):
         self.assertEqual((a.text, a.cost, a.final), ("LGTM", 0, "stop"))
         self.assertTrue(list((self.home / ".yi" / "sessions").glob(f"*/*{a.session}.jsonl")), "home= was not used")
 
-    def test_2_a_typed_answer_waits_on_the_binary_and_says_so(self):
-        with self.assertRaises(yi.NotYet) as raised:
-            self.yi.ask("List risks.", here=True, schema=list[Risk])
-        self.assertIn("apex/yi#2460", str(raised.exception))
-        self.assertEqual(children(), [])
+    def test_2_a_schema_prompt_returns_the_checked_value_as_the_type_named(self):
+        said = '[{"file": "src/auth.rs", "line": 41}, {"file": "src/pay.rs", "line": 7}]'
+        with yi.testing.faux(replies=[said]) as model:
+            a = self.yi.ask("List risks.", model=model, here=True, schema=list[Risk])
+        self.assertEqual((a.final, a.value, a.error), ("stop", [Risk("src/auth.rs", 41), Risk("src/pay.rs", 7)], None))
+
+    def test_2_an_answer_the_schema_refuses_ends_error_with_the_hosts_reason(self):
+        for said, why in (("no risks found", "answer contains no JSON value"),
+                          ('[{"file": "a.rs"}]', "$[0]: missing required property line"),
+                          ("", "answer contains no JSON value")):
+            with self.subTest(said), yi.testing.faux(replies=[said]) as model:
+                a = self.yi.ask("List risks.", model=model, here=True, schema=list[Risk])
+                self.assertEqual((a.final, a.value, a.text), ("error", None, said))
+                self.assertIn(why, a.error)
+                with self.assertRaises(yi.Failed) as raised:
+                    a.require()
+                self.assertIn(why, str(raised.exception))
+
+    def test_usage_from_each_record_adds_up_to_the_sessions_stats(self):
+        script = [reply("one", spent=100), reply(tool="bash", args={"command": "true"}, spent=30),
+                  reply("two", spent=200), reply("three", spent=7)]
+        with self.yi.session(model=Cassette(self.where, script), here=True, approve="yolo") as s:
+            answers = [s.prompt(p) for p in ("First.", "Second.", "Third.")]
+            stats = s.stats()
+        self.assertEqual([a.usage.total_tokens for a in answers], [200, 460, 14])
+        self.assertEqual((sum(a.usage.total_tokens for a in answers), stats.total_tokens), (674, 674))
+        self.assertAlmostEqual(sum(a.cost for a in answers), stats.cost_total)
+        with yi.testing.faux(replies=["zero"]) as model, self.yi.session(model=model, here=True) as s:
+            a, stats = s.prompt("Free."), s.stats()
+        self.assertEqual((a.usage.total_tokens, a.cost, stats.total_tokens, stats.cost_total), (0, 0.0, 0, 0))
+
+    def test_a_session_that_offers_no_record_sums_usage_from_the_stream(self):
+        script = [reply(tool="bash", args={"command": "true"}, spent=30), reply("done", spent=100)]
+        with mock.patch.object(yi._core.Core, "records", False), \
+                self.yi.session(model=Cassette(self.where, script), here=True, approve="yolo") as s:
+            a = s.prompt("Go.")
+            stats = s.stats()
+        self.assertEqual((a.final, a.text, a.usage.total_tokens, stats.total_tokens), ("stop", "done", 260, 260))
 
     def test_the_async_twin_runs_the_same_turns(self):
         async def main():
@@ -126,14 +160,15 @@ class UseCases(Live):
             self.yi.ask("x", here=True, modle="typo")
 
     def test_a_cancelled_turn_ends_cancelled_not_error(self):
-        with yi.testing.faux(replies=[{"tool": "bash", "args": {"command": "sleep 20"}}, "done"]) as model:
-            with self.yi.session(model=model, here=True, approve="yolo") as s:
-                turn = s.start("Run the slow job.")
-                for event in turn:
-                    if isinstance(event, yi.ToolStart):
-                        turn.cancel()
-                a = turn.result()
-        self.assertEqual((a.final, bool(a)), ("cancelled", False))
+        script = [reply(tool="bash", args={"command": "sleep 20"}, spent=50), reply("done")]
+        with self.yi.session(model=Cassette(self.where, script), here=True, approve="yolo") as s:
+            turn = s.start("Run the slow job.")
+            for event in turn:
+                if isinstance(event, yi.ToolStart):
+                    turn.cancel()
+            a = turn.result()
+            stats = s.stats()
+        self.assertEqual((a.final, bool(a), a.usage.total_tokens, stats.total_tokens), ("cancelled", False, 100, 100))
 
 
 class Cassette:
@@ -229,7 +264,7 @@ class Examples(Live):
         expected = {"ask.py": "faux: \n", "conversation.py": "\n", "resume.py": "True\n",
                     "approve.py": "faux: \n",
                     "person.py": "Using postgres.\n", "faux_test.py": "ok\n", "stream.py": "faux: \n",
-                    "aio_ask.py": "faux: \nfaux: \nstop\n"}
+                    "aio_ask.py": "faux: \nfaux: \nstop\n", "typed.py": "src/auth.rs 41\n0\n"}
         self.assertEqual(sorted(expected), sorted(p.name for p in EXAMPLES.glob("*.py") if not p.name.startswith("daemon_")))
         for name, out in expected.items():
             with self.subTest(name):

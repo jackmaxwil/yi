@@ -366,11 +366,10 @@ class Joined(unittest.TestCase):
         drain(pipe, core)
         self.assertEqual([f for f in pipe.sent if "method" not in f], [], "a program answered the person's request")
 
-    def test_a_joined_session_takes_no_prompt_and_no_word_that_changes_it_and_sends_nothing(self):
+    def test_a_joined_session_takes_no_word_that_changes_it_and_sends_nothing(self):
         sid = "01a22c77-1fb2-7db3-a378-fde3760811a5"
-        for options, door in (({"approve": lambda c: True}, "apex/yi#2460"), ({"approve": "auto"}, "person's session"),
-                              ({"model": "loop/m1"}, "person's session"), ({"thinking": "off"}, "person's session"),
-                              ({"on_ask": print}, "apex/yi#2460")):
+        for options, door in (({"approve": "auto"}, "person's session"),
+                              ({"model": "loop/m1"}, "person's session"), ({"thinking": "off"}, "person's session")):
             pipe = Replay("attach_held")
             with self.assertRaises(yi_sdk.NotYet) as raised:
                 pipe.run(_core.Core(options, attached=True).open(sid))
@@ -378,10 +377,6 @@ class Joined(unittest.TestCase):
             self.assertEqual(pipe.sent, [])
         with self.assertRaises(ValueError):
             Replay("attach_held").run(_core.Core({"cwd": "/elsewhere"}, attached=True).open(sid))
-        pipe, core = joined("attach_held")
-        with self.assertRaises(yi_sdk.NotYet) as raised:
-            pipe.run(core.start("hello"))
-        self.assertIn("apex/yi#2460", str(raised.exception))
 
     def test_leaving_sends_nothing_so_the_session_and_its_run_go_on(self):
         pipe, core = created("attach_created_turn", "ask")
@@ -474,7 +469,7 @@ class Created(unittest.TestCase):
     def test_ask_mode_with_no_function_and_a_missing_door_raise_at_the_call(self):
         with self.assertRaises(ValueError):
             _core.Core({"approve": "ask"}, attached=True)
-        for options, door in (({"system": "Be terse."}, "apex/yi#2460"), ({"here": True}, "lanes.enabled"),
+        for options, door in (({"system": "Be terse."}, "apex/yi#2469"), ({"here": True}, "lanes.enabled"),
                               ({"model": yi_sdk.testing.faux(["x"])}, "--faux")):
             with self.assertRaises(yi_sdk.NotYet) as raised:
                 _core.Core(options, attached=True)

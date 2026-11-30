@@ -110,18 +110,18 @@ class Yi(_BlockingYi):
     def session(self, id=None, *, last=False, **options):
         return Session(self, id, last, options)
 
-    async def run(self, prompt, **options):
+    async def run(self, prompt, *, schema=None, **options):
         s = await self.session(**options)
         try:
-            turn = await s.start(prompt)
+            turn = await s.start(prompt, schema=schema)
         except BaseException:
             await s.close()
             raise
         turn._owner = s
         return turn
 
-    async def ask(self, prompt, **options):
-        return await (await self.run(prompt, **options)).result()
+    async def ask(self, prompt, *, schema=None, **options):
+        return await (await self.run(prompt, schema=schema, **options)).result()
 
     def pipe(self, core):
         return Pipe.spawn(argv(self.binary(), core.options), self.env(), core.cwd)
@@ -201,11 +201,14 @@ class Session:
     def version(self):
         return self._core.info.get("version")
 
-    async def start(self, text):
-        return Turn(self, await self.pipe.run(self._core.start(text)))
+    async def start(self, text, *, schema=None):
+        return Turn(self, await self.pipe.run(self._core.start(text, schema)))
 
-    async def prompt(self, text):
-        return await (await self.start(text)).result()
+    async def prompt(self, text, *, schema=None):
+        return await (await self.start(text, schema=schema)).result()
+
+    async def stats(self):
+        return await self.pipe.run(self._core.stats())
 
     async def steer(self, text):
         await self.pipe.run(self._core.steer(text))
@@ -276,10 +279,10 @@ def session(id=None, *, last=False, **options):
     return _client(options).session(id, last=last, **options)
 
 
-async def run(prompt, **options):
-    return await _client(options).run(prompt, **options)
+async def run(prompt, *, schema=None, **options):
+    return await _client(options).run(prompt, schema=schema, **options)
 
 
-async def ask(prompt, **options):
+async def ask(prompt, *, schema=None, **options):
     """`(await run(prompt)).result()`, the session closed after."""
-    return await _client(options).ask(prompt, **options)
+    return await _client(options).ask(prompt, schema=schema, **options)
