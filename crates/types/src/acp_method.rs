@@ -642,3 +642,236 @@ pub struct AcpDaemonListedYi {
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
+
+/// `value` read as `T` and written back: what a shape keeps, in its order, or why it does not fit.
+pub fn reshape<T: DeserializeOwned + Serialize>(value: Value) -> Result<Value, serde_json::Error> {
+    serde_json::to_value(serde_json::from_value::<T>(value)?)
+}
+
+/// `_yi/host` refused the verb before dispatching it: unlisted, unknown, or refused to a client.
+pub const HOST_REFUSED: i64 = -32001;
+/// The verb ran and its handler answered an error; the message is the host's own.
+pub const HOST_FAILED: i64 = -32002;
+
+/// `_yi/host` params: one host verb and its payload, sent as data instead of as a cell's source.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpHostParams {
+    #[serde(default, deserialize_with = "text")]
+    pub session_id: String,
+    #[serde(default, deserialize_with = "text")]
+    pub verb: String,
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub payload: Value,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// The daemon's notification to a worker that a client went away holding open `_yi/host` waits.
+pub const HOST_RELEASE_METHOD: &str = "_yi/host_release";
+
+/// `_yi/host_release` params: the gone client's waits, by the request ids the worker was sent.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpHostReleaseParams {
+    #[serde(default)]
+    pub request_ids: Vec<Value>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// The keywords `rlm.run` takes; the host refuses any other by name.
+pub const RLM_RUN_KWARGS: [&str; 22] = [
+    "name",
+    "model",
+    "thinking",
+    "fork",
+    "isolation",
+    "carry",
+    "tree",
+    "deny_write",
+    "deny_read",
+    "deny_url",
+    "context",
+    "context_chars",
+    "check",
+    "deadline_s",
+    "tokens",
+    "parent_close",
+    "role",
+    "partition",
+    "tools",
+    "turns",
+    "schema",
+    "readers",
+];
+
+/// `rlm.run` payload. `kwargs` stays open JSON: the host parses each of [`RLM_RUN_KWARGS`] itself,
+/// and `context` is a map of name to serialized text, since a client has no kernel variables.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostRunPayload {
+    pub prompt: String,
+    #[serde(default)]
+    pub kwargs: Map<String, Value>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `rlm.run` reply, the child's handle at admission; `next` is the hint the model reads.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostSpawnReply {
+    pub rlm_child_id: String,
+    pub next: String,
+    pub name: String,
+    pub session_dir: String,
+    pub model: String,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `rlm.result` payload. It never blocks: a running child is refused as `still running`, and a
+/// client waits with `rlm.wait`, as the kernel's own `result(timeout=)` does.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostResultPayload {
+    pub target: String,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub schema: Option<Value>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `rlm.result` reply. `json`, `value` and `discoveries` are open JSON: the child's own answer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostResultReply {
+    pub name: String,
+    pub text: String,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub json: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brief: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discoveries: Option<Value>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub value: Option<Value>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `rlm.wait` payload. Absent `timeout_ms` waits the host's maximum; any value is clamped to the
+/// host's bounds and the reply says so in `clamped`. Absent `cursor` resumes the session's own.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct HostWaitPayload {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet: Option<bool>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `rlm.wait` reply: `finished` only when `state` is `settled`; `counts` totals by state.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostWaitReply {
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished: Option<Vec<String>>,
+    pub cursor: u64,
+    pub changed: Vec<String>,
+    pub causes: Map<String, Value>,
+    pub counts: Map<String, Value>,
+    pub states: Map<String, Value>,
+    pub notes: Map<String, Value>,
+    pub timeout_ms: u64,
+    pub clamped: bool,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `rlm.status` payload: `name` narrows to one child; `quiet` leaves its notes unshown.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct HostStatusPayload {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet: Option<bool>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostStatusReply {
+    pub members: Vec<HostMember>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// One child as its records show it; `cost` is USD, `idle_s` seconds since its last record.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostMember {
+    pub service: bool,
+    pub incarnation: Option<u32>,
+    pub name: String,
+    pub state: String,
+    pub note: Option<String>,
+    pub tools: u64,
+    pub tokens: u64,
+    pub cost: serde_json::Number,
+    pub idle_s: u64,
+    pub worktree: Option<String>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// The payload of a verb that reads none: `rlm.list_subagents`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct HostEmptyPayload {
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostSubagents {
+    pub subagents: Vec<HostSubagent>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostSubagent {
+    pub rlm_child_id: String,
+    pub session_name: String,
+    pub session_dir: String,
+    pub status: String,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `rlm.interrupt` payload: a child id or name.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostTargetPayload {
+    pub target: String,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `rlm.interrupt` reply: the id of the child whose run ended, its record kept.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostInterruptReply {
+    pub interrupted: String,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}

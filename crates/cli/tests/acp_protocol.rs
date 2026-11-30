@@ -1,6 +1,8 @@
 use std::error::Error;
-use std::io::{BufRead, BufReader, Lines, Write};
-use std::process::{ChildStdin, ChildStdout, Command, Stdio};
+use std::io::{BufRead, BufReader, Write};
+use std::process::{ChildStdin, Command, Stdio};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -22,7 +24,7 @@ fn temp_dir(tag: &str) -> Result<Scratch, Box<dyn Error>> {
     Ok(dir)
 }
 
-fn blocking_tool(dir: &std::path::Path) -> (std::path::PathBuf, String) {
+pub(crate) fn blocking_tool(dir: &std::path::Path) -> (std::path::PathBuf, String) {
     let go = dir.join("go");
     let wait = format!(
         "i=0; until [ -e {} ] || [ $i -ge 400 ]; do sleep 0.05; i=$((i+1)); done",
@@ -31,12 +33,15 @@ fn blocking_tool(dir: &std::path::Path) -> (std::path::PathBuf, String) {
     (go, wait)
 }
 
-struct AcpClient {
+/// Incident: a test that lost a race read a pipe with no deadline and hung the suite forever.
+const READ_DEADLINE: Duration = Duration::from_secs(180);
+
+pub(crate) struct AcpClient {
     child: crate::reaped::Reaped,
     stdin: Option<ChildStdin>,
-    lines: Lines<BufReader<ChildStdout>>,
+    lines: Receiver<std::io::Result<String>>,
     asked: std::collections::HashMap<String, String>,
-    log: Vec<Value>,
+    pub(crate) log: Vec<Value>,
 }
 
 impl AcpClient {
@@ -48,7 +53,7 @@ impl AcpClient {
         Self::spawn_in(yi_command(&dir.join("home")), dir, model)
     }
 
-    fn spawn_in(
+    pub(crate) fn spawn_in(
         mut command: std::process::Command,
         dir: &std::path::Path,
         model: &[&str],
@@ -69,16 +74,22 @@ impl AcpClient {
             .spawn()?;
         let stdin = child.stdin.take().ok_or("no stdin")?;
         let stdout = child.stdout.take().ok_or("no stdout")?;
+        let (lines, read) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            BufReader::new(stdout)
+                .lines()
+                .try_for_each(|l| lines.send(l))
+        });
         Ok(Self {
             child: crate::reaped::Reaped(child),
             stdin: Some(stdin),
-            lines: BufReader::new(stdout).lines(),
+            lines: read,
             asked: std::collections::HashMap::new(),
             log: Vec::new(),
         })
     }
 
-    fn send(&mut self, frame: &Value) -> Result<(), Box<dyn Error>> {
+    pub(crate) fn send(&mut self, frame: &Value) -> Result<(), Box<dyn Error>> {
         if let (Some(id), Some(method)) = (frame["id"].as_str(), frame["method"].as_str()) {
             self.asked.insert(id.to_owned(), method.to_owned());
         }
@@ -89,7 +100,8 @@ impl AcpClient {
         Ok(())
     }
 
-    fn request(
+    #[track_caller]
+    pub(crate) fn request(
         &mut self,
         id: &str,
         method: &str,
@@ -99,11 +111,25 @@ impl AcpClient {
         self.read_until(|frame| frame["id"] == id)
     }
 
-    /// Reads frames until `stop` matches; returns every frame read,
-    /// the matching one last.
-    fn read_until(&mut self, stop: impl Fn(&Value) -> bool) -> Result<Vec<Value>, Box<dyn Error>> {
-        let mut seen = Vec::new();
-        for line in self.lines.by_ref() {
+    /// Reads frames until `stop` matches; returns every frame read, the matching one last. A
+    /// match that has not come within [`READ_DEADLINE`] fails naming the caller's line.
+    #[track_caller]
+    pub(crate) fn read_until(
+        &mut self,
+        stop: impl Fn(&Value) -> bool,
+    ) -> Result<Vec<Value>, Box<dyn Error>> {
+        let (mut seen, waiter) = (Vec::new(), std::panic::Location::caller());
+        let deadline = Instant::now() + READ_DEADLINE;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let line = match self.lines.recv_timeout(left) {
+                Ok(line) => line,
+                Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Timeout) => {
+                    let late = format!("{waiter}: no frame matched in {READ_DEADLINE:?}");
+                    return Err(format!("{late}; saw {seen:?}").into());
+                }
+            };
             let frame: Value = serde_json::from_str(&line?)?;
             let done = stop(&frame);
             self.log.push(frame.clone());
@@ -115,7 +141,7 @@ impl AcpClient {
         Err(format!("stream ended before the expected frame; saw {seen:?}").into())
     }
 
-    fn finish(mut self) -> Result<(), Box<dyn Error>> {
+    pub(crate) fn finish(mut self) -> Result<(), Box<dyn Error>> {
         drop(self.stdin.take());
         self.child.0.wait()?;
         Ok(())
@@ -699,7 +725,7 @@ fn slash_compact_keeps_cancel_responsive() -> TestResult {
     client.finish()
 }
 
-fn new_faux_session(
+pub(crate) fn new_faux_session(
     client: &mut AcpClient,
     dir: &std::path::Path,
 ) -> Result<String, Box<dyn Error>> {
@@ -1341,7 +1367,10 @@ fn strict_breaks(client: &AcpClient) -> Result<Vec<String>, Box<dyn Error>> {
     Ok(broken)
 }
 
-fn faux_script(dir: &std::path::Path, turns: &[Value]) -> Result<String, Box<dyn Error>> {
+pub(crate) fn faux_script(
+    dir: &std::path::Path,
+    turns: &[Value],
+) -> Result<String, Box<dyn Error>> {
     use yi_runtime::faux::{faux_assistant_message, faux_text, faux_tool_call};
     use yi_types::message::StopReason;
     let lines = turns
@@ -2464,7 +2493,7 @@ fn replay_lines(
         &json!({"jsonrpc": "2.0", "id": "4", "method": "session/resume", "params": params}),
     )?;
     let mut frames = Vec::new();
-    for line in client.lines.by_ref() {
+    for line in client.lines.iter() {
         let line = line?;
         let frame: Value = serde_json::from_str(&line)?;
         if frame["id"] == "4" {
@@ -2731,7 +2760,7 @@ fn a_session_whose_turn_just_ended_is_not_the_idlest() -> TestResult {
 }
 
 /// A user cell's settled `tool_call_update`, read until the cell ends.
-fn cell(
+pub(crate) fn cell(
     client: &mut AcpClient,
     n: usize,
     session: &str,

@@ -3147,6 +3147,60 @@ async fn depth_limit_name_collision_slots_and_delete() -> TestResult {
     Ok(())
 }
 
+/// Dies with a child a client starts through `_yi/host` naming the model's running cell as its
+/// spawner, which would bill the client's child to that cell; the cell's own child still names it.
+#[tokio::test]
+async fn a_clients_child_names_no_spawner_while_the_models_cell_runs() -> TestResult {
+    let harness = harness(0, 1, "kernel child says hi")?;
+    let service = harness_kernel(&harness);
+    harness.host.attach_kernel(&service);
+    let go = harness.root.join("go");
+    let code = format!(
+        "import asyncio, os\nh = await rlm.run('greet', name='by-cell')\nwhile not os.path.exists({:?}):\n    await asyncio.sleep(0.05)",
+        go.display().to_string()
+    );
+    let cell = tokio::task::spawn_blocking({
+        let service = Arc::clone(&service);
+        move || {
+            let cancelled: yi_tools::CancelFlag = Arc::new(|| false);
+            yi_tools::KernelBridge::execute_cell(
+                service.as_ref(),
+                &code,
+                "call-model",
+                &cancelled,
+                None,
+            )
+        }
+    });
+    let named = |name: &str| {
+        (harness.host.children_view().into_iter())
+            .find(|child| child.update.name == name)
+            .map(|child| child.spawned_by)
+    };
+    let started = std::time::Instant::now();
+    while named("by-cell").is_none() {
+        assert!(started.elapsed().as_secs() < 120, "the cell never spawned");
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let mut payload = Map::new();
+    payload.insert("prompt".to_owned(), json!("greet"));
+    payload.insert("kwargs".to_owned(), json!({"name": "by-client"}));
+    let spawned = service
+        .client_request("rlm.run", payload)
+        .ok_or("no rlm.run")?
+        .await;
+    std::fs::write(&go, "")?;
+    cell.await??;
+    spawned?;
+    assert_eq!(named("by-cell"), Some(Some("call-model".to_owned())));
+    assert_eq!(
+        named("by-client"),
+        Some(None),
+        "a client's child named the model's cell"
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn rlm_run_round_trips_through_a_real_kernel() -> TestResult {
     let harness = harness(0, 1, "kernel child says hi")?;

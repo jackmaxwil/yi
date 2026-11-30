@@ -43,6 +43,7 @@ pub fn spawn_daemon_with(
     // connect in that gap is refused; under load the gap outlasted the poll.
     while UnixStream::connect(&socket).is_err() {
         if Instant::now() > deadline {
+            drop(crate::reaped::Reaped(child));
             return Err("daemon socket never accepted a connection".into());
         }
         std::thread::sleep(Duration::from_millis(50));
