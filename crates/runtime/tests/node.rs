@@ -154,7 +154,7 @@ async fn without_node_slots_in_config_no_kernel_ever_waits() -> TestResult {
         };
         let admitted = tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            node::admit(&dir, &who, None, &progress, &at_once()),
+            node::admit_under(&dir, None, &who, None, &progress, &at_once()),
         )
         .await
         .map_err(|_| format!("kernel {index} waited on a node with no cap"))??;
