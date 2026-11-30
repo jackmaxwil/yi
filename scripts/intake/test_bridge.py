@@ -623,6 +623,26 @@ def check_import_result() -> None:
     assert not stranger.pushes and not stranger.forge_calls, "a non-owner actor reached the forge"
 
 
+def check_unheld_import_closes() -> None:
+    """An import whose `autofix:hold` label the forge did not answer is closed and refused, never left for the fixer."""
+    case = valid_case()
+
+    class Unheld(FakeImport):
+        def forge(self, method: str, path: str, payload=None):
+            if path.endswith("/labels"):
+                raise subprocess.TimeoutExpired("fgj", 60)
+            return super().forge(method, path, payload)
+    transport = Unheld(case)
+    result = bridge.import_case(case, transport)
+    assert isinstance(result.decision, bridge.Refusal) and result.decision.code == "hold", result.decision
+    assert transport.forge_calls[-1] == ("PATCH", f"repos/{bridge.FORGE_REPO}/pulls/42", {"state": "closed"}), transport.forge_calls
+    seen = []
+    read = lambda method, path, payload=None, timeout=None: seen.append(timeout) or {"login": "jack"}
+    with unittest.mock.patch.object(bridge.forge_pr, "fgj_api", read):
+        bridge.RealTransport.forge(None, "GET", "user")
+        assert bridge.RealTransport.actor(None) == "jack" and None not in seen, seen
+
+
 def check_dry_run_pages() -> None:
     pages = {1: [{"number": number} for number in range(100)], 2: [{"number": 100}]}
     seen = []
@@ -718,6 +738,7 @@ def selfcheck() -> int:
     check_dry_run_prints_mapping()
     check_lens_runs_without_tools_and_repairs_prose()
     check_import_result()
+    check_unheld_import_closes()
     payload = bridge.draft_payload(valid)
     assert bridge.branch_name(valid) == f"gh/jackmaxwil/{valid.number}-{H[:8]}"
     assert payload["draft"] is True and payload["head"] == bridge.branch_name(valid)
