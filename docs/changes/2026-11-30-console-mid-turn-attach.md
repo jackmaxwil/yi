@@ -6,6 +6,7 @@ shares: #2480 both change crates/acp/src/lib.rs and crates/cli/tests/acp_protoco
 shares: #2475 both change crates/console/tests/drive.rs; that pull request adds settings tabs and their drive tests, this one adds a separate mid-turn attach test
 shares: #2471 both change crates/acp/src/lib.rs and crates/cli/tests/acp_protocol.rs; that pull request adds a typed turn end record, this one fills the resume reply's running field and tests it
 shares: #2434 both change crates/acp/src/lib.rs, crates/cli/tests/acp_protocol.rs, crates/console/src/app/chat.rs and crates/types/src/acp.rs; that pull request suggests a next prompt after a turn, this one marks a pane opened mid-turn as running
+shares: #2490 both change crates/console/src/model.rs and crates/console/tests/drive.rs; that pull request draws html and svg visuals on a pinned Moli, this one adds a mid-turn attach flag and test, in separate hunks
 raise: tests +98, crate console +18, crate types +3, crate acp +11, comments +4
 cut: none crates/acp/src/lib.rs
 ---
