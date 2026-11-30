@@ -1,6 +1,7 @@
 ---
 issue: Refs #2445
 cut: none scripts/intake/bridge.py
+cut: none scripts/owners.py
 ---
 The bots' record rows on pull requests (`yi-round-meta`, `yi-round-void-meta`, `yi-autofix-meta`, the round's `yi-round-findings` line, the queue's `yi-repoint` marker and the intake's `yi-intake` audit marker) are written and read through one module, `scripts/ledger.py`. Before it, the round row was parsed twice with two rules (the spend meter's prefix-and-suffix test and the review's own regex) and the rows were written in five places by hand. Now `ledger.line` writes every row, `ledger.fields` reads one, `ledger.found` reads a comment's rows for the spend meter, from its first three lines only, as both old parsers did, and `ledger.findings_row` and `ledger.findings_of` write and read a round's findings. The bytes written do not change: `scripts/fixtures/ledger/rows.json` holds 27 rows the bots and `just pr` wrote on live pull requests and four `yi-round-findings` lines the review wrote, read back from the forge, and the fixer's and the review's selfchecks write each one again from its own fields and compare byte for byte, and the ledger's selfcheck writes each findings line again from what it reads, the fixer's row with an empty field list (`pr=1391  cost=…`, two spaces) included. One reading changes, on a line no bot writes: `<!-- yi-autofix-meta -->` with nothing between the marker and its end is no longer a row with no fields, as the review's parser already held.
 
