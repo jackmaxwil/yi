@@ -519,7 +519,13 @@ async fn a_fold_leaves_a_tree_with_a_live_job_in_place_for_the_named_release() -
     }
     std::fs::write(at.join("f1.txt"), "kid's\n")?;
     let never: yi_tools::CancelFlag = std::sync::Arc::new(|| false);
-    yi_tools::jobs::spawn_job("setsid sleep 3", &at, &never, None, None)?;
+    yi_tools::jobs::spawn_job(
+        "perl -MPOSIX -e 'exit if fork; POSIX::setsid(); sleep 3'",
+        &at,
+        &never,
+        None,
+        None,
+    )?;
     let reply = rig
         .ask("tree.merge", json!({"tree": "self", "others": ["kid"]}))
         .await?;

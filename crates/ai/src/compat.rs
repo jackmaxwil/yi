@@ -70,11 +70,11 @@ pub(crate) fn moonshot_url(url: &str) -> bool {
 }
 
 /// Strict tool decoding where the route enforces it: OpenAI's own API, and Anthropic's for a
-/// Claude from 4.5; any other route opts in per entry, since one that cannot enforce a schema 400s.
+/// Claude from 4.8 (4.5 to 4.7 400 the session's tool set as a too-large grammar); any other route opts in per entry, since one that cannot enforce a schema 400s.
 pub(crate) fn strict_tools(model: &Model) -> bool {
     let native = model.base_url.contains("api.openai.com")
         || (model.base_url.contains("api.anthropic.com")
-            && claude_generation(&model.id).is_none_or(|generation| generation >= (4, 5)));
+            && claude_generation(&model.id).is_none_or(|generation| generation >= (4, 8)));
     compat_bool(model, "strictTools", native)
 }
 
@@ -96,7 +96,7 @@ pub fn anthropic_thinking(model: &Model, effort: Effort) -> Thinking {
         Effort::Off => Thinking::Off,
         effort if claude_generation(&model.id).is_none_or(|generation| generation >= (4, 6)) => {
             Thinking::Adaptive {
-                effort: Some(effort.to_string()),
+                effort: Some(effort.max(Effort::Low).to_string()),
             }
         }
         Effort::Minimal | Effort::Low => Thinking::Budget { tokens: 1024 },

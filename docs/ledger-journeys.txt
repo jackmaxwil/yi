@@ -803,3 +803,5 @@ kernel + ipython + rlm() subagents | `memo::a_kernel_cell_asks_twice_and_the_sec
 kernel + ipython + rlm() subagents | `recipes::do_goes_on_after_its_cell_returns_and_tells_the_host_when_it_ends` (T2)
 kernel + ipython + rlm() subagents | `wake::tests::a_program_that_ends_wakes_an_idle_session_with_its_summary_cut_at_the_cap`
 kernel + ipython + rlm() subagents | `affordance::the_third_read_of_a_root_session_carries_the_one_program_line_once`
+rewind while a turn runs | `drive::a_tree_rewind_takes_the_abandoned_turn_off_the_screen` (T2)
+rewind while a turn runs | `drive::a_resume_draws_the_leaf_branch_alone` (T2)

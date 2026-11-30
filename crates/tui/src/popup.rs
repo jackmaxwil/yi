@@ -4,6 +4,14 @@ use ratatui::text::{Line, Span};
 use crate::colors::Theme;
 use crate::keymap::{KeyCodeValue, SingleKey};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BottomMouse {
+    Down(u16, u16),
+    Moved(u16, u16),
+    ScrollUp,
+    ScrollDown,
+}
+
 #[derive(Debug)]
 pub enum PopupResult {
     Open,

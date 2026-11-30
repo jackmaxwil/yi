@@ -399,14 +399,34 @@ fn launch(parts: RunParts, prompt: AgentMessage, requested: Option<u64>) -> bool
 /// Every way a run ends comes here: an early stop, an error, an abort or the loop's own end.
 async fn settle(parts: RunParts, ended_clean: bool) {
     let shared = Arc::clone(&parts.shared);
+    let next = release(&shared, || {
+        // An abort keeps what was queued for after the answer until the user's next turn.
+        let undisturbed = !shared.signal.is_fired();
+        purge_after_answer(&shared);
+        owed(&shared, undisturbed, undisturbed && ended_clean)
+    });
+    // The end capture runs after the session is idle again: holding Running across it
+    // rejects the follow-up the user types the moment the answer lands.
+    let end_hook = shared.on_turn_end.lock().ok().and_then(|slot| slot.clone());
+    if let Some(hook) = end_hook {
+        let _hook_failure_never_fails_a_turn = tokio::task::spawn_blocking(move || hook()).await;
+    }
+    if let Some(prompt) = next {
+        let _prompt_requeued_if_detached = launch(parts, prompt, None);
+    }
+}
+
+/// Invariant: the owed prompt is admitted under the status lock that decides it; with none
+/// owed the session goes idle and its waiters wake.
+fn release(
+    shared: &Shared,
+    next_owed: impl FnOnce() -> Option<AgentMessage>,
+) -> Option<AgentMessage> {
     let next = match shared.status.lock() {
         Ok(mut status) => {
-            // An abort keeps what was queued for after the answer until the user's next turn.
-            let undisturbed = !shared.signal.is_fired();
-            purge_after_answer(&shared);
-            let next = owed(&shared, undisturbed, undisturbed && ended_clean);
+            let next = next_owed();
             match next {
-                Some(_) => admit(&shared, &mut status),
+                Some(_) => admit(shared, &mut status),
                 None => *status = Status::Idle,
             }
             next
@@ -416,14 +436,12 @@ async fn settle(parts: RunParts, ended_clean: bool) {
     if next.is_none() {
         shared.idle.notify_waiters();
     }
-    // The end capture runs after the session is idle again: holding Running across it
-    // rejects the follow-up the user types the moment the answer lands.
-    let end_hook = shared.on_turn_end.lock().ok().and_then(|slot| slot.clone());
-    if let Some(hook) = end_hook {
-        let _hook_failure_never_fails_a_turn = tokio::task::spawn_blocking(move || hook()).await;
-    }
-    if let Some(prompt) = next {
-        let _prompt_requeued_if_detached = launch(parts, prompt, None);
+    next
+}
+
+pub(super) fn end_compaction(parts: &RunParts) {
+    if let Some(prompt) = release(&parts.shared, || owed(&parts.shared, true, false)) {
+        let _prompt_requeued_if_detached = launch(parts.clone(), prompt, None);
     }
 }
 

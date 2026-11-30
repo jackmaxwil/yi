@@ -383,6 +383,19 @@ impl App {
         if on_tree || hits.hover_at(x, y).is_some() || self.closer_at(x, y).is_some() {
             return "pointer";
         }
+        if self
+            .state
+            .focused_pane()
+            .and_then(|pane| match &pane.content {
+                PaneContent::Session {
+                    chat: Some(chat), ..
+                } => chat.app.bottom_area(),
+                _ => None,
+            })
+            .is_some_and(|rect| rect.contains(at) && y > rect.y)
+        {
+            return "pointer";
+        }
         let on_editor = hits
             .pane_at(x, y)
             .and_then(|id| self.state.panes.get(&id))
@@ -399,6 +412,30 @@ impl App {
             self.state.pointer = shape;
             self.osc_out.push(format!("\x1b]22;{shape}\x1b\\"));
         }
+    }
+
+    fn bottom_mouse(&mut self, kind: MouseKind, x: u16, y: u16) -> bool {
+        let Some(chat) = self.focused_chat() else {
+            return false;
+        };
+        let Some(area) = chat.app.bottom_area() else {
+            return false;
+        };
+        let at = Position::new(x, y);
+        let event = match kind {
+            MouseKind::Down => yi_tui::popup::BottomMouse::Down(x, y),
+            MouseKind::Moved => yi_tui::popup::BottomMouse::Moved(x, y),
+            MouseKind::ScrollUp => yi_tui::popup::BottomMouse::ScrollUp,
+            MouseKind::ScrollDown => yi_tui::popup::BottomMouse::ScrollDown,
+            MouseKind::RightDown | MouseKind::Up | MouseKind::Drag => {
+                return area.contains(at);
+            }
+        };
+        let handled = chat.app.handle_bottom_mouse(event);
+        if handled {
+            self.dirty = true;
+        }
+        handled
     }
 
     fn dispatch_mouse(&mut self, outbound: &Outbound, kind: MouseKind, x: u16, y: u16) {
@@ -422,6 +459,9 @@ impl App {
             return;
         }
         if self.browser_mouse(kind, x, y) {
+            return;
+        }
+        if self.bottom_mouse(kind, x, y) {
             return;
         }
         match kind {
@@ -618,6 +658,68 @@ mod tests {
         );
         mouse(&mut app, MouseKind::Drag, 12, 12);
         assert_eq!(app.selection.as_ref().map(|drag| drag.head), Some((12, 12)));
+        Ok(())
+    }
+
+    #[test]
+    fn a_chat_bottom_picker_owns_mouse_clicks_and_scroll() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let theme = Theme::new(ColorTier::TrueColor, true);
+        let mut app = App::new("/repo".to_owned(), theme);
+        let pane = app.state.focused_pane_id().ok_or("a pane")?;
+        let session = crate::model::SessionId("s-picker".to_owned());
+        let mut chat = app.make_chat(&session);
+        yi_tui::input::handle_terminal_event(
+            &mut chat.app,
+            &chat.commands.0,
+            ratatui::crossterm::event::Event::Key(ratatui::crossterm::event::KeyEvent::new(
+                ratatui::crossterm::event::KeyCode::Char('m'),
+                ratatui::crossterm::event::KeyModifiers::ALT,
+            )),
+        );
+        assert!(chat.app.bottom_open(), "alt-m opened the model picker");
+        let mut buffer = ratatui::buffer::Buffer::empty(Rect::new(0, 0, 80, 24));
+        let mut scroll = 0;
+        yi_tui::render::paint_pane(
+            &mut chat.app,
+            None,
+            &mut buffer,
+            Rect::new(0, 0, 80, 24),
+            &mut scroll,
+        );
+        let bottom = chat.app.bottom_area().ok_or("bottom hit rect")?;
+        if let Some(slot) = app.state.panes.get_mut(&pane) {
+            slot.content = PaneContent::Session {
+                session: Some(session),
+                chat: Some(chat),
+            };
+        }
+        app.hits = Some(crate::render::Hits {
+            panes: vec![(pane, Rect::new(0, 0, 80, 24))],
+            ..crate::render::Hits::default()
+        });
+        mouse(&mut app, MouseKind::ScrollDown, bottom.x + 2, bottom.y + 1);
+        assert_eq!(
+            app.state.panes.get(&pane).map(|p| p.scroll_from_bottom),
+            Some(0),
+            "wheel scrolled the picker, not the chat behind it"
+        );
+        mouse(&mut app, MouseKind::Down, bottom.x + 2, 0);
+        let closed = app
+            .state
+            .panes
+            .get(&pane)
+            .is_some_and(|p| match &p.content {
+                PaneContent::Session {
+                    chat: Some(chat), ..
+                } => !chat.app.bottom_open(),
+                _ => false,
+            });
+        assert!(closed, "clicking outside the picker closed it");
+        assert!(
+            app.selection.is_none(),
+            "the click did not start a chat drag selection"
+        );
         Ok(())
     }
 }

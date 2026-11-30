@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::string_slice)]
 
+pub mod frames;
 pub mod menubar;
 pub mod notify;
 pub mod root;

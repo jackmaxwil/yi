@@ -782,11 +782,11 @@ except socket.gaierror:
 #[test]
 fn a_contained_command_has_loopback_and_no_other_network() -> TestResult {
     seatbelt()?;
-    let (_root, project, home) = workspace("network")?;
+    let (_root, project, home) = workspace_at(Path::new("/tmp"), "net")?;
     std::fs::write(project.join("probe.py"), NETWORK_PROBE)?;
     let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
-    let unix_path = project.join("host.sock");
+    let unix_path = project.join("h.sock");
     let unix = std::os::unix::net::UnixListener::bind(&unix_path)?;
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {

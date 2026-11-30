@@ -355,7 +355,8 @@ fn pane_app(title: &'static str, least: (f32, f32)) -> App<Win> {
         on_key: Some(root::on_key),
         ..AppSpec::new(title, FIRST_SIZE, root::init, view::view)
     };
-    App::new(spec).titlebar(Titlebar::new(TITLED).traffic_lights(LIGHTS.0, LIGHTS.1))
+    let app = App::new(spec).titlebar(Titlebar::new(TITLED).traffic_lights(LIGHTS.0, LIGHTS.1));
+    crate::frames::watch(app)
 }
 
 /// Every window a run starts with, over one hub: the main window, a window for each pane

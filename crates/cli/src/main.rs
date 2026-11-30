@@ -22,10 +22,10 @@ mod setup;
 mod stats;
 mod todo;
 mod tool_import;
-mod trace_sink;
 mod tty;
 mod update;
 mod user_config;
+mod watch;
 mod why;
 mod worker;
 

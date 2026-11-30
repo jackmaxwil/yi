@@ -136,6 +136,9 @@ impl Win {
 
 /// Applies `msg` from the window `win`. Call it from handlers, never from a view.
 pub fn dispatch(win: &mut Win, msg: Msg) {
+    if matches!(msg, Msg::Command(..)) {
+        yd_core::spans::opened();
+    }
     let effects = match win.hub.try_borrow_mut() {
         Ok(mut hub) => step(&mut hub.model, msg),
         Err(_) => return,

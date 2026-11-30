@@ -297,12 +297,7 @@ impl ToolCell {
         }
         let expanded = mode == TranscriptMode::Verbose;
         let failed = matches!(self.status, ToolStatus::Failed | ToolStatus::Denied);
-        let style = match self.status {
-            ToolStatus::Awaiting => Style::default().fg(theme.warning),
-            ToolStatus::Failed => Style::default().fg(theme.error),
-            ToolStatus::Denied => theme.muted_style().add_modifier(Modifier::CROSSED_OUT),
-            ToolStatus::Running | ToolStatus::Done => theme.tool_text(),
-        };
+        let style = crate::card::call_style(theme, self.status);
         let mut spans = match self.status {
             ToolStatus::Running => vec![Span::styled(
                 format!("{} ", spinner_frame(spinner_phase)),
