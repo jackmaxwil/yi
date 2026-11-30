@@ -245,16 +245,13 @@ fn a_host_wait_returns_on_a_settle_is_released_by_a_cancel_and_an_interrupt_stop
     client.finish()
 }
 
-fn wait_frame(id: &str, session: &str, payload: &Value) -> Value {
-    let params = json!({"sessionId": session, "verb": "rlm.wait", "payload": payload});
-    json!({"jsonrpc": "2.0", "id": id, "method": "_yi/host", "params": params})
-}
+/// The repo, client, session, `go` path and wait payload [`parked_child`] hands back.
+type Parked = (Scratch, AcpClient, String, PathBuf, Value);
 
-/// Dies with the per-session wait cap off by one or missing, a verb that answers at once refused
-/// for it, or a `session/delete` that leaves the waits open until their 300 s ceiling.
-#[test]
-fn waits_are_capped_and_a_delete_releases_them() -> TestResult {
-    let dir = scratch_repo("yi-host-cap")?;
+/// A session whose child `b` blocks on its `go` file until written, and a wait payload whose
+/// cursor is past every move so far, so the wait holds until its timeout or a release.
+fn parked_child(tag: &str) -> Result<Parked, Box<dyn Error>> {
+    let dir = scratch_repo(tag)?;
     let (go, wait) = blocking_tool(&dir);
     let turns = [
         json!({"tool": "bash", "args": {"command": wait}}),
@@ -267,6 +264,19 @@ fn waits_are_capped_and_a_delete_releases_them() -> TestResult {
     let worker = json!({"prompt": "wait for go", "kwargs": {"name": "b", "role": "worker", "tools": ["bash"]}});
     result_of(&host(&mut client, "run", &session, "rlm.run", worker)?)?;
     let long = json!({"timeout_ms": 60_000, "cursor": still(&mut client, &session, "still")?});
+    Ok((dir, client, session, go, long))
+}
+
+fn wait_frame(id: &str, session: &str, payload: &Value) -> Value {
+    let params = json!({"sessionId": session, "verb": "rlm.wait", "payload": payload});
+    json!({"jsonrpc": "2.0", "id": id, "method": "_yi/host", "params": params})
+}
+
+/// Dies with the per-session wait cap off by one or missing, a verb that answers at once refused
+/// for it, or a `session/delete` that leaves the waits open until their 300 s ceiling.
+#[test]
+fn waits_are_capped_and_a_delete_releases_them() -> TestResult {
+    let (_dir, mut client, session, go, long) = parked_child("yi-host-cap")?;
     let cap = yi_acp::host::PER_SESSION;
     for n in 0..=cap {
         client.send(&wait_frame(&format!("w{n}"), &session, &long))?;
@@ -310,21 +320,7 @@ fn waits_are_capped_and_a_delete_releases_them() -> TestResult {
 /// Dies with a `session/close` that leaves an open wait to run out its timeout.
 #[test]
 fn a_close_answers_an_open_wait_at_once() -> TestResult {
-    let dir = scratch_repo("yi-host-close")?;
-    let (go, wait) = blocking_tool(&dir);
-    let turns = [
-        json!({"tool": "bash", "args": {"command": wait}}),
-        json!({"text": "b is done"}),
-    ];
-    let script = faux_script(&dir, &turns)?;
-    let mut client = spawn(
-        &dir,
-        &["--model", "faux/faux-1", "--yolo", "--faux", &script],
-    )?;
-    let session = new_faux_session(&mut client, &dir)?;
-    let worker = json!({"prompt": "wait for go", "kwargs": {"name": "b", "role": "worker", "tools": ["bash"]}});
-    result_of(&host(&mut client, "run", &session, "rlm.run", worker)?)?;
-    let long = json!({"timeout_ms": 60_000, "cursor": still(&mut client, &session, "still")?});
+    let (_dir, mut client, session, go, long) = parked_child("yi-host-close")?;
     let started = Instant::now();
     client.send(&wait_frame("w-close", &session, &long))?;
     client.request("close", "session/close", json!({"sessionId": session}))?;
