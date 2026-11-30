@@ -1007,10 +1007,7 @@ def scratch_worktree(run, rev, prefix, name="w"):
         yield tree
     finally:
         # Incident: a failed remove replaced the block's Unanswered, so the voided round's spend row was never posted.
-        try:
-            run("worktree", "remove", "--force", str(tree), check=False)
-        except (RuntimeError, subprocess.TimeoutExpired) as err:
-            print(f"scratch worktree {tree} stays registered: {err}"[:300])
+        gitrun.drop_worktree(tree)
         shutil.rmtree(tmp, ignore_errors=True)
 
 
@@ -1073,7 +1070,12 @@ def read_pr(repo, number, allowed):
         git = functools.partial(forge_pr.git, timeout=forge_pr.GIT_SECS)
         git("fetch", "-q", "origin", pr["base"]["ref"])
         merge_base = git("merge-base", f"origin/{pr['base']['ref']}", sha, check=True)
-        is_ancestor = lambda rev: gitrun.run(("git", "-C", str(ROOT), "merge-base", "--is-ancestor", rev, sha), timeout=forge_pr.GIT_SECS).returncode == 0
+        def is_ancestor(rev):
+            # A round's head a force-push dropped is in no history git holds, so exit 128 reads as "no".
+            try:
+                return forge_pr.ancestor(rev, sha)
+            except gitrun.Failed:
+                return False
         base = delta_base(rounds, merge_base, is_ancestor, sha)
         diff, base = review_diff(git, merge_base, base, sha)
         whole = git("diff", f"{merge_base}..{sha}")
