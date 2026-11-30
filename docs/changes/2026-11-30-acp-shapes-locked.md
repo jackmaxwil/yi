@@ -4,7 +4,7 @@ shares: #2434 both change crates/acp/src/lib.rs; that pull request adds a sugges
 shares: #2446 both change crates/types/src/lib.rs; that pull request adds a provider, this one adds the acp shapes' module lines
 shares: #2424 both change crates/cli/tests/cli_surfaces.rs; the change rides in from the base branch (#2444), this branch adds nothing there
 growth: +478 the nineteen `_yi/*` session update bodies, the update enum with its unknown-name tag, the null-on-failure field encoder and the permission-closed params in yi-types (+368), and one builder per update in crates/acp's update module, which the wire test calls, against the hand-built `json!` and field vectors the worker loses (+71 net in acp), the null-on-failure encoder's encode-once unit test, one `present` reader shared by the update and closing-line shapes, and one `print_json` for every JSON line the CLI prints (+2 in cli). Weighed and left out: a hand-written serializer for the enum, deleted once the worker's own builders became what the fixtures are checked against; a mirror struct per foreign body (ChildUpdate, Landing, AcpCommitted) in wire key order
-raise: crate types +405, crate acp +71, crate cli +2, tests +383
+raise: crate types +405, crate acp +71, tests +383
 cut: none crates/acp/src/forward.rs
 cut: none crates/acp/src/lib.rs
 cut: none crates/acp/src/replay.rs

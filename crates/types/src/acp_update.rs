@@ -9,11 +9,13 @@ use serde::{Deserialize, Serialize, Serializer};
 use serde_json::{Map, Value};
 
 use crate::acp::AcpCommitted;
+use crate::ask_close::FinalKind;
 use crate::config::RewriteLength;
 use crate::entry::Entry;
-use crate::event::AgentEvent;
+use crate::event::{AgentEvent, RunEnd};
 use crate::goal::Goal;
 use crate::lane::Landing;
+use crate::message::Usage;
 use crate::present;
 use crate::subagent::{ChildId, ChildUpdate};
 use crate::todo::{Claim, TodoList};
@@ -393,4 +395,34 @@ mod tests {
         }
         Ok(())
     }
+}
+
+/// How one run of a session ended: `_meta.yi.turn` on the idle `state_update` that ends it, for
+/// a client that opened the session with `turns` or prompted with a `schema`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpTurn {
+    /// The newest prompt the run took in; absent for a run no prompt started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
+    pub end: RunEnd,
+    /// The vocabulary of `yi ask`'s `final` line; `class` and `message` ride an error.
+    pub kind: FinalKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// This run's own usage, its late settled charges included.
+    pub usage: Usage,
+    /// A prompt's schema yields the matching value (null is one) or the checker's whole text.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub answer: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer_error: Option<String>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
 }

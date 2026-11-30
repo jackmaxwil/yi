@@ -205,11 +205,15 @@ mod tests {
                 text: "pending".to_owned(),
                 message_id: "pending-id".to_owned(),
                 request: Some(json!({"id": "pending"})),
+                schema: None,
+                mark: None,
             },
             crate::update::PendingPrompt {
                 text: "acknowledged".to_owned(),
                 message_id: "acknowledged-id".to_owned(),
                 request: None,
+                schema: None,
+                mark: None,
             },
         ]));
         let sink: LineSink = std::sync::Arc::new(|_| {});
@@ -273,6 +277,7 @@ mod tests {
             failed: HashMap::new(),
             closed: std::collections::HashSet::new(),
             shows: std::collections::HashSet::new(),
+            opened: crate::turn::Opened::default(),
             wake: sender.downgrade(),
             defaults: Arc::new(|| None),
             build: Arc::new(|_, _, _| Err("not built".to_owned())),

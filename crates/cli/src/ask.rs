@@ -3,6 +3,9 @@ use std::time::{Duration, Instant};
 use crate::SHUTDOWN_GRACE;
 
 use yi_runtime::Status;
+use yi_runtime::run_close::RunClose;
+#[cfg(test)]
+use yi_runtime::run_close::{final_event, quota_window};
 use yi_runtime::session_store::LogMark;
 use yi_types::ask_close::{
     AskLine, DeniedLine, FinalKind, FinalLine, LeftoverChild, LeftoversLine, NoAnswerLine,
@@ -219,27 +222,15 @@ fn error_final(class: &ErrorClass, message: &str) -> FinalLine {
 /// D10: `--schema` answers are JSON or a non-zero exit, never prose. The answer is the newest
 /// assistant message that holds a matching value: a reader narrates before tool calls and wraps up after.
 fn emit_structured(schema: &yi_runtime::schema::Schema, said: &[String], json: bool) -> i32 {
-    let mut newest_error = None;
-    for text in said.iter().rev() {
-        let checked = yi_runtime::schema::extract(text).and_then(|value| {
-            let valid = schema.validate(&value);
-            valid
-                .map(|()| value)
-                .map_err(|error| format!("answer does not match --schema: {error}"))
-        });
-        match checked {
-            Ok(value) => {
-                if !json {
-                    crate::print_json(serde_json::to_string(&value));
-                }
-                return 0;
+    let error = match yi_runtime::schema::answer(schema, said) {
+        Ok(value) => {
+            if !json {
+                crate::print_json(serde_json::to_string(&value));
             }
-            Err(error) => {
-                newest_error.get_or_insert(error);
-            }
+            return 0;
         }
-    }
-    let error = newest_error.unwrap_or_else(|| "answer contains no JSON value".to_owned());
+        Err(error) => error,
+    };
     eprintln!("error: {error}");
     // Incident: a void review round's only evidence was this line; the forge could not keep the session.
     if let Some(text) = said
@@ -381,65 +372,6 @@ fn leftovers(family: &Family<'_>, undelivered: usize) -> Option<(String, Leftove
 
 const EXIT_QUOTA: i32 = 4;
 
-/// The reset instant is the first `YYYY-MM-DDTHH:MM:SSZ` in the provider's message.
-fn reset_instant(text: &str) -> Option<&str> {
-    const SHAPE: &[u8; 20] = b"dddd-dd-ddTdd:dd:ddZ";
-    text.char_indices().find_map(|(at, _)| {
-        let window = text.get(at..at.checked_add(SHAPE.len())?)?;
-        let fits = window.bytes().zip(SHAPE).all(|(byte, want)| match want {
-            b'd' => byte.is_ascii_digit(),
-            want => byte == *want,
-        });
-        fits.then_some(window)
-    })
-}
-
-/// Best effort: the first window the text names, whole words only (`15h` and `17d` name nothing).
-fn quota_window(text: &str) -> Option<&'static str> {
-    let lower = text.to_lowercase();
-    let words: Vec<&str> = lower
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|word| !word.is_empty())
-        .collect();
-    let unit_next = |at: usize, units: [&str; 2]| {
-        words
-            .get(at.saturating_add(1))
-            .is_some_and(|next| units.contains(next))
-    };
-    words.iter().enumerate().find_map(|(at, word)| match *word {
-        "5h" => Some("5h"),
-        "7d" | "week" | "weekly" => Some("7d"),
-        "5" if unit_next(at, ["hour", "hours"]) => Some("5h"),
-        "7" if unit_next(at, ["day", "days"]) => Some("7d"),
-        _ => None,
-    })
-}
-
-/// The last event of a json run: why it stopped, in one closed vocabulary a driver can branch on.
-fn final_event(deadline: bool, answered: bool, error: Option<&str>) -> FinalLine {
-    let class = error.map(ErrorClass::from_provider_text);
-    let kind = match (&class, deadline, answered) {
-        (Some(ErrorClass::ProviderQuota), ..) => FinalKind::Quota,
-        (Some(ErrorClass::TransportTimeout), ..) => FinalKind::Timeout,
-        (Some(_), ..) => FinalKind::Error,
-        (None, true, _) => FinalKind::Deadline,
-        (None, false, true) => FinalKind::Stop,
-        (None, false, false) => FinalKind::NoAnswer,
-    };
-    let mut line = FinalLine::new(kind);
-    if let (Some(class), Some(text)) = (class, error) {
-        line.class = Some(class.to_string());
-        line.message = Some(text.to_owned());
-    }
-    if line.kind == FinalKind::Quota
-        && let Some(text) = error
-    {
-        line.window = Some(quota_window(text).map(str::to_owned));
-        line.reset = Some(reset_instant(text).map(str::to_owned));
-    }
-    line
-}
-
 /// Incident: a plan child's finish wakes the owner, so it waits, but only on what wakes it (#489).
 async fn follow(
     mut events: tokio::sync::broadcast::Receiver<AgentEvent>,
@@ -453,11 +385,9 @@ async fn follow(
     schema: Option<&yi_runtime::schema::Schema>,
     ends: Option<Instant>,
 ) -> (i32, FinalLine) {
-    let (mut answer, mut said, mut exit) = (String::new(), Vec::new(), 0);
+    let (mut close, mut exit, mut due) = (RunClose::default(), 0, false);
     let (mut holding, mut ended) = (false, false);
-    let (mut last_stop, mut said_anything, mut due) = (None, false, false);
-    let (mut last_error, mut finished, mut schema_failed) = (None, false, false);
-    let (mut run_end, mut answered) = (None, false);
+    let (mut finished, mut schema_failed) = (false, false);
     let (mut calls, mut denied) = (std::collections::HashMap::new(), None);
     loop {
         let next = match patience(holding, ends) {
@@ -499,45 +429,21 @@ async fn follow(
         {
             println!("{line}");
         }
-        if let Some(chunk) = render_text(&event) {
-            if schema.is_some() {
-                answer.push_str(&chunk);
-            } else if !json {
-                let apart = if std::mem::take(&mut due) { "\n\n" } else { "" };
-                print!("{apart}{chunk}");
-                use std::io::Write;
-                let _ = std::io::stdout().flush();
-            }
+        close.observe(&event);
+        if schema.is_none()
+            && !json
+            && let Some(chunk) = render_text(&event)
+        {
+            let apart = if std::mem::take(&mut due) { "\n\n" } else { "" };
+            print!("{apart}{chunk}");
+            use std::io::Write;
+            let _ = std::io::stdout().flush();
         }
         if let AgentEvent::MessageEnd {
-            message:
-                AgentMessage::Assistant {
-                    stop_reason,
-                    content,
-                    error_message,
-                    ..
-                },
+            message: AgentMessage::Assistant { content, .. },
         } = &event
         {
-            last_error = (*stop_reason == StopReason::Error).then(|| {
-                error_message
-                    .clone()
-                    .unwrap_or_else(|| "provider error".to_owned())
-            });
-            let text = yi_types::message::has_text(content);
-            said_anything |= text;
-            due |= text;
-            last_stop = Some((stop_reason.clone(), text));
-            said.push(std::mem::take(&mut answer));
-        }
-        if let AgentEvent::AgentEnd { messages, .. } = &event {
-            answered = if messages.is_empty() {
-                said_anything
-            } else {
-                messages.iter().any(|message| {
-                    matches!(message, AgentMessage::Assistant { content, .. } if yi_types::message::has_text(content))
-                })
-            };
+            due |= yi_types::message::has_text(content);
         }
         match &event {
             AgentEvent::ToolExecutionStart {
@@ -578,16 +484,9 @@ async fn follow(
                     eprintln!("{warning}");
                 }
             }
-            AgentEvent::AgentStart if holding => {
-                holding = false;
-                said.clear();
-            }
-            AgentEvent::AgentEnd { reason, .. } if held() => {
-                run_end.clone_from(reason);
-                holding = true;
-            }
-            AgentEvent::AgentEnd { reason, .. } => {
-                run_end.clone_from(reason);
+            AgentEvent::AgentStart if holding => holding = false,
+            AgentEvent::AgentEnd { .. } if held() => holding = true,
+            AgentEvent::AgentEnd { .. } => {
                 (ended, finished) = (true, true);
                 break;
             }
@@ -595,7 +494,7 @@ async fn follow(
         }
     }
     if ended && let Some(schema) = schema {
-        exit = emit_structured(schema, &said, json);
+        exit = emit_structured(schema, &close.said, json);
         schema_failed = exit != 0;
     } else if ended && !json {
         println!();
@@ -617,18 +516,9 @@ async fn follow(
         }
         exit = EXIT_DENIED;
     }
-    let how = run_end.unwrap_or_else(|| {
-        last_stop
-            .as_ref()
-            .map_or(RunEnd::Stop, |(stop, _)| RunEnd::of(stop))
-    });
-    let closed = !matches!(
-        how,
-        RunEnd::Error | RunEnd::Aborted | RunEnd::Length | RunEnd::Guard
-    );
-    let final_answer = closed && answered;
-    if ended && eval && !final_answer {
-        let stop = last_stop.map(|(stop, _)| stop);
+    let (how, said_anything) = (close.how(), close.said_anything);
+    if ended && eval && !close.final_answer() {
+        let stop = close.last_stop.clone().map(|(stop, _)| stop);
         eprintln!("warning: the run ended without a final answer");
         if json {
             crate::print_json(serde_json::to_string(&AskLine::NoAnswer(NoAnswerLine {
@@ -645,22 +535,17 @@ async fn follow(
         // Incident: `--json` read a stall as success, because the exit carried plain mode's rule.
         exit = 1;
     }
-    let last_error = match how {
-        RunEnd::Error => Some(last_error.unwrap_or_else(|| "provider error".to_owned())),
-        _ => None,
-    };
     // Incident: a hold that expired with no `--deadline` set closed as kind `deadline`.
     let deadline = !finished && ends.is_some_and(|at| Instant::now() >= at);
-    let mut line = final_event(deadline, final_answer, last_error.as_deref());
+    let mut line = close.final_line(deadline);
     let clean = |line: &FinalLine| matches!(line.kind, FinalKind::Stop | FinalKind::NoAnswer);
     if exit == EXIT_DENIED && clean(&line) {
         let class = ErrorClass::Harness("denied".to_owned());
         line = error_final(&class, "the run ended on a denied tool call");
     }
     // The final line describes the run's exit, so a clean stop whose answer broke the schema is an error.
-    if schema_failed && clean(&line) {
-        let class = ErrorClass::Harness("schema".to_owned());
-        line = error_final(&class, "answer does not match --schema");
+    if schema_failed {
+        line = yi_runtime::run_close::schema_failed(line);
     }
     if line.kind == FinalKind::Quota {
         exit = EXIT_QUOTA;

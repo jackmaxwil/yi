@@ -245,6 +245,9 @@ pub struct PendingPrompt {
     pub message_id: String,
     /// None once answered at queueing; the entry stays so the inserted message keeps its id.
     pub request: Option<Value>,
+    pub schema: Option<Arc<yi_runtime::schema::Schema>>,
+    /// The session log's length at the request: a run's usage counts from its first prompt's.
+    pub mark: Option<yi_runtime::session_store::LogMark>,
 }
 
 pub type PendingPrompts = Arc<Mutex<Vec<PendingPrompt>>>;

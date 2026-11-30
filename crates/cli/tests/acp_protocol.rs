@@ -1360,6 +1360,10 @@ fn faux_script(dir: &std::path::Path, turns: &[Value]) -> Result<String, Box<dyn
                     StopReason::Stop,
                 ),
             };
+            let mut message = serde_json::to_value(&message)?;
+            if let Some(usage) = turn.get("usage") {
+                message["usage"] = usage.clone();
+            }
             serde_json::to_string(&message)
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -3146,10 +3150,11 @@ fn a_malformed_method_request_is_refused_as_it_was_recorded() -> TestResult {
     let dir = temp_dir("method-errors")?;
     let mut client = AcpClient::spawn(&dir)?;
     let session_id = new_faux_session(&mut client, &dir)?;
-    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../types/tests/fixtures/acp/methods");
+    let fixtures =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../types/tests/fixtures/acp");
     let mut refused = 0_usize;
-    for entry in std::fs::read_dir(fixtures)? {
+    let methods = std::fs::read_dir(fixtures.join("methods"))?;
+    for entry in methods.chain(std::fs::read_dir(fixtures.join("turn"))?) {
         let text = std::fs::read_to_string(entry?.path())?;
         let lines: Vec<&str> = text.lines().collect();
         for pair in lines.chunks(2) {
@@ -3161,7 +3166,9 @@ fn a_malformed_method_request_is_refused_as_it_was_recorded() -> TestResult {
             if !refusal || recorded["params"]["files"] == true {
                 continue;
             }
-            let request = request.replace("01a22be3-5766-78a5-8871-d142132c58d9", &session_id);
+            let request = request
+                .replace("01a22be3-5766-78a5-8871-d142132c58d9", &session_id)
+                .replace("01a22c29-b397-7ab4-b937-15b7181ba409", &session_id);
             client.send(&serde_json::from_str(&request)?)?;
             let id = recorded["id"].clone();
             let frames =
@@ -3172,7 +3179,7 @@ fn a_malformed_method_request_is_refused_as_it_was_recorded() -> TestResult {
             refused = refused.saturating_add(1);
         }
     }
-    assert_eq!(refused, 19, "every recorded refusal");
+    assert_eq!(refused, 21, "every recorded refusal");
     client.finish()
 }
 
@@ -3244,4 +3251,262 @@ fn a_live_childs_replay_and_abort_are_answered_as_recorded() -> TestResult {
         }
     }
     client.finish()
+}
+
+/// What one faux reply bills, so a run's own usage is told apart from the session's sum.
+fn priced() -> Value {
+    json!({"input": 300, "output": 20, "cacheRead": 9700, "cacheWrite": 0, "totalTokens": 10020,
+        "cost": {"input": 0.04, "output": 0.03, "cacheRead": 0.03, "cacheWrite": 0, "total": 0.1}})
+}
+
+/// A prompt carrying `_meta`, read until its run's idle update.
+fn prompt_meta(
+    client: &mut AcpClient,
+    id: &str,
+    session_id: &str,
+    meta: Value,
+) -> Result<Vec<Value>, Box<dyn Error>> {
+    client.send(
+        &json!({"jsonrpc": "2.0", "id": id, "method": "session/prompt", "params": {
+        "sessionId": session_id, "prompt": [{"type": "text", "text": id}], "_meta": meta}}),
+    )?;
+    client.read_until(|frame| frame["params"]["update"]["state"] == "idle")
+}
+
+/// The record on the idle update that ended the run `frames` closes with.
+fn turn_of(frames: &[Value]) -> Result<Value, Box<dyn Error>> {
+    let idle = frames.last().ok_or("no idle update")?;
+    let turn = &idle["params"]["update"]["_meta"]["yi"]["turn"];
+    if turn.is_null() {
+        return Err(format!("the idle update carries no turn record: {idle}").into());
+    }
+    Ok(turn.clone())
+}
+
+fn session_with(
+    client: &mut AcpClient,
+    dir: &std::path::Path,
+    yi: Value,
+) -> Result<String, Box<dyn Error>> {
+    client.request("1", "initialize", json!({"protocolVersion": 2}))?;
+    let cwd = dir.display().to_string();
+    let new = client.request("2", "session/new", json!({"cwd": cwd, "_meta": {"yi": yi}}))?;
+    let id = new
+        .last()
+        .and_then(|frame| frame["result"]["sessionId"].as_str());
+    Ok(id.ok_or("missing sessionId")?.to_owned())
+}
+
+/// Dies with a run's record missing, summed over the session instead of the run, naming a prompt
+/// the run did not take, or calling a cancelled run anything but aborted.
+#[test]
+fn a_turn_record_carries_its_own_usage_and_prompt_and_a_cancel_says_aborted() -> TestResult {
+    let dir = temp_dir("turn-record")?;
+    let sleep = json!({"tool": "bash", "id": "s1", "args": {"command": "sleep 30"}});
+    let turns = [
+        json!({"text": "one", "usage": priced()}),
+        json!({"text": "two", "usage": priced()}),
+        sleep,
+    ];
+    let script = faux_script(&dir, &turns)?;
+    let model = ["--model", "faux/faux-1", "--yolo", "--faux", &script];
+    let mut client = AcpClient::spawn_with(&dir, &model)?;
+    let session_id = session_with(&mut client, &dir, json!({"turns": true}))?;
+    for id in ["p1", "p2"] {
+        let frames = prompt_meta(&mut client, id, &session_id, json!({}))?;
+        let answered = frames
+            .iter()
+            .find(|frame| frame["id"] == id)
+            .ok_or("no prompt answer")?;
+        let turn = turn_of(&frames)?;
+        assert_eq!(turn["messageId"], answered["result"]["messageId"], "{turn}");
+        assert_eq!(turn["usage"], priced(), "this run's own usage: {turn}");
+        assert_eq!(
+            (&turn["end"], &turn["kind"]),
+            (&json!("stop"), &json!("stop"))
+        );
+    }
+    client.send(
+        &json!({"jsonrpc": "2.0", "id": "p3", "method": "session/prompt",
+        "params": {"sessionId": session_id, "prompt": [{"type": "text", "text": "wait"}]}}),
+    )?;
+    client
+        .read_until(|frame| frame["params"]["update"]["event"]["type"] == "tool_execution_start")?;
+    let cancel = json!({"sessionId": session_id});
+    client.send(&json!({"jsonrpc": "2.0", "method": "session/cancel", "params": cancel}))?;
+    let frames = client.read_until(|frame| frame["params"]["update"]["state"] == "idle")?;
+    let turn = turn_of(&frames)?;
+    assert_eq!(turn["end"], "aborted", "{turn}");
+    client.finish()
+}
+
+/// Dies with a session that asked for nothing seeing a byte of the record on its idle update.
+#[test]
+fn a_client_that_asks_for_no_record_sees_the_idle_update_unchanged() -> TestResult {
+    let dir = temp_dir("turn-none")?;
+    let mut client = AcpClient::spawn(&dir)?;
+    let session_id = new_faux_session(&mut client, &dir)?;
+    let frames = prompt_until_idle(&mut client, "p1", &session_id, "hello")?;
+    let idle = serde_json::to_string(&frames.last().ok_or("no idle")?["params"]["update"])?;
+    assert_eq!(
+        idle,
+        r#"{"sessionUpdate":"state_update","state":"idle","stopReason":"end_turn"}"#
+    );
+    client.finish()
+}
+
+/// Dies with a matching answer not returned as its value, or a miss not named by the checker
+/// `yi ask --schema` runs.
+#[test]
+fn a_schema_answer_comes_back_as_its_value_and_a_miss_as_its_error() -> TestResult {
+    let dir = temp_dir("turn-schema")?;
+    let turns = [
+        json!({"text": "Here: {\"n\": 1}"}),
+        json!({"text": "no value here"}),
+    ];
+    let script = faux_script(&dir, &turns)?;
+    let mut client = AcpClient::spawn_with(&dir, &["--model", "faux/faux-1", "--faux", &script])?;
+    let session_id = session_with(&mut client, &dir, json!({}))?;
+    let schema = json!({"yi": {"schema": {"type": "object", "required": ["n"]}}});
+    let turn = turn_of(&prompt_meta(
+        &mut client,
+        "p1",
+        &session_id,
+        schema.clone(),
+    )?)?;
+    assert_eq!(
+        (&turn["answer"], &turn["kind"]),
+        (&json!({"n": 1}), &json!("stop")),
+        "{turn}"
+    );
+    let turn = turn_of(&prompt_meta(&mut client, "p2", &session_id, schema)?)?;
+    assert_eq!(
+        turn["answerError"], "answer contains no JSON value",
+        "{turn}"
+    );
+    assert_eq!(
+        (&turn["kind"], turn.get("answer")),
+        (&json!("error"), None),
+        "{turn}"
+    );
+    client.finish()
+}
+
+/// Dies with a resumed session's run counting the turns an earlier worker billed.
+#[test]
+fn a_resumed_sessions_turn_reports_only_its_own_usage() -> TestResult {
+    let dir = temp_dir("turn-resume")?;
+    let script = faux_script(&dir, &[json!({"text": "one", "usage": priced()})])?;
+    let model = ["--model", "faux/faux-1", "--faux", &script];
+    let mut first = AcpClient::spawn_with(&dir, &model)?;
+    let session_id = session_with(&mut first, &dir, json!({"turns": true}))?;
+    turn_of(&prompt_meta(&mut first, "p1", &session_id, json!({}))?)?;
+    first.finish()?;
+    let mut second = AcpClient::spawn_with(&dir, &model)?;
+    second.request("1", "initialize", json!({"protocolVersion": 2}))?;
+    let resume = json!({"sessionId": session_id, "cwd": dir.display().to_string(),
+        "_meta": {"yi": {"turns": true, "replayUpdates": false}}});
+    second.request("2", "session/resume", resume)?;
+    let turn = turn_of(&prompt_meta(&mut second, "p2", &session_id, json!({}))?)?;
+    assert_eq!(turn["usage"], priced(), "{turn}");
+    second.finish()
+}
+
+/// Dies with a session's own system text missing from its requests or reaching a sibling session
+/// of the same worker.
+#[test]
+fn a_sessions_system_text_reaches_it_and_no_other_session() -> TestResult {
+    let dir = temp_dir("turn-system")?;
+    let (port, seen) = crate::gateway::chat_gateway()?;
+    crate::gateway::use_gateway(&dir.join("home"), port)?;
+    let mut client = AcpClient::spawn_with(&dir, &["--model", "localgw/m1"])?;
+    let pirate = "Speak like a pirate.";
+    let a = session_with(&mut client, &dir, json!({"system": pirate}))?;
+    let new = json!({"cwd": dir.display().to_string()});
+    let b = client.request("3", "session/new", new)?;
+    let b = b
+        .last()
+        .and_then(|frame| frame["result"]["sessionId"].as_str())
+        .ok_or("no b")?
+        .to_owned();
+    prompt_meta(&mut client, "alpha", &a, json!({}))?;
+    prompt_meta(&mut client, "bravo", &b, json!({}))?;
+    assert!(
+        crate::gateway::asked_with(&seen, "alpha", pirate),
+        "the session's own text is sent"
+    );
+    let bravo = crate::gateway::asked_with(&seen, "bravo", "bravo");
+    assert!(bravo, "the sibling asked too");
+    assert!(
+        !crate::gateway::asked_with(&seen, "bravo", pirate),
+        "a sibling never gets it"
+    );
+    client.finish()
+}
+
+/// Dies with `_yi/stats` drifting from what `yi rpc`'s `get_session_stats` says of the session.
+#[test]
+fn stats_over_acp_equal_what_yi_rpc_says_of_the_session() -> TestResult {
+    let dir = temp_dir("turn-stats")?;
+    let script = faux_script(&dir, &[json!({"text": "one", "usage": priced()})])?;
+    let mut client = AcpClient::spawn_with(&dir, &["--model", "faux/faux-1", "--faux", &script])?;
+    let session_id = session_with(&mut client, &dir, json!({}))?;
+    prompt_meta(&mut client, "p1", &session_id, json!({}))?;
+    let stats = client.request("s", "_yi/stats", json!({"sessionId": session_id}))?;
+    let stats = stats.last().ok_or("no stats")?["result"].clone();
+    client.finish()?;
+    let files = crate::session_files::session_files(&dir.join("sessions"))?;
+    let path = files
+        .iter()
+        .find(|path| path.display().to_string().contains(&session_id));
+    let path = path.ok_or("no session file")?.display().to_string();
+    let rpc = crate::rpc::run_rpc(
+        &dir,
+        &[
+            json!({"type": "switch_session", "sessionPath": path}),
+            json!({"type": "get_session_stats", "id": "g"}),
+        ],
+    )?;
+    let said = rpc
+        .iter()
+        .find(|frame| frame["command"] == "get_session_stats")
+        .ok_or("no rpc stats")?;
+    assert_eq!(stats, said["data"], "{said}");
+    assert_eq!(stats["costTotal"], 0.1, "{stats}");
+    Ok(())
+}
+
+/// Pins a limit: a session's own system text and record opt-in live in the worker that heard
+/// them, so a resume in another worker that sends neither runs without them.
+#[test]
+fn a_resume_in_another_worker_without_the_fields_has_no_system_text_or_record() -> TestResult {
+    let dir = temp_dir("turn-forget")?;
+    let (port, seen) = crate::gateway::chat_gateway()?;
+    crate::gateway::use_gateway(&dir.join("home"), port)?;
+    let pirate = "Speak like a pirate.";
+    let mut first = AcpClient::spawn_with(&dir, &["--model", "localgw/m1"])?;
+    let id = session_with(&mut first, &dir, json!({"system": pirate, "turns": true}))?;
+    turn_of(&prompt_meta(&mut first, "alpha", &id, json!({}))?)?;
+    first.finish()?;
+    let mut second = AcpClient::spawn_with(&dir, &["--model", "localgw/m1"])?;
+    second.request("1", "initialize", json!({"protocolVersion": 2}))?;
+    let resume = json!({"sessionId": id, "cwd": dir.display().to_string(),
+        "_meta": {"yi": {"replayUpdates": false}}});
+    second.request("2", "session/resume", resume)?;
+    let frames = prompt_meta(&mut second, "charlie", &id, json!({}))?;
+    assert!(
+        crate::gateway::asked_with(&seen, "alpha", pirate),
+        "the first worker sent it"
+    );
+    assert!(
+        crate::gateway::asked_with(&seen, "charlie", "charlie"),
+        "the resumed run asked"
+    );
+    assert!(
+        !crate::gateway::asked_with(&seen, "charlie", pirate),
+        "the second never heard it"
+    );
+    let idle = &frames.last().ok_or("no idle")?["params"]["update"];
+    assert!(idle.get("_meta").is_none(), "{idle}");
+    second.finish()
 }

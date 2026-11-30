@@ -52,6 +52,7 @@ impl AcpState {
     /// things. Read when the session is built: its tool set is frozen from then on.
     pub(crate) fn note_shows(&mut self, session_id: &str, params: &Value) {
         let asked: AcpSessionParams = crate::method::parse(params);
+        self.opened.note(session_id, &asked.meta.yi);
         if asked.meta.yi.shows {
             self.shows.insert(session_id.to_owned());
         }

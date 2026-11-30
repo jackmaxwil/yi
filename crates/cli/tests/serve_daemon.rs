@@ -1457,3 +1457,59 @@ fn a_malformed_daemon_request_is_refused_as_it_was_recorded() -> TestResult {
     let _ = daemon.wait();
     outcome
 }
+
+/// Dies with a session's own system text or its turn record lost on the way through the daemon,
+/// or the text reaching a sibling session the daemon's one worker also serves.
+#[test]
+fn the_daemon_carries_a_sessions_system_text_and_turn_record_to_that_session_alone() -> TestResult {
+    let dir = Scratch::new("yi-serve-system")?;
+    let (home, root) = (dir.join("home"), dir.join("repo"));
+    std::fs::create_dir_all(&root)?;
+    let (port, seen) = crate::gateway::chat_gateway()?;
+    crate::gateway::use_gateway(&home, port)?;
+    let (daemon, socket) = spawn_daemon_with(&dir, &home, &["--model", "localgw/m1"])?;
+    let _daemon = crate::daemon::Reaped(daemon);
+    let mut client = DaemonClient::connect(&socket)?;
+    client.request("i", "initialize", json!({"protocolVersion": 2}))?;
+    let pirate = "Speak like a pirate.";
+    let cwd = root.display().to_string();
+    let meta = json!({"yi": {"system": pirate, "turns": true}});
+    let a = session_id_from(&client.request(
+        "a",
+        "session/new",
+        json!({"cwd": cwd, "_meta": meta}),
+    )?)?;
+    let b = session_id_from(&client.request("b", "session/new", json!({"cwd": cwd}))?)?;
+    let idle = |frame: &Value| frame["params"]["update"]["state"] == "idle";
+    let mut records = Vec::new();
+    for (session, word) in [(&a, "alpha"), (&b, "bravo")] {
+        let prompt = json!({"sessionId": session, "prompt": [{"type": "text", "text": word}]});
+        client.send(word, "session/prompt", prompt)?;
+        let frames = client.read_until(idle)?;
+        records.push(
+            frames
+                .last()
+                .map(|frame| frame["params"]["update"]["_meta"].clone()),
+        );
+    }
+    assert!(
+        crate::gateway::asked_with(&seen, "alpha", pirate),
+        "the session's own text is sent"
+    );
+    assert!(
+        crate::gateway::asked_with(&seen, "bravo", "bravo"),
+        "the sibling asked too"
+    );
+    assert!(
+        !crate::gateway::asked_with(&seen, "bravo", pirate),
+        "a sibling never gets it"
+    );
+    let turn = records.first().cloned().flatten().ok_or("no idle for a")?;
+    assert_eq!(turn["yi"]["turn"]["kind"], "stop", "{turn}");
+    assert_eq!(
+        records.get(1).cloned().flatten(),
+        Some(Value::Null),
+        "b asked for no record"
+    );
+    Ok(())
+}

@@ -86,6 +86,8 @@ pub(crate) struct Parent {
     pub(crate) launch_cwd: std::path::PathBuf,
     pub(crate) last_active: Arc<AtomicU64>,
     pub(crate) last_committed_id: Option<String>,
+    pub(crate) turns: bool,
+    turn: crate::turn::Turn,
 }
 
 impl Parent {
@@ -116,6 +118,8 @@ impl Parent {
             launch_cwd,
             last_active,
             last_committed_id,
+            turns: false,
+            turn: crate::turn::Turn::default(),
         }
     }
 
@@ -287,10 +291,25 @@ impl Parent {
     fn reduce(&mut self, event: &AgentEvent) {
         self.forward.event(event);
         self.ids.context_window = self.session.context_window();
-        for update in to_updates(event, &mut self.ids) {
+        let starts = self.turns && matches!(event, AgentEvent::AgentStart);
+        let store = starts.then(|| self.session.store()).flatten();
+        self.turn.observe(event, store.as_ref());
+        let mut updates = to_updates(event, &mut self.ids);
+        if matches!(event, AgentEvent::AgentEnd { .. }) && !self.turn.wanted(self.turns) {
+            self.turn = crate::turn::Turn::default();
+        } else if matches!(event, AgentEvent::AgentEnd { .. }) {
+            let meta = self.turn.record(self.session.store().as_ref());
+            for update in &mut updates {
+                if let acp::SessionUpdate::StateUpdate(acp::StateUpdate::Idle(idle)) = update {
+                    idle.meta = Some(meta.clone());
+                }
+            }
+        }
+        for update in updates {
             self.forward.emit(update);
         }
         for prompt in self.ids.take_inserted() {
+            self.turn.took(&prompt);
             let Some(request) = prompt.request else {
                 continue;
             };
@@ -336,7 +355,15 @@ pub(crate) async fn forward_parent(
 ) {
     while let Some(next) = yi_runtime::next_event(&mut events).await {
         match next {
-            Ok(event) => parent.reduce(&event),
+            Ok(event) => {
+                if matches!(event, AgentEvent::AgentEnd { .. }) && parent.turn.wanted(parent.turns)
+                {
+                    let drained =
+                        tokio::task::spawn_blocking(|| yi_runtime::spend::drain_settled(None));
+                    let _settled_or_lost = drained.await;
+                }
+                parent.reduce(&event);
+            }
             Err(gap) => {
                 parent.forward.gap(gap.dropped);
                 // Invariant: a lag may have dropped an insertion; a refusal beats a success naming it.
