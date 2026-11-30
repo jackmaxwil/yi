@@ -3880,7 +3880,7 @@ fn an_openrouter_session_starts_a_stale_claude_refresh() -> TestResult {
     });
     let catalog = workspace.0.join("home/.yi/catalog");
     std::fs::create_dir_all(&catalog)?;
-    let entry = json!({"schema": 2, "openai-completions": {"probe/flash": {
+    let entry = json!({"schema": 3, "openai-completions": {"probe/flash": {
         "id": "probe/flash", "name": "probe", "api": "openai-completions", "provider": "openrouter",
         "baseUrl": format!("http://{model_address}/api/v1"), "reasoning": false, "input": ["text"],
         "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
