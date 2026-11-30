@@ -36,3 +36,5 @@ Before a final reply with `html` or `svg` fences ends a run, each fence is loade
 The console's browser key (⌘⇧B, ⌥w) opens the last local URL the session printed, else the newest `.html` file the session wrote, which makes it the console's twin of Desktop's report pane.
 
 In the console, a reply's `html` or `svg` fence keeps 12 rows under its header, and the focused chat's newest such fence on screen runs live over them: one page a console, reopened only when the fence changes and dropped once it scrolls away. A press inside it, and the drag and release it begins, go to the page.
+
+In Yi Desktop the focused chat draws the newest finished answer's `html` or `svg` fence live under it, 320 points tall, through the browser source's fourth page; presses and keys on it reach the page. The IPython pane and the chat share one live-page module (`yd_panes::live_page`).

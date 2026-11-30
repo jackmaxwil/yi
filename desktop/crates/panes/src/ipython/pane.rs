@@ -6,9 +6,7 @@ mod scenes;
 use std::collections::BTreeSet;
 
 use rune::{Cursor, Cx, El, ScrollSpec, Tx, col, el, row, text};
-use yd_core::feed::{NOTEBOOK, SourceCmd};
 use yd_core::ids::PaneId;
-use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
 use yd_core::reduce::cells::TOOL;
 use yd_core::reduce::threads::Thread;
@@ -20,7 +18,7 @@ use yd_ui::kit::bars::{header, lead};
 use yd_ui::pane::{PaneCx, PaneDef, Scene, Stage};
 use yd_ui::states::status::{self, Status};
 use yd_ui::theme::look::{LABEL, META, colour};
-use yd_ui::win::{Win, dispatch};
+use yd_ui::win::Win;
 
 use super::states::WORDS;
 use crate::copy::empty::{down, threadless};
@@ -55,71 +53,11 @@ pub const DEF: PaneDef = PaneDef {
 /// Cells drawn, the newest; the older ones are named in a notice where they are left out.
 pub const MAX_CELLS: usize = 200;
 
-/// What the pane keeps: the cell a link asked it to show, the pictures shown full size, and
-/// the newest html or svg display's page, which the `browser` source draws to `screen`.
+/// What the pane keeps: the cell a link asked it to show, and the pictures shown full size.
 #[derive(Debug, Default)]
 pub struct Notebook {
     aim: Option<CallId>,
     full: BTreeSet<String>,
-    pub screen: yd_ui::screen::surface::Screen,
-    opened: Option<String>,
-    told: Option<(u16, u16)>,
-}
-
-/// The page of `body` as a file the source opens: Moli serves its folder over loopback.
-fn display_address(mime: &str, body: &str) -> Option<String> {
-    let file = yi_browser::page_file(&yi_browser::page_html(mime, body)).ok()?;
-    Some(format!("file://{}", file.display()))
-}
-
-/// Asks the source for the display's page unless it is the one last asked.
-fn show_display(win: &mut Win, pane: PaneId, mime: &str, body: &str) {
-    use yd_core::command::{table::Run, tools::web};
-    let Some(url) = display_address(mime, body) else {
-        return;
-    };
-    let mut fresh = false;
-    if let Ok(mut hub) = win.hub.try_borrow_mut()
-        && let Some(book) = hub.panes.get_mut::<Notebook>(Some(pane))
-    {
-        fresh = book.opened.as_deref() != Some(url.as_str());
-        book.opened = Some(url.clone());
-    }
-    if fresh {
-        let mut run = Run::new(web::OPEN);
-        run.text = Some(url);
-        dispatch(win, Msg::Source(NOTEBOOK, SourceCmd::Run(run)));
-    }
-}
-
-/// The display surface's input: its size once per change, the rest as typed.
-fn display_input(win: &mut Win, pane: PaneId, input: yd_ui::screen::input::Input) {
-    use yd_ui::screen::input::Input;
-    let ask = match input {
-        Input::Resized { width, height } => {
-            let side = |v: u32| u16::try_from(v).unwrap_or(u16::MAX).max(1);
-            let size = (side(width), side(height));
-            let mut fresh = false;
-            if let Ok(mut hub) = win.hub.try_borrow_mut()
-                && let Some(book) = hub.panes.get_mut::<Notebook>(Some(pane))
-            {
-                fresh = book.told != Some(size);
-                book.told = Some(size);
-            }
-            if !fresh {
-                return;
-            }
-            SourceCmd::Resize {
-                cols: size.0,
-                rows: size.1,
-            }
-        }
-        other => match other.ask() {
-            Some(input) => SourceCmd::Screen(input),
-            None => return,
-        },
-    };
-    dispatch(win, Msg::Source(NOTEBOOK, ask));
 }
 
 /// Under an `ipython` step of the thread's own conversation: the way to that cell here. A
@@ -224,7 +162,9 @@ fn notebook(pane: &PaneCx<'_>, key: &str, thread: &Thread) -> El {
         look: &look,
         full: book.map(|book| &book.full),
         live: newest_display(&cells),
-        screen: book.map(|book| &book.screen),
+        screen: pane
+            .state::<crate::live_page::Page>()
+            .map(|page| &page.screen),
     };
     let left_out = cells.len().saturating_sub(MAX_CELLS);
     let notice = (left_out > 0).then(|| {

@@ -87,22 +87,10 @@ impl Drawn<'_> {
                 .color(colour(self.tokens.faint));
             return self.beside("Out", said);
         };
-        let pane = self.pane;
-        let (mime, body) = (mime.to_owned(), body.to_owned());
-        let on = move |win: &mut Win, input| super::display_input(win, pane, input);
-        let page = col()
-            .key(key.clone())
-            .w_full()
-            .h(DISPLAY_H)
-            .clip_rounded(RADIUS_CHIP.of(self.tokens))
-            .on_layout_tx(move |win: &mut Win, _: [f32; 4], _: &mut Tx| {
-                super::show_display(win, pane, &mime, &body);
-            })
-            .child(yd_ui::screen::surface::surface(
-                &format!("{key}.page"),
-                screen,
-                on,
-            ));
+        let feed = yd_core::feed::NOTEBOOK;
+        let page =
+            crate::live_page::view(&key, Some(self.pane), feed, screen, (mime, body), DISPLAY_H)
+                .clip_rounded(RADIUS_CHIP.of(self.tokens));
         self.beside("Out", page)
     }
 

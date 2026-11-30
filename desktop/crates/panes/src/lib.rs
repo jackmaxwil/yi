@@ -19,6 +19,7 @@ pub mod files;
 pub mod findings;
 pub mod has;
 pub mod ipython;
+pub mod live_page;
 pub mod logs;
 pub mod lsp;
 pub mod new_chat;

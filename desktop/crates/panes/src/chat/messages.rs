@@ -137,6 +137,10 @@ pub struct Frame<'a> {
     pub stamp: u64,
     /// The names of the models met in this frame, each looked up once.
     pub names: RefCell<Vec<(String, String)>>,
+    /// The window's one chat page, drawn in the focused chat only.
+    pub page: Option<&'a yd_ui::screen::surface::Screen>,
+    /// The newest html or svg fence: its message, kind and body.
+    pub live: Option<(usize, &'static str, String)>,
 }
 
 impl Frame<'_> {
@@ -304,6 +308,22 @@ impl Frame<'_> {
                 Block::Text(words) => {
                     flush(steps, out);
                     out.push(self.answer(&key, words, message.done.is_none()));
+                    if let (Some(screen), Some((at, mime, body))) = (self.page, &self.live)
+                        && *at == place.at
+                        && message.done.is_some()
+                        && words.contains(body.as_str())
+                    {
+                        let key = format!("{key}.live");
+                        let page = crate::live_page::view(
+                            &key,
+                            None,
+                            yd_core::feed::CHAT_PAGE,
+                            screen,
+                            (mime, body),
+                            320.0,
+                        );
+                        out.push(page);
+                    }
                 }
                 Block::Thinking(words) => {
                     flush(steps, out);

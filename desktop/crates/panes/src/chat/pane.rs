@@ -205,6 +205,12 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         (None, thread) => thread.map(|thread| &thread.transcript),
     };
     let steps = chat.map(|chat| chat.steps.as_slice()).unwrap_or_default();
+    let fallback = crate::live_page::Page::default();
+    let page = pane.focused.then(|| {
+        let kept = pane.hub.panes.get::<crate::live_page::Page>(None);
+        &kept.unwrap_or(&fallback).screen
+    });
+    let live = transcript.and_then(crate::live_page::newest_fence);
     let items = match (thread, transcript) {
         (Some(thread), Some(transcript)) => Frame {
             key: &key,
@@ -221,6 +227,8 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
             moving: running && !cx.is_reduced_motion(),
             stamp: stamp(tokens),
             names: RefCell::default(),
+            page,
+            live,
         }
         .conversation(),
         (Some(_), None) => vec![child::missing(&key, tokens, agent)],

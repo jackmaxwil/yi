@@ -34,6 +34,8 @@ pub const WEB: FeedId = FeedId::new("web");
 pub const REPORT: FeedId = WEB.instance(1);
 /// The IPython pane's newest html or svg display: the `browser` source's third page.
 pub const NOTEBOOK: FeedId = WEB.instance(2);
+/// The focused chat's newest html or svg fence: the `browser` source's fourth page.
+pub const CHAT_PAGE: FeedId = WEB.instance(3);
 
 /// The browser source's page row for `feed`.
 pub fn page_row_id(feed: FeedId) -> RowId {
