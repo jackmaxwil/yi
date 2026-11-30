@@ -51,7 +51,7 @@ pub struct Plugin {
 
 /// Bump a version with every digest beside it, from the release's own `.sha256` files, and
 /// record its skills' `sha256sum` as `tests/fixtures/ripwire/skills-<version>.sha256`.
-pub const PLUGINS: [Plugin; 7] = [
+pub const PLUGINS: [Plugin; 8] = [
     Plugin {
         name: "ripwire",
         version: "0.6.5",
@@ -101,6 +101,42 @@ pub const PLUGINS: [Plugin; 7] = [
                 sha256: "5c5794612f5f06632ada7c27a0f5c8f400748a70f707b64ec4d238c4fba2f7ea",
                 member_sha256: "30f961efca7c7bff70cec72b84524b03d65a93097724ccd7ee1635801f621284",
                 member: "ripwire-0.6.5-linux-x64/ripwire",
+            },
+        ],
+    },
+    // Unmodified build of DimitriFourny/fast-decomp at b64727a from jackmaxwil/fast-decomp's release
+    // workflow, which writes both digests (archive and member) beside each asset.
+    Plugin {
+        name: "fast-decomp",
+        version: "0.1.0",
+        summary: "a static decompiler: x86-64 PE and ELF programs to C-like text, one function at a time",
+        shape: Shape::Program,
+        card: include_str!("prompts/fast_decomp.md"),
+        skills: &[],
+        assets: &[
+            Asset {
+                os: "macos",
+                arch: "aarch64",
+                url: "https://github.com/jackmaxwil/fast-decomp/releases/download/v0.1.0-yi.1/fast-decomp-0.1.0-yi.1-macos-arm64.tar.gz",
+                sha256: "923c627af0a9cfd8bfe1ae5876c67c68a4902086d25b898fb81efba2438fc360",
+                member_sha256: "58a9c750e46b41934a19e79b4ca7f8483d4f48312fe340174b73756946cbda9c",
+                member: "fast-decomp-0.1.0-yi.1-macos-arm64/fast-decomp",
+            },
+            Asset {
+                os: "linux",
+                arch: "aarch64",
+                url: "https://github.com/jackmaxwil/fast-decomp/releases/download/v0.1.0-yi.1/fast-decomp-0.1.0-yi.1-linux-arm64.tar.gz",
+                sha256: "7431044484bc11f727c596a4a2779c1d29f1122f90dbf8e2843ebec9c48a0ad9",
+                member_sha256: "f4f2c0ce8dbf46d9b39d826db6c840d31b7d655137ac83a3fcf78df96f7b3f0a",
+                member: "fast-decomp-0.1.0-yi.1-linux-arm64/fast-decomp",
+            },
+            Asset {
+                os: "linux",
+                arch: "x86_64",
+                url: "https://github.com/jackmaxwil/fast-decomp/releases/download/v0.1.0-yi.1/fast-decomp-0.1.0-yi.1-linux-x64.tar.gz",
+                sha256: "998f50459489fec48a4f56661ca96106bcf54edab3a822812508881e0e8e32e8",
+                member_sha256: "7baedb126760ce615c21fc23e3fa761b9c2d8af5aa8c7f1bc77dbac557ff3dc2",
+                member: "fast-decomp-0.1.0-yi.1-linux-x64/fast-decomp",
             },
         ],
     },

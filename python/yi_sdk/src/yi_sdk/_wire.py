@@ -396,4 +396,30 @@ class ChildStatus:
     VALUES = ('running', 'completed', 'error')
 
 
-SHAPES = {'AgentEvent': AgentEvent, 'AssistantMessageEvent': AssistantMessageEvent, 'ToolResult': ToolResult, 'Wait': Wait, 'RunEnd': RunEnd, 'AgentMessage': AgentMessage, 'Content': Content, 'Usage': Usage, 'Cost': Cost, 'StopReason': StopReason, 'ChildUpdate': ChildUpdate, 'ChildStatus': ChildStatus}
+@dataclass(frozen=True)
+class AcpTurn:
+    message_ids: object = None
+    end: object = None
+    kind: object = None
+    class_: object = None
+    message: object = None
+    usage: object = None
+    answer: object = None
+    answer_error: object = None
+    events_dropped: object = None
+    extra: object = None
+    WIRE = {'message_ids': ('messageIds', 'Vec<String>'), 'end': ('end', 'RunEnd'), 'kind': ('kind', 'FinalKind'), 'class_': ('class', 'Option<String>'), 'message': ('message', 'Option<String>'), 'usage': ('usage', 'Usage'), 'answer': ('answer', 'Option<Value>'), 'answer_error': ('answerError', 'Option<String>'), 'events_dropped': ('eventsDropped', 'Option<u64>'), 'extra': ('extra', 'Map<String, Value>')}
+
+
+@dataclass(frozen=True)
+class SessionStats:
+    message_count: object = None
+    cached_tokens: object = None
+    uncached_tokens: object = None
+    total_tokens: object = None
+    cost_total: object = None
+    unknown_usage: object = None
+    WIRE = {'message_count': ('messageCount', 'u64'), 'cached_tokens': ('cachedTokens', 'i64'), 'uncached_tokens': ('uncachedTokens', 'i64'), 'total_tokens': ('totalTokens', 'i64'), 'cost_total': ('costTotal', 'f64'), 'unknown_usage': ('unknownUsage', 'bool')}
+
+
+SHAPES = {'AgentEvent': AgentEvent, 'AssistantMessageEvent': AssistantMessageEvent, 'ToolResult': ToolResult, 'Wait': Wait, 'RunEnd': RunEnd, 'AgentMessage': AgentMessage, 'Content': Content, 'Usage': Usage, 'Cost': Cost, 'StopReason': StopReason, 'ChildUpdate': ChildUpdate, 'ChildStatus': ChildStatus, 'AcpTurn': AcpTurn, 'SessionStats': SessionStats}
