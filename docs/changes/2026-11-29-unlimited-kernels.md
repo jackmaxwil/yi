@@ -1,4 +1,5 @@
 ---
+issue: Closes #2447
 raise: tests +66, crate runtime +16
 decision: Kernel admission is unbounded unless the config sets node.slots, and the node card's slots size only the warm check pool | the computed cores-less-one clamp of 1 to 8 left a root session with seven sibling lanes unable to boot a kernel, and a card already on disk holds that 8 where it cannot be told from an owner's edit | pass the card's slots back into node::admit in kernel.rs. Amends D285
 cut: none crates/runtime/src/node.rs
