@@ -1,4 +1,5 @@
 ---
+version: 0.1152.0
 issue: Closes #2432
 cut: none scripts/pr_autofix.py
 cut: none scripts/pr_queue.py
