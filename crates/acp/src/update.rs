@@ -245,6 +245,7 @@ pub struct PendingPrompt {
     pub message_id: String,
     /// None once answered at queueing; the entry stays so the inserted message keeps its id.
     pub request: Option<Value>,
+    pub schema: Option<Arc<yi_runtime::schema::Schema>>,
 }
 
 pub type PendingPrompts = Arc<Mutex<Vec<PendingPrompt>>>;
@@ -431,6 +432,16 @@ pub fn extension_of(
         _ => Map::new(),
     };
     extension(&format!("_yi/{custom_type}"), fields)
+}
+
+/// An idle update carrying a run's record under `_meta.yi.turn`; any other update is left be.
+pub fn with_turn(update: &mut acp::SessionUpdate, turn: &yi_types::acp_update::AcpTurn) {
+    if let acp::SessionUpdate::StateUpdate(acp::StateUpdate::Idle(idle)) = update {
+        // Invariant: a record holds no map with a non-string key, so it always encodes.
+        let record = serde_json::to_value(turn).unwrap_or(Value::Null);
+        let yi = Map::from_iter([("turn".to_owned(), record)]);
+        idle.meta = Some(Map::from_iter([("yi".to_owned(), Value::Object(yi))]));
+    }
 }
 
 fn state(update: acp::StateUpdate) -> acp::SessionUpdate {
