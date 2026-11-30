@@ -1,0 +1,4 @@
+{"jsonrpc":"2.0","id":"r3","method":"session/list","params":{}}
+{"jsonrpc":"2.0","id":"r3","result":{"sessions":[{"sessionId":"01a22be3-7783-70fa-9f66-085e8281de8d","cwd":"/scratch/run/daemon/repo","title":null,"_meta":{"yi":{"attached":true,"unseen":0,"lastState":null,"lastEventMs":0,"pinnedMs":null}}}]}}
+{"jsonrpc":"2.0","id":"r9","method":"session/list","params":{}}
+{"jsonrpc":"2.0","id":"r9","result":{"sessions":[{"sessionId":"01a22be3-7783-70fa-9f66-085e8281de8d","cwd":"/scratch/run/daemon/repo","title":null,"_meta":{"yi":{"attached":true,"unseen":0,"lastState":null,"lastEventMs":0,"pinnedMs":1796032657456}}}]}}

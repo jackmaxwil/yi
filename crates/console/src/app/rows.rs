@@ -35,6 +35,7 @@ impl App {
             self.resume_offsets.insert(session.clone(), replayed_to);
         }
         self.absorb_result(&session, result);
+        self.redraw_branch(&session);
         if !self.replayed.contains(&session) {
             self.note(
                 "the daemon is an older yi and streams nothing this pane can draw — \

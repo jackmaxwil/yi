@@ -215,21 +215,22 @@ impl<B: Backend> Terminal<B> {
         }
     }
 
-    pub fn draw<F: FnOnce(&mut Frame)>(&mut self, render: F) -> io::Result<()> {
+    pub fn draw<F: FnOnce(&mut Frame)>(&mut self, render: F) -> io::Result<usize> {
         let viewport_area = self.viewport_area;
         let mut frame = Frame {
             viewport_area,
             buffer: self.current_buffer_mut(),
         };
         render(&mut frame);
-        self.flush()?;
+        let written = self.flush()?;
         self.backend.hide_cursor()?;
         self.previous_buffer_mut().reset();
         self.current = 1 - self.current;
-        self.backend.flush()
+        self.backend.flush()?;
+        Ok(written)
     }
 
-    fn flush(&mut self) -> io::Result<()> {
+    fn flush(&mut self) -> io::Result<usize> {
         let previous = &self.buffers[1 - self.current];
         let current = &self.buffers[self.current];
         let updates = previous.diff(current);
@@ -238,7 +239,9 @@ impl<B: Backend> Terminal<B> {
         if let Some(&(x, y, _)) = updates.last() {
             self.last_cursor = Position { x, y };
         }
-        self.backend.draw(updates.into_iter())
+        let written = updates.len();
+        self.backend.draw(updates.into_iter())?;
+        Ok(written)
     }
 
     /// Also forces a full repaint on the next draw.

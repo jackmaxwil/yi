@@ -5,7 +5,7 @@ use std::process::{Command, Output, Stdio};
 
 use serde_json::{Value, json};
 
-use crate::session_files::session_files;
+use crate::session_files::first_session_file;
 use crate::yi_bin::yi_command;
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -569,10 +569,7 @@ fn write_skill(journey: &Journey, name: &str, frontmatter: &str) -> TestResult {
 
 fn trace(journey: &Journey) -> Result<Vec<String>, Box<dyn Error>> {
     let sessions = journey.root.join("home/sessions");
-    let file = session_files(&sessions)?
-        .into_iter()
-        .next()
-        .ok_or("no session file")?;
+    let file = first_session_file(&sessions)?;
     let mut seen = Vec::new();
     for line in std::fs::read_to_string(file)?.lines() {
         let entry: Value = serde_json::from_str(line)?;

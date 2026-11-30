@@ -58,7 +58,7 @@ pub enum RequestKind {
     Rewind(SessionId),
     Plan(SessionId),
     SetConfig(SessionId),
-    Settings(PaneId, bool),
+    Settings(PaneId, settings::Ask),
     Sidebar,
     Fork(PaneId),
     Open(String),
@@ -665,7 +665,6 @@ impl App {
             .and_then(|id| self.state.panes.get(&id))
             .is_some_and(|pane| matches!(pane.content, PaneContent::Notebook { .. }))
     }
-
     pub(crate) fn open_selected(&mut self, outbound: &Outbound) {
         if !self.connected() {
             self.note("not connected");
@@ -677,10 +676,10 @@ impl App {
         let Some(pane_id) = self.state.focused_pane_id() else {
             return;
         };
+        yi_types::trace::opened();
         self.resume_into(outbound, pane_id, &session);
         self.state.focus_panes();
     }
-
     /// Opening is not resuming: a resume is a sidebar pick, never the boot default.
     fn autostart_session(&mut self, outbound: &Outbound) {
         let bound = self
@@ -699,6 +698,7 @@ impl App {
             return;
         }
         self.state.focus_panes();
+        yi_types::trace::opened();
         let params = json!({"cwd": root, "_meta": {"yi": {"shows": true}}});
         self.send_request(
             outbound,
@@ -842,6 +842,7 @@ impl App {
         match event {
             CtEvent::Key(key) if yi_tui::keymap::is_pasted_control(&key) => {}
             CtEvent::Key(key) => {
+                yi_types::trace::key();
                 if self.skip_title() {
                     return;
                 }

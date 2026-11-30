@@ -22,6 +22,7 @@ const NAME_MAX: usize = 64;
 const CHECK_WAIT_DEFAULT: Duration = Duration::from_secs(30);
 const CHECK_WAIT_MAX: Duration = Duration::from_secs(590);
 const SELF: &str = "self";
+const NO_GATE: &str = "no gate is configured: `t.check()` with no command runs check.gate from the config, and it is unset; set it to this project's check command, or pass t.check(cmd)";
 
 type Free = HashMap<(PathBuf, String), ChildTree>;
 
@@ -29,6 +30,12 @@ type Free = HashMap<(PathBuf, String), ChildTree>;
 fn free() -> &'static Mutex<Free> {
     static FREE: OnceLock<Mutex<Free>> = OnceLock::new();
     FREE.get_or_init(Mutex::default)
+}
+
+/// Each checkout's own gate, the command and budget a check with no command runs.
+fn gates() -> &'static Mutex<HashMap<PathBuf, (String, Duration)>> {
+    static GATES: OnceLock<Mutex<HashMap<PathBuf, (String, Duration)>>> = OnceLock::new();
+    GATES.get_or_init(Mutex::default)
 }
 
 /// `f.bash`: a free tree this session forked, for the kernel's `exec.spawn`. `None` is a refusal.
@@ -85,6 +92,18 @@ fn base_of(path: &Path) -> Result<Sha, String> {
 }
 
 impl SubagentHost {
+    /// `check.gate` and `check.gateBudgetS`: what `t.check()` runs when it names no command.
+    pub fn gate_with(&self, command: String, budget_s: Option<u64>) {
+        let ms = budget_s.map_or(crate::goal::DEFAULT_CHECK_TIMEOUT_MS, |s| {
+            s.saturating_mul(1000)
+        });
+        let mut gates = gates().lock().unwrap_or_else(PoisonError::into_inner);
+        gates.insert(
+            self.options.cwd.clone(),
+            (command, Duration::from_millis(ms)),
+        );
+    }
+
     fn free_key(&self, name: &str) -> (PathBuf, String) {
         (self.options.cwd.clone(), name.to_owned())
     }
@@ -165,6 +184,11 @@ impl SubagentHost {
             .unwrap_or_else(PoisonError::into_inner)
             .insert(self.free_key(&name), tree);
         Ok(reply)
+    }
+
+    fn tree_start(&self, _: &Map<String, Value>) -> Result<Map<String, Value>, String> {
+        ops::start(&self.options.cwd).map_err(|error| error.to_string())?;
+        Ok(Map::new())
     }
 
     fn tree_head(&self, payload: &Map<String, Value>) -> Result<Map<String, Value>, String> {
@@ -274,7 +298,16 @@ impl SubagentHost {
     fn tree_check(&self, payload: &Map<String, Value>) -> Result<Map<String, Value>, String> {
         let name = text(payload, "tree")?;
         let path = self.tree_path(name)?;
-        let command = text(payload, "cmd")?.to_owned();
+        let default = Duration::from_millis(crate::goal::DEFAULT_CHECK_TIMEOUT_MS);
+        let gate = (gates().lock().unwrap_or_else(PoisonError::into_inner))
+            .get(&self.options.cwd)
+            .cloned();
+        let (command, budget) = match (payload.get("cmd").and_then(Value::as_str), gate) {
+            (Some(cmd), Some((gate, budget))) if cmd == gate => (gate, budget),
+            (Some(cmd), _) => (cmd.to_owned(), default),
+            (None, Some(gate)) => gate,
+            (None, None) => return Err(NO_GATE.to_owned()),
+        };
         let wait = payload
             .get("wait_s")
             .and_then(Value::as_f64)
@@ -295,7 +328,6 @@ impl SubagentHost {
             .deadline()
             .or_else(|| Instant::now().checked_add(warm::CHECK_QUEUE))
             .unwrap_or_else(Instant::now);
-        let budget = Duration::from_millis(crate::goal::DEFAULT_CHECK_TIMEOUT_MS);
         let cmd = command.clone();
         let shown_as = path.clone();
         let asked = warm::ticket(&key, &command, wait, move || {
@@ -445,8 +477,9 @@ impl SubagentHost {
 
     pub(super) fn register_tree(self: &Arc<Self>, registry: &mut crate::kernel::HostRegistry) {
         type Verb = fn(&SubagentHost, &Map<String, Value>) -> Result<Map<String, Value>, String>;
-        let verbs: [(&'static str, Verb); 8] = [
+        let verbs: [(&'static str, Verb); 9] = [
             ("tree.fork", Self::tree_fork),
+            ("tree.start", Self::tree_start),
             ("tree.head", Self::tree_head),
             ("tree.log", Self::tree_log),
             ("tree.diff", Self::tree_diff),

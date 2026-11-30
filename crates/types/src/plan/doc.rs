@@ -79,20 +79,19 @@ pub enum BlockedOn {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         probe: Option<ProbeCommand>,
     },
-    /// A wait on a channel address; for now only `clock://<schedule>`, which is not a
-    /// [`Url`] because a cron schedule holds spaces. The clock unblocks it when it ticks.
+    /// A channel address (e.g. `clock://<schedule>`), unblocked when it ticks.
     Channel {
         address: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         filter: Option<String>,
     },
+    Watch(Box<crate::schedule::WatcherSpec>),
     #[serde(untagged)]
     Other(String),
 }
 
 impl BlockedOn {
-    /// The one-word blocker a model or a format-1 list names: absent is the user, an address is
-    /// a channel wait, and a word with no payload to carry (`child` names no agent) stays verbatim.
+    /// One-word blocker: absent is user, an address is a channel wait, others stay verbatim.
     pub fn from_word(word: Option<&str>) -> Self {
         match word {
             None | Some("user") => Self::User,
@@ -111,6 +110,7 @@ impl BlockedOn {
             Self::User => "user",
             Self::External { .. } => "external",
             Self::Channel { address, .. } => address,
+            Self::Watch(_) => "watch",
             Self::Other(tag) => tag,
         }
     }

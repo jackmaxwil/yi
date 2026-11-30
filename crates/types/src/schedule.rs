@@ -125,8 +125,114 @@ pub struct Job {
     /// whether or not the session's list shows the row: a sub-plan's is never shown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<crate::plan::doc::PlanId>,
+    /// A durable job watcher polling until success, failure, or stall fires.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watcher: Option<WatcherJob>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+/// Terminal trigger that woke a session from a durable watcher.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WatcherTrigger {
+    Succeeded,
+    Failed,
+    Stalled,
+    #[serde(untagged)]
+    Other(String),
+}
+
+impl WatcherTrigger {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Succeeded => "succeeded",
+            Self::Failed => "failed",
+            Self::Stalled => "stalled",
+            Self::Other(tag) => tag.as_str(),
+        }
+    }
+}
+
+/// Specification for a durable multi-hour watcher attached to a blocked todo.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WatcherSpec {
+    pub probe: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub every_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub success: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fail_probe: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stall_ms: Option<u64>,
+    #[serde(default, flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl WatcherSpec {
+    pub fn commands(&self) -> Vec<String> {
+        let mut cmds = vec![self.probe.clone()];
+        if let Some(fail_probe) = &self.fail_probe {
+            cmds.push(fail_probe.clone());
+        }
+        if let Some(progress) = &self.progress {
+            cmds.push(progress.clone());
+        }
+        cmds
+    }
+}
+
+/// Durable runtime state for an active or completed watcher job.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WatcherJob {
+    pub spec: WatcherSpec,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_probe_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_progress: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_progress_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_output: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+    #[serde(default)]
+    pub probe_count: u64,
+    #[serde(default)]
+    pub transient_errors: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub triggered: Option<WatcherTrigger>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger_reason: Option<String>,
+    #[serde(default, flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl WatcherJob {
+    pub fn new(spec: WatcherSpec, now_ms: u64) -> Self {
+        Self {
+            spec,
+            last_probe_at: None,
+            last_progress: None,
+            last_progress_at: Some(now_ms),
+            last_output: None,
+            last_error: None,
+            probe_count: 0,
+            transient_errors: 0,
+            triggered: None,
+            trigger_reason: None,
+            extra: Map::new(),
+        }
+    }
 }
 
 /// The key a tick's stamp rides under in the todo it creates.

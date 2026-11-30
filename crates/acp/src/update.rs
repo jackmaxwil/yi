@@ -1,12 +1,21 @@
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use agent_client_protocol_schema::v2 as acp;
-use serde_json::Value;
+use serde_json::{Map, Value};
+use yi_types::acp::AcpCommitted;
+use yi_types::acp_update::{
+    AcpChildUpdate, AcpClaimsUpdate, AcpCommittedUpdate, AcpCompactionUpdate, AcpConfigUpdate,
+    AcpCustomUpdate, AcpEventGap, AcpEventUpdate, AcpGoalUpdate, AcpNameUpdate,
+    AcpPermissionClosed, AcpPlanProgress, AcpPlanProgressUpdate, AcpPromptDropped, AcpReplay,
+    AcpTextUpdate, AcpTodoUpdate, AcpToolProgress, AcpWorkdirUpdate, AcpWorkerReplaced,
+    AcpYiUpdate, PERMISSION_CLOSED_METHOD,
+};
+use yi_types::config::RewriteLength;
 use yi_types::encoding::base64;
 use yi_types::entry::Entry;
 use yi_types::event::{AgentEvent, AssistantMessageEvent};
-use yi_types::goal::Goal;
 use yi_types::message::{AgentMessage, Attribution, Content, StopReason, UserContent, shown_text};
 use yi_types::subagent::ChildId;
 
@@ -23,24 +32,180 @@ pub fn extension<K: Into<String>>(
     ))
 }
 
+pub fn yi(update: &AcpYiUpdate<'_>) -> acp::SessionUpdate {
+    let (kind, fields) = update.parts();
+    extension(kind, fields.unwrap_or_default())
+}
+
+pub fn notice(text: String) -> acp::SessionUpdate {
+    let extra = Map::new();
+    yi(&AcpYiUpdate::Notice(AcpTextUpdate { text, extra }))
+}
+
+pub fn heartbeat_changed(text: String) -> acp::SessionUpdate {
+    let extra = Map::new();
+    yi(&AcpYiUpdate::HeartbeatChanged(AcpTextUpdate {
+        text,
+        extra,
+    }))
+}
+
+pub fn name_update(name: String) -> acp::SessionUpdate {
+    yi(&AcpYiUpdate::Name(AcpNameUpdate {
+        name,
+        extra: Map::new(),
+    }))
+}
+
+pub fn committed_update(committed: AcpCommitted) -> Option<acp::SessionUpdate> {
+    let committed = Box::new(AcpCommittedUpdate {
+        committed,
+        extra: Map::new(),
+    });
+    let update = AcpYiUpdate::Committed(committed);
+    let (kind, fields) = update.parts();
+    fields.ok().map(|fields| extension(kind, fields))
+}
+
+pub fn config_update(
+    config_options: Vec<Value>,
+    context_window: u64,
+    rewriter: Option<RewriteLength>,
+) -> acp::SessionUpdate {
+    let extra = Map::new();
+    yi(&AcpYiUpdate::Config(AcpConfigUpdate {
+        config_options,
+        context_window,
+        rewriter,
+        extra,
+    }))
+}
+
+pub fn goal_update(goal: Value) -> acp::SessionUpdate {
+    yi(&AcpYiUpdate::Goal(Box::new(AcpGoalUpdate {
+        goal,
+        extra: Map::new(),
+    })))
+}
+
+pub fn todo_update(list: Option<&yi_types::todo::TodoList>) -> acp::SessionUpdate {
+    let list = list.cloned();
+    yi(&AcpYiUpdate::Todo(AcpTodoUpdate {
+        list,
+        extra: Map::new(),
+    }))
+}
+
+pub fn claims_update(claims: Vec<yi_types::todo::Claim>) -> acp::SessionUpdate {
+    yi(&AcpYiUpdate::Claims(AcpClaimsUpdate {
+        claims,
+        extra: Map::new(),
+    }))
+}
+
+pub fn plan_progress_update(plan: Option<AcpPlanProgress>) -> acp::SessionUpdate {
+    yi(&AcpYiUpdate::PlanProgress(AcpPlanProgressUpdate {
+        plan,
+        extra: Map::new(),
+    }))
+}
+
+pub fn workdir_update(cwd: String, lane: Option<String>) -> acp::SessionUpdate {
+    yi(&AcpYiUpdate::Workdir(AcpWorkdirUpdate {
+        cwd,
+        lane,
+        extra: Map::new(),
+    }))
+}
+
+pub fn prompt_dropped_update(message_id: String, reason: String) -> acp::SessionUpdate {
+    let extra = Map::new();
+    yi(&AcpYiUpdate::PromptDropped(AcpPromptDropped {
+        message_id,
+        reason,
+        extra,
+    }))
+}
+
+pub fn worker_replaced_update(binary: String, generation: u64) -> acp::SessionUpdate {
+    let extra = Map::new();
+    yi(&AcpYiUpdate::WorkerReplaced(AcpWorkerReplaced {
+        binary,
+        generation,
+        extra,
+    }))
+}
+
+pub fn compaction_update(summary: String) -> acp::SessionUpdate {
+    yi(&AcpYiUpdate::Compaction(AcpCompactionUpdate {
+        summary,
+        extra: Map::new(),
+    }))
+}
+
+pub fn permission_closed_frame(session_id: String, request_id: String) -> Value {
+    let closed = AcpPermissionClosed {
+        session_id,
+        request_id,
+        extra: Map::new(),
+    };
+    let params = serde_json::to_value(closed).unwrap_or(Value::Null);
+    object([
+        ("jsonrpc", "2.0".into()),
+        ("method", PERMISSION_CLOSED_METHOD.into()),
+        ("params", params),
+    ])
+}
+
+pub struct ReplayFrame<'a> {
+    pub entries: &'a [Entry],
+    pub from: u64,
+    pub replayed_to: u64,
+    pub last: bool,
+    pub leaf: Option<&'a str>,
+    pub name: Option<&'a str>,
+    pub goal: Option<&'a yi_types::goal::Goal>,
+    pub todos: Option<&'a yi_types::todo::TodoList>,
+    pub context_window: u64,
+    pub child: Option<&'a ChildId>,
+    pub stats: Option<&'a yi_types::wire::SessionStats>,
+}
+
+/// Invariant: totals that do not encode are left out, as the old builder left them out.
+pub fn replay_update(frame: &ReplayFrame<'_>) -> acp::SessionUpdate {
+    let encodes = |stats: &&_| serde_json::to_writer(std::io::sink(), stats).is_ok();
+    yi(&AcpYiUpdate::Replay(Box::new(AcpReplay {
+        child_id: frame.child.cloned(),
+        context_window: frame.context_window,
+        entries: Cow::Borrowed(frame.entries),
+        from: frame.from,
+        goal: frame.goal.cloned(),
+        leaf_id: frame.leaf.filter(|_| frame.last).map(str::to_owned),
+        name: frame.name.map(str::to_owned),
+        replayed_to: frame.replayed_to,
+        stats: frame.stats.filter(|_| frame.last).filter(encodes).cloned(),
+        todos: frame.todos.cloned(),
+        extra: Map::new(),
+    })))
+}
+
 /// The runtime event verbatim: what a yi client reduces with solo's own reducer.
 pub fn event_update(event: &AgentEvent, seq: u64, child: Option<&ChildId>) -> acp::SessionUpdate {
-    let mut fields = vec![
-        ("event", serde_json::to_value(event).unwrap_or(Value::Null)),
-        ("seq", Value::from(seq)),
-    ];
-    if let Some(child) = child {
-        fields.push(("childId", Value::String(child.0.clone())));
-    }
-    extension("_yi/event", fields)
+    yi(&AcpYiUpdate::Event(Box::new(AcpEventUpdate {
+        child_id: child.cloned(),
+        event: Cow::Borrowed(event),
+        seq,
+        extra: Map::new(),
+    })))
 }
 
 pub fn gap_update(seq: u64, dropped: u64, child: Option<&ChildId>) -> acp::SessionUpdate {
-    let mut fields = vec![("seq", Value::from(seq)), ("dropped", Value::from(dropped))];
-    if let Some(child) = child {
-        fields.push(("childId", Value::String(child.0.clone())));
-    }
-    extension("_yi/event_gap", fields)
+    yi(&AcpYiUpdate::EventGap(AcpEventGap {
+        child_id: child.cloned(),
+        dropped,
+        seq,
+        extra: Map::new(),
+    }))
 }
 
 /// Built by moving values into maps: `json!` of a struct re-serializes every nested
@@ -74,74 +239,13 @@ fn object<const N: usize>(pairs: [(&str, Value); N]) -> Value {
     )
 }
 
-pub struct ReplayFrame<'a> {
-    pub entries: &'a [Entry],
-    pub from: u64,
-    pub replayed_to: u64,
-    pub leaf: Option<&'a str>,
-    pub name: Option<&'a str>,
-    pub goal: Option<&'a Goal>,
-    pub todos: Option<&'a yi_types::todo::TodoList>,
-    pub context_window: u64,
-    pub child: Option<&'a ChildId>,
-    /// The ledger's totals, set by the client rather than added to; sent on a root's last frame.
-    pub stats: Option<&'a yi_types::wire::SessionStats>,
-}
-
-pub fn replay_update(frame: &ReplayFrame<'_>) -> acp::SessionUpdate {
-    let mut fields = vec![
-        (
-            "entries",
-            serde_json::to_value(frame.entries).unwrap_or(Value::Null),
-        ),
-        ("from", Value::from(frame.from)),
-        ("replayedTo", Value::from(frame.replayed_to)),
-        (
-            "leafId",
-            frame
-                .leaf
-                .map_or(Value::Null, |leaf| Value::String(leaf.to_owned())),
-        ),
-        (
-            "name",
-            frame
-                .name
-                .map_or(Value::Null, |name| Value::String(name.to_owned())),
-        ),
-        (
-            "todos",
-            frame
-                .todos
-                .and_then(|todos| serde_json::to_value(todos).ok())
-                .unwrap_or(Value::Null),
-        ),
-        (
-            "goal",
-            frame
-                .goal
-                .and_then(|goal| serde_json::to_value(goal).ok())
-                .unwrap_or(Value::Null),
-        ),
-        ("contextWindow", Value::from(frame.context_window)),
-    ];
-    if let Some(child) = frame.child {
-        fields.push(("childId", Value::String(child.0.clone())));
-    }
-    if let Some(stats) = frame
-        .stats
-        .and_then(|stats| serde_json::to_value(stats).ok())
-    {
-        fields.push(("stats", stats));
-    }
-    extension("_yi/replay", fields)
-}
-
 #[derive(Debug)]
 pub struct PendingPrompt {
     pub text: String,
     pub message_id: String,
     /// None once answered at queueing; the entry stays so the inserted message keeps its id.
     pub request: Option<Value>,
+    pub schema: Option<Arc<yi_runtime::schema::Schema>>,
 }
 
 pub type PendingPrompts = Arc<Mutex<Vec<PendingPrompt>>>;
@@ -160,7 +264,7 @@ pub struct IdMap {
     next_message: u64,
     current_message: Option<String>,
     last_stop: Option<acp::StopReason>,
-    context_window: u64,
+    pub(crate) context_window: u64,
     prompts: PendingPrompts,
     inserted: Vec<PendingPrompt>,
 }
@@ -313,16 +417,31 @@ fn custom_update(
 }
 
 /// Wraps a Custom message as a `_yi/<custom_type>` extension update (§17.2).
-fn extension_of(
+pub fn extension_of(
     custom_type: &str,
     content: &UserContent,
     details: Option<&Value>,
 ) -> acp::SessionUpdate {
-    let mut fields = vec![("text", Value::String(plain(content, "")))];
-    if let Some(details) = details {
-        fields.push(("details", details.clone()));
-    }
+    let custom = AcpCustomUpdate {
+        text: plain(content, ""),
+        details: details.cloned(),
+        extra: Map::new(),
+    };
+    let fields = match serde_json::to_value(custom) {
+        Ok(Value::Object(fields)) => fields,
+        _ => Map::new(),
+    };
     extension(&format!("_yi/{custom_type}"), fields)
+}
+
+/// An idle update carrying a run's record under `_meta.yi.turn`; any other update is left be.
+pub fn with_turn(update: &mut acp::SessionUpdate, turn: &yi_types::acp_update::AcpTurn) {
+    if let acp::SessionUpdate::StateUpdate(acp::StateUpdate::Idle(idle)) = update {
+        // Invariant: a record holds no map with a non-string key, so it always encodes.
+        let record = serde_json::to_value(turn).unwrap_or(Value::Null);
+        let yi = Map::from_iter([("turn".to_owned(), record)]);
+        idle.meta = Some(Map::from_iter([("yi".to_owned(), Value::Object(yi))]));
+    }
 }
 
 fn state(update: acp::StateUpdate) -> acp::SessionUpdate {
@@ -488,10 +607,13 @@ pub fn to_updates(event: &AgentEvent, ids: &mut IdMap) -> Vec<acp::SessionUpdate
             ))]
         }
         AgentEvent::ChildUpdate { update } => {
-            object_extension("_yi/subagent_update", serde_json::to_value(update))
+            vec![yi(&AcpYiUpdate::SubagentUpdate(Box::new(AcpChildUpdate {
+                update: update.clone(),
+                extra: Map::new(),
+            })))]
         }
         AgentEvent::LandingState { landing } => {
-            object_extension("_yi/landing", serde_json::to_value(landing))
+            vec![yi(&AcpYiUpdate::Landing(landing.clone()))]
         }
         AgentEvent::ToolExecutionUpdate {
             tool_call_id,
@@ -504,22 +626,12 @@ pub fn to_updates(event: &AgentEvent, ids: &mut IdMap) -> Vec<acp::SessionUpdate
 
 fn tool_progress(tool_call_id: &str, partial: &yi_types::event::ToolResult) -> acp::SessionUpdate {
     let stream = partial.details.get("stream").cloned();
-    extension(
-        "_yi/tool_progress",
-        [
-            ("toolCallId", Value::from(tool_call_id)),
-            ("text", Value::from(text_of(&partial.content))),
-            ("stream", stream.unwrap_or(Value::Null)),
-        ],
-    )
-}
-
-fn object_extension(name: &str, value: serde_json::Result<Value>) -> Vec<acp::SessionUpdate> {
-    let fields = match value {
-        Ok(Value::Object(fields)) => fields,
-        _ => serde_json::Map::new(),
-    };
-    vec![extension(name, fields)]
+    yi(&AcpYiUpdate::ToolProgress(AcpToolProgress {
+        tool_call_id: tool_call_id.to_owned(),
+        text: text_of(&partial.content),
+        stream: stream.unwrap_or(Value::Null),
+        extra: Map::new(),
+    }))
 }
 
 /// Replay (design §17.2): a stored branch walked into full-message updates.
@@ -554,10 +666,7 @@ pub fn replay_updates(entries: &[Entry], ids: &mut IdMap) -> Vec<acp::SessionUpd
                 _ => {}
             },
             Entry::Compaction { summary, .. } => {
-                updates.push(extension(
-                    "_yi/compaction",
-                    [("summary", Value::String(summary.clone()))],
-                ));
+                updates.push(compaction_update(summary.clone()));
             }
             _ => {}
         }

@@ -1,17 +1,18 @@
 use std::error::Error;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin};
+use std::process::ChildStdin;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use crate::reaped::Reaped;
 use crate::rpc::{run_rpc, spawn_rpc};
 use crate::scratch::Scratch;
 
 use crate::prompt_slots_support::prompt_slots;
-use crate::session_files::session_files;
+use crate::session_files::first_session_text;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -64,11 +65,7 @@ fn responds_per_command_streams_events_and_persists_v4() -> TestResult {
         .count();
     assert!(message_ends >= 2, "user + assistant message_end expected");
 
-    let session_file = session_files(&dir.join("sessions"))?
-        .into_iter()
-        .next()
-        .ok_or("no session file")?;
-    let content = std::fs::read_to_string(session_file)?;
+    let content = first_session_text(&dir.join("sessions"))?;
     let lines: Vec<Value> = content
         .lines()
         .map(serde_json::from_str)
@@ -407,7 +404,7 @@ fn cassette(dir: &Path, replies: &[(usize, usize, u64, bool)]) -> Result<PathBuf
 
 /// An rpc child whose stdin stays open, so a command can arrive while another is still in flight.
 struct Live {
-    child: Child,
+    _child: Reaped,
     stdin: ChildStdin,
     frames: Receiver<Value>,
 }
@@ -416,7 +413,7 @@ impl Live {
     fn start(dir: &Path, cassette: &Path) -> Result<Self, Box<dyn Error>> {
         let (child, stdin, frames) = spawn_rpc(dir, Some(cassette))?;
         Ok(Self {
-            child,
+            _child: Reaped(child),
             stdin,
             frames,
         })
@@ -447,13 +444,6 @@ impl Live {
             }
         }
         Ok(None)
-    }
-}
-
-impl Drop for Live {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
     }
 }
 

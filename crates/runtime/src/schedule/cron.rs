@@ -22,13 +22,18 @@ fn normalize_cron_alias(text: &str) -> &str {
     }
 }
 
-pub(super) fn split_amount_unit(text: &str) -> Option<(u64, &str)> {
-    let digits_end = text.find(|ch: char| !ch.is_ascii_digit())?;
-    if digits_end == 0 {
+pub(super) fn split_amount_unit(text: &str) -> Option<(f64, &str)> {
+    let amount_end = text.find(|ch: char| !ch.is_ascii_digit() && ch != '.')?;
+    if amount_end == 0 {
         return None;
     }
-    let (amount, unit) = text.split_at_checked(digits_end)?;
+    let (amount, unit) = text.split_at_checked(amount_end)?;
     Some((amount.parse().ok()?, unit.trim()))
+}
+
+pub(super) fn scaled_ms(amount: f64, unit_secs: u32) -> Option<u64> {
+    let duration = std::time::Duration::try_from_secs_f64(amount * f64::from(unit_secs)).ok()?;
+    u64::try_from(duration.as_millis()).ok()
 }
 
 pub(super) const MINUTE_UNITS: [&str; 5] = ["m", "min", "mins", "minute", "minutes"];
@@ -40,22 +45,34 @@ pub(super) fn is_unit(unit: &str, table: &[&str]) -> bool {
     table.iter().any(|entry| unit.eq_ignore_ascii_case(entry))
 }
 
+pub(super) fn interval_unit_secs(unit: &str) -> Option<u32> {
+    if is_unit(unit, &SECOND_UNITS) {
+        Some(1)
+    } else if is_unit(unit, &MINUTE_UNITS) {
+        Some(60)
+    } else if is_unit(unit, &HOUR_UNITS) {
+        Some(3_600)
+    } else {
+        None
+    }
+}
+
 fn parse_in_clause(text: &str) -> Option<u64> {
     let rest = text
         .strip_prefix("in ")
         .or_else(|| text.strip_prefix("In "))
         .or_else(|| text.strip_prefix("IN "))?;
     let (amount, unit) = split_amount_unit(rest.trim())?;
-    let multiplier = if is_unit(unit, &MINUTE_UNITS) {
-        ONE_MINUTE_MS
+    let unit_secs = if is_unit(unit, &MINUTE_UNITS) {
+        60
     } else if is_unit(unit, &HOUR_UNITS) {
-        60 * ONE_MINUTE_MS
+        3_600
     } else if is_unit(unit, &DAY_UNITS) {
-        24 * 60 * ONE_MINUTE_MS
+        86_400
     } else {
         return None;
     };
-    amount.checked_mul(multiplier)
+    scaled_ms(amount, unit_secs)
 }
 
 fn parse_every_clause(text: &str) -> Option<Result<u64, String>> {
@@ -64,16 +81,8 @@ fn parse_every_clause(text: &str) -> Option<Result<u64, String>> {
         .strip_prefix("every ")
         .or_else(|| lowered.strip_prefix("each "))?;
     let (amount, unit) = split_amount_unit(rest.trim())?;
-    let multiplier = if is_unit(unit, &SECOND_UNITS) {
-        ONE_SECOND_MS
-    } else if is_unit(unit, &MINUTE_UNITS) {
-        ONE_MINUTE_MS
-    } else if is_unit(unit, &HOUR_UNITS) {
-        60 * ONE_MINUTE_MS
-    } else {
-        return None;
-    };
-    let interval_ms = amount.checked_mul(multiplier)?;
+    let unit_secs = interval_unit_secs(unit)?;
+    let interval_ms = scaled_ms(amount, unit_secs)?;
     if interval_ms < 10 * ONE_SECOND_MS {
         return Some(Err(
             "Recurring interval must be at least 10 seconds".to_owned()

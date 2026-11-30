@@ -1587,6 +1587,34 @@ fn a_negative_input_part_does_not_push_the_cache_rate_past_the_whole() -> TestRe
     Ok(())
 }
 
+/// Dies with the status line dividing by the window of the model the session opened on after the
+/// picker moved to one with a wider window.
+#[test]
+fn the_status_window_follows_a_model_switch() -> TestResult {
+    let backend = VT100Backend::with_scrollback(254, 30, 200);
+    let mut terminal = yi_tui::terminal::Terminal::new(backend, 6)?;
+    let mut app = App::new(
+        options(),
+        Theme::new(ColorTier::TrueColor, true),
+        default_keymap(),
+        254,
+    );
+    let mut wide = faux_model(1_000_000);
+    wide.id = "wide".to_owned();
+    app.apply(yi_tui::port::Reply::Selected {
+        model: wide,
+        effort: yi_types::model::Effort::Off,
+    });
+    yi_tui::render::draw(&mut app, &mut terminal, None);
+    let row = (0..30)
+        .rev()
+        .map(|row| terminal.backend().row_text(row))
+        .find(|row| row.contains("% / "))
+        .unwrap_or_default();
+    assert!(row.contains("/ 1M"), "the window stayed at 128K: {row}");
+    Ok(())
+}
+
 /// Strip `TestBackend`'s per-row quoting and the trailing blanks a terminal
 /// screen and a text dump disagree about, so the two can be compared at all.
 fn screen_lines(text: &str) -> Vec<String> {

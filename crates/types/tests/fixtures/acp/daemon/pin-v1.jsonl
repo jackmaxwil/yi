@@ -1,0 +1,8 @@
+{"jsonrpc":"2.0","id":"r8","method":"_yi/pin","params":{"sessionId":"01a22be3-7783-70fa-9f66-085e8281de8d","pinned":true}}
+{"jsonrpc":"2.0","id":"r8","result":{"pinnedMs":1796032657456}}
+{"jsonrpc":"2.0","id":"r10","method":"_yi/pin","params":{"sessionId":"01a22be3-7783-70fa-9f66-085e8281de8d","pinned":false}}
+{"jsonrpc":"2.0","id":"r10","result":{"pinnedMs":null}}
+{"jsonrpc":"2.0","id":"r11","method":"_yi/pin","params":{"sessionId":"01a22be3-7783-70fa-9f66-085e8281de8d","pinned":"yes"}}
+{"jsonrpc":"2.0","id":"r11","error":{"code":-32602,"message":"_yi/pin takes a sessionId and a bool pinned"}}
+{"jsonrpc":"2.0","id":"r12","method":"_yi/pin","params":{"sessionId":"no-such-session","pinned":false}}
+{"jsonrpc":"2.0","id":"r12","error":{"code":-32602,"message":"unknown sessionId"}}

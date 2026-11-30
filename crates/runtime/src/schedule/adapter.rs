@@ -69,15 +69,8 @@ pub fn scheme(uri: &str) -> Option<&str> {
 pub fn every(uri: &str) -> Option<u64> {
     let (_, text) = uri.rsplit_once("?every=")?;
     let (amount, unit) = super::split_amount_unit(text)?;
-    let unit_ms = match unit {
-        "s" => super::ONE_SECOND_MS,
-        "m" => super::ONE_MINUTE_MS,
-        "h" => super::ONE_MINUTE_MS.saturating_mul(60),
-        _ => return None,
-    };
-    amount
-        .checked_mul(unit_ms)
-        .filter(|ms| *ms >= super::ONE_SECOND_MS)
+    let unit_secs = super::cron::interval_unit_secs(unit)?;
+    super::scaled_ms(amount, unit_secs).filter(|ms| *ms >= super::ONE_SECOND_MS)
 }
 
 fn command_of(uri: &str, scheme: &str) -> String {
@@ -518,20 +511,37 @@ fn landed(channel: &Channel, appended: &Appended) {
 mod tests {
     use std::error::Error;
 
-    use super::exec;
+    use super::{every, exec};
+
+    #[test]
+    fn a_channel_cadence_takes_the_decimal_amounts_a_watcher_takes() {
+        assert_eq!(every("exec://./ci.sh?every=1.5m"), Some(90_000));
+        assert_eq!(
+            every("exec://./ci.sh?every=1.5m"),
+            crate::schedule::watcher::parse_duration_ms("1.5m").ok()
+        );
+    }
+
+    #[test]
+    fn a_channel_cadence_takes_every_unit_spelling_a_watcher_takes() {
+        for text in ["2min", "2 minutes", "1hr", "30sec"] {
+            let uri = format!("exec://./ci.sh?every={text}");
+            assert_eq!(
+                every(&uri),
+                crate::schedule::watcher::parse_duration_ms(text).ok(),
+                "{text}"
+            );
+        }
+    }
 
     #[test]
     fn an_exec_check_runs_each_shell_hook_once() -> Result<(), Box<dyn Error>> {
         let scratch = crate::scratch::Scratch::new("exec-hook-once")?;
-        let home = scratch.join("home");
         let marker = scratch.join("calls");
-        std::fs::create_dir_all(home.join(".claude"))?;
-        let hook = format!("printf x >> {}", marker.display());
-        let settings = serde_json::json!({"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":hook}]}]}});
-        std::fs::write(home.join(".claude/settings.json"), settings.to_string())?;
-        let hooks =
-            crate::claude_hooks::Hooks::load_from(&scratch, Some(&home), &scratch.join("managed"));
-        let checker = crate::goal::Checker::from_hooks(Some(hooks));
+        let checker = crate::schedule::hooked_checker(
+            &scratch,
+            &format!("printf x >> {}", marker.display()),
+        )?;
         assert_eq!(exec("true", &scratch, &checker)["ok"], true);
         assert_eq!(std::fs::read_to_string(&marker)?, "x");
         Ok(())

@@ -126,8 +126,10 @@ pub fn bridge_asker(session_id: String, sink: LineSink, pending: PendingAsks) ->
             &stopped,
         );
         let Some(response) = response else {
-            sink(&json!({"jsonrpc": "2.0", "method": "_yi/permission_closed",
-                "params": {"sessionId": session_id, "requestId": id}}));
+            sink(&crate::update::permission_closed_frame(
+                session_id.clone(),
+                id,
+            ));
             return AskOutcome::Reject;
         };
         let result = response.get("result").cloned().unwrap_or(Value::Null);

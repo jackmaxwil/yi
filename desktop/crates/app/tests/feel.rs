@@ -1,5 +1,5 @@
 //! How a long, real-shaped conversation feels: each test prints `feel <name> <p50> <p95> <max>`
-//! in milliseconds of this thread's time a frame. Release profile only, via `just feel`.
+//! in milliseconds a frame, read from Yi's frame spans. Release profile only, via `just feel`.
 
 mod support;
 
@@ -8,9 +8,10 @@ use std::time::Instant;
 
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use support::long::{ANSWER, answers, feed, fresh, heavy_tool_lines, line, tool_lines};
-use support::scene::{WINDOW, timed};
+use support::scene::{WINDOW, frame, timed};
 use yd_core::command::table::{FLIP_CHAT, Route, Run};
 use yd_core::msg::Msg;
+use yd_core::spans::{CLICK_TO_OPEN, KEY_TO_SCREEN};
 use yd_core::wire::replay::play_line;
 use yd_ui::win::{Win, dispatch};
 use yi_desktop::root;
@@ -99,7 +100,7 @@ fn hover(name: &str, rt: &mut Runtime<Win>) {
     report(name, frames);
 }
 
-fn typing(name: &str, rt: &mut Runtime<Win>) -> Result<f64, Box<dyn Error>> {
+fn focus_composer(rt: &mut Runtime<Win>) -> Check {
     let all = rt.elements();
     let input = all
         .iter()
@@ -107,15 +108,43 @@ fn typing(name: &str, rt: &mut Runtime<Win>) -> Result<f64, Box<dyn Error>> {
         .ok_or("no composer is drawn")?;
     rt.update(move |_, tx| tx.focus(input.clone(), true));
     rt.frame(FRAME);
+    Ok(())
+}
+
+fn letter(letter: char) -> KeyEvent {
+    KeyEvent {
+        key: Key::Text(letter.to_string()),
+        mods: Mods::default(),
+    }
+}
+
+fn typing(name: &str, rt: &mut Runtime<Win>) -> Result<f64, Box<dyn Error>> {
+    focus_composer(rt)?;
     let mut frames = Vec::new();
-    for letter in "a budget is a number in one table and a feel is a frame".chars() {
-        rt.key(KeyEvent {
-            key: Key::Text(letter.to_string()),
-            mods: Mods::default(),
-        });
+    for typed in "a budget is a number in one table and a feel is a frame".chars() {
+        rt.key(letter(typed));
         frames.push(timed(rt, FRAME));
     }
     Ok(report(name, frames))
+}
+
+#[test]
+fn a_typed_key_and_a_command_are_timed_to_the_frame_that_shows_them() -> Check {
+    let (lines, _, _) = answers(1, 0);
+    let mut rt = window(&lines)?;
+    focus_composer(&mut rt)?;
+    support::spans::on();
+    rt.key(letter('k'));
+    rt.update(|win: &mut Win, _| dispatch(win, Msg::Command(Route::Model, Run::new(FLIP_CHAT))));
+    let _ = support::spans::take();
+    let traced = yd_core::spans::frame();
+    rt.frame(FRAME);
+    drop(traced);
+    let events = support::spans::take();
+    let spans = |name| support::spans::durations(&events, name).len();
+    assert_eq!(spans(KEY_TO_SCREEN), 1, "{events:?}");
+    assert_eq!(spans(CLICK_TO_OPEN), 1, "{events:?}");
+    Ok(())
 }
 
 fn flip(name: &str, rt: &mut Runtime<Win>) {
@@ -125,9 +154,8 @@ fn flip(name: &str, rt: &mut Runtime<Win>) {
             dispatch(win, Msg::Command(Route::Model, Run::new(FLIP_CHAT)))
         });
         for _ in 0..120 {
-            let start = Instant::now();
-            let more = rt.frame(FRAME);
-            frames.push(start.elapsed().as_secs_f64() * 1000.0);
+            let (ms, more) = frame(rt, FRAME);
+            frames.push(ms);
             if !more {
                 break;
             }

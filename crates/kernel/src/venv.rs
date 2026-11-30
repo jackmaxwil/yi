@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 
 use crate::bootstrap::{
     BOOTSTRAP_SCHEMA, BootstrapOptions, DEFAULT_RLM_EXTRA_UV_ARGS, IPYKERNEL_REQUIREMENT,
-    PYTHON_SKILLS, STATE_SNAPSHOT_REQUIREMENT, default_runtime_source_dir,
+    PYTHON_SKILLS, STATE_SNAPSHOT_REQUIREMENT, SYSTEM_PYTHON_RANGE, default_runtime_source_dir,
     default_skills_source_dir, env_path,
 };
 use crate::lock::{BOOTSTRAP_LOCK_NAME, try_bootstrap_lock};
@@ -58,8 +58,18 @@ pub(crate) fn venv_name(pins: &str, extras: &[&str], dependencies: &[String]) ->
 }
 
 fn default_name(runtime_dir: &Path, skills_dir: &Path) -> String {
+    default_name_for_python_range(runtime_dir, skills_dir, SYSTEM_PYTHON_RANGE.clone())
+}
+
+fn default_name_for_python_range(
+    runtime_dir: &Path,
+    skills_dir: &Path,
+    python_range: std::ops::Range<(u32, u32)>,
+) -> String {
     venv_name(
-        &format!("{BOOTSTRAP_SCHEMA}\0{IPYKERNEL_REQUIREMENT}\0{STATE_SNAPSHOT_REQUIREMENT}"),
+        &format!(
+            "{BOOTSTRAP_SCHEMA}\0{IPYKERNEL_REQUIREMENT}\0{STATE_SNAPSHOT_REQUIREMENT}\0{python_range:?}"
+        ),
         &DEFAULT_RLM_EXTRA_UV_ARGS,
         &dependency_lists(runtime_dir, skills_dir),
     )
@@ -243,6 +253,22 @@ mod tests {
             venv_name("check", &[], &lists("\"tyro\"")),
             venv_name("check", &[], &lists("")),
             "a pyproject dependency change must build a new dependency venv"
+        );
+    }
+
+    #[test]
+    fn a_changed_supported_python_range_gets_a_new_venv() {
+        let runtime = Path::new("/fixture/runtime");
+        let skills = Path::new("/fixture/skills");
+        let default = default_name(runtime, skills);
+        assert_eq!(
+            default,
+            default_name_for_python_range(runtime, skills, SYSTEM_PYTHON_RANGE.clone())
+        );
+        assert_ne!(
+            default,
+            default_name_for_python_range(runtime, skills, (3, 12)..(3, 16)),
+            "a changed supported Python range must get a dependency venv built for it"
         );
     }
 

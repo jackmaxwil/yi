@@ -1,7 +1,8 @@
 use std::path::{Path, PathBuf};
 
-use serde_json::{Value, json};
+use serde_json::Value;
 use yi_runtime::AgentSession;
+use yi_types::acp_method::{AcpWhyAnswer, AcpWhyParams};
 
 use crate::{INTERNAL_ERROR, INVALID_PARAMS};
 
@@ -13,15 +14,8 @@ pub(crate) fn root(session: &AgentSession, cwd: &Path) -> PathBuf {
 }
 
 pub(crate) fn why(session: &AgentSession, cwd: &Path, params: &Value) -> Value {
-    let lines: Vec<u32> = params
-        .get("lines")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|line| u32::try_from(line.as_u64()?).ok())
-        .collect();
-    let path = params.get("path").and_then(Value::as_str).unwrap_or("");
-    why_answers(&root(session, cwd), path, &lines)
+    let asked: AcpWhyParams = crate::method::parse(params);
+    why_answers(&root(session, cwd), &asked.path, &asked.lines)
 }
 
 /// A call answers at most [`WHY_LINES`]; the lines past it come back as `unasked`, so the
@@ -29,25 +23,31 @@ pub(crate) fn why(session: &AgentSession, cwd: &Path, params: &Value) -> Value {
 pub fn why_answers(root: &Path, path: &str, lines: &[u32]) -> Value {
     let plans = root.join(yi_runtime::plan::PLANS_DIR);
     let (asked, unasked) = lines.split_at(lines.len().min(WHY_LINES));
-    let answers: Vec<Value> = asked
+    let answers = asked
         .iter()
         .map(
             |&line| match yi_runtime::plan::why::answer(root, &plans, path, line) {
-                Ok(found) => json!({
-                    "line": line,
-                    "commit": found.commit.get(..12).unwrap_or(&found.commit),
-                    "subject": found.subject,
-                    "todo": found.todo,
-                    "goal": found.goal,
-                }),
+                Ok(found) => AcpWhyAnswer::Found {
+                    line,
+                    commit: found.commit.get(..12).unwrap_or(&found.commit).to_owned(),
+                    subject: found.subject,
+                    todo: found.todo,
+                    goal: found.goal,
+                },
                 Err(yi_runtime::plan::why::WhyError::Uncommitted { .. }) => {
-                    json!({"line": line, "uncommitted": true})
+                    AcpWhyAnswer::Uncommitted {
+                        line,
+                        uncommitted: true,
+                    }
                 }
-                Err(error) => json!({"line": line, "error": error.to_string()}),
+                Err(error) => AcpWhyAnswer::Failed {
+                    line,
+                    error: error.to_string(),
+                },
             },
         )
         .collect();
-    json!({"path": path, "answers": answers, "cap": WHY_LINES, "unasked": unasked})
+    crate::method::why(path.to_owned(), answers, unasked.to_vec())
 }
 
 pub const WHY_LINES: usize = 8;
