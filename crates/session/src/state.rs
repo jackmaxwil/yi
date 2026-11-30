@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use yi_types::entry::Entry;
+use yi_types::message::Usage;
 use yi_types::record::LaneRecord;
 use yi_types::wire::{Fact, Mutation};
 
@@ -19,6 +20,9 @@ pub(crate) fn validate_limit(limit: Option<usize>) -> Result<(), SessionError> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LogMark(usize);
+
 pub struct SessionState {
     sequence: u64,
     used_ids: HashSet<String>,
@@ -28,7 +32,8 @@ pub struct SessionState {
     open_ops_by_lane: HashMap<String, Vec<usize>>,
     lanes: Vec<(String, Option<String>)>,
     log: Vec<Mutation>,
-    stats: SessionStats,
+    message_count: u64,
+    usage: Usage,
     name: Option<String>,
     labels: HashMap<String, String>,
     goal: Option<yi_types::goal::Goal>,
@@ -49,7 +54,8 @@ impl SessionState {
             used_ids: HashSet::new(),
             lanes: vec![("main".to_owned(), None)],
             log: Vec::new(),
-            stats: SessionStats::zero(),
+            message_count: 0,
+            usage: Usage::zero(),
             name: None,
             goal: None,
             labels: HashMap::new(),
@@ -118,27 +124,6 @@ impl SessionState {
             .map(LaneRecord::id)
     }
 
-    /// Main-lane tokens live on assistant entries; child lanes arrive as
-    /// Usage records. Counting only records reported ~zero for the main lane.
-    fn absorb_entry_usage(&mut self, entry: &Entry) {
-        if let Entry::Message { message, .. } = entry
-            && let yi_types::message::AgentMessage::Assistant { usage, .. } = message
-        {
-            self.absorb_usage(usage);
-        }
-    }
-
-    fn absorb_usage(&mut self, usage: &yi_types::message::Usage) {
-        self.stats.cached_tokens = self.stats.cached_tokens.saturating_add(usage.cache_read);
-        self.stats.uncached_tokens = self
-            .stats
-            .uncached_tokens
-            .saturating_add(usage.input.saturating_add(usage.cache_write));
-        self.stats.total_tokens = self.stats.total_tokens.saturating_add(usage.total_tokens);
-        self.stats.cost_total += usage.cost.total.as_f64().unwrap_or(0.0);
-        self.stats.unknown_usage |= usage.unknown;
-    }
-
     pub fn apply_mutation(&mut self, mutation: Mutation) -> Result<(), SessionError> {
         let invalid = |message: String| {
             SessionError::InvalidEntry(format!("Invalid session mutation: {message}"))
@@ -177,9 +162,8 @@ impl SessionState {
                     slot.1 = Some(entry.id().to_owned());
                 }
                 if matches!(entry, Entry::Message { .. }) {
-                    self.stats.message_count = self.stats.message_count.saturating_add(1);
+                    self.message_count = self.message_count.saturating_add(1);
                 }
-                self.absorb_entry_usage(entry);
             }
             Mutation::Record { record } => {
                 if self.lane_leaf(record.lane()).is_none() {
@@ -210,9 +194,6 @@ impl SessionState {
                         }
                     }
                     _ => {}
-                }
-                if let Some(usage) = record.billed_usage() {
-                    self.absorb_usage(usage);
                 }
             }
             Mutation::Lane { lane, leaf_id, .. } => {
@@ -255,6 +236,9 @@ impl SessionState {
                 }
             },
             Mutation::Other(_) => self.sequence = seq,
+        }
+        if let Some(usage) = billed(&mutation) {
+            self.usage.absorb(usage);
         }
         self.log.push(mutation);
         Ok(())
@@ -417,8 +401,33 @@ impl SessionState {
         self.labels.get(id).map(String::as_str)
     }
 
+    /// Invariant: read off the one [`Usage`] sum [`Self::usage_since`] also takes, so the two
+    /// cannot disagree on a row.
     pub fn stats(&self) -> SessionStats {
-        self.stats.clone()
+        let usage = &self.usage;
+        SessionStats {
+            message_count: self.message_count,
+            cached_tokens: usage.cache_read,
+            uncached_tokens: usage.input.saturating_add(usage.cache_write),
+            total_tokens: usage.total_tokens,
+            cost_total: usage.cost.total.as_f64().unwrap_or(0.0),
+            unknown_usage: usage.unknown,
+        }
+    }
+
+    pub fn mark(&self) -> LogMark {
+        LogMark(self.log.len())
+    }
+
+    /// What the mutations after `mark` billed, by the rule [`Self::stats`] sums.
+    pub fn usage_since(&self, mark: LogMark) -> Usage {
+        let mut sum = Usage::zero();
+        let after = self.log.get(mark.0..).unwrap_or_default();
+        after
+            .iter()
+            .filter_map(billed)
+            .for_each(|usage| sum.absorb(usage));
+        sum
     }
 
     pub fn fork_mutations(&self, scope: &ForkScope) -> Result<Vec<Mutation>, SessionError> {
@@ -556,6 +565,26 @@ fn entry_at(log: &[Mutation], index: usize) -> Option<&Entry> {
     match log.get(index)? {
         Mutation::Entry { entry, .. } => Some(entry),
         Mutation::Record { .. }
+        | Mutation::Lane { .. }
+        | Mutation::Fact { .. }
+        | Mutation::Other(_) => None,
+    }
+}
+
+/// Main-lane tokens live on assistant entries; child lanes arrive as
+/// Usage records. Counting only records reported ~zero for the main lane.
+fn billed(mutation: &Mutation) -> Option<&Usage> {
+    match mutation {
+        Mutation::Entry {
+            entry:
+                Entry::Message {
+                    message: yi_types::message::AgentMessage::Assistant { usage, .. },
+                    ..
+                },
+            ..
+        } => Some(usage),
+        Mutation::Record { record } => record.billed_usage(),
+        Mutation::Entry { .. }
         | Mutation::Lane { .. }
         | Mutation::Fact { .. }
         | Mutation::Other(_) => None,

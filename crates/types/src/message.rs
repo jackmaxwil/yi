@@ -266,6 +266,40 @@ impl Usage {
     pub fn context(&self) -> u64 {
         clamped_sum([self.input, self.cache_read, self.cache_write])
     }
+
+    /// Adds `other` in; integer costs stay integers, so a sum of zeros still writes `0`.
+    pub fn absorb(&mut self, other: &Usage) {
+        let add = |mine: &mut i64, theirs: i64| *mine = mine.saturating_add(theirs);
+        add(&mut self.input, other.input);
+        add(&mut self.output, other.output);
+        add(&mut self.cache_read, other.cache_read);
+        add(&mut self.cache_write, other.cache_write);
+        add(&mut self.total_tokens, other.total_tokens);
+        for (mine, theirs) in [
+            (&mut self.cache_write1h, other.cache_write1h),
+            (&mut self.reasoning, other.reasoning),
+        ] {
+            if let Some(theirs) = theirs {
+                add(mine.get_or_insert(0), theirs);
+            }
+        }
+        let cost = &mut self.cost;
+        for (mine, theirs) in [
+            (&mut cost.input, &other.cost.input),
+            (&mut cost.output, &other.cost.output),
+            (&mut cost.cache_read, &other.cost.cache_read),
+            (&mut cost.cache_write, &other.cost.cache_write),
+            (&mut cost.total, &other.cost.total),
+        ] {
+            let whole = mine.as_i64().zip(theirs.as_i64());
+            let sum = whole.and_then(|(a, b)| a.checked_add(b)).map(Number::from);
+            let float = || Number::from_f64(mine.as_f64()? + theirs.as_f64()?);
+            if let Some(sum) = sum.or_else(float) {
+                *mine = sum;
+            }
+        }
+        self.unknown |= other.unknown;
+    }
 }
 
 fn clamped_sum(parts: [i64; 3]) -> u64 {
