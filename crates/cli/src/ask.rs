@@ -139,7 +139,7 @@ pub(super) fn run(args: &Args) -> i32 {
         if let Some((said, line)) = leftovers_now(&session, &host) {
             eprintln!("warning: {said}");
             if json {
-                print_line(AskLine::Leftovers(line));
+                crate::print_json(serde_json::to_string(&AskLine::Leftovers(line)));
             }
         }
         (outcome.code, Some(outcome.line))
@@ -150,7 +150,7 @@ pub(super) fn run(args: &Args) -> i32 {
         yi_runtime::spend::drain_settled(deadline);
     };
     if let Some(line) = after_shutdown(last, ledger, shutdown).filter(|_| json) {
-        print_line(AskLine::Final(line));
+        crate::print_json(serde_json::to_string(&AskLine::Final(line)));
     }
     code
 }
@@ -196,16 +196,11 @@ fn leftovers_now(
 /// Invariant: a `--json` run that ends before the loop still closes with a `final` line.
 fn early_final(json: bool, code: i32, class: &ErrorClass, message: &str) -> i32 {
     if json {
-        print_line(AskLine::Final(error_final(class, message)));
+        crate::print_json(serde_json::to_string(&AskLine::Final(error_final(
+            class, message,
+        ))));
     }
     code
-}
-
-pub(super) fn print_line(line: AskLine) {
-    match serde_json::to_string(&line) {
-        Ok(text) => println!("{text}"),
-        Err(error) => eprintln!("error: a --json line did not encode: {error}"),
-    }
 }
 
 pub(super) fn refuse(json: bool, code: i32, class: &ErrorClass, message: &str) -> i32 {
@@ -235,7 +230,7 @@ fn emit_structured(schema: &yi_runtime::schema::Schema, said: &[String], json: b
         match checked {
             Ok(value) => {
                 if !json {
-                    crate::print_json(&value);
+                    crate::print_json(serde_json::to_string(&value));
                 }
                 return 0;
             }
@@ -613,12 +608,12 @@ async fn follow(
         eprintln!("error: the run ended on a denied {tool} call {args}: {reason}");
         if json {
             let extra = serde_json::Map::new();
-            print_line(AskLine::Denied(DeniedLine {
+            crate::print_json(serde_json::to_string(&AskLine::Denied(DeniedLine {
                 tool,
                 args,
                 reason,
                 extra,
-            }));
+            })));
         }
         exit = EXIT_DENIED;
     }
@@ -636,12 +631,12 @@ async fn follow(
         let stop = last_stop.map(|(stop, _)| stop);
         eprintln!("warning: the run ended without a final answer");
         if json {
-            print_line(AskLine::NoAnswer(NoAnswerLine {
+            crate::print_json(serde_json::to_string(&AskLine::NoAnswer(NoAnswerLine {
                 last_stop: stop,
                 reason: how.clone(),
                 said_anything,
                 extra: serde_json::Map::new(),
-            }));
+            })));
         }
     } else if ended && !said_anything && exit == 0 {
         eprintln!("error: the run ended with no assistant text at all");
