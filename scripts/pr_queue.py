@@ -12,7 +12,7 @@ from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "scripts/guardrails")]
-import bot_meter, forge_pr, forge_tracking, pr_review
+import bot_meter, forge, forge_pr, pr_review
 from check_pr_metadata import CITE
 from _common import scratch_repo
 
@@ -136,7 +136,8 @@ def facts(pr, notes, statuses, holds, who, parent=None):
     """What `state_of` reads, from the listing's PR, its comments, its head's status rows and the round authors."""
     head = pr["head"]["sha"]
     seen = [a for a in pr_review.attempts_of(notes, who, pr["number"]) if holds(a["sha"], head)]
-    need, jobs = (*LANES, "title"), forge_pr.as_jobs(statuses)
+    jobs = forge_pr.as_jobs(statuses)
+    need = forge_pr.with_box((*LANES, "title"), {job for job, _, _ in jobs})
     times = [pr_review.when(pr["updated_at"]), *(pr_review.when(s.get("updated_at") or pr["updated_at"])
                                                  for s, (job, _, _) in zip(statuses, jobs) if job in need)]
     verdict = forge_pr.decide({"state": "open"}, forge_pr.job_states(jobs), need, False)
@@ -145,7 +146,8 @@ def facts(pr, notes, statuses, holds, who, parent=None):
     rounds = [a for a in seen if a.get("kind") == "round"]
     return {"labels": {label["name"] for label in pr.get("labels") or []}, "draft": pr["title"].startswith(forge_pr.DRAFT),
             "base": pr["base"]["ref"], "parent": parent, "gate": gate, "mergeable": pr.get("mergeable"), "since": max(times),
-            "fix": fixes[-1].get("verdict") if fixes else None,
+            # Incident: #2396's failed head read as waiting on the fixer behind the cap row written after its failures.
+            "fix": next((r.get("verdict") for r in reversed(fixes) if r.get("verdict") != "capped"), None),
             "lost": bool(seen) and pr_review.lost_attempt(seen[-1]), "retries_spent": pr_review.tries_of(seen) > pr_review.RETRIES,
             "capped": any((c.get("user") or {}).get("login") in who and (c.get("body") or "").startswith(pr_review.CAPPED) for c in notes),
             "verdict": rounds[-1]["verdict"] if rounds and not pr_review.lost_attempt(seen[-1]) else None}
@@ -174,12 +176,18 @@ def assess(pr, who, notes, parent=None):
     return (*state_of(found), rows, found, holds)
 
 
+def switch(name, words, who, stays):
+    """A switch from the job's environment alone, one of `words`: unset is the first, and any other word is said and read as it."""
+    told = os.environ.get(name, "")
+    if told not in ("", *words):
+        among = "neither off nor on" if len(words) == 2 else "none of " + ", ".join(words)
+        print(f"{who}: {name} reads {told!r}, {among}, so {stays} {words[0]}")
+    return told if told in words else words[0]
+
+
 def rows_mode():
     """QUEUE_ROWS as off, shadow or on, from the job's environment alone; any other word is said and read as off."""
-    told = os.environ.get("QUEUE_ROWS", "")
-    if told not in ("", "off", "shadow", "on"):
-        print(f"queue: QUEUE_ROWS reads {told!r}, none of off, shadow, on, so the rows stay off")
-    return told if told in ("shadow", "on") else "off"
+    return switch("QUEUE_ROWS", ("off", "shadow", "on"), "queue", "the rows stay")
 
 
 def parent_of(base, every):
@@ -202,21 +210,23 @@ def marker(sha):
 
 
 BOT_PATHS = (".forgejo/workflows/", "scripts/hooks/", "scripts/pr_review.py", "scripts/pr_autofix.py", "scripts/pr_queue.py",
-             "scripts/forge_pr.py", "scripts/forge_tracking.py", "scripts/forgejo_pr_comment.py", "scripts/runner_retry.py", "scripts/bot_meter.py",
+             "scripts/forge.py", "scripts/forge_pr.py", "scripts/forge_tracking.py", "scripts/forgejo_pr_comment.py", "scripts/runner_retry.py", "scripts/bot_meter.py",
              "scripts/lane_needs.sh")
+# What the fixer's worker runs or is built from: a change to any of these is proven in that worker before it lands (box.yml).
+BOX_PATHS = (*BOT_PATHS, "justfile", "desktop/justfile", "rust-toolchain.toml", "desktop/rust-toolchain.toml")
 
 
-def timeline(number, timeout=None):
+def timeline(number, timeout=FORGE_SECS):
     transport = lambda method, url, _: listing(forge_pr.fgj_api(method, url, timeout=timeout) or [], f"#{number}'s timeline")
-    return list(forge_tracking.paged(transport, f"repos/{forge_pr.repo()}/issues/{number}/timeline?x=1"))
+    return list(forge.paged(transport, f"repos/{forge_pr.repo()}/issues/{number}/timeline?x=1"))
 
 
-def bots(number):
+def bots(number, among=BOT_PATHS):
     """Invariant: the workflows run main's scripts, so landing a PR that edits a bot deploys it; only the owner's label does."""
     transport = lambda method, url, _: listing(forge_pr.fgj_api(method, url, timeout=FORGE_SECS) or [], f"#{number}'s changed files")
-    paths = (f.get(key) or "" for f in forge_tracking.paged(transport, f"repos/{forge_pr.repo()}/pulls/{number}/files?x=1")
+    paths = (f.get(key) or "" for f in forge.paged(transport, f"repos/{forge_pr.repo()}/pulls/{number}/files?x=1")
              for key in ("filename", "previous_filename"))
-    return any(path.startswith(BOT_PATHS) for path in paths)
+    return any(path.startswith(among) for path in paths)
 
 
 def stops(events, notes, rows):
@@ -377,16 +387,16 @@ def job_records(watched, now, want, keep=None):
     found, pages, keep = [], [], keep or (lambda r: r.get("workflow_id") == watched)
 
     def transport(method, path, payload):
-        answer = forge_pr.fgj_api(method, path, payload, timeout=FORGE_SECS)
-        rows = answer.get("workflow_runs") if isinstance(answer, dict) else None
-        if rows is None:
-            raise SystemExit(f"the forge did not list the job records: {answer}")
+        try:
+            rows = forge.listed(forge_pr.fgj_api(method, path, payload, timeout=FORGE_SECS), "the forge did not list the job records", "workflow_runs")
+        except forge.Unanswered as err:
+            raise SystemExit(str(err)) from None
         pages.append(path)
         found.extend(filter(keep, rows))
         old = any(now - pr_review.when(r["created_at"]) > LOOKBACK_HOURS * 3600 for r in rows)
         return [] if want(found) or old or len(pages) >= PAGES else rows
 
-    list(forge_tracking.paged(transport, f"repos/{forge_pr.repo()}/actions/tasks?x=1"))
+    list(forge.paged(transport, f"repos/{forge_pr.repo()}/actions/tasks?x=1"))
     return sorted(found, key=lambda r: r["created_at"], reverse=True)
 
 
@@ -505,23 +515,24 @@ def main_conflict(pr):
         return merge_member(tree, *recipe_of(pr), pr.get("body") or "")
 
 
-def api(method, path, payload=None, timeout=None):
+def api(method, path, payload=None, timeout=FORGE_SECS):
     return forge_pr.fgj_api(method, f"repos/{forge_pr.repo()}/{path}", payload, timeout=timeout)
 
 
 def listing(batch, what):
     """Incident: `database is locked` came back as an object whose keys the tick iterated, and 21 ticks
     died on an AttributeError that never said what the forge answered. The next tick starts over."""
-    if isinstance(batch, list):
-        return batch
-    raise SystemExit(f"queue: the forge did not list {what}: {batch.get('message') if isinstance(batch, dict) else batch}")
+    try:
+        return forge.listed(batch, f"queue: the forge did not list {what}")
+    except forge.Unanswered as err:
+        raise SystemExit(str(err)) from None
 
 
-def label_ids(timeout=None):
+def label_ids(timeout=FORGE_SECS):
     return {label["name"]: label["id"] for label in listing(api("GET", "labels?limit=100", None, timeout) or [], "the labels")}
 
 
-def set_label(number, name, present, timeout=None):
+def set_label(number, name, present, timeout=FORGE_SECS):
     ids = label_ids(timeout)
     if name not in ids:
         raise SystemExit(f"queue: no `{name}` label on {forge_pr.repo()}")
@@ -583,7 +594,7 @@ def eligible_problem(pr, jobs, errs=None):
         return f"based on {pr['base']['ref']}, not main"
     if labels & {"autofix", "autofix:working"}:
         return "the fixer holds it"
-    verdict = forge_pr.decide(pr, jobs, [*LANES, "title"], False)
+    verdict = forge_pr.decide(pr, jobs, forge_pr.with_box([*LANES, "title"], jobs), False)
     if verdict != "green":
         return f"its own gate reads {verdict}"
     if errs := forge_pr.unreviewed(pr["number"], pr) if errs is None else errs:
@@ -956,8 +967,14 @@ def cmd_merge_now(number):
     """The owner's "merge it now": lands on a possibly old base, so explicit asks only."""
     pr = forge_pr.pull(number)
     set_label(number, LABEL, False)
-    answer = forge_pr.fgj_api("POST", f"repos/{forge_pr.repo()}/pulls/{number}/merge",
-                              {"Do": "merge", "force_merge": True, "head_commit_id": pr["head"]["sha"]})
+    try:
+        answer = forge_pr.fgj_api("POST", f"repos/{forge_pr.repo()}/pulls/{number}/merge",
+                                  {"Do": "merge", "force_merge": True, "head_commit_id": pr["head"]["sha"]}, timeout=forge_pr.MERGE_SECS)
+    except subprocess.TimeoutExpired:
+        # Invariant: a merge that did not answer leaves the PR as queued as it was, so a tick still lands it if this did not.
+        if any(label.get("name") == LABEL for label in pr.get("labels") or []):
+            set_label(number, LABEL, True)
+        return forge_pr.unanswered_merge(number)
     if answer and answer.get("message"):
         print(f"merge refused: {answer['message']}")
         return 1
@@ -1556,6 +1573,20 @@ def state_cases(off=""):
     for want, change in STATE_CASES:
         if (got := state_of({**FACTS, **change}, off)[0]) != want:
             bad.append(f"{change} read {got}, not {want}")
+    # #2396's recorded fixer rows on its stuck head: 17 failures, then the cap row that was the newest when it sat unread.
+    stuck = json.loads((ROOT / "scripts/fixtures/fixer_stops/comments.json").read_text())["2396"]
+    held = {"number": 2396, "title": "t", "updated_at": stuck[-1]["created_at"], "labels": [], "head": {"sha": "56269916a7e1" + "0" * 28}, "base": {"ref": "main"}}
+    if (got := state_of({**facts(held, stuck, [], pr_review.on_head, {pr_review.BOT, "jack"}), "gate": "red"}, off)[0]) != "fixer failed":
+        bad.append(f"#2396's failed head, its cap row newest and its label lifted, reads {got}, not fixer failed")
+    # A head whose paths started the box job is not clean before that job is: every lane green, the box job red, then not run.
+    boxed = lambda box: [{"context": f"pr / {job} (pull_request)", "status": "success"} for job in (*LANES, "title")] + (
+        [{"context": "box / box (pull_request)", "status": box}] if box else [])
+    plain = {"number": 9, "title": "t", "updated_at": "2026-11-29T00:00:00Z", "labels": [], "head": {"sha": "b" * 40}, "base": {"ref": "main"}, "state": "open"}
+    for box, gate in (("failure", "red"), ("pending", "pending"), ("success", "green"), (None, "green")):
+        got = facts(plain, [], boxed(box), pr_review.on_head, {pr_review.BOT, "jack"})["gate"]
+        ready = eligible_problem(plain, forge_pr.job_states(forge_pr.as_jobs(boxed(box))), []) is None
+        if got != gate or ready != (gate == "green"):
+            bad.append(f"a head with every lane green and the box job {box or 'not run'} reads gate {got}, eligible {ready}")
     # #1694's recorded round metas past the review cap, a new head, and the one notice the review job posts there.
     spent = json.loads((pr_review.RECORDED / "spend_1694.json").read_text())["1694"]
     notice = {"id": 10 ** 9, "user": {"login": pr_review.BOT}, "body": pr_review.cap_note("this PR's review rounds spent $9.42")}
@@ -1691,7 +1722,7 @@ def tick_call_cases():
                 os.environ.pop("QUEUE_ROWS", None)
                 os.environ.update({} if rows is None else {"QUEUE_ROWS": rows})
                 main([])
-            if [list(c) for c in calls] != run["calls"]:
+            if [list(c) for c in calls] != [[*c[:3], FORGE_SECS if c[3] is None else c[3]] for c in run["calls"]]:
                 bad.append(f"QUEUE_ROWS {rows} under {env} made {calls}, not main's {run['calls']}")
     comments = {switch: [c[1] for c in calls if "/issues/1/comments" in c[1]] for switch, calls in seen.items()}
     if comments["on"] != comments["off"]:
@@ -2152,12 +2183,37 @@ def switch_cases():
     return bad
 
 
+def merge_now_cases():
+    """A forced merge that did not answer says it may still land and leaves the PR as queued as it was."""
+    bad = []
+    for labels in ([{"name": LABEL}], []):
+        writes = []
+
+        def forge(method, path, payload=None, timeout=None):
+            if path.endswith("/merge"):
+                writes.append(("merge", timeout))
+                raise subprocess.TimeoutExpired("fgj", timeout)
+            if "/labels" in path and method != "GET":
+                writes.append((method, "label"))
+                return [] if method == "POST" else None
+            if path.endswith("labels?limit=100"):
+                return [{"name": LABEL, "id": 3}]
+            return {"number": 7, "labels": labels, "head": {"sha": "abc1234"}}
+        with mock.patch.object(forge_pr, "fgj_api", forge), mock.patch.object(forge_pr, "repo", lambda: "o/r"), \
+                contextlib.redirect_stdout(io.StringIO()) as said:
+            code = cmd_merge_now(7)
+        want = [("DELETE", "label"), ("merge", forge_pr.GIT_SECS)] + ([("POST", "label")] if labels else [])
+        if code != 1 or writes != want or "merge refused" in said.getvalue() or "may still land; just pr status 7" not in said.getvalue():
+            bad.append(f"a forced merge that did not answer on a PR labelled {labels} exited {code} with {writes} saying {said.getvalue()!r}")
+    return bad
+
+
 def offline_cases():
     """Every case with the forge's read failing: one that reaches it is a gate `just check` cannot run, since
     the guardrails lane installs no fgj."""
     cases = (rule_cases, git_cases, build_cases, record_cases, landing_cases, shadow_cases, forge_cases, queue_verb_cases,
              batch_cases, conflict_cases, green_cases, candidate_gate_cases, state_cases, report_cases, neutral_cases,
-             tick_call_cases, parked_cases, rows_cases, consent_cases, heartbeat_cases, switch_cases)
+             tick_call_cases, parked_cases, rows_cases, consent_cases, heartbeat_cases, switch_cases, merge_now_cases)
     bad = []
     with mock.patch.object(forge_pr, "fgj_api", side_effect=RuntimeError("fgj")):
         for case in cases:
@@ -2209,7 +2265,8 @@ def selfcheck():
 
 def main(argv):
     if "--selfcheck" in argv:
-        return selfcheck()
+        with forge.watched():
+            return selfcheck()
     mode, rows = os.environ.get("MERGE_QUEUE", "off"), rows_mode()
     try:
         if mode in ("shadow", "on"):

@@ -6,6 +6,10 @@ use serde_json::{Map, Value};
 use crate::entry::Entry;
 use crate::record::LaneRecord;
 
+/// A session's id: the `id` its header carries.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct SessionId(pub String);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum HeaderKind {
@@ -104,6 +108,10 @@ pub trait UnknownTag {
 pub struct Unknown<K>(Map<String, Value>, #[serde(skip)] PhantomData<fn() -> K>);
 
 impl<K> Unknown<K> {
+    pub(crate) fn fields(&self) -> &Map<String, Value> {
+        &self.0
+    }
+
     pub(crate) fn u64_field(&self, key: &str) -> Option<u64> {
         field_u64(&self.0, key)
     }

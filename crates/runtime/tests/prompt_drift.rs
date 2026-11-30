@@ -51,7 +51,10 @@ fn a_leaf_is_taught_no_delegation_and_the_root_all_of_it() -> TestResult {
             .join(" ")
     };
     let (root, leaf) = (prompt(true), prompt(false));
-    for kept in ["Bash or the kernel", "Ground unknowns by exploring"] {
+    for kept in [
+        "One program, not many calls",
+        "Ground unknowns by exploring",
+    ] {
         assert!(root.contains(kept), "the root lost {kept}");
         assert!(leaf.contains(kept), "the leaf lost {kept}");
     }

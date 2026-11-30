@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use super::hostgit::{git, git_by};
+use super::hostgit::{git, git_by, identity};
 use super::stage::{folds, merge_tree_rows};
 use super::warm::snapshot;
 use super::{LaneError, Sha};
@@ -23,6 +23,18 @@ pub fn diff_rows(tree: &Path, against: &Sha) -> Result<Vec<String>, LaneError> {
             ))
         })
         .collect())
+}
+
+/// A repository for a plain folder, in one commit of the folder as found. Invariant: the host's git
+/// makes it, since no contained shell may create the `.git` the host's next git reads config from.
+pub fn start(folder: &Path) -> Result<(), LaneError> {
+    if super::canonical_repo(folder).is_some() {
+        return Ok(());
+    }
+    git(folder, &["init", "-q"])?;
+    git(folder, &["add", "-A"])?;
+    let commit = ["commit", "-q", "--allow-empty", "-m", "The folder as found"];
+    git(folder, &[&identity(folder)[..], &commit[..]].concat()).map(drop)
 }
 
 /// One file's patch from `against`, whole; the caller cuts it.

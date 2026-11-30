@@ -21,12 +21,12 @@ pub(crate) fn early() {
     std::process::exit(run(&home, &words));
 }
 
-/// Invariant: no `--all` installs a program that drives the user's own Mac, on any machine a CI
-/// container included; `yi plugin add agent-desktop` is the one route to a host plugin.
+/// Invariant: no `--all` installs a program that drives the user's own Mac or a multi-hundred-MB
+/// engine, on any machine a CI container included; each takes its own `yi plugin add <name>`.
 fn add_all() -> Vec<&'static Plugin> {
     PLUGINS
         .iter()
-        .filter(|plugin| plugin.shape != Shape::Host)
+        .filter(|plugin| !matches!(plugin.shape, Shape::Host | Shape::Engine))
         .collect()
 }
 
@@ -121,6 +121,7 @@ fn list_json(home: &Path) -> i32 {
                     Shape::Program => "program",
                     Shape::Tree => "tree",
                     Shape::Host => "host",
+                    Shape::Engine => "engine",
                 },
             })
         })
@@ -157,8 +158,8 @@ mod tests {
         let desktop = Plugin::named("agent-desktop");
         let shapes: Vec<Shape> = add_all().iter().map(|plugin| plugin.shape).collect();
         assert!(
-            !shapes.contains(&Shape::Host),
-            "add --all picked a host plugin: {shapes:?}"
+            !shapes.contains(&Shape::Host) && !shapes.contains(&Shape::Engine),
+            "add --all picked a host plugin or an engine: {shapes:?}"
         );
         assert_eq!(desktop.map(|plugin| plugin.shape), Some(Shape::Host));
     }

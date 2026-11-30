@@ -1,0 +1,4 @@
+{"jsonrpc":"2.0","id":"r42","method":"_yi/fork","params":{"sessionId":"01a22be3-5766-78a5-8871-d142132c58d9","entryId":"01a22be3-75d6-7e93-9ec9-026f1b7569fb","position":"at"}}
+{"jsonrpc":"2.0","id":"r42","result":{"sessionId":"01a22be3-76d9-7127-8188-4445619c5799","_meta":{"yi":{"name":"make a todo"}}}}
+{"jsonrpc":"2.0","id":"r43","method":"_yi/fork","params":{"sessionId":"01a22be3-5766-78a5-8871-d142132c58d9","entryId":"01a22be3-75d6-7e93-9ec9-026f1b7569fb","position":"sideways"}}
+{"jsonrpc":"2.0","id":"r43","error":{"code":-32602,"message":"position is before or at, not sideways"}}

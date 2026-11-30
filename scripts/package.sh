@@ -22,6 +22,8 @@ cp "$binary" "$stage/bin/yi"
 # `python/` must keep its layout: python_root() locates the tree by finding
 # `python/yi_runtime` while walking up from the binary.
 cp -R python "$stage/python"
+# The SDK is published on its own in a later stage, so a release carries none of it.
+rm -rf "$stage/python/yi_sdk"
 cp -R skills "$stage/skills"
 cp -R completions "$stage/completions"
 cp README.md LICENSE NOTICE "$stage/"

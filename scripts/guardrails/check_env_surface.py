@@ -8,8 +8,8 @@ from _common import ROOT, BASE, fail
 
 CAP = 40
 SURFACES = {
-    "src": ("crates/*/src/**/*.rs", "python/yi_runtime/src/**/*.py"),
-    "tests": ("crates/*/tests/**/*.rs", "python/yi_runtime/tests/**/*.py"),
+    "src": ("crates/*/src/**/*.rs", "python/yi_runtime/src/**/*.py", "python/yi_sdk/src/**/*.py"),
+    "tests": ("crates/*/tests/**/*.rs", "python/yi_runtime/tests/**/*.py", "python/yi_sdk/tests/**/*.py"),
     "scripts": ("scripts/**/*.py", "scripts/**/*.sh", "scripts/hooks/*"),
     "workflows": (".forgejo/workflows/*.yml",),
     "justfile": ("justfile",),

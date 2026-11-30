@@ -1,0 +1,4 @@
+{"jsonrpc":"2.0","id":"r6","method":"_yi/seen","params":{"sessionId":"01a22be3-7783-70fa-9f66-085e8281de8d"}}
+{"jsonrpc":"2.0","id":"r6","result":{}}
+{"jsonrpc":"2.0","id":"r7","method":"_yi/seen","params":{"sessionId":"no-such-session"}}
+{"jsonrpc":"2.0","id":"r7","error":{"code":-32602,"message":"unknown sessionId"}}

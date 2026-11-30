@@ -41,6 +41,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "scripts/guardrails"))
 import bot_meter  # noqa: E402
 import check_intent  # noqa: E402
+import forge  # noqa: E402
 import forge_pr  # noqa: E402
 import forge_tracking  # noqa: E402
 from check_commit_style import subject_errors  # noqa: E402
@@ -790,8 +791,8 @@ def recorded_errors():
     return json.loads((ROOT / "scripts/fixtures/failure-sorter/errors.json").read_text())
 
 
-class Unanswered(Exception):
-    """A model call that did not answer. A round missing a lens is not a clean round."""
+# A model call that did not answer is the forge's one error too: a round missing a lens is not a clean round.
+Unanswered = forge.Unanswered
 
 
 def repair_prompt(schema):
@@ -946,14 +947,11 @@ def read_round(pr, diff, base, sha, tree, answer, probes, full_read=True, own=No
 # --- the verbs ------------------------------------------------------------------------
 
 
-def comments(repo, number, timeout=None):
+def comments(repo, number, timeout=forge_pr.FORGE_SECS):
     def transport(method, path, payload):
-        answer = forge_pr.fgj_api(method, path, payload, timeout=timeout) or []
-        if not isinstance(answer, list):
-            raise Unanswered(f"#{number}: the forge did not list the comments: {answer.get('message') if isinstance(answer, dict) else answer}")
-        return answer
+        return forge.listed(forge_pr.fgj_api(method, path, payload, timeout=timeout) or [], f"#{number}: the forge did not list the comments")
 
-    return list(forge_tracking.paged(transport, f"repos/{repo}/issues/{number}/comments?x=1"))
+    return list(forge.paged(transport, f"repos/{repo}/issues/{number}/comments?x=1"))
 
 
 def authors():
@@ -996,8 +994,8 @@ def holds_for(number, base="main"):
 @functools.lru_cache(maxsize=None)
 def raw_diff(repo, number):
     # Incident: one open PR's diff held a Latin-1 byte and every round died decoding it.
-    out = subprocess.run(["fgj", "api", "--hostname", forge_pr.HOST, f"repos/{repo}/pulls/{number}.diff"],
-                         capture_output=True, text=True, errors="replace", check=False, timeout=forge_pr.FORGE_SECS)
+    out = forge.fgj(["fgj", "api", "--hostname", forge_pr.HOST, f"repos/{repo}/pulls/{number}.diff"], errors="replace",
+                    timeout=forge_pr.FORGE_SECS)
     if out.returncode:
         # An empty diff would read as "no twin" and the round would post as if it had looked.
         raise Unanswered(f"the forge did not serve #{number}'s diff: {out.stderr.strip()[-200:]}")
@@ -1418,11 +1416,15 @@ def cmd_sweep(args):
     """One pass over the open pull requests: promote a draft already clean, review a draft head no round has read
     and no review job is reading (a push whose job died, or a draft opened before the job ran), finish a lost
     lens on any head, draft or ready; the autofixer answers a blocked one."""
-    repo, allowed = forge_pr.repo(), authors()
-    pulls = forge_pr.open_pulls(forge_pr.FORGE_SECS)
+    repo, pulls = forge_pr.repo(), forge_pr.open_pulls(forge_pr.FORGE_SECS)
     # Incident: an unsigned fgj answered the list with an error object and the loop died indexing it.
     if not isinstance(pulls, list):
         print(f"sweep: the forge did not list the pull requests: {(pulls or {}).get('message')}")
+        return 1
+    try:
+        allowed = authors()
+    except Unanswered as err:
+        print(f"sweep: {err}")
         return 1
     started, read = time.monotonic(), 0
     mine = [pr for pr in sorted(pulls, key=lambda p: p["number"]) if pr["head"]["repo"]["full_name"] == repo]
@@ -2753,12 +2755,19 @@ def selfcheck():
     assert '{"refuted": true or false' in refute_prompt(finding), "a refuter is shown the JSON it must answer with"
     for row in recorded_errors():
         assert throttled(row["text"]) == (row["reads"] == "provider"), f"a recorded {row['reads']} error read wrong: {row['text'][-90:]!r}"
+    # The intake's three forge reads, which no case above reaches, run once for the recorder to judge their limits.
+    read = lambda method, path, payload=None, timeout=None: [] if "/pulls" in path else {"number": 5, "state": "open", "labels": []}
+    with mock.patch.object(forge_pr, "fgj_api", read), mock.patch.object(forge_pr, "repo", lambda: "o/r"), \
+            mock.patch.object(sys.modules[__name__], "raw_diff", lambda repo, number: ""):
+        intake_of("o/r", {"number": 7, "title": "Fix x", "body": "Closes #5", "head": {"sha": "a" * 40, "ref": "x"},
+                          "base": {"ref": "main"}, "user": {"login": "jack"}})
     print("ok   pr_review selfcheck")
 
 
 if __name__ == "__main__":
     if "--selfcheck" in sys.argv[1:]:
-        selfcheck()
+        with forge.watched():
+            selfcheck()
         sys.exit(0)
     print("use `just pr review|fix|sweep`", file=sys.stderr)
     sys.exit(2)

@@ -39,17 +39,12 @@ fn all_watchers(session_dir: &Path, session_filter: Option<&str>) -> Vec<(PathBu
     out
 }
 
-fn print_json(res: Result<String, serde_json::Error>) -> i32 {
-    match res {
-        Ok(text) => {
-            println!("{text}");
-            0
-        }
-        Err(error) => {
-            eprintln!("error: {error}");
-            1
-        }
-    }
+fn print_json(res: serde_json::Result<String>) -> i32 {
+    let Err(error) = crate::print_line(res) else {
+        return 0;
+    };
+    eprintln!("error: {error}");
+    1
 }
 
 pub fn run(args: &crate::Args) -> i32 {

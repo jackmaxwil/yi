@@ -1,0 +1,6 @@
+{"jsonrpc":"2.0","id":"r28","method":"_yi/slash","params":{"sessionId":"01a22be3-5766-78a5-8871-d142132c58d9","line":"  todo  "}}
+{"jsonrpc":"2.0","id":"r28","result":{"text":"Todos 0/2 · running: write the note\n## Tasks\n- [>] t1 write the note\n## ship-the-seam\n- [ ] t2 cut"}}
+{"jsonrpc":"2.0","id":"r29","method":"_yi/slash","params":{"sessionId":"01a22be3-5766-78a5-8871-d142132c58d9","line":"dance"}}
+{"jsonrpc":"2.0","id":"r29","error":{"code":-32602,"message":"unknown command: /dance"}}
+{"jsonrpc":"2.0","id":"r30","method":"_yi/slash","params":{"sessionId":"01a22be3-5766-78a5-8871-d142132c58d9"}}
+{"jsonrpc":"2.0","id":"r30","error":{"code":-32602,"message":"unknown command: /"}}

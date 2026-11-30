@@ -1,5 +1,5 @@
 /// Invariant: the list offers what [`crate::input::handle_slash`] routes, plus `learn`, a prompt.
-pub(crate) const SLASH_COMMANDS: [(&str, &str); 26] = [
+pub(crate) const SLASH_COMMANDS: [(&str, &str); 27] = [
     ("new", "start a session"),
     ("undo", "restore the last turn's files"),
     ("quit", "leave the session"),
@@ -26,6 +26,10 @@ pub(crate) const SLASH_COMMANDS: [(&str, &str); 26] = [
     ("learn", "read a skill"),
     ("queue", "run a message after this turn"),
     ("quota", "show subscription quota and when it resets"),
+    (
+        "local",
+        "install, start, stop or remove a local inference engine",
+    ),
 ];
 
 #[cfg(test)]

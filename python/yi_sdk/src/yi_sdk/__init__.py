@@ -1,0 +1,344 @@
+"""yi-sdk: drive the Yi coding agent from Python over a private `yi acp` child, or join a running
+`yi serve` with `connect()`.
+
+    import yi_sdk as yi
+    print(yi.ask("What does this repository do?"))
+"""
+import collections, json, os, shutil, signal, socket as sockets, subprocess, threading, weakref
+
+from ._core import (ALLOW, ALWAYS, DENY, Answer, Ask, AskOption, ChildUpdate, Core, Denied, Failed,
+                    NotYet, SessionInfo, Text, ToolCall, ToolEnd, ToolStart, argv)
+from ._version import VERSION as __version__
+from ._wire import AgentEvent
+
+__all__ = ["ALLOW", "ALWAYS", "DENY", "AgentEvent", "Answer", "Ask", "AskOption", "ChildUpdate", "Daemon",
+           "Denied", "Failed", "NotYet", "Session", "SessionInfo", "Text", "ToolCall", "ToolEnd", "ToolStart",
+           "Turn", "Yi", "ask", "connect", "run", "session"]
+TAIL = 40
+
+
+def kill_group(proc):
+    """Last resort: the child leads its own process group (its kernel and tools are in it)."""
+    if proc.returncode is None:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+
+def _reap(proc):
+    kill_group(proc)
+    if isinstance(proc, subprocess.Popen):
+        proc.wait()
+
+
+def hang_up(sock):
+    """Shut the socket down, not only close it: a reader made by `makefile` keeps a closed one open."""
+    try:
+        sock.shutdown(sockets.SHUT_RDWR)
+    except OSError:
+        pass
+    sock.close()
+
+
+def with_tail(error, tail):
+    said = "".join(tail).strip()
+    return Failed(f"{error}; yi acp said: {said}" if said else str(error), getattr(error, "answer", None))
+
+
+def socket_path(socket=None):
+    """The daemon's socket as `yi` resolves it: `--socket`, else `$HOME/.yi/daemon.sock`."""
+    return os.fspath(socket) if socket is not None else os.path.join(os.environ.get("HOME", ""), ".yi", "daemon.sock")
+
+
+def refused(path, error):
+    return Failed(f"no yi daemon listens on {path} ({error.strerror or error}): start one with "
+                  f"`yi serve --socket {path}`; yi-sdk never starts one")
+
+
+class Pipe:
+    """The blocking twin's effects over one stream: a child process, killed on every exit path (it
+    runs in its own session, so a Ctrl-C reaches the program, which kills it and re-raises), or a
+    daemon's socket, which is only closed."""
+
+    def __init__(self, r, w, proc=None, sock=None):
+        self.r, self.w, self.proc, self.sock = r, w, proc, sock
+        self.tail = collections.deque(maxlen=TAIL)
+        self.drain = None
+        if proc is not None:
+            self.drain = threading.Thread(target=self.tail.extend, args=(proc.stderr,), daemon=True)
+            self.drain.start()
+        self.reaper = weakref.finalize(self, _reap, proc) if proc is not None else weakref.finalize(self, hang_up, sock)
+
+    @classmethod
+    def spawn(cls, args, env, cwd):
+        proc = subprocess.Popen(args, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
+                                bufsize=1, start_new_session=True)
+        return cls(proc.stdout, proc.stdin, proc=proc)
+
+    @classmethod
+    def connect(cls, path):
+        sock = sockets.socket(sockets.AF_UNIX)
+        try:
+            sock.connect(path)
+        except OSError as error:
+            sock.close()
+            raise refused(path, error) from None
+        return cls(sock.makefile("r", encoding="utf-8", errors="replace"), sock.makefile("w", encoding="utf-8"),
+                   sock=sock)
+
+    def run(self, gen):
+        value = None
+        while True:
+            try:
+                effect = gen.send(value)
+            except StopIteration as stop:
+                return stop.value
+            try:
+                value = self.do(effect)
+            except KeyboardInterrupt:
+                self.reaper()
+                raise
+
+    def do(self, effect):
+        if effect[0] == "send":
+            try:
+                self.w.write(effect[1] + "\n")
+                self.w.flush()
+                return True
+            except (BrokenPipeError, OSError, ValueError):
+                return False
+        if effect[0] == "read":
+            while line := self.r.readline():
+                try:
+                    return json.loads(line)
+                except ValueError:
+                    continue
+            return None
+        try:
+            return True, effect[1](effect[2])
+        except Exception as error:
+            return False, error
+
+    def close(self):
+        try:
+            self.w.close()
+            if self.proc is not None:
+                self.proc.wait(timeout=10)
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            pass
+        self.reaper()
+        if self.drain is not None:
+            self.drain.join(timeout=5)
+            self.proc.stderr.close()
+        self.r.close()
+
+
+class Yi:
+    """The one client object: a hermetic home directory or a specific binary. The module-level
+    functions use a default one. The binary is `bin=`, then `YI_BIN`, then `yi` on PATH."""
+
+    def __init__(self, home=None, bin=None):
+        self.home, self.bin = home, bin
+
+    def binary(self):
+        """An absolute path, resolved against this program's working directory: `Popen` would resolve
+        a relative one inside the session's, which may be a repository that is not the program's."""
+        given = self.bin or os.environ.get("YI_BIN")
+        found = os.path.abspath(os.fspath(given)) if given else shutil.which("yi")
+        if not found:
+            raise FileNotFoundError("no yi binary: pass Yi(bin=...), set YI_BIN, or put yi on PATH")
+        if not os.path.isabs(found):
+            raise FileNotFoundError(f"PATH found yi at the relative path {found!r}; give an absolute bin=")
+        return found
+
+    def env(self):
+        return {**os.environ, **({"HOME": os.fspath(self.home)} if self.home is not None else {})}
+
+    def pipe(self, core):
+        return Pipe.spawn(argv(self.binary(), core.options), self.env(), core.cwd)
+
+    def session(self, id=None, *, last=False, **options):
+        return Session(self, id, last, options)
+
+    def run(self, prompt, **options):
+        s = self.session(**options)
+        try:
+            turn = s.start(prompt)
+        except BaseException:
+            s.close()
+            raise
+        turn._owner = s
+        return turn
+
+    def ask(self, prompt, **options):
+        return self.run(prompt, **options).result()
+
+
+class Daemon:
+    """A client of a running `yi serve`: its sessions are shared with every other client, a
+    person's console included. Made by [connect]."""
+
+    attached = True
+
+    def __init__(self, socket):
+        self.socket = socket
+
+    def pipe(self, core):
+        return Pipe.connect(self.socket)
+
+    def sessions(self):
+        """The daemon's sessions as [SessionInfo] rows: live ones and those its ledger remembers."""
+        core, pipe = Core({}, attached=True), Pipe.connect(self.socket)
+        try:
+            pipe.run(core.hello())
+            return pipe.run(core.listing())
+        finally:
+            pipe.close()
+
+    def session(self, id=None, **options):
+        """Join a session by id, or by the name the daemon lists, or open a new one (in `cwd=`, else
+        here). Closing it detaches: the session, its worker and any run go on."""
+        return Session(self, id, False, options)
+
+
+def connect(socket=None):
+    """A [Daemon] client for the `yi serve` listening on `socket` (default `$HOME/.yi/daemon.sock`).
+    Raises [Failed] naming how to start one when nothing listens; it never starts a daemon."""
+    path = socket_path(socket)
+    Pipe.connect(path).close()
+    return Daemon(path)
+
+
+class Session:
+    """A root session in its own `yi acp` process: new, or a stored one by id (`last=True` for the
+    newest in this directory), or one joined through a [Daemon]. A context manager; `close()` reaps
+    the child, or detaches from the daemon."""
+
+    def __init__(self, yi, id, last, options):
+        self._core = Core(options, getattr(yi, "attached", False))
+        self._pipe = yi.pipe(self._core)
+        try:
+            self._pipe.run(self._core.open(id, last))
+        except Failed as error:
+            self._pipe.close()
+            raise with_tail(error, self._pipe.tail) from None
+        except BaseException:
+            self._pipe.close()
+            raise
+
+    @property
+    def id(self):
+        return self._core.sid
+
+    @property
+    def version(self):
+        """The version the binary reported at `initialize`."""
+        return self._core.info.get("version")
+
+    def start(self, text):
+        return Turn(self, self._pipe.run(self._core.start(text)))
+
+    def prompt(self, text):
+        return self.start(text).result()
+
+    def steer(self, text):
+        """Steer this session's turn; on a joined session, the run in flight, whoever started it."""
+        self._pipe.run(self._core.steer(text))
+
+    def cancel(self):
+        """Cancel this session's turn; on a joined session, the run in flight, whoever started it."""
+        self._pipe.run(self._core.cancel())
+
+    def events(self):
+        """Every event of every run on this session from now on, any client's; it ends only when the
+        stream does, so leave it with `break`."""
+        self._core.tailing = True
+        try:
+            while (item := self._pipe.run(self._core.tail())) is not None:
+                yield item
+        finally:
+            self._core.tailing = False
+
+    def pending(self):
+        """The asks no client has answered, as [ToolCall] rows (`tool` and `args` filled when this
+        client saw the call start)."""
+        return self._pipe.run(self._core.pending())
+
+    def close(self):
+        try:
+            self._pipe.run(self._core.close())
+        finally:
+            self._pipe.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+
+class Turn:
+    """One prompt's run: iterate it for events, steer or cancel it, take its `result()`."""
+
+    def __init__(self, session, state):
+        self._session, self._state, self._owner = session, state, None
+
+    def __iter__(self):
+        try:
+            while (item := self._session._pipe.run(self._session._core.next(self._state))) is not None:
+                yield item
+        finally:
+            if self._owner:
+                self._owner.close()
+                self._owner = None
+
+    @property
+    def text(self):
+        return (event.delta for event in self if isinstance(event, Text))
+
+    def steer(self, text):
+        """Raises [Failed], sending nothing, once this turn has ended or while its prompt waits behind another run."""
+        self._session._pipe.run(self._session._core.steer(text, self._state))
+
+    def cancel(self):
+        """Raises [Failed], sending nothing, once this turn has ended or while its prompt waits behind another run."""
+        self._session._pipe.run(self._session._core.cancel(self._state))
+
+    def result(self):
+        """The Answer, after the turn ends; every ending makes one and nothing is raised after it."""
+        try:
+            for _ in self:
+                pass
+        finally:
+            if self._owner:
+                self._owner.close()
+                self._owner = None
+        return self._state.answer
+
+
+_DEFAULT = Yi()
+
+
+def _client(options):
+    home, binary = options.pop("home", None), options.pop("bin", None)
+    return _DEFAULT if home is None and binary is None else Yi(home=home, bin=binary)
+
+
+def ask(prompt, **options):
+    """One question, one Answer: `run(prompt).result()` with the session closed after."""
+    return _client(options).ask(prompt, **options)
+
+
+def run(prompt, **options):
+    """The same turn as `ask`, returned while it runs; its session closes when the turn ends."""
+    return _client(options).run(prompt, **options)
+
+
+def session(id=None, *, last=False, **options):
+    """A root that stays: a new session, or a stored one by id, or the newest here with `last=True`."""
+    return _client(options).session(id, last=last, **options)
+
+
+from . import aio, testing  # noqa: E402  (both read names defined above)

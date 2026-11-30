@@ -378,7 +378,7 @@ fn one_session(id_arg: &str, options: &Options) -> i32 {
             "editOps": totals.edit_ops,
             "skills": skills.json(),
         });
-        crate::print_json(&value);
+        crate::print_json(serde_json::to_string(&value));
         return 0;
     }
     println!("session {id}");

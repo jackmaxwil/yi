@@ -53,7 +53,7 @@ pub enum RequestKind {
     Rewind(SessionId),
     Plan(SessionId),
     SetConfig(SessionId),
-    Settings(PaneId, bool),
+    Settings(PaneId, settings::Ask),
     Manage(PaneId),
     Sidebar,
     Fork(PaneId),

@@ -1,0 +1,6 @@
+{"jsonrpc":"2.0","id":"r37","method":"_yi/rewrite","params":{"sessionId":"01a22be3-5766-78a5-8871-d142132c58d9","draft":"fix it","length":"short"}}
+{"jsonrpc":"2.0","id":"r37","result":{"reason":"no rewriter model is configured"}}
+{"jsonrpc":"2.0","id":"r38","method":"_yi/rewrite","params":{"sessionId":"01a22be3-5766-78a5-8871-d142132c58d9","draft":"fix it","length":"huge"}}
+{"jsonrpc":"2.0","id":"r38","error":{"code":-32602,"message":"length is short, medium or long"}}
+{"jsonrpc":"2.0","id":"r39","method":"_yi/rewrite","params":{"sessionId":"01a22be3-5766-78a5-8871-d142132c58d9","length":"short"}}
+{"jsonrpc":"2.0","id":"r39","error":{"code":-32602,"message":"draft is the text to rewrite"}}
