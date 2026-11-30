@@ -23,6 +23,7 @@ import check_public_surface as surface
 import checkout_guard
 import forge
 import forge_pr
+import gitrun
 import ledger
 import pr_review
 
@@ -784,8 +785,11 @@ def parse_commit_map(path: pathlib.Path) -> dict[str, str]:
     return mapping
 
 
-def git(args: list[str], cwd: Optional[pathlib.Path] = None, data: Optional[bytes] = None, check: bool = True) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", *args], cwd=cwd, input=data, capture_output=True, check=check)
+def git(args: list[str], cwd: Optional[pathlib.Path] = None, data: Optional[bytes] = None, check: bool = True, env: Optional[dict] = None) -> Any:
+    out = gitrun.run(["git", *args], cwd=cwd, input=data, env=env, timeout=forge_pr.GIT_SECS)
+    if check and out.returncode:
+        raise subprocess.CalledProcessError(out.returncode, ["git", *args], out.stdout, out.stderr)
+    return out
 
 
 def git_text(args: list[str], cwd: Optional[pathlib.Path] = None) -> str:
@@ -821,7 +825,7 @@ def commit_import(work: pathlib.Path, case: Case) -> str:
         raise SystemExit(applied.stderr.decode("utf-8", "replace"))
     identity = import_identity(case)
     env = dict(os.environ, GIT_AUTHOR_NAME=identity["name"], GIT_AUTHOR_EMAIL=identity["email"], GIT_COMMITTER_NAME="yi-bot", GIT_COMMITTER_EMAIL="yi-bot@localhost")
-    subprocess.run(["git", "-C", str(work), "-c", "core.hooksPath=/dev/null", "commit", "-m", imported_message(case)], env=env, check=True, capture_output=True)
+    git(["-C", str(work), "-c", "core.hooksPath=/dev/null", "commit", "-m", imported_message(case)], env=env)
     return git_text(["-C", str(work), "rev-parse", "HEAD"])
 
 

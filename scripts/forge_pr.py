@@ -36,6 +36,7 @@ def job_secs(workflow):
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "scripts/guardrails"))
 import forge  # noqa: E402
+import gitrun  # noqa: E402
 import checkout_guard  # noqa: E402
 from check_pr_metadata import DRAFT  # noqa: E402
 from _common import base_commit  # noqa: E402
@@ -54,12 +55,18 @@ WEB = f"https://{HOST}"
 FORGE_SECS, GIT_SECS = 60, 300
 # A merge or an update is a git merge on the forge, hooks and a status fan-out, so it gets the longest limit here.
 MERGE_SECS = GIT_SECS
+# A person's commit and push run the repository's hooks, which run the gates, so they get two hours.
+HOOK_SECS = 2 * 3600
 
 
-def git(*args, check=False, timeout=None):
-    out = subprocess.run(("git", "-C", str(ROOT)) + args, capture_output=True, text=True, errors="replace", check=False, timeout=timeout)
+def git(*args, check=False, timeout=GIT_SECS, quiet=False):
+    """git in this checkout, its stdout stripped. A nonzero exit is SystemExit under `check` (a person's verb), the output
+    as it stands under `quiet` (the caller reads a failure as an answer and says why), else gitrun.Failed."""
+    out = gitrun.run(("git", "-C", str(ROOT)) + args, timeout=timeout, text=True, errors="replace")
     if check and out.returncode != 0:
         raise SystemExit(f"git {' '.join(args)}: {out.stderr.strip()}")
+    if out.returncode and not quiet:
+        raise gitrun.Failed(f"git {' '.join(args)}: {out.stderr.strip()}")
     return out.stdout.strip()
 
 
@@ -264,10 +271,11 @@ def cmd_commit(args):
     message = ["-m", args.subject.strip()]
     if args.body:
         message += ["-m", read_body(args.body)]
-    out = subprocess.run(("git", "-C", str(ROOT), "commit", "-q", *message, *(("--", *args.paths) if args.paths else ())), check=False)
+    out = gitrun.run(("git", "-C", str(ROOT), "commit", "-q", *message, *(("--", *args.paths) if args.paths else ())), capture=False, timeout=HOOK_SECS)
     if out.returncode != 0:
         return out.returncode
-    print(f"committed {git('rev-parse', '--short', 'HEAD')} {args.subject.strip()}")
+    # The commit landed, so an unread short hash is only missing from this line.
+    print(f"committed {git('rev-parse', '--short', 'HEAD', quiet=True)} {args.subject.strip()}")
     return 0
 
 
@@ -362,7 +370,7 @@ def cmd_push(args):
     if linux_clippy():
         return 1
     print(f"push: {name}; the forge gate runs the lanes — `just pr status N` reads the verdict")
-    out = subprocess.run(("git", "-C", str(ROOT), "push", "-u", "origin", name), check=False)
+    out = gitrun.run(("git", "-C", str(ROOT), "push", "-u", "origin", name), capture=False, timeout=HOOK_SECS)
     return out.returncode
 
 
@@ -541,10 +549,9 @@ def cmd_ready(args):
 def is_behind(pr):
     """The forge's own refusal reason, computed here so it is seen before the merge."""
     git("fetch", "-q", "origin", "main", pr["head"]["ref"])
-    check = subprocess.run(
-        ("git", "-C", str(ROOT), "merge-base", "--is-ancestor", "origin/main", pr["head"]["sha"]),
-        capture_output=True, check=False,
-    )
+    check = gitrun.run(("git", "-C", str(ROOT), "merge-base", "--is-ancestor", "origin/main", pr["head"]["sha"]), timeout=GIT_SECS)
+    if check.returncode not in (0, 1):
+        raise gitrun.Failed(f"git merge-base --is-ancestor origin/main {pr['head']['sha'][:12]}: {check.stderr.decode(errors='replace').strip()}")
     return check.returncode != 0
 
 
@@ -856,14 +863,14 @@ def refresh_from_main():
         print(f"land: {why}")
         return 1
     git("fetch", "--no-tags", "origin", "main", check=True)
-    subprocess.run(("git", "-C", str(ROOT), "config", "merge.baseline.driver",
-                    f"{sys.executable} scripts/merge_baseline.py %O %A %B"), check=False)
-    if subprocess.run(("git", "-C", str(ROOT), "merge-base", "--is-ancestor", "origin/main", "HEAD")).returncode == 0:
+    git("config", "merge.baseline.driver", f"{sys.executable} scripts/merge_baseline.py %O %A %B", check=True)
+    if gitrun.run(("git", "-C", str(ROOT), "merge-base", "--is-ancestor", "origin/main", "HEAD"), timeout=GIT_SECS).returncode == 0:
         print("land: up to date with origin/main")
         return 0
-    merged = subprocess.run(("git", "-C", str(ROOT), "merge", "--no-edit", "origin/main"), capture_output=True, text=True)
+    merged = gitrun.run(("git", "-C", str(ROOT), "merge", "--no-edit", "origin/main"), text=True, timeout=GIT_SECS)
     if merged.returncode != 0:
-        left = git("diff", "--name-only", "--diff-filter=U")
+        # The merge already failed and says so below; the list is what a person resolves, empty when unread.
+        left = git("diff", "--name-only", "--diff-filter=U", quiet=True)
         print("land: origin/main merged with conflicts a person resolves:")
         for path in left.splitlines():
             print(f"  {path}")
@@ -1550,7 +1557,7 @@ def commit_selfcheck():
             (pathlib.Path(scratch) / "b.txt").write_text("b\n")
             with contextlib.redirect_stdout(io.StringIO()) as said:
                 refused = cmd_commit(parse(["commit", "Add the files"]))
-            assert refused == 1 and "b.txt" in said.getvalue() and not git("log", "--oneline"), ("nothing named, nothing staged", said.getvalue())
+            assert refused == 1 and "b.txt" in said.getvalue() and not git("log", "--oneline", quiet=True), ("nothing named, nothing staged", said.getvalue())
             with contextlib.redirect_stdout(io.StringIO()):
                 done = cmd_commit(parse(["commit", "Add the named file", "a.txt"]))
             assert done == 0 and git("show", "--name-only", "--format=", "HEAD") == "a.txt", git("show", "--name-only", "--format=", "HEAD")
@@ -1707,7 +1714,7 @@ def main(argv):
     args = parser.parse_args(argv)
     try:
         return args.run(args)
-    except forge.Unanswered as err:
+    except (forge.Unanswered, gitrun.Failed) as err:
         print(err)
         return 1
 

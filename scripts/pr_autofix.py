@@ -37,6 +37,7 @@ PYTHON = os.path.realpath(sys.executable)
 sys.path.insert(0, str(ROOT / "scripts"))
 import bot_meter  # noqa: E402
 import forge  # noqa: E402
+import gitrun  # noqa: E402
 sys.path.insert(0, str(ROOT / "scripts/guardrails"))
 import _common  # noqa: E402
 import forge_pr  # noqa: E402
@@ -425,7 +426,10 @@ def scrubbed():
 
 
 def sh(cwd, *args, env=None, input=None, check=True):
-    out = subprocess.run(args, cwd=cwd, capture_output=True, text=True, env=env, input=input)
+    if args[0] == "git":
+        out = gitrun.run(args, cwd=cwd, text=True, env=env, input=input, timeout=forge_pr.GIT_SECS)
+    else:
+        out = subprocess.run(args, cwd=cwd, capture_output=True, text=True, env=env, input=input)
     if check and out.returncode:
         raise RuntimeError(f"{' '.join(args[:3])} failed: {(out.stdout + out.stderr).strip()[-800:]}")
     return out
@@ -456,6 +460,7 @@ def stale_lane(base_ref, sha, repo=ROOT):
     merged main kept running their own copy on `ubuntu-latest`, holding five of six runners (2026-10-12).
     A workflow absent at the fork or at the base is no lane the branch ran."""
     base = f"origin/{base_ref}"
+    # Undecided (#2445): a head git cannot place reads as no fork, so no lane retires; the attempt cases drive heads git does not hold.
     fork = sh(repo, "git", "merge-base", base, sha, check=False).stdout.strip()
     if not fork:
         return False
@@ -661,12 +666,14 @@ def measured(clone):
     carry them, so they ride in a `Ratchet:` commit of their own after it. Incident: #1412's two fixes
     each edited a prompt, the hook refused the stale request budget, and the edit was backed out."""
     remeasure(clone)
+    # Undecided (#2445): the gate cases' scratch clones hold no baselines, where this fails and is passed over.
     sh(clone, "git", "restore", "--staged", "--", "scripts/guardrails/baselines", check=False)
 
 
 def unmeasured(clone):
     """The baselines back at HEAD before a model turn, so what `measured` wrote is not read as the
     model's edit and put back with a note the model never earned."""
+    # Undecided (#2445): as above.
     sh(clone, "git", "checkout", "HEAD", "--", "scripts/guardrails/baselines", check=False)
 
 
@@ -676,6 +683,7 @@ def ratchet(clone, base="HEAD"):
     if not moved:
         return None
     def read(path, rev):
+        # A file absent at `rev` is git's failure and reads as no baseline, which is what a new one is.
         text = sh(clone, "git", "show", f"{rev}:{path}", check=False).stdout if rev else (clone / path).read_text()
         try:
             return json.loads(text)
@@ -931,6 +939,7 @@ def weakened(clone, spared=frozenset()):
     may lose tests: a tests finding there may say a test proves nothing, and deleting it is the fix.
     Incident: #1058's fix deleted such a test, the refusal restored it, and the high came back."""
     diff = sh(clone, "git", "diff", "--cached", "--unified=0", "--no-renames", "HEAD").stdout
+    # A file absent at a side is git's failure and reads as empty, which is a file the change added or deleted.
     show = lambda rev, path: sh(clone, "git", "show", f"{rev}:{path}", check=False).stdout
     tests, path, starts, gone, came = 0, None, {}, {}, {}
     for line in diff.splitlines():
@@ -967,6 +976,7 @@ def prior_fixes(repo, sha, stopped=0.0, signed=SIGNED):
     last stop (a Unix time): a person removing `autofix:failed` restarts the count. Incident: four
     PRs stopped at two fixes, and lifting the label would have stopped them again at once. Only
     fixes signed `signed` count: #1111's two findings fixes stopped its first gate fix unrun."""
+    # Undecided (#2445): an unread log counts no prior fix, which the attempt cases' unheld heads rely on.
     log = sh(repo, "git", "log", "--first-parent", "-n", "16", "--format=%ct%x00%an%x00%B%x1e", sha, check=False).stdout
     count = 0
     for record in filter(str.strip, log.split("\x1e")):
@@ -985,6 +995,7 @@ STOP_AT, GATE_STREAK = 6, 3
 
 def last_tier(repo, sha):
     """The tier index of the newest findings fix at the head of `sha`, from its signature, or -1."""
+    # Undecided (#2445): an unread log reads as no tier yet, as above.
     log = sh(repo, "git", "log", "--first-parent", "-n", "16", "--format=%B%x1e", sha, check=False).stdout
     names = [model for model, _ in TIERS]
     for body in log.split("\x1e"):
@@ -1861,6 +1872,7 @@ def pass_records(heads, now=None):
 def quiet_for(pr, notes, now):
     """Seconds since a person last touched the PR: a comment, or a head commit not the bot's."""
     times = [pr_review.when(c.get("created_at")) for c in notes if (c.get("user") or {}).get("login") != pr_review.BOT]
+    # Undecided (#2445): an unread head commit leaves the comments alone to say when a person last acted; the attempt cases rely on it.
     head = sh(ROOT, "git", "log", "-1", "--format=%ct%x00%cn", pr["head"]["sha"], check=False).stdout.strip()
     if "\x00" in head and head.split("\x00", 1)[1] != pr_review.BOT:
         times.append(float(head.split("\x00", 1)[0]))
@@ -2740,7 +2752,8 @@ def waits_selfcheck():
         return run
     stub = ((forge_pr, "git"), (forge_pr, "fgj_api"), (forge_pr, "cmd_rerun"), (forge_pr, "rerun_waits"), (pr_review, "comments"), (pr_review, "authors"),
             (bot_meter, "since"), (pr_review, "rounds_of"), (module, "conflicts"), (module, "set_label"), (module, "quiet_for"),
-            (module, "red_lanes"), (module, "fix"), (module, "in_worker"), (module, "workspace"), (module, "sh"), (module, "files_read"))
+            (module, "red_lanes"), (module, "fix"), (module, "in_worker"), (module, "workspace"), (module, "sh"), (module, "files_read"),
+            )
     saved = [getattr(mod, name) for mod, name in stub]
     pr = {"number": 1, "title": "t", "labels": [], "head": {"sha": "a" * 40, "repo": {"full_name": "o/r"}}, "base": {"ref": "main"}}
     meta = lambda at, verdict, sha="a" * 12, extra="": dict(bot, created_at=ISO(at), body=f"<!-- yi-autofix -->\n<!-- yi-autofix-meta pr=1 from={sha}{extra} verdict={verdict} -->\n")

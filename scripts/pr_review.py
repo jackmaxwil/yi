@@ -43,6 +43,7 @@ import bot_meter  # noqa: E402
 import check_intent  # noqa: E402
 import forge  # noqa: E402
 import forge_pr  # noqa: E402
+import gitrun  # noqa: E402
 import ledger  # noqa: E402
 import forge_tracking  # noqa: E402
 from check_commit_style import subject_errors  # noqa: E402
@@ -963,7 +964,8 @@ def merges_since(sha, head, base, repo=ROOT):
     branch up to date adds the base's work, and the patch against the base stays the same."""
     if head.startswith(sha):
         return True
-    run = lambda *a: subprocess.run(("git", "-C", str(repo)) + a, capture_output=True, timeout=forge_pr.GIT_SECS)
+    # Invariant: any git failure here reads as "the round does not hold", which re-reads the head: never a pass it did not earn.
+    run = lambda *a: gitrun.run(("git", "-C", str(repo)) + a, timeout=forge_pr.GIT_SECS)
     def patch(tip):
         fork = run("merge-base", base, tip).stdout.strip()
         # The rows and baselines a renumber moves are bookkeeping, as for the duplicate check.
@@ -1073,8 +1075,7 @@ def read_pr(repo, number, allowed):
         git = functools.partial(forge_pr.git, timeout=forge_pr.GIT_SECS)
         git("fetch", "-q", "origin", pr["base"]["ref"])
         merge_base = git("merge-base", f"origin/{pr['base']['ref']}", sha, check=True)
-        is_ancestor = lambda rev: subprocess.run(("git", "-C", str(ROOT), "merge-base", "--is-ancestor", rev, sha), capture_output=True,
-                                                 timeout=forge_pr.GIT_SECS).returncode == 0
+        is_ancestor = lambda rev: gitrun.run(("git", "-C", str(ROOT), "merge-base", "--is-ancestor", rev, sha), timeout=forge_pr.GIT_SECS).returncode == 0
         base = delta_base(rounds, merge_base, is_ancestor, sha)
         diff, base = review_diff(git, merge_base, base, sha)
         whole = git("diff", f"{merge_base}..{sha}")

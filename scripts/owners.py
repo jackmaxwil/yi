@@ -20,6 +20,7 @@ import tempfile
 
 sys.path[:0] = [str(pathlib.Path(__file__).parent), str(pathlib.Path(__file__).parent / "guardrails")]
 import forge  # noqa: E402
+import gitrun  # noqa: E402
 import forge_pr  # noqa: E402
 from check_changes import pending  # noqa: E402
 
@@ -44,7 +45,7 @@ def overlaps(me, mine, others, shares, off=""):
 
 
 def git(*args):
-    out = subprocess.run(("git", "-C", str(forge_pr.ROOT)) + args, capture_output=True, text=True, errors="replace")
+    out = gitrun.run(("git", "-C", str(forge_pr.ROOT)) + args, text=True, errors="replace", timeout=forge_pr.GIT_SECS)
     if out.returncode:
         # Incident: a failed fetch left each PR's diff empty, so every open PR read as owning no file.
         raise SystemExit(f"owners: git {' '.join(args)[:100]} failed: {out.stderr.strip()[:200]}")

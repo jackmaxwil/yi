@@ -12,7 +12,7 @@ from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "scripts/guardrails")]
-import bot_meter, forge, forge_pr, ledger, pr_review
+import bot_meter, forge, forge_pr, gitrun, ledger, pr_review
 from check_pr_metadata import CITE
 from _common import scratch_repo
 
@@ -208,7 +208,7 @@ def parent_of(base, every):
 
 
 BOT_PATHS = (".forgejo/workflows/", "scripts/hooks/", "scripts/pr_review.py", "scripts/pr_autofix.py", "scripts/pr_queue.py",
-             "scripts/forge.py", "scripts/forge_pr.py", "scripts/ledger.py", "scripts/forge_tracking.py", "scripts/forgejo_pr_comment.py", "scripts/runner_retry.py", "scripts/bot_meter.py",
+             "scripts/forge.py", "scripts/forge_pr.py", "scripts/gitrun.py", "scripts/ledger.py", "scripts/forge_tracking.py", "scripts/forgejo_pr_comment.py", "scripts/runner_retry.py", "scripts/bot_meter.py",
              "scripts/lane_needs.sh")
 # What the fixer's worker runs or is built from: a change to any of these is proven in that worker before it lands (box.yml).
 BOX_PATHS = (*BOT_PATHS, "justfile", "desktop/justfile", "rust-toolchain.toml", "desktop/rust-toolchain.toml")
@@ -458,7 +458,7 @@ def last_tick(now):
 
 def git(*args, cwd=None, check=True):
     cwd = ROOT if cwd is None else cwd
-    out = subprocess.run(("git", "-C", str(cwd), *args), capture_output=True, text=True, errors="replace", check=False)
+    out = gitrun.run(("git", "-C", str(cwd), *args), text=True, errors="replace", timeout=forge_pr.GIT_SECS)
     if check and out.returncode:
         raise SystemExit(f"queue: git {' '.join(args)}: {out.stderr.strip()}")
     return out
@@ -795,7 +795,7 @@ def rewrite(tip, message):
     args = ["git", "-C", str(ROOT), "commit-tree", f"{tip}^{{tree}}", "-m", message]
     for parent in parents:
         args += ["-p", parent]
-    return subprocess.run(args, capture_output=True, text=True, env=env, check=True).stdout.strip()
+    return gitrun.out(args, env=env, timeout=forge_pr.GIT_SECS).strip()
 
 
 def retry(obs):
