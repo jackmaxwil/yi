@@ -62,7 +62,7 @@ def fields_of(file):
             "sha256_digest": hashlib.sha256(file.read_bytes()).hexdigest()}
 
 
-def upload(dist, url, token, send=forgejo_pr_comment.send):
+def upload(dist, url, token, send):
     """POST every built file to `url`, the forge's `/api/packages/<owner>/pypi`; `send` is the one thing a selfcheck replaces.
     A refusal raises (urllib's HTTPError), so a line printed here is a file the forge took."""
     for file in sorted(dist.iterdir()):
