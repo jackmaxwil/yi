@@ -20,6 +20,7 @@ pub const COROUTINE_UNAWAITED: &str = "coroutine_unawaited";
 pub const METHOD_AWAITED: &str = "method_awaited";
 pub const LISTING_NAME_MISSED: &str = "listing_name_missed";
 pub const LARGE_PRINT: &str = "large_print";
+pub const REPEATED_CALLS: &str = "repeated_calls";
 pub const SESSION_ON_DISK: &str = "session_on_disk";
 pub const SESSION_IN_MEMORY: &str = "session_in_memory";
 
@@ -43,6 +44,7 @@ pub const PREDICATES: &[(&str, &str)] = &[
     (METHOD_AWAITED, ""),
     (LISTING_NAME_MISSED, ""),
     (LARGE_PRINT, ""),
+    (REPEATED_CALLS, ""),
     (SESSION_ON_DISK, ""),
     (SESSION_IN_MEMORY, ""),
 ];

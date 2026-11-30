@@ -134,5 +134,12 @@ fn claude_is_adaptive_from_generation_4_6() -> TestResult {
     }
     let off = anthropic_thinking(&direct("claude-opus-5")?, Effort::Off);
     assert_eq!(off, Thinking::Off);
+    // A title asks for Off; a model that cannot turn thinking off clamps that to Minimal.
+    let fable = bundled("anthropic", "claude-fable-5")?;
+    let floor = anthropic_thinking(&fable, fable.clamp_effort(Effort::Off));
+    let low = Thinking::Adaptive {
+        effort: Some("low".to_owned()),
+    };
+    assert_eq!(floor, low);
     Ok(())
 }

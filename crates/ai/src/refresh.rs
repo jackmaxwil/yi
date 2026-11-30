@@ -191,6 +191,21 @@ pub(crate) fn write_atomic(path: &Path, value: &Value) -> Result<(), String> {
     std::fs::rename(&tmp, path).map_err(|error| format!("{}: {error}", path.display()))
 }
 
+/// The window Cursor's own tooltip states ("300k context window", "1M ..."): the list has no
+/// numeric field for it.
+fn tooltip_window(row: &Value) -> Option<u64> {
+    let text = row.pointer("/tooltipData/markdownContent")?.as_str()?;
+    let head = text.split("context window").next()?;
+    let word = head.rsplit("<br />").next()?.trim();
+    let (digits, scale) = match word.char_indices().last()? {
+        (at, 'k' | 'K') => (word.get(..at)?, 1_000),
+        (at, 'm' | 'M') => (word.get(..at)?, 1_000_000),
+        _ => return None,
+    };
+    let value: f64 = digits.trim().parse().ok()?;
+    (value > 0.0).then_some((value * scale as f64) as u64)
+}
+
 /// The account list as the on-disk catalog. It carries names, not prices.
 pub fn cursor_catalog(list: &Value) -> Result<Value, String> {
     let rows = list
@@ -218,6 +233,9 @@ pub fn cursor_catalog(list: &Value) -> Result<Value, String> {
             .unwrap_or(false);
         if row.get("supportsImages").and_then(Value::as_bool) == Some(true) {
             model.input = vec!["text".to_owned(), "image".to_owned()];
+        }
+        if let Some(window) = tooltip_window(row) {
+            model.context_window = window;
         }
         by_id.insert(
             id.to_owned(),
@@ -380,6 +398,26 @@ mod tests {
         assert_eq!(refreshed.read_timeout_secs, None);
         assert_eq!(kept.read_timeout_secs, Some(600));
         assert_eq!(kept.api, "openai-responses");
+        Ok(())
+    }
+    #[test]
+    fn an_antigravity_cache_under_schema_two_is_stale_inside_its_window()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("yi-refresh-schema-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let path = cache_path(&dir, "antigravity");
+        std::fs::write(&path, json!({"cloudcode": {}, "schema": 2}).to_string())?;
+        let written = std::fs::metadata(&path)?.modified()?;
+        let hour_later = written + Duration::from_secs(3600);
+        let stale_v2 = is_stale(&dir, "antigravity", 24, hour_later);
+        std::fs::write(
+            &path,
+            json!({"cloudcode": {}, "schema": SCHEMA}).to_string(),
+        )?;
+        let stale_current = is_stale(&dir, "antigravity", 24, hour_later);
+        std::fs::remove_dir_all(&dir)?;
+        assert!(stale_v2);
+        assert!(!stale_current);
         Ok(())
     }
 }

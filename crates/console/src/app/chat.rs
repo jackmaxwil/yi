@@ -26,6 +26,14 @@ const CHILD_ROW_CAP: usize = 32;
 
 /// A child first heard of at its end (retired before this console saw it run) gets no row;
 /// a full cache gives up its oldest finished row, never the new one.
+fn rewound_reply(entries: Vec<Entry>) -> Reply {
+    Reply::Rewound {
+        entries,
+        unsent: None,
+        abandoned: None,
+    }
+}
+
 fn keep_child_row(
     rows: &mut Vec<ChildUpdate>,
     evicted: &mut BTreeSet<ChildId>,
@@ -366,14 +374,23 @@ impl App {
                 },
                 // A replay from the root is the branch as it now stands: the
                 // rewound shape resets before it replays.
-                None if from == 0 => Reply::Rewound {
-                    entries: entries.clone(),
-                    unsent: None,
-                    abandoned: None,
-                },
+                None if from == 0 => rewound_reply(entries.clone()),
                 None => Reply::History(entries.clone()),
             })
         });
+    }
+
+    /// Runs on the reply to a resume or a rewind, which the daemon sends after the replay's last
+    /// frame: only then is the leaf known and the branch walkable.
+    pub(super) fn redraw_branch(&mut self, id: &SessionId) {
+        let pruned = self
+            .state
+            .chats_mut(id)
+            .first()
+            .and_then(|chat| chat.port.pruned());
+        if let Some(entries) = pruned {
+            self.fan_out(id, || UiEvent::Reply(rewound_reply(entries.clone())));
+        }
     }
 
     pub(super) fn apply_config(&mut self, id: &SessionId, config: &Config, announce: bool) {

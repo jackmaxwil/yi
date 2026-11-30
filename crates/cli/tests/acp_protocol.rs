@@ -1,6 +1,6 @@
 use std::error::Error;
 use std::io::{BufRead, BufReader, Lines, Write};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{ChildStdin, ChildStdout, Command, Stdio};
 
 use serde_json::{Value, json};
 
@@ -8,7 +8,7 @@ use crate::scratch::Scratch;
 use crate::yi_bin::yi_command;
 
 use crate::acp_schema::Schema;
-use crate::session_files::session_files;
+use crate::session_files::{first_session_text, session_files};
 #[path = "../../runtime/tests/support/faux_model.rs"]
 mod faux_model;
 
@@ -32,8 +32,8 @@ fn blocking_tool(dir: &std::path::Path) -> (std::path::PathBuf, String) {
 }
 
 struct AcpClient {
-    child: Child,
-    stdin: ChildStdin,
+    child: crate::reaped::Reaped,
+    stdin: Option<ChildStdin>,
     lines: Lines<BufReader<ChildStdout>>,
     asked: std::collections::HashMap<String, String>,
     log: Vec<Value>,
@@ -45,7 +45,15 @@ impl AcpClient {
     }
 
     fn spawn_with(dir: &std::path::Path, model: &[&str]) -> Result<Self, Box<dyn Error>> {
-        let mut child = yi_command(&dir.join("home"))
+        Self::spawn_in(yi_command(&dir.join("home")), dir, model)
+    }
+
+    fn spawn_in(
+        mut command: std::process::Command,
+        dir: &std::path::Path,
+        model: &[&str],
+    ) -> Result<Self, Box<dyn Error>> {
+        let mut child = command
             // Invariant: a harness never claims from the person's pool.
             .arg("acp")
             .args(model)
@@ -62,8 +70,8 @@ impl AcpClient {
         let stdin = child.stdin.take().ok_or("no stdin")?;
         let stdout = child.stdout.take().ok_or("no stdout")?;
         Ok(Self {
-            child,
-            stdin,
+            child: crate::reaped::Reaped(child),
+            stdin: Some(stdin),
             lines: BufReader::new(stdout).lines(),
             asked: std::collections::HashMap::new(),
             log: Vec::new(),
@@ -74,9 +82,10 @@ impl AcpClient {
         if let (Some(id), Some(method)) = (frame["id"].as_str(), frame["method"].as_str()) {
             self.asked.insert(id.to_owned(), method.to_owned());
         }
-        serde_json::to_writer(&mut self.stdin, frame)?;
-        self.stdin.write_all(b"\n")?;
-        self.stdin.flush()?;
+        let stdin = self.stdin.as_mut().ok_or("stdin closed")?;
+        serde_json::to_writer(&mut *stdin, frame)?;
+        stdin.write_all(b"\n")?;
+        stdin.flush()?;
         Ok(())
     }
 
@@ -107,8 +116,8 @@ impl AcpClient {
     }
 
     fn finish(mut self) -> Result<(), Box<dyn Error>> {
-        drop(self.stdin);
-        self.child.wait()?;
+        drop(self.stdin.take());
+        self.child.0.wait()?;
         Ok(())
     }
 }
@@ -288,9 +297,39 @@ fn a_schedule_mutation_notifies_the_client() -> TestResult {
         json!({"sessionId": session_id, "command": "--every 10s check on the build"}),
     )?;
     let changed = updates_of(&frames, "_yi/heartbeat_changed");
+    let reply = &frames.last().ok_or("no reply")?["result"]["text"];
     assert!(
-        !changed.is_empty(),
-        "a schedule mutation must notify the client (C9): {frames:?}"
+        changed
+            .iter()
+            .any(|frame| &frame["params"]["update"]["text"] == reply),
+        "a schedule mutation must notify the client with the reply (C9): {frames:?}"
+    );
+    client.finish()
+}
+
+/// Dies with a goal change the client is never told of, or a `_yi/config` that misstates the
+/// model's window: the console's goal row and context meter read nothing else.
+#[test]
+fn a_goal_and_a_config_change_reach_the_client_as_sent() -> TestResult {
+    let dir = temp_dir("goal-config")?;
+    let mut client = AcpClient::spawn(&dir)?;
+    let session_id = new_faux_session(&mut client, &dir)?;
+    let goal = json!({"sessionId": session_id, "action": "create", "objective": "ship it",
+        "tokenBudget": 5000});
+    let frames = client.request("3", "_yi/goal", goal)?;
+    let answer = &frames.last().ok_or("no reply")?["result"]["goal"];
+    let told = updates_of(&frames, "_yi/goal");
+    let told = told.last().ok_or("no _yi/goal update")?;
+    assert_eq!(&told["params"]["update"]["goal"], answer, "{told}");
+    assert_eq!(answer["remainingTokens"], 5000, "{answer}");
+    let effort = json!({"sessionId": session_id, "configId": "thought_level", "type": "id",
+        "value": "off"});
+    let frames = client.request("4", "session/set_config_option", effort)?;
+    let config = updates_of(&frames, "_yi/config");
+    let config = config.last().ok_or("no _yi/config update")?;
+    assert_eq!(
+        config["params"]["update"]["contextWindow"], 128_000,
+        "{config}"
     );
     client.finish()
 }
@@ -561,6 +600,101 @@ fn slash_verbs_run_on_the_worker_and_unknown_ones_are_refused() -> TestResult {
     assert!(
         !changed.is_empty(),
         "/heartbeat over _yi/slash must still notify the client (C9): {heartbeat:?}"
+    );
+    client.finish()
+}
+
+#[test]
+fn slash_compact_compacts_immediately_over_acp() -> TestResult {
+    let dir = temp_dir("slash-compact")?;
+    let script = faux_script(
+        &dir,
+        &[
+            json!({"text": "first reply"}),
+            json!({"text": "second reply"}),
+            json!({"text": "## Goal\nCompacted immediately"}),
+        ],
+    )?;
+    let mut client = AcpClient::spawn_with(&dir, &["--model", "faux/faux-1", "--faux", &script])?;
+    let session_id = new_faux_session(&mut client, &dir)?;
+    for turn in 0..2 {
+        prompt_until_idle(
+            &mut client,
+            &format!("p{turn}"),
+            &session_id,
+            &"z".repeat(100_000),
+        )?;
+    }
+    let reply = client.request(
+        "c",
+        "_yi/slash",
+        json!({"sessionId": session_id, "line": "compact keep the facts"}),
+    )?;
+    let text = reply
+        .last()
+        .and_then(|frame| frame["result"]["text"].as_str());
+    assert_eq!(
+        text,
+        Some("compacted"),
+        "/compact on an idle session must compact immediately, not schedule: {reply:?}"
+    );
+    let mut found_compaction = false;
+    for path in session_files(&dir.join("sessions"))? {
+        if std::fs::read_to_string(&path)?.contains("Compacted immediately") {
+            found_compaction = true;
+        }
+    }
+    assert!(
+        found_compaction,
+        "/compact must persist the compaction entry immediately"
+    );
+    client.finish()
+}
+
+/// Dies with `/compact` handled inline: the compact reply blocks the request loop before its
+/// `session/cancel` request can be answered.
+#[test]
+fn slash_compact_keeps_cancel_responsive() -> TestResult {
+    let dir = temp_dir("slash-compact-cancel")?;
+    let script = paced_faux_script(
+        &dir,
+        &[
+            "first reply",
+            "second reply",
+            "## Goal\nCompacted immediately",
+        ],
+        600,
+    )?;
+    let mut client = AcpClient::spawn_with(&dir, &["--model", "faux/faux-1", "--faux", &script])?;
+    let session_id = new_faux_session(&mut client, &dir)?;
+    for turn in 0..2 {
+        prompt_until_idle(
+            &mut client,
+            &format!("p{turn}"),
+            &session_id,
+            &"z".repeat(100_000),
+        )?;
+    }
+    client.send(&json!({
+        "jsonrpc": "2.0", "id": "compact", "method": "_yi/slash",
+        "params": {"sessionId": session_id, "line": "compact"},
+    }))?;
+    client.send(&json!({
+        "jsonrpc": "2.0", "id": "cancel", "method": "session/cancel",
+        "params": {"sessionId": session_id},
+    }))?;
+    let frames = client.read_until(|frame| frame["id"] == "compact")?;
+    let cancel = frames
+        .iter()
+        .position(|frame| frame["id"] == "cancel")
+        .ok_or("session/cancel never answered")?;
+    let compact = frames
+        .iter()
+        .position(|frame| frame["id"] == "compact")
+        .ok_or("compact never answered")?;
+    assert!(
+        cancel < compact,
+        "cancel must answer before the paced compact reply: {frames:?}"
     );
     client.finish()
 }
@@ -1227,10 +1361,49 @@ fn faux_script(dir: &std::path::Path, turns: &[Value]) -> Result<String, Box<dyn
                     StopReason::Stop,
                 ),
             };
+            let mut message = serde_json::to_value(&message)?;
+            if let Some(usage) = turn.get("usage") {
+                message["usage"] = usage.clone();
+            }
             serde_json::to_string(&message)
         })
         .collect::<Result<Vec<_>, _>>()?;
     let path = dir.join("script.jsonl");
+    std::fs::write(&path, lines.join("\n"))?;
+    Ok(path.display().to_string())
+}
+
+fn paced_faux_script(
+    dir: &std::path::Path,
+    replies: &[&str],
+    lag_ms: u64,
+) -> Result<String, Box<dyn Error>> {
+    use yi_runtime::faux::{faux_assistant_message, faux_text};
+    use yi_types::message::StopReason;
+
+    let mut at = 0_u64;
+    let mut lines = Vec::new();
+    for (index, text) in replies.iter().enumerate() {
+        at = at.saturating_add(100);
+        lines.push(
+            json!({
+                "kind": "entry", "lane": "main", "type": "message", "id": format!("u{index}"),
+                "parentId": null, "seq": 1, "timestamp": at,
+                "message": {"role": "user", "content": "prompt", "timestamp": at},
+            })
+            .to_string(),
+        );
+        at = at.saturating_add(lag_ms);
+        let message = faux_assistant_message(vec![faux_text(text)], StopReason::Stop);
+        lines.push(
+            json!({
+                "kind": "entry", "lane": "main", "type": "message", "id": format!("a{index}"),
+                "parentId": null, "seq": 1, "timestamp": at, "message": message,
+            })
+            .to_string(),
+        );
+    }
+    let path = dir.join("paced-script.jsonl");
     std::fs::write(&path, lines.join("\n"))?;
     Ok(path.display().to_string())
 }
@@ -1480,6 +1653,10 @@ fn a_prompt_queued_mid_turn_is_answered_at_once_and_dropped_by_a_close() -> Test
         dropped["params"]["update"]["messageId"], queued_message_id,
         "the close must name the prompt it dropped: {dropped}"
     );
+    assert_eq!(
+        dropped["params"]["update"]["reason"],
+        "the session closed before this prompt was inserted"
+    );
     // The transcript says whether the cancelled prompt ran: unfixed,
     // it lands once `sleep 2` ends; a negative wait has no state to wait on, so it is 4x that.
     let sessions = dir.join("sessions");
@@ -1535,10 +1712,8 @@ fn a_client_that_hangs_up_on_an_ask_lets_the_agent_exit() -> TestResult {
         json!([{"type": "text", "text": "tidy"}]),
     )?;
     client.read_until(|frame| frame["method"] == "session/request_permission")?;
-    let AcpClient {
-        mut child, stdin, ..
-    } = client;
-    drop(stdin);
+    drop(client.stdin.take());
+    let child = &mut client.child.0;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while child.try_wait()?.is_none() {
         if std::time::Instant::now() > deadline {
@@ -1991,8 +2166,24 @@ fn committed_updates_include_ordered_model_and_tool_entries() -> TestResult {
     let notice = update["ancestors_notice"]
         .as_str()
         .ok_or("no committed ancestors cap notice")?;
+    let saved = first_session_text(&dir.join("sessions"))?;
+    let main: Vec<serde_json::Value> = saved
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|entry| entry["kind"] == "entry" && entry["lane"] == "main")
+        .collect();
+    let call = main
+        .iter()
+        .position(|entry| entry["message"]["content"][0]["id"] == "wait")
+        .ok_or("no saved tool call")?;
+    let answer = main
+        .iter()
+        .position(|entry| entry["message"]["content"][0]["text"] == "finished")
+        .ok_or("no saved answer")?;
+    let total = answer.saturating_sub(call).saturating_sub(1);
+    assert!(total > 512, "the branch outgrew the entry budget: {total}");
     assert!(
-        notice.starts_with("[…] kept 512 of 515 committed ancestors"),
+        notice.starts_with(&format!("[…] kept 512 of {total} committed ancestors")),
         "{notice}"
     );
     assert!(notice.contains("512 entries"), "{notice}");
@@ -2922,4 +3113,638 @@ fn prompts_sent_across_the_idle_gap_run_in_the_order_sent() -> TestResult {
         client.finish()?;
     }
     Ok(())
+}
+
+/// Dies with the context gauge keeping the window of the model the session opened on: the
+/// `usage_update` size was fixed when the session attached, so a switch changed the picker and
+/// left the gauge dividing by the old model's window.
+#[test]
+fn the_usage_window_follows_a_model_switch() -> TestResult {
+    let dir = temp_dir("window-switch")?;
+    let script = faux_script(&dir, &[json!({"text": "ok"})])?;
+    let mut client = AcpClient::spawn_with(&dir, &["--model", "faux/faux-1", "--faux", &script])?;
+    let session_id = new_faux_session(&mut client, &dir)?;
+    client.request(
+        "3",
+        "session/set_config_option",
+        json!({"sessionId": session_id, "configId": "model", "type": "id", "value": "anthropic/claude-opus-4-5"}),
+    )?;
+    let frames = prompt_until_idle(&mut client, "4", &session_id, "hello")?;
+    let sizes: Vec<u64> = updates_of(&frames, "usage_update")
+        .iter()
+        .filter_map(|frame| frame["params"]["update"]["size"].as_u64())
+        .collect();
+    assert_eq!(
+        sizes,
+        [200_000],
+        "the gauge kept the opening model's window"
+    );
+    client.finish()
+}
+
+/// Dies with a malformed `_yi/*` request answered off its recorded error: a code or message
+/// moved, or a field read as given where the old handler read it as absent (fixtures at e90d332b6).
+#[test]
+fn a_malformed_method_request_is_refused_as_it_was_recorded() -> TestResult {
+    let dir = temp_dir("method-errors")?;
+    let mut client = AcpClient::spawn(&dir)?;
+    let session_id = new_faux_session(&mut client, &dir)?;
+    let fixtures =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../types/tests/fixtures/acp");
+    let mut refused = 0_usize;
+    let mut paths = vec![fixtures.join("turn/stats-v1.jsonl")];
+    for entry in std::fs::read_dir(fixtures.join("methods"))? {
+        paths.push(entry?.path());
+    }
+    for path in paths {
+        let text = std::fs::read_to_string(path)?;
+        let lines: Vec<&str> = text.lines().collect();
+        for pair in lines.chunks(2) {
+            let [request, reply] = pair else {
+                return Err("a request without its reply".into());
+            };
+            let recorded: Value = serde_json::from_str(request)?;
+            let refusal = serde_json::from_str::<Value>(reply)?.get("error").is_some();
+            if !refusal || recorded["params"]["files"] == true {
+                continue;
+            }
+            let request = request
+                .replace("01a22be3-5766-78a5-8871-d142132c58d9", &session_id)
+                .replace("01a22c29-b397-7ab4-b937-15b7181ba409", &session_id);
+            client.send(&serde_json::from_str(&request)?)?;
+            let id = recorded["id"].clone();
+            let frames =
+                client.read_until(|frame| frame["id"] == id && frame.get("method").is_none())?;
+            let answer = serde_json::to_string(frames.last().ok_or("no reply")?)?;
+            let cwd = dir.display().to_string();
+            assert_eq!(answer.replace(&cwd, "/scratch/run/methods/repo"), *reply);
+            refused = refused.saturating_add(1);
+        }
+    }
+    assert_eq!(refused, 21, "every recorded refusal");
+    client.finish()
+}
+
+/// A live child's replay streams its transcript under its childId and answers `{}`, and an abort
+/// of it answers `{}`, as the worker answered before its replies were typed (child-live-v1).
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn a_live_childs_replay_and_abort_are_answered_as_recorded() -> TestResult {
+    let dir = temp_dir("child-live")?;
+    let code = "h = await rlm.run('say hi', name='kid')\nr = await h.result()\nprint(r['text'])";
+    let mut turns = vec![json!({"tool": "ipython", "args": {"code": code}})];
+    turns.extend(std::iter::repeat_n(json!({"text": "hi from the child"}), 4));
+    let script = faux_script(&dir, &turns)?;
+    let mut command = yi_command(&dir.join("home"));
+    // One venv per target dir, reused by every run rather than rebuilt under each HOME.
+    let venv = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("drive-kernel-venv");
+    command.env("YI_KERNEL_VENV", venv);
+    let model = ["--model", "faux/faux-1", "--yolo", "--faux", &script];
+    let mut client = AcpClient::spawn_in(command, &dir, &model)?;
+    let session_id = new_faux_session(&mut client, &dir)?;
+    prompt_until_idle(&mut client, "3", &session_id, "spawn a child")?;
+    let spawned =
+        |frame: &Value| frame["params"]["update"]["sessionUpdate"] == "_yi/subagent_update";
+    let seen = client
+        .log
+        .iter()
+        .rev()
+        .find(|frame| spawned(frame))
+        .cloned();
+    let update = match seen {
+        Some(update) => update,
+        None => client.read_until(spawned)?.pop().ok_or("no child")?,
+    };
+    let child = update["params"]["update"]["id"]
+        .as_str()
+        .ok_or("a child id")?
+        .to_owned();
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../types/tests/fixtures/acp/methods/child-live-v1.jsonl");
+    let text = std::fs::read_to_string(fixtures)?
+        .replace("01a22c15-bbb1-7c4f-95c1-3a98dc2563f3", &session_id)
+        .replace("sub-b50e10a8", &child);
+    let lines: Vec<&str> = text.lines().collect();
+    for pair in lines.chunks(2) {
+        let [request, reply] = pair else {
+            return Err("a request without its reply".into());
+        };
+        let request: Value = serde_json::from_str(request)?;
+        let id = request["id"].clone();
+        client.send(&request)?;
+        let frames =
+            client.read_until(|frame| frame["id"] == id && frame.get("method").is_none())?;
+        assert_eq!(
+            serde_json::to_string(frames.last().ok_or("no reply")?)?,
+            *reply
+        );
+        if request["method"] == "_yi/child_replay" {
+            let replayed = frames.iter().find(|frame| {
+                frame["params"]["update"]["sessionUpdate"] == "_yi/replay"
+                    && frame["params"]["update"]["childId"] == child.as_str()
+            });
+            let entries = replayed.map(|frame| &frame["params"]["update"]["entries"]);
+            assert!(
+                entries
+                    .and_then(Value::as_array)
+                    .is_some_and(|rows| !rows.is_empty()),
+                "the child's transcript replays before the answer: {frames:?}"
+            );
+        }
+    }
+    client.finish()
+}
+
+/// What one faux reply bills, so a run's own usage is told apart from the session's sum.
+fn priced() -> Value {
+    json!({"input": 300, "output": 20, "cacheRead": 9700, "cacheWrite": 0, "totalTokens": 10020,
+        "cost": {"input": 0.04, "output": 0.03, "cacheRead": 0.03, "cacheWrite": 0, "total": 0.1}})
+}
+
+/// A prompt carrying `_meta`, read until its run's idle update.
+fn prompt_meta(
+    client: &mut AcpClient,
+    id: &str,
+    session_id: &str,
+    meta: Value,
+) -> Result<Vec<Value>, Box<dyn Error>> {
+    client.send(
+        &json!({"jsonrpc": "2.0", "id": id, "method": "session/prompt", "params": {
+        "sessionId": session_id, "prompt": [{"type": "text", "text": id}], "_meta": meta}}),
+    )?;
+    client.read_until(|frame| frame["params"]["update"]["state"] == "idle")
+}
+
+/// The record on the idle update that ended the run `frames` closes with.
+fn turn_of(frames: &[Value]) -> Result<Value, Box<dyn Error>> {
+    let idle = frames.last().ok_or("no idle update")?;
+    let turn = &idle["params"]["update"]["_meta"]["yi"]["turn"];
+    if turn.is_null() {
+        return Err(format!("the idle update carries no turn record: {idle}").into());
+    }
+    Ok(turn.clone())
+}
+
+fn session_with(
+    client: &mut AcpClient,
+    dir: &std::path::Path,
+    yi: Value,
+) -> Result<String, Box<dyn Error>> {
+    client.request("1", "initialize", json!({"protocolVersion": 2}))?;
+    let cwd = dir.display().to_string();
+    let new = client.request("2", "session/new", json!({"cwd": cwd, "_meta": {"yi": yi}}))?;
+    let id = new
+        .last()
+        .and_then(|frame| frame["result"]["sessionId"].as_str());
+    Ok(id.ok_or("missing sessionId")?.to_owned())
+}
+
+/// Dies with a run's record missing, summed over the session instead of the run, naming a prompt
+/// the run did not take, or calling a cancelled run anything but aborted.
+#[test]
+fn a_turn_record_carries_its_own_usage_and_prompt_and_a_cancel_says_aborted() -> TestResult {
+    let dir = temp_dir("turn-record")?;
+    let sleep = json!({"tool": "bash", "id": "s1", "args": {"command": "sleep 30"}});
+    let turns = [
+        json!({"text": "one", "usage": priced()}),
+        json!({"text": "two", "usage": priced()}),
+        sleep,
+    ];
+    let script = faux_script(&dir, &turns)?;
+    let model = ["--model", "faux/faux-1", "--yolo", "--faux", &script];
+    let mut client = AcpClient::spawn_with(&dir, &model)?;
+    let session_id = session_with(&mut client, &dir, json!({"turns": true}))?;
+    for id in ["p1", "p2"] {
+        let frames = prompt_meta(&mut client, id, &session_id, json!({}))?;
+        let answered = frames
+            .iter()
+            .find(|frame| frame["id"] == id)
+            .ok_or("no prompt answer")?;
+        let turn = turn_of(&frames)?;
+        assert_eq!(
+            turn["messageIds"],
+            json!([answered["result"]["messageId"]]),
+            "{turn}"
+        );
+        assert_eq!(turn["usage"], priced(), "this run's own usage: {turn}");
+        assert_eq!(
+            (&turn["end"], &turn["kind"]),
+            (&json!("stop"), &json!("stop"))
+        );
+    }
+    client.send(
+        &json!({"jsonrpc": "2.0", "id": "p3", "method": "session/prompt",
+        "params": {"sessionId": session_id, "prompt": [{"type": "text", "text": "wait"}]}}),
+    )?;
+    client
+        .read_until(|frame| frame["params"]["update"]["event"]["type"] == "tool_execution_start")?;
+    let cancel = json!({"sessionId": session_id});
+    client.send(&json!({"jsonrpc": "2.0", "method": "session/cancel", "params": cancel}))?;
+    let frames = client.read_until(|frame| frame["params"]["update"]["state"] == "idle")?;
+    let turn = turn_of(&frames)?;
+    assert_eq!(turn["end"], "aborted", "{turn}");
+    client.finish()
+}
+
+/// Dies with a session that asked for nothing seeing a byte of the record on its idle update.
+#[test]
+fn a_client_that_asks_for_no_record_sees_the_idle_update_unchanged() -> TestResult {
+    let dir = temp_dir("turn-none")?;
+    let mut client = AcpClient::spawn(&dir)?;
+    let session_id = new_faux_session(&mut client, &dir)?;
+    let frames = prompt_until_idle(&mut client, "p1", &session_id, "hello")?;
+    let idle = serde_json::to_string(&frames.last().ok_or("no idle")?["params"]["update"])?;
+    assert_eq!(
+        idle,
+        r#"{"sessionUpdate":"state_update","state":"idle","stopReason":"end_turn"}"#
+    );
+    client.finish()
+}
+
+/// Dies with a matching answer not returned as its value, or a miss not named by the checker
+/// `yi ask --schema` runs.
+#[test]
+fn a_schema_answer_comes_back_as_its_value_and_a_miss_as_its_error() -> TestResult {
+    let dir = temp_dir("turn-schema")?;
+    let turns = [
+        json!({"text": "Here: {\"n\": 1}"}),
+        json!({"text": "no value here"}),
+    ];
+    let script = faux_script(&dir, &turns)?;
+    let mut client = AcpClient::spawn_with(&dir, &["--model", "faux/faux-1", "--faux", &script])?;
+    let session_id = session_with(&mut client, &dir, json!({}))?;
+    let schema = json!({"yi": {"schema": {"type": "object", "required": ["n"]}}});
+    let turn = turn_of(&prompt_meta(
+        &mut client,
+        "p1",
+        &session_id,
+        schema.clone(),
+    )?)?;
+    assert_eq!(
+        (&turn["answer"], &turn["kind"]),
+        (&json!({"n": 1}), &json!("stop")),
+        "{turn}"
+    );
+    let turn = turn_of(&prompt_meta(&mut client, "p2", &session_id, schema)?)?;
+    assert_eq!(
+        turn["answerError"], "answer contains no JSON value",
+        "{turn}"
+    );
+    assert_eq!(
+        (&turn["kind"], turn.get("answer")),
+        (&json!("error"), None),
+        "{turn}"
+    );
+    client.finish()
+}
+
+/// Dies with a resumed session's run counting the turns an earlier worker billed.
+#[test]
+fn a_resumed_sessions_turn_reports_only_its_own_usage() -> TestResult {
+    let dir = temp_dir("turn-resume")?;
+    let script = faux_script(&dir, &[json!({"text": "one", "usage": priced()})])?;
+    let model = ["--model", "faux/faux-1", "--faux", &script];
+    let mut first = AcpClient::spawn_with(&dir, &model)?;
+    let session_id = session_with(&mut first, &dir, json!({"turns": true}))?;
+    turn_of(&prompt_meta(&mut first, "p1", &session_id, json!({}))?)?;
+    first.finish()?;
+    let mut second = AcpClient::spawn_with(&dir, &model)?;
+    second.request("1", "initialize", json!({"protocolVersion": 2}))?;
+    let resume = json!({"sessionId": session_id, "cwd": dir.display().to_string(),
+        "_meta": {"yi": {"turns": true, "replayUpdates": false}}});
+    second.request("2", "session/resume", resume)?;
+    let turn = turn_of(&prompt_meta(&mut second, "p2", &session_id, json!({}))?)?;
+    assert_eq!(turn["usage"], priced(), "{turn}");
+    second.finish()
+}
+
+/// Dies with `_yi/stats` drifting from what `yi rpc`'s `get_session_stats` says of the session.
+#[test]
+fn stats_over_acp_equal_what_yi_rpc_says_of_the_session() -> TestResult {
+    let dir = temp_dir("turn-stats")?;
+    let script = faux_script(&dir, &[json!({"text": "one", "usage": priced()})])?;
+    let mut client = AcpClient::spawn_with(&dir, &["--model", "faux/faux-1", "--faux", &script])?;
+    let session_id = session_with(&mut client, &dir, json!({}))?;
+    prompt_meta(&mut client, "p1", &session_id, json!({}))?;
+    let stats = client.request("s", "_yi/stats", json!({"sessionId": session_id}))?;
+    let stats = stats.last().ok_or("no stats")?["result"].clone();
+    client.finish()?;
+    let files = crate::session_files::session_files(&dir.join("sessions"))?;
+    let path = files
+        .iter()
+        .find(|path| path.display().to_string().contains(&session_id));
+    let path = path.ok_or("no session file")?.display().to_string();
+    let rpc = crate::rpc::run_rpc(
+        &dir,
+        &[
+            json!({"type": "switch_session", "sessionPath": path}),
+            json!({"type": "get_session_stats", "id": "g"}),
+        ],
+    )?;
+    let said = rpc
+        .iter()
+        .find(|frame| frame["command"] == "get_session_stats")
+        .ok_or("no rpc stats")?;
+    assert_eq!(stats, said["data"], "{said}");
+    assert_eq!(stats["costTotal"], 0.1, "{stats}");
+    Ok(())
+}
+
+/// Pins a limit: a record opt-in lives in the worker that heard it, so a resume in another
+/// worker that does not send it again gets no record.
+#[test]
+fn a_resume_in_another_worker_without_the_opt_in_has_no_record() -> TestResult {
+    let dir = temp_dir("turn-forget")?;
+    let mut first = AcpClient::spawn(&dir)?;
+    let id = session_with(&mut first, &dir, json!({"turns": true}))?;
+    turn_of(&prompt_meta(&mut first, "alpha", &id, json!({}))?)?;
+    first.finish()?;
+    let mut second = AcpClient::spawn(&dir)?;
+    second.request("1", "initialize", json!({"protocolVersion": 2}))?;
+    let resume = json!({"sessionId": id, "cwd": dir.display().to_string(),
+        "_meta": {"yi": {"replayUpdates": false}}});
+    second.request("2", "session/resume", resume)?;
+    let frames = prompt_meta(&mut second, "charlie", &id, json!({}))?;
+    let idle = &frames.last().ok_or("no idle")?["params"]["update"];
+    assert!(idle.get("_meta").is_none(), "{idle}");
+    second.finish()
+}
+
+/// The record of every idle update in `frames`, in order; an idle update without one is null.
+fn records(frames: &[Value]) -> Vec<Value> {
+    frames
+        .iter()
+        .filter(|frame| frame["params"]["update"]["state"] == "idle")
+        .map(|frame| frame["params"]["update"]["_meta"]["yi"]["turn"].clone())
+        .collect()
+}
+
+fn send_prompt(client: &mut AcpClient, id: &str, session: &str, meta: Value) -> TestResult {
+    client.send(
+        &json!({"jsonrpc": "2.0", "id": id, "method": "session/prompt", "params": {
+        "sessionId": session, "prompt": [{"type": "text", "text": id}], "_meta": meta}}),
+    )
+}
+
+/// Dies with a prompt sent mid-run missing from the record of the run that took it, a schema
+/// prompt joining a running run or a later prompt joining a schema run, a prompt named by two
+/// records, or a run's usage counting the run queued behind it.
+#[test]
+fn queued_prompts_share_a_plain_run_and_never_a_schema_run() -> TestResult {
+    let dir = temp_dir("turn-queue")?;
+    let sleep = |id: &str| json!({"tool": "bash", "id": id, "args": {"command": "sleep 1"}});
+    let turns = [
+        sleep("s1"),
+        json!({"text": "one"}),
+        json!({"text": "two"}),
+        sleep("s2"),
+        json!({"text": "three"}),
+        json!({"text": "{\"n\": 1}", "usage": priced()}),
+        json!({"text": "five", "usage": priced()}),
+    ];
+    let script = faux_script(&dir, &turns)?;
+    let model = ["--model", "faux/faux-1", "--yolo", "--faux", &script];
+    let mut client = AcpClient::spawn_with(&dir, &model)?;
+    let session = session_with(&mut client, &dir, json!({"turns": true}))?;
+    let started =
+        |frame: &Value| frame["params"]["update"]["event"]["type"] == "tool_execution_start";
+    send_prompt(&mut client, "p1", &session, json!({}))?;
+    let mut frames = client.read_until(started)?;
+    send_prompt(&mut client, "p2", &session, json!({}))?;
+    frames.extend(client.read_until(|frame| frame["params"]["update"]["state"] == "idle")?);
+    send_prompt(&mut client, "p3", &session, json!({}))?;
+    frames.extend(client.read_until(started)?);
+    let schema = json!({"yi": {"schema": {"type": "object", "required": ["n"]}}});
+    send_prompt(&mut client, "p4", &session, schema)?;
+    send_prompt(&mut client, "p5", &session, json!({}))?;
+    frames.extend(client.read_until(|frame| frame["id"] == "p5")?);
+    let last = frames
+        .last()
+        .map(|frame| frame["result"]["messageId"].clone());
+    let last = last.ok_or("no answer to p5")?;
+    let names_last = |frame: &Value| {
+        let named = &frame["params"]["update"]["_meta"]["yi"]["turn"]["messageIds"];
+        named.as_array().is_some_and(|ids| ids.contains(&last))
+    };
+    frames.extend(client.read_until(names_last)?);
+    let id = |prompt: &str| {
+        frames
+            .iter()
+            .find(|frame| frame["id"] == prompt)
+            .map(|frame| frame["result"]["messageId"].clone())
+            .unwrap_or_default()
+    };
+    let named: Vec<Value> = records(&frames)
+        .iter()
+        .map(|turn| turn["messageIds"].clone())
+        .collect();
+    let expected = [
+        json!([id("p1"), id("p2")]),
+        json!([id("p3")]),
+        json!([id("p4")]),
+        json!([id("p5")]),
+    ];
+    assert_eq!(named, expected, "{frames:?}");
+    let all = records(&frames);
+    let schema_run = all.get(2).ok_or("no schema record")?;
+    assert_eq!(schema_run["answer"], json!({"n": 1}), "{schema_run}");
+    assert_eq!(
+        schema_run["usage"],
+        priced(),
+        "its own reply alone: {schema_run}"
+    );
+    assert_eq!(all.get(3).map(|turn| &turn["usage"]), Some(&priced()));
+    client.finish()
+}
+
+/// Dies with a resume's `turns` ignored on a session the worker already built, a run that
+/// asked for nothing leaving its prompt in the next run's record, or an opt-in outliving the
+/// resume or close that ended it.
+#[test]
+fn every_open_sets_the_record_opt_in_afresh_even_on_a_built_session() -> TestResult {
+    let dir = temp_dir("turn-reopen")?;
+    let mut client = AcpClient::spawn(&dir)?;
+    let session = session_with(&mut client, &dir, json!({}))?;
+    let resume = |yi: Value| {
+        json!({"sessionId": session, "cwd": dir.display().to_string(),
+            "_meta": {"yi": yi}})
+    };
+    let quiet = json!({"replayUpdates": false});
+    let asked = |client: &mut AcpClient, id: &str| -> Result<(Value, Value), Box<dyn Error>> {
+        let frames = prompt_meta(client, id, &session, json!({}))?;
+        let answered = frames
+            .iter()
+            .find(|frame| frame["id"] == id)
+            .ok_or("no answer")?;
+        let idle = frames.last().ok_or("no idle")?["params"]["update"].clone();
+        Ok((answered["result"]["messageId"].clone(), idle))
+    };
+    let (_, idle) = asked(&mut client, "p1")?;
+    assert!(idle.get("_meta").is_none(), "nobody asked yet: {idle}");
+    client.request(
+        "r1",
+        "session/resume",
+        resume(json!({"turns": true, "replayUpdates": false})),
+    )?;
+    let (p2, idle) = asked(&mut client, "p2")?;
+    assert_eq!(
+        idle["_meta"]["yi"]["turn"]["messageIds"],
+        json!([p2]),
+        "{idle}"
+    );
+    client.request("r2", "session/resume", resume(quiet.clone()))?;
+    let (_, idle) = asked(&mut client, "p3")?;
+    assert!(
+        idle.get("_meta").is_none(),
+        "a plain resume asks for nothing: {idle}"
+    );
+    client.request(
+        "r3",
+        "session/resume",
+        resume(json!({"turns": true, "replayUpdates": false})),
+    )?;
+    client.request("c", "session/close", json!({"sessionId": session}))?;
+    client.request("r4", "session/resume", resume(quiet))?;
+    let (_, idle) = asked(&mut client, "p4")?;
+    assert!(
+        idle.get("_meta").is_none(),
+        "a close ends the opt-in: {idle}"
+    );
+    client.finish()
+}
+
+/// The system message of every request the gateway saw whose body carries `marker`.
+fn system_of(seen: &crate::gateway::Seen, marker: &str) -> Vec<String> {
+    let requests = seen.lock().map(|all| all.clone()).unwrap_or_default();
+    requests
+        .iter()
+        .filter(|request| request.contains(marker))
+        .filter_map(|request| request.split_once("\r\n{"))
+        .filter_map(|(_, body)| serde_json::from_str::<Value>(&format!("{{{body}")).ok())
+        .filter_map(|body| {
+            let messages = body["messages"].as_array()?.clone();
+            let system = messages
+                .iter()
+                .find(|message| message["role"] == "system")?;
+            Some(system["content"].to_string())
+        })
+        .collect()
+}
+
+/// Dies with a schema's instruction missing from its own prompt, frozen into the session's
+/// system prompt for every later request, or reaching another session.
+#[test]
+fn a_schema_instruction_rides_its_own_prompt_and_never_the_system_prompt() -> TestResult {
+    let dir = temp_dir("turn-schema-scope")?;
+    let (port, seen) = crate::gateway::chat_gateway()?;
+    crate::gateway::use_gateway(&dir.join("home"), port)?;
+    let mut client = AcpClient::spawn_with(&dir, &["--model", "localgw/m1"])?;
+    let a = session_with(&mut client, &dir, json!({}))?;
+    let b = client.request(
+        "b",
+        "session/new",
+        json!({"cwd": dir.display().to_string()}),
+    )?;
+    let b = b
+        .last()
+        .and_then(|frame| frame["result"]["sessionId"].as_str())
+        .ok_or("no b")?;
+    let b = b.to_owned();
+    let schema = json!({"yi": {"schema": {"type": "object", "required": ["zebrakey"]}}});
+    prompt_meta(&mut client, "alpha", &a, schema)?;
+    prompt_meta(&mut client, "bravo", &a, json!({}))?;
+    prompt_meta(&mut client, "charlie", &b, json!({}))?;
+    let instruction = "Answer with a single JSON value matching this JSON Schema";
+    assert!(
+        crate::gateway::asked_with(&seen, "alpha", instruction),
+        "its own prompt"
+    );
+    assert!(
+        crate::gateway::asked_with(&seen, "alpha", "zebrakey"),
+        "its own schema"
+    );
+    for marker in ["alpha", "bravo", "charlie"] {
+        let systems = system_of(&seen, marker);
+        assert!(!systems.is_empty(), "{marker} asked");
+        assert!(
+            systems.iter().all(|system| !system.contains(instruction)),
+            "{marker}"
+        );
+    }
+    assert!(crate::gateway::asked_with(&seen, "charlie", "charlie"));
+    assert!(
+        !crate::gateway::asked_with(&seen, "charlie", instruction),
+        "another session"
+    );
+    client.finish()
+}
+
+/// Dies with a client's steer refused by a schema run, or joining it and then named by its
+/// record or answered past: the record names the schema prompt alone, with the checked reply
+/// written after the steer.
+#[test]
+fn a_steer_during_a_schema_run_joins_it_and_the_record_names_the_prompt_alone() -> TestResult {
+    let dir = temp_dir("turn-steer")?;
+    let sleep = json!({"tool": "bash", "id": "s1", "args": {"command": "sleep 2"}});
+    let script = faux_script(&dir, &[sleep, json!({"text": "{\"n\": 2}"})])?;
+    let model = ["--model", "faux/faux-1", "--yolo", "--faux", &script];
+    let mut client = AcpClient::spawn_with(&dir, &model)?;
+    let session = session_with(&mut client, &dir, json!({}))?;
+    let schema = json!({"yi": {"schema": {"type": "object", "required": ["n"]}}});
+    send_prompt(&mut client, "p1", &session, schema)?;
+    let mut frames = client
+        .read_until(|frame| frame["params"]["update"]["event"]["type"] == "tool_execution_start")?;
+    let steer = json!({"sessionId": session, "text": "STEERED IN"});
+    frames.extend(client.request("st", "_yi/steer", steer)?);
+    let answer = frames.iter().find(|frame| frame["id"] == "st");
+    assert!(
+        answer.is_some_and(|frame| frame.get("error").is_none()),
+        "steer refused: {answer:?}"
+    );
+    frames.extend(client.read_until(|frame| frame["params"]["update"]["state"] == "idle")?);
+    let p1 = (frames.iter().find(|frame| frame["id"] == "p1"))
+        .map(|frame| frame["result"]["messageId"].clone())
+        .ok_or("no answer to p1")?;
+    let turn = turn_of(&frames)?;
+    assert_eq!(turn["messageIds"], json!([p1]), "{turn}");
+    assert_eq!(turn["answer"], json!({"n": 2}), "{turn}");
+    let steered = serde_json::to_string(&frames)?;
+    let reply = steered.find("{\\\"n\\\": 2}").ok_or("no reply")?;
+    assert!(
+        steered.find("STEERED IN").is_some_and(|at| at < reply),
+        "the run read the steer before its reply"
+    );
+    client.finish()
+}
+
+/// Dies with the agent's own wake (a background job's report) held out of the schema run that
+/// started the job, which then ends on a premature answer and leaves the report to a second run.
+#[test]
+fn a_host_wake_during_a_schema_run_joins_it_and_the_answer_follows_it() -> TestResult {
+    let dir = temp_dir("turn-wake")?;
+    let job = json!({"tool": "bash", "id": "j1",
+        "args": {"command": "sleep 7; echo JOBDONE", "wait": 5}});
+    let hold = json!({"tool": "bash", "id": "s1", "args": {"command": "sleep 4"}});
+    let turns = [
+        job,
+        hold,
+        json!({"text": "still waiting"}),
+        json!({"text": "{\"n\": 1}"}),
+    ];
+    let script = faux_script(&dir, &turns)?;
+    let model = ["--model", "faux/faux-1", "--yolo", "--faux", &script];
+    let mut client = AcpClient::spawn_with(&dir, &model)?;
+    let session = session_with(&mut client, &dir, json!({}))?;
+    let schema = json!({"yi": {"schema": {"type": "object", "required": ["n"]}}});
+    let frames = prompt_meta(&mut client, "p1", &session, schema)?;
+    let turn = turn_of(&frames)?;
+    assert_eq!(turn["answer"], json!({"n": 1}), "{turn}");
+    assert_eq!(
+        turn["messageIds"].as_array().map(Vec::len),
+        Some(1),
+        "{turn}"
+    );
+    let report = serde_json::to_string(&frames)?;
+    assert!(report.contains("JOBDONE"), "the run read the job's report");
+    client.finish()
 }

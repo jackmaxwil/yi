@@ -178,22 +178,19 @@ lane name:
     fi
 
 # The desktop app's gate, a workspace of its own under desktop/ with its own toolchain and lock.
-# Skipped, saying so, when the branch changed nothing the app builds from.
-desktop:
+# Skipped, saying so, when the branch changed nothing the app builds from; `just desktop always` runs it regardless,
+# which is how the box job proves the fixer's worker can run it (pr_autofix.boxed).
+desktop always="":
     #!/usr/bin/env bash
     set -euo pipefail
     base=$(git merge-base HEAD origin/main)
-    if git diff --quiet "$base" -- desktop crates/types crates/browser justfile .forgejo/workflows/pr.yml; then
+    if [ -z "{{always}}" ] && git diff --quiet "$base" -- desktop crates/types crates/browser justfile scripts/lane_needs.sh .forgejo/workflows/pr.yml; then
       echo "desktop: nothing the app builds from changed since ${base:0:10}"
       exit 0
     fi
-    # Incident: without xkbcommon the app's test binaries do not link, and with no system font to
-    # find, the code view's tests measure nothing: ten failed in a bare Ubuntu 22.04.
-    need="libxkbcommon-dev fontconfig fonts-dejavu-core"
-    if command -v dpkg >/dev/null && ! dpkg -s $need >/dev/null 2>&1; then
-      apt-get update -qq && apt-get install -y -qq --no-install-recommends $need
-    fi
-    cd desktop && rustup show active-toolchain && just gate
+    # What the lane needs of the machine is a script of its own, which the fixer runs too (pr_autofix.unready).
+    scripts/lane_needs.sh desktop
+    cd desktop && just gate
 
 # Tier 3, every version tag: check the tag against the version of record, then the artifact.
 prerelease version:

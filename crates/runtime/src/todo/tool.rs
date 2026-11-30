@@ -35,6 +35,7 @@ pub fn schema() -> Value {
             "reason": {"type": "string", "description": "drop: why the item no longer applies"},
             "on": {"type": "string", "description": "block: who it waits on: user, external, child, or an address: `clock://at <ISO time>`, `exec://<command>?every=30s`, `file://<path>`, `channel://<name>`; the first message matching `filter` unblocks it"},
             "filter": {"type": "string", "description": "block: `key=value&…` matched exactly, or a substring; `ok=true` waits for an exec to pass"},
+            "watch": {"type": "object", "description": "block: durable watcher {probe, every?, success?, fail?, fail_probe?, progress?, stall?, timeout?}; polls with zero LLM tokens across hours/disconnects and wakes with evidence"},
             "note": {"type": "string", "description": "block: what would unblock it"},
             "options": {"type": "array", "items": {"type": "object"}, "description": "block on user: 3 to 5 answers [{id, label, preview?}] the user picks one of by number, id or label; a preview is light, at most 2048 bytes"},
             "touched": {"type": "integer", "description": "optional: the touched counter you last saw; on a stale value the call is applied to the list as it is now, and a set keeps every row it left out, so a user edit is never overwritten"}
@@ -211,7 +212,9 @@ pub fn infer_op(args: &Map<String, Value>) -> Option<&'static str> {
         (false, true, false) => Some("append"),
         (false, false, true) if args.contains_key("evidence") => Some("done"),
         (false, false, true) if string(args, "reason").is_some() => Some("drop"),
-        (false, false, true) if string(args, "on").is_some() => Some("block"),
+        (false, false, true) if string(args, "on").is_some() || args.contains_key("watch") => {
+            Some("block")
+        }
         _ => None,
     }
 }
@@ -326,16 +329,21 @@ fn a_day(lower: &str) -> bool {
 fn refuse_a_wait_outside_on(op: &str, args: &Map<String, Value>) -> Result<(), ArgError> {
     // Incident: `set` with `on=exec://…` left the row running and armed nothing, while the agent
     // told the user the watch was live.
-    if op != "block" && args.contains_key("on") {
+    if op != "block" && (args.contains_key("on") || args.contains_key("watch")) {
+        let field = if args.contains_key("watch") {
+            "watch"
+        } else {
+            "on"
+        };
         return Err(ArgError::Malformed {
             op: "block",
-            field: "on",
-            cause: format!("`on` belongs to block, not {op}: make the item, then block it"),
+            field,
+            cause: format!("`{field}` belongs to block, not {op}: make the item, then block it"),
         });
     }
     // Incident: a wait written in `note`, or as the value of `block`, left no `on`, so the row
     // waited on the user, nothing fired, and the agent told the user the reminder was set.
-    if op == "block" && !args.contains_key("on") {
+    if op == "block" && !args.contains_key("on") && !args.contains_key("watch") {
         for field in ["note", "block"] {
             let Some(text) = string(args, field) else {
                 continue;
@@ -440,45 +448,52 @@ pub fn parse_op(args: &Map<String, Value>) -> Result<Op, ArgError> {
         },
         "block" => Op::Block {
             label: label(args, "block")?,
-            on: match BlockedOn::from_word(string(args, "on").as_deref()) {
-                BlockedOn::Channel { address, .. } => {
-                    crate::schedule::channel::check_address(&address).map_err(|cause| {
-                        ArgError::Malformed {
+            on: if let Some(watch) = args.get("watch") {
+                BlockedOn::Watch(Box::new(parse_watch(watch)?))
+            } else {
+                match BlockedOn::from_word(string(args, "on").as_deref()) {
+                    BlockedOn::Channel { address, .. } => {
+                        crate::schedule::channel::check_address(&address).map_err(|cause| {
+                            ArgError::Malformed {
+                                op: "block",
+                                field: "on",
+                                cause,
+                            }
+                        })?;
+                        BlockedOn::Channel {
+                            address,
+                            filter: string(args, "filter"),
+                        }
+                    }
+                    // Incident: `at 2026-11-02T09:00:00-08:00` with no scheme was kept as a blocker
+                    // nothing fires, and the agent told the user the reminder was set.
+                    BlockedOn::Other(word) if names_a_time(&word) => {
+                        let instant = word.strip_prefix("at ").filter(|rest| {
+                            crate::schedule::parse_local_ms(rest, &crate::schedule::Zone::local())
+                                .is_some()
+                        });
+                        let suggested = instant.map_or_else(
+                            || {
+                                "clock://at <ISO time>, e.g. clock://at 2026-11-02T09:00:00"
+                                    .to_owned()
+                            },
+                            |rest| format!("clock://at {rest}"),
+                        );
+                        return Err(ArgError::Malformed {
                             op: "block",
                             field: "on",
-                            cause,
-                        }
-                    })?;
-                    BlockedOn::Channel {
-                        address,
-                        filter: string(args, "filter"),
+                            cause: format!(
+                                "`{word}` is a time, so nothing would fire it; write `{suggested}`"
+                            ),
+                        });
                     }
+                    on => on,
                 }
-                // Incident: `at 2026-11-02T09:00:00-08:00` with no scheme was kept as a blocker
-                // nothing fires, and the agent told the user the reminder was set.
-                BlockedOn::Other(word) if names_a_time(&word) => {
-                    let instant = word.strip_prefix("at ").filter(|rest| {
-                        crate::schedule::parse_local_ms(rest, &crate::schedule::Zone::local())
-                            .is_some()
-                    });
-                    let suggested = instant.map_or_else(
-                        || "clock://at <ISO time>, e.g. clock://at 2026-11-02T09:00:00".to_owned(),
-                        |rest| format!("clock://at {rest}"),
-                    );
-                    return Err(ArgError::Malformed {
-                        op: "block",
-                        field: "on",
-                        cause: format!(
-                            "`{word}` is a time, so nothing would fire it; write `{suggested}`"
-                        ),
-                    });
-                }
-                on => on,
             },
             note: need_string(args, "block", "note")?,
             ask: crate::plan::ask::parse(
                 args.get("options"),
-                string(args, "on").is_none_or(|on| on == "user"),
+                !args.contains_key("watch") && string(args, "on").is_none_or(|on| on == "user"),
             )
             .map_err(|cause| ArgError::Malformed {
                 op: "block",
@@ -734,9 +749,7 @@ impl Tool for TodoTool {
 
     fn arms(&self, input: &Map<String, Value>) -> Vec<String> {
         match parse_op(input) {
-            Ok(Op::Block { on, .. }) => crate::schedule::clock::armed_command(&on)
-                .into_iter()
-                .collect(),
+            Ok(Op::Block { on, .. }) => crate::schedule::clock::armed_commands_of(&on),
             Ok(Op::Start {
                 check: Some(command),
                 ..
@@ -766,4 +779,64 @@ impl Tool for TodoTool {
             }
         }
     }
+}
+
+fn parse_duration_field(
+    obj: &Map<String, Value>,
+    name: &'static str,
+    ms_name: &'static str,
+) -> Result<Option<u64>, ArgError> {
+    let raw = obj.get(name).or_else(|| obj.get(ms_name));
+    match raw {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(num)) => num.as_u64().map(Some).ok_or_else(|| ArgError::Malformed {
+            op: "block",
+            field: "watch",
+            cause: format!("watch.{name} must be a non-negative integer or duration string"),
+        }),
+        Some(Value::String(text)) => crate::schedule::watcher::parse_duration_ms(text)
+            .map(Some)
+            .map_err(|cause| ArgError::Malformed {
+                op: "block",
+                field: "watch",
+                cause,
+            }),
+        Some(other) => Err(ArgError::Malformed {
+            op: "block",
+            field: "watch",
+            cause: format!(
+                "watch.{name} must be a duration string (e.g. 60s, 5m) or ms integer, got {other}"
+            ),
+        }),
+    }
+}
+
+fn parse_watch(value: &Value) -> Result<yi_types::schedule::WatcherSpec, ArgError> {
+    let obj = value.as_object().ok_or_else(|| ArgError::Malformed {
+        op: "block",
+        field: "watch",
+        cause: "watch must be an object with at least `probe`".to_owned(),
+    })?;
+    let probe = string(obj, "probe").ok_or_else(|| ArgError::Malformed {
+        op: "block",
+        field: "watch",
+        cause: "watch.probe is required and must be a non-empty command string".to_owned(),
+    })?;
+    let spec = yi_types::schedule::WatcherSpec {
+        probe,
+        every_ms: parse_duration_field(obj, "every", "every_ms")?,
+        timeout_ms: parse_duration_field(obj, "timeout", "timeout_ms")?,
+        success: string(obj, "success"),
+        fail: string(obj, "fail"),
+        fail_probe: string(obj, "fail_probe"),
+        progress: string(obj, "progress"),
+        stall_ms: parse_duration_field(obj, "stall", "stall_ms")?,
+        extra: Map::new(),
+    };
+    crate::schedule::watcher::validate_spec(&spec).map_err(|cause| ArgError::Malformed {
+        op: "block",
+        field: "watch",
+        cause,
+    })?;
+    Ok(spec)
 }

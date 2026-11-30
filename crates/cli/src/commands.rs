@@ -1,7 +1,8 @@
 use crate::{
     Args, catalog, debug, doctor, fetch, lanes, memory, models, run_acp, run_ask,
     run_console_command, run_gate, run_gc, run_plan, run_rpc, run_serve_command, run_sessions,
-    run_stats, run_trust, run_tui, run_undo, run_version, run_why, todo, tool_import, worker,
+    run_stats, run_trust, run_tui, run_undo, run_version, run_why, todo, tool_import, watch,
+    worker,
 };
 
 pub(crate) enum Route {
@@ -49,6 +50,7 @@ const VERBS: &[Verb] = &[
     Verb { name: "why", route: Run(run_why), words: Any, summary: "trace a line or a todo back to its goal" },
     Verb { name: "plan", route: Run(run_plan), words: Any, summary: "plan ops as the owner" },
     Verb { name: "todo", route: Run(todo::run), words: Any, summary: "print the newest todo list" },
+    Verb { name: "watch", route: Run(watch::run), words: Any, summary: "list, inspect, probe, or cancel durable watchers" },
     Verb { name: "memory", route: Run(memory::run), words: Any, summary: "list, search, import or forget memories" },
     Verb { name: "sessions", route: Run(run_sessions), words: Any, summary: "list, show, or remove stored sessions" },
     Verb { name: "stats", route: Run(run_stats), words: Any, summary: "tools and tokens of a session, or a rollup" },
@@ -59,6 +61,7 @@ const VERBS: &[Verb] = &[
     Verb { name: "version", route: Run(run_version), words: Only(&[]), summary: "print the version" },
     Verb { name: "update", route: Early, words: Any, summary: "replace this install from the latest release" },
     Verb { name: "plugin", route: Early, words: Any, summary: "list, add, remove or sync pinned programs" },
+    Verb { name: "local", route: Early, words: Any, summary: "install, start, stop or remove a local inference engine" },
     Verb { name: "login", route: Early, words: Any, summary: "store a provider credential" },
     Verb { name: "logout", route: Early, words: Any, summary: "remove a provider credential" },
     Verb { name: "setup", route: Early, words: Any, summary: "choose a model and a permission mode" },

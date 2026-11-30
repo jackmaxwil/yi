@@ -811,6 +811,42 @@ async fn a_compaction_announces_itself_and_closes() -> Result<(), Box<dyn Error>
     Ok(())
 }
 
+/// Dies with manual compaction's wait lifecycle removed: an idle `/compact` still summarizes,
+/// but subscribers never see its Condensing state begin and clear.
+#[tokio::test]
+async fn idle_compaction_announces_itself_and_closes() -> Result<(), Box<dyn Error>> {
+    let provider = Arc::new(ProviderStream::new(None));
+    provider.queue_faux(vec![
+        reply_with_usage(&format!("big reply {}", "x".repeat(400)), 100, 5_000),
+        faux_assistant_message(vec![faux_text("## Goal\nSummary")], StopReason::Stop),
+    ]);
+    let session = session_for_compaction(provider);
+    session.prompt("first requirement: keep the guardrails green")?;
+    session.wait_idle().await;
+    let mut events = session.subscribe();
+    assert!(
+        session
+            .compact_now()
+            .await
+            .is_ok_and(|outcome| outcome.applied()),
+        "the idle compaction applies"
+    );
+    let waits: Vec<_> = std::iter::from_fn(|| events.try_recv().ok())
+        .filter_map(|event| match event {
+            yi_types::event::AgentEvent::Wait { wait } => Some(wait),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        matches!(
+            waits.as_slice(),
+            [Some(yi_types::event::Wait::Compaction { tokens }), None] if *tokens > 0
+        ),
+        "{waits:?}"
+    );
+    Ok(())
+}
+
 /// Incident: the loop's hook ran before every request, copied the history, read the store and
 /// rendered the system prompt and tools, only to learn compaction was not due.
 #[tokio::test]
@@ -3032,6 +3068,11 @@ async fn a_second_compaction_while_one_is_in_flight_is_refused() -> Result<(), B
     assert!(
         matches!(second, Ok(yi_runtime::compaction::CompactOutcome::Busy)),
         "a compaction already in flight says so: {second:?}"
+    );
+    let prompt = session.prompt("must not replace the compacted history");
+    assert!(
+        matches!(prompt, Err(yi_runtime::SessionError::Busy)),
+        "a prompt started while compaction held the snapshot: {prompt:?}"
     );
     assert!(provider.faux_hold.release(), "the stream never held");
     let first = first.await??;

@@ -178,6 +178,84 @@ fn resume_comes_back_on_the_model_and_effort_it_left_on() -> TestResult {
     Ok(())
 }
 
+/// Dies with a retry after a failed turn silently going back to the model the user had left: the
+/// switch is written on the branch the rewind abandons, and the rewind's re-attach folded only the
+/// branch it kept, so the next request went to the old provider while the picker said the new one.
+#[tokio::test]
+async fn a_rewind_keeps_the_model_and_level_chosen_on_the_branch_it_abandons() -> TestResult {
+    rewind_then_resume(true).await
+}
+
+/// Dies with the same switch lost on resume when the session opened on its configured model and
+/// never recorded it: the kept branch held no model entry, so the re-apply was a no-op and the
+/// next process came back on the model the user had left.
+#[tokio::test]
+async fn a_rewind_records_the_switch_on_a_branch_that_never_named_a_model() -> TestResult {
+    rewind_then_resume(false).await
+}
+
+async fn rewind_then_resume(record_start: bool) -> TestResult {
+    let dir = Scratch::new("yi-rewind-keeps-model")?;
+    let mut repo = JsonlRepo::new(dir.to_path_buf(), "/tmp/yi-effort-test");
+    let store = repo.create(CreateOptions::default())?;
+    let id = yi_session::lock_session(&store).metadata().id.clone();
+    let provider = Arc::new(ProviderStream::new(None).with_forced_faux(true));
+    let pick = |provider: &str, id: &str| {
+        yi_runtime::resolve_model(provider, id).ok_or(format!("bundled catalog missing {id}"))
+    };
+    let (before, after) = (
+        pick("anthropic", "claude-haiku-4-5")?,
+        pick("anthropic", "claude-opus-4-5")?,
+    );
+    provider.queue_faux(vec![yi_ai::faux::faux_assistant_message(
+        vec![yi_ai::faux::faux_text("ok")],
+        yi_types::message::StopReason::Stop,
+    )]);
+    let live = session(model("m", true, None), None, Arc::clone(&provider));
+    live.attach_store(store.clone())?;
+    if record_start {
+        live.set_model(before);
+    }
+    live.set_effort(Effort::Low);
+    live.prompt("first")?;
+    live.wait_idle().await;
+    live.set_model(after);
+    live.set_effort(Effort::High);
+
+    let user = yi_session::lock_session(&store)
+        .find_entries_on_branch(
+            "main",
+            &yi_session::EntryQuery::default(),
+            &yi_session::BranchBounds::default(),
+        )?
+        .iter()
+        .find(|entry| {
+            matches!(
+                entry,
+                yi_types::entry::Entry::Message {
+                    message: yi_types::message::AgentMessage::User { .. },
+                    ..
+                }
+            )
+        })
+        .map(|entry| entry.id().to_owned())
+        .ok_or("no user entry on the branch")?;
+    yi_runtime::rewind_to(&live, &user)?;
+    assert_eq!(live.model().id, "claude-opus-4-5");
+    assert_eq!(live.effort(), Effort::High);
+    drop(live);
+
+    let resumed = session(model("m", true, None), None, provider);
+    resumed.attach_store(repo.open(&id)?)?;
+    assert_eq!(
+        resumed.model().id,
+        "claude-opus-4-5",
+        "the kept branch records the switch"
+    );
+    assert_eq!(resumed.effort(), Effort::High);
+    Ok(())
+}
+
 /// Copies the fixture a build cannot read and resumes it over the faux provider, attaching the
 /// store `attaches` times; the Scratch dir lives until the turn has landed.
 async fn resumed_over_unread_lines(

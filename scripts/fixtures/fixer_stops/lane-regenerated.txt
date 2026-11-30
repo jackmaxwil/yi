@@ -1,0 +1,141 @@
+test an_idle_window_draws_nothing ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 13.27s
+
+     Running tests/feel.rs (target/gate/deps/feel-5f695dd90adf1301)
+
+running 6 tests
+test a_streaming_answer_glides_to_its_height_and_lands_on_it ... ok
+test a_turn_of_many_tool_calls_with_life_sized_outputs ... ok
+test a_typed_key_and_a_command_are_timed_to_the_frame_that_shows_them ... ok
+test a_turn_of_many_tool_calls ... ok
+test streaming_into_a_new_thread ... ok
+test a_long_thread_of_answers ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 38.16s
+
+     Running tests/journeys.rs (target/gate/deps/journeys-eb288c3cd5bfdf3c)
+
+running 4 tests
+test a_breakpoint_stops_the_scripted_adapter_and_the_debugger_shows_it ... ok
+test containers_and_daemons_fill_from_recorded_output_and_only_read ... ok
+test a_pane_pulled_out_is_a_second_window_over_one_model_and_docks_back ... ok
+test theme_and_triage_made_in_the_window_are_as_left_after_a_restart ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.86s
+
+     Running tests/keyboard.rs (target/gate/deps/keyboard-f683cb7561ae5842)
+
+running 11 tests
+test another_thread_has_its_own_file_tabs_and_shells ... ok
+test a_new_shell_tab_has_the_keyboard ... ok
+test a_shell_lives_on_while_another_thread_is_shown ... ok
+test every_key_hint_the_window_draws_is_the_maps_even_after_the_user_changes_a_key ... ok
+test arrows_move_between_the_tabs_of_a_strip_and_bring_each_in_front ... ok
+test the_keyboard_help_says_which_always_cmd_return_picks ... ok
+test the_plan_keys_each_run_one_command_and_no_key_of_any_pane_is_bound_twice ... ok
+test typing_after_a_click_on_a_button_changes_nothing ... ok
+test every_pressable_or_typed_into_element_of_every_scene_has_a_name ... ok
+test every_keycap_any_scene_draws_is_a_key_the_map_holds ... ok
+test with_only_the_keyboard_a_chat_is_started_sent_and_a_file_opened ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 16.80s
+
+     Running tests/panic_hook.rs (target/gate/deps/panic_hook-19db6de59fe728c9)
+
+running 1 test
+yi-desktop: panicked at crates/app/tests/panic_hook.rs:22:19: the grid has a hole
+test a_panic_is_one_line_in_the_apps_own_log ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/slice.rs (target/gate/deps/slice-114ccea5f51133ea)
+
+running 4 tests
+test every_list_pane_has_a_source_for_its_feed ... ok
+test a_command_from_a_window_changes_the_shared_model ... ok
+test rows_from_a_feed_show_in_a_pane ... ok
+test every_scene_has_a_slot_and_draws_something ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 11.39s
+
+     Running tests/states.rs (target/gate/deps/states-c9255215987da91e)
+
+running 12 tests
+test a_lost_server_offers_reconnect_and_pressing_it_asks_the_server ... ok
+test a_failed_question_keeps_the_servers_and_says_so_above_them ... ok
+test a_list_with_no_rows_names_no_host ... ok
+test an_assets_check_is_a_mark_not_a_switch ... ok
+test every_offline_and_error_state_says_what_to_do ... ok
+test a_pane_loading_for_ever_says_what_is_wrong_after_ten_seconds ... ok
+test loading_is_not_drawn_before_its_wait ... ok
+test remote_desktop_with_no_machine_host_says_so_at_once_not_a_spinner ... ok
+test the_conversation_has_height_with_no_thread_and_with_one ... ok
+test every_pane_draws_its_body_in_each_state ... ok
+test the_findings_chips_add_up_to_the_open_count ... ok
+test a_settled_first_window_draws_no_frame ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 13.56s
+
+     Running tests/support/main.rs (target/gate/deps/support-6bd7f7ac58e8dd55)
+
+running 2 tests
+test an_unknown_scene_is_an_error_naming_it ... ok
+test a_scene_draws_the_window_and_its_pane ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+     Running tests/theme_reach.rs (target/gate/deps/theme_reach-de1e38c204b61080)
+
+running 1 test
+test no_element_of_the_whole_window_draws_a_colour_the_theme_cannot_set ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.99s
+
+     Running tests/volume.rs (target/gate/deps/volume-ab186452a367925a)
+
+running 2 tests
+test a_twenty_thousand_line_diff_opens ... ok
+test a_five_megabyte_file_opens_and_says_where_it_was_cut ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.50s
+
+   Doc-tests yd_core
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests yd_mac
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests yd_panes
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests yd_sources
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests yd_ui
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests yi_desktop
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+the gate regenerated files — commit them:
+ M desktop/Cargo.lock
+error: recipe `lane` failed with exit code 1

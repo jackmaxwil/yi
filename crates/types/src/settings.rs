@@ -67,8 +67,9 @@ pub struct SettingRow {
     pub default: Value,
 }
 
-pub const TABS: [&str; 6] = [
+pub const TABS: [&str; 7] = [
     "Models",
+    "Local",
     "Permissions",
     "Tools",
     "Agents",
