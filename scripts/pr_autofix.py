@@ -779,7 +779,7 @@ NEEDS = ROOT / "scripts/lane_needs.sh"
 BOX = "the fixer's runner cannot be readied for the {} lane(s), so no head's fix of them can be judged:\n"
 WORKER = ("the fixer's worker cannot run the {} lane(s) over this head, which no model can change: it may install nothing, "
           "so a toolchain pin or a package main does not have is a person's:\n")
-BOX_TITLE = "The fixer's runner cannot run a gate lane"
+BOX_TITLE, STUCK_TITLE = "The fixer's runner cannot run a gate lane", "The fixer could not take `autofix` off a fixed PR"
 # What main's needs script said of this runner, once per pass and lane set: a broken mirror is asked once, not per PR.
 LACKS = {}
 
@@ -1777,12 +1777,7 @@ def report_base_red(repo, ids, base_ref, tests, lane="test"):
     body = (f"The forge's {lane} lane on {base_ref} is red" + (" and these fail in the fixer's clone of it" if named else "")
             + ", so the gate of every PR red on that lane waits on it. A pass closes this when "
             + ("they pass there or " if named else "") + "that lane is green again" + (f":\n\n{named}\n" if named else ".\n"))
-    if have:
-        if not tests <= known:
-            forge.wrote(forge_pr.fgj_api, f"autofix: #{have['number']}'s list of red tests", "PATCH", f"repos/{repo}/issues/{have['number']}", {"body": body},
-                        timeout=pr_queue.FORGE_SECS)
-        return have["number"]
-    return forge_pr.alarm(repo, ids, RED_TITLE.format(lane, base_ref), body)
+    return have["number"] if have and tests <= known else forge_pr.alarm(repo, ids, RED_TITLE.format(lane, base_ref), body, have)
 
 
 def settle_base_red(repo, bases):
@@ -2196,8 +2191,7 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0):
                            else "the fixer waits for a new head")
     # Incident: the queue re-adds `autofix` to a PR it still cannot merge, which skips the hand-off's hold
     # and, with queued PRs first in the pass, would pay for the same stop in every pass.
-    if verdict == "handoff" and "queue" in labels:
-        forge_pr.set_label(repo, number, ids, "queue", False)
+    if verdict == "handoff" and "queue" in labels and forge_pr.set_label(repo, number, ids, "queue", False):
         reason = f"{reason} It left the merge queue; add the `queue` label again once that is answered."
     if verdict in ("handoff", "base-red", "failed") and "autofix" in labels:
         forge_pr.set_label(repo, number, ids, "autofix", False)
@@ -2213,8 +2207,11 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0):
         verdict = "handoff"
     if verdict == "failed" or fields.get("declined"):
         forge_pr.set_label(repo, number, ids, "autofix:failed", True)
-    if verdict == "pushed" and "autofix" in labels:
-        forge_pr.set_label(repo, number, ids, "autofix", False)
+    # A label that stays reads as asking again, which buys a fix of each new red head until the PR's day cap.
+    if verdict == "pushed" and "autofix" in labels and not forge_pr.set_label(repo, number, ids, "autofix", False) \
+            and forge_pr.alarm_of(repo, STUCK_TITLE) is None:
+        forge_pr.alarm(repo, ids, STUCK_TITLE, f"First met on #{number}: a pushed fix could not take its `autofix` label off, so each pass "
+                       f"reads it as asking again, up to ${CAP_PR:.2f} a PR a day. Take the label off by hand and close this.")
     print(status)
     return verdict
 
@@ -2244,8 +2241,8 @@ def tidy(repo, pr):
     if body is None:
         return False
     gone = sorted(set(CITED.findall(pr["body"])) - set(CITED.findall(body)), key=int)
-    if forge.wrote(forge_pr.fgj_api, f"autofix: #{pr['number']}'s tidied body", "PATCH", f"repos/{repo}/pulls/{pr['number']}", {"body": body},
-                   timeout=pr_queue.FORGE_SECS) is False:
+    if not forge.wrote(forge_pr.fgj_api, f"autofix: #{pr['number']}'s tidied body", "PATCH", f"repos/{repo}/pulls/{pr['number']}", {"body": body},
+                       timeout=pr_queue.FORGE_SECS):
         return False
     post = poster(pr["number"])
     # Invariant: a rerun's row goes first and is the head's rerun every rerunning path counts; refused, nothing reruns.
@@ -2290,14 +2287,15 @@ def day_sign(repo, ids, today, spent=None):
     """The day cap's one visible sign: an alarm naming the UTC day a model call met the cap, closed by the first pass
     of a later day. True while it stands for `today`; `spent` opens it. Only the job log said so before."""
     have = forge_pr.alarm_of(repo, DAY_TITLE)
-    if have and today not in (have.get("body") or ""):
-        forge_pr.close_alarm(repo, have["number"], f"autofix: {DAY_TITLE!r} was an earlier day's")
-        have = None
+    stale = bool(have) and today not in (have.get("body") or "")
+    # Invariant: an earlier day's alarm the forge would not close stays the one alarm, tried again next pass, never doubled.
+    if stale and forge_pr.close_alarm(repo, have["number"], f"autofix: {DAY_TITLE!r} was an earlier day's"):
+        have, stale = None, False
     if have is None and spent is not None:
         have = forge_pr.alarm(repo, ids, DAY_TITLE, f"The fixer's model calls met the ${CAP_DAY:.2f} day cap on {today} (UTC), with "
                               f"${spent:.2f} spent. A fix that needs a model waits for 00:00 UTC; comments, reruns and the repairs the host makes alone go on. "
                               "The first pass of a later day closes this.")
-    return bool(have)
+    return bool(have) and not stale
 
 
 def cmd_autofix(args):
@@ -2717,7 +2715,7 @@ def waits_selfcheck():
         forge_pr.rerun_waits, module.files_read = (lambda pr: forge.get("waits", [])), (lambda repo, pr: None)
         pr_review.comments, pr_review.authors, bot_meter.since = (lambda repo, n: notes), (lambda: {"jack"}), (lambda *a: [])
         pr_review.rounds_of, module.conflicts, module.quiet_for = (lambda *a: []), (lambda pr, push=False: []), (lambda *a: QUIET)
-        forge_pr.set_label = lambda repo, n, ids, name, on: labelled.append((name, on))
+        forge_pr.set_label = lambda repo, n, ids, name, on: labelled.append((name, on)) or True
         module.red_lanes = lambda repo, sha: ["test"]
         # The case head is no commit git holds: it stands behind its base, with no stale lane.
         module.ancestor, module.stale_lane = (lambda *a: False), (lambda *a: False)
@@ -2868,6 +2866,31 @@ def waits_selfcheck():
         said = attempt("o/r", pr, AREA)
         if said != "pushed" or [k for k, _ in calls] != ["gate"] or "merged `origin/main`" not in posted[-1]:
             errs.append(f"a head lacking the base's fix read {said} through {calls}")
+        # A pushed fix takes `autofix` off; one the forge would not take off raises one alarm, and the label's next passes buy
+        # fixes only until the PR's 24-hour cap: at $4 a fix, four, never a fifth, whatever the passes.
+        keep, stuck, paid, said, labelled[:], forge["issues"] = (forge_pr.set_label, forge["issues"]), dict(pr, labels=[{"name": "autofix"}]), [], [], [], []
+        forge_pr.set_label = lambda repo, n, ids, name, on: labelled.append((name, on)) or (name, on) != ("autofix", False)
+        module.fix = lambda pr, **kw: charge(kw["rooms"], TIERS[0]) or paid.append(meta(now - 60, "pushed", extra=" cost=4.0000")) or merged
+        try:
+            for _ in range(7):
+                said.append(attempt("o/r", stuck, AREA))
+                notes[:] = paid
+            opened = [i["title"] for i in forge["issues"]]
+        finally:
+            forge_pr.set_label, forge["issues"] = keep
+        if ("autofix", False) not in labelled or opened != [STUCK_TITLE] or len(paid) != CAP_PR // 4 or said[-1] != "capped":
+            errs.append(f"a fix whose `autofix` stayed on read {said}, paid {len(paid)}, moved {labelled[:3]}, opened {opened}")
+        notes[:] = []
+        # A hand-off says the PR left the merge queue only when the forge took `queue` off.
+        keep, module.fix = forge_pr.set_label, raising(Handoff("FAIL commit_style"))
+        forge_pr.set_label = lambda repo, n, ids, name, on: name != "queue"
+        try:
+            with mock.patch.dict(os.environ, {"MERGE_QUEUE": "off"}):
+                attempt("o/r", dict(pr, labels=[{"name": "queue"}]), AREA)
+        finally:
+            forge_pr.set_label = keep
+        if "left the merge queue" in posted[-1]:
+            errs.append(f"a hand-off whose `queue` label the forge refused said it left the queue: {posted[-1][-200:]!r}")
         # A merge that hands off is held under the gate kind the next pass reads.
         module.fix = raising(Handoff("FAIL commit_style"))
         calls.clear()
@@ -3688,7 +3711,7 @@ def unanswered_cases():
             settle_base_red("o/r", {"main"})
     if found != (False, False):
         errs.append(f"a red-issue read that did not answer read {found}, not False, which keeps a head red on its base waiting")
-    if said.getvalue().count("is not confirmed") != 3 or "#9 closed" in said.getvalue():
+    if said.getvalue().count(": unanswered within") != 3 or "#9 closed" in said.getvalue():
         errs.append(f"writes that did not answer said {said.getvalue()!r}")
     posts, red = [], {"number": 4, "body": "Closes #5\nRefs #6", "head": {"sha": "abc"}}
 
@@ -3700,7 +3723,7 @@ def unanswered_cases():
             mock.patch.object(forge_pr, "rerun_waits", lambda pr: []), mock.patch.object(module, "poster", lambda n: posts.append), \
             contextlib.redirect_stdout(io.StringIO()) as said:
         tidied_ = tidy("o/r", red)
-    if tidied_ is not False or posts or "tidied body: the forge did not answer" not in said.getvalue():
+    if tidied_ is not False or posts or "tidied body: unanswered within" not in said.getvalue():
         errs.append(f"a tidy whose body edit did not answer returned {tidied_} and posted {posts}")
     # The sites the pass checks never reach, run once each against an answering forge the recorder watches.
     with mock.patch.object(forge_pr, "fgj_api", lambda method, path, payload=None, timeout=None: [] if method == "GET" else {"id": 1}), \
@@ -3891,7 +3914,7 @@ def outage_flow_selfcheck():
         forge_pr.cmd_rerun, forge_pr.rerun_waits = (lambda ns: reruns.append(ns.number)), (lambda pr: [])
         pr_review.comments, pr_review.authors, bot_meter.since = (lambda repo, n, *a: notes), (lambda: {"jack"}), (lambda *a: [])
         pr_review.rounds_of, module.conflicts, module.quiet_for = (lambda *a: []), (lambda pr, push=False: []), (lambda *a: quiet["for"])
-        forge_pr.set_label, module.red_lanes, module.fix = (lambda *a: None), (lambda repo, sha: ["guardrails", "lint", "test"]), fixing
+        forge_pr.set_label, module.red_lanes, module.fix = (lambda *a: True), (lambda repo, sha: ["guardrails", "lint", "test"]), fixing
         module.stale_lane = lambda *a: False
         # Every head here holds main, so no pass merges it in.
         module.sh = lambda cwd, *a, **k: subprocess.CompletedProcess(a, 0) if a[1:3] == ("merge-base", "--is-ancestor") else saved_sh(cwd, *a, **k)
@@ -4206,14 +4229,22 @@ def day_sign_selfcheck():
         if method == "POST":
             issues.append(dict(payload, number=70 + len(issues), user={"login": pr_review.BOT}))
             return issues[-1]
+        if method == "PATCH" and refused:
+            return {"message": "database is locked"}
         if method == "PATCH":
-            issues[int(re.search(r"/issues/(\d+)$", path).group(1)) - 70].update(payload)
+            return issues[int(re.search(r"/issues/(\d+)$", path).group(1)) - 70].update(payload) or issues[-1]
         return [i for i in issues if i.get("state") != "closed"] if "page=1" in path else []
+    refused = False
     with mock.patch.object(forge_pr, "fgj_api", api), contextlib.redirect_stdout(io.StringIO()):
         steps = (day_sign("o/r", {"area:forge-ci": 9}, "2026-11-24"), day_sign("o/r", {"area:forge-ci": 9}, "2026-11-24", 59.9),
                  day_sign("o/r", {"area:forge-ci": 9}, "2026-11-24", 60.1), day_sign("o/r", {"area:forge-ci": 9}, "2026-11-25"))
-    if steps != (False, True, True, False) or len(issues) != 1 or issues[0].get("state") != "closed" or issues[0]["labels"] != [9]:
+        # A later day whose close of the earlier alarm is refused keeps that one alarm, and opens none beside it.
+        closed, refused = issues[0].pop("state", None), True
+        stale = day_sign("o/r", {"area:forge-ci": 9}, "2026-11-26", 60.1)
+    if steps != (False, True, True, False) or closed != "closed" or issues[0]["labels"] != [9]:
         errs.append(f"the day cap's sign read {steps} over {issues}")
+    if stale or len(issues) != 1:
+        errs.append(f"a refused close of an earlier day's sign read {stale} and left {len(issues)} alarm(s)")
     return errs
 
 
@@ -4328,7 +4359,7 @@ def checks():
         for refused in (True, False):
             patched[:], ran[:] = [], []
             forge_pr.fgj_api = lambda method, path, payload=None, timeout=None, refused=refused: patched.append((path, payload)) or (
-                {"message": "500"} if refused else {"id": 1}) if method == "POST" else None if method == "PATCH" else (
+                {"message": "500"} if refused else {"id": 1}) if method == "POST" else {"number": 1} if method == "PATCH" else (
                 {"state": "closed" if path.endswith("/issues/2") else "open"} if "/issues/" in path else
                 {"statuses": [{"context": f"pr / {job} (pull_request)", "status": state} for job, state in statuses]})
             tidy("o/r", {"number": 1, "body": "Closes #1. Refs #2.", "head": {"sha": "abc"}})
@@ -4850,7 +4881,7 @@ def checks():
         # A provider's 429 defers: no failed label, and the next try is no tier step.
         pr_review.rounds_of = lambda *a: [{"n": 2, "sha": "abc", "verdict": "blocked", "findings": []}]
         labelled = []
-        forge_pr.set_label = lambda repo, n, ids, name, on: labelled.append((name, on))
+        forge_pr.set_label = lambda repo, n, ids, name, on: labelled.append((name, on)) or True
         def busy(pr, **kw):
             raise forge.Unanswered("yi ask exited 1: openai/gpt-6.1-sol is temporarily rate-limited upstream (code 429)")
         module.fix = busy

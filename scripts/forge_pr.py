@@ -161,14 +161,18 @@ BOT_PATHS = (".forgejo/workflows/", "scripts/hooks/", "scripts/pr_review.py", "s
 BOX_PATHS = (*BOT_PATHS, "justfile", "desktop/justfile", "rust-toolchain.toml", "desktop/rust-toolchain.toml")
 
 
-def every(path, words, timeout=FORGE_SECS):
-    """Every page of the listing at `path`; Unanswered in the caller's `words` when a page is no listing."""
-    return list(forge.paged(lambda method, url, _: forge.listed(fgj_api(method, url, timeout=timeout) or [], words), path))
+def every(path, words, timeout=FORGE_SECS, gone_empty=False):
+    """Every page of the listing at `path`; Unanswered in the caller's `words` when a page is no listing, a 404 included
+    unless `gone_empty`, where an empty answer (a 404's None) lists nothing: the readers that always read it so say so here."""
+    def page(method, url, _):
+        answer = fgj_api(method, url, timeout=timeout)
+        return forge.listed(answer or [] if gone_empty else answer, words)
+    return list(forge.paged(page, path))
 
 
 def bots(number, among=BOT_PATHS):
     """Invariant: the workflows run main's scripts, so landing a PR that edits a bot deploys it; only the owner's label does."""
-    paths = (f.get(key) or "" for f in every(f"repos/{repo()}/pulls/{number}/files?x=1", f"the forge did not list #{number}'s changed files")
+    paths = (f.get(key) or "" for f in every(f"repos/{repo()}/pulls/{number}/files?x=1", f"the forge did not list #{number}'s changed files", gone_empty=True)
              for key in ("filename", "previous_filename"))
     return any(path.startswith(among) for path in paths)
 
@@ -542,10 +546,9 @@ def comment(number, text, timeout=FORGE_SECS):
 
 
 def label_ids(name, made=None, timeout=FORGE_SECS):
-    """Label name to id in repository `name`, after making each of `made` (name to color and description) it lacks, an id
-    None where the forge made none; Unanswered when the forge did not list them, which read as no labels before."""
-    listing = forge.listed(fgj_api("GET", f"repos/{name}/labels?limit=100", timeout=timeout) or [], "the forge did not list the labels")
-    have = {label["name"]: label["id"] for label in listing}
+    """Label name to id in repository `name`, every page, after making each of `made` (name to color and description) it
+    lacks, an id None where the forge made none; Unanswered when the forge did not list them, which read as no labels before."""
+    have = {label["name"]: label["id"] for label in every(f"repos/{name}/labels?x=1", "the forge did not list the labels", timeout, True)}
     for label, (color, description) in (made or {}).items():
         if label not in have:
             have[label] = (forge.answered(fgj_api, "POST", f"repos/{name}/labels", {"name": label, "color": color, "description": description},
@@ -554,25 +557,29 @@ def label_ids(name, made=None, timeout=FORGE_SECS):
 
 
 def set_label(name, number, ids, label, on, timeout=FORGE_SECS):
-    """Put `label` on #`number` or take it off (`ids` None reads them): the forge's answer, or False after saying so when the
-    repository has no such label or the forge did not answer, since the label may or may not have moved."""
-    ids = label_ids(name, timeout=timeout) if ids is None else ids
+    """Put `label` on #`number` or take it off (`ids` None lists them first): True once the forge confirmed it, else a falsy
+    forge.Unconfirmed after one line naming the pull request, the label and the forge's words. It never raises."""
     what = f"#{number}'s label {label} {'on' if on else 'off'}"
-    if ids.get(label) is None:
-        print(f"{what}: {name} has no `{label}` label")
-        return False
-    if on:
-        return forge.wrote(fgj_api, what, "POST", f"repos/{name}/issues/{number}/labels", {"labels": [ids[label]]}, timeout=timeout)
-    return forge.wrote(fgj_api, what, "DELETE", f"repos/{name}/issues/{number}/labels/{ids[label]}", timeout=timeout)
+    try:
+        ids = label_ids(name, timeout=timeout) if ids is None else ids
+        missed = None if ids.get(label) else forge.Unconfirmed(f"refused: {name} has no `{label}` label")
+    except forge.Unanswered as err:
+        missed = forge.Unconfirmed(f"refused: {err}")
+    except subprocess.TimeoutExpired:
+        missed = forge.Unconfirmed(f"unanswered: the labels were not listed within {timeout} s")
+    if missed is not None:
+        print(f"{what}: {missed}"[:300])
+        return missed
+    moved = forge.wrote(fgj_api, what, *(("POST", f"repos/{name}/issues/{number}/labels", {"labels": [ids[label]]}) if on else
+                                         ("DELETE", f"repos/{name}/issues/{number}/labels/{ids[label]}")), timeout=timeout)
+    return True if moved else moved
 
 
 def alarms(name, timeout=FORGE_SECS):
     """The bots' own open forge-plumbing issues, every page, False when the forge did not say. Not `q`: a search page
     of a 2,000-issue repo can miss one, which reads as a green base, and so would a first page of 50 alone."""
-    def transport(method, path, _):
-        return forge.listed(fgj_api(method, path, timeout=timeout), "the forge did not list the alarms")
     try:
-        found = list(forge.paged(transport, f"repos/{name}/issues?state=open&type=issues&labels=area:forge-ci&created_by={BOT}"))
+        found = every(f"repos/{name}/issues?state=open&type=issues&labels=area:forge-ci&created_by={BOT}", "the forge did not list the alarms", timeout)
     except (forge.Unanswered, subprocess.TimeoutExpired):
         # Invariant: False keeps a head red on its base waiting; an empty list would read as a green base.
         return False
@@ -585,26 +592,29 @@ def alarm_of(name, title, timeout=FORGE_SECS):
     return found if found is False else next((i for i in found if i.get("title") == title), None)
 
 
-def alarm(name, ids, title, body, timeout=FORGE_SECS):
-    """Open one of the bots' alarms: its number, or None after saying why. Invariant: an alarm is no planned work, so no
-    size or milestone (tracking hygiene exempts it); `area:forge-ci` is how alarm_of finds it again."""
-    if ids.get("area:forge-ci") is None:
+def alarm(name, ids, title, body, have=None, timeout=FORGE_SECS):
+    """Open one of the bots' alarms, or give the open one `have` this body: its number, or None after saying why (`ids` None
+    lists them). Invariant: an alarm is no planned work, so no size or milestone; `area:forge-ci` is how alarm_of finds it."""
+    if have:
+        forge.wrote(fgj_api, f"#{have['number']}'s body", "PATCH", f"repos/{name}/issues/{have['number']}", {"body": body}, timeout=timeout)
+        return have["number"]
+    area = (label_ids(name, timeout=timeout) if ids is None else ids).get("area:forge-ci")
+    if area is None:
         print(f"no `area:forge-ci` label, which is how the next run finds {title!r}, so it is not opened")
         return None
-    made = forge.wrote(fgj_api, f"opening {title!r}", "POST", f"repos/{name}/issues", {"title": title, "body": body, "labels": [ids["area:forge-ci"]]},
-                       timeout=timeout)
+    made = forge.wrote(fgj_api, f"opening {title!r}", "POST", f"repos/{name}/issues", {"title": title, "body": body, "labels": [area]}, timeout=timeout)
     number = made.get("number") if isinstance(made, dict) else None
-    print(f"opening {title!r} answered {number or made}")
+    if made:
+        print(f"opening {title!r} answered {number}")
     return number
 
 
 def close_alarm(name, number, why, timeout=FORGE_SECS):
-    """Close alarm #`number`, saying `why`; one the forge refused or did not answer is never logged as closed."""
+    """Close alarm #`number`, saying `why`: whether the forge confirmed it, so a refused or unanswered one is never logged as closed."""
     closed = forge.wrote(fgj_api, f"{why}; closing #{number}", "PATCH", f"repos/{name}/issues/{number}", {"state": "closed"}, timeout=timeout)
-    if isinstance(closed, dict) and closed.get("message"):
-        print(f"{why}; closing #{number} was refused: {closed['message']}"[:300])
-    elif closed is not False:
+    if closed:
         print(f"{why}; #{number} closed")
+    return bool(closed)
 
 
 def undraft(number, title, timeout=FORGE_SECS):
@@ -1367,7 +1377,7 @@ def selfcheck():
     import runner_retry
     assert runner_retry.selfcheck() == 0, "runner retry selfcheck"
     land_guard_selfcheck()
-    assert not (bad := rerun_cases() + git_failure_cases("forge_pr.git", git) + behind_cases() + helper_cases()), bad
+    assert not (bad := rerun_cases() + git_failure_cases("forge_pr.git", git) + behind_cases()), bad
     for off in ("timeout", "close-timeout", "close-short", "close", "read"):
         assert rerun_cases(off), f"a rerun with its {off} rule disabled passes every case, so the case refutes nothing"
     assert (spent := rerun_worst()) <= 270, f"a rerun whose every call answers at its limit takes {spent} s, past 270"
@@ -1491,7 +1501,7 @@ def git_failure_cases(name, call):
     return bad
 
 
-def helper_cases():
+def helper_cases(real_bots):
     """The label and alarm calls the fixer, the queue and the heartbeat share: a listing that failed is no labels, a label
     the repository lacks is never sent, and an alarm write the forge refused or did not answer neither raises nor reads as done."""
     import contextlib, io
@@ -1512,8 +1522,37 @@ def helper_cases():
             bad += [] if "database is locked" in str(err) else [f"a label listing that failed said {err}"]
     calls.clear()
     with forge_({"id": 1}), contextlib.redirect_stdout(io.StringIO()):
-        if set_label("o/r", 7, {"autofix": None}, "autofix", True) is not False or calls:
+        if set_label("o/r", 7, {"autofix": None}, "autofix", True) or calls:
             bad.append(f"a label the forge never made was sent as {calls}")
+    # A label write is moved only when the forge confirmed it; a refusal, a silence and a failed listing are falsy, said, and never raise.
+    for answer, ids, words in (({"message": "database is locked"}, {"queue": 1}, "refused: database is locked"),
+                               (subprocess.TimeoutExpired("fgj", 60), {"queue": 1}, "unanswered within 60 s"),
+                               ({"message": "database is locked"}, None, "refused: the forge did not list the labels: database is locked"),
+                               (subprocess.TimeoutExpired("fgj", 60), None, "unanswered: the labels were not listed within 60 s"), ([], {"queue": 1}, "")):
+        with forge_(answer), contextlib.redirect_stdout(io.StringIO()) as said:
+            try:
+                moved = set_label("o/r", 7, ids, "queue", False)
+            except Exception as err:
+                moved = f"a raise: {err!r}"
+        if not (moved is True if not words else not moved and words in str(moved) and f"#7's label queue off: {words}" in said.getvalue()):
+            bad.append(f"a label write answered {answer!r} (labels {ids}) read as {moved!r}, saying {said.getvalue()!r}")
+    # Every page is read: a label, a changed bot file and a 404 past the first fifty rows.
+    def pages(first, second):
+        return lambda method, path, payload=None, timeout=None: first if "page=1" in path else second if "page=2" in path else []
+    with mock.patch.object(sys.modules[__name__], "fgj_api", pages([{"name": f"l{i}", "id": i} for i in range(50)], [{"name": "queue", "id": 99}])):
+        if label_ids("o/r").get("queue") != 99:
+            bad.append("a label on the second page of labels read as missing")
+    with mock.patch.object(sys.modules[__name__], "fgj_api", pages([{"filename": f"docs/{i}.md"} for i in range(50)], [{"filename": "scripts/pr_queue.py"}])), \
+            mock.patch.object(sys.modules[__name__], "repo", lambda: "o/r"):
+        if not real_bots(7):
+            bad.append("a bot script past the 50th changed file read as touching no bot")
+    with mock.patch.object(sys.modules[__name__], "fgj_api", lambda *a, **k: None):
+        try:
+            bad.append(f"a listing the forge answered 404 read as {every('x?y=1', 'listing')} where no caller asked for that")
+        except forge.Unanswered:
+            pass
+        if every("x?y=1", "listing", gone_empty=True) != []:
+            bad.append("a caller that reads a 404 as gone got something else")
     with forge_(subprocess.TimeoutExpired("fgj", 60)), contextlib.redirect_stdout(io.StringIO()) as said:
         try:
             opened = alarm("o/r", {"area:forge-ci": 5}, "t", "b")
@@ -1850,9 +1889,11 @@ def build_parser():
 
 def main(argv):
     if "--selfcheck" in argv:
-        # Invariant: a case's stand-in forge serves no file list, so the box rule's read of one answers "none" unless the case says.
-        with __import__("unittest.mock").mock.patch.object(sys.modules[__name__], "bots", lambda number, among=None: False), forge.watched():
-            selfcheck()
+        with forge.watched():
+            assert not (bad := helper_cases(bots)), bad
+            # Invariant: a case's stand-in forge serves no file list, so the box rule's read of one answers "none" unless the case says.
+            with __import__("unittest.mock").mock.patch.object(sys.modules[__name__], "bots", lambda number, among=None: False):
+                selfcheck()
         return 0
     parser = build_parser()
     args = parser.parse_args(argv)

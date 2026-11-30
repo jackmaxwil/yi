@@ -84,14 +84,26 @@ BOTS = ("forge_pr", "pr_review", "pr_autofix", "pr_queue", "bot_meter", "runner_
         "forgejo_pr_comment", "record_changes")
 
 
-def wrote(transport, what, method, path, payload=None, *, timeout):
-    """A write whose answer the caller does not read: its answer, or False after saying `what` was not confirmed,
-    since a write that did not answer may or may not have landed. The transport itself never answers False."""
-    try:
-        return transport(method, path, payload, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        print(f"{what}: the forge did not answer within {timeout} s, so it is not confirmed")
+class Unconfirmed(str):
+    """A write the forge did not confirm, in its words: falsy, so no caller reads it as done, and it says which."""
+
+    def __bool__(self):
         return False
+
+
+def wrote(transport, what, method, path, payload=None, *, timeout):
+    """A write: the forge's answer once it confirmed it (True for an empty one), else Unconfirmed after one line saying `what`.
+    A 404 (None) or an error object is refused; one that did not answer is unanswered, since it may or may not have landed."""
+    try:
+        answer = transport(method, path, payload, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        answer = Unconfirmed(f"unanswered within {timeout} s")
+    if answer is None or isinstance(answer, dict) and answer.get("message"):
+        answer = Unconfirmed(f"refused: {'404' if answer is None else answer['message']}")
+    if not isinstance(answer, Unconfirmed):
+        return answer or True
+    print(f"{what}: {answer}"[:300])
+    return answer
 
 
 def timeout_of(frame):
@@ -161,19 +173,28 @@ def untimed_caller(transport):
     return transport("GET", "user")
 
 
+# Selfcheck helpers named before the `*cases` convention; each calls a verb only to drive it under a stand-in forge.
+SELFCHECK_CODE = ("checks", "check_retry_flow", "check_merge_flow", "rerun_worst")
+
+
 def graph(here=None):
-    """Bot script to the bot scripts it imports at module level or in a function a library call runs: not a verb handing off
-    (`cmd_*`, `main`, `build_parser`) and not a selfcheck's (`*selfcheck*`, `*cases`), whose lazy imports run no bot's tick."""
+    """Bot script to the bot scripts it imports at module level or in a function a bot can run. Exempt are `main`, `build_parser`,
+    selfcheck code (`*selfcheck*`, `*cases`, SELFCHECK_CODE) and a `cmd_*` verb only while no code a bot runs names it."""
     import ast, pathlib
 
-    here, names, found = pathlib.Path(here or pathlib.Path(__file__).resolve().parent), {*BOTS, "forge", "gitrun", "ledger"}, {}
-    for path in (p for p in [*here.glob("*.py"), *here.glob("*/*.py")] if p.stem in names):
-        found[path.stem] = set()
-        for top in ast.parse(path.read_text()).body:
-            name = getattr(top, "name", "")
-            if not (name.startswith("cmd_") or name in ("main", "build_parser") or "selfcheck" in name or name.endswith("cases")):
-                found[path.stem] |= {a.name for node in ast.walk(top) if isinstance(node, ast.Import) for a in node.names}
-                found[path.stem] |= {node.module for node in ast.walk(top) if isinstance(node, ast.ImportFrom)}
+    here, names = pathlib.Path(here or pathlib.Path(__file__).resolve().parent), {*BOTS, "forge", "gitrun", "ledger"}
+    tops = [(path.stem, top) for path in [*here.glob("*.py"), *here.glob("*/*.py")] if path.stem in names for top in ast.parse(path.read_text()).body]
+    runs = lambda name: not (name in ("main", "build_parser", *SELFCHECK_CODE) or "selfcheck" in name or name.endswith("cases"))
+    live, verbs = set(), {"pending"}
+    while verbs:
+        ran = [(stem, top) for stem, top in tops if runs(name := getattr(top, "name", "")) and (not name.startswith("cmd_") or name in live)]
+        verbs = {n.attr if isinstance(n, ast.Attribute) else n.id for _, top in ran for n in ast.walk(top)
+                 if isinstance(n, (ast.Attribute, ast.Name)) and (n.attr if isinstance(n, ast.Attribute) else n.id).startswith("cmd_")} - live
+        live |= verbs
+    found = {stem: set() for stem, _ in tops}
+    for stem, top in ran:
+        found[stem] |= {a.name for node in ast.walk(top) if isinstance(node, ast.Import) for a in node.names}
+        found[stem] |= {node.module for node in ast.walk(top) if isinstance(node, ast.ImportFrom)}
     return {stem: imported & names for stem, imported in found.items()}
 
 
@@ -199,10 +220,12 @@ def selfcheck():
     if found := cycle(edges):
         bad.append(f"the bot scripts import each other in a cycle a library call runs: {' -> '.join(found)}")
     with tempfile.TemporaryDirectory() as tmp:
-        for stem, text in (("forge_pr", "import pr_queue\n"), ("pr_queue", "def tick():\n    import forge_pr\n"), ("owners", "def cmd_open():\n    import forge_pr\n")):
+        # A verb a tick calls (the queue's eject runs `forge_pr.cmd_update`) is library code; one only a person runs hands off.
+        for stem, text in (("forge_pr", "def cmd_update():\n    import pr_queue\n"), ("pr_queue", "def tick():\n    import forge_pr\n    forge_pr.cmd_update()\n"),
+                           ("owners", "def cmd_open():\n    import forge_pr\n"), ("bridge", "import owners\n")):
             pathlib.Path(tmp, f"{stem}.py").write_text(text)
-        if cycle(graph(tmp)) != ["forge_pr", "pr_queue", "forge_pr"]:
-            bad.append(f"a library function's lazy import closing a cycle went unseen, or a verb's was counted: {graph(tmp)}")
+        if cycle(graph(tmp)) != ["forge_pr", "pr_queue", "forge_pr"] or graph(tmp)["owners"]:
+            bad.append(f"a lazy import a tick runs closing a cycle went unseen, or a person's verb was counted: {graph(tmp)}")
     with mock.patch.object(subprocess, "run", lambda *a, **k: ran.append(k.get("timeout")) or subprocess.CompletedProcess(a, 0, "[]", "")):
         for call in (lambda: api("GET", "user"), lambda: api("GET", "user", timeout=None), lambda: fgj(["fgj", "pr"], timeout=None)):
             try:
@@ -233,7 +256,18 @@ def selfcheck():
         raise subprocess.TimeoutExpired("fgj", timeout)
     if answered(slow, "GET", "user", timeout=9) != {"message": "no answer within 9 s"}:
         bad.append("a forge that did not answer read as an answer")
-    seeds = (("bare", lambda method, path, payload=None, timeout=None: [], untimed_caller, True),
+    # A write is moved only once the forge confirmed it: a refusal and a silence are each falsy and say which, in the forge's words.
+    for answer, ok, said in (({"message": "database is locked"}, False, "refused: database is locked"), (None, False, "refused: 404"),
+                             (subprocess.TimeoutExpired("fgj", 9), False, "unanswered within 9 s"), ({"message": ""}, True, ""), ([{"id": 1}], True, "")):
+        def write(method, path, payload=None, timeout=None, answer=answer):
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        with contextlib.redirect_stdout(io.StringIO()) as printed:
+            got = wrote(write, "#7's label queue off", "DELETE", "x", timeout=9)
+        if bool(got) != ok or not ok and (said not in str(got) or f"#7's label queue off: {said}" not in printed.getvalue()):
+            bad.append(f"a write answered {answer!r} read as {got!r}, saying {printed.getvalue()!r}")
+    seeds =(("bare", lambda method, path, payload=None, timeout=None: [], untimed_caller, True),
              ("kwargs", lambda method, path, *a, **k: [], untimed_caller, True),
              ("bounded", lambda method, path, payload=None, timeout=None: [], lambda transport: transport("GET", "user", timeout=5), False))
     for name, stand_in, call, unbounded in seeds:

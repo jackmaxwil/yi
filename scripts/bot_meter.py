@@ -192,9 +192,8 @@ def spent(found):
 
 
 def since(repo, start, timeout=forge_pr.FORGE_SECS):
-    """Every comment on the repository since `start`."""
-    transport = lambda method, url, body: forge_pr.fgj_api(method, url, body, timeout=timeout)
-    return [c for c in forge.paged(transport, f"repos/{repo}/issues/comments?since={start}") if isinstance(c, dict)]
+    """Every comment on the repository since `start`; Unanswered when a page is no listing, which read as no spend before."""
+    return forge_pr.every(f"repos/{repo}/issues/comments?since={start}", "the forge did not list today's comments", timeout, True)
 
 
 def midnight():
@@ -318,6 +317,12 @@ def selfcheck():
         line = footer("o/r", [edited], Meter(), "autofix")
     if not line.endswith("totals not read: the forge did not answer</sub>"):
         errs.append(f"an unread total gave the footer {line!r}")
+    # A day's comments the forge refused to list are no spend read, never a spend of nothing.
+    with mock.patch.object(forge_pr, "fgj_api", lambda *a, **k: {"message": "database is locked"}):
+        try:
+            errs.append(f"a refused listing of today's comments read as {since('o/r', '2026-11-30T00:00:00Z')}")
+        except forge.Unanswered:
+            pass
     if errs:
         print("FAIL bot_meter selfcheck")
         for err in errs:

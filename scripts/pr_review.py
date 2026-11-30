@@ -939,7 +939,7 @@ def read_round(pr, diff, base, sha, tree, answer, probes, full_read=True, own=No
 
 
 def comments(repo, number, timeout=forge_pr.FORGE_SECS):
-    return forge_pr.every(f"repos/{repo}/issues/{number}/comments?x=1", f"#{number}: the forge did not list the comments", timeout)
+    return forge_pr.every(f"repos/{repo}/issues/{number}/comments?x=1", f"#{number}: the forge did not list the comments", timeout, gone_empty=True)
 
 
 def authors():
@@ -1837,8 +1837,19 @@ def scratch_cases():
     return bad
 
 
+def paging_cases():
+    """A PR past fifty comments keeps every row the caps read: the forge pages its comments by fifty."""
+    row = lambda i, cost: {"id": i, "user": {"login": BOT}, "created_at": "2026-11-30T00:00:00Z",
+                           "body": f"<!-- yi-autofix -->\n<!-- yi-autofix-meta pr=7 from=abc verdict=failed cost={cost} -->\n"}
+    first = [row(0, "1.0000")] + [{"id": i, "user": {"login": "jack"}, "body": "lgtm"} for i in range(1, 50)]
+    forge_ = lambda method, path, payload=None, timeout=None: first if "page=1" in path else [row(50, "2.0000")] if "page=2" in path else []
+    with mock.patch.object(forge_pr, "fgj_api", forge_):
+        spent = bot_meter.spent(bot_meter.rows(comments("o/r", 7)))
+    return [] if spent == 3.0 else [f"a PR's comments past the first fifty read a spend of {spent}, not 3.0"]
+
+
 def selfcheck():
-    bad = honest_cases() + fetch_cases() + ledger_bytes_cases() + scratch_cases()
+    bad = honest_cases() + fetch_cases() + ledger_bytes_cases() + scratch_cases() + paging_cases()
     with mock.patch.object(forge_pr, "GIT_SECS", None):
         bad += [] if fetch_cases() else ["refute: the fetch's timeout disabled and the fetch case still passes"]
     real = verdict
