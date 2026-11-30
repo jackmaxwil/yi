@@ -60,21 +60,31 @@ pub fn bridge_caller(session_id: String, sink: LineSink, pending: PendingAsks) -
         let request = tool_call_request(&id, &params);
         let answer = with_pending_ask(&pending, &id, &sink, &request, wait, &stopped);
         let gone = pending.lock().map_or(true, |asks| asks.is_none());
+        if answer.is_none() {
+            // Invariant: the daemon holds a call until it is closed, so an abandoned one says so.
+            sink(&crate::update::permission_closed_frame(
+                session_id.clone(),
+                id,
+            ));
+        }
         read_answer(answer, stopped(), gone)
     })
 }
 
 /// Invariant: read off the raw frame, since the lenient `_meta` parse reads a bad `_meta.yi`
-/// as none, the lender taking its tools back; checked before `session/new` makes a session.
+/// as none, the lender taking its tools back; the worker and the daemon both read it here.
+pub(crate) fn raw_tools(params: &Value) -> Option<&Value> {
+    params
+        .pointer("/_meta/yi/tools")
+        .filter(|tools| !tools.is_null())
+}
+
 pub(crate) fn declared(params: &Value) -> Result<Vec<AcpClientTool>, Refusal> {
     let yi = params.pointer("/_meta/yi").filter(|yi| !yi.is_null());
     if yi.is_some_and(|yi| !yi.is_object()) {
         return Err((INVALID_PARAMS, "_meta.yi must be an object".to_owned()));
     }
-    let Some(tools) = yi
-        .and_then(|yi| yi.get("tools"))
-        .filter(|tools| !tools.is_null())
-    else {
+    let Some(tools) = raw_tools(params) else {
         return Ok(Vec::new());
     };
     let lent: Vec<AcpClientTool> = serde_json::from_value(tools.clone())

@@ -89,7 +89,8 @@ fn refuse_name(name: &str) -> Option<String> {
     Some(format!("a lent tool's name `{name}` {why}"))
 }
 
-fn checked(lent: &AcpClientTool, caller: &ClientCaller) -> Result<ClientTool, String> {
+/// One tool's schema and wait, once it passes every check that needs no session.
+fn checked(lent: &AcpClientTool) -> Result<(crate::schema::Schema, u64), String> {
     let name = &lent.name;
     if let Some(refused) = refuse_name(name) {
         return Err(refused);
@@ -119,47 +120,40 @@ fn checked(lent: &AcpClientTool, caller: &ClientCaller) -> Result<ClientTool, St
             "tool `{name}`: timeoutMs is {wait_ms}; it is 1 to CLIENT_TOOL_WAIT_MAX_MS, {CLIENT_TOOL_WAIT_MAX_MS}"
         ));
     }
-    Ok(ClientTool {
-        lent: lent.clone(),
-        schema,
-        wait_ms,
-        caller: Arc::clone(caller),
-    })
+    Ok((schema, wait_ms))
 }
 
 /// `own` names the session's own tools, which a lent one never shadows.
 fn lendable(
     lent: &[AcpClientTool],
     own: &[String],
-    caller: &ClientCaller,
-) -> Result<Vec<ClientTool>, String> {
+) -> Result<Vec<(crate::schema::Schema, u64)>, String> {
     if lent.len() > CLIENT_TOOLS_MAX {
         return Err(format!(
             "_meta.yi.tools lends {} tools; CLIENT_TOOLS_MAX is {CLIENT_TOOLS_MAX}",
             lent.len()
         ));
     }
-    let mut tools: Vec<ClientTool> = Vec::new();
-    for tool in lent {
-        let tool = checked(tool, caller)?;
-        let name = &tool.lent.name;
+    let mut tools = Vec::new();
+    for (at, tool) in lent.iter().enumerate() {
+        let checked = checked(tool)?;
+        let name = &tool.name;
         if own.iter().any(|own| own.eq_ignore_ascii_case(name)) {
             return Err(format!(
                 "tool `{name}` is one of the session's own tools; a lent tool never shadows one"
             ));
         }
-        if tools.iter().any(|seen| seen.lent.name == *name) {
+        if lent.iter().take(at).any(|seen| seen.name == *name) {
             return Err(format!("tool `{name}` is lent twice"));
         }
-        tools.push(tool);
+        tools.push(checked);
     }
     Ok(tools)
 }
 
 /// The checks that need no session, so a bad declaration is refused before one is made.
 pub fn check_lent(lent: &[AcpClientTool]) -> Result<(), String> {
-    let caller: ClientCaller = Arc::new(|_| ClientAnswer::Gone);
-    lendable(lent, &[], &caller).map(drop)
+    lendable(lent, &[]).map(drop)
 }
 
 /// Any block but text is a malformed reply, never a part dropped silently.
@@ -271,9 +265,18 @@ impl crate::session::AgentSession {
         let mut tools = self.tools();
         tools.retain(|tool| !names.contains(&tool.name().into_owned()));
         let own: Vec<String> = tools.iter().map(|tool| tool.name().into_owned()).collect();
-        let lent = lendable(lent, &own, caller)?;
-        *names = lent.iter().map(|tool| tool.lent.name.clone()).collect();
-        let lent = lent.into_iter().map(|tool| Arc::new(tool) as Arc<dyn Tool>);
+        let checked = lendable(lent, &own)?;
+        *names = lent.iter().map(|tool| tool.name.clone()).collect();
+        let lent = lent.iter().zip(checked).map(|(lent, (schema, wait_ms))| {
+            let caller = Arc::clone(caller);
+            let tool = ClientTool {
+                lent: lent.clone(),
+                schema,
+                wait_ms,
+                caller,
+            };
+            Arc::new(tool) as Arc<dyn Tool>
+        });
         tools.extend(self.adapters(lent.collect(), None));
         self.set_tools(tools);
         Ok(())

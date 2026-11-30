@@ -6,7 +6,6 @@ use serde_json::Value;
 use yi_acp::client_tools::{read_answer, tool_call_request};
 use yi_runtime::ClientAnswer;
 use yi_types::acp::{AcpClientTool, AcpToolCallParams};
-use yi_types::acp_method::AcpSessionParams;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -33,8 +32,8 @@ fn each_recorded_declaration_reads_back_as_sent() -> TestResult {
         let [(request, sent), (_, reply)] = pair else {
             return Err("a request without its reply".into());
         };
-        let asked: AcpSessionParams = yi_acp::method::parse(&sent["params"]);
-        let lent: Vec<AcpClientTool> = serde_json::from_value(asked.meta.yi.tools.clone())?;
+        let tools = sent.pointer("/params/_meta/yi/tools").cloned();
+        let lent: Vec<AcpClientTool> = serde_json::from_value(tools.unwrap_or_default())?;
         let tools = serde_json::to_string(&lent)?;
         assert!(request.contains(&format!("\"tools\":{tools}")), "{request}");
         if reply["error"]["message"] == "a lent tool's name is 65 bytes; CLIENT_TOOL_NAME_MAX is 64"

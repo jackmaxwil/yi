@@ -345,7 +345,6 @@ pub struct AcpRequestMeta {
 }
 
 /// `shows`: the client answers `_yi/show`; `replayUpdates: false` skips the standard replay.
-/// `tools`, the [`crate::acp::AcpClientTool`]s lent, stays raw so a bad one is refused, not lost.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AcpRequestYiMeta {
@@ -353,8 +352,6 @@ pub struct AcpRequestYiMeta {
     pub shows: bool,
     #[serde(default = "yes", deserialize_with = "not_false")]
     pub replay_updates: bool,
-    #[serde(default, skip_serializing_if = "Value::is_null")]
-    pub tools: Value,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -368,7 +365,6 @@ impl Default for AcpRequestYiMeta {
         Self {
             shows: false,
             replay_updates: true,
-            tools: Value::Null,
             extra: Map::new(),
         }
     }

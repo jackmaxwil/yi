@@ -700,29 +700,37 @@ fn each_limit_passes_at_its_value_and_is_refused_one_past() -> TestResult {
     Ok(())
 }
 
-/// Dies with a resume that lends nothing leaving the old tools in place: the model's call of
-/// one then reaches a client that took it back.
+/// Dies with a resume that lends nothing leaving the lent tool in place, so the model's next
+/// call of it reaches a client that took it back; or with the tool never lent at all.
 #[test]
 fn a_resume_that_lends_nothing_takes_the_tools_back() -> TestResult {
     let dir = scratch("resume")?;
-    let turns = [
-        reply(Some(("lookup", json!({"city": "Oslo"})))),
-        reply(None),
-    ];
-    let mut worker = Worker::start(&dir, &turns)?;
+    let call = reply(Some(("lookup", json!({"city": "Oslo"}))));
+    let mut worker = Worker::start(&dir, &[call.clone(), reply(None), call, reply(None)])?;
     let session = session_id(&worker.new_session(&dir, json!([quick()]))?)?;
+    worker.prompt(&session)?;
+    let asked = worker.asked("_yi/tool_call")?.pop().ok_or("no call")?;
+    worker.answer(
+        &asked,
+        json!({"content": [{"type": "text", "text": "Oslo: 4C"}]}),
+    )?;
+    assert_eq!(
+        tool_result(&worker.until(idle)?)?,
+        ("Oslo: 4C".to_owned(), false)
+    );
     let cwd = dir.join("repo").display().to_string();
     let resumed = worker.call("session/resume", json!({"sessionId": session, "cwd": cwd}))?;
     assert!(resumed.get("result").is_some(), "{resumed}");
     worker.prompt(&session)?;
     let frames = worker.settle()?;
-    assert!(
-        !frames
-            .iter()
-            .any(|frame| frame["method"] == "_yi/tool_call")
+    let called = frames
+        .iter()
+        .any(|frame| frame["method"] == "_yi/tool_call");
+    assert!(!called, "the client was asked after taking the tool back");
+    assert_eq!(
+        tool_result(&frames)?,
+        ("Tool lookup not found".to_owned(), true)
     );
-    let (text, failed) = tool_result(&frames)?;
-    assert!(failed && text.contains("lookup"), "{text}");
     Ok(())
 }
 

@@ -8,8 +8,11 @@ use super::pending::Held;
 use super::{ClientId, Input, Supervisor};
 
 fn declared(frame: &Value) -> Option<&Value> {
-    let tools = frame.pointer("/params/_meta/yi/tools")?;
-    (!tools.is_null() && tools.as_array().is_none_or(|tools| !tools.is_empty())).then_some(tools)
+    let tools = crate::client_tools::raw_tools(frame.get("params")?)?;
+    tools
+        .as_array()
+        .is_none_or(|tools| !tools.is_empty())
+        .then_some(tools)
 }
 
 impl Supervisor {
@@ -28,20 +31,21 @@ impl Supervisor {
         if let Some((_, tools)) = lender.filter(|(lender, _)| *lender != client)
             && let Some(params) = frame.get_mut("params").and_then(Value::as_object_mut)
         {
-            let meta = params.entry("_meta").or_insert_with(|| json!({}));
+            // A `_meta` that is no object reads as none; a `_meta.yi` that is one the worker refuses.
+            let meta = params.entry("_meta").or_insert(Value::Null);
             if !meta.is_object() {
                 *meta = json!({});
             }
-            let yi = (meta.as_object_mut()).map(|meta| meta.entry("yi").or_insert(json!({})));
-            let yi = yi.map(|yi| match yi.is_null() {
-                true => {
+            if let Some(yi) = meta
+                .as_object_mut()
+                .map(|meta| meta.entry("yi").or_insert(Value::Null))
+            {
+                if yi.is_null() {
                     *yi = json!({});
-                    yi
                 }
-                false => yi,
-            });
-            if let Some(yi) = yi.and_then(Value::as_object_mut) {
-                yi.insert("tools".to_owned(), tools.clone());
+                if let Some(yi) = yi.as_object_mut() {
+                    yi.insert("tools".to_owned(), tools.clone());
+                }
             }
         }
         None
@@ -168,7 +172,9 @@ impl Supervisor {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use std::sync::{Arc, Mutex};
+
+    use serde_json::{Map, Value, json};
     use tokio::sync::mpsc;
 
     use super::super::Input;
@@ -192,6 +198,50 @@ mod tests {
             }
             _ => return Err("the worker was not told its tools are withdrawn".to_owned()),
         }
+        Ok(())
+    }
+
+    /// Dies with each call the worker abandoned staying held by the daemon until its lender
+    /// answers or leaves: a silent lender would grow the daemon by one held call per call.
+    #[test]
+    fn calls_the_worker_abandoned_leave_nothing_held() -> Result<(), String> {
+        const CALLS: usize = 3;
+        let mut supervisor = supervisor_with_rows();
+        let (client, _sent) = mpsc::channel(16);
+        supervisor.clients.insert(7, client);
+        supervisor
+            .lenders
+            .insert("pinned".to_owned(), (7, json!([])));
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let kept = Arc::clone(&written);
+        let sink: crate::LineSink = Arc::new(move |frame: &Value| {
+            if let Ok(mut frames) = kept.lock() {
+                frames.push(frame.clone());
+            }
+        });
+        let pending = Arc::new(Mutex::new(Some(std::collections::HashMap::new())));
+        let caller = crate::client_tools::bridge_caller("pinned".to_owned(), sink, pending);
+        let stop: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(|| false);
+        for n in 0..CALLS {
+            let arguments = Map::new();
+            let call = yi_runtime::ClientCall {
+                stop: &stop,
+                tool_call_id: &format!("c{n}"),
+                name: "lookup",
+                arguments: &arguments,
+                wait: std::time::Duration::from_millis(1),
+            };
+            assert_eq!(caller(&call), yi_runtime::ClientAnswer::Silent);
+        }
+        let frames = std::mem::take(&mut *written.lock().map_err(|_| "sink lock")?);
+        for frame in frames {
+            supervisor.handle_worker_line("/repo".to_owned(), frame.clone(), frame.to_string());
+        }
+        assert_eq!(
+            supervisor.worker_requests.len(),
+            0,
+            "of {CALLS} abandoned calls"
+        );
         Ok(())
     }
 }
