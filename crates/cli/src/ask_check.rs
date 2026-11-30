@@ -3,9 +3,10 @@ use std::time::Instant;
 
 use yi_runtime::goal::{CheckFailure, DEFAULT_CHECK_TIMEOUT_MS};
 
+use yi_types::ask::{AskLine, CheckKind, CheckLine, FinalKind};
 use yi_types::telemetry::ErrorClass;
 
-use super::ask::{Outcome, Screen, refuse, stream};
+use super::ask::{Outcome, Screen, print_line, refuse, stream};
 
 /// The re-prompts one run may spend before the check's red is final.
 const REPROMPTS: u32 = 3;
@@ -25,14 +26,14 @@ enum Release {
 }
 
 impl Release {
-    fn name(self) -> &'static str {
+    fn kind(self) -> CheckKind {
         match self {
-            Self::Green => "green",
-            Self::Cap => "cap",
-            Self::Deadline => "deadline",
-            Self::Ended => "ended",
-            Self::Spawn => "spawn",
-            Self::Timeout => "timeout",
+            Self::Green => CheckKind::Green,
+            Self::Cap => CheckKind::Cap,
+            Self::Deadline => CheckKind::Deadline,
+            Self::Ended => CheckKind::Ended,
+            Self::Spawn => CheckKind::Spawn,
+            Self::Timeout => CheckKind::Timeout,
         }
     }
 }
@@ -82,7 +83,7 @@ pub(super) async fn chase(
     };
     let mut evidence = String::new();
     let release = loop {
-        if run.code != 0 || run.kind != "stop" {
+        if run.code != 0 || run.line.kind != FinalKind::Stop {
             break Release::Ended;
         }
         if spent(ends) {
@@ -129,13 +130,12 @@ pub(super) async fn chase(
         checks,
         &tally,
         &evidence,
-        run.kind.as_str(),
+        run.line.kind.as_str(),
         screen.modes.json,
     );
     Outcome {
         code,
         line: run.line,
-        ..run
     }
 }
 
@@ -183,15 +183,14 @@ fn report(
     };
     eprintln!("{row}");
     if json {
-        let line = serde_json::json!({
-            "type": "check",
-            "kind": release.name(),
-            "commands": checks,
-            "reds": reds,
-            "reprompts": reprompts,
-            "evidence": first_line(evidence),
-        });
-        println!("{line}");
+        print_line(AskLine::Check(CheckLine {
+            kind: release.kind(),
+            commands: checks.to_vec(),
+            reds,
+            reprompts,
+            evidence: first_line(evidence),
+            extra: serde_json::Map::new(),
+        }));
     }
 }
 

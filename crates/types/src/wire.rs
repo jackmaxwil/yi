@@ -6,6 +6,10 @@ use serde_json::{Map, Value};
 use crate::entry::Entry;
 use crate::record::LaneRecord;
 
+/// A session's id: the `id` its header carries.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct SessionId(pub String);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum HeaderKind {

@@ -3,6 +3,10 @@ use std::time::{Duration, Instant};
 use crate::SHUTDOWN_GRACE;
 
 use yi_runtime::Status;
+use yi_types::ask::{
+    AskLine, DeniedLine, FinalKind, FinalLine, LeftoverChild, LeftoversLine, NoAnswerLine,
+    OpenRequest,
+};
 use yi_types::event::{AgentEvent, RunEnd};
 use yi_types::message::{AgentMessage, StopReason};
 use yi_types::telemetry::ErrorClass;
@@ -88,6 +92,8 @@ pub(super) fn run(args: &Args) -> i32 {
             return refuse(args.json, 1, &store, &error.to_string());
         }
     }
+    let lock = yi_runtime::session_store::lock_session;
+    let mark = session.store().map(|store| lock(&store).mark());
     let schema = match crate::schema(args) {
         Some(Ok(schema)) => Some(schema),
         Some(Err(error)) => return refuse(args.json, 2, &config, &error),
@@ -129,11 +135,17 @@ pub(super) fn run(args: &Args) -> i32 {
         if let Some((said, line)) = leftovers_now(&session, &host) {
             eprintln!("warning: {said}");
             if json {
-                println!("{line}");
+                print_line(AskLine::Leftovers(line));
             }
         }
         if json {
-            println!("{}", outcome.line);
+            let mut line = outcome.line;
+            if let (Some(store), Some(mark)) = (session.store(), mark) {
+                let store = lock(&store);
+                line.usage = Some(store.usage_since(mark));
+                line.session_id = Some(yi_types::wire::SessionId(store.metadata().id.clone()));
+            }
+            print_line(AskLine::Final(line));
         }
         outcome.code
     });
@@ -147,7 +159,7 @@ pub(super) fn run(args: &Args) -> i32 {
 fn leftovers_now(
     session: &yi_runtime::AgentSession,
     host: &yi_runtime::SubagentHost,
-) -> Option<(String, serde_json::Value)> {
+) -> Option<(String, LeftoversLine)> {
     let status = host.status();
     let members = status.get("members").and_then(serde_json::Value::as_array);
     let services: Vec<String> = members
@@ -167,9 +179,15 @@ fn leftovers_now(
 /// Invariant: a `--json` run that ends before the loop still closes with a `final` line.
 fn early_final(json: bool, code: i32, class: &ErrorClass, message: &str) -> i32 {
     if json {
-        println!("{}", error_final(class, message));
+        print_line(AskLine::Final(error_final(class, message)));
     }
     code
+}
+
+pub(super) fn print_line(line: AskLine) {
+    if let Ok(text) = serde_json::to_string(&line) {
+        println!("{text}");
+    }
 }
 
 pub(super) fn refuse(json: bool, code: i32, class: &ErrorClass, message: &str) -> i32 {
@@ -177,8 +195,12 @@ pub(super) fn refuse(json: bool, code: i32, class: &ErrorClass, message: &str) -
     early_final(json, code, class, message)
 }
 
-fn error_final(class: &ErrorClass, message: &str) -> serde_json::Value {
-    serde_json::json!({"type": "final", "kind": "error", "class": class.to_string(), "message": message})
+fn error_final(class: &ErrorClass, message: &str) -> FinalLine {
+    FinalLine {
+        class: Some(class.to_string()),
+        message: Some(message.to_owned()),
+        ..FinalLine::new(FinalKind::Error)
+    }
 }
 
 /// D10: `--schema` answers are JSON or a non-zero exit, never prose. The answer is the newest
@@ -254,8 +276,7 @@ fn patience(holding: bool, ends: Option<Instant>) -> Option<Duration> {
 /// One turn: its exit and final line.
 pub(super) struct Outcome {
     pub(super) code: i32,
-    pub(super) kind: String,
-    pub(super) line: serde_json::Value,
+    pub(super) line: FinalLine,
 }
 
 /// Everything a turn streams from: the session, its host, how to print, and its clock.
@@ -286,8 +307,7 @@ pub(super) async fn stream(screen: &Screen<'_>) -> Outcome {
         let _still_busy_is_left_to_the_shutdown =
             tokio::time::timeout(left(deadline), session.wait_idle()).await;
     }
-    let kind = line["kind"].as_str().unwrap_or_default().to_owned();
-    Outcome { code, kind, line }
+    Outcome { code, line }
 }
 
 struct Family<'a> {
@@ -296,7 +316,7 @@ struct Family<'a> {
     requests: &'a [(String, String, String)],
 }
 
-fn leftovers(family: &Family<'_>, undelivered: usize) -> Option<(String, serde_json::Value)> {
+fn leftovers(family: &Family<'_>, undelivered: usize) -> Option<(String, LeftoversLine)> {
     use yi_runtime::family::MemberState;
     let live: Vec<_> = family
         .members
@@ -325,16 +345,22 @@ fn leftovers(family: &Family<'_>, undelivered: usize) -> Option<(String, serde_j
         requests.len(),
         asked.join(", ")
     );
-    let children: Vec<_> = live
-        .iter()
-        .map(|(name, state)| serde_json::json!({"name": name, "state": state}))
-        .collect();
-    let requests: Vec<_> = requests
-        .iter()
-        .map(|(id, asker, respondent)| serde_json::json!({"id": id, "from": asker, "to": respondent}))
-        .collect();
-    let line = serde_json::json!({"type": "leftovers", "children": children, "services": services,
-        "requests": requests, "undelivered": undelivered});
+    let children = live.iter().map(|(name, state)| LeftoverChild {
+        name: (*name).to_owned(),
+        state: (*state).to_owned(),
+    });
+    let requests = requests.iter().map(|(id, asker, respondent)| OpenRequest {
+        id: id.clone(),
+        from: asker.clone(),
+        to: respondent.clone(),
+    });
+    let line = LeftoversLine {
+        children: children.collect(),
+        services: services.to_vec(),
+        requests: requests.collect(),
+        undelivered: u64::try_from(undelivered).unwrap_or(u64::MAX),
+        extra: serde_json::Map::new(),
+    };
     Some((said, line))
 }
 
@@ -375,26 +401,26 @@ fn quota_window(text: &str) -> Option<&'static str> {
 }
 
 /// The last event of a json run: why it stopped, in one closed vocabulary a driver can branch on.
-fn final_event(deadline: bool, answered: bool, error: Option<&str>) -> serde_json::Value {
+fn final_event(deadline: bool, answered: bool, error: Option<&str>) -> FinalLine {
     let class = error.map(ErrorClass::from_provider_text);
     let kind = match (&class, deadline, answered) {
-        (Some(ErrorClass::ProviderQuota), ..) => "quota",
-        (Some(ErrorClass::TransportTimeout), ..) => "timeout",
-        (Some(_), ..) => "error",
-        (None, true, _) => "deadline",
-        (None, false, true) => "stop",
-        (None, false, false) => "no_answer",
+        (Some(ErrorClass::ProviderQuota), ..) => FinalKind::Quota,
+        (Some(ErrorClass::TransportTimeout), ..) => FinalKind::Timeout,
+        (Some(_), ..) => FinalKind::Error,
+        (None, true, _) => FinalKind::Deadline,
+        (None, false, true) => FinalKind::Stop,
+        (None, false, false) => FinalKind::NoAnswer,
     };
-    let mut line = serde_json::json!({"type": "final", "kind": kind});
+    let mut line = FinalLine::new(kind);
     if let (Some(class), Some(text)) = (class, error) {
-        line["class"] = class.to_string().into();
-        line["message"] = text.into();
+        line.class = Some(class.to_string());
+        line.message = Some(text.to_owned());
     }
-    if kind == "quota"
+    if line.kind == FinalKind::Quota
         && let Some(text) = error
     {
-        line["window"] = quota_window(text).into();
-        line["reset"] = reset_instant(text).into();
+        line.window = Some(quota_window(text).map(str::to_owned));
+        line.reset = Some(reset_instant(text).map(str::to_owned));
     }
     line
 }
@@ -411,7 +437,7 @@ async fn follow(
     }: Modes,
     schema: Option<&yi_runtime::schema::Schema>,
     ends: Option<Instant>,
-) -> (i32, serde_json::Value) {
+) -> (i32, FinalLine) {
     let (mut answer, mut said, mut exit) = (String::new(), Vec::new(), 0);
     let (mut holding, mut ended) = (false, false);
     let (mut last_stop, mut said_anything, mut due) = (None, false, false);
@@ -566,10 +592,13 @@ async fn follow(
     {
         eprintln!("error: the run ended on a denied {tool} call {args}: {reason}");
         if json {
-            println!(
-                "{}",
-                serde_json::json!({"type": "denied", "tool": tool, "args": args, "reason": reason})
-            );
+            let extra = serde_json::Map::new();
+            print_line(AskLine::Denied(DeniedLine {
+                tool,
+                args,
+                reason,
+                extra,
+            }));
         }
         exit = EXIT_DENIED;
     }
@@ -587,10 +616,12 @@ async fn follow(
         let stop = last_stop.map(|(stop, _)| stop);
         eprintln!("warning: the run ended without a final answer");
         if json {
-            println!(
-                "{}",
-                serde_json::json!({"type": "no_answer", "lastStop": stop, "reason": how, "saidAnything": said_anything})
-            );
+            print_line(AskLine::NoAnswer(NoAnswerLine {
+                last_stop: stop,
+                reason: how.clone(),
+                said_anything,
+                extra: serde_json::Map::new(),
+            }));
         }
     } else if ended && !said_anything && exit == 0 {
         eprintln!("error: the run ended with no assistant text at all");
@@ -606,16 +637,17 @@ async fn follow(
     // Incident: a hold that expired with no `--deadline` set closed as kind `deadline`.
     let deadline = !finished && ends.is_some_and(|at| Instant::now() >= at);
     let mut line = final_event(deadline, final_answer, last_error.as_deref());
-    if exit == EXIT_DENIED && matches!(line["kind"].as_str(), Some("stop" | "no_answer")) {
+    let clean = |line: &FinalLine| matches!(line.kind, FinalKind::Stop | FinalKind::NoAnswer);
+    if exit == EXIT_DENIED && clean(&line) {
         let class = ErrorClass::Harness("denied".to_owned());
         line = error_final(&class, "the run ended on a denied tool call");
     }
     // The final line describes the run's exit, so a clean stop whose answer broke the schema is an error.
-    if schema_failed && matches!(line["kind"].as_str(), Some("stop" | "no_answer")) {
+    if schema_failed && clean(&line) {
         let class = ErrorClass::Harness("schema".to_owned());
         line = error_final(&class, "answer does not match --schema");
     }
-    if line["kind"] == "quota" {
+    if line.kind == FinalKind::Quota {
         exit = EXIT_QUOTA;
     }
     (exit, line)
@@ -625,6 +657,7 @@ async fn follow(
 mod tests {
     use std::time::{Duration, Instant};
 
+    use yi_types::ask::FinalKind;
     use yi_types::event::AgentEvent;
 
     /// Dies with no leftovers report: `mbx-detach` exited 0 with its child mid-work, silently.
@@ -656,8 +689,8 @@ mod tests {
             said.contains("slow (running)") && !said.contains("done"),
             "{said}"
         );
-        assert_eq!(line["children"][0]["name"], "slow");
-        assert_eq!(line["undelivered"], 1);
+        let first = line.children.first().map(|child| child.name.as_str());
+        assert_eq!((first, line.undelivered), (Some("slow"), 1));
         assert!(
             super::leftovers(&family(&members[1..]), 0).is_none(),
             "a clean end says nothing"
@@ -677,7 +710,8 @@ mod tests {
             said.contains("1 service(s) [tally]") && said.contains("parent-1 parent → tally"),
             "{said}"
         );
-        assert_eq!(line["requests"][0]["to"], "tally");
+        let to = line.requests.first().map(|request| request.to.as_str());
+        assert_eq!(to, Some("tally"));
         Ok(())
     }
 
@@ -714,8 +748,8 @@ mod tests {
         let ran =
             runtime.block_on(async { tokio::time::timeout(Duration::from_secs(5), run).await });
         assert_eq!(
-            ran.ok().map(|run| (run.0, run.1["kind"].clone())),
-            Some((1, "deadline".into())),
+            ran.ok().map(|run| (run.0, run.1.kind)),
+            Some((1, FinalKind::Deadline)),
             "the steered turn outlived the deadline"
         );
         drop(events);
@@ -803,9 +837,9 @@ mod tests {
         use yi_types::message::StopReason;
         let text = "HTTP 429 quota exhausted: {\"error\":{\"message\":\"You have reached the 5 hour usage limit, resets at 2026-10-27T18:00:00Z\",\"type\":\"exceeded_current_quota_error\"}}";
         let line = super::final_event(false, false, Some(text));
-        assert_eq!(line["kind"], "quota");
-        assert_eq!(line["window"], "5h");
-        assert_eq!(line["reset"], "2026-10-27T18:00:00Z");
+        assert_eq!(line.kind, FinalKind::Quota);
+        assert_eq!(line.window, Some(Some("5h".to_owned())));
+        assert_eq!(line.reset, Some(Some("2026-10-27T18:00:00Z".to_owned())));
         let both = "quota exhausted: the 5 hour limit is spent; the weekly limit is fine";
         assert_eq!(super::quota_window(both), Some("5h"));
         assert_eq!(
@@ -817,9 +851,12 @@ mod tests {
             false,
             Some("Network Error: timed out reading response"),
         );
-        assert_eq!(timeout["kind"], "timeout");
-        assert_eq!(super::final_event(true, true, None)["kind"], "deadline");
-        assert_eq!(super::final_event(false, true, None)["kind"], "stop");
+        assert_eq!(timeout.kind, FinalKind::Timeout);
+        assert_eq!(
+            super::final_event(true, true, None).kind,
+            FinalKind::Deadline
+        );
+        assert_eq!(super::final_event(false, true, None).kind, FinalKind::Stop);
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
@@ -886,12 +923,12 @@ mod tests {
             let run = super::follow(receiver, [&never, &never], modes, None, None);
             let (code, line) = runtime.block_on(run);
             assert_eq!(code, 1, "json {json}");
-            assert_eq!(line["kind"], "timeout", "json {json}");
+            assert_eq!(line.kind, FinalKind::Timeout, "json {json}");
             assert!(
-                line["message"]
-                    .as_str()
+                line.message
+                    .as_deref()
                     .is_some_and(|text| text.contains("timed out reading response after 2 s")),
-                "json {json}: {line}"
+                "json {json}: {line:?}"
             );
         }
         Ok(())
@@ -978,8 +1015,8 @@ mod tests {
         let (code, line) = runtime.block_on(run);
         assert_ne!(code, 0);
         assert_eq!(
-            (&line["kind"], &line["class"]),
-            (&"error".into(), &"harness:schema".into())
+            (line.kind, line.class.as_deref()),
+            (FinalKind::Error, Some("harness:schema"))
         );
         Ok(())
     }
@@ -1051,7 +1088,7 @@ mod tests {
         };
         let run = super::follow(receiver, [&holds_once, &never], modes, None, None);
         let (code, line) = runtime.block_on(run);
-        assert_eq!((code, &line["kind"]), (0, &"stop".into()));
+        assert_eq!((code, line.kind), (0, FinalKind::Stop));
         Ok(())
     }
 
@@ -1094,7 +1131,7 @@ mod tests {
             };
             let (code, line) =
                 runtime.block_on(super::follow(receiver, [&never, &never], modes, None, None));
-            assert_eq!(line["kind"], "error", "json {json}");
+            assert_eq!(line.kind, FinalKind::Error, "json {json}");
             assert_eq!(code, 1, "either mode exits 1 on it: json {json}");
         }
         Ok(())
@@ -1130,7 +1167,7 @@ mod tests {
         };
         let (_code, line) =
             runtime.block_on(super::follow(receiver, [&never, &never], modes, None, None));
-        assert_eq!(line["kind"], "stop");
+        assert_eq!(line.kind, FinalKind::Stop);
         Ok(())
     }
 }

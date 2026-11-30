@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use yi_types::entry::Entry;
+use yi_types::message::Usage;
 use yi_types::record::LaneRecord;
 use yi_types::wire::{Fact, Mutation};
 
@@ -118,17 +119,7 @@ impl SessionState {
             .map(LaneRecord::id)
     }
 
-    /// Main-lane tokens live on assistant entries; child lanes arrive as
-    /// Usage records. Counting only records reported ~zero for the main lane.
-    fn absorb_entry_usage(&mut self, entry: &Entry) {
-        if let Entry::Message { message, .. } = entry
-            && let yi_types::message::AgentMessage::Assistant { usage, .. } = message
-        {
-            self.absorb_usage(usage);
-        }
-    }
-
-    fn absorb_usage(&mut self, usage: &yi_types::message::Usage) {
+    fn absorb_usage(&mut self, usage: &Usage) {
         self.stats.cached_tokens = self.stats.cached_tokens.saturating_add(usage.cache_read);
         self.stats.uncached_tokens = self
             .stats
@@ -179,7 +170,6 @@ impl SessionState {
                 if matches!(entry, Entry::Message { .. }) {
                     self.stats.message_count = self.stats.message_count.saturating_add(1);
                 }
-                self.absorb_entry_usage(entry);
             }
             Mutation::Record { record } => {
                 if self.lane_leaf(record.lane()).is_none() {
@@ -210,9 +200,6 @@ impl SessionState {
                         }
                     }
                     _ => {}
-                }
-                if let Some(usage) = record.billed_usage() {
-                    self.absorb_usage(usage);
                 }
             }
             Mutation::Lane { lane, leaf_id, .. } => {
@@ -255,6 +242,9 @@ impl SessionState {
                 }
             },
             Mutation::Other(_) => self.sequence = seq,
+        }
+        if let Some(usage) = billed(&mutation) {
+            self.absorb_usage(usage);
         }
         self.log.push(mutation);
         Ok(())
@@ -421,6 +411,21 @@ impl SessionState {
         self.stats.clone()
     }
 
+    pub fn mark(&self) -> usize {
+        self.log.len()
+    }
+
+    /// What the mutations after `mark` billed, by the rule [`Self::stats`] sums.
+    pub fn usage_since(&self, mark: usize) -> Usage {
+        let mut sum = Usage::zero();
+        let after = self.log.get(mark..).unwrap_or_default();
+        after
+            .iter()
+            .filter_map(billed)
+            .for_each(|usage| sum.absorb(usage));
+        sum
+    }
+
     pub fn fork_mutations(&self, scope: &ForkScope) -> Result<Vec<Mutation>, SessionError> {
         let (copied, fork_lanes) = match scope {
             ForkScope::Tree => (
@@ -556,6 +561,26 @@ fn entry_at(log: &[Mutation], index: usize) -> Option<&Entry> {
     match log.get(index)? {
         Mutation::Entry { entry, .. } => Some(entry),
         Mutation::Record { .. }
+        | Mutation::Lane { .. }
+        | Mutation::Fact { .. }
+        | Mutation::Other(_) => None,
+    }
+}
+
+/// Main-lane tokens live on assistant entries; child lanes arrive as
+/// Usage records. Counting only records reported ~zero for the main lane.
+fn billed(mutation: &Mutation) -> Option<&Usage> {
+    match mutation {
+        Mutation::Entry {
+            entry:
+                Entry::Message {
+                    message: yi_types::message::AgentMessage::Assistant { usage, .. },
+                    ..
+                },
+            ..
+        } => Some(usage),
+        Mutation::Record { record } => record.billed_usage(),
+        Mutation::Entry { .. }
         | Mutation::Lane { .. }
         | Mutation::Fact { .. }
         | Mutation::Other(_) => None,
