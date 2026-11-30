@@ -5,6 +5,7 @@ use std::collections::HashSet;
 
 use serde_json::{Value, json};
 use yi_types::acp::{AcpPendingRequest, AcpPendingResult, AcpPermissionParams, SHOW_METHOD};
+use yi_types::acp_method::AcpPendingParams;
 
 use super::{ClientId, Supervisor, now_ms};
 
@@ -54,7 +55,7 @@ impl Supervisor {
     /// Remembers a worker's request until a client answers it or the worker closes it.
     pub(super) fn hold_request(&mut self, root: &str, method: &str, frame: &Value) {
         let id = frame.get("id").and_then(Value::as_str);
-        if method == "_yi/permission_closed" {
+        if method == yi_types::acp_update::PERMISSION_CLOSED_METHOD {
             let closed = frame.pointer("/params/requestId").and_then(Value::as_str);
             self.worker_requests.remove(closed.unwrap_or_default());
         } else if let Some(id) = id {
@@ -71,7 +72,8 @@ impl Supervisor {
 
     pub(super) fn pending(&self, client: ClientId, id: Option<Value>, frame: &Value) {
         let Some(id) = id else { return };
-        let session = frame.pointer("/params/sessionId").and_then(Value::as_str);
+        let asked: AcpPendingParams = crate::method::parse(crate::method::params_of(frame));
+        let session = asked.session_id.as_deref();
         let attached: HashSet<&str> = self
             .sessions
             .iter()

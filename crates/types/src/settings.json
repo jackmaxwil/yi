@@ -53,6 +53,8 @@
 {"id": "spend.alertTokens", "label": "Alert tokens", "tab": "Budget", "help": "a notice per multiple a session and its children cross", "kind": {"type": "number", "integer": true, "min": 1, "max": 18446744073709551615}, "applies": "nextSession"},
 {"id": "spend.alertUsd", "label": "Alert USD", "tab": "Budget", "help": "a notice per multiple of dollars a session crosses", "kind": {"type": "number", "integer": false, "min": 0, "max": null}, "applies": "nextSession"},
 {"id": "spend.dayAlertUsd", "label": "Day alert USD", "tab": "Budget", "help": "a notice per multiple spent in the local day", "kind": {"type": "number", "integer": false, "min": 0, "max": null}, "applies": "nextSession"},
+{"id": "check.gate", "label": "Project gate", "tab": "Budget", "help": "the one command that judges this project; a tree check with no command runs it", "kind": {"type": "text"}, "applies": "nextSession"},
+{"id": "check.gateBudgetS", "label": "Gate budget", "tab": "Budget", "help": "seconds the gate may run; unset is 600", "kind": {"type": "number", "integer": true, "min": 1, "max": 86400}, "applies": "nextSession"},
 {"id": "compaction.at", "label": "Compact at tokens", "tab": "Budget", "help": "compact past this many tokens; unset or 0, the window decides", "kind": {"type": "number", "integer": true, "min": 0, "max": 18446744073709551615}, "applies": "nextSession"},
 {"id": "console.autoSide", "label": "Open Review beside", "tab": "Interface", "help": "open the Review pane beside a session that edits files", "kind": {"type": "toggle"}, "applies": "live", "default": true},
 {"id": "console.titleIntro", "label": "Title field", "tab": "Interface", "help": "play the title animation when the console starts", "kind": {"type": "toggle"}, "applies": "consoleRestart", "default": true},
@@ -71,5 +73,9 @@
 {"id": "theme.toolColor", "label": "Tool card colour", "tab": "Interface", "help": "colour every tool call's command and result; off draws them in one grey tone", "kind": {"type": "toggle"}, "applies": "consoleRestart", "default": false},
 {"id": "keys", "label": "Solo keymap", "tab": "Interface", "help": "the solo TUI's key bindings; edit in config.json", "kind": {"type": "json"}, "applies": "soloTui"},
 {"id": "open", "label": "Open in apps", "tab": "Interface", "help": "a name and a command per app, `{path}` standing for the message saved as markdown; edit in config.json", "kind": {"type": "json"}, "applies": "consoleRestart"},
-{"id": "providers", "label": "Custom providers", "tab": "Models", "help": "endpoints you declare, each speaking one API, addressed provider/id, read once per process; edit in config.json", "kind": {"type": "json"}, "applies": "daemonRestart"}
+{"id": "providers", "label": "Custom providers", "tab": "Models", "help": "endpoints you declare, each speaking one API, addressed provider/id, read once per process; edit in config.json", "kind": {"type": "json"}, "applies": "daemonRestart"},
+{"id": "local.autoStart", "label": "Start engines on demand", "tab": "Local", "help": "start a local engine when a session picks one of its models and nothing answers; unset is on", "kind": {"type": "toggle"}, "applies": "live", "default": true},
+{"id": "local.splash", "label": "Splash engine", "tab": "Local", "help": "model, port and extra flags `yi local start splash` serves; set from /local or yi local", "kind": {"type": "json"}, "applies": "live"},
+{"id": "local.llamaCpp", "label": "llama.cpp engine", "tab": "Local", "help": "model, port and extra flags `yi local start llama-cpp` serves; set from /local or yi local", "kind": {"type": "json"}, "applies": "live"},
+{"id": "local.mlx", "label": "MLX engine", "tab": "Local", "help": "model, port and extra flags `yi local start mlx` serves; set from /local or yi local", "kind": {"type": "json"}, "applies": "live"}
 ]

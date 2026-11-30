@@ -10,8 +10,7 @@ use yi_types::status_mark::StatusMark;
 use crate::app::port::RemotePort;
 use crate::layout::{PaneId, PaneIds, TileLayout};
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct SessionId(pub String);
+pub use yi_types::wire::SessionId;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RequestId(pub u64);

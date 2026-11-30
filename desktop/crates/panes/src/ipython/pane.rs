@@ -68,24 +68,8 @@ pub struct Notebook {
 
 /// The page of `body` as a file the source opens: Moli serves its folder over loopback.
 fn display_address(mime: &str, body: &str) -> Option<String> {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    (mime, body).hash(&mut hasher);
-    let dir = std::env::temp_dir()
-        .join("yi-visuals")
-        .join(format!("{:016x}", hasher.finish()));
-    let page = match mime {
-        "image/svg+xml" => format!(
-            "<!doctype html><meta charset=utf-8><body style=\"margin:0;background:#fff\">{body}</body>"
-        ),
-        _ => body.to_owned(),
-    };
-    let index = dir.join("index.html");
-    if std::fs::read(&index).ok().as_deref() != Some(page.as_bytes()) {
-        std::fs::create_dir_all(&dir).ok()?;
-        std::fs::write(&index, page).ok()?;
-    }
-    Some(format!("file://{}", index.display()))
+    let file = yi_browser::page_file(&yi_browser::page_html(mime, body)).ok()?;
+    Some(format!("file://{}", file.display()))
 }
 
 /// Asks the source for the display's page unless it is the one last asked.

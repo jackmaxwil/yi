@@ -1,0 +1,2 @@
+{"sessionUpdate":"_yi/todo","list":{"format":2,"phases":[{"name":"Tasks","items":[{"id":"t1","label":"write the note","state":"running","by":"main","attempt":1,"refusals":0}]}],"nextId":2}}
+{"sessionUpdate":"_yi/todo","list":{"format":2,"phases":[{"name":"Tasks","items":[{"id":"t1","label":"write the note","state":"running","by":"main","attempt":1,"refusals":0}]},{"name":"ship-the-seam","items":[{"id":"t2","label":"cut","state":"pending","attempt":1,"refusals":0,"intent":["user://2"],"plan":"ship-the-seam"}]}],"nextId":3,"plan":"ship-the-seam"}}

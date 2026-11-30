@@ -58,6 +58,7 @@ pub struct UserConfig {
     /// `rlm.maxDepth`, how deep a family may nest (default 1, ceiling 3) (D165).
     pub rlm: Option<RlmConfig>,
     pub spend: Option<SpendConfig>,
+    pub check: Option<CheckConfig>,
     pub compaction: Option<CompactionConfig>,
     pub node: Option<NodeConfig>,
     pub skills: Option<SkillsConfig>,
@@ -75,6 +76,57 @@ pub struct UserConfig {
     /// `providers`: endpoints the user declares, each speaking one API, addressed `<id>/<model>`.
     pub providers: Option<Providers>,
     pub rewrite: Option<RewriteConfig>,
+    /// `local`: the inference engines `yi local` serves, each its own plugin and provider.
+    pub local: Option<LocalConfig>,
+}
+
+/// `local.autoStart` (on unless false) starts an engine when a session picks one of its models
+/// and nothing answers; each engine keeps the model it last served and its own flags.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LocalConfig {
+    pub auto_start: Option<bool>,
+    pub splash: Option<LocalEngine>,
+    pub llama_cpp: Option<LocalEngine>,
+    pub mlx: Option<LocalEngine>,
+}
+
+/// One engine: `model` is `owner/repo[:variant]` or a local path, `port` its loopback port, and
+/// `args` flags passed to the engine after Yi's own.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LocalEngine {
+    pub model: Option<String>,
+    pub port: Option<u16>,
+    pub args: Option<Vec<String>>,
+}
+
+/// Each local engine's plugin and provider name beside its key under `local` in config.json.
+pub const LOCAL_ENGINES: [(&str, &str); 3] = [
+    ("splash", "splash"),
+    ("llama-cpp", "llamaCpp"),
+    ("mlx", "mlx"),
+];
+
+/// The engine a settings row drives: `local.llamaCpp` is `llama-cpp`.
+pub fn local_engine_of(setting: &str) -> Option<&'static str> {
+    let key = setting.strip_prefix("local.")?;
+    (LOCAL_ENGINES.iter())
+        .find(|(_, each)| *each == key)
+        .map(|(name, _)| *name)
+}
+
+impl LocalConfig {
+    /// An engine's block by its plugin name, resolved through [`LOCAL_ENGINES`].
+    pub fn engine(&self, name: &str) -> Option<&LocalEngine> {
+        let (_, key) = LOCAL_ENGINES.iter().find(|(each, _)| *each == name)?;
+        match *key {
+            "splash" => self.splash.as_ref(),
+            "llamaCpp" => self.llama_cpp.as_ref(),
+            "mlx" => self.mlx.as_ref(),
+            _ => None,
+        }
+    }
 }
 
 /// `rewrite`: the skill whose body guides the rewriter (unset, its own rules alone), the length
@@ -226,6 +278,11 @@ pub struct DiscoveredCustomModel {
     pub id: String,
     pub name: Option<String>,
     pub context_window: Option<u64>,
+    /// Splash and vLLM name the served window `context_length` and `max_model_len`.
+    #[serde(default, deserialize_with = "lenient_u64")]
+    pub context_length: Option<u64>,
+    #[serde(default, deserialize_with = "lenient_u64")]
+    pub max_model_len: Option<u64>,
     pub max_tokens: Option<u64>,
     #[serde(default, deserialize_with = "lenient_reasoning")]
     pub reasoning: Option<bool>,
@@ -339,7 +396,12 @@ impl CustomProvider {
                     context: None,
                     output: None,
                 });
-                let context_window = advertised([model.context_window, limit.context]);
+                let context_window = advertised([
+                    model.context_window,
+                    limit.context,
+                    model.context_length,
+                    model.max_model_len,
+                ]);
                 let max_tokens =
                     advertised([model.max_tokens, model.max_output_tokens, limit.output])
                         .or(context_window);
@@ -558,6 +620,15 @@ pub struct SpendConfig {
     pub alert_tokens: Option<u64>,
     pub alert_usd: Option<serde_json::Number>,
     pub day_alert_usd: Option<serde_json::Number>,
+}
+
+/// `check.gate`: the project's own check command, what a tree check with no command runs.
+/// `check.gateBudgetS`: seconds that command may run (absent, the 600 a tree check gets).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CheckConfig {
+    pub gate: Option<String>,
+    pub gate_budget_s: Option<u64>,
 }
 
 /// `compaction.at`: compact once a request passes this many tokens, when that comes before the

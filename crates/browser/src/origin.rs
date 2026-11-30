@@ -61,13 +61,16 @@ impl Origin {
     }
 }
 
-/// Writes `html` as `index.html` in a folder named by its content under the temp folder, once,
+/// Writes `html` as `index.html` in a folder named by its content under `~/.yi/visuals`, once,
 /// and returns that file; a client opens it as `file://`, which a Moli page serves from here.
 pub fn page_file(html: &str) -> std::io::Result<PathBuf> {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     hasher.write(html.as_bytes());
-    let dir = std::env::temp_dir()
-        .join("yi-visuals")
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .ok_or_else(|| std::io::Error::other("HOME is unset, so no visuals folder"))?;
+    let dir = home
+        .join(".yi/visuals")
         .join(format!("{:016x}", hasher.finish()));
     std::fs::create_dir_all(&dir)?;
     let index = dir.join("index.html");

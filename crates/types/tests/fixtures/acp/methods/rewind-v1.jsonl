@@ -1,0 +1,6 @@
+{"jsonrpc":"2.0","id":"r44","method":"_yi/rewind","params":{"sessionId":"01a22be3-5766-78a5-8871-d142132c58d9","entryId":"no-such-entry"}}
+{"jsonrpc":"2.0","id":"r44","error":{"code":-32602,"message":"no entry no-such-entry"}}
+{"jsonrpc":"2.0","id":"r45","method":"_yi/rewind","params":{"sessionId":"01a22be3-5766-78a5-8871-d142132c58d9","entryId":"01a22be3-75d6-7e93-9ec9-026f1b7569fb"}}
+{"jsonrpc":"2.0","id":"r45","result":{"leafId":"01a22be3-75d6-7b5a-a651-b6ea137c2d11","unsent":"spawn a child","summarizing":true,"restored":null}}
+{"jsonrpc":"2.0","id":"r46","method":"_yi/rewind","params":{"sessionId":"01a22be3-5766-78a5-8871-d142132c58d9","entryId":"01a22be3-75d6-7e93-9ec9-026f1b7569fb","files":true}}
+{"jsonrpc":"2.0","id":"r46","error":{"code":-32602,"message":"no checkpoint holds the files from before that message"}}
