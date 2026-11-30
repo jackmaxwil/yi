@@ -5,7 +5,10 @@ use std::time::Duration;
 /// Incident: Chrome for Testing's linux64 headless shell is a 124 MB zip, past the 64 MiB this
 /// was while every pin was a CLI tarball.
 pub const MAX_ARCHIVE_BYTES: u64 = 192 * 1024 * 1024;
-const MAX_TAR_BYTES: usize = 256 * 1024 * 1024;
+/// Incident: Splash 1.7.4's release tar is 394 MB with 11,589 entries, past the 256 MiB and the
+/// 4,096 entries a tree held while every tar was one CLI.
+const MAX_TAR_BYTES: usize = 512 * 1024 * 1024;
+const MAX_TAR_ENTRIES: usize = 16_384;
 const MAX_ZIP_ENTRIES: usize = 4096;
 const MAX_UNZIPPED_BYTES: usize = 1024 * 1024 * 1024;
 
@@ -199,6 +202,59 @@ fn le(bytes: &[u8], at: usize, len: usize) -> Option<usize> {
     )
 }
 
+/// A gzipped tar unpacked whole: regular files, directories, and links naming a file beside them,
+/// the one link shape a release carries (`python3 -> python3.13`, `libllama.dylib -> libllama.1.dylib`).
+pub fn untar(archive: &[u8], into: &Path) -> Result<(), String> {
+    let tar = gunzip(archive)?;
+    let found = entries(&tar)?;
+    if found.len() > MAX_TAR_ENTRIES {
+        return Err(format!(
+            "has {} entries, past the {MAX_TAR_ENTRIES}-entry cap",
+            found.len()
+        ));
+    }
+    let mut total = 0usize;
+    for entry in &found {
+        let path = entry.name.strip_suffix('/').unwrap_or(&entry.name);
+        if !stays_inside(path) {
+            return Err(format!("entry {} leaves it", entry.name));
+        }
+        let target = into.join(path);
+        let failed = |error: std::io::Error| format!("{}: {error}", target.display());
+        match (entry.typeflag, &entry.link) {
+            (b'5', _) => std::fs::create_dir_all(&target).map_err(failed)?,
+            (b'2', Some(link)) if stays_inside(link) && !link.contains('/') => {
+                if let Some(parent) = target.parent() {
+                    std::fs::create_dir_all(parent).map_err(failed)?;
+                }
+                std::os::unix::fs::symlink(link, &target).map_err(failed)?;
+            }
+            (b'2', link) => {
+                let link = link.as_deref().unwrap_or_default();
+                return Err(format!(
+                    "entry {} links to {link}, outside its directory",
+                    entry.name
+                ));
+            }
+            _ if entry.regular => {
+                total = total.saturating_add(entry.bytes.len());
+                if total > MAX_UNZIPPED_BYTES {
+                    return Err(format!("unpacks past the {MAX_UNZIPPED_BYTES}-byte cap"));
+                }
+                write_file(&target, entry.bytes, entry.executable)?;
+            }
+            (other, _) => {
+                return Err(format!(
+                    "entry {} has type {}, which yi does not unpack",
+                    entry.name,
+                    char::from(other)
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// RFC 1952: a 10-byte header, optional fields named by the flag byte, raw deflate, an
 /// 8-byte trailer. Callers authenticate the bytes first, so the CRC is not re-checked.
 pub fn gunzip(bytes: &[u8]) -> Result<Vec<u8>, String> {
@@ -234,6 +290,10 @@ pub struct Entry<'a> {
     pub name: String,
     pub regular: bool,
     pub bytes: &'a [u8],
+    pub typeflag: u8,
+    pub executable: bool,
+    /// What a symbolic link (typeflag `2`) names, as stored.
+    pub link: Option<String>,
 }
 
 /// Invariant: every archive member and skill file yi writes or reads by a relative path passes
@@ -244,9 +304,11 @@ pub fn stays_inside(path: &str) -> bool {
         && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
 }
 
-/// Names are returned as stored, `..` included: refusing a path is the caller's policy.
+/// Names are returned as stored, `..` included: refusing a path is the caller's policy. A pax
+/// header's `path` names the entry after it, as GNU and BSD tar write a name past 100 bytes.
 pub fn entries(mut tar: &[u8]) -> Result<Vec<Entry<'_>>, String> {
     let mut found = Vec::new();
+    let mut long_name: Option<String> = None;
     while let Some((header, rest)) = tar.split_at_checked(512) {
         if header.iter().all(|byte| *byte == 0) {
             break;
@@ -261,15 +323,47 @@ pub fn entries(mut tar: &[u8]) -> Result<Vec<Entry<'_>>, String> {
         let bytes = rest
             .get(..size)
             .ok_or_else(|| format!("entry {name} is truncated"))?;
-        let regular = matches!(header.get(156), Some(b'0' | 0));
-        found.push(Entry {
-            name,
-            regular,
-            bytes,
-        });
         tar = rest.get(padded..).unwrap_or_default();
+        let typeflag = header.get(156).copied().unwrap_or(0);
+        match typeflag {
+            b'x' => {
+                long_name = pax_path(bytes).or(long_name);
+                continue;
+            }
+            b'g' => continue,
+            _ => {}
+        }
+        let mode = octal(header.get(100..108).unwrap_or_default()).unwrap_or(0);
+        let link = match typeflag {
+            b'2' => Some(header_text(header, 157, 100)?),
+            _ => None,
+        };
+        found.push(Entry {
+            name: long_name.take().unwrap_or(name),
+            regular: matches!(typeflag, b'0' | 0),
+            bytes,
+            typeflag,
+            executable: mode & 0o111 != 0,
+            link,
+        });
     }
     Ok(found)
+}
+
+/// POSIX.1-2001 records, each `LEN key=value\n`, LEN counting the whole record.
+fn pax_path(body: &[u8]) -> Option<String> {
+    let mut rest = body;
+    while !rest.is_empty() {
+        let space = rest.iter().position(|byte| *byte == b' ')?;
+        let len: usize = std::str::from_utf8(rest.get(..space)?).ok()?.parse().ok()?;
+        let record = rest.get(space.saturating_add(1)..len)?;
+        let record = record.strip_suffix(b"\n").unwrap_or(record);
+        if let Some(path) = record.strip_prefix(b"path=") {
+            return String::from_utf8(path.to_vec()).ok();
+        }
+        rest = rest.get(len..)?;
+    }
+    None
 }
 
 fn entry_name(header: &[u8]) -> Result<String, String> {
