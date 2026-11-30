@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import bot_meter
 import forge
 import forge_pr
+import ledger
 import pr_autofix
 import pr_review
 
@@ -181,7 +182,7 @@ def retry(args):
     attempt = used + 1
     reasons = sorted({reason for run_id in selected for reason in candidates[run_id]})
     body = (
-        f"<!-- yi-autofix -->\n<!-- yi-autofix-meta pr={number} kind=gate from={sha[:12]} verdict=rerun -->\n"
+        f"{ledger.head('yi-autofix')}\n{ledger.line('yi-autofix', f'pr={number}', 'kind=gate', f'from={sha[:12]}', 'verdict=rerun')}\n"
         f"Runner retry {attempt} of {MAX_RETRIES} for run(s) "
         f"{', '.join(str(run_id) for run_id in run_ids)}: {', '.join(reasons)}."
     )
