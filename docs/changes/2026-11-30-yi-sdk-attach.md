@@ -1,5 +1,8 @@
 ---
 issue: Closes #2461
+cut: none python/yi_sdk/src/yi_sdk/_core.py
+cut: none python/yi_sdk/src/yi_sdk/aio.py
+cut: none python/yi_sdk/tests/record.py
 raise: tests +6
 ledger+: yi-sdk Python package | `connect(socket)` reaches a running `yi serve` over its unix socket with the same protocol core and both twins: `sessions()` lists the daemon's sessions; a session the program creates takes prompts, and its `approve=` function judges only asks from the program's own runs; a session it joins by id or exact listed name is watched and nudged (`events()`, `pending()`, `steer`, `cancel` on the run in flight), and prompting or reconfiguring it raises `NotYet` until a prompt has its own end record (#2460); a turn another client's prompt lands inside ends `shared`, a queued prompt whose run ahead is cancelled ends `dropped`, and closing detaches
 ---
