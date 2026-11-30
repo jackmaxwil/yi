@@ -100,6 +100,8 @@ struct Shared {
     turn_time: Mutex<(Option<std::time::Instant>, Option<Duration>)>,
     cancelled: std::sync::atomic::AtomicBool,
     held: std::sync::atomic::AtomicBool,
+    /// The running run took a prompt that runs on its own.
+    alone: std::sync::atomic::AtomicBool,
     runs: std::sync::atomic::AtomicU64,
     job_owner: yi_tools::jobs::JobOwner,
     retired: std::sync::atomic::AtomicBool,
@@ -256,6 +258,7 @@ impl AgentSession {
                 turn_time: Mutex::new((None, None)),
                 cancelled: false.into(),
                 held: false.into(),
+                alone: false.into(),
                 runs: 0.into(),
                 job_owner: yi_tools::jobs::JobOwner::mint(),
                 retired: false.into(),
@@ -840,28 +843,6 @@ impl AgentSession {
             .is_ok_and(|status| *status == Status::Running);
         let started = self.shared.runs.load(std::sync::atomic::Ordering::SeqCst);
         (started, started.saturating_sub(u64::from(running)))
-    }
-
-    pub(crate) fn adopt_pending(&self, dead: &AgentSession) {
-        let taken = dead
-            .shared
-            .steer
-            .lock()
-            .map(|mut queue| std::mem::take(&mut *queue));
-        if let (Ok(taken), Ok(mut queue)) = (taken, self.shared.steer.lock()) {
-            taken
-                .into_iter()
-                .for_each(|entry| run::push(&mut queue, entry));
-            self.shared.mail.notify_waiters();
-        }
-        let follow_ups = dead
-            .shared
-            .follow_up
-            .lock()
-            .map(|mut queue| std::mem::take(&mut *queue));
-        if let (Ok(taken), Ok(mut queue)) = (follow_ups, self.shared.follow_up.lock()) {
-            queue.extend(taken);
-        }
     }
 
     pub fn prompt(&self, text: &str) -> Result<(), SessionError> {

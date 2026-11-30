@@ -25,8 +25,8 @@ type Build = dyn Fn(&Value, &str) -> Result<Option<Value>, Box<dyn Error>>;
 fn pairs(name: &str) -> Result<Vec<(Value, String)>, Box<dyn Error>> {
     let fixtures =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../types/tests/fixtures/acp");
-    let path = match name.strip_prefix("daemon/") {
-        Some(name) => fixtures.join("daemon").join(name),
+    let path = match name.split_once('/') {
+        Some((dir, name)) => fixtures.join(dir).join(name),
         None => fixtures.join("methods").join(name),
     };
     let text = std::fs::read_to_string(path)?;
@@ -469,5 +469,17 @@ fn every_recorded_daemon_reply_is_what_the_daemon_writes() -> TestResult {
     })?;
     check("daemon/session-list-v1.jsonl", &|_, reply| {
         Ok(result!(AcpDaemonSessionList, reply).map(|(list, _)| method::daemon_session_list(list)))
+    })
+}
+
+/// Dies with `_yi/stats` drifting off the bytes the worker answered with (fixtures/acp/turn).
+#[test]
+fn the_recorded_stats_reply_is_what_the_worker_writes() -> TestResult {
+    check("turn/stats-v1.jsonl", &|params, reply| {
+        assert_eq!(
+            parse::<AcpSeenParams>(params).session_id,
+            old_text(params, "sessionId")
+        );
+        Ok(result!(yi_types::wire::SessionStats, reply).map(|(stats, _)| method::stats(stats)))
     })
 }
