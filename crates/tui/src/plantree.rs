@@ -97,6 +97,7 @@ fn blocked_text(on: &BlockedOn) -> String {
         BlockedOn::User => "user".to_owned(),
         BlockedOn::External { probe: _ } => "external".to_owned(),
         BlockedOn::Channel { address, .. } => address.clone(),
+        BlockedOn::Watch(_) => "watch".to_owned(),
         BlockedOn::Other(tag) => tag.clone(),
     }
 }

@@ -1,0 +1,4 @@
+{"jsonrpc":"2.0","id":"r13","method":"_yi/child_answer","params":{"sessionId":"01a22be3-5766-78a5-8871-d142132c58d9","childId":"none","questionId":"q1","text":"yes"}}
+{"jsonrpc":"2.0","id":"r13","result":{"text":"q1 is no longer open: it timed out or \"none\" stopped asking; nothing was sent"}}
+{"jsonrpc":"2.0","id":"r14","method":"_yi/child_answer","params":{"sessionId":"01a22be3-5766-78a5-8871-d142132c58d9"}}
+{"jsonrpc":"2.0","id":"r14","result":{"text":"agent_message.send needs a target (a name, \"parent\", or \"all\")"}}

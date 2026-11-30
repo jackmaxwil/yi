@@ -46,6 +46,10 @@ impl App {
         }
     }
 
+    pub fn bottom_area(&self) -> Option<Rect> {
+        self.bottom_rect
+    }
+
     pub fn pick_rewrite(&mut self, position: Option<yi_types::config::RewriteLength>) {
         self.composer.rewrite.pick(position);
         self.scheduler.request();

@@ -219,8 +219,8 @@ fn chips(cell: &ToolCell, theme: &Theme) -> Vec<crate::card::Chip> {
 }
 
 fn gutter_lines(code: &str, width: usize, theme: &Theme) -> Vec<Line<'static>> {
-    let mut lang = highlight::lang_for(chip(code));
-    let base = Style::default().fg(theme.text);
+    let mut lang = highlight::lang_for(chip(code)).filter(|_| theme.tool_color);
+    let base = theme.tool_text();
     code.lines()
         .enumerate()
         .flat_map(|(index, source)| {
@@ -247,9 +247,12 @@ fn stream_lines(text: &str, style: Style, width: usize, theme: &Theme) -> Vec<Li
         .lines()
         .map(show_controls)
         .collect();
-    let mut painter = crate::result_paint::Painter::new(crate::result_paint::sniff(&rows));
+    let typed = crate::result_paint::sniff(&rows).filter(|_| theme.tool_color);
+    let mut painter = crate::result_paint::Painter::new(typed);
     let lead = Span::styled(format!("{BODY_INDENT}  "), style);
-    crate::result_paint::paint_rows(&rows, &mut painter, lead, style, width, "        ", theme)
+    let lines =
+        crate::result_paint::paint_rows(&rows, &mut painter, lead, style, width, "        ", theme);
+    crate::result_paint::toned(lines, theme, style)
 }
 
 pub fn traceback_of(details: &Value) -> String {
@@ -452,12 +455,7 @@ pub fn lines(
 ) -> Vec<Line<'static>> {
     let failed = matches!(cell.status, ToolStatus::Failed | ToolStatus::Denied);
     let expanded = mode == TranscriptMode::Verbose;
-    let style = match cell.status {
-        ToolStatus::Awaiting => Style::default().fg(theme.warning),
-        ToolStatus::Failed => Style::default().fg(theme.error),
-        ToolStatus::Denied => theme.muted_style().add_modifier(Modifier::CROSSED_OUT),
-        ToolStatus::Running | ToolStatus::Done => Style::default().fg(theme.text),
-    };
+    let style = crate::card::call_style(theme, cell.status);
     let text = head(cell, spinner_phase);
     let (lead, rest) = text.split_at(text.find('⊙').unwrap_or(0));
     let (name, rest) = rest.split_once(" · ").unwrap_or((rest, ""));

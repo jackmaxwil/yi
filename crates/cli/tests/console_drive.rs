@@ -118,7 +118,7 @@ fn a_recorded_console_reveals_a_reply_over_frames_and_a_headless_one_paints_it_w
     let mut rows = Vec::new();
     // Invariant: a daemon per run, so the rail starts empty and `untitled` can only be this run's.
     for (name, record) in [("plain", false), ("recorded", true)] {
-        let dir = Scratch::new(&format!("yi-console-pace-{name}"))?;
+        let dir = Scratch::new_at(Path::new("/tmp"), &format!("yi-console-pace-{name}"))?;
         // At 10% pace each character outlasts a 50 ms step even in drain mode, so a frame shows part.
         let config = dir.home()?.join(".yi/config.json");
         let mut value: serde_json::Value = std::fs::read_to_string(&config)?.parse()?;
@@ -577,5 +577,61 @@ fn closing_a_terminal_pane_ends_its_shell() -> TestResult {
         cells.iter().any(|cell| cell.trim() == "gone-42"),
         "{cells:#?}"
     );
+    Ok(())
+}
+
+/// A script reads the console's frame cost from `YI_TRACE`: frames with their work counts, a key
+/// to the frame that showed it and a click to the frame after it, under the shared span names.
+#[test]
+fn a_traced_console_leaves_frame_key_and_click_spans() -> TestResult {
+    let dir = Scratch::new("yi-console-trace")?;
+    let root = dir.join("repo");
+    std::fs::create_dir_all(&root)?;
+    let trace = dir.join("trace");
+    let keys = dir.join("script.keys");
+    std::fs::write(
+        &keys,
+        "wait-frame 8000 no sessions for this root\n\
+         key alt-n\n\
+         wait-frame 8000 untitled\n\
+         mouse down 40 6\n\
+         type hi\n\
+         wait-frame 8000 hi\n\
+         quit\n",
+    )?;
+    let (mut daemon, socket) = spawn_daemon(&dir)?;
+    let status = yi_command(&dir.join("home"))
+        .args(["console", "--headless", "--socket"])
+        .arg(&socket)
+        .arg("--cwd")
+        .arg(&root)
+        .arg("--keys")
+        .arg(&keys)
+        .env("YI_TRACE", &trace)
+        .stdin(Stdio::null())
+        .status();
+    let _ = daemon.kill();
+    let _ = daemon.wait();
+    assert!(status?.success(), "the console drive exits 0");
+    let mut events = Vec::new();
+    for file in std::fs::read_dir(&trace)? {
+        let text = std::fs::read_to_string(file?.path())?;
+        for line in text.lines() {
+            events.push(serde_json::from_str::<serde_json::Value>(line)?);
+        }
+    }
+    let named = |name: &str| events.iter().filter(|e| e["name"] == name).count();
+    let frames: Vec<_> = events
+        .iter()
+        .filter(|e| e["name"] == "client.frame")
+        .collect();
+    assert!(
+        frames
+            .iter()
+            .any(|f| f["args"]["laid_out"].as_u64() > Some(0)),
+        "frames carry the rows they painted: {frames:?}"
+    );
+    assert!(named("client.key_to_screen") > 0, "{events:?}");
+    assert!(named("client.click_to_open") > 0, "{events:?}");
     Ok(())
 }

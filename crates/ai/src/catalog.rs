@@ -19,7 +19,7 @@ pub const PROVIDERS: [&str; 8] = yi_types::CATALOG_PROVIDERS;
 
 /// A fetched file's top-level `"schema"`. One under another is stale and rewritten by the next
 /// session; its entries still load, so a model only the fetch knows keeps resolving.
-pub const SCHEMA: u64 = 2;
+pub const SCHEMA: u64 = 3;
 
 pub struct Catalog {
     models: HashMap<(String, String), Model>,
@@ -264,6 +264,27 @@ mod tests {
         usage.output = 1_000_000;
         calculate_cost(carbon, &mut usage);
         assert_eq!(usage.cost.total.as_f64(), Some(12.0));
+        Ok(())
+    }
+
+    #[test]
+    fn the_antigravity_catalog_exposes_base_families_with_their_tiers()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let catalog = Catalog::bundled();
+        let neon = catalog
+            .get("antigravity", "gemini-4-neon")
+            .ok_or("antigravity/gemini-4-neon is missing")?;
+        assert_eq!(neon.name, "Gemini 4 Neon");
+        assert_eq!(
+            neon.supported_efforts(),
+            vec![
+                yi_types::model::Effort::Low,
+                yi_types::model::Effort::Medium,
+                yi_types::model::Effort::High,
+                yi_types::model::Effort::XHigh,
+            ]
+        );
+        assert!(catalog.get("antigravity", "gemini-4-neon-high").is_none());
         Ok(())
     }
 }

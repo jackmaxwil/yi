@@ -239,6 +239,7 @@ fn paste(win: &mut Win, text: &str, tx: &mut Tx) {
 /// Keys nothing focused took: Esc closes the bell's panel, else leaves New chat; then the
 /// command box's matcher closes a menu or runs the command the shortcut map gives the key.
 pub fn on_key(win: &mut Win, event: &KeyEvent, tx: &mut Tx) -> bool {
+    yd_core::spans::key();
     let leaves = event.key == Key::Escape
         && (yd_panes::notifications::view::key(win, event) || yd_ui::shown::leave(win));
     // ⌘+ is ⌘= with Shift on most layouts: the map holds ⌘=, and both zoom in.
@@ -265,7 +266,7 @@ pub fn app() -> App<Win> {
         on_key: Some(on_key),
         ..AppSpec::new("Yi Desktop", (1200.0, 750.0), init, view)
     };
-    App::new(spec)
+    crate::frames::watch(App::new(spec))
         .titlebar(Titlebar::new(TITLEBAR))
         .window_options(WindowOptions {
             transparent: true,

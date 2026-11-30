@@ -13,7 +13,7 @@ use crate::repo::{git, init_repo};
 use crate::yi_bin::{yi_command, yi_command_homeless};
 
 use crate::prompt_slots_support::prompt_slots;
-use crate::session_files::{recursive_files, session_files, session_text};
+use crate::session_files::{first_session_file, recursive_files, session_files, session_text};
 use crate::workspace::Workspace;
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -761,10 +761,7 @@ fn undo_without_a_turn_end_restores_unscoped_and_says_so() -> TestResult {
     std::fs::write(project.join("b.txt"), "hand\n")?;
 
     let sessions = workspace.0.join("home/sessions");
-    let file = session_files(&sessions)?
-        .into_iter()
-        .next()
-        .ok_or("no session file")?;
+    let file = first_session_file(&sessions)?;
     let log = std::fs::read_to_string(&file)?;
     let (kept, last) = log.trim_end().rsplit_once('\n').ok_or("one-line session")?;
     assert!(last.contains(r#""at":"turnEnd""#), "{last}");
@@ -3656,6 +3653,122 @@ fn a_run_with_no_text_exits_one_except_under_eval() -> TestResult {
         stdout(&eval)
     );
     Ok(())
+}
+
+/// Dies with a `final` line that names neither what the run cost nor which session holds it:
+/// every caller re-summed the session files to price a run and guessed which file was its own.
+#[test]
+fn a_json_run_closes_with_its_summed_usage_and_session_id() -> TestResult {
+    use yi_runtime::faux::{faux_assistant_message, faux_text, faux_tool_call};
+    use yi_types::message::{AgentMessage, StopReason};
+    let workspace = Workspace::new("final-usage")?;
+    let billed = |content, stop, input: i64, total: f64| -> Result<String, Box<dyn Error>> {
+        let mut message = faux_assistant_message(content, stop);
+        if let AgentMessage::Assistant { usage, .. } = &mut message {
+            (usage.input, usage.output, usage.total_tokens) = (input, 7, input + 7);
+            usage.cost.total = serde_json::Number::from_f64(total).ok_or("cost")?;
+        }
+        Ok(serde_json::to_string(&message)?)
+    };
+    let args = json!({"command": "true"})
+        .as_object()
+        .cloned()
+        .ok_or("args")?;
+    let call = vec![faux_tool_call("c0", "bash", args)];
+    let lines = [
+        billed(call, StopReason::ToolUse, 300, 0.25)?,
+        billed(vec![faux_text("done")], StopReason::Stop, 100, 0.5)?,
+    ];
+    let script = workspace.project().join("billed.jsonl");
+    std::fs::write(&script, lines.join("\n"))?;
+    let run = ask(
+        &workspace,
+        "go",
+        &["--yolo", "--json", "--faux", &script.display().to_string()],
+    )?;
+    assert_eq!(run.status.code(), Some(0), "{run:?}");
+    let out = stdout(&run);
+    let last: Value = serde_json::from_str(out.lines().last().ok_or("no output")?)?;
+    assert_eq!(
+        (&last["type"], &last["kind"]),
+        (&json!("final"), &json!("stop")),
+        "{last}"
+    );
+    let usage = &last["usage"];
+    assert_eq!(
+        (&usage["input"], &usage["output"]),
+        (&json!(400), &json!(14)),
+        "{last}"
+    );
+    assert_eq!(usage["cost"]["total"].as_f64(), Some(0.75), "{last}");
+    let listed: Value =
+        serde_json::from_str(&stdout(&workspace.yi(&["sessions", "--json", "list"])?))?;
+    let id = listed
+        .get(0)
+        .and_then(|entry| entry.get("id"))
+        .ok_or("no session")?;
+    assert_eq!(&last["sessionId"], id, "{last}");
+    Ok(())
+}
+
+/// Dies with a resumed run's `final` priced as the whole session: a `--continue` turn that cost
+/// 50 input tokens reported every earlier turn's too, and a caller billed it twice.
+#[test]
+fn a_resumed_run_closes_with_its_own_usage_not_the_sessions() -> TestResult {
+    use yi_runtime::faux::{faux_assistant_message, faux_text};
+    use yi_types::message::{AgentMessage, StopReason};
+    let workspace = Workspace::new("final-usage-resume")?;
+    let mut finals = Vec::new();
+    for (round, input) in [("first", 400), ("second", 50)] {
+        let mut message = faux_assistant_message(vec![faux_text(round)], StopReason::Stop);
+        if let AgentMessage::Assistant { usage, .. } = &mut message {
+            (usage.input, usage.total_tokens) = (input, input);
+        }
+        let script = workspace.project().join(format!("{round}.jsonl"));
+        std::fs::write(&script, serde_json::to_string(&message)?)?;
+        let script = script.display().to_string();
+        let mut flags = vec!["--yolo", "--json", "--faux", &script];
+        if round == "second" {
+            flags.push("--continue");
+        }
+        let run = ask(&workspace, round, &flags)?;
+        assert_eq!(run.status.code(), Some(0), "{run:?}");
+        let out = stdout(&run);
+        let last: Value = serde_json::from_str(out.lines().last().ok_or("no output")?)?;
+        finals.push(last);
+    }
+    let (first, second) = (&finals[0], &finals[1]);
+    assert_eq!(
+        first["sessionId"], second["sessionId"],
+        "one session: {finals:?}"
+    );
+    let mut total = 0;
+    for path in walk(&workspace.0.join("home/sessions"))? {
+        for line in std::fs::read_to_string(path)?.lines() {
+            let row: Value = serde_json::from_str(line)?;
+            if row["message"]["role"] == "assistant" {
+                total += row["message"]["usage"]["input"].as_i64().unwrap_or(0);
+            }
+        }
+    }
+    assert_eq!(total, 450, "the session file holds both runs");
+    let own = second["usage"]["input"].as_i64().ok_or("no usage")?;
+    assert!(own < total, "{second}");
+    assert_eq!(own, 50, "{second}");
+    Ok(())
+}
+
+fn walk(dir: &std::path::Path) -> Result<Vec<std::path::PathBuf>, Box<dyn Error>> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            found.extend(walk(&path)?);
+        } else if path.extension().is_some_and(|ext| ext == "jsonl") {
+            found.push(path);
+        }
+    }
+    Ok(found)
 }
 
 /// Incident (#580): the contained bash tool's writable roots held the whole session corpus,

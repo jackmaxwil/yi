@@ -207,7 +207,7 @@ fn plan_and_undo_answer_for_the_session_the_turn_ran_in() -> TestResult {
          key /\ntype undo\nkey enter\nwait-frame 10000 /undo: nothing to restore\n\
          key /\ntype permissions\nkey enter\nwait-frame 10000 permission mode:\nkey /\n\
          type permissions yolo\nkey enter\nwait-frame 10000 permission mode: yolo\nkey /\n\
-         type compact\nkey enter\nwait-frame 10000 compaction scheduled\nkey /\n\
+         type compact\nkey enter\nwait-frame 10000 nothing to compact\nkey /\n\
          type sessions\nkey enter\nwait-frame 10000 ago\nquit\n",
     )?;
     let frames = dir.join("frames");
@@ -230,7 +230,7 @@ fn plan_and_undo_answer_for_the_session_the_turn_ran_in() -> TestResult {
         "/plan: no plan is open",
         "/undo: nothing to restore",
         "permission mode: yolo",
-        "compaction scheduled",
+        "nothing to compact",
     ] {
         assert!(
             final_frame.contains(needle),

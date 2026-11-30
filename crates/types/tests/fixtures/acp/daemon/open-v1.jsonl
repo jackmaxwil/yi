@@ -1,0 +1,4 @@
+{"jsonrpc":"2.0","id":"r16","method":"_yi/open","params":{"name":"no-such-app","text":"hi"}}
+{"jsonrpc":"2.0","id":"r16","error":{"code":-32602,"message":"/scratch/run/daemon/home/.yi/config.json: No such file or directory (os error 2)"}}
+{"jsonrpc":"2.0","id":"r17","method":"_yi/open","params":{}}
+{"jsonrpc":"2.0","id":"r17","error":{"code":-32602,"message":"/scratch/run/daemon/home/.yi/config.json: No such file or directory (os error 2)"}}

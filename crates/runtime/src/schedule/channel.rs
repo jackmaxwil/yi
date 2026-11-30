@@ -345,8 +345,7 @@ pub fn render(address: &str, path: &str, entries: &[ChannelEntry]) -> String {
     }
     let kept = body.len();
     let body = body.join("\n");
-    let longest = body.split(|ch| ch != '`').map(str::len).max().unwrap_or(0);
-    let fence = "`".repeat(longest.max(2).saturating_add(1));
+    let fence = backtick_fence(&body);
     let rest = match (entries.get(kept), entries.last()) {
         (Some(first), Some(last)) => format!(
             "\n[… {kept} of {} messages shown: the wake's {WAKE_MAX_BYTES}-byte cap (WAKE_MAX_BYTES); offsets {}–{} are the lines of {path} with those offsets, for the read tool]",
@@ -795,4 +794,10 @@ impl HeartbeatService {
         }
         self.store().mutate(|state| state.jobs.push(job));
     }
+}
+
+/// A fence one backtick longer than the longest run in `body`, and never under three.
+pub(super) fn backtick_fence(body: &str) -> String {
+    let longest = body.split(|ch| ch != '`').map(str::len).max().unwrap_or(0);
+    "`".repeat(longest.max(2).saturating_add(1))
 }

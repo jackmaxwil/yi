@@ -20,16 +20,22 @@ struct Rig {
 }
 
 fn rig(tag: &str) -> Result<Rig, Box<dyn Error>> {
+    let rig = plain(tag)?;
+    git(&rig.repo, &["init", "-q", "-b", "main"])?;
+    std::fs::write(rig.repo.join(".gitignore"), "target/\n.env\n")?;
+    git(&rig.repo, &["add", "-A"])?;
+    git(&rig.repo, &["commit", "-q", "-m", "first"])?;
+    Ok(rig)
+}
+
+/// Three files in a folder that is no repository.
+fn plain(tag: &str) -> Result<Rig, Box<dyn Error>> {
     let root = Scratch::new(&format!("yi-tree-{tag}"))?;
     let repo = root.join("repo");
     std::fs::create_dir_all(&repo)?;
-    git(&repo, &["init", "-q", "-b", "main"])?;
-    std::fs::write(repo.join(".gitignore"), "target/\n.env\n")?;
     for n in 0..3 {
         std::fs::write(repo.join(format!("f{n}.txt")), format!("{n}\n"))?;
     }
-    git(&repo, &["add", "-A"])?;
-    git(&repo, &["commit", "-q", "-m", "first"])?;
     let store = support::memory_store("tree-verbs");
     let family = support::family(root.to_path_buf(), repo.clone(), store, Some("true"));
     let mut registry = yi_runtime::HostRegistry::default();
@@ -122,6 +128,27 @@ async fn a_fork_has_the_dirt_its_parent_keeps_and_shares_nothing_after() -> Test
     assert!(!at.join(".env").exists(), "ignored files take carry=");
     std::fs::write(at.join("f1.txt"), "the fork's\n")?;
     assert_eq!(read(&rig.repo.join("f1.txt"))?, "1\n");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_plain_folder_is_started_as_one_commit_of_its_files_and_then_forks() -> TestResult {
+    let rig = plain("plain")?;
+    let early = rig.ask("tree.fork", json!({"name": "early"})).await;
+    assert!(
+        early
+            .as_ref()
+            .is_err_and(|why| why.contains("is not inside a git repository")),
+        "{early:?}"
+    );
+    rig.ask("tree.start", json!({})).await?;
+    assert_eq!(git(&rig.repo, &["ls-files"])?, "f0.txt\nf1.txt\nf2.txt");
+    let tree = rig.fork("after").await?;
+    assert_eq!(read(&tree.join("f1.txt"))?, "1\n");
+    rig.ask("tree.start", json!({})).await?;
+    let commits = git(&rig.repo, &["rev-list", "--count", "main"])
+        .or_else(|_| git(&rig.repo, &["rev-list", "--count", "master"]))?;
+    assert_eq!(commits.trim(), "1", "a second start commits nothing");
     Ok(())
 }
 
@@ -370,6 +397,55 @@ async fn a_check_answers_green_red_and_reads_its_run_once() -> TestResult {
     Ok(())
 }
 
+/// Dies with the gate read as any other command (its budget ignored), or a missing gate run as
+/// an empty command: a recipe would call a project green that nothing judged.
+#[tokio::test]
+async fn a_check_with_no_command_runs_the_configured_gate_under_its_own_budget() -> TestResult {
+    let rig = rig("gate")?;
+    let at = rig.fork("g").await?;
+    std::fs::write(at.join("f0.txt"), "edited\n")?;
+    let refused = rig
+        .ask("tree.check", json!({"tree": "g", "wait_s": 30}))
+        .await;
+    let refused = refused.err().ok_or("a check with no gate must refuse")?;
+    assert!(
+        refused.contains("no gate is configured") && refused.contains("check.gate"),
+        "{refused}"
+    );
+    (rig.family.host).gate_with("sleep 2; grep -q edited f0.txt".to_owned(), Some(1));
+    let cut = rig
+        .ask("tree.check", json!({"tree": "g", "wait_s": 30}))
+        .await?;
+    assert_eq!(cut["state"], "abstain", "{cut:?}");
+    assert!(
+        cut["why"]
+            .as_str()
+            .is_some_and(|why| why.contains("1 s budget")),
+        "{cut:?}"
+    );
+    let named = rig
+        .ask(
+            "tree.check",
+            json!({"tree": "g", "cmd": "sleep 2; grep -q edited f0.txt", "wait_s": 30}),
+        )
+        .await?;
+    assert_eq!(
+        named["state"], "abstain",
+        "the gate by name keeps the gate's budget: {named:?}"
+    );
+    let other = rig
+        .ask(
+            "tree.check",
+            json!({"tree": "g", "cmd": "sleep 2; grep -q edited f0.txt ", "wait_s": 30}),
+        )
+        .await?;
+    assert_eq!(
+        other["state"], "green",
+        "another command keeps the default: {other:?}"
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_discard_removes_a_free_tree_and_a_childs_is_refused() -> TestResult {
     let rig = rig("discard")?;
@@ -443,7 +519,13 @@ async fn a_fold_leaves_a_tree_with_a_live_job_in_place_for_the_named_release() -
     }
     std::fs::write(at.join("f1.txt"), "kid's\n")?;
     let never: yi_tools::CancelFlag = std::sync::Arc::new(|| false);
-    yi_tools::jobs::spawn_job("setsid sleep 3", &at, &never, None, None)?;
+    yi_tools::jobs::spawn_job(
+        "perl -MPOSIX -e 'exit if fork; POSIX::setsid(); sleep 3'",
+        &at,
+        &never,
+        None,
+        None,
+    )?;
     let reply = rig
         .ask("tree.merge", json!({"tree": "self", "others": ["kid"]}))
         .await?;

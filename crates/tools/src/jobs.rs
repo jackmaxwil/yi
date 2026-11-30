@@ -1322,6 +1322,7 @@ mod tests {
     }
 
     /// Dies with a sweep that ends on its last unmatched pid's grep: that exit is no failure.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_completed_container_sweep_reports_completed() {
         let fake = r#"docker() { [ "$1" = exec ] || exit 9; shift 2; "$@"; }"#;
@@ -1332,6 +1333,7 @@ mod tests {
         ));
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_container_sweep_with_a_gone_process_reports_completed() {
         let fake = r#"docker() { [ "$1" = exec ] || exit 9; shift 2; sh -c "grep() { return 0; }; kill() { return 1; }; test() { command test \"\$1\" = ! && return 0; command test \"\$@\"; }; $3"; }"#;

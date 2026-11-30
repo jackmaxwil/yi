@@ -67,6 +67,15 @@ impl Chip {
     }
 }
 
+pub(crate) fn call_style(theme: &Theme, status: ToolStatus) -> Style {
+    match status {
+        ToolStatus::Awaiting => Style::default().fg(theme.warning),
+        ToolStatus::Failed => Style::default().fg(theme.error),
+        ToolStatus::Denied => theme.muted_style().add_modifier(Modifier::CROSSED_OUT),
+        ToolStatus::Running | ToolStatus::Done => Style::default().fg(theme.text),
+    }
+}
+
 pub fn rail_style(theme: &Theme, status: ToolStatus) -> Style {
     let colour = match status {
         ToolStatus::Running => theme.accent,

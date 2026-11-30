@@ -11,14 +11,14 @@ import argparse
 import contextlib
 import datetime
 import io
-import json
 import math
 import os
 import pathlib
 import re
-import subprocess
 import sys
 
+import gitrun
+from forge import paged
 from forgejo_pr_comment import send, upsert
 
 # The sizing the register was written in and the labels carry: S = a day, M = three, L = a week.
@@ -41,8 +41,8 @@ VERDICT_RE = re.compile(r"^verdict: (green|red) · \S+ · \d+ cards checked$")
 
 
 def git(*args):
-    """Trailing whitespace off, because every caller of this is building a string."""
-    return subprocess.run(("git", *args), capture_output=True, text=True, check=False).stdout.strip()
+    """Trailing whitespace off, because every caller of this is building a string; a failed call raises gitrun.Failed."""
+    return gitrun.out(("git", *args), timeout=gitrun.SECS).strip()
 
 
 def version():
@@ -56,20 +56,6 @@ def version():
 
 def points(issue):
     return sum(WEIGHTS.get(label["name"], 0) for label in issue["labels"])
-
-
-def paged(transport, url):
-    """Every list endpoint here pages, and a miss on page 1 is silent, not an error. Incident: an
-    endpoint that ignores `page` returns the same list forever, so a page with nothing new ends it."""
-    page, seen = 1, set()
-    while True:
-        batch = transport("GET", f"{url}&limit=50&page={page}", None) or []
-        fresh = [item for item in batch if json.dumps(item, sort_keys=True) not in seen]
-        if not fresh:
-            return
-        seen |= {json.dumps(item, sort_keys=True) for item in fresh}
-        yield from fresh
-        page += 1
 
 
 def measure(transport, api, repo, window, today):
