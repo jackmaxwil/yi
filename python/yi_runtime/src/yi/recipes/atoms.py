@@ -199,17 +199,21 @@ async def listing() -> list[dict]:
     return rows
 
 
-async def locate(question: str, shards: Any, elsewhere: list | None = None) -> list[dict]:
+async def locate(question: str, shards: Any, elsewhere: list | None = None, failed: list | None = None) -> list[dict]:
     """Readers, one per shard, each given only its shard. Only quotes found on their line survive.
-    ``elsewhere`` collects the paths an answer says it was not shown."""
+    ``elsewhere`` collects the paths an answer says it was not shown. ``failed`` collects a row for each
+    shard whose reader failed: that shard was not read, and the summary names it."""
     shards, found = list(shards), []
     for shard, answer in zip(shards, await rlm.map(question, over=shards, schema=QUOTED, **PLANNER)):
-        if "failed" not in answer:
-            if elsewhere is not None:
-                elsewhere.extend(path for path in answer["json"].get("elsewhere") or () if isinstance(path, str))
-            found.extend(await verify_quotes(answer["json"].get("quotes"), within=[shard] if isinstance(shard, str) else list(shard)))
+        if "failed" in answer:
+            note(f"A reader failed on {shard}, so it was not read: {answer['failed']}")
+            if failed is not None:
+                failed.append({"shard": shard, "why": answer["failed"]})
+            continue
+        if elsewhere is not None:
+            elsewhere.extend(path for path in answer["json"].get("elsewhere") or () if isinstance(path, str))
+        found.extend(await verify_quotes(answer["json"].get("quotes"), within=[shard] if isinstance(shard, str) else list(shard)))
     return found
-
 
 # A writer never saw the command its edit is read by: one changed an existing test's assertion
 # where the plan's proof named a new test, so the proof found no test and nothing landed.

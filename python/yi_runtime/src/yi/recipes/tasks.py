@@ -345,9 +345,10 @@ async def investigate(question: str, area: Any = ()) -> Any:
         fresh = area - seen
         if not fresh:
             break
-        pointed: list = []
-        quotes.extend(await locate(question + LOOK, [list(shard) for shard in await fresh.shards()], pointed))
-        seen, area = seen | fresh, area | Slice.of([f"local://{path}" for path in pointed])
+        pointed, failed = [], []
+        quotes.extend(await locate(question + LOOK, [list(shard) for shard in await fresh.shards()], pointed, failed))
+        unread = Slice.of([row["shard"] for row in failed])
+        seen, area = seen | (fresh - unread), area | Slice.of([f"local://{path}" for path in pointed])
     if not quotes:
         return await outcome(None, [], [], answer=None, quotes=[], read=list(seen), summary="no line that was read answers it")
     rows = [{key: quote[key] for key in ("url", "line", "text")} for quote in quotes]

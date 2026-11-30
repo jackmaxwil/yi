@@ -457,6 +457,23 @@ class Writes(unittest.IsolatedAsyncioTestCase):
             found = await atoms.locate("where is two?", ["local://a.rs", "local://b.rs"])
         self.assertEqual([(quote["url"], quote["line"]) for quote in found], [("local://a.rs", 2)])
 
+    async def test_locate_names_a_shard_whose_reader_failed_and_leaves_it_unread(self) -> None:
+        world = self.world()
+        pages = {"local://a.rs": "fn one() {}\nfn two() {}\n", "local://b.rs": "fn three() {}\n"}
+        on_line = {"url": "local://a.rs", "line": 2, "text": "fn two"}
+        world.plans = [{"answer": "x", "quotes": [on_line]}, RuntimeError("no reply")]
+
+        async def fetch(url: str, **_) -> str:
+            return pages[url]
+
+        del atoms.NEWS[:]
+        failed: list = []
+        with mock.patch.object(rlm, "fetch", fetch):
+            found = await atoms.locate("where is two?", ["local://a.rs", "local://b.rs"], failed=failed)
+        self.assertEqual([quote["line"] for quote in found], [2])
+        self.assertTrue(any("local://b.rs" in said for said in atoms.NEWS), "the summary names the shard whose reader failed")
+        self.assertEqual([row["shard"] for row in failed], ["local://b.rs"], "that shard is not read, so the next round retries it")
+
     def reading(self, world: World) -> None:
         world.pages = {"local://a.rs#L1-2": "fn one() {}\nuse b::two;\n", "local://b.rs": "fn two() { retry(3) }\n", "local://b.rs#L1-1": "fn two() { retry(3) }\n"}
 
