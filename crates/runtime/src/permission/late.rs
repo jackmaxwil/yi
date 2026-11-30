@@ -187,7 +187,7 @@ impl PermissionBroker {
                 } else {
                     Answerer::Nobody
                 };
-                let allowed = matches!(outcome, AskOutcome::AllowOnce | AskOutcome::AllowAlways(_));
+                let allowed = outcome.allows();
                 self.settle(tool_call_id, ask, allowed, by);
                 (outcome, None)
             }

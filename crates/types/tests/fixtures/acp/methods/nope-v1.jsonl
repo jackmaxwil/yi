@@ -1,0 +1,2 @@
+{"jsonrpc":"2.0","id":"r40","method":"_yi/nope","params":{"sessionId":"01a22be3-5766-78a5-8871-d142132c58d9"}}
+{"jsonrpc":"2.0","id":"r40","error":{"code":-32601,"message":"unknown method _yi/nope"}}

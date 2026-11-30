@@ -16,6 +16,7 @@ use crate::schedule::GateFn;
 use crate::session::AgentSession;
 
 mod build;
+mod memo;
 pub(crate) mod tree;
 pub use build::{Fork, Isolation};
 use build::{parse_fork, parse_isolation};
@@ -897,6 +898,7 @@ impl SubagentHost {
         });
         self.register_stops(registry);
         self.register_service(registry);
+        self.register_memo(registry);
         let host = Arc::clone(self);
         registry.register("rlm.result", move |payload| {
             let target = payload.str_of("target").map(str::to_owned);

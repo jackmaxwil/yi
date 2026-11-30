@@ -5,6 +5,9 @@
 //! pinned headless shell, driven by CDP over `--remote-debugging-pipe`, frames as base64 PNG.
 
 mod router;
+mod trace_sink;
+
+pub use trace_sink::install_from_env;
 
 pub use router::{Router, Update};
 

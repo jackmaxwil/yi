@@ -46,11 +46,26 @@ pub fn select_model(provider: &str, id: &str) -> Result<Model, String> {
     if !dynamic_provider(provider) {
         return Err(format!("unknown model {provider}/{id} (use provider/id)"));
     }
-    discover_models(provider)?
-        .iter()
-        .find(|model| model.id == id)
-        .cloned()
-        .ok_or_else(|| format!("unknown model {provider}/{id} (use provider/id)"))
+    let unknown = || format!("unknown model {provider}/{id} (use provider/id)");
+    let listed =
+        discover_models(provider).map(|models| models.iter().find(|m| m.id == id).cloned());
+    if let Ok(Some(model)) = listed {
+        return Ok(model);
+    }
+    match crate::local::on_demand(provider, id) {
+        None => listed.and_then(|found| found.ok_or_else(unknown)),
+        Some(Err(error)) => Err(error),
+        Some(Ok(())) => {
+            DISCOVERED_MODELS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(provider);
+            (discover_models(provider)?.iter())
+                .find(|model| model.id == id)
+                .cloned()
+                .ok_or_else(unknown)
+        }
+    }
 }
 
 fn dynamic_provider(id: &str) -> bool {
@@ -67,6 +82,13 @@ pub(crate) fn resolve_in(catalog: &Catalog, provider: &str, id: &str) -> Option<
     catalog.get(provider, id).cloned().or_else(|| {
         if provider == "cursor" && !catalog.has_provider("cursor") {
             return Some(yi_ai::cursor::model_for(id));
+        }
+        if provider == "antigravity"
+            && let (base, Some(tier)) = yi_ai::cloudcode::split_tier(id)
+            && let Some(model) = catalog.get(provider, base)
+            && model.supported_efforts().contains(&tier)
+        {
+            return Some(model.clone());
         }
         let (base, _variant) = id.rsplit_once(':').filter(|_| provider == "openrouter")?;
         let mut model = catalog.get(provider, base)?.clone();
@@ -195,7 +217,11 @@ fn fetch_models(
         .iter()
         .map(|value| ("Authorization", value.clone()))
         .collect();
-    let url = format!("{}/models", provider.base_url.trim_end_matches('/'));
+    let base = provider.base_url.trim_end_matches('/');
+    let url = match provider.api {
+        Some(yi_types::config::CustomApi::AnthropicMessages) => format!("{base}/v1/models"),
+        _ => format!("{base}/models"),
+    };
     let response = yi_ai::request::get_json(&url, &headers, proxy.as_ref(), 8 * 1024 * 1024)?;
     let Some(data) = response.get("data").and_then(serde_json::Value::as_array) else {
         return Err(format!("{url}: model list has no data array"));
@@ -421,5 +447,16 @@ mod tests {
         let current = registered("faux", "x");
         let kept = crate::subagent::models::usable_models(models, Some(&current), |_| false);
         assert!(kept.is_empty());
+    }
+
+    #[test]
+    fn a_saved_antigravity_tiered_id_resolves_to_its_family() {
+        let catalog = Catalog::bundled();
+        let resolved = resolve_in(&catalog, "antigravity", "gemini-4-neon-high");
+        assert_eq!(
+            resolved.as_ref().map(|model| model.id.as_str()),
+            Some("gemini-4-neon")
+        );
+        assert!(resolve_in(&catalog, "antigravity", "gemini-4-carbon-xhigh").is_none());
     }
 }

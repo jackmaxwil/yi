@@ -195,13 +195,21 @@ pub fn asked(item: &Todo) -> String {
 
 pub fn suffix(item: &Todo) -> String {
     match (&item.state, &item.note) {
-        (TodoState::Blocked { on, note }, _)
-            if note.is_empty() || note.as_str() == item.label.as_str() =>
-        {
-            format!(" (blocked on {})", on.as_str())
-        }
         (TodoState::Blocked { on, note }, _) => {
-            format!(" (blocked on {on}: {note})", on = on.as_str())
+            let progress = item
+                .extra
+                .get(yi_types::todo::WATCH_PROGRESS_KEY)
+                .and_then(serde_json::Value::as_str)
+                .filter(|text| !text.is_empty());
+            match (
+                progress,
+                note.is_empty() || note.as_str() == item.label.as_str(),
+            ) {
+                (Some(progress), true) => format!(" (watching: {progress})"),
+                (Some(progress), false) => format!(" (watching: {progress} — {note})"),
+                (None, true) => format!(" (blocked on {})", on.as_str()),
+                (None, false) => format!(" (blocked on {on}: {note})", on = on.as_str()),
+            }
         }
         (TodoState::Abandoned, Some(note)) => format!(" (dropped: {})", note.as_str()),
         (TodoState::Failed { cause, .. }, _) => format!(" (failed: {cause})"),

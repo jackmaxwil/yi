@@ -318,6 +318,25 @@ fn a_cache_file_from_an_older_schema_is_stale() -> TestResult {
     Ok(())
 }
 
+/// Dies with every Cursor model at the 200K placeholder: the account list states each model's
+/// window only in its tooltip. The row is trimmed from a live AvailableModels reply.
+#[test]
+fn a_cursor_model_takes_the_window_its_tooltip_states() -> TestResult {
+    let list = json!({"models": [
+        {"name": "claude-opus-5-5-low", "tooltipData": {"markdownContent": "**Claude Opus 5.5**<br />Anthropic's large model class.<br /><br />300k context window<br /><br />*Version: low effort*"}},
+        {"name": "big", "tooltipData": {"markdownContent": "x<br />1M context window"}},
+        {"name": "silent", "tooltipData": {"markdownContent": "no window stated"}}
+    ]});
+    let written = cursor_catalog(&list)?;
+    assert_eq!(
+        written["cursor-agent"]["claude-opus-5-5-low"]["contextWindow"],
+        300_000
+    );
+    assert_eq!(written["cursor-agent"]["big"]["contextWindow"], 1_000_000);
+    assert_eq!(written["cursor-agent"]["silent"]["contextWindow"], 200_000);
+    Ok(())
+}
+
 /// The account list is the catalog. A row with no name is skipped. The fixture is the
 /// AvailableModels JSON shape, one row, not a captured account dump.
 #[test]

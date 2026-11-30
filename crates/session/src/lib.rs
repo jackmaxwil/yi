@@ -24,4 +24,5 @@ pub use query::{
     LanePointer, LogOptions, RecordQuery, SessionMetadata, SessionStats,
 };
 pub use repo::{MemRepo, SessionRepo, SharedSession, lock_session, open_shared};
+pub use state::LogMark;
 pub use store::{GREP_PAGE_MAX, SNIPPET_CHARS, SessionStore, UnreadLines, append_line, snippet};

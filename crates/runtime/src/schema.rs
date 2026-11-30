@@ -2,6 +2,7 @@ use serde_json::Value;
 
 /// A JSON Schema subset: `type`, `required`, `properties`, `items`, `enum`. An instruction to
 /// a model carries anything else and ignores it; a contract criterion refuses it instead.
+#[derive(Debug)]
 pub struct Schema(Value);
 
 const MAX_DEPTH: u32 = 32;
@@ -219,6 +220,27 @@ fn kind(value: &Value) -> &'static str {
         Value::Array(_) => "array",
         Value::Object(_) => "object",
     }
+}
+
+/// The newest assistant text that holds a value matching `schema`, or why none does: a reader
+/// narrates before its tool calls and wraps up after, so older texts are tried too.
+pub fn answer(schema: &Schema, said: &[String]) -> Result<Value, String> {
+    let mut newest_error = None;
+    for text in said.iter().rev() {
+        let checked = extract(text).and_then(|value| {
+            let valid = schema.validate(&value);
+            valid
+                .map(|()| value)
+                .map_err(|error| format!("answer does not match --schema: {error}"))
+        });
+        match checked {
+            Ok(value) => return Ok(value),
+            Err(error) => {
+                newest_error.get_or_insert(error);
+            }
+        }
+    }
+    Err(newest_error.unwrap_or_else(|| "answer contains no JSON value".to_owned()))
 }
 
 /// Models fence their JSON however they like; when the reply does not parse whole, the

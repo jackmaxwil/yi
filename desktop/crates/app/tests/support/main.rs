@@ -2,6 +2,7 @@
 #![allow(dead_code, reason = "the modules are shared with other test binaries")]
 
 mod scene;
+mod spans;
 #[path = "../../../ui/tests/support/tree.rs"]
 mod tree;
 

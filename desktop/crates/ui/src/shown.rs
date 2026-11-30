@@ -207,6 +207,7 @@ pub fn forget(hub: &mut Hub, window: WindowId) -> Option<ThreadId> {
 
 /// Shows `id` in this window, from a handler; New chat, if it was showing, goes.
 pub fn show(win: &mut Win, id: ThreadId) {
+    yd_core::spans::opened();
     leave(win);
     if let Ok(mut hub) = win.hub.try_borrow_mut() {
         pick(&mut hub, win.window, id);
