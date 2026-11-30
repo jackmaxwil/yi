@@ -1,4 +1,10 @@
 ---
+shares: #2474 both add settings tabs and slash rows in console settings.rs, app/settings.rs and the daemon method table; the edits are additive in different match arms and merge by hand
+shares: #2473 one module line in runtime/lib.rs
+shares: #2471 one module line in runtime/lib.rs and one method arm in acp/daemon.rs
+shares: #2446 one module line in types/lib.rs
+shares: #2442 one module line in runtime/lib.rs
+shares: #2434 one-line module and variant additions in console app.rs, model.rs and tui app.rs, input.rs, lib.rs, port.rs; different features
 issue: Refs #2271, Refs #2285
 raise: comments +30, crate acp +83, crate cli +12, crate console +519, crate mcp-cli +395, crate runtime +352, crate tui +702, crate types +82, tests +409
 growth: +2145 one runtime core and one row type serve four surfaces, plus a shared four-step add-server walkthrough (tui/wizard.rs) that both terminal UIs reuse; the old MCP bottom page, its console pane and their tests were deleted first and the console tabs reuse tui/manage.rs so no logic is written twice
