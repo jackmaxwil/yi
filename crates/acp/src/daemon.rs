@@ -15,6 +15,7 @@ use crate::method::params_of;
 use crate::negotiate;
 use yi_types::acp_method::{AcpPinParams, AcpSeenParams};
 
+mod host;
 mod mail;
 mod pending;
 mod settings;
@@ -60,6 +61,8 @@ struct ClientRequest {
     original: Value,
     root: String,
     resumed: Option<String>,
+    /// The session a blocking `_yi/host` request holds a slot on, counted toward its client's cap.
+    blocking: Option<String>,
 }
 
 pub(crate) struct Worker {
@@ -363,6 +366,7 @@ impl Supervisor {
                 original,
                 root: root.to_owned(),
                 resumed,
+                blocking: host::blocking_session(&frame),
             };
             self.requests.insert(rewritten, request);
             if let Some(map) = frame.as_object_mut() {
@@ -491,6 +495,9 @@ impl Supervisor {
             "_yi/settings" | "_yi/set_default" => self.settings(client, id, &method, &frame),
             "_yi/open" => self.open(client, id, &frame),
             "_yi/worker_replace" => self.replace(client, id, &frame).await,
+            "_yi/host" => self.host(client, id, frame).await,
+            // The worker's own ids name what it releases; a client's release is not the daemon's.
+            yi_types::acp_method::HOST_RELEASE_METHOD => {}
             _ => self.route_session_frame(client, id, &method, frame).await,
         }
     }
@@ -591,6 +598,7 @@ impl Supervisor {
                 original,
                 root: request_root,
                 resumed,
+                ..
             }) = self.requests.remove(&rewritten)
             else {
                 return;
@@ -748,14 +756,23 @@ impl Supervisor {
         self.abandon_swap(&root, "the worker exited");
     }
 
-    fn handle_client_closed(&mut self, client: ClientId) {
+    async fn handle_client_closed(&mut self, client: ClientId) {
         self.clients.remove(&client);
         for entry in self.sessions.values_mut() {
             entry.attached.remove(&client);
         }
         self.sessions
             .retain(|_, entry| !entry.provisional || !entry.attached.is_empty());
-        self.requests.retain(|_, request| request.client != client);
+        let mut gone: Vec<u64> = (self.requests.iter())
+            .filter(|(_, request)| request.client == client)
+            .map(|(id, _)| *id)
+            .collect();
+        gone.sort_unstable();
+        let gone = gone
+            .into_iter()
+            .filter_map(|id| Some((id, self.requests.remove(&id)?)));
+        let gone: Vec<(u64, ClientRequest)> = gone.collect();
+        self.release_host(gone).await;
     }
 }
 
@@ -879,7 +896,7 @@ pub fn run_daemon(options: DaemonOptions, runtime: tokio::runtime::Runtime) -> i
                     ));
                     supervisor.handle_client_line(client, frame).await;
                 }
-                Input::ClientClosed(client) => supervisor.handle_client_closed(client),
+                Input::ClientClosed(client) => supervisor.handle_client_closed(client).await,
                 Input::WorkerLine(root, generation, frame, line) => {
                     if !supervisor.serves(&root, generation) {
                         continue;

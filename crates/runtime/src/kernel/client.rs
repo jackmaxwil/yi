@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use serde_json::{Map, Value};
 use yi_kernel::client::HostFuture;
 
-use crate::kernel::KernelService;
+use super::KernelService;
 
 tokio::task_local! {
     static CLIENT: ();

@@ -591,6 +591,7 @@ impl AcpState {
                 let id = Self::session_id(params)?;
                 self.building.remove(&id);
                 let loaded = self.sessions.contains_key(&id);
+                self.host_requests.cancel(&id, &self.sink);
                 self.drop_session(&id);
                 if !loaded {
                     self.release_parked(&id);
@@ -965,11 +966,13 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
                         respond(&sink, id, outcome);
                     }
                 }
-                None => {
-                    if method == "session/cancel" {
-                        let _ = state.handle("session/cancel", &params);
-                    }
+                None if method == "session/cancel" => {
+                    let _ = state.handle("session/cancel", &params);
                 }
+                None if method == yi_types::acp_method::HOST_RELEASE_METHOD => {
+                    state.host_requests.release(&params, &sink);
+                }
+                None => {}
             }
         }
         for handle in state.sessions.values() {

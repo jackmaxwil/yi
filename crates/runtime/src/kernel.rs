@@ -19,6 +19,8 @@ use crate::kernel_variables::{
 pub use crate::kernel_variables::{VariableName, VariableReadError};
 use crate::wiring::make_board;
 
+pub(crate) mod client;
+
 pub type HostHandlerFn = dyn Fn(Map<String, Value>) -> HostFuture + Send + Sync;
 
 #[derive(Default)]
@@ -265,7 +267,7 @@ fn path_cell(wanted: &[PathBuf], stale: &[PathBuf]) -> String {
 
 /// Boots on first cell, memoizes the manager, retries a failed start, owns busy recovery.
 pub struct KernelService {
-    pub(crate) options: KernelServiceOptions,
+    options: KernelServiceOptions,
     /// Named once, so the prefix that re-allows it stays equal across boots (#599).
     connection_dir: PathBuf,
     /// Who a contained kernel's network answers to, and its one lease for the service's life, so
@@ -286,7 +288,7 @@ pub struct KernelService {
     /// The plugin directories the live kernel's PATH currently leads with.
     kernel_path: Mutex<Vec<PathBuf>>,
     own_paths: Option<crate::wiring::OwnPathsFn>,
-    pub(crate) user_cells: std::sync::atomic::AtomicUsize,
+    user_cells: std::sync::atomic::AtomicUsize,
     pub(crate) cell_calls: std::sync::OnceLock<Arc<dyn yi_tools::CellCalls>>,
     pub(crate) running_cell: Mutex<Option<String>>,
     pub(crate) events:
@@ -747,7 +749,7 @@ impl KernelService {
     }
 
     pub async fn execute_user_cell(&self, code: &str, cancelled: &CancelFlag) -> ToolOutput {
-        let _held = crate::kernel_client::ClientHold::new(&self.user_cells);
+        let _held = client::ClientHold::new(&self.user_cells);
         match self.execute_async(code, cancelled, None, None).await {
             Ok(outcome) => yi_tools::cell_output(code, outcome, None),
             Err(message) => yi_tools::error_output(message),
@@ -1033,8 +1035,7 @@ mod tests {
                 let held = probe.get().and_then(std::sync::Weak::upgrade);
                 let busy = held.is_some_and(|service| service.user_cell_running());
                 let client =
-                    crate::lease::off_executor("probe", || Ok(crate::kernel_client::from_client()))
-                        .await?;
+                    crate::lease::off_executor("probe", || Ok(client::from_client())).await?;
                 let reply = serde_json::json!({"busy": busy, "client": client});
                 Ok(reply.as_object().cloned().unwrap_or_default())
             })
@@ -1065,8 +1066,7 @@ mod tests {
             !service.user_cell_running(),
             "the hold outlived the request"
         );
-        let outside =
-            crate::lease::off_executor("probe", || Ok(crate::kernel_client::from_client())).await?;
+        let outside = crate::lease::off_executor("probe", || Ok(client::from_client())).await?;
         assert!(!outside, "a request no client sent reads as a client's");
         Ok(())
     }

@@ -1,6 +1,8 @@
 use std::error::Error;
-use std::io::{BufRead, BufReader, Lines, Write};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::io::{BufRead, BufReader, Write};
+use std::process::{ChildStdin, Command, Stdio};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -31,10 +33,13 @@ pub(crate) fn blocking_tool(dir: &std::path::Path) -> (std::path::PathBuf, Strin
     (go, wait)
 }
 
+/// Incident: a test that lost a race read a pipe with no deadline and hung the suite forever.
+const READ_DEADLINE: Duration = Duration::from_secs(180);
+
 pub(crate) struct AcpClient {
-    child: Child,
+    child: crate::reaped::Reaped,
     stdin: ChildStdin,
-    lines: Lines<BufReader<ChildStdout>>,
+    lines: Receiver<std::io::Result<String>>,
     asked: std::collections::HashMap<String, String>,
     pub(crate) log: Vec<Value>,
 }
@@ -69,10 +74,16 @@ impl AcpClient {
             .spawn()?;
         let stdin = child.stdin.take().ok_or("no stdin")?;
         let stdout = child.stdout.take().ok_or("no stdout")?;
+        let (lines, read) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            BufReader::new(stdout)
+                .lines()
+                .try_for_each(|l| lines.send(l))
+        });
         Ok(Self {
-            child,
+            child: crate::reaped::Reaped(child),
             stdin,
-            lines: BufReader::new(stdout).lines(),
+            lines: read,
             asked: std::collections::HashMap::new(),
             log: Vec::new(),
         })
@@ -88,6 +99,7 @@ impl AcpClient {
         Ok(())
     }
 
+    #[track_caller]
     pub(crate) fn request(
         &mut self,
         id: &str,
@@ -98,14 +110,25 @@ impl AcpClient {
         self.read_until(|frame| frame["id"] == id)
     }
 
-    /// Reads frames until `stop` matches; returns every frame read,
-    /// the matching one last.
+    /// Reads frames until `stop` matches; returns every frame read, the matching one last. A
+    /// match that has not come within [`READ_DEADLINE`] fails naming the caller's line.
+    #[track_caller]
     pub(crate) fn read_until(
         &mut self,
         stop: impl Fn(&Value) -> bool,
     ) -> Result<Vec<Value>, Box<dyn Error>> {
-        let mut seen = Vec::new();
-        for line in self.lines.by_ref() {
+        let (mut seen, waiter) = (Vec::new(), std::panic::Location::caller());
+        let deadline = Instant::now() + READ_DEADLINE;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let line = match self.lines.recv_timeout(left) {
+                Ok(line) => line,
+                Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Timeout) => {
+                    let late = format!("{waiter}: no frame matched in {READ_DEADLINE:?}");
+                    return Err(format!("{late}; saw {seen:?}").into());
+                }
+            };
             let frame: Value = serde_json::from_str(&line?)?;
             let done = stop(&frame);
             self.log.push(frame.clone());
@@ -119,7 +142,7 @@ impl AcpClient {
 
     pub(crate) fn finish(mut self) -> Result<(), Box<dyn Error>> {
         drop(self.stdin);
-        self.child.wait()?;
+        self.child.0.wait()?;
         Ok(())
     }
 }
@@ -1718,9 +1741,9 @@ fn a_client_that_hangs_up_on_an_ask_lets_the_agent_exit() -> TestResult {
     } = client;
     drop(stdin);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while child.try_wait()?.is_none() {
+    while child.0.try_wait()?.is_none() {
         if std::time::Instant::now() > deadline {
-            child.kill()?;
+            child.0.kill()?;
             return Err("yi acp still running 20 s after stdin closed on an open ask".into());
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
@@ -2467,7 +2490,7 @@ fn replay_lines(
         &json!({"jsonrpc": "2.0", "id": "4", "method": "session/resume", "params": params}),
     )?;
     let mut frames = Vec::new();
-    for line in client.lines.by_ref() {
+    for line in client.lines.iter() {
         let line = line?;
         let frame: Value = serde_json::from_str(&line)?;
         if frame["id"] == "4" {

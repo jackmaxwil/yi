@@ -641,6 +641,19 @@ pub struct AcpHostParams {
     pub extra: Map<String, Value>,
 }
 
+/// The daemon's notification to a worker that a client went away holding open `_yi/host` waits.
+pub const HOST_RELEASE_METHOD: &str = "_yi/host_release";
+
+/// `_yi/host_release` params: the gone client's waits, by the request ids the worker was sent.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpHostReleaseParams {
+    #[serde(default)]
+    pub request_ids: Vec<Value>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
 /// The keywords `rlm.run` takes; the host refuses any other by name.
 pub const RLM_RUN_KWARGS: [&str; 22] = [
     "name",

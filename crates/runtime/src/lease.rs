@@ -29,8 +29,8 @@ pub(crate) async fn off_executor<T: Send + 'static>(
     method: &str,
     work: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
-    let client = crate::kernel_client::from_client();
-    tokio::task::spawn_blocking(move || crate::kernel_client::as_client(client, work))
+    let client = crate::kernel::client::from_client();
+    tokio::task::spawn_blocking(move || crate::kernel::client::as_client(client, work))
         .await
         .map_err(|error| format!("{method} task failed: {error}"))?
 }

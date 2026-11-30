@@ -12,7 +12,7 @@ impl super::SubagentHost {
     }
 
     pub(super) fn spawning_cell(&self) -> Option<String> {
-        if crate::kernel_client::from_client() {
+        if crate::kernel::client::from_client() {
             return None;
         }
         let kernel = self.kernel.get()?.upgrade()?;

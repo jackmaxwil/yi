@@ -51,17 +51,25 @@ fn result_of(frame: &Value) -> Result<Value, Box<dyn Error>> {
         .ok_or_else(|| format!("refused: {frame}").into())
 }
 
+/// The first frame `wanted` matches, among those already read or the next ones: a child's frame
+/// can arrive before the reply to the request that started it.
+#[track_caller]
+fn first(client: &mut AcpClient, wanted: impl Fn(&Value) -> bool) -> Result<Value, Box<dyn Error>> {
+    if let Some(frame) = client.log.iter().find(|frame| wanted(frame)) {
+        return Ok(frame.clone());
+    }
+    let frames = client.read_until(wanted)?;
+    frames.last().cloned().ok_or_else(|| "no frame".into())
+}
+
 /// Reads until the child `name` has ended, which may already be among the frames read.
 fn settled(client: &mut AcpClient, name: &str) -> TestResult {
-    let ended = |frame: &Value| {
+    first(client, |frame: &Value| {
         let update = &frame["params"]["update"];
         update["sessionUpdate"] == "_yi/subagent_update"
             && update["name"] == name
             && update["status"] != "running"
-    };
-    if !client.log.iter().any(ended) {
-        client.read_until(ended)?;
-    }
+    })?;
     Ok(())
 }
 
@@ -237,6 +245,98 @@ fn a_host_wait_returns_on_a_settle_is_released_by_a_cancel_and_an_interrupt_stop
     client.finish()
 }
 
+fn wait_frame(id: &str, session: &str, payload: &Value) -> Value {
+    let params = json!({"sessionId": session, "verb": "rlm.wait", "payload": payload});
+    json!({"jsonrpc": "2.0", "id": id, "method": "_yi/host", "params": params})
+}
+
+/// Dies with the per-session wait cap off by one or missing, a verb that answers at once refused
+/// for it, or a `session/delete` that leaves the waits open until their 300 s ceiling.
+#[test]
+fn waits_are_capped_and_a_delete_releases_them() -> TestResult {
+    let dir = scratch_repo("yi-host-cap")?;
+    let (go, wait) = blocking_tool(&dir);
+    let turns = [
+        json!({"tool": "bash", "args": {"command": wait}}),
+        json!({"text": "b is done"}),
+    ];
+    let script = faux_script(&dir, &turns)?;
+    let flags = ["--model", "faux/faux-1", "--yolo", "--faux", &script];
+    let mut client = spawn(&dir, &flags)?;
+    let session = new_faux_session(&mut client, &dir)?;
+    let worker = json!({"prompt": "wait for go", "kwargs": {"name": "b", "role": "worker", "tools": ["bash"]}});
+    result_of(&host(&mut client, "run", &session, "rlm.run", worker)?)?;
+    let long = json!({"timeout_ms": 60_000, "cursor": still(&mut client, &session, "still")?});
+    let cap = yi_acp::host::PER_SESSION;
+    for n in 0..=cap {
+        client.send(&wait_frame(&format!("w{n}"), &session, &long))?;
+    }
+    let over = first(&mut client, |frame| frame["id"] == format!("w{cap}"))?;
+    let refused = over["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        refused.starts_with(&format!(
+            "busy: {cap} rlm.wait requests are open, at the per-session cap of {cap};"
+        )),
+        "{over}"
+    );
+    let status = host(
+        &mut client,
+        "status",
+        &session,
+        "rlm.status",
+        json!({"quiet": true}),
+    )?;
+    result_of(&status)?;
+    let answered = |frame: &Value| frame["id"].as_str().is_some_and(|id| id.starts_with('w'));
+    assert_eq!(
+        client.log.iter().filter(|frame| answered(frame)).count(),
+        1,
+        "a wait under the cap answered early"
+    );
+    let started = Instant::now();
+    client.request("delete", "session/delete", json!({"sessionId": session}))?;
+    for n in 0..cap {
+        let released = first(&mut client, |frame| frame["id"] == format!("w{n}"))?;
+        assert_eq!(released["error"]["code"], -32800, "{released}");
+    }
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "the delete left the waits open"
+    );
+    std::fs::write(&go, "")?;
+    client.finish()
+}
+
+/// Dies with a refused verb or a malformed payload reopening the stored session it names.
+#[test]
+fn a_refused_host_request_loads_no_session() -> TestResult {
+    let dir = scratch_repo("yi-host-order")?;
+    let script = faux_script(&dir, &[json!({"text": "hi"})])?;
+    let flags = ["--model", "faux/faux-1", "--faux", &script];
+    let mut writer = spawn(&dir, &flags)?;
+    let session = new_faux_session(&mut writer, &dir)?;
+    writer.finish()?;
+    let mut client = spawn(&dir, &flags)?;
+    client.request("init", "initialize", json!({"protocolVersion": 2}))?;
+    let made_up = host(&mut client, "verb", &session, "made.up", json!({}))?;
+    assert_eq!(made_up["error"]["code"], -32001, "{made_up}");
+    let malformed = host(
+        &mut client,
+        "bad",
+        &session,
+        "rlm.wait",
+        json!({"timeout_ms": "soon"}),
+    )?;
+    assert_eq!(malformed["error"]["code"], -32602, "{malformed}");
+    let list = client.request("list", "session/list", json!({}))?;
+    let listed = list.last().ok_or("no list")?["result"]["sessions"].clone();
+    let row = (listed.as_array().into_iter().flatten())
+        .find(|row| row["sessionId"] == session.as_str())
+        .ok_or_else(|| format!("the session is stored: {listed}"))?;
+    assert_eq!(row["_meta"]["yi"]["attached"], false, "{row}");
+    client.finish()
+}
+
 /// Dies with a child's ask under a host-started child not reaching the client, not naming the
 /// child, or a rejection that still lets the child's write land.
 #[test]
@@ -256,8 +356,9 @@ fn a_host_childs_ask_reaches_the_client_and_a_rejection_stops_its_write() -> Tes
     )?;
     let payload = json!({"prompt": "write the note", "kwargs": {"name": "w", "role": "worker", "tools": ["write"]}});
     result_of(&host(&mut client, "run-w", &session, "rlm.run", payload)?)?;
-    let frames = client.read_until(|frame| frame["method"] == "session/request_permission")?;
-    let ask = frames.last().ok_or("no ask")?;
+    let ask = &first(&mut client, |frame| {
+        frame["method"] == "session/request_permission"
+    })?;
     assert_eq!(
         ask["params"]["_meta"]["yi"]["asker"]["childId"], "w",
         "{ask}"
@@ -402,8 +503,9 @@ fn a_host_child_through_the_daemon_streams_to_a_second_client() -> TestResult {
     let flags = ["--model", "faux/faux-1"];
     // A socket path under target/ outruns sun_path's 104 bytes; the socket lives in a short dir.
     let short = Scratch::new("yh-d")?;
-    let (mut daemon, socket) = crate::daemon::spawn_daemon_with(&short, &home, &flags)?;
-    let outcome = (|| -> TestResult {
+    let (daemon, socket) = crate::daemon::spawn_daemon_with(&short, &home, &flags)?;
+    let _daemon = crate::reaped::Reaped(daemon);
+    (|| -> TestResult {
         let mut first = crate::serve_daemon::DaemonClient::connect(&socket)?;
         first.request("i1", "initialize", json!({"protocolVersion": 2}))?;
         let new = first.request(
@@ -439,8 +541,5 @@ fn a_host_child_through_the_daemon_streams_to_a_second_client() -> TestResult {
         )?;
         assert_eq!(answer["result"]["text"], "faux: ", "{answer}");
         Ok(())
-    })();
-    let _ = daemon.kill();
-    let _ = daemon.wait();
-    outcome
+    })()
 }
