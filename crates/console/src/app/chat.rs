@@ -11,6 +11,7 @@ use yi_tui::app::command_channel;
 use yi_tui::input::handle_terminal_event;
 use yi_tui::{AskChoice, AskRequest, Command, Reply, TuiOptions, UiEvent};
 use yi_types::entry::Entry;
+use yi_types::event::AgentEvent;
 use yi_types::subagent::{ChildId, ChildStatus, ChildUpdate};
 
 use super::port::{
@@ -440,6 +441,13 @@ impl App {
         }
         let config = config_of(&result.config_options);
         self.apply_config(id, &config, false);
+        if meta.as_ref().is_some_and(|meta| meta.yi.running) {
+            for chat in self.state.chats_mut(id) {
+                if !chat.app.is_running() {
+                    let _ = chat.events.0.send(UiEvent::Agent(AgentEvent::AgentStart));
+                }
+            }
+        }
         if let Some(start) = meta.and_then(|meta| meta.yi.rewriter) {
             self.learn_rewriter(id, start);
         }

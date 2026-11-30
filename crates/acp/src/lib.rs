@@ -336,9 +336,11 @@ impl AcpState {
         meta.yi.name = self
             .store_of(session_id)
             .and_then(|store| session_name(&store));
-        meta.yi.rewriter = (self.sessions.get(session_id))
-            .and_then(|handle| handle.session.rewriter())
-            .map(|rewriter| rewriter.start());
+        let handle = self.sessions.get(session_id);
+        meta.yi.rewriter =
+            (handle.and_then(|handle| handle.session.rewriter())).map(|rewriter| rewriter.start());
+        meta.yi.running = handle
+            .is_some_and(|handle| handle.session.status() == yi_runtime::session::Status::Running);
         meta
     }
 

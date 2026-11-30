@@ -1091,6 +1091,47 @@ fn a_rewind_is_refused_while_a_turn_runs_a_tool() -> TestResult {
     client.finish()
 }
 
+/// A client that attaches mid-turn has seen no AgentStart, so the resume answer is the only
+/// thing that tells it Esc must cancel and Enter must steer.
+#[test]
+fn a_resume_mid_turn_says_the_turn_is_running() -> TestResult {
+    let dir = temp_dir("resume-running")?;
+    let (go, wait) = blocking_tool(&dir);
+    let script = faux_script(
+        &dir,
+        &[
+            json!({"tool": "bash", "args": {"command": wait}}),
+            json!({"text": "done"}),
+        ],
+    )?;
+    let mut client = AcpClient::spawn_with(&dir, &["--model", "faux/faux-1", "--faux", &script])?;
+    let session_id = strict_session(&mut client, &dir)?;
+    prompt(
+        &mut client,
+        "held",
+        &session_id,
+        json!([{"type": "text", "text": "wait for it"}]),
+    )?;
+    read_allowing(&mut client, |frame| {
+        frame["params"]["update"]["sessionUpdate"] == "tool_call_update"
+            && frame["params"]["update"]["status"] == "in_progress"
+    })?;
+    let running = |id: &str, client: &mut AcpClient| -> Result<Value, Box<dyn Error>> {
+        let frames = client.request(id, "session/resume", json!({"sessionId": session_id}))?;
+        let answer = frames.last().ok_or("no resume response")?;
+        Ok(answer["result"]["_meta"]["yi"]["running"].clone())
+    };
+    assert_eq!(running("mid", &mut client)?, json!(true));
+    std::fs::write(&go, "")?;
+    read_allowing(&mut client, is_idle)?;
+    assert_eq!(
+        running("after", &mut client)?,
+        Value::Null,
+        "an idle resume says nothing"
+    );
+    client.finish()
+}
+
 /// A resumed session's status row starts from the ledger, not $0: the replay carries the
 /// stored totals, a reply's cost and a finished child's usage record alike.
 #[test]

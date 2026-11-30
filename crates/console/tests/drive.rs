@@ -1016,6 +1016,44 @@ fn resume_replays_and_prompt_streams() -> TestResult {
     )
 }
 
+fn resume_alpha_mid_turn(frame: &Value) -> Vec<Value> {
+    vec![
+        replay("s-alpha", &alpha_branch(), 0, None),
+        session_result(
+            frame,
+            "s-alpha",
+            None,
+            json!({"replayedTo": 2, "running": true}),
+        ),
+    ]
+}
+
+/// Incident: a pane opened on a session whose turn was already running took the idle
+/// branch, so Esc sent nothing and Enter sent a prompt the worker held until the turn ended.
+#[test]
+fn a_pane_opened_mid_turn_steers_and_cancels_the_running_turn() -> TestResult {
+    run(
+        "mid-turn",
+        vec![
+            Step::Expect("initialize", init_reply),
+            Step::Expect("session/list", two_session_list),
+            Step::Expect("session/list", empty_list),
+            Step::Expect("session/resume", resume_alpha_mid_turn),
+            Step::Expect("_yi/seen", seen_ok),
+            Step::Expect("_yi/steer", seen_ok),
+            Step::Expect("session/cancel", seen_ok),
+        ],
+        "wait-frame 5000 s-alpha\n\
+         key enter\n\
+         wait-frame 5000 replayed world\n\
+         type check the queue\n\
+         key enter\n\
+         key esc\n\
+         key esc\n\
+         quit\n",
+    )
+}
+
 fn resume_alpha_on_a_lane(frame: &Value) -> Vec<Value> {
     let mut frames = resume_alpha(frame);
     frames.insert(
