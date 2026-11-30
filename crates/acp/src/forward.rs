@@ -86,6 +86,9 @@ pub(crate) struct Parent {
     pub(crate) launch_cwd: std::path::PathBuf,
     pub(crate) last_active: Arc<AtomicU64>,
     pub(crate) last_committed_id: Option<String>,
+    pub(crate) turns: Arc<std::sync::atomic::AtomicBool>,
+    turn: crate::turn::Turn,
+    ledger: crate::turn::Ledger,
 }
 
 impl Parent {
@@ -101,6 +104,7 @@ impl Parent {
         let store = lock_session(store);
         let titled = store.name().is_some();
         let last_committed_id = store.find_on_branch("main", |entry| Some(entry.id().to_owned()));
+        let ledger = crate::turn::Ledger::new(&store);
         Self {
             forward,
             session,
@@ -116,6 +120,9 @@ impl Parent {
             launch_cwd,
             last_active,
             last_committed_id,
+            turns: Arc::default(),
+            turn: crate::turn::Turn::default(),
+            ledger,
         }
     }
 
@@ -287,10 +294,31 @@ impl Parent {
     fn reduce(&mut self, event: &AgentEvent) {
         self.forward.event(event);
         self.ids.context_window = self.session.context_window();
-        for update in to_updates(event, &mut self.ids) {
+        self.turn.observe(event);
+        let mut updates = to_updates(event, &mut self.ids);
+        if matches!(event, AgentEvent::AgentEnd { .. }) {
+            let turn = std::mem::take(&mut self.turn);
+            let wanted = turn.wanted(self.turns.load(Ordering::Relaxed));
+            let usage = self.session.store().map(|store| {
+                let store = lock_session(&store);
+                let span = self.ledger.next(&store, turn.lost_events());
+                wanted.then(|| crate::turn::run_usage(&store, span))
+            });
+            if wanted {
+                let usage = usage
+                    .flatten()
+                    .unwrap_or_else(yi_types::message::Usage::zero);
+                let record = turn.record(usage);
+                for update in &mut updates {
+                    crate::update::with_turn(update, &record);
+                }
+            }
+        }
+        for update in updates {
             self.forward.emit(update);
         }
         for prompt in self.ids.take_inserted() {
+            self.turn.took(&prompt);
             let Some(request) = prompt.request else {
                 continue;
             };
@@ -339,6 +367,7 @@ pub(crate) async fn forward_parent(
             Ok(event) => parent.reduce(&event),
             Err(gap) => {
                 parent.forward.gap(gap.dropped);
+                parent.turn.lagged(gap.dropped);
                 // Invariant: a lag may have dropped an insertion; a refusal beats a success naming it.
                 let lost = "the update stream lagged past this prompt's insertion";
                 crate::resident::refuse_requests(

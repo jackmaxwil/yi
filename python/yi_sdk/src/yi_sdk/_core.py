@@ -3,7 +3,7 @@
 Every method that talks to `yi acp` is a generator yielding effects, ("send", line), ("read",),
 ("call", fn, arg) answered (True, result) or (False, the exception); the blocking twin and `aio`
 each run them with their own pipes, so the logic exists once."""
-import dataclasses, json, os, re
+import dataclasses, json, os, re, types, typing
 
 from . import _wire
 
@@ -24,8 +24,6 @@ NOT_YET = {
     "deadline_s": "deadlines: `--deadline` is `yi ask` only",
     "tokens": "token limits: no per-session token budget on ACP",
     "partition": "readers over a partition are children, stage C",
-    "schema": "typed answers: `yi acp` does not check a reply against `--schema` or hand back the value "
-              "(apex/yi#2460)",
 }
 WORDS = {"model", "thinking", "cwd", "here", "system", "approve", "on_ask"}
 SESSION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
@@ -33,17 +31,12 @@ BY_NAME = ("a session by name: `yi acp` lists a stored session with no name to l
            "`yi serve` can, by the title the daemon lists")
 # Words a daemon's session cannot take: its workers launch with only the model, session dir and mode.
 ATTACHED_NOT_YET = {
-    "system": "system text per session: `yi serve` refuses `--system` and `session/new` takes none (apex/yi#2460)",
+    "system": "system text per session: `yi serve` refuses `--system` and `session/new` takes none (apex/yi#2469)",
     "here": "the lane choice: the daemon's workers take no `--here`; `lanes.enabled` in its config decides",
 }
-# A joined session is someone else's: it is watched and nudged, never prompted or reconfigured.
-OWN_END = ("on today's wire a prompt has no end record of its own, so a program cannot tell its run from "
-           "the person's on a session it joined (apex/yi#2460)")
+# A joined session is someone else's: a program prompts it, but never reconfigures it.
 JOINED_NOT_YET = {
-    "prompt": f"prompting a joined session: {OWN_END}",
-    "approve": f"approvals on a joined session: only this program's own runs are its to judge, and {OWN_END}",
     "mode": "a mode word on a joined session: it would change the person's session",
-    "on_ask": f"on_ask on a joined session: {OWN_END}",
     "model": "model= on a joined session: it would change the person's session",
     "thinking": "thinking= on a joined session: it would change the person's session",
 }
@@ -147,6 +140,8 @@ class SessionInfo:
 
 @dataclasses.dataclass(frozen=True)
 class Answer:
+    """`value` is the host-checked answer to a `schema=`, built as that type; `error` says why a
+    turn failed, a schema miss included; `events_dropped` counts events lost mid-run."""
     text: str
     final: str
     usage: object
@@ -154,6 +149,9 @@ class Answer:
     session: str
     denied: tuple = ()
     asked: tuple = ()
+    value: object = None
+    error: str | None = None
+    events_dropped: int | None = None
 
     def __str__(self):
         return self.text
@@ -164,8 +162,93 @@ class Answer:
     def require(self):
         """This answer when it stopped cleanly, else [Failed] naming how it ended."""
         if not self:
-            raise Failed(f"the turn ended {self.final}", self)
+            raise Failed(f"the turn ended {self.final}" + (f": {self.error}" if self.error else ""), self)
         return self
+
+
+def _optional(shape):
+    """The X of `X | None`, else None."""
+    args = typing.get_args(shape)
+    if typing.get_origin(shape) in (typing.Union, types.UnionType) and type(None) in args and len(args) == 2:
+        return next(a for a in args if a is not type(None))
+    return None
+
+
+SCALARS = {str: "string", int: "integer", float: "number", bool: "boolean"}
+
+
+def _hints(shape):
+    try:
+        return typing.get_type_hints(shape)
+    except Exception as error:
+        raise TypeError(f"schema=: the annotations of {shape.__qualname__} do not resolve: {error}") from None
+
+
+def _fields(shape):
+    """The fields a constructor takes; an `init=False` field is neither asked for nor built."""
+    return [f for f in dataclasses.fields(shape) if f.init]
+
+
+def _defaulted(field):
+    return field.default is not dataclasses.MISSING or field.default_factory is not dataclasses.MISSING
+
+
+def _required(field, hint):
+    return not _defaulted(field) and _optional(hint) is None
+
+
+def json_schema(shape, seen=()):
+    """The JSON schema `schema=` names, in the subset Yi checks (`type`, `properties`, `required`,
+    `items`). `X | None` sends X's schema, since the subset has no union: absent is None, null refused."""
+    if isinstance(shape, dict):
+        return shape
+    if _optional(shape) is not None:
+        return json_schema(_optional(shape), seen)
+    if dataclasses.is_dataclass(shape) and isinstance(shape, type):
+        if shape in seen:
+            raise TypeError(f"schema=: {shape.__qualname__} is a recursive dataclass, which a schema cannot describe")
+        hints, fields = _hints(shape), _fields(shape)
+        return {"type": "object", "properties": {f.name: json_schema(hints[f.name], (*seen, shape)) for f in fields},
+                "required": [f.name for f in fields if _required(f, hints[f.name])]}
+    origin, args = typing.get_origin(shape) or shape, typing.get_args(shape)
+    if origin is list and len(args) <= 1:
+        return {"type": "array", **({"items": json_schema(args[0], seen)} if args else {})}
+    if origin is dict and (not args or args[0] is str):
+        if args:
+            json_schema(args[1], seen)
+        return {"type": "object"}
+    if args or origin not in SCALARS:
+        raise TypeError(f"schema= takes a dataclass, list[...], dict[str, ...], str, int, float, bool, X | None or "
+                        f"a JSON schema dict, not {shape!r}")
+    return {"type": SCALARS[origin]}
+
+
+def typed(shape, value):
+    """A checked answer built as the type `schema=` named. Yi checks no map's values, so a value
+    that is not the type raises TypeError, which ends the turn in error."""
+    if isinstance(shape, dict):
+        return value
+    if _optional(shape) is not None:
+        return None if value is None else typed(_optional(shape), value)
+    if dataclasses.is_dataclass(shape) and isinstance(shape, type):
+        if not isinstance(value, dict):
+            raise TypeError(f"{shape.__qualname__} needs an object, not {value!r}")
+        hints, made = _hints(shape), {}
+        for f in _fields(shape):
+            if f.name in value:
+                made[f.name] = typed(hints[f.name], value[f.name])
+            elif not _defaulted(f) and _optional(hints[f.name]) is not None:
+                made[f.name] = None
+        return shape(**made)
+    origin, args = typing.get_origin(shape) or shape, typing.get_args(shape)
+    if not isinstance(value, {list: list, dict: dict, float: (int, float)}.get(origin, origin)) or \
+            (isinstance(value, bool) and origin is not bool):
+        raise TypeError(f"{value!r} is not a {getattr(shape, '__name__', shape)}")
+    if origin is list and args:
+        return [typed(args[0], v) for v in value]
+    if origin is dict and args:
+        return {k: typed(args[1], v) for k, v in value.items()}
+    return float(value) if origin is float else value
 
 
 def decode(kind, value):
@@ -223,13 +306,21 @@ def _held_idle(update):
     return update.get("sessionUpdate") == "state_update" and update.get("state") == "idle"
 
 
+def _record(update):
+    """The run's end record on an idle update, or None where the session offers none."""
+    return (((update.get("_meta") or {}).get("yi") or {}).get("turn")) if _held_idle(update) else None
+
+
 class TurnState:
     """One prompt's run. Its events begin at the `user_message` update carrying the message id
     the prompt's reply names, so a run the session started on its own, or one ahead of a queued
-    prompt, is never taken for it; it ends at the next idle."""
+    prompt, is never taken for it; it ends at the record naming that id, or, on a session that
+    offers no record, at the next idle."""
 
-    def __init__(self, options, session, children=None):
+    def __init__(self, options, session, children=None, schema=None):
         self.options, self.session, self.children = options, session, {} if children is None else children
+        self.schema, self.sent_schema, self.record, self.shared_text = schema, None, None, None
+        self.binary, self.ahead_cancelled = None, False
         self.items, self.held, self.mine, self.done, self.stop, self.error = [], [], False, False, None, None
         self.calls, self.requested, self.denied, self.asked = {}, [], [], []
         self.text, self.prompt_id, self.msg_id, self.answer, self.run_end = "", None, None, None, None
@@ -257,7 +348,8 @@ class TurnState:
         if not self.replied_to or self.done:
             return
         mark = [at for at, u in enumerate(self.held)
-                if u.get("sessionUpdate") == "user_message" and u.get("messageId") == self.msg_id]
+                if (u.get("sessionUpdate") == "user_message" and u.get("messageId") == self.msg_id)
+                or self.msg_id in (_record(u) or {}).get("messageIds", ())]
         if self.msg_id is None:
             mark = [0]
         if mark:
@@ -267,11 +359,15 @@ class TurnState:
             return
         dropped = [u for u in self.held if u.get("sessionUpdate") == "_yi/prompt_dropped"
                    and u.get("messageId") == self.msg_id]
+        # Invariant: a run ahead's record is no drop; a cancel keeps a queued prompt, a close drops it.
         idles = [at for at, u in enumerate(self.held) if _held_idle(u)]
-        if dropped or (idles and idles[-1] >= self.reply_at):
+        cut = [at for at in idles if _record(self.held[at]) is None]
+        if dropped or (cut and cut[-1] >= self.reply_at):
             # Invariant: a run that ends after the reply without taking the prompt has dropped it.
             self.done, self.stop = True, "dropped"
         elif idles:
+            if idles[-1] >= self.reply_at:
+                self.ahead_cancelled = (_record(self.held[idles[-1]]) or {}).get("end") == "aborted"
             del self.held[:idles[-1] + 1]
             self.reply_at = max(0, self.reply_at - idles[-1] - 1)
 
@@ -279,10 +375,17 @@ class TurnState:
         kind = update.get("sessionUpdate")
         if self.done:
             return
+        record = _record(update)
+        if record is not None and self.msg_id is not None and self.msg_id not in record.get("messageIds", ()) \
+                and not record.get("eventsDropped"):
+            return
         if _held_idle(update):
-            self.done, self.stop = True, update.get("stopReason") or "end_turn"
+            self.done, self.stop, self.record = True, update.get("stopReason") or "end_turn", record
+            if record is None and self.shared_text is not None:
+                self.stop, self.text = "shared", self.shared_text
         elif kind == "user_message" and self.shared_ends and update.get("messageId") != self.msg_id:
-            self.done, self.stop = True, "shared"
+            # Invariant: with no record, another client's prompt in this run ends it at what came before.
+            self.shared_text = self.text if self.shared_text is None else self.shared_text
         elif kind == "_yi/event_gap":
             self.gaps += 1
         elif kind == "_yi/event" and not update.get("childId"):
@@ -348,6 +451,16 @@ class TurnState:
         return dataclasses.replace(call, tool=tool, args=args), None
 
     def end(self, final=None):
+        record, value, why, unbuilt = self.record or {}, None, self.error, None
+        if record:
+            self.run_end = record.get("end", self.run_end)
+            said, miss = record.get("message"), record.get("answerError")
+            why = (miss if said and miss and miss.startswith(said) else ": ".join(filter(None, (said, miss)))) or why
+            if "answer" in record and self.schema is not None:
+                try:
+                    value = typed(self.schema, record["answer"])
+                except Exception as error:
+                    unbuilt = f"the checked answer did not build as {self.schema!r}: {error}"
         stop = self.stop or "end_turn"
         if final is None and stop in ("dropped", "shared"):
             final = stop
@@ -358,6 +471,8 @@ class TurnState:
                 final = "error"
             elif stop != "end_turn":
                 final = {"cancelled": "cancelled", "max_tokens": "length"}[stop]
+            elif record.get("kind") not in (None, "stop", "no_answer"):
+                final = record["kind"]
             elif self.error:
                 final = "error"
         if final is None and self.asked:
@@ -366,11 +481,22 @@ class TurnState:
             final = "denied"
         if final is None:
             final = "stop" if self.text.strip() else "no_answer"
-        i, o, r, w, t = self.usage
-        cost = None if self.unknown else float(self.cost + self.child_cost)
-        usage = _wire.Usage(input=i, output=o, cache_read=r, cache_write=w, total_tokens=t + self.child_tokens,
-                            cost=_wire.Cost(total=cost), unknown=self.unknown or None)
-        self.answer = Answer(self.text, final, usage, cost, self.session, tuple(self.denied), tuple(self.asked))
+        if unbuilt is not None:
+            final, why = "error", unbuilt
+        elif self.schema is not None and not record and final in ("stop", "no_answer"):
+            # Invariant: a schema the binary ignored never reads as success.
+            final, why = "error", (f"this yi ({self.binary or 'version unknown'}) did not answer the schema: "
+                                   "its run ended with no turn record")
+        if "usage" in record:
+            usage = decode("Usage", record["usage"])
+            cost = None if usage.unknown else float(getattr(usage.cost, "total", 0) or 0)
+        else:
+            i, o, r, w, t = self.usage
+            cost = None if self.unknown else float(self.cost + self.child_cost)
+            usage = _wire.Usage(input=i, output=o, cache_read=r, cache_write=w, total_tokens=t + self.child_tokens,
+                                cost=_wire.Cost(total=cost), unknown=self.unknown or None)
+        self.answer = Answer(self.text, final, usage, cost, self.session, tuple(self.denied), tuple(self.asked),
+                             value, why if final != "stop" else None, record.get("eventsDropped"))
         return self.answer
 
 
@@ -423,6 +549,8 @@ class Core:
     """One root session over one stream: a private `yi acp` child, or a connection to `yi serve`
     (`attached`), where other clients share the session and its asks."""
 
+    records = True
+
     def __init__(self, options, attached=False):
         check(options, attached)
         self.options, self.attached, self.sid, self.turn = options, attached, None, None
@@ -470,6 +598,7 @@ class Core:
             elif turn and rid == turn.prompt_id:
                 if "error" in frame:
                     turn.done, turn.stop = True, "_yi/error"
+                    turn.error = (frame.get("error") or {}).get("message") or turn.error
                 else:
                     turn.replied(frame.get("result") or {})
             else:
@@ -545,6 +674,10 @@ class Core:
                             bool(meta(r).get("attached")), meta(r).get("unseen") or 0,
                             meta(r).get("pinnedMs") is not None) for r in rows]
 
+    def meta(self):
+        """The standing opt-in to each run's end record, on every open."""
+        return {"_meta": {"yi": {"turns": True}}} if self.records else {}
+
     def open(self, sid=None, last=False):
         named = sid is not None and not SESSION_ID.fullmatch(str(sid))
         if named and not self.attached:
@@ -554,7 +687,7 @@ class Core:
                 raise ValueError("cwd= names where a new session opens; a session joined by id keeps its own")
             if isinstance(self.options.get("approve"), str):
                 raise NotYet(JOINED_NOT_YET["mode"])
-            for word in ("approve", "on_ask", "model", "thinking"):
+            for word in ("model", "thinking"):
                 if self.options.get(word) is not None:
                     raise NotYet(JOINED_NOT_YET[word])
         yield from self.hello()
@@ -575,20 +708,20 @@ class Core:
                 raise Failed(f"no stored session in {self.cwd}")
             sid = max(listed, key=lambda s: ((s.get("_meta") or {}).get("yi") or {}).get("createdAt") or 0)["sessionId"]
         if sid:
-            yield from self.call("session/resume", {"sessionId": sid, "cwd": self.cwd})
+            yield from self.call("session/resume", {"sessionId": sid, "cwd": self.cwd, **self.meta()})
             self.sid = sid
         else:
-            self.sid = (yield from self.call("session/new", {"cwd": self.cwd, "mcpServers": []}))["sessionId"]
+            self.sid = (yield from self.call("session/new", {"cwd": self.cwd, "mcpServers": [], **self.meta()}))["sessionId"]
         return self.sid
 
     def join(self, sid):
         """Resume names the session alone, so the daemon routes it to the worker that holds it. A
         session this connection creates takes the words given; they outlast `close()`."""
         if sid:
-            yield from self.call("session/resume", {"sessionId": sid})
+            yield from self.call("session/resume", {"sessionId": sid, **self.meta()})
             self.sid = sid
             return
-        new = yield from self.call("session/new", {"cwd": self.cwd or os.getcwd(), "mcpServers": []})
+        new = yield from self.call("session/new", {"cwd": self.cwd or os.getcwd(), "mcpServers": [], **self.meta()})
         self.sid, self.created = new["sessionId"], True
         approve = self.options.get("approve")
         for config, value in (("mode", "ask" if callable(approve) else approve),
@@ -614,19 +747,35 @@ class Core:
         rows = (yield from self.call("_yi/pending", {"sessionId": self.sid})).get("requests") or []
         return tuple(self.watch.call_of(row, consume=False)[0] for row in rows)
 
-    def start(self, text):
-        if self.attached and not self.created:
-            raise NotYet(JOINED_NOT_YET["prompt"])
+    def start(self, text, schema=None):
+        sent = None if schema is None else json_schema(schema)
         if self.turn and self.turn.answer is None:
             yield from self.finish(self.turn)
-        turn = self.turn = TurnState(self.options, self.sid, self.children)
-        turn.shared_ends = self.attached
-        turn.prompt_id = yield from self.prompt(text)
+        turn = self.turn = TurnState(self.options, self.sid, self.children, schema)
+        turn.shared_ends, turn.sent_schema, turn.binary = self.attached, sent, self.info.get("version")
+        turn.prompt_id = yield from self.prompt(text, sent)
         return turn
 
-    def prompt(self, text):
+    def prompt(self, text, schema=None):
         params = {"sessionId": self.sid, "prompt": [{"type": "text", "text": text}]}
+        if schema is not None:
+            params["_meta"] = {"yi": {"schema": schema}}
         return (yield from self.send("session/prompt", params))
+
+    def stats(self):
+        stats = decode("SessionStats", (yield from self.call("_yi/stats", {"sessionId": self.sid})))
+        return dataclasses.replace(stats, unknown_usage=bool(stats.unknown_usage))
+
+    def waiting(self, turn):
+        """What a turn still waits for, for a timeout's message."""
+        if not turn.replied_to:
+            return "its prompt's reply"
+        if turn.mine:
+            return "its run's end record"
+        if turn.ahead_cancelled:
+            return ("its prompt, queued behind a cancelled run: Yi keeps it queued until something starts the "
+                    "session's next run")
+        return "its prompt, queued behind another run"
 
     def next(self, turn):
         """The turn's next event, or None once its Answer is made."""
@@ -658,7 +807,8 @@ class Core:
             return False
         turn.asked.clear()
         turn.held, turn.mine, turn.done, turn.stop, turn.msg_id, turn.replied_to = [], False, False, None, None, False
-        turn.prompt_id = yield from self.prompt(str(reply))
+        turn.record = turn.shared_text = None
+        turn.prompt_id = yield from self.prompt(str(reply), turn.sent_schema)
         return True
 
     def finish(self, turn):

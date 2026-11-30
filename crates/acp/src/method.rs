@@ -148,6 +148,10 @@ pub fn session_list_reply(list: AcpSessionList) -> Value {
     reply!(&list)
 }
 
+pub fn stats(stats: yi_types::wire::SessionStats) -> Value {
+    reply!(&stats)
+}
+
 pub fn pin(pinned_ms: Option<u64>) -> Value {
     reply!(&AcpPinResult {
         pinned_ms,

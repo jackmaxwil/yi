@@ -335,7 +335,7 @@ pub struct AcpEmptyResult {
     pub extra: Map<String, Value>,
 }
 
-/// The `_meta.yi` a client sends on `session/new` and `session/resume`.
+/// The `_meta.yi` a client sends on `session/new`, `session/resume` and `session/prompt`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AcpRequestMeta {
     #[serde(default)]
@@ -352,6 +352,18 @@ pub struct AcpRequestYiMeta {
     pub shows: bool,
     #[serde(default = "yes", deserialize_with = "not_false")]
     pub replay_updates: bool,
+    /// Each run's idle `state_update` carries its [`crate::acp_update::AcpTurn`], for this
+    /// client's attachment only: every `session/new` or `session/resume` sets it afresh.
+    #[serde(
+        default,
+        deserialize_with = "flag",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub turns: bool,
+    /// A prompt's JSON schema: its instruction rides that prompt's own message, the prompt runs
+    /// alone, and that run's record, for this prompt's client only, names its checked answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema: Option<Value>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -365,6 +377,8 @@ impl Default for AcpRequestYiMeta {
         Self {
             shows: false,
             replay_updates: true,
+            turns: false,
+            schema: None,
             extra: Map::new(),
         }
     }
