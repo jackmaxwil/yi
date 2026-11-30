@@ -9,6 +9,7 @@ use agent_client_protocol_schema::v2 as acp;
 use serde_json::{Value, json};
 use yi_runtime::{AskOutcome, Asker};
 use yi_types::acp::{AcpAsker, AcpMeta};
+use yi_types::acp_update::{AcpPermissionClosed, PERMISSION_CLOSED_METHOD};
 use yi_types::permission::{choices, chosen};
 
 use crate::LineSink;
@@ -126,8 +127,12 @@ pub fn bridge_asker(session_id: String, sink: LineSink, pending: PendingAsks) ->
             &stopped,
         );
         let Some(response) = response else {
-            sink(&json!({"jsonrpc": "2.0", "method": "_yi/permission_closed",
-                "params": {"sessionId": session_id, "requestId": id}}));
+            let closed = AcpPermissionClosed {
+                session_id: session_id.clone(),
+                request_id: id,
+                extra: serde_json::Map::new(),
+            };
+            sink(&json!({"jsonrpc": "2.0", "method": PERMISSION_CLOSED_METHOD, "params": closed}));
             return AskOutcome::Reject;
         };
         let result = response.get("result").cloned().unwrap_or(Value::Null);

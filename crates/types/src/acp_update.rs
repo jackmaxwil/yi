@@ -1,0 +1,363 @@
+//! The `_yi/*` session updates a `yi acp` worker emits beside the standard ones, and the
+//! `_yi/permission_closed` notification.
+
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+
+use serde::ser::{Error as _, SerializeMap}; // codespell:ignore ser
+use serde::{Deserialize, Serialize, Serializer};
+use serde_json::{Map, Value};
+
+use crate::acp::AcpCommitted;
+use crate::config::RewriteLength;
+use crate::entry::Entry;
+use crate::event::AgentEvent;
+use crate::goal::Goal;
+use crate::lane::Landing;
+use crate::subagent::{ChildId, ChildUpdate};
+use crate::todo::{Claim, TodoList};
+use crate::wire::{SessionStats, Unknown, UnknownTag};
+
+/// One `session/update` extension, named by `sessionUpdate`. A `_yi/<customType>` note and a
+/// name a newer Yi writes decode to `Other` and re-emit verbatim.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(tag = "sessionUpdate")]
+pub enum AcpYiUpdate<'a> {
+    #[serde(rename = "_yi/event")]
+    Event(Box<AcpEventUpdate<'a>>),
+    #[serde(rename = "_yi/event_gap")]
+    EventGap(AcpEventGap),
+    #[serde(rename = "_yi/replay")]
+    Replay(Box<AcpReplay<'a>>),
+    #[serde(rename = "_yi/committed")]
+    Committed(Box<AcpCommittedUpdate>),
+    #[serde(rename = "_yi/config")]
+    Config(AcpConfigUpdate),
+    #[serde(rename = "_yi/goal")]
+    Goal(Box<AcpGoalUpdate>),
+    #[serde(rename = "_yi/todo")]
+    Todo(AcpTodoUpdate),
+    #[serde(rename = "_yi/claims")]
+    Claims(AcpClaimsUpdate),
+    #[serde(rename = "_yi/plan_progress")]
+    PlanProgress(AcpPlanProgressUpdate),
+    #[serde(rename = "_yi/name")]
+    Name(AcpNameUpdate),
+    #[serde(rename = "_yi/notice")]
+    Notice(AcpTextUpdate),
+    #[serde(rename = "_yi/workdir")]
+    Workdir(AcpWorkdirUpdate),
+    /// A lane's landing state, its own fields at the top; a state-tagged body has no extra map.
+    #[serde(rename = "_yi/landing")]
+    Landing(Landing),
+    #[serde(rename = "_yi/subagent_update")]
+    SubagentUpdate(Box<AcpChildUpdate>),
+    #[serde(rename = "_yi/tool_progress")]
+    ToolProgress(AcpToolProgress),
+    #[serde(rename = "_yi/heartbeat_changed")]
+    HeartbeatChanged(AcpTextUpdate),
+    /// Sent by a resume's replay only.
+    #[serde(rename = "_yi/compaction")]
+    Compaction(AcpCompactionUpdate),
+    #[serde(rename = "_yi/prompt_dropped")]
+    PromptDropped(AcpPromptDropped),
+    /// Sent by the daemon to every client attached to a replaced worker's sessions.
+    #[serde(rename = "_yi/worker_replaced")]
+    WorkerReplaced(AcpWorkerReplaced),
+    #[serde(untagged)]
+    Other(Unknown<AcpYiUpdateTag>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AcpYiUpdateTag;
+
+impl UnknownTag for AcpYiUpdateTag {
+    const TAG: &'static str = "sessionUpdate";
+    const KNOWN: &'static [&'static str] = &[
+        "_yi/event",
+        "_yi/event_gap",
+        "_yi/replay",
+        "_yi/committed",
+        "_yi/config",
+        "_yi/goal",
+        "_yi/todo",
+        "_yi/claims",
+        "_yi/plan_progress",
+        "_yi/name",
+        "_yi/notice",
+        "_yi/workdir",
+        "_yi/landing",
+        "_yi/subagent_update",
+        "_yi/tool_progress",
+        "_yi/heartbeat_changed",
+        "_yi/compaction",
+        "_yi/prompt_dropped",
+        "_yi/worker_replaced",
+    ];
+}
+
+impl AcpYiUpdate<'_> {
+    /// The `sessionUpdate` name and the update's own keys, the shape ACP's
+    /// `OtherSessionUpdate` carries them in.
+    pub fn parts(&self) -> (&str, serde_json::Result<Map<String, Value>>) {
+        let (kind, body) = match self {
+            Self::Event(body) => ("_yi/event", serde_json::to_value(body)),
+            Self::EventGap(body) => ("_yi/event_gap", serde_json::to_value(body)),
+            Self::Replay(body) => ("_yi/replay", serde_json::to_value(body)),
+            Self::Committed(body) => ("_yi/committed", serde_json::to_value(body)),
+            Self::Config(body) => ("_yi/config", serde_json::to_value(body)),
+            Self::Goal(body) => ("_yi/goal", serde_json::to_value(body)),
+            Self::Todo(body) => ("_yi/todo", serde_json::to_value(body)),
+            Self::Claims(body) => ("_yi/claims", serde_json::to_value(body)),
+            Self::PlanProgress(body) => ("_yi/plan_progress", serde_json::to_value(body)),
+            Self::Name(body) => ("_yi/name", serde_json::to_value(body)),
+            Self::Notice(body) => ("_yi/notice", serde_json::to_value(body)),
+            Self::Workdir(body) => ("_yi/workdir", serde_json::to_value(body)),
+            Self::Landing(body) => ("_yi/landing", serde_json::to_value(body)),
+            Self::SubagentUpdate(body) => ("_yi/subagent_update", serde_json::to_value(body)),
+            Self::ToolProgress(body) => ("_yi/tool_progress", serde_json::to_value(body)),
+            Self::HeartbeatChanged(body) => ("_yi/heartbeat_changed", serde_json::to_value(body)),
+            Self::Compaction(body) => ("_yi/compaction", serde_json::to_value(body)),
+            Self::PromptDropped(body) => ("_yi/prompt_dropped", serde_json::to_value(body)),
+            Self::WorkerReplaced(body) => ("_yi/worker_replaced", serde_json::to_value(body)),
+            Self::Other(raw) => {
+                let kind = raw
+                    .fields()
+                    .get(AcpYiUpdateTag::TAG)
+                    .and_then(Value::as_str);
+                let rest = raw
+                    .fields()
+                    .iter()
+                    .filter(|(key, _)| *key != AcpYiUpdateTag::TAG);
+                let rest = rest.map(|(key, value)| (key.clone(), value.clone()));
+                return (kind.unwrap_or_default(), Ok(rest.collect()));
+            }
+        };
+        let body = body.and_then(|body| match body {
+            Value::Object(fields) => Ok(fields),
+            _ => Err(serde_json::Error::custom("an update body is an object")),
+        });
+        (kind, body)
+    }
+}
+
+/// Invariant: ACP's `OtherSessionUpdate` holds an extension's keys in a sorted map, so they follow
+/// `sessionUpdate` sorted: bodies declare them so, and a foreign body or extra key is sorted here.
+impl Serialize for AcpYiUpdate<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if let Self::Other(raw) = self {
+            return raw.serialize(serializer);
+        }
+        let (kind, body) = self.parts();
+        let body: BTreeMap<String, Value> = body.map_err(S::Error::custom)?.into_iter().collect();
+        let mut map = serializer.serialize_map(Some(body.len().saturating_add(1)))?;
+        map.serialize_entry(AcpYiUpdateTag::TAG, kind)?;
+        for (key, value) in &body {
+            map.serialize_entry(key, value)?;
+        }
+        map.end()
+    }
+}
+
+/// `_yi/event`: a runtime event verbatim; `childId` names the child that raised it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpEventUpdate<'a> {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child_id: Option<ChildId>,
+    pub event: Cow<'a, AgentEvent>,
+    pub seq: u64,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `_yi/event_gap`: `dropped` events lagged out of the stream before `seq`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpEventGap {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child_id: Option<ChildId>,
+    pub dropped: u64,
+    pub seq: u64,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `_yi/replay`: one frame of entries `[from, replayedTo)`; `leafId` rides the last frame, null
+/// elsewhere, and `stats`, the ledger's totals a client sets rather than adds, a root's last only.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpReplay<'a> {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child_id: Option<ChildId>,
+    pub context_window: u64,
+    pub entries: Cow<'a, [Entry]>,
+    pub from: u64,
+    pub goal: Option<Goal>,
+    pub leaf_id: Option<String>,
+    pub name: Option<String>,
+    pub replayed_to: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stats: Option<SessionStats>,
+    pub todos: Option<TodoList>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AcpCommittedUpdate {
+    #[serde(flatten)]
+    pub committed: AcpCommitted,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `_yi/config`: `configOptions` are ACP `SessionConfigOption`s; `rewriter` is null without a
+/// rewriter model.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpConfigUpdate {
+    pub config_options: Vec<Value>,
+    pub context_window: u64,
+    pub rewriter: Option<RewriteLength>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `_yi/goal`: null once the session has no goal.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AcpGoalUpdate {
+    pub goal: Option<Goal>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AcpTodoUpdate {
+    pub list: Option<TodoList>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AcpClaimsUpdate {
+    pub claims: Vec<Claim>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `_yi/plan_progress`: null while the session has no plan.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AcpPlanProgressUpdate {
+    pub plan: Option<AcpPlanProgress>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `running` is the label of the todo running now, null when none is.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AcpPlanProgress {
+    pub done: u64,
+    pub total: u64,
+    pub running: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AcpNameUpdate {
+    pub name: String,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `_yi/notice` and `_yi/heartbeat_changed`: text for the person to read.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AcpTextUpdate {
+    pub text: String,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `_yi/workdir`: where the session works; `lane` names the lane's repository, null off a lane.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AcpWorkdirUpdate {
+    pub cwd: String,
+    pub lane: Option<String>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AcpChildUpdate {
+    #[serde(flatten)]
+    pub update: ChildUpdate,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `_yi/tool_progress`: a running cell's live output; `stream` names its pipe, null when unsaid.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpToolProgress {
+    pub stream: Option<String>,
+    pub text: String,
+    pub tool_call_id: String,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AcpCompactionUpdate {
+    pub summary: String,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `_yi/prompt_dropped`: a queued prompt, already answered, that will never run.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpPromptDropped {
+    pub message_id: String,
+    pub reason: String,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AcpWorkerReplaced {
+    pub binary: String,
+    pub generation: u64,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// A `_yi/<customType>` update: a custom message's text, and its details when it has any.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AcpCustomUpdate {
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub details: Option<Value>,
+    pub text: String,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// A `details` written as `null` is present: `Some(Value::Null)`, never folded into an absent key.
+fn present<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(deserializer).map(Some)
+}
+
+/// The notification that withdraws a permission ask no answer will reach.
+pub const PERMISSION_CLOSED_METHOD: &str = "_yi/permission_closed";
+
+/// `_yi/permission_closed` params: `requestId` is the withdrawn ask's JSON-RPC id.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpPermissionClosed {
+    pub session_id: String,
+    pub request_id: String,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}

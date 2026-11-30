@@ -5,12 +5,13 @@ use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::sync::mpsc::WeakUnboundedSender;
+use yi_types::acp_update::{AcpPromptDropped, AcpYiUpdate};
 use yi_types::subagent::ChildStatus;
 
 use crate::attach::Incoming;
-use crate::update::{PendingPrompts, extension, update_notification};
+use crate::update::{PendingPrompts, update_notification, yi};
 use crate::{AcpState, LineSink, SessionHandle, respond};
 
 /// Idle sessions a worker keeps loaded, the console's own count of parked chats.
@@ -101,14 +102,12 @@ pub(crate) fn refuse(
         match prompt.request {
             Some(request) => respond(sink, request, Err((code, why.to_owned()))),
             None => {
-                let dropped = extension(
-                    "_yi/prompt_dropped",
-                    [
-                        ("messageId", json!(prompt.message_id)),
-                        ("reason", json!(why)),
-                    ],
-                );
-                sink(&update_notification(session_id, dropped));
+                let dropped = AcpYiUpdate::PromptDropped(AcpPromptDropped {
+                    message_id: prompt.message_id,
+                    reason: why.to_owned(),
+                    extra: serde_json::Map::new(),
+                });
+                sink(&update_notification(session_id, yi(&dropped)));
             }
         }
     }
@@ -202,6 +201,7 @@ impl AcpState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn a_lag_refuses_only_unanswered_prompts() -> Result<(), Box<dyn std::error::Error>> {

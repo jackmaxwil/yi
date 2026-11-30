@@ -1,0 +1,10 @@
+---
+issue: Refs #2452
+shares: #2434 both change crates/acp/src/lib.rs; that pull request adds a suggested next prompt, this one types payloads without changing them
+shares: #2446 both change crates/types/src/lib.rs; that pull request adds a provider, this one adds the acp shapes' module lines
+shares: #2424 both change crates/cli/tests/cli_surfaces.rs; the change rides in from the base branch (#2444), this branch adds nothing there
+growth: +345 the nineteen `_yi/*` session update bodies, the update enum with its unknown-name tag and the sorted-key serializer, and the permission-closed params in yi-types (+368), against crates/acp losing 23 net as its hand-built `json!` and field-vector updates became typed values. Weighed and left out: a mirror struct per foreign body (ChildUpdate, Landing, AcpCommitted) in wire key order, which would copy sixteen ChildUpdate fields, and dropping the `parts` tag table for serde's own tag, which costs a second deep copy of every replay frame
+raise: crate types +368, tests +120
+cut: none crates/acp/src/update.rs
+---
+The `_yi/*` session updates a `yi acp` worker emits, and the `_yi/permission_closed` notification, are typed. They were built by hand with `json!` or field vectors in `crates/acp`, so no schema held them and a client guessed. They are now `yi_types::acp_update` shapes: `AcpYiUpdate` names each by its `sessionUpdate`, and the worker serializes the typed value. Every frame the binary printed before the change that a faux-model run can provoke is a golden fixture under `crates/types/tests/fixtures/acp/` that decodes and re-encodes to the same bytes; `_yi/event_gap`, `_yi/name` and `_yi/landing` are rebuilt from their builders, since no offline run emits them. An unknown update name, an unknown key on any body, and an unknown event kind survive a round trip. The wire is unchanged: an extension's keys ride ACP's sorted map, so they follow `sessionUpdate` sorted, and the typed serializer keeps that order. The `_yi/*` method params and results are the other half of #2452.

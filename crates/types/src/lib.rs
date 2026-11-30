@@ -31,6 +31,7 @@ pub const CATALOG_PROVIDERS: [&str; 8] = [
 pub const USER_AGENT: &str = concat!("yi/", env!("CARGO_PKG_VERSION"));
 
 pub mod acp;
+pub mod acp_update;
 pub mod advisor;
 pub mod ask_close;
 pub mod backoff;

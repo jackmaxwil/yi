@@ -1,14 +1,15 @@
 //! Resume replay in frames a reader can hold, and rows naming request parts the agent ignores.
 
-use serde_json::Value;
+use std::borrow::Cow;
+
+use serde_json::{Map, Value};
 use yi_runtime::session_store::{EntryOrder, EntryQuery, SharedSession, lock_session};
+use yi_types::acp_update::{AcpReplay, AcpYiUpdate};
 use yi_types::entry::Entry;
 use yi_types::subagent::ChildId;
 
 use crate::forward::session_name;
-use crate::update::{
-    IdMap, ReplayFrame, extension, replay_update, replay_updates, update_notification,
-};
+use crate::update::{IdMap, notice, replay_updates, update_notification, yi};
 use crate::{AcpState, INTERNAL_ERROR};
 
 pub const REPLAY_CHUNK: usize = 512;
@@ -107,8 +108,7 @@ impl AcpState {
             "[…] 0 of {asked} mcpServers attached: this agent does not take MCP servers over \
              ACP; set mcp.enabled in ~/.yi/config.json and list them in ~/.yi/mcp.json"
         );
-        let update = extension("_yi/notice", [("text", Value::String(text))]);
-        (self.sink)(&update_notification(session_id, update));
+        (self.sink)(&update_notification(session_id, notice(text)));
     }
 
     pub(crate) fn emit_replay(
@@ -161,19 +161,20 @@ impl AcpState {
             let chunk_from = sent;
             sent = sent.saturating_add(u64::try_from(chunk.len()).unwrap_or(u64::MAX));
             let last = chunks.peek().is_none();
-            let frame = ReplayFrame {
-                entries: chunk,
-                from: chunk_from,
-                replayed_to: sent,
-                leaf: if last { leaf.as_deref() } else { None },
-                name: name.as_deref(),
-                goal: goal.as_ref(),
-                todos: todos.as_ref(),
+            let frame = AcpYiUpdate::Replay(Box::new(AcpReplay {
+                child_id: child.cloned(),
                 context_window,
-                child,
-                stats: stats.filter(|_| last),
-            };
-            (self.sink)(&update_notification(session_id, replay_update(&frame)));
+                entries: Cow::Borrowed(chunk),
+                from: chunk_from,
+                goal: goal.clone(),
+                leaf_id: leaf.clone().filter(|_| last),
+                name: name.clone(),
+                replayed_to: sent,
+                stats: stats.filter(|_| last).cloned(),
+                todos: todos.clone(),
+                extra: Map::new(),
+            }));
+            (self.sink)(&update_notification(session_id, yi(&frame)));
         }
         Ok(total)
     }
