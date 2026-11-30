@@ -14,22 +14,23 @@ import sys
 import urllib.request
 
 
-def send(method, url, payload):
-    data = None if payload is None else json.dumps(payload).encode()
+def send(method, url, payload, *, raw=None, token=None, timeout=30):
+    """One token-authenticated request. `raw` is a (body, content type) pair sent as it is, whose reply is not read as JSON."""
+    data, ctype = raw or (None if payload is None else json.dumps(payload).encode(), "application/json")
     req = urllib.request.Request(
         url,
         data=data,
         method=method,
         headers={
-            "Authorization": f"token {os.environ['FORGEJO_TOKEN']}",
-            "Content-Type": "application/json",
+            "Authorization": f"token {token or os.environ['FORGEJO_TOKEN']}",
+            "Content-Type": ctype,
             "Accept": "application/json",
         },
     )
-    with urllib.request.urlopen(req, timeout=30) as response:
+    with urllib.request.urlopen(req, timeout=timeout) as response:
         reply = response.read()
     # A DELETE answers 204 with no body.
-    return json.loads(reply) if reply else None
+    return json.loads(reply) if reply and raw is None else None
 
 
 def upsert(transport, api, repo, pr, body):

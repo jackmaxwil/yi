@@ -53,7 +53,7 @@ pub fn run(subcommand: &str, options: &Options) -> i32 {
         {
             Ok(()) => {
                 if options.json {
-                    crate::print_json(&json!({ "removed": id }));
+                    crate::print_json(serde_json::to_string(&json!({ "removed": id })));
                 } else {
                     println!("removed {id}");
                 }
@@ -105,7 +105,7 @@ fn fail(message: &str) -> i32 {
 
 fn print_list(listed: &[SessionMetadata], json: bool) {
     if json {
-        crate::print_json(&json!(listed));
+        crate::print_json(serde_json::to_string(&json!(listed)));
         return;
     }
     println!("{}", yi_runtime::slash::sessions_listing(listed));
@@ -113,7 +113,9 @@ fn print_list(listed: &[SessionMetadata], json: bool) {
 
 fn print_show(metadata: &SessionMetadata, entries: &[Entry], json: bool) {
     if json {
-        crate::print_json(&json!({ "session": metadata, "entries": entries }));
+        crate::print_json(serde_json::to_string(
+            &json!({ "session": metadata, "entries": entries }),
+        ));
         return;
     }
     println!("session {}", metadata.id);

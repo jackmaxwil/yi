@@ -61,6 +61,7 @@ const VERBS: &[Verb] = &[
     Verb { name: "version", route: Run(run_version), words: Only(&[]), summary: "print the version" },
     Verb { name: "update", route: Early, words: Any, summary: "replace this install from the latest release" },
     Verb { name: "plugin", route: Early, words: Any, summary: "list, add, remove or sync pinned programs" },
+    Verb { name: "local", route: Early, words: Any, summary: "install, start, stop or remove a local inference engine" },
     Verb { name: "login", route: Early, words: Any, summary: "store a provider credential" },
     Verb { name: "logout", route: Early, words: Any, summary: "remove a provider credential" },
     Verb { name: "setup", route: Early, words: Any, summary: "choose a model and a permission mode" },

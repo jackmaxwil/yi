@@ -1,9 +1,9 @@
 use serde_json::{Value, json};
 use yi_types::config::{
-    BashConfig, BrowserConfig, CatalogConfig, ClassifierConfig, CompactionConfig, ConsoleConfig,
-    EditConfig, KernelConfig, MailConfig, McpConfig, MemoryConfig, ModelRoles, NodeConfig,
-    PermissionsConfig, PlanConfig, PlansConfig, RewriteConfig, RlmConfig, SandboxConfig,
-    SkillsConfig, SpendConfig, TelemetryConfig, ThemeConfig, TuiConfig, UserConfig,
+    BashConfig, BrowserConfig, CatalogConfig, CheckConfig, ClassifierConfig, CompactionConfig,
+    ConsoleConfig, EditConfig, KernelConfig, LocalConfig, MailConfig, McpConfig, MemoryConfig,
+    ModelRoles, NodeConfig, PermissionsConfig, PlanConfig, PlansConfig, RewriteConfig, RlmConfig,
+    SandboxConfig, SkillsConfig, SpendConfig, TelemetryConfig, ThemeConfig, TuiConfig, UserConfig,
     WebSearchConfig,
 };
 use yi_types::lane::LanesConfig;
@@ -51,6 +51,7 @@ fn leaves() -> Vec<String> {
         routing,
         rlm,
         spend,
+        check,
         compaction,
         node,
         skills,
@@ -64,6 +65,7 @@ fn leaves() -> Vec<String> {
         providers,
         web_search,
         rewrite,
+        local,
     });
     let nested = [
         (
@@ -143,6 +145,13 @@ fn leaves() -> Vec<String> {
         ("telemetry", fields!(TelemetryConfig { enabled })),
         ("rlm", fields!(RlmConfig { max_depth })),
         (
+            "check",
+            fields!(CheckConfig {
+                gate,
+                gate_budget_s
+            }),
+        ),
+        (
             "spend",
             fields!(SpendConfig {
                 alert_tokens,
@@ -195,6 +204,15 @@ fn leaves() -> Vec<String> {
             }),
         ),
         ("routing", vec!["order", "only"]),
+        (
+            "local",
+            fields!(LocalConfig {
+                auto_start,
+                splash,
+                llama_cpp,
+                mlx
+            }),
+        ),
     ];
     top.into_iter()
         .flat_map(
@@ -380,4 +398,20 @@ fn web_search_role_and_engine_load_from_config() -> Result<(), Box<dyn std::erro
     let search = config.web_search.ok_or("missing web search config")?;
     assert_eq!(search.engine.as_deref(), Some("exa"));
     Ok(())
+}
+
+/// Every `local.*` engine row resolves to an engine, and each engine has its row: a rename on
+/// one side would leave a Local row that installs and starts nothing.
+#[test]
+fn every_local_engine_has_its_settings_row() {
+    let rows = yi_types::settings::rows();
+    let engines: Vec<&str> = (rows.iter())
+        .filter(|row| row.tab == "Local" && row.id != "local.autoStart")
+        .filter_map(|row| yi_types::config::local_engine_of(&row.id))
+        .collect();
+    let named: Vec<&str> = yi_types::config::LOCAL_ENGINES
+        .iter()
+        .map(|(name, _)| *name)
+        .collect();
+    assert_eq!(engines, named);
 }

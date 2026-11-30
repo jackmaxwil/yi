@@ -1,5 +1,6 @@
 #! console --size 120x34
-# The gear opens Settings beside the chat: the session's live options, then a defaults tab.
+# The gear opens Settings beside the chat: the session's live options, then a defaults tab, then
+# the Local tab, one row per inference engine with its state and its install/start/remove keys.
 wait-frame 15000 command palette
 key alt-n
 wait-frame 10000 untitled
@@ -9,6 +10,12 @@ snap session
 key right
 wait-frame 5000 Thinking
 snap models
+key right
+wait-frame 5000 Splash engine
+wait-frame 15000 not installed
+key down
+wait-frame 5000 i install
+snap local
 key right
 key right
 key right

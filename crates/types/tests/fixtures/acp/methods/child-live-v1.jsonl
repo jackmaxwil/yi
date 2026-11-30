@@ -1,0 +1,4 @@
+{"jsonrpc":"2.0","id":"r4","method":"_yi/child_replay","params":{"sessionId":"01a22c15-bbb1-7c4f-95c1-3a98dc2563f3","childId":"sub-b50e10a8"}}
+{"jsonrpc":"2.0","id":"r4","result":{}}
+{"jsonrpc":"2.0","id":"r5","method":"_yi/child_abort","params":{"sessionId":"01a22c15-bbb1-7c4f-95c1-3a98dc2563f3","childId":"sub-b50e10a8"}}
+{"jsonrpc":"2.0","id":"r5","result":{}}

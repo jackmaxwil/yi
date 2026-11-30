@@ -11,6 +11,7 @@ mod debug;
 mod doctor;
 mod fetch;
 mod lanes;
+mod local;
 mod memory;
 mod models;
 mod plan;
@@ -353,6 +354,11 @@ fn build_session(
         },
     );
     drop(wiring);
+    if let Some(check) = &config().check
+        && let Some(gate) = check.gate.clone().filter(|gate| !gate.trim().is_empty())
+    {
+        host.gate_with(gate, check.gate_budget_s);
+    }
     let at = config().compaction.as_ref().and_then(|at| at.at);
     if let Some(why) = session.compactor().and_then(|c| c.set_ceiling(at)) {
         eprintln!("warning: {why}");
@@ -546,7 +552,7 @@ fn run_gate(args: &Args) -> i32 {
     }
     let report = yi_runtime::gate::explain(command, args.mode, &effective_cwd(args));
     if args.json {
-        print_json(&report.to_json());
+        print_json(serde_json::to_string(&report.to_json()));
     } else {
         print!("{}", yi_runtime::gate::render(&report));
     }
@@ -584,9 +590,14 @@ fn schema(args: &Args) -> Option<Result<yi_runtime::schema::Schema, String>> {
     args.schema.as_deref().map(yi_runtime::schema::Schema::load)
 }
 
-fn print_json(value: &serde_json::Value) {
-    if let Ok(line) = serde_json::to_string(value) {
-        println!("{line}");
+fn print_line(encoded: serde_json::Result<String>) -> serde_json::Result<()> {
+    println!("{}", encoded?);
+    Ok(())
+}
+
+fn print_json(encoded: serde_json::Result<String>) {
+    if let Err(error) = print_line(encoded) {
+        eprintln!("error: a --json line did not encode: {error}");
     }
 }
 
@@ -714,7 +725,9 @@ fn list_checkpoints(store: &yi_runtime::session_store::SharedSession, json: bool
                 })
             })
             .collect();
-        print_json(&serde_json::json!({ "checkpoints": rows }));
+        print_json(serde_json::to_string(
+            &serde_json::json!({ "checkpoints": rows }),
+        ));
         return 0;
     }
     if recorded.is_empty() {
@@ -751,7 +764,9 @@ fn report_undo(changes: &[yi_runtime::Change], scoped: bool, json: bool) {
         })
         .collect();
     if json {
-        print_json(&serde_json::json!({ "reverted": described, "scoped": scoped }));
+        print_json(serde_json::to_string(
+            &serde_json::json!({ "reverted": described, "scoped": scoped }),
+        ));
         return;
     }
     let notes = yi_runtime::undo_notes(changes, scoped);
@@ -816,6 +831,7 @@ fn main() {
     doctor::early();
     update::early();
     plugin::early();
+    local::early();
     if let Err(error) = load_config() {
         eprintln!("error: {error}");
         std::process::exit(2);

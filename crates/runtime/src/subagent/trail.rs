@@ -17,15 +17,19 @@ impl super::SubagentHost {
     }
 
     pub(super) fn children_dir(&self) -> PathBuf {
+        self.own_dir().map_or_else(
+            || self.options.parent_session_dir.clone(),
+            |dir| dir.join("children"),
+        )
+    }
+
+    /// This session's own directory; `None` for a session kept in no file.
+    pub(super) fn own_dir(&self) -> Option<PathBuf> {
         if self.options.depth > 0 {
-            return self.options.parent_session_dir.join("children");
+            return Some(self.options.parent_session_dir.clone());
         }
-        match self.parent_file() {
-            Some(file) if file.extension().is_some_and(|ext| ext == "jsonl") => {
-                file.with_extension("").join("children")
-            }
-            _ => self.options.parent_session_dir.clone(),
-        }
+        let file = self.parent_file()?;
+        (file.extension().is_some_and(|ext| ext == "jsonl")).then(|| file.with_extension(""))
     }
 
     fn parent_file(&self) -> Option<PathBuf> {

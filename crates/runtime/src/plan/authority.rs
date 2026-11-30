@@ -18,7 +18,7 @@ use super::ops::{Actor, Delegate, Op, OpRequest, Outcome, PlanEngine, PlanOpErro
 use super::render::render_outcome;
 use super::table::{check_actor, op_name};
 use super::tool::{ArgError, request};
-use crate::permission::{AskOutcome, PermissionAsk, PermissionBroker};
+use crate::permission::{PermissionAsk, PermissionBroker};
 
 /// The process that owns the human's prompt: its broker asks, its transcript keeps the answer.
 pub struct Confirmer {
@@ -197,7 +197,7 @@ fn confirmed(
         },
         call.as_ref(),
     );
-    if !matches!(answer, AskOutcome::AllowOnce | AskOutcome::AllowAlways(_)) {
+    if !answer.allows() {
         return Err(SubmitError::Declined {
             op,
             plan: current.id,

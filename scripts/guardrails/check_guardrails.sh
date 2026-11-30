@@ -127,6 +127,10 @@ else
 fi
 run "$PY" scripts/guardrails/check_prompt_examples.py
 run env PYTHONPATH=python/yi_runtime/src "$PY" -m unittest discover -q -s python/yi_runtime/tests
+# The SDK's event classes are generated from schemas.lock; a lock change that skips the
+# generator would ship classes for a wire that no longer exists.
+run "$PY" python/yi_sdk/gen_wire.py --check
+run env PYTHONPATH=python/yi_sdk/src "$PY" -m unittest discover -q -s python/yi_sdk/tests
 run "$PY" -m unittest discover -q -s adapters
 run "$PY" evals/selftest.py
 # A prompt's rules are text, so a rewording that drops one passes every other gate; the
@@ -139,6 +143,7 @@ run "$PY" skills/yi/session-mining/extract.py --selfcheck
 # The PR narrative's net-src number is what the growth budget is argued against, and
 # a path in the wrong bucket misprices it silently; only this flag exercises the split.
 run "$PY" scripts/pr_body.py --selfcheck
+run "$PY" scripts/sdk_release.py --selfcheck
 run "$PY" scripts/test_sign.py
 run "$PY" scripts/test_fgj_step.py
 # A checked-in filter over test names rots silently, so only this flag proves a stale row is
@@ -177,6 +182,9 @@ run "$PY" scripts/catalog_drift.py --selfcheck
 # divides wrong writes a plausible date nobody can catch by eye; only this flag
 # exercises the window, the weighting and the PATCH routing.
 run "$PY" scripts/forge_tracking.py --selfcheck
+# Every bot reaches the forge through scripts/forge.py; only this flag reruns their selfchecks with each call's
+# timeout recorded, so a call with none, or a stand-in a selfcheck no longer intercepts, fails here.
+run "$PY" scripts/forge.py --selfcheck
 # The PR metadata gate only ever runs in CI (040), so the tree's own check of it
 # is this flag: a fake transport walks every branch — each issue defect, each fgj
 # fix line, and the exempt path that must ask the forge nothing at all.

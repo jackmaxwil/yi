@@ -582,7 +582,7 @@ DOCTRINE_SUBJECTS = {
     "Subtract first": "writes", "No comments": "writes", "Evidence": "gate_runs",
     "Testing": "gate_runs", "Debugging": "exec_failures", "Planning": "plan_calls",
     "Never simplify away": "writes", "Tools and output": "always",
-    "Git, lanes, and the tree": "git_commands", "Bash or the kernel": "shell_calls",
+    "Git, lanes, and the tree": "git_commands", "One program, not many calls": "shell_calls",
     "Done is a measurement": "writes", "Context": "compactions", "External text": "web_searches",
 }
 GIT_RE = re.compile(r"(^|&&|;|\|)\s*git\s")

@@ -46,11 +46,26 @@ pub fn select_model(provider: &str, id: &str) -> Result<Model, String> {
     if !dynamic_provider(provider) {
         return Err(format!("unknown model {provider}/{id} (use provider/id)"));
     }
-    discover_models(provider)?
-        .iter()
-        .find(|model| model.id == id)
-        .cloned()
-        .ok_or_else(|| format!("unknown model {provider}/{id} (use provider/id)"))
+    let unknown = || format!("unknown model {provider}/{id} (use provider/id)");
+    let listed =
+        discover_models(provider).map(|models| models.iter().find(|m| m.id == id).cloned());
+    if let Ok(Some(model)) = listed {
+        return Ok(model);
+    }
+    match crate::local::on_demand(provider, id) {
+        None => listed.and_then(|found| found.ok_or_else(unknown)),
+        Some(Err(error)) => Err(error),
+        Some(Ok(())) => {
+            DISCOVERED_MODELS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(provider);
+            (discover_models(provider)?.iter())
+                .find(|model| model.id == id)
+                .cloned()
+                .ok_or_else(unknown)
+        }
+    }
 }
 
 fn dynamic_provider(id: &str) -> bool {
@@ -202,7 +217,11 @@ fn fetch_models(
         .iter()
         .map(|value| ("Authorization", value.clone()))
         .collect();
-    let url = format!("{}/models", provider.base_url.trim_end_matches('/'));
+    let base = provider.base_url.trim_end_matches('/');
+    let url = match provider.api {
+        Some(yi_types::config::CustomApi::AnthropicMessages) => format!("{base}/v1/models"),
+        _ => format!("{base}/models"),
+    };
     let response = yi_ai::request::get_json(&url, &headers, proxy.as_ref(), 8 * 1024 * 1024)?;
     let Some(data) = response.get("data").and_then(serde_json::Value::as_array) else {
         return Err(format!("{url}: model list has no data array"));
