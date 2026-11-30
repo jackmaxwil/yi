@@ -8,6 +8,7 @@ cut: crates/tools/src/ripwire.rs | pub(crate) struct CheckLayer { | post-edit ri
 cut: none crates/tools/src/orient.rs
 cut: none crates/tools/tests/hashline_patcher.rs
 cut: none crates/tools/tests/tools.rs
+cut: none crates/tools/tests/orient.rs
 cut: none skills/yi/get-context/SKILL.md
 shares: #2377 disjoint edit adding get_context to supervisor tools and opening orientation line
 raise: crate runtime +2, crate tools +617, crate types +16
