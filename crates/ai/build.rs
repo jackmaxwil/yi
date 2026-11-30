@@ -16,6 +16,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "cursor",
         "kimi",
         "antigravity",
+        "lyber",
     ] {
         let source = format!("data/{name}.json");
         println!("cargo::rerun-if-changed={source}");

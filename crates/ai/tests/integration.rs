@@ -23,6 +23,7 @@ mod leak;
 mod loopback;
 #[path = "../../types/tests/support/loopback_server.rs"]
 mod loopback_server;
+mod lyber_request;
 mod model_headers;
 mod oauth;
 mod openai_mapper;

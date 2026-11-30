@@ -14,8 +14,9 @@ const GOOGLE_DATA: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/google.zz")
 const CURSOR_DATA: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/cursor.zz"));
 const KIMI_DATA: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/kimi.zz"));
 const ANTIGRAVITY_DATA: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/antigravity.zz"));
+const LYBER_DATA: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/lyber.zz"));
 
-pub const PROVIDERS: [&str; 8] = yi_types::CATALOG_PROVIDERS;
+pub const PROVIDERS: [&str; 9] = yi_types::CATALOG_PROVIDERS;
 
 /// A fetched file's top-level `"schema"`. One under another is stale and rewritten by the next
 /// session; its entries still load, so a model only the fetch knows keeps resolving.
@@ -83,6 +84,7 @@ impl Catalog {
             CURSOR_DATA,
             KIMI_DATA,
             ANTIGRAVITY_DATA,
+            LYBER_DATA,
         ]) {
             let source = format!("bundled {provider}.json");
             match miniz_oxide::inflate::decompress_to_vec_zlib(packed) {
