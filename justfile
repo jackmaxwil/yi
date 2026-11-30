@@ -178,12 +178,13 @@ lane name:
     fi
 
 # The desktop app's gate, a workspace of its own under desktop/ with its own toolchain and lock.
-# Skipped, saying so, when the branch changed nothing the app builds from.
-desktop:
+# Skipped, saying so, when the branch changed nothing the app builds from; `just desktop always` runs it regardless,
+# which is how the box job proves the fixer's worker can run it (pr_autofix.boxed).
+desktop always="":
     #!/usr/bin/env bash
     set -euo pipefail
     base=$(git merge-base HEAD origin/main)
-    if git diff --quiet "$base" -- desktop crates/types crates/browser justfile scripts/lane_needs.sh .forgejo/workflows/pr.yml; then
+    if [ -z "{{always}}" ] && git diff --quiet "$base" -- desktop crates/types crates/browser justfile scripts/lane_needs.sh .forgejo/workflows/pr.yml; then
       echo "desktop: nothing the app builds from changed since ${base:0:10}"
       exit 0
     fi

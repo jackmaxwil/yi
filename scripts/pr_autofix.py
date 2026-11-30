@@ -789,6 +789,48 @@ def hopeless(refused):
     return "commit_style" in re.findall(r"^FAIL (\w+)", refused, re.M)
 
 
+ALIKE = "{} test(s) fail in the fixer's worker at origin/main too, so the worker and not this change fails them: {}"
+
+
+def boxed(work, lanes):
+    """What the worker cannot do with `lanes` over its clone, as a gate fix would meet it: what it lacks, else what the
+    lanes refuse and the tests that fail at the base here too; "" when it runs them all. The desktop lane never skips."""
+    clone = work / "clone"
+    lacking = unready(clone, lanes)
+    if lacking:
+        return WORKER.format(", ".join(lanes)) + lacking
+    refused, shared, _ = lane_failures(clone, ["desktop always" if lane == "desktop" else lane for lane in lanes])
+    return "\n\n".join(filter(None, (refused, shared and ALIKE.format(len(shared), ", ".join(sorted(test for _, test in shared))))))
+
+
+def box(root, lanes):
+    """`boxed` through the real worker once the side that may install has readied the runner: a gate fix's path, no model."""
+    ready(lanes)
+    with workspace(root, sh(root, "git", "rev-parse", "HEAD").stdout.strip()) as work:
+        return in_worker(work, "box", {"lanes": list(lanes)})
+
+
+BOX_YML = ROOT / ".forgejo/workflows/box.yml"
+
+
+def box_globs(paths):
+    """`paths` as the workflow's filter spells them: a directory is everything under it."""
+    return sorted(path + "**" if path.endswith("/") else path for path in paths)
+
+
+def cmd_box(args):
+    """Every gate lane over this checkout in the fixer's worker. Incident: #2344's desktop lane first met that worker
+    after it merged, and 42 paid fixes followed; this is that first run, before the merge."""
+    lock_job()
+    try:
+        refused = box(ROOT, LANES)
+    except (RuntimeError, subprocess.TimeoutExpired) as err:
+        refused = str(err)
+    print(f"box: the fixer's worker cannot run every gate lane over this tree:\n{refused}" if refused
+          else f"box: the fixer's worker ran the {', '.join(LANES)} lanes over this tree")
+    return 1 if refused else 0
+
+
 def push_url_env(repo=ROOT):
     """The trusted checkout pushes with yi-bot's token through git's environment config, never on
     an argv or a file; the first entry clears any header the checkout action left."""
@@ -1560,7 +1602,8 @@ def fixed(work, pr, ask, meter, kind, rnd, tried, stopped, lanes, split=False, r
 
 
 OPS = {"fix": lambda work, pr, **job: attempt_fix(pathlib.Path(work), pr, pr_review.ask, bot_meter.Meter(), **job),
-       "filter": lambda work, expr: run_filtered(pathlib.Path(work) / "clone", expr).returncode}
+       "filter": lambda work, expr: run_filtered(pathlib.Path(work) / "clone", expr).returncode,
+       "box": lambda work, lanes: boxed(pathlib.Path(work), lanes)}
 
 
 WORD = re.compile(r"[\w.,:#/+@-]+")
@@ -2360,6 +2403,11 @@ def gate_selfcheck():
             errs.append(f"a fix that left the lane red read {stuck!r} after {len(asked)} turn(s)")
         elif "the runner" in asked[0] or "left out: they fail at origin/main here too: t::env" not in asked[0]:
             errs.append(f"a test that fails at the base too reached the model: {asked[0][:400]}")
+        # The box job says what a fix leaves out: a test that fails in the worker at the base too is the worker's fault.
+        with workspace(tmp, sh(tmp, "git", "rev-parse", "origin/main").stdout.strip()) as work:
+            alike = boxed(work, ["test"])
+        if "t::env" not in alike or "at origin/main too" not in alike:
+            errs.append(f"a test the worker fails at the base too passed the box job unsaid: {alike[:200]!r}")
         good = run("topic", "ok\n")
         sh(tmp, "git", "fetch", "-q", "origin")
         body = sh(tmp, "git", "log", "-1", "--format=%B", "origin/topic").stdout
@@ -2501,12 +2549,12 @@ def gate_selfcheck():
         git("checkout", "-q", "-f", "-b", "pinned", "origin/topic"); (tmp / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.0.0"\n')
         git("add", "-A"); git("commit", "-qm", "pinned"); git("push", "-q", "origin", "pinned"); git("fetch", "-q", "origin")
         asked.clear()
-        boxed = run("pinned", "ok\n")
+        pinned = run("pinned", "ok\n")
         git("checkout", "-q", "-f", "main")
         if unready(tmp, ["test"]):
             errs.append(f"a tree whose toolchain is installed read as lacking it: {unready(tmp, ['test'])[:200]}")
-        if asked or not (isinstance(boxed, Handoff) and "cannot run the test lane(s) over this head" in str(boxed) and "1.0.0" in str(boxed)):
-            errs.append(f"a head whose toolchain the worker lacks asked {len(asked)} model turn(s) and read {boxed!r}")
+        if asked or not (isinstance(pinned, Handoff) and "cannot run the test lane(s) over this head" in str(pinned) and "1.0.0" in str(pinned)):
+            errs.append(f"a head whose toolchain the worker lacks asked {len(asked)} model turn(s) and read {pinned!r}")
         if "no lane named 'bench'" not in unready(tmp, ["test", "bench"]):
             errs.append(f"a lane nobody said the needs of read as runnable: {unready(tmp, ['bench'])!r}")
         # The trusted side readies the box before the worker, which may install nothing.
@@ -3210,7 +3258,7 @@ sys.exit(7)
                 errs.append(f"a worker's {type(err).__name__} came back as {back!r}")
         if type(rebuilt("os.system", ["x"])) is not RuntimeError:
             errs.append("a kind the table does not name came back as anything but a RuntimeError")
-        errs += worker_fix_selfcheck(tmp)
+        errs += worker_fix_selfcheck(tmp) + box_selfcheck(tmp)
         (tmp / "checkout/.git").mkdir(parents=True)
         (tmp / "checkout/.git/config").write_text("[http]\n")
         (tmp / "act/workflow").mkdir(parents=True)
@@ -3344,6 +3392,74 @@ print(json.dumps(dict(summary="resolved a.txt")))
         errs.append("what the worker committed is not what reached the branch")
     if meter.calls != 1 or meter.cost != 0.5:
         errs.append(f"the worker's spend reached the caps as {meter.calls} call(s), ${meter.cost}, not 1 and $0.5")
+    return errs
+
+
+def box_selfcheck(tmp):
+    """The box job's run through the real worker, over a scratch tree whose `just` and `rustc` are stand-ins."""
+    global NEEDS
+    errs, repo, bins, path, needs = [], tmp / "boxed", tmp / "boxbin", os.environ["PATH"], NEEDS
+    git = lambda *a: sh(repo, "git", "-c", "user.name=t", "-c", "user.email=t@t", *a).stdout.strip()
+    bins.mkdir(mode=0o755)
+    (repo / "desktop").mkdir(parents=True)
+    (bins / "just").write_text('#!/bin/sh\nsh lane.sh "$@"\n')
+    (bins / "rustc").write_text("#!/bin/sh\nif grep -qs 9.9.9 rust-toolchain.toml; then echo \"error: toolchain '9.9.9' is not installed\" >&2; exit 1; fi\n"
+                                "echo 'rustc stand-in'\n")
+    (repo / "lane.sh").write_text('case "$2" in lint) echo "FAIL comments (1)"; echo "  a.rs:1: narrates"; exit 1;;\n'
+                                  '"desktop always") echo "FAIL forced (1)"; echo "  the app gate ran"; exit 1;; esac\n')
+    (repo / "desktop/needs.sh").write_text('[ "$1" = desktop ] && cd desktop\nrustc --version\n')
+    for stand_in in (bins / "just", bins / "rustc"):
+        stand_in.chmod(0o755)
+    git("init", "-q", "-b", "main"); git("add", "-A"); git("commit", "-qm", "seed")
+    os.environ["PATH"] = f"{bins}{os.pathsep}{path}"
+    LACKS.clear()
+    try:
+        green = box(repo, ["guardrails"])
+        if green:
+            errs.append(f"a tree whose lane the worker runs read as one it cannot: {green[:200]!r}")
+        red = box(repo, ["guardrails", "lint"])
+        if "`just lane lint` failed" not in red or "a.rs:1: narrates" not in red:
+            errs.append(f"a lane the worker fails did not reach the box job with its refusal: {red[:200]!r}")
+        (repo / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "9.9.9"\n')
+        git("add", "-A"); git("commit", "-qm", "pinned")
+        lacking = box(repo, ["guardrails"])
+        if "9.9.9" not in lacking or "cannot run the guardrails lane(s)" not in lacking:
+            errs.append(f"a tree pinning a toolchain the worker lacks read {lacking[:200]!r} in the box job")
+        git("rm", "-q", "rust-toolchain.toml"); git("commit", "-qm", "unpinned")
+        NEEDS = repo / "desktop/needs.sh"
+        with workspace(repo, git("rev-parse", "HEAD")) as work:
+            forced = boxed(work, ["desktop"])
+        if "the app gate ran" not in forced:
+            errs.append(f"the box job let the desktop lane skip itself: {forced[:200]!r}")
+        # The side that may install readies the runner first, and the command is red for whatever stops the run.
+        (repo / "broken.sh").write_text("echo 'E: Unable to locate package libxkbcommon-dev'; exit 100\n")
+        NEEDS, reached, real_worker = repo / "broken.sh", [], in_worker
+        LACKS.clear()
+        globals()["in_worker"] = lambda *a: reached.append(a) or ""
+        try:
+            box(repo, ["guardrails"])
+            errs.append("the box job ran its lanes on a runner that could not be readied")
+        except Unready as err:
+            if reached or "Unable to locate package" not in str(err):
+                errs.append(f"an unready runner reached the worker {len(reached)} time(s) and read {err}")
+        finally:
+            globals()["in_worker"] = real_worker
+        module = sys.modules[__name__]
+        for said, code in (("", 0), ("`just lane lint` failed:\nFAIL comments (1)", 1), (Unready("no mirror"), 1), (subprocess.TimeoutExpired("just", 900), 1)):
+            with mock.patch.object(module, "box", mock.Mock(side_effect=[said])), mock.patch.object(module, "lock_job", lambda: None), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                got = cmd_box(None)
+            if got != code or (code and str(said)[:9] not in out.getvalue()):
+                errs.append(f"the box command answered {got} and said {out.getvalue()[:120]!r} for {said!r}")
+    except (RuntimeError, subprocess.TimeoutExpired) as err:
+        errs.append(f"the box job's run through the real worker failed: {err}")
+    finally:
+        NEEDS = needs
+        os.environ["PATH"] = path
+        LACKS.clear()
+    listed = re.search(r"^    paths: (\[.*\])$", BOX_YML.read_text(), re.M)
+    if not listed or sorted(json.loads(listed.group(1))) != box_globs(pr_queue.BOX_PATHS):
+        errs.append(f"box.yml starts on {listed and listed.group(1)}, not on pr_queue.BOX_PATHS: {box_globs(pr_queue.BOX_PATHS)}")
     return errs
 
 
