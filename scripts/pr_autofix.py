@@ -801,26 +801,33 @@ def hopeless(refused):
 
 
 SLOW = "`just lane {}` did not finish in the {} seconds a fix gives it, so no fix of that lane can be judged"
+FLAKED = "{} test(s) failed once in the fixer's worker and passed when run again there, so they are not counted: {}"
 ALIKE = "{} test(s) fail in the fixer's worker at origin/main too, so the worker and not this change fails them: {}"
 
 
 def boxed(work, lanes):
-    """What the worker cannot do with `lanes` over its clone, as a gate fix would meet it: what it lacks, else what the
-    lanes refuse and the tests that fail at the base here too; "" when it runs them all. The desktop lane never skips."""
+    """What the worker cannot do with `lanes` over its clone, as a gate fix would meet it. `red`: what it lacks, else what
+    the lanes refuse and the tests that fail at the base here too. `said`: tests that failed once and passed when run
+    again, which a fix calls a flake too. The desktop lane never skips."""
     clone = work / "clone"
     lacking = unready(clone, lanes)
     if lacking:
-        return WORKER.format(", ".join(lanes)) + lacking
-    found, shared = [], set()
+        return {"red": WORKER.format(", ".join(lanes)) + lacking, "said": ""}
+    found, shared, flaked = [], set(), set()
+    names = lambda tests: ", ".join(sorted(test for _, test in tests))
     # One lane at a time, so a lane that outlasts its limit is said and the lanes after it still run.
     for lane in ("desktop always" if lane == "desktop" else lane for lane in lanes):
         try:
-            refused, theirs, _ = lane_failures(clone, [lane])
+            refused, theirs, own = lane_failures(clone, [lane])
+            # Incident: two timing tests failed once in the worker on #2448's fourth run and had passed there the run before.
+            if own and not (again := run_filtered(clone, filter_of(own))).returncode and not failed_tests(again.stdout + again.stderr):
+                refused, flaked = "", flaked | own
         except subprocess.TimeoutExpired:
             refused, theirs = SLOW.format(lane, lane_secs(lane)), set()
         found.append(refused)
         shared |= theirs
-    return "\n\n".join(filter(None, (*found, shared and ALIKE.format(len(shared), ", ".join(sorted(test for _, test in shared))))))
+    return {"red": "\n\n".join(filter(None, (*found, shared and ALIKE.format(len(shared), names(shared))))),
+            "said": FLAKED.format(len(flaked), names(flaked)) if flaked else ""}
 
 
 def box(root, lanes):
@@ -843,12 +850,14 @@ def cmd_box(args):
     after it merged, and 42 paid fixes followed; this is that first run, before the merge."""
     lock_job()
     try:
-        refused = box(ROOT, LANES)
+        got = box(ROOT, LANES)
     except (RuntimeError, subprocess.TimeoutExpired) as err:
-        refused = str(err)
-    print(f"box: the fixer's worker cannot run every gate lane over this tree:\n{refused}" if refused
+        got = {"red": str(err), "said": ""}
+    if got["said"]:
+        print(f"box: {got['said']}")
+    print(f"box: the fixer's worker cannot run every gate lane over this tree:\n{got['red']}" if got["red"]
           else f"box: the fixer's worker ran the {', '.join(LANES)} lanes over this tree")
-    return 1 if refused else 0
+    return 1 if got["red"] else 0
 
 
 def push_url_env(repo=ROOT):
@@ -2428,9 +2437,20 @@ def gate_selfcheck():
             errs.append(f"a test that fails at the base too reached the model: {asked[0][:400]}")
         # The box job says what a fix leaves out: a test that fails in the worker at the base too is the worker's fault.
         with workspace(tmp, sh(tmp, "git", "rev-parse", "origin/main").stdout.strip()) as work:
-            alike = boxed(work, ["test"])
+            alike = boxed(work, ["test"])["red"]
         if "t::env" not in alike or "at origin/main too" not in alike:
             errs.append(f"a test the worker fails at the base too passed the box job unsaid: {alike[:200]!r}")
+        # A test that fails once and passes when run again is said and not counted; one that fails again is red.
+        git("checkout", "-q", "-f", "-b", "once", "origin/main")
+        (tmp / "lane.sh").write_text("if [ ! -f seen ]; then : > seen; echo '        FAIL [   0.1s] (1/1) yi t::once'; "
+                                     "echo \"    thread 't::once' panicked at o.rs:1:1:\"; echo '    a slow start'; exit 1; fi\n")
+        git("add", "-A"); git("commit", "-qm", "once")
+        for ref, red, said in (("once", "", "t::once"), ("origin/topic", "t::bug", "")):
+            with workspace(tmp, sh(tmp, "git", "rev-parse", ref).stdout.strip()) as work:
+                got = boxed(work, ["test"])
+            if bool(got["red"]) != bool(red) or red not in got["red"] or bool(got["said"]) != bool(said) or said not in got["said"]:
+                errs.append(f"the box job over {ref}, whose test fails {'once' if said else 'every time'}, read {got}")
+        git("checkout", "-q", "-f", "main")
         good = run("topic", "ok\n")
         sh(tmp, "git", "fetch", "-q", "origin")
         body = sh(tmp, "git", "log", "-1", "--format=%B", "origin/topic").stdout
@@ -3485,21 +3505,21 @@ def box_selfcheck(tmp):
     os.environ["PATH"] = f"{bins}{os.pathsep}{path}"
     LACKS.clear()
     try:
-        green = box(repo, ["guardrails"])
+        green = box(repo, ["guardrails"])["red"]
         if green:
             errs.append(f"a tree whose lane the worker runs read as one it cannot: {green[:200]!r}")
-        red = box(repo, ["guardrails", "lint"])
+        red = box(repo, ["guardrails", "lint"])["red"]
         if "`just lane lint` failed" not in red or "a.rs:1: narrates" not in red:
             errs.append(f"a lane the worker fails did not reach the box job with its refusal: {red[:200]!r}")
         (repo / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "9.9.9"\n')
         git("add", "-A"); git("commit", "-qm", "pinned")
-        lacking = box(repo, ["guardrails"])
+        lacking = box(repo, ["guardrails"])["red"]
         if "9.9.9" not in lacking or "cannot run the guardrails lane(s)" not in lacking:
             errs.append(f"a tree pinning a toolchain the worker lacks read {lacking[:200]!r} in the box job")
         git("rm", "-q", "rust-toolchain.toml"); git("commit", "-qm", "unpinned")
         NEEDS = repo / "desktop/needs.sh"
         with workspace(repo, git("rev-parse", "HEAD")) as work:
-            forced = boxed(work, ["desktop"])
+            forced = boxed(work, ["desktop"])["red"]
         if "the app gate ran" not in forced:
             errs.append(f"the box job let the desktop lane skip itself: {forced[:200]!r}")
         # A lane that outlasts its limit is said, and the lanes after it still run; the desktop lane's limit is its own.
@@ -3512,7 +3532,7 @@ def box_selfcheck(tmp):
         globals()["lane_failures"] = slow
         try:
             with workspace(repo, git("rev-parse", "HEAD")) as work:
-                both = boxed(work, ["lint", "desktop"])
+                both = boxed(work, ["lint", "desktop"])["red"]
         finally:
             globals()["lane_failures"] = real_lanes
         if "`just lane lint` did not finish in the 900 seconds" not in both or "the app gate ran" not in both:
@@ -3539,12 +3559,14 @@ def box_selfcheck(tmp):
         finally:
             globals()["in_worker"] = real_worker
         module = sys.modules[__name__]
-        for said, code in (("", 0), ("`just lane lint` failed:\nFAIL comments (1)", 1), (Unready("no mirror"), 1), (subprocess.TimeoutExpired("just", 900), 1)):
+        for said, code in (({"red": "", "said": ""}, 0), ({"red": "`just lane lint` failed:\nFAIL comments (1)", "said": ""}, 1),
+                           ({"red": "", "said": "1 test(s) failed once"}, 0), (Unready("no mirror"), 1), (subprocess.TimeoutExpired("just", 900), 1)):
             with mock.patch.object(module, "box", mock.Mock(side_effect=[said])), mock.patch.object(module, "lock_job", lambda: None), \
                     contextlib.redirect_stdout(io.StringIO()) as out:
                 got = cmd_box(None)
-            if got != code or (code and str(said)[:9] not in out.getvalue()):
-                errs.append(f"the box command answered {got} and said {out.getvalue()[:120]!r} for {said!r}")
+            want = [said["red"], said["said"]] if isinstance(said, dict) else [str(said)]
+            if got != code or any(part[:20] not in out.getvalue() for part in want):
+                errs.append(f"the box command answered {got} and said {out.getvalue()[:160]!r} for {said!r}")
     except (RuntimeError, subprocess.TimeoutExpired) as err:
         errs.append(f"the box job's run through the real worker failed: {err}")
     finally:
