@@ -818,6 +818,11 @@ fn keep_osc(dir: Option<&std::path::Path>, osc: &mut Vec<String>) -> Result<(), 
 mod tests {
     use super::*;
 
+    fn screen(terminal: &Terminal<ratatui::backend::TestBackend>) -> String {
+        let cells = terminal.backend().buffer().content();
+        cells.iter().map(ratatui::buffer::Cell::symbol).collect()
+    }
+
     fn notebook_app(
         image: &str,
     ) -> Result<(App, Theme, Terminal<ratatui::backend::TestBackend>), Box<dyn std::error::Error>>
@@ -967,10 +972,6 @@ mod tests {
             }],
         );
         let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(100, 40))?;
-        let screen = |terminal: &Terminal<ratatui::backend::TestBackend>| -> String {
-            let cells = terminal.backend().buffer().content();
-            cells.iter().map(ratatui::buffer::Cell::symbol).collect()
-        };
         draw(&mut app, &mut terminal, &theme)?;
         let before = screen(&terminal);
         assert!(before.contains("[…] code first 24 of 30 lines"), "{before}");
@@ -1003,8 +1004,7 @@ mod tests {
         ));
         let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(120, 30))?;
         draw(&mut app, &mut terminal, &theme)?;
-        let cells = terminal.backend().buffer().content();
-        let screen: String = cells.iter().map(ratatui::buffer::Cell::symbol).collect();
+        let screen = screen(&terminal);
         assert!(screen.contains("dropped:1"), "{screen}");
         assert!(
             screen.contains("the agent added Cargo.toml as a tab"),

@@ -771,7 +771,7 @@ fn render_banner(app: &mut App, frame: &mut Frame<'_>, area: Rect, theme: &Theme
                 Paragraph::new(Line::from(flash)).alignment(ratatui::layout::Alignment::Right);
             return frame.render_widget(right, area);
         }
-        spans.push(flash);
+        spans.insert(0, flash);
     }
     if spans.is_empty() && !matches!(app.state.mode, Mode::Prefix) {
         return crate::chrome::render_hint_buttons(app, frame, area, theme);
