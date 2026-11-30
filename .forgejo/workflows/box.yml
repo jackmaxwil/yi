@@ -21,11 +21,12 @@ permissions:
 
 jobs:
   box:
-    # The label hold of the gate: an external pull request's code runs only after the owner's `run-ci`.
+    # Like the gate, this job runs the head's own scripts as root and holds no token: the fixer trusts only main's copy
+    # of the needs script because it holds one. The gate's label hold applies: an external head waits for `run-ci`.
     if: ${{ !contains(github.event.pull_request.labels.*.name, 'external') || contains(github.event.pull_request.labels.*.name, 'run-ci') }}
     runs-on: ${{ contains(github.event.pull_request.labels.*.name, 'external') && 'external' || 'ubuntu-latest' }}
-    # Four lanes one after another, each inside the fixer's own fifteen-minute limit (pr_autofix.LANE_SECS).
-    timeout-minutes: 80
+    # Four lanes one after another, each inside the limit a fix gives it (pr_autofix.lane_secs): 30 + 15 + 15 + 15 minutes.
+    timeout-minutes: 95
     steps:
       - uses: https://git.example.invalid/the image registry/actions-checkout@v4 # zizmor: ignore[unpinned-uses] Forgejo mirror SHA is unverified offline.
         with:

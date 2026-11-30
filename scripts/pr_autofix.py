@@ -96,6 +96,14 @@ SIGNED = "The fixer's answer to review round"
 GATE_SIGNED = "The fixer's answer to the gate on"
 # A lane run in the clone: the test lane builds every test binary, and a hung test must not eat the pass.
 LANE_SECS = 900
+# Incident: the desktop lane's own gate job took 1,060 s cold, so in the fixer's worker it never finished inside
+# 900: the box job's first run (#2448) timed out there, and every desktop gate fix before it could only fail.
+LANE_LIMITS = {"desktop": 1800}
+
+
+def lane_secs(lane):
+    """The seconds a fix gives one run of `lane`, whatever words follow the lane's name."""
+    return LANE_LIMITS.get(lane.split()[0], LANE_SECS)
 # Incident: #1025's retry died on an upstream 429 and was labelled failed and counted as a miss,
 # though a busy provider says nothing about the PR; such an attempt waits for the next pass.
 # Incident: #1111's pass met a full /tmp, and #1779's was labelled for a git `index.lock` a dead
@@ -790,6 +798,7 @@ def hopeless(refused):
     return "commit_style" in re.findall(r"^FAIL (\w+)", refused, re.M)
 
 
+SLOW = "`just lane {}` did not finish in the {} seconds a fix gives it, so no fix of that lane can be judged"
 ALIKE = "{} test(s) fail in the fixer's worker at origin/main too, so the worker and not this change fails them: {}"
 
 
@@ -800,8 +809,16 @@ def boxed(work, lanes):
     lacking = unready(clone, lanes)
     if lacking:
         return WORKER.format(", ".join(lanes)) + lacking
-    refused, shared, _ = lane_failures(clone, ["desktop always" if lane == "desktop" else lane for lane in lanes])
-    return "\n\n".join(filter(None, (refused, shared and ALIKE.format(len(shared), ", ".join(sorted(test for _, test in shared))))))
+    found, shared = [], set()
+    # One lane at a time, so a lane that outlasts its limit is said and the lanes after it still run.
+    for lane in ("desktop always" if lane == "desktop" else lane for lane in lanes):
+        try:
+            refused, theirs, _ = lane_failures(clone, [lane])
+        except subprocess.TimeoutExpired:
+            refused, theirs = SLOW.format(lane, lane_secs(lane)), set()
+        found.append(refused)
+        shared |= theirs
+    return "\n\n".join(filter(None, (*found, shared and ALIKE.format(len(shared), ", ".join(sorted(test for _, test in shared))))))
 
 
 def box(root, lanes):
@@ -1105,7 +1122,7 @@ def lane_failures(clone, lanes, base_ref="main"):
     found, shared, own = [], set(), set()
     for lane in lanes:
         command = TEST_LANE if lane == "test" else ["just", "lane", lane]
-        ran = subprocess.run(command, cwd=clone, capture_output=True, text=True, env=scrubbed(), timeout=LANE_SECS)
+        ran = subprocess.run(command, cwd=clone, capture_output=True, text=True, env=scrubbed(), timeout=lane_secs(lane))
         if not ran.returncode:
             continue
         output = ran.stdout + ran.stderr
@@ -3423,10 +3440,33 @@ print(json.dumps(dict(summary="resolved a.txt")))
     return errs
 
 
+def recipe_selfcheck(tree, path):
+    """This justfile's own `desktop` recipe over a scratch tree that changed nothing the app builds from: it skips,
+    and `always` runs the app's gate. The needs script and the app's justfile are stand-ins; the recipe is the real one."""
+    git = lambda *a: sh(tree, "git", "-c", "user.name=t", "-c", "user.email=t@t", *a).stdout.strip()
+    (tree / "scripts").mkdir(parents=True)
+    (tree / "desktop").mkdir()
+    shutil.copy(ROOT / "justfile", tree / "justfile")
+    (tree / "scripts/py.sh").write_text("#!/bin/sh\necho python3\n")
+    (tree / "scripts/lane_needs.sh").write_text("#!/bin/sh\necho needs met\n")
+    (tree / "desktop/justfile").write_text("gate:\n    @echo the app gate ran\n")
+    for script in ("scripts/py.sh", "scripts/lane_needs.sh"):
+        (tree / script).chmod(0o755)
+    git("init", "-q", "-b", "main"); git("add", "-A"); git("commit", "-qm", "seed"); git("update-ref", "refs/remotes/origin/main", "HEAD")
+    said = {word: subprocess.run(["just", "desktop", *word.split()], cwd=tree, capture_output=True, text=True, env={**scrubbed(), "PATH": path})
+            for word in ("", "always")}
+    plain, forced = (said[word].stdout + said[word].stderr for word in ("", "always"))
+    if "nothing the app builds from changed" not in plain or "the app gate ran" in plain or "the app gate ran" not in forced or said["always"].returncode:
+        return [f"`just desktop` on an unchanged tree said {plain[-160:]!r} and `just desktop always` said {forced[-160:]!r}"]
+    return []
+
+
 def box_selfcheck(tmp):
     """The box job's run through the real worker, over a scratch tree whose `just` and `rustc` are stand-ins."""
     global NEEDS
     errs, repo, bins, path, needs = [], tmp / "boxed", tmp / "boxbin", os.environ["PATH"], NEEDS
+    # The real `just`, past every stand-in the cases around this one put on PATH.
+    errs += recipe_selfcheck(tmp / "recipe", os.pathsep.join(d for d in path.split(os.pathsep) if not d.startswith(str(tmp))))
     git = lambda *a: sh(repo, "git", "-c", "user.name=t", "-c", "user.email=t@t", *a).stdout.strip()
     bins.mkdir(mode=0o755)
     (repo / "desktop").mkdir(parents=True)
@@ -3459,6 +3499,23 @@ def box_selfcheck(tmp):
             forced = boxed(work, ["desktop"])
         if "the app gate ran" not in forced:
             errs.append(f"the box job let the desktop lane skip itself: {forced[:200]!r}")
+        # A lane that outlasts its limit is said, and the lanes after it still run; the desktop lane's limit is its own.
+        real_lanes = lane_failures
+
+        def slow(clone, lanes, base_ref="main"):
+            if lanes == ["lint"]:
+                raise subprocess.TimeoutExpired("just", lane_secs("lint"))
+            return real_lanes(clone, lanes, base_ref)
+        globals()["lane_failures"] = slow
+        try:
+            with workspace(repo, git("rev-parse", "HEAD")) as work:
+                both = boxed(work, ["lint", "desktop"])
+        finally:
+            globals()["lane_failures"] = real_lanes
+        if "`just lane lint` did not finish in the 900 seconds" not in both or "the app gate ran" not in both:
+            errs.append(f"a lane that outlasted its limit hid itself or the lane after it: {both[:300]!r}")
+        if (lane_secs("desktop always"), lane_secs("desktop"), lane_secs("test")) != (1800, 1800, LANE_SECS):
+            errs.append(f"the desktop lane's own limit reads {lane_secs('desktop always')}, {lane_secs('desktop')} and a lane without one {lane_secs('test')}")
         # The side that may install readies the runner first, and the command is red for whatever stops the run.
         (repo / "broken.sh").write_text("echo 'E: Unable to locate package libxkbcommon-dev'; exit 100\n")
         NEEDS, reached, real_worker = repo / "broken.sh", [], in_worker
