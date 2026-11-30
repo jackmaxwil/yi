@@ -19,6 +19,7 @@ import sys
 import tempfile
 
 sys.path[:0] = [str(pathlib.Path(__file__).parent), str(pathlib.Path(__file__).parent / "guardrails")]
+import forge  # noqa: E402
 import forge_pr  # noqa: E402
 from check_changes import pending  # noqa: E402
 
@@ -148,8 +149,9 @@ def selfcheck(off=""):
 
 def main():
     if "--selfcheck" in sys.argv:
-        errs = selfcheck() + [f"selfcheck passes with the {off} check off, so it refutes nothing"
-                              for off in ("stack", "shares", "mechanical") if not selfcheck(off)]
+        with forge.watched():
+            errs = selfcheck() + [f"selfcheck passes with the {off} check off, so it refutes nothing"
+                                  for off in ("stack", "shares", "mechanical") if not selfcheck(off)]
         print("\n".join(errs) or "ok   owners selfcheck")
         return 1 if errs else 0
     ap = argparse.ArgumentParser()
