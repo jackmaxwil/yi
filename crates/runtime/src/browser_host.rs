@@ -154,7 +154,7 @@ fn open(
         &program,
         None,
         &yi_browser::profile_dir(),
-        url,
+        "about:blank",
         size,
         scale,
         &flags,
@@ -181,6 +181,7 @@ fn open(
         std::thread::sleep(TICK);
     }
     page.browser.router.freeze();
+    page.browser.navigate(url);
     let mut held = lock(pages)?;
     held.next = held.next.saturating_add(1);
     let id = held.next;

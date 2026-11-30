@@ -76,6 +76,7 @@ mod test_archive;
 pub mod title;
 pub mod todo;
 pub mod tools;
+mod visual_check;
 mod wake;
 pub mod wall;
 pub mod web_search;
