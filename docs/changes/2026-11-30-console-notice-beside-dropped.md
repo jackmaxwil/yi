@@ -1,4 +1,5 @@
 ---
+version: 0.1176.0
 issue: Closes #2486
 raise: tests +18, comments +1, crate console +16, crate runtime +1
 ---
