@@ -1,0 +1,32 @@
+# The Python SDK's release: a `yi-sdk-v<version>` tag builds python/yi_sdk and uploads the wheel and sdist to this
+# forge's own package index (never PyPI). The binary's release is release.yml, which runs only on a schedule and
+# publishes `v<version>` tags; nothing here starts on those, and nothing there starts on this tag.
+# Secret: SDK_PACKAGES_TOKEN, a token with write:package; without it the job's own token is tried, which this
+# forge may refuse for packages.
+name: sdk-release
+
+on:
+  push:
+    tags:
+      - "yi-sdk-v*"
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    if: ${{ startsWith(github.ref, 'refs/tags/yi-sdk-v') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: https://git.example.invalid/the image registry/actions-checkout@v4 # zizmor: ignore[unpinned-uses] Forgejo mirror SHA is unverified offline.
+        with:
+          persist-credentials: false
+      - name: build, check against the tag, upload
+        env:
+          FORGEJO_URL: ${{ github.server_url }}
+          FORGEJO_OWNER: ${{ github.repository_owner }}
+          SDK_TOKEN: ${{ secrets.SDK_PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: python3 scripts/sdk_release.py publish "$TAG"

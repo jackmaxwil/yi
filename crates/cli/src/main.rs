@@ -11,6 +11,7 @@ mod debug;
 mod doctor;
 mod fetch;
 mod lanes;
+mod local;
 mod memory;
 mod models;
 mod plan;
@@ -830,6 +831,7 @@ fn main() {
     doctor::early();
     update::early();
     plugin::early();
+    local::early();
     if let Err(error) = load_config() {
         eprintln!("error: {error}");
         std::process::exit(2);
