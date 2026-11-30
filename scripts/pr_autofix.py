@@ -820,7 +820,7 @@ def boxed(work, lanes):
         try:
             refused, theirs, own = lane_failures(clone, [lane])
             # Incident: two timing tests failed once in the worker on #2448's fourth run and had passed there the run before.
-            if own and not (again := run_filtered(clone, filter_of(own))).returncode and not failed_tests(again.stdout + again.stderr):
+            if own and failing_in(clone, own) == (set(), 0):
                 refused, flaked = "", flaked | own
         except subprocess.TimeoutExpired:
             refused, theirs = SLOW.format(lane, lane_secs(lane)), set()
@@ -838,6 +838,7 @@ def box(root, lanes):
 
 
 BOX_YML = ROOT / ".forgejo/workflows/box.yml"
+DESKTOP_JOB = "    timeout-minutes: ${{ matrix.lane == 'desktop' && 30 || 20 }}\n"
 
 
 def box_globs(paths):
@@ -1115,13 +1116,18 @@ def filter_of(pairs):
     return " | ".join(f"(binary_id({b}) & test(={t}))" for b, t in sorted(pairs))
 
 
+def failing_in(cwd, pairs):
+    """Which of these (binary, test) pairs fail when run alone in `cwd`, and that run's exit code."""
+    ran = run_filtered(cwd, filter_of(pairs))
+    return pairs & failed_tests(ran.stdout + ran.stderr), ran.returncode
+
+
 def at_base(clone, base_ref, failed):
     """Which of `failed` also fail at the base, in the same environment: those are the runner's.
     Incident: a spill test on a full /tmp, then a documents test under a disk TMPDIR, failed only
     in the fixer's runs, and #1111's Opus fix was not pushed for a test CI passes."""
     with scratch_worktree(clone, f"origin/{base_ref}") as base:
-        ran = run_filtered(base, filter_of(failed))
-    return failed & failed_tests(ran.stdout + ran.stderr)
+        return failing_in(base, failed)[0]
 
 
 
@@ -3573,6 +3579,10 @@ def box_selfcheck(tmp):
         NEEDS = needs
         os.environ["PATH"] = path
         LACKS.clear()
+    # The desktop lane's job limit is one rule in two workflows: the gate's and the queue's candidate's.
+    for name in ("pr.yml", "candidate.yml"):
+        if (ROOT / WORKFLOWS / name).read_text().count(DESKTOP_JOB) != 1:
+            errs.append(f"{name}'s gate job does not give the desktop lane its own limit: {DESKTOP_JOB.strip()!r}")
     listed = re.search(r"^    paths: (\[.*\])$", BOX_YML.read_text(), re.M)
     if not listed or sorted(json.loads(listed.group(1))) != box_globs(pr_queue.BOX_PATHS):
         errs.append(f"box.yml starts on {listed and listed.group(1)}, not on pr_queue.BOX_PATHS: {box_globs(pr_queue.BOX_PATHS)}")
