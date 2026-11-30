@@ -473,11 +473,11 @@ impl SessionStore {
         self.state.stats()
     }
 
-    pub fn mark(&self) -> usize {
+    pub fn mark(&self) -> crate::state::LogMark {
         self.state.mark()
     }
 
-    pub fn usage_since(&self, mark: usize) -> yi_types::message::Usage {
+    pub fn usage_since(&self, mark: crate::state::LogMark) -> yi_types::message::Usage {
         self.state.usage_since(mark)
     }
 

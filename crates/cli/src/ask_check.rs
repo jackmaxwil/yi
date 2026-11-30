@@ -3,7 +3,7 @@ use std::time::Instant;
 
 use yi_runtime::goal::{CheckFailure, DEFAULT_CHECK_TIMEOUT_MS};
 
-use yi_types::ask::{AskLine, CheckKind, CheckLine, FinalKind};
+use yi_types::ask_close::{AskLine, CheckKind, CheckLine, FinalKind};
 use yi_types::telemetry::ErrorClass;
 
 use super::ask::{Outcome, Screen, print_line, refuse, stream};

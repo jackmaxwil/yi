@@ -58,8 +58,8 @@ impl FinalKind {
     }
 }
 
-/// The `final` line. `class` and `message` ride an error; `window` and `reset` ride a
-/// quota line only, `null` when the provider's text named none.
+/// The `final` line. `class` and `message` ride an error, quota or timeout; `window` and
+/// `reset` ride a quota line only, `null` when the provider's text named none.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FinalLine {
     pub kind: FinalKind,
@@ -79,8 +79,8 @@ pub struct FinalLine {
         skip_serializing_if = "Option::is_none"
     )]
     pub reset: Option<Option<String>>,
-    /// This run's own usage, billed rows on its lanes included; a resumed session's total is
-    /// read from the session's stats.
+    /// This run's own usage, billed rows on its lanes included; the session's total is in its
+    /// stats. A float cost is an f64 sum and may differ from its parts in the last digit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
     #[serde(rename = "sessionId", default, skip_serializing_if = "Option::is_none")]
@@ -149,6 +149,8 @@ pub struct DeniedLine {
 pub struct LeftoverChild {
     pub name: String,
     pub state: String,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -156,6 +158,8 @@ pub struct OpenRequest {
     pub id: String,
     pub from: String,
     pub to: String,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
 }
 
 /// The `leftovers` line: what the run leaves live; it ends with the run.

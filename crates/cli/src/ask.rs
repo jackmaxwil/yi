@@ -3,7 +3,8 @@ use std::time::{Duration, Instant};
 use crate::SHUTDOWN_GRACE;
 
 use yi_runtime::Status;
-use yi_types::ask::{
+use yi_runtime::session_store::LogMark;
+use yi_types::ask_close::{
     AskLine, DeniedLine, FinalKind, FinalLine, LeftoverChild, LeftoversLine, NoAnswerLine,
     OpenRequest,
 };
@@ -92,8 +93,10 @@ pub(super) fn run(args: &Args) -> i32 {
             return refuse(args.json, 1, &store, &error.to_string());
         }
     }
-    let lock = yi_runtime::session_store::lock_session;
-    let mark = session.store().map(|store| lock(&store).mark());
+    let ledger = session.store().map(|store| {
+        let mark = yi_runtime::session_store::lock_session(&store).mark();
+        (store, mark)
+    });
     let schema = match crate::schema(args) {
         Some(Ok(schema)) => Some(schema),
         Some(Err(error)) => return refuse(args.json, 2, &config, &error),
@@ -113,12 +116,13 @@ pub(super) fn run(args: &Args) -> i32 {
     // Each live child is revoked under its own `parent_close` once the answer is in: an ask
     // that ends with a worktree child running would otherwise leave its lane held.
     let closing = std::sync::Arc::clone(&host);
-    let code = runtime.block_on(async move {
+    let (code, last) = runtime.block_on(async move {
         if session
             .prompt_message(yi_runtime::session::user_input(&prompt))
             .is_err()
         {
-            return refuse(json, 1, &ErrorClass::Harness("busy".into()), "session busy");
+            let busy = ErrorClass::Harness("busy".into());
+            return (refuse(json, 1, &busy, "session busy"), None);
         }
         let screen = Screen {
             session: &session,
@@ -138,21 +142,34 @@ pub(super) fn run(args: &Args) -> i32 {
                 print_line(AskLine::Leftovers(line));
             }
         }
-        if json {
-            let mut line = outcome.line;
-            if let (Some(store), Some(mark)) = (session.store(), mark) {
-                let store = lock(&store);
-                line.usage = Some(store.usage_since(mark));
-                line.session_id = Some(yi_types::wire::SessionId(store.metadata().id.clone()));
-            }
-            print_line(AskLine::Final(line));
-        }
-        outcome.code
+        (outcome.code, Some(outcome.line))
     });
-    crate::end_host(runtime, &closing, left(deadline));
-    release_lane(lane.as_deref());
-    yi_runtime::spend::drain_settled(deadline);
+    let shutdown = || {
+        crate::end_host(runtime, &closing, left(deadline));
+        release_lane(lane.as_deref());
+        yi_runtime::spend::drain_settled(deadline);
+    };
+    let last = last.map(|line| after_shutdown(line, ledger, shutdown));
+    if let Some(line) = last.filter(|_| json) {
+        print_line(AskLine::Final(line));
+    }
     code
+}
+
+/// Invariant: the run's usage is summed only once every row it can still bill has landed:
+/// settled cost drains and revoked children attribute theirs during `shutdown`.
+fn after_shutdown(
+    mut line: FinalLine,
+    ledger: Option<(yi_runtime::session_store::SharedSession, LogMark)>,
+    shutdown: impl FnOnce(),
+) -> FinalLine {
+    shutdown();
+    if let Some((store, mark)) = ledger {
+        let store = yi_runtime::session_store::lock_session(&store);
+        line.usage = Some(store.usage_since(mark));
+        line.session_id = Some(yi_types::wire::SessionId(store.metadata().id.clone()));
+    }
+    line
 }
 
 /// The family a run leaves live, named once after its last turn.
@@ -185,8 +202,9 @@ fn early_final(json: bool, code: i32, class: &ErrorClass, message: &str) -> i32 
 }
 
 pub(super) fn print_line(line: AskLine) {
-    if let Ok(text) = serde_json::to_string(&line) {
-        println!("{text}");
+    match serde_json::to_string(&line) {
+        Ok(text) => println!("{text}"),
+        Err(error) => eprintln!("error: a --json line did not encode: {error}"),
     }
 }
 
@@ -348,11 +366,13 @@ fn leftovers(family: &Family<'_>, undelivered: usize) -> Option<(String, Leftove
     let children = live.iter().map(|(name, state)| LeftoverChild {
         name: (*name).to_owned(),
         state: (*state).to_owned(),
+        extra: serde_json::Map::new(),
     });
     let requests = requests.iter().map(|(id, asker, respondent)| OpenRequest {
         id: id.clone(),
         from: asker.clone(),
         to: respondent.clone(),
+        extra: serde_json::Map::new(),
     });
     let line = LeftoversLine {
         children: children.collect(),
@@ -657,7 +677,7 @@ async fn follow(
 mod tests {
     use std::time::{Duration, Instant};
 
-    use yi_types::ask::FinalKind;
+    use yi_types::ask_close::FinalKind;
     use yi_types::event::AgentEvent;
 
     /// Dies with no leftovers report: `mbx-detach` exited 0 with its child mid-work, silently.
@@ -712,6 +732,49 @@ mod tests {
         );
         let to = line.requests.first().map(|request| request.to.as_str());
         assert_eq!(to, Some("tally"));
+        Ok(())
+    }
+
+    /// Dies with the run's usage summed before shutdown: a turn's settled cost lands seconds after
+    /// it, so `final` priced the guess and left the billed row out.
+    #[test]
+    fn the_final_usage_counts_a_row_billed_during_shutdown()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use yi_runtime::session_store::{SessionStore, lock_session};
+        use yi_types::record::LaneRecord;
+        let metadata = yi_types::wire::SessionMetadata {
+            id: "s-1".to_owned(),
+            created_at: 0,
+            parent_session_id: None,
+            name: None,
+        };
+        let store = std::sync::Arc::new(std::sync::Mutex::new(SessionStore::in_memory(metadata)));
+        let mark = lock_session(&store).mark();
+        let settle = || {
+            let mut usage = yi_types::message::Usage::zero();
+            usage.output = 3089;
+            let mut session = lock_session(&store);
+            let id = session.next_id();
+            let settled = LaneRecord::Usage {
+                id,
+                lane: "main".to_owned(),
+                usage,
+                cause: "settled".to_owned(),
+                run_id: None,
+                entry_id: None,
+                attempt: None,
+                stop_reason: None,
+                tool_call_id: None,
+                details: None,
+                seq: 0,
+                timestamp: 0,
+            };
+            assert!(session.append_record(settled).is_ok());
+        };
+        let line = super::FinalLine::new(FinalKind::Stop);
+        let line = super::after_shutdown(line, Some((std::sync::Arc::clone(&store), mark)), settle);
+        assert_eq!(line.usage.map(|usage| usage.output), Some(3089));
+        assert_eq!(line.session_id.map(|id| id.0), Some("s-1".to_owned()));
         Ok(())
     }
 

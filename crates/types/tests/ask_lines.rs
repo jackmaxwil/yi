@@ -1,7 +1,7 @@
 //! The lines `yi ask --json` closes a run with, as the binary printed them before they were typed.
 use std::error::Error;
 
-use yi_types::ask::{AskLine, FinalKind};
+use yi_types::ask_close::{AskLine, FinalKind};
 
 fn roundtrip(name: &str) -> Result<Vec<AskLine>, Box<dyn Error>> {
     let path = crate::workspace_root()?
@@ -29,6 +29,9 @@ fn every_recorded_closing_line_round_trips_byte_for_byte() -> Result<(), Box<dyn
         named("final-v1.jsonl", |l| matches!(l, AskLine::Final(_)))?,
         10
     );
+    let carried =
+        |l: &AskLine| matches!(l, AskLine::Final(f) if f.usage.is_some() && f.session_id.is_some());
+    assert_eq!(named("final-v2.jsonl", carried)?, 3);
     assert_eq!(
         named("check-v1.jsonl", |l| matches!(l, AskLine::Check(_)))?,
         2
@@ -57,6 +60,9 @@ fn an_unknown_type_kind_and_field_survive_a_round_trip() -> Result<(), Box<dyn E
         return Err(format!("{typed:?}").into());
     };
     assert_eq!(last.kind, FinalKind::Other("paused".to_owned()));
+    assert_eq!(serde_json::to_string(&typed)?, line);
+    let line = r#"{"type":"leftovers","children":[{"name":"a","state":"running","pid":3}],"services":[],"requests":[{"id":"x","from":"p","to":"q","age":1}],"undelivered":0}"#;
+    let typed: AskLine = serde_json::from_str(line)?;
     assert_eq!(serde_json::to_string(&typed)?, line);
     let line = r#"{"type":"verdict","pass":true}"#;
     let typed: AskLine = serde_json::from_str(line)?;

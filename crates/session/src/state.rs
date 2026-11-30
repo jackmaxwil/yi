@@ -20,6 +20,9 @@ pub(crate) fn validate_limit(limit: Option<usize>) -> Result<(), SessionError> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LogMark(usize);
+
 pub struct SessionState {
     sequence: u64,
     used_ids: HashSet<String>,
@@ -411,14 +414,14 @@ impl SessionState {
         self.stats.clone()
     }
 
-    pub fn mark(&self) -> usize {
-        self.log.len()
+    pub fn mark(&self) -> LogMark {
+        LogMark(self.log.len())
     }
 
     /// What the mutations after `mark` billed, by the rule [`Self::stats`] sums.
-    pub fn usage_since(&self, mark: usize) -> Usage {
+    pub fn usage_since(&self, mark: LogMark) -> Usage {
         let mut sum = Usage::zero();
-        let after = self.log.get(mark..).unwrap_or_default();
+        let after = self.log.get(mark.0..).unwrap_or_default();
         after
             .iter()
             .filter_map(billed)

@@ -32,7 +32,7 @@ pub const USER_AGENT: &str = concat!("yi/", env!("CARGO_PKG_VERSION"));
 
 pub mod acp;
 pub mod advisor;
-pub mod ask;
+pub mod ask_close;
 pub mod backoff;
 pub mod cdp;
 pub mod channel;
