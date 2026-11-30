@@ -15,9 +15,9 @@ import math
 import os
 import pathlib
 import re
-import subprocess
 import sys
 
+import gitrun
 from forge import paged
 from forgejo_pr_comment import send, upsert
 
@@ -41,8 +41,8 @@ VERDICT_RE = re.compile(r"^verdict: (green|red) · \S+ · \d+ cards checked$")
 
 
 def git(*args):
-    """Trailing whitespace off, because every caller of this is building a string."""
-    return subprocess.run(("git", *args), capture_output=True, text=True, check=False).stdout.strip()
+    """Trailing whitespace off, because every caller of this is building a string; a failed call raises gitrun.Failed."""
+    return gitrun.out(("git", *args), timeout=gitrun.SECS).strip()
 
 
 def version():
