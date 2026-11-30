@@ -8,6 +8,8 @@ mod acp_schema;
 mod config_option;
 #[path = "support/daemon.rs"]
 mod daemon;
+#[path = "support/gateway.rs"]
+mod gateway;
 #[path = "../../types/tests/support/loopback.rs"]
 mod loopback;
 #[path = "support/prompt_slots.rs"]
@@ -36,6 +38,7 @@ mod workspace;
 mod yi_bin;
 
 mod acp_client_tools;
+mod acp_host;
 mod acp_protocol;
 mod ask_check;
 mod browser;

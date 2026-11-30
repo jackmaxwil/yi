@@ -566,7 +566,8 @@ session, use [ACP](#use-yi-with-acp) instead.
   agent decides what to run. The default is every 5 minutes; a job can also wait on a command
   (`exec://`), a file (`file://`) or your own adapter, a program named `yi-adapter-<scheme>`
   that speaks JSON lines. `spend.alertUsd` and `spend.dayAlertUsd` warn when a session or the day
-  crosses a dollar amount.
+  crosses a dollar amount. `check.gate` names the project's own check command, the one a tree
+  check with no command runs, and `check.gateBudgetS` how many seconds it may take.
 - **Your recipes as tools.** `yi tool import just` turns each recipe of the project's justfile
   into a tool the model can call, its arguments taken from the recipe's parameters.
 - **Other systems.** [`yi mcp`](#mcp-servers) calls any MCP server from a script or a cell.

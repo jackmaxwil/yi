@@ -138,8 +138,18 @@ pub fn why(path: String, answers: Vec<AcpWhyAnswer>, unasked: Vec<u32>) -> Value
     })
 }
 
+/// A `_yi/host` verb's reply, written in that verb's shape; a reply off its shape is an error.
+pub fn host(verb: &str, reply: Map<String, Value>) -> Result<Value, String> {
+    let shape = crate::host::reply_shape(verb).ok_or_else(|| format!("{verb} is not offered"))?;
+    shape(Value::Object(reply)).map_err(|error| format!("{verb} replied off its shape: {error}"))
+}
+
 pub fn session_list_reply(list: AcpSessionList) -> Value {
     reply!(&list)
+}
+
+pub fn stats(stats: yi_types::wire::SessionStats) -> Value {
+    reply!(&stats)
 }
 
 pub fn pin(pinned_ms: Option<u64>) -> Value {

@@ -794,7 +794,7 @@ impl PermissionBroker {
                 };
             }
         };
-        let allowed = matches!(outcome, AskOutcome::AllowOnce | AskOutcome::AllowAlways(_));
+        let allowed = outcome.allows();
         self.remember_refusal(canonical, !allowed);
         if let AskOutcome::AllowAlways(index) = outcome {
             self.keep_grant(ask.grants.get(index), rule_kind, canonical, display);

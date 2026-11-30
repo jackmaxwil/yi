@@ -1,7 +1,8 @@
-//! Daemon-handled config and app-launch requests (`_yi/settings`, `_yi/set_default`, `_yi/open`).
+//! Daemon-handled config, local engine and app-launch requests (`_yi/settings`,
+//! `_yi/set_default`, `_yi/local`, `_yi/open`).
 use std::process::Stdio;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use yi_types::acp_method::{AcpOpenParams, AcpSetDefaultParams};
 
 use super::{ClientId, Input, Supervisor, error_frame, result_frame};
@@ -45,6 +46,25 @@ impl Supervisor {
             .await;
         });
         self.settings_tail = Some(task);
+    }
+
+    /// `_yi/local`: an engine verb (`install splash`, `start mlx <model>`, …) or none for status;
+    /// an install or a first start downloads, so it runs off the routing loop and answers once.
+    pub(super) fn local(&mut self, client: ClientId, id: Option<Value>, frame: &Value) {
+        let Some(id) = id else { return };
+        let home = self.options.home.clone();
+        let args = (frame.pointer("/params/args").and_then(Value::as_str))
+            .unwrap_or("status")
+            .to_owned();
+        let input = self.input.clone();
+        tokio::task::spawn_blocking(move || {
+            let text = yi_runtime::local::verb(&home, &args);
+            let engines: Vec<Value> = (yi_runtime::local::ENGINES.into_iter())
+                .map(|engine| yi_runtime::local::status(&home, engine).json())
+                .collect();
+            let line = result_frame(id, json!({"text": text, "engines": engines}));
+            let _ = input.send(Input::Answer(client, line));
+        });
     }
 
     /// A message opened in an app the person listed: the daemon runs it, since the console never

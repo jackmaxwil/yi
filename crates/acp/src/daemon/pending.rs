@@ -103,11 +103,20 @@ impl Supervisor {
     }
 
     pub(super) fn flush_parked(&mut self, session_id: &str, client: ClientId) {
-        if let Some(entry) = self.sessions.get_mut(session_id) {
+        let mut entry = self.sessions.get_mut(session_id);
+        if let Some(entry) = entry.as_deref_mut() {
             (entry.headless, entry.owed) = (false, Vec::new());
         }
+        let mut lines = Vec::new();
         for frame in self.parked.remove(session_id).unwrap_or_default() {
-            self.send_client(client, frame.to_string());
+            let reads = |entry: &mut super::SessionEntry| super::readers(entry, &frame);
+            let opted = entry.as_deref_mut().map(reads);
+            let bare =
+                super::without_turn(&frame).filter(|_| !opted.is_some_and(|r| r.contains(&client)));
+            lines.push(bare.unwrap_or(frame).to_string());
+        }
+        for line in lines {
+            self.send_client(client, line);
         }
         let mut held: Vec<&mut Held> = self
             .worker_requests

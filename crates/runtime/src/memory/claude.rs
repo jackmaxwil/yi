@@ -43,16 +43,11 @@ pub fn user_dir(home: &Path) -> PathBuf {
 
 /// `memory.importClaude`: on unless the config says false, and an unreadable config imports.
 pub fn enabled(home: &Path) -> bool {
-    let Ok(raw) = std::fs::read_to_string(crate::settings::config_path(home)) else {
-        return true;
-    };
-    let Ok((config, _)) = yi_types::config::parse(&raw) else {
-        return true;
-    };
-    config
-        .memory
-        .and_then(|memory| memory.import_claude)
-        .unwrap_or(true)
+    crate::settings::user_config(home).is_none_or(|config| {
+        (config.memory)
+            .and_then(|memory| memory.import_claude)
+            .unwrap_or(true)
+    })
 }
 
 fn short(home: &Path, path: &Path) -> String {

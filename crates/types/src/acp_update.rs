@@ -9,11 +9,13 @@ use serde::{Deserialize, Serialize, Serializer};
 use serde_json::{Map, Value};
 
 use crate::acp::AcpCommitted;
+use crate::ask_close::FinalKind;
 use crate::config::RewriteLength;
 use crate::entry::Entry;
-use crate::event::AgentEvent;
+use crate::event::{AgentEvent, RunEnd};
 use crate::goal::Goal;
 use crate::lane::Landing;
+use crate::message::Usage;
 use crate::present;
 use crate::subagent::{ChildId, ChildUpdate};
 use crate::todo::{Claim, TodoList};
@@ -410,4 +412,39 @@ mod tests {
         }
         Ok(())
     }
+}
+
+/// How one run of a session ended: `_meta.yi.turn` on the idle `state_update` that ends it, for
+/// a client that opened the session with `turns`, or whose `schema` prompt the run took.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpTurn {
+    /// Every prompt the run took in, oldest first; absent for a run no prompt started.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub message_ids: Vec<String>,
+    pub end: RunEnd,
+    /// The vocabulary of `yi ask`'s `final` line; `class` and `message` ride an error.
+    pub kind: FinalKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// Every charge after the previous run's end through this run's end, less every `settled`
+    /// row (a cut turn's cost, booked after the cut), which is in `_yi/stats` only.
+    pub usage: Usage,
+    /// A prompt's schema yields the matching value (null is one) or the checker's whole text.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub answer: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer_error: Option<String>,
+    /// Events the reader lost before this end: `end`, `kind` and `messageIds` may be partial, or
+    /// name a run whose own end was lost; `usage` still covers every charge since the last record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub events_dropped: Option<u64>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
 }

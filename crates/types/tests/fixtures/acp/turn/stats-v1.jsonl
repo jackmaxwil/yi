@@ -1,0 +1,6 @@
+{"jsonrpc":"2.0","id":"r7","method":"_yi/stats","params":{"sessionId":"01a22c29-b397-7ab4-b937-15b7181ba409"}}
+{"jsonrpc":"2.0","id":"r7","result":{"messageCount":11,"cachedTokens":29100,"uncachedTokens":900,"totalTokens":30060,"costTotal":0.30000000000000004,"unknownUsage":true}}
+{"jsonrpc":"2.0","id":"r8","method":"_yi/stats","params":{"sessionId":"no-such-session"}}
+{"jsonrpc":"2.0","id":"r8","error":{"code":-32602,"message":"unknown session no-such-session"}}
+{"jsonrpc":"2.0","id":"r9","method":"session/prompt","params":{"sessionId":"01a22c29-b397-7ab4-b937-15b7181ba409","prompt":[{"type":"text","text":"x"}],"_meta":{"yi":{"schema":30}}}}
+{"jsonrpc":"2.0","id":"r9","error":{"code":-32602,"message":"_meta.yi.schema: $: expected a schema object, found number"}}
