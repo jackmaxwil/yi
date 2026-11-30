@@ -967,8 +967,14 @@ def cmd_merge_now(number):
     """The owner's "merge it now": lands on a possibly old base, so explicit asks only."""
     pr = forge_pr.pull(number)
     set_label(number, LABEL, False)
-    answer = forge.answered(forge_pr.fgj_api, "POST", f"repos/{forge_pr.repo()}/pulls/{number}/merge",
-                             {"Do": "merge", "force_merge": True, "head_commit_id": pr["head"]["sha"]}, timeout=FORGE_SECS)
+    try:
+        answer = forge_pr.fgj_api("POST", f"repos/{forge_pr.repo()}/pulls/{number}/merge",
+                                  {"Do": "merge", "force_merge": True, "head_commit_id": pr["head"]["sha"]}, timeout=forge_pr.MERGE_SECS)
+    except subprocess.TimeoutExpired:
+        # Invariant: a merge that did not answer leaves the PR as queued as it was, so a tick still lands it if this did not.
+        if any(label.get("name") == LABEL for label in pr.get("labels") or []):
+            set_label(number, LABEL, True)
+        return forge_pr.unanswered_merge(number)
     if answer and answer.get("message"):
         print(f"merge refused: {answer['message']}")
         return 1
@@ -2177,12 +2183,37 @@ def switch_cases():
     return bad
 
 
+def merge_now_cases():
+    """A forced merge that did not answer says it may still land and leaves the PR as queued as it was."""
+    bad = []
+    for labels in ([{"name": LABEL}], []):
+        writes = []
+
+        def forge(method, path, payload=None, timeout=None):
+            if path.endswith("/merge"):
+                writes.append(("merge", timeout))
+                raise subprocess.TimeoutExpired("fgj", timeout)
+            if "/labels" in path and method != "GET":
+                writes.append((method, "label"))
+                return [] if method == "POST" else None
+            if path.endswith("labels?limit=100"):
+                return [{"name": LABEL, "id": 3}]
+            return {"number": 7, "labels": labels, "head": {"sha": "abc1234"}}
+        with mock.patch.object(forge_pr, "fgj_api", forge), mock.patch.object(forge_pr, "repo", lambda: "o/r"), \
+                contextlib.redirect_stdout(io.StringIO()) as said:
+            code = cmd_merge_now(7)
+        want = [("DELETE", "label"), ("merge", forge_pr.GIT_SECS)] + ([("POST", "label")] if labels else [])
+        if code != 1 or writes != want or "merge refused" in said.getvalue() or "may still land; just pr status 7" not in said.getvalue():
+            bad.append(f"a forced merge that did not answer on a PR labelled {labels} exited {code} with {writes} saying {said.getvalue()!r}")
+    return bad
+
+
 def offline_cases():
     """Every case with the forge's read failing: one that reaches it is a gate `just check` cannot run, since
     the guardrails lane installs no fgj."""
     cases = (rule_cases, git_cases, build_cases, record_cases, landing_cases, shadow_cases, forge_cases, queue_verb_cases,
              batch_cases, conflict_cases, green_cases, candidate_gate_cases, state_cases, report_cases, neutral_cases,
-             tick_call_cases, parked_cases, rows_cases, consent_cases, heartbeat_cases, switch_cases)
+             tick_call_cases, parked_cases, rows_cases, consent_cases, heartbeat_cases, switch_cases, merge_now_cases)
     bad = []
     with mock.patch.object(forge_pr, "fgj_api", side_effect=RuntimeError("fgj")):
         for case in cases:
@@ -2234,7 +2265,8 @@ def selfcheck():
 
 def main(argv):
     if "--selfcheck" in argv:
-        return selfcheck()
+        with forge.watched():
+            return selfcheck()
     mode, rows = os.environ.get("MERGE_QUEUE", "off"), rows_mode()
     try:
         if mode in ("shadow", "on"):

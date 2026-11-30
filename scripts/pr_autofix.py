@@ -1723,9 +1723,11 @@ def label_ids(repo):
 
 def set_label(repo, number, ids, name, on):
     if on:
-        forge.answered(forge_pr.fgj_api, "POST", f"repos/{repo}/issues/{number}/labels", {"labels": [ids[name]]}, timeout=pr_queue.FORGE_SECS)
+        forge.wrote(forge_pr.fgj_api, f"autofix: #{number}'s label {name} on", "POST", f"repos/{repo}/issues/{number}/labels", {"labels": [ids[name]]},
+                    timeout=pr_queue.FORGE_SECS)
     else:
-        forge.answered(forge_pr.fgj_api, "DELETE", f"repos/{repo}/issues/{number}/labels/{ids[name]}", timeout=pr_queue.FORGE_SECS)
+        forge.wrote(forge_pr.fgj_api, f"autofix: #{number}'s label {name} off", "DELETE", f"repos/{repo}/issues/{number}/labels/{ids[name]}",
+                    timeout=pr_queue.FORGE_SECS)
 
 
 def spent_today(repo):
@@ -1745,7 +1747,8 @@ def red_issues(repo, timeout=pr_queue.FORGE_SECS):
         return forge.listed(forge_pr.fgj_api(method, path, timeout=timeout), "the forge did not list the alarms")
     try:
         found = list(forge.paged(transport, f"repos/{repo}/issues?state=open&type=issues&labels=area:forge-ci&created_by={pr_review.BOT}"))
-    except forge.Unanswered:
+    except (forge.Unanswered, subprocess.TimeoutExpired):
+        # Invariant: False keeps a head red on its base waiting; an empty list would read as a green base.
         return False
     return [i for i in found if (i.get("user") or {}).get("login") == pr_review.BOT]
 
@@ -1792,7 +1795,8 @@ def report_base_red(repo, ids, base_ref, tests, lane="test"):
             + ("they pass there or " if named else "") + "that lane is green again" + (f":\n\n{named}\n" if named else ".\n"))
     if have:
         if not tests <= known:
-            forge.answered(forge_pr.fgj_api, "PATCH", f"repos/{repo}/issues/{have['number']}", {"body": body}, timeout=pr_queue.FORGE_SECS)
+            forge.wrote(forge_pr.fgj_api, f"autofix: #{have['number']}'s list of red tests", "PATCH", f"repos/{repo}/issues/{have['number']}", {"body": body},
+                        timeout=pr_queue.FORGE_SECS)
         return have["number"]
     return alarm(repo, ids, RED_TITLE.format(lane, base_ref), body)
 
@@ -1834,8 +1838,12 @@ def settle_base_red(repo, bases):
             print(f"autofix: could not read {RED_TITLE.format(lane, base_ref)!r}: {err}")
             continue
         if ran in (0, NO_TESTS_RAN):
-            forge.answered(forge_pr.fgj_api, "PATCH", f"repos/{repo}/issues/{have['number']}", {"state": "closed"}, timeout=pr_queue.FORGE_SECS)
-            print(f"autofix: {RED_TITLE.format(lane, base_ref)} no longer holds; #{have['number']} closed")
+            closed = forge.wrote(forge_pr.fgj_api, f"autofix: closing #{have['number']}", "PATCH", f"repos/{repo}/issues/{have['number']}", {"state": "closed"},
+                                 timeout=pr_queue.FORGE_SECS)
+            if isinstance(closed, dict) and closed.get("message"):
+                print(f"autofix: {RED_TITLE.format(lane, base_ref)} no longer holds; closing #{have['number']} was refused: {closed['message']}"[:300])
+            elif closed is not False:
+                print(f"autofix: {RED_TITLE.format(lane, base_ref)} no longer holds; #{have['number']} closed")
 
 
 def pass_records(heads, now=None):
@@ -2156,7 +2164,7 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0):
         spent, reopens = cap_wait(notes, now, err.price) or (bot_meter.spent(window_rows(notes, now)), now + WINDOW)
         meter = bot_meter.Meter()
         post(render(number, {"from": sha[:12], "price": f"{err.price:.2f}"}, "capped", cap_reason(spent, reopens, err.price),
-                    bot_meter.status_line(meter, *bot_meter.totals(repo, notes, meter), "autofix"), meter))
+                    bot_meter.footer(repo, notes, meter, "autofix"), meter))
         return "capped"
     except Unready as err:
         print(f"#{number}: {err}"[:700])
@@ -2228,7 +2236,7 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0):
     if verdict in ("handoff", "base-red", "failed") and "autofix" in labels:
         set_label(repo, number, ids, "autofix", False)
     what = f"autofix ({fields.get('kind') or KINDS[said]})"
-    status = bot_meter.status_line(meter, *bot_meter.totals(repo, notes, meter), what)
+    status = bot_meter.footer(repo, notes, meter, what)
     # Incident: #1732 and #1733 were labelled `autofix:failed` with no comment; the label means "its comment
     # says why", so it follows the comment. A high the fixer showed wrong is the owner's call, not another round's.
     fields = {**trial, **fields} if kind == "findings" else fields
@@ -2270,7 +2278,9 @@ def tidy(repo, pr):
     if body is None:
         return False
     gone = sorted(set(CITED.findall(pr["body"])) - set(CITED.findall(body)), key=int)
-    forge.answered(forge_pr.fgj_api, "PATCH", f"repos/{repo}/pulls/{pr['number']}", {"body": body}, timeout=pr_queue.FORGE_SECS)
+    if forge.wrote(forge_pr.fgj_api, f"autofix: #{pr['number']}'s tidied body", "PATCH", f"repos/{repo}/pulls/{pr['number']}", {"body": body},
+                   timeout=pr_queue.FORGE_SECS) is False:
+        return False
     post = poster(pr["number"])
     # Invariant: a rerun's row goes first and is the head's rerun every rerunning path counts; refused, nothing reruns.
     if not post(f"<!-- yi-autofix -->\n<!-- yi-autofix-meta pr={pr['number']} kind=title from={pr['head']['sha'][:12]} verdict=rerun -->\n"
@@ -2992,7 +3002,8 @@ def waits_selfcheck():
         # A runner that cannot be readied is nobody's head: one alarm, no comment, no label, no ledger row.
         module.fix = raising(Unready("the fixer's runner cannot be readied for the desktop lane(s)"))
         notes[:], labelled[:], forge["issues"][:], count = [], [], [], len(posted)
-        said = [attempt("o/r", dict(pr, labels=[{"name": "queue"}]), AREA) for _ in range(2)]
+        with mock.patch.dict(os.environ, {"MERGE_QUEUE": "off"}):
+            said = [attempt("o/r", dict(pr, labels=[{"name": "queue"}]), AREA) for _ in range(2)]
         if said != ["waiting"] * 2 or len(posted) != count or [i["title"] for i in forge["issues"]] != [BOX_TITLE] or any(
                 name != "autofix:working" for name, _ in labelled):
             errs.append(f"an unready runner read {said}, posted {len(posted) - count} comment(s), opened "
@@ -3641,6 +3652,47 @@ def merge_selfcheck():
     return errs
 
 
+def unanswered_cases():
+    """A write the fixer does not read says when it went unconfirmed and never reads as done, a base-red read that did
+    not answer keeps the head waiting, and the forge calls no pass in these checks reaches name their timeouts."""
+    errs, module = [], sys.modules[__name__]
+
+    def slow(method, path, payload=None, timeout=None):
+        raise subprocess.TimeoutExpired("fgj", timeout)
+    lane = LANES[0]
+    with mock.patch.object(forge_pr, "fgj_api", slow), contextlib.redirect_stdout(io.StringIO()) as said:
+        set_label("o/r", 1, {"autofix": 3}, "autofix", True)
+        set_label("o/r", 1, {"autofix": 3}, "autofix", False)
+        found = red_issues("o/r"), red_issue("o/r", "main")
+        with mock.patch.object(module, "red_issues", lambda repo: [{"number": 9, "title": RED_TITLE.format(lane, "main"), "body": ""}]), \
+                mock.patch.object(module, "base_lane", lambda *a: "success"), mock.patch.object(forge_pr, "git", lambda *a, **k: ""):
+            settle_base_red("o/r", {"main"})
+    if found != (False, False):
+        errs.append(f"a red-issue read that did not answer read {found}, not False, which keeps a head red on its base waiting")
+    if said.getvalue().count("is not confirmed") != 3 or "#9 closed" in said.getvalue():
+        errs.append(f"writes that did not answer said {said.getvalue()!r}")
+    posts, red = [], {"number": 4, "body": "Closes #5\nRefs #6", "head": {"sha": "abc"}}
+
+    def tidy_forge(method, path, payload=None, timeout=None):
+        if method == "PATCH":
+            raise subprocess.TimeoutExpired("fgj", timeout)
+        return {"state": "closed" if path.endswith("/5") else "open"}
+    with mock.patch.object(forge_pr, "fgj_api", tidy_forge), mock.patch.object(forge_pr, "jobs_of", lambda pr: {"title": "failure"}), \
+            mock.patch.object(forge_pr, "rerun_waits", lambda pr: []), mock.patch.object(module, "poster", lambda n: posts.append), \
+            contextlib.redirect_stdout(io.StringIO()) as said:
+        tidied_ = tidy("o/r", red)
+    if tidied_ is not False or posts or "tidied body: the forge did not answer" not in said.getvalue():
+        errs.append(f"a tidy whose body edit did not answer returned {tidied_} and posted {posts}")
+    # The sites the pass checks never reach, run once each against an answering forge the recorder watches.
+    with mock.patch.object(forge_pr, "fgj_api", lambda method, path, payload=None, timeout=None: [] if method == "GET" else {"id": 1}), \
+            contextlib.redirect_stdout(io.StringIO()):
+        ids = label_ids("o/r")
+        set_label("o/r", 1, ids, "autofix", True)
+        set_label("o/r", 1, ids, "autofix", False)
+        spent_today("o/r")
+    return errs
+
+
 def base_lane_selfcheck():
     errs, rows, saved = [], {}, (forge_pr.git, forge_pr.fgj_api)
     try:
@@ -4207,7 +4259,7 @@ def checks():
     installed_passwd, box = PASSWD, pathlib.Path(tempfile.mkdtemp(prefix="yi-autofix-passwd-"))
     try:
         PASSWD = box / "passwd"
-        errs = merge_selfcheck() + gate_selfcheck() + waits_selfcheck() + confined_selfcheck() + base_lane_selfcheck() + stops_selfcheck()
+        errs = unanswered_cases() + merge_selfcheck() + gate_selfcheck() + waits_selfcheck() + confined_selfcheck() + base_lane_selfcheck() + stops_selfcheck()
         errs += [f"the shared-red rule's {name} condition disabled and every case still passes" for name in refuted_conditions()]
         errs += outage_cases() + outage_flow_selfcheck() + tier_selfcheck() + day_sign_selfcheck() + foreign_status_cases()
         module = sys.modules[__name__]
@@ -4823,6 +4875,18 @@ def checks():
             owner = bool(highs) and "a false alarm (`a.rs:3`)" in "".join(posted)
             if said != "declined" or (("autofix:failed", True) in labelled) != bool(highs) or bool(highs) != owner:
                 errs.append(f"a round declined whole (highs={len(highs)}) read {said} with labels {labelled}, owner list shown={owner}")
+        # A totals read that did not answer still posts the row the caps count, and says the totals went unread.
+        slow_since, posted[:] = bot_meter.since, []
+        bot_meter.since = lambda *a, **k: (_ for _ in ()).throw(subprocess.TimeoutExpired("fgj", pr_queue.FORGE_SECS))
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                said = attempt("o/r", draft, {})
+        except subprocess.TimeoutExpired:
+            said = "raised"
+        finally:
+            bot_meter.since = slow_since
+        if said != "declined" or not any("yi-autofix-meta" in body and "totals not read" in body for body in posted):
+            errs.append(f"a totals read that did not answer read {said} and posted {posted}")
         labelled[:] = []
         module.fix = lambda pr, **kw: (_ for _ in ()).throw(RuntimeError("the clone's hook refused the fix"))
         forge_pr.fgj_api = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("the forge was down"))
@@ -5099,4 +5163,8 @@ def checks():
 if __name__ == "__main__":
     if "--worker" in sys.argv[1:]:
         sys.exit(worker())
-    sys.exit(selfcheck() if "--selfcheck" in sys.argv[1:] else (print("use `just pr autofix [N]`", file=sys.stderr) or 2))
+    if "--selfcheck" in sys.argv[1:]:
+        with forge.watched():
+            code = selfcheck()
+        sys.exit(code)
+    sys.exit(print("use `just pr autofix [N]`", file=sys.stderr) or 2)

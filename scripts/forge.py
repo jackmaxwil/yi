@@ -5,6 +5,7 @@ Transport is `fgj`, because fgj already holds the login and trusts the estate's 
 does not. Every call names its timeout, and nothing here defaults to forever: an unbounded forge call
 is what hung `cmd_rerun` before #2379. This module imports none of the bot scripts, which import it.
 """
+import contextlib
 import json
 import subprocess
 import sys
@@ -79,97 +80,85 @@ def paged(transport, url):
         page += 1
 
 
-# The scripts whose forge calls the selfcheck watches; forge_tracking and forgejo_pr_comment take a transport
-# as a parameter instead, so their own selfchecks already stand in for the forge.
-CALLERS = ("forge_pr", "pr_review", "pr_autofix", "pr_queue", "bot_meter", "runner_retry", "owners", "intake/bridge")
 BOTS = ("forge_pr", "pr_review", "pr_autofix", "pr_queue", "bot_meter", "runner_retry", "owners", "bridge", "forge_tracking",
         "forgejo_pr_comment", "record_changes")
 
 
-def trace(script, out):
-    """Run `script --selfcheck`, writing every call into the transport or the stand-in a selfcheck put in its place,
-    as (file, line, caller, timeout). A call from selfcheck code itself, or under a check turned `off`, is a mutant's."""
-    import os, runpy, threading
+def wrote(transport, what, method, path, payload=None, *, timeout):
+    """A write whose answer the caller does not read: its answer, or False after saying `what` was not confirmed,
+    since a write that did not answer may or may not have landed. The transport itself never answers False."""
+    try:
+        return transport(method, path, payload, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        print(f"{what}: the forge did not answer within {timeout} s, so it is not confirmed")
+        return False
 
-    calls, here = [], sys.modules[__name__]
+
+def timeout_of(frame):
+    """The `timeout` a transport frame was called with, as a parameter of its own or inside `*args`/`**kwargs`."""
+    code, names, given = frame.f_code, frame.f_code.co_varnames, frame.f_locals
+    at = code.co_argcount + code.co_kwonlyargcount
+    if "timeout" in names[:at]:
+        return given["timeout"]
+    positional, keyword = [given[name] for name in names[:code.co_argcount]], {}
+    if code.co_flags & 4:
+        positional, at = positional + list(given[names[at]]), at + 1
+    if code.co_flags & 8:
+        keyword = given[names[at]]
+    return positional[3] if len(positional) > 3 else keyword.get("timeout")
+
+
+@contextlib.contextmanager
+def watched():
+    """Around a selfcheck: every call into the transport, `fgj`, or the stand-in a selfcheck put in place of
+    `forge_pr.fgj_api` is recorded, and one that named no timeout fails the selfcheck at its end, by site. A call
+    from selfcheck code itself, or under a check turned `off`, is a mutant's and is not judged."""
+    import os, threading
+
+    here, untimed = sys.modules[__name__], set()
+    wrappers = {here.answered.__code__, here.wrote.__code__}
 
     def transports():
-        codes = {here.api.__code__}
+        codes = {here.api.__code__, here.fgj.__code__}
         for name in ("forge_pr", "__main__"):
             bound = getattr(sys.modules.get(name), "fgj_api", None)
             codes |= {bound.__code__} if hasattr(bound, "__code__") else set()
         return codes
 
-    def timeout_of(frame):
-        code, names = frame.f_code, frame.f_code.co_varnames
-        given, at = frame.f_locals, code.co_argcount + code.co_kwonlyargcount
-        if "timeout" in names[:at]:
-            return given["timeout"]
-        positional, keyword = [given[name] for name in names[:code.co_argcount]], {}
-        if code.co_flags & 4:
-            positional, at = positional + list(given[names[at]]), at + 1
-        if code.co_flags & 8:
-            keyword = given[names[at]]
-        return positional[3] if len(positional) > 3 else keyword.get("timeout")
-
     def hook(frame, event, arg):
         if event != "call" or frame.f_code not in transports():
             return
-        caller = frame.f_back
-        while caller.f_code is here.answered.__code__:
-            caller = caller.f_back
-        stack, up = [], caller
-        while up:
-            stack.append(up)
-            up = up.f_back
-        if any(up.f_locals.get("off") for up in stack if up.f_code.co_name != "<module>") or "selfcheck" in caller.f_code.co_qualname:
-            return
-        calls.append((os.path.relpath(caller.f_code.co_filename), caller.f_lineno, caller.f_code.co_qualname, timeout_of(frame)))
+        try:
+            caller = frame.f_back
+            while caller.f_code in wrappers or caller.f_code is here.api.__code__:
+                caller = caller.f_back
+            up = caller
+            while up:
+                if up.f_code.co_name != "<module>" and up.f_locals.get("off"):
+                    return
+                up = up.f_back
+            if "selfcheck" not in caller.f_code.co_qualname and timeout_of(frame) is None:
+                untimed.add(f"{os.path.relpath(caller.f_code.co_filename)}:{caller.f_lineno} ({caller.f_code.co_qualname})")
+        except Exception as err:
+            untimed.add(f"{frame.f_code.co_filename}:{frame.f_lineno} (a call the recorder could not read: {err!r})")
 
-    sys.argv = [script, "--selfcheck"]
-    sys.path.insert(0, os.path.dirname(os.path.abspath(script)))
-    threading.setprofile(hook)
+    before = sys.getprofile(), threading.getprofile()
     sys.setprofile(hook)
+    threading.setprofile(hook)
     try:
-        runpy.run_path(script, run_name="__main__")
-    except SystemExit as err:
-        code = err.code
-    else:
-        code = 0
+        yield untimed
     finally:
-        sys.setprofile(None)
-        threading.setprofile(None)
-        with open(out, "w") as file:
-            json.dump(calls, file)
-    sys.exit(code)
+        sys.setprofile(before[0])
+        threading.setprofile(before[1])
+    for site in sorted(untimed):
+        print(f"FAIL forge: {site} called the forge with no timeout")
+    if untimed:
+        raise SystemExit(1)
 
 
-def watched_calls(bad):
-    """Every bot script's selfcheck, run again with its transport calls recorded and a forge stand-in that refuses."""
-    import os, pathlib, tempfile
-
-    scripts = pathlib.Path(__file__).resolve().parent
-    with tempfile.TemporaryDirectory() as tmp:
-        fake = pathlib.Path(tmp) / "fgj"
-        fake.write_text(f"#!/bin/sh\necho \"fgj $*\" >> {tmp}/reached\nexit 97\n")
-        fake.chmod(0o755)
-        env = dict(os.environ, PATH=f"{tmp}{os.pathsep}{os.environ.get('PATH', '')}")
-        runs = {name: subprocess.Popen([sys.executable, "-c", f"import sys; sys.path.insert(0, {str(scripts)!r}); import forge; "
-                                        f"forge.trace({str(scripts / name) + '.py'!r}, {tmp + '/' + name.replace('/', '_')!r})"],
-                                       cwd=scripts.parent, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-                for name in CALLERS}
-        calls = []
-        for name, run in runs.items():
-            said, _ = run.communicate(timeout=900)
-            if run.returncode:
-                bad.append(f"{name} --selfcheck under the call recorder exited {run.returncode}: {said.strip()[-300:]}")
-                continue
-            calls += [tuple(call) for call in json.load(open(f"{tmp}/{name.replace('/', '_')}"))]
-        reached = pathlib.Path(tmp) / "reached"
-        if reached.exists():
-            bad.append(f"a selfcheck reached the forge: {reached.read_text().splitlines()[:3]}")
-    bad += [f"{path}:{line} ({caller}) called the forge with no timeout" for path, line, caller, timeout in sorted(set(calls)) if timeout is None]
-    return calls
+def untimed_caller(transport):
+    """A production-shaped caller that names no timeout: the selfcheck's proof that the recorder sees one."""
+    return transport("GET", "user")
 
 
 def imports(name):
@@ -186,7 +175,7 @@ def imports(name):
 
 
 def selfcheck():
-    import itertools
+    import io, itertools
     from unittest import mock
 
     bad, ran = [], []
@@ -222,10 +211,22 @@ def selfcheck():
         raise subprocess.TimeoutExpired("fgj", timeout)
     if answered(slow, "GET", "user", timeout=9) != {"message": "no answer within 9 s"}:
         bad.append("a forge that did not answer read as an answer")
-    # The recorder reruns every selfcheck through the pieces above, so it waits on them: a broken `paged` never ends.
-    calls = [] if bad else watched_calls(bad)
-    if not bad and len({call[:3] for call in calls}) < 25:
-        bad.append(f"the selfchecks reached only {len({call[:3] for call in calls})} forge call sites, so the recorder saw nothing")
+    seeds = (("bare", lambda method, path, payload=None, timeout=None: [], untimed_caller, True),
+             ("kwargs", lambda method, path, *a, **k: [], untimed_caller, True),
+             ("bounded", lambda method, path, payload=None, timeout=None: [], lambda transport: transport("GET", "user", timeout=5), False))
+    for name, stand_in, call, unbounded in seeds:
+        fake = type(sys)("forge_pr")
+        fake.fgj_api = stand_in
+        with mock.patch.dict(sys.modules, {"forge_pr": fake}), contextlib.redirect_stdout(io.StringIO()) as said:
+            try:
+                with watched():
+                    call(fake.fgj_api)
+                stopped = None
+            except SystemExit as err:
+                stopped = err.code
+        named = "(untimed_caller) called the forge with no timeout" in said.getvalue()
+        if (stopped == 1 and named) != unbounded:
+            bad.append(f"the recorder on a {name} stand-in stopped {stopped} saying {said.getvalue().strip()!r}")
     for err in bad:
         print(f"FAIL forge selfcheck: {err}")
     if bad:

@@ -52,6 +52,8 @@ WEB = f"https://{HOST}"
 # Invariant: a bot pass gives every forge call one of these, so a hung fgj or fetch ends that one PR's step;
 # a fetch moves history and gets the longer one.
 FORGE_SECS, GIT_SECS = 60, 300
+# A merge or an update is a git merge on the forge, hooks and a status fan-out, so it gets the longest limit here.
+MERGE_SECS = GIT_SECS
 
 
 def git(*args, check=False, timeout=None):
@@ -370,6 +372,14 @@ def pushed():
     return bool(remote) and remote[0] == git("rev-parse", "HEAD")
 
 
+def issue_reader(method, url, payload=None):
+    """check_pr_metadata's transport, bounded: an issue read that did not answer is a forge that did not say."""
+    try:
+        return fgj_api(method, url, payload, timeout=FORGE_SECS)
+    except subprocess.TimeoutExpired:
+        raise forge.Unanswered(f"the forge did not answer {url} within {FORGE_SECS} s, so the body's issues are unread") from None
+
+
 def check_problems(title, body):
     import check_pr_metadata as gate
 
@@ -380,10 +390,7 @@ def check_problems(title, body):
         return errs + [why]
     ledger_added, changelog_added, src_net, (surface_added, surface_changed) = measured
     errs += gate.surface_problems(body, surface_added, surface_changed)
-    errs += gate.body_problems(
-        lambda method, url, payload=None: forge.answered(fgj_api, method, url, payload, timeout=FORGE_SECS),
-        "", repo(), body, [gate.row_key(row) for row in ledger_added], changelog_added, src_net
-    )
+    errs += gate.body_problems(issue_reader, "", repo(), body, [gate.row_key(row) for row in ledger_added], changelog_added, src_net)
     return errs
 
 
@@ -644,7 +651,12 @@ def cmd_status(args):
     return 0
 
 
-def merge_main(number, timeout=FORGE_SECS):
+def unanswered_merge(number):
+    print(f"#{number}: the forge did not answer the merge within {MERGE_SECS} s, and it may still land; just pr status {number}")
+    return 1
+
+
+def merge_main(number, timeout=MERGE_SECS):
     """The forge's refusal to merge main into the pull request, or None once it did."""
     answer = fgj_api("POST", f"repos/{repo()}/pulls/{number}/update?style=merge", timeout=timeout)
     return answer.get("message") if answer else None
@@ -652,7 +664,12 @@ def merge_main(number, timeout=FORGE_SECS):
 
 def cmd_update(args):
     number = pull_number(args.number)
-    if refused := merge_main(number):
+    try:
+        refused = merge_main(number)
+    except subprocess.TimeoutExpired:
+        print(f"#{number}: the forge did not answer the update within {MERGE_SECS} s, and it may still land; just pr status {number}")
+        return 1
+    if refused:
         print(refused)
         return 1
     print(f"#{number} brought up to date with main; the gate reruns")
@@ -743,7 +760,11 @@ def queue_mode():
     if mode in ("off", "shadow", "on"):
         return mode
     why = answer.get("message") if isinstance(answer, dict) else "no answer"
-    told = os.environ.get("MERGE_QUEUE") or "off"
+    told = os.environ.get("MERGE_QUEUE")
+    if not told:
+        # Invariant: an unread switch is never "off": that would merge past a queue that may be on.
+        raise forge.Unanswered(f"merge: the forge did not say whether the queue is on ({why}), and no MERGE_QUEUE is set here, "
+                               "so nothing merges")
     print(f"merge: the forge did not read MERGE_QUEUE ({why}), so the environment says {told}")
     return told
 
@@ -795,8 +816,11 @@ def cmd_merge(args):
                 print(f"merge: refused — #{number} needs a review round clean on its head")
                 return 1
             # The head the gates were read on: the forge refuses a head that moved since.
-            answer = forge.answered(fgj_api, "POST", f"repos/{repo()}/pulls/{number}/merge",
-                                    {"Do": "merge", "head_commit_id": pr["head"]["sha"]}, timeout=FORGE_SECS)
+            try:
+                answer = fgj_api("POST", f"repos/{repo()}/pulls/{number}/merge", {"Do": "merge", "head_commit_id": pr["head"]["sha"]},
+                                 timeout=MERGE_SECS)
+            except subprocess.TimeoutExpired:
+                return unanswered_merge(number)
             if answer and answer.get("message"):
                 print(f"merge refused: {answer['message']}")
                 if "behind" not in answer["message"]:
@@ -1019,7 +1043,7 @@ def selfcheck():
                      jobs_of=lambda pr: {}, required=lambda: [], is_behind=lambda pr: True, decide=lambda *a: "behind",
                      fgj_api=lambda method, path, payload=None, timeout=None: {"message": "merge conflict"})
     try:
-        with contextlib.redirect_stdout(io.StringIO()) as conflicted:
+        with contextlib.redirect_stdout(io.StringIO()) as conflicted, __import__("unittest.mock").mock.patch.dict(__import__("os").environ, {"MERGE_QUEUE": "off"}):
             refused = cmd_merge(argparse.Namespace(number=7, timeout=0, wait=True))
     finally:
         globals().update(fakes)
@@ -1043,6 +1067,45 @@ def selfcheck():
         globals().update(fakes)
     assert told == "shadow" and "403 the token may not read variables" in unread.getvalue() and "shadow" in unread.getvalue(), (
         f"a forge that cannot answer MERGE_QUEUE fell back without saying which it used: {told}, {unread.getvalue()!r}")
+    # A switch nothing names is never "off": unread with no environment, the merge says so and lands nothing.
+    def slow(method, path, payload=None, timeout=None):
+        raise subprocess.TimeoutExpired("fgj", timeout)
+    for unread_forge in (forge_variable(None), slow):
+        globals().update(fgj_api=unread_forge)
+        try:
+            with mock.patch.dict(os.environ, {"MERGE_QUEUE": ""}), contextlib.redirect_stdout(io.StringIO()):
+                told = queue_mode()
+        except forge.Unanswered as err:
+            told = str(err)
+        finally:
+            globals().update(fakes)
+        assert "did not say whether the queue is on" in told, f"an unread queue switch with no environment read as {told!r}"
+    merges = []
+    def timed_out(method, path, payload=None, timeout=None):
+        if path.endswith("/merge") or "/update" in path:
+            merges.append(timeout)
+            raise subprocess.TimeoutExpired("fgj", timeout)
+        return forge_variable("off")(method, path, payload, timeout)
+    globals().update(pull=lambda n: {"number": n, "title": "Keep the gate", "head": {"sha": "abc1234"}, "base": {"ref": "main"}},
+                     jobs_of=lambda pr: {}, required=lambda: [], is_behind=lambda pr: False, decide=lambda *a: "green",
+                     unreviewed=lambda n, pr: [], fgj_api=timed_out)
+    try:
+        with contextlib.redirect_stdout(io.StringIO()) as slow_merge:
+            got = cmd_merge(argparse.Namespace(number=7, timeout=0, wait=False)), cmd_update(argparse.Namespace(number=7))
+    finally:
+        globals().update(fakes)
+    assert got == (1, 1) and merges == [GIT_SECS] * 2 and "merge refused" not in slow_merge.getvalue() \
+        and slow_merge.getvalue().count("may still land; just pr status 7") == 2, \
+        f"a merge and an update that did not answer said {slow_merge.getvalue()!r} with limits {merges}, exits {got}"
+    globals().update(fgj_api=slow)
+    try:
+        issue_reader("GET", "repos/o/r/issues/5")
+        read = "an answer"
+    except forge.Unanswered as err:
+        read = str(err)
+    finally:
+        globals().update(fakes)
+    assert "did not answer" in read, f"an issue read that did not answer read as {read}"
 
     behind = {"number": 7, "title": "Keep the gate", "mergeable": True, "head": {"sha": "abc1234"}, "base": {"ref": "main"}}
     queued = []
@@ -1105,7 +1168,7 @@ def selfcheck():
         globals().update(fgj_api=forge, repo=lambda: "apex/yi", is_behind=lambda pr: False,
                          unreviewed=lambda n, pr: [], POLL=0)
         try:
-            with contextlib.redirect_stdout(io.StringIO()):
+            with contextlib.redirect_stdout(io.StringIO()), __import__("unittest.mock").mock.patch.dict(__import__("os").environ, {"MERGE_QUEUE": "off"}):
                 code = cmd_merge(argparse.Namespace(number=7, timeout=1, wait=False))
         finally:
             globals().update(saved)
@@ -1637,12 +1700,16 @@ def main(argv):
         import pr_queue
 
         # Invariant: a case's stand-in forge serves no file list, so the box rule's read of one answers "none" unless the case says.
-        with __import__("unittest.mock").mock.patch.object(pr_queue, "bots", lambda number, among=None: False):
+        with __import__("unittest.mock").mock.patch.object(pr_queue, "bots", lambda number, among=None: False), forge.watched():
             selfcheck()
         return 0
     parser = build_parser()
     args = parser.parse_args(argv)
-    return args.run(args)
+    try:
+        return args.run(args)
+    except forge.Unanswered as err:
+        print(err)
+        return 1
 
 
 if __name__ == "__main__":
