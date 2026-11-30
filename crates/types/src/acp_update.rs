@@ -4,6 +4,7 @@
 use std::borrow::Cow;
 
 use serde::ser::Error as _; // codespell:ignore ser
+
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::{Map, Value};
 
@@ -13,6 +14,7 @@ use crate::entry::Entry;
 use crate::event::AgentEvent;
 use crate::goal::Goal;
 use crate::lane::Landing;
+use crate::present;
 use crate::subagent::{ChildId, ChildUpdate};
 use crate::todo::{Claim, TodoList};
 use crate::wire::{SessionStats, Unknown, UnknownTag};
@@ -141,12 +143,11 @@ impl AcpYiUpdate<'_> {
 }
 
 /// Invariant: the old builders sent `null` for a field that failed to encode and kept the rest;
-/// a probe pass decides, so a field that encodes is written once, with no copy.
+/// the field is encoded once, into a value, as the old `to_value` did.
 fn or_null<T: Serialize, S: Serializer>(value: &T, serializer: S) -> Result<S::Ok, S::Error> {
-    match serde_json::to_writer(std::io::sink(), value) {
-        Ok(()) => value.serialize(serializer),
-        Err(_) => serializer.serialize_unit(),
-    }
+    serde_json::to_value(value)
+        .unwrap_or(Value::Null)
+        .serialize(serializer)
 }
 
 /// `_yi/event`: a runtime event verbatim; `childId` names the child that raised it.
@@ -344,11 +345,6 @@ pub struct AcpCustomUpdate {
     pub extra: Map<String, Value>,
 }
 
-/// A `details` written as `null` is present: `Some(Value::Null)`, never folded into an absent key.
-fn present<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Value>, D::Error> {
-    Value::deserialize(deserializer).map(Some)
-}
-
 /// The notification that withdraws a permission ask no answer will reach.
 pub const PERMISSION_CLOSED_METHOD: &str = "_yi/permission_closed";
 
@@ -360,4 +356,41 @@ pub struct AcpPermissionClosed {
     pub request_id: String,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::*;
+
+    /// Counts its own encodes, and fails one when asked to, as an unencodable event would.
+    struct Counted(Cell<u32>, bool);
+
+    impl Serialize for Counted {
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            self.0.set(self.0.get().saturating_add(1));
+            match self.1 {
+                true => Err(S::Error::custom("refused")),
+                false => serializer.serialize_u32(7),
+            }
+        }
+    }
+
+    #[derive(Serialize)]
+    struct Body<'a> {
+        #[serde(serialize_with = "or_null")]
+        field: &'a Counted,
+    }
+
+    /// A streamed event is encoded once on its way to the wire, and a failing one is `null`.
+    #[test]
+    fn a_field_is_encoded_once_and_a_failing_one_is_null() -> Result<(), serde_json::Error> {
+        for (fails, wire) in [(false, r#"{"field":7}"#), (true, r#"{"field":null}"#)] {
+            let field = Counted(Cell::new(0), fails);
+            assert_eq!(serde_json::to_string(&Body { field: &field })?, wire);
+            assert_eq!(field.0.get(), 1, "{wire}");
+        }
+        Ok(())
+    }
 }

@@ -1,6 +1,8 @@
 //! The lines `yi ask --json` closes a run with, after its event stream.
 
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
+
+use crate::present;
 use serde_json::{Map, Value};
 
 use crate::event::RunEnd;
@@ -88,11 +90,6 @@ impl FinalLine {
             extra: Map::new(),
         }
     }
-}
-
-/// A key written as `null` is present: `Some(None)`, never folded into an absent key.
-fn present<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Option<String>>, D::Error> {
-    Option::<String>::deserialize(deserializer).map(Some)
 }
 
 /// How a `--check` chase was released.

@@ -6,7 +6,7 @@ use yi_runtime::goal::{CheckFailure, DEFAULT_CHECK_TIMEOUT_MS};
 use yi_types::ask_close::{AskLine, CheckKind, CheckLine, FinalKind};
 use yi_types::telemetry::ErrorClass;
 
-use super::ask::{Outcome, Screen, print_line, refuse, stream};
+use super::ask::{Outcome, Screen, refuse, stream};
 
 /// The re-prompts one run may spend before the check's red is final.
 const REPROMPTS: u32 = 3;
@@ -183,14 +183,14 @@ fn report(
     };
     eprintln!("{row}");
     if json {
-        print_line(AskLine::Check(CheckLine {
+        crate::print_json(serde_json::to_string(&AskLine::Check(CheckLine {
             kind: release.kind(),
             commands: checks.to_vec(),
             reds,
             reprompts,
             evidence: first_line(evidence),
             extra: serde_json::Map::new(),
-        }));
+        })));
     }
 }
 
