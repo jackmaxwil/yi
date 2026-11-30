@@ -10,7 +10,7 @@ use words::{code_hue, marked_words};
 mod run;
 mod settled;
 pub(crate) mod words;
-pub use run::{Block, chip_blocks, render_answer, run_chip};
+pub use run::{Block, VISUAL_ROWS, chip_blocks, render_answer, run_chip};
 pub use settled::Settled;
 
 const CODE_RAIL_INDENT: &str = "│ ";
@@ -381,6 +381,8 @@ struct Builder<'t> {
     link: Option<(String, String)>,
     table: Option<TableState>,
     item_gap: Option<bool>,
+    /// Where an open visual fence's rows began, so it can keep [`run::VISUAL_ROWS`] for its page.
+    visual_from: Option<usize>,
 }
 
 struct ListLevel {
@@ -709,22 +711,8 @@ fn reduce_inline<'e>(b: &mut Builder, event: Event<'e>) -> Option<Event<'e>> {
                 b.push(Span::styled(format!(" ({dest})"), url));
             }
         }
-        Event::Start(Tag::Image { dest_url, .. }) => {
-            b.link = Some((dest_url.to_string(), String::new()));
-            b.push_style(|s| s.add_modifier(Modifier::ITALIC));
-        }
-        Event::End(TagEnd::Image) => {
-            b.pop_style();
-            if let Some((dest, _)) = b.link.take() {
-                let url = b.theme.file_or(Over::MdLinkUrl, b.theme.dim_style());
-                b.push(Span::styled(format!(" ({dest})"), url));
-                if b.run && run::is_page(&dest) {
-                    for span in run::view_chip(b.theme) {
-                        b.push(span);
-                    }
-                    b.hard_break();
-                }
-            }
+        event @ (Event::Start(Tag::Image { .. }) | Event::End(TagEnd::Image)) => {
+            run::image(b, event);
         }
         Event::Code(code) => {
             let style = Style::default().fg(code_hue(b.theme, &code));
@@ -860,6 +848,7 @@ fn paint(
         link: None,
         table: None,
         item_gap: None,
+        visual_from: None,
     };
     for (event, range) in Parser::new_ext(source, OPTIONS).into_offset_iter() {
         // Incident: list looseness, decided by text yet to arrive, re-spaced committed items; an item
@@ -941,6 +930,7 @@ fn paint(
                             run::offer(&mut head, lang, b.theme);
                         }
                         b.out.push(head);
+                        run::mark_visual(&mut b, lang);
                     }
                 } else if !continued {
                     *b.code_lang = None;
@@ -949,6 +939,7 @@ fn paint(
             }
             Event::End(TagEnd::CodeBlock) => {
                 b.flush_line();
+                run::keep_visual_rows(&mut b);
                 b.close_rail();
                 b.in_code_block = false;
             }

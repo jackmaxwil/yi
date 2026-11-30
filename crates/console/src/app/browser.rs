@@ -141,6 +141,63 @@ impl App {
         }
     }
 
+    /// The focused chat's newest html or svg fence on screen, live over the rows it keeps: one
+    /// page a console, reopened only when the fence changes, dropped once it scrolls away.
+    pub(super) fn pump_chat_page(&mut self) {
+        let due = (|| {
+            let pane = self.state.focused_pane_id()?;
+            let PaneContent::Session {
+                chat: Some(chat), ..
+            } = &self.state.panes.get(&pane)?.content
+            else {
+                return None;
+            };
+            let (chip, mime, body) =
+                (chat.app.run_chips().into_iter().rev()).find_map(|(rect, cell, ordinal)| {
+                    match chat.app.chip_block(cell, ordinal)? {
+                        yi_tui::markdown::Block::Visual(mime, body) => Some((rect, mime, body)),
+                        _ => None,
+                    }
+                })?;
+            let inner = self.hits.as_ref()?.rect_of(pane)?;
+            let inner = inner.inner(crate::layout::pane_margin(true, false));
+            let floor = chat
+                .app
+                .bottom_area()
+                .map_or(inner.bottom(), |bottom| bottom.y);
+            let top = chip.y.saturating_add(1);
+            let rows = u16::try_from(yi_tui::markdown::VISUAL_ROWS).unwrap_or(1);
+            let area = ratatui::layout::Rect {
+                x: inner.x.saturating_add(2),
+                y: top,
+                width: inner.width.saturating_sub(2),
+                height: rows.min(floor.saturating_sub(top)),
+            };
+            let fits = area.height >= 3 && body.chars().count() <= yi_browser::MAX_FENCE;
+            fits.then_some((pane, area, mime, body))
+        })();
+        let Some((pane, area, mime, body)) = due else {
+            self.dirty |= self.state.chat_page.take().is_some();
+            return;
+        };
+        let key = crate::browser::body_key(mime, &body);
+        let open =
+            matches!(&self.state.chat_page, Some((at, page)) if *at == pane && page.shows(key));
+        if !open {
+            self.state.chat_page =
+                (crate::browser::NotebookPage::open(mime, &body).ok()).map(|page| (pane, page));
+            self.dirty = true;
+        }
+        if !self.kitty {
+            return;
+        }
+        let cell = crate::chrome::cell_pixels();
+        let state = &mut self.state;
+        if let Some((_, page)) = &mut state.chat_page {
+            self.dirty |= page.pump(area, cell, &mut state.chrome);
+        }
+    }
+
     /// The focused notebook's newest html or svg display, when no newer cell made a plot: one
     /// page in the engine, reopened only when the display changes, dropped when none is due.
     pub(super) fn pump_notebook_page(&mut self) {
@@ -201,6 +258,13 @@ impl App {
     /// A press on a browser pane focuses it before the page sees the click; a drag and its
     /// release go to the page only when its press began there.
     pub(super) fn browser_mouse(&mut self, kind: MouseKind, x: u16, y: u16) -> bool {
+        let cell = crate::chrome::cell_pixels();
+        if let Some((_, page)) = &mut self.state.chat_page
+            && page.mouse(kind, x, y, cell)
+        {
+            self.dirty = true;
+            return true;
+        }
         let held = matches!(kind, MouseKind::Drag | MouseKind::Up);
         let id = match held {
             true => self.state.panes.iter().find_map(|(id, pane)| {

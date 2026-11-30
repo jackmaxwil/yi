@@ -286,3 +286,27 @@ fn an_image_link_to_a_page_file_gets_a_view_chip() {
     let chipped = rows.iter().filter(|line| run_chip(line).is_some()).count();
     assert_eq!(chipped, 2);
 }
+
+/// Dies with a one-line chart fence keeping one row, so the page drawn over it is a sliver.
+#[test]
+fn a_visual_fence_keeps_its_rows_for_the_page() {
+    let mut theme = theme();
+    theme.run = true;
+    let rows = render_answer("```svg\n<svg/>\n```\n\nafter", 60, &theme);
+    let said: Vec<String> = rows
+        .iter()
+        .map(|line| line.spans.iter().map(|s| s.content.as_ref()).collect())
+        .collect();
+    let head = said
+        .iter()
+        .position(|row| row.contains("svg"))
+        .unwrap_or(usize::MAX);
+    let after = said
+        .iter()
+        .position(|row| row.contains("after"))
+        .unwrap_or(0);
+    assert!(
+        after > head.saturating_add(yi_tui::markdown::VISUAL_ROWS),
+        "{said:#?}"
+    );
+}

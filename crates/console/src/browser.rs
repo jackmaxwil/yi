@@ -181,6 +181,19 @@ impl NotebookPage {
         self.pane.pump(true, cell, chrome)
     }
 
+    /// A press inside the page, and the drag and release it began; a press elsewhere is not its.
+    pub fn mouse(&mut self, kind: MouseKind, x: u16, y: u16, cell: (usize, usize)) -> bool {
+        if !self.pane.page.contains(Position { x, y }) && !self.pane.pressed {
+            return false;
+        }
+        self.pane.mouse(kind, x, y, cell)
+    }
+
+    #[must_use]
+    pub fn area(&self) -> Rect {
+        self.pane.page
+    }
+
     #[must_use]
     pub fn frame(&self) -> Option<(u64, &str)> {
         self.pane
@@ -698,6 +711,12 @@ pub fn place(app: &mut App, out: &mut impl Write) {
             if let (Some((seq, png)), false) = (&pane.frame, covered || pane.page.is_empty()) {
                 want.insert(*id, (pane.page, *seq, png.as_str()));
             }
+        }
+        if let Some((id, page)) = &app.state.chat_page
+            && let Some((seq, png)) = page.frame()
+            && !hits.covered(page.area())
+        {
+            want.insert(*id, (page.area(), seq, png));
         }
     }
     let out = std::cell::RefCell::new(out);

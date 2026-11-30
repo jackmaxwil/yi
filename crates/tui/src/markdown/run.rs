@@ -2,7 +2,7 @@ use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
-use super::{OPTIONS, paint};
+use super::{Builder, OPTIONS, paint};
 use crate::colors::Theme;
 
 const RUN_CHIP: &str = " ▶ run ";
@@ -59,7 +59,10 @@ fn is_shell(info: &str) -> bool {
         .any(|shell| lang.eq_ignore_ascii_case(shell))
 }
 
-fn visual(info: &str) -> Option<&'static str> {
+/// Rows a visual fence keeps under its header for the page drawn over it.
+pub const VISUAL_ROWS: usize = 12;
+
+pub(super) fn visual(info: &str) -> Option<&'static str> {
     match info.split_whitespace().next().unwrap_or_default() {
         lang if lang.eq_ignore_ascii_case("html") => Some("text/html"),
         lang if lang.eq_ignore_ascii_case("svg") => Some("image/svg+xml"),
@@ -108,4 +111,47 @@ pub fn run_chip(line: &Line<'_>) -> Option<(usize, usize)> {
         let start = (before.iter()).fold(0usize, |at, span| at.saturating_add(span.width()));
         (start, start.saturating_add(chip.width()))
     })
+}
+
+/// An image link draws as its alt text and address; one to a page file ends in a view chip.
+pub(super) fn image(b: &mut Builder<'_>, event: Event<'_>) {
+    match event {
+        Event::Start(Tag::Image { dest_url, .. }) => {
+            b.link = Some((dest_url.to_string(), String::new()));
+            b.push_style(|s| s.add_modifier(Modifier::ITALIC));
+        }
+        _ => {
+            b.pop_style();
+            let Some((dest, _)) = b.link.take() else {
+                return;
+            };
+            let url = b
+                .theme
+                .file_or(crate::colors::Over::MdLinkUrl, b.theme.dim_style());
+            b.push(Span::styled(format!(" ({dest})"), url));
+            if b.run && is_page(&dest) {
+                for span in view_chip(b.theme) {
+                    b.push(span);
+                }
+                b.hard_break();
+            }
+        }
+    }
+}
+
+/// A visual fence's header was drawn: its rows are counted from here.
+pub(super) fn mark_visual(b: &mut Builder<'_>, lang: &str) {
+    if b.run && visual(lang).is_some() {
+        b.visual_from = Some(b.out.len());
+    }
+}
+
+/// A visual fence ended: it keeps [`VISUAL_ROWS`] rows for the page drawn over it.
+pub(super) fn keep_visual_rows(b: &mut Builder<'_>) {
+    if let Some(from) = b.visual_from.take() {
+        while b.out.len().saturating_sub(from) < VISUAL_ROWS {
+            let rail = Span::styled(b.prefix(), b.theme.dim_style());
+            b.out.push(Line::from(rail));
+        }
+    }
 }
