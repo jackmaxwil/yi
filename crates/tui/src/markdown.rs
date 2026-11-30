@@ -709,6 +709,23 @@ fn reduce_inline<'e>(b: &mut Builder, event: Event<'e>) -> Option<Event<'e>> {
                 b.push(Span::styled(format!(" ({dest})"), url));
             }
         }
+        Event::Start(Tag::Image { dest_url, .. }) => {
+            b.link = Some((dest_url.to_string(), String::new()));
+            b.push_style(|s| s.add_modifier(Modifier::ITALIC));
+        }
+        Event::End(TagEnd::Image) => {
+            b.pop_style();
+            if let Some((dest, _)) = b.link.take() {
+                let url = b.theme.file_or(Over::MdLinkUrl, b.theme.dim_style());
+                b.push(Span::styled(format!(" ({dest})"), url));
+                if b.run && run::is_page(&dest) {
+                    for span in run::view_chip(b.theme) {
+                        b.push(span);
+                    }
+                    b.hard_break();
+                }
+            }
+        }
         Event::Code(code) => {
             let style = Style::default().fg(code_hue(b.theme, &code));
             b.push(Span::styled(inline_tabs(&code), style));

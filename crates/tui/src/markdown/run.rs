@@ -9,11 +9,27 @@ const RUN_CHIP: &str = " ▶ run ";
 const VIEW_CHIP: &str = " ◆ view ";
 const SHELL_LANGS: [&str; 4] = ["bash", "sh", "shell", "zsh"];
 
-/// What a pressed chip stands for: a shell block to run, or an html or svg page to view.
+/// What a pressed chip stands for: a shell block to run, an html or svg page to view, or a
+/// linked `.html` or `.svg` file to open as a page.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Block {
     Shell(String),
     Visual(&'static str, String),
+    File(String),
+}
+
+/// A linked file a page engine draws: an image link to one ends its paragraph in a view chip.
+pub(super) fn is_page(dest: &str) -> bool {
+    let path = dest.split(['?', '#']).next().unwrap_or_default();
+    let lower = path.to_ascii_lowercase();
+    !path.contains("://") && (lower.ends_with(".html") || lower.ends_with(".svg"))
+}
+
+pub(super) fn view_chip(theme: &Theme) -> [Span<'static>; 2] {
+    let style = Style::default()
+        .fg(theme.accent)
+        .add_modifier(Modifier::REVERSED);
+    [Span::raw(" "), Span::styled(VIEW_CHIP, style)]
 }
 
 /// An answer's rows, with a [`run_chip`] on each shell or visual fence's header when
@@ -61,6 +77,9 @@ pub fn chip_blocks(source: &str) -> Vec<Block> {
                 open = (is_shell(&lang) || visual(&lang).is_some())
                     .then(|| (visual(&lang), String::new()));
             }
+            Event::Start(Tag::Image { dest_url, .. }) if is_page(&dest_url) => {
+                blocks.push(Block::File(dest_url.to_string()));
+            }
             Event::Text(text) => {
                 if let Some((_, code)) = &mut open {
                     code.push_str(&text);
@@ -83,7 +102,8 @@ pub fn chip_blocks(source: &str) -> Vec<Block> {
 pub fn run_chip(line: &Line<'_>) -> Option<(usize, usize)> {
     let (chip, before) = line.spans.split_last()?;
     let reversed = chip.style.add_modifier.contains(Modifier::REVERSED);
-    let ours = chip.content == RUN_CHIP || chip.content == VIEW_CHIP;
+    let shown = chip.content.trim_end();
+    let ours = shown == RUN_CHIP.trim_end() || shown == VIEW_CHIP.trim_end();
     (ours && reversed).then(|| {
         let start = (before.iter()).fold(0usize, |at, span| at.saturating_add(span.width()));
         (start, start.saturating_add(chip.width()))

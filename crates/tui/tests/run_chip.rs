@@ -266,3 +266,23 @@ fn a_chip_past_its_pane_is_clamped_to_it_and_one_entirely_outside_is_not_offered
     );
     Ok(())
 }
+
+/// Dies with a linked page given no chip (nothing to press to open it), a linked PNG or a web
+/// address chipped as a page, or the file's chip counted out of draw order.
+#[test]
+fn an_image_link_to_a_page_file_gets_a_view_chip() {
+    let reply = "See ![coverage](out/coverage.html) and ![plot](out/plot.png).\n\n\
+                 ![remote](https://x.dev/a.html)\n\n```sh\nls\n```\n";
+    assert_eq!(
+        chip_blocks(reply),
+        [
+            Block::File("out/coverage.html".to_owned()),
+            Block::Shell("ls\n".to_owned()),
+        ]
+    );
+    let mut theme = theme();
+    theme.run = true;
+    let rows = render_answer(reply, 80, &theme);
+    let chipped = rows.iter().filter(|line| run_chip(line).is_some()).count();
+    assert_eq!(chipped, 2);
+}

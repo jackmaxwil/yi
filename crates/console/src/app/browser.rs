@@ -39,11 +39,14 @@ impl App {
     /// A chip under a reply's fence: a shell block types into the terminal, a page opens beside.
     pub(super) fn press_chip(&mut self, pane: crate::layout::PaneId, cell: usize, ordinal: usize) {
         let looking = self.state.focused_pane_id();
-        let block = match self.state.panes.get(&pane).map(|pane| &pane.content) {
+        let (block, cwd) = match self.state.panes.get(&pane).map(|pane| &pane.content) {
             Some(PaneContent::Session {
                 chat: Some(chat), ..
-            }) => chat.app.chip_block(cell, ordinal),
-            _ => None,
+            }) => (
+                chat.app.chip_block(cell, ordinal),
+                chat.app.cwd().to_owned(),
+            ),
+            _ => (None, String::new()),
         };
         match block {
             Some(yi_tui::markdown::Block::Shell(code)) => {
@@ -53,8 +56,26 @@ impl App {
                 self.focus_pane(pane);
                 self.open_page(mime, &body);
             }
+            Some(yi_tui::markdown::Block::File(path)) => {
+                let path = std::path::Path::new(&cwd).join(path.trim_start_matches("file://"));
+                self.focus_pane(pane);
+                self.open_beside(format!("file://{}", path.display()));
+            }
             None => {}
         }
+    }
+
+    /// `url` in a new browser pane beside the focused one.
+    fn open_beside(&mut self, url: String) {
+        let home = self.state.focused_pane_id();
+        self.split_share(Direction::Horizontal, 0.5);
+        if self.state.focused_pane_id() == home {
+            return;
+        }
+        if let Some(pane) = self.state.focused_pane_mut() {
+            pane.content = PaneContent::Browser(Box::new(BrowserPane::new(Some(url))));
+        }
+        self.state.focus_panes();
     }
 
     /// A reply's html or svg fence as a page, in a browser pane beside the chat that wrote it;
