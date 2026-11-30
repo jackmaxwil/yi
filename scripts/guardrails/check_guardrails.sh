@@ -21,7 +21,7 @@ trap 'rm -rf "$OUT"' EXIT
 mkdir "$OUT/bin" && printf '#!/bin/sh\necho "fgj $*" >> "%s/reached"\nexit 97\n' "$OUT" > "$OUT/bin/fgj" && chmod +x "$OUT/bin/fgj"
 export PATH="$OUT/bin:$PATH"
 # Incident: a selfcheck fetched a PR from the real forge over git, passing on a Mac's credential and failing on the
-# runner; no gate reaches a remote over git either, so git takes local paths alone.
+# runner; no gate reaches a remote over git either, so git takes local paths alone (check_deny.py lifts it for deny's advisory clone).
 export GIT_ALLOW_PROTOCOL=file
 N=0
 run() { N=$((N + 1)); printf '%s\n' "$*" > "$OUT/$N.cmd"; { "$@"; echo $? > "$OUT/$N.rc"; } > "$OUT/$N.out" 2>&1 & }
