@@ -342,11 +342,12 @@ async def investigate(question: str, area: Any = ()) -> Any:
         return await outcome(None, [], [], asked=NO_AREA)
     seen, quotes = Slice(), []
     for _ in rlm.rounds():
-        fresh = Slice.of(*(await (area - seen).shards())) - seen
+        shards = [shard - seen for shard in await (area - seen).shards()]
+        fresh = Slice.of(*shards)
         if not fresh:
             break
         pointed, failed = [], []
-        quotes.extend(await locate(question + LOOK, [list(shard) for shard in await fresh.shards()], pointed, failed))
+        quotes.extend(await locate(question + LOOK, [list(shard) for shard in shards if shard], pointed, failed))
         unread = Slice.of([row["shard"] for row in failed])
         seen, area = seen | (fresh - unread), area | Slice.of([f"local://{path}" for path in pointed])
     if not quotes:

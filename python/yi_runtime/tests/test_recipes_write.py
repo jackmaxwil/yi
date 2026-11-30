@@ -511,6 +511,13 @@ class Writes(unittest.IsolatedAsyncioTestCase):
         self.assertIn('"text": "retry(3)"', world.asked[2][0], "the answer is asked of the quotes alone")
         self.assertEqual(found.read, ["local://a.rs#L1-2", "local://b.rs"])
 
+    async def test_investigate_sizes_each_unread_piece_once_a_round(self) -> None:
+        world = self.world()
+        self.reading(world)
+        world.plans = [{"answer": None, "quotes": []}]
+        await investigate("what is the retry budget?", area=["local://a.rs#L1-2"])
+        self.assertEqual(world.fetches.count("local://a.rs#L1-2"), 1, "the round shards the unread area once, then hands those pieces to the readers")
+
     async def test_investigate_retries_failed_shard_and_does_not_count_it_read(self) -> None:
         big = "x" * 100 + "\n"
         world = self.world(**{"a.rs": big * 400, "b.rs": big * 400})

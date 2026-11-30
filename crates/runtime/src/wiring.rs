@@ -965,7 +965,7 @@ fn register_recipe_approval(
                         title: "Approve planned proof", description: &description, patch: None,
                         changes: &[], grants: &[], tool_call_id: None, stop: None, agent: None,
                     };
-                    matches!(broker.confirm(&ask), crate::permission::AskOutcome::AllowOnce | crate::permission::AskOutcome::AllowAlways(_))
+                    broker.confirm(&ask).allows()
                 });
                 Ok(Map::from_iter([("approved".to_owned(), Value::Bool(approved))]))
             }).await
