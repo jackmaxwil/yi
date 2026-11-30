@@ -1,0 +1,25 @@
+   Compiling yi-desktop v0.0.1 (/workspace/apex/yi/desktop)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.33s
+     Running unittests src/lib.rs (target/debug/deps/yi_desktop-bc959f842ca34de9)
+
+running 2 tests
+test tests::a_sidebar_keeps_two_columns ... ok
+test tests::a_narrow_pane_keeps_its_gutter ... FAILED
+
+failures:
+
+---- tests::a_narrow_pane_keeps_its_gutter stdout ----
+
+thread 'tests::a_narrow_pane_keeps_its_gutter' (94962352) panicked at src/lib.rs:7:43:
+assertion `left == right` failed: the gutter went missing
+  left: 0
+ right: 1
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    tests::a_narrow_pane_keeps_its_gutter
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--lib`

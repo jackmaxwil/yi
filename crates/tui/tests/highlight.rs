@@ -9,7 +9,10 @@ use yi_tui::highlight::{Token, lang_for, spans, tokens};
 type TestResult = Result<(), Box<dyn Error>>;
 
 fn theme() -> Theme {
-    Theme::new(ColorTier::TrueColor, true)
+    Theme {
+        tool_color: true,
+        ..Theme::new(ColorTier::TrueColor, true)
+    }
 }
 
 fn kinds(line: &str, lang: &str) -> Vec<(String, Token)> {

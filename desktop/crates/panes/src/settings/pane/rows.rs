@@ -5,8 +5,12 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
-use rune::{Cursor, El, GrowthSpec, ScrollSpec, TextStyle, col, el, row, text};
+use rune::{Cursor, El, GrowthSpec, ScrollSpec, TextEdit, TextStyle, col, el, row, text};
+use yd_core::command::table::{Route, Run};
 use yd_core::ids::{PaneId, SettingKey};
+use yd_core::msg::Msg;
+use yd_core::reduce::state::LocalEngine;
+use yd_core::reduce::step::commands::LOCAL_RUN;
 use yd_core::settings::schema::Setting;
 use yd_core::tokens::Tokens;
 use yd_ui::kit::bars::header;
@@ -14,7 +18,7 @@ use yd_ui::kit::chip::{Chip, chip};
 use yd_ui::kit::segmented::segmented;
 use yd_ui::theme::look::{BODY, CODE, LABEL, META, colour};
 use yd_ui::theme::scale::{LINE_DIVIDER, SEMIBOLD};
-use yd_ui::win::{Win, field};
+use yd_ui::win::{Win, dispatch, field};
 
 use super::act;
 use super::controls::{self, Drawn};
@@ -28,6 +32,64 @@ pub struct Look {
     pub key: String,
     pub tokens: Tokens,
     pub editing: Option<SettingKey>,
+    /// The local engines as Yi last reported them, drawn on their own rows.
+    pub engines: Vec<LocalEngine>,
+}
+
+/// Asks Yi to run one engine verb; its answer redraws every engine row.
+pub fn local(win: &mut Win, args: String) {
+    let run = Run {
+        text: Some(args),
+        ..Run::new(LOCAL_RUN)
+    };
+    dispatch(win, Msg::Command(Route::Wire, run));
+}
+
+/// An engine's state and model, then the buttons that install, start or stop, and remove it.
+fn engine_control(look: &Look, engine: &'static str, key: SettingKey) -> El {
+    let tokens = &look.tokens;
+    let found = look.engines.iter().find(|e| e.engine == engine);
+    let state = found.map_or("checking…", |e| e.state.as_str());
+    let said = match found.and_then(|e| e.model.as_deref()) {
+        Some(model) => format!("{state} · {model}"),
+        None => state.to_owned(),
+    };
+    let running = matches!(state, "serving" | "starting");
+    let installed = !matches!(state, "not installed" | "unsupported" | "checking…");
+    let button = |label: &str, verb: &'static str| {
+        chip(tokens, Chip::Plain, label, None, false)
+            .key(format!("{}.local.{engine}.{verb}", look.key))
+            .cursor(Cursor::Pointer)
+            .on_press(move |win: &mut Win| local(win, format!("{verb} {engine}")))
+    };
+    let toggle = match (installed, running) {
+        (false, _) => button("Install", "install"),
+        (true, false) => button("Start", "start"),
+        (true, true) => button("Stop", "stop"),
+    };
+    let (pane, model) = (
+        look.pane,
+        found.and_then(|e| e.model.clone()).unwrap_or_default(),
+    );
+    let edit = chip(tokens, Chip::Plain, "Model", None, false)
+        .key(format!("{}.local.{engine}.model", look.key))
+        .cursor(Cursor::Pointer)
+        .on_press(move |win: &mut Win| {
+            *act::field(win, pane, Part::Row) = TextEdit::new(model.clone());
+            act::with_state(win, pane, |state| state.editing = Some(key.clone()));
+        });
+    row()
+        .gap(6.0)
+        .center_y()
+        .child(
+            text(said)
+                .font(META.family(CODE))
+                .color(colour(tokens.dim))
+                .truncate(),
+        )
+        .child(toggle)
+        .child(edit)
+        .children(installed.then(|| button("Remove", "remove")))
 }
 
 /// Who set the value and whether it differs: the note under a name.
@@ -46,15 +108,18 @@ fn setting_row(look: &Look, win: &Win, setting: &Setting, first: bool) -> El {
     let field = editing
         .then(|| win.edits.get(&field(pane, Part::Row.name())))
         .flatten();
-    let control = controls::control(
-        &Drawn {
-            pane,
-            key: &format!("{}.control.{skey}", look.key),
-            tokens,
-            field,
-        },
-        setting,
-    );
+    let control = match yd_core::local_engine_of(skey).filter(|_| !editing) {
+        Some(engine) => engine_control(look, engine, setting.key.clone()),
+        None => controls::control(
+            &Drawn {
+                pane,
+                key: &format!("{}.control.{skey}", look.key),
+                tokens,
+                field,
+            },
+            setting,
+        ),
+    };
     let name = TextStyle {
         weight: SEMIBOLD,
         ..BODY
@@ -121,6 +186,7 @@ fn stamp(look: &Look, rows: &[Setting]) -> u64 {
         format!("{rows:?}"),
         format!("{:?}", look.tokens),
         &look.editing,
+        format!("{:?}", look.engines),
     )
         .hash(&mut hasher);
     hasher.finish()

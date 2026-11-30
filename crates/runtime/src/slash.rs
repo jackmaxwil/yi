@@ -3,7 +3,7 @@
 use crate::{AgentSession, PermissionMode};
 
 /// The verbs a host advertises; `/pr` and `/base` still answer, as pointers to `/land`.
-pub const SESSION_VERBS: [&str; 13] = [
+pub const SESSION_VERBS: [&str; 15] = [
     "advisor",
     "plan",
     "goal",
@@ -13,10 +13,12 @@ pub const SESSION_VERBS: [&str; 13] = [
     "land",
     "discard",
     "heartbeat",
+    "watch",
     "todo",
     "learn",
     "queue",
     "quota",
+    "local",
 ];
 
 pub fn split(line: &str) -> (&str, &str) {
@@ -74,16 +76,20 @@ pub fn run(session: &AgentSession, command: &str, args: &str) -> Option<String> 
         "plan" => plan(session),
         "goal" => goal(session),
         "permissions" => permissions(session, args),
-        "compact" => compact(session, args),
         "lanes" => lane_verb(session, "lanes", args),
         "land" => lane_verb(session, "land", args),
         "pr" => lane_verb(session, "pr", args),
         "base" => lane_verb(session, "base", args),
         "discard" => lane_verb(session, "discard", args),
         "heartbeat" => heartbeat(session, args),
+        "watch" => watch(session, args),
         "todo" => todo(session, args),
         "learn" => learn(session, args),
         "queue" => queue(session, args),
+        "local" => match yi_tools::plugin::home() {
+            Some(home) => format!("/local\n{}", crate::local::verb(&home, args)),
+            None => "/local: HOME is not set".to_owned(),
+        },
         _ => return None,
     })
 }
@@ -155,6 +161,39 @@ fn heartbeat(session: &AgentSession, args: &str) -> String {
     service
         .run(args)
         .unwrap_or_else(|error| format!("/heartbeat: {error}"))
+}
+
+fn watch(session: &AgentSession, args: &str) -> String {
+    let Some(service) = session.heartbeat_service() else {
+        return "/watch: no scheduler is attached to this session".to_owned();
+    };
+    let now_ms = yi_session::now_ms();
+    let (verb, rest) = split(args.trim());
+    match verb {
+        "" | "list" => {
+            let jobs = service.watch_jobs();
+            let refs: Vec<&yi_types::schedule::Job> = jobs.iter().collect();
+            crate::schedule::watcher::render_list(&refs, now_ms)
+        }
+        "show" if !rest.is_empty() => {
+            let jobs = service.watch_jobs();
+            match jobs.iter().find(|job| job.id == rest) {
+                Some(job) => crate::schedule::watcher::render_detail(job, now_ms),
+                None => format!("/watch: no watcher with id {rest:?} in this session"),
+            }
+        }
+        "check" if !rest.is_empty() => {
+            let todos = session.todos();
+            let checker = session.checker(std::path::Path::new(&service.cwd));
+            service
+                .check_watcher_now(rest, todos.as_deref(), &checker, now_ms)
+                .unwrap_or_else(|error| format!("/watch: {error}"))
+        }
+        "cancel" if !rest.is_empty() => service
+            .cancel_watcher(rest, now_ms)
+            .unwrap_or_else(|error| format!("/watch: {error}")),
+        _ => "/watch [list | show <id> | check <id> | cancel <id>]".to_owned(),
+    }
 }
 
 /// Invariant: advice promotion has no host request behind it, so this command is
@@ -280,16 +319,29 @@ fn permissions(session: &AgentSession, args: &str) -> String {
     }
 }
 
-fn compact(session: &AgentSession, args: &str) -> String {
+pub async fn compact(session: &AgentSession, args: &str) -> String {
     let Some(compactor) = session.compactor() else {
         return "/compact: compaction is not attached to this session".to_owned();
     };
-    if args.is_empty() {
-        compactor.schedule();
-        "compaction scheduled".to_owned()
-    } else {
+    if !args.is_empty() {
         compactor.schedule_with_instructions(Some(args.to_owned()));
-        format!("compaction scheduled · {args}")
+    }
+    if session.status() == crate::Status::Running {
+        compactor.schedule();
+        return if args.is_empty() {
+            "compaction scheduled for the end of this turn".to_owned()
+        } else {
+            format!("compaction scheduled for the end of this turn · {args}")
+        };
+    }
+    match session.compact_now().await {
+        Ok(crate::compaction::CompactOutcome::Summarized) => "compacted".to_owned(),
+        Ok(crate::compaction::CompactOutcome::Elided(elision)) => elision.to_string(),
+        Ok(crate::compaction::CompactOutcome::Busy) => {
+            "compaction already in progress; queued next".to_owned()
+        }
+        Ok(crate::compaction::CompactOutcome::NotApplied) => "nothing to compact".to_owned(),
+        Err(error) => format!("/compact: {error}"),
     }
 }
 
@@ -426,6 +478,93 @@ mod tests {
             session.messages()
         );
         assert_eq!(session.status(), crate::Status::Idle);
+        Ok(())
+    }
+
+    fn compactable_session(provider: Arc<ProviderStream>, keep_recent_tokens: u64) -> AgentSession {
+        let mut session = AgentSession::new(
+            SessionConfig {
+                system_prompt: String::new(),
+                model: faux_model(),
+                thinking_level: None,
+                tool_execution: yi_loop::ExecutionMode::Sequential,
+            },
+            provider,
+        );
+        session.enable_compaction_with(yi_context::Settings {
+            enabled: true,
+            reserve_tokens: yi_context::Tokens(16_384),
+            keep_recent_tokens: yi_context::Tokens(keep_recent_tokens),
+        });
+        session
+    }
+
+    #[tokio::test]
+    async fn compact_on_an_idle_session_compacts_immediately()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let provider = Arc::new(ProviderStream::new(None));
+        provider.queue_faux(vec![
+            faux_assistant_message(vec![faux_text(&"x".repeat(400))], StopReason::Stop),
+            faux_assistant_message(vec![faux_text("## Goal\nCompacted now")], StopReason::Stop),
+        ]);
+        let session = compactable_session(provider, 10);
+        session.prompt("first turn with enough content to trigger compaction")?;
+        session.wait_idle().await;
+
+        let said = super::compact(&session, "keep the API details").await;
+        assert_eq!(said, "compacted");
+        assert!(matches!(
+            session.messages().first(),
+            Some(yi_types::message::AgentMessage::CompactionSummary { summary, .. })
+                if summary.contains("Compacted now")
+        ));
+        assert!(
+            !session.compactor().ok_or("missing compactor")?.scheduled(),
+            "an applied /compact must not leave compaction scheduled"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn compact_with_nothing_to_compact_does_not_schedule()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let provider = Arc::new(ProviderStream::new(None));
+        let session = compactable_session(provider, 20_000);
+        let said = super::compact(&session, "").await;
+        assert_eq!(said, "nothing to compact");
+        assert!(
+            !session.compactor().ok_or("missing compactor")?.scheduled(),
+            "nothing to compact must not stay scheduled"
+        );
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn compact_during_a_turn_schedules_for_turn_end() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let provider = Arc::new(ProviderStream::new(None));
+        let reply = |text: &str| faux_assistant_message(vec![faux_text(text)], StopReason::Stop);
+        provider.queue_faux_timed(vec![(
+            reply("working"),
+            std::time::Duration::from_millis(200),
+        )]);
+        let session = compactable_session(provider, 20_000);
+        session.prompt("start")?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while session.status() != crate::Status::Running {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the turn never started"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let said = super::compact(&session, "focus on errors").await;
+        assert_eq!(
+            said,
+            "compaction scheduled for the end of this turn · focus on errors"
+        );
+        assert!(session.compactor().ok_or("missing compactor")?.scheduled());
+        session.wait_idle().await;
         Ok(())
     }
 }

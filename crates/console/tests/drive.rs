@@ -1323,7 +1323,8 @@ fn unheard_answer(frame: &Value) -> Vec<Value> {
 
 /// The console says it can show things when it opens a session. A `front` that comes just
 /// after a key opens the file beside the chat as a tab, keys untaken, and answers so.
-/// A request it has never heard of is refused, where it used to be left unanswered.
+/// Incident: an unknown request sent here after the answer could land before the next draw,
+/// and its `dropped:1` banner hid the flash for good on a loaded runner; it has its own test.
 #[test]
 fn a_show_opens_the_file_beside_the_chat_and_is_answered() -> TestResult {
     run(
@@ -1336,8 +1337,6 @@ fn a_show_opens_the_file_beside_the_chat_and_is_answered() -> TestResult {
             Step::Expect("_yi/seen", seen_ok),
             Step::Push(show_request),
             Step::Expect("<response>", show_answer),
-            Step::Push(unheard_request),
-            Step::Expect("<response>", unheard_answer),
         ],
         "wait-frame 5000 s-alpha\n\
          key enter\n\
@@ -1345,6 +1344,24 @@ fn a_show_opens_the_file_beside_the_chat_and_is_answered() -> TestResult {
          wait-frame 5000 the agent added Cargo.toml as a tab\n\
          wait-frame 5000 name = \"yi-console\"\n\
          wait-frame 5000 the display said tab\n\
+         quit\n",
+    )
+}
+
+/// A request the console has never heard of is refused, where it used to be left unanswered.
+#[test]
+fn an_unknown_request_is_refused() -> TestResult {
+    let mut fixture = session_fixture();
+    fixture.extend([
+        Step::Push(unheard_request),
+        Step::Expect("<response>", unheard_answer),
+    ]);
+    run(
+        "unheard",
+        fixture,
+        "wait-frame 5000 s-alpha\n\
+         key enter\n\
+         wait-frame 5000 replayed world\n\
          wait-frame 5000 refused as unknown\n\
          quit\n",
     )
@@ -4879,14 +4896,14 @@ fn a_press_on_a_settings_row_saves_the_control_it_names() -> TestResult {
             Step::Expect("_yi/set_default", save_permissions_mode),
         ],
         "wait-frame 5000 s-alpha\nkey alt-,\nwait-frame 3000 Models\n\
-         key right\nkey right\nkey right\nkey right\nkey right\nkey right\n\
+         key right\nkey right\nkey right\nkey right\nkey right\nkey right\nkey right\n\
          wait-frame 3000 Open Review beside\n\
          mouse down 110 5\nmouse up 110 5\nwait-frame 3000 saved\n\
          mouse down 110 10\nmouse up 110 10\nwait-frame 3000 ▌\n\
          type firefox\nkey enter\nwait-frame 3000 saved\nwait-frame 500 !not saved\n\
          mouse down 110 12\nmouse up 110 12\nwait-frame 3000 ▌\n\
          type 40\nkey enter\nwait-frame 3000 saved\nwait-frame 500 !not saved\n\
-         mouse down 116 3\nmouse up 116 3\nwait-frame 3000 Permissions\n\
+         key left\nkey left\nkey left\nkey left\nwait-frame 3000 ▸ Permission mode\n\
          mouse down 110 5\nmouse up 110 5\nwait-frame 3000 saved\nwait-frame 500 !not saved\n\
          quit\n",
         SidebarMode::Full,
@@ -4942,7 +4959,7 @@ fn the_gear_opens_settings_and_a_default_saves_or_says_why_not() -> TestResult {
         "wait-frame 5000 s-alpha\n\
          mouse down 3 29\nmouse up 3 29\n\
          wait-frame 3000 Settings\n\
-         key right\nkey right\nkey right\nkey right\nkey right\nkey right\n\
+         key right\nkey right\nkey right\nkey right\nkey right\nkey right\nkey right\n\
          wait-frame 3000 Open Review beside\n\
          key enter\nwait-frame 3000 saved\nwait-frame 500 !not saved\n\
          key left\nkey left\nwait-frame 3000 Family depth\n\
@@ -5324,6 +5341,127 @@ fn a_live_tool_call_with_hidden_ancestors_rewinds_to_itself() -> TestResult {
     Ok(())
 }
 
+/// The daemon's own shape: a replay carries every entry in the file, and the leaf names the
+/// branch. Rewinding onto the first prompt leaves no leaf at all.
+fn rewind_keeps_the_file(frame: &Value) -> Vec<Value> {
+    if frame["params"] != json!({"sessionId": "s-alpha", "entryId": "e1"}) {
+        return refuse(frame, &format!("rewound {}", frame["params"]["entryId"]));
+    }
+    let file = [
+        entry("e1", None, 1, &user_message("hello agent")),
+        entry("e2", Some("e1"), 2, &assistant(UNICODE_REPLY)),
+    ];
+    vec![
+        update(
+            "s-alpha",
+            json!({"sessionUpdate": "_yi/replay", "entries": file, "from": 0, "replayedTo": 2,
+                   "leafId": null, "name": null, "goal": null, "contextWindow": 128000}),
+        ),
+        ok(
+            frame,
+            json!({"leafId": null, "unsent": "hello agent", "summarizing": true}),
+        ),
+    ]
+}
+
+/// Dies with the rewound reply still on screen: Esc Esc and Enter on the first prompt moved the
+/// leaf, but the console drew the replay's every entry, the abandoned answer included.
+#[test]
+fn a_tree_rewind_takes_the_abandoned_turn_off_the_screen() -> TestResult {
+    let mut steps = opened_unicode();
+    steps.push(Step::Expect("_yi/rewind", rewind_keeps_the_file));
+    let frame = run_frames(
+        "tree-rewind-prunes",
+        steps,
+        "wait-frame 5000 s-alpha\nkey enter\nwait-frame 5000 café\n\
+         key esc\nkey esc\nwait-frame 3000 Session Tree\nkey up\nkey enter\n\
+         wait-frame 3000 !Session Tree\nwait 300\nquit\n",
+    )?;
+    assert!(
+        !frame.contains("café"),
+        "the abandoned reply is gone:\n{frame}"
+    );
+    assert!(
+        frame.contains("hello agent"),
+        "the prompt is back to edit:\n{frame}"
+    );
+    Ok(())
+}
+
+fn resume_with_abandoned(frame: &Value) -> Vec<Value> {
+    vec![
+        update(
+            "s-alpha",
+            json!({"sessionUpdate": "_yi/replay", "entries": [
+                       entry("e1", None, 1, &user_message("hello agent")),
+                       entry("e2", Some("e1"), 2, &assistant(UNICODE_REPLY)),
+                       entry("e3", Some("e2"), 3, &user_message("abandoned ask")),
+                       entry("e4", Some("e3"), 4, &assistant("abandoned reply")),
+                   ],
+                   "from": 0, "replayedTo": 4, "leafId": "e2", "name": null, "goal": null,
+                   "contextWindow": 128000}),
+        ),
+        session_result(frame, "s-alpha", None, json!({"replayedTo": 4})),
+    ]
+}
+
+/// Dies with a rewound turn back after a restart: the resume replay holds the abandoned branch.
+#[test]
+fn a_resume_draws_the_leaf_branch_alone() -> TestResult {
+    let frame = run_frames(
+        "resume-prunes",
+        vec![
+            Step::Expect("initialize", init_reply),
+            Step::Expect("session/list", two_session_list),
+            Step::Expect("session/list", empty_list),
+            Step::Expect("session/resume", resume_with_abandoned),
+            Step::Expect("_yi/seen", seen_ok),
+        ],
+        "wait-frame 5000 s-alpha\nkey enter\nwait-frame 5000 café\nwait 300\nquit\n",
+    )?;
+    assert!(
+        !frame.contains("abandoned"),
+        "an abandoned turn stays off the screen:\n{frame}"
+    );
+    Ok(())
+}
+
+fn resume_after_rewind_to_start(frame: &Value) -> Vec<Value> {
+    vec![
+        replay(
+            "s-alpha",
+            &[
+                entry("e1", None, 1, &user_message("old question")),
+                entry("e2", Some("e1"), 2, &assistant("old answer")),
+                entry("e3", None, 4, &user_message("new question")),
+                entry("e4", Some("e3"), 5, &assistant("new answer")),
+            ],
+            0,
+            None,
+        ),
+        session_result(frame, "s-alpha", None, json!({"replayedTo": 4})),
+    ]
+}
+
+#[test]
+fn a_resume_after_rewind_to_start_draws_the_new_branch_alone() -> TestResult {
+    let frame = run_frames(
+        "resume-new-root",
+        probe_steps(resume_after_rewind_to_start),
+        "wait-frame 5000 s-alpha\nkey enter\nwait-frame 5000 new answer\n\
+         wait-frame 5000 !old answer\nquit\n",
+    )?;
+    assert!(
+        frame.contains("new question"),
+        "missing active question:\n{frame}"
+    );
+    assert!(
+        !frame.contains("old question"),
+        "abandoned question returned:\n{frame}"
+    );
+    Ok(())
+}
+
 /// A live reply is available for Inspect after its committed notice names its ledger entry.
 #[test]
 fn a_live_reply_is_inspectable_once_committed() -> TestResult {
@@ -5503,8 +5641,8 @@ fn rewind_live_yes(frame: &Value) -> Vec<Value> {
     )]
 }
 
-/// A replay draws the abandoned branch too: the third "yes" on screen is the live branch's
-/// prompt, which the leaf's chain alone would number as its second.
+/// A replay holds the abandoned branch, which the pane leaves off: the second "yes" on screen
+/// is the live branch's prompt, which counting the file's entries would number as the abandoned one.
 #[test]
 fn a_prompt_after_an_abandoned_branch_rewinds_to_itself() -> TestResult {
     let mut steps = probe_steps(resume_abandoned);
@@ -5513,7 +5651,7 @@ fn a_prompt_after_an_abandoned_branch_rewinds_to_itself() -> TestResult {
         "menu-abandoned",
         steps,
         "wait-frame 5000 s-alpha\nkey enter\nwait-frame 5000 live answer\n\
-         mouse right 25 18\nwait-frame 3000 Rewind to here\nkey up\nkey up\nkey right\n\
+         mouse right 25 11\nwait-frame 3000 Rewind to here\nkey up\nkey up\nkey right\n\
          wait-frame 3000 Conversation and files\nkey enter\nwait-frame 3000 live yes\nquit\n",
     )
 }

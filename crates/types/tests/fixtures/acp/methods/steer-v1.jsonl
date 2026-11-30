@@ -1,0 +1,6 @@
+{"jsonrpc":"2.0","id":"r6","method":"_yi/steer","params":{"sessionId":"01a22be3-5766-78a5-8871-d142132c58d9","text":"also this"}}
+{"jsonrpc":"2.0","id":"r6","result":{}}
+{"jsonrpc":"2.0","id":"r7","method":"_yi/steer","params":{"sessionId":"01a22be3-5766-78a5-8871-d142132c58d9","text":7,"prompt":"not blocks"}}
+{"jsonrpc":"2.0","id":"r7","result":{}}
+{"jsonrpc":"2.0","id":"r41","method":"_yi/steer","params":{"sessionId":"no-such-session","text":"x"}}
+{"jsonrpc":"2.0","id":"r41","error":{"code":-32602,"message":"unknown session no-such-session"}}

@@ -764,8 +764,10 @@ A persistent IPython process per session that reaches the host only through host
 ### 9.1 Bootstrap
 - `python/yi_runtime` and `python/skills` ship deflated in the binary, unpacked on a new stamp.
 - Toolchain: `uv` on PATH or `~/.local/bin/uv`, else `~/.yi/uv/<version>/uv`, else `python3`
-  3.11+, else the pinned uv (`uv_install::PINNED`, a sha256 per target) downloaded and verified.
-- The venv `~/.yi/kernel-venv-<8 hex>` is keyed by `RUNTIME_READY_CHECK` and the extras;
+  3.11 to 3.14, else the pinned uv (`uv_install::PINNED`, a sha256 per target) downloaded and verified.
+  uv builds on the first `python3`, `python3.13`, `python3.12`, `python3.11` in that range, else
+  its managed 3.11: `dill` 0.4.1, the newest, cannot pickle a function on 3.15.
+- The venv `~/.yi/kernel-venv-<8 hex>` is keyed by `RUNTIME_READY_CHECK`, the extras and that range;
   `.bootstrap-version` holds the runtime identity (sha256 over the package and bundled skills),
   and a mismatch rebuilds it under the bootstrap lock; `YI_KERNEL_VENV`/`YI_KERNEL_PYTHON` override.
 
@@ -1411,7 +1413,8 @@ ledger `~/.yi/daemon.ledger.json` is rewritten whole by rename and reloads with 
   theme or `~/.yi/themes/<name>.json` in oh-my-pi's shape, whose `colors` keys replace the roles
   Yi paints (text, markdown, syntax, diff, status); chrome keeps its session hue (D436), a
   16-color terminal keeps its colors, and a 256-color one gets the nearest cube colors. The
-  console's settings pane and solo `/theme` preview a theme live and save it. The orb is [`yi-orb`](../crates/orb/src/lib.rs) over kitty graphics: the `Yi` mark at rest and one
+  console's settings pane and solo `/theme` preview a theme live and save it. `theme.toolColor`, off
+  unless set, colours every tool card's command and result; off, each is one grey tone. The orb is [`yi-orb`](../crates/orb/src/lib.rs) over kitty graphics: the `Yi` mark at rest and one
   exact loop per agent state, left only at its exit points by a least-travel morph.
 - The solo TUI's OSC 2 title is `Yi > <prompt>` while ready, `Yi ! <prompt>` while an approval
   or question waits, and `Yi` plus `◌ ◍ ◉ ◍` every 250 ms while the foreground run is live, which

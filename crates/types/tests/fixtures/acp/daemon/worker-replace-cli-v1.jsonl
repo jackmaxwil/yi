@@ -1,0 +1,2 @@
+{"jsonrpc":"2.0","id":1,"method":"_yi/worker_replace","params":{"cwd":"/scratch/run/replace/repo","binary":"/scratch/yi-after2"}}
+{"jsonrpc":"2.0","id":1,"result":{"replacementId":1,"from":1,"to":2,"binary":"/scratch/yi-after2","sessions":["01a22bd8-c0cb-7432-a0e3-a91860783ed5"]}}

@@ -117,7 +117,7 @@ pub fn stop_posture(plan: &Plan) -> StopPosture {
                     return StopPosture::Cadence;
                 }
                 BlockedOn::Child(_) => blocked_on_child = true,
-                BlockedOn::Channel { .. } => {}
+                BlockedOn::Channel { .. } | BlockedOn::Watch(_) => {}
             },
             TodoState::Running { by } => {
                 if by.as_str() == OWNER_AGENT {

@@ -7,7 +7,7 @@ use yi_types::subagent::ChildId;
 
 use crate::forward::session_name;
 use crate::update::{
-    IdMap, ReplayFrame, extension, replay_update, replay_updates, update_notification,
+    IdMap, ReplayFrame, notice, replay_update, replay_updates, update_notification,
 };
 use crate::{AcpState, INTERNAL_ERROR};
 
@@ -107,8 +107,7 @@ impl AcpState {
             "[…] 0 of {asked} mcpServers attached: this agent does not take MCP servers over \
              ACP; set mcp.enabled in ~/.yi/config.json and list them in ~/.yi/mcp.json"
         );
-        let update = extension("_yi/notice", [("text", Value::String(text))]);
-        (self.sink)(&update_notification(session_id, update));
+        (self.sink)(&update_notification(session_id, notice(text)));
     }
 
     pub(crate) fn emit_replay(
@@ -165,13 +164,14 @@ impl AcpState {
                 entries: chunk,
                 from: chunk_from,
                 replayed_to: sent,
-                leaf: if last { leaf.as_deref() } else { None },
+                last,
+                leaf: leaf.as_deref(),
                 name: name.as_deref(),
                 goal: goal.as_ref(),
                 todos: todos.as_ref(),
                 context_window,
                 child,
-                stats: stats.filter(|_| last),
+                stats,
             };
             (self.sink)(&update_notification(session_id, replay_update(&frame)));
         }

@@ -1,0 +1,406 @@
+# yi-sdk
+
+`yi-sdk` (import `yi_sdk`) is a Python package for driving Yi from a program. It is standard
+library only, Python 3.11 or newer, and lives in `python/yi_sdk/`. Each session it opens is a
+private `yi acp` child process on stdio (ACP v2, newline-delimited JSON-RPC), so the binary it
+finds — `bin=`, then `YI_BIN`, then `yi` on `PATH`, made absolute against the program's own
+working directory and never the session's — is the whole server. This is version 0.1,
+stages B and E of the design in apex/yi#2450: one root session at a time, its turns, its events
+and the answer each turn ends with, and, through a running `yi serve`, sessions a program creates
+there and sessions it joins (see [Joining a running daemon](#joining-a-running-daemon)).
+
+```python
+import yi_sdk as yi
+print(yi.ask("What does this repository do?"))
+```
+
+Every example below is a file under `python/yi_sdk/examples/`, and
+`python_sdk::the_sdk_use_cases_and_every_example_run_on_the_built_binary` runs each one as a
+program against the built binary on the stand-in model.
+
+## Install
+
+From the forge's package index (the registry for owner `apex`; the repository is private, so the index
+asks for a login: your forge user name and a token with `read:package`):
+
+```sh
+uv pip install --index-url https://USER:TOKEN@git.example.invalid/api/packages/apex/pypi/simple yi-sdk
+pip install --index-url https://USER:TOKEN@git.example.invalid/api/packages/apex/pypi/simple yi-sdk
+```
+
+From a checkout: `uv pip install ./python/yi_sdk`, or with no install, `PYTHONPATH=python/yi_sdk/src`.
+Either way the program also needs the `yi` binary (`bin=`, `YI_BIN`, or `PATH`). Check an install with
+`python -c "import yi_sdk; print(yi_sdk.__version__)"`.
+
+A release is a tag `yi-sdk-v<version>`, which the `sdk-release` workflow builds and uploads; the tag must say
+the version in `python/yi_sdk/pyproject.toml`, the one place the version is written (`yi_sdk.__version__`
+reads it back). The binary's `v<version>` tags are a different series and start nothing here. Public PyPI is
+not a target. The `yi-sdk` skill (`.ruler/skills/yi-sdk`) teaches an assistant to write programs with it.
+
+## Stability and the binary
+
+The SDK is 0.x. Only `ask`, `run`, `session`, `Session.prompt` and `Answer` are promised stable: a change
+to them is a deliberate break, made with a minor version bump. Everything else (events, `connect()` and the
+daemon surface, `testing`, `aio`, option words, the `Yi` class) may change in any release.
+
+The SDK's version is its own and is not the binary's. 0.1 is built and tested against the `yi` of the
+tree it is tagged from; older binaries are not tested. At open it checks one thing,
+that `yi acp` answers `initialize` with ACP protocol 2, and raises `Failed` otherwise. It does not compare
+version numbers, so an older binary that speaks protocol 2 but lacks a method the SDK calls fails at that
+call. To check up front: `with yi.session() as s: print(s.version)` prints the binary's reported version.
+
+## The verbs
+
+| Verb | Returns | What it does |
+|---|---|---|
+| `yi.ask(prompt, *, schema=None, timeout=None, **options)` | `Answer` | `run(prompt).result()`, with the session closed after (a timeout closes it too) |
+| `yi.run(prompt, *, schema=None, **options)` | `Turn` | the same turn, handed back while it runs; its session closes when the turn ends |
+| `yi.session(id=None, *, last=False, **options)` | `Session` | a root that stays: new, a stored one by id, or the newest in this directory |
+| `Session.prompt(text, *, schema=None, timeout=None)` | `Answer` | one turn on this session |
+| `Session.start(text, *, schema=None)` | `Turn` | one turn, handed back while it runs |
+| `Session.stats()` | `SessionStats` | the session's totals (`_yi/stats`): `message_count`, `cached_tokens`, `uncached_tokens`, `total_tokens`, `cost_total`, `unknown_usage` |
+| `Session.steer(text)`, `Session.cancel()` | | steer the running turn, or cancel it |
+| `Session.id`, `Session.version`, `Session.close()` | | the session id; the version the binary reported; reap the child (the `with` block does this) |
+| `Turn` iteration, `Turn.text` | events, text deltas | the turn's typed events, or only its text |
+| `Turn.steer(text)`, `Turn.cancel()`, `Turn.result(*, timeout=None)` | `Answer` | `result()` waits for the turn to end; past `timeout` seconds it raises the builtin `TimeoutError` naming what the turn waits for, and the turn stays live for another `result()` |
+| `yi.Yi(home=None, bin=None)` | client | a hermetic home or a specific binary; the module functions use a default one |
+| `yi.testing.faux(replies=[...])` | model | Yi's stand-in provider answering from a script: no key, no spend |
+| `yi_sdk.aio` | | the same verbs with `await` |
+| `yi.connect(socket=None)` | `Daemon` | a client of a running `yi serve`; see below |
+
+`session/prompt` is answered when the prompt is queued, not when the turn ends, and a session can
+run on its own (a background child's mail or a heartbeat wakes it). So a turn's events begin at
+the `user_message` update carrying the message id its prompt's reply names, and it ends at the
+run's end record (`_meta.yi.turn` on the idle `state_update`) whose `messageIds` name that id: a
+run ahead of the prompt, one the session started itself, or another client's, is never taken for
+it. Every session the SDK opens or resumes asks for these records (`_meta.yi.turns`). A binary
+that sends none falls back to the next idle, as 0.1 did.
+
+The child process leads its own process group: closing a session, leaving a turn early (a `break`,
+an exception) or dropping the last handle reaps it, and a Ctrl-C reaches the program, which kills
+the child and re-raises. When a session cannot open, the error carries the last lines the child
+wrote to stderr.
+
+### An answer
+
+```python
+print(yi.ask("What does this repository do?"))
+```
+
+`Answer` is a frozen record: `text`, `final`, `usage`, `cost`,
+`session`, `denied`, `asked`, `value` (the checked answer to `schema=`, else None), `error` (why
+the turn failed, from the run's record or a refused prompt, when it did) and `events_dropped` (None, or how many events
+were lost mid-run: the events the caller saw are incomplete, but the answer and usage are right). `str(answer)` is the text. `bool(answer)` is true only when `final`
+is `stop`. `final` follows the run's own end: `stop`, `error` (the run failed), `length`, `guard` (Yi's loop guard stopped it), `drained`, `cancelled` (ended by
+`cancel()`); then the SDK's own `denied` (an ask was refused), `asked` (the model asked a question
+nobody answered) and `no_answer` (it stopped with no text); and, when another client shares the
+session, `dropped` (the session closed before the prompt ran, `_yi/prompt_dropped`; a prompt
+waiting behind a cancelled run stays queued and runs with the session's next run) and,
+only on a binary that sends no record, `shared` (another client's prompt arrived inside this
+turn's run: the answer holds the text up to that point). Every ending makes one Answer and
+nothing is raised after it; a `timeout=` that runs out is not an ending, and raises `TimeoutError`.
+
+`yi.Failed` is the one exception for a caller who wants one: `answer.require()` returns the
+answer when `final` is `stop` and raises `Failed` otherwise, with the answer on `.answer` and how
+it ended, and `answer.error` when there is one, in the message. Opening a session raises it too, when `session/new` or
+`session/resume` is refused (an unknown id), when no stored session exists for `last=True`, or when
+the binary speaks an ACP protocol other than 2; and `Turn.steer`/`Turn.cancel` (and the session's)
+raise it, sending nothing, once that turn has ended. An exception raised by your own `approve` or
+`on_ask` is not wrapped: the ask it was answering is refused and recorded, the child is reaped, and
+the exception propagates.
+
+`usage` and `cost` are the run's record: everything charged to the session after the previous run's
+end through this run's end (a worker's first run counts from when that worker opened the session),
+so a title, a compaction or a background child's report between two runs is in the next run's
+record. When one run took several clients' prompts, each of their answers holds that whole run's
+usage, so summing answers counts it more than once: `stats()` is the session's total. The one exception: a cancelled run's settled cost
+lands seconds after the run on a row that names no run, and only `stats()` counts it. So once a
+session is idle with nothing charged since, its answers' usage plus those settled rows is
+`stats()`. When the run reported no usage at all (`usage.unknown`, as a subscription login does),
+`cost` is `None`, never a made-up 0. On a binary that sends no record, the SDK sums the turn's
+replies and its children's growth instead; it never adds the two. `last=True` picks the stored
+session with the newest `createdAt`.
+
+### A typed answer (`examples/typed.py`)
+
+```python
+@dataclasses.dataclass
+class Risk:
+    file: str
+    line: int
+
+with yi.session() as s:
+    for r in s.prompt("List the riskiest functions.", schema=list[Risk]).require().value:
+        print(r.file, r.line)
+    print(s.stats().total_tokens)
+```
+
+`schema=` takes `str`, `int`, `float`, `bool`, a dataclass (its fields of these same types; a field
+with a default or `default_factory` is optional, an `init=False` field is left out), `list[X]`,
+`dict[str, X]`, bare `list` and `dict`, `X | None`, or a JSON schema dict. Anything else (a plain
+class, a pydantic model, a recursive dataclass, `tuple`, `set`, a `Literal`, annotations that do not
+resolve) raises `TypeError` naming the type at the call, before anything is sent. The SDK sends it
+as `_meta.yi.schema` with that prompt; Yi checks the reply against it (the subset it decides:
+`type`, `properties`, `required`, `items`, `enum`) and the record carries the value, which
+`answer.value` holds built as the type named (a dict schema leaves it JSON). Yi's subset has no
+union, so `X | None` sends X's schema: a null is refused, and None comes back only for a field the
+answer left out. It has no map either, so `dict[str, X]`'s values are unchecked by Yi; a value the
+SDK cannot build as X ends the turn `error` (`the checked answer did not build as ...`), as any
+build failure does, and the session goes on. An answer the schema refuses ends the turn `error`,
+with `value` None and the host's reason on `answer.error` (`answer does not match --schema: $[0]:
+missing required property line`, or `answer contains no JSON value`), which `require()` raises in
+`Failed`; so does a schema Yi refuses outright (`answer.error` carries its refusal), and a schema
+prompt whose run ends with no record (a `yi` too old to answer schemas): a schema never comes back
+as a clean stop with no value. A schema prompt never shares a run with another prompt: sent while a run is in flight, it
+waits for a run of its own. A steer, a child's answer or a wake still joins its run as any run's,
+and the value is the run's final reply checked.
+
+### Watch it work (`examples/stream.py`)
+
+```python
+for event in yi.run("Refactor the parser"):
+    match event:
+        case yi.Text(delta=d):
+            print(d, end="")
+        case yi.ToolStart(name=n, args=a):
+            print(f"\n[{n}] {a}")
+        case yi.ChildUpdate(name=n, state=st):
+            print(f"\n({n}: {st})")
+```
+
+Events are Yi's own `AgentEvent`. `Text`, `ToolStart`, `ToolEnd` and `ChildUpdate` are views for
+the common cases; every other event is the class generated from `schemas.lock`
+(`yi.AgentEvent.MessageEnd`, `yi.AgentEvent.PermissionResolved`, …), and one the SDK does not know
+is `yi.AgentEvent.Other` holding the raw JSON. `python/yi_sdk/gen_wire.py` writes
+`_wire.py` from the lock, and the guardrails fail when the two disagree. Only the root's events
+are yielded; children are stage C.
+
+### A conversation (`examples/conversation.py`)
+
+```python
+with yi.session() as s:
+    s.prompt("Read the auth module.")
+    print(s.prompt("Now add rate limiting."))
+```
+
+### Pick it up later (`examples/resume.py`)
+
+```python
+a = yi.ask("Plan the migration.")
+with yi.session(a.session) as s:        # any later process, by the answer's session id
+    s.prompt("Go ahead with step 1.")
+with yi.session(last=True) as s:        # the newest session in this directory
+    print(s.prompt("And step 2.").session == a.session)
+```
+
+### Approve each action (`examples/approve.py`)
+
+```python
+def cargo_only(call):
+    return call.tool != "bash" or call.args["command"].startswith("cargo ")
+
+a = yi.ask("Clean up the build scripts.", approve=cargo_only)
+for refused in a.denied:
+    print("refused", refused.call.tool, refused.call.args)
+```
+
+`approve=` is `"auto"` (the default: Yi's auto policy), `"ask"`, `"yolo"`, or a function of one
+`ToolCall` (`tool`, `args`, `id`, `title`, `description`, `rules`, `child`, `patch`) returning
+`yi.ALLOW`, `yi.ALWAYS`, `yi.DENY` or a bool; anything else, `None` included, refuses. A function
+puts the session in Yi's `ask` mode so it sees every call Yi would ask about. It fails closed: with
+no function, every permission request is refused and listed in `answer.denied`, and the SDK never
+accepts one on its own.
+
+A `ToolCall` is built only from what the request names: an edit's subject (its call id and
+`patch`), or, for an ask with no subject, the root's own `PermissionRequested` event with the same
+title, whose call id names a call this turn started. An ask the SDK cannot tie to such a call is
+refused without calling the function, and so is every ask from a child (`call.child` is its name):
+`session/request_permission` carries no tool or arguments for a child's call.
+
+A steer that loses the race with its turn's end is refused with `Failed` only if the SDK has
+already read that end; one sent in the last moment before it lands in the next prompt, as Yi queues
+input for an idle session.
+
+### A person in the loop (`examples/person.py`)
+
+```python
+a = yi.ask("Upgrade the database driver.", on_ask=lambda ask: ask.options[0].label)
+```
+
+A root's `ask_user` ends its turn, and the next prompt is the answer. `on_ask=` is handed one
+`Ask` (`question`, `options`, `default`, `id`; each option an `AskOption` with `label`,
+`description`, `preview`) and its return value is sent as that prompt, so the same `Turn` goes on
+to the model's reply. Without `on_ask`, or when it returns None, the turn ends `asked` with the
+question in `answer.asked`, and `session.prompt(reply)` answers it later. `on_ask` is never called
+while a session closes.
+
+A child's question does not reach `on_ask`: it goes to its parent's kernel, and the one door a
+client has, `_yi/child_answer`, needs a question id that no frame the SDK reads carries (the child
+update shows only a `needs_you` flag with a note).
+
+### Test your own program (`examples/faux_test.py`)
+
+```python
+def test_reviewer(tmp_path):
+    with yi.testing.faux(replies=["LGTM"]) as model:
+        a = yi.ask("Review.", model=model, home=tmp_path)
+    assert a.text == "LGTM" and a.cost == 0
+```
+
+A reply is a string, or `{"tool": name, "args": {...}}` for a tool call the model makes.
+
+### Async (`examples/aio_ask.py`)
+
+```python
+import yi_sdk.aio as yi
+print(await yi.ask("What does this repository do?"))
+async with yi.session() as s:
+    turn = await s.start("Refactor the parser")
+    async for delta in turn.text:
+        print(delta, end="")
+```
+
+The blocking and async twins share one protocol core; only the pipes differ, and a callback may be
+`async def`.
+
+## Joining a running daemon
+
+`yi.connect(socket)` returns a client of the `yi serve` daemon listening on `socket`. It never
+starts a daemon: when nothing listens it raises `yi.Failed` saying `start one with yi serve --socket
+<path>`. With no argument, `connect()` joins the daemon the person at this machine uses
+(`$HOME/.yi/daemon.sock`, the binary's own default), and a program doing so acts on that person's
+real sessions. The daemon's surface hangs off the client, `connect(socket).session(...)` and
+`.sessions()`; the module's `yi.session()` stays private after a `connect()`. The protocol core and
+both twins are the ones a private session uses; only the stream differs, a unix socket in place of
+a child's stdio.
+
+A turn ends at the record naming its own prompt, so a program can prompt a session it joined
+beside the person in it, and several programs can prompt one session at once. Plain prompts that
+arrive while a run is in flight can share that run, and then share its answer and record: each of
+their `Answer`s holds the run's last text, its `final` and the whole run's `usage`, so summing them
+counts that run more than once, and `stats()` is the total. A schema prompt always gets a run of
+its own, so its answer is its own. One `Session` still runs
+one turn at a time: a second `start()` waits for the first's answer.
+
+| Verb | A session this client created (`session(cwd=...)`) | A session it joined (`session(id)`) |
+|---|---|---|
+| `prompt`, `start` | yes | yes |
+| `Turn.steer`, `Turn.cancel` | its own turn, once that turn's prompt has started; `Failed`, sending nothing, while it waits behind another run | the same |
+| `Session.steer`, `Session.cancel` | its own running turn, as on a private session | its own running turn, else the run in flight, whoever started it |
+| `events()`, `pending()`, `stats()` | yes | yes |
+| `approve=` | a function judges only asks raised in this program's own runs; a mode word sets the session's mode | a function, as on a created session; a mode word is `NotYet` |
+| `model=`, `thinking=` | set the session's model and thinking level | `NotYet`: they would change the person's session |
+| `on_ask=` | as on a private session | the same |
+| `close()` | detaches; the session, its worker and any run go on | the same |
+
+| Verb | Returns | What it does |
+|---|---|---|
+| `Daemon.sessions()` | list of `SessionInfo` | the daemon's `session/list`: `id`, `name`, `cwd`, `state` (its last state update), `attached`, `unseen` (transitions made with no client attached), `pinned` |
+| `Daemon.session(id)` | `Session` | join a live or stored session by id, or by its exact listed `name`; a name several sessions share raises `Failed` listing them. The daemon lists a session under its first prompt's words until Yi names it, so a name can change |
+| `Daemon.session(cwd=...)` | `Session` | create a session there; `cwd=` with an id raises `ValueError`, since a joined session keeps its own directory |
+| `Session.events()` | events | every event of every run on the session from the call on, any client's; it ends only when the stream does, so leave it with `break` |
+| `Session.pending()` | tuple of `ToolCall` | this session's asks no client has answered (`_yi/pending`); `tool` and `args` are filled when this client saw the call start. A private session answers each ask as it comes, so it has none |
+
+Another client may join any session and prompt it. A prompt waiting behind a run that is then
+cancelled stays queued until something starts the session's next run, which may be never: `result()`
+waits for it, and `result(timeout=...)` says so in its `TimeoutError` (a binary that sends no record
+reads the cancel as `dropped`). The wire also says nothing to a waiting turn when the daemon's worker
+for the session dies, or when another client closes the session while its run is in flight (a prompt
+still queued then ends `dropped`); `timeout=` is the way out of those. When the daemon closes the connection (it stopped, or it dropped a client more than 4096
+lines behind, as it does to one that stops reading), every wait raises `Failed` saying so.
+
+Every daemon example takes the socket as its first argument and prints its usage without one.
+
+### List the daemon's sessions (`examples/daemon_list.py`)
+
+```python
+for row in yi.connect(sys.argv[1]).sessions():  # a running `yi serve`; yi-sdk never starts one
+    print(row.state, row.attached, row.cwd)
+```
+
+### The daemon outlives the script (`examples/daemon_outlives.py`, use case 14)
+
+```python
+s = yi.connect(sys.argv[1]).session(cwd=".")    # a new session here, held by the daemon
+s.start("Triage the issues opened since yesterday.")
+s.close()                                       # leaves; the run goes on without this script
+print(s.id)
+```
+
+The run finishes in the daemon after the script exits, and a later program can watch the session
+by that id. What use case 14 asks beyond this, `heartbeat` and `subscribe` waking a session with no
+script running, are session verbs of stage C and are not built.
+
+### Watch and nudge a session a person is in (`examples/daemon_attach.py`, use case 19)
+
+```python
+with yi.connect(sys.argv[1]).session(sys.argv[2]) as s:    # a session a person is in
+    s.steer("Keep it under 200 words.")         # nudges the person's run in flight
+    for event in s.events():                    # every run's events from now on, anyone's
+        if isinstance(event, yi.Text):
+            print(event.delta)
+        if isinstance(event, yi.AgentEvent.AgentEnd):
+            break
+```
+
+`steer` and `cancel` act on the person's run, and the program reads every event.
+
+### Prompt a session a person is in (`examples/daemon_prompt.py`)
+
+```python
+with yi.connect(sys.argv[1]).session(sys.argv[2]) as s:    # a session a person is in
+    a = s.prompt("Summarise what changed so far.")  # ends at the record naming this prompt
+    print(a, a.final)
+```
+
+### Approvals on a session the program created (`examples/daemon_approve.py`)
+
+```python
+def touch_only(call):
+    return call.tool == "bash" and call.args["command"].startswith("touch ")
+
+# A session this program creates: touch_only judges only the asks of this program's own runs.
+with yi.connect(sys.argv[1]).session(cwd=".", approve=touch_only) as s:
+    print(s.prompt("run touch notes.txt"))
+```
+
+The daemon sends every ask to every attached client and takes the first answer. A program
+answers only an ask raised by a call in a run its own prompt started: a function's `ALLOW`,
+`ALWAYS` or `True` allows it, `DENY` or `False` refuses it and lists it in `answer.denied`, and
+`None` or an exception sends nothing, leaving the ask for whoever else is attached (the exception
+is re-raised). With no function, its own run's asks are refused and listed, as on a private
+session. Every other ask, the person's, a child's, one pending from before it joined, gets
+nothing from the program, and a refusal another client made never appears in its `Answer`. As
+on a private session, a function puts the session in Yi's `ask` mode; `approve="ask"` with no
+function raises `ValueError` at the call, since nothing would answer. A mode, model or thinking
+level set on a created session outlasts `close()`.
+
+## Options
+
+`model=` (`"provider/id"` or a `testing.faux` model), `thinking=`, `cwd=`, `here=`
+(work in this directory, not a lane), `system=` (extra system text), `approve=`, `on_ask=`, and on
+the module functions `home=` and `bin=` (a `Yi` for that one call). One `yi acp` process holds one
+root session, so these launch flags are that session's own; `--system` was checked to reach an
+ACP session's system text. On a daemon session, see the section above; `system=` and `here=`
+raise `NotYet` there, and so does a `testing.faux` model, since `yi serve` refuses `--faux`.
+
+## Not built yet
+
+A word or verb whose door the wire lacks raises `yi.NotYet` naming the door; nothing is faked.
+
+| Not yet | Raised for | Which stage |
+|---|---|---|
+| Children, mail, plans, trees, watchers, memory on a session | `role=`, `partition=` | C (the host verbs opened to a client) |
+| Your Python functions as tools | `tools=` | D (`_meta.yi.tools` and `_yi/tool_call`) |
+| Changing a joined session's mode, model or thinking | `approve="auto"` and the other mode words, `model=`, `thinking=` | not planned: they would change the person's session |
+| System text on a daemon session | `system=` with `connect()` | apex/yi#2469: `yi serve` refuses `--system` and `session/new` takes none |
+| The lane choice on a daemon session | `here=` with `connect()` | the daemon's workers take no `--here`; `lanes.enabled` in its config decides |
+| `events()` from a cursor | | `session/resume`'s `replayFrom` replays stored entries, not the event stream, so `events()` tails from now |
+| `Answer.leftovers` (children and services still running) | | no turn-end record lists them (R3) |
+| A private session by name (`yi.session("release-notes")`) | a name for `id` | `yi acp` lists stored sessions with no name to look up; through `connect()` the daemon's exact listed name works |
+| Per-session rules, scope and the wall | `allow=`, `scope=`, `deny_write=`, `deny_read=`, `deny_url=` | R2 on `session/new` |
+| Check loops, deadlines, token limits, isolation, names | `check=`, `deadline_s=`, `tokens=`, `isolation=`, `name=` | `yi ask` only today |
+| The bot kit (`yi_sdk.kit`) | | F |
+
+`queue` (input held for after the running turn) is not built. A second `start()` waits for the
+running turn's answer first.

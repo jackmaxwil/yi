@@ -1,0 +1,328 @@
+"""The design's use cases against the real binary on the stand-in model, and every example file run
+as a program. Not picked up by `unittest discover` (no `test` prefix): it needs a built `yi`, so
+crates/cli/tests/python_sdk.rs runs it with YI_BIN pointing at the binary cargo built."""
+import asyncio, dataclasses, gc, json, os, pathlib, subprocess, sys, unittest
+from unittest import mock
+
+import yi_sdk as yi
+from record import reply
+from scratch import BIN, Live, children, cmdline
+
+EXAMPLES = pathlib.Path(__file__).resolve().parents[1] / "examples"
+WRITE = {"tool": "write", "args": {"path": "note.txt", "content": "tidy\n"}}
+
+
+@dataclasses.dataclass
+class Risk:
+    file: str
+    line: int
+
+
+class UseCases(Live):
+    def test_1_one_question_one_answer(self):
+        a = self.yi.ask("What does this repository do?", here=True)
+        self.assertEqual((str(a), a.final, a.cost), ("faux: ", "stop", 0.0))
+        self.assertTrue(a.session)
+
+    def test_4_a_streamed_turn_matches_typed_events(self):
+        seen = []
+        with yi.testing.faux(replies=[WRITE, "wrote the note"]) as model:
+            turn = self.yi.run("Tidy the note.", model=model, here=True, approve="yolo")
+            for event in turn:
+                match event:
+                    case yi.Text(delta=d):
+                        seen.append(("text", d))
+                    case yi.ToolStart(name=n, args=a):
+                        seen.append(("tool", n, a["path"]))
+                    case yi.ToolEnd(name=n, is_error=e):
+                        seen.append(("end", n, e))
+            a = turn.result()
+        self.assertEqual(seen, [("tool", "write", "note.txt"), ("end", "write", False), ("text", "wrote the note")])
+        self.assertEqual((a.final, (self.repo / "note.txt").read_text()), ("stop", "tidy\n"))
+
+    def test_5_a_conversation_keeps_one_session(self):
+        with yi.testing.faux(replies=["Read it.", "Added it."]) as model:
+            with self.yi.session(model=model, here=True) as s:
+                first, second = s.prompt("Read the auth module."), s.prompt("Now add rate limiting.")
+        self.assertEqual(children(), [], "the with block left its yi acp child alive")
+        self.assertEqual((first.text, second.text), ("Read it.", "Added it."))
+        self.assertEqual(first.session, second.session)
+        self.assertEqual(first.session, s.id)
+
+    def test_6_a_second_process_resumes_by_id_and_by_last(self):
+        a = self.yi.ask("Plan the migration.", here=True)
+        with yi.testing.faux(replies=["Step one done."]) as model:
+            with self.yi.session(a.session, model=model, here=True) as s:
+                b = s.prompt("Go ahead with step 1.")
+        with yi.testing.faux(replies=["Step two done."]) as model:
+            with self.yi.session(last=True, model=model, here=True) as s:
+                c = s.prompt("And step 2.")
+        self.assertEqual((b.text, b.session, c.text, c.session), ("Step one done.", a.session, "Step two done.", a.session))
+        with self.assertRaises(yi.Failed):
+            self.yi.session("01a00000-0000-7000-8000-000000000000", here=True)
+
+    def test_7_with_no_callback_an_ask_is_refused_and_listed(self):
+        with yi.testing.faux(replies=[WRITE, "could not write"]) as model:
+            a = self.yi.ask("Tidy the note.", model=model, here=True, approve="ask")
+        self.assertEqual((a.final, bool(a)), ("denied", False))
+        self.assertEqual([(d.call.tool, d.call.args["path"]) for d in a.denied], [("write", "note.txt")])
+        self.assertFalse((self.repo / "note.txt").exists())
+
+    def test_7_a_callback_that_allows_runs_the_call(self):
+        calls = []
+        with yi.testing.faux(replies=[WRITE, "wrote the note"]) as model:
+            a = self.yi.ask("Tidy the note.", model=model, here=True,
+                            approve=lambda call: calls.append(call.tool) or yi.ALLOW)
+        self.assertEqual((calls, a.final, a.denied), (["write"], "stop", ()))
+        self.assertEqual((self.repo / "note.txt").read_text(), "tidy\n")
+
+    def test_7_a_callback_that_denies_refuses_the_call(self):
+        with yi.testing.faux(replies=[WRITE, "could not write"]) as model:
+            a = self.yi.ask("Tidy the note.", model=model, here=True, approve=lambda call: False)
+        self.assertEqual((a.final, a.denied[0].reason), ("denied", "the approve callback refused it"))
+        self.assertFalse((self.repo / "note.txt").exists())
+
+    def test_15_on_ask_answers_the_question_and_the_turn_goes_on(self):
+        question = {"question": "Which driver?", "options": [{"label": "postgres"}, {"label": "sqlite"}]}
+        with yi.testing.faux(replies=[{"tool": "ask_user", "args": question}, "Using postgres."]) as model:
+            a = self.yi.ask("Upgrade the database driver.", model=model, here=True,
+                            on_ask=lambda ask: ask.options[0].label)
+        self.assertEqual((a.final, a.text), ("stop", "Using postgres."))
+        with yi.testing.faux(replies=[{"tool": "ask_user", "args": question}]) as model:
+            b = self.yi.ask("Upgrade the database driver.", model=model, here=True)
+        self.assertEqual((b.final, [o.label for o in b.asked[0].options]), ("asked", ["postgres", "sqlite"]))
+
+    def test_18_faux_answers_from_its_script_with_no_spend(self):
+        with yi.testing.faux(replies=["LGTM"]) as model:
+            a = yi.ask("Review.", model=model, home=self.home, bin=BIN)
+        self.assertEqual((a.text, a.cost, a.final), ("LGTM", 0, "stop"))
+        self.assertTrue(list((self.home / ".yi" / "sessions").glob(f"*/*{a.session}.jsonl")), "home= was not used")
+
+    def test_2_a_schema_prompt_returns_the_checked_value_as_the_type_named(self):
+        said = '[{"file": "src/auth.rs", "line": 41}, {"file": "src/pay.rs", "line": 7}]'
+        with yi.testing.faux(replies=[said]) as model:
+            a = self.yi.ask("List risks.", model=model, here=True, schema=list[Risk])
+        self.assertEqual((a.final, a.value, a.error), ("stop", [Risk("src/auth.rs", 41), Risk("src/pay.rs", 7)], None))
+
+    def test_2_an_answer_the_schema_refuses_ends_error_with_the_hosts_reason(self):
+        for said, why in (("no risks found", "answer contains no JSON value"),
+                          ('[{"file": "a.rs"}]', "$[0]: missing required property line"),
+                          ("", "answer contains no JSON value")):
+            with self.subTest(said), yi.testing.faux(replies=[said]) as model:
+                a = self.yi.ask("List risks.", model=model, here=True, schema=list[Risk])
+                self.assertEqual((a.final, a.value, a.text), ("error", None, said))
+                self.assertIn(why, a.error)
+                with self.assertRaises(yi.Failed) as raised:
+                    a.require()
+                self.assertIn(why, str(raised.exception))
+
+    def test_a_steer_joins_a_schema_turn_and_the_value_is_its_final_reply_checked(self):
+        script = [reply(tool="bash", args={"command": "sleep 1"}), reply('{"n": 2}')]
+        with self.yi.session(model=Cassette(self.where, script), here=True, approve="yolo") as s:
+            turn = s.start("Give n.", schema={"type": "object", "required": ["n"]})
+            for event in turn:
+                if isinstance(event, yi.ToolStart):
+                    turn.steer("Make n two.")
+            a = turn.result()
+        self.assertEqual((a.final, a.value, a.events_dropped), ("stop", {"n": 2}, None))
+
+    def test_a_timeout_raises_and_leaves_the_turn_live_in_both_twins(self):
+        slow = [reply(tool="bash", args={"command": "sleep 2"}), reply("done")]
+        with self.yi.session(model=Cassette(self.where, slow), here=True, approve="yolo") as s:
+            turn = s.start("Wait.")
+            with self.assertRaises(TimeoutError) as raised:
+                turn.result(timeout=0.3)
+            self.assertIn("its run's end record", str(raised.exception))
+            self.assertEqual(turn.result().text, "done")
+
+        async def main():
+            async with yi.aio.Yi(home=self.home, bin=BIN).session(model=Cassette(self.where, slow), here=True,
+                                                                    approve="yolo") as s:
+                turn = await s.start("Wait.")
+                with self.assertRaises(TimeoutError):
+                    await turn.result(timeout=0.3)
+                return (await turn.result()).text
+        self.assertEqual(asyncio.run(main()), "done")
+
+    def test_an_optional_schema_still_refuses_the_wrong_type(self):
+        for said, final, value in (('"abc"', "error", None), ("5", "stop", 5)):
+            with self.subTest(said), yi.testing.faux(replies=[said]) as model:
+                a = self.yi.ask("n?", model=model, here=True, schema=int | None)
+                self.assertEqual((a.final, a.value), (final, value))
+
+    def test_an_answer_that_does_not_build_ends_in_error_and_the_session_goes_on(self):
+        @dataclasses.dataclass
+        class Inner:
+            x: int
+        with yi.testing.faux(replies=['{"a": 5}', "next"]) as model, \
+                self.yi.session(model=model, here=True) as s:
+            a = s.prompt("Map it.", schema=dict[str, Inner])
+            b = s.prompt("And now?")
+        self.assertEqual((a.final, a.value), ("error", None))
+        self.assertIn("did not build", a.error)
+        self.assertEqual((b.final, b.text), ("stop", "next"))
+
+    def test_usage_from_each_record_adds_up_to_the_sessions_stats(self):
+        script = [reply("one", spent=100), reply(tool="bash", args={"command": "true"}, spent=30),
+                  reply("two", spent=200), reply("three", spent=7)]
+        with self.yi.session(model=Cassette(self.where, script), here=True, approve="yolo") as s:
+            answers = [s.prompt(p) for p in ("First.", "Second.", "Third.")]
+            stats = s.stats()
+        self.assertEqual([a.usage.total_tokens for a in answers], [200, 460, 14])
+        self.assertEqual((sum(a.usage.total_tokens for a in answers), stats.total_tokens), (674, 674))
+        self.assertAlmostEqual(sum(a.cost for a in answers), stats.cost_total)
+        with yi.testing.faux(replies=["zero"]) as model, self.yi.session(model=model, here=True) as s:
+            a, stats = s.prompt("Free."), s.stats()
+        self.assertEqual((a.usage.total_tokens, a.cost, stats.total_tokens, stats.cost_total), (0, 0.0, 0, 0))
+
+    def test_a_session_that_offers_no_record_sums_usage_from_the_stream(self):
+        script = [reply(tool="bash", args={"command": "true"}, spent=30), reply("done", spent=100)]
+        with mock.patch.object(yi._core.Core, "records", False), \
+                self.yi.session(model=Cassette(self.where, script), here=True, approve="yolo") as s:
+            a = s.prompt("Go.")
+            stats = s.stats()
+        self.assertEqual((a.final, a.text, a.usage.total_tokens, stats.total_tokens), ("stop", "done", 260, 260))
+
+    def test_the_async_twin_runs_the_same_turns(self):
+        async def main():
+            async def allow(call):
+                return yi.ALLOW
+            with yi.testing.faux(replies=[WRITE, "wrote the note"]) as model:
+                a = await yi.aio.ask("Tidy.", model=model, here=True, approve=allow, home=self.home, bin=BIN)
+            async with yi.aio.session(here=True, home=self.home, bin=BIN) as s:
+                turn = await s.start("Hello")
+                text = [d async for d in turn.text]
+                b = await turn.result()
+            return a, text, b
+        a, text, b = asyncio.run(main())
+        self.assertEqual((a.final, (self.repo / "note.txt").exists()), ("stop", True))
+        self.assertEqual((text, b.text, b.final), (["faux: "], "faux: ", "stop"))
+
+    def test_a_word_whose_door_is_missing_raises_not_yet_naming_it(self):
+        with self.assertRaises(yi.NotYet) as raised:
+            self.yi.ask("Where is order 1182?", tools=[print], here=True)
+        self.assertIn("_yi/tool_call", str(raised.exception))
+        with self.assertRaises(TypeError):
+            self.yi.ask("x", here=True, modle="typo")
+
+    def test_a_cancelled_turn_ends_cancelled_not_error(self):
+        script = [reply(tool="bash", args={"command": "sleep 20"}, spent=50), reply("done")]
+        with self.yi.session(model=Cassette(self.where, script), here=True, approve="yolo") as s:
+            turn = s.start("Run the slow job.")
+            for event in turn:
+                if isinstance(event, yi.ToolStart):
+                    turn.cancel()
+            a = turn.result()
+            stats = s.stats()
+        self.assertEqual((a.final, bool(a), a.usage.total_tokens, stats.total_tokens), ("cancelled", False, 100, 100))
+
+
+class Cassette:
+    """A recorded-shape cassette (paced entries or bare replies) passed as `model=`."""
+
+    def __init__(self, where, lines):
+        self.path = where / "cassette.jsonl"
+        self.path.write_text("".join(json.dumps(line) + "\n" for line in lines))
+
+    def flags(self):
+        return ["--model", "faux/faux-1", "--faux", str(self.path)]
+
+
+def kid(role="worker"):
+    return f"h = await rlm.run('Tidy the note.', name='kid', role='{role}')\nr = await h.result()\nprint(r['text'])"
+
+
+class Review(Live):
+    def test_the_default_launches_auto_and_refuses_what_auto_asks_about(self):
+        with yi.testing.faux(replies=[{"tool": "bash", "args": {"command": "rm -rf ../outside"}}, "done"]) as model:
+            with self.yi.session(model=model, here=True) as s:
+                launched = cmdline(str(s._pipe.proc.pid))
+                a = s.prompt("Clean up.")
+        self.assertIn("--auto", launched)
+        self.assertEqual((a.final, [d.call.args for d in a.denied]), ("denied", [{"command": "rm -rf ../outside"}]))
+
+    def test_a_callback_returning_none_refuses_and_always_is_asked_once(self):
+        with yi.testing.faux(replies=[WRITE, "could not"]) as model:
+            a = self.yi.ask("Tidy.", model=model, here=True, approve=lambda call: None)
+        self.assertEqual((a.final, (self.repo / "note.txt").exists()), ("denied", False))
+        asked = []
+        with yi.testing.faux(replies=[WRITE, {**WRITE, "id": "again"}, "wrote twice"]) as model:
+            b = self.yi.ask("Tidy twice.", model=model, here=True, approve=lambda call: asked.append(call) or yi.ALWAYS)
+        self.assertEqual((b.final, len(asked)), ("stop", 1))
+
+    def test_a_raising_callback_is_re_raised_after_the_child_is_reaped(self):
+        with yi.testing.faux(replies=[WRITE, "could not"]) as model:
+            with self.assertRaises(ZeroDivisionError):
+                self.yi.ask("Tidy.", model=model, here=True, approve=lambda call: 1 / 0)
+        self.assertEqual((children(), (self.repo / "note.txt").exists()), ([], False))
+
+    def test_breaking_out_of_a_turn_early_leaves_no_child_in_either_twin(self):
+        slow = [{"tool": "bash", "args": {"command": "sleep 15"}}, "done"]
+        with yi.testing.faux(replies=slow) as model:
+            turn = self.yi.run("Wait.", model=model, here=True, approve="yolo")
+            for event in turn:
+                break
+            self.assertEqual(children(), [], "the blocking twin kept the child after a break")
+
+        async def main():
+            with yi.testing.faux(replies=slow) as model:
+                turn = await yi.aio.Yi(home=self.home, bin=BIN).run("Wait.", model=model, here=True, approve="yolo")
+                async for event in turn:
+                    break
+                gc.collect()
+                for _ in range(100):
+                    if not children():
+                        break
+                    await asyncio.sleep(0.1)
+                return turn, children()
+        self.assertEqual(asyncio.run(main())[1], [], "the async twin kept the child after a break")
+
+    def test_a_childs_ask_never_reaches_the_callback(self):
+        seen, cell = [], []
+        script = [reply(tool="ipython", args={"code": kid()}, call="root1"),
+                  reply(tool="write", args={"path": "kid.txt", "content": "k\n"}, call="k1"),
+                  reply("kid done"), reply("root done")]
+        turn = self.yi.run("Delegate the tidy.", model=Cassette(self.where, script), here=True,
+                           approve=lambda call: seen.append(call) or yi.ALLOW)
+        for event in turn:
+            if isinstance(event, yi.ToolEnd) and event.name == "ipython":
+                cell.append(str(event.result))
+        a = turn.result()
+        if "no room for another session" in cell[0]:
+            self.skipTest(f"host admission refused the child, so no child asked: {cell[0][:200]}")
+        self.assertEqual([c.tool for c in seen], ["ipython"])
+        self.assertEqual([(d.call.child, d.call.id) for d in a.denied], [("kid", "k1")])
+        self.assertFalse((self.repo / "kid.txt").exists())
+
+
+class Examples(Live):
+    """Every documented example is run as a program, so none can rot."""
+
+    def run_example(self, name, *args):
+        env = {**os.environ, "HOME": str(self.home), "YI_BIN": BIN,
+               "PYTHONPATH": os.pathsep.join(sys.path)}
+        done = subprocess.run([sys.executable, str(EXAMPLES / name), *args], cwd=self.repo, env=env,
+                              capture_output=True, text=True, timeout=50)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout
+
+    def test_every_example_file_runs(self):
+        expected = {"ask.py": "faux: \n", "conversation.py": "\n", "resume.py": "True\n",
+                    "approve.py": "faux: \n",
+                    "person.py": "Using postgres.\n", "faux_test.py": "ok\n", "stream.py": "faux: \n",
+                    "aio_ask.py": "faux: \nfaux: \nstop\n", "typed.py": "src/auth.rs 41\n0\n"}
+        self.assertEqual(sorted(expected), sorted(p.name for p in EXAMPLES.glob("*.py") if not p.name.startswith("daemon_")))
+        for name, out in expected.items():
+            with self.subTest(name):
+                self.assertEqual(self.run_example(name), out)
+
+
+class Hello(Live):
+    """The cheap one `just check` runs: hello world as a program, on the built binary."""
+
+    def test_hello_world_prints_the_answer(self):
+        self.assertEqual(Examples.run_example(self, "ask.py"), "faux: \n")
+
+
+if __name__ == "__main__":
+    unittest.main()

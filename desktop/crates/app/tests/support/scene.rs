@@ -1,12 +1,14 @@
 //! A registered scene drawn in process with no GPU, as the window shows it.
 
 use std::error::Error;
-use std::time::Instant;
 
 use rune::{ElementInfo, Env, Runtime};
+use yd_core::spans::FRAME;
 use yd_ui::pane::show_scene;
 use yd_ui::win::Win;
-use yi_desktop::{root, scenes};
+use yi_desktop::{frames, root, scenes};
+
+use super::spans;
 
 /// The window's size in a headless snap, in points.
 pub const WINDOW: (f32, f32) = (1200.0, 750.0);
@@ -28,8 +30,19 @@ pub fn elements(name: &str) -> Result<Vec<ElementInfo>, Box<dyn Error>> {
     Ok(runtime(name, WINDOW)?.elements())
 }
 
-pub fn timed(rt: &mut Runtime<Win>, frame: f64) -> f64 {
-    let start = Instant::now();
-    rt.frame(frame);
-    start.elapsed().as_secs_f64() * 1000.0
+/// One frame of `rt` in milliseconds, timed by Yi's frame span as a window's own frames are, and
+/// whether it asks for another. NaN, never a silent zero, when no span was written.
+pub fn frame(rt: &mut Runtime<Win>, dt: f64) -> (f64, bool) {
+    spans::on();
+    let _ = spans::take();
+    let mut traced = yd_core::spans::frame();
+    let more = rt.frame(dt);
+    frames::work(&mut traced, rt);
+    drop(traced);
+    let ms = spans::durations(&spans::take(), FRAME).last().copied();
+    (ms.unwrap_or(f64::NAN), more)
+}
+
+pub fn timed(rt: &mut Runtime<Win>, dt: f64) -> f64 {
+    frame(rt, dt).0
 }

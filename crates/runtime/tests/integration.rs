@@ -2,6 +2,8 @@
 //! in one binary. As 62 binaries each linked its own copy of the stack, so an edit to yi-types
 //! relinked all of them: 71 of the 173 CPU-seconds that rebuild cost. Cargo.toml sets
 //! `autotests = false`, so a new file here runs only once it has a line below.
+#[path = "support/archive.rs"]
+mod archive;
 #[path = "support/checker.rs"]
 mod checker;
 #[path = "support/faux_model.rs"]
@@ -73,6 +75,7 @@ mod kernel_tools;
 mod lanes;
 mod lease_e2e;
 mod levers;
+mod memo;
 mod memory_inject;
 mod memory_journal;
 mod merge_tree;
@@ -107,6 +110,7 @@ mod provider_keys;
 mod reader_e2e;
 mod reader_retry;
 mod reap_kernel;
+mod recipes;
 mod recursion_e2e;
 mod requests_e2e;
 mod retention;
@@ -136,6 +140,7 @@ mod tree_verbs;
 mod undo_to;
 mod wall_e2e;
 mod warm_checks;
+mod watcher_e2e;
 mod web_search;
 mod worker_prompt;
 mod write_scope;
