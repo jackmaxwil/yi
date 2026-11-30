@@ -1,4 +1,5 @@
 ---
+version: 0.1159.0
 issue: Refs #2445
 shares: #2363 both change scripts/guardrails/check_guardrails.sh; that pull request signs the Mac binary in the release, this one runs the forge module's selfcheck in the gate
 cut: none scripts/bot_meter.py
