@@ -8,7 +8,7 @@ use ratatui::text::{Line, Span};
 use serde_json::Value;
 use yi_tui::colors::Theme;
 use yi_tui::theme_file::{BUILT_IN, ground_id, is_theme_row};
-use yi_types::settings::{Applies, SettingKind, SettingRow, TABS, pane_edits_list};
+use yi_types::settings::{SettingKind, SettingRow, TABS, pane_edits_list};
 
 use crate::model::SessionId;
 
@@ -99,7 +99,6 @@ pub enum Intent {
     RestoreTheme,
     Note(String),
     LoadManage,
-    ToggleMcp,
     Manage(ext::Ask),
 }
 
@@ -500,16 +499,6 @@ fn shown_value(value: &Value) -> String {
     }
 }
 
-fn applies(applies: Applies) -> &'static str {
-    match applies {
-        Applies::Live => "now",
-        Applies::NextSession => "next session",
-        Applies::DaemonRestart => "after restart",
-        Applies::ConsoleRestart => "next console",
-        Applies::SoloTui => "solo tui only",
-    }
-}
-
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(crate) enum Control<'a> {
     Step,
@@ -719,12 +708,12 @@ fn shown_rows<'a>(
                 (
                     row.label.clone(),
                     shown(row),
-                    applies(row.applies).to_owned(),
+                    yi_tui::manage::applies_text(row.applies).to_owned(),
                     format!(
                         "{} · {} · applies {}",
                         row.id,
                         row.help,
-                        applies(row.applies)
+                        yi_tui::manage::applies_text(row.applies)
                     ),
                     row.value.is_null() || row.value == row.default,
                     control(row),

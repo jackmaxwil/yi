@@ -6,8 +6,8 @@ shares: #2446 one module line in types/lib.rs
 shares: #2442 one module line in runtime/lib.rs
 shares: #2434 one-line module and variant additions in console app.rs, model.rs and tui app.rs, input.rs, lib.rs, port.rs; different features
 issue: Refs #2271, Refs #2285
-raise: comments +30, crate acp +83, crate cli +12, crate console +519, crate mcp-cli +395, crate runtime +352, crate tui +702, crate types +82, tests +409
-growth: +2145 one runtime core and one row type serve four surfaces, plus a shared four-step add-server walkthrough (tui/wizard.rs) that both terminal UIs reuse; the old MCP bottom page, its console pane and their tests were deleted first and the console tabs reuse tui/manage.rs so no logic is written twice
+raise: comments +36, crate acp +83, crate cli +12, crate console +528, crate mcp-cli +404, crate runtime +376, crate tui +688, crate types +139, tests +516
+growth: +2230 one runtime core and one row type serve four surfaces, plus a shared four-step add-server walkthrough (tui/wizard.rs) that both terminal UIs reuse; the old MCP bottom page, its console pane and their tests were deleted first and the console tabs reuse tui/manage.rs so no logic is written twice
 decision: yi mcp add, remove, enable and disable write ~/.yi/mcp.json and ./.mcp.json, amending D358's "no yi mcp verb writes it" | the Plugins and MCP tabs, /plugins, /mcp and the CLI need one writer, and the model's own reach is unchanged because the read gate still refuses the file and a contained bash cannot write the home directory | reversible via deleting the four verbs in crates/mcp-cli/src/edit.rs and lib.rs
 ledger=: plugins and MCP management | 17.4 | core | M | M | Plugins and MCP tabs in the console and desktop settings, one page in the solo TUI, /plugins and /mcp in chat, yi mcp add, remove, enable and disable and yi plugin update, over one runtime core (`mcp_cli::disabled_server_is_refused_by_connect`, T2)
 cut: crates/console/src/app/navigator.rs | let theme = yi_tui::colors::Theme::new(yi_tui::colors::ColorTier::TrueColor, true); | the palette's mcp command now opens the settings MCP tab

@@ -198,30 +198,18 @@ impl App {
             Intent::PreviewTheme { id, name } => self.preview_theme(pane, &id, &name),
             Intent::RestoreTheme => self.restore_theme(),
             Intent::LoadManage => {
+                match self.settings_pane(pane) {
+                    Some(settings) if settings.busy.is_none() => {
+                        settings.busy = Some("listing".to_owned());
+                    }
+                    _ => return,
+                }
                 self.send_request(
                     outbound,
                     RequestKind::Manage(pane),
                     "_yi/ext_list",
                     json!({}),
                 );
-            }
-            Intent::ToggleMcp => {
-                let on = self.settings_pane(pane).is_some_and(|settings| {
-                    settings
-                        .rows
-                        .iter()
-                        .flatten()
-                        .any(|row| row.id == "mcp.enabled" && row.value.as_bool() == Some(true))
-                });
-                self.send_request(
-                    outbound,
-                    RequestKind::Settings(pane, true),
-                    "_yi/set_default",
-                    json!({"id": "mcp.enabled", "value": !on}),
-                );
-                if let Some(settings) = self.settings_pane(pane) {
-                    settings.status = Some("mcp.enabled changed · R refreshes the list".to_owned());
-                }
             }
             Intent::Manage(ask) => {
                 let params = json!({

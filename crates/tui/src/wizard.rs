@@ -4,6 +4,7 @@
 use serde_json::Value;
 use yi_runtime::manage::safe_target;
 use yi_types::manage::{ManageAction, ManageKind};
+use yi_types::mcp::{config_entry, valid_name};
 
 use crate::keymap::KeyCodeValue;
 use crate::manage::Ask;
@@ -37,6 +38,7 @@ pub struct Wizard {
     stage: Stage,
     source: Source,
     text: String,
+    typed: String,
     target: String,
     shown: String,
     name: String,
@@ -51,6 +53,7 @@ impl Default for Wizard {
             stage: Stage::Source,
             source: Source::Url,
             text: String::new(),
+            typed: String::new(),
             target: String::new(),
             shown: String::new(),
             name: String::new(),
@@ -61,13 +64,6 @@ impl Default for Wizard {
     }
 }
 
-fn valid_name(name: &str) -> bool {
-    !name.is_empty()
-        && name
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
-}
-
 fn tidy(word: &str) -> String {
     let word = word.rsplit('/').next().unwrap_or(word);
     let word = word.split('@').next().unwrap_or(word);
@@ -76,9 +72,13 @@ fn tidy(word: &str) -> String {
         .find_map(|prefix| word.strip_prefix(prefix))
         .unwrap_or(word);
     let word = word.strip_suffix("-mcp").unwrap_or(word);
-    word.chars()
-        .map(|ch| if valid_name(&ch.to_string()) { ch } else { '-' })
-        .collect()
+    let word: String = (word.chars())
+        .map(|ch| match ch {
+            'a'..='z' | 'A'..='Z' | '0'..='9' | '.' | '_' | '-' => ch,
+            _ => '-',
+        })
+        .collect();
+    word.trim_start_matches(['.', '-']).to_owned()
 }
 
 fn suggest(source: Source, target: &str) -> String {
@@ -111,86 +111,67 @@ fn suggest(source: Source, target: &str) -> String {
 struct Parsed {
     target: String,
     shown: String,
-    name: Option<String>,
+    name: String,
     starts_program: bool,
 }
 
-fn from_entry(entry: &Value, name: Option<String>) -> Result<Parsed, String> {
-    let compact = entry.to_string();
+/// The kind picked only checks which spelling was given: the entry comes from
+/// [`yi_types::mcp::config_entry`], the same reader `yi mcp add` writes with.
+fn parse(source: Source, text: &str) -> Result<Parsed, String> {
+    let json = text.trim_start().starts_with('{');
+    let wrong = match source {
+        Source::Url if json || !text.contains("://") => {
+            Some("a web address starts with https:// and has no spaces")
+        }
+        Source::Command if json || text.contains("://") => {
+            Some("type the program and its arguments, like npx -y some-server")
+        }
+        Source::Json if !json => Some("paste JSON: it starts with {"),
+        _ => None,
+    };
+    if let Some(why) = wrong {
+        return Err(why.to_owned());
+    }
+    let (name, entry) = config_entry(text)?;
     if let Some(url) = entry.get("url").and_then(Value::as_str) {
         return Ok(Parsed {
-            target: compact,
+            target: entry.to_string(),
             shown: safe_target(url),
-            name,
+            name: name.unwrap_or_else(|| suggest(Source::Url, url)),
             starts_program: false,
         });
     }
-    let Some(command) = entry.get("command").and_then(Value::as_str) else {
-        return Err("that JSON has no \"command\" or \"url\" to connect with".to_owned());
+    let strings = |key: &str| -> Vec<String> {
+        match entry.get(key) {
+            Some(Value::Array(list)) => list
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect(),
+            Some(Value::Object(map)) => map.keys().cloned().collect(),
+            _ => Vec::new(),
+        }
     };
-    let args: Vec<&str> = entry
-        .get("args")
-        .and_then(Value::as_array)
-        .map(|list| list.iter().filter_map(Value::as_str).collect())
+    let command = entry
+        .get("command")
+        .and_then(Value::as_str)
         .unwrap_or_default();
+    let line = std::iter::once(command.to_owned())
+        .chain(strings("args"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let env = strings("env");
+    let shown = if env.is_empty() {
+        line.clone()
+    } else {
+        format!("{line} with {} set", env.join(", "))
+    };
     Ok(Parsed {
-        target: compact,
-        shown: std::iter::once(command)
-            .chain(args)
-            .collect::<Vec<_>>()
-            .join(" "),
-        name,
+        target: entry.to_string(),
+        shown,
+        name: name.unwrap_or_else(|| suggest(Source::Command, &line)),
         starts_program: true,
     })
-}
-
-fn parse(source: Source, text: &str) -> Result<Parsed, String> {
-    let text = text.trim();
-    match source {
-        Source::Url => {
-            let web = text.starts_with("https://") || text.starts_with("http://");
-            if !web || text.contains(char::is_whitespace) {
-                return Err("a web address starts with https:// and has no spaces".to_owned());
-            }
-            Ok(Parsed {
-                target: text.to_owned(),
-                shown: safe_target(text),
-                name: None,
-                starts_program: false,
-            })
-        }
-        Source::Command => {
-            if text.is_empty() || text.starts_with('{') || text.contains("://") {
-                return Err(
-                    "type the program and its arguments, like npx -y some-server".to_owned(),
-                );
-            }
-            Ok(Parsed {
-                target: text.to_owned(),
-                shown: text.to_owned(),
-                name: None,
-                starts_program: true,
-            })
-        }
-        Source::Json => {
-            let value: Value = serde_json::from_str(text)
-                .map_err(|error| format!("that is not valid JSON: {error}"))?;
-            let wrapped = ["mcpServers", "servers"]
-                .iter()
-                .find_map(|key| value.get(*key))
-                .and_then(Value::as_object);
-            match wrapped {
-                Some(map) if map.len() == 1 => map
-                    .iter()
-                    .next()
-                    .map_or(Err("empty".to_owned()), |(name, entry)| {
-                        from_entry(entry, Some(name.clone()))
-                    }),
-                Some(_) => Err("paste one server at a time: that snippet lists several".to_owned()),
-                None => from_entry(&value, None),
-            }
-        }
-    }
 }
 
 impl Wizard {
@@ -324,7 +305,7 @@ impl Wizard {
             Stage::Source => return Move::Cancel,
             Stage::Value => self.go(Stage::Source, String::new()),
             Stage::Name => {
-                self.go(Stage::Value, self.target.clone());
+                self.go(Stage::Value, self.typed.clone());
             }
             Stage::Review => self.go(Stage::Name, self.name.clone()),
         }
@@ -336,12 +317,10 @@ impl Wizard {
             Stage::Source => {}
             Stage::Value => match parse(self.source, &self.text) {
                 Ok(parsed) => {
-                    let name = parsed
-                        .name
-                        .unwrap_or_else(|| suggest(self.source, &parsed.target));
+                    self.typed = self.text.clone();
                     (self.target, self.shown) = (parsed.target, parsed.shown);
                     self.starts_program = parsed.starts_program;
-                    self.go(Stage::Name, name);
+                    self.go(Stage::Name, parsed.name);
                 }
                 Err(why) => self.error = Some(format!("   ✕ {why}")),
             },
@@ -467,9 +446,10 @@ mod tests {
         assert!(!review.contains("secret"), "{review}");
         let ask = added(&mut wizard);
         assert_eq!(ask.as_ref().map(|ask| ask.id.as_str()), Some("linear"));
+        let written = ask.and_then(|ask| ask.target).unwrap_or_default();
         assert_eq!(
-            ask.and_then(|ask| ask.target).as_deref(),
-            Some("https://mcp.linear.app/sse?token=secret")
+            config_entry(&written).map(|(_, entry)| entry),
+            Ok(serde_json::json!({"url": "https://mcp.linear.app/sse?token=secret"}))
         );
     }
 
@@ -503,7 +483,10 @@ mod tests {
             review.contains("Name: files") && review.contains("npx -y pkg"),
             "{review}"
         );
-        assert!(!review.contains("hunter2"));
+        assert!(
+            !review.contains("hunter2") && review.contains("with TOKEN set"),
+            "{review}"
+        );
         let ask = added(&mut wizard);
         assert!(
             ask.and_then(|ask| ask.target)

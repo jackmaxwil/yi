@@ -64,10 +64,12 @@ fn label(action: &Act) -> &'static str {
 }
 
 fn asks_first(row: &ManageRow, action: &Act) -> bool {
-    *action == Act::Remove
-        || (matches!(action, Act::Install | Act::Update)
-            && row.kind == ManageKind::Plugin
-            && row.needs.is_some())
+    let starts = match row.kind {
+        ManageKind::Plugin => matches!(action, Act::Install | Act::Update),
+        ManageKind::Mcp => matches!(action, Act::Probe | Act::Restart),
+        ManageKind::Other(_) => false,
+    };
+    *action == Act::Remove || (starts && row.needs.is_some())
 }
 
 fn token(row: &ManageRow, action: &Act) -> String {

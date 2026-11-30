@@ -3,6 +3,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
+use yi_types::mcp::{config_entry, valid_name};
 
 use crate::config::{config_sources, entries_key, entries_of, load_config};
 
@@ -14,32 +15,20 @@ pub fn scope_path(project: bool, home: &Path) -> PathBuf {
     }
 }
 
-/// A URL, one JSON entry, or a command line split on whitespace (quote nothing: pass JSON for that).
+/// One argument is read by [`yi_types::mcp::config_entry`] (`-` reads it from stdin, which keeps
+/// a token off the process list); several are a command and its arguments, as the shell split them.
 pub fn entry_from(target: &[String]) -> Result<Value, String> {
-    let words: Vec<&str> = match target {
-        [one] if !one.trim_start().starts_with('{') => one.split_whitespace().collect(),
-        _ => target.iter().map(String::as_str).collect(),
-    };
-    let [first, rest @ ..] = words.as_slice() else {
-        return Err("add requires a URL, a command, or a JSON entry".to_owned());
-    };
-    if rest.is_empty() && first.contains("://") {
-        return Ok(json!({"url": first}));
-    }
-    if rest.is_empty() && first.trim_start().starts_with('{') {
-        let entry: Value = serde_json::from_str(first)
-            .map_err(|error| format!("the JSON entry does not parse: {error}"))?;
-        if entry.get("url").is_none() && entry.get("command").is_none() {
-            return Err("the JSON entry has neither \"command\" nor \"url\"".to_owned());
+    match target {
+        [one] if one == "-" => {
+            let mut text = String::new();
+            std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)
+                .map_err(|error| format!("cannot read the entry from stdin: {error}"))?;
+            config_entry(&text).map(|(_, entry)| entry)
         }
-        return Ok(entry);
+        [one] => config_entry(one).map(|(_, entry)| entry),
+        [] => Err("add requires a URL, a command, or a JSON entry".to_owned()),
+        [command, args @ ..] => Ok(json!({"command": command, "args": args})),
     }
-    let mut entry = Map::new();
-    entry.insert("command".to_owned(), json!(first));
-    if !rest.is_empty() {
-        entry.insert("args".to_owned(), json!(rest));
-    }
-    Ok(Value::Object(entry))
 }
 
 fn write_atomic(path: &Path, text: &str, before: Option<&str>) -> Result<(), String> {
@@ -98,6 +87,11 @@ fn mutate(
 }
 
 pub fn add(path: &Path, name: &str, entry: Value) -> Result<(), String> {
+    if !valid_name(name) {
+        return Err(format!(
+            "{name:?} is not a server name: use letters, digits, - _ and ., not leading with . or -"
+        ));
+    }
     mutate(path, true, |entries| {
         if entries.contains_key(name) {
             return Err(format!(
@@ -235,8 +229,23 @@ mod tests {
             entry_from(&words(r#"{"command":"c","env":{"K":"v"}}"#))?["env"]["K"],
             "v"
         );
+        assert_eq!(
+            entry_from(&words(
+                r#"{"mcpServers":{"files":{"url":"https://f/mcp"}}}"#
+            ))?,
+            json!({"url": "https://f/mcp"})
+        );
+        assert!(entry_from(&words("ftp://h/mcp")).is_err());
         assert!(entry_from(&words("{}")).is_err());
         assert!(entry_from(&[]).is_err());
+        assert!(
+            add(
+                &scratch("name")?.join("m.json"),
+                "--json",
+                json!({"command": "c"})
+            )
+            .is_err()
+        );
         Ok(())
     }
 }

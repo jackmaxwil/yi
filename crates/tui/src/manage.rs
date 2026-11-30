@@ -154,7 +154,10 @@ pub fn step(row: Option<&ManageRow>, action: Act) -> Step {
     let host_install = matches!(action, Act::Install | Act::Update)
         && row.kind == ManageKind::Plugin
         && row.needs.is_some();
-    if action == Act::Remove || host_install {
+    let starts_program = matches!(action, Act::Probe | Act::Restart)
+        && row.kind == ManageKind::Mcp
+        && row.needs.is_some();
+    if action == Act::Remove || host_install || starts_program {
         let why = row
             .needs
             .as_deref()

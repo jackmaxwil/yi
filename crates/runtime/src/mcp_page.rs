@@ -75,6 +75,7 @@ fn run(
     exe: &Path,
     home: Option<&Path>,
     args: &[&str],
+    stdin: Option<&str>,
     timeout: Duration,
 ) -> Result<String, String> {
     let mut command = keyless_command(exe);
@@ -82,7 +83,13 @@ fn run(
     if let Some(home) = home {
         command.env("HOME", home);
     }
-    let capture = run_captured_until(command, None, None, timeout, OUTPUT_CAP)?;
+    let capture = run_captured_until(
+        command,
+        stdin.map(|text| text.as_bytes().to_vec()),
+        None,
+        timeout,
+        OUTPUT_CAP,
+    )?;
     if capture.cancelled {
         return Err(format!("yi mcp {} timed out", args.join(" ")));
     }
@@ -98,7 +105,19 @@ fn run(
 }
 
 pub fn command(args: &[&str]) -> Result<String, String> {
-    run(&own_exe()?, None, args, LIST_TIMEOUT)
+    run(&own_exe()?, None, args, None, LIST_TIMEOUT)
+}
+
+/// Invariant: the entry travels on stdin, never argv, which every local user can read in `ps`;
+/// a URL's token or an env value rides in it.
+pub fn add(name: &str, entry: &str) -> Result<String, String> {
+    run(
+        &own_exe()?,
+        None,
+        &["add", name, "-"],
+        Some(entry),
+        LIST_TIMEOUT,
+    )
 }
 
 pub fn servers() -> Result<Vec<McpRow>, String> {
@@ -106,7 +125,7 @@ pub fn servers() -> Result<Vec<McpRow>, String> {
 }
 
 pub fn servers_via(exe: &Path, home: Option<&Path>) -> Result<Vec<McpRow>, String> {
-    parse_rows(&run(exe, home, &["servers", "--json"], LIST_TIMEOUT)?)
+    parse_rows(&run(exe, home, &["servers", "--json"], None, LIST_TIMEOUT)?)
 }
 
 pub fn probe(row: &McpRow) -> Result<Vec<McpRow>, String> {
@@ -120,6 +139,7 @@ pub fn probe_via(exe: &Path, home: Option<&Path>, row: &McpRow) -> Result<Vec<Mc
         exe,
         home,
         &["connect", &server, &session, "--json"],
+        None,
         PROBE_TIMEOUT,
     )?;
     servers_via(exe, home)
@@ -129,7 +149,14 @@ pub fn login(row: &McpRow) -> Result<String, String> {
     if !row.is_http() {
         return Err(format!("{} is a stdio server and has no login", row.name));
     }
-    run(&own_exe()?, None, &["login", &row.target], LOGIN_TIMEOUT).map(|out| out.trim().to_owned())
+    run(
+        &own_exe()?,
+        None,
+        &["login", &row.target],
+        None,
+        LOGIN_TIMEOUT,
+    )
+    .map(|out| out.trim().to_owned())
 }
 
 pub fn enabled(home: &Path) -> bool {

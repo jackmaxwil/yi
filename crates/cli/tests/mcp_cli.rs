@@ -88,6 +88,70 @@ fn disabled_config_hides_the_subcommand() -> TestResult {
 }
 
 #[test]
+fn add_reads_its_entry_from_stdin_and_remove_takes_it_out_through_the_binary() -> TestResult {
+    use std::io::Write;
+    let home = mcp_home()?;
+    let mut child = yi_command(&home.home)
+        .args(["mcp", "add", "web", "-"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()?;
+    child
+        .stdin
+        .take()
+        .ok_or("no stdin")?
+        .write_all(b"https://h.example/mcp?token=s3cret")?;
+    let added = child.wait_with_output()?;
+    assert!(
+        added.status.success(),
+        "{}",
+        String::from_utf8_lossy(&added.stderr)
+    );
+    let file = || -> Result<serde_json::Value, Box<dyn Error>> {
+        Ok(serde_json::from_str(&std::fs::read_to_string(
+            home.home.join(".yi/mcp.json"),
+        )?)?)
+    };
+    assert_eq!(
+        file()?["mcpServers"]["web"]["url"],
+        "https://h.example/mcp?token=s3cret"
+    );
+    let removed = yi_mcp(&home, &["remove", "web"])?;
+    assert_eq!(removed.code, 0, "{}", removed.stderr);
+    let after = file()?;
+    assert!(after["mcpServers"].get("web").is_none());
+    assert!(after["mcpServers"].get("fixture").is_some());
+    Ok(())
+}
+
+#[test]
+fn a_server_from_an_editor_file_is_refused_by_remove_and_disable_and_left_untouched() -> TestResult
+{
+    let home = mcp_home()?;
+    let project = home.home.join("proj");
+    std::fs::create_dir_all(project.join(".cursor"))?;
+    let text = r#"{"mcpServers":{"ed":{"command":"node"}}}"#;
+    std::fs::write(project.join(".cursor/mcp.json"), text)?;
+    for verb in ["remove", "disable"] {
+        let refused = yi_in(&home, &project, &["mcp", verb, "ed"])?;
+        assert_eq!(refused.code, 2, "{verb}: {}", refused.stdout);
+        assert!(
+            refused
+                .stderr
+                .contains("ed comes from .cursor/mcp.json, which yi does not edit"),
+            "{verb}: {}",
+            refused.stderr
+        );
+        assert_eq!(
+            std::fs::read_to_string(project.join(".cursor/mcp.json"))?,
+            text
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn disabled_server_is_refused_by_connect() -> TestResult {
     let home = mcp_home()?;
     let off = yi_mcp(&home, &["disable", "fixture", "--json"])?;
@@ -807,7 +871,7 @@ fn mcp_page_probe_key_moves_the_tool_count_to_the_result() -> TestResult {
     std::fs::write(
         &keys,
         "type /mcp\nkey enter\nwait-frame 20000 not probed\nkey p\n\
-         wait-frame 30000 probe fixture: done\nwait-frame 5000 live · 2 tools\nquit\n",
+         wait-frame 5000 y confirms\nkey y\nwait-frame 30000 probe fixture: done\nwait-frame 5000 live · 2 tools\nquit\n",
     )?;
     let frames = home.home.join("frames");
     let output = yi_command(&home.home)

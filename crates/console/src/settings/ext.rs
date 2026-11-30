@@ -7,7 +7,7 @@ pub use yi_tui::manage::{Ask, help, value};
 use yi_tui::wizard::{Move, Wizard};
 use yi_types::manage::{ManageAction as Act, ManageKind, ManageRow};
 
-use super::{Control, Intent, MCP, PLUGINS, Settings, Shown, applies};
+use super::{Control, Intent, MCP, PLUGINS, Settings, Shown};
 
 pub fn is_ext(tab: usize) -> bool {
     tab == PLUGINS || tab == MCP
@@ -76,7 +76,7 @@ pub fn shown(settings: &Settings) -> Vec<Shown<'_>> {
         (
             row.id.clone(),
             value(row),
-            applies(row.applies).to_owned(),
+            manage::applies_text(row.applies).to_owned(),
             help(row),
             false,
             Control::Note,
@@ -144,8 +144,9 @@ pub fn empty(settings: &Settings) -> &'static str {
     }
 }
 
+/// Rows load once per pane; R reloads. A tab switch is a keypress, and each list spawns a child.
 pub fn entered(settings: &Settings) -> Intent {
-    if is_ext(settings.tab) {
+    if is_ext(settings.tab) && settings.manage.is_none() {
         Intent::LoadManage
     } else {
         Intent::None
@@ -228,7 +229,14 @@ pub fn key(settings: &mut Settings, key: KeyEvent) -> Option<Intent> {
     };
     match letter {
         'R' => Some(Intent::LoadManage),
-        't' if settings.tab == MCP => Some(Intent::ToggleMcp),
+        't' if settings.tab == MCP => {
+            let on = (settings.rows.iter().flatten())
+                .any(|row| row.id == "mcp.enabled" && row.value.as_bool() == Some(true));
+            Some(Intent::SaveDefault {
+                id: "mcp.enabled".to_owned(),
+                value: serde_json::Value::Bool(!on),
+            })
+        }
         'a' if settings.tab == MCP => Some(open_wizard(settings)),
         _ => {
             let action = key_action(letter, at(settings))?;
@@ -273,6 +281,30 @@ mod tests {
         let mut settings = Settings::new(None, tab);
         settings.manage = Some(rows);
         settings
+    }
+
+    #[test]
+    fn probing_a_server_that_starts_a_program_asks_first_and_a_web_one_does_not() {
+        let mut stdio = row(
+            ManageKind::Mcp,
+            "files",
+            ManageState::Unknown,
+            vec![Act::Probe],
+        );
+        stdio.needs = Some("starts a program on this machine".to_owned());
+        let web = row(
+            ManageKind::Mcp,
+            "web",
+            ManageState::Unknown,
+            vec![Act::Probe],
+        );
+        let mut settings = on(MCP, vec![stdio, web]);
+        settings.cursor = 1;
+        assert!(matches!(press(&mut settings, 'p'), Some(Intent::Note(_))));
+        assert!(settings.confirm.is_some());
+        press(&mut settings, 'n');
+        settings.cursor = 2;
+        assert!(matches!(press(&mut settings, 'p'), Some(Intent::Manage(_))));
     }
 
     #[test]

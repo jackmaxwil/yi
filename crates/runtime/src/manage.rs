@@ -188,11 +188,16 @@ fn add_server(
     if !mcp_page::enabled(home) {
         return Err("mcp.enabled is off: turn it on before adding a server".to_owned());
     }
+    if !yi_types::mcp::valid_name(id) {
+        return Err(format!(
+            "{id:?} is not a server name: use letters, digits, - _ and ., not leading with . or -"
+        ));
+    }
     let target = target
         .map(str::trim)
         .filter(|text| !text.is_empty())
         .ok_or("add names a server, then a URL, a command, or a JSON entry")?;
-    mcp_page::command(&["add", id, target])?;
+    mcp_page::add(id, target)?;
     list(home)
 }
 

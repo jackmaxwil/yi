@@ -26,6 +26,7 @@ pub const SCENES: &[Scene] = &[
     scene("settings/search", search),
     scene("settings/bad-line", bad_line),
     scene("settings/yi", yi),
+    scene("settings/manage", manage),
     // The same pane under the fixtures of its two side columns: parity reads a scene by name.
     scene("settings-groups/mockup", mockup),
     scene("settings-text/mockup", mockup),
