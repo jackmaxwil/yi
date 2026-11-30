@@ -1,0 +1,7 @@
+{"sessionUpdate":"_yi/event","childId":"sub-8e296a2e","event":{"type":"turn_start"},"seq":1}
+{"sessionUpdate":"_yi/committed","ancestors_notice":"[…] kept 0 of 1 committed ancestors (replay frame caps 512 entries and 8 MiB); session/resume with replayFrom: 0 returns the complete branch","entry":{"type":"message","id":"01a22ba5-0e55-7e23-867f-9be9bfd2a90f","message":{"role":"assistant","content":[{"type":"text","text":"first reply"}],"api":"faux","provider":"faux","model":"faux-1","diagnostics":[{"type":"cache","timestamp":1796028567125,"details":{"stable":"d200cdc25b513e1e","route":"faux/faux-1","elapsed_ms":3,"ttl":"5m"}}],"usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"stop","timestamp":1796028567125},"parentId":"01a22ba5-0e55-7176-b1a4-e8eeb57cfb4e","seq":7,"timestamp":1796028567125}}
+{"sessionUpdate":"_yi/goal","goal":null}
+{"sessionUpdate":"_yi/todo","list":null}
+{"sessionUpdate":"_yi/plan_progress","plan":null}
+{"sessionUpdate":"_yi/tool_progress","stream":null,"text":"tick 0\n","toolCallId":"c1"}
+{"sessionUpdate":"_yi/advisor_note","details":{"severity":"warn","kind":"risk"},"text":"Check the migration first."}

@@ -1,0 +1,4 @@
+{"jsonrpc":"2.0","id":"r18","method":"_yi/worker_replace","params":{"cwd":"/scratch/run/daemon/repo"}}
+{"jsonrpc":"2.0","id":"r18","error":{"code":-32602,"message":"_yi/worker_replace takes a cwd and a binary"}}
+{"jsonrpc":"2.0","id":"r19","method":"_yi/worker_replace","params":{"cwd":"/no/such/root","binary":"/scratch/yi-before"}}
+{"jsonrpc":"2.0","id":"r19","error":{"code":-32602,"message":"no worker serves /no/such/root; nothing was replaced; served roots: [/scratch/run/daemon/repo]"}}

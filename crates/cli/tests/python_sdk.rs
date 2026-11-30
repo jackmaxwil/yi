@@ -1,5 +1,5 @@
 //! The Python SDK (`python/yi_sdk`) driving the binary cargo built: its use cases and every
-//! documented example, over a private `yi acp` on the stand-in model.
+//! documented example, over a private `yi acp` on the stand-in model and over a `yi serve`.
 
 use std::error::Error;
 use std::process::Command;
@@ -8,8 +8,8 @@ use crate::scratch::Scratch;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
-/// Runs one unittest target of `live_sdk.py`; the Python harness gives each test its own home and
-/// git repository under target/, and fails a test that leaves a `yi acp` child alive.
+/// Runs one unittest target; the Python harness gives each test its own home and git repository
+/// under target/, and fails a test that leaves a `yi acp` child or a daemon's worker alive.
 fn live(target: &str) -> TestResult {
     let dir = Scratch::new("yi-python-sdk")?;
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
@@ -55,4 +55,10 @@ fn the_sdk_hello_world_prints_the_answer_from_the_built_binary() -> TestResult {
 #[ignore = "tier-2 journey: `just journeys`"]
 fn the_sdk_use_cases_and_every_example_run_on_the_built_binary() -> TestResult {
     live("live_sdk")
+}
+
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn the_sdk_joins_a_daemon_session_beside_another_client() -> TestResult {
+    live("live_daemon")
 }

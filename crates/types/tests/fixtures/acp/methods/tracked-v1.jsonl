@@ -1,0 +1,6 @@
+{"jsonrpc":"2.0","id":"r21","method":"_yi/tracked","params":{"sessionId":"01a22be3-5766-78a5-8871-d142132c58d9","root":"/scratch/run/methods/repo","paths":["README","nope.txt",3]}}
+{"jsonrpc":"2.0","id":"r21","result":{"tracked":[true,false]}}
+{"jsonrpc":"2.0","id":"r22","method":"_yi/tracked","params":{"sessionId":"01a22be3-5766-78a5-8871-d142132c58d9","root":"/scratch/run/methods/repo","paths":["a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a"]}}
+{"jsonrpc":"2.0","id":"r22","error":{"code":-32602,"message":"at most 64 paths per call"}}
+{"jsonrpc":"2.0","id":"r23","method":"_yi/tracked","params":{"sessionId":"01a22be3-5766-78a5-8871-d142132c58d9"}}
+{"jsonrpc":"2.0","id":"r23","result":{"tracked":[]}}

@@ -4,12 +4,10 @@
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
-use serde_json::Value;
 use yi_runtime::session_store::{SharedSession, lock_session};
 use yi_runtime::{AgentSession, SubagentHost};
 
-use crate::update::extension;
-use crate::update::update_notification;
+use crate::update::{notice, update_notification};
 use crate::{AcpState, bridge_asker};
 
 pub(crate) type Built = Result<(AgentSession, Arc<SubagentHost>), String>;
@@ -78,8 +76,7 @@ impl AcpState {
             Ok(_) => self.emit_config(session_id),
             Err(error) => {
                 let text = format!("the session could not start: {error}");
-                let update = extension("_yi/notice", [("text", Value::String(text))]);
-                (self.sink)(&update_notification(session_id, update));
+                (self.sink)(&update_notification(session_id, notice(text)));
                 crate::resident::forget(session_id);
                 self.failed.insert(session_id.to_owned(), error);
             }
