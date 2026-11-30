@@ -475,15 +475,10 @@ class Writes(unittest.IsolatedAsyncioTestCase):
 
     async def test_locate_keeps_only_quotes_that_are_on_their_line_in_their_own_shard(self) -> None:
         world = self.world()
-        pages = {"local://a.rs": "fn one() {}\nfn two() {}\n", "local://b.rs": "fn three() {}\n"}
+        world.pages = {"local://a.rs": "fn one() {}\nfn two() {}\n", "local://b.rs": "fn three() {}\n"}
         on_line, off_line, elsewhere = ({"url": "local://a.rs", "line": 2, "text": "fn two"}, {"url": "local://a.rs", "line": 1, "text": "fn two"}, {"url": "local://b.rs", "line": 1, "text": "fn three"})
         world.plans = [{"answer": "x", "quotes": [on_line, off_line, elsewhere]}, RuntimeError("no reply")]
-
-        async def fetch(url: str, **_) -> str:
-            return pages[url]
-
-        with mock.patch.object(rlm, "fetch", fetch):
-            found = await atoms.locate("where is two?", ["local://a.rs", "local://b.rs"])
+        found = await atoms.locate("where is two?", ["local://a.rs", "local://b.rs"])
         self.assertEqual([(quote["url"], quote["line"]) for quote in found], [("local://a.rs", 2)])
 
     async def test_locate_names_a_shard_whose_reader_failed_and_leaves_it_unread(self) -> None:
