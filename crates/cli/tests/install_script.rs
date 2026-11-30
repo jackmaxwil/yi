@@ -180,6 +180,10 @@ fn a_vouched_and_signed_archive_installs_the_binary_its_runtime_and_receipt() ->
     assert!(said.contains("installed yi 9.9.1 at"), "{said}");
     let home = scratch.join("home");
     assert!(home.join(".yi/python/yi_runtime").is_dir());
+    assert!(
+        !home.join(".yi/python/yi_sdk").exists(),
+        "the release carries the SDK"
+    );
     assert!(home.join(".yi/skills/yi").is_dir());
     let receipt: serde_json::Value =
         serde_json::from_slice(&std::fs::read(home.join(".yi/install.json"))?)?;
