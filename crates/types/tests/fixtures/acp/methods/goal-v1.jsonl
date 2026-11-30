@@ -1,0 +1,8 @@
+{"jsonrpc":"2.0","id":"r33","method":"_yi/goal","params":{"sessionId":"01a22be3-5766-78a5-8871-d142132c58d9","action":"get"}}
+{"jsonrpc":"2.0","id":"r33","error":{"code":-32602,"message":"No goal exists for this session; create one with goal.create."}}
+{"jsonrpc":"2.0","id":"r34","method":"_yi/goal","params":{"sessionId":"01a22be3-5766-78a5-8871-d142132c58d9","action":"create","objective":"ship it","tokenBudget":5000}}
+{"jsonrpc":"2.0","id":"r34","result":{"goal":{"objective":"ship it","status":"active","tokenBudget":5000,"tokensUsed":0,"timeUsedSeconds":0,"created":1796032657112,"updated":1796032657112,"remainingTokens":5000}}}
+{"jsonrpc":"2.0","id":"r35","method":"_yi/goal","params":{"sessionId":"01a22be3-5766-78a5-8871-d142132c58d9","action":"get"}}
+{"jsonrpc":"2.0","id":"r35","result":{"goal":{"objective":"ship it","status":"active","tokenBudget":5000,"tokensUsed":0,"timeUsedSeconds":0,"created":1796032657112,"updated":1796032657112,"remainingTokens":5000}}}
+{"jsonrpc":"2.0","id":"r36","method":"_yi/goal","params":{"sessionId":"01a22be3-5766-78a5-8871-d142132c58d9","action":"dance"}}
+{"jsonrpc":"2.0","id":"r36","error":{"code":-32602,"message":"unknown goal action dance; use get|create|update|objective"}}

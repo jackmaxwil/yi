@@ -584,10 +584,14 @@ fn schema(args: &Args) -> Option<Result<yi_runtime::schema::Schema, String>> {
     args.schema.as_deref().map(yi_runtime::schema::Schema::load)
 }
 
+fn print_line(encoded: serde_json::Result<String>) -> serde_json::Result<()> {
+    println!("{}", encoded?);
+    Ok(())
+}
+
 fn print_json(encoded: serde_json::Result<String>) {
-    match encoded {
-        Ok(line) => println!("{line}"),
-        Err(error) => eprintln!("error: a --json line did not encode: {error}"),
+    if let Err(error) = print_line(encoded) {
+        eprintln!("error: a --json line did not encode: {error}");
     }
 }
 

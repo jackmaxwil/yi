@@ -5,6 +5,7 @@ use std::collections::HashSet;
 
 use serde_json::{Value, json};
 use yi_types::acp::{AcpPendingRequest, AcpPendingResult, AcpPermissionParams, SHOW_METHOD};
+use yi_types::acp_method::AcpPendingParams;
 
 use super::{ClientId, Supervisor, now_ms};
 
@@ -71,7 +72,8 @@ impl Supervisor {
 
     pub(super) fn pending(&self, client: ClientId, id: Option<Value>, frame: &Value) {
         let Some(id) = id else { return };
-        let session = frame.pointer("/params/sessionId").and_then(Value::as_str);
+        let asked: AcpPendingParams = crate::method::parse(crate::method::params_of(frame));
+        let session = asked.session_id.as_deref();
         let attached: HashSet<&str> = self
             .sessions
             .iter()

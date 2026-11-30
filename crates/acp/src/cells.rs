@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::Value;
 use tokio::task::JoinHandle;
+use yi_types::acp_method::AcpKernelExecuteParams;
 
 pub const MAX_CELL_BYTES: usize = 64 * 1024;
 pub const MAX_QUEUED_CELLS: usize = 8;
@@ -64,15 +65,12 @@ impl UserCells {
 
 /// Refused past [`MAX_CELL_BYTES`] before anything spawns: the payload is peer-controlled.
 pub fn cell_code(params: &Value) -> Result<String, (i64, String)> {
-    let code = params
-        .get("code")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
+    let code = crate::method::parse::<AcpKernelExecuteParams>(params).code;
     if code.len() > MAX_CELL_BYTES {
         return Err((
             INVALID_PARAMS,
             format!("a cell is at most {} KB", MAX_CELL_BYTES / 1024),
         ));
     }
-    Ok(code.to_owned())
+    Ok(code)
 }
