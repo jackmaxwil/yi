@@ -5,6 +5,9 @@ shares: #2471 one module line in runtime/lib.rs and one method arm in acp/daemon
 shares: #2446 one module line in types/lib.rs
 shares: #2442 one module line in runtime/lib.rs
 shares: #2434 one-line module and variant additions in console app.rs, model.rs and tui app.rs, input.rs, lib.rs, port.rs; different features
+shares: #2490 both edit cli/src/plugin.rs, console model.rs and runtime/lib.rs additively; this branch deletes console app/settings/mcp.rs, so #2490's two lines there move to the settings MCP tab when it lands second
+shares: #2489 one-line additions in console model.rs; different features
+shares: #2483 one module line in runtime/lib.rs and one method arm in acp/daemon.rs
 issue: Refs #2271, Refs #2285
 growth: +2230 one runtime core and one row type serve four surfaces, plus a shared four-step add-server walkthrough (tui/wizard.rs) that both terminal UIs reuse; the old MCP bottom page, its console pane and their tests were deleted first and the console tabs reuse tui/manage.rs so no logic is written twice
 decision: yi mcp add, remove, enable and disable write ~/.yi/mcp.json and ./.mcp.json, amending D358's "no yi mcp verb writes it" | the Plugins and MCP tabs, /plugins, /mcp and the CLI need one writer, and the model's own reach is unchanged because the read gate still refuses the file and a contained bash cannot write the home directory | reversible via deleting the four verbs in crates/mcp-cli/src/edit.rs and lib.rs
