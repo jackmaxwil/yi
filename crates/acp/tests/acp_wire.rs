@@ -46,9 +46,12 @@ fn rebuilt(update: U<'_>) -> Result<Value, Box<dyn Error>> {
             stats: body.stats.as_ref(),
         }),
         U::Committed(body) => build::committed_update(body.committed).ok_or("no body")?,
-        U::Config(body) => {
-            build::config_update(body.config_options, body.context_window, body.rewriter)
-        }
+        U::Config(body) => build::config_update(
+            body.config_options,
+            body.context_window,
+            body.rewriter,
+            body.extra.get("suggester").and_then(Value::as_bool),
+        ),
         U::Goal(body) => build::goal_update(body.goal),
         U::Todo(body) => build::todo_update(body.list.as_ref()),
         U::Claims(body) => build::claims_update(body.claims),
@@ -129,6 +132,21 @@ fn the_worker_writes_every_recorded_update_byte_for_byte() -> TestResult {
         let frame = build::permission_closed_frame(closed.session_id, closed.request_id);
         assert_eq!(frame["method"], "_yi/permission_closed");
         assert_eq!(serde_json::to_string(&frame["params"])?, line);
+    }
+    Ok(())
+}
+
+#[test]
+fn config_announces_suggester_availability() -> TestResult {
+    for enabled in [true, false] {
+        let frame = update_notification(
+            "s",
+            build::config_update(vec![], 128_000, None, Some(enabled)),
+        );
+        let update = &frame["params"]["update"];
+        assert_eq!(update["suggester"], enabled);
+        let decoded: U<'_> = serde_json::from_value(update.clone())?;
+        assert_eq!(rebuilt(decoded)?["params"]["update"], *update);
     }
     Ok(())
 }

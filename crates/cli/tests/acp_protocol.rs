@@ -3102,6 +3102,57 @@ fn a_session_with_no_rewriter_model_says_so_and_announces_none() -> TestResult {
     );
     client.finish()
 }
+
+fn with_suggester(dir: &std::path::Path, role: bool) -> TestResult {
+    let path = dir.join("home/.yi/config.json");
+    let mut config: Value = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
+    if role {
+        config["models"] = json!({"suggester": "faux/faux-1"});
+    }
+    std::fs::write(&path, config.to_string())?;
+    Ok(())
+}
+
+/// A session with a suggester model announces it in `_yi/config`, and `_yi/suggest` answers
+/// `text` (null when nothing follows plainly) or says why not; one without says so.
+#[test]
+fn a_session_with_no_suggester_model_says_so_and_announces_none() -> TestResult {
+    let dir = temp_dir("suggest-off")?;
+    with_suggester(&dir, false)?;
+    let mut client = AcpClient::spawn(&dir)?;
+    let session_id = new_faux_session(&mut client, &dir)?;
+    let frames = client.request("3", "_yi/suggest", json!({"sessionId": session_id}))?;
+    let answer = frames.last().ok_or("no answer")?;
+    let reason = answer["result"]["reason"].as_str();
+    assert_eq!(reason, Some("no suggester model is configured"), "{answer}");
+    let config = updates_of(&client.log, "_yi/config");
+    assert!(
+        config
+            .iter()
+            .all(|update| update["params"]["update"]["suggester"] != true)
+    );
+    client.finish()
+}
+
+#[test]
+fn a_suggester_session_is_announced_and_a_suggest_before_any_exchange_says_why() -> TestResult {
+    let dir = temp_dir("suggest-on")?;
+    with_suggester(&dir, true)?;
+    let mut client = AcpClient::spawn(&dir)?;
+    let session_id = new_faux_session(&mut client, &dir)?;
+    let frames = client.request("3", "_yi/suggest", json!({"sessionId": session_id}))?;
+    let answer = frames.last().ok_or("no answer")?;
+    let reason = answer["result"]["reason"].as_str().unwrap_or_default();
+    assert!(reason.contains("no finished exchange"), "{answer}");
+    let config = updates_of(&client.log, "_yi/config");
+    assert!(
+        config
+            .iter()
+            .any(|update| update["params"]["update"]["suggester"] == true),
+        "no `_yi/config` update announced the suggester: {config:?}"
+    );
+    client.finish()
+}
 fn user_texts(frames: &[Value]) -> Vec<String> {
     updates_of(frames, "user_message")
         .iter()

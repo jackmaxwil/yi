@@ -791,6 +791,10 @@ TUI | `pane_scroll::a_pressed_card_opens_whole_where_it_stands_and_folds_back` (
 TUI | `toolcells::a_long_command_shows_whole_and_one_past_its_cards_rows_is_cut` (T0)
 kernel + ipython + rlm() subagents | `journeys::a_supervisor_runs_its_row_a_level_down_and_answers_the_root_once` (T2)
 kernel + ipython + rlm() subagents | `brief_split::the_fifth_different_brief_in_flight_draws_the_line_and_the_fourth_does_not`
+TUI | `suggest::enter_sends_the_suggested_line_but_not_in_the_instant_after_it_appears`
+model catalog refresh | `catalog::tests::a_session_on_another_listed_provider_still_refreshes_claude` (unit)
+model catalog refresh | `catalog::tests::a_session_on_another_provider_refreshes_a_stale_claude_catalog` (unit)
+model catalog refresh | `cli_surfaces::an_openrouter_session_starts_a_stale_claude_refresh`
 kernel + ipython + rlm() subagents | `recipes::bisect_names_the_commit_that_broke_a_check_and_leaves_no_fork` (T2)
 kernel + ipython + rlm() subagents | `recipes::refute_returns_only_the_hunk_the_check_does_not_notice` (T2)
 kernel + ipython + rlm() subagents | `recipes::both_proves_red_then_green_and_absent_names_what_is_left` (T2)
@@ -805,6 +809,8 @@ kernel + ipython + rlm() subagents | `wake::tests::a_program_that_ends_wakes_an_
 kernel + ipython + rlm() subagents | `affordance::the_third_read_of_a_root_session_carries_the_one_program_line_once`
 rewind while a turn runs | `drive::a_tree_rewind_takes_the_abandoned_turn_off_the_screen` (T2)
 rewind while a turn runs | `drive::a_resume_draws_the_leaf_branch_alone` (T2)
+`yi plugin` | `ext_e2e::the_fast_decomp_card_attaches_only_when_fast_decomp_is_found`
+`yi plugin` | `skills_e2e::the_fast_decomp_pointer_is_listed_only_when_its_plugin_is_installed`
 yi-sdk Python package | `python_sdk::the_sdk_use_cases_and_every_example_run_on_the_built_binary` (T2)
 yi-sdk Python package | `python_sdk::the_sdk_hello_world_prints_the_answer_from_the_built_binary`
 yi-sdk Python package | `python_sdk::the_sdk_joins_a_daemon_session_beside_another_client` (T2)
