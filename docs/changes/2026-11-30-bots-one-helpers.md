@@ -2,6 +2,10 @@
 issue: Closes #2445
 shares: #2477 both change scripts/guardrails/check_guardrails.sh; that pull request adds the SDK release lane, this branch inherits the ledger and git selfcheck lines from the one it stacks on
 cut: none scripts/forge.py
+cut: none scripts/forge_pr.py
+cut: none scripts/pr_autofix.py
+cut: none scripts/pr_queue.py
+cut: none scripts/pr_review.py
 ---
 The forge bots keep one copy of each forge helper they share, and no bot script imports another in a cycle a bot can run. The label calls (`label_ids`, `set_label`), the alarm calls (`alarms`, `alarm_of`, `alarm`, `close_alarm`), the changed-files rule (`bots`, `BOT_PATHS`, `BOX_PATHS`), the gate lanes (`GATE_LANES`, `head_lanes`) and the paged listing reader `every` now live in `scripts/forge_pr.py`, beside the transport they call; the fixer's and the queue's copies of the label and alarm calls are gone, the runner retry posts its row through `forge_pr.comment`, and the queue reads a candidate's statuses through `forge_pr.status_rows`. `unreviewed` moved into `scripts/pr_review.py`, where the rounds it reads live. The bytes the bots write to the forge do not change: every label, alarm, close and comment payload is the one the old copy sent.
 
