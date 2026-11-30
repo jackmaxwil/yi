@@ -2,7 +2,7 @@ use serde_json::json;
 use std::error::Error;
 use yi_ai::catalog::Catalog;
 use yi_ai::openai::{OpenAiOptions, build_params};
-use yi_ai::refresh::{catalog_from, reachable_ids};
+use yi_ai::refresh::{catalog_from, list_url, reachable_ids};
 use yi_types::message::{AgentMessage, UserContent};
 use yi_types::model::{LlmContext, Model, ModelCost, Reuse, Ttl};
 
@@ -88,4 +88,23 @@ fn lyber_catalog_keeps_only_ids_the_key_can_reach() -> Result<(), Box<dyn Error>
     assert!(by_api.get("kimi-k31-pro-abliterated").is_some());
     assert!(by_api.get("retired-model").is_none());
     Ok(())
+}
+
+#[test]
+fn lyber_endpoints_are_pinned() -> Result<(), Box<dyn Error>> {
+    assert_eq!(
+        list_url("lyber").as_deref(),
+        Some("https://api.lyber.ai/v1/models")
+    );
+    let models_dev = json!({"lyber": {"models": {"kimi-k31-pro-abliterated": entry("kimi-k31-pro-abliterated")}}});
+    let written = catalog_from(&models_dev, "lyber", None, &Catalog::bundled());
+    let model: Model =
+        serde_json::from_value(written["openai-completions"]["kimi-k31-pro-abliterated"].clone())?;
+    assert_eq!(model.base_url, "https://api.lyber.ai/v1");
+    Ok(())
+}
+
+#[test]
+fn lyber_key_variable_is_pinned() {
+    assert!(yi_types::PROVIDER_KEY_VARS.contains(&("lyber", "LYBER_API_KEY")));
 }
