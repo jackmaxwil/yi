@@ -9,8 +9,6 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-use yi_types::acp_update::{AcpWorkerReplaced, AcpYiUpdate};
-
 use crate::AcpState;
 use crate::daemon::{ClientId, Input, Supervisor, Worker, error_frame, result_frame};
 
@@ -477,11 +475,8 @@ impl Supervisor {
                 watchers.push((*client, session_id.clone()));
             }
         }
-        let update = crate::update::yi(&AcpYiUpdate::WorkerReplaced(AcpWorkerReplaced {
-            binary: binary.display().to_string(),
-            generation,
-            extra: serde_json::Map::new(),
-        }));
+        let update =
+            crate::update::worker_replaced_update(binary.display().to_string(), generation);
         for (client, session_id) in watchers {
             let frame = crate::update::update_notification(&session_id, update.clone());
             self.send_client(client, frame.to_string());

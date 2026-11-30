@@ -29,13 +29,12 @@ use yi_runtime::session_store::{
 };
 use yi_runtime::{AgentSession, Asker, Shower, SubagentHost, pickable_models, select_model};
 use yi_types::acp::AcpMeta;
-use yi_types::acp_update::{AcpConfigUpdate, AcpGoalUpdate, AcpTodoUpdate, AcpYiUpdate};
 use yi_types::event::AgentEvent;
 use yi_types::subagent::ChildId;
 
 use crate::forward::{Forward, Parent, forward_parent, session_name};
 use crate::permission::PendingAsks;
-use crate::update::{IdMap, PendingPrompt, PendingPrompts, update_notification, yi};
+use crate::update::{IdMap, PendingPrompt, PendingPrompts, update_notification};
 
 pub const PROTOCOL_VERSION: u16 = 2;
 pub const VERSION_MISMATCH_ERROR: &str =
@@ -228,11 +227,10 @@ impl AcpState {
             let sink = Arc::clone(&self.sink);
             let id = session_id.clone();
             todos.on_change(Arc::new(move |list| {
-                let update = AcpYiUpdate::Todo(AcpTodoUpdate {
-                    list: Some(list.clone()),
-                    extra: serde_json::Map::new(),
-                });
-                (sink)(&update_notification(&id, yi(&update)));
+                (sink)(&update_notification(
+                    &id,
+                    crate::update::todo_update(Some(list)),
+                ));
             }));
         }
         let events = session.subscribe();
@@ -399,22 +397,17 @@ impl AcpState {
         let options = config_options(&handle.session)
             .into_iter()
             .map(|option| json!(option));
-        let update = AcpYiUpdate::Config(AcpConfigUpdate {
-            config_options: options.collect(),
-            context_window: handle.session.model().context_window,
-            rewriter: handle.session.rewriter().map(|rewriter| rewriter.start()),
-            extra: serde_json::Map::new(),
-        });
-        (self.sink)(&update_notification(session_id, yi(&update)));
+        let update = crate::update::config_update(
+            options.collect(),
+            handle.session.model().context_window,
+            handle.session.rewriter().map(|rewriter| rewriter.start()),
+        );
+        (self.sink)(&update_notification(session_id, update));
     }
 
-    /// Invariant: the goal service answers with a stored goal's own JSON, so it decodes as one.
     fn emit_goal(&self, session_id: &str, goal: &Value) {
-        if let Ok(goal) = serde_json::from_value(goal.clone()) {
-            let extra = serde_json::Map::new();
-            let update = AcpYiUpdate::Goal(Box::new(AcpGoalUpdate { goal, extra }));
-            (self.sink)(&update_notification(session_id, yi(&update)));
-        }
+        let update = crate::update::goal_update(goal.clone());
+        (self.sink)(&update_notification(session_id, update));
     }
 
     fn set_config_option(&mut self, params: &Value) -> Result<Value, (i64, String)> {

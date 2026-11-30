@@ -2,9 +2,8 @@
 //! `_yi/permission_closed` notification.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
 
-use serde::ser::{Error as _, SerializeMap}; // codespell:ignore ser
+use serde::ser::Error as _; // codespell:ignore ser
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::{Map, Value};
 
@@ -18,8 +17,8 @@ use crate::subagent::{ChildId, ChildUpdate};
 use crate::todo::{Claim, TodoList};
 use crate::wire::{SessionStats, Unknown, UnknownTag};
 
-/// One `session/update` extension, named by `sessionUpdate`. A `_yi/<customType>` note and a
-/// name a newer Yi writes decode to `Other` and re-emit verbatim.
+/// One `session/update` extension, named by `sessionUpdate`; a name a newer Yi writes decodes to
+/// `Other`, as does a `_yi/<customType>` note whose type names no update here.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "sessionUpdate")]
 pub enum AcpYiUpdate<'a> {
@@ -97,8 +96,8 @@ impl UnknownTag for AcpYiUpdateTag {
 }
 
 impl AcpYiUpdate<'_> {
-    /// The `sessionUpdate` name and the update's own keys, the shape ACP's
-    /// `OtherSessionUpdate` carries them in.
+    /// The `sessionUpdate` name and the update's own keys, which ACP's `OtherSessionUpdate`
+    /// carries in a sorted map: on the wire they follow the name sorted.
     pub fn parts(&self) -> (&str, serde_json::Result<Map<String, Value>>) {
         let (kind, body) = match self {
             Self::Event(body) => ("_yi/event", serde_json::to_value(body)),
@@ -141,21 +140,12 @@ impl AcpYiUpdate<'_> {
     }
 }
 
-/// Invariant: ACP's `OtherSessionUpdate` holds an extension's keys in a sorted map, so they follow
-/// `sessionUpdate` sorted: bodies declare them so, and a foreign body or extra key is sorted here.
-impl Serialize for AcpYiUpdate<'_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        if let Self::Other(raw) = self {
-            return raw.serialize(serializer);
-        }
-        let (kind, body) = self.parts();
-        let body: BTreeMap<String, Value> = body.map_err(S::Error::custom)?.into_iter().collect();
-        let mut map = serializer.serialize_map(Some(body.len().saturating_add(1)))?;
-        map.serialize_entry(AcpYiUpdateTag::TAG, kind)?;
-        for (key, value) in &body {
-            map.serialize_entry(key, value)?;
-        }
-        map.end()
+/// Invariant: the old builders sent `null` for a field that failed to encode and kept the rest;
+/// a probe pass decides, so a field that encodes is written once, with no copy.
+fn or_null<T: Serialize, S: Serializer>(value: &T, serializer: S) -> Result<S::Ok, S::Error> {
+    match serde_json::to_writer(std::io::sink(), value) {
+        Ok(()) => value.serialize(serializer),
+        Err(_) => serializer.serialize_unit(),
     }
 }
 
@@ -165,6 +155,7 @@ impl Serialize for AcpYiUpdate<'_> {
 pub struct AcpEventUpdate<'a> {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub child_id: Option<ChildId>,
+    #[serde(serialize_with = "or_null")]
     pub event: Cow<'a, AgentEvent>,
     pub seq: u64,
     #[serde(flatten)]
@@ -191,14 +182,17 @@ pub struct AcpReplay<'a> {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub child_id: Option<ChildId>,
     pub context_window: u64,
+    #[serde(serialize_with = "or_null")]
     pub entries: Cow<'a, [Entry]>,
     pub from: u64,
+    #[serde(serialize_with = "or_null")]
     pub goal: Option<Goal>,
     pub leaf_id: Option<String>,
     pub name: Option<String>,
     pub replayed_to: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stats: Option<SessionStats>,
+    #[serde(serialize_with = "or_null")]
     pub todos: Option<TodoList>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -224,16 +218,18 @@ pub struct AcpConfigUpdate {
     pub extra: Map<String, Value>,
 }
 
-/// `_yi/goal`: null once the session has no goal.
+/// `_yi/goal`: a `Goal`, null once the session has none. JSON as the goal service wrote it,
+/// `remainingTokens` included, since the method path forwards that value undecoded.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AcpGoalUpdate {
-    pub goal: Option<Goal>,
+    pub goal: Value,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AcpTodoUpdate {
+    #[serde(serialize_with = "or_null")]
     pub list: Option<TodoList>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -241,6 +237,7 @@ pub struct AcpTodoUpdate {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AcpClaimsUpdate {
+    #[serde(serialize_with = "or_null")]
     pub claims: Vec<Claim>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -260,6 +257,8 @@ pub struct AcpPlanProgress {
     pub done: u64,
     pub total: u64,
     pub running: Option<String>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -294,11 +293,12 @@ pub struct AcpChildUpdate {
     pub extra: Map<String, Value>,
 }
 
-/// `_yi/tool_progress`: a running cell's live output; `stream` names its pipe, null when unsaid.
+/// `_yi/tool_progress`: a running cell's live output; `stream`, the result's `details.stream`
+/// passed on as it was (a pipe name today), null when unsaid.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AcpToolProgress {
-    pub stream: Option<String>,
+    pub stream: Value,
     pub text: String,
     pub tool_call_id: String,
     #[serde(flatten)]

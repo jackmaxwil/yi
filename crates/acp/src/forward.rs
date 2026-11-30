@@ -6,16 +6,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use agent_client_protocol_schema::v2 as acp;
-use serde_json::{Map, Value};
+use serde_json::Value;
 use tokio::task::JoinSet;
 use yi_runtime::session_store::{
     BranchBounds, EntryOrder, EntryQuery, SharedSession, lock_session,
 };
 use yi_runtime::{AgentSession, SubagentHost};
-use yi_types::acp_update::{
-    AcpClaimsUpdate, AcpCommittedUpdate, AcpGoalUpdate, AcpNameUpdate, AcpPlanProgress,
-    AcpPlanProgressUpdate, AcpWorkdirUpdate, AcpYiUpdate,
-};
+use yi_types::acp_update::AcpPlanProgress;
 use yi_types::entry::Entry;
 use yi_types::event::AgentEvent;
 use yi_types::message::AgentMessage;
@@ -23,7 +20,7 @@ use yi_types::subagent::ChildId;
 
 use crate::LineSink;
 use crate::update::update_notification;
-use crate::update::{IdMap, event_update, gap_update, notice, to_updates, yi};
+use crate::update::{IdMap, event_update, gap_update, notice, to_updates};
 
 #[derive(Clone)]
 pub(crate) struct Forward {
@@ -36,10 +33,6 @@ pub(crate) struct Forward {
 impl Forward {
     fn emit(&self, update: acp::SessionUpdate) {
         (self.sink)(&update_notification(&self.session_id, update));
-    }
-
-    fn emit_yi(&self, update: &AcpYiUpdate<'_>) {
-        self.emit(yi(update));
     }
 
     fn event(&self, event: &AgentEvent) {
@@ -187,10 +180,10 @@ impl Parent {
         });
         if let Some((id, mut committed)) = committed {
             Self::cap_committed(&mut committed);
-            let extra = Map::new();
-            let committed = Box::new(AcpCommittedUpdate { committed, extra });
-            self.forward.emit_yi(&AcpYiUpdate::Committed(committed));
-            self.last_committed_id = Some(id);
+            if let Some(update) = crate::update::committed_update(committed) {
+                self.forward.emit(update);
+                self.last_committed_id = Some(id);
+            }
         }
     }
 
@@ -227,25 +220,17 @@ impl Parent {
             .session
             .store()
             .and_then(|store| lock_session(&store).goal());
-        let now = serde_json::to_value(&goal).unwrap_or(Value::Null);
-        let update = AcpYiUpdate::Goal(Box::new(AcpGoalUpdate {
-            goal,
-            extra: Map::new(),
-        }));
-        if changed(&mut self.last_goal, now) {
-            self.forward.emit_yi(&update);
+        let goal = serde_json::to_value(goal).unwrap_or(Value::Null);
+        if changed(&mut self.last_goal, goal.clone()) {
+            self.forward.emit(crate::update::goal_update(goal));
         }
     }
 
     pub(crate) fn watch_claims(&mut self) {
         let claims = yi_runtime::todo::claims::session_claims(&self.session);
         let now = serde_json::to_value(&claims).unwrap_or(Value::Null);
-        let update = AcpYiUpdate::Claims(AcpClaimsUpdate {
-            claims,
-            extra: Map::new(),
-        });
         if changed(&mut self.last_claims, now) {
-            self.forward.emit_yi(&update);
+            self.forward.emit(crate::update::claims_update(claims));
         }
     }
 
@@ -261,15 +246,12 @@ impl Parent {
                     done: count(progress.done),
                     total: count(progress.total),
                     running: progress.running.map(|label| label.to_string()),
+                    extra: serde_json::Map::new(),
                 }
             });
         let now = serde_json::to_value(&plan).unwrap_or(Value::Null);
-        let update = AcpYiUpdate::PlanProgress(AcpPlanProgressUpdate {
-            plan,
-            extra: Map::new(),
-        });
         if changed(&mut self.last_plan, now) {
-            self.forward.emit_yi(&update);
+            self.forward.emit(crate::update::plan_progress_update(plan));
         }
     }
 
@@ -282,10 +264,7 @@ impl Parent {
         let (session, forward) = (Arc::clone(&self.session), self.forward.clone());
         tokio::spawn(async move {
             let update = match yi_runtime::title::title_session(&session).await {
-                Ok(Some(name)) => yi(&AcpYiUpdate::Name(AcpNameUpdate {
-                    name,
-                    extra: Map::new(),
-                })),
+                Ok(Some(name)) => crate::update::name_update(name),
                 Ok(None) => return,
                 Err(error) => notice(format!("session title: {error}")),
             };
@@ -300,13 +279,8 @@ impl Parent {
             None => (self.launch_cwd.to_string_lossy().into_owned(), None),
         };
         let now = serde_json::json!({ "cwd": cwd, "lane": lane });
-        let update = AcpYiUpdate::Workdir(AcpWorkdirUpdate {
-            cwd,
-            lane,
-            extra: Map::new(),
-        });
         if changed(&mut self.last_workdir, now) {
-            self.forward.emit_yi(&update);
+            self.forward.emit(crate::update::workdir_update(cwd, lane));
         }
     }
 

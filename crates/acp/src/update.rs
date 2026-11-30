@@ -4,10 +4,15 @@ use std::sync::{Arc, Mutex};
 
 use agent_client_protocol_schema::v2 as acp;
 use serde_json::{Map, Value};
+use yi_types::acp::AcpCommitted;
 use yi_types::acp_update::{
-    AcpChildUpdate, AcpCompactionUpdate, AcpCustomUpdate, AcpEventGap, AcpEventUpdate,
-    AcpTextUpdate, AcpToolProgress, AcpYiUpdate,
+    AcpChildUpdate, AcpClaimsUpdate, AcpCommittedUpdate, AcpCompactionUpdate, AcpConfigUpdate,
+    AcpCustomUpdate, AcpEventGap, AcpEventUpdate, AcpGoalUpdate, AcpNameUpdate,
+    AcpPermissionClosed, AcpPlanProgress, AcpPlanProgressUpdate, AcpPromptDropped, AcpReplay,
+    AcpTextUpdate, AcpTodoUpdate, AcpToolProgress, AcpWorkdirUpdate, AcpWorkerReplaced,
+    AcpYiUpdate, PERMISSION_CLOSED_METHOD,
 };
+use yi_types::config::RewriteLength;
 use yi_types::encoding::base64;
 use yi_types::entry::Entry;
 use yi_types::event::{AgentEvent, AssistantMessageEvent};
@@ -37,12 +42,151 @@ pub fn notice(text: String) -> acp::SessionUpdate {
     yi(&AcpYiUpdate::Notice(AcpTextUpdate { text, extra }))
 }
 
-pub(crate) fn heartbeat_changed(text: String) -> acp::SessionUpdate {
+pub fn heartbeat_changed(text: String) -> acp::SessionUpdate {
     let extra = Map::new();
     yi(&AcpYiUpdate::HeartbeatChanged(AcpTextUpdate {
         text,
         extra,
     }))
+}
+
+pub fn name_update(name: String) -> acp::SessionUpdate {
+    yi(&AcpYiUpdate::Name(AcpNameUpdate {
+        name,
+        extra: Map::new(),
+    }))
+}
+
+pub fn committed_update(committed: AcpCommitted) -> Option<acp::SessionUpdate> {
+    let committed = Box::new(AcpCommittedUpdate {
+        committed,
+        extra: Map::new(),
+    });
+    let update = AcpYiUpdate::Committed(committed);
+    let (kind, fields) = update.parts();
+    fields.ok().map(|fields| extension(kind, fields))
+}
+
+pub fn config_update(
+    config_options: Vec<Value>,
+    context_window: u64,
+    rewriter: Option<RewriteLength>,
+) -> acp::SessionUpdate {
+    let extra = Map::new();
+    yi(&AcpYiUpdate::Config(AcpConfigUpdate {
+        config_options,
+        context_window,
+        rewriter,
+        extra,
+    }))
+}
+
+pub fn goal_update(goal: Value) -> acp::SessionUpdate {
+    yi(&AcpYiUpdate::Goal(Box::new(AcpGoalUpdate {
+        goal,
+        extra: Map::new(),
+    })))
+}
+
+pub fn todo_update(list: Option<&yi_types::todo::TodoList>) -> acp::SessionUpdate {
+    let list = list.cloned();
+    yi(&AcpYiUpdate::Todo(AcpTodoUpdate {
+        list,
+        extra: Map::new(),
+    }))
+}
+
+pub fn claims_update(claims: Vec<yi_types::todo::Claim>) -> acp::SessionUpdate {
+    yi(&AcpYiUpdate::Claims(AcpClaimsUpdate {
+        claims,
+        extra: Map::new(),
+    }))
+}
+
+pub fn plan_progress_update(plan: Option<AcpPlanProgress>) -> acp::SessionUpdate {
+    yi(&AcpYiUpdate::PlanProgress(AcpPlanProgressUpdate {
+        plan,
+        extra: Map::new(),
+    }))
+}
+
+pub fn workdir_update(cwd: String, lane: Option<String>) -> acp::SessionUpdate {
+    yi(&AcpYiUpdate::Workdir(AcpWorkdirUpdate {
+        cwd,
+        lane,
+        extra: Map::new(),
+    }))
+}
+
+pub fn prompt_dropped_update(message_id: String, reason: String) -> acp::SessionUpdate {
+    let extra = Map::new();
+    yi(&AcpYiUpdate::PromptDropped(AcpPromptDropped {
+        message_id,
+        reason,
+        extra,
+    }))
+}
+
+pub fn worker_replaced_update(binary: String, generation: u64) -> acp::SessionUpdate {
+    let extra = Map::new();
+    yi(&AcpYiUpdate::WorkerReplaced(AcpWorkerReplaced {
+        binary,
+        generation,
+        extra,
+    }))
+}
+
+pub fn compaction_update(summary: String) -> acp::SessionUpdate {
+    yi(&AcpYiUpdate::Compaction(AcpCompactionUpdate {
+        summary,
+        extra: Map::new(),
+    }))
+}
+
+pub fn permission_closed_frame(session_id: String, request_id: String) -> Value {
+    let closed = AcpPermissionClosed {
+        session_id,
+        request_id,
+        extra: Map::new(),
+    };
+    let params = serde_json::to_value(closed).unwrap_or(Value::Null);
+    object([
+        ("jsonrpc", "2.0".into()),
+        ("method", PERMISSION_CLOSED_METHOD.into()),
+        ("params", params),
+    ])
+}
+
+pub struct ReplayFrame<'a> {
+    pub entries: &'a [Entry],
+    pub from: u64,
+    pub replayed_to: u64,
+    pub last: bool,
+    pub leaf: Option<&'a str>,
+    pub name: Option<&'a str>,
+    pub goal: Option<&'a yi_types::goal::Goal>,
+    pub todos: Option<&'a yi_types::todo::TodoList>,
+    pub context_window: u64,
+    pub child: Option<&'a ChildId>,
+    pub stats: Option<&'a yi_types::wire::SessionStats>,
+}
+
+/// Invariant: totals that do not encode are left out, as the old builder left them out.
+pub fn replay_update(frame: &ReplayFrame<'_>) -> acp::SessionUpdate {
+    let encodes = |stats: &&_| serde_json::to_writer(std::io::sink(), stats).is_ok();
+    yi(&AcpYiUpdate::Replay(Box::new(AcpReplay {
+        child_id: frame.child.cloned(),
+        context_window: frame.context_window,
+        entries: Cow::Borrowed(frame.entries),
+        from: frame.from,
+        goal: frame.goal.cloned(),
+        leaf_id: frame.leaf.filter(|_| frame.last).map(str::to_owned),
+        name: frame.name.map(str::to_owned),
+        replayed_to: frame.replayed_to,
+        stats: frame.stats.filter(|_| frame.last).filter(encodes).cloned(),
+        todos: frame.todos.cloned(),
+        extra: Map::new(),
+    })))
 }
 
 /// The runtime event verbatim: what a yi client reduces with solo's own reducer.
@@ -272,7 +416,7 @@ fn custom_update(
 }
 
 /// Wraps a Custom message as a `_yi/<custom_type>` extension update (§17.2).
-fn extension_of(
+pub fn extension_of(
     custom_type: &str,
     content: &UserContent,
     details: Option<&Value>,
@@ -470,11 +614,11 @@ pub fn to_updates(event: &AgentEvent, ids: &mut IdMap) -> Vec<acp::SessionUpdate
 }
 
 fn tool_progress(tool_call_id: &str, partial: &yi_types::event::ToolResult) -> acp::SessionUpdate {
-    let stream = partial.details.get("stream").and_then(Value::as_str);
+    let stream = partial.details.get("stream").cloned();
     yi(&AcpYiUpdate::ToolProgress(AcpToolProgress {
         tool_call_id: tool_call_id.to_owned(),
         text: text_of(&partial.content),
-        stream: stream.map(str::to_owned),
+        stream: stream.unwrap_or(Value::Null),
         extra: Map::new(),
     }))
 }
@@ -511,10 +655,7 @@ pub fn replay_updates(entries: &[Entry], ids: &mut IdMap) -> Vec<acp::SessionUpd
                 _ => {}
             },
             Entry::Compaction { summary, .. } => {
-                updates.push(yi(&AcpYiUpdate::Compaction(AcpCompactionUpdate {
-                    summary: summary.clone(),
-                    extra: Map::new(),
-                })));
+                updates.push(compaction_update(summary.clone()));
             }
             _ => {}
         }

@@ -7,11 +7,10 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde_json::Value;
 use tokio::sync::mpsc::WeakUnboundedSender;
-use yi_types::acp_update::{AcpPromptDropped, AcpYiUpdate};
 use yi_types::subagent::ChildStatus;
 
 use crate::attach::Incoming;
-use crate::update::{PendingPrompts, update_notification, yi};
+use crate::update::{PendingPrompts, prompt_dropped_update, update_notification};
 use crate::{AcpState, LineSink, SessionHandle, respond};
 
 /// Idle sessions a worker keeps loaded, the console's own count of parked chats.
@@ -102,12 +101,8 @@ pub(crate) fn refuse(
         match prompt.request {
             Some(request) => respond(sink, request, Err((code, why.to_owned()))),
             None => {
-                let dropped = AcpYiUpdate::PromptDropped(AcpPromptDropped {
-                    message_id: prompt.message_id,
-                    reason: why.to_owned(),
-                    extra: serde_json::Map::new(),
-                });
-                sink(&update_notification(session_id, yi(&dropped)));
+                let dropped = prompt_dropped_update(prompt.message_id, why.to_owned());
+                sink(&update_notification(session_id, dropped));
             }
         }
     }

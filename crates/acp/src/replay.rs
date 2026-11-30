@@ -1,15 +1,14 @@
 //! Resume replay in frames a reader can hold, and rows naming request parts the agent ignores.
 
-use std::borrow::Cow;
-
-use serde_json::{Map, Value};
+use serde_json::Value;
 use yi_runtime::session_store::{EntryOrder, EntryQuery, SharedSession, lock_session};
-use yi_types::acp_update::{AcpReplay, AcpYiUpdate};
 use yi_types::entry::Entry;
 use yi_types::subagent::ChildId;
 
 use crate::forward::session_name;
-use crate::update::{IdMap, notice, replay_updates, update_notification, yi};
+use crate::update::{
+    IdMap, ReplayFrame, notice, replay_update, replay_updates, update_notification,
+};
 use crate::{AcpState, INTERNAL_ERROR};
 
 pub const REPLAY_CHUNK: usize = 512;
@@ -161,20 +160,20 @@ impl AcpState {
             let chunk_from = sent;
             sent = sent.saturating_add(u64::try_from(chunk.len()).unwrap_or(u64::MAX));
             let last = chunks.peek().is_none();
-            let frame = AcpYiUpdate::Replay(Box::new(AcpReplay {
-                child_id: child.cloned(),
-                context_window,
-                entries: Cow::Borrowed(chunk),
+            let frame = ReplayFrame {
+                entries: chunk,
                 from: chunk_from,
-                goal: goal.clone(),
-                leaf_id: leaf.clone().filter(|_| last),
-                name: name.clone(),
                 replayed_to: sent,
-                stats: stats.filter(|_| last).cloned(),
-                todos: todos.clone(),
-                extra: Map::new(),
-            }));
-            (self.sink)(&update_notification(session_id, yi(&frame)));
+                last,
+                leaf: leaf.as_deref(),
+                name: name.as_deref(),
+                goal: goal.as_ref(),
+                todos: todos.as_ref(),
+                context_window,
+                child,
+                stats,
+            };
+            (self.sink)(&update_notification(session_id, replay_update(&frame)));
         }
         Ok(total)
     }
