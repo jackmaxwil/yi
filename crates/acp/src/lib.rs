@@ -34,7 +34,7 @@ use yi_types::subagent::ChildId;
 
 use crate::forward::{Forward, Parent, forward_parent, session_name};
 use crate::permission::PendingAsks;
-use crate::update::{IdMap, PendingPrompt, PendingPrompts, extension, update_notification};
+use crate::update::{IdMap, PendingPrompt, PendingPrompts, update_notification};
 
 pub const PROTOCOL_VERSION: u16 = 2;
 pub const VERSION_MISMATCH_ERROR: &str =
@@ -227,11 +227,10 @@ impl AcpState {
             let sink = Arc::clone(&self.sink);
             let id = session_id.clone();
             todos.on_change(Arc::new(move |list| {
-                let update = extension(
-                    "_yi/todo",
-                    [("list", serde_json::to_value(list).unwrap_or(Value::Null))],
-                );
-                (sink)(&update_notification(&id, update));
+                (sink)(&update_notification(
+                    &id,
+                    crate::update::todo_update(Some(list)),
+                ));
             }));
         }
         let events = session.subscribe();
@@ -395,25 +394,19 @@ impl AcpState {
         let Some(handle) = self.sessions.get(session_id) else {
             return;
         };
-        let update = extension(
-            "_yi/config",
-            [
-                ("configOptions", json!(config_options(&handle.session))),
-                (
-                    "contextWindow",
-                    Value::from(handle.session.model().context_window),
-                ),
-                (
-                    "rewriter",
-                    json!(handle.session.rewriter().map(|rewriter| rewriter.start())),
-                ),
-            ],
+        let options = config_options(&handle.session)
+            .into_iter()
+            .map(|option| json!(option));
+        let update = crate::update::config_update(
+            options.collect(),
+            handle.session.model().context_window,
+            handle.session.rewriter().map(|rewriter| rewriter.start()),
         );
         (self.sink)(&update_notification(session_id, update));
     }
 
     fn emit_goal(&self, session_id: &str, goal: &Value) {
-        let update = extension("_yi/goal", [("goal", goal.clone())]);
+        let update = crate::update::goal_update(goal.clone());
         (self.sink)(&update_notification(session_id, update));
     }
 
@@ -829,10 +822,7 @@ impl AcpState {
     /// A schedule mutation is a fact the client cannot infer from the
     /// method reply alone, since a heartbeat also fires without one.
     fn emit_heartbeat_changed(&self, session_id: &str, reply: &str) {
-        let update = extension(
-            "_yi/heartbeat_changed",
-            [("text", Value::String(reply.to_owned()))],
-        );
+        let update = crate::update::heartbeat_changed(reply.to_owned());
         (self.sink)(&update_notification(session_id, update));
     }
 

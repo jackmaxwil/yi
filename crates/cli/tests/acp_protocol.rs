@@ -288,9 +288,39 @@ fn a_schedule_mutation_notifies_the_client() -> TestResult {
         json!({"sessionId": session_id, "command": "--every 10s check on the build"}),
     )?;
     let changed = updates_of(&frames, "_yi/heartbeat_changed");
+    let reply = &frames.last().ok_or("no reply")?["result"]["text"];
     assert!(
-        !changed.is_empty(),
-        "a schedule mutation must notify the client (C9): {frames:?}"
+        changed
+            .iter()
+            .any(|frame| &frame["params"]["update"]["text"] == reply),
+        "a schedule mutation must notify the client with the reply (C9): {frames:?}"
+    );
+    client.finish()
+}
+
+/// Dies with a goal change the client is never told of, or a `_yi/config` that misstates the
+/// model's window: the console's goal row and context meter read nothing else.
+#[test]
+fn a_goal_and_a_config_change_reach_the_client_as_sent() -> TestResult {
+    let dir = temp_dir("goal-config")?;
+    let mut client = AcpClient::spawn(&dir)?;
+    let session_id = new_faux_session(&mut client, &dir)?;
+    let goal = json!({"sessionId": session_id, "action": "create", "objective": "ship it",
+        "tokenBudget": 5000});
+    let frames = client.request("3", "_yi/goal", goal)?;
+    let answer = &frames.last().ok_or("no reply")?["result"]["goal"];
+    let told = updates_of(&frames, "_yi/goal");
+    let told = told.last().ok_or("no _yi/goal update")?;
+    assert_eq!(&told["params"]["update"]["goal"], answer, "{told}");
+    assert_eq!(answer["remainingTokens"], 5000, "{answer}");
+    let effort = json!({"sessionId": session_id, "configId": "thought_level", "type": "id",
+        "value": "off"});
+    let frames = client.request("4", "session/set_config_option", effort)?;
+    let config = updates_of(&frames, "_yi/config");
+    let config = config.last().ok_or("no _yi/config update")?;
+    assert_eq!(
+        config["params"]["update"]["contextWindow"], 128_000,
+        "{config}"
     );
     client.finish()
 }
@@ -1609,6 +1639,10 @@ fn a_prompt_queued_mid_turn_is_answered_at_once_and_dropped_by_a_close() -> Test
     assert_eq!(
         dropped["params"]["update"]["messageId"], queued_message_id,
         "the close must name the prompt it dropped: {dropped}"
+    );
+    assert_eq!(
+        dropped["params"]["update"]["reason"],
+        "the session closed before this prompt was inserted"
     );
     // The transcript says whether the cancelled prompt ran: unfixed,
     // it lands once `sleep 2` ends; a negative wait has no state to wait on, so it is 4x that.
