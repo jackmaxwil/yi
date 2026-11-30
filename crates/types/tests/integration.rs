@@ -1,6 +1,9 @@
 //! Every integration test of the crate in one binary: yi-types is the root of the graph, so
 //! each of fourteen binaries relinked on every edit to it. Cargo.toml sets `autotests = false`,
 //! so a new file here runs only once it has a line below.
+mod acp_methods;
+mod acp_updates;
+mod ask_lines;
 mod child_result;
 mod client_spans;
 mod config_migrate;

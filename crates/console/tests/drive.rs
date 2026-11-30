@@ -1323,7 +1323,8 @@ fn unheard_answer(frame: &Value) -> Vec<Value> {
 
 /// The console says it can show things when it opens a session. A `front` that comes just
 /// after a key opens the file beside the chat as a tab, keys untaken, and answers so.
-/// A request it has never heard of is refused, where it used to be left unanswered.
+/// Incident: an unknown request sent here after the answer could land before the next draw,
+/// and its `dropped:1` banner hid the flash for good on a loaded runner; it has its own test.
 #[test]
 fn a_show_opens_the_file_beside_the_chat_and_is_answered() -> TestResult {
     run(
@@ -1336,8 +1337,6 @@ fn a_show_opens_the_file_beside_the_chat_and_is_answered() -> TestResult {
             Step::Expect("_yi/seen", seen_ok),
             Step::Push(show_request),
             Step::Expect("<response>", show_answer),
-            Step::Push(unheard_request),
-            Step::Expect("<response>", unheard_answer),
         ],
         "wait-frame 5000 s-alpha\n\
          key enter\n\
@@ -1345,6 +1344,24 @@ fn a_show_opens_the_file_beside_the_chat_and_is_answered() -> TestResult {
          wait-frame 5000 the agent added Cargo.toml as a tab\n\
          wait-frame 5000 name = \"yi-console\"\n\
          wait-frame 5000 the display said tab\n\
+         quit\n",
+    )
+}
+
+/// A request the console has never heard of is refused, where it used to be left unanswered.
+#[test]
+fn an_unknown_request_is_refused() -> TestResult {
+    let mut fixture = session_fixture();
+    fixture.extend([
+        Step::Push(unheard_request),
+        Step::Expect("<response>", unheard_answer),
+    ]);
+    run(
+        "unheard",
+        fixture,
+        "wait-frame 5000 s-alpha\n\
+         key enter\n\
+         wait-frame 5000 replayed world\n\
          wait-frame 5000 refused as unknown\n\
          quit\n",
     )
@@ -4879,14 +4896,14 @@ fn a_press_on_a_settings_row_saves_the_control_it_names() -> TestResult {
             Step::Expect("_yi/set_default", save_permissions_mode),
         ],
         "wait-frame 5000 s-alpha\nkey alt-,\nwait-frame 3000 Models\n\
-         key right\nkey right\nkey right\nkey right\nkey right\nkey right\n\
+         key right\nkey right\nkey right\nkey right\nkey right\nkey right\nkey right\n\
          wait-frame 3000 Open Review beside\n\
          mouse down 110 5\nmouse up 110 5\nwait-frame 3000 saved\n\
          mouse down 110 10\nmouse up 110 10\nwait-frame 3000 ▌\n\
          type firefox\nkey enter\nwait-frame 3000 saved\nwait-frame 500 !not saved\n\
          mouse down 110 12\nmouse up 110 12\nwait-frame 3000 ▌\n\
          type 40\nkey enter\nwait-frame 3000 saved\nwait-frame 500 !not saved\n\
-         mouse down 116 3\nmouse up 116 3\nwait-frame 3000 Permissions\n\
+         key left\nkey left\nkey left\nkey left\nwait-frame 3000 ▸ Permission mode\n\
          mouse down 110 5\nmouse up 110 5\nwait-frame 3000 saved\nwait-frame 500 !not saved\n\
          quit\n",
         SidebarMode::Full,
@@ -4942,7 +4959,7 @@ fn the_gear_opens_settings_and_a_default_saves_or_says_why_not() -> TestResult {
         "wait-frame 5000 s-alpha\n\
          mouse down 3 29\nmouse up 3 29\n\
          wait-frame 3000 Settings\n\
-         key right\nkey right\nkey right\nkey right\nkey right\nkey right\n\
+         key right\nkey right\nkey right\nkey right\nkey right\nkey right\nkey right\n\
          wait-frame 3000 Open Review beside\n\
          key enter\nwait-frame 3000 saved\nwait-frame 500 !not saved\n\
          key left\nkey left\nwait-frame 3000 Family depth\n\

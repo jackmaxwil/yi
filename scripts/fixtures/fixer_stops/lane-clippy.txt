@@ -1,0 +1,61 @@
+    Checking calloop v0.13.0
+   Compiling wgpu-core v30.0.2
+   Compiling slotmap v1.1.1
+   Compiling blake3 v1.8.7
+   Compiling smithay-client-toolkit v0.19.2
+    Checking fixedbitset v0.5.9
+    Checking base64 v0.22.1
+   Compiling litrs v1.0.1
+    Checking cursor-icon v1.2.0
+   Compiling getrandom v0.3.4
+    Checking xcursor v0.3.11
+    Checking wayland-cursor v0.31.14
+   Compiling document-features v0.2.12
+    Checking atspi-common v0.13.0
+    Checking wayland-csd-frame v0.3.0
+    Checking petgraph v0.8.3
+    Checking calloop-wayland-source v0.3.0
+    Checking icu_locale_fallback v2.4.0
+    Checking icu_properties v2.4.0
+    Checking wgpu-core-deps-windows-linux-android v30.0.2
+    Checking tiny-skia v0.11.4
+   Compiling phf_macros v0.14.0
+    Checking yd-core v0.0.1 (/workspace/apex/yi/desktop/crates/core)
+    Checking skrifa v0.44.0
+    Checking accesskit v0.25.2
+    Checking nom v8.0.0
+   Compiling wgpu v30.0.2
+    Checking kurbo v0.11.3
+    Checking gethostname v1.1.0
+   Compiling ahash v0.8.12
+   Compiling x11-dl v2.21.0
+   Compiling stacker v0.1.25
+    Checking weezl v0.1.12
+error: large size difference between variants
+   --> crates/core/src/reduce/turns.rs:147:1
+    |
+147 | / pub(crate) enum Fact {
+148 | |     /// The permission ask for this tool call was answered.
+149 | |     Permission(CallId),
+    | |     ------------------ the second-largest variant contains at least 24 bytes
+150 | |     /// A child agent was started or ended.
+151 | |     Child(ChildTrail, Millis),
+    | |     ------------------------- the largest variant contains at least 248 bytes
+152 | | }
+    | |_^ the entire enum is at least 248 bytes
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#large_enum_variant
+    = note: `-D clippy::large-enum-variant` implied by `-D warnings`
+    = help: to override `-D warnings` add `#[allow(clippy::large_enum_variant)]`
+help: consider boxing the large fields or introducing indirection in some other way to reduce the total size of the enum
+    |
+151 -     Child(ChildTrail, Millis),
+151 +     Child(Box<ChildTrail>, Millis),
+    |
+
+   Compiling constant_time_eq v0.4.2
+error: could not compile `yd-core` (lib) due to 1 previous error
+warning: build failed, waiting for other jobs to finish...
+error: recipe `lint` failed on line 14 with exit code 101
+error: recipe `desktop` failed with exit code 101
+error: recipe `lane` failed with exit code 101

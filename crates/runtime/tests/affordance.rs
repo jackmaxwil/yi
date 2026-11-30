@@ -312,3 +312,71 @@ fn rendering_stops_at_two_hops_and_three_lines() -> TestResult {
     assert_eq!(affordance::render(&graph, "a", &refused).len(), 4);
     Ok(())
 }
+
+const ONE_PROGRAM: &str = "next: a third read: one ipython cell reads the rest and prints only what decides; a whole piece of work is one call, r = await yi.recipes.do(task)";
+
+async fn read_four_times(
+    engine: yi_runtime::rules::RuleEngine,
+) -> Result<Vec<String>, Box<dyn Error>> {
+    let dir = crate::scratch::Scratch::new("yi-third-read")?;
+    std::fs::write(dir.join("a.txt"), "one line\n")?;
+    let read = yi_tools::builtin_tools()
+        .into_iter()
+        .find(|tool| tool.name() == "read")
+        .ok_or("no read tool")?;
+    let adapter = yi_runtime::tools::ToolAdapter::new(
+        read,
+        dir.to_path_buf(),
+        std::sync::Arc::new(|| false),
+        None,
+    )
+    .with_rules(Some(std::sync::Arc::new(engine)));
+    let signal = yi_loop::interrupt::InterruptSignal::default();
+    let mut texts = Vec::new();
+    for path in ["a.txt", "a.txt", "missing.txt", "a.txt", "a.txt"] {
+        let args = json!({"path": path})
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        let outcome = yi_loop::AgentTool::execute(&adapter, "call", args, &signal).await;
+        texts.push(yi_types::message::join_text(&outcome.result.content, "\n"));
+    }
+    Ok(texts)
+}
+
+/// A model that reads file after file by hand is told once, in the third read's own result,
+/// that a cell or a recipe does the rest; a failed read is not counted, and a fourth says nothing.
+#[tokio::test]
+async fn the_third_read_of_a_root_session_carries_the_one_program_line_once() -> TestResult {
+    let engine = yi_runtime::rules::RuleEngine::new(Vec::new());
+    engine.count_repeats();
+    let said: Vec<bool> = read_four_times(engine)
+        .await?
+        .iter()
+        .map(|text| text.ends_with(ONE_PROGRAM))
+        .collect();
+    assert_eq!(said, [false, false, false, true, false]);
+    Ok(())
+}
+
+/// A helper is never pointed at a program of its own: the count is armed for a root alone.
+#[tokio::test]
+async fn a_session_that_was_not_armed_never_carries_the_line() -> TestResult {
+    let texts = read_four_times(yi_runtime::rules::RuleEngine::new(Vec::new())).await?;
+    assert!(texts.iter().all(|text| !text.contains("yi.recipes.do")));
+    Ok(())
+}
+
+#[test]
+fn only_a_tool_with_a_cell_that_replaces_it_has_the_line() {
+    let holds = ["result_ok", "repeated_calls"];
+    assert_eq!(affordance::next("read", &holds, ""), ONE_PROGRAM);
+    let search = affordance::next("grep", &holds, "");
+    assert!(search.starts_with("next: a third search:") && search.ends_with("yi.recipes.do(task)"));
+    assert_eq!(
+        affordance::next("bash", &holds, ""),
+        "",
+        "three test runs are not a loop"
+    );
+    assert_eq!(affordance::next("read", &["result_ok"], ""), "");
+}
