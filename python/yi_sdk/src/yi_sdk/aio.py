@@ -214,7 +214,7 @@ class Session:
         await self.pipe.run(self._core.cancel())
 
     async def events(self):
-        self._core.tailing, self._core.watch.items = True, []
+        self._core.tailing = True
         try:
             while (item := await self.pipe.run(self._core.tail())) is not None:
                 yield item

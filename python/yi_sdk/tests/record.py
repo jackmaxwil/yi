@@ -152,18 +152,19 @@ def joined(sid):
     return {"jsonrpc": "2.0", "id": "j1", "method": "session/resume", "params": {"sessionId": sid}}
 
 
-def started(socket_path, where):
-    """A person's client: a new session in ask mode, which a program then joins."""
+def started(socket_path, where, mode="ask"):
+    """A person's client: a new session in `mode`, which a program then joins."""
     person = Client(where, [], socket_path=socket_path)
     person.call("initialize", {"protocolVersion": 2})
     sid = person.call("session/new", {"cwd": str(where / "repo"), "mcpServers": []})["result"]["sessionId"]
-    person.call("session/set_config_option", {"sessionId": sid, "configId": "mode", "type": "id", "value": "ask"})
+    person.call("session/set_config_option", {"sessionId": sid, "configId": "mode", "type": "id", "value": mode})
     return person, sid
 
 
-def answered(person, option="allow_once"):
-    """The person answers the ask the program left."""
-    asked = person.until(lambda f: f.get("method") == "session/request_permission")
+def answered(person, option="allow_once", about=""):
+    """The person answers the ask the program left, the first whose description holds `about`."""
+    asked = person.until(lambda f: f.get("method") == "session/request_permission"
+                         and about in f["params"].get("description", ""))
     person.send({"jsonrpc": "2.0", "id": asked["id"],
                  "result": {"outcome": {"outcome": "selected", "optionId": option}}})
 
@@ -193,17 +194,66 @@ def attach_held(where, log):
         program.call("_yi/pending", {"sessionId": sid})
 
 
-def attach_turn(where, log):
+def update(frame):
+    return (frame.get("params") or {}).get("update") or {}
+
+
+def created(path, where, log, mode):
+    """The program creates a session in `mode`; a person's client then joins it."""
+    program = Client(where, log, socket_path=path)
+    program.call("initialize", {"protocolVersion": 2})
+    sid = program.call("session/new", {"cwd": str(where / "repo"), "mcpServers": []})["result"]["sessionId"]
+    program.call("session/set_config_option", {"sessionId": sid, "configId": "mode", "type": "id", "value": mode})
+    person = Client(where, [], socket_path=path)
+    person.call("initialize", {"protocolVersion": 2})
+    person.call("session/resume", {"sessionId": sid})
+    return program, person, sid
+
+
+def attach_created_turn(where, log):
     with serve(where) as path:
-        person, sid = started(path, where)
-        program = Client(where, log, socket_path=path)
-        program.call("initialize", {"protocolVersion": 2})
-        program.call("session/resume", {"sessionId": sid})
+        program, person, sid = created(path, where, log, "ask")
         person.ask(sid, "the person's prompt")
         program.ask(sid, "the program's prompt")
-        update = lambda f: (f.get("params") or {}).get("update") or {}
         program.until(lambda f: update(f).get("sessionUpdate") == "user_message"
                       and "program" in json.dumps(update(f).get("content")))
+        program.until(lambda f: update(f).get("state") == "idle")
+
+
+def attach_dropped(where, log):
+    with serve(where) as path:
+        program, person, sid = created(path, where, log, "yolo")
+        person.ask(sid, "run sleep 3")
+        program.until(lambda f: (update(f).get("event") or {}).get("type") == "tool_execution_start")
+        program.ask(sid, "the program's queued prompt")
+        program.until(lambda f: f.get("id") == f"r{program.n}" and "method" not in f)
+        log.append({"dir": "note", "frame": "the person cancels the run ahead of the program's queued prompt"})
+        person.send({"jsonrpc": "2.0", "id": "c1", "method": "session/cancel", "params": {"sessionId": sid}})
+        program.until(lambda f: update(f).get("state") == "idle")
+        time.sleep(1)
+        program.sock.settimeout(1)
+        with contextlib.suppress(OSError):
+            program.until(lambda f: False)
+
+
+def attach_shared(where, log):
+    with serve(where) as path:
+        program, person, sid = created(path, where, log, "yolo")
+        program.ask(sid, "run sleep 2")
+        program.until(lambda f: (update(f).get("event") or {}).get("type") == "tool_execution_start")
+        log.append({"dir": "note", "frame": "the person prompts while the program's run is in its tool"})
+        person.ask(sid, "the person's prompt")
+        program.until(lambda f: update(f).get("state") == "idle")
+
+
+def attach_own_ask(where, log):
+    with serve(where) as path:
+        program, person, sid = created(path, where, log, "ask")
+        program.turn(sid, "run touch mine", answer="allow_once")
+        log.append({"dir": "note", "frame": "the person prompts; the program leaves the person's ask, the person rejects it"})
+        person.ask(sid, "run echo theirs")
+        program.until(lambda f: f.get("method") == "session/request_permission")
+        answered(person, "reject_once", "echo theirs")
         program.until(lambda f: update(f).get("state") == "idle")
 
 
@@ -354,7 +404,14 @@ SAY = {
                   "prompts `run touch made`, the program sees the ask and lists it pending, the person allows it",
     "attach_held": "the person's prompt is asking already when the program joins; the daemon sends the held ask, "
                    "then the program lists it pending",
-    "attach_turn": "the person prompts, then the joined program prompts; the program reads its own turn",
+    "attach_created_turn": "the program creates a session in ask mode and a person joins; the person prompts, then "
+                           "the program prompts; the program reads its own turn",
+    "attach_own_ask": "the program creates a session in ask mode and a person joins; the program's `run touch mine` "
+                      "asks and the program allows it; then the person's `run echo theirs` asks and the person rejects it",
+    "attach_dropped": "the program creates a yolo session and a person joins; the person runs `run sleep 3`, "
+                      "the program prompts behind it, then the person cancels the run ahead",
+    "attach_shared": "the program creates a yolo session and a person joins; the program runs `run sleep 2` and "
+                     "the person prompts during its tool",
     "self_started": "a background child wakes the root on its own; the program prompts during that run (queuePlace 1)",
 }
 
@@ -363,7 +420,8 @@ if __name__ == "__main__":
                  "permission_denied": permission("reject_once"), "permission_allowed": permission("allow_once"),
                  "ask_user": asked, "child": child, "usage": usage, "guard": guard, "bash_ask": bash_ask,
                  "self_started": self_started, "attach_ask": attach_ask, "attach_held": attach_held,
-                 "attach_turn": attach_turn}
+                 "attach_created_turn": attach_created_turn, "attach_dropped": attach_dropped,
+                 "attach_shared": attach_shared, "attach_own_ask": attach_own_ask}
     for name in sys.argv[1:] or scenarios:
         record(name, scenarios[name])
         print("recorded", name)

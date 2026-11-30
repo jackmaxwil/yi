@@ -11,6 +11,8 @@ BIN = os.environ.get("YI_BIN") or str(ROOT / "target" / "debug" / "yi")
 CONFIG = '{"kernel": {"prewarm": false}, "model": "faux/faux-1", "lanes": {"enabled": false}}'
 # One kernel venv for every test that boots a kernel, as the Rust journeys share theirs.
 os.environ.setdefault("YI_KERNEL_VENV", str(ROOT / "target" / "tmp" / "drive-kernel-venv"))
+# Invariant: read once at import, before any test moves HOME, so the guard knows the outer home.
+OUTER_HOME = os.environ.get("HOME", "")
 KEYS = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY", "EXA_API_KEY", "GEMINI_API_KEY",
         "MOONSHOT_API_KEY", "KIMI_API_KEY", "DEEPSEEK_API_KEY", "XAI_API_KEY", "GROQ_API_KEY")
 
@@ -105,6 +107,11 @@ class Served(Live):
         config = {**json.loads(CONFIG), "model": "loop/m1", "providers": providers}
         (self.home / ".yi" / "config.json").write_text(json.dumps(config))
         self.socket = self.home / ".yi" / "daemon.sock"
+        import yi_sdk
+        outer = os.path.join(OUTER_HOME, ".yi")
+        if yi_sdk.socket_path() != str(self.socket) or str(self.socket).startswith(outer + os.sep):
+            self.fail(f"refusing to run: the default socket is {yi_sdk.socket_path()}, not this test's "
+                      f"{self.socket}, or it lies under the outer home's {outer}")
         self.daemon = subprocess.Popen([self.yi.binary(), "serve", "--socket", str(self.socket), "--session-dir",
                                         str(self.where / "sessions")], env=dict(os.environ),
                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,

@@ -247,15 +247,17 @@ class Session:
         return self.start(text).result()
 
     def steer(self, text):
+        """Steer this session's turn; on a joined session, the run in flight, whoever started it."""
         self._pipe.run(self._core.steer(text))
 
     def cancel(self):
+        """Cancel this session's turn; on a joined session, the run in flight, whoever started it."""
         self._pipe.run(self._core.cancel())
 
     def events(self):
         """Every event of every run on this session from now on, any client's; it ends only when the
         stream does, so leave it with `break`."""
-        self._core.tailing, self._core.watch.items = True, []
+        self._core.tailing = True
         try:
             while (item := self._pipe.run(self._core.tail())) is not None:
                 yield item
@@ -300,11 +302,11 @@ class Turn:
         return (event.delta for event in self if isinstance(event, Text))
 
     def steer(self, text):
-        """Raises [Failed], sending nothing, once this turn has ended."""
+        """Raises [Failed], sending nothing, once this turn has ended or while its prompt waits behind another run."""
         self._session._pipe.run(self._session._core.steer(text, self._state))
 
     def cancel(self):
-        """Raises [Failed], sending nothing, once this turn has ended."""
+        """Raises [Failed], sending nothing, once this turn has ended or while its prompt waits behind another run."""
         self._session._pipe.run(self._session._core.cancel(self._state))
 
     def result(self):

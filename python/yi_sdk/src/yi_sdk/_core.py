@@ -36,6 +36,17 @@ ATTACHED_NOT_YET = {
     "system": "system text per session: `yi serve` refuses `--system` and `session/new` takes none (apex/yi#2460)",
     "here": "the lane choice: the daemon's workers take no `--here`; `lanes.enabled` in its config decides",
 }
+# A joined session is someone else's: it is watched and nudged, never prompted or reconfigured.
+OWN_END = ("on today's wire a prompt has no end record of its own, so a program cannot tell its run from "
+           "the person's on a session it joined (apex/yi#2460)")
+JOINED_NOT_YET = {
+    "prompt": f"prompting a joined session: {OWN_END}",
+    "approve": f"approvals on a joined session: only this program's own runs are its to judge, and {OWN_END}",
+    "on_ask": f"on_ask on a joined session: {OWN_END}",
+    "model": "model= on a joined session: it would change the person's session",
+    "thinking": "thinking= on a joined session: it would change the person's session",
+}
+DROPPED = "the daemon closed this connection: it stopped, or it dropped a client more than 4096 lines behind"
 # `AgentEnd.reason` (a RunEnd) is the run's own end; the idle update's stopReason is only the last reply's.
 RUN_ENDS = {"error": "error", "length": "length", "guard": "guard", "drained": "drained", "aborted": "cancelled"}
 CHILD_ASK = ("a child's ask: `session/request_permission` names no tool or arguments for it, so it was "
@@ -221,13 +232,14 @@ class TurnState:
         self.items, self.held, self.mine, self.done, self.stop, self.error = [], [], False, False, None, None
         self.calls, self.requested, self.denied, self.asked = {}, [], [], []
         self.text, self.prompt_id, self.msg_id, self.answer, self.run_end = "", None, None, None, None
-        self.replied_to = False
+        self.replied_to, self.queued, self.reply_at, self.shared_ends = False, False, 0, False
         self.usage, self.cost, self.unknown, self.gaps = [0, 0, 0, 0, 0], 0.0, False, 0
         self.child_cost, self.child_tokens = 0.0, 0
 
     def replied(self, result):
         """The prompt's reply: its message id marks where this turn's events begin."""
         self.msg_id, self.replied_to = result.get("messageId"), True
+        self.queued, self.reply_at = bool(result.get("queuePlace")), len(self.held)
         if self.msg_id is None and result.get("queuePlace"):
             self.done, self.stop, self.error = True, "_yi/error", "queued behind another run, with no message id"
             return
@@ -252,14 +264,24 @@ class TurnState:
             for update in held:
                 self.take(update)
             return
+        dropped = [u for u in self.held if u.get("sessionUpdate") == "_yi/prompt_dropped"
+                   and u.get("messageId") == self.msg_id]
         idles = [at for at, u in enumerate(self.held) if _held_idle(u)]
-        if idles:
+        if dropped or (idles and idles[-1] >= self.reply_at):
+            # Invariant: a run that ends after the reply without taking the prompt has dropped it.
+            self.done, self.stop = True, "dropped"
+        elif idles:
             del self.held[:idles[-1] + 1]
+            self.reply_at = max(0, self.reply_at - idles[-1] - 1)
 
     def take(self, update):
         kind = update.get("sessionUpdate")
+        if self.done:
+            return
         if _held_idle(update):
             self.done, self.stop = True, update.get("stopReason") or "end_turn"
+        elif kind == "user_message" and self.shared_ends and update.get("messageId") != self.msg_id:
+            self.done, self.stop = True, "shared"
         elif kind == "_yi/event_gap":
             self.gaps += 1
         elif kind == "_yi/event" and not update.get("childId"):
@@ -326,6 +348,8 @@ class TurnState:
 
     def end(self, final=None):
         stop = self.stop or "end_turn"
+        if final is None and stop in ("dropped", "shared"):
+            final = stop
         if final is None:
             if self.run_end in RUN_ENDS:
                 final = RUN_ENDS[self.run_end]
@@ -371,6 +395,9 @@ def check(options, attached):
     approve = options.get("approve", "auto")
     if not callable(approve) and approve not in MODES and not (attached and approve is None):
         raise ValueError(f"approve= takes auto, ask, yolo or a callable, not {approve!r}")
+    if attached and approve == "ask":
+        raise ValueError("approve=\"ask\" with no function on a daemon session: every ask of this program's run "
+                         "would wait for an answer nobody gives; pass a function")
 
 
 def argv(binary, options):
@@ -398,11 +425,11 @@ class Core:
     def __init__(self, options, attached=False):
         check(options, attached)
         self.options, self.attached, self.sid, self.turn = options, attached, None, None
-        self.dead, self.closing, self.tailing = False, False, False
+        self.dead, self.closing, self.tailing, self.created = False, False, False, False
         self.replies, self.forget, self.serial, self.children, self.info = {}, set(), 0, {}, {}
         cwd = options.get("cwd") or (None if attached else os.getcwd())
         self.cwd = cwd and os.path.abspath(os.fspath(cwd))
-        # Every run on the session, any client's: `events()` reads it, an attached ask is judged by it.
+        # Every run on the session, any client's: `events()` and `pending()` read it.
         self.watch = TurnState(options, None)
         self.watch.mine = True
 
@@ -424,7 +451,7 @@ class Core:
             yield from self.pump()
         frame = self.replies.pop(rid, None)
         if frame is None or "error" in frame:
-            why = (frame or {}).get("error", "yi acp closed its stream")
+            why = (frame or {}).get("error", DROPPED if self.attached else "yi acp closed its stream")
             raise Failed(f"{method}: {why.get('message', why) if isinstance(why, dict) else why}")
         return frame.get("result") or {}
 
@@ -456,26 +483,34 @@ class Core:
             if turn:
                 turn.feed(update)
             self.watch.take(update)
+            self.watch.done = False
             if not self.tailing:
                 self.watch.items.clear()
 
     def permission(self, rid, params):
         """Fail closed: with no callable, every ask is refused and recorded, and so is an ask the
         request does not tie to a call this session started. A callback that raises refuses too.
-        Attached, an ask is the person's: answered only by a callable judging a call it saw start."""
+        Attached, only an ask from this program's own running turn is its to answer; the rest,
+        the person's, a child's or one held from before, get nothing, and so does a None."""
         if self.attached:
-            approve = self.options.get("approve")
-            call, why = self.watch.call_of(params) if callable(approve) and not self.closing else (None, "")
+            turn = self.turn
+            own = turn is not None and turn.mine and not turn.done and turn.answer is None and not self.closing
+            call, why = turn.call_of(params) if own else (None, "")
             if why is not None:
                 return
-            ok, choice = yield ("call", approve, call)
-            option = verdict(choice) if ok else "reject_once"
-            if option == "reject_once" and self.turn and self.turn.answer is None:
-                why = f"the approve callback raised {type(choice).__name__}" if not ok else "the approve callback refused it"
-                self.turn.denied.append(Denied(call, why))
+            approve = self.options.get("approve")
+            if callable(approve):
+                ok, choice = yield ("call", approve, call)
+                if not ok:
+                    raise choice
+                if choice is None:
+                    return
+                option, reason = verdict(choice), "the approve callback refused it"
+            else:
+                option, reason = "reject_once", "no approve callback was given, so the ask was refused"
+            if option == "reject_once":
+                turn.denied.append(Denied(call, reason))
             yield from self.reply(rid, {"outcome": {"outcome": "selected", "optionId": option}})
-            if not ok:
-                raise choice
             return
         turn = self.turn or TurnState(self.options, self.sid, self.children)
         subject = (params.get("subject") or {}).get("toolCall")
@@ -513,7 +548,7 @@ class Core:
         """A daemon's sessions: live ones and those its ledger remembers."""
         rows = (yield from self.call("session/list", {})).get("sessions") or []
         meta = lambda row: (row.get("_meta") or {}).get("yi") or {}
-        return [SessionInfo(r["sessionId"], r.get("title"), r.get("cwd", ""), meta(r).get("lastState"),
+        return [SessionInfo(r.get("sessionId", ""), r.get("title"), r.get("cwd", ""), meta(r).get("lastState"),
                             bool(meta(r).get("attached")), meta(r).get("unseen") or 0,
                             meta(r).get("pinnedMs") is not None) for r in rows]
 
@@ -521,11 +556,22 @@ class Core:
         named = sid is not None and not SESSION_ID.fullmatch(str(sid))
         if named and not self.attached:
             raise NotYet(BY_NAME)
+        if self.attached and sid is not None:
+            if self.cwd:
+                raise ValueError("cwd= names where a new session opens; a session joined by id keeps its own")
+            for word in JOINED_NOT_YET:
+                if self.options.get(word) is not None:
+                    why = JOINED_NOT_YET["model"].replace("model=", "a mode word") \
+                        if word == "approve" and isinstance(self.options[word], str) else JOINED_NOT_YET[word]
+                    raise NotYet(why)
         yield from self.hello()
         if named:
-            found = [row.id for row in (yield from self.listing()) if row.name == sid]
+            rows = yield from self.listing()
+            found = [row.id for row in rows if row.name == sid]
             if len(found) != 1:
-                raise Failed(f"{len(found)} sessions the daemon lists are named {sid!r}; join one by id")
+                listed = [f"{row.id} {row.name!r}" for row in rows if len(found) == 0 or row.id in found]
+                raise Failed(f"{len(found)} sessions the daemon lists are named {sid!r}; join one by id: "
+                             + "; ".join(listed))
             sid = found[0]
         if self.attached:
             yield from self.join(sid)
@@ -543,16 +589,16 @@ class Core:
         return self.sid
 
     def join(self, sid):
-        """Resume names the session alone, so the daemon routes it to the worker that holds it;
-        then each word given is set on the session, which every attached client shares."""
+        """Resume names the session alone, so the daemon routes it to the worker that holds it. A
+        session this connection creates takes the words given; they outlast `close()`."""
         if sid:
-            yield from self.call("session/resume", {"sessionId": sid, **({"cwd": self.cwd} if self.cwd else {})})
+            yield from self.call("session/resume", {"sessionId": sid})
             self.sid = sid
-        else:
-            new = yield from self.call("session/new", {"cwd": self.cwd or os.getcwd(), "mcpServers": []})
-            self.sid = new["sessionId"]
+            return
+        new = yield from self.call("session/new", {"cwd": self.cwd or os.getcwd(), "mcpServers": []})
+        self.sid, self.created = new["sessionId"], True
         approve = self.options.get("approve")
-        for config, value in (("mode", approve if isinstance(approve, str) else None),
+        for config, value in (("mode", "ask" if callable(approve) else approve),
                               ("model", self.options.get("model")), ("thought_level", self.options.get("thinking"))):
             if value is not None:
                 params = {"sessionId": self.sid, "configId": config, "type": "id", "value": str(value)}
@@ -562,6 +608,8 @@ class Core:
         """The next event of any run on the session, or None once the stream closed."""
         while not self.watch.items:
             if self.dead:
+                if self.attached:
+                    raise Failed(DROPPED)
                 return None
             yield from self.pump()
         return self.watch.items.pop(0)
@@ -574,9 +622,12 @@ class Core:
         return tuple(self.watch.call_of(row, consume=False)[0] for row in rows)
 
     def start(self, text):
+        if self.attached and not self.created:
+            raise NotYet(JOINED_NOT_YET["prompt"])
         if self.turn and self.turn.answer is None:
             yield from self.finish(self.turn)
         turn = self.turn = TurnState(self.options, self.sid, self.children)
+        turn.shared_ends = self.attached
         turn.prompt_id = yield from self.prompt(text)
         return turn
 
@@ -594,6 +645,8 @@ class Core:
                     turn.end()
                 continue
             if self.dead:
+                if self.attached:
+                    raise Failed(DROPPED)
                 turn.end("error")
                 continue
             yield from self.pump()
@@ -621,19 +674,25 @@ class Core:
         return turn.answer
 
     def live(self, verb, turn):
-        if turn is None and self.attached:
-            return None
+        """A joined session's own verbs act on whatever run is in flight; a turn's act only on its
+        run, so a turn whose prompt still waits behind another run sends nothing."""
+        if turn is None and self.attached and not self.created:
+            return
         turn = turn or self.turn
+        while turn is not None and not turn.replied_to and turn.answer is None and not self.dead:
+            yield from self.pump()
         if turn is None or turn.answer is not None:
             raise Failed(f"{verb}(): the turn has ended, so nothing was sent")
-        return turn
+        if turn.queued and not turn.mine:
+            raise Failed(f"{verb}(): this turn's prompt is still queued behind another run, so nothing was "
+                         "sent: it would reach that run")
 
     def steer(self, text, turn=None):
-        self.live("steer", turn)
+        yield from self.live("steer", turn)
         yield from self.send("_yi/steer", {"sessionId": self.sid, "text": text}, forget=True)
 
     def cancel(self, turn=None):
-        self.live("cancel", turn)
+        yield from self.live("cancel", turn)
         yield from self.send("session/cancel", {"sessionId": self.sid}, forget=True)
 
     def close(self):
