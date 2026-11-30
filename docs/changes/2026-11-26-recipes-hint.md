@@ -1,5 +1,5 @@
 ---
-issue: Refs #2422
+issue: Closes #2422
 ledger~: kernel + ipython + rlm() subagents | names `yi.recipes.do` as the call for a whole piece of work | names `yi.recipes.do` as the call for a whole piece of work, and the third read or search of a root session carries that pointer once, in its own result
 raise: tests +68, crate runtime +32, crate types +2, comments +4
 ---

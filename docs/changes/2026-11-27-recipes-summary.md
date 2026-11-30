@@ -4,6 +4,9 @@ decision: a recipe called in a plain folder starts a git repository there | a re
 raise: crate runtime +21
 raise: tests +27
 raise: comments +2
+shares: #2434 this branch adds one config section (`check.gate`, `check.gateBudgetS`), its two settings rows, five lines that hand the gate to the host and one `mod wake;` line; additive beside that PR's own config key
+shares: #2406 five lines in one test of reader_e2e.rs read the partition cap's text from a shared vector file; no line that PR changes
+shares: #2372 two lines in subagent.rs declare and register the memo module; additive beside that PR's own lines
 ---
 A recipe's result is now one printout, and its planning calls stop reasoning about text they were handed. Measured over 28 paid recipe runs on two models, 64% of a run's wall time was inside the recipe and 32% was the main model afterwards; inside, a helper was running 98% of the time and the tool-less planning calls (`judge`, `draft`, `locate`) were 76% of helper seconds. On `tencent/hy4-flash` 23 planning calls ended at the length stop with no answer after about 120 s each, at low, minimal and medium alike; the same call with reasoning off answered in 4 s. Afterwards the main model spent about 80 s finding the patch, because the result carried none, and merged in 10 of 28 runs.
 
