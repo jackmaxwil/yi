@@ -846,7 +846,7 @@ class RealTransport:
         validate_registry()
         self.temp = tempfile.TemporaryDirectory(prefix="yi-intake-")
         self.work = pathlib.Path(self.temp.name)
-        self.source = os.environ.get("MIRROR_SOURCE", f"ssh://git@{forge_pr.HOST}:2222/apex/yi.git")
+        self.source = os.environ.get("MIRROR_SOURCE", f"ssh://git@{forge.HOST}:2222/apex/yi.git")
         self.source_repo = self.work / "source.git"
         self.mirror_repo = self.work / "mirror.git"
         git(["clone", "--quiet", "--bare", "--single-branch", "--branch", "main", "--no-tags", self.source, str(self.source_repo)], secs=CLONE_SECS)
@@ -990,7 +990,6 @@ class DryRunTransport:
         return value
 
 
-AUDIT_MARK = ledger.INTAKE
 REBASE = "git fetch https://github.com/jackmaxwil/yi.git main && git rebase FETCH_HEAD"
 
 
@@ -1005,7 +1004,7 @@ def forge_labels(pull: dict[str, Any]) -> set[str]:
 def audit_comment(transport: Any, number: int) -> Optional[dict[str, Any]]:
     for comment in transport.forge("GET", f"repos/{FORGE_REPO}/issues/{number}/comments") or []:
         body = comment.get("body") or ""
-        if body.startswith(AUDIT_MARK):
+        if body.startswith(ledger.INTAKE):
             return json.loads(body.split("```json", 1)[1].split("```", 1)[0])
     return None
 

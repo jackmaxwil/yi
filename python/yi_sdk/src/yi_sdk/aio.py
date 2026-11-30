@@ -3,16 +3,17 @@
     import yi_sdk.aio as yi
     print(await yi.ask("What does this repository do?"))
 """
-import asyncio, collections, inspect, json, weakref
+import asyncio, collections, inspect, json, time, weakref
 
 from . import (ALLOW, ALWAYS, DENY, TAIL, AgentEvent, Answer, Ask, AskOption, ChildUpdate, Denied, Failed,
-               NotYet, SessionInfo, Text, ToolCall, ToolEnd, ToolStart, kill_group, refused, socket_path, with_tail)
+               NotYet, SessionInfo, SessionStats, Text, ToolCall, ToolEnd, ToolStart, kill_group, refused, socket_path,
+               timed_out, with_tail)
 from . import Yi as _BlockingYi
 from ._core import Core, argv
 
 __all__ = ["ALLOW", "ALWAYS", "DENY", "AgentEvent", "Answer", "Ask", "AskOption", "ChildUpdate", "Daemon",
-           "Denied", "Failed", "NotYet", "Session", "SessionInfo", "Text", "ToolCall", "ToolEnd", "ToolStart",
-           "Turn", "Yi", "ask", "connect", "run", "session"]
+           "Denied", "Failed", "NotYet", "Session", "SessionInfo", "SessionStats", "Text", "ToolCall", "ToolEnd",
+           "ToolStart", "Turn", "Yi", "ask", "connect", "run", "session"]
 
 
 class Pipe:
@@ -43,7 +44,7 @@ class Pipe:
         while line := await self.proc.stderr.readline():
             self.tail.append(line.decode("utf-8", "replace"))
 
-    async def run(self, gen):
+    async def run(self, gen, deadline=None):
         value = None
         while True:
             try:
@@ -51,7 +52,7 @@ class Pipe:
             except StopIteration as stop:
                 return stop.value
             try:
-                value = await self.do(effect)
+                value = await self.do(effect, deadline)
             except (KeyboardInterrupt, asyncio.CancelledError):
                 self.reaper()
                 raise
@@ -66,7 +67,7 @@ class Pipe:
             except asyncio.LimitOverrunError as long:
                 buf += await out.readexactly(long.consumed)
 
-    async def do(self, effect):
+    async def do(self, effect, deadline=None):
         if effect[0] == "send":
             try:
                 self.w.write((effect[1] + "\n").encode())
@@ -75,7 +76,8 @@ class Pipe:
             except (BrokenPipeError, ConnectionResetError, OSError):
                 return False
         if effect[0] == "read":
-            while line := await self.line():
+            read = self.line if deadline is None else lambda: asyncio.wait_for(self.line(), deadline - time.monotonic())
+            while line := await read():
                 try:
                     return json.loads(line)
                 except ValueError:
@@ -110,18 +112,23 @@ class Yi(_BlockingYi):
     def session(self, id=None, *, last=False, **options):
         return Session(self, id, last, options)
 
-    async def run(self, prompt, **options):
+    async def run(self, prompt, *, schema=None, **options):
         s = await self.session(**options)
         try:
-            turn = await s.start(prompt)
+            turn = await s.start(prompt, schema=schema)
         except BaseException:
             await s.close()
             raise
         turn._owner = s
         return turn
 
-    async def ask(self, prompt, **options):
-        return await (await self.run(prompt, **options)).result()
+    async def ask(self, prompt, *, schema=None, timeout=None, **options):
+        turn = await self.run(prompt, schema=schema, **options)
+        try:
+            return await turn.result(timeout=timeout)
+        except TimeoutError:
+            await turn._release()
+            raise
 
     def pipe(self, core):
         return Pipe.spawn(argv(self.binary(), core.options), self.env(), core.cwd)
@@ -201,11 +208,14 @@ class Session:
     def version(self):
         return self._core.info.get("version")
 
-    async def start(self, text):
-        return Turn(self, await self.pipe.run(self._core.start(text)))
+    async def start(self, text, *, schema=None):
+        return Turn(self, await self.pipe.run(self._core.start(text, schema)))
 
-    async def prompt(self, text):
-        return await (await self.start(text)).result()
+    async def prompt(self, text, *, schema=None, timeout=None):
+        return await (await self.start(text, schema=schema)).result(timeout=timeout)
+
+    async def stats(self):
+        return await self.pipe.run(self._core.stats())
 
     async def steer(self, text):
         await self.pipe.run(self._core.steer(text))
@@ -235,14 +245,24 @@ class Turn:
     def __init__(self, session, state):
         self._session, self._state, self._owner = session, state, None
 
-    async def __aiter__(self):
+    def __aiter__(self):
+        return self._events(None)
+
+    async def _events(self, deadline):
         try:
-            while (item := await self._session.pipe.run(self._session._core.next(self._state))) is not None:
+            while (item := await self._session.pipe.run(self._session._core.next(self._state), deadline)) is not None:
                 yield item
-        finally:
-            if self._owner:
-                owner, self._owner = self._owner, None
-                await owner.close()
+        except TimeoutError:
+            raise
+        except BaseException:
+            await self._release()
+            raise
+        await self._release()
+
+    async def _release(self):
+        if self._owner:
+            owner, self._owner = self._owner, None
+            await owner.close()
 
     @property
     async def text(self):
@@ -256,14 +276,13 @@ class Turn:
     async def cancel(self):
         await self._session.pipe.run(self._session._core.cancel(self._state))
 
-    async def result(self):
+    async def result(self, *, timeout=None):
+        deadline = None if timeout is None else time.monotonic() + timeout
         try:
-            async for _ in self:
+            async for _ in self._events(deadline):
                 pass
-        finally:
-            if self._owner:
-                owner, self._owner = self._owner, None
-                await owner.close()
+        except TimeoutError:
+            raise timed_out(timeout, self._session._core, self._state) from None
         return self._state.answer
 
 
@@ -276,10 +295,10 @@ def session(id=None, *, last=False, **options):
     return _client(options).session(id, last=last, **options)
 
 
-async def run(prompt, **options):
-    return await _client(options).run(prompt, **options)
+async def run(prompt, *, schema=None, **options):
+    return await _client(options).run(prompt, schema=schema, **options)
 
 
-async def ask(prompt, **options):
+async def ask(prompt, *, schema=None, timeout=None, **options):
     """`(await run(prompt)).result()`, the session closed after."""
-    return await _client(options).ask(prompt, **options)
+    return await _client(options).ask(prompt, schema=schema, timeout=timeout, **options)
