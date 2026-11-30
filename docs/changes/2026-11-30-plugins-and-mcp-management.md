@@ -1,4 +1,5 @@
 ---
+issue: Refs #2271, Refs #2285
 raise: comments +30, crate acp +83, crate cli +12, crate console +519, crate mcp-cli +395, crate runtime +352, crate tui +702, crate types +82, tests +409
 growth: +2145 one runtime core and one row type serve four surfaces, plus a shared four-step add-server walkthrough (tui/wizard.rs) that both terminal UIs reuse; the old MCP bottom page, its console pane and their tests were deleted first and the console tabs reuse tui/manage.rs so no logic is written twice
 decision: yi mcp add, remove, enable and disable write ~/.yi/mcp.json and ./.mcp.json, amending D358's "no yi mcp verb writes it" | the Plugins and MCP tabs, /plugins, /mcp and the CLI need one writer, and the model's own reach is unchanged because the read gate still refuses the file and a contained bash cannot write the home directory | reversible via deleting the four verbs in crates/mcp-cli/src/edit.rs and lib.rs
