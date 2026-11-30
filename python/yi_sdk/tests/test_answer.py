@@ -74,7 +74,7 @@ class TwinSurface(unittest.TestCase):
             stdout.feed_data(json.dumps({"big": "x" * 200_000}).encode() + b"\n")
             stdout.feed_eof()
             pipe = yi_sdk.aio.Pipe.__new__(yi_sdk.aio.Pipe)
-            pipe.proc = type("Proc", (), {"stdout": stdout})()
+            pipe.r = stdout
             return await pipe.do(("read",))
         self.assertEqual(len(asyncio.run(main())["big"]), 200_000)
 

@@ -5,8 +5,9 @@ library only, Python 3.11 or newer, and lives in `python/yi_sdk/`. Each session 
 private `yi acp` child process on stdio (ACP v2, newline-delimited JSON-RPC), so the binary it
 finds — `bin=`, then `YI_BIN`, then `yi` on `PATH`, made absolute against the program's own
 working directory and never the session's — is the whole server. This is version 0.1,
-stage B of the design in apex/yi#2450: one root session at a time, its turns, its events and
-the answer each turn ends with.
+stages B and E of the design in apex/yi#2450: one root session at a time, its turns, its events
+and the answer each turn ends with, and, through a running `yi serve`, sessions a program creates
+there and sessions it joins to watch and nudge (see [Joining a running daemon](#joining-a-running-daemon)).
 
 ```python
 import yi_sdk as yi
@@ -33,6 +34,7 @@ program against the built binary on the stand-in model.
 | `yi.Yi(home=None, bin=None)` | client | a hermetic home or a specific binary; the module functions use a default one |
 | `yi.testing.faux(replies=[...])` | model | Yi's stand-in provider answering from a script: no key, no spend |
 | `yi_sdk.aio` | | the same verbs with `await` |
+| `yi.connect(socket=None)` | `Daemon` | a client of a running `yi serve`; see below |
 
 `session/prompt` is answered when the prompt is queued, not when the turn ends, and a session can
 run on its own (a background child's mail or a heartbeat wakes it). So a turn's events begin at
@@ -54,7 +56,10 @@ print(yi.ask("What does this repository do?"))
 `session`, `denied`, `asked`. `str(answer)` is the text. `bool(answer)` is true only when `final`
 is `stop`. `final` follows the run's own end: `stop`, `error` (the run failed), `length`, `guard` (Yi's loop guard stopped it), `drained`, `cancelled` (ended by
 `cancel()`); then the SDK's own `denied` (an ask was refused), `asked` (the model asked a question
-nobody answered) and `no_answer` (it stopped with no text). Every ending makes one Answer and
+nobody answered) and `no_answer` (it stopped with no text); and, when another client shares the
+session, `dropped` (the prompt waited behind another run that was cancelled, so it never ran) and
+`shared` (another client's prompt arrived inside this turn's run: the answer holds the text up to
+that point, never the other prompt's reply). Every ending makes one Answer and
 nothing is raised after it.
 
 `yi.Failed` is the one exception for a caller who wants one: `answer.require()` returns the
@@ -180,13 +185,113 @@ async with yi.session() as s:
 The blocking and async twins share one protocol core; only the pipes differ, and a callback may be
 `async def`.
 
+## Joining a running daemon
+
+`yi.connect(socket)` returns a client of the `yi serve` daemon listening on `socket`. It never
+starts a daemon: when nothing listens it raises `yi.Failed` saying `start one with yi serve --socket
+<path>`. With no argument, `connect()` joins the daemon the person at this machine uses
+(`$HOME/.yi/daemon.sock`, the binary's own default), and a program doing so acts on that person's
+real sessions. The daemon's surface hangs off the client, `connect(socket).session(...)` and
+`.sessions()`; the module's `yi.session()` stays private after a `connect()`. The protocol core and
+both twins are the ones a private session uses; only the stream differs, a unix socket in place of
+a child's stdio.
+
+On today's wire a prompt has no end record of its own (apex/yi#2460): the end of a run says
+nothing about whose prompt it answered. So what a program may do depends on who made the session:
+
+| Verb | A session this client created (`session(cwd=...)`) | A session it joined (`session(id)`) |
+|---|---|---|
+| `prompt`, `start` | yes | `NotYet` (apex/yi#2460) |
+| `Turn.steer`, `Turn.cancel` | its own turn, once that turn's prompt has started; `Failed`, sending nothing, while it waits behind another run | no turn |
+| `Session.steer`, `Session.cancel` | its own running turn, as on a private session | the run in flight, whoever started it: the person's |
+| `events()`, `pending()` | yes | yes |
+| `approve=` | a function judges only asks raised in this program's own runs; a mode word sets the session's mode | `NotYet` |
+| `model=`, `thinking=` | set the session's model and thinking level | `NotYet`: they would change the person's session |
+| `on_ask=` | as on a private session | `NotYet` (apex/yi#2460) |
+| `close()` | detaches; the session, its worker and any run go on | the same |
+
+| Verb | Returns | What it does |
+|---|---|---|
+| `Daemon.sessions()` | list of `SessionInfo` | the daemon's `session/list`: `id`, `name`, `cwd`, `state` (its last state update), `attached`, `unseen` (transitions made with no client attached), `pinned` |
+| `Daemon.session(id)` | `Session` | join a live or stored session by id, or by its exact listed `name`; a name several sessions share raises `Failed` listing them. The daemon lists a session under its first prompt's words until Yi names it, so a name can change |
+| `Daemon.session(cwd=...)` | `Session` | create a session there; `cwd=` with an id raises `ValueError`, since a joined session keeps its own directory |
+| `Session.events()` | events | every event of every run on the session from the call on, any client's; it ends only when the stream does, so leave it with `break` |
+| `Session.pending()` | tuple of `ToolCall` | this session's asks no client has answered (`_yi/pending`); `tool` and `args` are filled when this client saw the call start. A private session answers each ask as it comes, so it has none |
+
+Even on a session the program created, another client may join and prompt. A `user_message` that
+is not the program's own arriving inside its turn ends that turn `shared`, and a prompt waiting
+behind a run that is then cancelled ends `dropped`; `result()` never waits on a run that will not
+come. When the daemon closes the connection (it stopped, or it dropped a client more than 4096
+lines behind, as it does to one that stops reading), every wait raises `Failed` saying so.
+
+Every daemon example takes the socket as its first argument and prints its usage without one.
+
+### List the daemon's sessions (`examples/daemon_list.py`)
+
+```python
+for row in yi.connect(sys.argv[1]).sessions():  # a running `yi serve`; yi-sdk never starts one
+    print(row.state, row.attached, row.cwd)
+```
+
+### The daemon outlives the script (`examples/daemon_outlives.py`, use case 14)
+
+```python
+s = yi.connect(sys.argv[1]).session(cwd=".")    # a new session here, held by the daemon
+s.start("Triage the issues opened since yesterday.")
+s.close()                                       # leaves; the run goes on without this script
+print(s.id)
+```
+
+The run finishes in the daemon after the script exits, and a later program can watch the session
+by that id. What use case 14 asks beyond this, `heartbeat` and `subscribe` waking a session with no
+script running, are session verbs of stage C and are not built.
+
+### Watch and nudge a session a person is in (`examples/daemon_attach.py`, use case 19)
+
+```python
+with yi.connect(sys.argv[1]).session(sys.argv[2]) as s:    # a session a person is in
+    s.steer("Keep it under 200 words.")         # nudges the person's run in flight
+    for event in s.events():                    # every run's events from now on, anyone's
+        if isinstance(event, yi.Text):
+            print(event.delta)
+        if isinstance(event, yi.AgentEvent.AgentEnd):
+            break
+```
+
+Use case 19 is watch and nudge today: `steer` and `cancel` act on the person's run, and the
+program reads every event. Prompting beside the person waits on apex/yi#2460, a prompt's own end
+record.
+
+### Approvals on a session the program created (`examples/daemon_approve.py`)
+
+```python
+def touch_only(call):
+    return call.tool == "bash" and call.args["command"].startswith("touch ")
+
+# A session this program creates: touch_only judges only the asks of this program's own runs.
+with yi.connect(sys.argv[1]).session(cwd=".", approve=touch_only) as s:
+    print(s.prompt("run touch notes.txt"))
+```
+
+The daemon sends every ask to every attached client and takes the first answer. A program
+answers only an ask raised by a call in a run its own prompt started: a function's `ALLOW`,
+`ALWAYS` or `True` allows it, `DENY` or `False` refuses it and lists it in `answer.denied`, and
+`None` or an exception sends nothing, leaving the ask for whoever else is attached (the exception
+is re-raised). With no function, its own run's asks are refused and listed, as on a private
+session. Every other ask, the person's, a child's, one pending from before it joined, gets
+nothing from the program, and a refusal another client made never appears in its `Answer`. As
+on a private session, a function puts the session in Yi's `ask` mode; `approve="ask"` with no
+function raises `ValueError` at the call, since nothing would answer. A mode, model or thinking
+level set on a created session outlasts `close()`.
+
 ## Options
 
 `model=` (`"provider/id"` or a `testing.faux` model), `thinking=`, `cwd=`, `here=`
 (work in this directory, not a lane), `system=` (extra system text), `approve=`, `on_ask=`, and on
 the module functions `home=` and `bin=` (a `Yi` for that one call). One `yi acp` process holds one
 root session, so these launch flags are that session's own; `--system` was checked to reach an
-ACP session's system text.
+ACP session's system text. On a daemon session, see the section above; `system=` and `here=`
+raise `NotYet` there, and so does a `testing.faux` model, since `yi serve` refuses `--faux`.
 
 ## Not built yet
 
@@ -197,9 +302,14 @@ A word or verb whose door the wire lacks raises `yi.NotYet` naming the door; not
 | Children, mail, plans, trees, watchers, memory on a session | `role=`, `partition=` | C (the host verbs opened to a client) |
 | A typed answer: `schema=` taking a dataclass, a TypedDict, `list[...]` of one or a JSON schema dict, with a typed value on the `Answer` | `schema=` | apex/yi#2460: `yi acp` puts `--schema` in the session's system text but neither checks the reply nor hands back the checked value at turn end, and the SDK does not re-implement Yi's checker |
 | Your Python functions as tools | `tools=` | D (`_meta.yi.tools` and `_yi/tool_call`) |
-| Attaching to `yi serve`, live session totals, `yi.stats` | | E |
+| Prompting, approving and answering questions on a joined session | `prompt`, `start`, `approve=`, `on_ask=` | apex/yi#2460: a prompt's own end record, without which a program cannot tell its run from the person's |
+| Changing a joined session's mode, model or thinking | `approve="auto"` and the other mode words, `model=`, `thinking=` | not planned: they would change the person's session |
+| System text on a daemon session | `system=` with `connect()` | apex/yi#2460: `yi serve` refuses `--system` and `session/new` takes none |
+| The lane choice on a daemon session | `here=` with `connect()` | the daemon's workers take no `--here`; `lanes.enabled` in its config decides |
+| Live session totals (`_yi/stats`) | | apex/yi#2460 |
+| `events()` from a cursor | | `session/resume`'s `replayFrom` replays stored entries, not the event stream, so `events()` tails from now |
 | `Answer.leftovers` (children and services still running) | | no turn-end record lists them (R3) |
-| A session by name (`yi.session("release-notes")`) | a name for `id` | `session/resume` takes an id, and `session/list` has titles, not names |
+| A private session by name (`yi.session("release-notes")`) | a name for `id` | `yi acp` lists stored sessions with no name to look up; through `connect()` the daemon's exact listed name works |
 | Per-session rules, scope and the wall | `allow=`, `scope=`, `deny_write=`, `deny_read=`, `deny_url=` | R2 on `session/new` |
 | Check loops, deadlines, token limits, isolation, names | `check=`, `deadline_s=`, `tokens=`, `isolation=`, `name=` | `yi ask` only today |
 | The bot kit (`yi_sdk.kit`) | | F |
