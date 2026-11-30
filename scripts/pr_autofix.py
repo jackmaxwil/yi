@@ -96,6 +96,14 @@ SIGNED = "The fixer's answer to review round"
 GATE_SIGNED = "The fixer's answer to the gate on"
 # A lane run in the clone: the test lane builds every test binary, and a hung test must not eat the pass.
 LANE_SECS = 900
+# Incident: the desktop lane's own gate job took 1,060 s cold, so in the fixer's worker it never finished inside
+# 900: the box job's first run (#2448) timed out there, and every desktop gate fix before it could only fail.
+LANE_LIMITS = {"desktop": 1800}
+
+
+def lane_secs(lane):
+    """The seconds a fix gives one run of `lane`, whatever words follow the lane's name."""
+    return LANE_LIMITS.get(lane.split()[0], LANE_SECS)
 # Incident: #1025's retry died on an upstream 429 and was labelled failed and counted as a miss,
 # though a busy provider says nothing about the PR; such an attempt waits for the next pass.
 # Incident: #1111's pass met a full /tmp, and #1779's was labelled for a git `index.lock` a dead
@@ -792,6 +800,67 @@ def hopeless(refused):
     return "commit_style" in re.findall(r"^FAIL (\w+)", refused, re.M)
 
 
+SLOW = "`just lane {}` did not finish in the {} seconds a fix gives it, so no fix of that lane can be judged"
+FLAKED = "{} test(s) failed once in the fixer's worker and passed when run again there, so they are not counted: {}"
+ALIKE = "{} test(s) fail in the fixer's worker at origin/main too, so the worker and not this change fails them: {}"
+
+
+def boxed(work, lanes):
+    """What the worker cannot do with `lanes` over its clone, as a gate fix would meet it. `red`: what it lacks, else what
+    the lanes refuse and the tests that fail at the base here too. `said`: tests that failed once and passed when run
+    again, which a fix calls a flake too. The desktop lane never skips."""
+    clone = work / "clone"
+    lacking = unready(clone, lanes)
+    if lacking:
+        return {"red": WORKER.format(", ".join(lanes)) + lacking, "said": ""}
+    found, shared, flaked = [], set(), set()
+    names = lambda tests: ", ".join(sorted(test for _, test in tests))
+    # One lane at a time, so a lane that outlasts its limit is said and the lanes after it still run.
+    for lane in ("desktop always" if lane == "desktop" else lane for lane in lanes):
+        try:
+            refused, theirs, own = lane_failures(clone, [lane])
+            # Incident: two timing tests failed once in the worker on #2448's fourth run and had passed there the run before.
+            if own and failing_in(clone, own) == (set(), 0):
+                refused, flaked = "", flaked | own
+        except subprocess.TimeoutExpired:
+            refused, theirs = SLOW.format(lane, lane_secs(lane)), set()
+        found.append(refused)
+        shared |= theirs
+    return {"red": "\n\n".join(filter(None, (*found, shared and ALIKE.format(len(shared), names(shared))))),
+            "said": FLAKED.format(len(flaked), names(flaked)) if flaked else ""}
+
+
+def box(root, lanes):
+    """`boxed` through the real worker once the side that may install has readied the runner: a gate fix's path, no model."""
+    ready(lanes)
+    with workspace(root, sh(root, "git", "rev-parse", "HEAD").stdout.strip()) as work:
+        return in_worker(work, "box", {"lanes": list(lanes)})
+
+
+BOX_YML = ROOT / ".forgejo/workflows/box.yml"
+DESKTOP_JOB = "    timeout-minutes: ${{ matrix.lane == 'desktop' && 30 || 20 }}\n"
+
+
+def box_globs(paths):
+    """`paths` as the workflow's filter spells them: a directory is everything under it."""
+    return sorted(path + "**" if path.endswith("/") else path for path in paths)
+
+
+def cmd_box(args):
+    """Every gate lane over this checkout in the fixer's worker. Incident: #2344's desktop lane first met that worker
+    after it merged, and 42 paid fixes followed; this is that first run, before the merge."""
+    lock_job()
+    try:
+        got = box(ROOT, LANES)
+    except (RuntimeError, subprocess.TimeoutExpired) as err:
+        got = {"red": str(err), "said": ""}
+    if got["said"]:
+        print(f"box: {got['said']}")
+    print(f"box: the fixer's worker cannot run every gate lane over this tree:\n{got['red']}" if got["red"]
+          else f"box: the fixer's worker ran the {', '.join(LANES)} lanes over this tree")
+    return 1 if got["red"] else 0
+
+
 def push_url_env(repo=ROOT):
     """The trusted checkout pushes with yi-bot's token through git's environment config, never on
     an argv or a file; the first entry clears any header the checkout action left."""
@@ -1047,13 +1116,18 @@ def filter_of(pairs):
     return " | ".join(f"(binary_id({b}) & test(={t}))" for b, t in sorted(pairs))
 
 
+def failing_in(cwd, pairs):
+    """Which of these (binary, test) pairs fail when run alone in `cwd`, and that run's exit code."""
+    ran = run_filtered(cwd, filter_of(pairs))
+    return pairs & failed_tests(ran.stdout + ran.stderr), ran.returncode
+
+
 def at_base(clone, base_ref, failed):
     """Which of `failed` also fail at the base, in the same environment: those are the runner's.
     Incident: a spill test on a full /tmp, then a documents test under a disk TMPDIR, failed only
     in the fixer's runs, and #1111's Opus fix was not pushed for a test CI passes."""
     with scratch_worktree(clone, f"origin/{base_ref}") as base:
-        ran = run_filtered(base, filter_of(failed))
-    return failed & failed_tests(ran.stdout + ran.stderr)
+        return failing_in(base, failed)[0]
 
 
 
@@ -1065,7 +1139,7 @@ def lane_failures(clone, lanes, base_ref="main"):
     found, shared, own = [], set(), set()
     for lane in lanes:
         command = TEST_LANE if lane == "test" else ["just", "lane", lane]
-        ran = subprocess.run(command, cwd=clone, capture_output=True, text=True, env=scrubbed(), timeout=LANE_SECS)
+        ran = subprocess.run(command, cwd=clone, capture_output=True, text=True, env=scrubbed(), timeout=lane_secs(lane))
         if not ran.returncode:
             continue
         output = ran.stdout + ran.stderr
@@ -1566,7 +1640,8 @@ def fixed(work, pr, ask, meter, kind, rnd, tried, stopped, lanes, split=False, r
 
 
 OPS = {"fix": lambda work, pr, **job: attempt_fix(pathlib.Path(work), pr, pr_review.ask, bot_meter.Meter(), **job),
-       "filter": lambda work, expr: run_filtered(pathlib.Path(work) / "clone", expr).returncode}
+       "filter": lambda work, expr: run_filtered(pathlib.Path(work) / "clone", expr).returncode,
+       "box": lambda work, lanes: boxed(pathlib.Path(work), lanes)}
 
 
 WORD = re.compile(r"[\w.,:#/+@][\w.,:#/+@-]*")
@@ -2366,6 +2441,22 @@ def gate_selfcheck():
             errs.append(f"a fix that left the lane red read {stuck!r} after {len(asked)} turn(s)")
         elif "the runner" in asked[0] or "left out: they fail at origin/main here too: t::env" not in asked[0]:
             errs.append(f"a test that fails at the base too reached the model: {asked[0][:400]}")
+        # The box job says what a fix leaves out: a test that fails in the worker at the base too is the worker's fault.
+        with workspace(tmp, sh(tmp, "git", "rev-parse", "origin/main").stdout.strip()) as work:
+            alike = boxed(work, ["test"])["red"]
+        if "t::env" not in alike or "at origin/main too" not in alike:
+            errs.append(f"a test the worker fails at the base too passed the box job unsaid: {alike[:200]!r}")
+        # A test that fails once and passes when run again is said and not counted; one that fails again is red.
+        git("checkout", "-q", "-f", "-b", "once", "origin/main")
+        (tmp / "lane.sh").write_text("if [ ! -f seen ]; then : > seen; echo '        FAIL [   0.1s] (1/1) yi t::once'; "
+                                     "echo \"    thread 't::once' panicked at o.rs:1:1:\"; echo '    a slow start'; exit 1; fi\n")
+        git("add", "-A"); git("commit", "-qm", "once")
+        for ref, red, said in (("once", "", "t::once"), ("origin/topic", "t::bug", "")):
+            with workspace(tmp, sh(tmp, "git", "rev-parse", ref).stdout.strip()) as work:
+                got = boxed(work, ["test"])
+            if bool(got["red"]) != bool(red) or red not in got["red"] or bool(got["said"]) != bool(said) or said not in got["said"]:
+                errs.append(f"the box job over {ref}, whose test fails {'once' if said else 'every time'}, read {got}")
+        git("checkout", "-q", "-f", "main")
         good = run("topic", "ok\n")
         sh(tmp, "git", "fetch", "-q", "origin")
         body = sh(tmp, "git", "log", "-1", "--format=%B", "origin/topic").stdout
@@ -2507,12 +2598,12 @@ def gate_selfcheck():
         git("checkout", "-q", "-f", "-b", "pinned", "origin/topic"); (tmp / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.0.0"\n')
         git("add", "-A"); git("commit", "-qm", "pinned"); git("push", "-q", "origin", "pinned"); git("fetch", "-q", "origin")
         asked.clear()
-        boxed = run("pinned", "ok\n")
+        pinned = run("pinned", "ok\n")
         git("checkout", "-q", "-f", "main")
         if unready(tmp, ["test"]):
             errs.append(f"a tree whose toolchain is installed read as lacking it: {unready(tmp, ['test'])[:200]}")
-        if asked or not (isinstance(boxed, Handoff) and "cannot run the test lane(s) over this head" in str(boxed) and "1.0.0" in str(boxed)):
-            errs.append(f"a head whose toolchain the worker lacks asked {len(asked)} model turn(s) and read {boxed!r}")
+        if asked or not (isinstance(pinned, Handoff) and "cannot run the test lane(s) over this head" in str(pinned) and "1.0.0" in str(pinned)):
+            errs.append(f"a head whose toolchain the worker lacks asked {len(asked)} model turn(s) and read {pinned!r}")
         if "no lane named 'bench'" not in unready(tmp, ["test", "bench"]):
             errs.append(f"a lane nobody said the needs of read as runnable: {unready(tmp, ['bench'])!r}")
         # The trusted side readies the box before the worker, which may install nothing.
@@ -3241,7 +3332,7 @@ sys.exit(7)
                 errs.append(f"a worker's {type(err).__name__} came back as {back!r}")
         if type(rebuilt("os.system", ["x"])) is not RuntimeError:
             errs.append("a kind the table does not name came back as anything but a RuntimeError")
-        errs += worker_fix_selfcheck(tmp)
+        errs += worker_fix_selfcheck(tmp) + box_selfcheck(tmp)
         (tmp / "checkout/.git").mkdir(parents=True)
         (tmp / "checkout/.git/config").write_text("[http]\n")
         (tmp / "act/workflow").mkdir(parents=True)
@@ -3375,6 +3466,126 @@ print(json.dumps(dict(summary="resolved a.txt")))
         errs.append("what the worker committed is not what reached the branch")
     if meter.calls != 1 or meter.cost != 0.5:
         errs.append(f"the worker's spend reached the caps as {meter.calls} call(s), ${meter.cost}, not 1 and $0.5")
+    return errs
+
+
+def recipe_selfcheck(tree, path):
+    """This justfile's own `desktop` recipe over a scratch tree that changed nothing the app builds from: it skips,
+    and `always` runs the app's gate. The needs script and the app's justfile are stand-ins; the recipe is the real one."""
+    git = lambda *a: sh(tree, "git", "-c", "user.name=t", "-c", "user.email=t@t", *a).stdout.strip()
+    (tree / "scripts").mkdir(parents=True)
+    (tree / "desktop").mkdir()
+    shutil.copy(ROOT / "justfile", tree / "justfile")
+    (tree / "scripts/py.sh").write_text("#!/bin/sh\necho python3\n")
+    (tree / "scripts/lane_needs.sh").write_text("#!/bin/sh\necho needs met\n")
+    (tree / "desktop/justfile").write_text("gate:\n    @echo the app gate ran\n")
+    for script in ("scripts/py.sh", "scripts/lane_needs.sh"):
+        (tree / script).chmod(0o755)
+    git("init", "-q", "-b", "main"); git("add", "-A"); git("commit", "-qm", "seed"); git("update-ref", "refs/remotes/origin/main", "HEAD")
+    said = {word: subprocess.run(["just", "desktop", *word.split()], cwd=tree, capture_output=True, text=True, env={**scrubbed(), "PATH": path})
+            for word in ("", "always")}
+    plain, forced = (said[word].stdout + said[word].stderr for word in ("", "always"))
+    if "nothing the app builds from changed" not in plain or "the app gate ran" in plain or "the app gate ran" not in forced or said["always"].returncode:
+        return [f"`just desktop` on an unchanged tree said {plain[-160:]!r} and `just desktop always` said {forced[-160:]!r}"]
+    return []
+
+
+def box_selfcheck(tmp):
+    """The box job's run through the real worker, over a scratch tree whose `just` and `rustc` are stand-ins."""
+    global NEEDS
+    errs, repo, bins, path, needs = [], tmp / "boxed", tmp / "boxbin", os.environ["PATH"], NEEDS
+    # The real `just`, past every stand-in the cases around this one put on PATH.
+    errs += recipe_selfcheck(tmp / "recipe", os.pathsep.join(d for d in path.split(os.pathsep) if not d.startswith(str(tmp))))
+    git = lambda *a: sh(repo, "git", "-c", "user.name=t", "-c", "user.email=t@t", *a).stdout.strip()
+    bins.mkdir(mode=0o755)
+    (repo / "desktop").mkdir(parents=True)
+    (bins / "just").write_text('#!/bin/sh\nsh lane.sh "$@"\n')
+    (bins / "rustc").write_text("#!/bin/sh\nif grep -qs 9.9.9 rust-toolchain.toml; then echo \"error: toolchain '9.9.9' is not installed\" >&2; exit 1; fi\n"
+                                "echo 'rustc stand-in'\n")
+    (repo / "lane.sh").write_text('case "$2" in lint) echo "FAIL comments (1)"; echo "  a.rs:1: narrates"; exit 1;;\n'
+                                  '"desktop always") echo "FAIL forced (1)"; echo "  the app gate ran"; exit 1;; esac\n')
+    (repo / "desktop/needs.sh").write_text('[ "$1" = desktop ] && cd desktop\nrustc --version\n')
+    for stand_in in (bins / "just", bins / "rustc"):
+        stand_in.chmod(0o755)
+    git("init", "-q", "-b", "main"); git("add", "-A"); git("commit", "-qm", "seed")
+    os.environ["PATH"] = f"{bins}{os.pathsep}{path}"
+    LACKS.clear()
+    try:
+        green = box(repo, ["guardrails"])["red"]
+        if green:
+            errs.append(f"a tree whose lane the worker runs read as one it cannot: {green[:200]!r}")
+        red = box(repo, ["guardrails", "lint"])["red"]
+        if "`just lane lint` failed" not in red or "a.rs:1: narrates" not in red:
+            errs.append(f"a lane the worker fails did not reach the box job with its refusal: {red[:200]!r}")
+        (repo / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "9.9.9"\n')
+        git("add", "-A"); git("commit", "-qm", "pinned")
+        lacking = box(repo, ["guardrails"])["red"]
+        if "9.9.9" not in lacking or "cannot run the guardrails lane(s)" not in lacking:
+            errs.append(f"a tree pinning a toolchain the worker lacks read {lacking[:200]!r} in the box job")
+        git("rm", "-q", "rust-toolchain.toml"); git("commit", "-qm", "unpinned")
+        NEEDS = repo / "desktop/needs.sh"
+        with workspace(repo, git("rev-parse", "HEAD")) as work:
+            forced = boxed(work, ["desktop"])["red"]
+        if "the app gate ran" not in forced:
+            errs.append(f"the box job let the desktop lane skip itself: {forced[:200]!r}")
+        # A lane that outlasts its limit is said, and the lanes after it still run; the desktop lane's limit is its own.
+        real_lanes = lane_failures
+
+        def slow(clone, lanes, base_ref="main"):
+            if lanes == ["lint"]:
+                raise subprocess.TimeoutExpired("just", lane_secs("lint"))
+            return real_lanes(clone, lanes, base_ref)
+        globals()["lane_failures"] = slow
+        try:
+            with workspace(repo, git("rev-parse", "HEAD")) as work:
+                both = boxed(work, ["lint", "desktop"])["red"]
+        finally:
+            globals()["lane_failures"] = real_lanes
+        if "`just lane lint` did not finish in the 900 seconds" not in both or "the app gate ran" not in both:
+            errs.append(f"a lane that outlasted its limit hid itself or the lane after it: {both[:300]!r}")
+        # The limit a lane's own run is given is the lane's, not the one every lane had.
+        given, real_run = {}, subprocess.run
+        with mock.patch.object(subprocess, "run", lambda command, *a, **kw: given.update({command[-1]: kw.get("timeout")}) or real_run(["true"], capture_output=True, text=True)):
+            lane_failures(repo, ["desktop always", "lint"])
+        if given != {"desktop always": 1800, "lint": LANE_SECS}:
+            errs.append(f"a lane's run was given {given}, not the desktop lane's 1800 seconds and {LANE_SECS} for the rest")
+        if (lane_secs("desktop always"), lane_secs("desktop"), lane_secs("test")) != (1800, 1800, LANE_SECS):
+            errs.append(f"the desktop lane's own limit reads {lane_secs('desktop always')}, {lane_secs('desktop')} and a lane without one {lane_secs('test')}")
+        # The side that may install readies the runner first, and the command is red for whatever stops the run.
+        (repo / "broken.sh").write_text("echo 'E: Unable to locate package libxkbcommon-dev'; exit 100\n")
+        NEEDS, reached, real_worker = repo / "broken.sh", [], in_worker
+        LACKS.clear()
+        globals()["in_worker"] = lambda *a: reached.append(a) or ""
+        try:
+            box(repo, ["guardrails"])
+            errs.append("the box job ran its lanes on a runner that could not be readied")
+        except Unready as err:
+            if reached or "Unable to locate package" not in str(err):
+                errs.append(f"an unready runner reached the worker {len(reached)} time(s) and read {err}")
+        finally:
+            globals()["in_worker"] = real_worker
+        module = sys.modules[__name__]
+        for said, code in (({"red": "", "said": ""}, 0), ({"red": "`just lane lint` failed:\nFAIL comments (1)", "said": ""}, 1),
+                           ({"red": "", "said": "1 test(s) failed once"}, 0), (Unready("no mirror"), 1), (subprocess.TimeoutExpired("just", 900), 1)):
+            with mock.patch.object(module, "box", mock.Mock(side_effect=[said])), mock.patch.object(module, "lock_job", lambda: None), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                got = cmd_box(None)
+            want = [said["red"], said["said"]] if isinstance(said, dict) else [str(said)]
+            if got != code or any(part[:20] not in out.getvalue() for part in want):
+                errs.append(f"the box command answered {got} and said {out.getvalue()[:160]!r} for {said!r}")
+    except (RuntimeError, subprocess.TimeoutExpired) as err:
+        errs.append(f"the box job's run through the real worker failed: {err}")
+    finally:
+        NEEDS = needs
+        os.environ["PATH"] = path
+        LACKS.clear()
+    # The desktop lane's job limit is one rule in two workflows: the gate's and the queue's candidate's.
+    for name in ("pr.yml", "candidate.yml"):
+        if (ROOT / WORKFLOWS / name).read_text().count(DESKTOP_JOB) != 1:
+            errs.append(f"{name}'s gate job does not give the desktop lane its own limit: {DESKTOP_JOB.strip()!r}")
+    listed = re.search(r"^    paths: (\[.*\])$", BOX_YML.read_text(), re.M)
+    if not listed or sorted(json.loads(listed.group(1))) != box_globs(pr_queue.BOX_PATHS):
+        errs.append(f"box.yml starts on {listed and listed.group(1)}, not on pr_queue.BOX_PATHS: {box_globs(pr_queue.BOX_PATHS)}")
     return errs
 
 
