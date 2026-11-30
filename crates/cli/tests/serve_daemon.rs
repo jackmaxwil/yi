@@ -1407,3 +1407,59 @@ fn a_pinned_console_restarts_a_killed_daemon_under_its_own_flags() -> TestResult
     let _ = pty.wait();
     outcome
 }
+
+/// A malformed daemon request gets the refusal the pre-typing daemon wrote, byte for byte.
+#[test]
+fn a_malformed_daemon_request_is_refused_as_it_was_recorded() -> TestResult {
+    let dir = Scratch::new("yi-serve-refusals")?;
+    let root = dir.join("repo");
+    std::fs::create_dir_all(&root)?;
+    let (mut daemon, socket) = spawn_daemon(&dir)?;
+    let outcome = (|| -> TestResult {
+        let mut client = DaemonClient::connect(&socket)?;
+        client.request("i", "initialize", json!({"protocolVersion": 2}))?;
+        let session_id = new_session(&mut client, "n", &root)?;
+        let fixtures =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../types/tests/fixtures/acp/daemon");
+        let mut refused = 0_usize;
+        for entry in std::fs::read_dir(fixtures)? {
+            let text = std::fs::read_to_string(entry?.path())?;
+            let lines: Vec<&str> = text.lines().collect();
+            for pair in lines.chunks(2) {
+                let [request, reply] = pair else {
+                    return Err("a request without its reply".into());
+                };
+                if serde_json::from_str::<Value>(reply)?.get("error").is_none() {
+                    continue;
+                }
+                let request = request
+                    .replace("01a22be3-7783-70fa-9f66-085e8281de8d", &session_id)
+                    .replace(
+                        "/scratch/yi-before",
+                        &std::env::current_exe()?.display().to_string(),
+                    );
+                let request: Value = serde_json::from_str(&request)?;
+                let id = request["id"].as_str().ok_or("a string id")?;
+                let method = request["method"].as_str().ok_or("a method")?;
+                let answer = client.request(id, method, request["params"].clone())?;
+                let answer = serde_json::to_string(&answer)?
+                    .replace(
+                        &dir.join("home").display().to_string(),
+                        "/scratch/run/daemon/home",
+                    )
+                    .replace(&root.display().to_string(), "/scratch/run/daemon/repo");
+                if answer != *reply {
+                    return Err(format!("answered {answer}\nrecorded {reply}").into());
+                }
+                refused = refused.saturating_add(1);
+            }
+        }
+        match refused {
+            9 => Ok(()),
+            other => Err(format!("{other} of 9 recorded refusals replayed").into()),
+        }
+    })();
+    let _ = daemon.kill();
+    let _ = daemon.wait();
+    outcome
+}

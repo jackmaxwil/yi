@@ -9,6 +9,8 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
+use yi_types::acp_method::AcpWorkerReplaceParams;
+
 use crate::AcpState;
 use crate::daemon::{ClientId, Input, Supervisor, Worker, error_frame, result_frame};
 
@@ -194,13 +196,8 @@ impl Supervisor {
     /// `_yi/worker_replace {cwd, binary}`: the developer verb's one request.
     pub(crate) async fn replace(&mut self, client: ClientId, id: Option<Value>, frame: &Value) {
         let Some(id) = id else { return };
-        let param = |key: &str| {
-            frame
-                .pointer(&format!("/params/{key}"))
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        };
-        let (Some(root), Some(binary)) = (param("cwd"), param("binary")) else {
+        let asked: AcpWorkerReplaceParams = crate::method::parse(crate::method::params_of(frame));
+        let (Some(root), Some(binary)) = (asked.cwd, asked.binary) else {
             let refused = "_yi/worker_replace takes a cwd and a binary";
             return self.send_client(client, error_frame(id, INVALID_PARAMS, refused));
         };
@@ -446,13 +443,9 @@ impl Supervisor {
                 format!("worker replacement failed for {root}: {why}; generation {to} is serving");
             return self.send_client(swap.client, error_frame(swap.request, BUSY, &refused));
         }
-        let result = json!({
-            "replacementId": swap.id,
-            "from": swap.generation,
-            "to": to,
-            "binary": swap.binary.display().to_string(),
-            "sessions": sessions,
-        });
+        let binary = swap.binary.display().to_string();
+        let result =
+            crate::method::worker_replace(swap.id, (swap.generation, to), binary, sessions);
         self.send_client(swap.client, result_frame(swap.request, result));
     }
 

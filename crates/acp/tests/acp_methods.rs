@@ -10,15 +10,24 @@ use yi_types::acp_method::{
     AcpSessionList, AcpSessionParams, AcpSlashParams, AcpSteerParams, AcpTextResult, AcpTodoResult,
     AcpTrackedParams, AcpTrackedResult, AcpWhyParams, AcpWhyResult,
 };
+use yi_types::acp_method::{
+    AcpDaemonSessionList, AcpOpenParams, AcpPendingParams, AcpPinParams, AcpPinResult,
+    AcpSeenParams, AcpSetDefaultParams, AcpSettingsResult, AcpWorkerReplaceParams,
+    AcpWorkerReplaceResult,
+};
 
 type TestResult = Result<(), Box<dyn Error>>;
 type Build = dyn Fn(&Value, &str) -> Result<Option<Value>, Box<dyn Error>>;
 
-/// Each recorded request beside its reply, as the frames were written.
+/// Each recorded request beside its reply, as the frames were written; `daemon/` names a file of
+/// the daemon's, recorded from `yi serve` in the same run.
 fn pairs(name: &str) -> Result<Vec<(Value, String)>, Box<dyn Error>> {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../types/tests/fixtures/acp/methods")
-        .join(name);
+    let fixtures =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../types/tests/fixtures/acp");
+    let path = match name.strip_prefix("daemon/") {
+        Some(name) => fixtures.join("daemon").join(name),
+        None => fixtures.join("methods").join(name),
+    };
     let text = std::fs::read_to_string(path)?;
     let lines: Vec<&str> = text.lines().collect();
     let mut pairs = Vec::new();
@@ -37,6 +46,11 @@ fn result_bytes(reply: &str) -> Option<&str> {
     reply.get(start..reply.len().saturating_sub(1))
 }
 
+/// What the daemon's old frame lookups read: a string field, `None` when absent or not a string.
+fn some(params: &Value, key: &str) -> Option<String> {
+    params.get(key).and_then(Value::as_str).map(str::to_owned)
+}
+
 /// What the old handlers read: a string field, `""` when absent or not a string.
 fn old_text<'a>(params: &'a Value, key: &str) -> &'a str {
     params.get(key).and_then(Value::as_str).unwrap_or("")
@@ -53,20 +67,22 @@ macro_rules! result {
 
 /// Dies with a reply drifting off its recorded bytes: a key renamed or reordered, a null
 /// dropped, `cap` or `summarizing` miscomputed, or a field the handler read differently.
+/// Rebuilds each recorded reply of `name` the worker's way, comparing bytes; at least one.
+fn check(name: &str, build: &Build) -> TestResult {
+    let mut built = 0_usize;
+    for (request, reply) in pairs(name)? {
+        if let Some(value) = build(&request["params"], &reply)? {
+            let bytes = result_bytes(&reply).ok_or("an error reply was rebuilt")?;
+            assert_eq!(serde_json::to_string(&value)?, bytes, "{name}");
+            built = built.saturating_add(1);
+        }
+    }
+    assert!(built > 0, "{name}: no reply rebuilt");
+    Ok(())
+}
+
 #[test]
 fn every_recorded_reply_is_what_the_worker_writes() -> TestResult {
-    let check = |name: &str, build: &Build| -> TestResult {
-        let mut built = 0_usize;
-        for (request, reply) in pairs(name)? {
-            if let Some(value) = build(&request["params"], &reply)? {
-                let bytes = result_bytes(&reply).ok_or("an error reply was rebuilt")?;
-                assert_eq!(serde_json::to_string(&value)?, bytes, "{name}");
-                built = built.saturating_add(1);
-            }
-        }
-        assert!(built > 0, "{name}: no reply rebuilt");
-        Ok(())
-    };
     check("steer-v1.jsonl", &|params, reply| {
         let steer: AcpSteerParams = parse(params);
         assert_eq!(steer.text, old_text(params, "text"));
@@ -279,4 +295,79 @@ fn params_read_as_leniently_as_the_old_handlers() -> TestResult {
     let asked: AcpSessionParams = parse(&meta);
     assert!(!asked.meta.yi.shows && asked.meta.yi.replay_updates && asked.replay_from.is_null());
     Ok(())
+}
+
+/// Dies with a daemon reply drifting off its recorded bytes, or a daemon param read differently
+/// from the old frame lookups (`pinned` must be a bool, a `null` value is a value).
+#[test]
+fn every_recorded_daemon_reply_is_what_the_daemon_writes() -> TestResult {
+    for (request, _) in pairs("daemon/pending-v1.jsonl")? {
+        let params = &request["params"];
+        assert_eq!(
+            parse::<AcpPendingParams>(params).session_id,
+            some(params, "sessionId")
+        );
+    }
+    check("daemon/seen-v1.jsonl", &|params, reply| {
+        assert_eq!(
+            parse::<AcpSeenParams>(params).session_id,
+            old_text(params, "sessionId")
+        );
+        Ok(result_bytes(reply).map(|_| method::empty()))
+    })?;
+    check("daemon/shutdown-v1.jsonl", &|_, reply| {
+        Ok(result_bytes(reply).map(|_| method::empty()))
+    })?;
+    check("daemon/pin-v1.jsonl", &|params, reply| {
+        let asked: AcpPinParams = parse(params);
+        assert_eq!(asked.session_id, some(params, "sessionId"));
+        assert_eq!(asked.pinned, params.get("pinned").and_then(Value::as_bool));
+        assert_eq!(asked.cwd, some(params, "cwd"));
+        Ok(result!(AcpPinResult, reply).map(|(r, _)| method::pin(r.pinned_ms)))
+    })?;
+    check("daemon/settings-v1.jsonl", &|_, reply| {
+        Ok(result!(AcpSettingsResult, reply).map(|(r, _)| method::settings(r.rows)))
+    })?;
+    for (request, _) in pairs("daemon/set-default-v1.jsonl")? {
+        let params = &request["params"];
+        let asked: AcpSetDefaultParams = parse(params);
+        assert_eq!(
+            (asked.id, asked.value),
+            (some(params, "id"), params.get("value").cloned())
+        );
+    }
+    for (request, _) in pairs("daemon/open-v1.jsonl")? {
+        let params = &request["params"];
+        let asked: AcpOpenParams = parse(params);
+        assert_eq!(
+            (asked.name.as_str(), asked.text.as_str()),
+            (old_text(params, "name"), old_text(params, "text"))
+        );
+    }
+    for (request, _) in pairs("daemon/worker-replace-v1.jsonl")? {
+        let params = &request["params"];
+        let asked: AcpWorkerReplaceParams = parse(params);
+        assert_eq!(
+            (asked.cwd, asked.binary),
+            (some(params, "cwd"), some(params, "binary"))
+        );
+    }
+    check("daemon/worker-replace-cli-v1.jsonl", &|_, reply| {
+        Ok(result!(AcpWorkerReplaceResult, reply).map(|(r, _)| {
+            method::worker_replace(r.replacement_id, (r.from, r.to), r.binary, r.sessions)
+        }))
+    })?;
+    check("daemon/session-list-v1.jsonl", &|_, reply| {
+        Ok(result!(AcpDaemonSessionList, reply).map(|(list, _)| {
+            let rows = list.sessions.into_iter().map(|row| {
+                let yi = row.meta.yi;
+                method::daemon_listed(
+                    (row.session_id, row.cwd, row.title),
+                    yi.attached,
+                    (yi.unseen, yi.last_state, yi.last_event_ms, yi.pinned_ms),
+                )
+            });
+            method::daemon_session_list(rows.collect())
+        }))
+    })
 }

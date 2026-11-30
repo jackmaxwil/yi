@@ -1,14 +1,21 @@
 use serde_json::{Map, Value};
 use yi_types::acp_method::{
+    AcpDaemonListedMeta, AcpDaemonListedSession, AcpDaemonListedYi, AcpDaemonSessionList,
     AcpEmptyResult, AcpGoalResult, AcpKernelExecuteResult, AcpListedMeta, AcpListedSession,
-    AcpListedYi, AcpPlanResult, AcpRewindResult, AcpRewriteResult, AcpSessionList, AcpTextResult,
-    AcpTodoResult, AcpTrackedResult, AcpWhyAnswer, AcpWhyResult,
+    AcpListedYi, AcpOpenResult, AcpPinResult, AcpPlanResult, AcpRewindResult, AcpRewriteResult,
+    AcpSessionList, AcpSettingsResult, AcpTextResult, AcpTodoResult, AcpTrackedResult,
+    AcpWhyAnswer, AcpWhyResult, AcpWorkerReplaceResult,
 };
 use yi_types::plan::doc::Plan;
+use yi_types::settings::SettingRow;
 use yi_types::todo::TodoList;
 use yi_types::wire::SessionMetadata;
 
 pub use yi_types::acp_method::parse_params as parse;
+
+pub(crate) fn params_of(frame: &Value) -> &Value {
+    frame.get("params").unwrap_or(&Value::Null)
+}
 
 macro_rules! reply {
     ($result:expr) => {
@@ -133,4 +140,75 @@ pub fn why(path: String, answers: Vec<AcpWhyAnswer>, unasked: Vec<u32>) -> Value
 
 pub fn session_list_reply(list: AcpSessionList) -> Value {
     reply!(&list)
+}
+
+pub fn pin(pinned_ms: Option<u64>) -> Value {
+    reply!(&AcpPinResult {
+        pinned_ms,
+        extra: Map::new()
+    })
+}
+
+pub fn settings(rows: Vec<SettingRow>) -> Value {
+    reply!(&AcpSettingsResult {
+        rows,
+        extra: Map::new()
+    })
+}
+
+pub fn open(argv: Vec<String>) -> Value {
+    reply!(&AcpOpenResult {
+        argv,
+        extra: Map::new()
+    })
+}
+
+pub fn worker_replace(
+    replacement_id: u64,
+    (from, to): (u64, u64),
+    binary: String,
+    sessions: Vec<String>,
+) -> Value {
+    let extra = Map::new();
+    reply!(&AcpWorkerReplaceResult {
+        replacement_id,
+        from,
+        to,
+        binary,
+        sessions,
+        extra
+    })
+}
+
+pub fn daemon_session_list(sessions: Vec<AcpDaemonListedSession>) -> Value {
+    reply!(&AcpDaemonSessionList {
+        sessions,
+        extra: Map::new()
+    })
+}
+
+pub fn daemon_listed(
+    (session_id, cwd, title): (String, String, Option<String>),
+    attached: bool,
+    (unseen, last_state, last_event_ms, pinned_ms): (u64, Option<String>, u64, Option<u64>),
+) -> AcpDaemonListedSession {
+    let yi = AcpDaemonListedYi {
+        attached,
+        unseen,
+        last_state,
+        last_event_ms,
+        pinned_ms,
+        extra: Map::new(),
+    };
+    let meta = AcpDaemonListedMeta {
+        yi,
+        extra: Map::new(),
+    };
+    AcpDaemonListedSession {
+        session_id,
+        cwd,
+        title,
+        meta,
+        extra: Map::new(),
+    }
 }

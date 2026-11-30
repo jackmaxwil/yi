@@ -431,3 +431,192 @@ pub struct AcpListedYi {
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
+
+/// A JSON `true` or `false`; `None` for anything else or nothing.
+fn some_bool<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<bool>, D::Error> {
+    Ok(Value::deserialize(deserializer)?.as_bool())
+}
+
+/// A key written as `null` is present: `Some(Value::Null)`, never folded into an absent key.
+fn present<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(deserializer).map(Some)
+}
+
+/// `_yi/pending` params: without a `sessionId`, every attached session's asks.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpPendingParams {
+    #[serde(
+        default,
+        deserialize_with = "some_text",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub session_id: Option<String>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `_yi/seen` params.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpSeenParams {
+    #[serde(default, deserialize_with = "text")]
+    pub session_id: String,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `_yi/pin` params: both `sessionId` and a bool `pinned` or the pin is refused; `cwd` lets a pin
+/// name a session the daemon has not seen.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpPinParams {
+    #[serde(
+        default,
+        deserialize_with = "some_text",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub session_id: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "some_bool",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub pinned: Option<bool>,
+    #[serde(
+        default,
+        deserialize_with = "some_text",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cwd: Option<String>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `_yi/pin` result: when the session was pinned, null once unpinned.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpPinResult {
+    pub pinned_ms: Option<u64>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `_yi/set_default` params: `value` `null` unsets the row; an absent one is refused.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AcpSetDefaultParams {
+    #[serde(
+        default,
+        deserialize_with = "some_text",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub id: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub value: Option<Value>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `_yi/settings` and `_yi/set_default` result: every row of the settings page.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AcpSettingsResult {
+    pub rows: Vec<crate::settings::SettingRow>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `_yi/open` params: `name` is an app listed in config.json, handed `text`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AcpOpenParams {
+    #[serde(default, deserialize_with = "text")]
+    pub name: String,
+    #[serde(default, deserialize_with = "text")]
+    pub text: String,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `_yi/open` result: the command line the daemon started.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AcpOpenResult {
+    pub argv: Vec<String>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `_yi/worker_replace` params: the root whose worker moves to `binary`; both or it is refused.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AcpWorkerReplaceParams {
+    #[serde(
+        default,
+        deserialize_with = "some_text",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cwd: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "some_text",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub binary: Option<String>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `_yi/worker_replace` result: the worker generations before and after, and the sessions moved.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpWorkerReplaceResult {
+    pub replacement_id: u64,
+    pub from: u64,
+    pub to: u64,
+    pub binary: String,
+    pub sessions: Vec<String>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `session/list` result as the daemon answers it without a `cwd`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AcpDaemonSessionList {
+    pub sessions: Vec<AcpDaemonListedSession>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `cwd` is the worker root the session lives under; `title` its name, null when it has none.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpDaemonListedSession {
+    pub session_id: String,
+    pub cwd: String,
+    pub title: Option<String>,
+    #[serde(rename = "_meta")]
+    pub meta: AcpDaemonListedMeta,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AcpDaemonListedMeta {
+    pub yi: AcpDaemonListedYi,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `unseen` counts updates no client saw; `lastState` is null before the first; times are epoch ms.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpDaemonListedYi {
+    pub attached: bool,
+    pub unseen: u64,
+    pub last_state: Option<String>,
+    pub last_event_ms: u64,
+    pub pinned_ms: Option<u64>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}

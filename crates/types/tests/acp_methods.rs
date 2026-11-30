@@ -4,8 +4,9 @@ use std::error::Error;
 
 use serde_json::Value;
 use yi_types::acp_method::{
-    AcpPlanResult, AcpRewindResult, AcpRewriteResult, AcpSessionList, AcpTextResult, AcpTodoResult,
-    AcpTrackedResult, AcpWhyResult,
+    AcpDaemonSessionList, AcpEmptyResult, AcpPinResult, AcpPlanResult, AcpRewindResult,
+    AcpRewriteResult, AcpSessionList, AcpSettingsResult, AcpTextResult, AcpTodoResult,
+    AcpTrackedResult, AcpWhyResult, AcpWorkerReplaceResult,
 };
 
 type Through = fn(&Value) -> Result<Value, Box<dyn Error>>;
@@ -36,11 +37,36 @@ fn every_recorded_result_keeps_its_body_and_a_newer_key() -> Result<(), Box<dyn 
         ("rewrite-v1.jsonl", through::<AcpRewriteResult>),
         ("session-list-v1.jsonl", through::<AcpSessionList>),
     ];
+    let plan = [("plan-v1.jsonl", through::<AcpPlanResult> as _)];
+    assert_eq!(checked(&dir, typed.into_iter().chain(plan))?, 14);
+    Ok(())
+}
+
+/// Dies the same way on a daemon result, `yi serve`'s fixtures/acp/daemon.
+#[test]
+fn every_recorded_daemon_result_keeps_its_body_and_a_newer_key() -> Result<(), Box<dyn Error>> {
+    let dir = crate::workspace_root()?.join("crates/types/tests/fixtures/acp/daemon");
+    let typed: [(&str, Through); 6] = [
+        ("session-list-v1.jsonl", through::<AcpDaemonSessionList>),
+        ("pin-v1.jsonl", through::<AcpPinResult>),
+        ("settings-v1.jsonl", through::<AcpSettingsResult>),
+        (
+            "worker-replace-cli-v1.jsonl",
+            through::<AcpWorkerReplaceResult>,
+        ),
+        ("seen-v1.jsonl", through::<AcpEmptyResult>),
+        ("shutdown-v1.jsonl", through::<AcpEmptyResult>),
+    ];
+    assert_eq!(checked(&dir, typed.into_iter())?, 8);
+    Ok(())
+}
+
+fn checked(
+    dir: &std::path::Path,
+    typed: impl Iterator<Item = (&'static str, Through)>,
+) -> Result<usize, Box<dyn Error>> {
     let mut checked = 0_usize;
-    for (name, through) in typed
-        .into_iter()
-        .chain([("plan-v1.jsonl", through::<AcpPlanResult> as _)])
-    {
+    for (name, through) in typed {
         for line in std::fs::read_to_string(dir.join(name))?.lines() {
             let frame: Value = serde_json::from_str(line)?;
             let Some(result) = frame.get("result") else {
@@ -57,6 +83,5 @@ fn every_recorded_result_keeps_its_body_and_a_newer_key() -> Result<(), Box<dyn 
             checked = checked.saturating_add(1);
         }
     }
-    assert_eq!(checked, 14);
-    Ok(())
+    Ok(checked)
 }

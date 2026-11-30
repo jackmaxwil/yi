@@ -1,7 +1,8 @@
 //! Daemon-handled config and app-launch requests (`_yi/settings`, `_yi/set_default`, `_yi/open`).
 use std::process::Stdio;
 
-use serde_json::{Value, json};
+use serde_json::Value;
+use yi_types::acp_method::{AcpOpenParams, AcpSetDefaultParams};
 
 use super::{ClientId, Input, Supervisor, error_frame, result_frame};
 
@@ -18,11 +19,8 @@ impl Supervisor {
         let Some(id) = id else { return };
         let home = self.options.home.clone();
         let save = method == "_yi/set_default";
-        let setting = frame
-            .pointer("/params/id")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-        let value = frame.pointer("/params/value").cloned();
+        let asked: AcpSetDefaultParams = crate::method::parse(crate::method::params_of(frame));
+        let (setting, value) = (asked.id, asked.value);
         let input = self.input.clone();
         // Incident: saves ran side by side, so a press could overwrite the newer one it raced.
         let before = self.settings_tail.take();
@@ -39,7 +37,7 @@ impl Supervisor {
                     (true, _, _) => Err("a save names an id and a value; null unsets".to_owned()),
                 };
                 let line = match answer {
-                    Ok(rows) => result_frame(id, json!({"rows": rows})),
+                    Ok(rows) => result_frame(id, crate::method::settings(rows)),
                     Err(why) => error_frame(id, -32602, &why),
                 };
                 let _ = input.send(Input::Answer(client, line));
@@ -54,16 +52,8 @@ impl Supervisor {
     pub(super) fn open(&mut self, client: ClientId, id: Option<Value>, frame: &Value) {
         let Some(id) = id else { return };
         let home = self.options.home.clone();
-        let name = frame
-            .pointer("/params/name")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_owned();
-        let text = frame
-            .pointer("/params/text")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_owned();
+        let AcpOpenParams { name, text, .. } =
+            crate::method::parse(crate::method::params_of(frame));
         let input = self.input.clone();
         tokio::task::spawn_blocking(move || {
             let opened = yi_runtime::settings::open(&home, &name, &text).and_then(|argv| {
@@ -71,7 +61,7 @@ impl Supervisor {
                 Ok(argv)
             });
             let line = match opened {
-                Ok(argv) => result_frame(id, json!({"argv": argv})),
+                Ok(argv) => result_frame(id, crate::method::open(argv)),
                 Err(why) => error_frame(id, -32602, &why),
             };
             let _ = input.send(Input::Answer(client, line));

@@ -11,7 +11,9 @@ use yi_runtime::post::Waiting;
 use yi_types::acp::{DaemonLedger, DaemonLedgerEntry};
 use yi_types::mail::Envelope;
 
+use crate::method::params_of;
 use crate::negotiate;
+use yi_types::acp_method::{AcpPinParams, AcpSeenParams};
 
 mod mail;
 mod pending;
@@ -290,16 +292,13 @@ impl Supervisor {
 
     fn mark_seen(&mut self, client: ClientId, id: Option<Value>, frame: &Value) {
         let Some(id) = id else { return };
-        let session_id = frame
-            .pointer("/params/sessionId")
-            .and_then(Value::as_str)
-            .unwrap_or("");
+        let asked: AcpSeenParams = crate::method::parse(params_of(frame));
         let _adopted = self.ensure_session(frame);
-        match self.sessions.get_mut(session_id) {
+        match self.sessions.get_mut(&asked.session_id) {
             Some(entry) => {
                 entry.unseen = 0;
                 self.persist();
-                self.send_client(client, result_frame(id, json!({})));
+                self.send_client(client, result_frame(id, crate::method::empty()));
             }
             None => self.send_client(client, error_frame(id, -32602, "unknown sessionId")),
         }
@@ -308,26 +307,23 @@ impl Supervisor {
     /// A session only the worker listed has no entry yet, so a pin's `cwd` makes one.
     fn pin(&mut self, client: ClientId, id: Option<Value>, frame: &Value) {
         let Some(id) = id else { return };
-        let param = |key: &str| frame.pointer(&format!("/params/{key}"));
-        let session_id = param("sessionId").and_then(Value::as_str);
-        let (Some(session_id), Some(pinned)) =
-            (session_id, param("pinned").and_then(Value::as_bool))
-        else {
+        let asked: AcpPinParams = crate::method::parse(params_of(frame));
+        let (Some(session_id), Some(pinned)) = (asked.session_id, asked.pinned) else {
             let refused = error_frame(id, -32602, "_yi/pin takes a sessionId and a bool pinned");
             return self.send_client(client, refused);
         };
-        if pinned && let Some(cwd) = param("cwd").and_then(Value::as_str) {
+        if pinned && let Some(cwd) = asked.cwd {
             self.sessions
-                .entry(session_id.to_owned())
-                .or_insert_with(|| SessionEntry::new(cwd.to_owned(), None));
+                .entry(session_id.clone())
+                .or_insert_with(|| SessionEntry::new(cwd, None));
         } else {
             let _adopted = self.ensure_session(frame);
         }
-        let Some(entry) = self.sessions.get_mut(session_id) else {
+        let Some(entry) = self.sessions.get_mut(&session_id) else {
             return self.send_client(client, error_frame(id, -32602, "unknown sessionId"));
         };
         entry.pinned_ms = pinned.then(|| entry.pinned_ms.unwrap_or_else(now_ms));
-        let reply = json!({"pinnedMs": entry.pinned_ms});
+        let reply = crate::method::pin(entry.pinned_ms);
         self.persist();
         self.send_client(client, result_frame(id, reply));
     }
@@ -477,30 +473,21 @@ impl Supervisor {
                     return;
                 }
                 let Some(id) = id else { return };
-                let sessions: Vec<Value> = self
-                    .sessions
-                    .iter()
+                let sessions = (self.sessions.iter())
                     .filter(|(_, entry)| !entry.provisional)
                     .map(|(session_id, entry)| {
-                        json!({
-                            "sessionId": session_id,
-                            "cwd": entry.root,
-                            "title": entry.name,
-                            "_meta": {"yi": {
-                                "attached": !entry.attached.is_empty(),
-                                "unseen": entry.unseen,
-                                "lastState": entry.last_state,
-                                "lastEventMs": entry.last_event_ms,
-                                "pinnedMs": entry.pinned_ms,
-                            }},
-                        })
+                        let named = (session_id.clone(), entry.root.clone(), entry.name.clone());
+                        let (seen, state) = (entry.unseen, entry.last_state.clone());
+                        let times = (seen, state, entry.last_event_ms, entry.pinned_ms);
+                        crate::method::daemon_listed(named, !entry.attached.is_empty(), times)
                     })
                     .collect();
-                self.send_client(client, result_frame(id, json!({"sessions": sessions})));
+                let list = crate::method::daemon_session_list(sessions);
+                self.send_client(client, result_frame(id, list));
             }
             "_yi/shutdown" => {
                 if let Some(id) = id {
-                    self.send_client(client, result_frame(id, json!({})));
+                    self.send_client(client, result_frame(id, crate::method::empty()));
                 }
                 let _ = std::fs::write(stopped_marker(&self.options.socket), b"");
                 let _ = self.input.send(Input::Shutdown);
