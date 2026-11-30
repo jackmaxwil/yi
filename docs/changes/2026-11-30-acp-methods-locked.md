@@ -2,7 +2,6 @@
 issue: Refs #2452
 shares: #2442 both change crates/cli/src/main.rs; the change here rides in from the base branch (#2458), which made the JSON line printer one function, and this branch adds nothing there
 growth: +783 the params and results of the `_yi/*` methods the worker and the daemon answer and the `_meta.yi` a session request carries, with the lenient field readers that keep each handler's old reading, in yi-types (+619), and one reply builder per method in crates/acp's method module, which the golden tests call, against the field lookups and `json!` replies the worker and daemon handlers lose (+164 net in acp, a unit test of the daemon rows among it). Weighed and left out: a strict params type with a separate leniency shim per handler, which would be the old lookups kept beside the type
-raise: crate types +619, crate acp +164, tests +759
 cut: none crates/acp/src/review.rs
 cut: none crates/acp/src/lib.rs
 cut: none crates/acp/src/rewrite.rs

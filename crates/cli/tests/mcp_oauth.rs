@@ -1,8 +1,9 @@
 use std::error::Error;
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
-use std::process::{Child, Stdio};
+use std::process::Stdio;
 
+use crate::daemon::Reaped;
 use crate::scratch::Scratch;
 use crate::yi_bin::yi_command;
 
@@ -17,15 +18,8 @@ fn command(program: &str) -> std::process::Command {
 }
 
 struct Fixture {
-    child: Child,
+    _child: Reaped,
     port: u16,
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
 }
 
 fn start_fixture() -> Result<Fixture, Box<dyn Error>> {
@@ -44,7 +38,10 @@ fn start_fixture() -> Result<Fixture, Box<dyn Error>> {
         .ok_or("bad port line")?
         .trim()
         .parse()?;
-    Ok(Fixture { child, port })
+    Ok(Fixture {
+        _child: Reaped(child),
+        port,
+    })
 }
 
 fn oauth_home(port: u16) -> Result<Scratch, Box<dyn Error>> {

@@ -1,12 +1,13 @@
 use std::error::Error;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin};
+use std::process::ChildStdin;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use crate::daemon::Reaped;
 use crate::rpc::{run_rpc, spawn_rpc};
 use crate::scratch::Scratch;
 
@@ -403,7 +404,7 @@ fn cassette(dir: &Path, replies: &[(usize, usize, u64, bool)]) -> Result<PathBuf
 
 /// An rpc child whose stdin stays open, so a command can arrive while another is still in flight.
 struct Live {
-    child: Child,
+    _child: Reaped,
     stdin: ChildStdin,
     frames: Receiver<Value>,
 }
@@ -412,7 +413,7 @@ impl Live {
     fn start(dir: &Path, cassette: &Path) -> Result<Self, Box<dyn Error>> {
         let (child, stdin, frames) = spawn_rpc(dir, Some(cassette))?;
         Ok(Self {
-            child,
+            _child: Reaped(child),
             stdin,
             frames,
         })
@@ -443,13 +444,6 @@ impl Live {
             }
         }
         Ok(None)
-    }
-}
-
-impl Drop for Live {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
     }
 }
 

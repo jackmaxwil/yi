@@ -1,18 +1,10 @@
 use std::time::{Duration, Instant};
 
+use crate::daemon::Reaped;
 use yi_browser::{Browser, Update};
 use yi_types::cdp::{MouseButton, MouseInput, MouseKind};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-struct Server(std::process::Child);
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
 
 fn press(kind: MouseKind, buttons: u8) -> MouseInput {
     MouseInput {
@@ -88,7 +80,7 @@ fn a_click_on_a_served_link_brings_its_page_and_a_new_frame() -> TestResult {
     let port = std::net::TcpListener::bind("127.0.0.1:0")?
         .local_addr()?
         .port();
-    let _server = Server(
+    let _server = Reaped(
         std::process::Command::new("python3")
             .args([
                 "-m",

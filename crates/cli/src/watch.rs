@@ -39,19 +39,6 @@ fn all_watchers(session_dir: &Path, session_filter: Option<&str>) -> Vec<(PathBu
     out
 }
 
-fn print_json(res: Result<String, serde_json::Error>) -> i32 {
-    match res {
-        Ok(text) => {
-            println!("{text}");
-            0
-        }
-        Err(error) => {
-            eprintln!("error: {error}");
-            1
-        }
-    }
-}
-
 pub fn run(args: &crate::Args) -> i32 {
     let session_dir = crate::default_session_dir(args);
     let session_filter = match &args.resume {
@@ -69,7 +56,7 @@ pub fn run(args: &crate::Args) -> i32 {
             let watchers = all_watchers(&session_dir, session_filter);
             if args.json {
                 let jobs: Vec<&Job> = watchers.iter().map(|(_, job)| job).collect();
-                return print_json(serde_json::to_string_pretty(&jobs));
+                return crate::print_json(serde_json::to_string_pretty(&jobs));
             }
             let refs: Vec<&Job> = watchers.iter().map(|(_, job)| job).collect();
             println!("{}", watcher::render_list(&refs, now_ms));
@@ -82,7 +69,7 @@ pub fn run(args: &crate::Args) -> i32 {
                 return 1;
             };
             if args.json {
-                return print_json(serde_json::to_string_pretty(job));
+                return crate::print_json(serde_json::to_string_pretty(job));
             }
             println!("{}", watcher::render_detail(job, now_ms));
             0
@@ -97,7 +84,7 @@ pub fn run(args: &crate::Args) -> i32 {
             let (wake, updated_job) =
                 watcher::check_in(&JobStore::open(path), job, &checker, now_ms);
             if args.json {
-                return print_json(serde_json::to_string_pretty(&updated_job));
+                return crate::print_json(serde_json::to_string_pretty(&updated_job));
             }
             if let Some(wake) = wake {
                 let reason = updated_job
