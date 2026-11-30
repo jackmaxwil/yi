@@ -104,25 +104,25 @@ impl AcpYiUpdate<'_> {
     /// carries in a sorted map: on the wire they follow the name sorted.
     pub fn parts(&self) -> (&str, serde_json::Result<Map<String, Value>>) {
         let (kind, body) = match self {
-            Self::Event(body) => ("_yi/event", serde_json::to_value(body)),
-            Self::EventGap(body) => ("_yi/event_gap", serde_json::to_value(body)),
-            Self::Replay(body) => ("_yi/replay", serde_json::to_value(body)),
-            Self::Committed(body) => ("_yi/committed", serde_json::to_value(body)),
-            Self::Config(body) => ("_yi/config", serde_json::to_value(body)),
-            Self::Goal(body) => ("_yi/goal", serde_json::to_value(body)),
-            Self::Todo(body) => ("_yi/todo", serde_json::to_value(body)),
-            Self::Claims(body) => ("_yi/claims", serde_json::to_value(body)),
-            Self::PlanProgress(body) => ("_yi/plan_progress", serde_json::to_value(body)),
-            Self::Name(body) => ("_yi/name", serde_json::to_value(body)),
-            Self::Notice(body) => ("_yi/notice", serde_json::to_value(body)),
-            Self::Workdir(body) => ("_yi/workdir", serde_json::to_value(body)),
-            Self::Landing(body) => ("_yi/landing", serde_json::to_value(body)),
-            Self::SubagentUpdate(body) => ("_yi/subagent_update", serde_json::to_value(body)),
-            Self::ToolProgress(body) => ("_yi/tool_progress", serde_json::to_value(body)),
-            Self::HeartbeatChanged(body) => ("_yi/heartbeat_changed", serde_json::to_value(body)),
-            Self::Compaction(body) => ("_yi/compaction", serde_json::to_value(body)),
-            Self::PromptDropped(body) => ("_yi/prompt_dropped", serde_json::to_value(body)),
-            Self::WorkerReplaced(body) => ("_yi/worker_replaced", serde_json::to_value(body)),
+            Self::Event(body) => ("_yi/event", encode(body)),
+            Self::EventGap(body) => ("_yi/event_gap", encode(body)),
+            Self::Replay(body) => ("_yi/replay", encode(body)),
+            Self::Committed(body) => ("_yi/committed", encode(body)),
+            Self::Config(body) => ("_yi/config", encode(body)),
+            Self::Goal(body) => ("_yi/goal", encode(body)),
+            Self::Todo(body) => ("_yi/todo", encode(body)),
+            Self::Claims(body) => ("_yi/claims", encode(body)),
+            Self::PlanProgress(body) => ("_yi/plan_progress", encode(body)),
+            Self::Name(body) => ("_yi/name", encode(body)),
+            Self::Notice(body) => ("_yi/notice", encode(body)),
+            Self::Workdir(body) => ("_yi/workdir", encode(body)),
+            Self::Landing(body) => ("_yi/landing", encode(body)),
+            Self::SubagentUpdate(body) => ("_yi/subagent_update", encode(body)),
+            Self::ToolProgress(body) => ("_yi/tool_progress", encode(body)),
+            Self::HeartbeatChanged(body) => ("_yi/heartbeat_changed", encode(body)),
+            Self::Compaction(body) => ("_yi/compaction", encode(body)),
+            Self::PromptDropped(body) => ("_yi/prompt_dropped", encode(body)),
+            Self::WorkerReplaced(body) => ("_yi/worker_replaced", encode(body)),
             Self::Other(raw) => {
                 let kind = raw
                     .fields()
@@ -144,12 +144,26 @@ impl AcpYiUpdate<'_> {
     }
 }
 
+thread_local! {
+    static STRICT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Invariant: the old builders sent `null` for a field that failed to encode and kept the rest;
-/// the field is encoded once, into a value, as the old `to_value` did.
+/// [`encode`] writes each field into the body once, as a value of its own only after a failure.
 fn or_null<T: Serialize, S: Serializer>(value: &T, serializer: S) -> Result<S::Ok, S::Error> {
+    if STRICT.with(std::cell::Cell::get) {
+        return value.serialize(serializer);
+    }
     serde_json::to_value(value)
         .unwrap_or(Value::Null)
         .serialize(serializer)
+}
+
+fn encode<T: Serialize>(body: &T) -> serde_json::Result<Value> {
+    STRICT.with(|strict| strict.set(true));
+    let once = serde_json::to_value(body);
+    STRICT.with(|strict| strict.set(false));
+    once.or_else(|_| serde_json::to_value(body))
 }
 
 /// `_yi/event`: a runtime event verbatim; `childId` names the child that raised it.
@@ -385,13 +399,16 @@ mod tests {
         field: &'a Counted,
     }
 
-    /// A streamed event is encoded once on its way to the wire, and a failing one is `null`.
+    /// A streamed event is encoded once on its way into the body, and a failing one is `null`,
+    /// after the one retry that finds it. A copy of an encoded tree calls no `serialize`.
     #[test]
     fn a_field_is_encoded_once_and_a_failing_one_is_null() -> Result<(), serde_json::Error> {
-        for (fails, wire) in [(false, r#"{"field":7}"#), (true, r#"{"field":null}"#)] {
+        for (fails, wire, encodes) in [(false, r#"{"field":7}"#, 1), (true, r#"{"field":null}"#, 2)]
+        {
             let field = Counted(Cell::new(0), fails);
+            assert_eq!(encode(&Body { field: &field })?.to_string(), wire);
+            assert_eq!(field.0.get(), encodes, "{wire}");
             assert_eq!(serde_json::to_string(&Body { field: &field })?, wire);
-            assert_eq!(field.0.get(), 1, "{wire}");
         }
         Ok(())
     }
