@@ -1054,10 +1054,7 @@ fn a_rewind_is_refused_while_a_turn_runs_a_tool() -> TestResult {
         &session_id,
         json!([{"type": "text", "text": "wait for it"}]),
     )?;
-    read_allowing(&mut client, |frame| {
-        frame["params"]["update"]["sessionUpdate"] == "tool_call_update"
-            && frame["params"]["update"]["status"] == "in_progress"
-    })?;
+    until_a_tool_runs(&mut client)?;
 
     for (id, files) in [("plain", false), ("files", true)] {
         let params = json!({"sessionId": session_id, "entryId": asked, "files": files});
@@ -1112,10 +1109,7 @@ fn a_resume_mid_turn_says_the_turn_is_running() -> TestResult {
         &session_id,
         json!([{"type": "text", "text": "wait for it"}]),
     )?;
-    read_allowing(&mut client, |frame| {
-        frame["params"]["update"]["sessionUpdate"] == "tool_call_update"
-            && frame["params"]["update"]["status"] == "in_progress"
-    })?;
+    until_a_tool_runs(&mut client)?;
     let running = |id: &str, client: &mut AcpClient| -> Result<Value, Box<dyn Error>> {
         let frames = client.request(id, "session/resume", json!({"sessionId": session_id}))?;
         let answer = frames.last().ok_or("no resume response")?;
@@ -1445,6 +1439,13 @@ fn paced_faux_script(
 }
 
 /// Reads until `stop`, answering every permission ask with `allow_once` on the way.
+fn until_a_tool_runs(client: &mut AcpClient) -> Result<Vec<Value>, Box<dyn Error>> {
+    read_allowing(client, |frame| {
+        frame["params"]["update"]["sessionUpdate"] == "tool_call_update"
+            && frame["params"]["update"]["status"] == "in_progress"
+    })
+}
+
 fn read_allowing(
     client: &mut AcpClient,
     stop: impl Fn(&Value) -> bool,
@@ -2160,10 +2161,7 @@ fn committed_updates_include_ordered_model_and_tool_entries() -> TestResult {
         &session_id,
         json!([{"type": "text", "text": "wait"}]),
     )?;
-    read_allowing(&mut client, |frame| {
-        frame["params"]["update"]["sessionUpdate"] == "tool_call_update"
-            && frame["params"]["update"]["status"] == "in_progress"
-    })?;
+    until_a_tool_runs(&mut client)?;
     for change in 0..512 {
         let model = if change % 2 == 0 {
             "openrouter/anthropic/claude-opus-5"

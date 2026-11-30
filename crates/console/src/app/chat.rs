@@ -226,6 +226,11 @@ impl App {
                     return self.heal(outbound, id);
                 }
                 self.seq.insert(id.clone(), Some(seq));
+                if child.is_none()
+                    && matches!(*event, AgentEvent::AgentStart | AgentEvent::AgentEnd { .. })
+                {
+                    self.state.edged.insert(id.clone());
+                }
                 self.fan_out(id, || match &child {
                     Some(child_id) => UiEvent::Child {
                         child_id: child_id.clone(),
@@ -441,7 +446,7 @@ impl App {
         }
         let config = config_of(&result.config_options);
         self.apply_config(id, &config, false);
-        if meta.as_ref().is_some_and(|meta| meta.yi.running) {
+        if meta.as_ref().is_some_and(|meta| meta.yi.running) && !self.state.edged.contains(id) {
             for chat in self.state.chats_mut(id) {
                 if !chat.app.is_running() {
                     let _ = chat.events.0.send(UiEvent::Agent(AgentEvent::AgentStart));
@@ -640,6 +645,7 @@ impl App {
             .sessions
             .get(session)
             .map_or_else(|| self.state.root.clone(), |row| row.root.clone());
+        self.state.edged.remove(session);
         self.send_request(
             outbound,
             RequestKind::Resume(session.clone()),

@@ -113,6 +113,7 @@ struct SessionHandle {
     forwarder: JoinHandle<()>,
     prompts: PendingPrompts,
     last_active: Arc<AtomicU64>,
+    turn: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Drop for SessionHandle {
@@ -259,6 +260,7 @@ impl AcpState {
         parent.watch_workdir();
         parent.watch_claims();
         parent.watch_plan();
+        let turn = Arc::clone(&parent.turn);
         let forwarder = tokio::spawn(forward_parent(events, parent));
         self.sessions.insert(
             session_id.clone(),
@@ -268,6 +270,7 @@ impl AcpState {
                 forwarder,
                 prompts,
                 last_active,
+                turn,
             },
         );
         self.evict_idle(&session_id);
@@ -339,8 +342,8 @@ impl AcpState {
         let handle = self.sessions.get(session_id);
         meta.yi.rewriter =
             (handle.and_then(|handle| handle.session.rewriter())).map(|rewriter| rewriter.start());
-        meta.yi.running = handle
-            .is_some_and(|handle| handle.session.status() == yi_runtime::session::Status::Running);
+        meta.yi.running =
+            handle.is_some_and(|handle| handle.turn.load(std::sync::atomic::Ordering::SeqCst));
         meta
     }
 

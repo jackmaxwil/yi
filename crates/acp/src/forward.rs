@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use agent_client_protocol_schema::v2 as acp;
 use serde_json::Value;
@@ -86,6 +86,9 @@ pub(crate) struct Parent {
     pub(crate) launch_cwd: std::path::PathBuf,
     pub(crate) last_active: Arc<AtomicU64>,
     pub(crate) last_committed_id: Option<String>,
+    /// Invariant: true between the forwarded AgentStart and AgentEnd, the turn a client saw;
+    /// the session's own status stays Running past AgentEnd while the end checkpoint settles.
+    pub(crate) turn: Arc<AtomicBool>,
 }
 
 impl Parent {
@@ -116,6 +119,7 @@ impl Parent {
             launch_cwd,
             last_active,
             last_committed_id,
+            turn: Arc::default(),
         }
     }
 
@@ -285,6 +289,11 @@ impl Parent {
     }
 
     fn reduce(&mut self, event: &AgentEvent) {
+        match event {
+            AgentEvent::AgentStart => self.turn.store(true, Ordering::SeqCst),
+            AgentEvent::AgentEnd { .. } => self.turn.store(false, Ordering::SeqCst),
+            _ => {}
+        }
         self.forward.event(event);
         self.ids.context_window = self.session.context_window();
         for update in to_updates(event, &mut self.ids) {

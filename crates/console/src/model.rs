@@ -522,6 +522,9 @@ pub struct ConsoleState {
     pub diffs: BTreeMap<SessionId, SessionDiff>,
     pub notebooks: BTreeMap<SessionId, Vec<NbCell>>,
     pub side_opened: std::collections::BTreeSet<SessionId>,
+    /// Sessions whose live AgentStart or AgentEnd came after their resume went out, so the
+    /// reply's running flag is older than what the pane already knows.
+    pub edged: std::collections::BTreeSet<SessionId>,
     pub auto_side: bool,
     pub title: Option<yi_tui::title::Scene>,
     pub title_start: std::time::Instant,
@@ -586,6 +589,7 @@ impl ConsoleState {
             diffs: BTreeMap::new(),
             notebooks: BTreeMap::new(),
             side_opened: std::collections::BTreeSet::new(),
+            edged: std::collections::BTreeSet::new(),
             auto_side: true,
             title: None,
             title_start: std::time::Instant::now(),
