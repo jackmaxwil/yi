@@ -30,6 +30,7 @@ _yi() {
         'version:print the version'
         'update:replace this install from the latest release'
         'plugin:list, add, remove or sync pinned programs'
+        'local:install, start, stop or remove a local inference engine'
         'login:store a provider credential'
         'logout:remove a provider credential'
         'setup:choose a model and a permission mode'

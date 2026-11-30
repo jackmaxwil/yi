@@ -20,6 +20,9 @@ trap 'rm -rf "$OUT"' EXIT
 # failed on the runner, which has no fgj; no gate here may reach the forge, so fgj refuses.
 mkdir "$OUT/bin" && printf '#!/bin/sh\necho "fgj $*" >> "%s/reached"\nexit 97\n' "$OUT" > "$OUT/bin/fgj" && chmod +x "$OUT/bin/fgj"
 export PATH="$OUT/bin:$PATH"
+# Incident: a selfcheck fetched a PR from the real forge over git, passing on a Mac's credential and failing on the
+# runner; no gate reaches a remote over git either, so git takes local paths alone (check_deny.py lifts it for deny's advisory clone).
+export GIT_ALLOW_PROTOCOL=file
 N=0
 run() { N=$((N + 1)); printf '%s\n' "$*" > "$OUT/$N.cmd"; { "$@"; echo $? > "$OUT/$N.rc"; } > "$OUT/$N.out" 2>&1 & }
 # A gate that failed without printing a FAIL row is named, with its own output indented under the row: that
@@ -83,6 +86,7 @@ if [ "${1:-}" = --selfcheck ]; then
   [ "$(drain)" = "$(printf 'FAIL check_z.py (exit 1, printed no FAIL line)\n  a traceback\n  error: boom')" ] || { echo "FAIL a gate with no FAIL row is named and keeps its output under the row"; exit 1; }
   N=0
   [ "$(after false)" = "FAIL false (exit 1, printed no FAIL line)" ] || { echo "FAIL a gate after drain that printed nothing is named"; exit 1; }
+  git ls-remote http://127.0.0.1:9/x 2>&1 | grep -q "transport 'http' not allowed" || { echo "FAIL a gate's git can reach a remote"; exit 1; }
   echo "ok guardrails quiet selfcheck"; exit 0
 fi
 
@@ -143,6 +147,7 @@ run "$PY" skills/yi/session-mining/extract.py --selfcheck
 # The PR narrative's net-src number is what the growth budget is argued against, and
 # a path in the wrong bucket misprices it silently; only this flag exercises the split.
 run "$PY" scripts/pr_body.py --selfcheck
+run "$PY" scripts/sdk_release.py --selfcheck
 run "$PY" scripts/test_sign.py
 run "$PY" scripts/test_fgj_step.py
 # A checked-in filter over test names rots silently, so only this flag proves a stale row is
@@ -181,6 +186,11 @@ run "$PY" scripts/catalog_drift.py --selfcheck
 # divides wrong writes a plausible date nobody can catch by eye; only this flag
 # exercises the window, the weighting and the PATCH routing.
 run "$PY" scripts/forge_tracking.py --selfcheck
+# Every bot reaches the forge through scripts/forge.py; only this flag reruns their selfchecks with each call's
+# timeout recorded, so a call with none, or a stand-in a selfcheck no longer intercepts, fails here.
+run "$PY" scripts/forge.py --selfcheck
+run "$PY" scripts/ledger.py --selfcheck
+run "$PY" scripts/gitrun.py --selfcheck
 # The PR metadata gate only ever runs in CI (040), so the tree's own check of it
 # is this flag: a fake transport walks every branch — each issue defect, each fgj
 # fix line, and the exempt path that must ask the forge nothing at all.

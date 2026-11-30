@@ -1,0 +1,2 @@
+{"jsonrpc":"2.0","id":"r8","method":"_yi/todo","params":{"sessionId":"01a22be3-5766-78a5-8871-d142132c58d9"}}
+{"jsonrpc":"2.0","id":"r8","result":{"list":{"format":2,"phases":[{"name":"Tasks","items":[{"id":"t1","label":"write the note","state":"running","by":"main","attempt":1,"refusals":0}]}],"nextId":2}}}

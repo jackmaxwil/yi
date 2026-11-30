@@ -1,0 +1,4 @@
+{"jsonrpc":"2.0","id":"r15","method":"_yi/child_replay","params":{"sessionId":"01a22be3-5766-78a5-8871-d142132c58d9","childId":"none"}}
+{"jsonrpc":"2.0","id":"r15","error":{"code":-32602,"message":"unknown child none"}}
+{"jsonrpc":"2.0","id":"r16","method":"_yi/child_replay","params":{"sessionId":"01a22be3-5766-78a5-8871-d142132c58d9","childId":"sub-none"}}
+{"jsonrpc":"2.0","id":"r16","error":{"code":-32602,"message":"unknown child sub-none"}}
