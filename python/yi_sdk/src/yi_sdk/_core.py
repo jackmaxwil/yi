@@ -552,12 +552,11 @@ class Core:
         if self.attached and sid is not None:
             if self.cwd:
                 raise ValueError("cwd= names where a new session opens; a session joined by id keeps its own")
-            for word, why in JOINED_NOT_YET.items():
-                value = self.options.get("approve" if word == "mode" else word)
-                if word in ("approve", "mode") and isinstance(value, str) != (word == "mode"):
-                    value = None
-                if value is not None:
-                    raise NotYet(why)
+            if isinstance(self.options.get("approve"), str):
+                raise NotYet(JOINED_NOT_YET["mode"])
+            for word in ("approve", "on_ask", "model", "thinking"):
+                if self.options.get(word) is not None:
+                    raise NotYet(JOINED_NOT_YET[word])
         yield from self.hello()
         if named:
             rows = yield from self.listing()
