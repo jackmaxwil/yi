@@ -5,7 +5,7 @@ description: Install and manage pinned plugins: the Plugins tab, /plugins, yi pl
 
 # Plugins
 
-A plugin is a pinned program (ripwire, chrome, agent-desktop, agent-browser) that yi downloads, checks against a sha256 and installs under `~/.yi/plugins/<name>/<version>/`. The Plugins tab of settings (console key 8, desktop settings tab, solo TUI `/plugins`) lists each with its state: installed, out of date, on PATH but not pinned, not installed, or not built for this machine.
+A plugin is a pinned program (ripwire, chrome, agent-desktop, agent-browser) that yi downloads, checks against a sha256 and installs under `~/.yi/plugins/<name>/<version>/`. The Plugins tab of settings (console ← → to the Plugins tab, desktop settings tab, solo TUI `/plugins`) lists each with its state: installed, out of date, on PATH but not pinned, not installed, or not built for this machine.
 
 `/plugins list | add <name> | remove <name> | update [name]` runs in chat. `yi plugin list [--json] | add <name>|--all | remove <name> | update [name] | sync` runs in bash. `update` with no name brings every installed plugin to this yi's pin.
 

@@ -1022,8 +1022,8 @@ mod tests {
 
     #[test]
     fn a_wide_strip_shows_every_tab_and_a_narrow_one_keeps_the_current_in_view() {
-        let wide = strip(SESSION, 80);
-        for tab in 0..=KEYS {
+        let wide = strip(SESSION, 100);
+        for tab in 0..=MCP {
             assert!(wide.contains(tab_name(tab)), "{wide}");
         }
         assert!(!wide.contains('‹') && !wide.contains('›'), "{wide}");

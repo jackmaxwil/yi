@@ -7,7 +7,7 @@ description: Manage MCP servers: the MCP settings tab, /mcp, yi mcp add and enab
 
 Servers come from `~/.yi/mcp.json`, `.mcp.json`, `.vscode/mcp.json` and `.cursor/mcp.json`, under `mcpServers` or `servers`. Only the first two are written by yi; a server from an editor's file is listed read-only with its file one press away.
 
-Three surfaces run one core. The MCP tab of settings (console key 9, desktop settings tab, solo TUI `/mcp`) lists rows and works them by key or mouse. `/mcp <verb>` runs a verb in chat. `yi mcp <verb>` runs it in bash. Reach for the tab to look, for the slash form to act from a chat, for bash to script.
+Three surfaces run one core. The MCP tab of settings (console ← → to the MCP tab, desktop settings tab, solo TUI `/mcp`) lists rows and works them by key or mouse. `/mcp <verb>` runs a verb in chat. `yi mcp <verb>` runs it in bash. Reach for the tab to look, for the slash form to act from a chat, for bash to script.
 
 ## Verbs
 
