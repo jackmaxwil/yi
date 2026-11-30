@@ -158,6 +158,12 @@ pub trait Tool: Send + Sync {
         Ok(())
     }
 
+    /// Invariant: false for a tool whose effect lands outside Yi, a client's own, so its `path`
+    /// argument cannot pass at the gate for a write in the tree a checkpoint can undo.
+    fn opens_path_arg(&self) -> bool {
+        true
+    }
+
     /// Shell commands this call arms to run later on the host, outside any sandbox (a todo
     /// blocked on `exec://`); the gate judges each as the bash call it amounts to.
     fn arms(&self, _input: &Map<String, Value>) -> Vec<String> {

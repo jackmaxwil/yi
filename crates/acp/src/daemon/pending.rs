@@ -4,7 +4,9 @@
 use std::collections::HashSet;
 
 use serde_json::{Value, json};
-use yi_types::acp::{AcpPendingRequest, AcpPendingResult, AcpPermissionParams, SHOW_METHOD};
+use yi_types::acp::{
+    AcpPendingRequest, AcpPendingResult, AcpPermissionParams, SHOW_METHOD, TOOL_CALL_METHOD,
+};
 use yi_types::acp_method::AcpPendingParams;
 
 use super::{ClientId, Supervisor, now_ms};
@@ -14,6 +16,7 @@ pub(super) struct Held {
     frame: Value,
     at_ms: u64,
     sent: HashSet<ClientId>,
+    pub(super) only: Option<ClientId>,
 }
 
 impl Held {
@@ -23,12 +26,15 @@ impl Held {
             frame: frame.clone(),
             at_ms: now_ms(),
             sent: HashSet::new(),
+            only: None,
         }
     }
 
-    /// A show is for whoever watches now: it is never sent again to a client that attaches later.
+    /// A show is for whoever watches now and a lent tool's call for its lender: neither is sent
+    /// again to a client that attaches later.
     fn shown(&self) -> bool {
-        self.frame.get("method").and_then(Value::as_str) == Some(SHOW_METHOD)
+        let method = self.frame.get("method").and_then(Value::as_str);
+        method == Some(SHOW_METHOD) || method == Some(TOOL_CALL_METHOD)
     }
 
     fn session(&self) -> Option<&str> {

@@ -370,6 +370,52 @@ pub struct AcpShowResult {
     pub note: Option<String>,
 }
 
+/// The agent's request that the client which lent a tool, in `_meta.yi.tools` on `session/new`
+/// or `session/resume`, run one call of it; no other client is ever sent one.
+pub const TOOL_CALL_METHOD: &str = "_yi/tool_call";
+
+/// The daemon's word to a worker that a session's lender of tools detached: `{sessionId}`,
+/// a notification; the worker takes the tools back as if the lender resumed lending nothing.
+pub const TOOLS_WITHDRAWN_METHOD: &str = "_yi/tools_withdrawn";
+
+/// One tool a client lends its session: the model sees `name` and `description` beside Yi's own
+/// tools, and its arguments are checked against `inputSchema`, an object schema, before the call.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpClientTool {
+    pub name: String,
+    pub description: String,
+    pub input_schema: Value,
+    /// How long a call waits for the client's reply, at most 600000; 60000 when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, Value>,
+}
+
+/// `_yi/tool_call` request params: the model's call of a lent tool, its arguments already
+/// checked against the declared schema and passed by the permission gate.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpToolCallParams {
+    pub session_id: String,
+    pub tool_call_id: String,
+    pub name: String,
+    pub arguments: serde_json::Map<String, Value>,
+}
+
+/// `_yi/tool_call` response: text blocks that become the tool result, a failed one when
+/// `isError` is true.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpToolCallResult {
+    pub content: Vec<AcpContentBlock>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_error: bool,
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, Value>,
+}
+
 /// What became of a `_yi/show`; `refused` is a thing the client cannot show.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

@@ -437,13 +437,13 @@ impl PermissionBroker {
         args: &Map<String, Value>,
         preview: Option<&str>,
     ) -> CallOutcome {
-        let call = (tool_name, kind, irreversible, tool_call_id);
+        let call = (tool_name, kind, irreversible, tool_call_id, true);
         self.decide_hooked(call, args, preview, &Verdict::Silent)
     }
 
     pub(crate) fn decide_hooked(
         &self,
-        (tool_name, kind, irreversible, tool_call_id): (&str, ToolKind, bool, &str),
+        (tool_name, kind, irreversible, tool_call_id, opens): (&str, ToolKind, bool, &str, bool),
         args: &Map<String, Value>,
         preview: Option<&str>,
         hook: &Verdict,
@@ -478,7 +478,8 @@ impl PermissionBroker {
                 )
             }
         };
-        let targets = extract_targets(tool_name, args, &self.cwd);
+        let mut targets = extract_targets(tool_name, args, &self.cwd);
+        targets.retain(|_| opens);
         let workspace = yi_permission::lexical_normalize(&self.cwd);
         let call = ToolCall {
             tool_name,

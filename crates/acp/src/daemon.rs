@@ -15,6 +15,7 @@ use crate::method::params_of;
 use crate::negotiate;
 use yi_types::acp_method::{AcpPinParams, AcpSeenParams};
 
+mod lend;
 mod mail;
 mod pending;
 mod settings;
@@ -60,6 +61,7 @@ struct ClientRequest {
     original: Value,
     root: String,
     resumed: Option<String>,
+    lends: Option<Value>,
 }
 
 pub(crate) struct Worker {
@@ -250,6 +252,7 @@ pub(crate) struct Supervisor {
     woken: HashSet<(String, String)>,
     requests: HashMap<u64, ClientRequest>,
     worker_requests: HashMap<String, pending::Held>,
+    lenders: HashMap<String, (ClientId, Value)>,
     /// Worker-originated requests that arrived with no attached client, flushed on the next
     /// attach; without this the worker's synchronous asker blocks on an unseen answer.
     parked: HashMap<String, Vec<Value>>,
@@ -358,11 +361,13 @@ impl Supervisor {
                 .then(|| frame.pointer("/params/sessionId").and_then(Value::as_str))
                 .flatten()
                 .map(str::to_owned);
+            let lends = self.lend_through(client, &mut frame);
             let request = ClientRequest {
                 client,
                 original,
                 root: root.to_owned(),
                 resumed,
+                lends,
             };
             self.requests.insert(rewritten, request);
             if let Some(map) = frame.as_object_mut() {
@@ -386,7 +391,11 @@ impl Supervisor {
         if method.is_empty() {
             if let Some(request_id) = id.as_ref().and_then(Value::as_str) {
                 let shown = request_id.starts_with("show_");
-                let asked = if frame.get("error").is_some() && shown {
+                let held = self.worker_requests.get(request_id);
+                let foreign = held
+                    .and_then(|held| held.only)
+                    .is_some_and(|only| only != client);
+                let asked = if (frame.get("error").is_some() && shown) || foreign {
                     None
                 } else {
                     self.worker_requests.remove(request_id)
@@ -591,6 +600,7 @@ impl Supervisor {
                 original,
                 root: request_root,
                 resumed,
+                lends,
             }) = self.requests.remove(&rewritten)
             else {
                 return;
@@ -625,6 +635,7 @@ impl Supervisor {
                     }
                 }
                 self.persist();
+                self.lent(client, &session_id, lends);
                 // Anything the worker said between attaching and answering waited for this.
                 if client != SUPERVISOR {
                     self.flush_parked(&session_id, client);
@@ -735,6 +746,8 @@ impl Supervisor {
         }
         self.tell_exited(&root);
         self.worker_requests.retain(|_, held| held.root != root);
+        let sessions = &self.sessions;
+        (self.lenders).retain(|id, _| sessions.get(id).is_some_and(|entry| entry.root != root));
         // Invariant: a pin outlives its worker, or the next persist writes the ledger without it.
         self.sessions
             .retain(|_, entry| entry.root != root || entry.pinned_ms.is_some());
@@ -750,6 +763,7 @@ impl Supervisor {
 
     fn handle_client_closed(&mut self, client: ClientId) {
         self.clients.remove(&client);
+        self.lender_left(client);
         for entry in self.sessions.values_mut() {
             entry.attached.remove(&client);
         }
@@ -846,6 +860,7 @@ pub fn run_daemon(options: DaemonOptions, runtime: tokio::runtime::Runtime) -> i
             clients: HashMap::new(),
             requests: HashMap::new(),
             worker_requests: HashMap::new(),
+            lenders: HashMap::new(),
             parked: HashMap::new(),
             settings_tail: None,
             next_request: 0,
@@ -995,6 +1010,7 @@ mod tests {
             cwd_from_disk: HashMap::new(),
             requests: HashMap::new(),
             worker_requests: HashMap::new(),
+            lenders: HashMap::new(),
             parked: HashMap::new(),
             settings_tail: None,
             next_request: 0,

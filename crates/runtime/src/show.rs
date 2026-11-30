@@ -27,6 +27,7 @@ pub type Shower = Arc<dyn Fn(&ShowAsk<'_>) -> Option<AcpShowResult> + Send + Syn
 pub(crate) struct FrontEnd {
     pub(crate) rewriter: std::sync::Mutex<Option<Arc<crate::rewrite::Rewriter>>>,
     pub(crate) shower: std::sync::Mutex<Option<Shower>>,
+    pub(crate) lent: std::sync::Mutex<Vec<String>>,
 }
 
 struct ShowTool {

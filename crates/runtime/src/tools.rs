@@ -663,12 +663,9 @@ impl ToolAdapter {
                     drop(span);
                     let _span = yi_types::trace::span("tool.decide").arg("tool", gate_tool.name());
                     let (name, kind) = (gate_tool.name(), gate_tool.kind());
-                    let call = (
-                        name,
-                        kind,
-                        gate_tool.irreversible(&gate_args),
-                        gate_call_id.as_str(),
-                    );
+                    let irreversible = gate_tool.irreversible(&gate_args);
+                    let opens = gate_tool.opens_path_arg();
+                    let call = (name, kind, irreversible, gate_call_id.as_str(), opens);
                     broker.decide_hooked(call, &gate_args, preview.as_deref(), &hook)
                 })
                 .await;
