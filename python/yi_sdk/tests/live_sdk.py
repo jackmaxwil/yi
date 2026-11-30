@@ -217,10 +217,10 @@ class Review(Live):
 class Examples(Live):
     """Every documented example is run as a program, so none can rot."""
 
-    def run_example(self, name):
+    def run_example(self, name, *args):
         env = {**os.environ, "HOME": str(self.home), "YI_BIN": BIN,
                "PYTHONPATH": os.pathsep.join(sys.path)}
-        done = subprocess.run([sys.executable, str(EXAMPLES / name)], cwd=self.repo, env=env,
+        done = subprocess.run([sys.executable, str(EXAMPLES / name), *args], cwd=self.repo, env=env,
                               capture_output=True, text=True, timeout=50)
         self.assertEqual(done.returncode, 0, done.stderr)
         return done.stdout
@@ -230,7 +230,7 @@ class Examples(Live):
                     "approve.py": "faux: \n",
                     "person.py": "Using postgres.\n", "faux_test.py": "ok\n", "stream.py": "faux: \n",
                     "aio_ask.py": "faux: \nfaux: \nstop\n"}
-        self.assertEqual(sorted(expected), sorted(p.name for p in EXAMPLES.glob("*.py")))
+        self.assertEqual(sorted(expected), sorted(p.name for p in EXAMPLES.glob("*.py") if not p.name.startswith("daemon_")))
         for name, out in expected.items():
             with self.subTest(name):
                 self.assertEqual(self.run_example(name), out)
