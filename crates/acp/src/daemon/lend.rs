@@ -32,9 +32,14 @@ impl Supervisor {
             if !meta.is_object() {
                 *meta = json!({});
             }
-            let yi = meta
-                .as_object_mut()
-                .map(|meta| meta.entry("yi").or_insert(json!({})));
+            let yi = (meta.as_object_mut()).map(|meta| meta.entry("yi").or_insert(json!({})));
+            let yi = yi.map(|yi| match yi.is_null() {
+                true => {
+                    *yi = json!({});
+                    yi
+                }
+                false => yi,
+            });
             if let Some(yi) = yi.and_then(Value::as_object_mut) {
                 yi.insert("tools".to_owned(), tools.clone());
             }
@@ -42,11 +47,49 @@ impl Supervisor {
         None
     }
 
+    /// The client that holds a session's lease of tools now: its recorded lender, or one whose
+    /// declaration the worker has not answered yet, while that client is attached.
+    fn lease_holder(&self, session: &str) -> Option<ClientId> {
+        let pending = (self.requests.values())
+            .filter(|request| {
+                request.lends.is_some() && request.resumed.as_deref() == Some(session)
+            })
+            .map(|request| request.client);
+        let recorded = self.lenders.get(session).map(|(lender, _)| *lender);
+        (recorded.into_iter().chain(pending)).find(|client| self.clients.contains_key(client))
+    }
+
+    /// Invariant: one lender per session at a time, so no client takes over the tool names, and
+    /// the arguments meant for them, of another that is still attached.
+    pub(super) fn lease_refusal(&self, client: ClientId, frame: &Value) -> Option<&'static str> {
+        declared(frame)?;
+        let session = frame.pointer("/params/sessionId").and_then(Value::as_str)?;
+        let holder = self.lease_holder(session)?;
+        (holder != client).then_some(
+            "another client lends this session its tools; a session has one lender at a time, until that client detaches",
+        )
+    }
+
+    /// Invariant: only the daemon tells a worker a lender left; a client's would strip the
+    /// tools another client lent.
+    pub(super) fn refuse_withdrawal(&self, client: ClientId, id: Option<Value>) {
+        eprintln!(
+            "daemon: dropped {TOOLS_WITHDRAWN_METHOD} from client {client}; only the daemon sends it"
+        );
+        if let Some(id) = id {
+            let refused = "only the daemon withdraws a session's lent tools";
+            self.send_client(client, super::error_frame(id, -32601, refused));
+        }
+    }
+
     pub(super) fn lent(&mut self, client: ClientId, session: &str, lends: Option<Value>) {
         match lends {
-            Some(tools) => {
+            Some(tools) if self.clients.contains_key(&client) => {
                 self.lenders.insert(session.to_owned(), (client, tools));
             }
+            // The lender left before the worker took its tools; another lend in flight replaces them.
+            Some(_) if self.lease_holder(session).is_none() => self.withdraw(session),
+            Some(_) => {}
             None if self
                 .lenders
                 .get(session)
@@ -109,12 +152,46 @@ impl Supervisor {
             .collect();
         for session in gone {
             self.lenders.remove(&session);
-            if let Some(entry) = self.sessions.get(&session) {
-                let params = json!({"sessionId": session});
-                let withdrawn =
-                    json!({"jsonrpc": "2.0", "method": TOOLS_WITHDRAWN_METHOD, "params": params});
-                let _ = (self.input).send(Input::WorkerReply(entry.root.clone(), withdrawn));
-            }
+            self.withdraw(&session);
         }
+    }
+
+    fn withdraw(&self, session: &str) {
+        if let Some(entry) = self.sessions.get(session) {
+            let params = json!({"sessionId": session});
+            let withdrawn =
+                json!({"jsonrpc": "2.0", "method": TOOLS_WITHDRAWN_METHOD, "params": params});
+            let _ = (self.input).send(Input::WorkerReply(entry.root.clone(), withdrawn));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+    use tokio::sync::mpsc;
+
+    use super::super::Input;
+    use super::super::tests::supervisor_with_rows;
+
+    /// Dies with a client that left before its declaration was answered recorded as the lender:
+    /// each other client's plain resume would then lend the worker tools whose calls all fail.
+    #[test]
+    fn a_lender_gone_before_its_answer_is_never_the_lender_and_its_tools_go() -> Result<(), String>
+    {
+        let mut supervisor = supervisor_with_rows();
+        let (input, mut inputs) = mpsc::unbounded_channel();
+        supervisor.input = input;
+        supervisor.lent(9, "pinned", Some(json!([{"name": "lookup"}])));
+        assert!(supervisor.lenders.is_empty(), "{:?}", supervisor.lenders);
+        let withdrawn = json!({"jsonrpc": "2.0", "method": "_yi/tools_withdrawn",
+            "params": {"sessionId": "pinned"}});
+        match inputs.try_recv() {
+            Ok(Input::WorkerReply(root, frame)) => {
+                assert_eq!((root.as_str(), frame), ("/repo", withdrawn))
+            }
+            _ => return Err("the worker was not told its tools are withdrawn".to_owned()),
+        }
+        Ok(())
     }
 }

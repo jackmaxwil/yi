@@ -428,6 +428,12 @@ impl Supervisor {
                 self.send_client(client, line);
             }
             "session/new" | "session/resume" => {
+                if let Some(refused) = self.lease_refusal(client, &frame) {
+                    if let Some(id) = id {
+                        self.send_client(client, error_frame(id, -32602, refused));
+                    }
+                    return;
+                }
                 let root = frame
                     .pointer("/params/cwd")
                     .and_then(Value::as_str)
@@ -500,6 +506,7 @@ impl Supervisor {
             "_yi/settings" | "_yi/set_default" => self.settings(client, id, &method, &frame),
             "_yi/open" => self.open(client, id, &frame),
             "_yi/worker_replace" => self.replace(client, id, &frame).await,
+            yi_types::acp::TOOLS_WITHDRAWN_METHOD => self.refuse_withdrawal(client, id),
             _ => self.route_session_frame(client, id, &method, frame).await,
         }
     }

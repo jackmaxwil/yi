@@ -545,6 +545,7 @@ impl AcpState {
                 )))
             }
             "session/resume" => {
+                let lent = client_tools::declared(params)?;
                 let id = self.reopened(params)?;
                 let store = match self.store_of(&id) {
                     Some(store) => store,
@@ -552,7 +553,7 @@ impl AcpState {
                         .open_later(&id)
                         .map_err(|error| (INVALID_PARAMS, error))?,
                 };
-                self.lend_resumed(&id, params)?;
+                self.lend_resumed(&id, lent)?;
                 self.emit_servers_notice(&id, params);
                 let mut meta = self.session_meta(&id);
                 // v2 clients send `{"type": "start"}`; a bare number is the

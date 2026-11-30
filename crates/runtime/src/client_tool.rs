@@ -17,8 +17,27 @@ pub const CLIENT_TOOL_SCHEMA_MAX: usize = 16_384;
 /// Invariant: a client that has not answered in this long is treated as gone, so a turn never
 /// hangs on it; a slower tool says so in `timeoutMs`, up to [`CLIENT_TOOL_WAIT_MAX_MS`].
 pub const CLIENT_TOOL_WAIT_MS: u64 = 60_000;
-pub const CLIENT_TOOL_WAIT_MAX_MS: u64 = 600_000;
+pub(crate) const CLIENT_TOOL_WAIT_MAX_MS: u64 = 600_000;
 pub const CLIENT_TOOL_REPLY_MAX: usize = 65_536;
+/// Invariant: every name a tool of Yi's own goes by, wired in this session or not, so a rule or
+/// hook written for one never judges a lent tool; a test holds it to the tool-surface lock.
+const OFFERED: [&str; 15] = [
+    "annotate",
+    "answer",
+    "ask_user",
+    "bash",
+    "edit",
+    "get_context",
+    "grep",
+    "ipython",
+    "plan",
+    "read",
+    "show",
+    "spec",
+    "todo",
+    "web_search",
+    "write",
+];
 
 pub struct ClientCall<'a> {
     pub stop: &'a CancelFlag,
@@ -55,8 +74,19 @@ fn refuse_name(name: &str) -> Option<String> {
             name.len()
         ));
     }
-    (name.is_empty() || !name.chars().all(allowed))
-        .then(|| format!("a lent tool's name `{name}` must be 1 to 64 of A-Z a-z 0-9 _ -"))
+    let why = if name.is_empty() || !name.chars().all(allowed) {
+        "must be 1 to 64 of A-Z a-z 0-9 _ -"
+    } else if name
+        .get(..5)
+        .is_some_and(|head| head.eq_ignore_ascii_case("mcp__"))
+    {
+        "starts with mcp__, the prefix hooks name MCP tools by; a lent tool never takes it"
+    } else if OFFERED.iter().any(|own| own.eq_ignore_ascii_case(name)) {
+        "is a name one of Yi's own tools goes by, in some case; a lent tool never takes one"
+    } else {
+        return None;
+    };
+    Some(format!("a lent tool's name `{name}` {why}"))
 }
 
 fn checked(lent: &AcpClientTool, caller: &ClientCaller) -> Result<ClientTool, String> {
@@ -113,7 +143,7 @@ fn lendable(
     for tool in lent {
         let tool = checked(tool, caller)?;
         let name = &tool.lent.name;
-        if own.contains(name) {
+        if own.iter().any(|own| own.eq_ignore_ascii_case(name)) {
             return Err(format!(
                 "tool `{name}` is one of the session's own tools; a lent tool never shadows one"
             ));
@@ -140,30 +170,32 @@ fn replied(name: &str, reply: AcpToolCallResult) -> ToolOutput {
             AcpContentBlock::Text { text } => texts.push(text),
             AcpContentBlock::Other(other) => {
                 let kind = other.block_type;
-                return malformed(name, &format!("it holds a `{kind}` block"));
+                return malformed(name, format!("it holds a `{kind}` block"));
             }
         }
     }
-    let mut text = texts.join("\n");
-    let total = text.len();
-    if total > CLIENT_TOOL_REPLY_MAX {
-        let mut cut = CLIENT_TOOL_REPLY_MAX;
-        while !text.is_char_boundary(cut) {
-            cut = cut.saturating_sub(1);
-        }
-        text = format!(
-            "{}\n[… kept {cut} of {total} bytes of the client's reply: CLIENT_TOOL_REPLY_MAX is {CLIENT_TOOL_REPLY_MAX}. Call `{name}` again asking for less to read the rest.]",
-            text.get(..cut).unwrap_or_default()
-        );
-    }
-    let mut output = yi_tools::text_output(text);
+    let mut output = yi_tools::text_output(capped(name, texts.join("\n")));
     output.is_error = reply.is_error;
     output
 }
 
-fn malformed(name: &str, why: &str) -> ToolOutput {
+/// The one cut every byte a client sends passes before the model reads it, a result or not.
+fn capped(name: &str, text: String) -> String {
+    let total = text.len();
+    if total <= CLIENT_TOOL_REPLY_MAX {
+        return text;
+    }
+    let cut = text.floor_char_boundary(CLIENT_TOOL_REPLY_MAX);
+    format!(
+        "{}\n[… kept {cut} of {total} bytes of the client's reply: CLIENT_TOOL_REPLY_MAX is {CLIENT_TOOL_REPLY_MAX}. Call `{name}` again asking for less to read the rest.]",
+        text.get(..cut).unwrap_or_default()
+    )
+}
+
+fn malformed(name: &str, why: String) -> ToolOutput {
     error_output(format!(
-        "The client's reply to `{name}` is not a tool result ({why}); it must be {{\"content\": [text blocks], \"isError\"?: bool}}. Do not assume the call ran."
+        "The client's reply to `{name}` is not a tool result ({}); it must be {{\"content\": [text blocks], \"isError\"?: bool}}. Do not assume the call ran.",
+        capped(name, why)
     ))
 }
 
@@ -173,10 +205,11 @@ impl ClientTool {
         let ms = self.wait_ms;
         match answer {
             ClientAnswer::Replied(reply) => replied(name, reply),
-            ClientAnswer::Malformed(why) => malformed(name, &why),
-            ClientAnswer::Refused(why) => {
-                error_output(format!("The call to `{name}` got no result: {why}"))
-            }
+            ClientAnswer::Malformed(why) => malformed(name, why),
+            ClientAnswer::Refused(why) => error_output(format!(
+                "The call to `{name}` got no result: {}",
+                capped(name, why)
+            )),
             ClientAnswer::Gone => error_output(format!(
                 "The client that lent `{name}` is gone, so no answer will come. Do not assume the call ran."
             )),
@@ -207,8 +240,8 @@ impl Tool for ClientTool {
         ToolKind::Exec
     }
 
-    fn opens_path_arg(&self) -> bool {
-        false
+    fn lent(&self) -> bool {
+        true
     }
 
     fn validate(&self, input: &Map<String, Value>) -> Result<(), String> {

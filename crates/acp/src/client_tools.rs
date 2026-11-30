@@ -7,7 +7,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde_json::{Value, json};
 use yi_runtime::{ClientAnswer, ClientCall, ClientCaller};
 use yi_types::acp::{AcpClientTool, AcpToolCallParams, AcpToolCallResult, TOOL_CALL_METHOD};
-use yi_types::acp_method::AcpSessionParams;
 
 use crate::permission::{POLL, PendingAsks, PendingWait, with_pending_ask};
 use crate::{AcpState, INVALID_PARAMS, LineSink};
@@ -39,13 +38,16 @@ pub fn read_answer(frame: Option<Value>, stopped: bool, gone: bool) -> ClientAns
     )
 }
 
+/// Invariant: a call id is never reused while a worker lives, nor by its replacement, so a reply
+/// that comes after its call ended matches no open call and is dropped, never another's answer.
+static CALLS: AtomicU64 = AtomicU64::new(0);
+
 /// Written before blocking and answered by the stdin reader thread, as a show is. Stdin ending
 /// drops every waiting call at once, as gone.
 pub fn bridge_caller(session_id: String, sink: LineSink, pending: PendingAsks) -> ClientCaller {
-    let counter = AtomicU64::new(0);
     Arc::new(move |call: &ClientCall<'_>| {
-        let n = counter.fetch_add(1, Ordering::Relaxed);
-        let id = format!("tool_{session_id}_{n}");
+        let n = CALLS.fetch_add(1, Ordering::Relaxed);
+        let id = format!("tool_{session_id}_{}_{n}", std::process::id());
         let params = AcpToolCallParams {
             session_id: session_id.clone(),
             tool_call_id: call.tool_call_id.to_owned(),
@@ -62,14 +64,20 @@ pub fn bridge_caller(session_id: String, sink: LineSink, pending: PendingAsks) -
     })
 }
 
-/// The tools `params` lends, each checked as far as it can be without a session, so a
-/// `session/new` is refused before it makes one.
+/// Invariant: read off the raw frame, since the lenient `_meta` parse reads a bad `_meta.yi`
+/// as none, the lender taking its tools back; checked before `session/new` makes a session.
 pub(crate) fn declared(params: &Value) -> Result<Vec<AcpClientTool>, Refusal> {
-    let asked: AcpSessionParams = crate::method::parse(params);
-    if asked.meta.yi.tools.is_null() {
-        return Ok(Vec::new());
+    let yi = params.pointer("/_meta/yi").filter(|yi| !yi.is_null());
+    if yi.is_some_and(|yi| !yi.is_object()) {
+        return Err((INVALID_PARAMS, "_meta.yi must be an object".to_owned()));
     }
-    let lent: Vec<AcpClientTool> = serde_json::from_value(asked.meta.yi.tools)
+    let Some(tools) = yi
+        .and_then(|yi| yi.get("tools"))
+        .filter(|tools| !tools.is_null())
+    else {
+        return Ok(Vec::new());
+    };
+    let lent: Vec<AcpClientTool> = serde_json::from_value(tools.clone())
         .map_err(|error| (INVALID_PARAMS, format!("_meta.yi.tools: {error}")))?;
     yi_runtime::check_lent(&lent).map_err(|error| (INVALID_PARAMS, error))?;
     Ok(lent)
@@ -105,8 +113,11 @@ impl AcpState {
     }
 
     /// What a resume lends replaces the tools; lending nothing takes them back.
-    pub(crate) fn lend_resumed(&mut self, id: &str, params: &Value) -> Result<(), Refusal> {
-        let lent = declared(params)?;
+    pub(crate) fn lend_resumed(
+        &mut self,
+        id: &str,
+        lent: Vec<AcpClientTool>,
+    ) -> Result<(), Refusal> {
         if !lent.is_empty() {
             return self.lend(id, lent);
         }
@@ -120,7 +131,7 @@ impl AcpState {
 
     pub(crate) fn withdraw(&mut self, params: &Value) {
         if let Ok(id) = Self::session_id(params) {
-            let _bare = self.lend_resumed(&id, &json!({"sessionId": id}));
+            let _bare = self.lend_resumed(&id, Vec::new());
         }
     }
 

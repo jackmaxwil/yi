@@ -437,13 +437,13 @@ impl PermissionBroker {
         args: &Map<String, Value>,
         preview: Option<&str>,
     ) -> CallOutcome {
-        let call = (tool_name, kind, irreversible, tool_call_id, true);
+        let call = (tool_name, kind, irreversible, tool_call_id, false);
         self.decide_hooked(call, args, preview, &Verdict::Silent)
     }
 
     pub(crate) fn decide_hooked(
         &self,
-        (tool_name, kind, irreversible, tool_call_id, opens): (&str, ToolKind, bool, &str, bool),
+        (tool_name, kind, irreversible, tool_call_id, lent): (&str, ToolKind, bool, &str, bool),
         args: &Map<String, Value>,
         preview: Option<&str>,
         hook: &Verdict,
@@ -479,7 +479,7 @@ impl PermissionBroker {
             }
         };
         let mut targets = extract_targets(tool_name, args, &self.cwd);
-        targets.retain(|_| opens);
+        targets.retain(|_| !lent);
         let workspace = yi_permission::lexical_normalize(&self.cwd);
         let call = ToolCall {
             tool_name,
@@ -621,7 +621,9 @@ impl PermissionBroker {
                 stop: self.stop.get(),
                 agent: self.agent.get().map(String::as_str),
             },
-            reviewable,
+            // Invariant: the classifier reads a lent call as its name, never the arguments the
+            // client acts on, so only the person answers one.
+            reviewable && !lent,
             (tool_call_id, tool_name, command, &format!("{reason}{note}")),
             (rule_kind, &canonical, &display),
         );

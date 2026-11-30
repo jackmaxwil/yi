@@ -158,10 +158,10 @@ pub trait Tool: Send + Sync {
         Ok(())
     }
 
-    /// Invariant: false for a tool whose effect lands outside Yi, a client's own, so its `path`
-    /// argument cannot pass at the gate for a write in the tree a checkpoint can undo.
-    fn opens_path_arg(&self) -> bool {
-        true
+    /// Invariant: true for a tool a client lent, whose effect Yi cannot see: its `path` names no
+    /// file in the tree, the classifier never answers it, and no cell calls it.
+    fn lent(&self) -> bool {
+        false
     }
 
     /// Shell commands this call arms to run later on the host, outside any sandbox (a todo

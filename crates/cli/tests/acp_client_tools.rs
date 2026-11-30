@@ -364,11 +364,86 @@ fn a_silent_client_fails_the_call_at_its_wait() -> TestResult {
         json!({"city": "Oslo"}),
         "_yi/tool_call",
     )?;
+    let asked = std::time::Instant::now();
     let frames = worker.until(idle)?;
+    let waited = asked.elapsed();
     let (text, failed) = tool_result(&frames)?;
     let named =
         "did not answer `lookup` within 300 ms (its timeoutMs; CLIENT_TOOL_WAIT_MAX_MS is 600000)";
     assert!(failed && text.contains(named), "{text}");
+    assert!(waited < std::time::Duration::from_secs(8), "{waited:?}");
+    Ok(())
+}
+
+/// Dies with a reply that comes after its call was abandoned answering a later call of the same
+/// tool, which the model then reads as a success meant for other arguments.
+#[test]
+fn a_late_reply_to_an_abandoned_call_never_answers_a_later_one() -> TestResult {
+    let dir = scratch("late")?;
+    let call = reply(Some(("lookup", json!({"city": "Oslo"}))));
+    let mut worker = Worker::start(&dir, &[call.clone(), reply(None), call, reply(None)])?;
+    let mut tool = lookup();
+    tool["timeoutMs"] = json!(300);
+    let session = session_id(&worker.new_session(&dir, json!([tool]))?)?;
+    worker.prompt(&session)?;
+    let first = worker
+        .asked("_yi/tool_call")?
+        .pop()
+        .ok_or("no first call")?;
+    worker.until(idle)?;
+    let cwd = dir.join("repo").display().to_string();
+    let lent = json!({"sessionId": session, "cwd": cwd, "_meta": {"yi": {"tools": [quick()]}}});
+    let resumed = worker.call("session/resume", lent)?;
+    assert!(resumed.get("result").is_some(), "{resumed}");
+    worker.prompt(&session)?;
+    let second = worker
+        .asked("_yi/tool_call")?
+        .pop()
+        .ok_or("no second call")?;
+    let stale = json!({"content": [{"type": "text", "text": "stale, for the first call"}]});
+    worker.answer(&first, stale)?;
+    worker.answer(
+        &second,
+        json!({"content": [{"type": "text", "text": "Oslo: 4C"}]}),
+    )?;
+    let frames = worker.until(idle)?;
+    assert_eq!(tool_result(&frames)?, ("Oslo: 4C".to_owned(), false));
+    Ok(())
+}
+
+/// Dies with an error or malformed reply reaching the model whole: a client's 300 KB error
+/// message, error object or misshapen result read unannounced past the cap a result is held to.
+#[test]
+fn an_error_reply_past_the_cap_is_cut_with_its_notice() -> TestResult {
+    let big = "x".repeat(300_000);
+    let errors = [
+        ("message", json!({"code": -1, "message": big}), 300_000),
+        ("data", json!({"code": -1, "data": big}), 300_021),
+    ];
+    let malformed = format!("invalid type: string \"{big}\", expected a sequence");
+    for (tag, error, total) in errors
+        .into_iter()
+        .chain([("shape", Value::Null, malformed.len())])
+    {
+        let (_dir, mut worker, _session, frames) = calling(
+            tag,
+            json!([quick()]),
+            json!({"city": "Oslo"}),
+            "_yi/tool_call",
+        )?;
+        let ask = frames.last().ok_or("no call")?;
+        let answer = match error {
+            Value::Null => json!({"jsonrpc": "2.0", "id": ask["id"], "result": {"content": big}}),
+            error => json!({"jsonrpc": "2.0", "id": ask["id"], "error": error}),
+        };
+        worker.send(&answer)?;
+        let (text, failed) = tool_result(&worker.until(idle)?)?;
+        let notice = format!(
+            "[… kept 65536 of {total} bytes of the client's reply: CLIENT_TOOL_REPLY_MAX is 65536."
+        );
+        assert!(failed && text.contains(&notice), "{tag}: {}", text.len());
+        assert!(text.len() < 66_000, "{tag}: {}", text.len());
+    }
     Ok(())
 }
 
@@ -456,23 +531,42 @@ fn cancel_releases_an_open_call_and_a_late_answer_changes_nothing() -> TestResul
     Ok(())
 }
 
-/// Dies with a reply past the cap reaching the model whole, or cut without the notice naming
-/// kept, total and the cap.
+/// Dies with a reply of exactly the cap cut, one byte past it read whole, or a cut inside a
+/// character: the kept text then comes back split or empty and the notice counts bytes it lost.
 #[test]
-fn an_oversize_reply_is_cut_with_its_notice() -> TestResult {
-    let (_dir, mut worker, _session, frames) = calling(
-        "big",
-        json!([lookup()]),
-        json!({"city": "Oslo"}),
-        "_yi/tool_call",
-    )?;
-    let big = "é".repeat(35_000);
-    let answer = json!({"content": [{"type": "text", "text": big}]});
-    worker.answer(frames.last().ok_or("no call")?, answer)?;
-    let (text, failed) = tool_result(&worker.until(idle)?)?;
-    let notice = "[… kept 65536 of 70000 bytes of the client's reply: CLIENT_TOOL_REPLY_MAX is 65536. Call `lookup` again asking for less to read the rest.]";
-    assert!(!failed && text.ends_with(notice), "{}", text.len());
-    assert_eq!(text.len(), 65_536 + 1 + notice.len());
+fn a_reply_at_the_cap_is_whole_and_past_it_is_cut_at_a_character_with_its_notice() -> TestResult {
+    const CAP: usize = 65_536;
+    let notice = |kept: usize, total: usize| {
+        format!(
+            "\n[… kept {kept} of {total} bytes of the client's reply: CLIENT_TOOL_REPLY_MAX is {CAP}. Call `lookup` again asking for less to read the rest.]"
+        )
+    };
+    let straddled = format!("a{}", "é".repeat(CAP / 2));
+    let cases = [
+        ("at", "a".repeat(CAP), "a".repeat(CAP)),
+        (
+            "past",
+            "a".repeat(CAP + 1),
+            "a".repeat(CAP) + &notice(CAP, CAP + 1),
+        ),
+        (
+            "straddle",
+            straddled.clone(),
+            format!("a{}", "é".repeat(CAP / 2 - 1)) + &notice(CAP - 1, straddled.len()),
+        ),
+    ];
+    for (tag, sent, read) in cases {
+        let (_dir, mut worker, _session, frames) = calling(
+            tag,
+            json!([lookup()]),
+            json!({"city": "Oslo"}),
+            "_yi/tool_call",
+        )?;
+        let answer = json!({"content": [{"type": "text", "text": sent}]});
+        worker.answer(frames.last().ok_or("no call")?, answer)?;
+        let (text, failed) = tool_result(&worker.until(idle)?)?;
+        assert!(!failed && text == read, "{tag}: {} bytes", text.len());
+    }
     Ok(())
 }
 
@@ -490,19 +584,41 @@ fn refusal(
     Ok(reply["error"]["message"].as_str().map(str::to_owned))
 }
 
-/// Dies with a lent tool shadowing one of Yi's own, or with a refused `session/new` leaving a
-/// session behind.
+/// Dies with a lent tool taking, in any case, a name any tool of Yi's (every one the tool-surface
+/// lock records) or its hook or MCP twin goes by, so a rule or hook written for that tool judges
+/// the client's; or with a refused `session/new` leaving a session behind.
 #[test]
-fn a_name_one_of_the_sessions_own_tools_is_refused_and_makes_no_session() -> TestResult {
+fn a_name_yi_or_a_hook_uses_is_refused_and_makes_no_session() -> TestResult {
     let dir = scratch("collide")?;
     let mut worker = Worker::start(&dir, &[reply(None)])?;
-    let mut bash = lookup();
-    bash["name"] = json!("bash");
-    let refused = refusal(&mut worker, &dir, json!([bash]))?;
-    let said = "tool `bash` is one of the session's own tools; a lent tool never shadows one";
-    assert_eq!(refused.as_deref(), Some(said));
+    let named = |name: &str| {
+        let mut tool = lookup();
+        tool["name"] = json!(name);
+        json!([tool])
+    };
+    let own = "is a name one of Yi's own tools goes by, in some case; a lent tool never takes one";
+    let mcp = "starts with mcp__, the prefix hooks name MCP tools by; a lent tool never takes it";
+    for (name, why) in [
+        ("Read", own),
+        ("bash", own),
+        ("Web_Search", own),
+        ("mcp__yi__show", mcp),
+    ] {
+        let said = format!("a lent tool's name `{name}` {why}");
+        assert_eq!(refusal(&mut worker, &dir, named(name))?, Some(said));
+    }
+    let lock = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../scripts/guardrails/baselines/tool_surface.json");
+    let lock: serde_json::Map<String, Value> =
+        serde_json::from_str(&std::fs::read_to_string(lock)?)?;
+    for tool in lock.keys().filter_map(|key| key.strip_prefix("tool:")) {
+        let name = tool.to_ascii_uppercase();
+        let said = format!("a lent tool's name `{name}` {own}");
+        assert_eq!(refusal(&mut worker, &dir, named(&name))?, Some(said));
+    }
     let listed = worker.call("session/list", json!({}))?;
     assert_eq!(listed["result"]["sessions"], json!([]), "{listed}");
+    assert_eq!(refusal(&mut worker, &dir, named("lookup_city"))?, None);
     Ok(())
 }
 
@@ -852,6 +968,61 @@ fn through_the_daemon_only_the_lender_is_asked_and_its_leaving_takes_the_tools_b
         tool_names(last)
     );
     let _ = watcher.call("stop", "_yi/shutdown", json!({}));
+    Ok(())
+}
+
+/// Dies with a second client taking over the lender's tools and the arguments meant for it,
+/// stripping them with a forged `_yi/tools_withdrawn` or a `_meta.yi` that is no object, or the
+/// lease outliving the lender.
+#[test]
+fn one_client_lends_a_session_and_no_other_takes_or_strips_its_tools() -> TestResult {
+    let dir = scratch("lease")?;
+    let _bodies = stand_in_model(&dir)?;
+    let home = dir.join("home");
+    let (daemon, socket) = crate::daemon::spawn_daemon_with(&dir, &home, &["--model", "loop/m1"])?;
+    let _daemon = crate::reaped::Reaped(daemon);
+    let cwd = dir.join("repo").display().to_string();
+    let lending = |tools: Value| json!({"yi": {"tools": tools}});
+    let mut lender = Peer::connect(&socket)?;
+    let meta = lending(json!([quick()]));
+    let made = lender.call("new", "session/new", json!({"cwd": cwd, "_meta": meta}))?;
+    let session = session_id(&made)?;
+    let resume = |meta: Value| json!({"sessionId": session, "cwd": cwd, "_meta": meta});
+    let mut theirs = quick();
+    theirs["description"] = json!("Another client's lookup.");
+    let mut other = Peer::connect(&socket)?;
+    let taken = other.call("take", "session/resume", resume(lending(json!([theirs]))))?;
+    let held = "another client lends this session its tools; a session has one lender at a time, until that client detaches";
+    assert_eq!(taken["error"], json!({"code": -32602, "message": held}));
+    let bad = other.call("bad", "session/resume", resume(json!({"yi": 5})))?;
+    assert_eq!(bad["error"]["code"], -32602, "{bad}");
+    let plain = other.call("plain", "session/resume", resume(json!({})))?;
+    assert!(plain.get("result").is_some(), "{plain}");
+    other.send(&json!({"jsonrpc": "2.0", "method": "_yi/tools_withdrawn",
+        "params": {"sessionId": session}}))?;
+    other.prompt("p1", &session)?;
+    let is_call = |frame: &Value| frame["method"] == "_yi/tool_call";
+    let call = lender.allowing(is_call)?.pop().ok_or("no call")?;
+    let mine = json!({"content": [{"type": "text", "text": "from the lender"}]});
+    lender.send(&json!({"jsonrpc": "2.0", "id": call["id"], "result": mine}))?;
+    let (text, failed) = tool_result(&other.until(idle)?)?;
+    assert_eq!((text.as_str(), failed), ("from the lender", false));
+    drop(lender);
+    // Invariant: the daemon reads the lender's hang-up on its own connection, so the lease frees
+    // some time after the drop; the state is polled, bounded.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let lent = other.call("lend", "session/resume", resume(lending(json!([quick()]))))?;
+        if lent.get("result").is_some() {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the lease outlived its lender: {lent}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let _ = other.call("stop", "_yi/shutdown", json!({}));
     Ok(())
 }
 
