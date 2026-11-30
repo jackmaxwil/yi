@@ -893,6 +893,56 @@ fn scopes_open_operations_by_lane_and_limit() -> TestResult {
     })
 }
 
+/// Dies with two sums over one ledger: the stats and a run's usage added the same rows by
+/// different arithmetic, so `yi stats` and `final.usage` could disagree in the last digit.
+#[test]
+fn the_stats_and_a_runs_usage_read_one_sum_to_the_last_digit() -> TestResult {
+    for_each_backend(|repo| {
+        let session = create(repo, "session")?;
+        let mut session = lock_session(&session);
+        let start = session.mark();
+        let costs = [0.1, 0.2, 0.005, 0.01];
+        for (n, cost) in costs.iter().enumerate() {
+            let usage = usage_with(7, 3, 2, 1, 13, *cost);
+            let id = format!("a{n}");
+            session.append_record(usage_record(&id, "main", "side:compact", usage))?;
+        }
+        let mirrored = usage_with(100, 0, 0, 0, 100, 9.0);
+        session.append_record(usage_record("m", "main", "assistant", mirrored))?;
+        let stats = session.stats();
+        let usage = session.usage_since(start);
+        let by_hand = costs.iter().fold(0.0, |sum, cost| sum + cost);
+        assert_eq!(
+            stats.cost_total.to_bits(),
+            by_hand.to_bits(),
+            "{}",
+            stats.cost_total
+        );
+        assert_eq!(usage.cost.total.as_f64(), Some(stats.cost_total));
+        assert_eq!(
+            (
+                stats.cached_tokens,
+                stats.uncached_tokens,
+                stats.total_tokens
+            ),
+            (
+                usage.cache_read,
+                usage.input + usage.cache_write,
+                usage.total_tokens
+            )
+        );
+        assert_eq!(
+            (
+                stats.cached_tokens,
+                stats.uncached_tokens,
+                stats.total_tokens
+            ),
+            (8, 32, 52)
+        );
+        Ok(())
+    })
+}
+
 #[test]
 fn keeps_latest_value_facts_and_computes_ledger_statistics() -> TestResult {
     for_each_backend(|repo| {

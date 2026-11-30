@@ -69,9 +69,8 @@ impl RemotePort {
         self.committed.push(entry);
     }
 
-    /// Every entry in the order the transcript drew it: a replay draws abandoned branches too,
-    /// so matching a cell against the leaf's chain alone found the wrong turn after a rewind.
-    pub fn drawn(&self) -> Vec<&Entry> {
+    /// Every entry, abandoned branches included: `/tree` lists them all.
+    fn every(&self) -> Vec<&Entry> {
         let replayed: std::collections::HashSet<&str> =
             self.entries.iter().map(Entry::id).collect();
         let live = self
@@ -79,6 +78,47 @@ impl RemotePort {
             .iter()
             .filter(|entry| !replayed.contains(entry.id()));
         self.entries.iter().chain(live).collect()
+    }
+
+    /// The leaf's ancestry, oldest first: what the transcript draws once
+    /// [`RemotePort::pruned`] redrew it, so a cell is matched against this list.
+    pub fn drawn(&self) -> Vec<&Entry> {
+        let every = self.every();
+        let by_id: std::collections::HashMap<&str, &Entry> =
+            every.iter().map(|entry| (entry.id(), *entry)).collect();
+        let collided = by_id.len() < every.len();
+        let mut branch = Vec::new();
+        let mut cursor = self.leaf.as_deref();
+        while let Some(entry) = cursor.and_then(|id| by_id.get(id)) {
+            // Invariant: a parent cycle in a damaged file ends the walk.
+            if branch.len() == by_id.len() {
+                break;
+            }
+            branch.push(*entry);
+            cursor = entry.parent_id();
+        }
+        let broken = branch.last().is_some_and(|root| {
+            root.parent_id().is_none()
+                && every.first().is_some_and(|first| first.id() != root.id())
+                && every
+                    .iter()
+                    .filter(|entry| entry.parent_id().is_none())
+                    .count()
+                    .saturating_sub(1)
+                    > every.len().saturating_sub(branch.len()) / 2
+        });
+        if collided || broken {
+            return every;
+        }
+        branch.reverse();
+        branch
+    }
+
+    /// Incident: a replay sends every entry in the file, so a rewound turn was drawn again.
+    /// The leaf's branch when the replay drew entries off it, else `None`.
+    pub fn pruned(&self) -> Option<Vec<Entry>> {
+        let branch = self.drawn();
+        (branch.len() < self.every().len()).then(|| branch.into_iter().cloned().collect())
     }
 
     pub fn set_goal(&mut self, goal: Option<GoalView>) {
@@ -105,7 +145,7 @@ impl SessionPort for RemotePort {
 
     fn entries(&mut self) -> Answer {
         Answer::now(Reply::Entries {
-            entries: self.drawn().into_iter().cloned().collect(),
+            entries: self.every().into_iter().cloned().collect(),
             leaf: self.leaf.clone(),
         })
     }
@@ -551,5 +591,74 @@ mod ask_tests {
             grant_labels(&options),
             ["edits under crates/tui/src", "edits anywhere in this tree"]
         );
+    }
+}
+
+#[cfg(test)]
+mod branch_tests {
+    use super::*;
+
+    fn model_change(id: &str, parent: Option<&str>) -> Entry {
+        Entry::ModelChange {
+            id: id.to_owned(),
+            provider: "faux".to_owned(),
+            model_id: "faux-1".to_owned(),
+            parent_id: parent.map(str::to_owned),
+            seq: 0,
+            timestamp: 0,
+        }
+    }
+
+    #[test]
+    fn a_session_without_parent_ids_draws_every_entry() {
+        let port = RemotePort {
+            entries: vec![
+                model_change("a", None),
+                model_change("b", None),
+                model_change("c", None),
+            ],
+            leaf: Some("c".to_owned()),
+            ..Default::default()
+        };
+        let drawn: Vec<&str> = port.drawn().into_iter().map(Entry::id).collect();
+        assert_eq!(drawn, ["a", "b", "c"]);
+        assert!(port.pruned().is_none());
+    }
+
+    #[test]
+    fn a_new_root_after_rewind_draws_only_its_branch() {
+        let mut port = RemotePort {
+            entries: vec![
+                model_change("a", None),
+                model_change("b", Some("a")),
+                model_change("c", None),
+            ],
+            leaf: Some("c".to_owned()),
+            ..Default::default()
+        };
+        let drawn: Vec<&str> = port.drawn().into_iter().map(Entry::id).collect();
+        assert_eq!(drawn, ["c"]);
+        port.entries.push(model_change("d", Some("c")));
+        port.leaf = Some("d".to_owned());
+        let drawn: Vec<&str> = port.drawn().into_iter().map(Entry::id).collect();
+        assert_eq!(drawn, ["c", "d"]);
+        let pruned = port.pruned().unwrap_or_default();
+        assert_eq!(pruned.iter().map(Entry::id).collect::<Vec<_>>(), ["c", "d"]);
+        port.entries = vec![
+            model_change("a", None),
+            model_change("b", None),
+            model_change("c", Some("b")),
+            model_change("d", None),
+        ];
+        let drawn: Vec<&str> = port.drawn().into_iter().map(Entry::id).collect();
+        assert_eq!(drawn, ["a", "b", "c", "d"]);
+        port.entries = vec![
+            model_change("a", None),
+            model_change("b", Some("a")),
+            model_change("b", Some("b")),
+        ];
+        port.leaf = Some("b".to_owned());
+        let drawn: Vec<&str> = port.drawn().into_iter().map(Entry::id).collect();
+        assert_eq!(drawn, ["a", "b", "b"]);
     }
 }

@@ -20,6 +20,7 @@ pub mod drive;
 pub mod editor;
 pub mod focus;
 pub mod frame;
+pub mod fuzzy;
 pub mod highlight;
 pub mod history;
 pub mod hits;

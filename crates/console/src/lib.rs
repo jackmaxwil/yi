@@ -247,12 +247,13 @@ fn draw<B: Backend>(
         app.notebook_image.clear();
         app.state.browser_placed.clear();
     }
+    let mut traced = yi_types::trace::frame();
     let _span = yi_types::trace::span("console.draw");
     let scroll = |app: &App| {
         let drag = app.selection.as_ref()?;
         Some(app.state.panes.get(&drag.pane)?.scroll_from_bottom)
     };
-    terminal.draw(|frame| {
+    let drawn = terminal.draw(|frame| {
         let computing = yi_types::trace::span("console.compute_view");
         let pinned = scroll(app);
         let mut view = render::compute_view(app, frame.area(), theme);
@@ -276,6 +277,7 @@ fn draw<B: Backend>(
             frame.set_cursor_position(cursor);
         }
     })?;
+    traced.work(yi_types::trace::Work::LaidOut, u64::from(drawn.area.height));
     Ok(())
 }
 

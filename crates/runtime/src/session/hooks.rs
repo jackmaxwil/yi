@@ -16,6 +16,18 @@ use super::{
 
 pub(super) type LedgerFold = dyn FnMut(&str, &[Entry], &SessionStats) + Send;
 
+pub(super) enum Choice {
+    Restore(Model),
+    Switch(Model),
+    Effort,
+}
+
+fn write_slot<T>(slot: &Mutex<T>, value: T) -> Option<T> {
+    slot.lock()
+        .ok()
+        .map(|mut slot| std::mem::replace(&mut *slot, value))
+}
+
 /// Invariant: `at` is the last typed user text and `seen` the prefix already searched.
 #[derive(Default)]
 struct Task {
@@ -112,6 +124,50 @@ impl AgentSession {
         folds.push(Box::new(fold));
     }
 
+    pub(crate) fn restore_choice(&self, model: Model, effort: Effort) {
+        self.commit_choice(Choice::Restore(model), effort);
+    }
+
+    pub(super) fn commit_choice(&self, choice: Choice, effort: Effort) {
+        let (model, record_effort) = match choice {
+            Choice::Restore(model) => (Some(model), true),
+            Choice::Switch(model) => (Some(model), false),
+            Choice::Effort => (None, false),
+        };
+        let effort_only = model.is_none();
+        if let Some(model) = model {
+            self.record_model(&model);
+            if record_effort {
+                self.record_effort(effort);
+            }
+            let _ = write_slot(&self.shared.model, model);
+        }
+        if write_slot(&self.shared.effort, effort).is_some_and(|old| old != effort) && effort_only {
+            self.record_effort(effort);
+        }
+    }
+
+    pub(super) fn record_model(&self, model: &Model) {
+        self.append_state_entry(Entry::ModelChange {
+            id: String::new(),
+            provider: model.provider.clone(),
+            model_id: model.id.clone(),
+            parent_id: None,
+            seq: 0,
+            timestamp: 0,
+        });
+    }
+
+    pub(super) fn record_effort(&self, effort: Effort) {
+        self.append_state_entry(Entry::ThinkingLevelChange {
+            id: String::new(),
+            thinking_level: effort.to_string(),
+            parent_id: None,
+            seq: 0,
+            timestamp: 0,
+        });
+    }
+
     pub(super) fn restore_from_ledger(&self, entries: &[Entry]) {
         let mut effort = None;
         for entry in entries {
@@ -131,9 +187,7 @@ impl AgentSession {
                             continue;
                         }
                     };
-                    if let Ok(mut slot) = self.shared.model.lock() {
-                        *slot = model;
-                    }
+                    let _ = write_slot(&self.shared.model, model);
                 }
                 Entry::ThinkingLevelChange { thinking_level, .. } => {
                     match thinking_level.parse::<Effort>() {
@@ -150,9 +204,7 @@ impl AgentSession {
             }
         }
         let restored = self.model().clamp_effort(effort.unwrap_or(self.effort()));
-        if let Ok(mut slot) = self.shared.effort.lock() {
-            *slot = restored;
-        }
+        let _ = write_slot(&self.shared.effort, restored);
         let (id, stats) = store_of(&self.shared).map_or_else(
             || (String::new(), SessionStats::zero()),
             |store| {

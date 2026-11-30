@@ -5,6 +5,7 @@ mod cron;
 mod kernel;
 mod lanes;
 pub(crate) mod shared;
+pub mod watcher;
 mod zone;
 
 use std::collections::HashSet;
@@ -17,7 +18,7 @@ pub use shared::{release_unloaded, schedules_root};
 pub use zone::Zone;
 
 use cron::{
-    HOUR_UNITS, MINUTE_UNITS, SECOND_UNITS, civil_of, is_unit, parse_cron_expression,
+    HOUR_UNITS, MINUTE_UNITS, SECOND_UNITS, civil_of, is_unit, parse_cron_expression, scaled_ms,
     split_amount_unit,
 };
 use yi_kernel::client::civil_from_days;
@@ -154,7 +155,11 @@ pub fn is_heartbeat_job(job: &Job) -> bool {
 /// Holds a due heartbeat back whenever delivering it would stack redundant work or land
 /// mid-operation; steering tolerates plain streaming, a follow-up does not (§15.2).
 pub fn should_defer(job: &Job, activity: &SessionActivity) -> bool {
-    if !is_heartbeat_job(job) && job.unblocks.is_none() && job.channel.is_none() {
+    if !is_heartbeat_job(job)
+        && job.unblocks.is_none()
+        && job.channel.is_none()
+        && job.watcher.is_none()
+    {
         return false;
     }
     if activity.is_compacting || activity.has_pending_session_work {
@@ -404,6 +409,10 @@ impl JobStore {
         std::sync::Arc::clone(&self.changed)
     }
 
+    pub(crate) fn holds(&self, found: impl Fn(&Job) -> bool) -> bool {
+        lock_or_poisoned(&self.state).jobs.iter().any(found)
+    }
+
     pub fn snapshot(&self) -> ScheduleState {
         lock_or_poisoned(&self.state).clone()
     }
@@ -510,6 +519,7 @@ pub fn new_job(spec: JobSpec) -> Job {
         halted: false,
         channel: None,
         plan: None,
+        watcher: None,
         extra: serde_json::Map::new(),
     }
 }
@@ -536,6 +546,8 @@ pub struct HeartbeatService {
     /// The machine's channel buffers, `<sessions>/channels/`.
     channels: Option<std::path::PathBuf>,
     gate: Option<std::sync::Arc<GateFn>>,
+    /// The session's hooks, sandbox and wall, so a manual watcher probe runs where a tick would.
+    checker: crate::goal::Checker,
     /// Bound to a store every session of this process shares, so a halt reaches them all.
     interned: bool,
     /// Invariant: this session owns its interned timer from wiring until [`HeartbeatService::end`],
@@ -557,6 +569,7 @@ impl HeartbeatService {
             words: None,
             channels: None,
             gate: None,
+            checker: crate::goal::Checker::default(),
             interned: false,
             wiring: std::sync::Mutex::new(None),
         }
@@ -564,6 +577,11 @@ impl HeartbeatService {
 
     pub fn with_channels(mut self, home: std::path::PathBuf) -> Self {
         self.channels = Some(home);
+        self
+    }
+
+    pub(crate) fn with_checker(mut self, checker: crate::goal::Checker) -> Self {
+        self.checker = checker;
         self
     }
 
@@ -924,6 +942,21 @@ impl HeartbeatService {
     pub fn run(&self, line: &str) -> Result<String, String> {
         parse_heartbeat_command(line).and_then(|command| self.apply(&command, yi_session::now_ms()))
     }
+}
+
+#[cfg(test)]
+pub(crate) fn hooked_checker(
+    dir: &std::path::Path,
+    command: &str,
+) -> std::io::Result<crate::goal::Checker> {
+    let home = dir.join("hook-home");
+    std::fs::create_dir_all(home.join(".claude"))?;
+    let settings = serde_json::json!({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
+        {"type": "command", "command": command}
+    ]}]}});
+    std::fs::write(home.join(".claude/settings.json"), settings.to_string())?;
+    let hooks = crate::claude_hooks::Hooks::load_from(dir, Some(&home), &dir.join("managed"));
+    Ok(crate::goal::Checker::from_hooks(Some(hooks)))
 }
 
 #[cfg(test)]

@@ -20,7 +20,7 @@ pub mod run;
 
 pub(crate) use answer::{AnswerHandle, FINISH, StatusLine, headed};
 use deadline::Deadline;
-use prompt::{assembled_prompt, prompt_text};
+use prompt::{assembled_prompt, dispatch_ext, extensions_of, prompt_text, start_ext, store_of};
 use run::Queued;
 pub use run::StillNews;
 
@@ -73,7 +73,6 @@ struct Shared {
     status: Mutex<Status>,
     last_usage: Mutex<Option<Usage>>,
     store: Mutex<Option<yi_session::SharedSession>>,
-    /// The session's own screen of outside text; a second session never inherits it.
     screen: crate::classifier::Screeners,
     store_error: Mutex<Option<String>>,
     events: broadcast::Sender<AgentEvent>,
@@ -88,7 +87,6 @@ struct Shared {
     environment: Mutex<Option<Arc<EnvironmentFn>>>,
     reuse: Mutex<yi_types::model::Reuse>,
     reclaimed: Arc<Mutex<crate::reclaim::Cut>>,
-    /// The system bytes the first request sent; every later request must send the same (D310).
     #[cfg(debug_assertions)]
     first_system_prompt: OnceLock<String>,
     lane: Mutex<Option<Arc<crate::lane::land::LaneHandle>>>,
@@ -101,7 +99,6 @@ struct Shared {
     shape: OnceLock<RequestShape>,
     turn_time: Mutex<(Option<std::time::Instant>, Option<Duration>)>,
     cancelled: std::sync::atomic::AtomicBool,
-    /// The kill switch's hold: no wake starts a turn until it lifts; a typed prompt still does.
     held: std::sync::atomic::AtomicBool,
     runs: std::sync::atomic::AtomicU64,
     job_owner: yi_tools::jobs::JobOwner,
@@ -115,8 +112,6 @@ pub type PromptChoiceFn =
 pub type TurnObserveFn = dyn Fn(&yi_loop::TurnSnapshot) + Send + Sync;
 pub type InterceptStopFn = dyn Fn(&yi_loop::TurnSnapshot) -> Option<AgentMessage> + Send + Sync;
 
-/// Loop hooks the runtime fills; read live at run start, so late installation
-/// still binds handles minted earlier.
 #[derive(Clone)]
 pub struct TurnCoupling {
     pub on_prompt: Arc<PromptChoiceFn>,
@@ -124,8 +119,6 @@ pub struct TurnCoupling {
     pub intercept_stop: Arc<InterceptStopFn>,
 }
 
-/// The start hook captures the tree the turn is about to change, the end hook
-/// what it left behind.
 pub type TurnHook = dyn Fn() + Send + Sync;
 
 pub type EnvironmentFn = dyn Fn() -> Option<String> + Send + Sync;
@@ -202,7 +195,14 @@ pub struct AgentSession {
     on_attach: Mutex<Vec<Box<hooks::LedgerFold>>>,
 }
 
-/// A late-bound handle: the slot is written once at wiring and read by every clone of the session.
+struct CompactionRun(RunParts);
+
+impl Drop for CompactionRun {
+    fn drop(&mut self) {
+        run::end_compaction(&self.0);
+    }
+}
+
 fn fill<T: ?Sized>(slot: &Mutex<Option<Arc<T>>>, value: Arc<T>) {
     if let Ok(mut held) = slot.lock() {
         *held = Some(value);
@@ -298,7 +298,6 @@ impl AgentSession {
             .and_then(|slot| slot.as_ref().map(Arc::clone))
     }
 
-    /// The attached store's id, read when asked: the store may attach after wiring.
     pub fn store_id_hook(&self) -> Arc<dyn Fn() -> Option<String> + Send + Sync> {
         let shared = Arc::clone(&self.shared);
         Arc::new(move || {
@@ -310,7 +309,6 @@ impl AgentSession {
         extensions_of(&self.shared)
     }
 
-    /// Never freezes: a read before start would freeze a prompt missing its project rules.
     pub fn system_prompt(&self) -> String {
         assembled_prompt(&self.shared, &self.config.system_prompt, Host::peek_prompt)
     }
@@ -321,7 +319,6 @@ impl AgentSession {
         Arc::new(move || assembled_prompt(&shared, &fallback, Host::system_prompt))
     }
 
-    /// Starts the clock; the first call wins, so the budget never moves mid-run.
     pub(crate) fn set_deadline(&self, total: Duration) {
         self.shared.deadline.get_or_init(|| Deadline::new(total));
     }
@@ -354,8 +351,6 @@ impl AgentSession {
         self.shared.deadline.get().copied()
     }
 
-    /// A session whose one prompt is never continued (a summarizer, a title) says so, and its
-    /// tail is never marked (D295).
     pub fn reuse(&self) -> yi_types::model::Reuse {
         self.shared
             .reuse
@@ -467,7 +462,6 @@ impl AgentSession {
         Arc::clone(&self.shared.reclaimed)
     }
 
-    /// Where cut tool output is kept whole, read when tools are installed; unset keeps nothing.
     pub fn set_spills(&self, dir: std::path::PathBuf) {
         if let Ok(mut slot) = self.spills.lock() {
             *slot = Some(dir);
@@ -525,7 +519,6 @@ impl AgentSession {
             .and_then(|slot| slot.as_ref().map(Arc::clone))
     }
 
-    /// The hook must be non-blocking — spawn any kernel work.
     pub fn set_turn_coupling(&self, coupling: TurnCoupling) {
         if let Ok(mut slot) = self.shared.coupling.lock() {
             *slot = Some(coupling);
@@ -540,8 +533,6 @@ impl AgentSession {
         fill(&self.on_compacted, hook);
     }
 
-    /// Checked at every message boundary inside the tool loop, so a tool-heavy
-    /// turn compacts before it blows the window.
     pub fn enable_compaction(&mut self) {
         self.enable_compaction_with(yi_context::Settings::default());
     }
@@ -607,8 +598,6 @@ impl AgentSession {
         }
     }
 
-    /// The registered table, as attached; the surface lock renders its lock
-    /// from these definitions so what it pins is what a model call can name.
     pub fn tools(&self) -> Vec<Arc<dyn yi_loop::AgentTool>> {
         (self.tools_handle())()
     }
@@ -621,8 +610,6 @@ impl AgentSession {
         })
     }
 
-    /// Aborting the session cancels any tool subprocess still running.
-    /// `permission` gates every call; None runs ungated.
     pub fn use_tools(
         &mut self,
         tools: Vec<Arc<dyn yi_tools::Tool>>,
@@ -684,8 +671,6 @@ impl AgentSession {
         self.shared.events.clone()
     }
 
-    /// Loads the main branch as the in-memory history, then persists every
-    /// subsequent MessageEnd to it.
     pub fn attach_store(
         &self,
         store: yi_session::SharedSession,
@@ -777,6 +762,14 @@ impl AgentSession {
             .unwrap_or_else(|poisoned| poisoned.into_inner().clone())
     }
 
+    pub fn context_window(&self) -> u64 {
+        self.shared
+            .model
+            .lock()
+            .map(|model| model.context_window)
+            .unwrap_or_else(|poisoned| poisoned.into_inner().context_window)
+    }
+
     pub fn summarizer(&self) -> Model {
         self.compactor
             .as_ref()
@@ -784,28 +777,13 @@ impl AgentSession {
             .unwrap_or_else(|| self.model())
     }
 
-    /// Re-clamps the effort onto the new ladder without recording a level change of its own;
-    /// a caller wanting a specific level calls [`AgentSession::set_effort`] after.
     pub fn set_model(&self, model: Model) {
         let current = self.model();
         if current.provider == model.provider && current.id == model.id {
             return;
         }
         let effort = model.clamp_effort(self.effort());
-        if let Ok(mut slot) = self.shared.model.lock() {
-            *slot = model.clone();
-        }
-        if let Ok(mut slot) = self.shared.effort.lock() {
-            *slot = effort;
-        }
-        self.append_state_entry(Entry::ModelChange {
-            id: String::new(),
-            provider: model.provider,
-            model_id: model.id,
-            parent_id: None,
-            seq: 0,
-            timestamp: 0,
-        });
+        self.commit_choice(hooks::Choice::Switch(model), effort);
     }
 
     pub fn effort(&self) -> Effort {
@@ -816,26 +794,9 @@ impl AgentSession {
             .unwrap_or_else(|poisoned| *poisoned.into_inner())
     }
 
-    /// Returns what was actually set, which the clamp may have moved.
     pub fn set_effort(&self, effort: Effort) -> Effort {
         let effective = self.model().clamp_effort(effort);
-        let changed = match self.shared.effort.lock() {
-            Ok(mut slot) => {
-                let changed = *slot != effective;
-                *slot = effective;
-                changed
-            }
-            Err(_) => false,
-        };
-        if changed {
-            self.append_state_entry(Entry::ThinkingLevelChange {
-                id: String::new(),
-                thinking_level: effective.to_string(),
-                parent_id: None,
-                seq: 0,
-                timestamp: 0,
-            });
-        }
+        self.commit_choice(hooks::Choice::Effort, effective);
         effective
     }
 
@@ -856,7 +817,6 @@ impl AgentSession {
         }
     }
 
-    /// Detaches any store; [`AgentSession::attach_store`] afterwards points at a new file.
     pub fn reset(&self) {
         if let Some(broker) = self.permission_broker() {
             broker.forget_rules();
@@ -872,7 +832,6 @@ impl AgentSession {
         }
     }
 
-    /// Runs admitted so far, and how many of them have ended.
     pub(crate) fn runs(&self) -> (u64, u64) {
         let running = self
             .shared
@@ -905,18 +864,14 @@ impl AgentSession {
         }
     }
 
-    /// Returns at admission; the run streams in a spawned task (§4.3).
     pub fn prompt(&self, text: &str) -> Result<(), SessionError> {
         self.prompt_message(task(text))
     }
 
-    /// Starts an idle session's turn without re-wrapping the message as plain user text.
     pub fn prompt_message(&self, prompt: AgentMessage) -> Result<(), SessionError> {
         self.prompt_requested(prompt, None)
     }
 
-    /// `requested` is [`Self::abort_epoch`] read when the run was asked for, so an abort fired
-    /// between the request and admission still stops it.
     pub fn prompt_requested(
         &self,
         prompt: AgentMessage,
@@ -940,6 +895,15 @@ impl AgentSession {
         }
     }
 
+    fn reserve_compaction(&self) -> Option<CompactionRun> {
+        let mut status = self.shared.status.lock().ok()?;
+        if *status == Status::Running {
+            return None;
+        }
+        *status = Status::Running;
+        Some(CompactionRun(self.parts()))
+    }
+
     /// Invariant: idle only (§11) — mid-run it races the appending turn.
     pub fn seed_messages(&self, seed: Vec<AgentMessage>) {
         if let Ok(mut messages) = self.shared.messages.lock() {
@@ -957,14 +921,17 @@ impl AgentSession {
             return Ok(CompactOutcome::NotApplied);
         };
         compactor.schedule();
-        if self.status() == Status::Running {
-            return Ok(CompactOutcome::NotApplied);
+        if compactor.compacting() {
+            return Ok(CompactOutcome::Busy);
         }
-        let messages = self.messages();
+        let Some(_run) = self.reserve_compaction() else {
+            return Ok(CompactOutcome::NotApplied);
+        };
+        let (messages, store) = (self.messages(), self.store());
         let (model, effort) = hooks::settings_of(&self.shared);
         let request = run::loop_request(self, effort);
-        let store = self.store();
-        let signal = yi_loop::interrupt::InterruptSignal::default();
+        let tokens = compactor.status(&messages, &model).tokens;
+        let _wait = crate::compaction::Closing::compaction(self.wait_hook(), tokens);
         let replaced = compactor
             .maybe_compact(
                 &messages,
@@ -972,7 +939,7 @@ impl AgentSession {
                 &request,
                 self.provider.as_ref(),
                 store.as_ref(),
-                &signal,
+                &Default::default(),
             )
             .await;
         match replaced {
@@ -1022,52 +989,6 @@ impl AgentSession {
     pub fn provider_arc(&self) -> &Arc<ProviderStream> {
         &self.provider
     }
-}
-
-fn extensions_of(shared: &Arc<Shared>) -> Option<Arc<Mutex<crate::ext::Host>>> {
-    shared
-        .ext
-        .lock()
-        .ok()
-        .and_then(|slot| slot.as_ref().map(Arc::clone))
-}
-
-fn store_of(shared: &Arc<Shared>) -> Option<yi_session::SharedSession> {
-    shared
-        .store
-        .lock()
-        .map(|handle| handle.clone())
-        .unwrap_or_default()
-}
-
-fn dispatch_ext(shared: &Arc<Shared>, event: &crate::ext::Event) {
-    let Some(host) = extensions_of(shared) else {
-        return;
-    };
-    let store = store_of(shared);
-    if let Ok(mut host) = host.lock() {
-        host.dispatch(event, store.as_ref());
-    }
-}
-
-fn start_ext(shared: &Arc<Shared>, prompt: &str) {
-    let Some(host) = extensions_of(shared) else {
-        return;
-    };
-    let store = store_of(shared);
-    let resumed = shared
-        .messages
-        .lock()
-        .map(|messages| !messages.is_empty())
-        .unwrap_or(false);
-    let event = {
-        let Ok(mut host) = host.lock() else {
-            return;
-        };
-        host.start(store.as_ref(), resumed);
-        host.prompt_event(prompt)
-    };
-    dispatch_ext(shared, &event);
 }
 
 /// The request a parent, a reviewer's host or a test runs on: read bare, never via `user://`.

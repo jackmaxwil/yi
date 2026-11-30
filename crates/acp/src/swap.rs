@@ -475,13 +475,8 @@ impl Supervisor {
                 watchers.push((*client, session_id.clone()));
             }
         }
-        let update = crate::update::extension(
-            "_yi/worker_replaced",
-            [
-                ("binary", json!(binary.display().to_string())),
-                ("generation", json!(generation)),
-            ],
-        );
+        let update =
+            crate::update::worker_replaced_update(binary.display().to_string(), generation);
         for (client, session_id) in watchers {
             let frame = crate::update::update_notification(&session_id, update.clone());
             self.send_client(client, frame.to_string());

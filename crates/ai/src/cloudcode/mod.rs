@@ -20,7 +20,7 @@ use crate::request::{content_end_events, push_assistant_block};
 use crate::transform::{system_text, transform_messages};
 
 mod catalog;
-pub use catalog::{BASE_URL, MODELS_URL, catalog_from};
+pub use catalog::{BASE_URL, MODELS_URL, catalog_from, split_tier};
 
 /// What a catalog entry names in `api`.
 pub const API: &str = "cloudcode";
@@ -88,7 +88,8 @@ pub fn build_body(
     if let Some(max_tokens) = options.max_tokens {
         generation.insert("maxOutputTokens".to_owned(), json!(max_tokens));
     }
-    if let Some(thinking) = thinking_config(model, options.effort) {
+    let wire_id = wire_model(model, options.effort);
+    if let Some(thinking) = thinking_config(model, options.effort, wire_id) {
         generation.insert("thinkingConfig".to_owned(), thinking);
     }
     if !generation.is_empty() {
@@ -99,7 +100,7 @@ pub fn build_body(
     }
     let envelope = json!({
         "project": project.unwrap_or_default(),
-        "model": model.id,
+        "model": wire_id,
         "request": Value::Object(request),
         "requestType": "agent",
         "userAgent": USER_AGENT,
@@ -352,7 +353,25 @@ fn tool_config(choice: &ToolChoice) -> Option<Value> {
     }
 }
 
-fn thinking_config(model: &Model, effort: Option<Effort>) -> Option<Value> {
+fn wire_model(model: &Model, effort: Option<Effort>) -> &str {
+    let effective = model.clamp_effort(effort.unwrap_or_default());
+    if let Some(mapped) = crate::openai::mapped_effort(model, effective)
+        && mapped
+            .strip_prefix(&model.id)
+            .is_some_and(|rest| rest.starts_with('-'))
+    {
+        return mapped;
+    }
+    &model.id
+}
+
+fn thinking_config(model: &Model, effort: Option<Effort>, wire_id: &str) -> Option<Value> {
+    if !model.reasoning {
+        return None;
+    }
+    if wire_id != model.id {
+        return Some(json!({"includeThoughts": true}));
+    }
     let effort = effort.filter(|effort| !matches!(effort, Effort::Off))?;
     let level = crate::openai::mapped_effort(model, effort)?;
     Some(json!({"includeThoughts": true, "thinkingLevel": level}))
@@ -922,6 +941,42 @@ mod tests {
             })
             .collect();
         assert_eq!(ids, ["call_0", "call_1", "call_2"]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_tiered_family_sends_its_tier_model_id_without_a_second_thinking_level()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut tiered = model();
+        tiered.id = "gemini-4-neon".to_owned();
+        tiered.thinking_level_map = Some(json!({
+            "off": null,
+            "minimal": null,
+            "low": "gemini-4-neon-low",
+            "medium": "gemini-4-neon-medium",
+            "high": "gemini-4-neon-high",
+            "xhigh": "gemini-4-neon-xhigh",
+            "max": null,
+        }));
+        let options = CloudcodeOptions {
+            effort: Some(Effort::High),
+            ..CloudcodeOptions::default()
+        };
+        let body = build_body(&tiered, &context(), Some("yi-9f2c"), &options);
+        let value: Value = serde_json::from_str(&body.to_string())?;
+        assert_eq!(value["model"], json!("gemini-4-neon-high"));
+        assert_eq!(
+            value["request"]["generationConfig"]["thinkingConfig"],
+            json!({"includeThoughts": true})
+        );
+        let fallback = build_body(
+            &tiered,
+            &context(),
+            Some("yi-9f2c"),
+            &CloudcodeOptions::default(),
+        );
+        let fallback_value: Value = serde_json::from_str(&fallback.to_string())?;
+        assert_eq!(fallback_value["model"], json!("gemini-4-neon-medium"));
         Ok(())
     }
 }

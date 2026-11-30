@@ -82,7 +82,6 @@ pub(crate) fn spawn_runtime_bridge(
     let (ui_tx, ui_rx) = std::sync::mpsc::channel::<UiEvent>();
     let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel::<Command>();
     let handle = runtime.handle().clone();
-
     handle.spawn(forward(session.subscribe(), None, ui_tx.clone()));
     if let Some(rewriter) = session.rewriter() {
         let _ = ui_tx.send(UiEvent::Reply(Reply::Rewriter(rewriter.start())));

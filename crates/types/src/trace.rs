@@ -2,6 +2,7 @@
 //! events on wall microseconds anchored at install and advanced monotonically.
 
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
@@ -12,7 +13,6 @@ use serde_json::{Map, Value, json};
 pub trait TraceSink: Send + Sync {
     fn write(&self, event: &str);
 }
-
 struct Sink {
     out: Box<dyn TraceSink>,
     anchor: Instant,
@@ -139,6 +139,111 @@ impl Drop for Span {
     fn drop(&mut self) {
         if let Some(args) = self.args.take() {
             complete(&self.name, self.start, args);
+        }
+    }
+}
+
+/// The spans a person feels of a client, one name each in the console and the desktop: a
+/// frame, a key to the first frame handed over after it, a click or command to its target's.
+pub const FRAME: &str = "client.frame";
+pub const KEY_TO_SCREEN: &str = "client.key_to_screen";
+pub const CLICK_TO_OPEN: &str = "client.click_to_open";
+
+/// A [`FRAME`] span's work counts, its only arguments.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Work {
+    /// Layout nodes in the frame's tree, or terminal rows painted.
+    LaidOut,
+    /// Text runs shaped for this frame.
+    Shaped,
+    /// Glyphs in the frame's picture, or terminal cells written.
+    Drawn,
+}
+
+impl Work {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::LaidOut => "laid_out",
+            Self::Shaped => "shaped",
+            Self::Drawn => "drawn",
+        }
+    }
+}
+
+thread_local! {
+    static AWAITING: Cell<[Option<u64>; 2]> = const { Cell::new([None; 2]) };
+}
+
+fn awaits(slot: usize) {
+    if !enabled() {
+        return;
+    }
+    AWAITING.with(|cell| {
+        let mut waits = cell.get();
+        if let Some(wait) = waits.get_mut(slot) {
+            // Invariant: a burst before one frame is timed from its first input.
+            wait.get_or_insert_with(now_us);
+        }
+        cell.set(waits);
+    });
+}
+
+/// A key arrived on this thread; the next [`Frame`] it hands over closes [`KEY_TO_SCREEN`].
+pub fn key() {
+    awaits(0);
+}
+
+/// A click or command asked for something new on screen; the next [`Frame`] closes
+/// [`CLICK_TO_OPEN`].
+pub fn opened() {
+    awaits(1);
+}
+
+/// A [`FRAME`] span: open at the start of the draw, dropped once the picture is handed over,
+/// which also closes what [`key`] and [`opened`] armed on this thread.
+#[must_use]
+pub struct Frame(Option<Span>);
+
+pub fn frame() -> Frame {
+    frame_since(now_us())
+}
+
+/// A frame the caller timed, started at `start_us` on the [`now_us`] timeline.
+pub fn frame_since(start_us: u64) -> Frame {
+    let mut span = span(FRAME);
+    span.start = start_us;
+    Frame(Some(span))
+}
+
+/// `at` on the [`now_us`] timeline; 0 when tracing is off.
+pub fn us_at(at: Instant) -> u64 {
+    if !enabled() {
+        return 0;
+    }
+    let ago = u64::try_from(at.elapsed().as_micros()).unwrap_or(u64::MAX);
+    now_us().saturating_sub(ago)
+}
+
+impl Frame {
+    pub fn work(&mut self, work: Work, count: u64) {
+        if let Some(span) = &mut self.0 {
+            span.set(work.name(), count);
+        }
+    }
+}
+
+impl Drop for Frame {
+    fn drop(&mut self) {
+        drop(self.0.take());
+        if !enabled() {
+            return;
+        }
+        let [key, open] = AWAITING.with(|cell| cell.replace([None; 2]));
+        if let Some(start) = key {
+            complete(KEY_TO_SCREEN, start, Map::new());
+        }
+        if let Some(start) = open {
+            complete(CLICK_TO_OPEN, start, Map::new());
         }
     }
 }

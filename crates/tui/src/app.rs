@@ -153,6 +153,7 @@ pub struct App {
     pub(crate) orb_slot: Option<(u16, u16)>,
     /// Where the picker's first model row sits, set by the last paint; the logo slot column.
     pub(crate) logo_rows: Option<(u16, u16)>,
+    pub(crate) bottom_rect: Option<ratatui::layout::Rect>,
     pub(crate) card_at: Option<(u16, u16)>,
     pub(crate) orb_placement: Option<(u16, u16)>,
     /// Incident: a resize reflows the text a kitty placement scrolls with, but
@@ -298,6 +299,7 @@ impl App {
             title_cover: false,
             orb_slot: None,
             logo_rows: None,
+            bottom_rect: None,
             card_at: None,
             orb_placement: None,
             orb_stale: false,
@@ -883,6 +885,7 @@ pub fn run_tui(
     let mut images = orb::Images::default();
     let mut last_spinner_phase = usize::MAX;
     let mut last_todo_full = false;
+    let mut mouse_captured = false;
     while !app.quit {
         let timeout = app
             .scheduler
@@ -946,6 +949,14 @@ pub fn run_tui(
         }
         crate::editor::process_pending_editor(&mut app, &mut terminal, true);
         crate::render::step_frame(&mut app, &mut terminal, Some(&port), &mut images);
+        let want_mouse = app.bottom_open();
+        if want_mouse != mouse_captured {
+            crate::term::set_mouse_capture(terminal.backend_mut(), want_mouse);
+            mouse_captured = want_mouse;
+        }
+    }
+    if mouse_captured {
+        crate::term::set_mouse_capture(terminal.backend_mut(), false);
     }
     crate::logos::delete_all(terminal.backend_mut(), &mut images.logos);
 

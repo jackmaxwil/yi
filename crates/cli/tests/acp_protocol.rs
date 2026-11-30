@@ -8,7 +8,7 @@ use crate::scratch::Scratch;
 use crate::yi_bin::yi_command;
 
 use crate::acp_schema::Schema;
-use crate::session_files::session_files;
+use crate::session_files::{first_session_text, session_files};
 #[path = "../../runtime/tests/support/faux_model.rs"]
 mod faux_model;
 
@@ -288,9 +288,39 @@ fn a_schedule_mutation_notifies_the_client() -> TestResult {
         json!({"sessionId": session_id, "command": "--every 10s check on the build"}),
     )?;
     let changed = updates_of(&frames, "_yi/heartbeat_changed");
+    let reply = &frames.last().ok_or("no reply")?["result"]["text"];
     assert!(
-        !changed.is_empty(),
-        "a schedule mutation must notify the client (C9): {frames:?}"
+        changed
+            .iter()
+            .any(|frame| &frame["params"]["update"]["text"] == reply),
+        "a schedule mutation must notify the client with the reply (C9): {frames:?}"
+    );
+    client.finish()
+}
+
+/// Dies with a goal change the client is never told of, or a `_yi/config` that misstates the
+/// model's window: the console's goal row and context meter read nothing else.
+#[test]
+fn a_goal_and_a_config_change_reach_the_client_as_sent() -> TestResult {
+    let dir = temp_dir("goal-config")?;
+    let mut client = AcpClient::spawn(&dir)?;
+    let session_id = new_faux_session(&mut client, &dir)?;
+    let goal = json!({"sessionId": session_id, "action": "create", "objective": "ship it",
+        "tokenBudget": 5000});
+    let frames = client.request("3", "_yi/goal", goal)?;
+    let answer = &frames.last().ok_or("no reply")?["result"]["goal"];
+    let told = updates_of(&frames, "_yi/goal");
+    let told = told.last().ok_or("no _yi/goal update")?;
+    assert_eq!(&told["params"]["update"]["goal"], answer, "{told}");
+    assert_eq!(answer["remainingTokens"], 5000, "{answer}");
+    let effort = json!({"sessionId": session_id, "configId": "thought_level", "type": "id",
+        "value": "off"});
+    let frames = client.request("4", "session/set_config_option", effort)?;
+    let config = updates_of(&frames, "_yi/config");
+    let config = config.last().ok_or("no _yi/config update")?;
+    assert_eq!(
+        config["params"]["update"]["contextWindow"], 128_000,
+        "{config}"
     );
     client.finish()
 }
@@ -561,6 +591,101 @@ fn slash_verbs_run_on_the_worker_and_unknown_ones_are_refused() -> TestResult {
     assert!(
         !changed.is_empty(),
         "/heartbeat over _yi/slash must still notify the client (C9): {heartbeat:?}"
+    );
+    client.finish()
+}
+
+#[test]
+fn slash_compact_compacts_immediately_over_acp() -> TestResult {
+    let dir = temp_dir("slash-compact")?;
+    let script = faux_script(
+        &dir,
+        &[
+            json!({"text": "first reply"}),
+            json!({"text": "second reply"}),
+            json!({"text": "## Goal\nCompacted immediately"}),
+        ],
+    )?;
+    let mut client = AcpClient::spawn_with(&dir, &["--model", "faux/faux-1", "--faux", &script])?;
+    let session_id = new_faux_session(&mut client, &dir)?;
+    for turn in 0..2 {
+        prompt_until_idle(
+            &mut client,
+            &format!("p{turn}"),
+            &session_id,
+            &"z".repeat(100_000),
+        )?;
+    }
+    let reply = client.request(
+        "c",
+        "_yi/slash",
+        json!({"sessionId": session_id, "line": "compact keep the facts"}),
+    )?;
+    let text = reply
+        .last()
+        .and_then(|frame| frame["result"]["text"].as_str());
+    assert_eq!(
+        text,
+        Some("compacted"),
+        "/compact on an idle session must compact immediately, not schedule: {reply:?}"
+    );
+    let mut found_compaction = false;
+    for path in session_files(&dir.join("sessions"))? {
+        if std::fs::read_to_string(&path)?.contains("Compacted immediately") {
+            found_compaction = true;
+        }
+    }
+    assert!(
+        found_compaction,
+        "/compact must persist the compaction entry immediately"
+    );
+    client.finish()
+}
+
+/// Dies with `/compact` handled inline: the compact reply blocks the request loop before its
+/// `session/cancel` request can be answered.
+#[test]
+fn slash_compact_keeps_cancel_responsive() -> TestResult {
+    let dir = temp_dir("slash-compact-cancel")?;
+    let script = paced_faux_script(
+        &dir,
+        &[
+            "first reply",
+            "second reply",
+            "## Goal\nCompacted immediately",
+        ],
+        600,
+    )?;
+    let mut client = AcpClient::spawn_with(&dir, &["--model", "faux/faux-1", "--faux", &script])?;
+    let session_id = new_faux_session(&mut client, &dir)?;
+    for turn in 0..2 {
+        prompt_until_idle(
+            &mut client,
+            &format!("p{turn}"),
+            &session_id,
+            &"z".repeat(100_000),
+        )?;
+    }
+    client.send(&json!({
+        "jsonrpc": "2.0", "id": "compact", "method": "_yi/slash",
+        "params": {"sessionId": session_id, "line": "compact"},
+    }))?;
+    client.send(&json!({
+        "jsonrpc": "2.0", "id": "cancel", "method": "session/cancel",
+        "params": {"sessionId": session_id},
+    }))?;
+    let frames = client.read_until(|frame| frame["id"] == "compact")?;
+    let cancel = frames
+        .iter()
+        .position(|frame| frame["id"] == "cancel")
+        .ok_or("session/cancel never answered")?;
+    let compact = frames
+        .iter()
+        .position(|frame| frame["id"] == "compact")
+        .ok_or("compact never answered")?;
+    assert!(
+        cancel < compact,
+        "cancel must answer before the paced compact reply: {frames:?}"
     );
     client.finish()
 }
@@ -1235,6 +1360,41 @@ fn faux_script(dir: &std::path::Path, turns: &[Value]) -> Result<String, Box<dyn
     Ok(path.display().to_string())
 }
 
+fn paced_faux_script(
+    dir: &std::path::Path,
+    replies: &[&str],
+    lag_ms: u64,
+) -> Result<String, Box<dyn Error>> {
+    use yi_runtime::faux::{faux_assistant_message, faux_text};
+    use yi_types::message::StopReason;
+
+    let mut at = 0_u64;
+    let mut lines = Vec::new();
+    for (index, text) in replies.iter().enumerate() {
+        at = at.saturating_add(100);
+        lines.push(
+            json!({
+                "kind": "entry", "lane": "main", "type": "message", "id": format!("u{index}"),
+                "parentId": null, "seq": 1, "timestamp": at,
+                "message": {"role": "user", "content": "prompt", "timestamp": at},
+            })
+            .to_string(),
+        );
+        at = at.saturating_add(lag_ms);
+        let message = faux_assistant_message(vec![faux_text(text)], StopReason::Stop);
+        lines.push(
+            json!({
+                "kind": "entry", "lane": "main", "type": "message", "id": format!("a{index}"),
+                "parentId": null, "seq": 1, "timestamp": at, "message": message,
+            })
+            .to_string(),
+        );
+    }
+    let path = dir.join("paced-script.jsonl");
+    std::fs::write(&path, lines.join("\n"))?;
+    Ok(path.display().to_string())
+}
+
 /// Reads until `stop`, answering every permission ask with `allow_once` on the way.
 fn read_allowing(
     client: &mut AcpClient,
@@ -1479,6 +1639,10 @@ fn a_prompt_queued_mid_turn_is_answered_at_once_and_dropped_by_a_close() -> Test
     assert_eq!(
         dropped["params"]["update"]["messageId"], queued_message_id,
         "the close must name the prompt it dropped: {dropped}"
+    );
+    assert_eq!(
+        dropped["params"]["update"]["reason"],
+        "the session closed before this prompt was inserted"
     );
     // The transcript says whether the cancelled prompt ran: unfixed,
     // it lands once `sleep 2` ends; a negative wait has no state to wait on, so it is 4x that.
@@ -1991,8 +2155,24 @@ fn committed_updates_include_ordered_model_and_tool_entries() -> TestResult {
     let notice = update["ancestors_notice"]
         .as_str()
         .ok_or("no committed ancestors cap notice")?;
+    let saved = first_session_text(&dir.join("sessions"))?;
+    let main: Vec<serde_json::Value> = saved
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|entry| entry["kind"] == "entry" && entry["lane"] == "main")
+        .collect();
+    let call = main
+        .iter()
+        .position(|entry| entry["message"]["content"][0]["id"] == "wait")
+        .ok_or("no saved tool call")?;
+    let answer = main
+        .iter()
+        .position(|entry| entry["message"]["content"][0]["text"] == "finished")
+        .ok_or("no saved answer")?;
+    let total = answer.saturating_sub(call).saturating_sub(1);
+    assert!(total > 512, "the branch outgrew the entry budget: {total}");
     assert!(
-        notice.starts_with("[…] kept 512 of 515 committed ancestors"),
+        notice.starts_with(&format!("[…] kept 512 of {total} committed ancestors")),
         "{notice}"
     );
     assert!(notice.contains("512 entries"), "{notice}");
@@ -2973,4 +3153,31 @@ fn prompts_sent_across_the_idle_gap_run_in_the_order_sent() -> TestResult {
         client.finish()?;
     }
     Ok(())
+}
+
+/// Dies with the context gauge keeping the window of the model the session opened on: the
+/// `usage_update` size was fixed when the session attached, so a switch changed the picker and
+/// left the gauge dividing by the old model's window.
+#[test]
+fn the_usage_window_follows_a_model_switch() -> TestResult {
+    let dir = temp_dir("window-switch")?;
+    let script = faux_script(&dir, &[json!({"text": "ok"})])?;
+    let mut client = AcpClient::spawn_with(&dir, &["--model", "faux/faux-1", "--faux", &script])?;
+    let session_id = new_faux_session(&mut client, &dir)?;
+    client.request(
+        "3",
+        "session/set_config_option",
+        json!({"sessionId": session_id, "configId": "model", "type": "id", "value": "anthropic/claude-opus-4-5"}),
+    )?;
+    let frames = prompt_until_idle(&mut client, "4", &session_id, "hello")?;
+    let sizes: Vec<u64> = updates_of(&frames, "usage_update")
+        .iter()
+        .filter_map(|frame| frame["params"]["update"]["size"].as_u64())
+        .collect();
+    assert_eq!(
+        sizes,
+        [200_000],
+        "the gauge kept the opening model's window"
+    );
+    client.finish()
 }

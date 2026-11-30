@@ -38,7 +38,8 @@ jobs:
         lane: [lint, guardrails, test, desktop]
     # One job at a time: the lanes run back to back, each under its own cap.
     runs-on: queue
-    timeout-minutes: 20
+    # The desktop lane builds cold: thirty minutes for it, as in pr.yml, where the incident is written down.
+    timeout-minutes: ${{ matrix.lane == 'desktop' && 30 || 20 }}
     steps:
       # check_commit_style.py resolves origin/main and refuses to pass blind on
       # a shallow clone, so the full history is the gate's precondition.

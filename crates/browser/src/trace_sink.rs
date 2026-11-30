@@ -1,6 +1,3 @@
-//! `YI_TRACE=<dir>`: this process appends its Chrome trace events to `<dir>/<pid>.jsonl`, so
-//! every yi process of one run lands in one directory on one timeline.
-
 use std::io::Write;
 use std::sync::Mutex;
 
@@ -14,11 +11,8 @@ impl yi_types::trace::TraceSink for FileSink {
     }
 }
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the wall anchor is the job: it aligns the processes of one run"
-)]
-pub(crate) fn install() {
+/// Appends events to the `YI_TRACE` directory on the supplied wall-clock timeline.
+pub fn install_from_env(epoch_us: u64) {
     let Some(dir) = std::env::var_os("YI_TRACE").filter(|dir| !dir.is_empty()) else {
         return;
     };
@@ -31,9 +25,5 @@ pub(crate) fn install() {
             .open(dir.join(format!("{pid}.jsonl")))
     });
     let Ok(file) = opened else { return };
-    let epoch_us = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|elapsed| u64::try_from(elapsed.as_micros()).unwrap_or(u64::MAX))
-        .unwrap_or(0);
     yi_types::trace::install(Box::new(FileSink(Mutex::new(file))), pid, epoch_us);
 }

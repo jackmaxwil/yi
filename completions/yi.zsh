@@ -19,6 +19,7 @@ _yi() {
         'why:trace a line or a todo back to its goal'
         'plan:plan ops as the owner'
         'todo:print the newest todo list'
+        'watch:list, inspect, probe, or cancel durable watchers'
         'memory:list, search, import or forget memories'
         'sessions:list, show, or remove stored sessions'
         'stats:tools and tokens of a session, or a rollup'

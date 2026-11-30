@@ -54,7 +54,9 @@ jobs:
       matrix:
         lane: [lint, guardrails, test, desktop]
     runs-on: ${{ contains(github.event.pull_request.labels.*.name, 'external') && 'external' || 'ubuntu-latest' }}
-    timeout-minutes: 20
+    # Incident: the desktop lane builds cold and took 1,060 s on #2448; its next run passed every test and was
+    # killed at 1,200. It gets the room a cold build needs until main saves it a cache key (#2457).
+    timeout-minutes: ${{ matrix.lane == 'desktop' && 30 || 20 }}
     steps:
       # check_commit_style.py resolves origin/main and refuses to pass blind on
       # a shallow clone, so the full history is the gate's precondition.

@@ -12,6 +12,7 @@ use yi_runtime::session_store::{
     BranchBounds, EntryOrder, EntryQuery, SharedSession, lock_session,
 };
 use yi_runtime::{AgentSession, SubagentHost};
+use yi_types::acp_update::AcpPlanProgress;
 use yi_types::entry::Entry;
 use yi_types::event::AgentEvent;
 use yi_types::message::AgentMessage;
@@ -19,7 +20,7 @@ use yi_types::subagent::ChildId;
 
 use crate::LineSink;
 use crate::update::update_notification;
-use crate::update::{IdMap, event_update, extension, gap_update, to_updates};
+use crate::update::{IdMap, event_update, gap_update, notice, to_updates};
 
 #[derive(Clone)]
 pub(crate) struct Forward {
@@ -62,6 +63,12 @@ async fn forward_child(mut events: tokio::sync::broadcast::Receiver<AgentEvent>,
             Err(gap) => forward.gap(gap.dropped),
         }
     }
+}
+
+fn changed(last: &mut Value, now: Value) -> bool {
+    let differs = *last != now;
+    *last = now;
+    differs
 }
 
 pub(crate) struct Parent {
@@ -173,8 +180,8 @@ impl Parent {
         });
         if let Some((id, mut committed)) = committed {
             Self::cap_committed(&mut committed);
-            if let Ok(Value::Object(fields)) = serde_json::to_value(committed) {
-                self.forward.emit(extension("_yi/committed", fields));
+            if let Some(update) = crate::update::committed_update(committed) {
+                self.forward.emit(update);
                 self.last_committed_id = Some(id);
             }
         }
@@ -212,22 +219,18 @@ impl Parent {
         let goal = self
             .session
             .store()
-            .and_then(|store| lock_session(&store).goal())
-            .and_then(|goal| serde_json::to_value(goal).ok())
-            .unwrap_or(Value::Null);
-        if goal != self.last_goal {
-            self.last_goal = goal.clone();
-            self.forward.emit(extension("_yi/goal", [("goal", goal)]));
+            .and_then(|store| lock_session(&store).goal());
+        let goal = serde_json::to_value(goal).unwrap_or(Value::Null);
+        if changed(&mut self.last_goal, goal.clone()) {
+            self.forward.emit(crate::update::goal_update(goal));
         }
     }
 
     pub(crate) fn watch_claims(&mut self) {
-        let claims = serde_json::to_value(yi_runtime::todo::claims::session_claims(&self.session))
-            .unwrap_or(Value::Null);
-        if claims != self.last_claims {
-            self.last_claims = claims.clone();
-            self.forward
-                .emit(extension("_yi/claims", [("claims", claims)]));
+        let claims = yi_runtime::todo::claims::session_claims(&self.session);
+        let now = serde_json::to_value(&claims).unwrap_or(Value::Null);
+        if changed(&mut self.last_claims, now) {
+            self.forward.emit(crate::update::claims_update(claims));
         }
     }
 
@@ -238,17 +241,17 @@ impl Parent {
             .and_then(|service| service.read_plan().ok())
             .map(|plan| {
                 let progress = yi_types::plan::doc::progress(&plan.todos);
-                serde_json::json!({
-                    "done": progress.done,
-                    "total": progress.total,
-                    "running": progress.running.map(|label| label.to_string()),
-                })
-            })
-            .unwrap_or(Value::Null);
-        if plan != self.last_plan {
-            self.last_plan = plan.clone();
-            self.forward
-                .emit(extension("_yi/plan_progress", [("plan", plan)]));
+                let count = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
+                AcpPlanProgress {
+                    done: count(progress.done),
+                    total: count(progress.total),
+                    running: progress.running.map(|label| label.to_string()),
+                    extra: serde_json::Map::new(),
+                }
+            });
+        let now = serde_json::to_value(&plan).unwrap_or(Value::Null);
+        if changed(&mut self.last_plan, now) {
+            self.forward.emit(crate::update::plan_progress_update(plan));
         }
     }
 
@@ -261,12 +264,9 @@ impl Parent {
         let (session, forward) = (Arc::clone(&self.session), self.forward.clone());
         tokio::spawn(async move {
             let update = match yi_runtime::title::title_session(&session).await {
-                Ok(Some(name)) => extension("_yi/name", [("name", Value::String(name))]),
+                Ok(Some(name)) => crate::update::name_update(name),
                 Ok(None) => return,
-                Err(error) => extension(
-                    "_yi/notice",
-                    [("text", Value::String(format!("session title: {error}")))],
-                ),
+                Err(error) => notice(format!("session title: {error}")),
             };
             forward.emit(update);
         });
@@ -274,24 +274,19 @@ impl Parent {
 
     pub(crate) fn watch_workdir(&mut self) {
         // A released lane hands the session back: say so, or the row names a lane that is gone.
-        let workdir = match self.session.lane().and_then(|lane| lane.row()) {
-            Some((path, row)) => {
-                serde_json::json!({ "cwd": path.to_string_lossy(), "lane": row })
-            }
-            None => serde_json::json!({
-                "cwd": self.launch_cwd.to_string_lossy(),
-                "lane": Value::Null,
-            }),
+        let (cwd, lane) = match self.session.lane().and_then(|lane| lane.row()) {
+            Some((path, row)) => (path.to_string_lossy().into_owned(), Some(row)),
+            None => (self.launch_cwd.to_string_lossy().into_owned(), None),
         };
-        if workdir != self.last_workdir {
-            self.last_workdir = workdir.clone();
-            let fields = workdir.as_object().cloned().unwrap_or_default();
-            self.forward.emit(extension("_yi/workdir", fields));
+        let now = serde_json::json!({ "cwd": cwd, "lane": lane });
+        if changed(&mut self.last_workdir, now) {
+            self.forward.emit(crate::update::workdir_update(cwd, lane));
         }
     }
 
     fn reduce(&mut self, event: &AgentEvent) {
         self.forward.event(event);
+        self.ids.context_window = self.session.context_window();
         for update in to_updates(event, &mut self.ids) {
             self.forward.emit(update);
         }

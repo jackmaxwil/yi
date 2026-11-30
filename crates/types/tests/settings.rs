@@ -118,7 +118,14 @@ fn leaves() -> Vec<String> {
                 autocorrect
             }),
         ),
-        ("theme", fields!(ThemeConfig { dark, light })),
+        (
+            "theme",
+            fields!(ThemeConfig {
+                dark,
+                light,
+                tool_color
+            }),
+        ),
         (
             "lanes",
             fields!(LanesConfig {

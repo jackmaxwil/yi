@@ -21,6 +21,7 @@ yd-core = { workspace = true }
 yd-mac = { workspace = true }
 yd-panes = { workspace = true }
 yd-sources = { workspace = true }
+yi-browser = { workspace = true }
 yd-ui = { workspace = true }
 
 [dev-dependencies]

@@ -54,7 +54,7 @@ impl Supervisor {
     /// Remembers a worker's request until a client answers it or the worker closes it.
     pub(super) fn hold_request(&mut self, root: &str, method: &str, frame: &Value) {
         let id = frame.get("id").and_then(Value::as_str);
-        if method == "_yi/permission_closed" {
+        if method == yi_types::acp_update::PERMISSION_CLOSED_METHOD {
             let closed = frame.pointer("/params/requestId").and_then(Value::as_str);
             self.worker_requests.remove(closed.unwrap_or_default());
         } else if let Some(id) = id {

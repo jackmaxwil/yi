@@ -19,6 +19,8 @@ pub const PHASE_NAME_MAX: usize = 80;
 
 /// The key a row's check rides under in its `extra`.
 pub const CHECK_KEY: &str = "check";
+/// The key a watcher's live progress line rides under in its todo's `extra`.
+pub const WATCH_PROGRESS_KEY: &str = "watchProgress";
 
 /// What a check last did, as one wire word: `unrun`, `green`, `red:<digest of its output>`, or a
 /// tag another version wrote, kept verbatim.
