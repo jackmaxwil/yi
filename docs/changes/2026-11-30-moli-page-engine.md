@@ -15,6 +15,11 @@ cut: none crates/browser/src/lib.rs
 shares: #2449 both edit one row each in crates/types/src/config.rs and settings.json: that PR the node.slots row, this one the browser rows
 shares: #2446 crates/types/src/config.rs: that PR the provider id check, this one BrowserConfig
 shares: #2434 settings rows, config fields and console options: that PR adds the suggester, this one the browser engine; neither touches the other's lines
+shares: #2489 crates/console/tests/drive.rs: this branch adds the browser engine there and leaves that pull request's lines alone
+shares: #2487 crates/console/src/app/notebook.rs, crates/console/src/lib.rs: this branch adds the browser engine there and leaves that pull request's lines alone
+shares: #2485 crates/console/tests/drive.rs: this branch adds the browser engine there and leaves that pull request's lines alone
+shares: #2475 crates/cli/src/plugin.rs, crates/console/src/app/settings/mcp.rs, crates/console/src/model.rs, crates/console/tests/drive.rs: this branch adds the browser engine there and leaves that pull request's lines alone
+shares: #2466 crates/tools/src/plugin.rs: this branch adds the browser engine there and leaves that pull request's lines alone
 ---
 The browser pane in the console and the web pane in Yi Desktop now run Moli, a headless browser built for agents, unless `browser.engine` says `chrome`. Moli is pinned at 1.1.28 for macOS and Linux on arm64 and x86_64, each with the release's archive digest and the measured digest of the program inside it. The first page fetches it through `yi browser install` (about 45 MB; the console shows the install row, as it did for Chrome), and a later run re-verifies the pin before using it. A `moli` on PATH stands in only when no pin is installed; `browser.path` still overrides either engine. Chrome's search order and launch flags are unchanged. Moli runs as `moli serve --layout --remote-debugging-pipe --screencast-interval-ms 100 --profile-dir <dir>`, which speaks the same CDP over the same pipe the pane already drives. Two settings rows, Browser engine and Browser automation, sit on the Tools tab of both clients' settings pages. The automation setting is read by nothing yet; stage 7 of #2481 gives the model Moli's verbs.
 
