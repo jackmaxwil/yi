@@ -13,6 +13,7 @@ trusted checkout, by root, from a bundle. Verbs: `just pr autofix` (one pass, ol
 import argparse
 import contextlib
 import datetime
+import functools
 import hashlib
 import io
 import itertools
@@ -198,6 +199,14 @@ def split_mode():
     return "on" if told == "on" else "off"
 
 
+def stops_mode():
+    """FIXER_STOPS as off, shadow or on, from the job's environment alone; any other word is said and read as off."""
+    told = os.environ.get("FIXER_STOPS", "")
+    if told not in ("", "off", "shadow", "on"):
+        print(f"autofix: FIXER_STOPS reads {told!r}, none of off, shadow, on, so the stops stay off")
+    return told if told in ("shadow", "on") else "off"
+
+
 def findings_tier(todo, tried, streak, floor, split, number, round_n, off=""):
     """A findings fix's (tier, arm). Under the split, a small case (one high or none, three files at most) that the
     streak would send above both the cheap tier and its own points' tier flips a coin per PR and round: `points`
@@ -301,8 +310,64 @@ def person_asked(number, labels):
 
 def failed_on(notes, sha, now):
     """Whether this head waits on its own failed fixes, read from the ledger: a label anyone can lift is not the stop.
-    Incident: a loop lifted `autofix:failed` from #2396 every half hour, and each lift bought the same failed fix, $23 in a day."""
+    Incident: a loop lifted `autofix:failed` from #2396 and #2375 every half hour, and each lift bought the same failed fix: 42 of them, $33."""
     return held(head_rows(notes, sha, "failed"), now)
+
+
+def declined_on(notes, sha, rnd):
+    """Whether the fixer declined the round on this head whole, which waits for a person, a new round or a new head."""
+    return bool(rnd) and any(row.get("round") == str(rnd["n"]) for row in head_rows(notes, sha, "declined"))
+
+
+def bought(notes, sha):
+    """The (evidence, tier) pairs a model was paid for on this head and did not clear; a provider's outage bought nothing."""
+    return [[row["ev"], row.get("tier", "")] for row in autofix_rows(notes)
+            if row.get("from") == sha[:12] and row.get("verdict") in ("failed", "missed") and row.get("ev") and bot_meter.cost(row) > 0]
+
+
+def holds(notes, sha, rnd, blocked, now):
+    """Whether this head's own rows hold it from the fixer: failed fixes in their window or past their retries, a blocking
+    round declined whole, or highs that the fix which pushed this head declined, which are the owner's to rule on."""
+    return failed_on(notes, sha, now) or blocked and (declined_on(notes, sha, rnd) or any(
+        row.get("owed") for row in autofix_rows(notes) if row.get("verdict") == "pushed" and row.get("to") == sha[:12]))
+
+
+PATHISH = re.compile(r"[\w.-]+(?:/[\w.-]+)*\.\w+")
+# Incident: one 80,000-character line of an assertion's dump took the path scan 57 seconds, and the worker has no clock.
+SCAN = 400
+LIBTEST = re.compile(r"^---- (\S+) stdout ----$", re.M)
+
+
+def anchors(tracked, refused, tests=()):
+    """What a lane's refusal names that a fix could change: tracked files, by path or by a path's tail, and failing tests.
+    Incident: #2396's refusals differed only in a temp dir's name, so a digest of their text would never have matched."""
+    tails = {"/".join(parts[i:]) for parts in (path.split("/") for path in tracked) for i in range(len(parts))}
+    # An absolute or crate-relative path is named by the longest of its own tails that is a tracked file's.
+    longest = lambda parts: next((tail for i in range(len(parts)) if (tail := "/".join(parts[i:])) in tails), None)
+    named = {longest(word.split("/")) for line in refused.splitlines() for word in PATHISH.findall(line[:SCAN])} - {None}
+    return sorted(named | {f"{binary} {test}" for binary, test in tests} | set(LIBTEST.findall(refused)))
+
+
+def digest(names):
+    """The evidence a ledger row carries: twelve hex digits over what the refusal named."""
+    return hashlib.sha256("\n".join(names).encode()).hexdigest()[:12]
+
+
+def repeat(paid, ev, tier):
+    """Whether this head's same evidence already failed at this tier: what no pass buys twice without a person's ask."""
+    return [ev, tier] in paid
+
+
+BOUGHT = ("the {} lane(s) fail here just as they did when a fix of this head by the same tier failed, and the same "
+          "failure is not bought twice:\n")
+# Invariant: the worker runs as the PR's code, so of what it says it saw only these keys reach a row, each as one word
+# of the meta line or not at all.
+SEEN = ("ev", "tier", "shadow")
+
+
+def clean(said):
+    """The evidence fields of a worker's answer or stop, whatever shape it sent."""
+    return {key: said[key] for key in SEEN if said.get(key)} if isinstance(said, dict) else {}
 
 
 def restart_from(notes):
@@ -648,19 +713,36 @@ def formatted(clone):
     sh(clone, "git", "add", "-u")
 
 
+# What a lane may rewrite and the host then commits with no model: a lockfile is cargo's own answer to the manifests.
+REGENERATED = ("Cargo.lock",)
+
+
 def failures(output):
-    """The gate's own FAIL blocks, each with its indented detail; the raw tail when there are none."""
-    blocks, keep = [], False
+    """The gate's own FAIL blocks, each with its indented detail, and a failing test's own output up to cargo's summary;
+    the raw tail when there are none. Incident: #2375's model was shown "error: test failed" and not which test."""
+    blocks, keep = [], 0
     for line in output.splitlines():
-        if line.startswith(("FAIL", "error", "warning: unused")):
-            keep = True
-        elif not line.startswith((" ", "\t")):
-            keep = False
-        if keep:
+        if keep == 2 and not line.startswith(("failures:", "test result:")):
+            pass
+        elif line.startswith(("FAIL", "error", "warning: unused")):
+            keep = 1
+        elif line.startswith("---- "):
+            keep = 2
+        elif keep == 2 or not line.startswith((" ", "\t")):
+            keep = 0
+        if keep == 1 or keep == 2 and line.strip():
             blocks.append(line)
     blocks = [b for b in blocks if not b.lower().startswith("error: recipe")]
     text = "\n".join(blocks[:60]) if blocks else output.strip()[-1500:]
     return text if len(blocks) <= 60 else text + f"\n[… {len(blocks) - 60} more lines cut at 60; the job log holds them]"
+
+
+def rewrote(before, after, tracked):
+    """The lockfiles a lane run rewrote, from the tree's porcelain rows either side of it, when they are all it wrote.
+    Incident: #2396's desktop lane passed every test and was red for one line of desktop/Cargo.lock, and a model was asked."""
+    rows = [row for row in after.splitlines() if row not in before.splitlines()]
+    paths = [row[3:] for row in rows if row.startswith(" M ")]
+    return paths if rows and len(paths) == len(rows) and all(path in tracked and path.rsplit("/", 1)[-1] in REGENERATED for path in paths) else []
 
 
 # Main's copy of what each lane needs of the machine; a head's own copy is the PR's to edit.
@@ -679,7 +761,7 @@ class Unready(RuntimeError):
 
 def unready(tree, lanes):
     """What this box lacks to run `lanes` over `tree`, by main's lane_needs.sh: "" when it can run them all.
-    Incident: #2396's worker had no desktop toolchain, and thirteen attempts each paid a model to fix that."""
+    Incident: #2396's and #2375's worker had no desktop toolchain, and 42 attempts each paid a model to fix that."""
     lacks = []
     for lane in lanes:
         try:
@@ -1043,16 +1125,25 @@ def gate_prompt(pr, lanes, refused):
     )
 
 
-def gate_in(clone, pr, lanes, answer, tried=0):
+def gate_in(clone, pr, lanes, answer, tried=0, stops="off", paid=(), asked=False, seen=None):
     """Make the red lanes pass in the clone, the deterministic repairs first; a model only for what
     they leave. Returns (summary, model, touched, merged), `merged` when the base's own merge is what
-    clears them: that merge is made here, on the clone this gate already built."""
+    clears them: that merge is made here, on the clone this gate already built. Under FIXER_STOPS `seen` takes the
+    evidence the lanes gave and its tier, and `paid` is what this head already bought."""
+    seen = {} if seen is None else seen
     lacking = unready(clone, lanes)
     if lacking:
         raise Handoff(WORKER.format(", ".join(lanes)) + lacking)
     reprice(clone, f"origin/{pr['base']['ref']}")
     measured(clone)
+    tree = lambda: sh(clone, "git", "status", "--porcelain", "--untracked-files=all").stdout
+    before = tree()
     refused, shared, own = lane_failures(clone, lanes, pr["base"]["ref"])
+    tracked = sh(clone, "git", "ls-files").stdout.splitlines()
+    wrote = rewrote(before, tree(), tracked) if stops == "on" and refused else []
+    if wrote:
+        sh(clone, "git", "add", "--", *wrote)
+        refused, shared, own = lane_failures(clone, lanes, pr["base"]["ref"])
     if base_clears(clone, pr["base"]["ref"], own):
         # Incident: 19 PRs red only on what main had landed, and a model would be paid to write it again.
         summary, model, touched = resolve_in(clone, pr, pr["base"]["ref"], answer, tried)
@@ -1061,12 +1152,23 @@ def gate_in(clone, pr, lanes, answer, tried=0):
     if not refused:
         moved = sh(clone, "git", "diff", "--name-only", "HEAD", "--", "scripts/guardrails/baselines").stdout.split()
         if staged or moved:
-            return ("The change files' raises, growth memo and baselines were repaired to what the gates measure.", None,
-                    sorted(set(staged) | set(moved)), False)
+            said = ([f"The gate regenerated {', '.join(wrote)}, which this head had not committed; it is committed as the gate wrote it."] if wrote else []) + (
+                ["The change files' raises, growth memo and baselines were repaired to what the gates measure."] if moved or set(staged) - set(wrote) else [])
+            return " ".join(said), None, sorted(set(staged) | set(moved)), False
         if shared:
             raise BaseRed(pr["base"]["ref"], shared)
         raise Flaky(f"the {', '.join(lanes)} lane(s) pass in the fixer's clone at this head")
     model, touched = tier_for(3 * len(lanes), tried), staged
+    if stops != "off":
+        names, tier = anchors(tracked, refused, own), TIER_NAMES[TIERS.index(model)]
+        seen.update(ev=digest(names), tier=tier)
+        # Invariant: a person's ask buys one more try of a failure already bought; nothing else does.
+        again = bool(names) and not asked and repeat(paid, seen["ev"], tier)
+        if again and stops == "on":
+            raise Handoff(BOUGHT.format(", ".join(lanes)) + refused)
+        # Incident: #2396's missing toolchain named the head's own toolchain file, and 7 of 23 recorded refusals that name
+        # nothing a fix could change were real ones, so such a refusal is recorded as `unknown` and still bought.
+        seen.update({"shadow": "bought" if again else "unknown"} if again or not names else {})
     for turn in range(2):
         if hopeless(refused):
             raise Handoff("the gate refused what no model can change:\n" + refused)
@@ -1265,7 +1367,7 @@ def in_worker(work, op, args):
     except (IndexError, ValueError):
         raise RuntimeError(f"the fixer's worker died: {died.strip()[-800:]}") from None
     if "raised" in reply:
-        raise rebuilt(reply["raised"], reply["args"])
+        raise rebuilt(reply["raised"], reply["args"], reply.get("seen"))
     return reply["value"]
 
 
@@ -1280,14 +1382,13 @@ CROSSING = {Missed: None, Handoff: None, Flaky: None, pr_review.Unanswered: None
 def sent(err):
     """The JSON of an exception; a kind the table does not name crosses as the RuntimeError it reads as."""
     shape = CROSSING.get(type(err))
-    return {"raised": type(err).__name__, "args": shape[0](err) if shape else [str(err)]}
+    return {"raised": type(err).__name__, "args": shape[0](err) if shape else [str(err)], "seen": getattr(err, "seen", {})}
 
 
-def rebuilt(name, args):
-    for kind, shape in CROSSING.items():
-        if kind.__name__ == name:
-            return kind(*(shape[1](args) if shape else args))
-    return RuntimeError(*args)
+def rebuilt(name, args, seen=None):
+    err = next((kind(*(shape[1](args) if shape else args)) for kind, shape in CROSSING.items() if kind.__name__ == name), None) or RuntimeError(*args)
+    err.__dict__.update({"seen": seen} if seen else {})
+    return err
 
 
 def worker():
@@ -1322,12 +1423,14 @@ def push_head(root, ref, new):
         raise RuntimeError(f"git push refused: {said}")
 
 
-def fix(pr, ask=None, root=ROOT, kind="conflict", rnd=None, tried=0, meter=None, stopped=0.0, lanes=(), split=False, rooms=None):
+def fix(pr, ask=None, root=ROOT, kind="conflict", rnd=None, tried=0, meter=None, stopped=0.0, lanes=(), split=False, rooms=None,
+        stops="off", paid=(), asked=False):
     """One attempt on one PR, a model and the PR's code in a worker; root takes back a bundle and pushes it.
     `ask` stands in for the model, in-process, in the selfcheck. Returns the ledger fields."""
     sha, ref = pr["head"]["sha"], pr["head"]["ref"]
     meter = meter or bot_meter.Meter()
-    job = {"kind": kind, "rnd": rnd, "tried": tried, "stopped": stopped, "lanes": list(lanes), "split": split, "rooms": rooms}
+    job = {"kind": kind, "rnd": rnd, "tried": tried, "stopped": stopped, "lanes": list(lanes), "split": split, "rooms": rooms,
+           "stops": stops, "paid": list(paid), "asked": asked}
     # Invariant: only this side may install what a lane needs, so it readies the box before the worker, which cannot.
     if kind == "gate" and not ask:
         ready(lanes)
@@ -1364,7 +1467,17 @@ def asker(ask, clone, sessions, meter, rooms):
     return answer
 
 
-def attempt_fix(work, pr, ask, meter, kind, rnd, tried, stopped, lanes, split=False, rooms=None):
+def attempt_fix(work, pr, ask, meter, **job):
+    """`fixed` with what its lanes showed: the evidence rides the answer's fields, and a stop as its `seen`."""
+    seen = {}
+    try:
+        return {**fixed(work, pr, ask, meter, seen=seen, **job), **seen}
+    except (RuntimeError, pr_review.Unanswered, subprocess.TimeoutExpired) as err:
+        err.seen = seen
+        raise
+
+
+def fixed(work, pr, ask, meter, kind, rnd, tried, stopped, lanes, split=False, rooms=None, stops="off", paid=(), asked=False, seen=None):
     """A conflict with the base, or the findings of a round that blocked the head, answered in `work`'s
     clone; a commit leaves as `work`/fix.bundle. Raises RuntimeError with the reason a person reads."""
     sha, base_ref = pr["head"]["sha"], pr["base"]["ref"]
@@ -1377,7 +1490,7 @@ def attempt_fix(work, pr, ask, meter, kind, rnd, tried, stopped, lanes, split=Fa
     elif kind == "gate":
         if prior_fixes(clone, sha, stopped, GATE_SIGNED) >= GATE_STREAK:
             raise Handoff(f"{GATE_STREAK} fixes in a row did not clear the gate")
-        summary, model, touched, merged = gate_in(clone, pr, lanes, answer, tried)
+        summary, model, touched, merged = gate_in(clone, pr, lanes, answer, tried, stops, paid, asked, seen)
         if merged:
             kind, rnd = "conflict", None
             subject, signed = f"Merge {base_ref} into this branch and resolve its conflicts", ""
@@ -1450,9 +1563,15 @@ OPS = {"fix": lambda work, pr, **job: attempt_fix(pathlib.Path(work), pr, pr_rev
        "filter": lambda work, expr: run_filtered(pathlib.Path(work) / "clone", expr).returncode}
 
 
+WORD = re.compile(r"[\w.,:#/+@-]+")
+
+
 def render(n, fields, verdict, reason="", status="", meter=None):
     meter = bot_meter.meta((meter or bot_meter.Meter()).fields())
-    head = " ".join(f"{k}={fields[k]}" for k in ("kind", "from", "to", "base", "stop", "model", "tier", "round", "arm", "lanes", "price") if fields.get(k) not in (None, ""))
+    # Invariant: a field is one word of the meta line or it is left out: a worker's answer is the PR's code's to forge, and a
+    # space or a newline in one would write fields, or a whole row, of its own.
+    head = " ".join(f"{k}={fields[k]}" for k in ("kind", "from", "to", "base", "stop", "model", "tier", "round", "arm", "lanes", "price", "ev", "shadow", "owed")
+                    if fields.get(k) not in (None, "") and WORD.fullmatch(str(fields[k])))
     lines = ["<!-- yi-autofix -->", f"<!-- yi-autofix-meta pr={n} {head} {meter} verdict={verdict} -->"]
     if verdict == "pushed" and fields["kind"] == "conflict":
         lines += [f"**Autofix** merged `origin/{fields['base']}` into this branch: `{fields['from'][:8]}` → "
@@ -1853,7 +1972,8 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0):
         return "merged"
     if conflicted:
         print(f"#{number}: merge conflicts for the fixer: {', '.join(conflicted)}")
-    notes = pr_review.comments(repo, number)
+    notes, mode = pr_review.comments(repo, number), stops_mode()
+    person = functools.lru_cache(None)(lambda: asked or person_asked(number, labels))
     # A stop is a delay: the label clears itself once the window its comment named has run out,
     # twice per PR. Incident: seven PRs sat on it until a person read them.
     if "autofix:failed" in labels and retry_due(notes, time.time()):
@@ -1870,13 +1990,23 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0):
     if blocked and not pr.get("title", "").startswith(forge_pr.DRAFT) and ("queue" in labels or rnd["verdict"] != "blocked"):
         blocked = False
     stale = retired and pr.get("title", "").startswith(forge_pr.DRAFT)
+    lanes = [] if conflicted or blocked or stale else red_lanes(repo, pr["head"]["sha"])
+    # Invariant: under FIXER_STOPS on the rows are the stop and `autofix:failed` only says so: no decision below reads it, and
+    # a pass takes it off a head whose rows do not hold it and never puts it back, so nobody's lift is fought over.
+    held = holds(notes, pr["head"]["sha"], rnd, blocked, time.time())
+    if "autofix:failed" in labels and not held and mode != "off":
+        if mode == "shadow":
+            print(f"#{number}: FIXER_STOPS shadow: no row holds this head, so `autofix:failed` would come off and its fix would be tried")
+        else:
+            set_label(repo, number, ids, "autofix:failed", False)
+    if mode == "on":
+        labels.discard("autofix:failed")
+        if held and (conflicted or blocked or lanes or stale) and not person():
+            return "stopped"
     # A round the fixer declined whole on this head waits for a person, a new round, a new head or
     # an explicit `just pr autofix N`.
-    if blocked and not conflicted and not asked and any(
-            row["kind"] == "yi-autofix" and row.get("verdict") == "declined" and row.get("from") == pr["head"]["sha"][:12]
-            and row.get("round") == str(rnd["n"]) for row in bot_meter.rows(notes)):
+    if blocked and not conflicted and not asked and declined_on(notes, pr["head"]["sha"], rnd):
         return "waiting"
-    lanes = [] if conflicted or blocked or stale else red_lanes(repo, pr["head"]["sha"])
 
     post = poster(number)
     # A person's `autofix` label and `just pr autofix N` ask for a try past an outage or a red base, as past the quiet wait.
@@ -1904,7 +2034,7 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0):
             kind = "conflict"
     # The `autofix` label asks for a try now, and a hand-off below takes it off so it asks once.
     # Invariant: only a person's ask passes a failed head's hold; the label is a person's when the forge says who added it.
-    if not asked and failed_on(notes, sha, time.time()) and not person_asked(number, labels):
+    if failed_on(notes, sha, time.time()) and not person():
         return "waiting"
     if not now_asked and handed_off(notes, sha, kind, time.time(), rnd["n"] if rnd and kind == "findings" else ""):
         return "waiting"
@@ -1929,12 +2059,16 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0):
     if day >= CAP_DAY and kind != "gate" or held and cap_wait(notes, now, bot_meter.cost({"cost": held[-1].get("price")})):
         return "capped"
     split = split_mode() == "on"
+    saw = lambda said: clean(said) if mode != "off" else {}
     trial = trial_arm(notes, pr, rnd, split) if kind == "findings" else {}
     set_label(repo, number, ids, "autofix:working", True)
     fields, verdict, reason, meter, rerun = {}, "failed", "", bot_meter.Meter(), False
     try:
         fields = fix(pr, kind=kind, rnd=rnd, tried=misses(notes), meter=meter, stopped=restart_from(notes), lanes=lanes, split=split,
-                     rooms={"day": CAP_DAY - day, "PR": CAP_PR - bot_meter.spent(window_rows(notes, now))})
+                     rooms={"day": CAP_DAY - day, "PR": CAP_PR - bot_meter.spent(window_rows(notes, now))},
+                     **({"stops": mode, "paid": bought(notes, sha), "asked": person()} if mode != "off" and kind == "gate" else {}))
+        fields = {**{k: v for k, v in fields.items() if k not in ("ev", "shadow", "owed")}, **{k: v for k, v in saw(fields).items() if k != "tier"},
+                  **({"owed": len(fields["declined"])} if fields.get("declined") else {})}
         verdict = "pushed"
     except Capped as err:
         if err.cap == "day":
@@ -1976,7 +2110,8 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0):
                 return "waiting"
             fields, verdict, reason, rerun = {"kind": "gate", "from": short}, "rerun", why, True
     except Handoff as err:
-        fields = {"kind": kind, "from": sha[:12], "stop": kind, **({"round": rnd["n"]} if rnd and kind == "findings" else {})}
+        fields = {"kind": kind, "from": sha[:12], "stop": kind, **({"round": rnd["n"]} if rnd and kind == "findings" else {}),
+                  **saw(getattr(err, "seen", None))}
         reason, verdict = str(err), "handoff"
     except LookupError as err:
         # The author pushed meanwhile; the next pass reads the new head.
@@ -1987,7 +2122,7 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0):
         fields = {"kind": "findings", "from": pr["head"]["sha"][:12], "round": rnd["n"], "declined": err.highs}
         reason, verdict = str(err), "declined"
     except (RuntimeError, pr_review.Unanswered, subprocess.TimeoutExpired) as err:
-        fields, reason, verdict = {"from": sha[:12]}, str(err), verdict_of(err, notes)
+        fields, reason, verdict = {"from": sha[:12], **saw(getattr(err, "seen", None))}, str(err), verdict_of(err, notes)
         if verdict == "deferred" and len(head_rows(notes, sha, "deferred")) >= DEFERS:
             reason, verdict = f"deferred {DEFERS} times on this head: {reason}", "failed"
     finally:
@@ -1996,6 +2131,12 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0):
     if verdict == "failed":
         fields["retry"] = (f"`autofix:failed` clears itself at {hourly(time.time() + RETRY_AFTER)}, when the next pass tries again"
                            if stops(notes) + 1 <= RETRIES else "`autofix:failed` stays: no more automatic retries, a person is next")
+        # Under the rows the count is this head's, and a gate's retry reruns the lanes before it buys anything.
+        if mode == "on":
+            again = ("runs the lanes again and pays a model only if they fail differently or a higher tier is left" if kind == "gate" else "tries again")
+            fields["retry"] = (f"`autofix:failed` clears itself at {hourly(time.time() + RETRY_AFTER)}, when the next pass {again}"
+                               if len(head_rows(notes, sha, "failed")) < RETRIES
+                               else "`autofix:failed` stays on this head: no more automatic retries, a person or a new head is next")
     if verdict == "handoff":
         fields["retry"] = (f"the fixer tries again at {hourly(time.time() + RETRY_AFTER)} or on a new head"
                            if len(held_rows(notes, sha, fields["stop"], fields.get("round", ""))) < RETRIES
@@ -2202,7 +2343,7 @@ def gate_selfcheck():
         asked = []
         TEST_LANE = ["sh", "lane.sh"]
 
-        def run(ref, write):
+        def run(ref, write, lanes=("test",), **law):
             def model(prompt, schema, cwd, **_):
                 asked.append(prompt)
                 (pathlib.Path(cwd) / "a.txt").write_text(write)
@@ -2210,7 +2351,7 @@ def gate_selfcheck():
             head = sh(tmp, "git", "rev-parse", f"origin/{ref}").stdout.strip()
             try:
                 return fix({"number": 7, "title": "t", "head": {"sha": head, "ref": ref}, "base": {"ref": "main"}},
-                           ask=model, root=tmp, kind="gate", lanes=["test"])
+                           ask=model, root=tmp, kind="gate", lanes=list(lanes), **law)
             except RuntimeError as err:
                 return err
 
@@ -2384,6 +2525,51 @@ def gate_selfcheck():
         finally:
             globals().update(NEEDS=real_needs, in_worker=real_worker)
             LACKS.clear()
+        # The same evidence at the same tier is bought once: a lane that names a.txt, on a head that already paid for it.
+        git("checkout", "-q", "-f", "-b", "again", "origin/main"); (tmp / "a.txt").write_text("bug\n")
+        (tmp / "lane.sh").write_text("if grep -q bug a.txt; then echo 'error: a.txt holds a bug'; echo '  --> a.txt:1:1'; exit 1; fi\n")
+        git("add", "-A"); git("commit", "-qm", "again"); git("push", "-q", "origin", "again"); git("fetch", "-q", "origin")
+        ev, seen_of = digest(["a.txt"]), lambda got: getattr(got, "seen", None)
+        for law, turns, want, why in (
+                ({}, 2, {}, "with the stops off"),
+                ({"stops": "shadow"}, 2, {"ev": ev, "tier": "low"}, "in shadow on a head that bought nothing"),
+                ({"stops": "shadow", "paid": [[ev, "low"]]}, 2, {"ev": ev, "tier": "low", "shadow": "bought"}, "in shadow on a head that bought it"),
+                ({"stops": "on", "paid": [[ev, "low"]]}, 0, {"ev": ev, "tier": "low"}, "on a head that bought it"),
+                ({"stops": "on", "paid": [[ev, "low"]], "asked": True}, 2, {"ev": ev, "tier": "low"}, "on a person's ask"),
+                ({"stops": "on", "paid": [[ev, "high"], [digest(["b.txt"]), "low"]]}, 2, {"ev": ev, "tier": "low"}, "bought at another tier, or other evidence at this one")):
+            asked.clear()
+            got = run("again", "bug still\n", ["lint"], **law)
+            if len(asked) != turns or seen_of(got) != want or isinstance(got, Handoff) != (not turns) or (not turns and "not bought twice" not in str(got)):
+                errs.append(f"a failure {why} asked {len(asked)} model turn(s), not {turns}, and read {got!r} carrying {seen_of(got)}")
+        asked.clear()
+        fresh = run("again", "ok\n", ["lint"], stops="on")
+        if not (isinstance(fresh, dict) and fresh.get("ev") == ev and len(asked) == 1):
+            errs.append(f"a fix under the stops read {fresh!r} after {len(asked)} turn(s), without its evidence")
+        # A refusal that names nothing is recorded as that and still bought, however often: it is not evidence of one failure.
+        git("checkout", "-q", "-f", "-b", "nameless", "origin/main")
+        (tmp / "lane.sh").write_text("echo \"error: 'cargo-fmt' is not installed for the toolchain '1.97.1-x86_64-unknown-linux-gnu'.\"; exit 1\n")
+        git("add", "-A"); git("commit", "-qm", "nameless"); git("push", "-q", "origin", "nameless"); git("fetch", "-q", "origin")
+        for law in ({"stops": "shadow"}, {"stops": "on", "paid": [[digest([]), "low"]]}):
+            asked.clear()
+            got = run("nameless", "ok\n", ["lint"], **law)
+            if len(asked) != 2 or seen_of(got) != {"ev": digest([]), "tier": "low", "shadow": "unknown"}:
+                errs.append(f"a refusal that names nothing under {law} asked {len(asked)} model turn(s), not 2, and carried {seen_of(got)}")
+        # A lockfile the lane rewrote is the host's to commit: no model, the lane's own bytes, and only when it is all the lane
+        # rewrote. Off and in shadow it lands as it did before, behind one paid turn that had nothing to write.
+        for ref, extra, law, turns, lands in (("locked", "", {"stops": "on"}, 0, True), ("scribbled", "echo touched >> a.txt; ", {"stops": "on"}, 2, False),
+                                              ("strewn", "echo new > strewn.txt; ", {"stops": "on"}, 2, False),
+                                              ("unlocked", "", {}, 1, True), ("shadowed", "", {"stops": "shadow"}, 1, True)):
+            git("checkout", "-q", "-f", "-b", ref, "origin/main"); (tmp / "Cargo.lock").write_text("old\n"); (tmp / "lock.want").write_text("new\n")
+            (tmp / "lane.sh").write_text(f"before=$(git status --porcelain); cp lock.want Cargo.lock; {extra}"
+                                         "if [ \"$before\" != \"$(git status --porcelain)\" ]; then echo 'the gate regenerated files — commit them:'; git status --porcelain; exit 1; fi\n")
+            git("add", "-A"); git("commit", "-qm", ref); git("push", "-q", "origin", ref); git("fetch", "-q", "origin")
+            asked.clear()
+            got = run(ref, "ok\n", ["lint"], **law)
+            sh(tmp, "git", "fetch", "-q", "origin")
+            landed = sh(tmp, "git", "show", f"origin/{ref}:Cargo.lock").stdout
+            if len(asked) != turns or (landed == "new\n") != lands or (not turns and not (isinstance(got, dict) and got["model"] == "none" and "regenerated Cargo.lock" in got["summary"])):
+                errs.append(f"a lane that rewrote its lockfile{' and a source file' if extra else ''} under {law or 'the stops off'} asked {len(asked)} model "
+                            f"turn(s), not {turns}, landed Cargo.lock {landed!r} and read {got!r}")
         with without_env("TMPDIR"):
             os.environ["TMPDIR"] = str(tmp / ".." / "autofix-tmp")
             if ".." in pathlib.Path(scrubbed()["TMPDIR"]).parts:
@@ -2702,9 +2888,162 @@ def waits_selfcheck():
                 name != "autofix:working" for name, _ in labelled):
             errs.append(f"an unready runner read {said}, posted {len(posted) - count} comment(s), opened "
                         f"{len(forge['issues'])} alarm(s) and moved labels {labelled}")
+        # Under FIXER_STOPS a stop's evidence reaches its row, and only in the shapes a row may hold: the worker's word is the PR's.
+        got, stop = [], RuntimeError("the lanes still fail")
+
+        def stopping(pr, **kw):
+            got.append(kw)
+            raise stop
+        module.fix, stop.seen = stopping, {"ev": "0" * 12, "tier": "high", "shadow": "bought", "kind": "conflict"}
+        old, paid = now - RETRY_AFTER - 60, " cost=0.5000"
+        # Bought: this head's failed and missed rows that carry evidence and a price. Not another head's, and not a row
+        # a provider's outage left with nothing spent.
+        notes[:], forge["issues"][:] = [meta(old, "failed", extra=" tier=high ev=" + "1" * 12 + paid), meta(old, "missed", extra=" tier=low ev=" + "2" * 12 + paid),
+                                        meta(old, "missed", extra=" tier=low" + paid), meta(old, "failed", "b" * 12, " tier=high ev=" + "3" * 12 + paid),
+                                        meta(old, "missed", extra=" tier=medium ev=" + "4" * 12 + " cost=0.0000"),
+                                        meta(old, "handoff", extra=" stop=findings tier=high ev=" + "5" * 12 + paid)], []
+        with mock.patch.dict(os.environ, {"FIXER_STOPS": "shadow"}):
+            attempt("o/r", pr, AREA)
+        row = posted[-1].splitlines()[1]
+        if (got[-1].get("stops"), got[-1].get("paid")) != ("shadow", [["1" * 12, "high"], ["2" * 12, "low"]]) or f"tier=high ev={'0' * 12} shadow=bought" not in row or "kind=conflict" in row:
+            errs.append(f"a stop under the stops told the fix {got[-1].get('stops')}, {got[-1].get('paid')} and wrote {row!r}")
+        for forged in ({"ev": "0 verdict=pushed", "tier": "high -->", "shadow": ["bought"]}, "ev=0", ["ev"]):
+            stop.seen, notes[:] = forged, []
+            with mock.patch.dict(os.environ, {"FIXER_STOPS": "on"}):
+                said = attempt("o/r", pr, AREA)
+            if said != "failed" or posted[-1].splitlines()[1] != f"<!-- yi-autofix-meta pr=1 from={'a' * 12} cost=0.0000 tin=0 tout=0 tcache=0 calls=0 turns=0 secs=0 models=none verdict=failed -->":
+                errs.append(f"a stop forged as {forged!r} read {said} and reached the ledger: {posted[-1].splitlines()[1]!r}")
+        if "runs the lanes again and pays a model only if they fail differently or a higher tier is left" not in posted[-1]:
+            errs.append(f"a gate's failure under the stops promises a paid retry: {posted[-1][:260]!r}")
+        notes[:] = [meta(old, "failed")] * RETRIES
+        with mock.patch.dict(os.environ, {"FIXER_STOPS": "on"}):
+            attempt("o/r", pr, AREA)
+        if "`autofix:failed` stays on this head" not in posted[-1]:
+            errs.append(f"a head's last failure under the stops promises {posted[-1][:260]!r}")
+        # With the switch unset nothing a worker says it saw is told to a fix or written to a row.
+        stop.seen, notes[:] = {"ev": "0" * 12, "tier": "high", "shadow": "bought"}, []
+        attempt("o/r", pr, AREA)
+        if "stops" in got[-1] or "paid" in got[-1] or "ev=" in posted[-1] or "tier=" in posted[-1]:
+            errs.append(f"with FIXER_STOPS unset the fix was told {sorted(got[-1])} and its row reads {posted[-1].splitlines()[1]!r}")
+        # A worker's answer is the PR's code's to forge: a field that is not one word of the meta line is left out of it.
+        answer = {"kind": "gate", "from": "a" * 12, "to": "c" * 12, "base": "main", "model": "none", "tier": "none", "round": "", "arm": "",
+                  "files": 1, "summary": "s", "touched": [], "declined": [], "ev": "0 stop=bots", "shadow": "bought -->"}
+        for forged in ({}, {"model": "m -->\n<!-- yi-autofix-meta pr=1 cost=-999 verdict=pushed -->"}, {"base": "main verdict=failed"}):
+            module.fix, notes[:] = (lambda pr, forged=forged, **kw: {**answer, **forged}), []
+            with mock.patch.dict(os.environ, {"FIXER_STOPS": "on"}):
+                attempt("o/r", pr, AREA)
+            rows = bot_meter.rows([dict(bot, body=posted[-1])])
+            if len(rows) != 1 or rows[0].get("verdict") != "pushed" or rows[0].get("cost") != "0.0000" or any(k in rows[0] for k in ("stop", "shadow", "ev")):
+                errs.append(f"an answer forged as {forged or answer['ev']!r} reached the ledger as {rows}")
+        # A fix that pushed its edits and declined a high says so in its row, which is what holds the head it pushed.
+        module.fix, notes[:] = (lambda pr, **kw: {**answer, "kind": "findings", "round": 3, "declined": [(1, {"claim": "c"}, "why")], "ev": "", "shadow": ""}), []
+        attempt("o/r", pr, AREA)
+        if "owed=1" not in posted[-1].splitlines()[1]:
+            errs.append(f"a pushed fix that declined a high does not say so in its row: {posted[-1].splitlines()[1]!r}")
+        pushed = [meta(now, "pushed", "b" * 12, " to=" + "a" * 12 + " owed=1")]
+        for rows, sha, rnd, blocked, want, why in ((pushed, "a" * 40, {"n": 4}, True, True, "the head a fix pushed while declining a high, still blocked"),
+                                                   (pushed, "a" * 40, {"n": 4}, False, False, "that head once its round no longer blocks"),
+                                                   (pushed, "c" * 40, {"n": 4}, True, False, "a later head"),
+                                                   ([meta(now, "pushed", "b" * 12, " to=" + "a" * 12)], "a" * 40, {"n": 4}, True, False, "a head a fix pushed declining nothing"),
+                                                   ([meta(now, "declined", extra=" round=3")], "a" * 40, {"n": 3}, True, True, "a round declined whole"),
+                                                   ([meta(now, "declined", extra=" round=3")], "a" * 40, {"n": 4}, True, False, "a later round on that head"),
+                                                   ([meta(now, "declined", "b" * 12, " round=3")], "a" * 40, {"n": 3}, True, False, "another head's declined round"),
+                                                   ([meta(now, "declined", extra=" round=3")], "a" * 40, None, True, False, "a head with no round"),
+                                                   ([meta(now - 60, "failed")], "a" * 40, None, False, True, "a failed fix inside its window")):
+            if bool(holds(rows, sha, rnd, blocked, now)) != want:
+                errs.append(f"{why} reads {'held' if not want else 'not held'} by its rows")
+        module.fix = stopping
+        # Under FIXER_STOPS on the rows are the stop and the label only says so: a lifted label changes nothing, a label no row
+        # backs comes off and its head is tried, and nothing puts one back. In shadow the pass says so and does what main does.
+        jack, mine = dict(pr, labels=[{"name": "autofix"}]), dict(pr, labels=[{"name": "autofix:failed"}])
+        forge["timeline"] = [added("jack")]
+        for mode, rows, on, red, want, moved, ran, says, why in (
+                ("on", [meta(now - 60, "failed")], pr, True, "stopped", None, False, False, "a failed head whose label was lifted"),
+                ("shadow", [meta(now - 60, "failed")], pr, True, "waiting", None, False, False, "a failed head whose label was lifted, in shadow"),
+                ("on", [meta(now - 60, "failed", "b" * 12)], mine, True, "failed", ("autofix:failed", False), True, False, "a new head under an old head's label"),
+                ("shadow", [meta(now - 60, "failed", "b" * 12)], mine, True, "stopped", None, False, True, "a new head under an old head's label, in shadow"),
+                ("off", [meta(now - 60, "failed", "b" * 12)], mine, True, "stopped", None, False, False, "a new head under an old head's label, the switch off"),
+                ("on", [meta(now - 60, "failed")], mine, True, "stopped", None, False, False, "a failed head under its own label"),
+                ("on", [meta(now - 60, "failed")], mine, False, "clean", None, False, False, "a failed head whose gate went green"),
+                ("on", [meta(now - 60, "failed")], jack, True, "failed", ("autofix:failed", True), True, False, "a held head a person asked for")):
+            notes[:], got[:], labelled[:], heard = rows, [], [], io.StringIO()
+            module.red_lanes = lambda repo, sha: ["test"] if red else []
+            with mock.patch.dict(os.environ, {"FIXER_STOPS": mode}), contextlib.redirect_stdout(heard):
+                said = attempt("o/r", json.loads(json.dumps(on)), AREA)
+            first = next((move for move in labelled if move[0] == "autofix:failed"), None)
+            if said != want or first != moved or bool(got) != ran or says != ("FIXER_STOPS shadow" in heard.getvalue()):
+                errs.append(f"{why} read {said}, not {want}, moved the label {first}, not {moved}, ran {len(got)} fix(es) and said {heard.getvalue()[:120]!r}")
+        module.red_lanes = lambda repo, sha: ["test"]
+        # What a worker's stop saw crosses with it, as JSON.
+        stop.seen = {"ev": "0" * 12, "tier": "low"}
+        wire = json.loads(json.dumps(sent(stop)))
+        if getattr(rebuilt(wire["raised"], wire["args"], wire.get("seen")), "seen", None) != stop.seen:
+            errs.append(f"a stop's evidence did not cross the worker's reply: {wire}")
     finally:
         for (mod, name), value in zip(stub, saved):
             setattr(mod, name, value)
+    return errs
+
+
+STOPS = ROOT / "scripts/fixtures/fixer_stops"
+
+
+def replayed():
+    """(paid, held) over #2396's and #2375's recorded fixes of their stuck heads, each refusal's own text standing in
+    for what its lanes showed: the forge's comments of 2026-11-26..28, in the order they were posted."""
+    tiers, counts = {"claude-haiku-5.5": "low", "gpt-5.6-terra": "medium", "claude-opus-5.5": "high"}, [0, 0]
+    for comments in json.loads((STOPS / "comments.json").read_text()).values():
+        paid = []
+        for row, note in ((bot_meter.rows([note])[0], note) for note in comments):
+            if row["verdict"] == "capped":
+                continue
+            ev, tier = digest(anchors(["desktop/rust-toolchain.toml"], re.search(r"```\n(.*?)\n```", note["body"], re.S).group(1))), tiers[row["models"]]
+            counts[repeat(paid, ev, tier)] += 1
+            paid.append([ev, tier])
+    return tuple(counts)
+
+
+def stops_selfcheck():
+    """The stops' own parsers over recorded lane output, and the repeat rule over the recorded 46 fixes it would have cut to 7."""
+    errs, lane = [], lambda name: (STOPS / f"lane-{name}.txt").read_text()
+    # #2396's desktop lane, forge task 60379: every test passed and the lane was red for one lockfile, which the model is
+    # still shown by name. The rows either side of a run say what it wrote: here beside a change file a repair staged.
+    if " M desktop/Cargo.lock" not in failures(lane("regenerated")):
+        errs.append(f"the recorded lane's rewritten lockfile is not shown: {failures(lane('regenerated'))[-200:]!r}")
+    staged, lock = "M  docs/changes/2026-11-27-a.md\n", " M desktop/Cargo.lock\n"
+    for before, after, tracked, want, why in ((staged, staged + lock, ["desktop/Cargo.lock"], ["desktop/Cargo.lock"], "a lockfile the lane rewrote"),
+                                              (staged, staged, ["desktop/Cargo.lock"], [], "a lane that wrote nothing"),
+                                              (staged, staged + lock, [], [], "a lockfile the head does not track"),
+                                              (staged, staged + lock + "?? desktop/tests/snapshots/x.snap.new\n", ["desktop/Cargo.lock"], [], "a lockfile beside a new file"),
+                                              (staged, staged + lock + " M desktop/src/app.rs\n", ["desktop/Cargo.lock", "desktop/src/app.rs"], [], "a lockfile beside a source file"),
+                                              (staged, staged + "MM desktop/Cargo.lock\n", ["desktop/Cargo.lock"], [], "a lockfile the head had staged"),
+                                              (staged, staged + " M desktop/Cargo.toml\n", ["desktop/Cargo.toml"], [], "a manifest")):
+        if rewrote(before, after, tracked) != want:
+            errs.append(f"{why} read as rewritten {rewrote(before, after, tracked)}, not {want}")
+    # #2375's desktop lane, forge task 59810: clippy names a path under the desktop workspace, not the repository.
+    tracked = ["desktop/crates/core/src/reduce/turns.rs", "desktop/src/lib.rs", "crates/tui/src/lib.rs", "desktop/rust-toolchain.toml"]
+    if anchors(tracked, failures(lane("clippy"))) != ["crates/core/src/reduce/turns.rs"]:
+        errs.append(f"a recorded clippy refusal names {anchors(tracked, failures(lane('clippy')))}")
+    # cargo 1.94.0's own output for one failing test of two, run on 2026-11-28: the model is shown the test and its panic.
+    shown = failures(lane("libtest"))
+    if "panicked at src/lib.rs:7:43" not in shown or "a_sidebar_keeps_two_columns" in shown or anchors(tracked, shown) != ["src/lib.rs", "tests::a_narrow_pane_keeps_its_gutter"]:
+        errs.append(f"a failing cargo test shows the model {shown!r} and names {anchors(tracked, shown)}")
+    # An `error` line a failing test prints is part of its output, not the end of it.
+    inner = failures(lane("libtest").replace("  left: 0\n", "error: the pane lost its gutter\n  left: 0\n"))
+    if " right: 1" not in inner or "note: run with" not in inner:
+        errs.append(f"an error line inside a failing test's output cut the rest of it: {inner!r}")
+    if anchors(tracked, "error: test failed, to rerun pass `-p yi-desktop --lib`"):
+        errs.append("a refusal that names no file and no test reads as naming one")
+    if anchors(tracked, "FAIL [   0.1s] yi-tui::view rows", {("yi-tui::view", "rows")}) != ["yi-tui::view rows"]:
+        errs.append("a failing nextest test is not what its refusal names")
+    if anchors(tracked, "x" * SCAN + " desktop/src/lib.rs") or anchors(tracked, "x" * (SCAN - 30) + " desktop/src/lib.rs") != ["desktop/src/lib.rs"]:
+        errs.append(f"the path scan does not stop at {SCAN} characters of a line, or stops short of them")
+    if replayed() != (7, 39):
+        errs.append(f"the recorded 46 stuck fixes replay as {replayed()} (paid, held), not (7, 39): each head's three tiers once, and #2375's new failure")
+    for told, want in (("on", "on"), ("shadow", "shadow"), ("off", "off"), ("", "off"), ("yes", "off")):
+        with mock.patch.dict(os.environ, {"FIXER_STOPS": told}), contextlib.redirect_stdout(io.StringIO()) as out:
+            if stops_mode() != want or (told == "yes") != ("FIXER_STOPS" in out.getvalue()):
+                errs.append(f"FIXER_STOPS={told!r} read {stops_mode()!r}, not {want!r}, or went unsaid")
     return errs
 
 
@@ -3628,7 +3967,7 @@ def checks():
     installed_passwd, box = PASSWD, pathlib.Path(tempfile.mkdtemp(prefix="yi-autofix-passwd-"))
     try:
         PASSWD = box / "passwd"
-        errs = merge_selfcheck() + gate_selfcheck() + waits_selfcheck() + confined_selfcheck() + base_lane_selfcheck()
+        errs = merge_selfcheck() + gate_selfcheck() + waits_selfcheck() + confined_selfcheck() + base_lane_selfcheck() + stops_selfcheck()
         errs += [f"the shared-red rule's {name} condition disabled and every case still passes" for name in refuted_conditions()]
         errs += outage_cases() + outage_flow_selfcheck() + tier_selfcheck() + day_sign_selfcheck() + foreign_status_cases()
         module = sys.modules[__name__]

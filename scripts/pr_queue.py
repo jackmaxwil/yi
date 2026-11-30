@@ -145,7 +145,8 @@ def facts(pr, notes, statuses, holds, who, parent=None):
     rounds = [a for a in seen if a.get("kind") == "round"]
     return {"labels": {label["name"] for label in pr.get("labels") or []}, "draft": pr["title"].startswith(forge_pr.DRAFT),
             "base": pr["base"]["ref"], "parent": parent, "gate": gate, "mergeable": pr.get("mergeable"), "since": max(times),
-            "fix": fixes[-1].get("verdict") if fixes else None,
+            # Incident: #2396's failed head read as waiting on the fixer behind the cap row written after its failures.
+            "fix": next((r.get("verdict") for r in reversed(fixes) if r.get("verdict") != "capped"), None),
             "lost": bool(seen) and pr_review.lost_attempt(seen[-1]), "retries_spent": pr_review.tries_of(seen) > pr_review.RETRIES,
             "capped": any((c.get("user") or {}).get("login") in who and (c.get("body") or "").startswith(pr_review.CAPPED) for c in notes),
             "verdict": rounds[-1]["verdict"] if rounds and not pr_review.lost_attempt(seen[-1]) else None}
@@ -1556,6 +1557,11 @@ def state_cases(off=""):
     for want, change in STATE_CASES:
         if (got := state_of({**FACTS, **change}, off)[0]) != want:
             bad.append(f"{change} read {got}, not {want}")
+    # #2396's recorded fixer rows on its stuck head: 17 failures, then the cap row that was the newest when it sat unread.
+    stuck = json.loads((ROOT / "scripts/fixtures/fixer_stops/comments.json").read_text())["2396"]
+    held = {"number": 2396, "title": "t", "updated_at": stuck[-1]["created_at"], "labels": [], "head": {"sha": "56269916a7e1" + "0" * 28}, "base": {"ref": "main"}}
+    if (got := state_of({**facts(held, stuck, [], pr_review.on_head, {pr_review.BOT, "jack"}), "gate": "red"}, off)[0]) != "fixer failed":
+        bad.append(f"#2396's failed head, its cap row newest and its label lifted, reads {got}, not fixer failed")
     # #1694's recorded round metas past the review cap, a new head, and the one notice the review job posts there.
     spent = json.loads((pr_review.RECORDED / "spend_1694.json").read_text())["1694"]
     notice = {"id": 10 ** 9, "user": {"login": pr_review.BOT}, "body": pr_review.cap_note("this PR's review rounds spent $9.42")}
