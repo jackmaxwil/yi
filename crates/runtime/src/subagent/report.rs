@@ -331,9 +331,12 @@ pub(crate) fn build(
         .into_iter()
         .map(|(path, lines)| {
             let had = holds.as_ref().and_then(|held| held.lines.get(&path));
+            // Invariant: the record is shared by every child, and a child spawned earlier can
+            // finish later, so a read made after this child's spawn was not held by it.
             let covers = |asked: &Lines| {
                 had.into_iter().flatten().any(|((from, to), at)| {
-                    *from <= asked.0
+                    *at <= brief.spawned_ms
+                        && *from <= asked.0
                         && asked.1 <= *to
                         && unchanged_since(&family.parent_root.join(&path), *at)
                 })
@@ -423,6 +426,7 @@ pub(crate) fn render(report: &BriefReport, name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use yi_types::message::StopReason;
 
     type Outcome = Result<(), Box<dyn std::error::Error>>;
 
@@ -443,6 +447,77 @@ mod tests {
         let keyed = r#"{"answer": 2, "missing": "the schema file"}"#;
         assert!(prompt.contains("`missing`"), "{prompt}");
         assert_eq!(missing_of(keyed, "r").as_deref(), Some("the schema file"));
+        Ok(())
+    }
+
+    /// Dies with the shared parent record crediting a child spawned before a read that a later
+    /// child's report had already walked past.
+    #[test]
+    fn an_early_child_finishing_last_is_not_credited_with_a_later_parent_read() -> Outcome {
+        let root = crate::scratch::Scratch::new("yi-brief-order")?;
+        std::fs::write(root.join("notes.txt"), "red sun\nblue sky\n")?;
+        let read_ms = yi_session::now_ms().saturating_add(60_000);
+        let mut args = Map::new();
+        args.insert("path".to_owned(), Value::from("notes.txt"));
+        let asked = |at| {
+            let call = yi_ai::faux::faux_tool_call("c0", "read", args.clone());
+            let mut message = yi_ai::faux::faux_assistant_message(vec![call], StopReason::ToolUse);
+            if let AgentMessage::Assistant { timestamp, .. } = &mut message {
+                *timestamp = at;
+            }
+            message
+        };
+        let answer = AgentMessage::ToolResult {
+            tool_call_id: "c0".to_owned(),
+            tool_name: "read".to_owned(),
+            content: vec![Content::Text {
+                text: "1:red sun".to_owned(),
+                text_signature: None,
+            }],
+            details: None,
+            usage: None,
+            added_tool_names: None,
+            is_error: false,
+            timestamp: 0,
+        };
+        let parent_said = [("p1".to_owned(), asked(read_ms)), ("p2".to_owned(), answer)];
+        let parent = |spawned_ms: u64, see: &mut See<'_>| {
+            let before = parent_said.iter().take_while(|(_, message)| {
+                !matches!(message, AgentMessage::Assistant { timestamp, .. } if *timestamp > spawned_ms)
+            });
+            before.for_each(|(id, message)| see(id, message));
+        };
+        let (holds, looked) = (Mutex::default(), Mutex::default());
+        let family = Family {
+            parent: &parent,
+            parent_root: &root,
+            holds: &holds,
+            looked: &looked,
+        };
+        let child = [asked(0)];
+        let at = |spawned_ms| Brief {
+            bytes: 1,
+            cuts: 0,
+            spawned_ms,
+            from: 0,
+        };
+        let late = build(
+            "late",
+            at(read_ms.saturating_add(1)),
+            &child,
+            &root,
+            &family,
+        );
+        let early = build(
+            "early",
+            at(read_ms.saturating_sub(1)),
+            &child,
+            &root,
+            &family,
+        );
+        let held = |report: &BriefReport| report.looked_up.first().and_then(|row| row.held.clone());
+        assert_eq!(held(&late).as_deref(), Some("whole"));
+        assert_eq!(held(&early), None);
         Ok(())
     }
 
