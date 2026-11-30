@@ -201,18 +201,12 @@ def tier_for(score, tried=0, floor=0):
 
 def split_mode():
     """FIXER_TIER_SPLIT as off or on, from the job's environment alone; any other word is said and read as off."""
-    told = os.environ.get("FIXER_TIER_SPLIT", "")
-    if told not in ("", "off", "on"):
-        print(f"autofix: FIXER_TIER_SPLIT reads {told!r}, neither off nor on, so the split stays off")
-    return "on" if told == "on" else "off"
+    return pr_queue.switch("FIXER_TIER_SPLIT", ("off", "on"), "autofix", "the split stays")
 
 
 def stops_mode():
     """FIXER_STOPS as off, shadow or on, from the job's environment alone; any other word is said and read as off."""
-    told = os.environ.get("FIXER_STOPS", "")
-    if told not in ("", "off", "shadow", "on"):
-        print(f"autofix: FIXER_STOPS reads {told!r}, none of off, shadow, on, so the stops stay off")
-    return told if told in ("shadow", "on") else "off"
+    return pr_queue.switch("FIXER_STOPS", ("off", "shadow", "on"), "autofix", "the stops stay")
 
 
 def findings_tier(todo, tried, streak, floor, split, number, round_n, off=""):
@@ -725,6 +719,14 @@ def formatted(clone):
 REGENERATED = ("Cargo.lock",)
 
 
+LANE_RUN = "the lane's own run"
+
+
+def cut_note(more, what, cap, holder):
+    """The row a cut leaves where it cut: how much went, the cap that took it, and who still has it."""
+    return f"[… {more} more {what} cut at {cap}; {holder} holds them]"
+
+
 def failures(output):
     """The gate's own FAIL blocks, each with its indented detail, and a failing test's own output up to cargo's summary;
     the raw tail when there are none. Incident: #2375's model was shown "error: test failed" and not which test."""
@@ -740,10 +742,10 @@ def failures(output):
             keep = 0
         if keep == 1 or keep == 2 and line.strip():
             blocks.append(line if keep == 1 or len(line) <= SCAN else
-                          f"{line[:SCAN]} [… {len(line) - SCAN} more characters cut at {SCAN}; the lane's own run holds them]")
+                          f"{line[:SCAN]} {cut_note(len(line) - SCAN, 'characters', SCAN, LANE_RUN)}")
     blocks = [b for b in blocks if not b.lower().startswith("error: recipe")]
     text = "\n".join(blocks[:60]) if blocks else output.strip()[-1500:]
-    return text if len(blocks) <= 60 else text + f"\n[… {len(blocks) - 60} more lines cut at 60; the job log holds them]"
+    return text if len(blocks) <= 60 else text + "\n" + cut_note(len(blocks) - 60, "lines", 60, "the job log")
 
 
 def rewrote(before, after, tracked):
@@ -1140,7 +1142,7 @@ def lane_failures(clone, lanes, base_ref="main"):
                  or "panicked at" in line and any(f"'{t}'" in line for t in mine)
                  for row in (lines[i:i + 8] if "panicked at" in line else [line])]
         rows = list(dict.fromkeys(tests))
-        text = "\n".join(rows[:80]) + (f"\n[… {len(rows) - 80} more lines cut at 80; the lane's own run holds them]" if len(rows) > 80 else "")
+        text = "\n".join(rows[:80]) + ("\n" + cut_note(len(rows) - 80, "lines", 80, LANE_RUN) if len(rows) > 80 else "")
         skipped = f"\n[{len(theirs)} failing test(s) left out: they fail at origin/{base_ref} here too: {', '.join(sorted(t for _, t in theirs))}]" if theirs else ""
         found.append(f"`just lane {lane}` failed:\n" + (text if rows else failures(output)) + skipped)
     return "\n\n".join(found), shared, own
@@ -2650,8 +2652,9 @@ def gate_selfcheck():
                 merged = gate_in(work / "clone", {"number": 7, "title": "t", "base": {"ref": "flaky"}}, ["lint"], lambda *a: {}, stops="on")
             except RuntimeError as err:
                 merged = err
-            if not (isinstance(merged, tuple) and merged[3] and (work / "clone/b.txt").exists()):
-                errs.append(f"a head whose lockfile the lane rewrote and whose base's merge clears it read {merged!r}")
+            lock = sh(work / "clone", "git", "show", ":Cargo.lock", check=False).stdout
+            if not (isinstance(merged, tuple) and merged[3] and (work / "clone/b.txt").exists() and lock == "old\n"):
+                errs.append(f"a head whose lockfile the lane rewrote and whose base's merge clears it read {merged!r} with Cargo.lock {lock!r} in the merge")
         with without_env("TMPDIR"):
             os.environ["TMPDIR"] = str(tmp / ".." / "autofix-tmp")
             if ".." in pathlib.Path(scrubbed()["TMPDIR"]).parts:

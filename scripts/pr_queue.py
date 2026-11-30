@@ -176,12 +176,18 @@ def assess(pr, who, notes, parent=None):
     return (*state_of(found), rows, found, holds)
 
 
+def switch(name, words, who, stays):
+    """A switch from the job's environment alone, one of `words`: unset is the first, and any other word is said and read as it."""
+    told = os.environ.get(name, "")
+    if told not in ("", *words):
+        among = "neither off nor on" if len(words) == 2 else "none of " + ", ".join(words)
+        print(f"{who}: {name} reads {told!r}, {among}, so {stays} {words[0]}")
+    return told if told in words else words[0]
+
+
 def rows_mode():
     """QUEUE_ROWS as off, shadow or on, from the job's environment alone; any other word is said and read as off."""
-    told = os.environ.get("QUEUE_ROWS", "")
-    if told not in ("", "off", "shadow", "on"):
-        print(f"queue: QUEUE_ROWS reads {told!r}, none of off, shadow, on, so the rows stay off")
-    return told if told in ("shadow", "on") else "off"
+    return switch("QUEUE_ROWS", ("off", "shadow", "on"), "queue", "the rows stay")
 
 
 def parent_of(base, every):
