@@ -45,7 +45,6 @@ pub struct Resolved {
 pub struct CustomKey {
     pub env: Option<String>,
     pub literal: Option<Secret>,
-    pub base_url: String,
 }
 
 static CUSTOM_KEYS: std::sync::OnceLock<Vec<(String, CustomKey)>> = std::sync::OnceLock::new();
@@ -68,13 +67,18 @@ pub fn is_custom(provider: &str) -> bool {
 /// Incident: a config entry reusing a built-in id with no key of its own sent that id's
 /// `yi login` token to the entry's own base URL, so it goes only to the built-in's own host.
 fn uses_store(provider: &str) -> bool {
-    let Some(custom) = custom_key(provider) else {
+    if !is_custom(provider) || !yi_types::CATALOG_PROVIDERS.contains(&provider) {
         return true;
+    }
+    let (Some(own), Some(url)) = (
+        crate::refresh::base_url(provider),
+        crate::catalog::custom_base_url(provider),
+    ) else {
+        return false;
     };
-    !yi_types::CATALOG_PROVIDERS.contains(&provider)
-        || crate::refresh::base_url(provider).is_some_and(|url| {
-            crate::request::host_of(url) == crate::request::host_of(&custom.base_url)
-        })
+    let authority = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let authority = authority.split(['/', '?', '#']).next().unwrap_or_default();
+    !authority.contains('@') && crate::request::host_of(url) == crate::request::host_of(own)
 }
 
 fn env_var(provider: &str) -> Option<&'static str> {
@@ -130,6 +134,9 @@ fn load_valid(
     store: &Store,
     provider: &str,
 ) -> Option<(yi_oauth::store::Credential, Option<registry::Kind>)> {
+    if !uses_store(provider) {
+        return None;
+    }
     let current = store.load(provider)?;
     let kind = registry::refresh_kind(provider, current.kind == Kind::Oauth).ok()?;
     Some((current, kind))
@@ -177,8 +184,7 @@ pub fn resolve(provider: &str) -> Option<Resolved> {
 
 pub fn has_credential(provider: &str) -> bool {
     env_key(provider).is_some()
-        || (uses_store(provider)
-            && load_valid(&Store::open(Store::default_root()), provider).is_some())
+        || load_valid(&Store::open(Store::default_root()), provider).is_some()
 }
 
 pub fn resolve_with_proxy(
@@ -202,9 +208,6 @@ fn resolve_at(
             expires: None,
             headers: Vec::new(),
         });
-    }
-    if !uses_store(provider) {
-        return None;
     }
     let (credential, headers) = stored(root, provider, proxy)?;
     Some(Resolved {

@@ -32,6 +32,12 @@ static SHARED: OnceLock<Catalog> = OnceLock::new();
 static CACHE_DIR: OnceLock<PathBuf> = OnceLock::new();
 static CUSTOM: OnceLock<yi_types::config::Providers> = OnceLock::new();
 
+pub(crate) fn custom_base_url(provider: &str) -> Option<&'static str> {
+    (CUSTOM.get()?.iter())
+        .find(|(id, _)| *id == provider)
+        .map(|(_, custom)| custom.base_url.as_str())
+}
+
 impl Catalog {
     /// The bundled catalog under the cache dir's overlay and the config's own providers, parsed
     /// once per process; model lookup runs per turn and per subagent spawn.

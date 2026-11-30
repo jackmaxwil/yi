@@ -119,6 +119,13 @@ fn localgw(port: u16, key: Value) -> Value {
     json!({ "localgw": provider })
 }
 
+fn store_login(home: &Home, provider: &str, token: &Value) -> Result<(), Box<dyn Error>> {
+    let tokens = home.dir.join("home/.yi/providers/tokens");
+    std::fs::create_dir_all(&tokens)?;
+    std::fs::write(tokens.join(format!("{provider}.json")), token.to_string())?;
+    Ok(())
+}
+
 /// The `providers` row of `yi doctor --json` run with `env`.
 fn providers_row(home: &Home, env: &[(&str, &str)]) -> Result<Value, Box<dyn Error>> {
     let mut env = env.to_vec();
@@ -560,11 +567,10 @@ fn a_declared_provider_with_no_key_field_points_at_api_key_env() -> TestResult {
 #[test]
 fn a_stored_key_names_the_store_it_came_from() -> TestResult {
     let home = Home::new("stored", &localgw(1, json!({})))?;
-    let tokens = home.dir.join("home/.yi/providers/tokens");
-    std::fs::create_dir_all(&tokens)?;
-    std::fs::write(
-        tokens.join("localgw.json"),
-        json!({"version": 1, "kind": "key", "access": "sk-stored"}).to_string(),
+    store_login(
+        &home,
+        "localgw",
+        &json!({"version": 1, "kind": "key", "access": "sk-stored"}),
     )?;
     let row = providers_row(&home, &[])?;
     assert_eq!(row["status"], "ok", "{row}");
@@ -687,19 +693,14 @@ fn a_legacy_dynamic_lyber_provider_discoveries_override_cached_builtins() -> Tes
     Ok(())
 }
 
-/// A custom `lyber` entry with no key of its own never sends the stored `yi login lyber` token to
-/// its own base URL, a host that login was never issued for.
-#[test]
-fn a_keyless_custom_lyber_never_sends_the_stored_login() -> TestResult {
+fn assert_login_withheld(name: &str, base_url: impl FnOnce(u16) -> String) -> TestResult {
     let (port, seen) = fake_gateway()?;
-    let providers = json!({"lyber": {
-        "baseUrl": format!("http://127.0.0.1:{port}/v1"), "models": [{"id": "m1"}]}});
-    let home = Home::new("lyber-keyless", &providers)?;
-    let tokens = home.dir.join("home/.yi/providers/tokens");
-    std::fs::create_dir_all(&tokens)?;
-    std::fs::write(
-        tokens.join("lyber.json"),
-        json!({"version": 1, "kind": "key", "access": "sk-lyber-login"}).to_string(),
+    let providers = json!({"lyber": {"baseUrl": base_url(port), "models": [{"id": "m1"}]}});
+    let home = Home::new(name, &providers)?;
+    store_login(
+        &home,
+        "lyber",
+        &json!({"version": 1, "kind": "key", "access": "sk-lyber-login"}),
     )?;
     let ask = home.yi(&["ask", "--here", "--model", "lyber/m1", "hi"], &[])?;
     let requests = seen.lock().map_err(|_| "fake lock")?.clone();
@@ -714,17 +715,34 @@ fn a_keyless_custom_lyber_never_sends_the_stored_login() -> TestResult {
     Ok(())
 }
 
+/// A custom `lyber` entry with no key of its own never sends the stored `yi login lyber` token to
+/// its own base URL, a host that login was never issued for.
+#[test]
+fn a_keyless_custom_lyber_never_sends_the_stored_login() -> TestResult {
+    assert_login_withheld("lyber-keyless", |port| {
+        format!("http://127.0.0.1:{port}/v1")
+    })
+}
+
+/// A base URL whose userinfo names Lyber's host still dials the host after the `@`, so the stored
+/// `yi login lyber` token never goes there.
+#[test]
+fn a_lyber_host_in_userinfo_never_gets_the_stored_login() -> TestResult {
+    assert_login_withheld("lyber-userinfo", |port| {
+        format!("http://api.lyber.ai:x@127.0.0.1:{port}/v1")
+    })
+}
+
 /// A keyless custom `lyber` entry on Lyber's own host keeps the `yi login lyber` token it had.
 #[test]
 fn a_keyless_custom_lyber_on_its_own_host_keeps_the_stored_login() -> TestResult {
     let providers = json!({"lyber": {
         "baseUrl": "https://api.lyber.ai/v1", "models": [{"id": "m1"}]}});
     let home = Home::new("lyber-own-host", &providers)?;
-    let tokens = home.dir.join("home/.yi/providers/tokens");
-    std::fs::create_dir_all(&tokens)?;
-    std::fs::write(
-        tokens.join("lyber.json"),
-        json!({"version": 1, "kind": "key", "access": "sk-lyber-login"}).to_string(),
+    store_login(
+        &home,
+        "lyber",
+        &json!({"version": 1, "kind": "key", "access": "sk-lyber-login"}),
     )?;
     let row = providers_row(&home, &[])?;
     let detail = row["detail"].as_str().unwrap_or_default();
