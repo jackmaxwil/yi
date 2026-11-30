@@ -818,7 +818,7 @@ fn keep_osc(dir: Option<&std::path::Path>, osc: &mut Vec<String>) -> Result<(), 
 mod tests {
     use super::*;
 
-    fn screen(terminal: &Terminal<ratatui::backend::TestBackend>) -> String {
+    pub(crate) fn screen(terminal: &Terminal<ratatui::backend::TestBackend>) -> String {
         let cells = terminal.backend().buffer().content();
         cells.iter().map(ratatui::buffer::Cell::symbol).collect()
     }
