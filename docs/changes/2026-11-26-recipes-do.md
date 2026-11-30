@@ -1,4 +1,5 @@
 ---
+version: 0.1166.0
 issue: Refs #2422
 cut: none python/yi_runtime/src/yi/recipes/tasks.py
 ledger~: kernel + ipython + rlm() subagents | and answers from the quotes found on their lines (`recipes::investigate_answers_from_a_quote_the_host_finds_on_its_line`, T2) | and answers from the quotes found on their lines (`recipes::investigate_answers_from_a_quote_the_host_finds_on_its_line`, T2); `yi.recipes.do` picks a recipe from what it is given: a question is investigated, a list is findings answered on a tree, a tree has its gate repaired, and any other task is classed by one tool-less call as a fix, a sweep, a removal or a feature; `sweep` changes one site, gates it, then the rest with that patch as the example, and proves the old form gone (`recipes::sweep_changes_one_site_first_then_the_rest_and_proves_the_old_form_gone`, T2); `remove` plans from every use and proves the names gone; `feature` narrows, plans, writes, gates and returns a reviewer's quoted findings

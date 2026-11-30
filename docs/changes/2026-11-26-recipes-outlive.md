@@ -1,4 +1,6 @@
 ---
+version: 0.1169.0
+decisions: D633
 issue: Closes #2420
 decision: A recipe begun by `yi.recipes.do` goes on after the cell that began it returns, and its end starts a turn on an idle session the way a finished job does | a whole piece of work does not fit the 600 s a cell has, and the alternative was a model forecasting a duration it cannot know or splitting one program across cells by hand | delete `crates/runtime/src/wake.rs`'s `register_program` and the hand-back in `yi/recipes/tasks.py::do`; the job wake it sits beside is unchanged
 cut: none crates/runtime/src/wiring.rs

@@ -1,4 +1,6 @@
 ---
+version: 0.1164.0
+decisions: D631
 issue: Closes #2416
 decision: A whole piece of work is a recipe built from bounded steps, each closed, checked by code and all or nothing, and no recipe or step takes a token count, a time limit or a retry count | half of the commits on the last sixty merged pull requests answered a review round, a gate refusal or late paperwork one round trip at a time, and a budget a model has to forecast is a number it cannot know | delete `yi/recipes/atoms.py` and the three recipes in `yi/recipes/tasks.py`; they are kernel Python over existing verbs and no host code depends on them
 cut: none python/yi_runtime/src/yi/recipes/tasks.py

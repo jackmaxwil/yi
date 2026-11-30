@@ -1,4 +1,6 @@
 ---
+version: 0.1163.0
+decisions: D630
 issue: Closes #2415
 decision: A project names its own gate in config as `check.gate`, with `check.gateBudgetS`, and a tree check with no command runs it | a recipe that cannot find the project's gate cannot say a change is done, the gate lived only in a per-repository skill as prose, and a tree check was cut at 600 s while a real gate runs longer | delete `CheckConfig`, `SubagentHost::gate_with`, the `gates` map and the no-command arm of `tree_check`; a named check never changed
 cut: none crates/runtime/src/subagent/tree.rs

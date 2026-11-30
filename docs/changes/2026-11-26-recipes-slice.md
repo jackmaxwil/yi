@@ -1,4 +1,5 @@
 ---
+version: 0.1165.0
 issue: Closes #2418
 cut: none python/yi_runtime/src/yi/recipes/tasks.py
 ledger~: kernel + ipython + rlm() subagents | `answer_review` judges each finding real or settled before it edits and returns one reply a finding | `answer_review` judges each finding real or settled before it edits and returns one reply a finding; a `yi.slice.Slice` is a set of addresses with join, subtract, by file and shards that each fit one child's brief counted as the host counts it; `yi.recipes.investigate` reads only what no round has read, one tool-less reader a shard, and answers from the quotes found on their lines (`recipes::investigate_answers_from_a_quote_the_host_finds_on_its_line`, T2)
