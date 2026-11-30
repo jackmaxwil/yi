@@ -138,17 +138,14 @@ pub struct Admitted {
     pub waited: Option<String>,
 }
 
-fn full(slots: NonZeroU8, holders: &[String], home: &Path) -> String {
+fn full(slots: NonZeroU8, holders: &[String]) -> String {
     format!(
-        "node: {n} of {n} slots held (node.slots={n}); this kernel waits for one. Held by {}. A reaped child (rlm.delete_subagent) or an ended session frees one; a higher slots in {}, read on every poll, raises the bound unless node.slots in config pins it.",
+        "node: {n} of {n} slots held (node.slots={n}); this kernel waits for one. Held by {}. A reaped child (rlm.delete_subagent) or an ended session frees one; a higher node.slots in config raises the bound, and removing the key lifts it.",
         holders.join("; "),
-        home.join(".yi/node.json").display(),
         n = slots
     )
 }
 
-/// Every live kernel takes a free slot, whichever process owns it, or waits saying who holds them;
-/// one whose family holds a slot shares it, so a parent cell awaiting its child cannot deadlock.
 pub async fn admit(
     home: &Path,
     holder: &str,
@@ -156,15 +153,34 @@ pub async fn admit(
     progress: &(dyn Fn(&str) + Send + Sync),
     cancelled: &yi_tools::CancelFlag,
 ) -> Result<Admitted, String> {
+    let cap = CONFIG.get().and_then(|config| config.slots);
+    admit_under(home, cap, holder, family, progress, cancelled).await
+}
+
+/// With a `cap` every live kernel takes a free slot or waits saying who holds them, a family sharing
+/// one so a parent awaiting its child cannot deadlock; without one it takes nothing and never waits.
+pub async fn admit_under(
+    home: &Path,
+    cap: Option<NonZeroU8>,
+    holder: &str,
+    family: Option<&Path>,
+    progress: &(dyn Fn(&str) + Send + Sync),
+    cancelled: &yi_tools::CancelFlag,
+) -> Result<Admitted, String> {
+    let Some(cap) = cap else {
+        return Ok(Admitted {
+            slot: None,
+            waited: None,
+        });
+    };
     let family = family.map(|dir| dir.to_string_lossy().into_owned());
     let dir = home.join(".yi/node/slots");
     std::fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
     let started = Instant::now();
     let mut told: Option<String> = None;
     loop {
-        let card = card(home)?;
         let (mut holders, mut kin) = (Vec::new(), false);
-        for index in 0..card.slots.get() {
+        for index in 0..cap.get() {
             let path = dir.join(format!("{index}.held"));
             let io = |error: std::io::Error| format!("{}: {error}", path.display());
             match yi_session::try_lock_file(&path).map_err(io)? {
@@ -202,7 +218,7 @@ pub async fn admit(
                 waited: None,
             });
         }
-        let notice = full(card.slots, &holders, home);
+        let notice = full(cap, &holders);
         if cancelled() {
             return Err(format!("{notice} It stopped waiting: cancelled."));
         }
