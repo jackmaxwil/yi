@@ -67,6 +67,11 @@ call. To check up front: `with yi.session() as s: print(s.version)` prints the b
 | `yi.testing.faux(replies=[...])` | model | Yi's stand-in provider answering from a script: no key, no spend |
 | `yi_sdk.aio` | | the same verbs with `await` |
 | `yi.connect(socket=None)` | `Daemon` | a client of a running `yi serve`; see below |
+| `Session.run(prompt, **kwargs)` | `HostSpawnReply` | start a child: the kernel's `rlm.run`, its keywords exactly (`yi_sdk._wire.RLM_RUN_KWARGS`) |
+| `Session.wait(timeout=300.0, cursor=None)` | `HostWaitReply` | block until a child moves (`rlm.wait`) |
+| `Session.result(target, *, schema=None, timeout=None)` | `HostResultReply` | a finished child's answer (`rlm.result`) |
+| `Session.status(name=None)`, `Session.list_subagents()`, `Session.interrupt(target)` | `HostMember`s, `HostSubagent`s, `HostInterruptReply` | the family's states, its roster, end a child's run |
+| `@yi.tool`, `tools=[...]` | `Tool` | lend the session a Python function the model may call |
 
 `session/prompt` is answered when the prompt is queued, not when the turn ends, and a session can
 run on its own (a background child's mail or a heartbeat wakes it). So a turn's events begin at
@@ -214,8 +219,10 @@ accepts one on its own.
 A `ToolCall` is built only from what the request names: an edit's subject (its call id and
 `patch`), or, for an ask with no subject, the root's own `PermissionRequested` event with the same
 title, whose call id names a call this turn started. An ask the SDK cannot tie to such a call is
-refused without calling the function, and so is every ask from a child (`call.child` is its name):
-`session/request_permission` carries no tool or arguments for a child's call.
+refused without calling the function. A child's ask reaches the function with `call.child` its
+name and `call.tool` read from the ask's title (Yi's `<tool> requires permission`); its `args` are
+empty, since `session/request_permission` carries none for a child's call, so judge it by `tool`,
+`description` and, for an edit, `patch`.
 
 A steer that loses the race with its turn's end is refused with `Failed` only if the SDK has
 already read that end; one sent in the last moment before it lands in the next prompt, as Yi queues
@@ -237,6 +244,101 @@ while a session closes.
 A child's question does not reach `on_ask`: it goes to its parent's kernel, and the one door a
 client has, `_yi/child_answer`, needs a question id that no frame the SDK reads carries (the child
 update shows only a `needs_you` flag with a note).
+
+### Children (`examples/children.py`)
+
+```python
+with yi.session() as s:
+    kid = s.run("Summarise the README.", name="reader")
+    print(kid.name, s.result("reader", timeout=60).text)
+```
+
+A session's child verbs are the kernel's own, sent as data over `_yi/host` with the authority of a
+cell this program typed into the session's kernel and no more: the same wall, leases, family cap
+and permission asks. They keep the kernel's names and keywords:
+
+| Inside Yi's kernel | On a session | Returns |
+|---|---|---|
+| `await rlm.run(prompt, **kwargs)` | `s.run(prompt, **kwargs)` | `HostSpawnReply` (`rlm_child_id`, `name`, `session_dir`, `model`, `next`) |
+| `await rlm.wait(timeout=300.0, cursor=None)` | `s.wait(timeout=300.0, cursor=None)` | `HostWaitReply` (`state`, `cursor`, `changed`, `causes`, `counts`, `states`, `notes`, `timeout_ms`, `clamped`) |
+| `await rlm.result(target, *, schema=None, timeout=None)` | `s.result(target, *, schema=None, timeout=None)` | `HostResultReply` (`name`, `text`, `json`, `brief`, ...) |
+| `await rlm.status(name=None)` | `s.status(name=None)` | a tuple of `HostMember`, or the one named |
+| `await rlm.list_subagents()` | `s.list_subagents()` | a tuple of `HostSubagent`, `status` in `status()`'s words |
+| `await rlm.interrupt(target)` | `s.interrupt(target)` | `HostInterruptReply` (`interrupted`) |
+
+Two `run`s: the module's `yi.run(prompt)` starts a root's turn and is the promised stable name;
+`Session.run(prompt)` starts a child of that session, as `rlm.run` does in the kernel. They live on
+different objects and never meet. `run` takes exactly the keywords `rlm.run` takes and raises
+`TypeError` for any other before sending; `context=` is a map of name to text, since a program has
+no kernel variables. `schema=` on `run` and `result` takes a JSON schema dict or the classes
+`ask`'s `schema=` takes; with a class, `result(...).json` is built as it. `wait`'s `timeout` is
+seconds, sent as the verb's `timeout_ms`; the host clamps it to its 1 to 300 s window and says so
+in `clamped`. `result(timeout=)` waits for a running child on a cursor of its own and raises
+`TimeoutError` past it; without one a running child raises `Failed`. Each reply is a generated
+class that reads by key or by attribute (`r.state`, `r["state"]`), as the kernel's replies do.
+
+A refusal carries the host's own message: `NotYet` for a verb the host does not offer a client
+(`-32001`), `Failed` for an error the verb's handler raised (`-32002`) or a payload that does not
+fit (`-32602`), and `yi.Busy` (a `Failed`) for a wait refused at a cap (`-32000`, naming the cap
+and what frees a slot), so a program can back off and retry. A child's permission ask reaches the
+session's `approve=` like any other, with `call.child` its name (see below).
+
+One program runs unchanged outside Yi and as a cell inside it, with the same result, through the
+async twin: the kernel binds `rlm` to its module, and a program binds `rlm` to the session.
+
+```python
+import json
+h = await rlm.run("say hi", name="kid")
+res = await rlm.result("kid", timeout=60)
+st = await rlm.status("kid")
+kids = await rlm.list_subagents()
+print(json.dumps([h.name, res["text"], res["json"], st["state"], [k.status for k in kids]]))
+```
+
+Outside, `exec` it with `{"rlm": session}` for an `aio` session (compiled with
+`ast.PyCF_ALLOW_TOP_LEVEL_AWAIT`); inside, send it as a cell. What is identical: the verb names,
+keywords, the payloads sent, the replies' fields and values, and reading them by key. What is not:
+the kernel's `rlm.run` returns an `RLMSpawnHandle`, whose `session_dir` is a `Path` and which has
+`.result()` and `.state`, where the session returns a `HostSpawnReply` with neither; the kernel's
+`list_subagents` gives `RLMSubagent`s (with `active_session_id`), the session `HostSubagent`s; an
+unknown name in `status` raises the kernel's `NoSuchChild` and the session's `Failed`; and the
+blocking twin cannot run the same text, since the kernel's verbs are awaited. The kernel's other
+verbs (`ask`, `service`, mail, plans, trees, watchers, heartbeats, memory) are not on a session yet.
+
+### Your functions as tools (`examples/tools.py`)
+
+```python
+@yi.tool
+def order_status(order_id: str) -> str:
+    "Look up one order in the shop's database."
+    return {"1182": "shipped"}.get(order_id, "unknown")
+
+
+script = [{"tool": "order_status", "args": {"order_id": "1182"}}, "It shipped."]
+with yi.testing.faux(replies=script) as model:
+    a = yi.ask("Where is order 1182?", tools=[order_status], model=model, approve=lambda call: call.tool == "order_status")
+print(a)
+```
+
+`@yi.tool` (or `@yi.tool(name=..., timeout=...)`) lends a function: its name, its docstring as the
+description, and an input schema from its type hints, by the conversion `schema=` uses. What that
+conversion refuses, a parameter with no hint, `*args`, and a name that is not 1 to 64 of `A-Z a-z
+0-9 _ -` raise at decoration; a name Yi's own tools, hooks or MCP tools go by is refused by Yi when
+the session opens, as `Failed` carrying Yi's message. `timeout=` is the seconds Yi waits for the
+answer (`timeoutMs`; 60 s when absent) before failing the call. Pass tools as `tools=[...]` to
+`ask`, `run`, `session` or `connect(...).session`.
+
+Yi checks a call's arguments against the schema before the program hears of it, so arguments that
+do not fit never reach the function, and the call is asked like any command of unknown effect:
+`approve=` sees a `ToolCall` with `tool` the lent name and `args` the arguments, and without a
+function the default `auto` mode refuses it. The function runs off the session's reader, on a
+thread of its own, or in `aio` as a task (an `async def` is awaited, a plain function runs on a
+thread; the blocking twin takes plain functions). A `str` return is the result as is,
+anything else compact JSON; an exception, or a value JSON cannot hold, is a failed result reading
+`TypeName: message`, never a traceback, and the session goes on. A call past its `timeout` is a
+failed result naming the wait, and a late return is dropped. Through `yi serve` one client lends a
+session its tools at a time: while the lender is attached, another program's `tools=` on that
+session is refused, and the lender's leaving takes them back. Children do not see lent tools.
 
 ### Test your own program (`examples/faux_test.py`)
 
@@ -378,7 +480,8 @@ level set on a created session outlasts `close()`.
 ## Options
 
 `model=` (`"provider/id"` or a `testing.faux` model), `thinking=`, `cwd=`, `here=`
-(work in this directory, not a lane), `system=` (extra system text), `approve=`, `on_ask=`, and on
+(work in this directory, not a lane), `system=` (extra system text), `approve=`, `on_ask=`,
+`tools=` (`@yi.tool` functions), and on
 the module functions `home=` and `bin=` (a `Yi` for that one call). One `yi acp` process holds one
 root session, so these launch flags are that session's own; `--system` was checked to reach an
 ACP session's system text. On a daemon session, see the section above; `system=` and `here=`
@@ -390,8 +493,7 @@ A word or verb whose door the wire lacks raises `yi.NotYet` naming the door; not
 
 | Not yet | Raised for | Which stage |
 |---|---|---|
-| Children, mail, plans, trees, watchers, memory on a session | `role=`, `partition=` | C (the host verbs opened to a client) |
-| Your Python functions as tools | `tools=` | D (`_meta.yi.tools` and `_yi/tool_call`) |
+| `ask`, `service`, mail, plans, trees, watchers, heartbeats, memory on a session | `role=`, `partition=` on a root (a child takes them: `Session.run`) | C: `_yi/host` offers only the six child verbs so far |
 | Changing a joined session's mode, model or thinking | `approve="auto"` and the other mode words, `model=`, `thinking=` | not planned: they would change the person's session |
 | System text on a daemon session | `system=` with `connect()` | apex/yi#2469: `yi serve` refuses `--system` and `session/new` takes none |
 | The lane choice on a daemon session | `here=` with `connect()` | the daemon's workers take no `--here`; `lanes.enabled` in its config decides |

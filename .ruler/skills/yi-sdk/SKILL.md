@@ -48,6 +48,39 @@ a = yi.ask("Upgrade the driver.", on_ask=lambda ask: ask.options[0].label)   # t
 Return `yi.ALLOW`, `yi.ALWAYS`, `yi.DENY` or a bool. Without `on_ask` a question ends the turn
 `asked` and the next `prompt` answers it.
 
+## Children
+
+A session's child verbs are the kernel's `rlm` verbs with the same names and keywords, sent as data
+with the authority of the program's own kernel cell. `yi.run` (a root's turn) and `Session.run` (a
+child) are different verbs on different objects.
+
+```python
+with yi.session() as s:
+    kid = s.run("Summarise the README.", name="reader")   # rlm.run's keywords: role=, schema=, ...
+    print(kid.name, s.result("reader", timeout=60).text)  # also s.wait(), s.status(), s.list_subagents(), s.interrupt()
+```
+
+A refusal is `yi.NotYet` (verb not offered), `yi.Failed` (the host's error, its message as is) or
+`yi.Busy` (a wait cap; back off). A child's permission ask reaches `approve` with `call.child` set
+and empty `call.args`.
+
+## Your functions as tools
+
+```python
+@yi.tool                                           # name, docstring and type hints make the declaration
+def order_status(order_id: str) -> str:
+    "Look up one order in the shop's database."
+    return {"1182": "shipped"}.get(order_id, "unknown")
+
+script = [{"tool": "order_status", "args": {"order_id": "1182"}}, "It shipped."]
+with yi.testing.faux(replies=script) as model:
+    a = yi.ask("Where is order 1182?", tools=[order_status], model=model, approve=lambda call: call.tool == "order_status")
+```
+
+A lent call is asked like any command, so pass an `approve` that allows it. A raise is a failed
+result (`TypeName: message`); `@yi.tool(timeout=5)` bounds the wait. Through a daemon one program
+lends a session tools at a time.
+
 ## Async
 
 ```python
@@ -103,7 +136,7 @@ not prompted.
 ## NotYet
 
 A word whose door the wire lacks raises `yi.NotYet` naming the issue; nothing is faked. Today:
-`schema=`, `tools=`, `role=`, `partition=`, `allow=`, `scope=`, `deny_*=`, `check=`, `deadline_s=`,
+`schema=`, `role=` and `partition=` on a root (a child takes them), `allow=`, `scope=`, `deny_*=`, `check=`, `deadline_s=`,
 `tokens=`, `isolation=`, `name=`, and on a joined daemon session `prompt`, `approve=`,
 `on_ask=`, `model=`, `thinking=`. The table in `docs/sdk.md` is current; read it before reaching
 past the five stable names. An older `yi` that does not speak ACP 2 fails at open with `yi.Failed`.
