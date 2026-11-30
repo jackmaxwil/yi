@@ -136,7 +136,8 @@ def facts(pr, notes, statuses, holds, who, parent=None):
     """What `state_of` reads, from the listing's PR, its comments, its head's status rows and the round authors."""
     head = pr["head"]["sha"]
     seen = [a for a in pr_review.attempts_of(notes, who, pr["number"]) if holds(a["sha"], head)]
-    need, jobs = (*LANES, "title"), forge_pr.as_jobs(statuses)
+    jobs = forge_pr.as_jobs(statuses)
+    need = forge_pr.with_box((*LANES, "title"), {job for job, _, _ in jobs})
     times = [pr_review.when(pr["updated_at"]), *(pr_review.when(s.get("updated_at") or pr["updated_at"])
                                                  for s, (job, _, _) in zip(statuses, jobs) if job in need)]
     verdict = forge_pr.decide({"state": "open"}, forge_pr.job_states(jobs), need, False)
@@ -145,7 +146,8 @@ def facts(pr, notes, statuses, holds, who, parent=None):
     rounds = [a for a in seen if a.get("kind") == "round"]
     return {"labels": {label["name"] for label in pr.get("labels") or []}, "draft": pr["title"].startswith(forge_pr.DRAFT),
             "base": pr["base"]["ref"], "parent": parent, "gate": gate, "mergeable": pr.get("mergeable"), "since": max(times),
-            "fix": fixes[-1].get("verdict") if fixes else None,
+            # Incident: #2396's failed head read as waiting on the fixer behind the cap row written after its failures.
+            "fix": next((r.get("verdict") for r in reversed(fixes) if r.get("verdict") != "capped"), None),
             "lost": bool(seen) and pr_review.lost_attempt(seen[-1]), "retries_spent": pr_review.tries_of(seen) > pr_review.RETRIES,
             "capped": any((c.get("user") or {}).get("login") in who and (c.get("body") or "").startswith(pr_review.CAPPED) for c in notes),
             "verdict": rounds[-1]["verdict"] if rounds and not pr_review.lost_attempt(seen[-1]) else None}
@@ -174,12 +176,18 @@ def assess(pr, who, notes, parent=None):
     return (*state_of(found), rows, found, holds)
 
 
+def switch(name, words, who, stays):
+    """A switch from the job's environment alone, one of `words`: unset is the first, and any other word is said and read as it."""
+    told = os.environ.get(name, "")
+    if told not in ("", *words):
+        among = "neither off nor on" if len(words) == 2 else "none of " + ", ".join(words)
+        print(f"{who}: {name} reads {told!r}, {among}, so {stays} {words[0]}")
+    return told if told in words else words[0]
+
+
 def rows_mode():
     """QUEUE_ROWS as off, shadow or on, from the job's environment alone; any other word is said and read as off."""
-    told = os.environ.get("QUEUE_ROWS", "")
-    if told not in ("", "off", "shadow", "on"):
-        print(f"queue: QUEUE_ROWS reads {told!r}, none of off, shadow, on, so the rows stay off")
-    return told if told in ("shadow", "on") else "off"
+    return switch("QUEUE_ROWS", ("off", "shadow", "on"), "queue", "the rows stay")
 
 
 def parent_of(base, every):
@@ -204,6 +212,8 @@ def marker(sha):
 BOT_PATHS = (".forgejo/workflows/", "scripts/hooks/", "scripts/pr_review.py", "scripts/pr_autofix.py", "scripts/pr_queue.py",
              "scripts/forge_pr.py", "scripts/forge_tracking.py", "scripts/forgejo_pr_comment.py", "scripts/runner_retry.py", "scripts/bot_meter.py",
              "scripts/lane_needs.sh")
+# What the fixer's worker runs or is built from: a change to any of these is proven in that worker before it lands (box.yml).
+BOX_PATHS = (*BOT_PATHS, "justfile", "desktop/justfile", "rust-toolchain.toml", "desktop/rust-toolchain.toml")
 
 
 def timeline(number, timeout=None):
@@ -211,12 +221,12 @@ def timeline(number, timeout=None):
     return list(forge_tracking.paged(transport, f"repos/{forge_pr.repo()}/issues/{number}/timeline?x=1"))
 
 
-def bots(number):
+def bots(number, among=BOT_PATHS):
     """Invariant: the workflows run main's scripts, so landing a PR that edits a bot deploys it; only the owner's label does."""
     transport = lambda method, url, _: listing(forge_pr.fgj_api(method, url, timeout=FORGE_SECS) or [], f"#{number}'s changed files")
     paths = (f.get(key) or "" for f in forge_tracking.paged(transport, f"repos/{forge_pr.repo()}/pulls/{number}/files?x=1")
              for key in ("filename", "previous_filename"))
-    return any(path.startswith(BOT_PATHS) for path in paths)
+    return any(path.startswith(among) for path in paths)
 
 
 def stops(events, notes, rows):
@@ -583,7 +593,7 @@ def eligible_problem(pr, jobs, errs=None):
         return f"based on {pr['base']['ref']}, not main"
     if labels & {"autofix", "autofix:working"}:
         return "the fixer holds it"
-    verdict = forge_pr.decide(pr, jobs, [*LANES, "title"], False)
+    verdict = forge_pr.decide(pr, jobs, forge_pr.with_box([*LANES, "title"], jobs), False)
     if verdict != "green":
         return f"its own gate reads {verdict}"
     if errs := forge_pr.unreviewed(pr["number"], pr) if errs is None else errs:
@@ -1556,6 +1566,20 @@ def state_cases(off=""):
     for want, change in STATE_CASES:
         if (got := state_of({**FACTS, **change}, off)[0]) != want:
             bad.append(f"{change} read {got}, not {want}")
+    # #2396's recorded fixer rows on its stuck head: 17 failures, then the cap row that was the newest when it sat unread.
+    stuck = json.loads((ROOT / "scripts/fixtures/fixer_stops/comments.json").read_text())["2396"]
+    held = {"number": 2396, "title": "t", "updated_at": stuck[-1]["created_at"], "labels": [], "head": {"sha": "56269916a7e1" + "0" * 28}, "base": {"ref": "main"}}
+    if (got := state_of({**facts(held, stuck, [], pr_review.on_head, {pr_review.BOT, "jack"}), "gate": "red"}, off)[0]) != "fixer failed":
+        bad.append(f"#2396's failed head, its cap row newest and its label lifted, reads {got}, not fixer failed")
+    # A head whose paths started the box job is not clean before that job is: every lane green, the box job red, then not run.
+    boxed = lambda box: [{"context": f"pr / {job} (pull_request)", "status": "success"} for job in (*LANES, "title")] + (
+        [{"context": "box / box (pull_request)", "status": box}] if box else [])
+    plain = {"number": 9, "title": "t", "updated_at": "2026-11-29T00:00:00Z", "labels": [], "head": {"sha": "b" * 40}, "base": {"ref": "main"}, "state": "open"}
+    for box, gate in (("failure", "red"), ("pending", "pending"), ("success", "green"), (None, "green")):
+        got = facts(plain, [], boxed(box), pr_review.on_head, {pr_review.BOT, "jack"})["gate"]
+        ready = eligible_problem(plain, forge_pr.job_states(forge_pr.as_jobs(boxed(box))), []) is None
+        if got != gate or ready != (gate == "green"):
+            bad.append(f"a head with every lane green and the box job {box or 'not run'} reads gate {got}, eligible {ready}")
     # #1694's recorded round metas past the review cap, a new head, and the one notice the review job posts there.
     spent = json.loads((pr_review.RECORDED / "spend_1694.json").read_text())["1694"]
     notice = {"id": 10 ** 9, "user": {"login": pr_review.BOT}, "body": pr_review.cap_note("this PR's review rounds spent $9.42")}

@@ -92,10 +92,12 @@ fn a_rewritten_file_keeps_a_group_its_directory_does_not_have() -> TestResult {
     let path = dir.join("shared.txt");
     fs::write(&path, "old\n")?;
     let dir_gid = fs::metadata(&*dir)?.gid();
+    // Invariant: a user in one group can give a file no other, so there the file keeps the group it has: the
+    // fixer's worker is such a user, and the case errored there at every head (the box job's second run, #2448).
     let gid = (0..=1000)
         .filter(|gid| *gid != dir_gid)
         .find(|gid| std::os::unix::fs::chown(&path, None, Some(*gid)).is_ok())
-        .ok_or("no group other than the directory's could be set")?;
+        .unwrap_or(fs::metadata(&path)?.gid());
     write("shared.txt", "new\n", &context)?;
     assert_eq!(fs::read_to_string(&path)?, "new\n");
     assert_eq!(fs::metadata(&path)?.gid(), gid);

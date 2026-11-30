@@ -1,0 +1,2 @@
+{"type":"check","kind":"green","commands":["true"],"reds":0,"reprompts":0,"evidence":""}
+{"type":"check","kind":"cap","commands":["false"],"reds":4,"reprompts":3,"evidence":"goal check `false` exited 1:"}

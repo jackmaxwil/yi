@@ -569,6 +569,23 @@ def required(timeout=None):
     return [job for job in dict.fromkeys([*pr_review.GATE_LANES, *protected]) if job != "review"]
 
 
+BOX = "box"
+
+
+def with_box(need, jobs):
+    """`need` and the box job where it ran on this head: its paths started it, so the head is not green before it is."""
+    return [*need, *([BOX] if BOX in jobs and BOX not in need else [])]
+
+
+def needed(pr, jobs):
+    """What a merge of `pr` waits on: `required`, and the box job where it ran or where the pull request changes what the
+    fixer's worker runs, so a head that predates the job or deletes it is not merged unproven."""
+    import pr_queue
+
+    need = with_box(required(), jobs)
+    return need if BOX in need or not pr_queue.bots(pr["number"], pr_queue.BOX_PATHS) else [*need, BOX]
+
+
 # Invariant: a 403 or 500 answers with a message and no statuses, which must not read as nothing waiting.
 UNREAD = "the commit's statuses, unreadable"
 
@@ -631,7 +648,8 @@ def report(pr, jobs, need, verdict):
 
 def cmd_status(args):
     pr = pull(pull_number(args.number))
-    jobs, need = jobs_of(pr), required()
+    jobs = jobs_of(pr)
+    need = needed(pr, jobs)
     verdict = decide(pr, jobs, need, is_behind(pr))
     report(pr, jobs, need, verdict)
     if verdict == "failed:title":
@@ -761,11 +779,11 @@ def cmd_merge(args):
 
         return pr_queue.cmd_merge_now(number)
     mode = queue_mode()
-    need = required()
     deadline = time.monotonic() + args.timeout * 60
     while True:
         pr = pull(number)
         jobs = jobs_of(pr)
+        need = needed(pr, jobs)
         verdict = decide(pr, jobs, need, is_behind(pr))
         if verdict == "behind" and pr.get("mergeable") is not False and mode != "on":
             # Invariant: main's rule no longer blocks an outdated branch, so a clean behind PR merges as it stands.
@@ -1162,6 +1180,21 @@ def selfcheck():
             assert "gate (desktop)" in required(), "a merge does not wait on the desktop lane"
         finally:
             globals().update(fgj_api=saved_forge[0], repo=saved_forge[1])
+    # The box job is waited on where it ran, and where the pull request's own paths start it and it never did.
+    import pr_queue
+
+    passed, real_bots = {**dict.fromkeys(pr_review.GATE_LANES, "success"), "title": "success"}, pr_queue.bots
+    globals().update(fgj_api=lambda *a, **k: None, repo=lambda: "o/r")
+    try:
+        for touched, jobs, waits in ((False, passed, False), (False, {**passed, BOX: "pending"}, True), (True, passed, True), (True, {**passed, BOX: "success"}, True)):
+            pr_queue.bots = lambda number, among=None: touched and among == pr_queue.BOX_PATHS
+            need = needed({"number": 7}, jobs)
+            assert (BOX in need) == waits and need.count(BOX) <= 1, ("needed()", touched, jobs.get(BOX), need)
+            green = decide({"state": "open", "title": "t"}, jobs, need, False) == "green"
+            assert green == (not waits or jobs.get(BOX) == "success"), ("a merge's verdict with the box job", touched, jobs.get(BOX))
+    finally:
+        pr_queue.bots = real_bots
+        globals().update(fgj_api=saved_forge[0], repo=saved_forge[1])
     real_measure, _ = fake_measure(([], [], 0, ([], [])))
     body_file = pathlib.Path(tempfile.gettempdir()) / "forge_pr_selfcheck_body.md"
     body_file.write_text("## Summary\n\nwords\n")
@@ -1584,6 +1617,7 @@ def build_parser():
     autofix = pr.add_parser("autofix", help="fix conflicts with the base: one PR now, or one pass oldest first")
     autofix.add_argument("number", nargs="?")
     autofix.set_defaults(run=pr_autofix.cmd_autofix)
+    pr.add_parser("box", help="run every gate lane over this checkout in the fixer's worker").set_defaults(run=pr_autofix.cmd_box)
     import bot_meter
 
     spend = pr.add_parser("spend", help="what the review and autofix bots spent, from their comments")
@@ -1614,7 +1648,11 @@ def build_parser():
 
 def main(argv):
     if "--selfcheck" in argv:
-        selfcheck()
+        import pr_queue
+
+        # Invariant: a case's stand-in forge serves no file list, so the box rule's read of one answers "none" unless the case says.
+        with __import__("unittest.mock").mock.patch.object(pr_queue, "bots", lambda number, among=None: False):
+            selfcheck()
         return 0
     parser = build_parser()
     args = parser.parse_args(argv)
