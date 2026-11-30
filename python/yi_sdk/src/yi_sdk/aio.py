@@ -5,15 +5,15 @@
 """
 import asyncio, collections, inspect, json, time, weakref
 
-from . import (ALLOW, ALWAYS, DENY, TAIL, AgentEvent, Answer, Ask, AskOption, ChildUpdate, Denied, Failed,
-               NotYet, SessionInfo, SessionStats, Text, ToolCall, ToolEnd, ToolStart, kill_group, refused, socket_path,
-               timed_out, with_tail)
+from . import (ALLOW, ALWAYS, DENY, TAIL, AgentEvent, Answer, Ask, AskOption, Busy, ChildUpdate, Denied, Failed,
+               NotYet, SessionInfo, SessionStats, Text, Tool, ToolCall, ToolEnd, ToolStart, kill_group, refused,
+               socket_path, timed_out, tool, with_tail)
 from . import Yi as _BlockingYi
 from ._core import Core, argv
 
-__all__ = ["ALLOW", "ALWAYS", "DENY", "AgentEvent", "Answer", "Ask", "AskOption", "ChildUpdate", "Daemon",
-           "Denied", "Failed", "NotYet", "Session", "SessionInfo", "SessionStats", "Text", "ToolCall", "ToolEnd",
-           "ToolStart", "Turn", "Yi", "ask", "connect", "run", "session"]
+__all__ = ["ALLOW", "ALWAYS", "DENY", "AgentEvent", "Answer", "Ask", "AskOption", "Busy", "ChildUpdate", "Daemon",
+           "Denied", "Failed", "NotYet", "Session", "SessionInfo", "SessionStats", "Text", "Tool", "ToolCall",
+           "ToolEnd", "ToolStart", "Turn", "Yi", "ask", "connect", "run", "session", "tool"]
 
 
 class Pipe:
@@ -25,6 +25,7 @@ class Pipe:
         self.r, self.w, self.proc, self.tail = reader, writer, proc, collections.deque(maxlen=TAIL)
         self.reaper = weakref.finalize(self, kill_group, proc) if proc else weakref.finalize(self, writer.transport.abort)
         self.drain = asyncio.ensure_future(self.keep_tail()) if proc else None
+        self.lent = set()
 
     @classmethod
     async def spawn(cls, args, env, cwd):
@@ -67,7 +68,21 @@ class Pipe:
             except asyncio.LimitOverrunError as long:
                 buf += await out.readexactly(long.consumed)
 
+    async def lend(self, lent, args, reply):
+        """A lent tool's call as its own task: a sync function runs on a thread, an async one is awaited."""
+        try:
+            value = await asyncio.to_thread(lent.invoke, args)
+            line = reply(True, await value if inspect.isawaitable(value) else value)
+        except Exception as error:
+            line = reply(False, error)
+        await self.do(("send", line))
+
     async def do(self, effect, deadline=None):
+        if effect[0] == "lend":
+            task = asyncio.ensure_future(self.lend(*effect[1:]))
+            self.lent.add(task)
+            task.add_done_callback(self.lent.discard)
+            return None
         if effect[0] == "send":
             try:
                 self.w.write((effect[1] + "\n").encode())
@@ -216,6 +231,24 @@ class Session:
 
     async def stats(self):
         return await self.pipe.run(self._core.stats())
+
+    async def run(self, prompt, **kwargs):
+        return await self.pipe.run(self._core.child_run(prompt, kwargs))
+
+    async def wait(self, timeout=300.0, cursor=None):
+        return await self.pipe.run(self._core.wait(timeout, cursor))
+
+    async def result(self, target, *, schema=None, timeout=None):
+        return await self.pipe.run(self._core.result(target, schema, timeout))
+
+    async def status(self, name=None):
+        return await self.pipe.run(self._core.status(name))
+
+    async def list_subagents(self):
+        return await self.pipe.run(self._core.list_subagents())
+
+    async def interrupt(self, target):
+        return await self.pipe.run(self._core.interrupt(target))
 
     async def steer(self, text):
         await self.pipe.run(self._core.steer(text))

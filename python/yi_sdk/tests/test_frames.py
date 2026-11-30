@@ -168,26 +168,26 @@ def ended(name, prompts, **options):
 class Attribution(unittest.TestCase):
     """A permission ask is judged only by what the request itself names."""
 
-    def test_a_childs_ask_is_refused_without_asking_the_callback(self):
+    def test_a_childs_ask_reaches_the_callback_naming_the_child_and_its_tool(self):
         seen = []
         pipe, _, (a,) = replay("child", ["Delegate the tidy."], approve=lambda call: seen.append(call) or yi_sdk.ALLOW)
-        self.assertEqual([c.tool for c in seen], ["ipython"])
-        self.assertEqual(pipe.answers(), ["allow_once", "reject_once"])
-        (denied,) = a.denied
-        self.assertEqual((denied.call.child, denied.call.tool, denied.call.id), ("kid", "", "k1"))
-        self.assertIn("+k", denied.call.patch)
+        self.assertEqual([(c.tool, c.child) for c in seen], [("ipython", None), ("write", "kid")])
+        self.assertEqual(pipe.answers(), ["allow_once", "allow_once"])
+        self.assertEqual((seen[1].id, seen[1].args, a.denied), ("k1", {}, ()))
+        self.assertIn("+k", seen[1].patch)
 
-    def test_a_childs_ask_is_refused_even_when_its_call_id_matches_a_root_call(self):
+    def test_a_childs_ask_the_callback_refuses_is_listed_with_its_child(self):
         seen, pipe = [], Replay("child")
         for frame in pipe.incoming:
             subject = (frame.get("params") or {}).get("subject")
             if frame.get("method") == "session/request_permission" and subject:
                 subject["toolCall"]["toolCallId"] = "root1"
-        core = _core.Core({"cwd": "/scratch/child/repo", "approve": lambda call: seen.append(call) or True})
+        core = _core.Core({"cwd": "/scratch/child/repo", "approve": lambda call: seen.append(call) or not call.child})
         pipe.run(core.open())
         a = pipe.run(core.finish(pipe.run(core.start("Delegate the tidy."))))
-        self.assertEqual([c.tool for c in seen], ["ipython"])
+        self.assertEqual([c.tool for c in seen], ["ipython", "write"])
         self.assertEqual((pipe.answers(), a.denied[0].call.child), (["allow_once", "reject_once"], "kid"))
+        self.assertEqual(a.denied[0].call.args, {}, "a child's root-matching call id must not borrow root args")
 
     def test_a_root_ask_with_no_subject_is_tied_to_its_call_by_the_permission_event(self):
         seen = []

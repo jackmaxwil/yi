@@ -3,7 +3,7 @@
 Every method that talks to `yi acp` is a generator yielding effects, ("send", line), ("read",),
 ("call", fn, arg) answered (True, result) or (False, the exception); the blocking twin and `aio`
 each run them with their own pipes, so the logic exists once."""
-import dataclasses, json, os, re, types, typing
+import dataclasses, inspect, json, os, re, time, types, typing
 
 from . import _wire
 from ._version import VERSION
@@ -12,7 +12,6 @@ ALLOW, ALWAYS, DENY = "allow", "always", "deny"
 MODES = {"auto": "--auto", "ask": "--confirm", "yolo": "--yolo"}
 # Words the design names whose door the wire does not have yet, and which stage opens it.
 NOT_YET = {
-    "tools": "client tools: no per-session tool door on ACP (`_meta.yi.tools` + `_yi/tool_call`, stage D)",
     "check": "check loops: `--check` is `yi ask` only, ACP has no check loop",
     "allow": "per-session rules: no `_meta.yi.allow` on `session/new` (stage B's R2 is not built)",
     "scope": "per-session scope: no `_meta.yi.scope` on `session/new` (R2 is not built)",
@@ -20,13 +19,13 @@ NOT_YET = {
     "deny_read": "the wall: no per-session wall words on ACP (R2/R6 are not built)",
     "deny_url": "the wall: no per-session wall words on ACP (R2/R6 are not built)",
     "isolation": "isolation: no worktree or container choice per ACP session",
-    "role": "roles: a role belongs to a child, and children are stage C",
+    "role": "roles: a role belongs to a child; start one with `Session.run(prompt, role=...)`",
     "name": "names: no `_yi/name` setter for a client on ACP",
     "deadline_s": "deadlines: `--deadline` is `yi ask` only",
     "tokens": "token limits: no per-session token budget on ACP",
-    "partition": "readers over a partition are children, stage C",
+    "partition": "a partition is a child's: `Session.run(prompt, partition=[...])`",
 }
-WORDS = {"model", "thinking", "cwd", "here", "system", "approve", "on_ask"}
+WORDS = {"model", "thinking", "cwd", "here", "system", "approve", "on_ask", "tools"}
 SESSION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 BY_NAME = ("a session by name: `yi acp` lists a stored session with no name to look up; a client of "
            "`yi serve` can, by the title the daemon lists")
@@ -44,8 +43,11 @@ JOINED_NOT_YET = {
 DROPPED = "the daemon closed this connection: it stopped, or it dropped a client more than 4096 lines behind"
 # `AgentEnd.reason` (a RunEnd) is the run's own end; the idle update's stopReason is only the last reply's.
 RUN_ENDS = {"error": "error", "length": "length", "guard": "guard", "drained": "drained", "aborted": "cancelled"}
-CHILD_ASK = ("a child's ask: `session/request_permission` names no tool or arguments for it, so it was "
-             "refused without asking approve")
+# Every ask's title is Yi's "<tool> requires permission"; a child's ask names its tool nowhere else.
+ASKED = re.compile(r"(\S+) requires permission")
+TOOL_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
+# The kernel's `list_subagents` reads the roster's words as `status()` states.
+ROSTER = {"running": "running", "completed": "finished", "error": "failed"}
 
 
 class NotYet(Exception):
@@ -54,11 +56,63 @@ class NotYet(Exception):
 
 class Failed(Exception):
     """Raised by [Answer.require] for a turn that did not stop cleanly, by a verb on a turn that has
-    ended, and when a session cannot open."""
+    ended, when a session cannot open, and by a child verb the host refused."""
 
     def __init__(self, message, answer=None):
         super().__init__(message)
         self.answer = answer
+
+
+class Busy(Failed):
+    """A child verb refused at a wait cap (`-32000`); the message names the cap and what frees a slot."""
+
+
+HOST_ERRORS = {-32000: Busy, -32001: NotYet, -32002: Failed}
+
+
+class Tool:
+    """A Python function the model may call, made by [tool]: still callable as the function."""
+
+    def __init__(self, fn, name=None, timeout=None):
+        self.fn, self.name = fn, name or fn.__name__
+        if not TOOL_NAME.fullmatch(self.name):
+            raise ValueError(f"@yi.tool: {self.name!r} is not 1 to 64 of A-Z a-z 0-9 _ -, which Yi refuses")
+        self.hints, props, required = _hints(fn), {}, []
+        for p in inspect.signature(fn).parameters.values():
+            if p.kind in (p.VAR_POSITIONAL, p.VAR_KEYWORD) or p.name not in self.hints:
+                raise TypeError(f"@yi.tool: {self.name}'s parameter {p.name} needs a type hint and a name")
+            props[p.name] = json_schema(self.hints[p.name])
+            if p.default is p.empty and _optional(self.hints[p.name]) is None:
+                required.append(p.name)
+        self.declaration = {"name": self.name, "description": inspect.getdoc(fn) or "",
+                            "inputSchema": {"type": "object", "properties": props, "required": required}}
+        if timeout is not None:
+            self.declaration["timeoutMs"] = round(timeout * 1000)
+
+    def __call__(self, *args, **kwargs):
+        return self.fn(*args, **kwargs)
+
+    def invoke(self, args):
+        """The function called with the model's arguments, each built as its hint."""
+        return self.fn(**{k: typed(self.hints[k], v) if k in self.hints else v for k, v in args.items()})
+
+
+def tool(fn=None, *, name=None, timeout=None):
+    """`@yi.tool` or `@yi.tool(name=, timeout=)`: the name, the docstring as its description, and
+    an input schema from the type hints; `timeout` is seconds Yi waits before failing the call."""
+    return Tool(fn, name, timeout) if fn is not None else lambda fn: Tool(fn, name, timeout)
+
+
+def tool_reply(rid, ok, value):
+    """A `_yi/tool_call` reply: a str as is, else compact JSON; an exception as its type and message."""
+    if ok and not isinstance(value, str):
+        try:
+            value = json.dumps(value, separators=(",", ":"))
+        except (TypeError, ValueError) as error:
+            ok, value = False, error
+    text = value if ok else f"{type(value).__name__}: {value}"
+    result = {"content": [{"type": "text", "text": text}], **({} if ok else {"isError": True})}
+    return json.dumps({"jsonrpc": "2.0", "id": rid, "result": result})
 
 
 @dataclasses.dataclass(frozen=True)
@@ -182,7 +236,7 @@ def _hints(shape):
     try:
         return typing.get_type_hints(shape)
     except Exception as error:
-        raise TypeError(f"schema=: the annotations of {shape.__qualname__} do not resolve: {error}") from None
+        raise TypeError(f"the annotations of {shape.__qualname__} do not resolve: {error}") from None
 
 
 def _fields(shape):
@@ -445,7 +499,8 @@ class TurnState:
         cid = sid or (named[0] if len(named) == 1 else "")
         call = ToolCall("", {}, cid, title, params.get("description", ""), rules, child, patch)
         if child is not None:
-            return call, CHILD_ASK
+            asked = ASKED.fullmatch(title)
+            return dataclasses.replace(call, tool=asked[1] if asked else ""), None
         if cid not in self.calls or (sid is None and len(named) != 1):
             return call, "the ask names no call this session started, so it was refused without asking approve"
         tool, args = self.calls[cid]
@@ -523,6 +578,9 @@ def check(options, attached):
     approve = options.get("approve", "auto")
     if not callable(approve) and approve not in MODES and not (attached and approve is None):
         raise ValueError(f"approve= takes auto, ask, yolo or a callable, not {approve!r}")
+    for lent in options.get("tools") or ():
+        if not isinstance(lent, Tool):
+            raise TypeError(f"tools= takes functions made with @yi.tool, not {lent!r}")
     if attached and approve == "ask":
         raise ValueError("approve=\"ask\" with no function on a daemon session: every ask of this program's run "
                          "would wait for an answer nobody gives; pass a function")
@@ -582,8 +640,82 @@ class Core:
         frame = self.replies.pop(rid, None)
         if frame is None or "error" in frame:
             why = (frame or {}).get("error", DROPPED if self.attached else "yi acp closed its stream")
+            if method == "_yi/host" and isinstance(why, dict):
+                raise HOST_ERRORS.get(why.get("code"), Failed)(why.get("message"))
             raise Failed(f"{method}: {why.get('message', why) if isinstance(why, dict) else why}")
         return frame.get("result") or {}
+
+    def host(self, verb, payload, kind, field=None):
+        """One child verb over `_yi/host`, its reply (or the reply's `field`) as the generated `kind`."""
+        reply = yield from self.call("_yi/host", {"sessionId": self.sid, "verb": verb, "payload": payload})
+        return decode(kind, reply if field is None else reply.get(field))
+
+    def child_run(self, prompt, kwargs):
+        unknown = sorted(set(kwargs) - set(_wire.RLM_RUN_KWARGS))
+        if unknown:
+            raise TypeError(f"run() got {', '.join(unknown)}; rlm.run takes {', '.join(_wire.RLM_RUN_KWARGS)}")
+        if "schema" in kwargs:
+            kwargs = {**kwargs, "schema": json_schema(kwargs["schema"])}
+        return (yield from self.host("rlm.run", {"prompt": prompt, "kwargs": kwargs}, "HostSpawnReply"))
+
+    def wait(self, timeout, cursor):
+        if not isinstance(timeout, (int, float)) or not 0 <= timeout < float("inf"):
+            raise ValueError(f"timeout must be a number of seconds, 0 or more; got {timeout!r}")
+        payload = {"timeout_ms": int(timeout * 1000), **({} if cursor is None else {"cursor": cursor})}
+        return (yield from self.host("rlm.wait", payload, "HostWaitReply"))
+
+    def result(self, target, schema, timeout):
+        """The kernel's `rlm.result`: with `timeout`, a running child is waited for on a cursor of
+        this call's own; a schema class builds `json` as that type."""
+        payload = {"target": getattr(target, "rlm_child_id", target)}
+        if schema is not None:
+            payload["schema"] = json_schema(schema)
+        deadline, cursor = time.monotonic() + (timeout or 0), 0
+        while True:
+            try:
+                reply = yield from self.host("rlm.result", payload, "HostResultReply")
+                break
+            except Failed as running:
+                left = deadline - time.monotonic()
+                if timeout is None or "still running" not in str(running):
+                    raise
+                if left <= 0:
+                    raise TimeoutError(f"child {payload['target']} did not finish within {timeout}s") from None
+                try:
+                    cursor = (yield from self.wait(min(left, 300), cursor)).cursor
+                except Failed as why:
+                    raise Failed(f"{running}; {why}") from None
+        if schema is None or isinstance(schema, dict):
+            return reply
+        return dataclasses.replace(reply, json=typed(schema, reply.json))
+
+    def status(self, name):
+        members = yield from self.host("rlm.status", {} if name is None else {"name": name},
+                                   "Vec<HostMember>", "members")
+        if name is None:
+            return members
+        named = [m for m in members if m.name == name] or [m for m in members if str(m.name).endswith(f"/{name}")]
+        if len(named) == 1:
+            return named[0]
+        known = ", ".join(repr(m.name) for m in (yield from self.status(None)))
+        raise Failed(f"no one child named {name!r}; the children are: {known or 'none'}")
+
+    def list_subagents(self):
+        rows = yield from self.host("rlm.list_subagents", {}, "Vec<HostSubagent>", "subagents")
+        return tuple(dataclasses.replace(row, status=ROSTER.get(row.status, row.status)) for row in rows)
+
+    def interrupt(self, target):
+        payload = {"target": getattr(target, "rlm_child_id", target)}
+        return (yield from self.host("rlm.interrupt", payload, "HostInterruptReply"))
+
+    def lend(self, rid, params):
+        """A `_yi/tool_call`: the pipe runs the lent function off the reader and sends its reply."""
+        lent = {t.name: t for t in self.options.get("tools") or ()}.get(params.get("name"))
+        args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
+        if lent is None:
+            yield ("send", tool_reply(rid, False, LookupError(f"this program lends no tool {params.get('name')!r}")))
+        else:
+            yield ("lend", lent, args, lambda ok, value: tool_reply(rid, ok, value))
 
     def pump(self):
         frame = yield ("read",)
@@ -606,6 +738,8 @@ class Core:
                 self.replies[rid] = frame
         elif method == "session/request_permission" and rid is not None:
             yield from self.permission(rid, frame.get("params") or {})
+        elif method == "_yi/tool_call" and rid is not None:
+            yield from self.lend(rid, frame.get("params") or {})
         elif rid is not None and not self.attached:
             yield ("send", json.dumps({"jsonrpc": "2.0", "id": rid,
                                        "error": {"code": -32601, "message": f"{method}: not served by yi-sdk"}}))
@@ -676,8 +810,10 @@ class Core:
                             meta(r).get("pinnedMs") is not None) for r in rows]
 
     def meta(self):
-        """The standing opt-in to each run's end record, on every open."""
-        return {"_meta": {"yi": {"turns": True}}} if self.records else {}
+        """The standing opt-in to each run's end record, and the tools this program lends, on every open."""
+        lent = [t.declaration for t in self.options.get("tools") or ()]
+        yi = {**({"turns": True} if self.records else {}), **({"tools": lent} if lent else {})}
+        return {"_meta": {"yi": yi}} if yi else {}
 
     def open(self, sid=None, last=False):
         named = sid is not None and not SESSION_ID.fullmatch(str(sid))
