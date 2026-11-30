@@ -38,6 +38,13 @@ impl Queued {
         }
     }
 
+    fn typed(&self) -> bool {
+        matches!(
+            self.message.attribution(),
+            Attribution::User | Attribution::Task
+        )
+    }
+
     fn current(&self) -> bool {
         self.news.as_ref().is_none_or(|news| news())
     }
@@ -103,7 +110,7 @@ impl super::AgentSession {
         self.submit_queued(prompt, true)
     }
 
-    /// A run that [`Self::submit_alone`] started is running: no steer or wake may join it.
+    /// A run that [`Self::submit_alone`] started is running: no prompt or steer may join it.
     pub fn runs_alone(&self) -> bool {
         self.status() == Status::Running
             && self.shared.alone.load(std::sync::atomic::Ordering::SeqCst)
@@ -156,12 +163,6 @@ impl super::AgentSession {
 fn after_answer(shared: &Shared, taken: Vec<Queued>) -> Vec<Queued> {
     use super::answer::Answering;
     let mut state = super::answer::state(shared);
-    let typed = |queued: &Queued| {
-        matches!(
-            queued.message.attribution(),
-            Attribution::User | Attribution::Task
-        )
-    };
     match &*state {
         Answering::Answered => {
             let kept: Vec<Queued> = (taken.into_iter())
@@ -172,7 +173,7 @@ fn after_answer(shared: &Shared, taken: Vec<Queued>) -> Vec<Queued> {
             }
             kept
         }
-        Answering::Held { draft, .. } if taken.iter().any(typed) => {
+        Answering::Held { draft, .. } if taken.iter().any(Queued::typed) => {
             let draft = draft.clone();
             *state = Answering::Held {
                 draft,
@@ -219,13 +220,8 @@ pub(super) fn take_mail(queue: &mut VecDeque<Queued>) -> Vec<AgentMessage> {
     mail.into_iter().map(|queued| queued.message).collect()
 }
 
-/// Invariant: a run a schema prompt holds alone reads nothing queued; a wake, a report or mail
-/// waits for the next run, and a client's steer is refused before it is queued.
 pub(super) fn drain(shared: &Shared) -> Vec<AgentMessage> {
     purge_after_answer(shared);
-    if shared.alone.load(std::sync::atomic::Ordering::SeqCst) {
-        return Vec::new();
-    }
     let taken = shared
         .steer
         .lock()
@@ -895,14 +891,18 @@ fn wire_queues_and_coupling(config: &mut LoopConfig, shared: &Arc<Shared>, promp
     }));
     config.get_follow_up_messages = Some(Box::new(move || {
         purge_after_answer(&follow);
-        if follow.alone.load(std::sync::atomic::Ordering::SeqCst) {
-            return Vec::new();
-        }
+        let alone = follow.alone.load(std::sync::atomic::Ordering::SeqCst);
+        // A prompt never joins a schema run or overtakes a queued one; the agent's own notes do.
         let taken = (follow.follow_up.lock())
             .map(|mut queue| {
-                let cut = queue.iter().position(|queued| queued.alone);
-                let cut = cut.unwrap_or(queue.len());
-                queue.drain(..cut).collect::<Vec<_>>()
+                let mut held = false;
+                let (kept, taken): (Vec<_>, Vec<_>) =
+                    std::mem::take(&mut *queue).into_iter().partition(|queued| {
+                        held |= queued.alone;
+                        queued.alone || (queued.typed() && (alone || held))
+                    });
+                *queue = kept;
+                taken
             })
             .unwrap_or_default();
         let taken: Vec<AgentMessage> = after_answer(&follow, taken)
@@ -1039,22 +1039,6 @@ mod tests {
         session.follow_up("later");
         session.wait_idle().await;
         assert_eq!(user_texts(&session), ["later", "one more thing"]);
-        Ok(())
-    }
-
-    /// Dies with a host wake (a child's report, mail, a heartbeat) joining a run a schema prompt
-    /// holds alone: it waits in the queue, and the run after the schema run takes it.
-    #[tokio::test]
-    async fn a_schema_run_reads_no_wake_and_the_next_run_takes_it() -> TestResult {
-        let session = session(1);
-        let parts = session.parts();
-        *parts.shared.status.lock().map_err(|_| "status poisoned")? = Status::Running;
-        (parts.shared.alone).store(true, std::sync::atomic::Ordering::SeqCst);
-        session.deliver(user_input("the child reports"), true);
-        assert!(drain(&parts.shared).is_empty(), "the schema run read it");
-        settle(parts, true).await;
-        session.wait_idle().await;
-        assert_eq!(user_texts(&session), ["the child reports"]);
         Ok(())
     }
 

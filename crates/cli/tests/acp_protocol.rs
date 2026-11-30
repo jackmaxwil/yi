@@ -3723,3 +3723,35 @@ fn a_steer_into_a_schema_run_is_refused() -> TestResult {
     assert_eq!(turn["answer"], json!({"n": 1}), "{turn}");
     client.finish()
 }
+
+/// Dies with the agent's own wake (a background job's report) held out of the schema run that
+/// started the job, which then ends on a premature answer and leaves the report to a second run.
+#[test]
+fn a_host_wake_during_a_schema_run_joins_it_and_the_answer_follows_it() -> TestResult {
+    let dir = temp_dir("turn-wake")?;
+    let job = json!({"tool": "bash", "id": "j1",
+        "args": {"command": "sleep 7; echo JOBDONE", "wait": 5}});
+    let hold = json!({"tool": "bash", "id": "s1", "args": {"command": "sleep 4"}});
+    let turns = [
+        job,
+        hold,
+        json!({"text": "still waiting"}),
+        json!({"text": "{\"n\": 1}"}),
+    ];
+    let script = faux_script(&dir, &turns)?;
+    let model = ["--model", "faux/faux-1", "--yolo", "--faux", &script];
+    let mut client = AcpClient::spawn_with(&dir, &model)?;
+    let session = session_with(&mut client, &dir, json!({}))?;
+    let schema = json!({"yi": {"schema": {"type": "object", "required": ["n"]}}});
+    let frames = prompt_meta(&mut client, "p1", &session, schema)?;
+    let turn = turn_of(&frames)?;
+    assert_eq!(turn["answer"], json!({"n": 1}), "{turn}");
+    assert_eq!(
+        turn["messageIds"].as_array().map(Vec::len),
+        Some(1),
+        "{turn}"
+    );
+    let report = serde_json::to_string(&frames)?;
+    assert!(report.contains("JOBDONE"), "the run read the job's report");
+    client.finish()
+}
