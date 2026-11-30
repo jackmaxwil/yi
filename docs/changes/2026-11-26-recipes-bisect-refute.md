@@ -1,4 +1,5 @@
 ---
+version: 0.1162.0
 issue: Closes #2414
 cut: none python/yi_runtime/src/yi/recipes/__init__.py
 ledger~: kernel + ipython + rlm() subagents | and a seat where it could spawn nothing | and a seat where it could spawn nothing; `yi.recipes.bisect(check, good)` halves the first-parent history between a good commit and the head, one discarded fork and one check a step, and names the commit that broke the check and what it changed (`recipes::bisect_names_the_commit_that_broke_a_check_and_leaves_no_fork`, T2); `yi.recipes.refute(tree, check)` takes one hunk of a change back out at a time in a fork and returns the hunks no test noticed, with a row for each it could not try (`recipes::refute_returns_only_the_hunk_the_check_does_not_notice`, T2); neither calls a model

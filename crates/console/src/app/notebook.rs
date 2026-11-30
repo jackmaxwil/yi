@@ -423,10 +423,7 @@ mod tests {
         }
         let backend = ratatui::backend::TestBackend::new(80, 20);
         let mut terminal = ratatui::Terminal::new(backend)?;
-        let screen = |terminal: &ratatui::Terminal<ratatui::backend::TestBackend>| -> String {
-            let cells = terminal.backend().buffer().content();
-            cells.iter().map(ratatui::buffer::Cell::symbol).collect()
-        };
+        let screen = crate::tests::screen;
         crate::draw(&mut app, &mut terminal, &theme)?;
         assert!(screen(&terminal).contains("no kernel cells yet"));
         let (events, _received) = crate::client::events();

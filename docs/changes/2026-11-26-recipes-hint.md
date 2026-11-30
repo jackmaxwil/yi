@@ -1,4 +1,5 @@
 ---
+version: 0.1172.0
 issue: Closes #2422
 ledger~: kernel + ipython + rlm() subagents | names `yi.recipes.do` as the call for a whole piece of work | names `yi.recipes.do` as the call for a whole piece of work, and the third read or search of a root session carries that pointer once, in its own result
 ---

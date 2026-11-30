@@ -1,6 +1,8 @@
 import contextlib, json, os, pathlib, re, shutil, subprocess, sys, tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
+sys.path.append(str(ROOT / "scripts"))
+import gitrun  # noqa: E402
 # Net src lines a version may add unpriced (040). Here rather than in check_growth
 # because check_pr_metadata prices the same band on a PR's own diff, and two
 # copies of a budget is two budgets.
@@ -142,7 +144,7 @@ def item_end(text, at):
     return len(text)
 
 def git(*args):
-    return subprocess.run(("git", "-C", str(ROOT)) + args, capture_output=True, text=True, check=False)
+    return gitrun.run(("git", "-C", str(ROOT)) + args, text=True, timeout=gitrun.SECS)
 
 def base_commit():
     """(ref, sha) where this branch left main: the size gates price growth from here, so a shrink
@@ -171,8 +173,10 @@ def texts(pattern, rev=None):
         return {str(p.relative_to(ROOT)): p.read_text(errors="replace") for p in sorted((ROOT / "crates").rglob("*.rs"))
                 if pattern.match(str(p.relative_to(ROOT)))}
     names = [n for n in git("ls-tree", "-r", "--name-only", rev, "--", "crates").stdout.splitlines() if pattern.match(n)]
-    batch = subprocess.run(("git", "-C", str(ROOT), "cat-file", "--batch"), input="".join(f"{rev}:{n}\n" for n in names).encode(),
-                           capture_output=True, check=True).stdout
+    ran = gitrun.run(("git", "-C", str(ROOT), "cat-file", "--batch"), input="".join(f"{rev}:{n}\n" for n in names).encode(), timeout=gitrun.SECS)
+    if ran.returncode:
+        raise gitrun.Failed(f"git cat-file --batch exited {ran.returncode}: {ran.stderr.decode(errors='replace')[-300:]}")
+    batch = ran.stdout
     out, at = {}, 0
     for name in names:
         head_end = batch.index(b"\n", at)
@@ -193,6 +197,7 @@ def scratch_repo(prefix, seed):
     run = lambda *a: subprocess.run(a, cwd=tmp, capture_output=True, text=True, env=env)
     try:
         shutil.copytree(pathlib.Path(__file__).parent, tmp / "scripts/guardrails", ignore=shutil.ignore_patterns("baselines", "__pycache__"))
+        shutil.copy(ROOT / "scripts/gitrun.py", tmp / "scripts/gitrun.py")
         for name, body in seed.items():
             (tmp / name).parent.mkdir(parents=True, exist_ok=True)
             (tmp / name).write_bytes(body if isinstance(body, bytes) else body.encode())

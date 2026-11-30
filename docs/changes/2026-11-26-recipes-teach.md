@@ -1,4 +1,5 @@
 ---
+version: 0.1170.0
 issue: Refs #2422
 cut: crates/runtime/src/prompts/doctrine.md | ## Bash or the kernel | the section is replaced by "One program, not many calls", which keeps its rule (bash for one command read once, the kernel for anything with state) and adds the recipes
 cut: crates/runtime/src/prompts/doctrine.md | `h = rlm.bash("cargo build")` to overlap a long command with the cell. | the ipython skill teaches it; the prompt section now spends those bytes on the one call for a whole piece of work

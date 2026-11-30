@@ -1,4 +1,6 @@
 ---
+version: 0.1168.0
+decisions: D632
 issue: Closes #2419
 growth: +159 the two host verbs `rlm.recall` and `rlm.remember` in `subagent/memo.rs`, the digest newtype that keeps a key a safe file name, and `own_dir` lifted out of `children_dir` so both read one rule for the session's directory. Weighed and left out: a second brief assembler (the digest runs the spawn's own `reader::brief`), an index or eviction (the store is a cache per session, losing it costs a re-ask), and a lock (each store stages under a unique name and renames, through `yi_session::replace_file`)
 decision: A tool-less reader's answer is remembered per session, keyed by the SHA-256 of its assembled brief with the resolved model and thinking, the role, the turn cap, the schema and the parent context, when `rlm.ask(..., tools=[], remember=True)` asks for it; a child with tools is never remembered | a reader with `read` or `grep` can look past its brief, so only a child that sees nothing but its brief has an exact key, and a rerun program pays for no answer it already holds | delete `subagent/memo.rs` and the `remember=` argument; nothing stored is read by anything else

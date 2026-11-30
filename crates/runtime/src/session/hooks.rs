@@ -708,7 +708,7 @@ impl AgentSession {
                 let details = upstream.map(|name| serde_json::json!({"provider": name}));
                 let booked = crate::spend::append_main_usage(
                     &store,
-                    "settled".to_owned(),
+                    crate::spend::SETTLED_CAUSE.to_owned(),
                     usage.clone(),
                     details,
                 );

@@ -7,14 +7,15 @@ from the locked Rust definitions in scripts/guardrails/baselines/schemas.lock.
 Only the shapes in ROOTS become classes; a field of any other type keeps its JSON as decoded.
 The lock is normalized Rust source, so this reads the subset of serde it uses: `tag`,
 `rename_all`, `rename`, `skip` and `untagged`."""
-import json, pathlib, re, sys
+import json, keyword, pathlib, re, sys
 
 HERE = pathlib.Path(__file__).resolve().parent
 LOCK = HERE.parents[1] / "scripts/guardrails/baselines/schemas.lock"
 OUT = HERE / "src/yi_sdk/_wire.py"
 ROOTS = ("event::AgentEvent", "event::AssistantMessageEvent", "event::ToolResult", "event::Wait",
          "event::RunEnd", "message::AgentMessage", "message::Content", "message::Usage",
-         "message::Cost", "message::StopReason", "subagent::ChildUpdate", "subagent::ChildStatus")
+         "message::Cost", "message::StopReason", "subagent::ChildUpdate", "subagent::ChildStatus",
+         "acp_update::AcpTurn", "wire::SessionStats")
 PAIRS = {"(": ")", "<": ">", "{": "}", "[": "]"}
 
 
@@ -71,7 +72,9 @@ def fields_of(body, rule):
         name, _, kind = rest.removeprefix("pub ").partition(":")
         if serde.get("skip") is True:
             continue
-        out.append((name.strip(), serde.get("rename") or rename(name.strip(), rule), kind.strip()))
+        name = name.strip()
+        out.append((name + "_" if keyword.iskeyword(name) else name, serde.get("rename") or rename(name, rule),
+                    kind.strip()))
     return out
 
 

@@ -1,4 +1,6 @@
 ---
+version: 0.1173.0
+decisions: D634
 issue: Refs #2413
 decision: a recipe called in a plain folder starts a git repository there | a recipe's fork, diff and merge are git's, so outside a repository every recipe stopped before any change: 6 of 7 calls on a Terminal Bench v4 slice | delete the folder's `.git`
 shares: #2434 this branch adds one config section (`check.gate`, `check.gateBudgetS`), its two settings rows, five lines that hand the gate to the host and one `mod wake;` line; additive beside that PR's own config key

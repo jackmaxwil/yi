@@ -1325,7 +1325,8 @@ fn unheard_answer(frame: &Value) -> Vec<Value> {
 
 /// The console says it can show things when it opens a session. A `front` that comes just
 /// after a key opens the file beside the chat as a tab, keys untaken, and answers so.
-/// A request it has never heard of is refused, where it used to be left unanswered.
+/// Incident: an unknown request sent here after the answer could land before the next draw,
+/// and its `dropped:1` banner hid the flash for good on a loaded runner; it has its own test.
 #[test]
 fn a_show_opens_the_file_beside_the_chat_and_is_answered() -> TestResult {
     run(
@@ -1338,8 +1339,6 @@ fn a_show_opens_the_file_beside_the_chat_and_is_answered() -> TestResult {
             Step::Expect("_yi/seen", seen_ok),
             Step::Push(show_request),
             Step::Expect("<response>", show_answer),
-            Step::Push(unheard_request),
-            Step::Expect("<response>", unheard_answer),
         ],
         "wait-frame 5000 s-alpha\n\
          key enter\n\
@@ -1347,6 +1346,24 @@ fn a_show_opens_the_file_beside_the_chat_and_is_answered() -> TestResult {
          wait-frame 5000 the agent added Cargo.toml as a tab\n\
          wait-frame 5000 name = \"yi-console\"\n\
          wait-frame 5000 the display said tab\n\
+         quit\n",
+    )
+}
+
+/// A request the console has never heard of is refused, where it used to be left unanswered.
+#[test]
+fn an_unknown_request_is_refused() -> TestResult {
+    let mut fixture = session_fixture();
+    fixture.extend([
+        Step::Push(unheard_request),
+        Step::Expect("<response>", unheard_answer),
+    ]);
+    run(
+        "unheard",
+        fixture,
+        "wait-frame 5000 s-alpha\n\
+         key enter\n\
+         wait-frame 5000 replayed world\n\
          wait-frame 5000 refused as unknown\n\
          quit\n",
     )
