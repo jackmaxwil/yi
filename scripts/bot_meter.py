@@ -192,8 +192,8 @@ def spent(found):
 
 
 def since(repo, start, timeout=forge_pr.FORGE_SECS):
-    """Every comment on the repository since `start`; Unanswered when a page is no listing, which read as no spend before."""
-    return forge_pr.every(f"repos/{repo}/issues/comments?since={start}", "the forge did not list today's comments", timeout, True)
+    """Every comment on the repository since `start`; Unanswered when a page is no listing or a 404, each of which read as no spend before."""
+    return forge_pr.every(f"repos/{repo}/issues/comments?since={start}", "the forge did not list today's comments", timeout)
 
 
 def midnight():

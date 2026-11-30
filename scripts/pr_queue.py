@@ -206,7 +206,7 @@ def parent_of(base, every):
 
 
 def timeline(number, timeout=FORGE_SECS):
-    return forge_pr.every(f"repos/{forge_pr.repo()}/issues/{number}/timeline?x=1", f"queue: the forge did not list #{number}'s timeline", timeout, True)
+    return forge_pr.every(f"repos/{forge_pr.repo()}/issues/{number}/timeline?x=1", f"queue: the forge did not list #{number}'s timeline", timeout)
 
 
 def stops(events, notes, rows):
@@ -496,9 +496,13 @@ def listing(batch, what):
         raise SystemExit(str(err)) from None
 
 
-def set_label(number, name, on, after=False):
+def set_label(number, name, on, after=False, pr=None):
     """Whether the label moved. Before anything live happened, one that did not ends the step; `after` a point of no return
-    (a comment posted, main pushed, a merge sent) it is said and the step goes on, a failed label listing included."""
+    (a comment posted, main pushed, a merge sent), or where only this PR's step is skipped, it is said and the caller goes on.
+    Invariant: a label `pr` already shows in the state wanted is moved with no write, so no removal rests on how the forge
+    answers a DELETE of a label the PR does not carry."""
+    if pr is not None and (name in {label["name"] for label in pr.get("labels") or []}) == on:
+        return True
     moved = forge_pr.set_label(forge_pr.repo(), number, None, name, on)
     if not moved and not after:
         raise SystemExit(f"queue: #{number}'s `{name}` label did not move ({moved}), so the step stops")
@@ -606,8 +610,9 @@ def observe(mode):
         if "autofix:failed" not in {label["name"] for label in pr.get("labels") or []}:
             notes[pr["number"]] = pr_review.comments(forge_pr.repo(), pr["number"])
         if reason := dequeue_reason(pr, notes.get(pr["number"], [])):
-            set_label(pr["number"], LABEL, False)
-            forge_pr.comment(pr["number"], f"{LEFT}: {reason}. Add the `{LABEL}` label again once that is answered.")
+            # Invariant: a dequeue the forge did not take skips this PR this tick, said and unannounced; the others go on.
+            if set_label(pr["number"], LABEL, False, after=True, pr=pr):
+                forge_pr.comment(pr["number"], f"{LEFT}: {reason}. Add the `{LABEL}` label again once that is answered.")
             pulls.remove(pr)
     obs = {"candidate": None, "in_main": False, "base": None, "main": git("rev-parse", "origin/main").stdout.strip(),
            "stale_member": None, "lanes": {}, "age_minutes": 0, "retries": 0, "members": [], "queued": [], "pulls": pulls, "open": every, "notes": notes}
@@ -786,16 +791,15 @@ def statuses_url(sha, lane):
 
 def eject(obs):
     failed = [lane for lane in LANES if obs["lanes"].get(lane) == "failure"]
-    for at, (number, _) in enumerate(obs["members"]):
-        # Invariant: past the first member's comment the eject is live, so a later member's label that did not move is said and skipped.
-        if not set_label(number, LABEL, False, after=at > 0):
+    for number, _ in obs["members"]:
+        # Invariant: a member whose label did not come off is said and skipped, so it stays queued and the next build ejects it again.
+        if not set_label(number, LABEL, False, after=True, pr=(pr := forge_pr.pull(number))):
             continue
         where = statuses_url(obs["candidate"], failed[0]) if failed else ""
         forge_pr.comment(number, f"{LEFT}: {', '.join(failed)} failed twice on this PR merged onto main, at "
                         f"{obs['candidate'][:10]}. {where}\nAdd the `{LABEL}` label again once it is answered.")
         # Without this the fixer sees a green head with no conflict and decides it is clean, so the
         # failure has to reproduce on the PR's own head.
-        pr = forge_pr.pull(number)
         try:
             behind = forge_pr.is_behind(pr)
         except (gitrun.Failed, subprocess.TimeoutExpired) as err:
@@ -851,7 +855,7 @@ def finish(obs, recorded=False):
             if refused:
                 print(f"queue: gave up closing #{issue}: {refused}")
                 forge_pr.comment(number, f"Landed, but the forge refused to close #{issue}: {refused}. It needs closing by hand.")
-        set_label(number, LABEL, False, after=True)
+        set_label(number, LABEL, False, after=True, pr=pr)
     if not recorded and not record_main():
         print("queue: the recorder's push was refused; the next push to main records")
     delete_ref()
@@ -935,7 +939,7 @@ def cmd_queue(args, mode=None):
 def cmd_merge_now(number):
     """The owner's "merge it now": lands on a possibly old base, so explicit asks only."""
     pr = forge_pr.pull(number)
-    set_label(number, LABEL, False)
+    set_label(number, LABEL, False, pr=pr)
     try:
         answer = forge_pr.fgj_api("POST", f"repos/{forge_pr.repo()}/pulls/{number}/merge",
                                   {"Do": "merge", "force_merge": True, "head_commit_id": pr["head"]["sha"]}, timeout=forge_pr.MERGE_SECS)
@@ -1074,7 +1078,7 @@ def scenario_repo(numbers, shared=False):
                 pushes.append(args)
             return real_git(*args, cwd=cwd, check=check)
 
-        def label(number, name, present, after=False):
+        def label(number, name, present, after=False, pr=None):
             if name == LABEL and not present:
                 queued.discard(number)
             if name == "autofix" and present:
@@ -1158,9 +1162,27 @@ def conflict_cases(off=""):
             bad.append(f"member-only conflict deferral wrote comments={state['comments']} or autofix={state['autofix']}")
         if 2 not in state["queued"]:
             bad.append("a member-only conflict removed the deferred PR from the queue")
+    # One PR whose dequeue the forge refuses holds nobody else: the other queued PR still lands, and the refused one hears nothing.
+    wrapper = set_label
+    with scenario_repo((1, 2)) as state:
+        module, label = sys.modules[__name__], sys.modules[__name__].set_label
+        for pr in state["pulls"].values():
+            pr["labels"] = [{"name": LABEL}]
+        refusing = lambda repo, n, ids, name, on: (n, name, on) != (1, LABEL, False) and (label(n, name, on) or True)
+        with mock.patch.multiple(module, set_label=wrapper, dequeue_reason=lambda pr, notes: "blocked" if pr["number"] == 1 else None), \
+                mock.patch.object(forge_pr, "set_label", refusing), contextlib.redirect_stdout(io.StringIO()):
+            for _ in range(3):
+                try:
+                    tick("on")
+                except SystemExit as err:
+                    bad.append(f"a refused dequeue of #1 stopped the tick: {err}")
+                    break
+        landed = [number for number, _ in members_of(git("rev-parse", "origin/main", cwd=module.ROOT).stdout.strip(), state["base"])]
+        if landed != [2] or state["comments"]:
+            bad.append(f"with #1's dequeue refused the queue landed {landed} and commented {state['comments']}")
     # A conflict with main is announced only once its `autofix` label moved; a refused one is tried next build, unsaid.
     with scenario_repo((1, 2), shared=True) as state, contextlib.redirect_stdout(io.StringIO()), \
-            mock.patch.multiple(sys.modules[__name__], main_conflict=lambda pr: ["shared.txt"], set_label=lambda n, name, on, after=False: name != "autofix"):
+            mock.patch.multiple(sys.modules[__name__], main_conflict=lambda pr: ["shared.txt"], set_label=lambda n, name, on, after=False, pr=None: name != "autofix"):
         build(observe("on"), "on")
         if state["comments"]:
             bad.append(f"a conflict whose `autofix` label the forge refused was announced: {state['comments']}")
@@ -1500,7 +1522,7 @@ def queue_verb_cases():
             mock.patch.object(forge_pr, "pull", lambda number: pr), \
             mock.patch.object(forge_pr, "jobs_of", lambda number: []), \
             mock.patch.multiple(sys.modules[__name__], eligible_problem=lambda p, j: None,
-                                set_label=lambda number, name, present, after=False: labels.append((number, name, present))):
+                                set_label=lambda number, name, present, after=False, pr=None: labels.append((number, name, present))):
         with contextlib.redirect_stdout(io.StringIO()) as told:
             refused = cmd_queue(argparse.Namespace(number=7), "off")
         off_label = list(labels)
@@ -2181,7 +2203,8 @@ def merge_now_cases():
         with mock.patch.object(forge_pr, "fgj_api", forge), mock.patch.object(forge_pr, "repo", lambda: "o/r"), \
                 contextlib.redirect_stdout(io.StringIO()) as said:
             code = cmd_merge_now(7)
-        want = [("DELETE", "label"), ("merge", forge_pr.GIT_SECS)] + ([("POST", "label")] if labels else [])
+        # A PR the listing shows without `queue` sends no DELETE: what the forge answers to removing an absent label is unread.
+        want = ([("DELETE", "label")] if labels else []) + [("merge", forge_pr.GIT_SECS)] + ([("POST", "label")] if labels else [])
         if code != 1 or writes != want or "merge refused" in said.getvalue() or "may still land; just pr status 7" not in said.getvalue():
             bad.append(f"a forced merge that did not answer on a PR labelled {labels} exited {code} with {writes} saying {said.getvalue()!r}")
     return bad
@@ -2213,7 +2236,7 @@ def eject_cases():
     def behind(pr):
         raise gitrun.Failed("git fetch -q origin main gone: couldn't find remote ref")
     obs = {"lanes": {"test": "failure"}, "candidate": "c" * 40, "members": [(1, "a"), (2, "b")]}
-    with mock.patch.multiple(sys.modules[__name__], set_label=lambda n, name, on, after=False: done.append((name, n, on)) or True,
+    with mock.patch.multiple(sys.modules[__name__], set_label=lambda n, name, on, after=False, pr=None: done.append((name, n, on)) or True,
                              statuses_url=lambda *a: "", delete_ref=record("delete_ref")), \
             mock.patch.multiple(forge_pr, comment=record("comment"), pull=lambda n: {"number": n}, is_behind=behind, cmd_update=lambda a: done.append(("update", a.number)) or a.number - 1), \
             contextlib.redirect_stdout(io.StringIO()):

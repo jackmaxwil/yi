@@ -939,7 +939,7 @@ def read_round(pr, diff, base, sha, tree, answer, probes, full_read=True, own=No
 
 
 def comments(repo, number, timeout=forge_pr.FORGE_SECS):
-    return forge_pr.every(f"repos/{repo}/issues/{number}/comments?x=1", f"#{number}: the forge did not list the comments", timeout, gone_empty=True)
+    return forge_pr.every(f"repos/{repo}/issues/{number}/comments?x=1", f"#{number}: the forge did not list the comments", timeout)
 
 
 def authors():

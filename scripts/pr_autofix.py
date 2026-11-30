@@ -2104,7 +2104,9 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0):
     split = split_mode() == "on"
     saw = lambda said: clean(said) if mode != "off" else {}
     trial = trial_arm(notes, pr, rnd, split) if kind == "findings" else {}
-    forge_pr.set_label(repo, number, ids, "autofix:working", True)
+    if not forge_pr.set_label(repo, number, ids, "autofix:working", True):
+        print(f"#{number}: `autofix:working` did not go on, so the queue could land this mid-fix; it waits for the next pass")
+        return "waiting"
     fields, verdict, reason, meter, rerun = {}, "failed", "", bot_meter.Meter(), False
     try:
         fields = fix(pr, kind=kind, rnd=rnd, tried=misses(notes), meter=meter, stopped=restart_from(notes), lanes=lanes, split=split,
@@ -2188,8 +2190,8 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0):
     # and, with queued PRs first in the pass, would pay for the same stop in every pass.
     if verdict == "handoff" and "queue" in labels and forge_pr.set_label(repo, number, ids, "queue", False):
         reason = f"{reason} It left the merge queue; add the `queue` label again once that is answered."
-    if verdict in ("handoff", "base-red", "failed") and "autofix" in labels:
-        forge_pr.set_label(repo, number, ids, "autofix", False)
+    if verdict in ("handoff", "base-red", "failed") and "autofix" in labels and not forge_pr.set_label(repo, number, ids, "autofix", False):
+        stuck(repo, ids, number)
     what = f"autofix ({fields.get('kind') or KINDS[said]})"
     status = bot_meter.footer(repo, notes, meter, what)
     # Incident: #1732 and #1733 were labelled `autofix:failed` with no comment; the label means "its comment
@@ -2202,13 +2204,20 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0):
         verdict = "handoff"
     if verdict == "failed" or fields.get("declined"):
         forge_pr.set_label(repo, number, ids, "autofix:failed", True)
-    # A label that stays reads as asking again, which buys a fix of each new red head until the PR's day cap.
-    if verdict == "pushed" and "autofix" in labels and not forge_pr.set_label(repo, number, ids, "autofix", False) \
-            and forge_pr.alarm_of(repo, STUCK_TITLE) is None:
-        forge_pr.alarm(repo, ids, STUCK_TITLE, f"First met on #{number}: a pushed fix could not take its `autofix` label off, so each pass "
-                       f"reads it as asking again, up to ${CAP_PR:.2f} a PR a day. Take the label off by hand and close this.")
+    if verdict == "pushed" and "autofix" in labels and not forge_pr.set_label(repo, number, ids, "autofix", False):
+        stuck(repo, ids, number)
     print(status)
     return verdict
+
+
+def stuck(repo, ids, number):
+    """List #`number` in the one alarm of PRs whose `autofix` would not come off, editing it only to add one. The label reads as
+    asking again, so each pass may buy another fix of a new red head, up to CAP_PR a PR a day."""
+    have = forge_pr.alarm_of(repo, STUCK_TITLE)
+    body = (have or {}).get("body") or (f"These PRs kept `autofix` after a fix the fixer ended, so each pass reads it as asking again, "
+                                        f"up to ${CAP_PR:.2f} a PR a day. Take the label off each by hand, then close this.\n")
+    if have is not False and not re.search(rf"^- #{number}$", body, re.M):
+        forge_pr.alarm(repo, ids, STUCK_TITLE, f"{body.rstrip()}\n- #{number}\n", have)
 
 
 KINDS = {"fix": "conflict", "findings": "findings", "gate": "gate"}
@@ -2875,6 +2884,24 @@ def waits_selfcheck():
             forge_pr.set_label, forge["issues"] = keep
         if ("autofix", False) not in labelled or opened != [STUCK_TITLE] or len(paid) != CAP_PR // 4 or said[-1] != "capped":
             errs.append(f"a fix whose `autofix` stayed on read {said}, paid {len(paid)}, moved {labelled[:3]}, opened {opened}")
+        notes[:] = []
+        # After any verdict, every PR whose `autofix` would not come off is listed in the one alarm, edited only to add a PR.
+        keep, forge["issues"], notes[:] = (forge_pr.set_label, forge["issues"]), [], []
+        forge_pr.set_label, module.fix = (lambda repo, n, ids, name, on: (name, on) != ("autofix", False)), raising(Handoff("FAIL commit_style"))
+        try:
+            before = len(seen_paths)
+            for number in (1, 2, 1):
+                attempt("o/r", dict(pr, number=number, labels=[{"name": "autofix"}]), AREA)
+            listed, edits = forge["issues"][:], sum(path.endswith("/issues/42") for path in seen_paths[before:])
+            # A fix starts only once `autofix:working` is on, which keeps the queue from landing it mid-fix; nothing is paid before.
+            forge_pr.set_label, module.fix, calls[:] = (lambda repo, n, ids, name, on: name != "autofix:working"), (lambda pr, **kw: calls.append(kw) or merged), []
+            unworked = attempt("o/r", dict(pr, labels=[{"name": "autofix"}]), AREA)
+        finally:
+            forge_pr.set_label, forge["issues"] = keep
+        if [i["title"] for i in listed] != [STUCK_TITLE] or re.findall(r"^- #(\d+)$", listed[0]["body"], re.M) != ["1", "2"] or edits != 1:
+            errs.append(f"PRs whose `autofix` stayed after a hand-off read {[(i['title'], i['body'][-40:]) for i in listed]} with {edits} edit(s)")
+        if unworked != "waiting" or calls:
+            errs.append(f"a fix whose `autofix:working` did not go on read {unworked} and ran {len(calls)} fix(es)")
         notes[:] = []
         # A hand-off says the PR left the merge queue only when the forge took `queue` off.
         keep, module.fix = forge_pr.set_label, raising(Handoff("FAIL commit_style"))
@@ -4780,7 +4807,7 @@ def checks():
     kept = {name: getattr(module, name) for name in stand}
     try:
         tried_notes = notes + [dict(bot, body="<!-- yi-autofix -->\n<!-- yi-autofix-meta pr=1 verdict=failed -->\n")]
-        forge_pr.git, forge_pr.fgj_api, forge_pr.ancestor = (lambda *a, **k: ""), (lambda *a, **k: {}), (lambda *a: False)
+        forge_pr.git, forge_pr.fgj_api, forge_pr.ancestor, forge_pr.set_label = (lambda *a, **k: ""), (lambda method, path, *a, **k: [] if "/files?" in path else {}), (lambda *a: False), (lambda *a: True)
         pr_review.comments, pr_review.authors, bot_meter.since = (lambda repo, n: tried_notes), (lambda: {"jack"}), (lambda *a: [])
         for name, value in stand.items():
             setattr(module, name, value)
@@ -4901,7 +4928,7 @@ def checks():
         # The capped branch itself: one wait comment and no failed label, and silence inside its window.
         module.conflicts, posted = (lambda pr, push=False: []), []
         pr_review.rounds_of = lambda *a: [{"n": 2, "sha": "abc", "verdict": "blocked", "findings": []}]
-        forge_pr.fgj_api = lambda method, path, body=None, **k: method == "POST" and posted.append((body or {}).get("body", "")) or {}
+        forge_pr.fgj_api = lambda method, path, body=None, **k: method == "POST" and posted.append((body or {}).get("body", "")) or ([] if "/files?" in path else {})
         over, module.fix = [row(CAP_PR, now - 3600)], lambda pr, **kw: charge(kw["rooms"], TIERS[0]) or stand["fix"](pr, **kw)
         refused = dict(bot, created_at=ISO(now - 60), body=f"<!-- yi-autofix -->\n<!-- yi-autofix-meta pr=1 from=abc price={PRICE['low']} verdict=capped -->\n")
         for capped_rows, comments in ((over, 1), (over + [refused], 0)):
@@ -4915,7 +4942,7 @@ def checks():
         pr_review.comments, posted = (lambda repo, n: tried_notes), []
         draft = {"number": 1, "title": forge_pr.DRAFT + "t", "labels": [{"name": "autofix"}],
                  "head": {"sha": "abc", "repo": {"full_name": "o/r"}}, "base": {"ref": "main"}}
-        forge_pr.fgj_api = lambda method, path, body=None, **k: method == "POST" and posted.append((body or {}).get("body", "")) or {}
+        forge_pr.fgj_api = lambda method, path, body=None, **k: method == "POST" and posted.append((body or {}).get("body", "")) or ([] if "/files?" in path else {})
         high = (1, {"claim": "a false alarm", "path": "a.rs", "line": 3}, "already fixed at a.rs:3")
         for highs in ([], [high]):
             def all_declined(pr, highs=highs, **kw):
@@ -4955,7 +4982,7 @@ def checks():
         if refused != "raised" or ("autofix:failed", True) in labelled:
             errs.append(f"a comment the forge refused {refused} with labels {labelled}, not an error and no label")
         module.fix = stand["fix"]
-        forge_pr.fgj_api = lambda *a, **k: {}
+        forge_pr.fgj_api = lambda method, path, *a, **k: [] if "/files?" in path else {}
         declined = tried_notes + [dict(bot, body="<!-- yi-autofix -->\n<!-- yi-autofix-meta pr=1 kind=findings from=abc round=2 verdict=declined -->\n")]
         pr_review.comments, module.fix = (lambda repo, n: declined), stand["fix"]
         passed.clear()

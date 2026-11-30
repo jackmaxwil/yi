@@ -460,6 +460,8 @@ def check_merge_flow():
     def api(method, path, payload=None, timeout=None):
         if "actions/variables/MERGE_QUEUE" in path:
             return {"data": "off"}
+        if "/files?" in path:
+            return []
         state["merged"] = True
         return {}
 

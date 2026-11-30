@@ -163,7 +163,7 @@ BOX_PATHS = (*BOT_PATHS, "justfile", "desktop/justfile", "rust-toolchain.toml", 
 
 def every(path, words, timeout=FORGE_SECS, gone_empty=False):
     """Every page of the listing at `path`; Unanswered in the caller's `words` when a page is no listing, a 404 included
-    unless `gone_empty`, where an empty answer (a 404's None) lists nothing: the readers that always read it so say so here."""
+    unless `gone_empty`, where an empty answer (a 404's None) lists nothing: only the labels, where every write then refuses."""
     def page(method, url, _):
         answer = fgj_api(method, url, timeout=timeout)
         return forge.listed(answer or [] if gone_empty else answer, words)
@@ -172,7 +172,7 @@ def every(path, words, timeout=FORGE_SECS, gone_empty=False):
 
 def bots(number, among=BOT_PATHS):
     """Invariant: the workflows run main's scripts, so landing a PR that edits a bot deploys it; only the owner's label does."""
-    paths = (f.get(key) or "" for f in every(f"repos/{repo()}/pulls/{number}/files?x=1", f"the forge did not list #{number}'s changed files", gone_empty=True)
+    paths = (f.get(key) or "" for f in every(f"repos/{repo()}/pulls/{number}/files?x=1", f"the forge did not list #{number}'s changed files")
              for key in ("filename", "previous_filename"))
     return any(path.startswith(among) for path in paths)
 
@@ -558,7 +558,8 @@ def label_ids(name, made=None, timeout=FORGE_SECS):
 
 def set_label(name, number, ids, label, on, timeout=FORGE_SECS):
     """Put `label` on #`number` or take it off (`ids` None lists them first): True once the forge confirmed it, else a falsy
-    forge.Unconfirmed after one line naming the pull request, the label and the forge's words. It never raises."""
+    forge.Unconfirmed after one line naming the pull request, the label and the forge's words: a forge that refused, did not
+    answer or listed a label row with no id, and an fgj that never ran, each come back so, never as a raise."""
     what = f"#{number}'s label {label} {'on' if on else 'off'}"
     try:
         ids = label_ids(name, timeout=timeout) if ids is None else ids
@@ -567,6 +568,8 @@ def set_label(name, number, ids, label, on, timeout=FORGE_SECS):
         missed = forge.Unconfirmed(f"refused: {err}")
     except subprocess.TimeoutExpired:
         missed = forge.Unconfirmed(f"unanswered: the labels were not listed within {timeout} s")
+    except (KeyError, OSError) as err:
+        missed = forge.Unconfirmed(f"unanswered: the labels were not read: {err!r}")
     if missed is not None:
         print(f"{what}: {missed}"[:300])
         return missed
@@ -1544,6 +1547,14 @@ def helper_cases(real_bots):
                 moved = f"a raise: {err!r}"
         if not (moved is True if not words else not moved and words in str(moved) and f"#7's label queue off: {words}" in said.getvalue()):
             bad.append(f"a label write answered {answer!r} (labels {ids}) read as {moved!r}, saying {said.getvalue()!r}")
+    # A listing row with no id, or an fgj that never ran, is a label that did not move, never a raise out of the bot's step.
+    for broken in ([{"name": "queue"}], FileNotFoundError("fgj")):
+        with forge_(broken), contextlib.redirect_stdout(io.StringIO()):
+            try:
+                if moved := set_label("o/r", 7, None, "queue", False):
+                    bad.append(f"a label write over {broken!r} read as {moved!r}")
+            except Exception as err:
+                bad.append(f"a label write over {broken!r} raised {err!r}")
     # Every page is read: a label, a changed bot file and a 404 past the first fifty rows.
     def pages(first, second):
         return lambda method, path, payload=None, timeout=None: first if "page=1" in path else second if "page=2" in path else []
@@ -1554,13 +1565,27 @@ def helper_cases(real_bots):
             mock.patch.object(sys.modules[__name__], "repo", lambda: "o/r"):
         if not real_bots(7):
             bad.append("a bot script past the 50th changed file read as touching no bot")
-    with mock.patch.object(sys.modules[__name__], "fgj_api", lambda *a, **k: None):
+    # Invariant: run as a script this module is `__main__`, and the bots read the imported `forge_pr`, so both are stood in for.
+    import forge_pr as lib
+    with mock.patch.object(sys.modules[__name__], "fgj_api", lambda *a, **k: None), mock.patch.object(sys.modules[__name__], "repo", lambda: "o/r"), \
+            mock.patch.object(lib, "fgj_api", lambda *a, **k: None), mock.patch.object(lib, "repo", lambda: "o/r"):
         try:
             bad.append(f"a listing the forge answered 404 read as {every('x?y=1', 'listing')} where no caller asked for that")
         except forge.Unanswered:
             pass
         if every("x?y=1", "listing", gone_empty=True) != []:
             bad.append("a caller that reads a 404 as gone got something else")
+        # A 404 reads as nothing only for the labels, where every write then refuses; a spend, a bot file, a round or a
+        # person's stop read as nothing would let a bot pay or act, so those raise.
+        import bot_meter, pr_queue, pr_review
+        for name, read in (("bots", lambda: real_bots(7)), ("since", lambda: bot_meter.since("o/r", "t")),
+                           ("comments", lambda: pr_review.comments("o/r", 7)), ("timeline", lambda: pr_queue.timeline(7))):
+            try:
+                bad.append(f"{name} read a 404 as {read()!r}")
+            except forge.Unanswered:
+                pass
+        if label_ids("o/r") != {}:
+            bad.append("a 404 on the labels read as something")
     with forge_(subprocess.TimeoutExpired("fgj", 60)), contextlib.redirect_stdout(io.StringIO()) as said:
         try:
             opened = alarm("o/r", {"area:forge-ci": 5}, "t", "b")

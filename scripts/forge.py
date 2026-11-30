@@ -39,9 +39,13 @@ def api(method, path, payload=None, *, timeout):
         return None
     text = (out.stdout or out.stderr).strip()
     try:
-        return json.loads(text)
+        answer = json.loads(text)
     except json.JSONDecodeError:
-        return {"message": text}
+        answer = {"message": text}
+    # Invariant: a nonzero exit is a refusal whatever it printed, so it always carries a `message` the callers read as one.
+    if out.returncode and not (isinstance(answer, dict) and answer.get("message")):
+        return {"message": f"{out.stderr.strip() or text or 'no output'} (fgj exit {out.returncode})"}
+    return answer
 
 
 def answered(transport, method, path, payload=None, *, timeout):
@@ -98,6 +102,8 @@ def wrote(transport, what, method, path, payload=None, *, timeout):
         answer = transport(method, path, payload, timeout=timeout)
     except subprocess.TimeoutExpired:
         answer = Unconfirmed(f"unanswered within {timeout} s")
+    except OSError as err:
+        answer = Unconfirmed(f"unanswered: fgj did not run: {err}")
     if answer is None or isinstance(answer, dict) and answer.get("message"):
         answer = Unconfirmed(f"refused: {'404' if answer is None else answer['message']}")
     if not isinstance(answer, Unconfirmed):
@@ -235,6 +241,21 @@ def selfcheck():
                 pass
         if api("GET", "user", timeout=7) != [] or ran != [7]:
             bad.append(f"a bounded call did not reach fgj with its timeout: {ran}")
+    # A nonzero exit is never an answer: a silent one, or a 500 whose JSON carries no `message`, is the forge's refusal.
+    for out, err in (("", ""), ('{"errors": ["x"]}', "HTTP 500")):
+        with mock.patch.object(subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 1, out, err)), contextlib.redirect_stdout(io.StringIO()):
+            got = api("DELETE", "x", timeout=7)
+            moved = wrote(lambda *a, **k: got, "w", "DELETE", "x", timeout=7)
+        if not (isinstance(got, dict) and got.get("message")) or moved:
+            bad.append(f"an fgj exit 1 printing {out!r} {err!r} read as {got!r}")
+    def missing(*a, **k):
+        raise FileNotFoundError("fgj")
+    with contextlib.redirect_stdout(io.StringIO()):
+        try:
+            if wrote(missing, "w", "DELETE", "x", timeout=7):
+                bad.append("a write fgj never ran read as confirmed")
+        except OSError as err:
+            bad.append(f"a write fgj never ran raised {err!r}")
     words = "queue: the forge did not list the labels"
     for answer, said, key in (({"message": "database is locked"}, f"{words}: database is locked", None),
                               ("bad gateway", f"{words}: bad gateway", None), (None, f"{words}: None", None),
