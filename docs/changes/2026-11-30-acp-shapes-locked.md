@@ -1,4 +1,5 @@
 ---
+version: 0.1156.0
 issue: Refs #2452
 shares: #2434 both change crates/acp/src/lib.rs; that pull request adds a suggested next prompt, this one types payloads without changing them
 shares: #2446 both change crates/types/src/lib.rs; that pull request adds a provider, this one adds the acp shapes' module lines
