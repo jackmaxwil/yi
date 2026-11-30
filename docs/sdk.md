@@ -44,7 +44,7 @@ to them is a deliberate break, made with a minor version bump. Everything else (
 daemon surface, `testing`, `aio`, option words, the `Yi` class) may change in any release.
 
 The SDK's version is its own and is not the binary's. 0.1 is built and tested against the `yi` of the
-tree it is tagged from (0.1158.0 for 0.1.0); older binaries are not tested. At open it checks one thing,
+tree it is tagged from; older binaries are not tested. At open it checks one thing,
 that `yi acp` answers `initialize` with ACP protocol 2, and raises `Failed` otherwise. It does not compare
 version numbers, so an older binary that speaks protocol 2 but lacks a method the SDK calls fails at that
 call. To check up front: `with yi.session() as s: print(s.version)` prints the binary's reported version.
