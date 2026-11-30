@@ -1,0 +1,2 @@
+{"jsonrpc":"2.0","id":"r5","method":"session/list","params":{}}
+{"jsonrpc":"2.0","id":"r5","result":{"sessions":[{"sessionId":"01a22be3-5766-78a5-8871-d142132c58d9","cwd":"/scratch/run/methods/repo","title":"make a todo","_meta":{"yi":{"attached":true,"createdAt":1796032649063}}}]}}

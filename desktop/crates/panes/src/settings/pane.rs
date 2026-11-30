@@ -196,6 +196,20 @@ fn read_yi(model: &Model, key: &str) -> Option<El> {
         .then(|| el().key(key).on_layout_tx(read))
 }
 
+/// Asks Yi for its local engines once a link is up and none came, the same way as its rows.
+fn read_local(model: &Model, key: &str) -> Option<El> {
+    let Link::Up { since, .. } = &model.wire.link else {
+        return None;
+    };
+    let read = |win: &mut Win, _: [f32; 4], _: &mut Tx| rows::local(win, "status".to_owned());
+    let key = format!("{key}.read-local.{}", since.0);
+    model
+        .wire
+        .local
+        .is_empty()
+        .then(|| el().key(key).on_layout_tx(read))
+}
+
 fn view(pane: &PaneCx<'_>, _cx: &mut Cx<Win>) -> El {
     let key = pane.key(PaneKind::Settings);
     let (tokens, model) = (pane.tokens(), pane.model());
@@ -228,6 +242,7 @@ fn view(pane: &PaneCx<'_>, _cx: &mut Cx<Win>) -> El {
         key: key.clone(),
         tokens: tokens.clone(),
         editing: state.editing.clone(),
+        engines: model.wire.local.clone(),
     };
     let tint = tokens.pane_tint.alpha(if pane.focused {
         tokens.glass_pane_focus
@@ -241,6 +256,7 @@ fn view(pane: &PaneCx<'_>, _cx: &mut Cx<Win>) -> El {
         .min_h(0.0)
         .fill(colour(tint))
         .children(read_yi(model, &key))
+        .children(read_local(model, &key))
         .child(groups::view(&groups::Drawn {
             pane: pane.pane,
             key: &key,

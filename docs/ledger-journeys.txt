@@ -791,5 +791,21 @@ TUI | `pane_scroll::a_pressed_card_opens_whole_where_it_stands_and_folds_back` (
 TUI | `toolcells::a_long_command_shows_whole_and_one_past_its_cards_rows_is_cut` (T0)
 kernel + ipython + rlm() subagents | `journeys::a_supervisor_runs_its_row_a_level_down_and_answers_the_root_once` (T2)
 kernel + ipython + rlm() subagents | `brief_split::the_fifth_different_brief_in_flight_draws_the_line_and_the_fourth_does_not`
+kernel + ipython + rlm() subagents | `recipes::bisect_names_the_commit_that_broke_a_check_and_leaves_no_fork` (T2)
+kernel + ipython + rlm() subagents | `recipes::refute_returns_only_the_hunk_the_check_does_not_notice` (T2)
+kernel + ipython + rlm() subagents | `recipes::both_proves_red_then_green_and_absent_names_what_is_left` (T2)
+kernel + ipython + rlm() subagents | `tree_verbs::a_check_with_no_command_runs_the_configured_gate_under_its_own_budget`
+kernel + ipython + rlm() subagents | `recipes::fix_lands_a_test_seen_red_then_the_change_in_a_fork_and_merges_nothing` (T2)
+kernel + ipython + rlm() subagents | `recipes::investigate_answers_from_a_quote_the_host_finds_on_its_line` (T2)
+kernel + ipython + rlm() subagents | `recipes::sweep_changes_one_site_first_then_the_rest_and_proves_the_old_form_gone` (T2)
+kernel + ipython + rlm() subagents | `memo::a_stored_answer_is_recalled_for_the_same_brief`
+kernel + ipython + rlm() subagents | `memo::a_kernel_cell_asks_twice_and_the_second_answer_is_the_kept_one` (T2)
+kernel + ipython + rlm() subagents | `recipes::do_goes_on_after_its_cell_returns_and_tells_the_host_when_it_ends` (T2)
+kernel + ipython + rlm() subagents | `wake::tests::a_program_that_ends_wakes_an_idle_session_with_its_summary_cut_at_the_cap`
+kernel + ipython + rlm() subagents | `affordance::the_third_read_of_a_root_session_carries_the_one_program_line_once`
 rewind while a turn runs | `drive::a_tree_rewind_takes_the_abandoned_turn_off_the_screen` (T2)
 rewind while a turn runs | `drive::a_resume_draws_the_leaf_branch_alone` (T2)
+yi-sdk Python package | `python_sdk::the_sdk_use_cases_and_every_example_run_on_the_built_binary` (T2)
+yi-sdk Python package | `python_sdk::the_sdk_hello_world_prints_the_answer_from_the_built_binary`
+yi-sdk Python package | `python_sdk::the_sdk_joins_a_daemon_session_beside_another_client` (T2)
+local inference engines | `local::tests::a_started_engine_serves_its_model_writes_the_config_and_stops_with_its_group`

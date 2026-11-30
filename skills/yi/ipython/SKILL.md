@@ -70,9 +70,38 @@ qs = ["Where is the retry budget set?", "Who calls select_parts?"]
 answers = await asyncio.gather(*map(rlm.ask, qs))
 ```
 
+`rlm.map` is the same fan-out when the question is one and the items are many, or when each
+child takes a lane or a tree and the host may have no room for all of them at once:
+
+```python
+found = await rlm.map("Which lines here can panic? Quote each.", shards, tools=[], schema=QUOTED)
+```
+
+Each item is that reader's partition. Answers come back in the items' order, a failed item is
+`{"failed": why}` in its place, and an item the host has no room for waits for one of the others
+to finish. Give it an async function in place of the brief and it calls `f(item, **kwargs)`.
+Reach for `gather` when the calls differ; reach for `rlm.map` when only the item does. It is
+spelled `rlm.map`; a bare `map` is Python's own.
+
+A `yi.slice.Slice` holds addresses, never text, so it is the cheap thing to pass between steps:
+`Slice.of(hits)` takes addresses, rows with a `url`, or rows with a `path` and a `line`;
+`a | b` joins, `a - b` is what is new, `a.by_file()` is one a file, and `await a.shards()` cuts
+it into pieces that each fit one child's brief, counted in bytes. `list(shard)` is a `partition`.
+
+`for _ in rlm.rounds():` is a repair loop the host bounds: `break` when a round changes
+nothing. A loop the cap ended prints a row saying so, and `turn.spent` reads true on
+`turn = rlm.rounds()`.
+
 The cell's 600 s ceiling covers the whole gather. Await everything a cell starts before the cell
 ends: a call made by a task that outlives its cell is refused, and so is one made after an
 interrupt.
+
+A program you will run again, such as a loop over files or a cell rerun after a fix, passes
+`remember=True` to the readers that are pure judgments over their partition:
+`rlm.ask(q, [url], tools=[], schema=S, remember=True)`. The second run returns the kept answer
+without spawning while the question, the partition's current text, the model and the schema are
+the same; a changed file asks again. It never covers a reader with tools, which raises
+`ValueError` (it could look past its brief), an answer that failed its schema, or another session.
 
 ## Reading a child's brief report
 

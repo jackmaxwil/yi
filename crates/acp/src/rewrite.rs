@@ -1,5 +1,5 @@
-use serde_json::{Value, json};
-use yi_types::config::RewriteLength;
+use serde_json::Value;
+use yi_types::acp_method::AcpRewriteParams;
 
 use crate::{AcpState, INVALID_PARAMS, respond};
 
@@ -18,34 +18,24 @@ impl AcpState {
             Ok(found) => found,
             Err(error) => return Some(Err(error)),
         };
-        let length = match params
-            .get("length")
-            .cloned()
-            .map(serde_json::from_value::<RewriteLength>)
-        {
-            Some(Ok(length)) => length,
-            _ => {
-                return Some(Err((
-                    INVALID_PARAMS,
-                    "length is short, medium or long".to_owned(),
-                )));
-            }
+        let asked: AcpRewriteParams = crate::method::parse(params);
+        let Some(length) = asked.length else {
+            return Some(Err((
+                INVALID_PARAMS,
+                "length is short, medium or long".to_owned(),
+            )));
         };
-        let Some(draft) = params.get("draft").and_then(Value::as_str) else {
+        let Some(draft) = asked.draft else {
             return Some(Err((
                 INVALID_PARAMS,
                 "draft is the text to rewrite".to_owned(),
             )));
         };
-        let draft = draft.to_owned();
         let session = std::sync::Arc::clone(&handle.session);
         let sink = std::sync::Arc::clone(&self.sink);
         tokio::spawn(async move {
-            let answer = match session.rewrite_draft(length, &draft).await {
-                Ok(text) => json!({"text": text}),
-                Err(reason) => json!({"reason": reason}),
-            };
-            respond(&sink, request, Ok(answer));
+            let answer = session.rewrite_draft(length, &draft).await;
+            respond(&sink, request, Ok(crate::method::rewrite(answer)));
         });
         None
     }

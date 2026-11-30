@@ -1,0 +1,4 @@
+{"sessionUpdate":"_yi/landing","state":"unlanded"}
+{"sessionUpdate":"_yi/landing","branch":"yi/fix-login","state":"pushed"}
+{"sessionUpdate":"_yi/landing","behind":2,"jobs":[{"name":"check","state":"green"},{"name":"journeys","state":"running"}],"pr":41,"state":"open"}
+{"sessionUpdate":"_yi/landing","pr":41,"state":"merged"}
