@@ -591,7 +591,7 @@ pub enum ApprovalMode {
 }
 
 /// `node`: overrides `~/.yi/node.json` field by field; `slots` bounds the kernels this
-/// machine holds live at once, and `isolation` the placements a spawn may ask for.
+/// machine holds live at once, unset meaning no bound, and `isolation` the placements a spawn may ask for.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NodeConfig {

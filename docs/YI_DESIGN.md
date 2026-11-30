@@ -17,7 +17,7 @@ D-rows in [ARCHITECTURE.md](ARCHITECTURE.md) that settle it.
 | MCP | A one-shot CLI (`yi mcp`), compiled into every build, refused unless `mcp.enabled` is true; the agent reaches it through `bash` and the kernel, never a registered tool (§7.6) | D36, D71 |
 | Python | A Jupyter kernel over ZeroMQ, its package embedded in the binary, its toolchain a pinned, verified uv (§9) | D156, D238 |
 | Permission | Modes and rules, a per-segment command classifier, a catastrophic denylist, Seatbelt containment on macOS (§8) | D81, D205 |
-| Worktrees and node | Resource admission: a root session claims a git worktree slot unless `--here`, `lanes.enabled: false` or no repository (§14); one machine is a node card, `~/.yi/node.json`, and every live kernel on it takes one of its slots or shares its family's (§9); a child may run its bash in a local container (§11) | D119, D203, D285, D286 |
+| Worktrees and node | Resource admission: a root session claims a git worktree slot unless `--here`, `lanes.enabled: false` or no repository (§14); one machine is a node card, `~/.yi/node.json`, and with `node.slots` set every live kernel on it takes one of that many slots or shares its family's, unset none waits (§9); a child may run its bash in a local container (§11) | D119, D203, D285, D286 |
 | ACP | v2 only; a lower `protocolVersion` gets a version-mismatch error; the wire is hand-rolled and held to a vendored upstream schema tag (§17.2) | D1, D40, D328 |
 | Workspace | `yi serve` owns sessions; `yi console` is an ACP client over its socket; bare `yi` on a terminal opens the console, `--solo` the TUI (§17) | D95, D118 |
 
@@ -749,8 +749,9 @@ A persistent IPython process per session that reaches the host only through host
   `kernel.prewarm` (default true); a failed prewarm is silent and the next cell reports it.
 - It runs under the session Seatbelt profile plus `~/.yi/harness` and `~/.yi/mcp`; a cell's
   wall clock is `cell_ceiling`, default 600 s, started after boot.
-- Admission (D285): a boot first takes one of the node card's `slots` (`~/.yi/node.json`, the
-  cores less one clamped 1..=8 on first use, `node.slots` in config over it), a flock on
+- Admission (D285): `node.slots` in config, unset by default, bounds live kernels. Unset, a boot takes
+  no slot and never waits; the card's own `slots` (`~/.yi/node.json`, the cores less one clamped
+  1..=8) sizes only the warm check pool. Set, a boot first takes one of that many slots, a flock on
   `~/.yi/node/slots/<n>.held` that the kernel's process monitor holds until the process is
   reaped, so any exit, a crash or a killed host included, frees it. With every slot held the
   boot waits, cancellable, and the wait and the cell's result both say `node: N of N slots held
