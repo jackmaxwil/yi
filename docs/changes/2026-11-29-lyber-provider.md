@@ -3,7 +3,7 @@ ledger=: lyber provider | 5 | core | M | M | #2443 Lyber is a built-in provider:
 ledger~: custom providers | a built-in id refuses at load | a built-in id refuses at load except `lyber`, whose custom entry takes precedence
 shares: #2424 both add a provider arm to crates/ai/src/refresh.rs; this adds the lyber arm only
 decision: a custom `lyber` provider takes precedence over the built-in provider, including its models and credentials (amends D562) | existing Lyber configurations must keep working after the built-in id is added | remove the Lyber exception and require those users to rename their custom provider
-raise: crate ai +26, crate cli +4, crate types +2, tests +208
+raise: crate ai +36, crate cli +4, crate types +2, tests +235, comments +2
 ---
 Lyber joins the built-in providers. Its API is OpenAI chat completions compatible, so it runs on the existing openai-completions path, with its catalog narrowed to the ids /v1/models returns for the key. Lyber rejects request fields it does not advertise, so the structured-output field is left out for it.
 

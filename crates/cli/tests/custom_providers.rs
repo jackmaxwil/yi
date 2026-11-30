@@ -687,6 +687,33 @@ fn a_legacy_dynamic_lyber_provider_discoveries_override_cached_builtins() -> Tes
     Ok(())
 }
 
+/// A custom `lyber` entry with no key of its own never sends the stored `yi login lyber` token to
+/// its own base URL, a host that login was never issued for.
+#[test]
+fn a_keyless_custom_lyber_never_sends_the_stored_login() -> TestResult {
+    let (port, seen) = fake_gateway()?;
+    let providers = json!({"lyber": {
+        "baseUrl": format!("http://127.0.0.1:{port}/v1"), "models": [{"id": "m1"}]}});
+    let home = Home::new("lyber-keyless", &providers)?;
+    let tokens = home.dir.join("home/.yi/providers/tokens");
+    std::fs::create_dir_all(&tokens)?;
+    std::fs::write(
+        tokens.join("lyber.json"),
+        json!({"version": 1, "kind": "key", "access": "sk-lyber-login"}).to_string(),
+    )?;
+    let ask = home.yi(&["ask", "--here", "--model", "lyber/m1", "hi"], &[])?;
+    let requests = seen.lock().map_err(|_| "fake lock")?.clone();
+    assert!(
+        requests
+            .iter()
+            .all(|request| !request.contains("sk-lyber-login")),
+        "{requests:?}\n{}",
+        text(&ask)
+    );
+    assert_ne!(ask.status.code(), Some(0), "{}", text(&ask));
+    Ok(())
+}
+
 /// A catalog cache that claims the custom id never replaces or drops what config declared.
 #[test]
 fn a_catalog_cache_leaves_the_declared_models_in_place() -> TestResult {

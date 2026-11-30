@@ -64,6 +64,12 @@ pub fn is_custom(provider: &str) -> bool {
     custom_key(provider).is_some()
 }
 
+/// Incident: a config entry reusing a built-in id with no key of its own sent that id's
+/// `yi login` token to the entry's own base URL, a host the login was never issued for.
+fn uses_store(provider: &str) -> bool {
+    !(is_custom(provider) && yi_types::CATALOG_PROVIDERS.contains(&provider))
+}
+
 fn env_var(provider: &str) -> Option<&'static str> {
     if let Some(custom) = custom_key(provider) {
         return custom.env.as_deref();
@@ -164,7 +170,8 @@ pub fn resolve(provider: &str) -> Option<Resolved> {
 
 pub fn has_credential(provider: &str) -> bool {
     env_key(provider).is_some()
-        || load_valid(&Store::open(Store::default_root()), provider).is_some()
+        || (uses_store(provider)
+            && load_valid(&Store::open(Store::default_root()), provider).is_some())
 }
 
 pub fn resolve_with_proxy(
@@ -188,6 +195,9 @@ fn resolve_at(
             expires: None,
             headers: Vec::new(),
         });
+    }
+    if !uses_store(provider) {
+        return None;
     }
     let (credential, headers) = stored(root, provider, proxy)?;
     Some(Resolved {
