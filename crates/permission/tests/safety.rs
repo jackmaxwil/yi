@@ -339,6 +339,34 @@ fn a_network_call_is_destructive_when_it_writes() -> TestResult {
     Ok(())
 }
 
+/// Dies with a Moli flag that weakens a page's guards, reads real logins or serves off this
+/// machine judged like a plain fetch, or a plain fetch judged as safe as `--version`.
+#[test]
+fn moli_fetches_ask_like_curl_and_its_risky_flags_are_destructive() -> TestResult {
+    assert_eq!(classify(&argv("moli --version")[0]), Class::Safe);
+    for command in [
+        "moli fetch --dump markdown https://example.com",
+        "moli serve --layout --host 127.0.0.1",
+    ] {
+        assert_eq!(classify(&argv(command)[0]), Class::Unknown, "{command:?}");
+    }
+    for command in [
+        "moli fetch --disable-web-security https://example.com",
+        "moli fetch --cookie-jar jar.txt https://example.com",
+        "moli fetch -P ~/.config/chrome https://example.com",
+        "moli serve --host 0.0.0.0",
+        "moli serve --host=192.0.2.5",
+        "moli import chrome",
+    ] {
+        assert_eq!(
+            classify(&argv(command)[0]),
+            Class::Destructive,
+            "{command:?}"
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn find_and_sed_are_read_until_they_are_not() -> TestResult {
     assert_eq!(classify(&argv("find . -name '*.rs'")[0]), Class::Safe);
