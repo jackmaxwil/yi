@@ -534,6 +534,42 @@ async with yi.session() as s:
 The blocking and async twins share one protocol core; only the pipes differ, and a callback may be
 `async def`.
 
+### The same program inside Yi (`examples/same_program.py`)
+
+A program written against `yi_sdk.aio` runs unchanged as a cell in a Yi session's kernel. There,
+`yi_sdk.aio.session()` is the cell's own session: each family verb (children, mail, services,
+trees, memory, watchers, subscriptions, goals) goes over the kernel's host channel,
+`rlm.host_request`, instead of a `yi acp` process, and its reply is read by the same typed code.
+The SDK knows it is in a cell by the kernel's `rlm` module and its live kernel, never by a
+variable.
+
+```python
+async with yi.session() as s:                     # outside: a private yi acp; in a cell: the cell's session
+    await s.run("Say hello.", name="greeter")
+    said = (await s.result("greeter", timeout=60)).text
+    fork = await s.tree().fork("probe")
+    diff = await fork.diff()
+```
+
+Inside, the program has the cell's authority and no more, exactly as `rlm.*` calls in the same
+cell do. The SDK adds no door and no gate of its own there: a verb the cell may call, it may call,
+and the host judges it as it judges the cell.
+
+What only a client outside can do raises `yi.OutsideOnly` (a `yi.Failed`) inside, before anything
+is sent, saying why and what to call instead: prompting the session (`prompt`, `start`, a
+`schema=` turn, module `run` and `ask`), since the cell runs inside that session's turn and the
+prompt would wait on itself (start a child instead); `connect()`; `stats()`, `steer()`,
+`cancel()`, `events()` and `pending()`, which are a client's ACP calls. `session()` takes no
+arguments there: `model=`, `cwd=`, `here=`, `system=`, `approve=`, `on_ask=`, `tools=`, an `id`
+or `last=True` each pick or launch a session, and the cell's is already running, so each raises
+rather than being dropped (a child still takes `model=`: `s.run(prompt, model=...)`). `s.id` is
+None, since a cell is not told its session's id. Only the async twin knows the cell: the
+blocking `yi_sdk` always starts its own `yi acp`.
+
+The kernel's environment has no `yi_sdk` installed. To import it in a cell today, put a checkout's
+source on the path first, in a cell of its own:
+`import sys; sys.path.insert(0, "/path/to/yi/python/yi_sdk/src")`.
+
 ## Joining a running daemon
 
 `yi.connect(socket)` returns a client of the `yi serve` daemon listening on `socket`. It never

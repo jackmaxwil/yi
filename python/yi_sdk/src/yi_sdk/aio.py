@@ -6,16 +6,16 @@
 import asyncio, collections, inspect, json, threading, time, weakref
 
 from . import (ALLOW, ALWAYS, DENY, TAIL, AgentEvent, Answer, Ask, AskOption, Busy, ChildUpdate, Denied, Failed,
-               NotYet, SessionInfo, SessionStats, Text, Tool, ToolCall, ToolEnd, ToolStart, kill_group, refused,
-               socket_path, timed_out, tool, with_tail)
+               NotYet, OutsideOnly, SessionInfo, SessionStats, Text, Tool, ToolCall, ToolEnd, ToolStart, kill_group,
+               refused, socket_path, timed_out, tool, with_tail)
 from . import Memory as _BlockingMemory
-from . import _own
+from . import _inside, _own
 from . import Yi as _BlockingYi
 from ._core import Core, argv
 
 __all__ = ["ALLOW", "ALWAYS", "DENY", "AgentEvent", "Answer", "Ask", "AskOption", "Busy", "ChildUpdate", "Daemon",
-           "Denied", "Failed", "NotYet", "Session", "SessionInfo", "SessionStats", "Text", "Tool", "ToolCall",
-           "ToolEnd", "ToolStart", "Turn", "Yi", "ask", "connect", "run", "session", "tool"]
+           "Denied", "Failed", "NotYet", "OutsideOnly", "Session", "SessionInfo", "SessionStats", "Text", "Tool",
+           "ToolCall", "ToolEnd", "ToolStart", "Turn", "Yi", "ask", "connect", "run", "session", "tool"]
 
 
 def _settle(loop, done, lent, args):
@@ -193,6 +193,7 @@ class Daemon:
 
 async def connect(socket=None):
     """`yi_sdk.connect` with `await`: raises [Failed] when nothing listens, and never starts a daemon."""
+    _inside.outside("connect")
     path = socket_path(socket)
     await (await Pipe.connect(path)).close()
     return Daemon(path)
@@ -427,6 +428,19 @@ class Session:
             await self.pipe.close()
 
 
+class Cell(Session):
+    """A kernel cell's own session inside Yi: nothing to open or close, every verb on the host channel."""
+
+    attached = True
+
+    def __init__(self, ask):
+        super().__init__(self, None, False, {})
+        self._pipe = _inside.Channel(ask)
+
+    async def _open(self):
+        return self
+
+
 class Turn:
     def __init__(self, session, state):
         self._session, self._state, self._owner = session, state, None
@@ -478,13 +492,19 @@ def _client(options):
 
 
 def session(id=None, *, last=False, **options):
-    return _client(options).session(id, last=last, **options)
+    """Outside Yi, a private `yi acp`; in a cell of Yi's kernel, that cell's own session."""
+    if (ask := _inside.channel()) is None:
+        return _client(options).session(id, last=last, **options)
+    _inside.bare(id, last, options)
+    return Cell(ask)
 
 
 async def run(prompt, *, schema=None, **options):
+    _inside.outside("run")
     return await _client(options).run(prompt, schema=schema, **options)
 
 
 async def ask(prompt, *, schema=None, timeout=None, **options):
     """`(await run(prompt)).result()`, the session closed after."""
+    _inside.outside("ask")
     return await _client(options).ask(prompt, schema=schema, timeout=timeout, **options)
