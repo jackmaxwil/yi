@@ -72,6 +72,7 @@ pub mod slash;
 pub mod spec;
 pub mod spend;
 pub mod subagent;
+pub use subagent::tree::discard_session_forks;
 pub mod suggest;
 pub mod telemetry;
 #[cfg(test)]

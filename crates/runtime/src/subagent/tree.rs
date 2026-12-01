@@ -24,7 +24,8 @@ const CHECK_WAIT_MAX: Duration = Duration::from_secs(590);
 const SELF: &str = "self";
 const NO_GATE: &str = "no gate is configured: `t.check()` with no command runs check.gate from the config, and it is unset; set it to this project's check command, or pass t.check(cmd)";
 
-type Free = HashMap<(PathBuf, String), ChildTree>;
+/// A free tree and the session that forked it, by checkout and name.
+type Free = HashMap<(PathBuf, String), (ChildTree, Option<String>)>;
 
 /// Trees no child holds yet, by owning session's checkout and name.
 fn free() -> &'static Mutex<Free> {
@@ -42,7 +43,7 @@ fn gates() -> &'static Mutex<HashMap<PathBuf, (String, Duration)>> {
 pub(crate) fn free_tree_path(session_cwd: &Path, name: &str) -> Option<PathBuf> {
     let trees = free().lock().unwrap_or_else(PoisonError::into_inner);
     let key = (session_cwd.to_path_buf(), name.to_owned());
-    trees.get(&key).map(|tree| tree.path().to_path_buf())
+    trees.get(&key).map(|(tree, _)| tree.path().to_path_buf())
 }
 
 fn checked_name(name: &str) -> Result<&str, String> {
@@ -108,13 +109,32 @@ impl SubagentHost {
         (self.options.cwd.clone(), name.to_owned())
     }
 
+    fn session_id(&self) -> Option<String> {
+        let store = (self.options.store)()?;
+        Some(yi_session::lock_session(&store).metadata().id.clone())
+    }
+
+    /// Invariant: a client's `_yi/host` reaches only its own session's free trees, though a cell
+    /// still reaches every session's on the checkout, since `exec.spawn` looks one up by name alone.
+    fn free_tree<'a>(&self, trees: &'a Free, name: &str) -> Option<&'a ChildTree> {
+        let (tree, owner) = trees.get(&self.free_key(name))?;
+        let client = crate::kernel::client::from_client();
+        (!client || *owner == self.session_id()).then_some(tree)
+    }
+
+    fn take_free(&self, name: &str) -> Option<ChildTree> {
+        let mut trees = free().lock().unwrap_or_else(PoisonError::into_inner);
+        self.free_tree(&trees, name)?;
+        trees.remove(&self.free_key(name)).map(|(tree, _)| tree)
+    }
+
     fn tree_path(&self, name: &str) -> Result<PathBuf, String> {
         if name == SELF {
             return Ok(self.options.cwd.clone());
         }
         checked_name(name)?;
         let trees = free().lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(tree) = trees.get(&self.free_key(name)) {
+        if let Some(tree) = self.free_tree(&trees, name) {
             return Ok(tree.path().to_path_buf());
         }
         drop(trees);
@@ -125,7 +145,7 @@ impl SubagentHost {
     /// Where `name` was cut: a free tree's base, a child's from its branch, the session's `HEAD`.
     fn tree_base(&self, name: &str, path: &Path) -> Result<Sha, String> {
         let trees = free().lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(tree) = trees.get(&self.free_key(name)) {
+        if let Some(tree) = self.free_tree(&trees, name) {
             return Ok(tree.base().clone());
         }
         drop(trees);
@@ -182,7 +202,7 @@ impl SubagentHost {
         free()
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(self.free_key(&name), tree);
+            .insert(self.free_key(&name), (tree, self.session_id()));
         Ok(reply)
     }
 
@@ -221,7 +241,11 @@ impl SubagentHost {
                 "commits or more",
                 "limit",
                 rows.len(),
-                &format!("t.log(limit={})", limit.saturating_mul(2).min(LOG_MAX)),
+                &next_call(
+                    name,
+                    "log",
+                    &format!("limit={}", limit.saturating_mul(2).min(LOG_MAX)),
+                ),
             ));
         }
         rows.extend(crate::checkpoint::snapshots_off_row(&path));
@@ -247,9 +271,11 @@ impl SubagentHost {
             None => self.tree_base(name, &path)?,
         };
         let mut reply = Map::new();
+        let offset = payload.get("offset").and_then(Value::as_u64);
+        let offset = usize::try_from(offset.unwrap_or(0)).unwrap_or(usize::MAX);
         if let Some(file) = payload.get("path").and_then(Value::as_str) {
             let patch = ops::patch(&path, &against, file).map_err(|error| error.to_string())?;
-            let (shown, cut) = cut_patch(patch, name, file);
+            let (shown, cut) = cut_patch(patch, offset, name, file);
             reply.insert("patch".to_owned(), json!(shown));
             if let Some(cut) = cut {
                 reply.insert("cut".to_owned(), json!(cut));
@@ -258,17 +284,23 @@ impl SubagentHost {
         }
         let rows = ops::diff_rows(&path, &against).map_err(|error| error.to_string())?;
         let total = rows.len();
-        let offset: usize = rows
+        let rows: Vec<String> = rows.into_iter().skip(offset).collect();
+        let bytes: usize = rows
             .iter()
             .take(ROWS_SHOWN)
             .map(|row| row.len().saturating_add(1))
             .sum();
+        let left = rows.len();
         let mut shown: Vec<String> = rows.into_iter().take(ROWS_SHOWN).collect();
-        if total > ROWS_SHOWN {
-            let next = format!("read(\"tree://{name}/\", offset={offset})");
+        if left > ROWS_SHOWN {
+            let after = offset.saturating_add(ROWS_SHOWN);
+            let next = match crate::kernel::client::from_client() {
+                true => next_call(name, "diff", &format!("offset={after}")),
+                false => format!("read(\"tree://{name}/\", offset={bytes})"),
+            };
             shown.push(yi_tools::cut_row(
                 ROWS_SHOWN,
-                total,
+                left,
                 "files",
                 "tree.rows",
                 ROWS_SHOWN,
@@ -442,23 +474,12 @@ impl SubagentHost {
     fn tree_discard(&self, payload: &Map<String, Value>) -> Result<Map<String, Value>, String> {
         let name = text(payload, "tree")?;
         checked_name(name)?;
-        let taken = free()
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&self.free_key(name));
-        let tree = taken.ok_or_else(|| {
+        let tree = self.take_free(name).ok_or_else(|| {
             format!(
                 "no free tree named \"{name}\": a child's goes back through rlm.discard_worktree"
             )
         })?;
-        let key = tree.path().to_string_lossy().into_owned();
-        warm::forget_tickets(&key);
-        let (stopped, quiescence) =
-            crate::lane::settle::stop_jobs_under(tree.path(), Duration::from_secs(5));
-        let settled = tree
-            .settle(&quiescence, self.deadline())
-            .map_err(|(_kept, error)| error.to_string())?;
-        settled.discard().map_err(|error| error.to_string())?;
+        let stopped = discard_free(tree, self.deadline())?;
         let mut reply = Map::new();
         if let Some(row) = stopped {
             reply.insert("stopped".to_owned(), json!(row));
@@ -469,9 +490,7 @@ impl SubagentHost {
     /// `tree="name"` on `rlm.run`: the child takes that tree. A plain fork is `t.fork()`.
     pub(super) fn take_free_tree(&self, name: &str) -> Result<ChildTree, String> {
         checked_name(name)?;
-        let mut trees = free().lock().unwrap_or_else(PoisonError::into_inner);
-        trees
-            .remove(&self.free_key(name))
+        self.take_free(name)
             .ok_or_else(|| format!("no free tree named \"{name}\""))
     }
 
@@ -498,8 +517,52 @@ impl SubagentHost {
     }
 }
 
-/// A patch past its cap, cut on a character and named at the cut.
-fn cut_patch(patch: String, name: &str, file: &str) -> (String, Option<String>) {
+/// Stops what runs in a free tree, settles it and hands its lane slot back; the stopped jobs' row.
+fn discard_free(tree: ChildTree, deadline: Option<Instant>) -> Result<Option<String>, String> {
+    warm::forget_tickets(&tree.path().to_string_lossy());
+    let (stopped, quiescence) =
+        crate::lane::settle::stop_jobs_under(tree.path(), Duration::from_secs(5));
+    let settled = tree
+        .settle(&quiescence, deadline)
+        .map_err(|(_kept, error)| error.to_string())?;
+    settled.discard().map_err(|error| error.to_string())?;
+    Ok(stopped)
+}
+
+/// A deleted session's free trees are discarded with it, so none holds its name or slot after.
+pub fn discard_session_forks(session: &str) -> Vec<String> {
+    let owned: Vec<ChildTree> = {
+        let mut trees = free().lock().unwrap_or_else(PoisonError::into_inner);
+        let keys: Vec<_> = (trees.iter())
+            .filter(|(_, (_, owner))| owner.as_deref() == Some(session))
+            .map(|(key, _)| key.clone())
+            .collect();
+        keys.iter()
+            .filter_map(|key| trees.remove(key))
+            .map(|(tree, _)| tree)
+            .collect()
+    };
+    (owned.into_iter())
+        .filter_map(|tree| discard_free(tree, None).err())
+        .collect()
+}
+
+/// The call that pages a tree verb on: the kernel's `t.<verb>(...)` to a cell, the `_yi/host`
+/// verb and its payload keys to a client, which has no kernel `Tree` and no `read`.
+fn next_call(name: &str, verb: &str, args: &str) -> String {
+    match crate::kernel::client::from_client() {
+        true => format!("tree.{verb}(tree={}, {args})", json!(name)),
+        false => format!("t.{verb}({args})"),
+    }
+}
+
+/// A patch past its cap from `offset`, cut on a character and named at the cut.
+fn cut_patch(patch: String, offset: usize, name: &str, file: &str) -> (String, Option<String>) {
+    let mut from = offset.min(patch.len());
+    while !patch.is_char_boundary(from) {
+        from = from.saturating_sub(1);
+    }
+    let patch = patch.get(from..).unwrap_or_default().to_owned();
     if patch.len() <= PATCH_CAP {
         return (patch, None);
     }
@@ -509,7 +572,14 @@ fn cut_patch(patch: String, name: &str, file: &str) -> (String, Option<String>) 
         at = at.saturating_sub(1);
     }
     let shown: String = patch.get(..at).unwrap_or_default().to_owned();
-    let next = format!("read(\"tree://{name}/{file}\")");
+    let next = match crate::kernel::client::from_client() {
+        true => next_call(
+            name,
+            "diff",
+            &format!("path={}, offset={}", json!(file), from.saturating_add(at)),
+        ),
+        false => format!("read(\"tree://{name}/{file}\")"),
+    };
     (
         shown,
         Some(yi_tools::cut_row(

@@ -255,6 +255,80 @@ def connect(socket=None):
     return Daemon(path)
 
 
+def _own(session, tree):
+    if tree._session is not session:
+        raise ValueError(f"Tree {tree.name!r} belongs to another session; a session reaches only its own "
+                         "forks: fork it from this session's tree()")
+    return tree
+
+
+class Tree:
+    """The kernel's `Tree`: fork, diff, merge, rewind and discard a named set of files. `check`, and
+    `both` and `absent` built on it, run a command and are not offered to a client, so absent here."""
+
+    def __init__(self, session, name="self", next="", base=None):
+        self._session, self.name, self.next, self.base = session, name, next, base
+
+    def __str__(self):
+        return self.name
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        """`with session.tree().fork() as f:` discards `f` when the block ends, however it ends."""
+        self.discard()
+
+    def _ask(self, verb, kind, field=None, **fields):
+        return self._session._pipe.run(self._session._core.tree(verb, self.name, fields, kind, field))
+
+    def fork(self, name=None, *, at=None, carry=None):
+        """A new tree from this one, or from `at`, a tree id from `head()`, cut clean."""
+        reply = self._session._pipe.run(self._session._core.tree_fork(self.name, name, at, carry))
+        return Tree(self._session, reply.name, reply.next, reply.base)
+
+    def head(self):
+        return self._ask("head", "String", "tree")
+
+    def log(self, limit=20):
+        return self._ask("log", "Vec<String>", "rows", limit=limit)
+
+    def diff(self, against=None, path=None, offset=None):
+        """Files changed since the cut; `offset` starts a page where a cut row says to."""
+        return self._ask("diff", "HostTreeDiff", against=against, path=path, offset=offset)
+
+    def merge(self, *others):
+        return self._ask("merge", "HostTreeMerge", others=[str(getattr(o, "name", o)) for o in others])
+
+    def rewind(self, to, paths=None):
+        self._ask("rewind", "HostDone", to=to, paths=paths)
+
+    def discard(self):
+        return self._ask("discard", "HostTreeDiscard")
+
+
+class Memory:
+    """`memory.save`, `read`, `forget` and `search`: the repository's notes, then the user's global
+    ones; at most three saves a session, a client's and its cells' together."""
+
+    def __init__(self, run, core):
+        self._run, self._core = run, core
+
+    def save(self, markdown, fields=None):
+        return self._run(self._core.memory("save", {"markdown": markdown, "fields": fields}, "HostMemorySaved"))
+
+    def read(self, name, scope=None):
+        return self._run(self._core.memory("read", {"name": name, "scope": scope}, "HostMemoryNote"))
+
+    def forget(self, name, scope=None):
+        return self._run(self._core.memory("forget", {"name": name, "scope": scope}, "HostMemoryForgot"))
+
+    def search(self, query, scope=None, limit=None):
+        """The best hits; `notice` in the reply names the cut when `limit` (5) held some back."""
+        fields = {"query": query, "scope": scope, "limit": limit}
+        return self._run(self._core.memory("search", fields, "HostMemoryHits"))
+
+
 class Session:
     """A root session in its own `yi acp` process: new, or a stored one by id (`last=True` for the
     newest in this directory), or one joined through a [Daemon]. A context manager; `close()` reaps
@@ -350,6 +424,16 @@ class Session:
 
     def list_agents(self):
         return self._pipe.run(self._core.list_agents())
+
+    def tree(self, name="self"):
+        """A tree by name, `self` being this session's checkout: the kernel's `rlm.tree()`. A `Tree`
+        another session made is refused: a session reaches only its own forks."""
+        return _own(self, name) if isinstance(name, Tree) else Tree(self, str(name))
+
+    @property
+    def memory(self):
+        """The notes this checkout and this user keep across sessions: `memory.*` as a cell sends it."""
+        return Memory(self._pipe.run, self._core)
 
     def steer(self, text):
         """Steer this session's turn; on a joined session, the run in flight, whoever started it."""

@@ -579,6 +579,7 @@ impl AcpState {
                     self.release_parked(&id);
                 }
                 crate::resident::forget(&id);
+                let _left = yi_runtime::discard_session_forks(&id);
                 self.closed.insert(id.clone());
                 self.repo
                     .delete(&id)

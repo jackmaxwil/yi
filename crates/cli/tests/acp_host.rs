@@ -12,8 +12,8 @@ use crate::yi_bin::yi_command;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
-/// The v1 requests re-recorded, then the child and mail verbs; v1's refusals listed six verbs.
-const FIXTURE: &str = "../types/tests/fixtures/acp/host/host-v2.jsonl";
+/// v3's requests re-recorded, then a tree's head, log, start, rewind and a paged diff.
+const FIXTURE: &str = "../types/tests/fixtures/acp/host/host-v4.jsonl";
 
 /// A scratch git repository under target/ holding the run's HOME and sessions, ignored by it.
 fn scratch_repo(tag: &str) -> Result<Scratch, Box<dyn Error>> {
@@ -74,14 +74,16 @@ fn settled(client: &mut AcpClient, name: &str) -> TestResult {
     Ok(())
 }
 
-/// What differs run to run in a reply: child ids, paths under the scratch dir, idle seconds.
+/// What differs run to run in a reply: child ids, paths under the scratch dir, idle seconds, and
+/// every commit or tree id, which a fresh scratch repository mints anew.
 fn normalized(mut value: Value) -> Value {
     fn walk(value: &mut Value) {
         match value {
             Value::Object(map) => {
                 for (key, field) in map.iter_mut() {
                     match key.as_str() {
-                        "rlm_child_id" | "interrupted" | "session_dir" | "idle_s" | "sentAt" => {
+                        "rlm_child_id" | "interrupted" | "session_dir" | "idle_s" | "sentAt"
+                        | "base" => {
                             *field = json!("*");
                         }
                         _ => walk(field),
@@ -89,6 +91,14 @@ fn normalized(mut value: Value) -> Value {
                 }
             }
             Value::Array(items) => items.iter_mut().for_each(walk),
+            Value::String(text) => {
+                let hex =
+                    |word: &str| word.len() >= 7 && word.bytes().all(|b| b.is_ascii_hexdigit());
+                let words = text
+                    .split(' ')
+                    .map(|word| if hex(word) { "*" } else { word });
+                *text = words.collect::<Vec<_>>().join(" ");
+            }
             _ => {}
         }
     }
@@ -115,7 +125,7 @@ fn a_host_session_replays_as_recorded() -> TestResult {
     let session = new_faux_session(&mut client, &dir)?;
     let fixture = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(FIXTURE))?;
     let lines: Vec<&str> = fixture.lines().collect();
-    let mut replayed = 0_usize;
+    let (mut replayed, mut head) = (0_usize, String::new());
     for pair in lines.chunks(2) {
         let [request, reply] = pair else {
             return Err("a request without its reply".into());
@@ -123,9 +133,15 @@ fn a_host_session_replays_as_recorded() -> TestResult {
         let mut request: Value = serde_json::from_str(request)?;
         request["params"]["sessionId"] = json!(session);
         let id = request["id"].as_str().ok_or("an id")?.to_owned();
+        if request["params"]["verb"] == "tree.rewind" {
+            request["params"]["payload"]["to"] = json!(head);
+        }
         let params = request["params"].clone();
         let frames = client.request(&id, "_yi/host", params)?;
         let live = frames.last().cloned().ok_or("no reply")?;
+        if let Some(tree) = live["result"]["tree"].as_str() {
+            head = tree.to_owned();
+        }
         let recorded: Value = serde_json::from_str(reply)?;
         assert_eq!(normalized(live), normalized(recorded), "{request}");
         if id == "h0" {
@@ -146,7 +162,7 @@ fn a_host_session_replays_as_recorded() -> TestResult {
         }
         replayed = replayed.saturating_add(1);
     }
-    assert_eq!(replayed, 38, "every recorded request");
+    assert_eq!(replayed, 65, "every recorded request");
     client.finish()
 }
 
@@ -1073,5 +1089,378 @@ fn a_client_started_service_ends_when_its_session_closes() -> TestResult {
         "the service ran on past the close"
     );
     std::fs::write(&go, "")?;
+    client.finish()
+}
+
+/// The cell's outcome under the host's names, so two mirrored requests compare as one.
+fn renamed(outcome: &Value, pairs: &[(&str, &str)]) -> Result<Value, Box<dyn Error>> {
+    let mut text = outcome.to_string();
+    for (cell_name, host_name) in pairs {
+        text = text.replace(cell_name, host_name);
+    }
+    Ok(serde_json::from_str(&text)?)
+}
+
+fn note(name: &str) -> Value {
+    json!({"markdown": format!("---\nname: {name}\ndescription: hook for {name}\ntype: project\n---\nbody of {name}\n")})
+}
+
+/// Dies with any tree or memory verb answering a client's `_yi/host` other than the same request
+/// from that client's own cell, refusals included, or a client's save not spending the session's
+/// one save budget: each case runs on mirrored names, the cell's first.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn each_tree_and_memory_verb_answers_host_and_cell_alike() -> TestResult {
+    let dir = scratch_repo("yi-host-tree")?;
+    std::fs::write(dir.join("dirt.txt"), "uncommitted\n")?;
+    let script = faux_script(&dir, &[json!({"text": "hi"})])?;
+    let mut client = spawn(&dir, &["--model", "faux/faux-1", "--faux", &script])?;
+    let session = new_faux_session(&mut client, &dir)?;
+    let names = [("cellt", "hostt"), ("cellnote", "hostnote")];
+    let head = result_of(&host(
+        &mut client,
+        "head",
+        &session,
+        "tree.head",
+        json!({"tree": "self"}),
+    )?)?;
+    let head = head["tree"].as_str().ok_or("a tree id")?.to_owned();
+    let cases = [
+        ("tree.start", json!({})),
+        ("tree.fork", json!({"name": "cellt"})),
+        ("tree.fork", json!({"name": "cellt"})),
+        ("tree.fork", json!({"name": "bad name"})),
+        ("tree.head", json!({"tree": "cellt"})),
+        ("tree.log", json!({"tree": "self", "limit": 1})),
+        ("tree.diff", json!({"tree": "cellt"})),
+        ("tree.diff", json!({"tree": "cellt", "path": "dirt.txt"})),
+        ("tree.diff", json!({"tree": "nobody"})),
+        ("tree.merge", json!({"tree": "cellt", "others": []})),
+        ("tree.merge", json!({"tree": "cellt", "others": ["nobody"]})),
+        ("tree.rewind", json!({"tree": "cellt", "to": head})),
+        ("tree.rewind", json!({"tree": "cellt", "to": "nope"})),
+        ("tree.discard", json!({"tree": "cellt"})),
+        ("tree.discard", json!({"tree": "self"})),
+        ("memory.search", json!({"query": "cellnote"})),
+        ("memory.save", note("cellnote")),
+        ("memory.save", json!({"markdown": "no type here"})),
+        ("memory.read", json!({"name": "cellnote"})),
+        (
+            "memory.read",
+            json!({"name": "cellnote", "scope": "elsewhere"}),
+        ),
+        ("memory.search", json!({"query": "hook", "limit": 1})),
+        ("memory.forget", json!({"name": "cellnote"})),
+        ("memory.forget", json!({"name": "cellnote"})),
+    ];
+    for (n, (verb, payload)) in cases.iter().enumerate() {
+        let from_cell = by_cell(&mut client, n, &session, verb, payload)?;
+        let mirrored = renamed(payload, &names)?;
+        let from_host = by_host(&mut client, &format!("eq-{n}"), &session, verb, &mirrored)?;
+        // A request naming nothing of its own reads both sides' work, so it compares unrenamed.
+        let from_cell = match mirrored == *payload {
+            true => from_cell,
+            false => renamed(&from_cell, &names)?,
+        };
+        // A cut names each caller's own call for the rest: the kernel's for a cell, the verb's here.
+        let own_call = [("the rest: t.log(", "the rest: tree.log(tree=\\\"self\\\", ")];
+        let from_cell = renamed(&from_cell, &own_call)?;
+        assert_eq!(
+            normalized(from_cell),
+            normalized(from_host),
+            "{verb} {payload}"
+        );
+    }
+    result_of(&host(
+        &mut client,
+        "s1",
+        &session,
+        "memory.save",
+        note("one"),
+    )?)?;
+    let spent = by_host(&mut client, "s2", &session, "memory.save", &note("two"))?;
+    assert_eq!(
+        spent["error"], "memory.save: at most 3 saves per session; this is save 4",
+        "a client's saves spend the cell's budget: {spent}"
+    );
+    let check = host(
+        &mut client,
+        "chk",
+        &session,
+        "tree.check",
+        json!({"tree": "self", "cmd": "true"}),
+    )?;
+    assert_eq!(check["error"]["code"], -32001, "{check}");
+    client.finish()
+}
+
+/// Dies with a client's `_yi/host` reaching a free tree another session forked, by name, to read,
+/// fork, merge, discard or hand to a child. A cell still reaches it: the table is keyed by checkout.
+#[test]
+fn a_free_tree_of_one_session_is_out_of_reach_from_anothers_client() -> TestResult {
+    let dir = scratch_repo("yi-host-reach3")?;
+    let script = faux_script(&dir, &[json!({"text": "hi"})])?;
+    let mut client = spawn(&dir, &["--model", "faux/faux-1", "--faux", &script])?;
+    let owner = new_faux_session(&mut client, &dir)?;
+    let other = client.request(
+        "n2",
+        "session/new",
+        json!({"cwd": dir.display().to_string()}),
+    )?;
+    let other = (other.last()).and_then(|frame| frame["result"]["sessionId"].as_str());
+    let other = other.ok_or("a second session")?.to_owned();
+    let fork = json!({"name": "mine"});
+    result_of(&host(&mut client, "fork", &owner, "tree.fork", fork)?)?;
+    let mine = json!({"tree": "mine"});
+    let attempts = [
+        ("tree.head", mine.clone()),
+        ("tree.fork", json!({"from": "mine"})),
+        ("tree.merge", json!({"tree": "self", "others": ["mine"]})),
+    ];
+    for (n, (verb, payload)) in attempts.iter().enumerate() {
+        let refused = host(&mut client, &format!("x{n}"), &other, verb, payload.clone())?;
+        assert_eq!(
+            refused["error"]["message"], "no tree named \"mine\"",
+            "{verb}: {refused}"
+        );
+    }
+    let taken = host(&mut client, "gone", &other, "tree.discard", mine.clone())?;
+    assert_eq!(
+        taken["error"]["message"],
+        "no free tree named \"mine\": a child's goes back through rlm.discard_worktree",
+        "{taken}"
+    );
+    let run = json!({"prompt": "hi", "kwargs": {"name": "kid", "tree": "mine"}});
+    let handed = host(&mut client, "run", &other, "rlm.run", run)?;
+    assert_eq!(handed["error"]["code"], -32002, "{handed}");
+    result_of(&host(&mut client, "own", &owner, "tree.head", mine)?)?;
+    client.finish()
+}
+
+/// Dies with tree or memory verbs not reaching a daemon's worker, or a fork one client of a
+/// session made being out of reach of the session's second client: a fork is the session's.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn a_daemon_sessions_fork_and_note_reach_its_second_client() -> TestResult {
+    let dir = scratch_repo("yi-host-daemon3")?;
+    let home: PathBuf = dir.join("home");
+    let short = Scratch::new("yh-d3")?;
+    let (daemon, socket) =
+        crate::daemon::spawn_daemon_with(&short, &home, &["--model", "faux/faux-1"])?;
+    let _daemon = crate::reaped::Reaped(daemon);
+    let mut first = crate::serve_daemon::DaemonClient::connect(&socket)?;
+    first.request("i1", "initialize", json!({"protocolVersion": 2}))?;
+    let cwd = dir.display().to_string();
+    let new = first.request("n1", "session/new", json!({"cwd": cwd}))?;
+    let session = new["result"]["sessionId"]
+        .as_str()
+        .ok_or("a session")?
+        .to_owned();
+    let mut second = crate::serve_daemon::DaemonClient::connect(&socket)?;
+    second.request("i2", "initialize", json!({"protocolVersion": 2}))?;
+    let resume = json!({"sessionId": session, "cwd": cwd, "replayFrom": 0});
+    second.request("r2", "session/resume", resume)?;
+    let verb = |verb: &str, payload: Value| json!({"sessionId": session, "verb": verb, "payload": payload});
+    let forked = first.request(
+        "fork",
+        "_yi/host",
+        verb("tree.fork", json!({"name": "shared"})),
+    )?;
+    assert_eq!(forked["result"]["name"], "shared", "{forked}");
+    let head = second.request(
+        "head",
+        "_yi/host",
+        verb("tree.head", json!({"tree": "shared"})),
+    )?;
+    assert!(head["result"]["tree"].is_string(), "{head}");
+    let saved = first.request("save", "_yi/host", verb("memory.save", note("daemon")))?;
+    assert_eq!(saved["result"]["scope"], "repo", "{saved}");
+    let read = second.request(
+        "read",
+        "_yi/host",
+        verb("memory.read", json!({"name": "daemon"})),
+    )?;
+    assert_eq!(read["result"]["text"], "body of daemon", "{read}");
+    let gone = second.request(
+        "gone",
+        "_yi/host",
+        verb("tree.discard", json!({"tree": "shared"})),
+    )?;
+    assert!(gone["result"].is_object(), "{gone}");
+    Ok(())
+}
+
+fn second_session(client: &mut AcpClient, id: &str, dir: &Path) -> Result<String, Box<dyn Error>> {
+    let cwd = json!({"cwd": dir.display().to_string()});
+    let other = client.request(id, "session/new", cwd)?;
+    let other = (other.last()).and_then(|frame| frame["result"]["sessionId"].as_str());
+    Ok(other.ok_or("a session")?.to_owned())
+}
+
+/// Dies with a session losing its own fork once it is closed and resumed or unloaded past the
+/// resident limit: the owner is the session, not the object that held it.
+#[test]
+fn a_session_keeps_its_fork_across_a_resume_and_an_unload() -> TestResult {
+    let dir = scratch_repo("yi-host-resume")?;
+    let script = faux_script(&dir, &[json!({"text": "hi"})])?;
+    let mut client = spawn(&dir, &["--model", "faux/faux-1", "--faux", &script])?;
+    let owner = new_faux_session(&mut client, &dir)?;
+    let mine = json!({"tree": "mine"});
+    result_of(&host(
+        &mut client,
+        "fork",
+        &owner,
+        "tree.fork",
+        json!({"name": "mine"}),
+    )?)?;
+    client.request("close", "session/close", json!({"sessionId": owner}))?;
+    let resume = json!({"sessionId": owner, "cwd": dir.display().to_string()});
+    client.request("resume", "session/resume", resume)?;
+    result_of(&host(&mut client, "h1", &owner, "tree.head", mine.clone())?)?;
+    for n in 0..9 {
+        second_session(&mut client, &format!("n{n}"), &dir)?;
+    }
+    result_of(&host(&mut client, "h2", &owner, "tree.head", mine.clone())?)?;
+    let other = second_session(&mut client, "n-other", &dir)?;
+    let refused = host(&mut client, "h3", &other, "tree.head", mine.clone())?;
+    assert_eq!(
+        refused["error"]["message"], "no tree named \"mine\"",
+        "{refused}"
+    );
+    result_of(&host(&mut client, "gone", &owner, "tree.discard", mine)?)?;
+    client.finish()
+}
+
+/// Dies with a deleted session's fork left holding its name and lane slot: a delete discards it.
+#[test]
+fn a_deleted_sessions_fork_is_discarded_with_it() -> TestResult {
+    let dir = scratch_repo("yi-host-delfork")?;
+    let script = faux_script(&dir, &[json!({"text": "hi"})])?;
+    let mut client = spawn(&dir, &["--model", "faux/faux-1", "--faux", &script])?;
+    let owner = new_faux_session(&mut client, &dir)?;
+    result_of(&host(
+        &mut client,
+        "fork",
+        &owner,
+        "tree.fork",
+        json!({"name": "mine"}),
+    )?)?;
+    client.request("del", "session/delete", json!({"sessionId": owner}))?;
+    let other = second_session(&mut client, "n2", &dir)?;
+    let again = host(
+        &mut client,
+        "again",
+        &other,
+        "tree.fork",
+        json!({"name": "mine"}),
+    )?;
+    assert_eq!(result_of(&again)?["name"], "mine", "{again}");
+    client.finish()
+}
+
+/// The `next` a cut row names, read past its `the rest: ` label.
+fn rest_of(row: &str) -> &str {
+    row.rsplit_once("the rest: ")
+        .map_or("", |(_, call)| call.trim_end_matches(']'))
+}
+
+/// Dies with a cut on a client's `tree.diff` or `tree.log` naming a call the client cannot make,
+/// or that call not returning the rest: a page past the eight-row, 16 KiB and `limit` caps.
+#[test]
+fn a_clients_diff_and_log_cuts_name_the_call_that_gets_the_rest() -> TestResult {
+    let dir = scratch_repo("yi-host-pages")?;
+    let script = faux_script(&dir, &[json!({"text": "hi"})])?;
+    for n in 0..12 {
+        std::fs::write(dir.join(format!("f{n:02}.txt")), "x\n")?;
+    }
+    std::fs::write(dir.join("big.txt"), "é line of text\n".repeat(2000))?;
+    let mut client = spawn(&dir, &["--model", "faux/faux-1", "--faux", &script])?;
+    let session = new_faux_session(&mut client, &dir)?;
+    let first = result_of(&host(
+        &mut client,
+        "d1",
+        &session,
+        "tree.diff",
+        json!({"tree": "self"}),
+    )?)?;
+    let files = first["files"].as_array().ok_or("files")?;
+    let row = files.last().and_then(Value::as_str).ok_or("a cut row")?;
+    assert_eq!(rest_of(row), "tree.diff(tree=\"self\", offset=8)", "{row}");
+    let next = json!({"tree": "self", "offset": 8});
+    let rest = result_of(&host(&mut client, "d2", &session, "tree.diff", next)?)?;
+    let rest = rest["files"].as_array().ok_or("files")?;
+    let shown: Vec<&Value> = files.iter().take(8).chain(rest.iter()).collect();
+    assert_eq!(shown.len(), 15, "{shown:?}");
+    let patch = json!({"tree": "self", "path": "big.txt"});
+    let cut = result_of(&host(&mut client, "p1", &session, "tree.diff", patch)?)?;
+    let call = rest_of(cut["cut"].as_str().ok_or("a patch cut")?).to_owned();
+    let offset = cut["patch"].as_str().ok_or("a patch")?.len();
+    let named = format!("tree.diff(tree=\"self\", path=\"big.txt\", offset={offset})");
+    assert_eq!(call, named);
+    let mut whole = cut["patch"].as_str().ok_or("a patch")?.to_owned();
+    let mut next = Some(offset);
+    for n in 0..8 {
+        let Some(offset) = next else { break };
+        let page = json!({"tree": "self", "path": "big.txt", "offset": offset});
+        let tail = result_of(&host(
+            &mut client,
+            &format!("p{n}"),
+            &session,
+            "tree.diff",
+            page,
+        )?)?;
+        whole.push_str(tail["patch"].as_str().ok_or("a page")?);
+        next = tail["cut"].as_str().map(|_| whole.len());
+        if let Some(row) = tail["cut"].as_str() {
+            let named = format!(
+                "tree.diff(tree=\"self\", path=\"big.txt\", offset={})",
+                whole.len()
+            );
+            assert_eq!(rest_of(row), named);
+        }
+    }
+    assert!(
+        next.is_none() && whole.ends_with("+é line of text\n"),
+        "{whole}"
+    );
+    assert_eq!(whole.matches("+é line").count(), 2000);
+    let log = result_of(&host(
+        &mut client,
+        "l1",
+        &session,
+        "tree.log",
+        json!({"tree": "self", "limit": 1}),
+    )?)?;
+    let rows = log["rows"].as_array().ok_or("rows")?;
+    let row = rows.get(1).and_then(Value::as_str).ok_or("a log cut row")?;
+    assert_eq!(rest_of(row), "tree.log(tree=\"self\", limit=2)", "{row}");
+    client.finish()
+}
+
+/// Dies with front matter or `fields` carrying a note past the cap its body has: the note as
+/// stored is held to it, for a client and its cells alike.
+#[test]
+fn a_note_past_the_cap_in_its_fields_is_refused() -> TestResult {
+    let dir = scratch_repo("yi-host-notecap")?;
+    let script = faux_script(&dir, &[json!({"text": "hi"})])?;
+    let mut client = spawn(&dir, &["--model", "faux/faux-1", "--faux", &script])?;
+    let session = new_faux_session(&mut client, &dir)?;
+    let mut padded = note("padded");
+    padded["fields"] = json!({"pad": "x".repeat(9000)});
+    let refused = host(&mut client, "pad", &session, "memory.save", padded)?;
+    let message = refused["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        message.starts_with("memory.save: the note as stored is 9")
+            && message.ends_with("bytes, the cap is 8192"),
+        "{refused}"
+    );
+    let found = result_of(&host(
+        &mut client,
+        "s",
+        &session,
+        "memory.search",
+        json!({"query": "padded"}),
+    )?)?;
+    assert_eq!(found["total"], 0, "{found}");
     client.finish()
 }

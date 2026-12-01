@@ -326,6 +326,18 @@ print(json.dumps([sent["receipts"][0]["state"], got["reply"], got["envelope"]["f
 """
 MAIL_REPLIES = [ANSWER, "thinking about it", "the answer is 42"]
 
+# A tree round trip: fork the session's files, read and fold the fork, put it back and drop it.
+TREE = """import json
+t = rlm.tree()
+f = await t.fork("probe")
+d = await f.diff()
+m = await f.merge()
+await f.rewind(await f.head())
+await f.discard()
+rows = await t.log(1)
+print(json.dumps([f.name, str(t), len(f.base), d["summary"], d["would_conflict"], m["summary"], len(rows)]))
+"""
+
 
 @dataclasses.dataclass
 class Found:
@@ -405,6 +417,37 @@ class Children(Live):
         here, there = self.twins(MAIL, MAIL_REPLIES)
         self.assertEqual(json.loads(here), ["inboxed", "the answer is 42", "kid", "parent", 0, ["parent", "kid"]])
         self.assertEqual(there.splitlines()[0], here.rstrip("\n"), there)
+
+    def test_one_tree_round_trip_runs_alike_outside_yi_and_as_a_kernel_cell(self):
+        (self.repo / "dirt.txt").write_text("uncommitted\n")
+        here, there = self.twins(TREE, ["hi"])
+        self.assertEqual(json.loads(here), ["probe", "self", 40, "1 file differs", [], "merged 0 of 0", 2])
+        self.assertEqual(there.splitlines()[0], here.rstrip("\n"), there)
+
+    def test_memory_answers_the_sdk_as_it_answers_a_cell_and_shares_its_save_budget(self):
+        note = lambda name: f"---\nname: {name}\ndescription: hook for {name}\ntype: project\n---\nbody\n"
+        cell = ("import json\nprint(json.dumps(await rlm.host_request('memory.search', {'query': 'hook', 'limit': 1})))\n"
+                "await rlm.host_request('memory.save', {'markdown': %r})\n" % note("three"))
+        with yi.testing.faux(replies=["hi"]) as model:
+            with self.yi.session(model=model, here=True) as s:
+                saved = [s.memory.save(note(name)) for name in ("one", "two")]
+                hits = s.memory.search("hook", limit=1)
+                s._core.tailing = True
+                sent = s._pipe.run(s._core.call("_yi/kernel_execute", {"sessionId": s.id, "code": cell}))
+                while (ev := s._pipe.run(s._core.tail())) is not None:
+                    if isinstance(ev, yi.ToolEnd) and ev.id == sent["callId"]:
+                        break
+                s._core.tailing = False
+                with self.assertRaises(yi.Failed) as spent:
+                    s.memory.save(note("four"))
+                read, gone = s.memory.read("one"), s.memory.forget("two")
+        shown = "".join(c.text or "" for c in ev.result.content or ())
+        self.assertEqual([x.updated for x in saved], [False, False])
+        self.assertEqual(json.loads(shown.splitlines()[0]), {"notice": hits.notice, "hits": [dict(h.name and {
+            "name": h.name, "description": h.description, "scope": h.scope}) for h in hits.hits], "total": hits.total})
+        self.assertEqual((hits.total, hits.notice), (2, '[1 of 2 notes · limit 1 · memory.search("hook", limit=2) for all]'))
+        self.assertEqual(str(spent.exception), "memory.save: at most 3 saves per session; this is save 4")
+        self.assertEqual((read.text, read.kind, gone.name), ("body", "project", "two"))
 
     def test_a_service_answers_mail_and_ends_on_delete_with_the_kernels_refusals(self):
         with yi.testing.faux(replies=["ready", "thinking about it", "the answer is 42"]) as model:

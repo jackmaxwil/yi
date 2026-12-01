@@ -394,3 +394,252 @@ pub struct HostReceiveReply {
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
+
+/// `tree.head`, `tree.discard` payload: a tree by the name its fork returned, or `self`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostTreePayload {
+    pub tree: String,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `tree.fork` payload: `from` defaults to `self`, `name` to one the host mints; `at` cuts clean
+/// at a tree id; `carry` names ignored paths to copy too.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct HostTreeForkPayload {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carry: Option<Vec<String>>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `tree.fork` reply: the new tree's name, the commit it was cut from, and rows on what it carried.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostTreeFork {
+    pub name: String,
+    pub base: String,
+    pub next: String,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `tree.head` reply: a tree id naming the tree's files now.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostTreeHead {
+    pub tree: String,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `tree.log` payload: `limit` defaults to 20 and is clamped to 256, a full page saying so in a row.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostTreeLogPayload {
+    pub tree: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u64>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `tree.log` reply: one commit a row, newest first, then any cut or snapshot row.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostTreeLog {
+    pub rows: Vec<String>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `tree.diff` payload: `against` a tree id instead of the cut; `path` asks for one file's patch.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostTreeDiffPayload {
+    pub tree: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub against: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Where a page starts: a file row of the listing, or a byte of `path`'s patch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<u64>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `tree.diff` reply: a `path`'s `patch`, `cut` past its cap; else eight `files` rows, a cut row
+/// naming the rest, `summary`, and `would_conflict`, null when the merge trial itself failed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostTreeDiff {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub would_conflict: Option<Value>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `tree.merge` payload: the trees folded into `tree`, uncommitted.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostTreeMergePayload {
+    pub tree: String,
+    pub others: Vec<String>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `tree.merge` reply: a tree that conflicted moved nothing and is named in `conflicts`, at most
+/// eight rows, `cut` naming the rest.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostTreeMerge {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<Vec<String>>,
+    pub merged: Vec<String>,
+    pub summary: String,
+    pub conflicts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `tree.rewind` payload: the files back to `to`, a tree id; `paths` limits it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostTreeRewindPayload {
+    pub tree: String,
+    pub to: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paths: Option<Vec<String>>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `tree.start` and `tree.rewind` reply: nothing beyond success.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct HostDone {
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `tree.discard` reply: `stopped` names the jobs a free tree still ran when it was removed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostTreeDiscard {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<String>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `memory.save` payload: a note as markdown with front matter; `fields` overlays string fields.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostMemorySavePayload {
+    pub markdown: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fields: Option<Map<String, Value>>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `memory.save` reply: `scope` is `repo` or `global`; `updated` when the name existed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostMemorySaved {
+    pub name: String,
+    pub description: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub scope: String,
+    pub updated: bool,
+    pub warnings: Vec<String>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `memory.read` and `memory.forget` payload: a note by name or hook; no `scope` looks in the
+/// repository's store, then the global one.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostMemoryNamePayload {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `memory.read` reply: `type` is null for a note with none; a row in `warnings` says when the
+/// name matched no note and the closest one by search was opened instead.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostMemoryNote {
+    pub name: String,
+    pub description: String,
+    #[serde(
+        rename = "type",
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub kind: Option<Value>,
+    pub scope: String,
+    pub text: String,
+    pub warnings: Vec<String>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `memory.forget` reply.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostMemoryForgot {
+    pub name: String,
+    pub scope: String,
+    pub warnings: Vec<String>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `memory.search` payload: `limit` defaults to 5, and a cut says so in the reply's `notice`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostMemorySearchPayload {
+    pub query: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u64>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `memory.search` reply: the best `hits` of `total`; `notice` is the cut row when hits were kept
+/// back, naming the call that lists them all.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostMemoryHits {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
+    pub hits: Vec<HostMemoryHit>,
+    pub total: u64,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// One `memory.search` hit: the note's name, its hook, and the store it is in.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostMemoryHit {
+    pub name: String,
+    pub description: String,
+    pub scope: String,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}

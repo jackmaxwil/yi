@@ -142,6 +142,8 @@ pub enum DocError {
     HookTooLong { len: usize, max: usize },
     #[error("body is {len} bytes, the cap is {max}")]
     BodyTooLong { len: usize, max: usize },
+    #[error("the note as stored is {len} bytes, the cap is {max}")]
+    NoteTooLong { len: usize, max: usize },
     #[error("no type: add `type:` (user, feedback, project, or reference)")]
     NoType,
     #[error("type is {0:?}; it must be user, feedback, project, or reference")]
@@ -506,14 +508,20 @@ pub fn draft(markdown: &str, overlay: &[(String, String)]) -> Result<Draft, DocE
             ));
         }
     }
+    let memory = Memory {
+        name,
+        hook,
+        kind,
+        body,
+        extra,
+    };
+    // Incident: a `fields` value of 2 MB was stored whole beside an 8 KiB body.
+    let len = memory.render().len();
+    if len > BODY_CAP {
+        return Err(DocError::NoteTooLong { len, max: BODY_CAP });
+    }
     Ok(Draft {
-        memory: Memory {
-            name,
-            hook,
-            kind,
-            body,
-            extra,
-        },
+        memory,
         scope,
         warnings,
     })
