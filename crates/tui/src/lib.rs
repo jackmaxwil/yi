@@ -47,6 +47,7 @@ pub mod reveal;
 mod rewrite;
 pub mod rows;
 pub mod status;
+mod suggest;
 pub mod table;
 pub mod term;
 pub mod terminal;

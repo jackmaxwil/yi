@@ -71,8 +71,12 @@ pub fn config_update(
     config_options: Vec<Value>,
     context_window: u64,
     rewriter: Option<RewriteLength>,
+    suggester: Option<bool>,
 ) -> acp::SessionUpdate {
-    let extra = Map::new();
+    let mut extra = Map::new();
+    if let Some(suggester) = suggester {
+        extra.insert("suggester".to_owned(), Value::Bool(suggester));
+    }
     yi(&AcpYiUpdate::Config(AcpConfigUpdate {
         config_options,
         context_window,

@@ -13,6 +13,8 @@ use yi_types::acp_update::AcpTurn;
 use yi_types::event::AgentEvent;
 use yi_types::message::{AgentMessage, Usage};
 
+use crate::INVALID_PARAMS;
+use crate::daemon::now_ms;
 use crate::update::PendingPrompt;
 
 /// Whether each session's last `session/new` or `session/resume` here asked for run records.
@@ -157,6 +159,60 @@ impl Turn {
             answer_error,
             events_dropped: (self.dropped > 0).then_some(self.dropped),
             extra: serde_json::Map::new(),
+        }
+    }
+}
+
+impl crate::AcpState {
+    /// Answered by the forwarder once the prompt is inserted; only a refusal answers here.
+    pub(crate) fn prompt(
+        &mut self,
+        request: Value,
+        params: &Value,
+    ) -> Option<Result<Value, (i64, String)>> {
+        if let Some(id) = params.get("sessionId").and_then(Value::as_str) {
+            let id = id.to_owned();
+            self.ensure_loaded(&id);
+        }
+        self.prompt_serial = self.prompt_serial.saturating_add(1);
+        let message_id = format!("msg_p{}", self.prompt_serial);
+        let (handle, _) = match self.session(params) {
+            Ok(found) => found,
+            Err(refused) => return Some(Err(refused)),
+        };
+        (handle.last_active).store(now_ms(), Ordering::Relaxed);
+        let (text, images, schema) = match prompt_parts(params) {
+            Ok(parts) => parts,
+            Err(error) => return Some(Err((INVALID_PARAMS, format!("_meta.yi.schema: {error}")))),
+        };
+        let alone = schema.is_some();
+        let pending = PendingPrompt {
+            text: text.clone(),
+            message_id: message_id.clone(),
+            request: Some(request),
+            schema,
+        };
+        crate::update::queued(&handle.prompts).push(pending);
+        let prompt = yi_types::message::AgentMessage::user_input_with_images(&text, images);
+        let submitted = if alone {
+            handle.session.submit_alone(prompt)
+        } else {
+            handle.session.submit_message(prompt)
+        };
+        match submitted {
+            Ok(Some(place)) => {
+                // The forwarder may have inserted it first and answered with the request.
+                crate::update::queued(&handle.prompts)
+                    .iter_mut()
+                    .find(|held| held.message_id == message_id)
+                    .and_then(|held| held.request.take())?;
+                let answer = yi_types::acp::AcpPromptResult {
+                    message_id,
+                    queue_place: u64::try_from(place).ok(),
+                };
+                Some(Ok(serde_json::json!(answer)))
+            }
+            _ => None,
         }
     }
 }

@@ -1,14 +1,21 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
+use yi_types::tool_value::{ContextLayer, ContextSlice, ContextValue};
 
 use crate::hashline::blocks::{INDENT_LEVEL, indent_width};
 use crate::process::{OUTPUT_CAP, host_command, run_captured};
 use crate::tool::{Tool, ToolContext, ToolKind, ToolOutput, text_output};
 
+#[cfg(test)]
 const LAYER_CAP: usize = 4_000;
-const NEAR_ROWS: usize = 20;
+const DEFAULT_BUDGET: usize = 12_000;
+const MIN_BUDGET: usize = 2_000;
+const MAX_BUDGET: usize = 64_000;
+const MAX_SYMBOLS: usize = 3;
+const SLICE_ROWS: usize = 20;
+const AFFECTED_FILES: usize = 8;
 /// The skeleton footer's longest form, held back from the layer so the footer always fits.
 const FOOTER_ROOM: usize = 200;
 const SKELETON_FILES: usize = 40;
@@ -48,7 +55,7 @@ const GATES: [(&str, &str); 6] = [
     ("pyproject.toml", "pytest"),
 ];
 
-pub const GUIDE: &str = "One orientation packet for the working directory: task map, symbol neighborhood, file skeletons, git change heat, gate commands, prior mining issues. Layers are clamped and name what they cut; the header says how many were available. Call it once, first, in a repository you have not read this session. PARTIAL - k of n layers means the missing layers are absent, not empty; read what the packet names.";
+pub const GUIDE: &str = "Scoped context packet for the working directory or a child partition: task map, symbol neighborhood (callers, callees, uses), task-ranked file skeletons, affected tests, relevant docs, optional inline bodies, gate commands, and partition slices (`local://path#Lstart-end`). Pass `paths` to scope to a crate or folder, `symbols` for multiple symbols, `include` (`bodies`, `tests`, `docs`, `heat`, `issues`) for extra layers, and `budget` for the byte cap. Call `yi.tools.get_context(...)` from the kernel to read `slices`, `tests`, and `docs` directly for child `partition=[...]`.";
 
 /// Invariant: an absent layer is named, never dropped — Err carries the reason.
 type LayerBody = Result<String, String>;
@@ -69,13 +76,111 @@ impl Layer {
         matches!(self.body, Some(Ok(_)))
     }
 
-    fn render(&self) -> String {
+    fn render(&self, cap: usize) -> String {
         match &self.body {
-            Some(Ok(text)) => clamp(self.name, text.clone()),
+            Some(Ok(text)) => clamp_to(self.name, text.clone(), cap),
             Some(Err(reason)) => format!("absent: {reason}"),
             None => format!("not asked: {}", self.unasked),
         }
     }
+}
+
+struct Query {
+    task: Option<String>,
+    symbols: Vec<String>,
+    dropped_symbols: usize,
+    paths: Vec<String>,
+    walled_paths: usize,
+    include: BTreeSet<String>,
+    layer_cap: usize,
+    budget: usize,
+}
+
+impl Query {
+    fn parse(input: &Map<String, Value>, root: &Path, context: &ToolContext) -> Self {
+        let task = input
+            .get("task")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let mut symbols = Vec::new();
+        if let Some(sym) = input
+            .get("symbol")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            symbols.push(sym.to_owned());
+        }
+        if let Some(list) = input.get("symbols").and_then(Value::as_array) {
+            for item in list.iter().filter_map(Value::as_str) {
+                let sym = item.trim();
+                if !sym.is_empty() && !symbols.iter().any(|existing| existing == sym) {
+                    symbols.push(sym.to_owned());
+                }
+            }
+        }
+        let dropped_symbols = symbols.len().saturating_sub(MAX_SYMBOLS);
+        symbols.truncate(MAX_SYMBOLS);
+        let mut paths = Vec::new();
+        let mut walled_paths = 0_usize;
+        if let Some(list) = input.get("paths").and_then(Value::as_array) {
+            for item in list.iter().filter_map(Value::as_str) {
+                let rel = normalize_rel(item);
+                if rel.is_empty() {
+                    continue;
+                }
+                if crate::ripwire::is_walled(root, &rel, context) {
+                    walled_paths = walled_paths.saturating_add(1);
+                } else if !paths.iter().any(|existing| existing == &rel) {
+                    paths.push(rel);
+                }
+            }
+        }
+        let include = input
+            .get("include")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let budget = input
+            .get("budget")
+            .and_then(Value::as_u64)
+            .and_then(|n| usize::try_from(n).ok())
+            .map_or(DEFAULT_BUDGET, |n| n.clamp(MIN_BUDGET, MAX_BUDGET));
+        let layer_cap = budget / 3;
+        Self {
+            task,
+            symbols,
+            dropped_symbols,
+            paths,
+            walled_paths,
+            include,
+            layer_cap,
+            budget,
+        }
+    }
+
+    fn focused(&self) -> bool {
+        self.task.is_some() || !self.symbols.is_empty() || !self.paths.is_empty()
+    }
+
+    fn wants(&self, name: &str) -> bool {
+        self.include.contains(name)
+    }
+}
+
+struct PacketData {
+    layers: Vec<Layer>,
+    slices: Vec<ContextSlice>,
+    tests: Vec<String>,
+    docs: Vec<String>,
 }
 
 pub struct GetContextTool;
@@ -86,15 +191,19 @@ impl Tool for GetContextTool {
     }
 
     fn description(&self) -> &str {
-        "One orientation packet for the working directory; call it once, first, in a repository you have not read this session. Guide: read(\"yi://tools/get_context\")."
+        "Scoped context packet for the working directory or a child partition; supports task, symbols, paths, include (bodies/tests/docs/heat/issues), and budget. Guide: read(\"yi://tools/get_context\")."
     }
 
     fn schema(&self) -> Value {
         json!({
             "type": "object",
             "properties": {
-                "task": {"type": "string", "description": "Optional task in plain words for the task-map layer"},
-                "symbol": {"type": "string", "description": "Optional function or type name for the symbol-neighborhood layer"}
+                "task": {"type": "string", "description": "Optional task in plain words for the task-map layer and skeleton ranking"},
+                "symbol": {"type": "string", "description": "Optional function or type name for the symbol-neighborhood layer"},
+                "symbols": {"type": "array", "items": {"type": "string"}, "description": "Optional list of function or type names for callers, callees, and uses"},
+                "paths": {"type": "array", "items": {"type": "string"}, "description": "Optional directories or files to scope the packet to"},
+                "include": {"type": "array", "items": {"type": "string"}, "description": "Optional extra layers: bodies, tests, docs, heat, issues"},
+                "budget": {"type": "integer", "description": "Optional packet byte budget (default 12000, range 2000..64000)"}
             }
         })
     }
@@ -104,9 +213,8 @@ impl Tool for GetContextTool {
     }
 
     fn execute(&self, input: Map<String, Value>, context: &ToolContext) -> ToolOutput {
-        let task = input.get("task").and_then(Value::as_str);
-        let symbol = input.get("symbol").and_then(Value::as_str);
-        let (text, layers) = packet(task, symbol, context);
+        let query = Query::parse(&input, &context.cwd, context);
+        let (text, data) = packet(&query, context);
         let mut output = text_output(text);
         output.value = context.program.then(|| {
             let layer = |layer: Layer| {
@@ -115,14 +223,17 @@ impl Tool for GetContextTool {
                     Some(Err(why)) => (None, Some(why)),
                     None => (None, Some(format!("not asked: {}", layer.unasked))),
                 };
-                yi_types::tool_value::ContextLayer {
+                ContextLayer {
                     name: layer.name.to_owned(),
                     body,
                     absent,
                 }
             };
-            let value = yi_types::tool_value::ContextValue {
-                layers: layers.into_iter().map(layer).collect(),
+            let value = ContextValue {
+                layers: data.layers.into_iter().map(layer).collect(),
+                slices: data.slices,
+                tests: data.tests,
+                docs: data.docs,
             };
             serde_json::to_value(value).unwrap_or(Value::Null)
         });
@@ -130,39 +241,163 @@ impl Tool for GetContextTool {
     }
 }
 
-/// The packet as the model reads it, and every layer whole for a program.
-fn packet(task: Option<&str>, symbol: Option<&str>, context: &ToolContext) -> (String, [Layer; 6]) {
+fn packet(query: &Query, context: &ToolContext) -> (String, PacketData) {
     let root = context.cwd.as_path();
-    // The ripwire calls wait on another process, so they run beside the heat and the walk.
-    let (map, near, heat, skeleton) = std::thread::scope(|scope| {
+    let repo_root = crate::ripwire::root(root);
+    let (scope_root, scope_prefix) =
+        crate::ripwire::scope_for_ripwire(&repo_root, root, &query.paths);
+    let need_heat = !query.focused() || query.wants("heat") || query.task.is_none();
+    // The ripwire calls wait on another process, so they run beside git heat.
+    let (map, near, heat) = std::thread::scope(|scope| {
         let map = scope.spawn(|| {
             let _span = yi_types::trace::span("context.ripwire");
-            task.map(|task| task_map(task, context))
+            query.task.as_deref().map(|task| {
+                crate::ripwire::task_map(
+                    task,
+                    &scope_root,
+                    scope_prefix.as_deref(),
+                    &query.paths,
+                    root,
+                    context,
+                )
+            })
         });
         let near = scope.spawn(|| {
             let _span = yi_types::trace::span("context.ripwire");
-            symbol.map(|symbol| neighborhood(symbol, context))
+            (!query.symbols.is_empty()).then(|| {
+                crate::ripwire::neighborhood(
+                    &query.symbols,
+                    query.dropped_symbols,
+                    &repo_root,
+                    context,
+                )
+            })
         });
-        let heat_span = yi_types::trace::span("context.heat");
-        let heat = change_heat(context);
-        drop(heat_span);
-        let _span = yi_types::trace::span("context.skeletons");
-        let skeleton = skeletons(root, symbol, heat.as_ref().ok(), context);
-        (joined(map), joined(near), heat, skeleton)
+        let heat = need_heat.then(|| {
+            let _span = yi_types::trace::span("context.heat");
+            change_heat(context)
+        });
+        (joined(map), joined(near), heat)
     });
-    let issues = root
-        .join(ISSUES_PATH)
-        .exists()
-        .then(|| issues(root, context));
-    let layers = [
+    let (map_body, task_files, task_docs, mut slices) = match map {
+        Some(Ok(found)) => (Some(Ok(found.body)), found.files, found.docs, found.slices),
+        Some(Err(why)) => (Some(Err(why)), Vec::new(), Vec::new(), Vec::new()),
+        None => (None, Vec::new(), Vec::new(), Vec::new()),
+    };
+    let (near_body, near_files, near_slices) = match near {
+        Some(Ok(found)) => (Some(Ok(found.body)), found.files, found.slices),
+        Some(Err(why)) => (Some(Err(why)), Vec::new(), Vec::new()),
+        None => (None, Vec::new(), Vec::new()),
+    };
+    slices.extend(near_slices);
+    let skeleton = {
+        let _span = yi_types::trace::span("context.skeletons");
+        skeletons(
+            root,
+            &query.paths,
+            query.walled_paths,
+            &task_files,
+            &query.symbols,
+            heat.as_ref().and_then(|h| h.as_ref().ok()),
+            query.layer_cap,
+            context,
+        )
+    };
+    let (tests_layer, tests, test_slices) = if query.wants("tests") {
+        let mut targets = collect_targets(&task_files, &near_files, &query.paths, root);
+        let found = targets.len();
+        targets.truncate(AFFECTED_FILES);
+        let (mut layer, tests, slices) =
+            crate::ripwire::affected_tests(&targets, &repo_root, context);
+        if found > AFFECTED_FILES {
+            let notice = format!(
+                "\n[affected tests: traced from {AFFECTED_FILES} of {found} target files, cap {AFFECTED_FILES} — pass paths=[...] naming the files to trace]"
+            );
+            match &mut layer {
+                Ok(body) | Err(body) => body.push_str(&notice),
+            }
+        }
+        (Some(layer), tests, slices)
+    } else {
+        (None, Vec::new(), Vec::new())
+    };
+    slices.extend(test_slices);
+    let (docs_layer, docs, doc_slices) = crate::ripwire::relevant_docs(
+        &task_docs,
+        query.task.as_deref(),
+        &repo_root,
+        query.wants("docs"),
+        context,
+    );
+    slices.extend(doc_slices);
+    let bodies_layer = query.wants("bodies").then(|| {
+        crate::ripwire::symbol_bodies(
+            query.task.as_deref(),
+            &query.symbols,
+            &scope_root,
+            scope_prefix.as_deref(),
+            &repo_root,
+            root,
+            context,
+        )
+    });
+    dedup_slices(&mut slices);
+    let heat_body = if !query.focused() || query.wants("heat") {
+        heat.map(git_heat)
+    } else {
+        None
+    };
+    let issues_body =
+        (root.join(ISSUES_PATH).exists() || query.wants("issues")).then(|| issues(root, context));
+    let layers = assemble_layers(
+        map_body,
+        near_body,
+        skeleton,
+        heat_body,
+        gates(root),
+        issues_body,
+        tests_layer,
+        docs_layer,
+        bodies_layer,
+        &slices,
+    );
+    let out = render_packet(&layers, query.layer_cap, query.budget);
+    (
+        out,
+        PacketData {
+            layers,
+            slices,
+            tests,
+            docs,
+        },
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "packet assembly joins the fixed core layers with optional signal layers"
+)]
+fn assemble_layers(
+    map_body: Option<LayerBody>,
+    near_body: Option<LayerBody>,
+    skeleton: LayerBody,
+    heat_body: Option<LayerBody>,
+    gates_body: LayerBody,
+    issues_body: Option<LayerBody>,
+    tests_layer: Option<LayerBody>,
+    docs_layer: Option<LayerBody>,
+    bodies_layer: Option<LayerBody>,
+    slices: &[ContextSlice],
+) -> Vec<Layer> {
+    let mut layers = vec![
         Layer {
             name: "task map",
-            body: map,
+            body: map_body,
             unasked: "pass task=<the change in plain words>",
         },
         Layer {
             name: "symbol neighborhood",
-            body: near,
+            body: near_body,
             unasked: "pass symbol=<a function or type name>",
         },
         Layer {
@@ -172,20 +407,44 @@ fn packet(task: Option<&str>, symbol: Option<&str>, context: &ToolContext) -> (S
         },
         Layer {
             name: "git change heat",
-            body: Some(git_heat(heat)),
-            unasked: "",
+            body: heat_body,
+            unasked: "pass include=[\"heat\"] for repo-wide git churn",
         },
         Layer {
             name: "gate commands",
-            body: Some(gates(root)),
+            body: Some(gates_body),
             unasked: "",
         },
         Layer {
             name: "prior issues",
-            body: issues,
+            body: issues_body,
             unasked: "no .yi/mining/issues.jsonl in the working directory",
         },
     ];
+    for (name, body) in [
+        ("affected tests", tests_layer),
+        ("relevant docs", docs_layer),
+        ("symbol bodies", bodies_layer),
+    ] {
+        if let Some(body) = body {
+            layers.push(Layer {
+                name,
+                body: Some(body),
+                unasked: "",
+            });
+        }
+    }
+    if !slices.is_empty() {
+        layers.push(Layer {
+            name: "partition slices",
+            body: Some(Ok(render_slices(slices))),
+            unasked: "",
+        });
+    }
+    layers
+}
+
+fn render_packet(layers: &[Layer], cap: usize, budget: usize) -> String {
     let present = layers.iter().filter(|layer| layer.shown()).count();
     let total = layers.iter().filter(|layer| layer.asked()).count();
     let mut out = String::from("# orientation packet\n");
@@ -194,163 +453,225 @@ fn packet(task: Option<&str>, symbol: Option<&str>, context: &ToolContext) -> (S
     } else {
         out.push_str(&format!("PARTIAL - {present} of {total} layers\n"));
     }
-    for layer in &layers {
+    for layer in layers {
         out.push_str(&format!("\n## {}\n", layer.name));
-        out.push_str(&layer.render());
+        out.push_str(&layer.render(cap));
         out.push('\n');
     }
-    (out, layers)
+    if out.len() <= budget {
+        return out;
+    }
+    let kept = whole_rows(&out, budget);
+    format!(
+        "{kept}\n[packet: {} of {} bytes, budget {budget}; pass budget up to {MAX_BUDGET} or fewer include layers for the rest]",
+        kept.len(),
+        out.len()
+    )
 }
 
-fn joined(layer: std::thread::ScopedJoinHandle<'_, Option<LayerBody>>) -> Option<LayerBody> {
+fn joined<T>(
+    layer: std::thread::ScopedJoinHandle<'_, Option<Result<T, String>>>,
+) -> Option<Result<T, String>> {
     layer
         .join()
         .unwrap_or_else(|_| Some(Err("the layer's thread panicked".to_owned())))
 }
 
+#[cfg(test)]
 fn clamp(name: &str, body: String) -> String {
-    if body.len() <= LAYER_CAP {
+    clamp_to(name, body, LAYER_CAP)
+}
+
+fn clamp_to(name: &str, body: String, cap: usize) -> String {
+    if body.len() <= cap {
         return body;
     }
-    let mut end = body.floor_char_boundary(LAYER_CAP);
-    // A cut mid-row reads as a row; the last whole one is where the layer ends.
-    if let Some(row_end) = body.get(..end).and_then(|kept| kept.rfind('\n')) {
-        end = row_end;
-    }
+    let kept = whole_rows(&body, cap);
+    format!(
+        "{kept}\n[{name}: {} of {} bytes, layer cap {cap} (a third of budget) — pass budget up to {MAX_BUDGET}, or read the layer whole from yi.tools.get_context(...)]",
+        kept.len(),
+        body.len()
+    )
+}
+
+pub(crate) fn whole_rows(body: &str, cap: usize) -> &str {
+    let end = body.floor_char_boundary(cap);
     let kept = body.get(..end).unwrap_or_default();
-    format!("{kept}\n[{name} truncated at {LAYER_CAP} bytes]")
+    // A cut mid-row reads as a row; the last whole one is where the layer ends.
+    kept.rfind('\n')
+        .and_then(|row_end| kept.get(..row_end))
+        .unwrap_or(kept)
 }
 
-fn task_map(task: &str, context: &ToolContext) -> LayerBody {
-    let root = &crate::ripwire::root(&context.cwd);
-    let answer = crate::ripwire::json(root, &[&format!("--for={task}")], &context.cancelled)?;
-    let rows = answer.get("sigs").and_then(Value::as_array);
-    let mut out = vec![format!(
-        "ripwire confidence {} (margin {}%)",
-        field(&answer, "confidence"),
-        field(&answer, "margin_pct")
-    )];
-    out.extend(rows.into_iter().flatten().map(|row| {
-        format!(
-            "{}:{}  {}",
-            field(row, "p"),
-            field(row, "l"),
-            field(row, "sig")
-        )
-    }));
-    if let Some(floor) = answer.get("relevance_floor").and_then(Value::as_str) {
-        let floor = floor.trim().trim_start_matches('[').trim_end_matches(']');
-        out.push(format!("[task map — {floor}]"));
-    }
-    if answer.get("capped").and_then(Value::as_bool) == Some(true) {
-        let spent = answer
-            .get("est_tokens")
-            .and_then(Value::as_u64)
-            .unwrap_or(4_000);
-        out.push(format!(
-            "[task map: {} of {} signatures, cut at ripwire's byte budget — bash: ripwire . --for={} --json --token-budget={}]",
-            field(&answer, "sigs_shown"),
-            field(&answer, "sigs_total"),
-            crate::process::quoted(task),
-            spent.saturating_mul(2).div_ceil(1_000).saturating_mul(1_000),
-        ));
-    }
-    Ok(out.join("\n"))
+fn normalize_rel(raw: &str) -> String {
+    let trimmed = raw.trim().trim_start_matches("./").trim_end_matches('/');
+    trimmed.to_owned()
 }
 
-fn neighborhood(symbol: &str, context: &ToolContext) -> LayerBody {
-    let symbol = bare(symbol);
-    let root = &crate::ripwire::root(&context.cwd);
-    let ask = |verb: &str| -> Result<(String, bool), String> {
-        let flag = format!("--{verb}={symbol}");
-        let answer = crate::ripwire::json(root, &[&flag], &context.cancelled)?;
-        let rows: &[Value] = match answer.get(verb) {
-            Some(Value::Array(rows)) => rows,
-            _ => return Err(format!("the answer named no {verb} rows")),
-        };
-        let count = field(&answer, "count");
-        let mut out = vec![format!(
-            "{verb} of {symbol}: {count}, matched by name: a row can be a same-named function elsewhere, and calls ripwire could not resolve are missing"
-        )];
-        out.extend(
-            rows.iter()
-                .take(NEAR_ROWS)
-                .map(|row| format!("  {} {}", field(row, "n"), field(row, "p"))),
-        );
-        if rows.len() > NEAR_ROWS {
-            out.push(format!(
-                "[{verb}: {NEAR_ROWS} of {count} rows, cap {NEAR_ROWS} — bash: ripwire . --{verb}={} --json --limit={count}]",
-                crate::process::quoted(&symbol)
-            ));
+fn collect_targets(
+    task_files: &[String],
+    near_files: &[String],
+    paths: &[String],
+    cwd: &Path,
+) -> Vec<String> {
+    let mut targets: Vec<String> = Vec::new();
+    let files = paths.iter().filter(|path| cwd.join(path).is_file());
+    for file in task_files.iter().chain(near_files).chain(files) {
+        if !targets.contains(file) {
+            targets.push(file.clone());
         }
-        Ok((out.join("\n"), rows.is_empty()))
-    };
-    let (callers, callees) = std::thread::scope(|scope| {
-        let callees = scope.spawn(|| ask("callees"));
-        let callers = ask("callers");
-        let panicked = |_| Err("the layer's thread panicked".to_owned());
-        (callers, callees.join().unwrap_or_else(panicked))
-    });
-    let ((callers, no_callers), (callees, no_callees)) = (callers?, callees?);
-    let mut out = format!("{callers}\n{callees}");
-    if no_callers && no_callees {
-        out.push_str(&format!(
-            "\n[{symbol}: no call found either way; ripwire matches calls by name and does not track uses of a type — grep -rn {} for those]",
-            crate::process::quoted(&symbol)
+    }
+    targets
+}
+
+fn parse_range_url(url: &str) -> Option<(String, u64, u64)> {
+    let url: yi_types::url::Url = url.parse().ok()?;
+    let range = url.fragment()?;
+    (url.scheme() == &yi_types::url::Scheme::Local).then(|| {
+        (
+            url.path().to_owned(),
+            u64::from(range.start().get()),
+            u64::from(range.end().get()),
+        )
+    })
+}
+type SliceWindow = (u64, u64, Option<String>, String);
+
+fn dedup_slices(slices: &mut Vec<ContextSlice>) {
+    let mut file_order: Vec<String> = Vec::new();
+    let mut ranged: BTreeMap<String, Vec<SliceWindow>> = BTreeMap::new();
+    let mut plain: Vec<ContextSlice> = Vec::new();
+    let mut seen_plain = BTreeSet::new();
+    for slice in slices.drain(..) {
+        if let Some((key, start, end)) = parse_range_url(&slice.url) {
+            if !ranged.contains_key(&key) {
+                file_order.push(key.clone());
+            }
+            ranged
+                .entry(key)
+                .or_default()
+                .push((start, end, slice.symbol, slice.role));
+        } else if seen_plain.insert(slice.url.clone()) {
+            plain.push(slice);
+        }
+    }
+    for path in file_order {
+        let Some(mut windows) = ranged.remove(&path) else {
+            continue;
+        };
+        windows.sort_by_key(|(start, end, _, _)| (*start, *end));
+        let mut merged: Vec<SliceWindow> = Vec::new();
+        for (start, end, symbol, role) in windows {
+            if let Some(last) = merged.last_mut()
+                && start <= last.1.saturating_add(1)
+            {
+                last.1 = last.1.max(end);
+                if last.2.is_none() {
+                    last.2 = symbol;
+                }
+            } else {
+                merged.push((start, end, symbol, role));
+            }
+        }
+        for (start, end, symbol, role) in merged {
+            slices.push(ContextSlice {
+                url: format!("local://{path}#L{start}-{end}"),
+                symbol,
+                role,
+            });
+        }
+    }
+    slices.extend(plain);
+}
+fn render_slices(slices: &[ContextSlice]) -> String {
+    let mut rows: Vec<String> = slices
+        .iter()
+        .take(SLICE_ROWS)
+        .map(|slice| match &slice.symbol {
+            Some(sym) => format!("{}  ({} {})", slice.url, slice.role, sym),
+            None => format!("{}  ({})", slice.url, slice.role),
+        })
+        .collect();
+    if slices.len() > SLICE_ROWS {
+        rows.push(format!(
+            "[partition slices: {SLICE_ROWS} of {} URLs, cap {SLICE_ROWS} — yi.tools.get_context(...)[\"slices\"] holds all]",
+            slices.len()
         ));
     }
-    Ok(out)
+    rows.join("\n")
 }
 
-/// Incident: a path-qualified name missed; ripwire takes `name` or `Type::name`.
-fn bare(symbol: &str) -> String {
-    let mut parts = symbol.rsplit("::");
-    let name = parts.next().unwrap_or(symbol);
-    match parts.next() {
-        Some(owner) if owner.starts_with(char::is_uppercase) => format!("{owner}::{name}"),
-        _ => name.to_owned(),
-    }
+pub(crate) fn is_skeleton_source(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| SKELETON_EXTS.contains(&ext))
 }
 
-fn field(row: &Value, key: &str) -> String {
-    match row.get(key) {
-        Some(Value::String(text)) => text.clone(),
-        Some(other) => other.to_string(),
-        None => "?".to_owned(),
-    }
-}
-
+#[expect(
+    clippy::too_many_arguments,
+    reason = "skeleton ranking joins scope, task hits, symbols, heat, and budget"
+)]
 fn skeletons(
     root: &Path,
-    symbol: Option<&str>,
+    paths: &[String],
+    walled_paths: usize,
+    task_files: &[String],
+    symbols: &[String],
     heat: Option<&Heat>,
+    layer_cap: usize,
     context: &ToolContext,
 ) -> LayerBody {
     let mut files: Vec<PathBuf> = Vec::new();
     let mut unscanned = false;
-    let walled = crate::builtins::walk_files(root, &context.deny_read, &mut |path| {
-        let interesting = path
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .is_some_and(|ext| SKELETON_EXTS.contains(&ext));
-        unscanned = interesting && files.len() == SKELETON_SCAN;
-        if interesting && !unscanned {
-            files.push(path.to_path_buf());
+    let mut wall_notices = Vec::new();
+    if paths.is_empty() {
+        let walled = crate::builtins::walk_files(root, &context.deny_read, &mut |path| {
+            let interesting = is_skeleton_source(path);
+            unscanned = interesting && files.len() == SKELETON_SCAN;
+            if interesting && !unscanned {
+                files.push(path.to_path_buf());
+            }
+            !unscanned
+        });
+        wall_notices.extend(walled.notices());
+    } else {
+        for rel in paths {
+            let target = root.join(rel);
+            if target.is_file() {
+                if !files.contains(&target) {
+                    files.push(target);
+                }
+            } else if target.is_dir() {
+                let walled =
+                    crate::builtins::walk_files(&target, &context.deny_read, &mut |path| {
+                        let interesting = is_skeleton_source(path);
+                        unscanned = interesting && files.len() == SKELETON_SCAN;
+                        if interesting && !unscanned && !files.contains(&path.to_path_buf()) {
+                            files.push(path.to_path_buf());
+                        }
+                        !unscanned
+                    });
+                wall_notices.extend(walled.notices());
+            } else {
+                wall_notices.push(format!("[paths: {rel} not found, skipped]\n"));
+            }
         }
-        !unscanned
-    });
+    }
+    if walled_paths > 0 {
+        wall_notices.push(format!("[… {walled_paths} walled path(s) hidden]\n"));
+    }
     if files.is_empty() {
         let rows = ["no source files under the working directory".to_owned()];
         return Err(rows
             .into_iter()
-            .chain(walled.notices())
+            .chain(wall_notices)
             .collect::<Vec<_>>()
             .join("\n"));
     }
     let gate = context.read_gate();
     // Incident: name order spent the whole layer on the alphabetically first
-    // crate, so a symbol's own file was never shown.
-    let mut ranked: Vec<(u8, usize, String)> = files
+    // crate, so a task's or symbol's own file was never shown.
+    let mut ranked: Vec<(usize, u8, usize, String)> = files
         .iter()
         .map(|path| {
             let name = path
@@ -358,11 +679,16 @@ fn skeletons(
                 .unwrap_or(path)
                 .to_string_lossy()
                 .into_owned();
+            let task_rank = task_files
+                .iter()
+                .position(|hit| hit == &name)
+                .map_or(0, |index| task_files.len().saturating_sub(index));
             // ponytail: heat keys are repo-root relative, so from a subdirectory
             // cwd nothing matches; the order line then reports 0 with heat.
             let hot = heat.and_then(|heat| heat.counts.get(&name)).copied();
             (
-                symbol_rank(path, symbol, &gate, context),
+                task_rank,
+                symbol_rank(path, symbols, &gate, context),
                 hot.unwrap_or(0),
                 name,
             )
@@ -373,13 +699,14 @@ fn skeletons(
             .0
             .cmp(&left.0)
             .then(right.1.cmp(&left.1))
-            .then_with(|| left.2.cmp(&right.2))
+            .then(right.2.cmp(&left.2))
+            .then_with(|| left.3.cmp(&right.3))
     });
     let total = ranked.len();
-    let mut out = order_line(&ranked, symbol);
+    let mut out = order_line(&ranked, symbols);
     let mut shown = 0_usize;
     let mut cap = format!("the {SKELETON_FILES}-file cap");
-    for (_, _, name) in ranked.iter().take(SKELETON_FILES) {
+    for (_, _, _, name) in ranked.iter().take(SKELETON_FILES) {
         let mut block = format!("{name}\n");
         let text = (gate.open(&root.join(name), &context.deny_read))
             .and_then(std::io::read_to_string)
@@ -388,8 +715,8 @@ fn skeletons(
             block.push_str(&format!("  {line}\n"));
         }
         // Whole files only: the layer clamp cuts from the end, and this footer is what it cut.
-        if out.len().saturating_add(block.len()) > LAYER_CAP.saturating_sub(FOOTER_ROOM) {
-            cap = format!("the {LAYER_CAP}-byte layer budget");
+        if out.len().saturating_add(block.len()) > layer_cap.saturating_sub(FOOTER_ROOM) {
+            cap = format!("the {layer_cap}-byte layer budget");
             break;
         }
         out.push_str(&block);
@@ -404,50 +731,75 @@ fn skeletons(
         };
         out.push_str(&format!(
             "[skeletons truncated: {shown} of {total}{more} files at {cap}; {scan}\
-             read a directory for its skeletons, or pass symbol to rank its files first]\n"
+             read a directory for its skeletons, or pass paths/symbol to scope]\n"
         ));
     }
-    for notice in walled.notices() {
+    for notice in wall_notices {
         out.push_str(&notice);
     }
     Ok(out.trim_end().to_owned())
 }
 
-/// 2 defines the symbol, 1 only mentions it, 0 neither or no symbol given.
+/// 2 defines a requested symbol, 1 only mentions it, 0 neither or no symbol given.
 fn symbol_rank(
     path: &Path,
-    symbol: Option<&str>,
+    symbols: &[String],
     gate: &yi_permission::ReadGate,
     context: &ToolContext,
 ) -> u8 {
-    let Some(symbol) = symbol else { return 0 };
+    if symbols.is_empty() {
+        return 0;
+    }
     let opened = gate.open(path, &context.deny_read);
     let Ok(text) = opened.and_then(std::io::read_to_string) else {
         return 0;
     };
-    if text
-        .lines()
-        .any(|line| is_decl(line) && line.contains(symbol))
-    {
-        2
-    } else {
-        u8::from(text.contains(symbol))
+    let mut best = 0_u8;
+    for symbol in symbols {
+        if text
+            .lines()
+            .any(|line| is_decl(line) && line.contains(symbol.as_str()))
+        {
+            return 2;
+        }
+        if text.contains(symbol.as_str()) {
+            best = best.max(1);
+        }
     }
+    best
 }
 
 /// Invariant: printed first, because the layer clamp cuts from the end.
-fn order_line(ranked: &[(u8, usize, String)], symbol: Option<&str>) -> String {
-    let count =
-        |keep: fn(&(u8, usize, String)) -> bool| ranked.iter().filter(|row| keep(row)).count();
-    let hot = count(|row| row.1 > 0);
-    match symbol {
-        Some(symbol) => format!(
-            "[order: {} defining `{symbol}`, {} mentioning it, {hot} with change heat, then name]\n",
-            count(|row| row.0 == 2),
-            count(|row| row.0 == 1),
-        ),
-        None => format!("[order: {hot} with change heat, then name]\n"),
+fn order_line(ranked: &[(usize, u8, usize, String)], symbols: &[String]) -> String {
+    let count = |keep: fn(&(usize, u8, usize, String)) -> bool| {
+        ranked.iter().filter(|row| keep(row)).count()
+    };
+    let task_hits = count(|row| row.0 > 0);
+    let hot = count(|row| row.2 > 0);
+    let mut parts = Vec::new();
+    if task_hits > 0 {
+        parts.push(format!("{task_hits} from task map"));
     }
+    match symbols {
+        [symbol] => {
+            parts.push(format!(
+                "{} defining `{symbol}`, {} mentioning it",
+                count(|row| row.1 == 2),
+                count(|row| row.1 == 1),
+            ));
+        }
+        many if !many.is_empty() => {
+            parts.push(format!(
+                "{} defining symbols, {} mentioning them",
+                count(|row| row.1 == 2),
+                count(|row| row.1 == 1),
+            ));
+        }
+        _ => {}
+    }
+    parts.push(format!("{hot} with change heat"));
+    parts.push("then name".to_owned());
+    format!("[order: {}]\n", parts.join(", "))
 }
 
 /// Visibility, export and storage words that may open a declaration before its keyword.
@@ -507,6 +859,11 @@ pub(crate) fn is_decl(line: &str) -> bool {
     DECL_HEADS.iter().any(|head| trimmed.starts_with(head))
 }
 
+fn is_private_const(head: &str) -> bool {
+    let trimmed = head.trim_start();
+    trimmed.starts_with("const ") || trimmed.starts_with("static ")
+}
+
 pub(crate) fn skeleton(text: &str, cap: usize) -> (Vec<String>, usize) {
     let mut heads: Vec<String> = text
         .lines()
@@ -515,10 +872,14 @@ pub(crate) fn skeleton(text: &str, cap: usize) -> (Vec<String>, usize) {
         .collect();
     let total = heads.len();
     if total > cap {
-        heads.truncate(cap);
-        heads.push(format!(
+        let (mut primary, secondary): (Vec<String>, Vec<String>) =
+            heads.into_iter().partition(|h| !is_private_const(h));
+        primary.extend(secondary);
+        primary.truncate(cap);
+        primary.push(format!(
             "[{cap} of {total} heads, cap {cap} per file — grep def=true for all]"
         ));
+        heads = primary;
     }
     (heads, total)
 }
@@ -643,7 +1004,6 @@ fn issue_row(line: &str) -> Option<String> {
         .unwrap_or("(no text)");
     Some(format!("{fingerprint}  {text}"))
 }
-
 #[cfg(test)]
 mod tests {
     use std::error::Error;
@@ -659,7 +1019,10 @@ mod tests {
     fn a_clamped_layer_ends_on_a_whole_row() {
         let clamped = super::clamp("heat", "abcdef\n".repeat(1_000));
         let (kept, marker) = clamped.rsplit_once('\n').unwrap_or_default();
-        assert_eq!(marker, "[heat truncated at 4000 bytes]");
+        assert!(
+            marker.starts_with("[heat: 3996 of 7000 bytes, layer cap 4000"),
+            "{marker}"
+        );
         assert!(kept.lines().all(|row| row == "abcdef"), "{kept}");
     }
 

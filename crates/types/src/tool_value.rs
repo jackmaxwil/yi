@@ -130,10 +130,26 @@ pub struct ContextLayer {
     pub absent: Option<String>,
 }
 
+/// One slice a parent or kernel program can hand directly to a child `partition`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextSlice {
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub symbol: Option<String>,
+    pub role: String,
+}
+
 /// `get_context`: every layer of the orientation packet, none clamped to the view's cap.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContextValue {
     pub layers: Vec<ContextLayer>,
+    #[serde(default)]
+    pub slices: Vec<ContextSlice>,
+    #[serde(default)]
+    pub tests: Vec<String>,
+    #[serde(default)]
+    pub docs: Vec<String>,
 }
 
 /// A child's `ask_user`: its parent's answer as written.

@@ -58,14 +58,14 @@ impl Role {
                 "get_context",
                 "ipython",
             ],
-            Self::Supervisor => &["read", "grep", "plan"],
+            Self::Supervisor => &["read", "grep", "get_context", "plan"],
         }
     }
 
     const fn default_tools(self) -> &'static [&'static str] {
         match self {
             Self::Reader | Self::Supervisor => self.allowed_tools(),
-            Self::Worker => &["read", "grep", "edit", "write"],
+            Self::Worker => &["read", "grep", "edit", "write", "get_context"],
         }
     }
 
@@ -138,7 +138,9 @@ pub(crate) fn parse(kwargs: &Map<String, Value>) -> Result<Option<Reader>, Strin
         Some("reader") => Role::Reader,
         Some("worker") => Role::Worker,
         Some("supervisor") if kwargs.contains_key("tools") => {
-            return Err("a supervisor's tools are read, grep and plan; drop tools".to_owned());
+            return Err(
+                "a supervisor's tools are read, grep, get_context and plan; drop tools".to_owned(),
+            );
         }
         Some("supervisor") => Role::Supervisor,
         Some(other) => {

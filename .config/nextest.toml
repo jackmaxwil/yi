@@ -27,7 +27,7 @@ subprocess-wide = { max-threads = 8 }
 [[profile.default.overrides]]
 filter = '''
 binary(ready_check) + binary(request_budget)
-| (package(yi-cli) & binary(integration) & test(/^(cli_surfaces|tui_drive|mcp_oauth|acp_protocol|serve_daemon|mcp_cli|rpc_protocol|journeys)::/))
+| (package(yi-cli) & binary(integration) & test(/^(cli_surfaces|tui_drive|mcp_oauth|acp_host|acp_protocol|serve_daemon|mcp_cli|rpc_protocol|journeys)::/))
 | (package(yi-tools) & binary(integration) & test(/^(orient|tools)::/))
 '''
 test-group = 'subprocess'
@@ -52,7 +52,7 @@ inherits = "default"
 [[profile.local.overrides]]
 filter = '''
 binary(ready_check) + binary(request_budget)
-| (package(yi-cli) & binary(integration) & test(/^(cli_surfaces|tui_drive|mcp_oauth|acp_protocol|serve_daemon|mcp_cli|rpc_protocol|journeys)::/))
+| (package(yi-cli) & binary(integration) & test(/^(cli_surfaces|tui_drive|mcp_oauth|acp_host|acp_protocol|serve_daemon|mcp_cli|rpc_protocol|journeys)::/))
 | (package(yi-tools) & binary(integration) & test(/^(orient|tools)::/))
 '''
 test-group = 'subprocess-wide'

@@ -61,6 +61,7 @@ pub enum RequestKind {
     Steer,
     Shutdown,
     Rewrite(SessionId, u64),
+    Suggest(SessionId, u64),
 }
 
 struct Pending {
@@ -259,13 +260,8 @@ impl App {
             .map(|(id, _)| *id)
             .collect();
         for id in expired {
-            match self.pending.remove(&id) {
-                Some(Pending {
-                    kind: RequestKind::Rewrite(session, ask),
-                    ..
-                }) => self.answer_rewrite(&session, ask, Err("the daemon did not answer".into())),
-                Some(pending) => self.note(&format!("request timed out: {:?}", pending.kind)),
-                None => {}
+            if let Some(pending) = self.pending.remove(&id) {
+                self.expired(&pending.kind);
             }
         }
         if self.connected() && now >= self.next_list_poll {
@@ -458,8 +454,8 @@ impl App {
             return;
         };
         trace_answered(&pending);
-        if let RequestKind::Rewrite(session, ask) = &pending.kind {
-            return self.absorb_rewrite(session, *ask, value);
+        if self.absorb_side(&pending.kind, value) {
+            return;
         }
         let _span = yi_types::trace::span("console.reduce_response");
         if self.pane_reply(outbound, &pending.kind, value) {
@@ -529,7 +525,8 @@ impl App {
             | RequestKind::Steer
             | RequestKind::Shutdown
             | RequestKind::Sidebar
-            | RequestKind::Rewrite(..) => {}
+            | RequestKind::Rewrite(..)
+            | RequestKind::Suggest(..) => {}
             RequestKind::Open(name) => self.note(&format!("launched {name}")),
             RequestKind::Slash(session) => {
                 if let Some(text) = result.get("text").and_then(Value::as_str) {
@@ -994,6 +991,7 @@ mod rows;
 mod settings;
 mod show;
 pub(crate) mod snap;
+mod suggest;
 mod terminal;
 
 pub use mouse::MouseKind;

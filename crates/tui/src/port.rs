@@ -64,6 +64,11 @@ pub enum Reply {
         ask: u64,
         outcome: Result<String, String>,
     },
+    Suggester,
+    Suggested {
+        ask: u64,
+        outcome: Result<Option<String>, String>,
+    },
 }
 
 pub trait SessionPort {
@@ -612,6 +617,8 @@ impl App {
                     None => {}
                 }
             }
+            Reply::Suggester => self.composer.suggest.enable(),
+            Reply::Suggested { ask, outcome } => self.suggested(ask, outcome),
         }
         self.scheduler.request();
     }
@@ -682,6 +689,7 @@ pub fn tick(
 ) {
     app.poll_assist();
     app.poll_manage();
+    app.poll_suggest(cmd_tx);
     app.poll_quota();
     app.pacing.receive(events);
     while let Some(ui_event) = app.pacing.held.pop_front() {
