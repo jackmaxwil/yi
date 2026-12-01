@@ -301,6 +301,56 @@ fn a_cassette_session_with_a_routed_model_keeps_every_reply_for_its_turns() -> T
     client.finish()
 }
 
+/// Dies when `yi acp --headless` ends a turn at a question nobody will answer, where headless
+/// `yi ask` goes on with the default; without the flag the turn still ends at the question.
+#[test]
+fn a_headless_acp_session_goes_on_past_a_question_nobody_answers() -> TestResult {
+    let dir = temp_dir("headless-ask")?;
+    let cassette = dir.join("cassette.jsonl");
+    let usage = json!({"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 0,
+                       "cost": {"input": 0.0, "output": 0.0, "cacheRead": 0.0, "cacheWrite": 0.0, "total": 0.0}});
+    let ask = json!({"role": "assistant", "api": "faux", "provider": "faux", "model": "faux-1", "usage": usage,
+        "content": [{"type": "toolCall", "id": "q1", "name": "ask_user",
+                     "arguments": {"question": "Which?", "options": [{"label": "a"}, {"label": "b"}], "default": "a"}}],
+        "stopReason": "toolUse", "timestamp": 0});
+    let on = json!({"role": "assistant", "api": "faux", "provider": "faux", "model": "faux-1", "usage": usage,
+        "content": [{"type": "text", "text": "went on with a"}], "stopReason": "stop", "timestamp": 0});
+    std::fs::write(&cassette, format!("{ask}\n{on}\n"))?;
+    let cassette = cassette.display().to_string();
+    for (flags, said) in [(&["--headless"][..], "went on with a"), (&[][..], "")] {
+        let model = [
+            &["--model", "faux/faux-1", "--faux", cassette.as_str()][..],
+            flags,
+        ]
+        .concat();
+        let mut client = AcpClient::spawn_with(&dir, &model)?;
+        client.request("1", "initialize", json!({"protocolVersion": 2}))?;
+        let new = client.request(
+            "2",
+            "session/new",
+            json!({"cwd": dir.display().to_string()}),
+        )?;
+        let id = new
+            .last()
+            .and_then(|frame| frame["result"]["sessionId"].as_str())
+            .ok_or("missing sessionId")?
+            .to_owned();
+        client.send(&json!({"jsonrpc": "2.0", "id": "3", "method": "session/prompt",
+                            "params": {"sessionId": id, "prompt": [{"type": "text", "text": "go"}]}}))?;
+        let frames = client.read_until(|frame| {
+            frame["params"]["update"]["sessionUpdate"] == "state_update"
+                && frame["params"]["update"]["state"] == "idle"
+        })?;
+        let text: String = updates_of(&frames, "agent_message_chunk")
+            .iter()
+            .filter_map(|frame| frame["params"]["update"]["content"]["text"].as_str())
+            .collect();
+        assert_eq!(text, said, "flags {flags:?}");
+        client.finish()?;
+    }
+    Ok(())
+}
+
 #[test]
 fn a_schedule_mutation_notifies_the_client() -> TestResult {
     let dir = temp_dir("heartbeat")?;

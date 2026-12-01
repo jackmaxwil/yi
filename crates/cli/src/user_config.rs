@@ -137,6 +137,12 @@ pub(crate) fn configured_auto_background(exits_idle: bool) -> Option<std::time::
     )
 }
 
+/// `[unattended, exits_idle]` for an ACP session: `yi acp --headless` builds each as headless
+/// `yi ask` does, since nobody answers its questions and its client ends it.
+pub(crate) fn acp_session_kind(headless: bool) -> [bool; 2] {
+    [headless; 2]
+}
+
 fn auto_background(set: Option<u64>, exits_idle: bool) -> Option<std::time::Duration> {
     let millis = set.unwrap_or(if exits_idle { 0 } else { 60_000 });
     (millis > 0).then(|| std::time::Duration::from_millis(millis))
@@ -151,5 +157,18 @@ mod tests {
         assert_eq!(at(None, true), None);
         assert_eq!(at(Some(0), false), None);
         assert_eq!(at(Some(5_000), true), Some(5));
+    }
+
+    /// Dies when a headless ACP session moves a long command to the background, which `yi ask` never does.
+    #[test]
+    fn a_headless_acp_session_never_backgrounds_a_command_and_a_plain_one_does_at_60s() {
+        let at = |headless| {
+            super::auto_background(None, super::acp_session_kind(headless)[1]).map(|d| d.as_secs())
+        };
+        assert_eq!((at(true), at(false)), (None, Some(60)));
+        assert!(
+            super::acp_session_kind(true)[0],
+            "a headless ACP session is unattended"
+        );
     }
 }

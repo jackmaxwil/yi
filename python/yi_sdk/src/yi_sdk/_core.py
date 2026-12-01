@@ -24,7 +24,7 @@ NOT_YET = {
     "tokens": "token limits: no per-session token budget on ACP",
     "partition": "a partition is a child's: `Session.run(prompt, partition=[...])`",
 }
-WORDS = {"model", "thinking", "cwd", "here", "system", "approve", "on_ask", "tools", "session_dir", "deadline_s"}
+WORDS = {"model", "thinking", "cwd", "here", "system", "approve", "on_ask", "tools", "session_dir", "deadline_s", "unattended"}
 SESSION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 BY_NAME = ("a session by name: `yi acp` lists a stored session with no name to look up; a client of "
            "`yi serve` can, by the title the daemon lists")
@@ -34,6 +34,7 @@ ATTACHED_NOT_YET = {
     "here": "the lane choice: the daemon's workers take no `--here`; `lanes.enabled` in its config decides",
     "session_dir": "the session directory: the daemon's workers store sessions where the daemon does",
     "deadline_s": "deadlines: the daemon's workers take no `--deadline`",
+    "unattended": "an unattended session: the daemon's workers take no `--headless`",
 }
 # A joined session is someone else's: a program prompts it, but never reconfigures it.
 JOINED_NOT_YET = {
@@ -523,6 +524,8 @@ class TurnState:
         stop = self.stop or "end_turn"
         if final is None and stop in ("dropped", "shared"):
             final = stop
+        if final is None and record.get("kind") == "quota":
+            final = "quota"
         if final is None:
             if self.run_end in RUN_ENDS:
                 final = RUN_ENDS[self.run_end]
@@ -579,6 +582,9 @@ def check(options, attached):
             raise NotYet(f"{word}=: {ATTACHED_NOT_YET[word]}")
     if attached and hasattr(options.get("model"), "flags"):
         raise NotYet("model=: a cassette is a launch flag, and `yi serve` refuses `--faux`; name a model id")
+    secs = options.get("deadline_s")
+    if secs is not None and not (isinstance(secs, (int, float)) and 1 <= secs < float("inf")):
+        raise ValueError(f"deadline_s= takes a number of seconds, 1 or more; got {secs!r}")
     approve = options.get("approve", "auto")
     if not callable(approve) and approve not in MODES and not (attached and approve is None):
         raise ValueError(f"approve= takes auto, ask, yolo or a callable, not {approve!r}")
@@ -607,6 +613,8 @@ def argv(binary, options):
         args += ["--session-dir", os.fspath(options["session_dir"])]
     if options.get("deadline_s") is not None:
         args += ["--deadline", str(int(options["deadline_s"]))]
+    if options.get("unattended"):
+        args.append("--headless")
     approve = options.get("approve", "auto")
     args.append(MODES.get(approve, "--confirm") if not callable(approve) else "--confirm")
     return args

@@ -4,7 +4,7 @@
     import yi_sdk as yi
     print(yi.ask("What does this repository do?"))
 """
-import collections, json, os, queue, shutil, signal, socket as sockets, subprocess, threading, time, weakref
+import collections, json, os, queue, shutil, signal, socket as sockets, subprocess, threading, time, warnings, weakref
 
 from ._core import (ALLOW, ALWAYS, DENY, Answer, Ask, AskOption, Busy, ChildUpdate, Core, Denied, Failed,
                     NotYet, SessionInfo, Text, Tool, ToolCall, ToolEnd, ToolStart, argv, tool)
@@ -26,26 +26,55 @@ def kill_group(proc):
             pass
 
 
-def kill_tree(pid):
-    """Kill `pid`'s process group and every group a process below it leads: Yi's bash tool runs each
-    command in a group of its own, which a kill of the child's group alone leaves running."""
+def _tree(pid):
+    """{pid: (group, start time)} for `pid` and every process below it, or None when `ps` cannot list them."""
     try:
-        rows = subprocess.run(["ps", "-axo", "pid=,ppid=,pgid="], capture_output=True, text=True, timeout=10).stdout
+        rows = subprocess.run(["ps", "-axo", "pid=,ppid=,pgid=,lstart="], capture_output=True, text=True, timeout=10).stdout
     except (OSError, subprocess.SubprocessError):
-        rows = ""
-    table = [tuple(int(n) for n in row.split()) for row in rows.splitlines() if len(row.split()) == 3]
-    below, groups, grew = {pid}, {pid}, True
+        return None
+    table = {int(p): (int(parent), int(group), start.strip()) for p, parent, group, start in
+             (row.split(None, 3) for row in rows.splitlines() if len(row.split(None, 3)) == 4 and row.split()[0].isdigit())}
+    below, grew = {pid}, True
     while grew:
-        found = [(p, group) for p, parent, group in table if parent in below and p not in below]
-        below |= {p for p, _ in found}
-        groups |= {group for _, group in found}
-        grew = bool(found)
-    # Invariant: the child leads its own session, so a group under it is never this program's or a stranger's.
-    for group in groups - {os.getpgrp()}:
+        found = {p for p, (parent, _, _) in table.items() if parent in below and p not in below}
+        below, grew = below | found, bool(found)
+    return {p: table[p][1:] for p in below if p in table}
+
+
+def _started(pid):
+    rows = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=10).stdout
+    return rows.strip() or None
+
+
+def kill_tree(pid, alive, ask, grace=2.0):
+    """`ask` the child to stop (Yi takes its tools' groups down on stdin's end, not on SIGTERM), then kill what is
+    left of its group and of every group a process below it led: Yi's bash tool runs each command in a group of its own."""
+    listed = _tree(pid)
+    try:
+        ask()
+    except (OSError, ValueError):
+        pass
+    ends = time.monotonic() + grace
+    while alive() and time.monotonic() < ends:
+        time.sleep(0.05)
+    if listed is None:
+        warnings.warn("kill: `ps` could not list the child's processes, so only its own group was killed", stacklevel=3)
+    starts = {p: start for p, (_, start) in (listed or {}).items()}
+    for group in {pid} | {group for group, _ in (listed or {}).values()}:
+        # Invariant: a group is signalled only while its leader is the process listed (same pid, same start);
+        # its number can still be reused between that check and the kill.
+        if group in (0, 1, os.getpgrp()) or (group != pid and (group not in starts or _started(group) != starts[group])):
+            continue
         try:
             os.killpg(group, signal.SIGKILL)
         except (ProcessLookupError, PermissionError):
             pass
+
+
+def _end(pipe):
+    if pipe.proc is not None and pipe.proc.poll() is None:
+        kill_tree(pipe.proc.pid, lambda: pipe.proc.poll() is None, pipe.proc.stdin.close)
+    pipe.reaper()
 
 
 def _reap(proc):
@@ -202,6 +231,7 @@ class Yi:
 
     def __init__(self, home=None, bin=None, env=None):
         self.home, self.bin, self.environ = home, bin, env
+        self._held, self._lock, self._killed = weakref.WeakSet(), threading.Lock(), False
 
     def binary(self):
         """An absolute path, resolved against this program's working directory: `Popen` would resolve
@@ -219,7 +249,20 @@ class Yi:
                 **({"HOME": os.fspath(self.home)} if self.home is not None else {})}
 
     def pipe(self, core):
-        return Pipe.spawn(argv(self.binary(), core.options), self.env(), core.cwd)
+        with self._lock:
+            if self._killed:
+                raise Failed("this client was killed, so it opens no session")
+            pipe = Pipe.spawn(argv(self.binary(), core.options), self.env(), core.cwd)
+            self._held.add(pipe)
+        return pipe
+
+    def kill(self):
+        """End every session this client started, one still opening or closing included, and open no more:
+        from another thread, it bounds a whole session's life, where `timeout=` bounds only a turn."""
+        with self._lock:
+            self._killed, held = True, list(self._held)
+        for pipe in held:
+            _end(pipe)
 
     def session(self, id=None, *, last=False, **options):
         return Session(self, id, last, options)
@@ -526,12 +569,15 @@ class Session:
             self._pipe.close()
 
     def kill(self):
-        """End now, sending nothing: the child and its whole process group are killed (a daemon session's
-        connection is dropped). Safe from another thread: a turn waiting there ends `error`."""
-        if self._pipe.proc is not None and self._pipe.proc.returncode is None:
-            kill_tree(self._pipe.proc.pid)
-        self._pipe.reaper()
+        """End now, sending nothing more: the child's stdin is closed, then after a grace it and every process group
+        under it are killed (a daemon session's connection is dropped). Safe from another thread: a turn waiting there ends `error`."""
+        _end(self._pipe)
         self._pipe.close()
+
+    @property
+    def exit_code(self):
+        """The child's exit status once it has exited (a negative one names the signal); None before, and on a daemon session."""
+        return None if self._pipe.proc is None else self._pipe.proc.returncode
 
     def __enter__(self):
         return self

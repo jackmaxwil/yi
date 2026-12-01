@@ -286,8 +286,10 @@ class Review(Live):
         self.assertEqual(asyncio.run(main())[1], [], "the async twin kept the child after a break")
 
     def test_kill_ends_the_turn_and_every_command_its_tools_left_in_both_twins(self):
-        marker = f"sleep {800 + os.getpid() % 100}"
-        hung = [{"tool": "bash", "args": {"command": f"{marker} & {marker}.5"}}]
+        # Sleepers named by this test's own path, so a concurrent run neither sees nor kills them.
+        marker = str(self.where / "sleeper")
+        sleeper = f"{sys.executable} -c 'import time; time.sleep(600)' {marker}"
+        hung = [{"tool": "bash", "args": {"command": f"{sleeper} & {sleeper}"}}]
 
         def left():
             pids = subprocess.run(["pgrep", "-f", marker], capture_output=True, text=True).stdout.split()
@@ -299,8 +301,10 @@ class Review(Live):
             turn = s.start("Wait.")
             next(e for e in turn if isinstance(e, yi.ToolStart))
             time.sleep(1)
-            threading.Thread(target=s.kill).start()
+            killer = threading.Thread(target=s.kill)
+            killer.start()
             self.assertEqual(turn.result(timeout=30).final, "error")
+            killer.join()
         self.assertEqual(left(), [], "a command the bash tool started outlived the blocking twin's kill()")
 
         async def main():
@@ -314,6 +318,15 @@ class Review(Live):
                 await s.kill()
         asyncio.run(main())
         self.assertEqual(left(), [], "a command the bash tool started outlived the async twin's kill()")
+
+    def test_an_unattended_session_goes_on_past_a_question_where_a_plain_one_ends_asked(self):
+        question = {"tool": "ask_user", "args": {"question": "Which?", "options": [{"label": "a"}, {"label": "b"}], "default": "a"}}
+        got = []
+        for unattended in (True, False):
+            with yi.testing.faux(replies=[question, "went on with a"]) as model:
+                a = self.yi.ask("Pick.", model=model, here=True, unattended=unattended)
+            got.append((a.final, a.text))
+        self.assertEqual(got, [("stop", "went on with a"), ("asked", "")])
 
     def test_a_session_directory_and_an_environment_reach_the_child(self):
         with mock.patch.dict(os.environ, {"OUTSIDE": "x"}):

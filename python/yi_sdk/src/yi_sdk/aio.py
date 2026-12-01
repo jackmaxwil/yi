@@ -167,6 +167,9 @@ class Yi(_BlockingYi):
     def pipe(self, core):
         return Pipe.spawn(argv(self.binary(), core.options), self.env(), core.cwd)
 
+    def kill(self):
+        raise NotYet("Yi.kill() is the blocking client's; an async session ends with `await session.kill()`")
+
 
 class Daemon:
     """The async client of a running `yi serve`; made by [connect]."""
@@ -399,10 +402,16 @@ class Session:
             await self.pipe.close()
 
     async def kill(self):
-        if self.pipe.proc is not None and self.pipe.proc.returncode is None:
-            kill_tree(self.pipe.proc.pid)
+        proc = self.pipe.proc
+        if proc is not None and proc.returncode is None:
+            # `ps` and the grace wait block, so they run off the event loop.
+            await asyncio.to_thread(kill_tree, proc.pid, lambda: proc.returncode is None, proc.stdin.close)
         self.pipe.reaper()
         await self.pipe.close()
+
+    @property
+    def exit_code(self):
+        return None if self.pipe.proc is None else self.pipe.proc.returncode
 
 
 class Turn:
