@@ -11,6 +11,7 @@ use yi_tui::app::command_channel;
 use yi_tui::input::handle_terminal_event;
 use yi_tui::{AskChoice, AskRequest, Command, Reply, TuiOptions, UiEvent};
 use yi_types::entry::Entry;
+use yi_types::event::AgentEvent;
 use yi_types::subagent::{ChildId, ChildStatus, ChildUpdate};
 
 use super::port::{
@@ -228,6 +229,11 @@ impl App {
                     return self.heal(outbound, id);
                 }
                 self.seq.insert(id.clone(), Some(seq));
+                if child.is_none()
+                    && matches!(*event, AgentEvent::AgentStart | AgentEvent::AgentEnd { .. })
+                {
+                    self.state.edged.insert(id.clone());
+                }
                 self.fan_out(id, || match &child {
                     Some(child_id) => UiEvent::Child {
                         child_id: child_id.clone(),
@@ -446,6 +452,13 @@ impl App {
         }
         let config = config_of(&result.config_options);
         self.apply_config(id, &config, false);
+        if meta.as_ref().is_some_and(|meta| meta.yi.running) && !self.state.edged.contains(id) {
+            for chat in self.state.chats_mut(id) {
+                if !chat.app.is_running() {
+                    let _ = chat.events.0.send(UiEvent::Agent(AgentEvent::AgentStart));
+                }
+            }
+        }
         if let Some(start) = meta.as_ref().and_then(|meta| meta.yi.rewriter) {
             self.learn_rewriter(id, start);
         }
@@ -641,6 +654,7 @@ impl App {
             .sessions
             .get(session)
             .map_or_else(|| self.state.root.clone(), |row| row.root.clone());
+        self.state.edged.remove(session);
         self.send_request(
             outbound,
             RequestKind::Resume(session.clone()),

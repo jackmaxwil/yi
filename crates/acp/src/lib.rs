@@ -22,7 +22,7 @@ pub mod update;
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use agent_client_protocol_schema::v2 as acp;
@@ -116,6 +116,7 @@ struct SessionHandle {
     forwarder: JoinHandle<()>,
     prompts: PendingPrompts,
     last_active: Arc<AtomicU64>,
+    running: Arc<AtomicBool>,
 }
 
 impl Drop for SessionHandle {
@@ -265,13 +266,13 @@ impl AcpState {
         parent.watch_workdir();
         parent.watch_claims();
         parent.watch_plan();
-        let forwarder = tokio::spawn(forward_parent(events, parent));
         self.sessions.insert(
             session_id.clone(),
             SessionHandle {
                 session,
                 host,
-                forwarder,
+                running: Arc::clone(&parent.running),
+                forwarder: tokio::spawn(forward_parent(events, parent)),
                 prompts,
                 last_active,
             },
@@ -344,6 +345,10 @@ impl AcpState {
             .and_then(|store| session_name(&store));
         meta.yi.rewriter = self.rewriter_start(session_id);
         meta.yi.suggester = self.suggester_on(session_id);
+        meta.yi.running = self
+            .sessions
+            .get(session_id)
+            .is_some_and(|handle| handle.running.load(Ordering::SeqCst));
         meta
     }
 

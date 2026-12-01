@@ -214,6 +214,9 @@ pub struct AcpYiMeta {
     /// Present when the session has a suggester model: next-prompt suggestions may be asked for.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub suggester: bool,
+    /// A turn was running when the session was resumed; absent means idle.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub running: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use agent_client_protocol_schema::v2 as acp;
 use serde_json::Value;
@@ -86,6 +86,9 @@ pub(crate) struct Parent {
     pub(crate) launch_cwd: std::path::PathBuf,
     pub(crate) last_active: Arc<AtomicU64>,
     pub(crate) last_committed_id: Option<String>,
+    /// Invariant: true between the forwarded AgentStart and AgentEnd, the turn a client saw;
+    /// the session's own status stays Running past AgentEnd while the end checkpoint settles.
+    pub(crate) running: Arc<AtomicBool>,
     pub(crate) turns: Arc<std::sync::atomic::AtomicBool>,
     turn: crate::turn::Turn,
     ledger: crate::turn::Ledger,
@@ -120,6 +123,7 @@ impl Parent {
             launch_cwd,
             last_active,
             last_committed_id,
+            running: Arc::default(),
             turns: Arc::default(),
             turn: crate::turn::Turn::default(),
             ledger,
@@ -292,6 +296,11 @@ impl Parent {
     }
 
     fn reduce(&mut self, event: &AgentEvent) {
+        match event {
+            AgentEvent::AgentStart => self.running.store(true, Ordering::SeqCst),
+            AgentEvent::AgentEnd { .. } => self.running.store(false, Ordering::SeqCst),
+            _ => {}
+        }
         self.forward.event(event);
         self.ids.context_window = self.session.context_window();
         self.turn.observe(event);
