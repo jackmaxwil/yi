@@ -153,6 +153,50 @@ pub(crate) fn check(shim: &Path, program: &Path, reply: &str) -> Option<String> 
     ))
 }
 
+/// A fence drawn by the installed Moli at `size` pixels, as base64 PNG; None with no Moli, or
+/// when the page does not answer within the attach and settle time.
+pub fn snapshot(mime: &str, body: &str, size: (u32, u32)) -> Option<String> {
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    let (shim, program) = engine(&home)?;
+    let page = yi_browser::page_file(&yi_browser::page_html(mime, body)).ok()?;
+    let url = format!("file://{}", page.display());
+    let profile = yi_browser::profile_dir();
+    let mut browser = Browser::launch(
+        &shim,
+        BrowserEngine::Moli,
+        &program,
+        None,
+        &profile,
+        "about:blank",
+        size,
+        1,
+    )
+    .ok()?;
+    browser.router.freeze();
+    let (started, mut loaded, mut asked) = (Instant::now(), None, None);
+    while started.elapsed() < ATTACH.saturating_add(SETTLE) {
+        for update in browser.poll() {
+            match update {
+                Update::Failed(_) => return None,
+                Update::Answer(id, answer) if Some(id) == asked => {
+                    return answer.ok()?["data"].as_str().map(str::to_owned);
+                }
+                _ => {}
+            }
+        }
+        if browser.router.attached() && loaded.is_none() {
+            browser.navigate(&url);
+            loaded = Some(Instant::now());
+        }
+        if asked.is_none() && loaded.is_some_and(|at| at.elapsed() >= SETTLE) {
+            let shot = json!({"format": "png"});
+            asked = Some(browser.router.raw("Page.captureScreenshot", shot));
+        }
+        std::thread::sleep(TICK);
+    }
+    None
+}
+
 /// The engine the check uses: the pinned Moli when installed; the check never installs it.
 pub(crate) fn engine(home: &Path) -> Option<(PathBuf, PathBuf)> {
     let program = crate::plugin::ENGINE.installed(home)?;

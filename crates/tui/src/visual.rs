@@ -1,0 +1,169 @@
+//! A reply's `html` and `svg` fences as pictures in the solo transcript: their rows commit as
+//! kitty placeholders, which a picture Moli draws fills wherever they have scrolled to.
+
+use std::io::Write;
+use std::sync::mpsc::{Receiver, Sender, channel};
+
+use ratatui::style::{Color, Style};
+use ratatui::text::{Line, Span};
+
+/// Rows a picture takes under its header.
+pub const ROWS: u16 = 12;
+/// Pictures one reply draws; a later fence stays as its code.
+const PER_REPLY: usize = 4;
+const ID_BASE: u32 = 7900;
+const IDS: u32 = 64;
+const PLACEHOLDER: char = '\u{10EEEE}';
+/// Kitty's row diacritics, row 0 first; a cell without one continues the row on its left.
+const ROW_MARKS: [char; ROWS as usize] = [
+    '\u{0305}', '\u{030D}', '\u{030E}', '\u{0310}', '\u{0312}', '\u{033D}', '\u{033E}', '\u{033F}',
+    '\u{0346}', '\u{034A}', '\u{034B}', '\u{034C}',
+];
+
+type Drawn = (u32, u16, Option<String>);
+
+pub struct Visuals {
+    next: u32,
+    pending: usize,
+    sent: Sender<Drawn>,
+    drawn: Receiver<Drawn>,
+}
+
+impl Default for Visuals {
+    fn default() -> Self {
+        let (sent, drawn) = channel();
+        Self {
+            next: 0,
+            pending: 0,
+            sent,
+            drawn,
+        }
+    }
+}
+
+/// `rows` rows of `cols` placeholder cells naming image `id` in their colour.
+#[must_use]
+pub fn placeholder_rows(id: u32, cols: u16, rows: u16) -> Vec<Line<'static>> {
+    let [_, r, g, b] = id.to_be_bytes();
+    let ink = Style::default().fg(Color::Rgb(r, g, b));
+    (0..rows.min(ROWS))
+        .map(|row| {
+            let mark = ROW_MARKS
+                .get(usize::from(row))
+                .copied()
+                .unwrap_or('\u{0305}');
+            let mut cells = format!("{PLACEHOLDER}{mark}\u{0305}");
+            cells.extend(std::iter::repeat_n(
+                PLACEHOLDER,
+                usize::from(cols.saturating_sub(1)),
+            ));
+            Line::from(vec![Span::raw("  "), Span::styled(cells, ink)])
+        })
+        .collect()
+}
+
+impl crate::app::App {
+    /// Commits a header and placeholder rows under each visual fence of the reply that just
+    /// ended, and asks Moli for each picture; with no kitty or no installed Moli, nothing.
+    pub(crate) fn commit_visuals(&mut self) {
+        self.scheduler.request();
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        let ready = home.is_some_and(|home| yi_runtime::plugin::ENGINE.installed(&home).is_some());
+        if !self.kitty || !ready {
+            return;
+        }
+        let cols = u16::try_from(self.content_width().saturating_sub(4).min(100)).unwrap_or(80);
+        let (cell_w, cell_h) = crate::chrome::cell_pixels().unwrap_or((8, 16));
+        let px = |cells: u16, cell: usize| u32::try_from(usize::from(cells) * cell).unwrap_or(800);
+        let size = (px(cols, cell_w), px(ROWS, cell_h));
+        let fences = yi_runtime::visual_fences(&self.live_markdown);
+        for (mime, body) in fences
+            .into_iter()
+            .filter(|(_, body)| body.chars().count() <= yi_runtime::MAX_FENCE)
+            .take(PER_REPLY)
+        {
+            let id = ID_BASE.saturating_add(self.visuals.next % IDS);
+            self.visuals.next = self.visuals.next.wrapping_add(1);
+            self.visuals.pending = self.visuals.pending.saturating_add(1);
+            let kind = if mime == "image/svg+xml" {
+                "svg"
+            } else {
+                "html"
+            };
+            let head = format!("  ◆ {kind} visual, drawn by the page engine");
+            self.pending_commit
+                .push(Line::styled(head, self.theme.dim_style()));
+            self.pending_commit.extend(placeholder_rows(id, cols, ROWS));
+            let sent = self.visuals.sent.clone();
+            std::thread::spawn(move || {
+                let _ = sent.send((id, cols, yi_runtime::visual_snapshot(mime, &body, size)));
+            });
+        }
+    }
+}
+
+/// Sends each picture Moli finished as a virtual placement its placeholder rows display.
+pub fn tick(app: &mut crate::app::App, out: &mut impl Write) {
+    while let Ok((id, cols, png)) = app.visuals.drawn.try_recv() {
+        app.visuals.pending = app.visuals.pending.saturating_sub(1);
+        if let Some(png) = png {
+            let _ = transmit(out, id, cols, &png);
+        }
+    }
+    if app.visuals.pending > 0 {
+        app.scheduler.request();
+    }
+}
+
+fn transmit(out: &mut impl Write, id: u32, cols: u16, png: &str) -> std::io::Result<()> {
+    let bytes = png.as_bytes();
+    let mut chunks = bytes.chunks(4096).peekable();
+    let mut first = true;
+    while let Some(chunk) = chunks.next() {
+        let more = u8::from(chunks.peek().is_some());
+        if first {
+            write!(
+                out,
+                "\x1b_Ga=T,U=1,f=100,q=2,i={id},c={cols},r={ROWS},m={more};"
+            )?;
+            first = false;
+        } else {
+            write!(out, "\x1b_Gm={more};")?;
+        }
+        out.write_all(chunk)?;
+        write!(out, "\x1b\\")?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Dies with a row the terminal cannot place: the image id must ride the colour, each row
+    /// its own diacritic on its first cell, and the row exactly `cols` placeholders wide.
+    #[test]
+    fn placeholder_rows_name_the_image_and_each_row() {
+        let rows = placeholder_rows(7905, 5, 3);
+        assert_eq!(rows.len(), 3);
+        for (at, line) in rows.iter().enumerate() {
+            let cells = &line.spans[1];
+            assert_eq!(
+                cells.style.fg,
+                Some(Color::Rgb(0, 0x1e, 0xe1)),
+                "7905 is 0x001EE1"
+            );
+            let text: Vec<char> = cells.content.chars().collect();
+            assert_eq!(text.iter().filter(|c| **c == PLACEHOLDER).count(), 5);
+            assert_eq!(text.get(1), ROW_MARKS.get(at));
+        }
+        let mut out = Vec::new();
+        transmit(&mut out, 7905, 5, &"A".repeat(5000)).unwrap_or_default();
+        let said = String::from_utf8_lossy(&out);
+        assert!(
+            said.starts_with("\x1b_Ga=T,U=1,f=100,q=2,i=7905,c=5,r=12,m=1;"),
+            "{said:.60}"
+        );
+        assert!(said.contains("\x1b_Gm=0;"));
+    }
+}

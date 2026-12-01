@@ -149,6 +149,7 @@ pub struct App {
     user_turns: usize,
     pub(crate) mode: TranscriptMode,
     pub(crate) kitty: bool,
+    pub(crate) visuals: crate::visual::Visuals,
     pub(crate) title_cover: bool,
     pub(crate) orb_slot: Option<(u16, u16)>,
     /// Where the picker's first model row sits, set by the last paint; the logo slot column.
@@ -296,6 +297,7 @@ impl App {
             user_turns: 0,
             mode: TranscriptMode::default(),
             kitty: false,
+            visuals: Default::default(),
             title_cover: false,
             orb_slot: None,
             logo_rows: None,
