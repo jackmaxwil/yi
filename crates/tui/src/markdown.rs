@@ -383,6 +383,8 @@ struct Builder<'t> {
     item_gap: Option<bool>,
     /// Where an open visual fence's rows began, so it can keep [`run::VISUAL_ROWS`] for its page.
     visual_from: Option<usize>,
+    /// An html or svg fence's body while it is read, when it draws as a picture instead.
+    visual_body: Option<String>,
 }
 
 struct ListLevel {
@@ -849,6 +851,7 @@ fn paint(
         table: None,
         item_gap: None,
         visual_from: None,
+        visual_body: None,
     };
     for (event, range) in Parser::new_ext(source, OPTIONS).into_offset_iter() {
         // Incident: list looseness, decided by text yet to arrive, re-spaced committed items; an item
@@ -864,6 +867,9 @@ fn paint(
         let Some(event) = reduce_inline(&mut b, event) else {
             continue;
         };
+        if run::visual_event(&mut b, &event) {
+            continue;
+        }
         match event {
             Event::Start(Tag::Heading { level, .. }) => {
                 b.blank();

@@ -155,3 +155,20 @@ pub(super) fn keep_visual_rows(b: &mut Builder<'_>) {
         }
     }
 }
+
+/// Under [`Theme::visuals`] an html or svg fence draws nothing here: its picture is committed
+/// once the reply ends, so a streamed partial fence never names an image; true when taken.
+pub(super) fn visual_event(b: &mut Builder<'_>, event: &Event<'_>) -> bool {
+    if !b.theme.visuals {
+        return false;
+    }
+    match event {
+        Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(lang))) if visual(lang).is_some() => {
+            b.visual_body = Some(String::new());
+            true
+        }
+        Event::Text(_) if b.visual_body.is_some() => true,
+        Event::End(TagEnd::CodeBlock) if b.visual_body.take().is_some() => true,
+        _ => false,
+    }
+}

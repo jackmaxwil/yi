@@ -877,6 +877,7 @@ pub fn run_tui(
     let mut app = App::new(options, theme, keymap, usize::from(cols));
     app.set_rows(usize::from(rows));
     app.kitty = yi_orb::kitty::supported();
+    app.theme.visuals = app.kitty && crate::visual::engine_ready();
 
     app.load_history(&mut port);
     if let Some(prompt) = app.options.initial_prompt.clone() {

@@ -23,7 +23,6 @@ const ROW_MARKS: [char; ROWS as usize] = [
 type Drawn = (u32, u16, (usize, usize), Option<String>);
 
 pub struct Visuals {
-    next: u32,
     pending: usize,
     sent: Sender<Drawn>,
     drawn: Receiver<Drawn>,
@@ -33,7 +32,6 @@ impl Default for Visuals {
     fn default() -> Self {
         let (sent, drawn) = channel();
         Self {
-            next: 0,
             pending: 0,
             sent,
             drawn,
@@ -43,7 +41,7 @@ impl Default for Visuals {
 
 /// `rows` rows of `cols` placeholder cells naming image `id` in their colour.
 #[must_use]
-pub fn placeholder_rows(id: u32, cols: u16, rows: u16) -> Vec<Line<'static>> {
+pub fn placeholder_rows(lead: &str, id: u32, cols: u16, rows: u16) -> Vec<Line<'static>> {
     let [_, r, g, b] = id.to_be_bytes();
     let ink = Style::default().fg(Color::Rgb(r, g, b));
     (0..rows.min(ROWS))
@@ -57,9 +55,31 @@ pub fn placeholder_rows(id: u32, cols: u16, rows: u16) -> Vec<Line<'static>> {
                 PLACEHOLDER,
                 usize::from(cols.saturating_sub(1)),
             ));
-            Line::from(vec![Span::raw("  "), Span::styled(cells, ink)])
+            Line::from(vec![Span::raw(lead.to_owned()), Span::styled(cells, ink)])
         })
         .collect()
+}
+
+/// The image a fence's body is drawn as: the same body names the same image in every render.
+#[must_use]
+pub fn id_for(body: &str) -> u32 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    body.trim().hash(&mut hasher);
+    ID_BASE.saturating_add(u32::try_from(hasher.finish() % u64::from(IDS)).unwrap_or(0))
+}
+
+/// Placeholder columns for a transcript `width` cells wide.
+#[must_use]
+pub fn cols(width: usize) -> u16 {
+    u16::try_from(width.saturating_sub(4).min(100)).unwrap_or(80)
+}
+
+/// Whether the pinned Moli is installed, which pictures need.
+#[must_use]
+pub fn engine_ready() -> bool {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    home.is_some_and(|home| yi_runtime::plugin::ENGINE.installed(&home).is_some())
 }
 
 impl crate::app::App {
@@ -67,33 +87,40 @@ impl crate::app::App {
     /// ended, and asks Moli for each picture; with no kitty or no installed Moli, nothing.
     pub(crate) fn commit_visuals(&mut self, reply: &str) {
         self.scheduler.request();
-        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-        let ready = home.is_some_and(|home| yi_runtime::plugin::ENGINE.installed(&home).is_some());
-        if !self.kitty || !ready {
+        if !self.theme.visuals {
             return;
         }
-        let cols = u16::try_from(self.content_width().saturating_sub(4).min(100)).unwrap_or(80);
+        let cols = cols(
+            self.content_width()
+                .saturating_sub(crate::cell::gutter_cols()),
+        );
         let (cell_w, cell_h) = crate::chrome::cell_pixels().unwrap_or((8, 16));
         let device = if cell_h >= 28 { 2 } else { 1 };
         let css = u32::try_from(usize::from(cols) * cell_w / device).unwrap_or(800);
-        let fences = yi_runtime::visual_fences(reply);
+        let fences: Vec<(&'static str, String)> = crate::markdown::chip_blocks(reply)
+            .into_iter()
+            .filter_map(|block| match block {
+                crate::markdown::Block::Visual(mime, body) => Some((mime, body)),
+                crate::markdown::Block::Shell(_) | crate::markdown::Block::File(_) => None,
+            })
+            .collect();
         for (mime, body) in fences
             .into_iter()
             .filter(|(_, body)| body.chars().count() <= yi_runtime::MAX_FENCE)
             .take(PER_REPLY)
         {
-            let id = ID_BASE.saturating_add(self.visuals.next % IDS);
-            self.visuals.next = self.visuals.next.wrapping_add(1);
-            self.visuals.pending = self.visuals.pending.saturating_add(1);
+            let id = id_for(&body);
             let kind = if mime == "image/svg+xml" {
                 "svg"
             } else {
                 "html"
             };
-            let head = format!("  ◆ {kind} visual, drawn by the page engine");
+            let head = format!("  ◆ {kind} visual");
             self.pending_commit
                 .push(Line::styled(head, self.theme.dim_style()));
-            self.pending_commit.extend(placeholder_rows(id, cols, ROWS));
+            self.pending_commit
+                .extend(placeholder_rows("  ", id, cols, ROWS));
+            self.visuals.pending = self.visuals.pending.saturating_add(1);
             let sent = self.visuals.sent.clone();
             std::thread::spawn(move || {
                 let png = yi_runtime::visual_snapshot(mime, &body, css);
@@ -170,7 +197,7 @@ mod tests {
     /// its own diacritic on its first cell, and the row exactly `cols` placeholders wide.
     #[test]
     fn placeholder_rows_name_the_image_and_each_row() {
-        let rows = placeholder_rows(7905, 5, 3);
+        let rows = placeholder_rows("  ", 7905, 5, 3);
         assert_eq!(rows.len(), 3);
         for (at, line) in rows.iter().enumerate() {
             let cells = &line.spans[1];
