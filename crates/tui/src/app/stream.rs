@@ -423,7 +423,7 @@ impl App {
         self.live_cut = 0;
         self.live_thought_cut = 0;
         self.live_thought_spaced = false;
-        self.live_reopen = None;
+        (self.live_reopen, self.live_held) = (None, None);
         self.live_lang = None;
         self.live_seam = Seam::default();
         self.live_drawn = false;
@@ -626,7 +626,7 @@ impl App {
             tail,
             crate::render::live_tail_rows(self.rows),
             width,
-            |text| crate::markdown::render(text, inner, &theme).len(),
+            |text| crate::markdown::render_stream(text, inner, &theme, false, &mut None).len(),
         );
         drop(cutting);
         if let Some(cut) = cut {

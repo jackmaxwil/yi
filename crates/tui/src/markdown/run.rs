@@ -157,7 +157,7 @@ pub(super) fn keep_visual_rows(b: &mut Builder<'_>) {
 }
 
 /// What an html or svg fence draws as under [`Theme::visuals`]: its picture once closed, its
-/// header alone while it arrives, or its code when it is too large to draw.
+/// header alone while it arrives, or its code when it is too large or Moli could not draw it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Shown {
     Picture,
@@ -165,31 +165,44 @@ pub(super) enum Shown {
     Code,
 }
 
-/// A fence's opening line and where its body starts, for the fence whose opener is at `at`.
-fn opener(source: &str, at: usize) -> (&str, usize) {
-    let rest = source.get(at..).unwrap_or_default();
-    let end = rest.find('\n').map_or(source.len(), |nl| at + nl + 1);
-    let line = source.get(super::line_start(source, at)..end);
-    (line.unwrap_or_default(), end)
+/// A fence's opening line and where its body starts, for the fence whose opener is at `at`;
+/// `None` while that line is still arriving.
+pub(super) fn opener(source: &str, at: usize) -> Option<(&str, usize)> {
+    let end = (at.saturating_add(source.get(at..)?.find('\n')?)).saturating_add(1);
+    Some((source.get(super::line_start(source, at)..end)?, end))
 }
 
-/// Whether the stream holds its commit at the fence opened at `at`: the fence has not closed and
-/// its complete lines are still small enough to draw, the same body [`shown`] measures.
-pub(crate) fn holds(source: &str, at: usize) -> bool {
-    let (line, body_at) = opener(source, at);
-    let (last, closed) = super::fence_lines(source, line, body_at, source.len(), true);
-    let body = source.get(body_at..last.max(body_at)).unwrap_or_default();
-    closed.is_none() && body.chars().nth(yi_runtime::MAX_FENCE).is_none()
+/// The fence opened at `at`, read from `from` with `chars` already counted: where that read
+/// began, where its last complete line ends, where it closes if it has, and its body's chars.
+fn measure(
+    source: &str,
+    at: usize,
+    (from, chars): (usize, usize),
+    end: usize,
+) -> Option<(usize, usize, Option<usize>, usize)> {
+    let (line, body_at) = opener(source, at)?;
+    let from = from.max(body_at);
+    let (last, closed) = super::fence_lines(source, line, from, end, true);
+    let last = last.max(from);
+    let read = source.get(from..last)?.chars().count();
+    Some((from, last, closed, chars.saturating_add(read)))
+}
+
+/// Whether the stream holds its commit at the fence opened at `at`, the [`Shown::Arriving`] of
+/// [`shown`]; resumes from `read`, what an earlier call returned for this fence.
+pub(crate) fn holds(source: &str, at: usize, read: (usize, usize)) -> Option<(usize, usize)> {
+    let (_, last, closed, chars) = measure(source, at, read, source.len())?;
+    (closed.is_none() && chars <= yi_runtime::MAX_FENCE).then_some((last, chars))
 }
 
 fn shown(source: &str, range: std::ops::Range<usize>) -> Shown {
-    let (line, body_at) = opener(source, range.start);
-    let (last_line, closed) = super::fence_lines(source, line, body_at, range.end, true);
-    let body = source
-        .get(body_at..last_line.max(body_at))
-        .unwrap_or_default();
-    match (closed, body.chars().count() <= yi_runtime::MAX_FENCE) {
+    let Some((from, last, closed, chars)) = measure(source, range.start, (0, 0), range.end) else {
+        return Shown::Arriving;
+    };
+    let failed = || crate::visual::failed(source.get(from..last).unwrap_or_default());
+    match (closed, chars <= yi_runtime::MAX_FENCE) {
         (_, false) => Shown::Code,
+        (Some(_), true) if failed() => Shown::Code,
         (Some(_), true) => Shown::Picture,
         (None, true) => Shown::Arriving,
     }
@@ -202,15 +215,6 @@ pub(crate) fn quiet(theme: &Theme) -> Theme {
         visuals: false,
         ..*theme
     }
-}
-
-pub(super) fn quiet_paint(
-    source: &str,
-    width: usize,
-    theme: &Theme,
-    plain: bool,
-) -> Vec<Line<'static>> {
-    paint(source, width, &quiet(theme), false, &mut None, plain, false)
 }
 
 /// Under [`Theme::visuals`] an html or svg fence draws as its header over picture rows naming

@@ -110,16 +110,9 @@ pub fn stable_stream(source: &str) -> StableStream {
     let Some(fence) = fence else {
         return block;
     };
-    let Some(opener_end) = source
-        .get(fence.range.start..)
-        .and_then(|rest| rest.find('\n'))
-        .map(|nl| fence.range.start + nl + 1)
-    else {
+    let Some((opener, opener_end)) = run::opener(source, fence.range.start) else {
         return block;
     };
-    let opener = source
-        .get(line_start(source, fence.range.start)..opener_end)
-        .unwrap_or_default();
     let (last_line, closed) =
         fence_lines(source, opener, opener_end, fence.range.end, fence.contained);
     if let Some(end) = closed
@@ -801,12 +794,14 @@ fn reduce_table(b: &mut Builder, event: &Event) -> bool {
 }
 
 pub fn render(source: &str, width: usize, theme: &Theme) -> Vec<Line<'static>> {
-    run::quiet_paint(source, width, theme, false)
+    let quiet = run::quiet(theme);
+    paint(source, width, &quiet, false, &mut None, false, false)
 }
 
 /// Uncoloured code for thoughts, which restyle every span: a 300-line fence spent 47 ms here.
 pub fn render_plain(source: &str, width: usize, theme: &Theme) -> Vec<Line<'static>> {
-    run::quiet_paint(source, width, theme, true)
+    let quiet = run::quiet(theme);
+    paint(source, width, &quiet, false, &mut None, true, false)
 }
 
 /// `continued` reopens a fence already on screen: its rail header is drawn once

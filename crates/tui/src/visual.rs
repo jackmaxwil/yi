@@ -2,6 +2,7 @@
 //! kitty placeholders, which a picture Moli draws fills wherever they have scrolled to.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Write;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Mutex, PoisonError};
@@ -26,8 +27,10 @@ const ROW_MARKS: [char; ROWS as usize] = [
 /// Invariant: one id per distinct body for the whole process, since kitty replaces an image
 /// whose id is reused and an older picture in history would show the newer one.
 static IMAGES: Mutex<BTreeMap<u64, u32>> = Mutex::new(BTreeMap::new());
+/// Bodies Moli could not draw, which render as their code from then on.
+static FAILED: Mutex<BTreeSet<u64>> = Mutex::new(BTreeSet::new());
 
-type Drawn = (u32, u16, (usize, usize), Option<String>);
+type Drawn = (u32, u16, (usize, usize), u64, Option<String>);
 
 struct Job {
     id: u32,
@@ -70,14 +73,29 @@ impl Visuals {
             let sent = self.sent.clone();
             std::thread::spawn(move || {
                 let png = yi_runtime::visual_snapshot(job.mime, &job.body, job.css, job.scale);
-                let _ = sent.send((job.id, job.cols, job.cell, png));
+                let _ = sent.send((job.id, job.cols, job.cell, key(&job.body), png));
             });
         }
     }
+}
 
-    fn busy(&self) -> bool {
-        self.running > 0 || !self.queue.is_empty()
-    }
+/// A body read the same from the parser's text and from its source lines, whatever container
+/// indent or quote marks the source wears.
+fn key(body: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    let lines = body
+        .lines()
+        .map(|line| (line.trim_start_matches([' ', '\t', '>'])).trim_end());
+    lines
+        .filter(|line| !line.is_empty())
+        .for_each(|line| line.hash(&mut hasher));
+    hasher.finish()
+}
+
+/// Whether Moli already failed to draw `body` in this process.
+#[must_use]
+pub fn failed(body: &str) -> bool {
+    (FAILED.lock().unwrap_or_else(PoisonError::into_inner)).contains(&key(body))
 }
 
 /// `rows` rows of `cols` placeholder cells naming image `id` in their colour.
@@ -104,8 +122,7 @@ pub fn placeholder_rows(lead: &str, id: u32, cols: u16, rows: u16) -> Vec<Line<'
 /// The image a fence's body is drawn as: the same body names the same image in every render.
 #[must_use]
 pub fn id_for(body: &str) -> u32 {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let mut hasher = DefaultHasher::new();
     body.trim().hash(&mut hasher);
     let mut images = IMAGES.lock().unwrap_or_else(PoisonError::into_inner);
     let next = u32::try_from(images.len()).unwrap_or(u32::MAX);
@@ -129,7 +146,7 @@ pub fn engine_ready() -> bool {
 
 impl crate::app::App {
     /// Queues Moli's picture of each html or svg fence in markdown just committed, whose rows
-    /// already hold its placeholders; a picture already drawn is not drawn again.
+    /// already hold its placeholders; a picture already asked for is not asked for again.
     pub(crate) fn commit_visuals(&mut self, markdown: &str) {
         if !self.theme.visuals {
             return;
@@ -147,7 +164,8 @@ impl crate::app::App {
                 continue;
             };
             let id = id_for(&body);
-            if body.chars().count() > yi_runtime::MAX_FENCE || !self.visuals.requested.insert(id) {
+            let drawable = body.chars().count() <= yi_runtime::MAX_FENCE && !failed(&body);
+            if !drawable || !self.visuals.requested.insert(id) {
                 continue;
             }
             let job = Job {
@@ -162,49 +180,57 @@ impl crate::app::App {
             self.visuals.queue.push_back(job);
         }
         self.visuals.start();
-        self.scheduler.request();
     }
 
     /// Invariant: a picture's rows name the image its whole body is drawn as, so with pictures on
     /// nothing commits from an html or svg fence's opener until the fence closes.
-    pub(crate) fn held(&self, shown: usize) -> usize {
+    pub(crate) fn held(&mut self, shown: usize) -> usize {
         if !self.theme.visuals {
             return shown;
         }
         let source = self.live_markdown.get(..shown).unwrap_or_default();
+        if let Some((at, read)) = self.live_held.filter(|(at, _)| *at >= self.live_cut) {
+            self.live_held = crate::markdown::holds(source, at, read).map(|read| (at, read));
+            if self.live_held.is_some() {
+                return at;
+            }
+        }
         let mut at = self.live_cut;
         for line in source.get(at..).unwrap_or_default().split_inclusive('\n') {
             let opener = line.trim_start();
             let info = opener.trim_start_matches(['`', '~']);
             let fence = opener.len().saturating_sub(info.len()) >= 3;
-            let visual = crate::markdown::visual(info.trim()).is_some();
-            if line.ends_with('\n') && fence && visual && crate::markdown::holds(source, at) {
+            if fence
+                && crate::markdown::visual(info.trim()).is_some()
+                && let Some(read) = crate::markdown::holds(source, at, (0, 0))
+            {
+                self.live_held = Some((at, read));
                 return at;
             }
             at = at.saturating_add(line.len());
         }
+        self.live_held = None;
         shown
     }
 }
 
 /// Sends each picture Moli finished as a virtual placement its placeholder rows display; one
-/// that failed is drawn again the next time its fence commits.
+/// it could not draw repaints history, where its fence now shows its code.
 pub fn tick(app: &mut crate::app::App, out: &mut impl Write) {
-    while let Ok((id, cols, cell, png)) = app.visuals.drawn.try_recv() {
+    while let Ok((id, cols, cell, body, png)) = app.visuals.drawn.try_recv() {
         app.visuals.running = app.visuals.running.saturating_sub(1);
         match png {
             Some(png) => {
                 let _ = show(out, id, natural(&png, cols, cell), &png);
             }
             None => {
-                app.visuals.requested.remove(&id);
+                (FAILED.lock().unwrap_or_else(PoisonError::into_inner)).insert(body);
+                app.pending_repaint = true;
+                app.scheduler.request();
             }
         }
     }
     app.visuals.start();
-    if app.visuals.busy() {
-        app.scheduler.request();
-    }
 }
 
 /// The picture's own size in cells, at most the `cols` x [`ROWS`] its placeholders hold, so it
@@ -285,6 +311,28 @@ mod tests {
         let others: BTreeSet<u32> = (0..100).map(|n| id_for(&format!("<b>{n}</b>"))).collect();
         assert_eq!(others.len(), 100);
         assert!(!others.contains(&id_for(body)));
+    }
+
+    /// Dies with blank rows under a fence Moli could not draw: once it failed, the fence renders
+    /// as its code, quoted inside a list item too, where its source lines carry the indent.
+    #[test]
+    fn a_fence_moli_could_not_draw_shows_its_code() -> Result<(), String> {
+        let mut theme = crate::colors::Theme::new(crate::colors::ColorTier::TrueColor, true);
+        theme.visuals = true;
+        let reply = "- chart:\n\n  ```svg\n  <svg id=never-drew/>\n  ```\n";
+        let code = |theme: &crate::colors::Theme| {
+            (crate::markdown::render_answer(reply, 80, theme).iter())
+                .filter(|line| line.spans.iter().any(|s| s.content.contains("never-drew")))
+                .count()
+        };
+        assert_eq!(code(&theme), 0, "a drawable fence showed its code");
+        let blocks = crate::markdown::chip_blocks(reply);
+        let Some(crate::markdown::Block::Visual(_, body)) = blocks.first() else {
+            return Err(format!("no visual fence in {blocks:?}"));
+        };
+        (FAILED.lock().unwrap_or_else(PoisonError::into_inner)).insert(key(body));
+        assert_eq!(code(&theme), 1, "a failed picture left its code hidden");
+        Ok(())
     }
 
     fn png_of(width: u32, height: u32) -> String {

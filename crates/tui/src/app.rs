@@ -86,7 +86,7 @@ pub struct App {
     pub(crate) pending_focus: Option<String>,
     pub(crate) clip_read: Option<ClipRead>,
     pub selection: crate::model::Selection,
-    pending_repaint: bool,
+    pub(crate) pending_repaint: bool,
     pub(crate) answer: AnswerTrack,
     pub(crate) pending_prompt_mark: bool,
     pub(crate) pane: bool,
@@ -99,6 +99,8 @@ pub struct App {
     /// Fence-open line active at `live_cut`: any slice rendered from there
     /// reopens the fence so its rows still render as code.
     pub(crate) live_reopen: Option<String>,
+    /// The open html or svg fence the stream holds its commit at, and how far it was read.
+    pub(crate) live_held: Option<(usize, (usize, usize))>,
     /// Syntax parse state at `live_cut`: a string or comment that spans the cut
     /// keeps one colour instead of being re-lexed from the reopened fence.
     pub(crate) live_lang: Option<crate::highlight::Lang>,
@@ -258,6 +260,7 @@ impl App {
             streaming: None,
             live_markdown: String::new(),
             live_reopen: None,
+            live_held: None,
             live_lang: None,
             live_seam: stream::Seam::default(),
             live_drawn: false,
