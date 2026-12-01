@@ -161,6 +161,10 @@ fn notebook(pane: &PaneCx<'_>, key: &str, thread: &Thread) -> El {
         tokens,
         look: &look,
         full: book.map(|book| &book.full),
+        live: newest_display(&cells),
+        screen: pane
+            .state::<crate::live_page::Page>()
+            .map(|page| &page.screen),
     };
     let left_out = cells.len().saturating_sub(MAX_CELLS);
     let notice = (left_out > 0).then(|| {
@@ -193,4 +197,17 @@ fn notebook(pane: &PaneCx<'_>, key: &str, thread: &Thread) -> El {
         )
         .children(aim.map(|aim| aimed(key, pane.pane, aim)));
     page.child(list)
+}
+
+/// The cell and output index of the thread's newest html or svg display, the one drawn live,
+/// unless a newer cell made a picture.
+fn newest_display(cells: &[&ToolCall]) -> Option<(CallId, usize)> {
+    use yd_core::reduce::cells::Output;
+    cells.iter().rev().find_map(|call| {
+        let outputs = call.outputs();
+        let at = outputs
+            .iter()
+            .rposition(|o| matches!(o, Output::Display { .. } | Output::Picture(_)))?;
+        matches!(outputs.get(at), Some(Output::Display { .. })).then(|| (call.id.clone(), at))
+    })
 }

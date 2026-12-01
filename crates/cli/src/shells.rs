@@ -431,15 +431,28 @@ fn reduce_motion() -> Option<bool> {
     None
 }
 
-/// Where `yi plugin add chrome` puts the headless shell; None on a target it pins no build for.
+#[cfg(feature = "tui")]
+fn configured_engine() -> yi_types::config::BrowserEngine {
+    config()
+        .browser
+        .as_ref()
+        .and_then(|browser| browser.engine)
+        .unwrap_or_default()
+}
+
+/// The chosen engine's pin: Moli's is Yi's own row, Chrome's the optional plugin's; None on a
+/// target it pins no build for.
 #[cfg(feature = "tui")]
 fn chrome_pin() -> Option<yi_console::browser::Pinned> {
     let home = crate::update::absolute_home().ok()?;
-    let chrome = yi_runtime::plugin::Plugin::named("chrome")?;
+    let pin = match configured_engine() {
+        yi_types::config::BrowserEngine::Moli => &yi_runtime::plugin::ENGINE,
+        yi_types::config::BrowserEngine::Chrome => yi_runtime::plugin::Plugin::named("chrome")?,
+    };
     Some(yi_console::browser::Pinned {
-        program: chrome.program(&home)?,
-        version: chrome.version.to_owned(),
-        dir: chrome.dir(&home),
+        program: pin.program(&home)?,
+        version: pin.version.to_owned(),
+        dir: pin.dir(&home),
     })
 }
 
@@ -509,6 +522,7 @@ pub fn run_console_command(args: &Args) -> i32 {
             .as_ref()
             .and_then(|browser| browser.path.as_ref())
             .map(std::path::PathBuf::from),
+        engine: configured_engine(),
         chrome_pin: chrome_pin(),
         home: std::env::var("HOME").ok(),
         theme: config().theme.clone(),

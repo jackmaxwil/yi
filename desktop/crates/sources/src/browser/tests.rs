@@ -293,6 +293,7 @@ fn a_missing_chrome_is_a_status_with_where_it_looked() -> Result<(), Box<dyn Err
     let dir = scratch("missing")?;
     let chrome = Chrome {
         yi: std::env::current_exe()?,
+        engine: yi_browser::BrowserEngine::Chrome,
         chrome: Some(dir.join("no-chrome-here")),
         profiles: dir.clone(),
     };
@@ -310,7 +311,10 @@ fn a_missing_chrome_is_a_status_with_where_it_looked() -> Result<(), Box<dyn Err
     let Some(FeedStatus::Error(why)) = status else {
         return Err(format!("not an error: {status:?}").into());
     };
-    assert!(why.starts_with("Chrome was not found; looked in"), "{why}");
+    assert!(
+        why.starts_with("the page engine was not found; looked in"),
+        "{why}"
+    );
     assert!(why.contains("no-chrome-here"), "{why}");
     Ok(())
 }
@@ -329,6 +333,7 @@ fn a_shim_that_refuses_says_why_in_the_pane_not_that_the_pipe_closed() -> Result
     std::fs::set_permissions(&shim, perms)?;
     let chrome = Chrome {
         yi: shim,
+        engine: yi_browser::BrowserEngine::Chrome,
         chrome: Some(PathBuf::from("/bin/sh")),
         profiles: dir.clone(),
     };
@@ -397,6 +402,7 @@ fn the_child_is_stopped_when_the_source_ends() -> Result<(), Box<dyn Error>> {
     std::fs::set_permissions(&shim, perms)?;
     let chrome = Chrome {
         yi: shim,
+        engine: yi_browser::BrowserEngine::Chrome,
         chrome: Some(PathBuf::from("/bin/sh")),
         profiles: dir.clone(),
     };
@@ -429,7 +435,8 @@ fn the_child_is_stopped_when_the_source_ends() -> Result<(), Box<dyn Error>> {
 #[ignore = "starts real Chrome; run by hand"]
 fn real_chrome_shows_a_local_page_on_the_screen() -> Result<(), Box<dyn Error>> {
     let mut chrome = Chrome::installed();
-    if !chrome.yi.is_file() || yi_browser::find(None, None).is_err() {
+    let found = yi_browser::find(yi_browser::BrowserEngine::Chrome, None, None);
+    if !chrome.yi.is_file() || found.is_err() {
         eprintln!("skipped: no installed yi or Chrome");
         return Ok(());
     }

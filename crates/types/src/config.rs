@@ -504,12 +504,29 @@ pub struct MailConfig {
     pub hop_limit: Option<u32>,
 }
 
-/// `browser.path`: the Chrome or Chromium the console's browser pane runs; unset, the installed
-/// one is found.
+/// `browser.path`: a program run instead of the engine's own; `browser.engine`: the page engine
+/// and `browser.automation`: what drives pages for the model, each Moli unless set.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BrowserConfig {
     pub path: Option<String>,
+    pub engine: Option<BrowserEngine>,
+    pub automation: Option<BrowserAutomation>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BrowserEngine {
+    #[default]
+    Moli,
+    Chrome,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BrowserAutomation {
+    Moli,
+    AgentBrowser,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]

@@ -5,6 +5,7 @@ mod browser;
 mod catastrophic;
 mod decide;
 mod desktop;
+mod moli;
 pub mod outbox;
 mod rules;
 mod safety;

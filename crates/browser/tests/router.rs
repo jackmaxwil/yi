@@ -54,6 +54,8 @@ fn a_recorded_pipe_replays_into_the_commands_chrome_answered()
             Update::NavigateFailed(_) => "navigate failed",
             Update::Skipped(_) => "skipped",
             Update::Failed(_) => "failed",
+            Update::PageError(_) => "page error",
+            Update::Answer(..) => "answer",
         })
         .collect();
     assert_eq!(shapes, ["png", "second", "png"]);
@@ -172,6 +174,87 @@ fn an_error_object_answering_a_navigation_is_a_page_outcome()
         Some(Update::NavigateFailed(
             "Cannot navigate to invalid URL".to_owned()
         ))
+    );
+    Ok(())
+}
+
+fn attached(router: &mut Router) -> Result<Vec<Value>, Box<dyn std::error::Error>> {
+    router.take();
+    router.feed(serde_json::from_str(
+        r#"{"id": 1, "result": {"targetId": "T"}}"#,
+    )?);
+    router.feed(serde_json::from_str(
+        r#"{"id": 2, "result": {"sessionId": "S"}}"#,
+    )?);
+    Ok(sent(router)?)
+}
+
+/// Dies with Moli's uncaught errors lost: it never sends `Runtime.exceptionThrown`, so a
+/// watching router must install the listener before the page runs and read its console line.
+/// The console line is the one Moli 1.1.28 sent for `undefinedFunction()` on a served page.
+#[test]
+fn a_watching_router_installs_the_listener_and_reports_the_error_it_logs()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut plain = Router::new("about:blank", (10, 10), 1);
+    let methods = |commands: &[Value]| -> Vec<String> {
+        commands
+            .iter()
+            .filter_map(|c| c["method"].as_str().map(str::to_owned))
+            .collect()
+    };
+    assert!(!methods(&attached(&mut plain)?).contains(&"Runtime.enable".to_owned()));
+    let mut router = Router::new("about:blank", (10, 10), 1);
+    router.watch();
+    let commands = attached(&mut router)?;
+    let named = methods(&commands);
+    let install = named
+        .iter()
+        .position(|m| m == "Page.addScriptToEvaluateOnNewDocument")
+        .ok_or("no listener installed")?;
+    let cast = named
+        .iter()
+        .position(|m| m == "Page.startScreencast")
+        .ok_or("no cast")?;
+    assert!(install < cast, "{named:?}");
+    let logged: yi_types::cdp::CdpMessage = serde_json::from_str(
+        r#"{"method": "Runtime.consoleAPICalled", "sessionId": "S", "params": {"type": "error",
+        "args": [{"type": "string", "value": "uncaught: Uncaught ReferenceError: undefinedFunction is not defined"}]}}"#,
+    )?;
+    assert_eq!(
+        router.feed(logged),
+        Some(Update::PageError(
+            "uncaught: Uncaught ReferenceError: undefinedFunction is not defined".to_owned()
+        ))
+    );
+    let info: yi_types::cdp::CdpMessage = serde_json::from_str(
+        r#"{"method": "Runtime.consoleAPICalled", "params": {"type": "log", "args": [{"value": "hi"}]}}"#,
+    )?;
+    assert_eq!(router.feed(info), None, "a plain log is not an error");
+    Ok(())
+}
+
+/// Dies with a frozen page still streaming, or a thawed one never restarting its screencast.
+#[test]
+fn a_frozen_page_stops_its_screencast_until_thawed() -> Result<(), Box<dyn std::error::Error>> {
+    let mut router = Router::new("about:blank", (10, 10), 1);
+    attached(&mut router)?;
+    router.freeze();
+    let stopped = sent(&mut router)?;
+    assert_eq!(stopped.len(), 1);
+    assert_eq!(stopped[0]["method"], "Page.stopScreencast");
+    router.resize((20, 20), 1);
+    let resized = sent(&mut router)?;
+    assert!(
+        !resized
+            .iter()
+            .any(|c| c["method"] == "Page.startScreencast"),
+        "a frozen page restarted on resize: {resized:?}"
+    );
+    router.thaw();
+    assert!(
+        sent(&mut router)?
+            .iter()
+            .any(|c| c["method"] == "Page.startScreencast")
     );
     Ok(())
 }

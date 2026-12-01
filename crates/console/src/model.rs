@@ -150,16 +150,6 @@ impl SidebarMode {
     }
 }
 
-impl From<yi_types::config::SidebarState> for SidebarMode {
-    fn from(state: yi_types::config::SidebarState) -> Self {
-        match state {
-            yi_types::config::SidebarState::Rail => Self::Rail,
-            yi_types::config::SidebarState::Full => Self::Full,
-            yi_types::config::SidebarState::Hidden => Self::Hidden,
-        }
-    }
-}
-
 #[expect(
     clippy::disallowed_methods,
     reason = "row ages and a fresh session's birth are read against the wall clock"
@@ -232,6 +222,8 @@ pub struct NbCell {
     pub image_bytes: Vec<usize>,
     pub dropped_image_bytes: Vec<usize>,
     pub images_past_limit: usize,
+    pub displays: Vec<(String, String)>,
+    pub display_bytes: Vec<(String, usize)>,
     pub duration_ms: Option<u64>,
     pub running: bool,
 }
@@ -543,6 +535,8 @@ pub struct ConsoleState {
     pub parked: BTreeMap<SessionId, Box<Chat>>,
     pub chrome: crate::browser::Chrome,
     pub browser_placed: BTreeMap<PaneId, crate::placed::Placed>,
+    pub notebook_page: Option<(PaneId, crate::browser::NotebookPage)>,
+    pub chat_page: Option<(PaneId, crate::browser::NotebookPage)>,
     pub home: Option<String>,
     /// The Files sidebar on the right edge; it stays up while a file opens in a pane beside it.
     pub files: Option<crate::files::Files>,
@@ -608,6 +602,8 @@ impl ConsoleState {
             parked: BTreeMap::new(),
             chrome: crate::browser::Chrome::default(),
             browser_placed: BTreeMap::new(),
+            notebook_page: None,
+            chat_page: None,
             home: None,
             files: None,
             snap: None,
