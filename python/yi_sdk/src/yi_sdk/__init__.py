@@ -8,12 +8,14 @@ import collections, json, os, queue, shutil, signal, socket as sockets, subproce
 
 from ._core import (ALLOW, ALWAYS, DENY, Answer, Ask, AskOption, Busy, ChildUpdate, Core, Denied, Failed,
                     NotYet, SessionInfo, Text, Tool, ToolCall, ToolEnd, ToolStart, argv, tool)
+from . import _inside
+from ._inside import OutsideOnly
 from ._version import VERSION as __version__
 from ._wire import AgentEvent, SessionStats
 
 __all__ = ["ALLOW", "ALWAYS", "DENY", "AgentEvent", "Answer", "Ask", "AskOption", "Busy", "ChildUpdate", "Daemon",
-           "Denied", "Failed", "NotYet", "Session", "SessionInfo", "SessionStats", "Text", "Tool", "ToolCall",
-           "ToolEnd", "ToolStart", "Turn", "Yi", "ask", "connect", "run", "session", "tool"]
+           "Denied", "Failed", "NotYet", "OutsideOnly", "Session", "SessionInfo", "SessionStats", "Text", "Tool",
+           "ToolCall", "ToolEnd", "ToolStart", "Turn", "Yi", "ask", "connect", "run", "session", "tool"]
 TAIL = 40
 
 
@@ -147,6 +149,7 @@ class Pipe:
 
     @classmethod
     def connect(cls, path):
+        _inside.outside("client")
         sock = sockets.socket(sockets.AF_UNIX)
         try:
             sock.connect(path)
@@ -235,7 +238,9 @@ class Yi:
 
     def binary(self):
         """An absolute path, resolved against this program's working directory: `Popen` would resolve
-        a relative one inside the session's, which may be a repository that is not the program's."""
+        a relative one inside the session's, which may be a repository that is not the program's.
+        Every client that starts a `yi acp` finds it here, so a kernel cell is refused here too."""
+        _inside.outside("client")
         given = self.bin or os.environ.get("YI_BIN")
         found = os.path.abspath(os.fspath(given)) if given else shutil.which("yi")
         if not found:
