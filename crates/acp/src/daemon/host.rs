@@ -79,8 +79,8 @@ mod tests {
         supervisor.handle_client_line(client, frame)
     }
 
-    /// Dies with one client's parked waits refusing another client or a verb that answers at once,
-    /// the cap off by one or missing, or a gone client's waits left to run out their 300 s.
+    /// Dies with one client's parked waits, requests or receives refusing another client or a verb
+    /// that answers at once, the cap off by one or missing, or a gone client's left to run out.
     #[tokio::test]
     async fn waits_are_capped_per_client_and_released_when_it_goes() -> Result<(), String> {
         let dir = std::env::temp_dir().join(format!("yi-host-cap-{}", std::process::id()));
@@ -102,17 +102,22 @@ mod tests {
         let (second, mut second_rx) = mpsc::channel(64);
         supervisor.clients.insert(1, first);
         supervisor.clients.insert(2, second);
+        let blocking = ["rlm.wait", "agent_message.request", "rlm.receive"];
         for n in 0..PER_CLIENT {
-            host(&mut supervisor, 1, &format!("w{n}"), "rlm.wait").await;
+            let verb = blocking
+                .get(n % blocking.len())
+                .copied()
+                .unwrap_or("rlm.wait");
+            host(&mut supervisor, 1, &format!("w{n}"), verb).await;
         }
         assert!(
             first_rx.try_recv().is_err(),
             "a wait under the cap was refused"
         );
-        host(&mut supervisor, 1, "over", "rlm.wait").await;
+        host(&mut supervisor, 1, "over", "rlm.receive").await;
         let refused = first_rx.try_recv().map_err(|error| error.to_string())?;
         let want = format!(
-            "busy: {PER_CLIENT} rlm.wait requests are open, at the per-client cap of {PER_CLIENT};"
+            "busy: {PER_CLIENT} blocking requests (rlm.wait, agent_message.request, rlm.receive) are open, at the per-client cap of {PER_CLIENT};"
         );
         assert!(
             refused.contains("\"over\"") && refused.contains(&want),
@@ -149,7 +154,7 @@ mod tests {
         };
         let waits: Vec<&Value> = frames
             .iter()
-            .filter(|f| f["params"]["verb"] == "rlm.wait")
+            .filter(|f| blocking.iter().any(|verb| f["params"]["verb"] == *verb))
             .collect();
         let ids: Vec<Value> = waits
             .iter()

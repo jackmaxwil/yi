@@ -8,17 +8,20 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use serde_json::{Map, Value};
 use tokio::task::JoinHandle;
 use yi_types::acp_method::reshape as shaped;
-use yi_types::acp_method::{
-    AcpHostReleaseParams, HOST_FAILED, HOST_REFUSED, HostEmptyPayload, HostInterruptReply,
-    HostResultPayload, HostResultReply, HostRunPayload, HostSpawnReply, HostStatusPayload,
+use yi_types::acp_method::{AcpHostReleaseParams, HOST_FAILED, HOST_REFUSED};
+use yi_types::host_verb::{
+    HostAgents, HostDeleteReply, HostEmptyPayload, HostFindModelsPayload, HostInterruptReply,
+    HostModels, HostReceipts, HostReceivePayload, HostReceiveReply, HostRequestPayload,
+    HostRequestReply, HostResultPayload, HostResultReply, HostRevokePayload, HostRevokeReply,
+    HostRunPayload, HostSendPayload, HostServicePayload, HostSpawnReply, HostStatusPayload,
     HostStatusReply, HostSubagents, HostTargetPayload, HostWaitPayload, HostWaitReply,
 };
 
 use crate::LineSink;
 
-/// Invariant: the verbs whose request stays open until the family moves or the host's 300 s wait
-/// ceiling passes; only these count toward a cap, and only these does a cancel drop unanswered.
-const BLOCKING: [&str; 1] = ["rlm.wait"];
+/// Invariant: the verbs whose request stays open until the family moves, a reply or a letter comes,
+/// or the host's 300 s wait ceiling passes; only these count toward a cap or are dropped unanswered.
+const BLOCKING: [&str; 3] = ["rlm.wait", "agent_message.request", "rlm.receive"];
 
 /// Blocking requests one session holds across every client; the daemon caps each of its clients
 /// at [`PER_CLIENT`] below this, so a client at its own cap never locks another out.
@@ -36,7 +39,8 @@ pub(crate) fn blocks(verb: &str) -> bool {
 /// The refusal a full cap answers: what is held, the cap by name and value, and what frees a slot.
 pub(crate) fn busy(held: usize, cap: &str, value: usize, frees: &str) -> (i64, String) {
     let message = format!(
-        "busy: {held} rlm.wait requests are open, at the {cap} cap of {value}; a slot frees when one answers{frees}"
+        "busy: {held} blocking requests ({}) are open, at the {cap} cap of {value}; a slot frees when one answers{frees}",
+        BLOCKING.join(", ")
     );
     (BUSY, message)
 }
@@ -59,7 +63,7 @@ type Shape = fn(Value) -> Result<Value, serde_json::Error>;
 
 /// Invariant: the only verbs `_yi/host` dispatches, each with the shape its payload must fit and
 /// the shape its reply is written in; anything else is refused before it reaches the host.
-pub(crate) const OFFERED: [(&str, Shape, Shape); 6] = [
+pub(crate) const OFFERED: [(&str, Shape, Shape); 14] = [
     (
         "rlm.run",
         shaped::<HostRunPayload>,
@@ -89,6 +93,46 @@ pub(crate) const OFFERED: [(&str, Shape, Shape); 6] = [
         "rlm.interrupt",
         shaped::<HostTargetPayload>,
         shaped::<HostInterruptReply>,
+    ),
+    (
+        "rlm.delete_subagent",
+        shaped::<HostTargetPayload>,
+        shaped::<HostDeleteReply>,
+    ),
+    (
+        "rlm.revoke",
+        shaped::<HostRevokePayload>,
+        shaped::<HostRevokeReply>,
+    ),
+    (
+        "rlm.find_models",
+        shaped::<HostFindModelsPayload>,
+        shaped::<HostModels>,
+    ),
+    (
+        "rlm.service",
+        shaped::<HostServicePayload>,
+        shaped::<HostSpawnReply>,
+    ),
+    (
+        "agent_message.send",
+        shaped::<HostSendPayload>,
+        shaped::<HostReceipts>,
+    ),
+    (
+        "agent_message.request",
+        shaped::<HostRequestPayload>,
+        shaped::<HostRequestReply>,
+    ),
+    (
+        "agent_message.list_agents",
+        shaped::<HostEmptyPayload>,
+        shaped::<HostAgents>,
+    ),
+    (
+        "rlm.receive",
+        shaped::<HostReceivePayload>,
+        shaped::<HostReceiveReply>,
     ),
 ];
 

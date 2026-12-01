@@ -87,14 +87,23 @@ fn checked(
 }
 
 /// Dies with a `_yi/host` verb's reply losing a key, a null, or a newer key through its shape
-/// (fixtures/acp/host, recorded from `yi acp` on the faux model).
+/// (fixtures/acp/host, recorded from `yi acp` on the faux model; v2 adds the child and mail verbs).
 #[test]
 fn every_recorded_host_reply_keeps_its_body_and_a_newer_key() -> Result<(), Box<dyn Error>> {
-    use yi_types::acp_method::{
-        HostInterruptReply, HostResultReply, HostSpawnReply, HostStatusReply, HostSubagents,
-        HostWaitReply,
+    assert_eq!(host_replies("host-v1.jsonl")?, 7);
+    assert_eq!(host_replies("host-v2.jsonl")?, 17);
+    Ok(())
+}
+
+fn host_replies(file: &str) -> Result<usize, Box<dyn Error>> {
+    use yi_types::host_verb::{
+        HostAgents, HostDeleteReply, HostInterruptReply, HostModels, HostReceipts,
+        HostReceiveReply, HostRequestReply, HostResultReply, HostRevokeReply, HostSpawnReply,
+        HostStatusReply, HostSubagents, HostWaitReply,
     };
-    let path = crate::workspace_root()?.join("crates/types/tests/fixtures/acp/host/host-v1.jsonl");
+    let path = crate::workspace_root()?
+        .join("crates/types/tests/fixtures/acp/host")
+        .join(file);
     let text = std::fs::read_to_string(path)?;
     let lines: Vec<&str> = text.lines().collect();
     let mut checked = 0_usize;
@@ -107,12 +116,19 @@ fn every_recorded_host_reply_keeps_its_body_and_a_newer_key() -> Result<(), Box<
             continue;
         };
         let through: Through = match request["params"]["verb"].as_str() {
-            Some("rlm.run") => through::<HostSpawnReply>,
+            Some("rlm.run" | "rlm.service") => through::<HostSpawnReply>,
             Some("rlm.wait") => through::<HostWaitReply>,
             Some("rlm.status") => through::<HostStatusReply>,
             Some("rlm.list_subagents") => through::<HostSubagents>,
             Some("rlm.result") => through::<HostResultReply>,
             Some("rlm.interrupt") => through::<HostInterruptReply>,
+            Some("rlm.delete_subagent") => through::<HostDeleteReply>,
+            Some("rlm.revoke") => through::<HostRevokeReply>,
+            Some("rlm.find_models") => through::<HostModels>,
+            Some("agent_message.send") => through::<HostReceipts>,
+            Some("agent_message.request") => through::<HostRequestReply>,
+            Some("agent_message.list_agents") => through::<HostAgents>,
+            Some("rlm.receive") => through::<HostReceiveReply>,
             other => return Err(format!("no shape for {other:?}").into()),
         };
         let mut expected = result.clone();
@@ -122,8 +138,7 @@ fn every_recorded_host_reply_keeps_its_body_and_a_newer_key() -> Result<(), Box<
         assert_eq!(through(&result)?, expected, "{request}");
         checked = checked.saturating_add(1);
     }
-    assert_eq!(checked, 7);
-    Ok(())
+    Ok(checked)
 }
 
 /// Dies with the turn record or the new request fields renamed, a null `answer` folded into an

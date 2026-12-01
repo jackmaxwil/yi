@@ -267,6 +267,33 @@ class Session:
     async def interrupt(self, target):
         return await self.pipe.run(self._core.interrupt(target))
 
+    async def delete_subagent(self, target):
+        return await self.pipe.run(self._core.delete_subagent(target))
+
+    async def revoke(self, target, *, grace_s=30, reason=""):
+        return await self.pipe.run(self._core.revoke(target, grace_s, reason))
+
+    async def find_models(self, query="", limit=8):
+        return await self.pipe.run(self._core.find_models(query, limit))
+
+    async def service(self, name, brief, restart=3, **kwargs):
+        return await self.pipe.run(self._core.service(name, brief, restart, kwargs))
+
+    async def send(self, target, message, followup=False, *, reply_to=None, kind=None, ref=None,
+                   conversation=None, deadline_ms=None):
+        options = {"reply_to": reply_to, "kind": kind, "ref": ref, "conversation": conversation,
+                   "deadline_ms": deadline_ms}
+        return await self.pipe.run(self._core.mail(target, message, followup, options))
+
+    async def request(self, target, message, timeout=300.0):
+        return await self.pipe.run(self._core.request(target, message, timeout))
+
+    async def receive(self, timeout=300.0):
+        return await self.pipe.run(self._core.receive(timeout))
+
+    async def list_agents(self):
+        return await self.pipe.run(self._core.list_agents())
+
     async def steer(self, text):
         await self.pipe.run(self._core.steer(text))
 

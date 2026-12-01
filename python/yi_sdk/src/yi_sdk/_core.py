@@ -607,6 +607,40 @@ def argv(binary, options):
     return args
 
 
+def _ms(timeout):
+    """Seconds as the host's milliseconds; a negative or non-numeric timeout is refused, not replaced."""
+    if not isinstance(timeout, (int, float)) or not 0 <= timeout < float("inf"):
+        raise ValueError(f"timeout must be a number of seconds, 0 or more; got {timeout!r}")
+    return int(timeout * 1000)
+
+
+def _selector(target, field):
+    """A child named by string, or by the object a verb returned for it."""
+    if isinstance(target, str):
+        if not target.strip():
+            raise ValueError("target must not be empty")
+        return target.strip()
+    if getattr(target, field, None) is None:
+        raise TypeError(f"target must be a name or a child a verb returned, got {type(target).__name__}")
+    return getattr(target, field)
+
+
+def _mail(target, message, **options):
+    if not isinstance(message, str) or not message:
+        raise ValueError("message must be a non-empty str")
+    selector = target if isinstance(target, str) else getattr(target, "session_name", None) or target.name
+    return {"target": selector, "message": message, **{k: v for k, v in options.items() if v is not None}}
+
+
+class Received(tuple):
+    """`receive`'s envelopes in send order (empty when `timeout_ms` passed), with the host's clamp."""
+
+    def __new__(cls, envelopes, timeout_ms, clamped):
+        made = super().__new__(cls, envelopes or ())
+        made.timeout_ms, made.clamped = timeout_ms, clamped
+        return made
+
+
 class Core:
     """One root session over one stream: a private `yi acp` child, or a connection to `yi serve`
     (`attached`), where other clients share the session and its asks."""
@@ -663,9 +697,7 @@ class Core:
         return (yield from self.host("rlm.run", {"prompt": prompt, "kwargs": kwargs}, "HostSpawnReply"))
 
     def wait(self, timeout, cursor):
-        if not isinstance(timeout, (int, float)) or not 0 <= timeout < float("inf"):
-            raise ValueError(f"timeout must be a number of seconds, 0 or more; got {timeout!r}")
-        payload = {"timeout_ms": int(timeout * 1000), **({} if cursor is None else {"cursor": cursor})}
+        payload = {"timeout_ms": _ms(timeout), **({} if cursor is None else {"cursor": cursor})}
         return (yield from self.host("rlm.wait", payload, "HostWaitReply"))
 
     def result(self, target, schema, timeout):
@@ -711,6 +743,53 @@ class Core:
     def interrupt(self, target):
         payload = {"target": getattr(target, "rlm_child_id", target)}
         return (yield from self.host("rlm.interrupt", payload, "HostInterruptReply"))
+
+    def delete_subagent(self, target):
+        payload = {"target": _selector(target, "rlm_child_id")}
+        row = yield from self.host("rlm.delete_subagent", payload, "HostSubagent", "subagent")
+        return dataclasses.replace(row, status=ROSTER.get(row.status, row.status))
+
+    def revoke(self, target, grace_s, reason):
+        payload = {"target": _selector(target, "rlm_child_id"), "grace_ms": int(grace_s * 1000), "reason": reason}
+        return (yield from self.host("rlm.revoke", payload, "HostRevokeReply"))
+
+    def find_models(self, query, limit):
+        """The kernel's `find_models`: the host's cut row, when it held matches back, is printed."""
+        for name, value, kind in (("query", query, str), ("limit", limit, int)):
+            if not isinstance(value, kind) or isinstance(value, bool):
+                raise TypeError(f"{name} must be {kind.__name__}, got {type(value).__name__}")
+        reply = yield from self.call("_yi/host", {"sessionId": self.sid, "verb": "rlm.find_models",
+                                                  "payload": {"query": query, "limit": limit}})
+        if reply.get("cut"):
+            print(reply["cut"])
+        return decode("Vec<HostModel>", reply.get("models"))
+
+    def service(self, name, brief, restart, kwargs):
+        if not isinstance(restart, int) or isinstance(restart, bool) or restart < 0:
+            raise ValueError("restart is how many respawns are allowed in ten minutes: 0 or more")
+        unknown = sorted(set(kwargs) - (set(_wire.RLM_RUN_KWARGS) - {"name", "isolation"}))
+        if unknown:
+            raise TypeError(f"Session.service() got {', '.join(unknown)}; a service takes rlm.run's keywords "
+                            "less name and isolation")
+        if "schema" in kwargs:
+            kwargs = {**kwargs, "schema": json_schema(kwargs["schema"])}
+        payload = {"name": name, "prompt": brief, "restart": restart, "kwargs": kwargs}
+        return (yield from self.host("rlm.service", payload, "HostSpawnReply"))
+
+    def mail(self, target, message, followup, options):
+        payload = _mail(target, message, followup=bool(followup), **options)
+        return (yield from self.host("agent_message.send", payload, "HostReceipts"))
+
+    def request(self, target, message, timeout):
+        payload = _mail(target, message, timeout_ms=_ms(timeout))
+        return (yield from self.host("agent_message.request", payload, "HostRequestReply"))
+
+    def receive(self, timeout):
+        reply = yield from self.host("rlm.receive", {"timeout_ms": _ms(timeout)}, "HostReceiveReply")
+        return Received(reply.envelopes, reply.timeout_ms, reply.clamped)
+
+    def list_agents(self):
+        return (yield from self.host("agent_message.list_agents", {}, "Vec<HostAgent>", "agents"))
 
     def lend(self, rid, params):
         """A `_yi/tool_call`: the pipe runs the lent function off the reader and sends its reply."""

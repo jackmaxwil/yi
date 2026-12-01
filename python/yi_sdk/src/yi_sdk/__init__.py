@@ -315,6 +315,42 @@ class Session:
     def interrupt(self, target):
         return self._pipe.run(self._core.interrupt(target))
 
+    def delete_subagent(self, target):
+        """Delete one running or retained child of this session; its last roster row."""
+        return self._pipe.run(self._core.delete_subagent(target))
+
+    def revoke(self, target, *, grace_s=30, reason=""):
+        """Take a running child's lease back: it is sent a cancel and has `grace_s` to stop."""
+        return self._pipe.run(self._core.revoke(target, grace_s, reason))
+
+    def find_models(self, query="", limit=8):
+        return self._pipe.run(self._core.find_models(query, limit))
+
+    def service(self, name, brief, restart=3, **kwargs):
+        """Start a service: a child whose `name` is its address while the session lives, respawned
+        on a crash at most `restart` times in ten minutes; the same name and brief attach to it."""
+        return self._pipe.run(self._core.service(name, brief, restart, kwargs))
+
+    def send(self, target, message, followup=False, *, reply_to=None, kind=None, ref=None,
+             conversation=None, deadline_ms=None):
+        """Send one letter from this session (`parent`); `followup=True` also starts the target's turn."""
+        options = {"reply_to": reply_to, "kind": kind, "ref": ref, "conversation": conversation,
+                   "deadline_ms": deadline_ms}
+        return self._pipe.run(self._core.mail(target, message, followup, options))
+
+    def request(self, target, message, timeout=300.0):
+        """Send a request and wait for its reply: `timeout` seconds, which the host clamps to 300 s,
+        saying so in the reply's `clamped`."""
+        return self._pipe.run(self._core.request(target, message, timeout))
+
+    def receive(self, timeout=300.0):
+        """Block until mail for this session arrives; the envelopes not yet shown, with the host's
+        `timeout_ms` and `clamped` (it clamps to 1 to 300 s). What it returns is never shown again."""
+        return self._pipe.run(self._core.receive(timeout))
+
+    def list_agents(self):
+        return self._pipe.run(self._core.list_agents())
+
     def steer(self, text):
         """Steer this session's turn; on a joined session, the run in flight, whoever started it."""
         self._pipe.run(self._core.steer(text))

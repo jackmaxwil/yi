@@ -3,9 +3,11 @@ from dataclasses import dataclass
 
 
 def _key(self, key):
-    if key not in self.WIRE:
+    # By field or by wire name, as the kernel's replies read: env['from'] is env.from_.
+    field = key if key in self.WIRE else next((f for f, (w, _) in self.WIRE.items() if w == key), None)
+    if field is None:
         raise KeyError(key)
-    return getattr(self, key)
+    return getattr(self, field)
 
 
 RLM_RUN_KWARGS = ('name', 'model', 'thinking', 'fork', 'isolation', 'carry', 'tree', 'deny_write', 'deny_read', 'deny_url', 'context', 'context_chars', 'check', 'deadline_s', 'tokens', 'parent_close', 'role', 'partition', 'tools', 'turns', 'schema', 'readers')
@@ -486,8 +488,9 @@ class HostSpawnReply:
     name: object = None
     session_dir: object = None
     model: object = None
+    attached: object = None
     extra: object = None
-    WIRE = {'rlm_child_id': ('rlm_child_id', 'String'), 'next': ('next', 'String'), 'name': ('name', 'String'), 'session_dir': ('session_dir', 'String'), 'model': ('model', 'String'), 'extra': ('extra', 'Map<String, Value>')}
+    WIRE = {'rlm_child_id': ('rlm_child_id', 'String'), 'next': ('next', 'String'), 'name': ('name', 'String'), 'session_dir': ('session_dir', 'String'), 'model': ('model', 'String'), 'attached': ('attached', 'Option<bool>'), 'extra': ('extra', 'Map<String, Value>')}
     __getitem__ = _key
 
 
@@ -557,4 +560,110 @@ class HostInterruptReply:
     __getitem__ = _key
 
 
-SHAPES = {'AgentEvent': AgentEvent, 'AssistantMessageEvent': AssistantMessageEvent, 'ToolResult': ToolResult, 'Wait': Wait, 'RunEnd': RunEnd, 'AgentMessage': AgentMessage, 'Content': Content, 'Usage': Usage, 'Cost': Cost, 'StopReason': StopReason, 'ChildUpdate': ChildUpdate, 'ChildStatus': ChildStatus, 'AcpTurn': AcpTurn, 'SessionStats': SessionStats, 'HostSpawnReply': HostSpawnReply, 'HostWaitReply': HostWaitReply, 'HostResultReply': HostResultReply, 'HostMember': HostMember, 'HostSubagent': HostSubagent, 'HostInterruptReply': HostInterruptReply}
+@dataclass(frozen=True)
+class HostDeleteReply:
+    subagent: object = None
+    disposition: object = None
+    extra: object = None
+    WIRE = {'subagent': ('subagent', 'HostSubagent'), 'disposition': ('disposition', 'Option<Value>'), 'extra': ('extra', 'Map<String, Value>')}
+    __getitem__ = _key
+
+
+@dataclass(frozen=True)
+class HostReceipt:
+    target: object = None
+    state: object = None
+    id: object = None
+    presented: object = None
+    hint: object = None
+    extra: object = None
+    WIRE = {'target': ('target', 'String'), 'state': ('state', 'String'), 'id': ('id', 'Option<String>'), 'presented': ('presented', 'Option<String>'), 'hint': ('hint', 'Option<String>'), 'extra': ('extra', 'Map<String, Value>')}
+    __getitem__ = _key
+
+
+@dataclass(frozen=True)
+class HostRevokeReply:
+    receipts: object = None
+    revoked: object = None
+    grace_ms: object = None
+    extra: object = None
+    WIRE = {'receipts': ('receipts', 'Vec<HostReceipt>'), 'revoked': ('revoked', 'String'), 'grace_ms': ('grace_ms', 'u64'), 'extra': ('extra', 'Map<String, Value>')}
+    __getitem__ = _key
+
+
+@dataclass(frozen=True)
+class HostModel:
+    provider: object = None
+    id: object = None
+    name: object = None
+    selector: object = None
+    cost: object = None
+    extra: object = None
+    WIRE = {'provider': ('provider', 'String'), 'id': ('id', 'String'), 'name': ('name', 'String'), 'selector': ('selector', 'String'), 'cost': ('cost', 'Option<Value>'), 'extra': ('extra', 'Map<String, Value>')}
+    __getitem__ = _key
+
+
+@dataclass(frozen=True)
+class HostReceipts:
+    receipts: object = None
+    extra: object = None
+    WIRE = {'receipts': ('receipts', 'Vec<HostReceipt>'), 'extra': ('extra', 'Map<String, Value>')}
+    __getitem__ = _key
+
+
+@dataclass(frozen=True)
+class HostRequestReply:
+    receipts: object = None
+    timeout_ms: object = None
+    clamped: object = None
+    reply: object = None
+    envelope: object = None
+    extra: object = None
+    WIRE = {'receipts': ('receipts', 'Vec<HostReceipt>'), 'timeout_ms': ('timeout_ms', 'u64'), 'clamped': ('clamped', 'bool'), 'reply': ('reply', 'String'), 'envelope': ('envelope', 'crate::mail::Envelope'), 'extra': ('extra', 'Map<String, Value>')}
+    __getitem__ = _key
+
+
+@dataclass(frozen=True)
+class HostAgent:
+    name: object = None
+    role: object = None
+    status: object = None
+    extra: object = None
+    WIRE = {'name': ('name', 'String'), 'role': ('role', 'String'), 'status': ('status', 'Option<String>'), 'extra': ('extra', 'Map<String, Value>')}
+    __getitem__ = _key
+
+
+@dataclass(frozen=True)
+class HostReceiveReply:
+    envelopes: object = None
+    timeout_ms: object = None
+    clamped: object = None
+    extra: object = None
+    WIRE = {'envelopes': ('envelopes', 'Vec<crate::mail::Envelope>'), 'timeout_ms': ('timeout_ms', 'u64'), 'clamped': ('clamped', 'bool'), 'extra': ('extra', 'Map<String, Value>')}
+    __getitem__ = _key
+
+
+@dataclass(frozen=True)
+class Envelope:
+    id: object = None
+    from_: object = None
+    from_incarnation: object = None
+    to: object = None
+    to_incarnation: object = None
+    kind: object = None
+    conversation: object = None
+    in_reply_to: object = None
+    seq: object = None
+    sent_at: object = None
+    deadline_ms: object = None
+    body: object = None
+    reference: object = None
+    answered_by: object = None
+    origin: object = None
+    intent: object = None
+    hops: object = None
+    WIRE = {'id': ('id', 'MailId'), 'from_': ('from', 'String'), 'from_incarnation': ('fromIncarnation', 'Option<u32>'), 'to': ('to', 'String'), 'to_incarnation': ('toIncarnation', 'Option<u32>'), 'kind': ('kind', 'Kind'), 'conversation': ('conversation', 'MailId'), 'in_reply_to': ('inReplyTo', 'Option<MailId>'), 'seq': ('seq', 'u64'), 'sent_at': ('sentAt', 'u64'), 'deadline_ms': ('deadlineMs', 'Option<u64>'), 'body': ('body', 'String'), 'reference': ('ref', 'Option<Url>'), 'answered_by': ('answeredBy', 'Option<String>'), 'origin': ('origin', 'Option<Url>'), 'intent': ('intent', 'Vec<Url>'), 'hops': ('hops', 'Hops')}
+    __getitem__ = _key
+
+
+SHAPES = {'AgentEvent': AgentEvent, 'AssistantMessageEvent': AssistantMessageEvent, 'ToolResult': ToolResult, 'Wait': Wait, 'RunEnd': RunEnd, 'AgentMessage': AgentMessage, 'Content': Content, 'Usage': Usage, 'Cost': Cost, 'StopReason': StopReason, 'ChildUpdate': ChildUpdate, 'ChildStatus': ChildStatus, 'AcpTurn': AcpTurn, 'SessionStats': SessionStats, 'HostSpawnReply': HostSpawnReply, 'HostWaitReply': HostWaitReply, 'HostResultReply': HostResultReply, 'HostMember': HostMember, 'HostSubagent': HostSubagent, 'HostInterruptReply': HostInterruptReply, 'HostDeleteReply': HostDeleteReply, 'HostReceipt': HostReceipt, 'HostRevokeReply': HostRevokeReply, 'HostModel': HostModel, 'HostReceipts': HostReceipts, 'HostRequestReply': HostRequestReply, 'HostAgent': HostAgent, 'HostReceiveReply': HostReceiveReply, 'Envelope': Envelope}

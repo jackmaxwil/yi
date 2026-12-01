@@ -36,7 +36,12 @@ impl DaemonClient {
         })
     }
 
-    fn send(&mut self, id: &str, method: &str, params: Value) -> Result<(), Box<dyn Error>> {
+    pub(crate) fn send(
+        &mut self,
+        id: &str,
+        method: &str,
+        params: Value,
+    ) -> Result<(), Box<dyn Error>> {
         let frame = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
         serde_json::to_writer(&mut self.stream, &frame)?;
         self.stream.write_all(b"\n")?;

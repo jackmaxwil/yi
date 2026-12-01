@@ -313,6 +313,19 @@ kids = await rlm.list_subagents()
 print(json.dumps([h.name, res["text"], res["json"], st["state"], [k.status for k in kids]]))
 """
 
+# A mail round trip: the root sends to a child and asks it; the child's reply is the request's
+# answer, taken from the end of its turn, and the root's own inbox holds nothing more.
+MAIL = """import json
+await rlm.run("say hi", name="kid")
+await rlm.result("kid", timeout=60)
+sent = await rlm.send("kid", "note this")
+got = await rlm.request("kid", "what is the answer?", timeout=60)
+heard = await rlm.receive(0)
+agents = await rlm.list_agents()
+print(json.dumps([sent["receipts"][0]["state"], got["reply"], got["envelope"]["from"], got["envelope"]["to"], len(heard), [a["name"] for a in agents]]))
+"""
+MAIL_REPLIES = [ANSWER, "thinking about it", "the answer is 42"]
+
 
 @dataclasses.dataclass
 class Found:
@@ -360,29 +373,69 @@ class Children(Live):
         self.assertEqual([(c.tool, c.child) for c in seen], [("write", "w")])
         self.assertEqual((got.text, (self.repo / "note.txt").exists()), ("could not write", False))
 
-    def test_one_program_runs_alike_outside_yi_and_as_a_kernel_cell(self):
+    def twins(self, program, replies):
+        """`program`'s output run by the SDK's async session, and as a cell in that session's kernel."""
         async def outside():
-            with yi.testing.faux(replies=[ANSWER]) as model:
+            with yi.testing.faux(replies=replies) as model:
                 async with yi.aio.Yi(home=self.home, bin=BIN).session(model=model, here=True) as s:
                     out = io.StringIO()
                     with contextlib.redirect_stdout(out):
-                        await eval(compile(PROGRAM, "<program>", "exec", flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT),
+                        await eval(compile(program, "<program>", "exec", flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT),
                                    {"rlm": s})
                     return out.getvalue()
 
         async def inside():
-            with yi.testing.faux(replies=[ANSWER]) as model:
+            with yi.testing.faux(replies=replies) as model:
                 async with yi.aio.Yi(home=self.home, bin=BIN).session(model=model, here=True) as s:
                     s._core.tailing = True
-                    sent = await s.pipe.run(s._core.call("_yi/kernel_execute", {"sessionId": s.id, "code": PROGRAM}))
+                    sent = await s.pipe.run(s._core.call("_yi/kernel_execute", {"sessionId": s.id, "code": program}))
                     while (ev := await s.pipe.run(s._core.tail())) is not None:
                         if isinstance(ev, yi.ToolEnd) and ev.id == sent["callId"]:
                             return "".join(c.text or "" for c in ev.result.content or ())
 
-        here, there = asyncio.run(outside()), asyncio.run(inside())
+        return asyncio.run(outside()), asyncio.run(inside())
+
+    def test_one_program_runs_alike_outside_yi_and_as_a_kernel_cell(self):
+        here, there = self.twins(PROGRAM, [ANSWER])
         self.assertEqual(json.loads(here), ["kid", ANSWER, {"answer": 42}, "finished", ["finished"]])
         # The kernel adds its one-per-session `rlm` signature notice after the program's own line.
         self.assertEqual(there.splitlines()[0], here.rstrip("\n"), there)
+
+    def test_one_mail_round_trip_runs_alike_outside_yi_and_as_a_kernel_cell(self):
+        here, there = self.twins(MAIL, MAIL_REPLIES)
+        self.assertEqual(json.loads(here), ["inboxed", "the answer is 42", "kid", "parent", 0, ["parent", "kid"]])
+        self.assertEqual(there.splitlines()[0], here.rstrip("\n"), there)
+
+    def test_a_service_answers_mail_and_ends_on_delete_with_the_kernels_refusals(self):
+        with yi.testing.faux(replies=["ready", "thinking about it", "the answer is 42"]) as model:
+            with self.yi.session(model=model, here=True) as s:
+                started = s.service("svc", "answer each request")
+                s.result("svc", timeout=60)
+                again = s.service("svc", "answer each request")
+                refusals = []
+                for bad in (lambda: s.service("parent", "x"), lambda: s.service("svc", "x", restart=11),
+                            lambda: s.service("svc", "another brief"), lambda: s.revoke("nobody"),
+                            lambda: s.delete_subagent("nobody"), lambda: s.request("all", "x")):
+                    with self.assertRaises(yi.Failed) as refused:
+                        bad()
+                    refusals.append(str(refused.exception))
+                asked = s.request("svc", "what is the answer?", timeout=400)
+                heard = s.receive(0)
+                gone = s.delete_subagent(started)
+                left = s.list_agents()
+                models = s.find_models("faux")
+        self.assertEqual((again.attached, again.rlm_child_id), (True, started.rlm_child_id))
+        self.assertEqual(refusals, [
+            "rlm.service needs a name of its own: it is the service's address",
+            "restart asks for 11 respawns and this host allows 10 within 600 s; nothing is clamped, ask for less",
+            'service "svc" already runs another brief; rlm.delete_subagent it before starting this one',
+            'No RLM child matches "nobody"; the children are: svc',
+            'No RLM child matches "nobody"; the children are: svc',
+            'a request has one respondent; send to "all" instead'])
+        self.assertEqual((asked.reply, asked.envelope["from"], asked.timeout_ms, asked.clamped),
+                         ("the answer is 42", "svc", 300_000, True))
+        self.assertEqual((tuple(heard), heard.timeout_ms, heard.clamped), ((), 1_000, True))
+        self.assertEqual((gone.session_name, [a.name for a in left], models), ("svc", ["parent"], ()))
 
 
 @yi.tool
