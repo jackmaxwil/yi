@@ -458,13 +458,13 @@ class Session:
         return self._pipe.run(self._core.host("rlm_heartbeat.list", {}, "Vec<Job>", "jobs"))
 
     def watch(self, probe, *, every=None, success=None, fail=None, fail_probe=None, progress=None,
-              stall=None, timeout=None, todo=None, label=None, delivery_mode=None):
+              stall=None, timeout=None, label=None, delivery_mode=None):
         """`rlm.watch(probe, ...)`: arm a watcher that polls `probe` with no model in the loop and
         wakes the session on success, failure or stall; it outlives this client. `probe`,
         `fail_probe` and `progress` are asked about as `bash` calls, through `approve`. A session
         holds at most `STANDING_PER_SESSION` (8) live watchers and subscriptions a client arms."""
         options = {"every": every, "success": success, "fail": fail, "fail_probe": fail_probe,
-                   "progress": progress, "stall": stall, "timeout": timeout, "todo": todo,
+                   "progress": progress, "stall": stall, "timeout": timeout,
                    "label": label, "delivery_mode": delivery_mode}
         return self._pipe.run(self._core.arm_watch(probe, options))
 

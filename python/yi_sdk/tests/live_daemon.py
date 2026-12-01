@@ -152,6 +152,20 @@ class Attach(Served):
             self.assertEqual((pending.tool, pending.args), ("bash", {"command": "touch left"}))
         self.assertFalse((self.repo / "left").exists())
 
+    def test_a_programs_host_ask_reaches_its_own_approve_and_no_other_client(self):
+        calls = []
+        person, sid = self.person()
+        touch = f"touch '{self.repo / 'armed'}'"
+        with self.client().session(sid, approve=lambda c: calls.append(c.args) or yi.DENY) as program:
+            with self.assertRaises(yi.Failed) as denied:
+                program.watch(touch, every="1h")
+            left = program.watchers()
+        listed = person.call("_yi/pending", {"sessionId": sid})["result"]["requests"]
+        heard = [e["frame"] for e in person.log if e["dir"] == "in"
+                 and e["frame"].get("method") == "session/request_permission"]
+        self.assertIn("Permission denied", str(denied.exception))
+        self.assertEqual((calls, left, listed, heard), ([{"command": touch}], (), [], []))
+
     def test_a_queued_turns_cancel_refuses_and_a_prompt_behind_a_cancelled_run_waits_for_the_next(self):
         with self.client().session(cwd=self.repo, approve="yolo") as program:
             person = self.joins(program.id)

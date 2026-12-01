@@ -827,14 +827,15 @@ class Core:
             if value is not None:
                 payload.update({key: value} if isinstance(value, str) else {f"{key}Ms": _ms(value)})
         for key, wire in (("success", "success"), ("fail", "fail"), ("fail_probe", "failProbe"),
-                          ("progress", "progress"), ("todo", "todo"), ("label", "label"),
+                          ("progress", "progress"), ("label", "label"),
                           ("delivery_mode", "deliveryMode")):
             if options.get(key) is not None:
                 payload[wire] = options[key]
         return (yield from self.host("rlm_watch.create", payload, "Job", "watcher"))
 
     def subscribe(self, address, create, options):
-        """The kernel's `rlm.subscribe`: `create` is `{label, note, intent?}`."""
+        """The kernel's `rlm.subscribe`: `create` is `{label, note}`; a client's subscription carries
+        no `intent`, which only the person's own words set."""
         if not isinstance(create, dict) or not isinstance(create.get("label"), str):
             raise TypeError("create must be a dict with a label")
         payload = {"address": address, "label": create["label"], "prompt": create.get("note") or create["label"]}

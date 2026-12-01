@@ -617,7 +617,12 @@ impl GoalService {
         }
         let client = crate::kernel::client::from_client();
         let existing = self.read_goal();
-        if client && existing.as_ref().is_some_and(|goal| !goal.by_client) {
+        let live = |goal: &Goal| !goal.status.is_terminal();
+        if client
+            && existing
+                .as_ref()
+                .is_some_and(|goal| !goal.by_client && live(goal))
+        {
             return Err(NOT_THE_CLIENTS_GOAL.to_owned());
         }
         if existing.is_some_and(|goal| !goal.status.is_terminal()) {
@@ -771,6 +776,7 @@ impl GoalService {
         goal.objective = objective.to_owned();
         goal.status = GoalStatus::Active;
         goal.check_failure = None;
+        goal.by_client = false;
         goal.updated = yi_session::now_ms();
         self.write_goal(goal.clone())?;
         self.reset_quiet();

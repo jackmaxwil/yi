@@ -108,8 +108,10 @@ session. Every command a request runs or arms (a watcher's probe, an `exec://` s
 ask that reaches `approve=` as a `bash` call; a refusal raises `Failed` and stores nothing. These
 gates bind requests, not a kernel cell a program sends (#2518). A session holds at most 8 live
 watchers and subscriptions a program arms (`Failed` names the cap and
-`cancel_watcher`/`unsubscribe`), each ticking at most once a minute; a program's goal needs
-`token_budget=` (at most 10,000,000) and it settles only a goal a program made. Standing work is the
+`cancel_watcher`/`unsubscribe`), each ticking at most once a minute; `watch` takes no `todo`, a
+`file://` address must exist inside the checkout, links followed, and through a daemon an ask goes
+to the requesting program alone; a program's goal needs `token_budget=` (at most 10,000,000) and
+it settles only a goal a program made. Standing work is the
 session's: a later program stops what an earlier one, a cell or the model armed. A plan view reads
 any plan on the checkout; any plan op but a bare `view`, and an adapter address, raise `NotYet`.
 

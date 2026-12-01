@@ -2492,6 +2492,96 @@ fn two_clients_of_a_daemon_session_share_its_standing_fuse() -> TestResult {
     Ok(())
 }
 
+/// Dies with an ask a client's request raised reaching another client of the session, named by
+/// the daemon's id rather than the requester's, or held open for others once the requester left.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn a_daemon_sends_a_clients_ask_to_that_client_alone() -> TestResult {
+    let (held, mut first, mut second, session) = daemon_pair("yi-host-asker", "yh-as")?;
+    let mode = json!({"sessionId": session, "configId": "mode", "type": "id", "value": "ask"});
+    first.request("m1", "session/set_config_option", mode)?;
+    let touch = format!("touch '{}'", held.0.join("armed").display());
+    let payload = json!({"probe": touch, "every": "1h"});
+    let params = json!({"sessionId": session, "verb": "rlm_watch.create", "payload": payload});
+    first.send("h1", "_yi/host", params)?;
+    let seen = first.read_until(|frame| frame["method"] == "session/request_permission")?;
+    let ask = seen.last().ok_or("no ask")?;
+    assert_eq!(
+        ask["params"]["subject"]["toolCall"]["toolCallId"], "_yi/host:h1",
+        "{ask}"
+    );
+    drop(first);
+    let listed = json!({"sessionId": session});
+    second.send("p1", "_yi/pending", listed)?;
+    let heard = second.read_until(|frame| frame["id"] == "p1")?;
+    let watchers = second.request(
+        "l1",
+        "_yi/host",
+        json!({"sessionId": session,
+        "verb": "rlm_watch.list", "payload": {}}),
+    )?;
+    let asks = heard
+        .iter()
+        .filter(|f| f["method"] == "session/request_permission")
+        .count();
+    let pending = heard.last().map(|f| f["result"]["requests"].clone());
+    assert_eq!((asks, pending), (0, Some(json!([]))), "{heard:?}");
+    assert_eq!(watchers["result"]["watchers"], json!([]), "{watchers}");
+    Ok(())
+}
+
+/// Dies with a create the person rejects deleting the channel another job made while its ask was
+/// open: the rejected create took nothing back that it did not make.
+#[test]
+fn a_rejected_subscription_leaves_the_channel_another_job_made_meanwhile() -> TestResult {
+    let dir = scratch_repo("yi-host-race")?;
+    let mut client = spawn(&dir, &["--model", "faux/faux-1", "--yolo"])?;
+    let asking = new_faux_session(&mut client, &dir)?;
+    let mode = json!({"sessionId": asking, "configId": "mode", "type": "id", "value": "ask"});
+    client.request("mode", "session/set_config_option", mode)?;
+    let running = second_session(&mut client, "s2", &dir)?;
+    let touch = format!("touch '{}'", dir.join("ticked").display());
+    let sub = json!({"address": format!("exec://{touch}?every=1h"), "prompt": "p"});
+    client.send(&host_frame("r1", &asking, "rlm_heartbeat.create", &sub))?;
+    let ask = first(&mut client, |frame| {
+        frame["method"] == "session/request_permission"
+    })?;
+    let made = result_of(&host(
+        &mut client,
+        "r2",
+        &running,
+        "rlm_heartbeat.create",
+        sub,
+    )?)?;
+    let reject = json!({"outcome": {"outcome": "selected", "optionId": "reject_once"}});
+    client.send(&json!({"jsonrpc": "2.0", "id": ask["id"], "result": reject}))?;
+    let refused = first(&mut client, |frame| frame["id"] == "r1")?;
+    assert!(refused.get("error").is_some(), "{refused}");
+    let path = made["job"]["channel"]["path"].as_str().ok_or("a channel")?;
+    let meta: Value = serde_json::from_str(&std::fs::read_to_string(
+        Path::new(path).with_extension("json"),
+    )?)?;
+    assert!(
+        meta["acks"]
+            .get(made["job"]["id"].as_str().ok_or("an id")?)
+            .is_some(),
+        "{meta}"
+    );
+    assert!(
+        Path::new(path).with_extension("lock").exists(),
+        "the channel's lock was deleted"
+    );
+    let listed = result_of(&host(
+        &mut client,
+        "l",
+        &running,
+        "rlm_heartbeat.list",
+        json!({}),
+    )?)?;
+    assert_eq!(listed["jobs"][0]["status"], "active", "{listed}");
+    Ok(())
+}
+
 /// Dies with a client's goal accepted with no budget, a budgeted one refused, or one that keeps
 /// the session working past its budget: the turn that spends it ends the goal `budget_limited`,
 /// and the budget's notice brings one wrap-up turn, then nothing.
@@ -2617,7 +2707,8 @@ fn each_command_verb_answers_host_and_cell_alike() -> TestResult {
         Ok::<_, Box<dyn Error>>((from_cell, from_host))
     };
     let exec = json!({"address": "exec://true?every=1h", "prompt": "p", "label": "l"});
-    let file = json!({"address": "file://absent.txt", "prompt": "p", "label": "f"});
+    std::fs::write(dir.join("present.txt"), "here")?;
+    let file = json!({"address": "file://present.txt", "prompt": "p", "label": "f"});
     for (verb, payload) in [
         ("rlm_heartbeat.create", idle_tick()),
         ("rlm_heartbeat.create", exec),
@@ -2738,16 +2829,34 @@ fn a_clients_resume_judges_the_source_a_cell_armed() -> TestResult {
     let printed = cell_allowing(
         &mut client,
         &session,
-        "e = await rlm.subscribe('exec://echo resumed-probe?every=1h', {'label': 'e'})\na = await rlm.subscribe('hook://x', {'label': 'a'})\nfor j in (e, a):\n    await rlm.host_request('rlm_heartbeat.update', {'id': j['job']['id'], 'status': 'pause'})\nprint('IDS', e['job']['id'], a['job']['id'], a['job']['channel']['path'])",
+        "e = await rlm.subscribe('exec://echo resumed-probe?every=1h', {'label': 'e'})\na = await rlm.subscribe('hook://x', {'label': 'a'})\nf = await rlm.subscribe('clock://every 10s', {'label': 'f'})\nd = await rlm.subscribe('exec://touch dead-probe?every=1h', {'label': 'd'})\nfor j in (e, a, f):\n    await rlm.host_request('rlm_heartbeat.update', {'id': j['job']['id'], 'status': 'pause'})\nawait rlm.host_request('rlm_heartbeat.delete', {'id': d['job']['id']})\nprint('IDS', e['job']['id'], a['job']['id'], a['job']['channel']['path'], f['job']['id'], d['job']['id'])",
     )?;
     let ids: Vec<&str> = (printed.split_once("IDS ").map(|(_, rest)| rest))
         .and_then(|rest| rest.split("\\n").next())
         .map(|line| line.split(' ').collect())
         .ok_or(printed.clone())?;
-    let [exec, hook, path] = ids.as_slice() else {
+    let [exec, hook, path, fast, dead] = ids.as_slice() else {
         return Err(printed.into());
     };
     let resume = |id: &str| json!({"id": id, "status": "resume"});
+    for (id, job, why) in [
+        ("r-fast", fast, "CLIENT_FLOOR_MS"),
+        ("r-dead", dead, "a stopped job is not paused or resumed"),
+    ] {
+        let probe = ("probe", "allow_once");
+        let (ask, reply) = answered(
+            &mut client,
+            id,
+            &session,
+            ("rlm_heartbeat.update", &resume(job)),
+            probe,
+        )?;
+        let refused = reply["error"]["message"].as_str().unwrap_or_default();
+        assert!(
+            ask.is_none() && refused.contains(why),
+            "{id} asked {ask:?}: {reply}"
+        );
+    }
     let (ask, reply) = answered(
         &mut client,
         "r-exec",
@@ -2789,7 +2898,8 @@ fn a_clients_resume_judges_the_source_a_cell_armed() -> TestResult {
     let statuses: Vec<&Value> = (jobs[1].as_array().into_iter().flatten())
         .map(|job| &job["status"])
         .collect();
-    assert_eq!(statuses, [&json!("paused"), &json!("paused")], "{jobs}");
+    let after = ["paused", "paused", "paused", "cancelled"].map(|status| json!(status));
+    assert_eq!(statuses, after.iter().collect::<Vec<_>>(), "{jobs}");
     client.finish()
 }
 
@@ -2833,7 +2943,48 @@ fn a_clients_subscription_keeps_the_floor_the_checkout_and_its_own_source() -> T
             sub("file:///etc/passwd"),
             "reads a path outside this session's checkout",
         ),
+        (
+            "rlm_heartbeat.create",
+            sub("file://linked"),
+            "reads a path outside this session's checkout",
+        ),
+        (
+            "rlm_heartbeat.create",
+            sub("file://later"),
+            "reads a path outside this session's checkout or not there yet",
+        ),
+        (
+            "rlm_heartbeat.create",
+            sub("file://a?every=/../../../etc/passwd"),
+            "reads a path outside this session's checkout",
+        ),
+        (
+            "rlm_watch.create",
+            json!({"probe": "false", "every": "1h", "todo": "t1"}),
+            "todo is not one of them",
+        ),
+        (
+            "goal.create",
+            json!({"objective": "o", "token_budget": 9, "check_timeout_ms": 600_001}),
+            "check_timeout_ms of 1 to DEFAULT_CHECK_TIMEOUT_MS, 600000",
+        ),
     ];
+    let kept = "takes a retention of count, 1 to DEFAULT_RETENTION (256), and an optional ageMs";
+    let refused = refused.into_iter().chain(
+        [
+            json!({"count": 257}),
+            json!({"ageMs": 5}),
+            json!({"count": 5, "x": 1}),
+        ]
+        .map(|retention| {
+            let payload =
+                json!({"address": "clock://every 1h", "prompt": "p", "retention": retention});
+            ("rlm_heartbeat.create", payload, kept)
+        }),
+    );
+    let refused: Vec<_> = refused.collect();
+    std::os::unix::fs::symlink("/etc/hosts", dir.join("linked"))?;
+    std::fs::create_dir(dir.join("a?every="))?;
     let channels = dir.join("sessions/channels");
     let listed = |dir: &Path| -> Vec<PathBuf> {
         let mut names: Vec<PathBuf> = std::fs::read_dir(dir)
@@ -2871,13 +3022,27 @@ fn a_clients_subscription_keeps_the_floor_the_checkout_and_its_own_source() -> T
     .into_iter()
     .enumerate()
     {
-        result_of(&host(
+        let made = result_of(&host(
             &mut client,
             &format!("ok{n}"),
             &session,
             verb,
             payload,
         )?)?;
+        if let Some(id) = made["watcher"]["id"].as_str() {
+            let check = json!({"id": id});
+            result_of(&host(
+                &mut client,
+                "c1",
+                &session,
+                "rlm_watch.check",
+                check.clone(),
+            )?)?;
+            let again = host(&mut client, "c2", &session, "rlm_watch.check", check)?;
+            let message = again["error"]["message"].as_str().unwrap_or_default();
+            let at_most = "a client checks a watcher at most once per CLIENT_FLOOR_MS, 60000 ms, so the next check is allowed at";
+            assert!(message.contains(at_most), "{again}");
+        }
     }
     let address = "exec://true?every=3h";
     let name = yi_runtime::schedule::channel::name_of(address)?;
@@ -2897,8 +3062,8 @@ fn a_clients_subscription_keeps_the_floor_the_checkout_and_its_own_source() -> T
     client.finish()
 }
 
-/// Dies with a client completing, blocking or replacing a goal the person or the model set
-/// (which changes only with a `user://` citation), or with a client goal's budget unbounded.
+/// Dies with a client completing, blocking or replacing a live goal the person or the model set,
+/// a finished one blocking a client's, or a client goal's budget unbounded.
 #[test]
 fn a_client_settles_and_replaces_only_its_own_goal() -> TestResult {
     let dir = scratch_repo("yi-host-owngoal")?;
@@ -2938,7 +3103,11 @@ fn a_client_settles_and_replaces_only_its_own_goal() -> TestResult {
         "goal.create",
         goal(json!(100)),
     )?;
-    assert_eq!(replaced["error"]["message"], theirs, "{replaced}");
+    assert_eq!(
+        result_of(&replaced)?["byClient"],
+        true,
+        "a finished goal blocked a client's"
+    );
     let other = second_session(&mut client, "other", &dir)?;
     let max = yi_acp::host::GOAL_TOKENS_MAX;
     for (n, budget) in [json!(u64::MAX), json!(max.saturating_add(1))]

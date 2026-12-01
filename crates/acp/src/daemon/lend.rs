@@ -145,6 +145,10 @@ impl Supervisor {
             .collect();
         for id in open {
             if let Some(held) = self.worker_requests.remove(&id) {
+                if held.frame().get("method").and_then(Value::as_str) != Some(TOOL_CALL_METHOD) {
+                    self.cancel_ask(&held.root, held.frame());
+                    continue;
+                }
                 let why =
                     "the client that lent it detached before answering; it may or may not have run";
                 self.fail_call(&held.root, &json!({"id": id}), why);

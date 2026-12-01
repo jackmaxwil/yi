@@ -364,9 +364,9 @@ class Session:
         return await self.pipe.run(self._core.host("rlm_heartbeat.list", {}, "Vec<Job>", "jobs"))
 
     async def watch(self, probe, *, every=None, success=None, fail=None, fail_probe=None, progress=None,
-                    stall=None, timeout=None, todo=None, label=None, delivery_mode=None):
+                    stall=None, timeout=None, label=None, delivery_mode=None):
         options = {"every": every, "success": success, "fail": fail, "fail_probe": fail_probe,
-                   "progress": progress, "stall": stall, "timeout": timeout, "todo": todo,
+                   "progress": progress, "stall": stall, "timeout": timeout,
                    "label": label, "delivery_mode": delivery_mode}
         return await self.pipe.run(self._core.arm_watch(probe, options))
 

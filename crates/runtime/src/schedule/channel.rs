@@ -104,11 +104,16 @@ impl Channel {
         yi_session::lock_file(&path).map_err(|error| io(&path, error))
     }
 
-    /// Takes back a channel a refused create made: its metadata and its lock, before any entry.
-    pub(crate) fn unmake(&self) {
-        for kind in ["json", "lock"] {
-            let _ = std::fs::remove_file(self.path.with_extension(kind));
-        }
+    /// Takes back a refused create's subscription under the lock; the channel goes too only when
+    /// no job is left subscribed and it holds no entry. The lock file stays: another may hold it.
+    pub(crate) fn withdraw(&self, sub: &str) {
+        let Ok(_held) = self.lock() else { return };
+        let Ok(mut meta) = self.meta() else { return };
+        meta.acks.remove(sub);
+        let _ = match meta.acks.is_empty() && self.last().is_none() {
+            true => std::fs::remove_file(self.path.with_extension("json")).map_err(drop),
+            false => self.write_meta(&meta).map_err(drop),
+        };
     }
 
     pub fn meta(&self) -> Result<ChannelMeta, String> {

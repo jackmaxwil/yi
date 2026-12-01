@@ -295,7 +295,7 @@ and permission asks. They keep the kernel's names and keywords:
 | `... "memory.read"` / `"memory.forget"`, `{"name": ..., "scope": ...}` | `s.memory.read(name, scope=None)`, `s.memory.forget(name, scope=None)` | `HostMemoryNote` (`text`, ...), `HostMemoryForgot` |
 | `... "memory.search"`, `{"query": ..., "scope": ..., "limit": ...}` | `s.memory.search(query, scope=None, limit=None)` | `HostMemoryHits` (`hits`, `total`, and `notice`, the cut row, when `limit` (5) held some back) |
 | `await rlm.watchers()`, `await rlm.watcher(job)` | `s.watchers()`, `s.watcher(job)` | a tuple of `Job`, every watcher the session armed, stopped ones included; one `Job` (its probe state under `watcher`) |
-| `await rlm.watch(probe, *, every=, success=, fail=, fail_probe=, progress=, stall=, timeout=, todo=, label=, delivery_mode=)` | `s.watch(probe, ...)`, the same | the armed `Job` |
+| `await rlm.watch(probe, *, every=, success=, fail=, fail_probe=, progress=, stall=, timeout=, todo=, label=, delivery_mode=)` | `s.watch(probe, ...)`, the same but no `todo=` | the armed `Job` |
 | `await rlm.check_watcher(job)` | `s.check_watcher(job)` | `HostWatchCheck` (`watcher`, the `Job` after one probe now, and `summary`) |
 | `await rlm.cancel_watcher(job)` | `s.cancel_watcher(job)` | `HostWatchCancelled` (`cancelled`, `id`) |
 | `await rlm.subscribe(address, create, *, filter=, batch=, window=, min_interval=, retention=)` | `s.subscribe(address, create, ...)`, the same | `HostHeartbeat` (`job`) |
@@ -353,14 +353,22 @@ a goal's `check`, both when it is set and when `goal_update("complete")` runs it
 `approve=` as a `ToolCall` with `tool` `"bash"` and `args` `{"command": ...}`; with no callable it
 is refused, as every ask is. A refusal raises `Failed` naming why (`Permission denied: ...`, or a
 rule's own words) and leaves nothing stored. An approval covers that command once: a request with
-any other command is asked about again. `yolo` runs it unasked, as `bash` does; a gate rule still
-refuses it. An installed adapter's address (`webhook://...`) is refused by `subscribe` with
+any other command is asked about again. Through a daemon the ask goes to the program whose
+request raised it, under that request's own id, and to no other client of the session; with that
+program gone it is refused, never left for another to approve. `yolo` runs it unasked, as `bash`
+does; a gate rule still refuses it. An installed adapter's address (`webhook://...`) is refused by `subscribe` with
 `NotYet`: an adapter runs on the host outside the sandbox, where no `bash` judgment holds. A
 `channel://` subscription is judged by the source feeding that channel, which its ticks keep
 running: an `exec://` source is asked about, an adapter source refused; so is a `resume` of a
-job a cell armed. A `file://` address reads only inside the session's checkout. A program's
-watcher or subscription ticks at most once a minute (`CLIENT_FLOOR_MS`, 60 s), and `subscribe`
-takes no `intent`, `overlap` or `catchUp`: a key the verb's shape does not name is refused.
+job a cell armed. A `resume` of a stopped job is refused before anyone is asked, and one whose
+own schedule runs oftener than the floor below is refused too. A `file://` address names a file
+that exists inside the session's checkout with its links followed, and each tick reads it only
+while its real path stays inside: a link swapped in later reads nothing and says why. A program's
+watcher or subscription ticks at most once a minute (`CLIENT_FLOOR_MS`, 60 s), `check_watcher`
+runs a watcher's probe at most once a minute per watcher (the refusal names when the next is
+allowed), `watch` takes no `todo` (a firing watcher would unblock and write to a plan row),
+`subscribe` takes no `intent`, `overlap` or `catchUp`, and a `retention` is a `count` of 1 to
+256 (`DEFAULT_RETENTION`) with an optional `age`; a key the verb's shape does not name is refused.
 
 Standing work belongs to the session, as children do: it outlives the program that armed it, and
 a later program stops it with `cancel_watcher` or `unsubscribe`, whoever armed it and whether or
@@ -369,10 +377,14 @@ a watcher or subscription only while the session holds fewer than 8 live ones
 (`STANDING_PER_SESSION`), counting those its cells and its model armed and paused ones; past it,
 `Failed` names the cap, the count and the calls that free a slot. A cell is not held to it. A
 program's goal names a `token_budget` of 1 to 10,000,000 (`goal_create` takes it as a required
-keyword, and the host refuses a goal without one), and a program completes, blocks or replaces
-only a goal a program created, never the person's or the model's: once the session's turns on it have spent that
+keyword, and the host refuses a goal without one) and a `check_timeout_ms` of at most 600,000
+(`DEFAULT_CHECK_TIMEOUT_MS`), and a program completes, blocks or replaces only a goal a program
+created, never a live one the person or the model set (a finished one does not stand in its way,
+and the person or the model rewriting a program's objective makes the goal theirs): once the session's turns on it have spent that
 many fresh tokens, the goal turns `budget_limited`, the model is told so in one more turn to wrap
-up, and no continuation follows. A session holds one unfinished goal at a time.
+up, and no continuation follows. A session holds one unfinished goal at a time; nothing counts
+how many budgeted goals a program creates one after another, which spends no more than sending
+that many prompts would.
 Watchers, subscriptions and the goal are the session's own; another session's job is refused as
 unknown to it. Plans are the checkout's: `plan_op("view")` reads the session's latest plan, and
 `plan=` reads any plan on the checkout, another session's included, as a cell's view does.

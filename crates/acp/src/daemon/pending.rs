@@ -37,6 +37,10 @@ impl Held {
         method == Some(SHOW_METHOD) || method == Some(TOOL_CALL_METHOD)
     }
 
+    pub(super) fn frame(&self) -> &Value {
+        &self.frame
+    }
+
     fn session(&self) -> Option<&str> {
         self.frame.pointer("/params/sessionId")?.as_str()
     }
@@ -57,7 +61,55 @@ impl Held {
     }
 }
 
+/// The caller's own id for `_yi/host:sup_<n>`, the name the worker gave the ask the daemon's
+/// rewritten request raised.
+fn host_asker(frame: &Value) -> Option<u64> {
+    let call = frame
+        .pointer("/params/subject/toolCall/toolCallId")?
+        .as_str()?;
+    call.strip_prefix("_yi/host:sup_")?.parse().ok()
+}
+
 impl Supervisor {
+    /// Invariant: an ask a client's `_yi/host` request raised is that client's alone, under its own
+    /// id; with the client gone it is refused, never held for another to approve.
+    pub(super) fn ask_requester(&mut self, root: &str, frame: &Value) -> bool {
+        if frame.get("method").and_then(Value::as_str) != Some("session/request_permission") {
+            return false;
+        }
+        let Some(rewritten) = host_asker(frame) else {
+            return false;
+        };
+        let requester = (self.requests.get(&rewritten))
+            .filter(|request| self.clients.contains_key(&request.client));
+        let (Some(request), Some(id)) = (requester, frame.get("id").and_then(Value::as_str)) else {
+            self.cancel_ask(root, frame);
+            return true;
+        };
+        let (client, original) = (request.client, &request.original);
+        let own = original
+            .as_str()
+            .map_or_else(|| original.to_string(), str::to_owned);
+        let mut asked = frame.clone();
+        if let Some(call) = asked.pointer_mut("/params/subject/toolCall/toolCallId") {
+            *call = json!(format!("_yi/host:{own}"));
+        }
+        let mut held = Held::new(root.to_owned(), &asked);
+        (held.only, held.sent) = (Some(client), HashSet::from([client]));
+        self.worker_requests.insert(id.to_owned(), held);
+        self.send_client(client, asked.to_string());
+        true
+    }
+
+    pub(super) fn cancel_ask(&self, root: &str, frame: &Value) {
+        let outcome = json!({"outcome": {"outcome": "cancelled"}});
+        let id = frame.get("id").cloned().unwrap_or(Value::Null);
+        let reply = json!({"jsonrpc": "2.0", "id": id, "result": outcome});
+        let _ = self
+            .input
+            .send(super::Input::WorkerReply(root.to_owned(), reply));
+    }
+
     /// Remembers a worker's request until a client answers it or the worker closes it.
     pub(super) fn hold_request(&mut self, root: &str, method: &str, frame: &Value) {
         let id = frame.get("id").and_then(Value::as_str);
@@ -90,10 +142,11 @@ impl Supervisor {
             .worker_requests
             .values()
             .filter(|held| {
-                held.session().is_some_and(|held_session| {
-                    attached.contains(held_session)
-                        && session.is_none_or(|session| held_session == session)
-                })
+                held.only.is_none_or(|only| only == client)
+                    && held.session().is_some_and(|held_session| {
+                        attached.contains(held_session)
+                            && session.is_none_or(|session| held_session == session)
+                    })
             })
             .collect();
         held.sort_by_key(|held| held.at_ms);
@@ -121,7 +174,9 @@ impl Supervisor {
         let mut held: Vec<&mut Held> = self
             .worker_requests
             .values_mut()
-            .filter(|held| held.session() == Some(session_id) && !held.shown())
+            .filter(|held| {
+                held.session() == Some(session_id) && !held.shown() && held.only.is_none()
+            })
             .collect();
         held.sort_by_key(|held| held.at_ms);
         let lines: Vec<String> = held

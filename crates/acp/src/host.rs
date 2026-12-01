@@ -304,7 +304,6 @@ const KEYED: [(&str, &[&str]); 7] = [
             "fail",
             "failProbe",
             "progress",
-            "todo",
             "label",
             "deliveryMode",
         ],
@@ -350,6 +349,9 @@ fn narrowed(verb: &str, payload: &Map<String, Value>) -> Option<String> {
             echoed(stray)
         ));
     }
+    if let Some(why) = bounded(verb, payload) {
+        return Some(why);
+    }
     let word = |key: &str| payload.get(key).and_then(Value::as_str);
     let absent = |key: &str| payload.get(key).is_none_or(Value::is_null);
     match verb {
@@ -386,6 +388,39 @@ fn narrowed(verb: &str, payload: &Map<String, Value>) -> Option<String> {
         {
             Some(format!(
                 "goal.create from a client names a token_budget of 1 to GOAL_TOKENS_MAX, {GOAL_TOKENS_MAX}: a goal starts turn after turn until it is complete or blocked, and a client's stops when its budget is spent"
+            ))
+        }
+        _ => None,
+    }
+}
+
+/// The sizes inside a client's allowed keys: a channel's retention keeps a counted few, and a
+/// goal's check runs no longer than the longest the goal service gives a check on its own.
+fn bounded(verb: &str, payload: &Map<String, Value>) -> Option<String> {
+    let keep = yi_runtime::schedule::channel::DEFAULT_RETENTION;
+    let ceiling = yi_runtime::goal::DEFAULT_CHECK_TIMEOUT_MS;
+    match (
+        verb,
+        payload.get("retention"),
+        payload.get("check_timeout_ms"),
+    ) {
+        ("rlm_heartbeat.create", Some(retention), _) => {
+            let fields = retention.as_object();
+            let counted = (fields.and_then(|f| f.get("count")).and_then(Value::as_u64))
+                .is_some_and(|count| (1..=keep).contains(&count));
+            let known =
+                fields.is_some_and(|f| f.keys().all(|key| key == "count" || key == "ageMs"));
+            (!counted || !known).then(|| format!(
+                "rlm_heartbeat.create from a client takes a retention of count, 1 to DEFAULT_RETENTION ({keep}), and an optional ageMs, nothing else: a channel a client makes keeps a counted few messages"
+            ))
+        }
+        ("goal.create", _, Some(timeout))
+            if !timeout
+                .as_u64()
+                .is_some_and(|ms| (1..=ceiling).contains(&ms)) =>
+        {
+            Some(format!(
+                "goal.create from a client names a check_timeout_ms of 1 to DEFAULT_CHECK_TIMEOUT_MS, {ceiling}"
             ))
         }
         _ => None,
