@@ -30,13 +30,13 @@ fn memory_store(name: &str) -> yi_session::SharedSession {
     )))
 }
 
-struct Rig {
-    session: AgentSession,
-    store: yi_session::SharedSession,
-    todos: Arc<TodoStore>,
+pub(crate) struct Rig {
+    pub(crate) session: AgentSession,
+    pub(crate) store: yi_session::SharedSession,
+    pub(crate) todos: Arc<TodoStore>,
 }
 
-fn rig(name: &str) -> Result<Rig, Box<dyn Error>> {
+pub(crate) fn rig(name: &str) -> Result<Rig, Box<dyn Error>> {
     let session = AgentSession::new(
         SessionConfig {
             system_prompt: "sys".to_owned(),
@@ -300,6 +300,7 @@ fn a_stop_with_open_todos_is_re_driven_up_the_ladder_then_let_go() -> TestResult
             eager: Eager::Prelude,
             children_running: Arc::new(|| false),
             inner: None,
+            drive: None,
         },
     );
     let message = stop("All done, anything else?");
@@ -378,6 +379,7 @@ fn an_answer_does_not_run_a_rows_check() -> TestResult {
             eager: Eager::Prelude,
             children_running: Arc::new(|| false),
             inner: None,
+            drive: None,
         },
     );
     let message = stop("Done");
@@ -399,6 +401,7 @@ fn only_a_state_suppresses_the_interception() -> TestResult {
             eager: Eager::Prelude,
             children_running: Arc::new(|| false),
             inner: None,
+            drive: None,
         },
     );
     let question = stop("Which branch should I land on?");
@@ -453,6 +456,7 @@ fn a_turn_that_ends_on_ask_user_is_not_an_empty_stop() -> TestResult {
             eager: Eager::Prelude,
             children_running: Arc::new(|| false),
             inner: None,
+            drive: None,
         },
     );
     let call = yi_ai::faux::faux_tool_call("q1", "ask_user", serde_json::Map::new());
@@ -477,6 +481,7 @@ fn terminal_stops_are_never_re_driven_and_empty_stops_are_capped() -> TestResult
             eager: Eager::Prelude,
             children_running: Arc::new(|| false),
             inner: None,
+            drive: None,
         },
     );
     for reason in [StopReason::Aborted, StopReason::Error, StopReason::Length] {
@@ -522,6 +527,7 @@ fn a_multi_step_prompt_gets_the_prelude_and_force_is_opt_in() -> TestResult {
             eager: Eager::Prelude,
             children_running: Arc::new(|| false),
             inner: None,
+            drive: None,
         },
     );
     assert_eq!(r.session.pending_count(), 0);
@@ -542,6 +548,7 @@ fn a_multi_step_prompt_gets_the_prelude_and_force_is_opt_in() -> TestResult {
             eager: Eager::Force,
             children_running: Arc::new(|| false),
             inner: None,
+            drive: None,
         },
     );
     match (forced.on_prompt)(&prompt) {
@@ -560,6 +567,7 @@ fn prelude_hooks(r: &Rig) -> yi_runtime::session::TurnCoupling {
             eager: Eager::Prelude,
             children_running: Arc::new(|| false),
             inner: None,
+            drive: None,
         },
     )
 }
@@ -1016,6 +1024,7 @@ fn the_cycle_counter_survives_a_resume() -> TestResult {
             eager: Eager::Prelude,
             children_running: Arc::new(|| false),
             inner: None,
+            drive: None,
         },
     );
     let message = stop("done");
@@ -1033,6 +1042,7 @@ fn the_cycle_counter_survives_a_resume() -> TestResult {
             eager: Eager::Prelude,
             children_running: Arc::new(|| false),
             inner: None,
+            drive: None,
         },
     );
     assert!(
@@ -1188,6 +1198,7 @@ fn spec_hooks(r: &Rig, deadline: Option<std::time::Duration>) -> yi_runtime::ses
             eager: Eager::Prelude,
             children_running: Arc::new(|| false),
             inner: None,
+            drive: None,
         },
     )
 }

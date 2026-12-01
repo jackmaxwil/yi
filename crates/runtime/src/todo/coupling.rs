@@ -56,6 +56,7 @@ pub struct Cycle {
     pub prompt_claims_impossible: bool,
     pub impossible: bool,
     pub artifact: bool,
+    pub drive_inserted: bool,
     pub spec_refusals: std::collections::BTreeMap<crate::spec::gate::Reason, u8>,
 }
 
@@ -187,6 +188,9 @@ fn open_moves(list: &TodoList) -> String {
     for item in list.items().filter(|item| !item.state.is_terminal()) {
         let name = text::name(item);
         let moves = match item.state {
+            TodoState::Running { .. } if super::done::is_drive(item) => format!(
+                "done {name} evidence=`<the program's output>` once a picture of it is in · block {name} on user note=<what would unblock it> · drop {name} reason=<why it has no surface>"
+            ),
             TodoState::Running { .. } => format!(
                 "done {name} evidence=`<command>` <output line> · block {name} on user note=<what would unblock it> · drop {name} reason=<why>"
             ),
@@ -492,7 +496,7 @@ fn called(results: &[AgentMessage], name: &str) -> bool {
     )
 }
 
-fn commands_of(message: &AgentMessage) -> Vec<(String, String)> {
+pub(crate) fn commands_of(message: &AgentMessage) -> Vec<(String, String)> {
     let AgentMessage::Assistant { content, .. } = message else {
         return Vec::new();
     };
@@ -574,6 +578,60 @@ pub struct Options {
     pub inner: Option<TurnCoupling>,
     /// `--deadline`'s length: the spec rule's one exit other than a refusal.
     pub deadline: Option<std::time::Duration>,
+    /// A root session gets the drive row; a child's work reaches a person through its parent.
+    pub drive: Option<Own>,
+}
+
+/// Where the session keeps files of its own: patching its held answer draft is not work to drive.
+pub struct Own {
+    pub cwd: std::path::PathBuf,
+    pub spills: std::path::PathBuf,
+}
+
+fn own_edits(snapshot: &yi_loop::TurnSnapshot, own: &Own) -> u32 {
+    let AgentMessage::Assistant { content, .. } = snapshot.message else {
+        return 0;
+    };
+    let landed = |call: &str| {
+        (snapshot.tool_results.iter()).any(|result| {
+            matches!(result, AgentMessage::ToolResult { tool_call_id, is_error: false, .. } if tool_call_id == call)
+        })
+    };
+    let mine = |name: &str, arguments: &serde_json::Map<String, serde_json::Value>| {
+        let text = |key: &str| arguments.get(key).and_then(serde_json::Value::as_str);
+        let paths: Vec<String> = match (name, text("path"), text("patch")) {
+            ("write" | "edit", Some(path), _) => vec![path.to_owned()],
+            ("edit", None, Some(patch)) => (yi_tools::hashline::input::Patch::parse(patch, None))
+                .map(|patch| {
+                    patch
+                        .sections
+                        .into_iter()
+                        .map(|section| section.path)
+                        .collect()
+                })
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        let inside = |path: &String| own.cwd.join(path).starts_with(&own.spills);
+        !paths.is_empty() && paths.iter().all(inside)
+    };
+    let count = (content.iter())
+        .filter(|block| {
+            matches!(block, Content::ToolCall { id, name, arguments, .. } if landed(id) && mine(name, arguments))
+        })
+        .count();
+    u32::try_from(count).unwrap_or(u32::MAX)
+}
+
+fn drive_turn(
+    todos: &TodoStore,
+    cycle: &mut Cycle,
+    own: Option<&Own>,
+    snapshot: &yi_loop::TurnSnapshot,
+    landed: u32,
+) -> Option<String> {
+    let project = own.is_some_and(|own| landed > own_edits(snapshot, own));
+    super::done::insert_drive(todos, project, &mut cycle.drive_inserted)
 }
 
 /// The ladder's last rung: the family reads its typed signal as `stuck`.
@@ -778,6 +836,7 @@ pub fn coupling(session: &AgentSession, todos: Arc<TodoStore>, options: Options)
         children_running,
         inner,
         deadline,
+        drive: own,
     } = options;
     let spec = session.spec_handle();
     let started = std::time::Instant::now();
@@ -809,6 +868,9 @@ pub fn coupling(session: &AgentSession, todos: Arc<TodoStore>, options: Options)
             let Ok(mut cycle) = cycle.lock() else {
                 return;
             };
+            if let Some(note) = drive_turn(&todos, &mut cycle, own.as_ref(), snapshot, landed) {
+                deliver(custom(NUDGE_CUSTOM_TYPE, note, false));
+            }
             if touched {
                 cycle.touched();
                 return;

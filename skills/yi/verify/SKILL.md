@@ -1,58 +1,66 @@
 ---
 name: verify
 description: >
-  Prove a change works by observing it run, not by running the suite again.
-  Use before saying done, finished, verified or complete; when a goal's
-  check is about to be claimed; when a todo is about to be stepped to done.
-  Do NOT use to learn a repository's state for an assessment (that quotes
-  the record) or to debug a failure (that is the debug skill).
-trigger: before saying done
-after: 1
+  Drive a change live and capture its text and a picture: how to run the program
+  a change touches the way its user would, for a web page, terminal program, Mac
+  or phone app, CLI, HTTP service or agent. Use when the drive row starts, before
+  claiming a goal, or when asked to check, try or prove that something works. Do
+  NOT use to debug a failure (that is the debug skill).
 ---
 
 # verify
 
-`verify` → the surface the change touches → drive it → capture → PASS / FAIL / BLOCKED / SKIP per todo
+A passing suite proves the tests pass. It does not prove the change does what the request
+asked. After an edit the runtime adds a drive row to the todo list. It closes when its
+evidence quotes the program's own output and a picture of the program reached the session,
+or when it is dropped with the reason the change has no surface (a comment, a rename the
+compiler checks).
 
-Running the suite proves you can run CI. It does not prove the change
-does what the request asked. Verification is observing the surface the
-change touches, in the real binary, and keeping the capture as the
-evidence you quote at `done`.
+## First, this project's check
 
-## The surface, by change type
+Run the project's own gate before driving, and judge it by its exit code:
 
-| change | surface | how to drive it |
-|---|---|---|
-| a tool, the loop, a prompt fragment | the agent loop | `./target/debug/yi ask --here --model faux/faux-1 "<prompt>" --json` and read the event stream; a real model only when the change is about model behaviour |
-| the TUI, the console, a card, the HUD | frames | `yi tui --headless --keys <script> --frames <dir> --here` with a temp HOME; assert on the frame text; count escapes for a graphics path |
-| the ACP server, the daemon | a client round trip | the drive tests in `crates/console/tests/drive.rs` or a scripted `yi serve` session |
-| a guardrail or a gate | the gate's own red | disable the gate (not the test) and watch the test fail for the gate's reason, then restore |
-| a CLI verb | its output | run it against a fixture directory and diff the text |
-| a session, todo or plan shape | the JSONL | read the entry the run wrote; the store is the truth |
+1. `check.gate` in the project's config, when it is set.
+2. Otherwise the repository's own entry point: a `justfile` recipe, a `Makefile` target,
+   `package.json` scripts, `pyproject.toml` or `tox.ini`, `cargo test`, `go test ./...`.
+   Its README or contributing guide names the one the maintainers run.
 
-An internal function is not a surface. A test in the diff is the author's
-evidence, not a surface. If every step of your plan is build, typecheck,
-run the test file, you have planned a CI rerun, not a verification.
+Pipe nothing after it: `cmd | tail` reports `tail`'s exit, not the check's.
+
+## Then, drive the surface
+
+| Surface | Run it | Text to quote | Picture |
+|---|---|---|---|
+| web page | start the dev server in the background, open it with `yi.browser` (the browser skill) | `await page.read()` or `await page.tree()` | `await page.shot(width=1024, path="shot.png")`, then `read` the file |
+| terminal program or TUI | in `tmux new -d -s drive '<program>'`, send keys with `tmux send-keys` | `tmux capture-pane -p -t drive` | a screenshot of the terminal window (`screencapture -l <window id>` on a Mac, the desktop skill) |
+| Mac app | build and launch it | the agent-desktop snapshot | `screencapture -x shot.png` or agent-desktop's screenshot |
+| phone app | build for the simulator, `xcrun simctl install booted` and `launch` | the launch output and `xcrun simctl spawn booted log show --last 1m` | `xcrun simctl io booted screenshot shot.png` |
+| CLI | the built binary from a fresh shell, on a real input | its output and exit code | none: `no picture: CLI` |
+| HTTP service | start it, then `curl -sS -i` the changed route | status line and body | none: `no picture: HTTP` |
+| agent or model behaviour | one run on the cheapest real model the project uses | the run's own output or event stream | none: `no picture: agent run` |
+
+Drive the path the request named, with the input it named. A happy path the request did
+not ask about proves nothing about the one it did.
+
+## Recovering
+
+- No display, no simulator, a sandbox denial: `block` the drive row on the user and say what
+  would unblock it (an install, a device, a permission). Never close it on a guess.
+- A server that will not start: its first error line is the finding. Quote it and fix the
+  change, not the drive.
+- A model that cannot see images still records the picture for the user: name its path in
+  the answer so they can look.
+- A capture that shows something other than the request: the row stays open. Fix, then
+  drive again.
 
 ## The regression, seen red
 
-A fix carries a test that fails on the unfixed code for the fix's own
-reason: revert the fix, run the test, watch it fail, restore, run it green.
-Say in the report that you saw it red.
+A fix carries a test that fails on the unfixed code for the fix's own reason: revert the
+fix, run the test, watch it fail, restore, run it green. Say in the report that you saw it
+red. The test is the fix's guard; the drive is its proof.
 
-## Verdicts, one per todo
+## Closing the row
 
-- PASS: the capture shows the requested behaviour; quote the line.
-- FAIL: the capture shows something else; quote it; the todo stays open.
-- BLOCKED: the surface could not be driven (no key, no device, a sandbox
-  denial); say which, block the todo on what would unblock it.
-- SKIP: the change has no observable surface (a comment, a rename with
-  the compiler as its check); say so.
-
-"3 of 4 passed" is FAIL until 4 pass. When in doubt, FAIL: a false PASS
-ships broken code, a false FAIL costs one more look.
-
-## Then
-
-Step each todo `done` with the capture line as `evidence`; the report's
-"Verified" means you ran it in this session and the exit code said so.
+`done` with the captured line in backticks as evidence, after the picture was read. A
+surface with no picture says `no picture: <surface>` in the evidence. "3 of 4 behaved" is
+not done.

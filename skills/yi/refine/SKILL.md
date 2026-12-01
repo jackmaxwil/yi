@@ -4,8 +4,7 @@ description: >
   Hill-climb one deliverable against a check: make up to three variants of a
   change, score each with the task's own verifier, keep the best, stop at the
   budget. Use when the user says "refine this", "keep improving until", or
-  asks for the best of several attempts. In the Yi repository, improving Yi
-  itself is `just refine round`, not this.
+  asks for the best of several attempts.
 trigger: refine this, keep improving
 ---
 
@@ -19,7 +18,7 @@ the contract `cmd` decider the plan engine already runs.
    on success or prints `{"score": x}` on its last line: the test suite, a
    benchmark script, a linter count. A score you cannot run is not a score; ask
    for one instead of judging prose, which passed 3 of 18 checks it should have
-   failed when Yi tried it (D546).
+   failed when Yi tried it.
 2. **Freeze what the variants may not touch.** The verifier, its fixtures and
    any hidden tests go in the brief's `deny_write`, so no variant can raise its
    own score by editing the grader.
