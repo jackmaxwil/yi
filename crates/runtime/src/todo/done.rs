@@ -118,6 +118,21 @@ pub fn insert_drive(todos: &TodoStore, landed: bool, inserted: &mut bool) -> Opt
     ))
 }
 
+fn no_picture_surface(evidence: &str) -> bool {
+    let Some((_, rest)) = evidence.split_once(NO_PICTURE) else {
+        return false;
+    };
+    let surface = rest
+        .trim_start()
+        .split(|c: char| !c.is_alphanumeric())
+        .next()
+        .unwrap_or_default();
+    matches!(
+        surface.to_ascii_lowercase().as_str(),
+        "cli" | "http" | "agent"
+    )
+}
+
 pub fn drive_held(todos: &TodoStore, target: &Target, evidence: Option<&str>) -> Option<String> {
     let list = todos.list();
     let reached = (super::check::targeted(&list, target).unwrap_or_default())
@@ -133,7 +148,7 @@ pub fn drive_held(todos: &TodoStore, target: &Target, evidence: Option<&str>) ->
     let _ = history.claims_cached(&list, &session, todos.touched());
     let evidence = evidence.unwrap_or_default();
     let printed = (super::claims::quoted(evidence).iter()).any(|span| history.printed(span));
-    let pictured = history.pictured() || evidence.contains(NO_PICTURE);
+    let pictured = history.pictured() || no_picture_surface(evidence);
     let missing = match (printed, pictured) {
         (true, true) => return None,
         (false, _) => {

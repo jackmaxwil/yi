@@ -14,6 +14,9 @@ pub struct History {
     touched: Option<u64>,
     claims: Vec<Claim>,
     pictured: bool,
+    ran: String,
+    commands: String,
+    reads: Vec<(String, String)>,
 }
 
 impl History {
@@ -57,20 +60,34 @@ impl History {
                         self.seen.clear();
                         self.written.clear();
                         self.pictured = false;
+                        self.ran.clear();
+                        self.commands.clear();
+                        self.reads.clear();
                     }
                     self.seen.push_str(&text);
                     self.seen.push('\n');
                     self.asked.push_str(&text);
                     self.asked.push('\n');
                 }
-                AgentMessage::ToolResult { content, .. } => {
+                AgentMessage::ToolResult {
+                    tool_call_id,
+                    tool_name,
+                    content,
+                    ..
+                } => {
                     for block in content {
                         match block {
                             Content::Text { text, .. } => {
                                 self.seen.push_str(&text);
                                 self.seen.push('\n');
+                                if tool_name == "bash" {
+                                    self.ran.push_str(&text);
+                                    self.ran.push('\n');
+                                }
                             }
-                            Content::Image { .. } => self.pictured = true,
+                            Content::Image { .. } if self.captured(&tool_name, &tool_call_id) => {
+                                self.pictured = true;
+                            }
                             _ => {}
                         }
                     }
@@ -78,11 +95,27 @@ impl History {
                 AgentMessage::Assistant { content, .. } => {
                     for block in content {
                         let Content::ToolCall {
-                            name, arguments, ..
+                            id,
+                            name,
+                            arguments,
+                            ..
                         } = block
                         else {
                             continue;
                         };
+                        if name == "bash"
+                            && let Some(command) =
+                                arguments.get("command").and_then(serde_json::Value::as_str)
+                        {
+                            self.commands.push_str(command);
+                            self.commands.push('\n');
+                        }
+                        if name == "read"
+                            && let Some(path) =
+                                arguments.get("path").and_then(serde_json::Value::as_str)
+                        {
+                            self.reads.push((id.clone(), path.to_owned()));
+                        }
                         if name != "write" {
                             continue;
                         }
@@ -114,6 +147,9 @@ impl History {
             self.asked.clear();
             self.claims.clear();
             self.pictured = false;
+            self.ran.clear();
+            self.commands.clear();
+            self.reads.clear();
         }
         let previous = std::mem::take(&mut self.claims);
         let (_, records) = self.observe_records(store);
@@ -137,6 +173,17 @@ impl History {
         self.claims.clone()
     }
 
+    fn captured(&self, tool: &str, call: &str) -> bool {
+        match tool {
+            "bash" => true,
+            "read" => self
+                .reads
+                .iter()
+                .any(|(id, path)| id.as_str() == call && self.commands.contains(path.as_str())),
+            _ => false,
+        }
+    }
+
     pub(crate) fn start_prompt(&mut self) {
         self.written.clear();
         self.asked.clear();
@@ -148,7 +195,7 @@ impl History {
 
     /// A tool printed `span` since the typed prompt, and the prompt's own words did not.
     pub(crate) fn printed(&self, span: &str) -> bool {
-        self.seen.contains(span) && !self.asked.contains(span)
+        self.ran.contains(span) && !self.asked.contains(span)
     }
 
     pub(crate) fn pictured(&self) -> bool {

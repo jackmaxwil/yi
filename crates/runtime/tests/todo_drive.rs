@@ -124,8 +124,7 @@ fn served_page(r: &Rig) -> Result<(), Box<dyn Error>> {
     record(r, tool_result("b1", "bash", vec![faux_text(output)]))
 }
 
-/// The real `read` tool's result for a PNG on disk: text plus the image block it attaches.
-fn read_screenshot(r: &Rig) -> Result<(), Box<dyn Error>> {
+fn read_png() -> Result<Vec<Content>, Box<dyn Error>> {
     let read = (yi_tools::builtin_tools().into_iter())
         .find(|tool| tool.name() == "read")
         .ok_or("no read tool")?;
@@ -135,7 +134,32 @@ fn read_screenshot(r: &Rig) -> Result<(), Box<dyn Error>> {
     let pictured =
         (output.result.content.iter()).any(|block| matches!(block, Content::Image { .. }));
     assert!(pictured, "read attaches the image");
-    record(r, tool_result("r1", "read", output.result.content))
+    Ok(output.result.content)
+}
+
+fn read_call(r: &Rig, content: Vec<Content>) -> TestResult {
+    record(
+        r,
+        faux_assistant_message(
+            vec![faux_tool_call("r1", "read", args(json!({"path": CHECKER})))],
+            StopReason::ToolUse,
+        ),
+    )?;
+    record(r, tool_result("r1", "read", content))
+}
+
+/// A capture of the picture: a bash run copied it, then `read` opened the copy.
+fn read_screenshot(r: &Rig) -> TestResult {
+    let content = read_png()?;
+    let copy = json!({"command": format!("cp {CHECKER} shot.png")});
+    record(
+        r,
+        faux_assistant_message(
+            vec![faux_tool_call("bc1", "bash", args(copy))],
+            StopReason::ToolUse,
+        ),
+    )?;
+    read_call(r, content)
 }
 
 #[test]
@@ -223,6 +247,49 @@ fn a_drive_rows_done_is_held_until_printed_output_and_a_picture() -> TestResult 
     assert!(!error, "{text}");
     let row = drive_rows(&r.todos).into_iter().next().ok_or("row gone")?;
     assert_eq!(TodoStateName::of(&row.state), TodoStateName::Done, "{text}");
+    Ok(())
+}
+
+#[test]
+fn a_read_of_a_file_does_not_count_as_printed_output() -> TestResult {
+    let r = rig("drive-read-text")?;
+    edit_turn(&hooks(&r, true), "e1");
+    let tool = TodoTool::new(Arc::clone(&r.todos));
+    let id = drive_id(&r.todos)?;
+    call(&tool, json!({"op": "start", "id": id}));
+    read_call(&r, vec![faux_text("<h1>Café menu — today</h1>\n")])?;
+    let claimed = "`<h1>Café menu — today</h1>` renders";
+    let (_, text) = call(&tool, json!({"op": "done", "id": id, "evidence": claimed}));
+    assert!(text.contains("quotes no line a tool printed"), "{text}");
+    Ok(())
+}
+
+#[test]
+fn an_unrelated_picture_does_not_close_the_picture_check() -> TestResult {
+    let r = rig("drive-unrelated-picture")?;
+    edit_turn(&hooks(&r, true), "e1");
+    let tool = TodoTool::new(Arc::clone(&r.todos));
+    let id = drive_id(&r.todos)?;
+    call(&tool, json!({"op": "start", "id": id}));
+    served_page(&r)?;
+    read_call(&r, read_png()?)?;
+    let claimed = "`<h1>Café menu — today</h1>` renders";
+    let (_, text) = call(&tool, json!({"op": "done", "id": id, "evidence": claimed}));
+    assert!(text.contains("no picture of the program"), "{text}");
+    Ok(())
+}
+
+#[test]
+fn a_web_page_cannot_waive_its_picture_with_the_marker() -> TestResult {
+    let r = rig("drive-marker-web")?;
+    edit_turn(&hooks(&r, true), "e1");
+    let tool = TodoTool::new(Arc::clone(&r.todos));
+    let id = drive_id(&r.todos)?;
+    call(&tool, json!({"op": "start", "id": id}));
+    served_page(&r)?;
+    let evidence = "`<h1>Café menu — today</h1>` no picture: web page";
+    let (_, text) = call(&tool, json!({"op": "done", "id": id, "evidence": evidence}));
+    assert!(text.contains("no picture of the program"), "{text}");
     Ok(())
 }
 
