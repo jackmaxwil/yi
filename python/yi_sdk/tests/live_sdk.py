@@ -7,6 +7,7 @@ from unittest import mock
 import yi_sdk as yi
 from record import reply
 from scratch import BIN, Live, children, cmdline, place
+import test_kit
 
 EXAMPLES = pathlib.Path(__file__).resolve().parents[1] / "examples"
 WRITE = {"tool": "write", "args": {"path": "note.txt", "content": "tidy\n"}}
@@ -283,6 +284,59 @@ class Review(Live):
                     await asyncio.sleep(0.1)
                 return turn, children()
         self.assertEqual(asyncio.run(main())[1], [], "the async twin kept the child after a break")
+
+    def test_kill_ends_the_turn_and_every_command_its_tools_left_in_both_twins(self):
+        # Sleepers named by this test's own path, so a concurrent run neither sees nor kills them.
+        marker = str(self.where / "sleeper")
+        sleeper = f"{sys.executable} -c 'import time; time.sleep(600)' {marker}"
+        hung = [{"tool": "bash", "args": {"command": f"{sleeper} & {sleeper}"}}]
+
+        def left():
+            pids = subprocess.run(["pgrep", "-f", marker], capture_output=True, text=True).stdout.split()
+            for pid in pids:
+                os.kill(int(pid), 9)
+            return pids
+        with yi.testing.faux(replies=hung) as model:
+            s = self.yi.session(model=model, here=True, approve="yolo")
+            turn = s.start("Wait.")
+            next(e for e in turn if isinstance(e, yi.ToolStart))
+            time.sleep(1)
+            killer = threading.Thread(target=s.kill)
+            killer.start()
+            self.assertEqual(turn.result(timeout=30).final, "error")
+            killer.join()
+        self.assertEqual(left(), [], "a command the bash tool started outlived the blocking twin's kill()")
+
+        async def main():
+            with yi.testing.faux(replies=hung) as model:
+                s = await yi.aio.Yi(home=self.home, bin=BIN).session(model=model, here=True, approve="yolo")
+                turn = await s.start("Wait.")
+                async for event in turn:
+                    if isinstance(event, yi.ToolStart):
+                        break
+                await asyncio.sleep(1)
+                await s.kill()
+        asyncio.run(main())
+        self.assertEqual(left(), [], "a command the bash tool started outlived the async twin's kill()")
+
+    def test_an_unattended_session_goes_on_past_a_question_where_a_plain_one_ends_asked(self):
+        question = {"tool": "ask_user", "args": {"question": "Which?", "options": [{"label": "a"}, {"label": "b"}], "default": "a"}}
+        got = []
+        for unattended in (True, False):
+            with yi.testing.faux(replies=[question, "went on with a"]) as model:
+                a = self.yi.ask("Pick.", model=model, here=True, unattended=unattended)
+            got.append((a.final, a.text))
+        self.assertEqual(got, [("stop", "went on with a"), ("asked", "")])
+
+    def test_a_session_directory_and_an_environment_reach_the_child(self):
+        with mock.patch.dict(os.environ, {"OUTSIDE": "x"}):
+            env = {**{k: v for k, v in os.environ.items() if k != "OUTSIDE"}, "CANARY": "seen"}
+            with yi.testing.faux(replies=[{"tool": "bash", "args": {"command": "env > env.txt"}}, "done"]) as model:
+                a = yi.Yi(home=self.home, bin=BIN, env=env).ask("Look.", model=model, here=True, approve="yolo",
+                                                               session_dir=self.where / "kept")
+        said = (self.repo / "env.txt").read_text()
+        self.assertEqual(("CANARY=seen" in said, "OUTSIDE=" in said), (True, False))
+        self.assertTrue(list((self.where / "kept").rglob(f"*{a.session}.jsonl")), "the session's file is not under session_dir")
 
     def test_a_childs_ask_reaches_the_callback_naming_the_child(self):
         seen, cell = [], []
@@ -775,7 +829,14 @@ class Examples(Live):
                     "aio_ask.py": "faux: \nfaux: \nstop\n", "typed.py": "src/auth.rs 41\n0\n",
                     "children.py": "reader faux: \n", "tools.py": "It shipped.\n",
                     "same_program.py": '{"child": "faux: ", "diff": [], "note": "faux:"}\n'}
-        self.assertEqual(sorted(expected), sorted(p.name for p in EXAMPLES.glob("*.py") if not p.name.startswith("daemon_")))
+        # Examples that drive no yi, each run elsewhere: running one here would reach a real forge.
+        elsewhere = {"kit_rows.py": test_kit.KitRows}
+        self.assertEqual(sorted([*expected, *elsewhere]),
+                         sorted(p.name for p in EXAMPLES.glob("*.py") if not p.name.startswith("daemon_")))
+        for name, case in elsewhere.items():
+            with self.subTest(name):
+                ran = unittest.TextTestRunner(stream=io.StringIO()).run(unittest.defaultTestLoader.loadTestsFromTestCase(case))
+                self.assertTrue(ran.wasSuccessful() and ran.testsRun, f"{name}'s own test {case.__name__} did not pass")
         for name, out in expected.items():
             with self.subTest(name):
                 self.assertEqual(self.run_example(name), out)

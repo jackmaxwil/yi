@@ -3356,7 +3356,7 @@ sys.exit(7)
                 errs.append(f"a worker's {type(err).__name__} came back as {back!r}")
         if type(rebuilt("os.system", ["x"])) is not RuntimeError:
             errs.append("a kind the table does not name came back as anything but a RuntimeError")
-        errs += worker_fix_selfcheck(tmp) + box_selfcheck(tmp)
+        errs += worker_fix_selfcheck(tmp) + sdk_fix_selfcheck(tmp, saved["YI_BIN"] or str(ROOT / "target/debug/yi")) + box_selfcheck(tmp)
         (tmp / "checkout/.git").mkdir(parents=True)
         (tmp / "checkout/.git/config").write_text("[http]\n")
         (tmp / "act/workflow").mkdir(parents=True)
@@ -3432,10 +3432,11 @@ sys.exit(7)
     return errs
 
 
-def worker_fix_selfcheck(tmp):
-    """The production fix: the real worker, the real `pr_review.ask` and a stand-in `yi`, on a real conflict."""
+def worker_fix_selfcheck(tmp, yi_text=None, seen=None):
+    """The production fix: the real worker, the real `pr_review.ask` and a stand-in `yi` (or `yi_text`), on a real
+    conflict; `seen` collects the fix's fields and spend."""
     errs, repo, bare = [], tmp / "fixed", tmp / "fixed.git"
-    repo.mkdir()
+    repo.mkdir(parents=True)
     git = lambda *a: sh(repo, "git", "-c", "user.name=t", "-c", "user.email=t@t", *a).stdout.strip()
     (repo / "a.txt").write_text("base\n")
     git("init", "-q", "-b", "main"); git("add", "-A"); git("commit", "-qm", "base")
@@ -3451,7 +3452,8 @@ def worker_fix_selfcheck(tmp):
     git("fetch", "-q", "origin")
     # The bare remote is pushed by root and read by the worker only through the clone's own refs.
     yi = tmp / "bin/yi"
-    yi.write_text(f"""#!{PYTHON}
+    yi.parent.mkdir(exist_ok=True)
+    yi.write_text(yi_text or f"""#!{PYTHON}
 import json, pathlib, sys
 args = sys.argv
 sys.stdin.read()
@@ -3470,6 +3472,10 @@ print(json.dumps(dict(summary="resolved a.txt")))
         got = fix(pr, root=repo, meter=meter, kind="conflict")
     except RuntimeError as err:
         return [f"a fix through the real worker failed: {err}"]
+    if seen is not None:
+        # Each run's scratch repository has its own commits, so `from` and `to` are its own too.
+        seen.append(({k: v for k, v in got.items() if k not in ("from", "to")}, meter.calls, meter.turns, meter.cost, git("show", f"{got['to']}:a.txt")))
+        return []
     planted = tmp / "planted"
     planted.mkdir()
     (planted / "fix.bundle").symlink_to(tmp / "checkout-secret")
@@ -3490,6 +3496,30 @@ print(json.dumps(dict(summary="resolved a.txt")))
         errs.append("what the worker committed is not what reached the branch")
     if meter.calls != 1 or meter.cost != 0.5:
         errs.append(f"the worker's spend reached the caps as {meter.calls} call(s), ${meter.cost}, not 1 and $0.5")
+    return errs
+
+
+def sdk_fix_selfcheck(tmp, given):
+    """The same conflict fix through the real worker on each BOT_ASK path, the real yi on the stand-in model: the same row.
+    `given` is the job's own yi: by now YI_BIN names the stand-in the case before this one left."""
+    binary = pr_review.built_yi(given)
+    if not binary:
+        print("skip pr_autofix sdk fix (no yi built: cargo build -p yi-cli, or set YI_BIN)")
+        return []
+    reply = pr_review.cassette(tmp / "fix.jsonl", [{"tool": "write", "args": {"path": "a.txt", "content": "resolved\n"}},
+                                                   '{"summary": "resolved a.txt"}'], 0.25)
+    # The fixer names its tier's model; the stand-in swaps it for the cassette, notes the verb, and runs the real binary.
+    verbs = tmp / "verbs"
+    verbs.write_text("")
+    verbs.chmod(0o666)
+    shim = (f"#!{PYTHON}\nimport os, sys\nargs = sys.argv[1:]\nopen({str(verbs)!r}, 'a').write(args[0] + ' ')\nat = args.index('--model')\n"
+            f"args[at:at + 2] = ['--model', 'faux/faux-1', '--faux', {str(reply)!r}]\nos.execv({binary!r}, [{binary!r}, *args])\n")
+    errs, seen = [], []
+    for path in ("cli", "sdk"):
+        with mock.patch.dict(os.environ, {"BOT_ASK": path}):
+            errs += worker_fix_selfcheck(tmp / f"sdk-{path}", shim, seen)
+    if not errs and (len(seen) != 2 or seen[0] != seen[1] or seen[1][1:] != (1, 2, 0.5, "resolved") or verbs.read_text() != "ask acp "):
+        errs.append(f"a fix through yi_sdk read {seen[1:]} where yi ask read {seen[:1]}, launching {verbs.read_text()!r}")
     return errs
 
 
@@ -4322,7 +4352,8 @@ def tier_selfcheck():
 
 def selfcheck():
     # Invariant: every stand-in forge here is repository o/r; the bots rule reads a PR's files through forge_pr.repo().
-    with mock.patch.object(forge_pr, "repo", lambda: "o/r"):
+    # The stand-in `yi`s speak `yi ask`, so the job's BOT_ASK decides no case; sdk_fix_selfcheck sets it for its own.
+    with mock.patch.object(forge_pr, "repo", lambda: "o/r"), mock.patch.dict(os.environ, {"BOT_ASK": "cli"}):
         return checks()
 
 

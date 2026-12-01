@@ -53,7 +53,7 @@ class Inside(unittest.TestCase):
         s = self.cell()
         calls = {"prompt": lambda: s.prompt("hi"), "start": lambda: s.start("hi", schema=dict),
                  "stats": s.stats, "run": lambda: yi.run("hi"), "ask": lambda: yi.ask("hi"),
-                 "connect": yi.connect}
+                 "connect": yi.connect, "kill": s.kill}
         said = {}
         for name, call in calls.items():
             with self.subTest(name), self.assertRaises(yi.OutsideOnly) as refused:

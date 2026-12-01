@@ -52,7 +52,7 @@ class Channel:
     """The async pipe's place for a cell: a `_yi/host` frame becomes one `rlm.host_request`, its
     reply or refusal the frame the core reads next; any other method is refused before it is sent."""
 
-    tail = ()
+    tail, proc = (), None
 
     def __init__(self, ask):
         self.ask, self.replies = ask, []
@@ -84,6 +84,10 @@ class Channel:
             reply = {"id": frame["id"], "error": {"code": HOST_FAILED, "message": str(refused)}}
         self.replies.append(reply)
         return True
+
+    def reaper(self):
+        raise OutsideOnly("kill(): the cell's session is not a process this program started; stop a child "
+                          "with `await s.interrupt(name)`")
 
     async def close(self):
         pass
