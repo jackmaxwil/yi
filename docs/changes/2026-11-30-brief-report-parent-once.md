@@ -1,4 +1,5 @@
 ---
+version: 0.1186.0
 issue: Refs #2355
 raise: crate runtime +74, tests +72
 cut: none crates/runtime/src/subagent/report.rs

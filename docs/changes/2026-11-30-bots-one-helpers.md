@@ -1,4 +1,5 @@
 ---
+version: 0.1182.0
 issue: Closes #2445
 shares: #2477 both change scripts/guardrails/check_guardrails.sh; that pull request adds the SDK release lane, this branch inherits the ledger and git selfcheck lines from the one it stacks on
 cut: none scripts/forge.py

@@ -1,4 +1,6 @@
 ---
+version: 0.1183.0
+decisions: D636
 issue: Closes #2447
 shares: #2442 in crates/types/src/config.rs and settings.json this rewords one doc comment and the node.slots help line; that pull request adds lines elsewhere in both
 shares: #2434 in crates/types/src/config.rs and settings.json this rewords one doc comment and the node.slots help line; that pull request adds lines elsewhere in both

@@ -1,4 +1,6 @@
 ---
+version: 0.1192.0
+decisions: D640
 shares: #2474 both add settings tabs and slash rows in console settings.rs, app/settings.rs and the daemon method table; the edits are additive in different match arms and merge by hand
 shares: #2473 one module line in runtime/lib.rs
 shares: #2471 one module line in runtime/lib.rs and one method arm in acp/daemon.rs

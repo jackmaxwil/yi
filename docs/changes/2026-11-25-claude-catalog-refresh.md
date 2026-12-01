@@ -1,4 +1,6 @@
 ---
+version: 0.1184.0
+decisions: D637
 issue: Closes #2412
 decision: a session on any listed catalog provider also refreshes the `anthropic` catalog when it is stale (amends D128), and a refresh gives the adapter's effort ladder to new ids only | the owner asked for the Claude catalog to refresh by itself; a session on another provider never touched it, so five new Claude models were missing, and a refresh added an effort ladder to Haiku 4.5, Opus 4.5 and Sonnet 4.5, which carry none | drop `refresh_targets` in `crates/cli/src/catalog.rs` and restore the `known.and_then(..).or(ladder)` fallback in `refresh.rs`
 cut: none crates/cli/src/catalog.rs

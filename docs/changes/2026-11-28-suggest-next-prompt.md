@@ -1,4 +1,5 @@
 ---
+version: 0.1187.0
 issue: Closes #2433
 growth: +697 one small model role, its one-line reply cleaner, the `_yi/suggest` request, and one state machine in yi-tui that both the solo screen and the console run. Weighed and left out: a `tui.suggest` toggle (naming the model is the switch, as for the rewriter), piggybacking the line on the main model's answer (it would bill every turn's output), and reusing the word-completion ghost (the console reads that ghost as owning Tab).
 ledger+: TUI | after a turn that ended normally, an empty composer, no popup and two seconds with no key, a model named in `models.suggester` proposes one line of at most 100 characters, dimmed in the box; Enter sends it (not in the first 300 ms), Space puts it in the box to go on, Backspace or Esc dismisses it until the next turn ends, and any other key dismisses it and does its usual thing

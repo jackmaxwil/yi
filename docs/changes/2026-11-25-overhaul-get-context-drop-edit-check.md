@@ -1,4 +1,6 @@
 ---
+version: 0.1189.0
+decisions: D639
 issue: Closes #2405
 growth: +635 overhauling `get_context` into a scoped multi-signal packet builder (`paths`, `symbols`, `include`, `budget`, `--uses`, `--affected`, `--recall`/`doc_mentions`, `bodies`, coalesced `partition slices` in `ContextValue`, prioritized skeleton heads) and granting it to `Role::Supervisor` and `Role::Worker`. Deleted ~360 lines of noisy post-edit ripwire checks (`CheckLayer`, `post_edit_checks`, `IN_FLIGHT`, `edit-check-*` parsing) to offset the new context layers; +58 of it names every cut the new layers make (target files, recall, packed bodies, slices, missing paths, uses absent) at the cut, per loud caps
 decision: Overhaul `get_context` into a scoped, multi-signal context packet builder (`paths`, `symbols`, `include`, `budget`, `--uses`, `--affected`, `doc_mentions`, `bodies`, `partition slices` in `ContextValue`) and grant `get_context` by default to `Role::Supervisor` and `Role::Worker` (amends D334) | parents and supervisors lacked a scoped way to assemble tight `local://path#Lstart-end` child partitions without blind re-reads, while `get_context` ignored `task` when ranking skeletons, discarded ripwire's doc mentions and type uses, and dumped repo-wide git churn | revert `orient.rs`, `ripwire.rs`, `tool_value.rs`, and `subagent/reader.rs`
