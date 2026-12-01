@@ -1,6 +1,5 @@
 ---
 issue: Closes #2467, Refs #2453
-raise: crate acp +26, tests +2
 shares: #2489 both change crates/acp/src/lib.rs, crates/cli/tests/acp_protocol.rs and crates/types/src/acp.rs through the turn-record, host-verb and lent-tool branches merged here; that pull request lets a pane opened mid-turn steer the running turn, this one adds nothing of its own to those files beyond the merge's seam moves
 cut: none crates/acp/src/daemon.rs
 cut: none crates/acp/src/daemon/pending.rs
@@ -30,11 +29,3 @@ and `timeout=` as `timeoutMs`. `tools=[...]` on `ask`, `run` and `session` decla
 awaited in `aio`), a `str` as is and anything else as compact JSON, an exception as a failed result
 `TypeName: message`, and the session goes on. Yi checks the arguments and asks the person, so the
 program's `approve=` sees a lent call like any other.
-
-Merging the turn record (#2471) into the host verbs (#2480) took crates/acp/src/lib.rs past its
-1000-line ceiling, so the prompt handler moved whole into the turn module, whose schema prompt it
-submits (+9 lines of impl and imports), and the daemon's test request builder names the host verbs'
-`blocking` field (+1 test line). Merging lent tools (#2483) on top took crates/acp/src/daemon.rs
-past the same ceiling, so the turn record's request bookkeeping (its opt-in, the shared opt-in kept
-on, a schema prompt's session, and noting the schema prompt the worker took) moved whole into the
-daemon's turns module (+16), and the same test builder names `lends` (+1 test line).

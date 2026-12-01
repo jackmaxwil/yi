@@ -3,10 +3,9 @@ use std::path::Path;
 use serde_json::{Map, Value, json};
 
 use super::input::{Patch, PatchError};
-use super::patcher::{PatchSectionResult, Patcher, SectionOp};
+use super::patcher::{Patcher, SectionOp};
 use super::tool::{HashlineState, SharedHashline, documents, lock_state};
 use crate::diff::GitPatch;
-use crate::ripwire::CheckLayer;
 use crate::tool::{
     Tool, ToolContext, ToolKind, ToolOutput, error_output, require_str, resolve_path, text_output,
 };
@@ -200,20 +199,17 @@ impl Tool for HashlineEditTool {
         // Invariant: the snapshot lock is released before the checker spawns, so a slow
         // checker does not serialize every other session's edit.
         drop(state);
-        let (verdicts, layer) = post_edit_checks(&checked, &results, context);
         let mut syntax: Option<String> = None;
-        for ((index, _), line) in checked.iter().zip(verdicts) {
-            let Some(line) = line else { continue };
+        for (index, path) in &checked {
+            let Some(line) = crate::syntax::verdict(Path::new(path)) else {
+                continue;
+            };
             if let Some(section) = rendered.get_mut(*index) {
                 section.push('\n');
                 section.push_str(&line);
             }
             syntax = Some(crate::syntax::worst(syntax, line));
         }
-        let ripwire = layer.map_or("skipped", |layer| {
-            rendered.push(layer.render());
-            layer.name()
-        });
         let mut output = text_output(rendered.join("\n\n"));
         output.value = context
             .program
@@ -222,7 +218,6 @@ impl Tool for HashlineEditTool {
             output.result.details = crate::diff::patch_details(&GitPatch::from_text(diff));
         }
         if let Value::Object(details) = &mut output.result.details {
-            details.insert("ripwire".to_owned(), Value::String(ripwire.to_owned()));
             details.insert(
                 "syntax".to_owned(),
                 syntax.map_or(Value::Null, Value::String),
@@ -240,47 +235,4 @@ impl Tool for HashlineEditTool {
         }
         output
     }
-}
-
-/// Both read the settled tree, so the ripwire check runs beside the syntax verdicts.
-fn post_edit_checks(
-    paths: &[(usize, &str)],
-    results: &[PatchSectionResult],
-    context: &ToolContext,
-) -> (Vec<Option<String>>, Option<CheckLayer>) {
-    let installed = crate::ripwire::installed();
-    let top = {
-        let root = crate::ripwire::root(&context.cwd);
-        root.canonicalize().unwrap_or(root)
-    };
-    let updates: Vec<&PatchSectionResult> = (results.iter())
-        .filter(|result| result.op == SectionOp::Update && installed)
-        .collect();
-    let regions: Vec<(String, u64)> = (updates.iter())
-        .flat_map(|result| {
-            crate::ripwire::regions(&top, &result.canonical_path, &result.script, &result.after)
-        })
-        .collect();
-    let removed: Vec<(String, String)> = (updates.iter())
-        .flat_map(|result| {
-            let (path, before) = (&result.canonical_path, &result.before);
-            crate::ripwire::removed(&top, path, before, &result.after)
-        })
-        .collect();
-    std::thread::scope(|scope| {
-        let ripwire = (!regions.is_empty() || !removed.is_empty()).then(|| {
-            scope.spawn(|| {
-                let _span = yi_types::trace::span("edit.ripwire");
-                crate::ripwire::check(context, &top, regions, removed)
-            })
-        });
-        let verdicts = paths
-            .iter()
-            .map(|(_, path)| crate::syntax::verdict(Path::new(path)))
-            .collect();
-        let layer = ripwire.map(|handle| {
-            (handle.join()).unwrap_or_else(|_| CheckLayer::failed("the check's thread panicked"))
-        });
-        (verdicts, layer)
-    })
 }

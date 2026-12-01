@@ -103,8 +103,11 @@ fn stage(
 }
 
 fn publish_tree(staging: &Path, pin: &Unzipped<'_>, archive: &[u8]) -> Result<(), String> {
-    crate::tarball::unzip(archive, staging)
-        .map_err(|error| format!("the {} archive {error}", pin.label))?;
+    let unpacked = match pin.url.ends_with(".zip") {
+        true => crate::tarball::unzip(archive, staging),
+        false => crate::tarball::untar(archive, staging),
+    };
+    unpacked.map_err(|error| format!("the {} archive {error}", pin.label))?;
     let program = staging.join(pin.member);
     checked_file(&program, pin.member_sha256, "; not installing")?;
     if !crate::bootstrap::is_executable(&program) {

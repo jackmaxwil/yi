@@ -1081,10 +1081,7 @@ fn a_rewind_is_refused_while_a_turn_runs_a_tool() -> TestResult {
         &session_id,
         json!([{"type": "text", "text": "wait for it"}]),
     )?;
-    read_allowing(&mut client, |frame| {
-        frame["params"]["update"]["sessionUpdate"] == "tool_call_update"
-            && frame["params"]["update"]["status"] == "in_progress"
-    })?;
+    until_a_tool_runs(&mut client)?;
 
     for (id, files) in [("plain", false), ("files", true)] {
         let params = json!({"sessionId": session_id, "entryId": asked, "files": files});
@@ -1114,6 +1111,44 @@ fn a_rewind_is_refused_while_a_turn_runs_a_tool() -> TestResult {
     assert_eq!(
         answer["result"]["unsent"], "first turn",
         "the turn ended, so the rewind lands: {answer}"
+    );
+    client.finish()
+}
+
+/// A client that attaches mid-turn has seen no AgentStart, so the resume answer is the only
+/// thing that tells it Esc must cancel and Enter must steer.
+#[test]
+fn a_resume_mid_turn_says_the_turn_is_running() -> TestResult {
+    let dir = temp_dir("resume-running")?;
+    let (go, wait) = blocking_tool(&dir);
+    let script = faux_script(
+        &dir,
+        &[
+            json!({"tool": "bash", "args": {"command": wait}}),
+            json!({"text": "done"}),
+        ],
+    )?;
+    let mut client = AcpClient::spawn_with(&dir, &["--model", "faux/faux-1", "--faux", &script])?;
+    let session_id = strict_session(&mut client, &dir)?;
+    prompt(
+        &mut client,
+        "held",
+        &session_id,
+        json!([{"type": "text", "text": "wait for it"}]),
+    )?;
+    until_a_tool_runs(&mut client)?;
+    let running = |id: &str, client: &mut AcpClient| -> Result<Value, Box<dyn Error>> {
+        let frames = client.request(id, "session/resume", json!({"sessionId": session_id}))?;
+        let answer = frames.last().ok_or("no resume response")?;
+        Ok(answer["result"]["_meta"]["yi"]["running"].clone())
+    };
+    assert_eq!(running("mid", &mut client)?, json!(true));
+    std::fs::write(&go, "")?;
+    read_allowing(&mut client, is_idle)?;
+    assert_eq!(
+        running("after", &mut client)?,
+        Value::Null,
+        "an idle resume says nothing"
     );
     client.finish()
 }
@@ -1435,6 +1470,13 @@ fn paced_faux_script(
     let path = dir.join("paced-script.jsonl");
     std::fs::write(&path, lines.join("\n"))?;
     Ok(path.display().to_string())
+}
+
+fn until_a_tool_runs(client: &mut AcpClient) -> Result<Vec<Value>, Box<dyn Error>> {
+    read_allowing(client, |frame| {
+        frame["params"]["update"]["sessionUpdate"] == "tool_call_update"
+            && frame["params"]["update"]["status"] == "in_progress"
+    })
 }
 
 /// Reads until `stop`, answering every permission ask with `allow_once` on the way.
@@ -2151,10 +2193,7 @@ fn committed_updates_include_ordered_model_and_tool_entries() -> TestResult {
         &session_id,
         json!([{"type": "text", "text": "wait"}]),
     )?;
-    read_allowing(&mut client, |frame| {
-        frame["params"]["update"]["sessionUpdate"] == "tool_call_update"
-            && frame["params"]["update"]["status"] == "in_progress"
-    })?;
+    until_a_tool_runs(&mut client)?;
     for change in 0..512 {
         let model = if change % 2 == 0 {
             "openrouter/anthropic/claude-opus-5"
@@ -3099,6 +3138,57 @@ fn a_session_with_no_rewriter_model_says_so_and_announces_none() -> TestResult {
         config
             .iter()
             .all(|update| update["params"]["update"]["rewriter"].is_null())
+    );
+    client.finish()
+}
+
+fn with_suggester(dir: &std::path::Path, role: bool) -> TestResult {
+    let path = dir.join("home/.yi/config.json");
+    let mut config: Value = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
+    if role {
+        config["models"] = json!({"suggester": "faux/faux-1"});
+    }
+    std::fs::write(&path, config.to_string())?;
+    Ok(())
+}
+
+/// A session with a suggester model announces it in `_yi/config`, and `_yi/suggest` answers
+/// `text` (null when nothing follows plainly) or says why not; one without says so.
+#[test]
+fn a_session_with_no_suggester_model_says_so_and_announces_none() -> TestResult {
+    let dir = temp_dir("suggest-off")?;
+    with_suggester(&dir, false)?;
+    let mut client = AcpClient::spawn(&dir)?;
+    let session_id = new_faux_session(&mut client, &dir)?;
+    let frames = client.request("3", "_yi/suggest", json!({"sessionId": session_id}))?;
+    let answer = frames.last().ok_or("no answer")?;
+    let reason = answer["result"]["reason"].as_str();
+    assert_eq!(reason, Some("no suggester model is configured"), "{answer}");
+    let config = updates_of(&client.log, "_yi/config");
+    assert!(
+        config
+            .iter()
+            .all(|update| update["params"]["update"]["suggester"] != true)
+    );
+    client.finish()
+}
+
+#[test]
+fn a_suggester_session_is_announced_and_a_suggest_before_any_exchange_says_why() -> TestResult {
+    let dir = temp_dir("suggest-on")?;
+    with_suggester(&dir, true)?;
+    let mut client = AcpClient::spawn(&dir)?;
+    let session_id = new_faux_session(&mut client, &dir)?;
+    let frames = client.request("3", "_yi/suggest", json!({"sessionId": session_id}))?;
+    let answer = frames.last().ok_or("no answer")?;
+    let reason = answer["result"]["reason"].as_str().unwrap_or_default();
+    assert!(reason.contains("no finished exchange"), "{answer}");
+    let config = updates_of(&client.log, "_yi/config");
+    assert!(
+        config
+            .iter()
+            .any(|update| update["params"]["update"]["suggester"] == true),
+        "no `_yi/config` update announced the suggester: {config:?}"
     );
     client.finish()
 }

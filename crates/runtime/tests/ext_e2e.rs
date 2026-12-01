@@ -783,6 +783,54 @@ fn the_ripwire_card_attaches_only_when_ripwire_is_found() -> TestResult {
     Ok(())
 }
 
+/// The fast-decomp card follows the same rule as ripwire's: on PATH or at the pinned version.
+#[test]
+fn the_fast_decomp_card_attaches_only_when_fast_decomp_is_found() -> TestResult {
+    let path = std::env::var_os("PATH").map(PathBuf::from);
+    if let Some(dir) = path.filter(|dir| {
+        dir.file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("yi-ext-fastdecomp-"))
+    }) {
+        let card = |home: &Path| {
+            started(&dir, home)
+                .system_prompt()
+                .contains("`fast-decomp` turns an x86-64 PE or ELF program")
+        };
+        assert_eq!(card(&dir), dir.join("fast-decomp").is_file());
+        let plugin = yi_tools::plugin::Plugin::named("fast-decomp").ok_or("no row")?;
+        let home = Scratch::new("yi-ext-fastdecomp-home")?;
+        let stale = plugin.root(&home).join("0.0.1");
+        std::fs::create_dir_all(&stale)?;
+        std::fs::write(stale.join("fast-decomp"), "#!/bin/sh\n")?;
+        assert_eq!(
+            card(&home),
+            dir.join("fast-decomp").is_file(),
+            "an unpinned version is off"
+        );
+        std::fs::create_dir_all(plugin.dir(&home))?;
+        std::fs::write(plugin.dir(&home).join("fast-decomp"), "#!/bin/sh\n")?;
+        assert!(card(&home), "yi's pinned copy turns the card on");
+        return Ok(());
+    }
+    for present in [false, true] {
+        let dir = Scratch::new("yi-ext-fastdecomp")?;
+        if present {
+            std::fs::write(dir.join("fast-decomp"), "#!/bin/sh\n")?;
+        }
+        let rerun = crate::support::rerun_test(
+            "ext_e2e::the_fast_decomp_card_attaches_only_when_fast_decomp_is_found",
+            &[("PATH", dir.as_os_str())],
+        )?;
+        let stdout = String::from_utf8_lossy(&rerun.stdout);
+        assert!(
+            rerun.status.success() && stdout.contains("1 passed"),
+            "present={present}: {stdout}"
+        );
+    }
+    Ok(())
+}
+
 /// A pack is data: the same interpreter carries the compiled-in `lang-rust`
 /// and one the user drops in a directory.
 #[test]

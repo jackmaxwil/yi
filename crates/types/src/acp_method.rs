@@ -320,6 +320,18 @@ pub struct AcpRewriteResult {
     pub extra: Map<String, Value>,
 }
 
+/// `_yi/suggest` result: the suggested `text`, null when nothing follows plainly, or the
+/// `reason` no suggestion ran.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AcpSuggestResult {
+    #[serde(default)]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
 /// The `text` reply of `_yi/child_answer`, `_yi/slash` and `_yi/heartbeat`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AcpTextResult {

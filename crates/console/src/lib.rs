@@ -480,7 +480,8 @@ fn chat_wake(app: &App) -> Duration {
             } => {
                 let orb =
                     (Some(*id) == focused && chat.app.orb_animating()).then(|| chat.orb.wake());
-                let wake = chat.app.reveal_wake().min(chat.app.assist_wake());
+                let wake = (chat.app.reveal_wake().min(chat.app.assist_wake()))
+                    .min(chat.app.suggest_wake());
                 Some(wake.min(orb.unwrap_or(Duration::MAX)))
             }
             _ => None,
@@ -818,6 +819,11 @@ fn keep_osc(dir: Option<&std::path::Path>, osc: &mut Vec<String>) -> Result<(), 
 mod tests {
     use super::*;
 
+    pub(crate) fn screen(terminal: &Terminal<ratatui::backend::TestBackend>) -> String {
+        let cells = terminal.backend().buffer().content();
+        cells.iter().map(ratatui::buffer::Cell::symbol).collect()
+    }
+
     fn notebook_app(
         image: &str,
     ) -> Result<(App, Theme, Terminal<ratatui::backend::TestBackend>), Box<dyn std::error::Error>>
@@ -967,10 +973,6 @@ mod tests {
             }],
         );
         let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(100, 40))?;
-        let screen = |terminal: &Terminal<ratatui::backend::TestBackend>| -> String {
-            let cells = terminal.backend().buffer().content();
-            cells.iter().map(ratatui::buffer::Cell::symbol).collect()
-        };
         draw(&mut app, &mut terminal, &theme)?;
         let before = screen(&terminal);
         assert!(before.contains("[…] code first 24 of 30 lines"), "{before}");
@@ -987,6 +989,28 @@ mod tests {
         let after = screen(&terminal);
         assert!(after.contains("x30 = 30"), "{after}");
         assert!(!after.contains("[…]"), "{after}");
+        Ok(())
+    }
+
+    /// A show answered just before an unknown request: the dropped count held the bottom row,
+    /// and "the agent added … as a tab" never reached the screen.
+    #[test]
+    fn a_notice_shows_beside_a_dropped_frame_count() -> Result<(), Box<dyn std::error::Error>> {
+        let theme = Theme::new(ColorTier::TrueColor, true);
+        let mut app = App::new("/repo".to_owned(), theme);
+        app.state.dropped_frames = 1;
+        app.flash = Some((
+            "the agent added Cargo.toml as a tab".to_owned(),
+            app.clock.now(),
+        ));
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(120, 30))?;
+        draw(&mut app, &mut terminal, &theme)?;
+        let screen = screen(&terminal);
+        assert!(screen.contains("dropped:1"), "{screen}");
+        assert!(
+            screen.contains("the agent added Cargo.toml as a tab"),
+            "{screen}"
+        );
         Ok(())
     }
 

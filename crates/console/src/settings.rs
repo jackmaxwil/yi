@@ -8,17 +8,23 @@ use ratatui::text::{Line, Span};
 use serde_json::Value;
 use yi_tui::colors::Theme;
 use yi_tui::theme_file::{BUILT_IN, ground_id, is_theme_row};
-use yi_types::settings::{Applies, SettingKind, SettingRow, TABS, pane_edits_list};
+use yi_types::settings::{SettingKind, SettingRow, TABS, pane_edits_list};
 
 use crate::model::SessionId;
 
+pub(crate) mod ext;
+
 pub const SESSION: usize = 0;
 pub const KEYS: usize = TABS.len() + 1;
+pub const PLUGINS: usize = KEYS + 1;
+pub const MCP: usize = KEYS + 2;
 
 pub fn tab_name(tab: usize) -> &'static str {
     match tab {
         SESSION => "Session",
         KEYS => "Keys",
+        PLUGINS => "Plugins",
+        MCP => "MCP",
         n => TABS.get(n.saturating_sub(1)).copied().unwrap_or("?"),
     }
 }
@@ -38,6 +44,14 @@ pub struct Settings {
     pub status: Option<String>,
     /// `~/.yi/themes`, listed beside the shipped themes each time a theme row opens.
     pub themes: Option<std::path::PathBuf>,
+    /// `None` until the daemon answers `_yi/ext_list`.
+    pub manage: Option<Vec<yi_types::manage::ManageRow>>,
+    pub confirm: Option<ext::Ask>,
+    pub wizard: Option<yi_tui::wizard::Wizard>,
+    /// What an action in flight is doing, shown until its reply.
+    pub busy: Option<String>,
+    /// Each engine's state as `_yi/local` last answered, keyed by engine name.
+    pub engines: Vec<Value>,
 }
 
 impl Settings {
@@ -50,6 +64,11 @@ impl Settings {
             edit: None,
             status: None,
             themes: None,
+            manage: None,
+            confirm: None,
+            wizard: None,
+            busy: None,
+            engines: Vec::new(),
         }
     }
 
@@ -77,14 +96,28 @@ pub struct ThemePreview {
 /// What a key asks the app to send; the pane itself only moves its cursor and edit.
 pub enum Intent {
     None,
-    SaveDefault { id: String, value: Value },
-    SetSession { config_id: String, value: String },
-    PreviewTheme { id: String, name: String },
+    SaveDefault {
+        id: String,
+        value: Value,
+    },
+    SetSession {
+        config_id: String,
+        value: String,
+    },
+    PreviewTheme {
+        id: String,
+        name: String,
+    },
     RestoreTheme,
     Note(String),
+    LoadManage,
+    Manage(ext::Ask),
+    /// An engine verb for `_yi/local`: `status`, `install splash`, `start mlx <model>`, …
+    Local(String),
 }
 
-/// The config default a session option mirrors, for "make this the default".
+pub const LOCAL_TAB: &str = "Local";
+
 fn current_of(option: &acp::SessionConfigOption) -> String {
     match &option.kind {
         acp::SessionConfigKind::Select(select) => select.current_value.0.to_string(),
@@ -133,12 +166,17 @@ pub(crate) fn count(settings: &Settings, options: &[acp::SessionConfigOption]) -
     match settings.tab {
         SESSION => options.len(),
         KEYS => crate::keys::CHORDS.len(),
+        PLUGINS | MCP => ext::len(settings),
         _ => settings.tab_rows().len(),
     }
 }
 
 fn waiting(settings: &Settings) -> bool {
-    settings.tab != SESSION && settings.tab != KEYS && settings.rows.is_none()
+    match settings.tab {
+        SESSION | KEYS => false,
+        PLUGINS | MCP => settings.wizard.is_none() && settings.manage.is_none(),
+        _ => settings.rows.is_none(),
+    }
 }
 
 fn typed(kind: &SettingKind, text: &str) -> Result<Value, String> {
@@ -242,22 +280,39 @@ pub fn key(settings: &mut Settings, key: KeyEvent, options: &[acp::SessionConfig
         }
         None => {}
     }
+    if let Some(intent) = ext::key(settings, key) {
+        return intent;
+    }
+    if tab_name(settings.tab) == LOCAL_TAB
+        && let Some(intent) = ext::engine_key(settings, key.code)
+    {
+        return intent;
+    }
     match key.code {
         KeyCode::Left | KeyCode::Right => {
-            let tabs = KEYS.saturating_add(1);
+            let tabs = MCP.saturating_add(1);
             settings.tab = if key.code == KeyCode::Right {
                 settings.tab.saturating_add(1) % tabs
             } else {
-                settings.tab.checked_sub(1).unwrap_or(KEYS)
+                settings.tab.checked_sub(1).unwrap_or(MCP)
             };
             settings.cursor = 0;
-            Intent::None
+            ext::entered(settings)
         }
-        KeyCode::Up => {
+        KeyCode::Char(digit @ '1'..='9') => {
+            let tab = usize::from(u8::try_from(digit).unwrap_or(b'1') - b'1');
+            if tab > MCP {
+                return Intent::None;
+            }
+            settings.tab = tab;
+            settings.cursor = 0;
+            ext::entered(settings)
+        }
+        KeyCode::Char('k') | KeyCode::Up => {
             settings.cursor = settings.cursor.saturating_sub(1);
             Intent::None
         }
-        KeyCode::Down => {
+        KeyCode::Char('j') | KeyCode::Down => {
             settings.cursor = settings
                 .cursor
                 .saturating_add(1)
@@ -297,13 +352,17 @@ pub(crate) fn click(
     row: usize,
     options: &[acp::SessionConfigOption],
 ) -> Intent {
+    if ext::is_ext(settings.tab) {
+        (settings.edit, settings.status) = (None, None);
+        return ext::click(settings, row);
+    }
     settings.cursor = row;
     (settings.edit, settings.status) = (None, None);
     begin(settings, options, How::Click)
 }
 
 fn begin(settings: &mut Settings, options: &[acp::SessionConfigOption], how: How) -> Intent {
-    if settings.tab == KEYS {
+    if settings.tab == KEYS || ext::is_ext(settings.tab) {
         return Intent::None;
     }
     if settings.tab == SESSION {
@@ -329,6 +388,13 @@ fn begin(settings: &mut Settings, options: &[acp::SessionConfigOption], how: How
             options: picks,
             cursor,
         });
+        return Intent::None;
+    }
+    if let Some(engine) = ext::engine_row(settings) {
+        let model = ext::engine_state(settings, engine)
+            .and_then(|s| s.get("model"))
+            .and_then(Value::as_str);
+        settings.edit = Some(Edit::Type(model.unwrap_or_default().to_owned()));
         return Intent::None;
     }
     let Some(row) = settings
@@ -411,6 +477,12 @@ fn commit(settings: &Settings, options: &[acp::SessionConfigOption], value: Valu
 }
 
 fn commit_typed(settings: &Settings, options: &[acp::SessionConfigOption], text: &str) -> Intent {
+    if let Some(engine) = ext::engine_row(settings) {
+        return match text.split_whitespace().collect::<Vec<_>>().as_slice() {
+            [model] => Intent::Local(format!("model {engine} {model}")),
+            _ => Intent::Note("a model is one word: owner/repo[:variant] or a path".to_owned()),
+        };
+    }
     let Some(row) = settings
         .tab_rows()
         .get(settings.cursor)
@@ -460,18 +532,8 @@ fn shown_value(value: &Value) -> String {
     }
 }
 
-fn applies(applies: Applies) -> &'static str {
-    match applies {
-        Applies::Live => "now",
-        Applies::NextSession => "next session",
-        Applies::DaemonRestart => "after restart",
-        Applies::ConsoleRestart => "next console",
-        Applies::SoloTui => "solo tui only",
-    }
-}
-
 #[derive(Clone, Copy, Eq, PartialEq)]
-enum Control<'a> {
+pub(crate) enum Control<'a> {
     Step,
     Pick(&'a [String]),
     Theme,
@@ -518,7 +580,7 @@ fn strip(settings: &Settings, width: usize) -> Vec<(String, Option<usize>)> {
     };
     let (mut first, mut last) = (settings.tab, settings.tab);
     loop {
-        let right = (last < KEYS && span(first, last + 1) <= width).then(|| last + 1);
+        let right = (last < MCP && span(first, last + 1) <= width).then(|| last + 1);
         last = right.unwrap_or(last);
         let left = first.checked_sub(1).filter(|lo| span(*lo, last) <= width);
         first = left.unwrap_or(first);
@@ -538,7 +600,7 @@ fn strip(settings: &Settings, width: usize) -> Vec<(String, Option<usize>)> {
         };
         pieces.push((name, Some(index)));
     }
-    pieces.push(((if last < KEYS { " ›" } else { "" }).to_owned(), None));
+    pieces.push(((if last < MCP { " ›" } else { "" }).to_owned(), None));
     pieces
 }
 
@@ -603,7 +665,14 @@ pub(crate) fn targets(
     }
     let total = count(settings, options);
     let (first, room) = window(settings, usize::from(inner.height));
-    let top = inner.y.saturating_add(2);
+    let header = settings
+        .wizard
+        .as_ref()
+        .map_or(0, |_| yi_tui::wizard::HEADER_LINES);
+    let top = inner
+        .y
+        .saturating_add(2)
+        .saturating_add(u16::try_from(header).unwrap_or(0));
     let listed = list_height(settings);
     for row in first..total.min(first.saturating_add(room)) {
         let below = if row > settings.cursor { listed } else { 0 };
@@ -617,7 +686,7 @@ pub(crate) fn targets(
 }
 
 /// (label, value, when it applies, help, default state, control) of every row on the current tab.
-type Shown<'a> = (String, String, String, String, bool, Control<'a>);
+pub(crate) type Shown<'a> = (String, String, String, String, bool, Control<'a>);
 
 fn shown_rows<'a>(
     settings: &'a Settings,
@@ -664,23 +733,25 @@ fn shown_rows<'a>(
                 )
             })
             .collect(),
+        PLUGINS | MCP => ext::shown(settings),
         _ => settings
             .tab_rows()
             .into_iter()
-            .map(|row| {
-                (
+            .map(|row| match yi_types::config::local_engine_of(&row.id) {
+                Some(engine) => ext::engine_shown_row(settings, row, engine),
+                None => (
                     row.label.clone(),
                     shown(row),
-                    applies(row.applies).to_owned(),
+                    yi_tui::manage::applies_text(row.applies).to_owned(),
                     format!(
                         "{} · {} · applies {}",
                         row.id,
                         row.help,
-                        applies(row.applies)
+                        yi_tui::manage::applies_text(row.applies)
                     ),
                     row.value.is_null() || row.value == row.default,
                     control(row),
-                )
+                ),
             })
             .collect(),
     }
@@ -699,6 +770,14 @@ pub fn view(
         tab_bar(settings, width, theme),
         Line::styled("─".repeat(width), theme.dim_style()),
     ];
+    for (index, text) in settings.wizard.iter().flat_map(|w| w.header()).enumerate() {
+        let style = match (index, text.contains('✕')) {
+            (_, true) => Style::default().fg(theme.error),
+            (0, _) => theme.accent_style().add_modifier(Modifier::BOLD),
+            _ => Style::default().fg(theme.text),
+        };
+        lines.push(Line::styled(text, style));
+    }
     let rows = shown_rows(settings, options, cmd);
     let (first, room) = window(settings, visible);
     if waiting(settings) {
@@ -707,10 +786,10 @@ pub fn view(
             theme.dim_style(),
         ));
     } else if rows.is_empty() {
-        let empty = if settings.tab == SESSION {
-            " no session in this pane"
-        } else {
-            " nothing here"
+        let empty = match settings.tab {
+            SESSION => " no session in this pane",
+            PLUGINS | MCP => ext::empty(settings),
+            _ => " nothing here",
         };
         lines.push(Line::styled(empty, theme.dim_style()));
     }
@@ -726,7 +805,10 @@ pub fn view(
     {
         let chosen = index == settings.cursor;
         let marker = if chosen { "▸ " } else { "  " };
-        let editing = chosen.then_some(settings.edit.as_ref()).flatten();
+        let editing = chosen
+            .then_some(settings.edit.as_ref())
+            .flatten()
+            .filter(|_| !ext::is_ext(settings.tab));
         let shown = match editing {
             Some(Edit::Type(text)) => format!("{text}▌"),
             Some(Edit::Pick { options, cursor }) => options
@@ -793,6 +875,12 @@ pub fn view(
             .into_iter()
             .take(3),
     );
+    if let Some(busy) = &settings.busy {
+        lines.push(Line::styled(
+            format!(" working: {busy}…"),
+            theme.dim_style(),
+        ));
+    }
     if let Some(status) = &settings.status {
         lines.push(Line::styled(
             format!(" {status}"),
@@ -803,6 +891,16 @@ pub fn view(
     let control = rows
         .get(settings.cursor)
         .map_or(Control::Note, |(_, _, _, _, _, control)| *control);
+    if let Some(wizard) = &settings.wizard {
+        lines.push(Line::styled(wizard.hint(), theme.dim_style()));
+        return lines;
+    }
+    if ext::is_ext(settings.tab) && settings.edit.is_none() {
+        let [first, second] = ext::hints(settings.tab);
+        lines.push(Line::styled(first, theme.dim_style()));
+        lines.push(Line::styled(second, theme.dim_style()));
+        return lines;
+    }
     let hint = match (&settings.edit, settings.tab) {
         (Some(Edit::Type(_)), _) => " type · enter save · empty unsets · esc cancel",
         (Some(Edit::Pick { .. }), _) if listing == Some(true) => {
@@ -817,6 +915,9 @@ pub fn view(
         (Some(Edit::Pick { .. }), _) => " ↑↓ choose · enter save · esc cancel",
         (None, SESSION) => " ↑↓ move · ←→ tab · space next · enter pick · d make default",
         (None, KEYS) => " ↑↓ move · ←→ tab",
+        (None, _) if ext::engine_row(settings).is_some() => {
+            " enter model · i install · s start/stop · x remove"
+        }
         (None, _) => match control {
             Control::Step => " ↑↓ move · ←→ tab · space toggle · u unset",
             Control::Pick(_) | Control::Theme => {
@@ -867,8 +968,13 @@ fn listed(settings: &Settings, start: usize, shown: usize, theme: &Theme) -> Vec
 
 /// The row window `view` draws and a press resolves against: the first row and how many fit.
 fn window(settings: &Settings, visible: usize) -> (usize, usize) {
+    let wizard = settings
+        .wizard
+        .as_ref()
+        .map_or(0, |_| yi_tui::wizard::HEADER_LINES);
+    let reserved = if ext::is_ext(settings.tab) { 10 } else { 8 } + wizard;
     let room = visible
-        .saturating_sub(8)
+        .saturating_sub(reserved)
         .saturating_sub(list_height(settings))
         .max(1);
     (crate::panes::first_row(settings.cursor, room), room)
@@ -916,8 +1022,8 @@ mod tests {
 
     #[test]
     fn a_wide_strip_shows_every_tab_and_a_narrow_one_keeps_the_current_in_view() {
-        let wide = strip(SESSION, 80);
-        for tab in 0..=KEYS {
+        let wide = strip(SESSION, 100);
+        for tab in 0..=MCP {
             assert!(wide.contains(tab_name(tab)), "{wide}");
         }
         assert!(!wide.contains('‹') && !wide.contains('›'), "{wide}");
@@ -1022,6 +1128,81 @@ mod tests {
         not_edited("skills.global", serde_json::json!(2))?;
         not_edited("lanes.land", Value::Null)?;
         not_edited("keys", Value::Null)
+    }
+}
+
+#[cfg(test)]
+mod local_rows {
+    use super::*;
+    use ratatui::crossterm::event::KeyModifiers;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn on_engine(id: &str, state: &str) -> Result<Settings, Box<dyn std::error::Error>> {
+        let tab = TABS
+            .iter()
+            .position(|tab| *tab == LOCAL_TAB)
+            .ok_or("no Local tab")?
+            + 1;
+        let mut settings = Settings::new(None, tab);
+        settings.rows = Some(yi_types::settings::rows());
+        settings.cursor = (settings.tab_rows().iter())
+            .position(|row| row.id == id)
+            .ok_or("no engine row")?;
+        settings.engines =
+            vec![serde_json::json!({"engine": "splash", "state": state, "model": "a/b"})];
+        Ok(settings)
+    }
+
+    fn verb(settings: &mut Settings, ch: char) -> Option<String> {
+        match key(
+            settings,
+            KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE),
+            &[],
+        ) {
+            Intent::Local(args) => Some(args),
+            _ => None,
+        }
+    }
+
+    /// A person on the Local tab installs, starts, stops and removes an engine by one key; a
+    /// stopped engine's `s` starts it and a serving one's stops it, so one key toggles.
+    #[test]
+    fn an_engine_row_installs_toggles_and_removes_its_engine_by_one_key() -> TestResult {
+        let mut settings = on_engine("local.splash", "stopped")?;
+        assert_eq!(verb(&mut settings, 'i').as_deref(), Some("install splash"));
+        assert_eq!(verb(&mut settings, 's').as_deref(), Some("start splash"));
+        assert_eq!(verb(&mut settings, 'x').as_deref(), Some("remove splash"));
+        let mut serving = on_engine("local.splash", "serving")?;
+        assert_eq!(verb(&mut serving, 's').as_deref(), Some("stop splash"));
+        let shown = shown_rows(&serving, &[], false);
+        let row = shown.get(serving.cursor).ok_or("no shown row")?;
+        assert_eq!(row.1, "serving · a/b");
+        let enter = key(
+            &mut settings,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &[],
+        );
+        assert!(
+            matches!(enter, Intent::None)
+                && matches!(settings.edit, Some(Edit::Type(ref t)) if t == "a/b")
+        );
+        settings.edit = Some(Edit::Type("nokeepai/Inkling:Q4".to_owned()));
+        let saved = key(
+            &mut settings,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &[],
+        );
+        assert!(
+            matches!(saved, Intent::Local(ref a) if a == "model splash nokeepai/Inkling:Q4"),
+            "the model went to config.json raw"
+        );
+        let mut toggle = on_engine("local.autoStart", "stopped")?;
+        assert!(
+            verb(&mut toggle, 's').is_none(),
+            "a non-engine row took an engine key"
+        );
+        Ok(())
     }
 }
 

@@ -587,6 +587,11 @@ async fn a_partition_at_its_cap_is_whole_and_one_byte_over_is_cut_loudly() -> Te
         !cut.contains("\n64:x"),
         "the line past the cap is dropped whole"
     );
+    // The kernel's `yi.slice` sizes its shards against this cap; its unittest lane reads this file.
+    let texts: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../python/yi_runtime/tests/vectors/host_texts.json"
+    ))?;
+    assert!(cut.contains(texts["partition_cap"].as_str().ok_or("no partition_cap")?));
     assert!(
         cut.contains("[… kept 63 of 64 lines of local://big.txt: partition cap 65536 bytes; lines 64-64: read path=big.txt offset=64]"),
         "the cut names kept, total, cap and the rest"
@@ -888,7 +893,7 @@ async fn a_worker_writes_where_a_reader_is_walled_and_holds_a_worker_slot() -> T
     assert!(reminded, "the user's reminder reached the worker: {rows:?}");
     let tools = family.children.lock().map_err(|_| "poisoned")?;
     let names = tools.first().ok_or("no worker built")?.clone();
-    assert_eq!(names, ["read", "edit", "write", "grep"]);
+    assert_eq!(names, ["read", "edit", "write", "grep", "get_context"]);
     let turns = family.turns.lock().map_err(|_| "poisoned")?.clone();
     assert_eq!(turns, [12], "a worker's default turn cap");
     Ok(())

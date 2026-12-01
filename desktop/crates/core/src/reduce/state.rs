@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
+use yi_types::manage::ManageRow;
 use yi_types::settings::SettingRow;
 
 use crate::ids::{AgentId, EntryId, Millis, ThreadId};
@@ -16,6 +17,15 @@ use crate::wire::request::{self, Request, RequestId};
 /// Failures the model keeps; the oldest go first.
 pub const MAX_FAILURES: usize = 32;
 
+/// One local engine: its plugin name, its state (`serving`, `stopped`, `not installed`, …) and
+/// the model it serves or will serve.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LocalEngine {
+    pub engine: String,
+    pub state: String,
+    pub model: Option<String>,
+}
+
 /// Everything folded from Yi's server: the threads, the asks, Yi's settings, and what this
 /// app has asked and not yet heard back on.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -28,6 +38,11 @@ pub struct Wire {
     pub asks: Vec<Ask>,
     /// Yi's own settings, as the server last sent them.
     pub settings: Vec<Kept<SettingRow>>,
+    /// The Plugins and MCP rows, as the server last sent them.
+    pub manage: Vec<Kept<ManageRow>>,
+    /// Each local inference engine as `_yi/local` last answered, and that verb's own words.
+    pub local: Vec<LocalEngine>,
+    pub local_said: Option<String>,
     /// The last requests that got no result, oldest first.
     pub failures: Vec<Failure>,
     /// Lines from the server that were not frames.
@@ -96,6 +111,9 @@ pub enum Asked {
         child: AgentId,
     },
     Settings,
+    /// The Plugins and MCP rows, listed or changed by one action.
+    Manage,
+    Local,
     /// A call whose answer carries nothing this app keeps.
     Other {
         method: String,
@@ -144,6 +162,8 @@ impl Asked {
         match (method, thread) {
             (request::LIST, _) => Self::Threads(text("/cwd").map(str::to_owned)),
             (request::SETTINGS | request::SET_DEFAULT, _) => Self::Settings,
+            (request::EXT_LIST | request::EXT_ACT, _) => Self::Manage,
+            (request::LOCAL, _) => Self::Local,
             (request::NEW, _) => Self::New {
                 cwd: text("/cwd").unwrap_or_default().to_owned(),
                 first: Vec::new(),
@@ -193,6 +213,8 @@ impl Wire {
             }
             Asked::Threads(_)
             | Asked::Settings
+            | Asked::Manage
+            | Asked::Local
             | Asked::New { .. }
             | Asked::Prompt { .. }
             | Asked::Options(_)

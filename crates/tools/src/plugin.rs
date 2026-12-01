@@ -24,6 +24,9 @@ pub enum Shape {
     /// A [`Shape::Program`] that drives this machine rather than a repository: only an explicit
     /// `yi plugin add` installs it, so `--all` and the eval containers never carry it.
     Host,
+    /// An inference engine `yi local` starts as a server: a tree, or for [`MLX`] a venv, off PATH
+    /// with no card, and like a host plugin only an explicit add installs it.
+    Engine,
 }
 
 impl Shape {
@@ -48,7 +51,7 @@ pub struct Plugin {
 
 /// Bump a version with every digest beside it, from the release's own `.sha256` files, and
 /// record its skills' `sha256sum` as `tests/fixtures/ripwire/skills-<version>.sha256`.
-pub const PLUGINS: [Plugin; 4] = [
+pub const PLUGINS: [Plugin; 8] = [
     Plugin {
         name: "ripwire",
         version: "0.6.5",
@@ -98,6 +101,42 @@ pub const PLUGINS: [Plugin; 4] = [
                 sha256: "5c5794612f5f06632ada7c27a0f5c8f400748a70f707b64ec4d238c4fba2f7ea",
                 member_sha256: "30f961efca7c7bff70cec72b84524b03d65a93097724ccd7ee1635801f621284",
                 member: "ripwire-0.6.5-linux-x64/ripwire",
+            },
+        ],
+    },
+    // Unmodified build of DimitriFourny/fast-decomp at b64727a from jackmaxwil/fast-decomp's release
+    // workflow, which writes both digests (archive and member) beside each asset.
+    Plugin {
+        name: "fast-decomp",
+        version: "0.1.0",
+        summary: "a static decompiler: x86-64 PE and ELF programs to C-like text, one function at a time",
+        shape: Shape::Program,
+        card: include_str!("prompts/fast_decomp.md"),
+        skills: &[],
+        assets: &[
+            Asset {
+                os: "macos",
+                arch: "aarch64",
+                url: "https://github.com/jackmaxwil/fast-decomp/releases/download/v0.1.0-yi.1/fast-decomp-0.1.0-yi.1-macos-arm64.tar.gz",
+                sha256: "923c627af0a9cfd8bfe1ae5876c67c68a4902086d25b898fb81efba2438fc360",
+                member_sha256: "58a9c750e46b41934a19e79b4ca7f8483d4f48312fe340174b73756946cbda9c",
+                member: "fast-decomp-0.1.0-yi.1-macos-arm64/fast-decomp",
+            },
+            Asset {
+                os: "linux",
+                arch: "aarch64",
+                url: "https://github.com/jackmaxwil/fast-decomp/releases/download/v0.1.0-yi.1/fast-decomp-0.1.0-yi.1-linux-arm64.tar.gz",
+                sha256: "7431044484bc11f727c596a4a2779c1d29f1122f90dbf8e2843ebec9c48a0ad9",
+                member_sha256: "f4f2c0ce8dbf46d9b39d826db6c840d31b7d655137ac83a3fcf78df96f7b3f0a",
+                member: "fast-decomp-0.1.0-yi.1-linux-arm64/fast-decomp",
+            },
+            Asset {
+                os: "linux",
+                arch: "x86_64",
+                url: "https://github.com/jackmaxwil/fast-decomp/releases/download/v0.1.0-yi.1/fast-decomp-0.1.0-yi.1-linux-x64.tar.gz",
+                sha256: "998f50459489fec48a4f56661ca96106bcf54edab3a822812508881e0e8e32e8",
+                member_sha256: "7baedb126760ce615c21fc23e3fa761b9c2d8af5aa8c7f1bc77dbac557ff3dc2",
+                member: "fast-decomp-0.1.0-yi.1-linux-x64/fast-decomp",
             },
         ],
     },
@@ -173,9 +212,56 @@ pub const PLUGINS: [Plugin; 4] = [
             member: "",
         }],
     },
+    // The release tar and its member were measured against the release's own SHA256SUMS.
+    Plugin {
+        name: "splash",
+        version: "1.7.4",
+        summary: "Splash, a Metal inference engine with DFlash2 drafts and a prefix cache across \
+                  turns, served by `yi local start splash`",
+        shape: Shape::Engine,
+        card: "",
+        skills: &[],
+        assets: &[Asset {
+            os: "macos",
+            arch: "aarch64",
+            url: "https://github.com/incoai/splash/releases/download/1.7.4/splash-1.7.4-arm64-macos26.tar.gz",
+            sha256: "189dd9fc53897cc891bd27ea521f2c19963bbf1fe967bd0eb53268a3a4511b33",
+            member_sha256: "adffac91aee298bcd7175454166a4efbfa19b47b86aee9daf46d90c804c1b3fd",
+            member: "splash-1.7.4-arm64-macos26/engine/splash",
+        }],
+    },
+    Plugin {
+        name: "llama-cpp",
+        version: "b12856",
+        summary: "llama.cpp's llama-server, any GGUF on Metal, served by `yi local start llama-cpp`",
+        shape: Shape::Engine,
+        card: "",
+        skills: &[],
+        assets: &[Asset {
+            os: "macos",
+            arch: "aarch64",
+            url: "https://github.com/ggml-org/llama.cpp/releases/download/b12856/llama-b12856-bin-macos-arm64.tar.gz",
+            sha256: "3ffb2d54d2938ef35bbd037ffa76c170b84eae8cb9a797804a919857a4427530",
+            member_sha256: "efc5ce8b125ba4aecb4e18381a916fd4ccbac944ec45319403a0c5f7d77605e2",
+            member: "llama-b12856/llama-server",
+        }],
+    },
+    Plugin {
+        name: MLX,
+        version: "0.32.2",
+        summary: "mlx-lm's server, MLX checkpoints on Apple silicon, in a hash-locked venv, served \
+                  by `yi local start mlx`",
+        shape: Shape::Engine,
+        card: "",
+        skills: &[],
+        assets: &[],
+    },
 ];
 
 pub const BROWSER: &str = "agent-browser";
+
+/// The engine built as a venv from a hash-locked requirements file rather than downloaded whole.
+pub const MLX: &str = "mlx";
 
 /// Incident: the daemon idles an hour by default, and while a web session's Chrome lives any
 /// contained program can reach it on loopback, so it goes as soon as the model stops using it.
@@ -239,12 +325,19 @@ impl Plugin {
     pub fn named(name: &str) -> Option<&'static Self> {
         PLUGINS.iter().find(|plugin| plugin.name == name)
     }
-
     pub fn asset(&self) -> Option<&'static Asset> {
         let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
         self.assets
             .iter()
             .find(|asset| asset.os == os && asset.arch == arch)
+    }
+
+    /// Whether this machine can install it: a pinned asset, or the MLX venv on Apple silicon.
+    pub fn supported(&self) -> bool {
+        self.asset().is_some()
+            || (self.name == MLX
+                && std::env::consts::OS == "macos"
+                && std::env::consts::ARCH == "aarch64")
     }
 
     pub fn root(&self, home: &Path) -> PathBuf {
@@ -257,10 +350,16 @@ impl Plugin {
     }
 
     /// Where the pinned version's program sits once installed.
+    /// Where the pinned version's program sits once installed.
     pub fn program(&self, home: &Path) -> Option<PathBuf> {
         match self.shape {
             Shape::Program | Shape::Host => Some(self.dir(home).join(self.name)),
-            Shape::Tree => self.asset().map(|asset| self.dir(home).join(asset.member)),
+            Shape::Engine if self.name == MLX => {
+                Some(self.dir(home).join("venv/bin/mlx_lm.server"))
+            }
+            Shape::Tree | Shape::Engine => {
+                self.asset().map(|asset| self.dir(home).join(asset.member))
+            }
         }
     }
 
@@ -280,7 +379,7 @@ impl Plugin {
     pub fn found(&self, home: &Path) -> Option<PathBuf> {
         self.installed(home).or_else(|| match self.shape {
             Shape::Program | Shape::Host => crate::syntax::on_path(self.name),
-            Shape::Tree => None,
+            Shape::Tree | Shape::Engine => None,
         })
     }
 }

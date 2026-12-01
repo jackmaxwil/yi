@@ -6,6 +6,7 @@ mod controls;
 pub mod fields;
 pub mod file;
 mod groups;
+mod manage;
 mod rows;
 mod scenes;
 pub mod state;
@@ -26,7 +27,7 @@ use yd_core::model::Model;
 use yd_core::msg::{Msg, step};
 use yd_core::pane::{Opens, PaneKind};
 use yd_core::reduce::state::Link;
-use yd_core::reduce::step::commands::SETTINGS_READ;
+use yd_core::reduce::step::commands::{MANAGE_READ, SETTINGS_READ};
 use yd_core::settings::store;
 use yd_ui::chrome::tabs::{FILE, SLIDERS, Tab, Tabs};
 use yd_ui::grid_view::picker;
@@ -146,7 +147,7 @@ fn tabs(pane: &PaneCx<'_>) -> Tabs {
         count,
         meta: String::new(),
         // The cross on All and Changed goes back to the group's tab, which has none.
-        fixed: which == Which::Group,
+        fixed: matches!(which, Which::Group | Which::Plugins | Which::Mcp),
         preview: false,
         dot: false,
     };
@@ -157,6 +158,8 @@ fn tabs(pane: &PaneCx<'_>) -> Tabs {
         tabs: vec![
             tab(Which::Group, &SLIDERS, group, None),
             tab(Which::All, &FILE, "All".to_owned(), count(rows.len())),
+            tab(Which::Plugins, &FILE, "Plugins".to_owned(), None),
+            tab(Which::Mcp, &FILE, "MCP".to_owned(), None),
             tab(
                 Which::Changed,
                 &CHECK,
@@ -180,6 +183,18 @@ fn on_tab(win: &mut Win, pane: PaneId, ask: TabAsk) {
     }
 }
 
+/// Asks Yi for the Plugins and MCP rows when one of those tabs is in front and none came.
+fn read_manage(model: &Model, key: &str, shown: bool) -> Option<El> {
+    let Link::Up { since, .. } = &model.wire.link else {
+        return None;
+    };
+    let read = |win: &mut Win, _: [f32; 4], _: &mut Tx| {
+        dispatch(win, Msg::Command(Route::Wire, Run::new(MANAGE_READ)));
+    };
+    let key = format!("{key}.read-manage.{}", since.0);
+    (shown && model.wire.manage.is_empty()).then(|| el().key(key).on_layout_tx(read))
+}
+
 /// Asks Yi for its rows once a link is up and none came: zero size, keyed by when it came up.
 fn read_yi(model: &Model, key: &str) -> Option<El> {
     let Link::Up { since, .. } = &model.wire.link else {
@@ -192,6 +207,20 @@ fn read_yi(model: &Model, key: &str) -> Option<El> {
     model
         .wire
         .settings
+        .is_empty()
+        .then(|| el().key(key).on_layout_tx(read))
+}
+
+/// Asks Yi for its local engines once a link is up and none came, the same way as its rows.
+fn read_local(model: &Model, key: &str) -> Option<El> {
+    let Link::Up { since, .. } = &model.wire.link else {
+        return None;
+    };
+    let read = |win: &mut Win, _: [f32; 4], _: &mut Tx| rows::local(win, "status".to_owned());
+    let key = format!("{key}.read-local.{}", since.0);
+    model
+        .wire
+        .local
         .is_empty()
         .then(|| el().key(key).on_layout_tx(read))
 }
@@ -215,6 +244,22 @@ fn view(pane: &PaneCx<'_>, _cx: &mut Cx<Win>) -> El {
         .or_else(|| refused.map(|why| format!("{why}; its default stays")))
         .or_else(|| keys.problems.first().map(ToString::to_string));
     let link = down(pane);
+    let on_manage = matches!(state.tab, Which::Plugins | Which::Mcp);
+    let add = fields::drawn(pane, Part::Add, "");
+    let confirm = state.confirm.as_deref();
+    let body = manage::view(&manage::Drawn {
+        look: manage::Look {
+            pane: pane.pane,
+            key: &key,
+            tokens,
+            confirm,
+        },
+        tab: state.tab,
+        rows: &model.wire.manage,
+        add: &add,
+        problem: state.problem.as_deref(),
+        loading: model.wire.manage.is_empty() && link.is_none(),
+    });
     let said = match problem {
         Some(why) => Some((why, true)),
         None if model.wire.settings.is_empty() && link.is_none() => {
@@ -228,6 +273,7 @@ fn view(pane: &PaneCx<'_>, _cx: &mut Cx<Win>) -> El {
         key: key.clone(),
         tokens: tokens.clone(),
         editing: state.editing.clone(),
+        engines: model.wire.local.clone(),
     };
     let tint = tokens.pane_tint.alpha(if pane.focused {
         tokens.glass_pane_focus
@@ -241,6 +287,8 @@ fn view(pane: &PaneCx<'_>, _cx: &mut Cx<Win>) -> El {
         .min_h(0.0)
         .fill(colour(tint))
         .children(read_yi(model, &key))
+        .children(read_manage(model, &key, on_manage))
+        .children(read_local(model, &key))
         .child(groups::view(&groups::Drawn {
             pane: pane.pane,
             key: &key,
@@ -252,14 +300,21 @@ fn view(pane: &PaneCx<'_>, _cx: &mut Cx<Win>) -> El {
                 .hint(picker::SHOW_SETTINGS)
                 .unwrap_or_default(),
         }))
-        .child(match link {
-            Some(link) => col()
+        .child(match (link, on_manage) {
+            (Some(link), true) => col()
+                .grow(1.0)
+                .min_w(0.0)
+                .h_full()
+                .child(bar(pane, &key, &link, &SERVER))
+                .child(body),
+            (None, true) => body,
+            (Some(link), false) => col()
                 .grow(1.0)
                 .min_w(0.0)
                 .h_full()
                 .child(bar(pane, &key, &link, &SERVER))
                 .child(rows::view(look, shown, searching, said)),
-            None => rows::view(look, shown, searching, said),
+            (None, false) => rows::view(look, shown, searching, said),
         })
         .child(text::view(&text::Drawn {
             pane: pane.pane,

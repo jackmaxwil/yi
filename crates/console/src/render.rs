@@ -520,10 +520,6 @@ fn pane_view_content(
             let (title, lines) = browser.view(inner, view.kitty, theme);
             (title, lines, None)
         }
-        PaneContent::Mcp(page) => {
-            use yi_tui::popup::BottomView;
-            ("MCP".to_owned(), page.lines(width, theme), None)
-        }
         PaneContent::Settings(settings) => {
             let options = settings
                 .session
@@ -763,19 +759,15 @@ fn paint_chat_pane(
 
 fn render_banner(app: &mut App, frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
     let mut spans = crate::chrome::banner_spans(app, theme);
-    if spans.is_empty()
-        && let Some((flash, _)) = &app.flash
-    {
-        // What the last drag copied takes the hint row for two seconds, flush right.
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                format!("{flash} "),
-                Style::default().fg(theme.success),
-            )))
-            .alignment(ratatui::layout::Alignment::Right),
-            area,
-        );
-        return;
+    // Incident: a dropped-frame count held this row all session and hid every notice after it.
+    if let Some((flash, _)) = &app.flash {
+        let flash = Span::styled(format!("  {flash} "), Style::default().fg(theme.success));
+        if spans.is_empty() {
+            let right =
+                Paragraph::new(Line::from(flash)).alignment(ratatui::layout::Alignment::Right);
+            return frame.render_widget(right, area);
+        }
+        spans.insert(0, flash);
     }
     if spans.is_empty() && !matches!(app.state.mode, Mode::Prefix) {
         return crate::chrome::render_hint_buttons(app, frame, area, theme);

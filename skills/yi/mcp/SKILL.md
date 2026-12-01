@@ -1,36 +1,28 @@
 ---
 name: mcp
-description: The /mcp page, and yi mcp servers, to see and manage MCP servers
+description: Manage MCP servers: the MCP settings tab, /mcp, yi mcp add and enable
 ---
 
-# MCP page
+# MCP servers
 
-`/mcp` in the solo TUI opens the page in the bottom panel. In the console, `mcp` in the palette opens it as a pane. Both draw the same page: a status header (`mcp.enabled` on or off, server count), one row per server, a detail block for the selected row, and a key footer.
+Servers come from `~/.yi/mcp.json`, `.mcp.json`, `.vscode/mcp.json` and `.cursor/mcp.json`, under `mcpServers` or `servers`. Only the first two are written by yi; a server from an editor's file is listed read-only with its file one press away.
 
-Reach for it to see which servers are configured, where each came from, whether a login is due, and how many tools a probed server offers. To drive a server, use `yi mcp` in bash (see `yi mcp help`).
+Three surfaces run one core. The MCP tab of settings (console ← → to the MCP tab, desktop settings tab, solo TUI `/mcp`) lists rows and works them by key or mouse. `/mcp <verb>` runs a verb in chat. `yi mcp <verb>` runs it in bash. Reach for the tab to look, for the slash form to act from a chat, for bash to script.
 
-## Rows
+## Verbs
 
-Servers come from `~/.yi/mcp.json`, `.mcp.json`, `.vscode/mcp.json` and `.cursor/mcp.json`, in that order. The glyph is the session state: `●` live, `!` login needed or expired, `◌` no session yet, `✕` disabled in its file. The tools column is `—` until a probe has connected the server.
+`/mcp list | add <name> <url|command> | remove|enable|disable|login|logout|probe|restart <name>`
 
-The same rows are one call away: `yi mcp servers --json` prints a list of `{name, source, path, transport, target, enabled, session, state, tools}`. A file that cannot be read is one row with `error` and no name.
+`yi mcp add <name> <url | command words | '{json}'> [--project]` writes `~/.yi/mcp.json` (or `./.mcp.json` with `--project`) and refuses a name already taken. `remove`, `enable`, `disable` take a name and edit the file that holds it. A disabled server (`"disabled": true`) is refused by `connect` with the enable command named. Writes keep the file's other keys and order and refuse if the file changed under them: run it again.
 
-## Keys
+`yi mcp servers --json` prints `{name, source, path, transport, target, enabled, session, state, tools}` per server.
 
-| Key | Does |
-|---|---|
-| ↑ ↓ | select a server |
-| e | flip `mcp.enabled` (takes effect next session) |
-| p | probe: connect the server, then list again so the tool count fills in |
-| l | OAuth login, HTTP servers only; the browser opens and the page waits |
-| o | open the selected row's config file with the desktop opener |
-| r | reload the list |
-| esc | close |
+## Tab keys
 
-While a probe or login runs the header says so and further letters wait. A failure shows on one red line under the header, with the server's own stderr.
+`a` add, `x` remove (asks), `e` enable or disable, `p` probe, `r` restart, `l` login, `L` logout, `o` open the file, `t` flip `mcp.enabled`, `R` refresh, enter does the row's main action. A stdio add asks first, naming the command it would start. Rows show env key names never values, and a URL without its query.
 
 ## When it shows nothing
 
-- `mcp.enabled off`: the list stays empty until `e` turns it on.
-- `no servers in …`: none of the four files declares one. Entries live under `mcpServers` or `servers`.
-- Auth reads `unknown` for an HTTP server never connected: press `p`, and `l` if it then says `login needed`.
+- `mcp.enabled` off: the list stays empty until `t` (or the Tools setting) turns it on.
+- A server offers no remove or disable: it comes from an editor's file; edit it there.
+- Auth reads unknown for an HTTP server never connected: probe it, then log in if it says login needed.

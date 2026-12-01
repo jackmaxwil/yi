@@ -10,7 +10,27 @@ use crate::settings::{Intent, Settings, Target, ThemePreview};
 use yi_tui::colors::Theme;
 use yi_tui::theme_file::{BUILT_IN, ground_id, themes_dir};
 
-mod mcp;
+impl App {
+    pub(super) fn on_page(&self) -> bool {
+        self.on_settings()
+    }
+
+    pub(super) fn page_key(&mut self, outbound: &Outbound, key: KeyEvent) {
+        self.settings_key(outbound, key);
+    }
+
+    pub(super) fn pump_panes(&mut self) {
+        self.pump_browsers();
+    }
+}
+
+/// What a settings request asked: the rows, a saved default, or a local engine verb.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ask {
+    Read,
+    Save,
+    Local,
+}
 
 impl App {
     pub(super) fn on_settings(&self) -> bool {
@@ -67,10 +87,18 @@ impl App {
         }
         self.send_request(
             outbound,
-            RequestKind::Settings(pane, false),
+            RequestKind::Settings(pane, Ask::Read),
             "_yi/settings",
             json!({}),
         );
+        if crate::settings::ext::is_ext(tab) {
+            self.send_request(
+                outbound,
+                RequestKind::Manage(pane),
+                "_yi/ext_list",
+                json!({}),
+            );
+        }
     }
 
     /// The settings pane under the press: the session it edits and its option list, once.
@@ -89,6 +117,16 @@ impl App {
         (session, options)
     }
 
+    pub(super) fn settings_paste(&mut self, text: &str) -> bool {
+        let Some(pane) = self.state.focused_pane_id() else {
+            return false;
+        };
+        let used = (self.settings_pane(pane))
+            .is_some_and(|settings| crate::settings::ext::paste(settings, text));
+        self.dirty |= used;
+        used
+    }
+
     pub(super) fn settings_key(&mut self, outbound: &Outbound, key: KeyEvent) {
         let Some(pane) = self.state.focused_pane_id() else {
             return;
@@ -101,6 +139,18 @@ impl App {
         let intent = crate::settings::key(settings, key, &options);
         self.dirty = true;
         self.settings_intent(outbound, pane, session, intent);
+        self.local_status(outbound, pane);
+    }
+
+    /// The Local tab shows each engine's live state: asked once when the tab comes into view.
+    fn local_status(&mut self, outbound: &Outbound, pane: PaneId) {
+        let Some(settings) = self.settings_pane(pane) else {
+            return;
+        };
+        let on_local = crate::settings::tab_name(settings.tab) == crate::settings::LOCAL_TAB;
+        if on_local && settings.engines.is_empty() {
+            self.settings_intent(outbound, pane, None, Intent::Local("status".to_owned()));
+        }
     }
 
     /// A press on a tab opens it; a press on a row focuses it and works its control.
@@ -109,10 +159,16 @@ impl App {
         self.dirty = true;
         match target {
             Target::Tab(tab) => {
-                if let Some(settings) = self.settings_pane(pane) {
+                let intent = self.settings_pane(pane).map(|settings| {
                     (settings.tab, settings.cursor) = (tab, 0);
                     (settings.edit, settings.status) = (None, None);
+                    crate::settings::ext::entered(settings)
+                });
+                if let Some(intent) = intent {
+                    let session = self.settings_options(pane).0;
+                    self.settings_intent(outbound, pane, session, intent);
                 }
+                self.local_status(outbound, pane);
             }
             Target::Row(row) => {
                 let (session, options) = self.settings_options(pane);
@@ -162,6 +218,32 @@ impl App {
             }
             Intent::PreviewTheme { id, name } => self.preview_theme(pane, &id, &name),
             Intent::RestoreTheme => self.restore_theme(),
+            Intent::LoadManage => {
+                match self.settings_pane(pane) {
+                    Some(settings) if settings.busy.is_none() => {
+                        settings.busy = Some("listing".to_owned());
+                    }
+                    _ => return,
+                }
+                self.send_request(
+                    outbound,
+                    RequestKind::Manage(pane),
+                    "_yi/ext_list",
+                    json!({}),
+                );
+            }
+            Intent::Manage(ask) => {
+                let params = json!({
+                    "kind": ask.kind,
+                    "id": ask.id,
+                    "action": ask.action,
+                    "target": ask.target,
+                });
+                if let Some(settings) = self.settings_pane(pane) {
+                    settings.busy = Some(format!("{:?} {}", ask.action, ask.id));
+                }
+                self.send_request(outbound, RequestKind::Manage(pane), "_yi/ext_act", params);
+            }
             Intent::SaveDefault { id, value } => {
                 if yi_tui::theme_file::is_theme_row(&id) {
                     self.preview_theme(pane, &id, value.as_str().unwrap_or(BUILT_IN));
@@ -171,7 +253,7 @@ impl App {
                 }
                 self.send_request(
                     outbound,
-                    RequestKind::Settings(pane, true),
+                    RequestKind::Settings(pane, Ask::Save),
                     "_yi/set_default",
                     json!({"id": id, "value": value}),
                 );
@@ -186,6 +268,20 @@ impl App {
                     );
                 }
             }
+            Intent::Local(args) => {
+                if let Some(settings) = self.settings_pane(pane) {
+                    let verb = args.split_whitespace().next().unwrap_or("status");
+                    if verb != "status" {
+                        settings.status = Some(format!("{args}…"));
+                    }
+                }
+                self.send_request(
+                    outbound,
+                    RequestKind::Settings(pane, Ask::Local),
+                    "_yi/local",
+                    json!({"args": args}),
+                );
+            }
         }
     }
 
@@ -196,8 +292,15 @@ impl App {
         kind: &RequestKind,
         reply: &Value,
     ) -> bool {
-        if let RequestKind::Settings(pane, saved) = kind {
-            self.absorb_settings(*pane, *saved, reply);
+        if let RequestKind::Settings(pane, ask) = kind {
+            match ask {
+                Ask::Local => self.absorb_local(*pane, reply),
+                Ask::Read | Ask::Save => self.absorb_settings(*pane, *ask == Ask::Save, reply),
+            }
+            return true;
+        }
+        if let RequestKind::Manage(pane) = kind {
+            self.absorb_manage(*pane, reply);
             return true;
         }
         if let RequestKind::Fork(pane) = kind {
@@ -207,7 +310,29 @@ impl App {
         false
     }
 
-    /// The daemon's rows, or its refusal named on the pane; the console's own rows apply here.
+    /// The engines' states and the verb's own words, or the daemon's refusal, on the pane.
+    fn absorb_local(&mut self, pane: PaneId, reply: &Value) {
+        self.dirty = true;
+        let Some(settings) = self.settings_pane(pane) else {
+            return;
+        };
+        if let Some(why) = reply.pointer("/error/message").and_then(Value::as_str) {
+            settings.status = Some(format!("local: {why}"));
+            return;
+        }
+        if let Some(engines) = reply.pointer("/result/engines").and_then(Value::as_array) {
+            settings.engines.clone_from(engines);
+        }
+        let text = reply
+            .pointer("/result/text")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let shown = text.lines().count() == 1 || text.starts_with("error: ");
+        if shown && !text.is_empty() {
+            settings.status = Some(text.lines().next().unwrap_or_default().to_owned());
+        }
+    }
+
     pub(super) fn absorb_settings(&mut self, pane: PaneId, saved: bool, reply: &Value) {
         self.dirty = true;
         let theme_saved = self
@@ -252,6 +377,29 @@ impl App {
                 settings.rows = Some(rows);
             }
             (None, None) => settings.status = Some("the daemon sent no settings".to_owned()),
+        }
+    }
+
+    /// The Plugins and MCP rows, or the daemon's refusal named on the pane.
+    pub(super) fn absorb_manage(&mut self, pane: PaneId, reply: &Value) {
+        self.dirty = true;
+        let refusal = reply.pointer("/error/message").and_then(Value::as_str);
+        let rows = reply
+            .pointer("/result/rows")
+            .cloned()
+            .and_then(|rows| serde_json::from_value::<Vec<yi_types::manage::ManageRow>>(rows).ok());
+        let Some(settings) = self.settings_pane(pane) else {
+            return;
+        };
+        settings.busy = None;
+        match (refusal, rows) {
+            (Some(why), _) => settings.status = Some(format!("not done: {why}")),
+            (None, Some(rows)) => {
+                settings.cursor = settings.cursor.min(rows.len().saturating_sub(1));
+                settings.manage = Some(rows);
+                settings.status = Some("done".to_owned());
+            }
+            (None, None) => settings.status = Some("the daemon sent no rows".to_owned()),
         }
     }
 }

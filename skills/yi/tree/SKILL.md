@@ -13,6 +13,11 @@ A `Tree` is a set of files you can copy cheaply, committed or not. Reach for one
 | A child that sees your uncommitted edits | `f = await rlm.tree().fork("fix")`, then `h = await rlm.run(brief, tree=f)` |
 | Its files back, as edits, no commit | `await rlm.tree().merge(f)` |
 | A verdict on a tree | `c = await f.check("cargo test -p x")`, then read `c.state` |
+| The project's own gate on a tree | `c = await f.check()` runs `check.gate` from the config under `check.gateBudgetS` |
+| Where a red check failed | `c.rows`, each a `{path, line, text}` read from the output |
+| Proof that new tests need the change | `b = await f.both("cargo test -p x", ["crates/x/tests/new.rs"])`, then `b.proven` |
+| Proof that a name is gone | `a = await f.absent(["old_name"], skip=["docs/changes"])`: green, or `a.rows` |
+| A fork that cleans up after itself | `async with await f.fork() as probe:` discards `probe` at the block's end |
 | To go back | `t = await f.head()` before, `await f.rewind(t)` after |
 | What a child changed, with no kernel | `read("tree://fix/")` |
 | Gitignored files in the fork | `carry=[".env"]` on `fork`, or list them in `.worktreeinclude` |
@@ -23,7 +28,12 @@ Best of N: fork once per attempt, give each to a child, `check` each, merge the 
 
 `f.diff()` carries `would_conflict`, the paths a merge into this session would stop on. Ask before spending a long check on a tree that cannot land.
 
+`both` forks the tree, takes the fork back to where the tree was cut, brings only the paths you name forward, and runs the command there and on the tree. `proven` is red there and green here. A test that passes without the change proves nothing, and `b.before` says so; a test file you forgot to name is missing from the probe and reads red for the wrong reason, so name every path the command needs.
+
 ## When it goes wrong
+
+- `check()` says no gate is configured. `check.gate` is unset: pass the command, or set the key to the one command that judges this project (`{"check": {"gate": "just check", "gateBudgetS": 1800}}`). The budget is seconds; without it the gate gets the 600 a named check gets.
+- A red check has one row with no `path`. Nothing in the output named a place; `text` is the output's tail.
 
 - `merge` says `merged 1 of 2`. A tree that conflicted moved nothing. Read both sides with `diff(path=...)`, change one, merge again.
 - `check` answers `state: running`. It is still going in a warm directory or waiting for one. The same call with the same command reads that run, and a cell's abort does not end it.

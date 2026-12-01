@@ -4,6 +4,16 @@ use yi_types::acp_method::AcpRewriteParams;
 use crate::{AcpState, INVALID_PARAMS, respond};
 
 impl AcpState {
+    pub(crate) fn rewriter_start(
+        &self,
+        session_id: &str,
+    ) -> Option<yi_types::config::RewriteLength> {
+        let handle = self.sessions.get(session_id)?;
+        handle.session.rewriter().map(|rewriter| rewriter.start())
+    }
+}
+
+impl AcpState {
     /// `_yi/rewrite`: answered from a task when the model has, with `{"text"}` or `{"reason"}`
     /// (a rewrite that cannot run is no protocol error); only bad params answer here.
     pub(crate) fn rewrite(

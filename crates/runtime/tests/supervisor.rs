@@ -306,7 +306,7 @@ async fn a_supervisor_refuses_what_only_a_full_child_takes() -> TestResult {
         ),
         (
             json!({"tools": ["read"]}),
-            "a supervisor's tools are read, grep and plan; drop tools",
+            "a supervisor's tools are read, grep, get_context and plan; drop tools",
         ),
     ] {
         let mut args = kwargs(json!({"role": "supervisor"}));

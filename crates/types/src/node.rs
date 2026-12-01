@@ -13,8 +13,8 @@ pub struct NodeCard {
     pub name: String,
     pub always_on: bool,
     pub power: String,
-    /// Live kernels this machine holds at once, whichever process owns them; a boot past
-    /// them waits. Computed as the cores less one, 1 to 8.
+    /// Warm check directories kept per repository; it bounds no kernel, the config's
+    /// `node.slots` does. Computed as the cores less one, 1 to 8.
     pub slots: NonZeroU8,
     pub capacity: NodeCapacity,
     /// `worktree`, and `container` when `docker version` answered as the card was computed.

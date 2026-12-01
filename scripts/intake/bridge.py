@@ -23,6 +23,8 @@ import check_public_surface as surface
 import checkout_guard
 import forge
 import forge_pr
+import gitrun
+import ledger
 import pr_review
 
 ALLOW = "ALLOW"
@@ -693,7 +695,7 @@ def import_case(case: Case, transport: Any, override: Optional[dict[str, str]] =
         transport.forge("PATCH", f"repos/{FORGE_REPO}/pulls/{number}", {"state": "closed"})
         return ImportResult(refusal("hold", f"{FORGE_REPO}#{number} did not answer its autofix:hold label, so it is closed"))
     audit = audit_payload(case, imported, outcome, transport.actor(), override)
-    comment = "<!-- yi-intake -->\n```json\n" + json.dumps(audit, indent=2, sort_keys=True) + "\n```"
+    comment = ledger.INTAKE + "\n```json\n" + json.dumps(audit, indent=2, sort_keys=True) + "\n```"
     transport.forge("POST", f"repos/{FORGE_REPO}/issues/{number}/comments", {"body": comment})
     transport.forge("POST", f"repos/{FORGE_REPO}/issues/{number}/comments", {"body": f"GitHub source: {GITHUB_REPO}#{case.number}"})
     transport.github("POST", f"repos/{GITHUB_REPO}/issues/{case.number}/comments", {"body": f"Imported for owner review as {FORGE_REPO}#{number}; no CI runs before owner approval.\n\n{comment}"})
@@ -783,8 +785,16 @@ def parse_commit_map(path: pathlib.Path) -> dict[str, str]:
     return mapping
 
 
-def git(args: list[str], cwd: Optional[pathlib.Path] = None, data: Optional[bytes] = None, check: bool = True) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", *args], cwd=cwd, input=data, capture_output=True, check=check)
+# The whole-history clone and GitHub fetch had no limit before; 900 s is unmeasured, a ceiling not a measurement.
+CLONE_SECS = 900
+
+
+def git(args: list[str], cwd: Optional[pathlib.Path] = None, data: Optional[bytes] = None, check: bool = True, env: Optional[dict] = None,
+        secs: float = forge_pr.GIT_SECS) -> Any:
+    out = gitrun.run(["git", *args], cwd=cwd, input=data, env=env, timeout=secs)
+    if check and out.returncode:
+        raise subprocess.CalledProcessError(out.returncode, ["git", *args], out.stdout, out.stderr)
+    return out
 
 
 def git_text(args: list[str], cwd: Optional[pathlib.Path] = None) -> str:
@@ -820,7 +830,7 @@ def commit_import(work: pathlib.Path, case: Case) -> str:
         raise SystemExit(applied.stderr.decode("utf-8", "replace"))
     identity = import_identity(case)
     env = dict(os.environ, GIT_AUTHOR_NAME=identity["name"], GIT_AUTHOR_EMAIL=identity["email"], GIT_COMMITTER_NAME="yi-bot", GIT_COMMITTER_EMAIL="yi-bot@localhost")
-    subprocess.run(["git", "-C", str(work), "-c", "core.hooksPath=/dev/null", "commit", "-m", imported_message(case)], env=env, check=True, capture_output=True)
+    git(["-C", str(work), "-c", "core.hooksPath=/dev/null", "commit", "-m", imported_message(case)], env=env)
     return git_text(["-C", str(work), "rev-parse", "HEAD"])
 
 
@@ -836,13 +846,13 @@ class RealTransport:
         validate_registry()
         self.temp = tempfile.TemporaryDirectory(prefix="yi-intake-")
         self.work = pathlib.Path(self.temp.name)
-        self.source = os.environ.get("MIRROR_SOURCE", f"ssh://git@{forge_pr.HOST}:2222/apex/yi.git")
+        self.source = os.environ.get("MIRROR_SOURCE", f"ssh://git@{forge.HOST}:2222/apex/yi.git")
         self.source_repo = self.work / "source.git"
         self.mirror_repo = self.work / "mirror.git"
-        git(["clone", "--quiet", "--bare", "--single-branch", "--branch", "main", "--no-tags", self.source, str(self.source_repo)])
+        git(["clone", "--quiet", "--bare", "--single-branch", "--branch", "main", "--no-tags", self.source, str(self.source_repo)], secs=CLONE_SECS)
         cloned = subprocess.run(["bash", str(ROOT / "scripts/mirror/rewrite.sh"), self.source, str(self.mirror_repo)], capture_output=True, text=True, check=True).stdout.strip()
         self.current_main = cloned
-        git(["-C", str(self.mirror_repo), "fetch", "--quiet", f"https://github.com/{GITHUB_REPO}.git", "main"])
+        git(["-C", str(self.mirror_repo), "fetch", "--quiet", f"https://github.com/{GITHUB_REPO}.git", "main"], secs=CLONE_SECS)
         self.mirror_tip = git_text(["-C", str(self.mirror_repo), "rev-parse", "FETCH_HEAD"])
         self.mirror_to_forge = {mirror: forge for forge, mirror in parse_commit_map(self.mirror_repo / "filter-repo/commit-map").items()}
 
@@ -896,7 +906,7 @@ class RealTransport:
         try:
             return commit_import(work, case)
         finally:
-            git(["-C", str(self.source_repo), "worktree", "remove", "--force", str(work)], check=False)
+            gitrun.drop_worktree(work)
 
     def supersede(self, case: Case, number: int) -> None:
         prefix = f"gh/{case.login}/{case.number}-"
@@ -956,7 +966,7 @@ class RealTransport:
                 return (out.stderr or out.stdout).decode("utf-8", "replace")
             return None
         finally:
-            git(["-C", str(self.source_repo), "worktree", "remove", "--force", str(work)], check=False)
+            gitrun.drop_worktree(work)
 
 
 def default_lens(prompt: str) -> Any:
@@ -980,7 +990,6 @@ class DryRunTransport:
         return value
 
 
-AUDIT_MARK = "<!-- yi-intake -->"
 REBASE = "git fetch https://github.com/jackmaxwil/yi.git main && git rebase FETCH_HEAD"
 
 
@@ -995,7 +1004,7 @@ def forge_labels(pull: dict[str, Any]) -> set[str]:
 def audit_comment(transport: Any, number: int) -> Optional[dict[str, Any]]:
     for comment in transport.forge("GET", f"repos/{FORGE_REPO}/issues/{number}/comments") or []:
         body = comment.get("body") or ""
-        if body.startswith(AUDIT_MARK):
+        if body.startswith(ledger.INTAKE):
             return json.loads(body.split("```json", 1)[1].split("```", 1)[0])
     return None
 

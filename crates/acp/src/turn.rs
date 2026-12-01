@@ -352,7 +352,7 @@ mod tests {
         Ok(())
     }
 
-    /// Dies with lost events emptying a run's record: the prompt it took and its schema came
+    /// Dies with the forwarder's lag emptying a run's record: the prompt it took and its schema came
     /// from admission, so a client waiting on that prompt still reads its record, flagged, with
     /// the answer checked from the reply the run's end carries.
     #[test]
@@ -370,7 +370,13 @@ mod tests {
         let mut turn = super::Turn::default();
         turn.observe(&AgentEvent::AgentStart);
         turn.took(&prompt);
-        turn.lagged(7);
+        let forward = crate::forward::Forward {
+            session_id: "s".to_owned(),
+            child: None,
+            seq: Arc::default(),
+            sink: Arc::new(|_: &serde_json::Value| {}),
+        };
+        crate::forward::lag(&forward, &mut turn, &crate::update::IdMap::default(), 7);
         turn.observe(&AgentEvent::AgentEnd {
             messages: vec![ask("p1"), reply("{\"n\": 1}", 0)],
             reason: Some(RunEnd::Stop),

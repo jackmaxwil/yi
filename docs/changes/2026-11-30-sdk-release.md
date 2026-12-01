@@ -1,4 +1,5 @@
 ---
+version: 0.1160.0
 issue: Refs #2470
 cut: none scripts/forgejo_pr_comment.py
 shares: #2476 one added selfcheck line in check_guardrails.sh; a different line, merges mechanically

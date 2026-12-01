@@ -15,6 +15,7 @@ mod resident;
 pub mod review;
 mod rewrite;
 pub mod show;
+mod suggest;
 pub(crate) mod swap;
 mod turn;
 pub mod update;
@@ -22,7 +23,7 @@ pub mod update;
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use agent_client_protocol_schema::v2 as acp;
@@ -116,6 +117,7 @@ struct SessionHandle {
     forwarder: JoinHandle<()>,
     prompts: PendingPrompts,
     last_active: Arc<AtomicU64>,
+    running: Arc<AtomicBool>,
 }
 
 impl Drop for SessionHandle {
@@ -267,13 +269,13 @@ impl AcpState {
         parent.watch_workdir();
         parent.watch_claims();
         parent.watch_plan();
-        let forwarder = tokio::spawn(forward_parent(events, parent));
         self.sessions.insert(
             session_id.clone(),
             SessionHandle {
                 session,
                 host,
-                forwarder,
+                running: Arc::clone(&parent.running),
+                forwarder: tokio::spawn(forward_parent(events, parent)),
                 prompts,
                 last_active,
             },
@@ -344,9 +346,12 @@ impl AcpState {
         meta.yi.name = self
             .store_of(session_id)
             .and_then(|store| session_name(&store));
-        meta.yi.rewriter = (self.sessions.get(session_id))
-            .and_then(|handle| handle.session.rewriter())
-            .map(|rewriter| rewriter.start());
+        meta.yi.rewriter = self.rewriter_start(session_id);
+        meta.yi.suggester = self.suggester_on(session_id);
+        meta.yi.running = self
+            .sessions
+            .get(session_id)
+            .is_some_and(|handle| handle.running.load(Ordering::SeqCst));
         meta
     }
 
@@ -376,6 +381,7 @@ impl AcpState {
             options.collect(),
             handle.session.model().context_window,
             handle.session.rewriter().map(|rewriter| rewriter.start()),
+            Some(self.suggester_on(session_id)),
         );
         (self.sink)(&update_notification(session_id, update));
     }
@@ -943,6 +949,7 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
                         "_yi/prepare_replace" => Some(Ok(state.prepare_replace().await)),
                         "_yi/restore" => Some(Ok(state.restore(&params))),
                         "_yi/rewrite" => state.rewrite(id.clone(), &params),
+                        "_yi/suggest" => state.suggest(id.clone(), &params),
                         "_yi/slash" => state.slash(id.clone(), &params),
                         "_yi/host" => state.host(id.clone(), &params),
                         _ => Some(state.handle(&method, &params)),

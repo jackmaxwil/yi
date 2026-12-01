@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use agent_client_protocol_schema::v2 as acp;
 use serde_json::Value;
@@ -86,6 +86,9 @@ pub(crate) struct Parent {
     pub(crate) launch_cwd: std::path::PathBuf,
     pub(crate) last_active: Arc<AtomicU64>,
     pub(crate) last_committed_id: Option<String>,
+    /// Invariant: true between the forwarded AgentStart and AgentEnd, the turn a client saw;
+    /// the session's own status stays Running past AgentEnd while the end checkpoint settles.
+    pub(crate) running: Arc<AtomicBool>,
     pub(crate) turns: Arc<std::sync::atomic::AtomicBool>,
     turn: crate::turn::Turn,
     ledger: crate::turn::Ledger,
@@ -120,6 +123,7 @@ impl Parent {
             launch_cwd,
             last_active,
             last_committed_id,
+            running: Arc::default(),
             turns: Arc::default(),
             turn: crate::turn::Turn::default(),
             ledger,
@@ -292,6 +296,11 @@ impl Parent {
     }
 
     fn reduce(&mut self, event: &AgentEvent) {
+        match event {
+            AgentEvent::AgentStart => self.running.store(true, Ordering::SeqCst),
+            AgentEvent::AgentEnd { .. } => self.running.store(false, Ordering::SeqCst),
+            _ => {}
+        }
         self.forward.event(event);
         self.ids.context_window = self.session.context_window();
         self.turn.observe(event);
@@ -365,20 +374,17 @@ pub(crate) async fn forward_parent(
     while let Some(next) = yi_runtime::next_event(&mut events).await {
         match next {
             Ok(event) => parent.reduce(&event),
-            Err(gap) => {
-                parent.forward.gap(gap.dropped);
-                parent.turn.lagged(gap.dropped);
-                // Invariant: a lag may have dropped an insertion; a refusal beats a success naming it.
-                let lost = "the update stream lagged past this prompt's insertion";
-                crate::resident::refuse_requests(
-                    &parent.forward.sink,
-                    parent.ids.waiting(),
-                    -32603,
-                    lost,
-                );
-            }
+            Err(gap) => lag(&parent.forward, &mut parent.turn, &parent.ids, gap.dropped),
         }
     }
+}
+
+pub(crate) fn lag(forward: &Forward, turn: &mut crate::turn::Turn, ids: &IdMap, dropped: u64) {
+    forward.gap(dropped);
+    turn.lagged(dropped);
+    // Invariant: a lag may have dropped an insertion; a refusal beats a success naming it.
+    let lost = "the update stream lagged past this prompt's insertion";
+    crate::resident::refuse_requests(&forward.sink, ids.waiting(), -32603, lost);
 }
 
 pub(crate) fn session_name(store: &SharedSession) -> Option<String> {
