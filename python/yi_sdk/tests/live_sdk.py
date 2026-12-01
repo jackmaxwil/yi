@@ -421,7 +421,10 @@ class Children(Live):
     def test_one_tree_round_trip_runs_alike_outside_yi_and_as_a_kernel_cell(self):
         (self.repo / "dirt.txt").write_text("uncommitted\n")
         here, there = self.twins(TREE, ["hi"])
-        self.assertEqual(json.loads(here), ["probe", "self", 40, "1 file differs", [], "merged 0 of 0", 2])
+        seen = json.loads(here)
+        # None where this git's merge-tree has no --write-tree (before 2.38), so it cannot tell.
+        self.assertIn(seen[4], (None, []), here)
+        self.assertEqual(seen[:4] + seen[5:], ["probe", "self", 40, "1 file differs", "merged 0 of 0", 2])
         self.assertEqual(there.splitlines()[0], here.rstrip("\n"), there)
 
     def test_memory_answers_the_sdk_as_it_answers_a_cell_and_shares_its_save_budget(self):
