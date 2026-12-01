@@ -93,7 +93,9 @@ with yi.session() as s:
     s.goal_create("Ship it", token_budget=200_000)        # a client's goal names its budget
     for w in s.watchers():                                # also s.watcher(), s.subscriptions(), s.pause()
         s.cancel_watcher(w)                               # also s.unsubscribe(), s.goal(), s.compact_status()
-    print(s.plan_op("view").text)                         # only op="view" is offered
+    plan = s.plan("Ship it")                              # also s.attach_plan(), s.resume_plan()
+    t = plan.todo("tests", accept=yi.contract(yi.cmd("cargo test", critical=True)))
+    t.start(); t.done()                                   # done runs the check judged at todo()
 ```
 
 `yi.run(prompt)` / `Session.start(prompt)` is a turn of the root; `Session.run(prompt)` is a
@@ -113,7 +115,10 @@ watchers and subscriptions a program arms (`Failed` names the cap and
 to the requesting program alone; a program's goal needs `token_budget=` (at most 10,000,000) and
 it settles only a goal a program made. Standing work is the
 session's: a later program stops what an earlier one, a cell or the model armed. A plan view reads
-any plan on the checkout; any plan op but a bare `view`, and an adapter address, raise `NotYet`.
+any plan on the checkout; a program changes only a plan a program opened, every check or command
+an op sets is judged before the op is stored, a `block` that polls counts against the same 8 and
+the same minute floor, and the person's ops and `set`, `split`, `import` stay refused, as does an
+adapter address (`NotYet`). There is no `plan.run` on a session.
 
 ## Your functions as tools
 

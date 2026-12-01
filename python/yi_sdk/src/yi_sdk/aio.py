@@ -12,10 +12,13 @@ from . import Memory as _BlockingMemory
 from . import _own
 from . import Yi as _BlockingYi
 from ._core import Core, argv
+from . import plan as _plan
+from .plan import Plan, PlanError, Reader, Refused, SpecDrift, Stale, Todo, Writer, cmd, contract, example, schema
 
 __all__ = ["ALLOW", "ALWAYS", "DENY", "AgentEvent", "Answer", "Ask", "AskOption", "Busy", "ChildUpdate", "Daemon",
            "Denied", "Failed", "NotYet", "Session", "SessionInfo", "SessionStats", "Text", "Tool", "ToolCall",
-           "ToolEnd", "ToolStart", "Turn", "Yi", "ask", "connect", "run", "session", "tool"]
+           "ToolEnd", "ToolStart", "Turn", "Yi", "ask", "connect", "run", "session", "tool", "Plan", "PlanError",
+           "Reader", "Refused", "SpecDrift", "Stale", "Todo", "Writer", "cmd", "contract", "example", "schema"]
 
 
 def _settle(loop, done, lent, args):
@@ -397,8 +400,18 @@ class Session:
     async def goal_update(self, status):
         return await self.pipe.run(self._core.goal_update(status))
 
-    async def plan_op(self, op, args=None, *, plan=None, request_id=None, expected_revision=None):
-        return await self.pipe.run(self._core.plan_op(op, args, plan, request_id, expected_revision))
+    async def plan_op(self, op, args=None, *, plan=None, request_id=None, expected_revision=None, artifacts=None):
+        return await self.pipe.run(self._core.plan_op(op, args, plan, request_id, expected_revision, artifacts))
+
+    async def plan(self, goal, request_id=None):
+        """`yi_sdk.Session.plan`; each method of the plan it returns is awaited."""
+        return await self.pipe.run(_plan.opened(self.pipe.run, self._core, goal, request_id))
+
+    async def attach_plan(self, plan_id=None):
+        return await self.pipe.run(_plan.attached(self.pipe.run, self._core, plan_id))
+
+    async def resume_plan(self, plan_id):
+        return await self.pipe.run(_plan.resumed(self.pipe.run, self._core, plan_id))
 
     async def compact_status(self):
         return await self.pipe.run(self._core.host("compact.status", {}, "HostCompactStatus"))

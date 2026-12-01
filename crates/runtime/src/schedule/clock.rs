@@ -595,7 +595,7 @@ impl HeartbeatService {
         }
     }
 
-    fn watcher_job(
+    pub(super) fn watcher_job(
         &self,
         session: &str,
         label: &TodoLabel,
@@ -628,7 +628,7 @@ impl HeartbeatService {
         Some(job)
     }
 
-    fn wait_job(
+    pub(super) fn wait_job(
         &self,
         session: &str,
         label: &TodoLabel,

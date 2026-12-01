@@ -122,7 +122,7 @@ fn withdrawn(job: &Job) {
 
 fn standing_full(held: usize) -> String {
     format!(
-        "standing work: this session holds {held} live watchers and subscriptions, at the STANDING_PER_SESSION cap of {STANDING_PER_SESSION} for work a client arms; a slot frees when one stops: rlm_watch.cancel or rlm_heartbeat.delete one that rlm_watch.list or rlm_heartbeat.list shows"
+        "standing work: this session holds {held} live watchers, subscriptions and waits, at the STANDING_PER_SESSION cap of {STANDING_PER_SESSION} for work a client arms; a slot frees when one stops: rlm_watch.cancel or rlm_heartbeat.delete one that rlm_watch.list or rlm_heartbeat.list shows, or unblock or drop the todo a wait holds"
     )
 }
 
@@ -131,14 +131,15 @@ impl HeartbeatService {
         self.gate.clone()
     }
 
-    /// The session's live watchers and subscriptions, the jobs a cancel or a delete stops.
+    /// The session's live watchers, subscriptions and todo waits: each polls or wakes it later.
     fn standing(&self, jobs: &[Job]) -> usize {
         let owner = self.session_id();
         let subscribed = Some(yi_types::schedule::JobSource::RlmHeartbeat);
+        let waits = |job: &&Job| job.watcher.is_some() || job.unblocks.is_some();
         (jobs.iter())
             .filter(|job| job.session_id == owner)
             .filter(|job| matches!(job.status, JobStatus::Active | JobStatus::Paused))
-            .filter(|job| job.watcher.is_some() || job.source == subscribed)
+            .filter(|job| waits(job) || job.source == subscribed)
             .count()
     }
 
@@ -272,6 +273,80 @@ impl HeartbeatService {
             }
             _ => Ok(()),
         }
+    }
+
+    /// A client's todo wait, armed in its `block` request, counted and floored as a create is,
+    /// so the timer that arms every blocked todo later finds it armed.
+    pub(crate) fn arm_client(
+        &self,
+        plan: &yi_types::plan::doc::PlanId,
+        label: &yi_types::plan::doc::TodoLabel,
+        on: &yi_types::plan::doc::BlockedOn,
+    ) -> Result<String, String> {
+        self.standing_room()?;
+        let (session, now) = (self.bound_session_id()?, yi_session::now_ms());
+        let job = match (on, super::clock::wait_of(on)) {
+            (yi_types::plan::doc::BlockedOn::Watch(spec), _) => {
+                self.watcher_job(&session, label, spec, now)
+            }
+            (_, Some((address, filter))) => {
+                let source = self.client_source(&address)?;
+                let command = super::adapter::exec_command(&source).filter(|_| source != address);
+                if let Some(refused) = command.and_then(|command| self.gate.as_ref()?(&command)) {
+                    return Err(refused);
+                }
+                self.wait_job(&session, label, &address, &filter, now)
+            }
+            (_, None) => None,
+        };
+        let mut job = job.ok_or_else(|| format!("the wait of {label} could not be armed"))?;
+        job.plan = Some(plan.clone());
+        match Self::client_floor(&job).and_then(|()| self.store_counted(job.clone())) {
+            Ok(job) => Ok(job.id),
+            Err(refused) => {
+                withdrawn(&job);
+                Err(refused)
+            }
+        }
+    }
+
+    /// Completes the waits of `plan`'s todos no longer blocked, as a tick that unblocked them
+    /// would: a todo an op unblocked, dropped or settled frees its standing slot at once.
+    pub(crate) fn release_waits(
+        &self,
+        plan: &yi_types::plan::doc::PlanId,
+        blocked: &[&yi_types::plan::doc::TodoLabel],
+    ) {
+        let owner = self.session_id();
+        let done = self.store().mutate(|state| {
+            let live = |job: &&mut Job| {
+                job.session_id == owner
+                    && job.plan.as_ref() == Some(plan)
+                    && matches!(job.status, JobStatus::Active | JobStatus::Paused)
+                    && job
+                        .unblocks
+                        .as_ref()
+                        .is_some_and(|label| !blocked.contains(&label))
+            };
+            let mut done = Vec::new();
+            for job in state.jobs.iter_mut().filter(live) {
+                job.status = JobStatus::Completed;
+                job.next_run_at = None;
+                done.push(job.clone());
+            }
+            done
+        });
+        done.iter().for_each(withdrawn);
+    }
+
+    /// Takes back a wait [`HeartbeatService::arm_client`] armed for an op the plan then refused.
+    pub(crate) fn unarm(&self, id: &str) {
+        let taken = self.store().mutate(|state| {
+            let taken = state.jobs.iter().find(|job| job.id == id).cloned();
+            state.jobs.retain(|job| job.id != id);
+            taken
+        });
+        taken.iter().for_each(withdrawn);
     }
 
     /// A clock job from `schedule` or a `clock://` address, or a channel subscription from any

@@ -472,8 +472,8 @@ fn wire_plan_request(
     if wiring.owns_plan() {
         todos.set_carry(crate::todo::mirror::carry(Arc::downgrade(&engine)));
     }
-    let gate = session.heartbeat_service().and_then(|beat| beat.gate());
-    crate::plan::request::register(Arc::clone(&engine), actor.clone(), gate, registry);
+    let beat = session.heartbeat_service();
+    crate::plan::request::register_serving(Arc::clone(&engine), actor.clone(), beat, registry);
     Some((engine, actor, todos))
 }
 

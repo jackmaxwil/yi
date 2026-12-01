@@ -17,6 +17,7 @@ pub mod authority;
 mod brief;
 pub(crate) mod cache;
 pub mod capacity;
+mod client;
 mod decided;
 pub mod declare;
 pub mod dispatch;

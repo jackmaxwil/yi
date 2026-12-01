@@ -156,6 +156,38 @@ class HostReplies(unittest.TestCase):
         self.assertIn("an installed adapter runs on the host outside the sandbox", str(adapter.exception))
         self.assertIn("names a token_budget of 1 to GOAL_TOKENS_MAX", str(unbudgeted.exception))
 
+    def test_each_recorded_plan_reply_reads_as_the_kernels_plan_does(self):
+        frames = {q["id"]: r for q, r in ((json.loads(a), json.loads(b)) for a, b in zip(*[iter(
+            HOST.with_name("host-v9.jsonl").read_text().splitlines())] * 2))}
+        run = lambda rid: lambda gen: answered(self.core, gen, frames[rid])[0]
+        plan, sent = answered(self.core, yi_sdk.plan.opened(run("q0"), self.core, "rec", "q0"), frames["q0"])
+        self.assertEqual((plan.id, plan.revision, sent[0]["params"]["payload"]),
+                         ("rec", 1, {"request_id": "q0", "op": "init", "args": {"goal": "rec", "todos": []}}))
+        plan._doc = frames["q2"]["result"]["plan"]
+        plan._run = run("q3")
+        blocked = plan["a"].block("user", "n")
+        self.assertEqual((blocked.key, plan._doc["todos"][0]["state"]), ("a", "blocked"))
+        refusals = {}
+        for rid, step in (("q8", lambda p: p["a"]._op("accepted_by_user", note="n")),
+                          ("q9", lambda p: p["a"].block({"watch": {"probe": "false", "everyMs": 59000}}, "n")),
+                          ("q10", lambda p: p._run(p._step("set", {"rows": []})))):
+            plan._run = run(rid)
+            with self.assertRaises(Exception) as raised:
+                step(plan)
+            refusals[rid] = (type(raised.exception).__name__, getattr(raised.exception, "kind", None))
+        self.assertEqual(refusals, {"q8": ("PlanError", "not_owner"), "q9": ("Refused", "denied"),
+                                    "q10": ("NotYet", None)})
+        self.assertIn("CLIENT_FLOOR_MS", frames["q9"]["result"]["refusal"]["message"])
+
+    def test_a_contract_renders_as_the_kernels_does_and_names_its_checker_by_content(self):
+        wire, blobs = yi_sdk.contract(yi_sdk.cmd("make -s check", critical=True)).render("inline")
+        checker = wire["items"][0]["decider"]["cmd"]["checker"]
+        self.assertEqual(json.loads(blobs[0]["text"])["command"], "make -s check")
+        self.assertEqual(checker["digest"], "sha256:" + __import__("hashlib").sha256(blobs[0]["text"].encode()).hexdigest())
+        with self.assertRaises(ValueError):
+            yi_sdk.schema("local://schema.json")
+        self.assertEqual(yi_sdk.Writer(accept="make").accept.items[0].kind, "cmd")
+
     def test_only_an_ask_naming_a_request_in_flight_reaches_approve(self):
         ask = lambda patch, call_id: {"title": "bash requires permission", "description": f"x: {patch}",
                                       "subject": {"toolCall": {"toolCallId": call_id, "content": [

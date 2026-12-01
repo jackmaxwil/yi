@@ -879,10 +879,11 @@ class Core:
         return ToolCall("bash", {"command": patch}, "", params.get("title", ""), params.get("description", ""),
                         rules, None, patch)
 
-    def plan_op(self, op, args, plan, request_id, expected_revision):
-        """The kernel's `plan_op`: a minted `request_id` unless one is given; only `view` is offered."""
+    def plan_op(self, op, args, plan, request_id, expected_revision, artifacts=None):
+        """The kernel's `plan_op`: a minted `request_id` unless one is given; `artifacts` are the
+        `{media_type, text}` blobs the op's args name by digest."""
         payload = {"request_id": request_id or str(uuid.uuid4()), "plan": plan,
-                   "expected_revision": expected_revision, "op": op, "args": args}
+                   "expected_revision": expected_revision, "op": op, "args": args, "artifacts": artifacts}
         payload = {key: value for key, value in payload.items() if value is not None}
         return (yield from self.host("plan.op", payload, "HostPlanReply"))
 

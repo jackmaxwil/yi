@@ -355,10 +355,7 @@ fn narrowed(verb: &str, payload: &Map<String, Value>) -> Option<String> {
     let word = |key: &str| payload.get(key).and_then(Value::as_str);
     let absent = |key: &str| payload.get(key).is_none_or(Value::is_null);
     match verb {
-        "plan.op" if word("op") != Some("view") => Some(format!(
-            "plan.op {} is not offered to a client: _yi/host offers plan.op with op \"view\" only",
-            echoed(word("op").unwrap_or_default())
-        )),
+        "plan.op" if word("op") != Some("view") => planned(word("op").unwrap_or_default(), payload),
         "plan.op" => {
             // Invariant: the host judges every `on` in the args, at any depth, before it refuses
             // a key, so a view's args are nothing or a bool `full`.
@@ -392,6 +389,151 @@ fn narrowed(verb: &str, payload: &Map<String, Value>) -> Option<String> {
         }
         _ => None,
     }
+}
+
+/// The plan ops a client sends, each with the keys of its `args`: the kernel `Plan`'s verbs, and
+/// the ones only the person may apply, which reach the engine to be refused in its own words.
+const PLAN_OPS: [(&str, &[&str]); 16] = [
+    ("init", &["goal", "todos"]),
+    ("append", &["todos"]),
+    ("start", &["label"]),
+    ("submit", &["label", "attempt", "output"]),
+    ("done", &["label", "output"]),
+    ("fail", &["label", "cause"]),
+    ("block", &["label", "on", "note"]),
+    ("unblock", &["label"]),
+    ("retry", &["label", "delegation"]),
+    ("drop", &["label"]),
+    ("decompose", &["label", "todos"]),
+    ("supersede", &["reason", "todos"]),
+    ("repair", &["resolutions"]),
+    ("accepted_by_user", &["label", "note", "output"]),
+    ("resolve", &["label", "attempt", "resolution"]),
+    ("fuse_reset", &[]),
+];
+
+/// Invariant: every object a client's plan op carries, by the key that holds it, and the keys it
+/// may take; an object under any other key is refused, so no field the host reads goes unlisted.
+const PLAN_SHAPES: [(&str, &[&str]); 18] = [
+    (
+        "plan.op",
+        &[
+            "request_id",
+            "op",
+            "plan",
+            "expected_revision",
+            "args",
+            "artifacts",
+        ],
+    ),
+    ("artifacts", &["media_type", "text"]),
+    ("todos", &["label", "after", "delegation", "contract"]),
+    (
+        "delegation",
+        &["spec", "accept", "context", "note", "note_ref"],
+    ),
+    (
+        "spec",
+        &["role", "model", "effort", "tools", "isolation", "wall"],
+    ),
+    ("wall", &["deny_write", "deny_read", "deny_url"]),
+    ("accept", &["stated", "command"]),
+    ("contract", &["class", "items", "threshold", "min_coverage"]),
+    ("items", &["id", "critical", "weight", "decider"]),
+    ("decider", &["cmd", "schema", "example"]),
+    ("cmd", &["checker", "timeout_ms"]),
+    ("criterion", &["schema"]),
+    ("example", &["cases", "runner", "timeout_ms"]),
+    ("ref", &["digest", "media_type", "length", "provenance"]),
+    ("on", &["child", "external", "channel", "watch"]),
+    ("external", &["probe"]),
+    ("channel", &["address", "filter"]),
+    (
+        "watch",
+        &[
+            "probe",
+            "everyMs",
+            "timeoutMs",
+            "success",
+            "fail",
+            "failProbe",
+            "progress",
+            "stallMs",
+        ],
+    ),
+];
+
+/// The shape an object takes from the key holding it, where the key alone does not name it.
+const PLAN_NESTED: [(&str, &str, &str); 9] = [
+    ("decider", "schema", "criterion"),
+    ("criterion", "schema", "ref"),
+    ("cmd", "checker", "ref"),
+    ("example", "cases", "ref"),
+    ("example", "runner", "ref"),
+    ("delegation", "note_ref", "ref"),
+    ("args", "resolution", "action"),
+    ("resolutions", "action", "action"),
+    ("action", "fail", "failed"),
+];
+
+/// The objects a repair or a resolve carries, read by the engine only to refuse a client.
+const PLAN_RESOLVED: [(&str, &[&str]); 3] = [
+    ("resolutions", &["label", "action"]),
+    ("action", &["fail"]),
+    ("failed", &["cause"]),
+];
+
+/// The first key, by its path, that the shape holding it does not name: an object or a list of
+/// objects under a key with no shape is stray whole.
+fn stray(shape: &str, keys: &[&str], object: &Map<String, Value>, at: &str) -> Option<String> {
+    for (key, value) in object {
+        let path = format!("{at}.{key}");
+        if !keys.contains(&key.as_str()) {
+            return Some(path);
+        }
+        let inner = (PLAN_NESTED.iter())
+            .find(|(outer, held, _)| *outer == shape && held == key)
+            .map_or(key.as_str(), |(.., inner)| inner);
+        let inner_keys = (PLAN_SHAPES.iter().chain(&PLAN_RESOLVED))
+            .find(|(name, _)| *name == inner)
+            .map(|(_, keys)| *keys);
+        let items = match value {
+            Value::Array(items) => items.iter().collect(),
+            value => vec![value],
+        };
+        let found = items.into_iter().find_map(|item| match (item, inner_keys) {
+            (Value::Object(object), Some(keys)) => stray(inner, keys, object, &path),
+            (Value::Object(_) | Value::Array(_), _) => Some(path.clone()),
+            _ => None,
+        });
+        if found.is_some() {
+            return found;
+        }
+    }
+    None
+}
+
+/// A client's plan op past `view`: one of [`PLAN_OPS`], every key its shape's, nested included.
+fn planned(op: &str, payload: &Map<String, Value>) -> Option<String> {
+    let Some((_, args)) = PLAN_OPS.iter().find(|(name, _)| *name == op) else {
+        let offered: Vec<&str> = PLAN_OPS.iter().map(|(name, _)| *name).collect();
+        return Some(format!(
+            "plan.op {} is not offered to a client: _yi/host offers plan.op view, {}; set, split, reorder, add_edge and reconcile are the model's plan tool's, import reads a plan from a url no gate judges before it is stored, and program records a kernel cell a client does not have",
+            echoed(op),
+            offered.join(", ")
+        ));
+    };
+    let mut top = payload.clone();
+    let given = top.remove("args");
+    let top_keys = PLAN_SHAPES.first().map_or(&[][..], |(_, keys)| *keys);
+    let stray = stray("plan.op", top_keys, &top, "payload").or_else(|| match given {
+        Some(Value::Object(given)) => stray("args", args, &given, "payload.args"),
+        _ => None,
+    })?;
+    Some(format!(
+        "plan.op {op} from a client takes only the keys its shape names; {} is not one of them",
+        echoed(&stray)
+    ))
 }
 
 /// The sizes inside a client's allowed keys: a channel's retention keeps a counted few, and a
@@ -675,6 +817,100 @@ mod tests {
         fn drop(&mut self) {
             self.0.fetch_sub(1, Ordering::SeqCst);
         }
+    }
+
+    /// Dies with a key the host reads let through a client's plan op at any depth, a list of
+    /// objects under a key with no shape, or a plan op past the kernel `Plan`'s verbs offered.
+    #[test]
+    fn a_clients_plan_op_takes_only_its_shapes_keys() -> Result<(), String> {
+        let sent = |op: &str, args: Value| {
+            admit(
+                "plan.op",
+                &json!({"request_id": "r", "op": op, "args": args}),
+            )
+        };
+        let checker = json!({"digest": "d", "media_type": "m", "length": 1});
+        let item = |checker: Value| {
+            json!({"id": "c", "critical": true, "weight": 1,
+                "decider": {"cmd": {"checker": checker, "timeout_ms": 1}}})
+        };
+        let writer =
+            json!({"spec": {"role": "writer", "isolation": "worktree"}, "accept": {"stated": "x"}});
+        let todo = json!({"label": "t", "after": ["s"], "delegation": writer,
+            "contract": {"class": "writer", "items": [item(checker.clone())]}});
+        sent("append", json!({"todos": [todo]})).map_err(|refused| refused.1)?;
+        let mut stray = checker;
+        stray["extra"] = json!(1);
+        let contracted = json!({"label": "t", "contract": {"items": [item(stray)]}});
+        for (op, args, path) in [
+            (
+                "append",
+                json!({"todos": [{"label": "t", "children": []}]}),
+                "payload.args.todos.children",
+            ),
+            (
+                "append",
+                json!({"todos": [{"label": "t", "intent": ["user://1"]}]}),
+                "payload.args.todos.intent",
+            ),
+            (
+                "append",
+                json!({"todos": [], "for_task": "t"}),
+                "payload.args.for_task",
+            ),
+            (
+                "append",
+                json!({"todos": [contracted]}),
+                "payload.args.todos.contract.items.decider.cmd.checker.extra",
+            ),
+            (
+                "retry",
+                json!({"label": "t", "delegation": {"spec": {"budget": 9}}}),
+                "payload.args.delegation.spec.budget",
+            ),
+            (
+                "block",
+                json!({"label": "t", "on": {"watch": {"probe": "p", "todo": "x"}}}),
+                "payload.args.on.watch.todo",
+            ),
+            (
+                "done",
+                json!({"label": "t", "output": {"url": "x"}}),
+                "payload.args.output",
+            ),
+            (
+                "done",
+                json!({"label": "t", "output": [["x"]]}),
+                "payload.args.output",
+            ),
+        ] {
+            let (code, message) = sent(op, args).err().ok_or(op)?;
+            assert_eq!(code, HOST_REFUSED);
+            assert!(
+                message.ends_with(&format!("{path} is not one of them")),
+                "{message}"
+            );
+        }
+        let forged =
+            json!({"request_id": "r", "op": "start", "actor": "user://1", "args": {"label": "t"}});
+        let (_, message) = admit("plan.op", &forged).err().ok_or("an actor passed")?;
+        assert!(
+            message.ends_with("payload.actor is not one of them"),
+            "{message}"
+        );
+        for op in [
+            "set",
+            "split",
+            "import",
+            "program",
+            "reorder",
+            "add_edge",
+            "reconcile",
+        ] {
+            let (_, message) = sent(op, json!({})).err().ok_or(op)?;
+            assert!(message.contains("is not offered to a client"), "{message}");
+        }
+        Ok(())
     }
 
     /// Dies with a client's oversized verb or payload echoed back whole in its own refusal.

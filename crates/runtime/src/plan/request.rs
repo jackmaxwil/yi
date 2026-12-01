@@ -6,14 +6,14 @@ use std::sync::{Arc, Mutex};
 use crate::args::Args;
 use serde_json::{Map, Value, json};
 use yi_types::plan::canonical::{Digest, canonical_digest};
-use yi_types::plan::doc::{PlanId, TodoLabel, TouchCount};
+use yi_types::plan::doc::{PlanId, TodoLabel, TodoState, TouchCount};
 use yi_types::plan::ledger::RequestId;
 
 use super::ops::{Actor, Op, PlanEngine, PlanOpError};
 use super::render::render_outcome;
 use super::table::OpKind;
 use super::tool::{PlanToolError, declared};
-use crate::schedule::GateFn;
+use crate::schedule::{GateFn, HeartbeatService};
 
 /// ponytail: a linear scan over 64 replies keyed on request id and args digest, holding only
 /// refusals that never reached the journal (a refused parse or actor); the journal replays the rest.
@@ -241,7 +241,7 @@ pub(super) fn armed(args: &Map<String, Value>) -> Vec<String> {
 fn answer(
     engine: &PlanEngine,
     actor: &Actor,
-    gate: Option<&GateFn>,
+    (gate, beat): (Option<&GateFn>, Option<&HeartbeatService>),
     payload: Payload,
 ) -> Map<String, Value> {
     let Payload {
@@ -250,8 +250,9 @@ fn answer(
         args,
         artifacts,
     } = payload;
+    let client = crate::kernel::client::from_client();
     let denied = gate.and_then(|gate| armed(&args).iter().find_map(|command| gate(command)));
-    if let Some(denial) = denied {
+    if let Some(denial) = denied.filter(|_| !client) {
         return refusal(&request_id, None, "denied", denial);
     }
     let (mut request, blobs) = match declared(actor, &args) {
@@ -278,8 +279,27 @@ fn answer(
     if guarded(&request.op) {
         request.expected_revision = expected_revision.map(TouchCount);
     }
+    // Invariant: a client's op is refused before anything is stored: a plan it may not change,
+    // then every command it sets, then its wait against the session's standing work.
+    let wait = match client.then(|| {
+        super::client::owned(engine, &request).map_err(|why| ("not_owner", why))?;
+        let sent = (blobs.as_slice(), artifacts.as_slice());
+        super::client::judged(engine, &request, sent, gate, armed(&args))
+            .and_then(|()| super::client::armed_wait(beat, engine, &request))
+            .map_err(|why| ("denied", why))
+    }) {
+        Some(Err((code, why))) => return refusal(&request_id, None, code, why),
+        Some(Ok(wait)) => wait,
+        None => None,
+    };
+    let unarm = || {
+        if let (Some(beat), Some(id)) = (beat, &wait) {
+            beat.unarm(id);
+        }
+    };
     let op = request.op.clone();
     if let Err(message) = store_artifacts(engine, actor, plan.clone(), &op, &artifacts) {
+        unarm();
         // The rider refuses the principal, not the arguments, so a caller that may not write
         // blobs reads the same code the step table gives it and can stop asking.
         let code = if message.starts_with(OWNER_ONLY) {
@@ -291,6 +311,12 @@ fn answer(
     }
     match super::apply::apply_set(engine, request, &blobs) {
         Ok(outcome) => {
+            if let Some(beat) = beat.filter(|_| guarded(&op)) {
+                let blocked = (outcome.plan.todos.iter())
+                    .filter(|todo| matches!(todo.state, TodoState::Blocked { .. }))
+                    .map(|todo| &todo.label);
+                beat.release_waits(&outcome.plan.id, &blocked.collect::<Vec<_>>());
+            }
             let mut reply = Map::new();
             reply.insert("ok".to_owned(), Value::Bool(true));
             reply.insert("request_id".to_owned(), Value::String(request_id));
@@ -320,6 +346,7 @@ fn answer(
             reply
         }
         Err(error) => {
+            unarm();
             let revision = match &error {
                 PlanOpError::StaleRevision { current, .. } => Some(*current),
                 _ => engine.revision(plan).ok().map(|touched| touched.0),
@@ -367,12 +394,32 @@ pub fn register(
     gate: Option<Arc<GateFn>>,
     registry: &mut crate::kernel::HostRegistry,
 ) {
+    serve(engine, actor, (gate, None), registry);
+}
+
+/// [`register`] with the session's scheduler, whose gate judges and whose fuse counts the waits.
+pub fn register_serving(
+    engine: Arc<PlanEngine>,
+    actor: Actor,
+    beat: Option<Arc<HeartbeatService>>,
+    registry: &mut crate::kernel::HostRegistry,
+) {
+    let gate = beat.as_ref().and_then(|beat| beat.gate());
+    serve(engine, actor, (gate, beat), registry);
+}
+
+fn serve(
+    engine: Arc<PlanEngine>,
+    actor: Actor,
+    (gate, beat): (Option<Arc<GateFn>>, Option<Arc<HeartbeatService>>),
+    registry: &mut crate::kernel::HostRegistry,
+) {
     let replay: Replay = Arc::new(Mutex::new(VecDeque::new()));
     registry.register("plan.op", move |payload| {
         let engine = Arc::clone(&engine);
         let actor = actor.clone();
         let replay = Arc::clone(&replay);
-        let gate = gate.clone();
+        let (gate, beat) = (gate.clone(), beat.clone());
         Box::pin(async move {
             let payload = parse_payload(&payload)?;
             let args = canonical_digest(&Value::Object(payload.args.clone()))
@@ -384,7 +431,7 @@ pub fn register(
             let client = crate::kernel::client::current();
             let reply = tokio::task::spawn_blocking(move || {
                 crate::kernel::client::as_client(client, || {
-                    answer(&engine, &actor, gate.as_deref(), payload)
+                    answer(&engine, &actor, (gate.as_deref(), beat.as_deref()), payload)
                 })
             })
             .await

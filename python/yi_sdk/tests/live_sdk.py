@@ -478,7 +478,7 @@ class Children(Live):
                 shown, paused = s.watcher(w), s.pause(h)
                 view, status = s.plan_op("view"), s.compact_status()
                 refusals = []
-                for bad in (s.goal, lambda: s.plan_op("init", {"goal": "g"})):
+                for bad in (s.goal, lambda: s.plan_op("set", {"rows": []})):
                     with self.assertRaises((yi.Failed, yi.NotYet)) as refused:
                         bad()
                     refusals.append((type(refused.exception), str(refused.exception)))
@@ -490,7 +490,11 @@ class Children(Live):
         self.assertEqual((view.ok, view.refusal["kind"], status.scheduled), (False, "no_plan", False))
         self.assertEqual(refusals, [
             (yi.Failed, "No goal exists for this session; create one with goal.create."),
-            (yi.NotYet, 'plan.op init is not offered to a client: _yi/host offers plan.op with op "view" only')])
+            (yi.NotYet, "plan.op set is not offered to a client: _yi/host offers plan.op view, init, append, start, "
+                        "submit, done, fail, block, unblock, retry, drop, decompose, supersede, repair, accepted_by_user, "
+                        "resolve, fuse_reset; set, split, reorder, add_edge and reconcile are the model's plan tool's, "
+                        "import reads a plan from a url no gate judges before it is stored, and program records a kernel "
+                        "cell a client does not have")])
         self.assertEqual((stopped.cancelled, stopped.id, gone.deleted, after), (True, w, True, ("cancelled", "cancelled")))
 
     def test_the_async_twin_reads_standing_work_too(self):
@@ -547,6 +551,38 @@ class Children(Live):
                 return ((await s.resume(job)).job.status, (await s.watch("false", every="1h")).status,
                         (await s.tree().check("true")).state, goal.token_budget, (await s.goal_update("blocked")).status)
         self.assertEqual(asyncio.run(main()), ("active", "active", "green", 100, "blocked"))
+
+    def test_a_programs_plan_check_is_asked_about_and_done_runs_the_judged_one(self):
+        seen = []
+
+        def approve(call):
+            seen.append(call.args["command"])
+            return yi.DENY if "gone" in call.args["command"] else yi.ALLOW
+
+        check = lambda command: yi.contract(yi.cmd(command, critical=True))
+        with self.yi.session(here=True, approve=approve) as s:
+            plan = s.plan("ship it")
+            with self.assertRaises(yi.Refused) as denied:
+                plan.todo("doomed", accept=check("rm -f gone"))
+            build = plan.todo("build", accept=check("rm -f kept"))
+            again = plan.todo("build", accept=check("rm -f kept"))
+            build.start()
+            build.done()
+            later = s.attach_plan()
+        self.assertIn("Permission denied", str(denied.exception))
+        self.assertEqual(seen, ["rm -f gone", "rm -f kept"])
+        self.assertEqual((again.label, later.id, later["build"]._doc["resolution"]), ("build", plan.id, "verified_done"))
+        self.assertEqual([t.key for t in later.todos], ["build"])
+
+    def test_the_async_twin_runs_a_plan_too(self):
+        async def main():
+            async with yi.aio.Yi(home=self.home, bin=BIN).session(here=True, approve="yolo") as s:
+                plan = await s.plan("ship it")
+                todo = await plan.todo("build", accept=yi.aio.contract(yi.aio.cmd("true", critical=True)))
+                await todo.start()
+                await todo.done()
+                return await todo.state(), (await s.attach_plan(plan.id)).id
+        self.assertEqual(asyncio.run(main()), ("done", "ship-it"))
 
     def test_a_service_answers_mail_and_ends_on_delete_with_the_kernels_refusals(self):
         with yi.testing.faux(replies=["ready", "thinking about it", "the answer is 42"]) as model:

@@ -10,10 +10,13 @@ from ._core import (ALLOW, ALWAYS, DENY, Answer, Ask, AskOption, Busy, ChildUpda
                     NotYet, SessionInfo, Text, Tool, ToolCall, ToolEnd, ToolStart, argv, tool)
 from ._version import VERSION as __version__
 from ._wire import AgentEvent, SessionStats
+from . import plan as _plan
+from .plan import Plan, PlanError, Reader, Refused, SpecDrift, Stale, Todo, Writer, cmd, contract, example, schema
 
 __all__ = ["ALLOW", "ALWAYS", "DENY", "AgentEvent", "Answer", "Ask", "AskOption", "Busy", "ChildUpdate", "Daemon",
            "Denied", "Failed", "NotYet", "Session", "SessionInfo", "SessionStats", "Text", "Tool", "ToolCall",
-           "ToolEnd", "ToolStart", "Turn", "Yi", "ask", "connect", "run", "session", "tool"]
+           "ToolEnd", "ToolStart", "Turn", "Yi", "ask", "connect", "run", "session", "tool", "Plan", "PlanError",
+           "Reader", "Refused", "SpecDrift", "Stale", "Todo", "Writer", "cmd", "contract", "example", "schema"]
 TAIL = 40
 
 
@@ -507,9 +510,22 @@ class Session:
         """`goal.update`: `complete` (the check must pass) or `blocked`."""
         return self._pipe.run(self._core.goal_update(status))
 
-    def plan_op(self, op, args=None, *, plan=None, request_id=None, expected_revision=None):
-        """`rlm.plan_op(op, args)`: `op="view"` alone is offered; a refusal is data, read `ok`."""
-        return self._pipe.run(self._core.plan_op(op, args, plan, request_id, expected_revision))
+    def plan_op(self, op, args=None, *, plan=None, request_id=None, expected_revision=None, artifacts=None):
+        """`rlm.plan_op(op, args)`: a refusal is data, read `ok`. `Session.plan` is the program's road."""
+        return self._pipe.run(self._core.plan_op(op, args, plan, request_id, expected_revision, artifacts))
+
+    def plan(self, goal, request_id=None):
+        """`yi.Plan.create(goal)`: a new plan this client may change; every check a todo sets is
+        asked about through `approve` before it is stored, and `done` runs that string."""
+        return self._pipe.run(_plan.opened(self._pipe.run, self._core, goal, request_id))
+
+    def attach_plan(self, plan_id=None):
+        """`yi.Plan.attach(plan_id)`; with no id, the session's open plan. Another's plan is read-only."""
+        return self._pipe.run(_plan.attached(self._pipe.run, self._core, plan_id))
+
+    def resume_plan(self, plan_id):
+        """`yi.Plan.resume(plan_id)`: reattach after a restart through `repair`."""
+        return self._pipe.run(_plan.resumed(self._pipe.run, self._core, plan_id))
 
     def compact_status(self):
         """How full the context is (`compact.status`): `tokens` of `context_window`, `percent`."""
