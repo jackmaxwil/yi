@@ -87,9 +87,78 @@ fn subscription(
     })
 }
 
+/// Invariant: live watchers and subscriptions a session may hold when a client arms one; the
+/// per-client cap on open waits, since each is a wait that outlives its client and wakes a turn.
+pub const STANDING_PER_SESSION: usize = 8;
+
+fn standing_full(held: usize) -> String {
+    format!(
+        "standing work: this session holds {held} live watchers and subscriptions, at the STANDING_PER_SESSION cap of {STANDING_PER_SESSION} for work a client arms; a slot frees when one stops: rlm_watch.cancel or rlm_heartbeat.delete one that rlm_watch.list or rlm_heartbeat.list shows"
+    )
+}
+
 impl HeartbeatService {
     pub(crate) fn gate(&self) -> Option<std::sync::Arc<super::GateFn>> {
         self.gate.clone()
+    }
+
+    /// The session's live watchers and subscriptions, the jobs a cancel or a delete stops.
+    fn standing(&self, jobs: &[Job]) -> usize {
+        let owner = self.session_id();
+        let subscribed = Some(yi_types::schedule::JobSource::RlmHeartbeat);
+        (jobs.iter())
+            .filter(|job| job.session_id == owner)
+            .filter(|job| matches!(job.status, JobStatus::Active | JobStatus::Paused))
+            .filter(|job| job.watcher.is_some() || job.source == subscribed)
+            .count()
+    }
+
+    /// Refuses a client's create once the session holds [`STANDING_PER_SESSION`] live jobs,
+    /// before its command is judged, so a full session asks the person nothing.
+    fn standing_room(&self) -> Result<(), String> {
+        let held = self.standing(&self.store().snapshot().jobs);
+        match crate::kernel::client::from_client() && held >= STANDING_PER_SESSION {
+            true => Err(standing_full(held)),
+            false => Ok(()),
+        }
+    }
+
+    /// Stores a job; a client's is counted against the fuse in the same write, so two clients
+    /// racing for the last slot cannot both take it.
+    fn store_counted(&self, job: Job) -> Result<Job, String> {
+        let client = crate::kernel::client::from_client();
+        self.store().mutate(|state| {
+            let held = self.standing(&state.jobs);
+            if client && held >= STANDING_PER_SESSION {
+                return Err(standing_full(held));
+            }
+            state.jobs.push(job.clone());
+            Ok(job)
+        })
+    }
+
+    /// What a subscription to `address` runs on each tick: for a client, a channel's own source,
+    /// which an earlier subscription armed; an installed adapter there is refused, as by name.
+    fn fed_by(&self, address: &str) -> Result<String, String> {
+        let named = (address.starts_with(super::channel::CHANNEL_SCHEME))
+            .then_some(self.channels.as_ref())
+            .flatten()
+            .filter(|_| crate::kernel::client::from_client());
+        let meta = named.and_then(|home| {
+            super::channel::Channel::named(home, address)
+                .ok()?
+                .meta()
+                .ok()
+        });
+        let Some(source) = meta.map(|meta| meta.source) else {
+            return Ok(address.to_owned());
+        };
+        match super::adapter::scheme(&source) {
+            Some("exec" | "file" | "channel" | "clock") | None => Ok(source),
+            Some(_) => Err(format!(
+                "{address} is fed by {source}, an installed adapter that runs on the host outside the sandbox, so a client does not subscribe to it"
+            )),
+        }
     }
 
     /// A clock job from `schedule` or a `clock://` address, or a channel subscription from any
@@ -126,7 +195,8 @@ impl HeartbeatService {
                 })
             }
             (None, Some(address)) => {
-                let command = super::adapter::exec_command(address);
+                let source = self.fed_by(address)?;
+                let command = super::adapter::exec_command(&source);
                 if let Some(refused) = command.and_then(|command| self.gate.as_ref()?(&command)) {
                     return Err(refused);
                 }
@@ -239,18 +309,17 @@ impl HeartbeatService {
         registry.register("rlm_heartbeat.create", move |payload| {
             let create = std::sync::Arc::clone(&create);
             // Off the reactor: an exec:// address may wait on the user's permission answer.
-            Box::pin(async move {
-                tokio::task::spawn_blocking(move || {
-                    let job = create.create_job(&payload)?;
-                    create.store().mutate(|state| state.jobs.push(job.clone()));
+            Box::pin(crate::lease::off_executor(
+                "rlm_heartbeat.create",
+                move || {
+                    create.standing_room()?;
+                    let job = create.store_counted(create.create_job(&payload)?)?;
                     serde_json::json!({"job": job})
                         .as_object()
                         .cloned()
                         .ok_or_else(|| "serialization failed".to_owned())
-                })
-                .await
-                .map_err(|error| error.to_string())?
-            })
+                },
+            ))
         });
         let update = std::sync::Arc::clone(self);
         registry.register("rlm_heartbeat.update", move |payload| {
@@ -375,20 +444,14 @@ impl HeartbeatService {
         let w_create = std::sync::Arc::clone(self);
         registry.register("rlm_watch.create", move |payload| {
             let w_create = std::sync::Arc::clone(&w_create);
-            Box::pin(async move {
-                tokio::task::spawn_blocking(move || {
-                    let job = w_create.create_watcher_job(&payload)?;
-                    w_create
-                        .store()
-                        .mutate(|state| state.jobs.push(job.clone()));
-                    serde_json::json!({"watcher": job})
-                        .as_object()
-                        .cloned()
-                        .ok_or_else(|| "serialization failed".to_owned())
-                })
-                .await
-                .map_err(|error| error.to_string())?
-            })
+            Box::pin(crate::lease::off_executor("rlm_watch.create", move || {
+                w_create.standing_room()?;
+                let job = w_create.store_counted(w_create.create_watcher_job(&payload)?)?;
+                serde_json::json!({"watcher": job})
+                    .as_object()
+                    .cloned()
+                    .ok_or_else(|| "serialization failed".to_owned())
+            }))
         });
         let w_check = std::sync::Arc::clone(self);
         registry.register("rlm_watch.check", move |payload| {

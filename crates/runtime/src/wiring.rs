@@ -299,6 +299,12 @@ fn wire_goal(
 ) {
     let plan_stale_turns = wiring.plan_stale_turns;
     let service = crate::goal::attach_goal(session, plans_dir.to_path_buf(), wiring.cwd.clone());
+    service.set_gate(crate::tools::host_gate(
+        wiring,
+        session.rules_handle(),
+        RuleEngine::check_tool,
+        wiring.own_paths(session),
+    ));
     service.register(registry);
     session.set_goal_service(service);
     let plan = crate::plan::attach_plan(session, plan_stale_turns, plans_dir.to_path_buf());

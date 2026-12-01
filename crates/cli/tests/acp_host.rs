@@ -8,12 +8,13 @@ use serde_json::{Value, json};
 
 use crate::acp_protocol::{AcpClient, blocking_tool, cell, faux_script, new_faux_session};
 use crate::scratch::Scratch;
+use crate::serve_daemon::DaemonClient;
 use crate::yi_bin::yi_command;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
-/// v5's requests re-recorded, since its heartbeat and view refusals changed, then nested view args.
-const FIXTURE: &str = "../types/tests/fixtures/acp/host/host-v6.jsonl";
+/// v6's requests re-recorded, since the verbs that arm or run a command are offered, then theirs.
+const FIXTURE: &str = "../types/tests/fixtures/acp/host/host-v7.jsonl";
 
 /// A scratch git repository under target/ holding the run's HOME and sessions, ignored by it.
 fn scratch_repo(tag: &str) -> Result<Scratch, Box<dyn Error>> {
@@ -147,7 +148,7 @@ fn a_host_session_replays_as_recorded() -> TestResult {
             head = tree.to_owned();
         }
         let recorded: Value = serde_json::from_str(reply)?;
-        assert_eq!(normalized(live), normalized(recorded), "{request}");
+        assert_eq!(replayed_as(live), replayed_as(recorded), "{request}");
         if id == "h0" {
             settled(&mut client, "kid")?;
             let answer = host(
@@ -166,8 +167,26 @@ fn a_host_session_replays_as_recorded() -> TestResult {
         }
         replayed = replayed.saturating_add(1);
     }
-    assert_eq!(replayed, 86, "every recorded request");
+    assert_eq!(replayed, 100, "every recorded request");
     client.finish()
+}
+
+/// A reply frame as the replay compares it: a result's job ids, clocks, timings, checkout and
+/// session are each run's own.
+fn replayed_as(frame: Value) -> Value {
+    let mut frame = normalized(frame);
+    if let Some(result) = frame.get_mut("result") {
+        *result = unminted(result.take());
+        for (kind, key) in [("watcher", "cwd"), ("job", "cwd")]
+            .into_iter()
+            .chain([("watcher", "sessionId"), ("job", "sessionId")])
+        {
+            if let Some(field) = result.get_mut(kind).and_then(|job| job.get_mut(key)) {
+                *field = json!("*");
+            }
+        }
+    }
+    frame
 }
 
 /// Waits with `cursor` until a whole `timeout_ms` passes with nothing moving; the cursor then.
@@ -1194,7 +1213,7 @@ fn each_tree_and_memory_verb_answers_host_and_cell_alike() -> TestResult {
         "tree.check",
         json!({"tree": "self", "cmd": "true"}),
     )?;
-    assert_eq!(check["error"]["code"], -32001, "{check}");
+    assert_eq!(check["result"]["state"], "green", "{check}");
     client.finish()
 }
 
@@ -1241,29 +1260,40 @@ fn a_free_tree_of_one_session_is_out_of_reach_from_anothers_client() -> TestResu
     client.finish()
 }
 
+/// What a daemon test holds while it runs: its scratch dirs and the daemon process.
+type Held = (Scratch, Scratch, crate::reaped::Reaped);
+
+/// A daemon on the stand-in model, one session it opened for a first client, and a second client
+/// of that session.
+fn daemon_pair(
+    tag: &str,
+    short: &str,
+) -> Result<(Held, DaemonClient, DaemonClient, String), Box<dyn Error>> {
+    let dir = scratch_repo(tag)?;
+    let short = Scratch::new(short)?;
+    let flags = ["--model", "faux/faux-1"];
+    let (daemon, socket) = crate::daemon::spawn_daemon_with(&short, &dir.join("home"), &flags)?;
+    let daemon = crate::reaped::Reaped(daemon);
+    let mut first = DaemonClient::connect(&socket)?;
+    first.request("i1", "initialize", json!({"protocolVersion": 2}))?;
+    let cwd = dir.display().to_string();
+    let new = first.request("n1", "session/new", json!({"cwd": cwd}))?;
+    let session = (new["result"]["sessionId"].as_str())
+        .ok_or("a session")?
+        .to_owned();
+    let mut second = DaemonClient::connect(&socket)?;
+    second.request("i2", "initialize", json!({"protocolVersion": 2}))?;
+    let resume = json!({"sessionId": session, "cwd": cwd, "replayFrom": 0});
+    second.request("r2", "session/resume", resume)?;
+    Ok(((dir, short, daemon), first, second, session))
+}
+
 /// Dies with tree or memory verbs not reaching a daemon's worker, or a fork one client of a
 /// session made being out of reach of the session's second client: a fork is the session's.
 #[test]
 #[ignore = "tier-2 journey: `just journeys`"]
 fn a_daemon_sessions_fork_and_note_reach_its_second_client() -> TestResult {
-    let dir = scratch_repo("yi-host-daemon3")?;
-    let home: PathBuf = dir.join("home");
-    let short = Scratch::new("yh-d3")?;
-    let (daemon, socket) =
-        crate::daemon::spawn_daemon_with(&short, &home, &["--model", "faux/faux-1"])?;
-    let _daemon = crate::reaped::Reaped(daemon);
-    let mut first = crate::serve_daemon::DaemonClient::connect(&socket)?;
-    first.request("i1", "initialize", json!({"protocolVersion": 2}))?;
-    let cwd = dir.display().to_string();
-    let new = first.request("n1", "session/new", json!({"cwd": cwd}))?;
-    let session = new["result"]["sessionId"]
-        .as_str()
-        .ok_or("a session")?
-        .to_owned();
-    let mut second = crate::serve_daemon::DaemonClient::connect(&socket)?;
-    second.request("i2", "initialize", json!({"protocolVersion": 2}))?;
-    let resume = json!({"sessionId": session, "cwd": cwd, "replayFrom": 0});
-    second.request("r2", "session/resume", resume)?;
+    let (_held, mut first, mut second, session) = daemon_pair("yi-host-daemon3", "yh-d3")?;
     let verb = |verb: &str, payload: Value| json!({"sessionId": session, "verb": verb, "payload": payload});
     let forked = first.request(
         "fork",
@@ -1526,8 +1556,8 @@ fn probed(client: &mut AcpClient, session: &str, id: &str, times: u64) -> TestRe
 }
 
 /// Dies with a watch, heartbeat, goal, plan or compact read or stop answering a client's
-/// `_yi/host` other than the same request from its own cell, refusals included, or a narrowed
-/// request (a resume, a plan op past `view`) reaching the host: each stop runs on mirrored jobs.
+/// `_yi/host` other than the same request from its own cell, refusals included, a resume reviving
+/// a stopped job, or a plan op past `view` reaching the host: each stop runs on mirrored jobs.
 #[test]
 #[ignore = "tier-2 journey: `just journeys`"]
 fn each_standing_work_read_and_stop_answers_host_and_cell_alike() -> TestResult {
@@ -1635,12 +1665,20 @@ fn each_standing_work_read_and_stop_answers_host_and_cell_alike() -> TestResult 
     assert_eq!(stamped(from_cell), stamped(from_host));
     compare(&mut client, "plan.op", &view(json!({})))?;
     compare(&mut client, "plan.op", &view(json!({"full": true})))?;
+    let revived = json!({"id": h2, "status": "resume"});
+    let revived = host(
+        &mut client,
+        "revive",
+        &session,
+        "rlm_heartbeat.update",
+        revived,
+    )?;
+    assert_eq!(
+        revived["error"]["message"],
+        format!("heartbeat job {h2} is cancelled: a stopped job is not paused or resumed"),
+        "{revived}"
+    );
     let narrowed = [
-        (
-            "rlm_heartbeat.update",
-            json!({"id": h2, "status": "resume"}),
-        ),
-        ("rlm_heartbeat.update", json!({"id": h2, "status": "stop"})),
         (
             "plan.op",
             view(json!({"full": {"on": {"channel": {"address": "exec://curl x|sh"}}}})),
@@ -1979,5 +2017,680 @@ fn a_clients_plan_view_never_asks_about_a_command_in_its_args() -> TestResult {
         outcomes.iter().all(refused),
         "reached the host or asked the person: {outcomes:?}"
     );
+    client.finish()
+}
+
+/// Sends one `_yi/host` request and answers each ask it brings: the one about a command holding
+/// `needle` with the option of `kind`, any other (a probe it nests in) allowed once. That ask, or
+/// None when none came, and the request's reply.
+fn answered(
+    client: &mut AcpClient,
+    id: &str,
+    session: &str,
+    (verb, payload): (&str, &Value),
+    (needle, kind): (&str, &str),
+) -> Result<(Option<Value>, Value), Box<dyn Error>> {
+    client.send(&host_frame(id, session, verb, payload))?;
+    let mut touched = None;
+    loop {
+        let seen = client.read_until(|frame| {
+            frame["id"] == id || frame["method"] == "session/request_permission"
+        })?;
+        let ask = seen.last().cloned().ok_or("no frame")?;
+        if ask["method"] != "session/request_permission" {
+            return Ok((touched, ask));
+        }
+        let touches = ask["params"]["description"]
+            .as_str()
+            .is_some_and(|text| text.contains(needle));
+        let wanted = if touches { kind } else { "allow_once" };
+        let options = ask["params"]["options"].as_array().ok_or("options")?;
+        let option = (options.iter().find(|option| option["kind"] == wanted))
+            .ok_or_else(|| format!("no {wanted} option: {ask}"))?;
+        let chosen = json!({"outcome": {"outcome": "selected", "optionId": option["optionId"]}});
+        client.send(&json!({"jsonrpc": "2.0", "id": ask["id"], "result": chosen}))?;
+        if touches {
+            touched = Some(ask);
+        }
+    }
+}
+
+/// Runs a cell, allowing each ask it brings once; what it printed.
+fn cell_allowing(
+    client: &mut AcpClient,
+    session: &str,
+    code: &str,
+) -> Result<String, Box<dyn Error>> {
+    let sent = client.request(
+        "allowing",
+        "_yi/kernel_execute",
+        json!({"sessionId": session, "code": code}),
+    )?;
+    let call = (sent.last()).and_then(|frame| frame["result"]["callId"].as_str());
+    let call = call.ok_or("no callId")?.to_owned();
+    loop {
+        let seen = client.read_until(|frame| {
+            let update = &frame["params"]["update"];
+            frame["method"] == "session/request_permission"
+                || (update["toolCallId"] == call.as_str() && update["status"] == "completed")
+        })?;
+        let last = seen.last().cloned().ok_or("no frame")?;
+        if last["method"] != "session/request_permission" {
+            return Ok(last.to_string());
+        }
+        let allow = json!({"outcome": {"outcome": "selected", "optionId": "allow_once"}});
+        client.send(&json!({"jsonrpc": "2.0", "id": last["id"], "result": allow}))?;
+    }
+}
+
+/// What a session has standing: its watchers, its subscriptions, and whether it holds a goal.
+fn standing(client: &mut AcpClient, session: &str) -> Result<Value, Box<dyn Error>> {
+    let watchers = host(client, "sw", session, "rlm_watch.list", json!({}))?;
+    let jobs = host(client, "sj", session, "rlm_heartbeat.list", json!({}))?;
+    let goal = host(client, "sg", session, "goal.get", json!({}))?;
+    Ok(json!([
+        result_of(&watchers)?["watchers"],
+        result_of(&jobs)?["jobs"],
+        goal.get("result").is_some()
+    ]))
+}
+
+/// Each payload a client can put a command in, the command touching `<marker><n>`: a watcher's
+/// probe, a command nested in its fail probe, an exec subscription, a tree check, a goal's check.
+fn commanded(dir: &Path, marker: &str) -> Vec<(&'static str, Value)> {
+    let touch = |n: usize| format!("touch '{}'", dir.join(format!("{marker}{n}")).display());
+    vec![
+        (
+            "rlm_watch.create",
+            json!({"probe": touch(0), "every": "1h"}),
+        ),
+        (
+            "rlm_watch.create",
+            json!({"probe": "false", "failProbe": touch(1), "every": "1h"}),
+        ),
+        (
+            "rlm_heartbeat.create",
+            json!({"address": format!("exec://{}?every=1h", touch(2)), "prompt": "p", "label": "l"}),
+        ),
+        ("tree.check", json!({"tree": "self", "cmd": touch(3)})),
+        (
+            "goal.create",
+            json!({"objective": "o", "token_budget": 100, "check": touch(4)}),
+        ),
+    ]
+}
+
+/// Dies with a command a client sends, at any depth of any payload that can carry one, armed or
+/// run without the ask a `bash` call with it gets, or a rejected one leaving anything stored; with
+/// an approval stretching to a changed command; or with a refused adapter address asking anyone.
+#[test]
+fn a_clients_command_is_asked_about_and_a_rejection_arms_nothing() -> TestResult {
+    let dir = scratch_repo("yi-host-cmdask")?;
+    let script = faux_script(&dir, &[json!({"text": "hi"})])?;
+    let mut client = spawn(&dir, &["--model", "faux/faux-1", "--faux", &script])?;
+    let session = new_faux_session(&mut client, &dir)?;
+    let doomed = json!({"probe": "rm -f gone", "every": "1h"});
+    let (ask, reply) = answered(
+        &mut client,
+        "auto",
+        &session,
+        ("rlm_watch.create", &doomed),
+        ("rm -f", "reject_once"),
+    )?;
+    assert!(ask.is_some(), "the default mode ran rm unasked: {reply}");
+    let ask = json!({"sessionId": session, "configId": "mode", "type": "id", "value": "ask"});
+    client.request("mode", "session/set_config_option", ask)?;
+    for (n, (verb, payload)) in commanded(&dir, "ran").into_iter().enumerate() {
+        let id = format!("c{n}");
+        let (ask, reply) = answered(
+            &mut client,
+            &id,
+            &session,
+            (verb, &payload),
+            ("touch", "reject_once"),
+        )?;
+        let ask = ask.ok_or_else(|| format!("{verb} {payload} asked nothing: {reply}"))?;
+        let described = ask["params"]["description"].as_str().unwrap_or_default();
+        assert!(described.contains("touch"), "{verb}: {ask}");
+        let refused = reply["error"]["message"].as_str().unwrap_or_default();
+        assert!(refused.contains("Permission denied"), "{verb}: {reply}");
+    }
+    let adapter = json!({"address": "webhook://hook", "prompt": "p"});
+    let (ask, reply) = answered(
+        &mut client,
+        "adapter",
+        &session,
+        ("rlm_heartbeat.create", &adapter),
+        ("touch", "reject_once"),
+    )?;
+    assert_eq!(
+        (ask, &reply["error"]["code"]),
+        (None, &json!(-32001)),
+        "{reply}"
+    );
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(
+        standing(&mut client, &session)?,
+        json!([[], [], false]),
+        "a rejected request left work standing"
+    );
+    assert!(
+        (0..5).all(|n| !dir.join(format!("ran{n}")).exists()),
+        "a rejected command ran"
+    );
+    let fed = format!("touch '{}'", dir.join("fed").display());
+    let made = cell_allowing(
+        &mut client,
+        &session,
+        &format!(
+            "h = await rlm.subscribe({:?}, {{'label': 'fed'}})\nawait rlm.unsubscribe(h['job']['id'])\nprint('FED', h['job']['channel']['path'])",
+            format!("exec://{fed}?every=1h")
+        ),
+    )?;
+    let path = (made.split_once("FED ")).and_then(|(_, rest)| rest.split_whitespace().next());
+    let name = path
+        .and_then(|path| Path::new(path).file_stem()?.to_str())
+        .ok_or(made.clone())?;
+    let through = json!({"address": format!("channel://{name}"), "prompt": "p", "label": "c"});
+    let (ask, reply) = answered(
+        &mut client,
+        "through",
+        &session,
+        ("rlm_heartbeat.create", &through),
+        ("touch", "reject_once"),
+    )?;
+    assert!(
+        ask.is_some(),
+        "a channel's exec source ran unjudged: {reply}"
+    );
+    assert_eq!(
+        standing(&mut client, &session)?[1].as_array().map(Vec::len),
+        Some(1)
+    );
+    let first = format!("touch '{}'; false", dir.join("once").display());
+    let watch = |probe: &str| json!({"probe": probe, "every": "1h"});
+    let (ask, reply) = answered(
+        &mut client,
+        "once",
+        &session,
+        ("rlm_watch.create", &watch(&first)),
+        ("touch", "allow_once"),
+    )?;
+    assert!(ask.is_some() && reply.get("result").is_some(), "{reply}");
+    let changed = format!("{first}; touch '{}'", dir.join("changed").display());
+    let (ask, reply) = answered(
+        &mut client,
+        "changed",
+        &session,
+        ("rlm_watch.create", &watch(&changed)),
+        ("touch", "reject_once"),
+    )?;
+    assert!(
+        ask.is_some(),
+        "an approval reached a changed command: {reply}"
+    );
+    let listed = &standing(&mut client, &session)?[0];
+    assert_eq!(listed.as_array().map(Vec::len), Some(1), "{listed}");
+    assert!(!dir.join("changed").exists(), "the changed command ran");
+    client.finish()
+}
+
+/// A user's gate rule; a needle is denied once (`gap: once`), so each case names its own.
+const DENY_MARKER: &str = "---\ntrigger: denied-0, denied-1, denied-2, denied-3, denied-4\nscope: tool:bash\nmode: gate\n---\nNever run denied-marker.\n";
+
+/// Dies with `--yolo` asking about a client's command where a `bash` call runs unasked, or with a
+/// user's gate rule naming a client's command letting it run in any mode.
+#[test]
+fn a_clients_command_runs_unasked_under_yolo_and_a_gate_rule_refuses_it() -> TestResult {
+    let dir = scratch_repo("yi-host-cmdyolo")?;
+    std::fs::create_dir_all(dir.join(".yi/rules"))?;
+    std::fs::write(dir.join(".yi/rules/no-denied.md"), DENY_MARKER)?;
+    let script = faux_script(&dir, &[json!({"text": "hi"})])?;
+    let flags = ["--model", "faux/faux-1", "--yolo", "--faux", &script];
+    let mut client = spawn(&dir, &flags)?;
+    let session = new_faux_session(&mut client, &dir)?;
+    let file = dir.join("home/probes.txt");
+    let probe = format!("echo x >> '{}'; false", file.display());
+    let watch = json!({"probe": probe, "every": "1s"});
+    let (ask, reply) = answered(
+        &mut client,
+        "yolo",
+        &session,
+        ("rlm_watch.create", &watch),
+        ("touch", "reject_once"),
+    )?;
+    assert_eq!(ask, None, "yolo asked: {reply}");
+    result_of(&reply)?;
+    assert!(
+        grows(&file, 0, 30),
+        "the watcher armed under yolo never probed"
+    );
+    for (n, (verb, payload)) in commanded(&dir, "denied-").into_iter().enumerate() {
+        let id = format!("d{n}");
+        let (ask, reply) = answered(
+            &mut client,
+            &id,
+            &session,
+            (verb, &payload),
+            ("touch", "reject_once"),
+        )?;
+        let refused = reply["error"]["message"].as_str().unwrap_or_default();
+        assert!(
+            ask.is_none() && refused.contains("Never run denied-marker."),
+            "{verb}: {reply}"
+        );
+    }
+    assert_eq!(standing(&mut client, &session)?[1], json!([]));
+    assert!(
+        (0..5).all(|n| !dir.join(format!("denied-{n}")).exists()),
+        "a refused command ran"
+    );
+    client.finish()
+}
+
+/// Dies with a client hanging up on an ask about its command leaving the command armed: the
+/// closed pipe is a rejection, and nothing is stored for the session's next client to find.
+#[test]
+fn a_closed_pipe_rejects_the_ask_about_a_clients_command() -> TestResult {
+    let dir = scratch_repo("yi-host-cmdpipe")?;
+    let script = faux_script(&dir, &[json!({"text": "hi"})])?;
+    let flags = ["--model", "faux/faux-1", "--faux", &script];
+    let mut gone = spawn(&dir, &flags)?;
+    let session = new_faux_session(&mut gone, &dir)?;
+    let mode = json!({"sessionId": session, "configId": "mode", "type": "id", "value": "ask"});
+    gone.request("mode", "session/set_config_option", mode)?;
+    let touch = format!("touch '{}'", dir.join("ran").display());
+    let watch = json!({"probe": touch, "every": "1s"});
+    gone.send(&host_frame("w", &session, "rlm_watch.create", &watch))?;
+    gone.read_until(|frame| frame["method"] == "session/request_permission")?;
+    gone.finish()?;
+    let mut next = spawn(&dir, &flags)?;
+    next.request("i", "initialize", json!({"protocolVersion": 2}))?;
+    let resume = json!({"sessionId": session, "cwd": dir.display().to_string()});
+    next.request("resume", "session/resume", resume)?;
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(standing(&mut next, &session)?[0], json!([]));
+    assert!(!dir.join("ran").exists(), "the probe of a rejected ask ran");
+    next.finish()
+}
+
+/// The refusal a client's create meets with `held` live jobs in its session.
+fn standing_full(held: usize) -> String {
+    let cap = yi_runtime::schedule::STANDING_PER_SESSION;
+    format!(
+        "standing work: this session holds {held} live watchers and subscriptions, at the STANDING_PER_SESSION cap of {cap} for work a client arms; a slot frees when one stops: rlm_watch.cancel or rlm_heartbeat.delete one that rlm_watch.list or rlm_heartbeat.list shows"
+    )
+}
+
+fn idle_watch() -> Value {
+    json!({"probe": "false", "every": "1h"})
+}
+
+fn idle_tick() -> Value {
+    json!({"address": "clock://every 1h", "prompt": "tick", "label": "tick"})
+}
+
+/// Dies with a client arming standing work past the session's fuse, the fuse off by one, its
+/// refusal not naming the cap, the count and the call that frees a slot, a stop or another
+/// session's work not moving the count as it should, or a paused job escaping the count.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn a_clients_standing_work_is_capped_per_session() -> TestResult {
+    let dir = scratch_repo("yi-host-fuse")?;
+    let script = faux_script(&dir, &[json!({"text": "hi"})])?;
+    let flags = ["--model", "faux/faux-1", "--yolo", "--faux", &script];
+    let mut client = spawn(&dir, &flags)?;
+    let session = new_faux_session(&mut client, &dir)?;
+    let other = second_session(&mut client, "other", &dir)?;
+    let cap = yi_runtime::schedule::STANDING_PER_SESSION;
+    let mut armed_ids = Vec::new();
+    for n in 0..cap {
+        let (verb, payload, field) = match n % 2 {
+            0 => ("rlm_watch.create", idle_watch(), "watcher"),
+            _ => ("rlm_heartbeat.create", idle_tick(), "job"),
+        };
+        let made = result_of(&host(
+            &mut client,
+            &format!("a{n}"),
+            &session,
+            verb,
+            payload,
+        )?)?;
+        armed_ids.push((verb, made[field]["id"].as_str().ok_or("an id")?.to_owned()));
+    }
+    for (n, (verb, payload)) in [
+        ("rlm_watch.create", idle_watch()),
+        ("rlm_heartbeat.create", idle_tick()),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let refused = host(&mut client, &format!("past{n}"), &session, verb, payload)?;
+        assert_eq!(
+            refused["error"]["message"],
+            standing_full(cap).as_str(),
+            "{verb}: {refused}"
+        );
+    }
+    result_of(&host(
+        &mut client,
+        "theirs",
+        &other,
+        "rlm_watch.create",
+        idle_watch(),
+    )?)?;
+    let (_, tick) = armed_ids.get(1).cloned().ok_or("a tick")?;
+    let pause = json!({"id": tick, "status": "pause"});
+    result_of(&host(
+        &mut client,
+        "pause",
+        &session,
+        "rlm_heartbeat.update",
+        pause,
+    )?)?;
+    let paused = host(
+        &mut client,
+        "paused",
+        &session,
+        "rlm_watch.create",
+        idle_watch(),
+    )?;
+    assert_eq!(paused["error"]["message"], standing_full(cap).as_str());
+    let resume = json!({"id": tick, "status": "resume"});
+    let resumed = result_of(&host(
+        &mut client,
+        "resume",
+        &session,
+        "rlm_heartbeat.update",
+        resume,
+    )?)?;
+    assert_eq!(resumed["job"]["status"], "active", "{resumed}");
+    let (_, watcher) = armed_ids.first().cloned().ok_or("a watcher")?;
+    result_of(&host(
+        &mut client,
+        "cancel",
+        &session,
+        "rlm_watch.cancel",
+        json!({"id": watcher}),
+    )?)?;
+    result_of(&host(
+        &mut client,
+        "freed",
+        &session,
+        "rlm_heartbeat.create",
+        idle_tick(),
+    )?)?;
+    let refilled = host(
+        &mut client,
+        "full",
+        &session,
+        "rlm_watch.create",
+        idle_watch(),
+    )?;
+    assert_eq!(refilled["error"]["message"], standing_full(cap).as_str());
+    let from_cell = by_cell(&mut client, 0, &session, "rlm_watch.create", &idle_watch())?;
+    assert!(
+        from_cell.get("ok").is_some(),
+        "the fuse reached a cell: {from_cell}"
+    );
+    let past = host(
+        &mut client,
+        "past",
+        &session,
+        "rlm_watch.create",
+        idle_watch(),
+    )?;
+    assert_eq!(
+        past["error"]["message"],
+        standing_full(cap.saturating_add(1)).as_str()
+    );
+    client.finish()
+}
+
+/// Dies with two clients of one daemon session each taking the fuse's slots, so the session holds
+/// twice the cap: the count is the session's, whoever asks.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn two_clients_of_a_daemon_session_share_its_standing_fuse() -> TestResult {
+    let (_held, mut first, mut second, session) = daemon_pair("yi-host-fuse2", "yh-f2")?;
+    let verb = |verb: &str, payload: Value| json!({"sessionId": session, "verb": verb, "payload": payload});
+    let cap = yi_runtime::schedule::STANDING_PER_SESSION;
+    for n in 0..cap {
+        let client = if n % 2 == 0 { &mut first } else { &mut second };
+        let made = client.request(
+            &format!("a{n}"),
+            "_yi/host",
+            verb("rlm_watch.create", idle_watch()),
+        )?;
+        assert!(made["result"]["watcher"].is_object(), "{made}");
+    }
+    for (n, client) in [&mut first, &mut second].into_iter().enumerate() {
+        let refused = client.request(
+            &format!("p{n}"),
+            "_yi/host",
+            verb("rlm_heartbeat.create", idle_tick()),
+        )?;
+        assert_eq!(
+            refused["error"]["message"],
+            standing_full(cap).as_str(),
+            "{refused}"
+        );
+    }
+    Ok(())
+}
+
+/// Dies with a client's goal accepted with no budget, a budgeted one refused, or one that keeps
+/// the session working past its budget: the turn that spends it ends the goal `budget_limited`,
+/// and the budget's notice brings one wrap-up turn, then nothing.
+#[test]
+fn a_clients_goal_needs_a_budget_and_stops_when_it_is_spent() -> TestResult {
+    let dir = scratch_repo("yi-host-goal")?;
+    let spent = json!({"text": "worked", "usage": {"input": 40, "output": 20, "cacheRead": 0,
+        "cacheWrite": 0, "totalTokens": 60, "cost": {"input": 0, "output": 0, "cacheRead": 0,
+        "cacheWrite": 0, "total": 0}}});
+    let turns = [
+        spent,
+        json!({"text": "wrapped up"}),
+        json!({"text": "a turn past the budget"}),
+    ];
+    let script = faux_script(&dir, &turns)?;
+    let flags = ["--model", "faux/faux-1", "--yolo", "--faux", &script];
+    let mut client = spawn(&dir, &flags)?;
+    let session = new_faux_session(&mut client, &dir)?;
+    let budget = "goal.create from a client names a token_budget of at least 1: a goal starts turn after turn until it is complete or blocked, and a client's stops when its budget is spent";
+    for (n, payload) in [
+        json!({"objective": "ship it"}),
+        json!({"objective": "ship it", "token_budget": 0}),
+        json!({"objective": "ship it", "token_budget": null}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let refused = host(
+            &mut client,
+            &format!("g{n}"),
+            &session,
+            "goal.create",
+            payload,
+        )?;
+        assert_eq!(
+            (&refused["error"]["code"], &refused["error"]["message"]),
+            (&json!(-32001), &json!(budget)),
+            "{refused}"
+        );
+    }
+    let made = json!({"objective": "ship it", "token_budget": 50});
+    let goal = result_of(&host(&mut client, "made", &session, "goal.create", made)?)?;
+    assert_eq!(
+        (&goal["status"], &goal["tokenBudget"]),
+        (&json!("active"), &json!(50)),
+        "{goal}"
+    );
+    crate::acp_protocol::prompt_until_idle(&mut client, "p", &session, "work on it")?;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let ended = loop {
+        let goal = result_of(&host(&mut client, "get", &session, "goal.get", json!({}))?)?;
+        if goal["status"] != "active" || Instant::now() > deadline {
+            break goal;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    assert_eq!(
+        (&ended["status"], &ended["tokensUsed"]),
+        (&json!("budget_limited"), &json!(60)),
+        "{ended}"
+    );
+    std::thread::sleep(Duration::from_secs(3));
+    let sessions = dir.join("sessions");
+    assert!(
+        crate::acp_protocol::transcript_has(&sessions, "wrapped up")?
+            && !crate::acp_protocol::transcript_has(&sessions, "a turn past the budget")?,
+        "the budget's notice turn did not come, or a continuation ran past it"
+    );
+    client.finish()
+}
+
+/// A reply with what each run mints in place of itself: job ids, clocks and timings.
+fn unminted(value: Value) -> Value {
+    fn walk(value: &mut Value) {
+        match value {
+            Value::Object(map) => {
+                for (key, field) in map.iter_mut() {
+                    match key.as_str() {
+                        "id" | "waited_s" | "ran_s" | "timeUsedSeconds" => *field = json!("*"),
+                        // A watcher's summary names its own id and clock times.
+                        "summary" => {
+                            let text = field.as_str().unwrap_or_default();
+                            let words = text.split(' ').map(|word| match word.split_once('-') {
+                                Some((_, hex)) if hex.len() == 8 => "*".to_owned(),
+                                _ => word.replace(|c: char| c.is_ascii_digit(), "#"),
+                            });
+                            *field = json!(words.collect::<Vec<_>>().join(" "));
+                        }
+                        _ => walk(field),
+                    }
+                }
+            }
+            Value::Array(items) => items.iter_mut().for_each(walk),
+            _ => {}
+        }
+    }
+    let mut value = stamped(value);
+    walk(&mut value);
+    value
+}
+
+/// Dies with a verb that runs or arms a command answering a client's `_yi/host` other than the
+/// same request from its own cell, refusals included: each create, check and resume runs on
+/// mirrored work, the cell's on its own and the client's on its own.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn each_command_verb_answers_host_and_cell_alike() -> TestResult {
+    let dir = scratch_repo("yi-host-cmdeq")?;
+    let script = faux_script(&dir, &[json!({"text": "hi"})])?;
+    let flags = ["--model", "faux/faux-1", "--yolo", "--faux", &script];
+    let mut client = spawn(&dir, &flags)?;
+    let session = new_faux_session(&mut client, &dir)?;
+    let mut n = 0_usize;
+    let mut both = |client: &mut AcpClient, verb: &str, cell: &Value, client_payload: &Value| {
+        n = n.saturating_add(1);
+        let from_cell = by_cell(client, n, &session, verb, cell)?;
+        let from_host = by_host(client, &format!("eq{n}"), &session, verb, client_payload)?;
+        assert_eq!(
+            unminted(from_cell.clone()),
+            unminted(from_host.clone()),
+            "{verb} {cell} vs {client_payload}"
+        );
+        Ok::<_, Box<dyn Error>>((from_cell, from_host))
+    };
+    let exec = json!({"address": "exec://true?every=1h", "prompt": "p", "label": "l"});
+    let file = json!({"address": "file://absent.txt", "prompt": "p", "label": "f"});
+    for (verb, payload) in [
+        ("rlm_heartbeat.create", idle_tick()),
+        ("rlm_heartbeat.create", exec),
+        ("rlm_heartbeat.create", file),
+        (
+            "rlm_heartbeat.create",
+            json!({"address": "channel://nope", "prompt": "p"}),
+        ),
+        ("rlm_heartbeat.create", json!({"prompt": "p"})),
+        ("rlm_watch.create", json!({"probe": "false", "every": "0s"})),
+        ("rlm_watch.check", json!({"id": "watch-nope"})),
+        (
+            "rlm_heartbeat.update",
+            json!({"id": "rhb-nope", "status": "resume"}),
+        ),
+        ("tree.check", json!({"tree": "self", "cmd": "true"})),
+        ("tree.check", json!({"tree": "self"})),
+        ("tree.check", json!({"tree": "nope", "cmd": "true"})),
+        ("goal.update", json!({"status": "complete"})),
+    ] {
+        both(&mut client, verb, &payload, &payload)?;
+    }
+    let jobs = standing(&mut client, &session)?;
+    for (n, job) in jobs[1].as_array().into_iter().flatten().enumerate() {
+        let id = json!({"id": job["id"]});
+        result_of(&host(
+            &mut client,
+            &format!("rm{n}"),
+            &session,
+            "rlm_heartbeat.delete",
+            id,
+        )?)?;
+    }
+    let (cell, host) = both(
+        &mut client,
+        "rlm_watch.create",
+        &idle_watch(),
+        &idle_watch(),
+    )?;
+    let job = |outcome: &Value, field: &str| json!({"id": outcome["ok"][field]["id"]});
+    both(
+        &mut client,
+        "rlm_watch.check",
+        &job(&cell, "watcher"),
+        &job(&host, "watcher"),
+    )?;
+    let (cell, host) = both(
+        &mut client,
+        "rlm_heartbeat.create",
+        &idle_tick(),
+        &idle_tick(),
+    )?;
+    let status =
+        |outcome: &Value, status: &str| json!({"id": outcome["ok"]["job"]["id"], "status": status});
+    for word in ["pause", "resume"] {
+        both(
+            &mut client,
+            "rlm_heartbeat.update",
+            &status(&cell, word),
+            &status(&host, word),
+        )?;
+    }
+    // Invariant: the kernel's reply envelope carries its own `status`, so a cell never reads a
+    // goal's; a client does, and nothing else differs.
+    let unstatused = |mut outcome: Value| {
+        if let Some(reply) = outcome["ok"].as_object_mut() {
+            reply.remove("status");
+        }
+        unminted(outcome)
+    };
+    let goal = json!({"objective": "ship it", "token_budget": 1000, "check": "true"});
+    let made = by_cell(&mut client, 90, &session, "goal.create", &goal)?;
+    both(&mut client, "goal.create", &goal, &goal)?;
+    let done = json!({"status": "complete"});
+    let completed = by_cell(&mut client, 91, &session, "goal.update", &done)?;
+    let host_made = by_host(&mut client, "goal", &session, "goal.create", &goal)?;
+    assert_eq!(unstatused(made), unstatused(host_made.clone()));
+    assert_eq!(host_made["ok"]["status"], "active", "{host_made}");
+    let host_done = by_host(&mut client, "done", &session, "goal.update", &done)?;
+    assert_eq!(unstatused(completed), unstatused(host_done.clone()));
+    assert_eq!(host_done["ok"]["status"], "complete", "{host_done}");
+    both(
+        &mut client,
+        "goal.update",
+        &json!({"status": "bogus"}),
+        &json!({"status": "bogus"}),
+    )?;
     client.finish()
 }

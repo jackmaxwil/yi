@@ -523,6 +523,9 @@ pub struct GoalService {
     quiet: Mutex<u32>,
     wall_mark: Mutex<Option<Instant>>,
     checker: Checker,
+    /// The gate a heartbeat's `exec://` meets; a client's check command meets it before it is
+    /// stored or run.
+    gate: std::sync::OnceLock<Arc<crate::schedule::GateFn>>,
 }
 
 impl GoalService {
@@ -539,6 +542,7 @@ impl GoalService {
             worked: Mutex::new(false),
             quiet: Mutex::new(0),
             wall_mark: Mutex::new(None),
+            gate: std::sync::OnceLock::new(),
         }
     }
 
@@ -550,6 +554,10 @@ impl GoalService {
     pub fn with_checker(mut self, checker: Checker) -> Self {
         self.checker = checker;
         self
+    }
+
+    pub(crate) fn set_gate(&self, gate: Arc<crate::schedule::GateFn>) {
+        let _ = self.gate.set(gate);
     }
 
     fn read_goal(&self) -> Option<Goal> {
@@ -609,6 +617,8 @@ impl GoalService {
         {
             return Err(GOAL_EXISTS_ERROR.to_owned());
         }
+        let check = check.filter(|command| !command.trim().is_empty());
+        self.judged(check.as_slice())?;
         let now = yi_session::now_ms();
         let goal = Goal {
             objective: objective.to_owned(),
@@ -618,7 +628,7 @@ impl GoalService {
             time_used_seconds: 0,
             created: now,
             updated: now,
-            check: check.filter(|command| !command.trim().is_empty()),
+            check,
             check_timeout_ms,
             check_failure: None,
             discoveries: Vec::new(),
@@ -645,6 +655,9 @@ impl GoalService {
             }
         };
         let mut goal = self.read_goal().ok_or(NO_GOAL_ERROR)?;
+        if status == GoalStatus::Complete {
+            self.judged(&self.completion_checks(&goal))?;
+        }
         if status == GoalStatus::Complete
             && let Some(undrained) = self.drain(&mut goal)
         {
@@ -911,21 +924,23 @@ impl GoalService {
             let budget = payload.u64_of("token_budget");
             let check = payload.str_of("check").map(str::to_owned);
             let check_timeout = payload.u64_of("check_timeout_ms");
-            let outcome = service.create(&objective, budget, check, check_timeout);
-            Box::pin(async move { outcome.and_then(as_object) })
+            let service = Arc::clone(&service);
+            // Off the executor: judging a client's check may wait on the person's answer.
+            Box::pin(crate::lease::off_executor("goal.create", move || {
+                service
+                    .create(&objective, budget, check, check_timeout)
+                    .and_then(as_object)
+            }))
         });
         let service = Arc::clone(self);
         registry.register("goal.update", move |payload| {
             let status = payload.str_of("status").unwrap_or("").to_owned();
             let service = Arc::clone(&service);
-            Box::pin(async move {
-                // The check run blocks up to its timeout; keep it off the
-                // executor so kernel pumps stay live.
-                tokio::task::spawn_blocking(move || service.update(&status))
-                    .await
-                    .map_err(|error| format!("goal.update task failed: {error}"))?
-                    .and_then(as_object)
-            })
+            // The check run blocks up to its timeout; keep it off the executor so kernel pumps
+            // stay live.
+            Box::pin(crate::lease::off_executor("goal.update", move || {
+                service.update(&status).and_then(as_object)
+            }))
         });
     }
 }

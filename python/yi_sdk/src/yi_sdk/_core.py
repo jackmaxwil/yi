@@ -652,6 +652,8 @@ class Core:
         self.options, self.attached, self.sid, self.turn = options, attached, None, None
         self.dead, self.closing, self.tailing, self.created = False, False, False, False
         self.replies, self.forget, self.serial, self.children, self.info = {}, set(), 0, {}, {}
+        # The commands a `_yi/host` request in flight carries: an ask about one is this program's.
+        self.hosting = ()
         cwd = options.get("cwd") or (None if attached else os.getcwd())
         self.cwd = cwd and os.path.abspath(os.fspath(cwd))
         # Every run on the session, any client's: `events()` and `pending()` read it.
@@ -810,6 +812,84 @@ class Core:
         payload = {"id": _selector(job, "id"), **fields}
         return (yield from self.host(verb, payload, kind, field))
 
+    def commanded(self, verb, payload, commands, kind, field=None):
+        """A verb that runs or arms a command: Yi asks about each one as about a `bash` call with
+        it, and the ask goes to `approve` while the request is in flight."""
+        self.hosting = tuple(commands)
+        try:
+            return (yield from self.host(verb, payload, kind, field))
+        finally:
+            self.hosting = ()
+
+    def arm_watch(self, probe, options):
+        """The kernel's `rlm.watch`: a duration is seconds or a string such as `"90s"`."""
+        if not isinstance(probe, str) or not probe.strip():
+            raise ValueError("probe must be a non-empty command string")
+        payload = {"probe": probe}
+        for key in ("every", "timeout", "stall"):
+            value = options.get(key)
+            if value is not None:
+                payload.update({key: value} if isinstance(value, str) else {f"{key}Ms": _ms(value)})
+        for key, wire in (("success", "success"), ("fail", "fail"), ("fail_probe", "failProbe"),
+                          ("progress", "progress"), ("todo", "todo"), ("label", "label"),
+                          ("delivery_mode", "deliveryMode")):
+            if options.get(key) is not None:
+                payload[wire] = options[key]
+        commands = (probe, options.get("fail_probe"), options.get("progress"))
+        return (yield from self.commanded("rlm_watch.create", payload, filter(None, commands), "Job", "watcher"))
+
+    def subscribe(self, address, create, options):
+        """The kernel's `rlm.subscribe`: `create` is `{label, note, intent?}`."""
+        if not isinstance(create, dict) or not isinstance(create.get("label"), str):
+            raise TypeError("create must be a dict with a label")
+        payload = {"address": address, "label": create["label"], "prompt": create.get("note") or create["label"]}
+        if "intent" in create:
+            payload["intent"] = create["intent"]
+        for key in ("filter", "batch"):
+            if options.get(key) is not None:
+                payload[key] = options[key]
+        for key, wire in (("window", "windowMs"), ("min_interval", "minIntervalMs")):
+            if options.get(key) is not None:
+                payload[wire] = _ms(options[key])
+        retention = options.get("retention")
+        if retention is not None:
+            kept = {"count": retention.get("count"),
+                    "ageMs": _ms(retention["age"]) if retention.get("age") is not None else None}
+            payload["retention"] = {key: value for key, value in kept.items() if value is not None}
+        command = address.removeprefix("exec://").rsplit("?every=", 1)[0] if address.startswith("exec://") else None
+        return (yield from self.commanded("rlm_heartbeat.create", payload, filter(None, (command,)), "HostHeartbeat"))
+
+    def tree_check(self, name, cmd, wait_s):
+        """`Tree.check`: with no `cmd`, the project's configured gate is the command asked about."""
+        payload = {key: value for key, value in {"tree": name, "cmd": cmd, "wait_s": wait_s}.items() if value is not None}
+        return (yield from self.commanded("tree.check", payload, (cmd,), "HostTreeCheck"))
+
+    def goal_create(self, objective, token_budget, check, check_timeout_ms):
+        payload = {"objective": objective, "token_budget": token_budget, "check": check,
+                   "check_timeout_ms": check_timeout_ms}
+        payload = {key: value for key, value in payload.items() if value is not None}
+        return (yield from self.commanded("goal.create", payload, filter(None, (check,)), "Goal"))
+
+    def goal_update(self, status):
+        """`complete` runs the goal's check (and each check a recorded discovery names), so any
+        ask while it is in flight is this request's."""
+        return (yield from self.commanded("goal.update", {"status": status}, (None,), "Goal"))
+
+    def hosted(self, params):
+        """The ask a `_yi/host` request in flight brought, as a `bash` call, or None: Yi puts the
+        command it judges in the ask's patch, under no tool call id."""
+        subject = (params.get("subject") or {}).get("toolCall") or {}
+        diff = next((c for c in subject.get("content") or () if c.get("type") == "diff"), {})
+        patch = (diff.get("patch") or {}).get("text")
+        child = (((params.get("_meta") or {}).get("yi") or {}).get("asker") or {}).get("childId")
+        if not self.hosting or child is not None or subject.get("toolCallId") or patch is None:
+            return None
+        if None not in self.hosting and patch not in self.hosting:
+            return None
+        rules = tuple(o.get("name", "") for o in params.get("options") or () if o.get("kind") == "allow_always")
+        return ToolCall("bash", {"command": patch}, "", params.get("title", ""), params.get("description", ""),
+                        rules, None, patch)
+
     def plan_op(self, op, args, plan, request_id, expected_revision):
         """The kernel's `plan_op`: a minted `request_id` unless one is given; only `view` is offered."""
         payload = {"request_id": request_id or str(uuid.uuid4()), "plan": plan,
@@ -866,6 +946,10 @@ class Core:
         request does not tie to a call this session started. A callback that raises refuses too.
         Attached, only an ask from this program's own running turn is its to answer; the rest,
         the person's, a child's or one held from before, get nothing, and so does a None."""
+        hosted = self.hosted(params)
+        if hosted is not None:
+            yield from self.host_ask(rid, hosted)
+            return
         turn = self.turn if self.attached else self.turn or TurnState(self.options, self.sid, self.children)
         # Incident: Yi writes a prompt's reply after submitting its run, so the run's ask can come first;
         # an unqueued prompt's run is the one asking, so read on until its first update.
@@ -902,6 +986,18 @@ class Core:
             option, reason = "reject_once", "no approve callback was given, so the ask was refused"
         if option == "reject_once":
             turn.denied.append(Denied(call, reason))
+        yield from self.reply(rid, {"outcome": {"outcome": "selected", "optionId": option}})
+        if raised is not None:
+            raise raised
+
+    def host_ask(self, rid, call):
+        """An ask about a command this program's `_yi/host` request carries goes to `approve` as a
+        `bash` call; with no callable it is refused."""
+        approve = self.options.get("approve", None if self.attached else "auto")
+        option, raised = "reject_once", None
+        if callable(approve) and not self.closing:
+            ok, choice = yield ("call", approve, call)
+            option, raised = ("reject_once", choice) if not ok else (verdict(choice), None)
         yield from self.reply(rid, {"outcome": {"outcome": "selected", "optionId": option}})
         if raised is not None:
             raise raised

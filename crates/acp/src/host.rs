@@ -28,6 +28,10 @@ use yi_types::host_verb::{
     HostTreeLog, HostTreeLogPayload, HostTreeMerge, HostTreeMergePayload, HostTreePayload,
     HostTreeRewindPayload,
 };
+use yi_types::host_verb::{
+    HostGoalCreatePayload, HostGoalUpdatePayload, HostHeartbeatCreatePayload, HostTreeCheck,
+    HostTreeCheckPayload, HostWatchCheck, HostWatchCreatePayload,
+};
 
 use crate::LineSink;
 
@@ -75,7 +79,7 @@ type Shape = fn(Value) -> Result<Value, serde_json::Error>;
 
 /// Invariant: the only verbs `_yi/host` dispatches, each with the shape its payload must fit and
 /// the shape its reply is written in; anything else is refused before it reaches the host.
-pub(crate) const OFFERED: [(&str, Shape, Shape); 35] = [
+pub(crate) const OFFERED: [(&str, Shape, Shape); 41] = [
     (
         "rlm.run",
         shaped::<HostRunPayload>,
@@ -247,10 +251,44 @@ pub(crate) const OFFERED: [(&str, Shape, Shape); 35] = [
         shaped::<HostEmptyPayload>,
         shaped::<HostCompactStatus>,
     ),
+    (
+        "rlm_watch.create",
+        shaped::<HostWatchCreatePayload>,
+        shaped::<HostWatcher>,
+    ),
+    (
+        "rlm_watch.check",
+        shaped::<HostJobPayload>,
+        shaped::<HostWatchCheck>,
+    ),
+    (
+        "tree.check",
+        shaped::<HostTreeCheckPayload>,
+        shaped::<HostTreeCheck>,
+    ),
+    (
+        "rlm_heartbeat.create",
+        shaped::<HostHeartbeatCreatePayload>,
+        shaped::<HostHeartbeat>,
+    ),
+    (
+        "goal.create",
+        shaped::<HostGoalCreatePayload>,
+        shaped::<yi_types::goal::Goal>,
+    ),
+    (
+        "goal.update",
+        shaped::<HostGoalUpdatePayload>,
+        shaped::<yi_types::goal::Goal>,
+    ),
 ];
 
+/// The address schemes a client subscribes to: an installed adapter runs on the host outside the
+/// sandbox, where judging its command as a contained `bash` call would not hold.
+const SUBSCRIBED: [&str; 4] = ["clock", "channel", "file", "exec"];
+
 /// A request an offered verb takes from a cell but not from a client, refused by why: it would
-/// change a plan, arm a command or wake the session again. Each is an exact shape, never a key list.
+/// change a plan, run an adapter no gate judges, or work with no end. Each is an exact shape.
 fn narrowed(verb: &str, payload: &Map<String, Value>) -> Option<String> {
     let word = |key: &str| payload.get(key).and_then(Value::as_str);
     let absent = |key: &str| payload.get(key).is_none_or(Value::is_null);
@@ -270,15 +308,17 @@ fn narrowed(verb: &str, payload: &Map<String, Value>) -> Option<String> {
                 "plan.op view from a client takes no artifacts and no args but a bool full: anything else is an op that writes or arms".to_owned()
             })
         }
-        "rlm_heartbeat.update" if word("status") != Some("pause") => Some(format!(
-            "rlm_heartbeat.update with status {} is not offered to a client: _yi/host offers \"pause\" alone, since a resume runs and wakes the session again",
-            echoed(
-                &payload
-                    .get("status")
-                    .map(Value::to_string)
-                    .unwrap_or_default()
-            )
-        )),
+        "rlm_heartbeat.create" => {
+            let address = word("address").unwrap_or("clock://");
+            let scheme = address.split_once("://").map(|(scheme, _)| scheme);
+            (!scheme.is_some_and(|scheme| SUBSCRIBED.contains(&scheme))).then(|| format!(
+                "rlm_heartbeat.create of {} is not offered to a client: _yi/host subscribes to clock://, channel://, file:// and exec://, since an installed adapter runs on the host outside the sandbox",
+                echoed(address)
+            ))
+        }
+        "goal.create" if payload.get("token_budget").and_then(Value::as_u64).unwrap_or(0) == 0 => {
+            Some("goal.create from a client names a token_budget of at least 1: a goal starts turn after turn until it is complete or blocked, and a client's stops when its budget is spent".to_owned())
+        }
         _ => None,
     }
 }

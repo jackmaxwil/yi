@@ -96,6 +96,7 @@ fn every_recorded_host_reply_keeps_its_body_and_a_newer_key() -> Result<(), Box<
     assert_eq!(host_replies("host-v4.jsonl")?, 35);
     assert_eq!(host_replies("host-v5.jsonl")?, 39);
     assert_eq!(host_replies("host-v6.jsonl")?, 40);
+    assert_eq!(host_replies("host-v7.jsonl")?, 46);
     Ok(())
 }
 
@@ -113,6 +114,7 @@ fn host_replies(file: &str) -> Result<usize, Box<dyn Error>> {
         HostDone, HostMemoryForgot, HostMemoryHits, HostMemoryNote, HostMemorySaved, HostTreeDiff,
         HostTreeDiscard, HostTreeFork, HostTreeHead, HostTreeLog, HostTreeMerge,
     };
+    use yi_types::host_verb::{HostTreeCheck, HostWatchCheck};
     let path = crate::workspace_root()?
         .join("crates/types/tests/fixtures/acp/host")
         .join(file);
@@ -153,12 +155,14 @@ fn host_replies(file: &str) -> Result<usize, Box<dyn Error>> {
             Some("memory.forget") => through::<HostMemoryForgot>,
             Some("memory.search") => through::<HostMemoryHits>,
             Some("rlm_watch.list") => through::<HostWatchers>,
-            Some("rlm_watch.show") => through::<HostWatcher>,
+            Some("rlm_watch.show" | "rlm_watch.create") => through::<HostWatcher>,
+            Some("rlm_watch.check") => through::<HostWatchCheck>,
+            Some("tree.check") => through::<HostTreeCheck>,
             Some("rlm_watch.cancel") => through::<HostWatchCancelled>,
             Some("rlm_heartbeat.list") => through::<HostHeartbeats>,
-            Some("rlm_heartbeat.update") => through::<HostHeartbeat>,
+            Some("rlm_heartbeat.update" | "rlm_heartbeat.create") => through::<HostHeartbeat>,
             Some("rlm_heartbeat.delete") => through::<HostHeartbeatDeleted>,
-            Some("goal.get") => through::<yi_types::goal::Goal>,
+            Some("goal.get" | "goal.create" | "goal.update") => through::<yi_types::goal::Goal>,
             Some("plan.op") => through::<HostPlanReply>,
             Some("compact.status") => through::<HostCompactStatus>,
             other => return Err(format!("no shape for {other:?}").into()),

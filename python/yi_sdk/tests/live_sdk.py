@@ -338,6 +338,15 @@ rows = await t.log(1)
 print(json.dumps([f.name, str(t), len(f.base), d["summary"], d["would_conflict"], m["summary"], len(rows)]))
 """
 
+# Work that runs or arms a command: a watcher and its check, a subscription, a tree check.
+STANDING = """import json
+w = await rlm.watch("false", every="1h")
+c = await rlm.check_watcher(w["id"])
+h = await rlm.subscribe("clock://every 1h", {"label": "tick"})
+t = await rlm.tree().check("true")
+print(json.dumps([w["watcher"]["spec"]["probe"], c["watcher"]["watcher"]["probeCount"] >= 1, h["job"]["label"], t["state"], t["exit_code"]]))
+"""
+
 
 @dataclasses.dataclass
 class Found:
@@ -490,6 +499,54 @@ class Children(Live):
                 return (await s.watchers(), await s.subscriptions(), (await s.plan_op("view")).ok,
                         (await s.compact_status()).context_window > 0)
         self.assertEqual(asyncio.run(main()), ((), (), False, True))
+
+    def test_one_standing_work_program_runs_alike_outside_yi_and_as_a_kernel_cell(self):
+        here, there = self.twins(STANDING, ["hi"])
+        self.assertEqual(json.loads(here), ["false", True, "tick", "green", 0])
+        self.assertEqual(there.splitlines()[0], here.rstrip("\n"), there)
+
+    def test_a_commands_ask_reaches_approve_as_a_bash_call_and_a_denial_arms_nothing(self):
+        seen = []
+
+        def approve(call):
+            seen.append((call.tool, call.args["command"], call.child))
+            return yi.DENY if "touch" in call.args["command"] else yi.ALLOW
+
+        touch = lambda name: f"touch '{self.repo / name}'"
+        with self.yi.session(here=True, approve=approve) as s:
+            refused = []
+            for arm in (lambda: s.watch(touch("w"), every="1h"),
+                        lambda: s.watch("false", fail_probe=touch("f"), every="1h"),
+                        lambda: s.subscribe(f"exec://{touch('x')}?every=1h", {"label": "x"}),
+                        lambda: s.tree().check(touch("t")),
+                        lambda: s.goal_create("ship it", token_budget=100, check=touch("g"))):
+                with self.assertRaises(yi.Failed) as denied:
+                    arm()
+                refused.append("Permission denied" in str(denied.exception))
+            left = (s.watchers(), s.subscriptions())
+            with self.assertRaises(yi.NotYet) as unbudgeted:
+                s.goal_create("ship it", token_budget=0)
+            kept = s.watch("false", every="1h")
+            paused = s.pause(s.subscribe("clock://every 1h", {"label": "tick"}).job)
+            resumed = s.resume(paused)
+        self.assertEqual(refused, [True] * 5)
+        self.assertEqual(left, ((), ()))
+        self.assertFalse(any((self.repo / name).exists() for name in "wfxtg"))
+        self.assertIn("names a token_budget of at least 1", str(unbudgeted.exception))
+        self.assertEqual(seen, [("bash", touch("w"), None), ("bash", "false", None), ("bash", touch("f"), None),
+                                ("bash", touch("x"), None), ("bash", touch("t"), None), ("bash", touch("g"), None),
+                                ("bash", "false", None)])
+        self.assertEqual((kept.watcher["spec"]["probe"], paused.status, resumed.job.status), ("false", "paused", "active"))
+
+    def test_the_async_twin_arms_and_resumes_too(self):
+        async def main():
+            async with yi.aio.Yi(home=self.home, bin=BIN).session(here=True, approve="yolo") as s:
+                job = (await s.subscribe("clock://every 1h", {"label": "tick"})).job
+                await s.pause(job)
+                goal = await s.goal_create("ship it", token_budget=100)
+                return ((await s.resume(job)).job.status, (await s.watch("false", every="1h")).status,
+                        (await s.tree().check("true")).state, goal.token_budget, (await s.goal_update("blocked")).status)
+        self.assertEqual(asyncio.run(main()), ("active", "active", "green", 100, "blocked"))
 
     def test_a_service_answers_mail_and_ends_on_delete_with_the_kernels_refusals(self):
         with yi.testing.faux(replies=["ready", "thinking about it", "the answer is 42"]) as model:
