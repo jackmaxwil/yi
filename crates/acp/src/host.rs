@@ -16,6 +16,13 @@ use yi_types::host_verb::{
     HostRunPayload, HostSendPayload, HostServicePayload, HostSpawnReply, HostStatusPayload,
     HostStatusReply, HostSubagents, HostTargetPayload, HostWaitPayload, HostWaitReply,
 };
+use yi_types::host_verb::{
+    HostDone, HostMemoryForgot, HostMemoryHits, HostMemoryNamePayload, HostMemoryNote,
+    HostMemorySavePayload, HostMemorySaved, HostMemorySearchPayload, HostTreeDiff,
+    HostTreeDiffPayload, HostTreeDiscard, HostTreeFork, HostTreeForkPayload, HostTreeHead,
+    HostTreeLog, HostTreeLogPayload, HostTreeMerge, HostTreeMergePayload, HostTreePayload,
+    HostTreeRewindPayload,
+};
 
 use crate::LineSink;
 
@@ -63,7 +70,7 @@ type Shape = fn(Value) -> Result<Value, serde_json::Error>;
 
 /// Invariant: the only verbs `_yi/host` dispatches, each with the shape its payload must fit and
 /// the shape its reply is written in; anything else is refused before it reaches the host.
-pub(crate) const OFFERED: [(&str, Shape, Shape); 14] = [
+pub(crate) const OFFERED: [(&str, Shape, Shape); 26] = [
     (
         "rlm.run",
         shaped::<HostRunPayload>,
@@ -133,6 +140,62 @@ pub(crate) const OFFERED: [(&str, Shape, Shape); 14] = [
         "rlm.receive",
         shaped::<HostReceivePayload>,
         shaped::<HostReceiveReply>,
+    ),
+    (
+        "tree.fork",
+        shaped::<HostTreeForkPayload>,
+        shaped::<HostTreeFork>,
+    ),
+    ("tree.start", shaped::<HostEmptyPayload>, shaped::<HostDone>),
+    (
+        "tree.head",
+        shaped::<HostTreePayload>,
+        shaped::<HostTreeHead>,
+    ),
+    (
+        "tree.log",
+        shaped::<HostTreeLogPayload>,
+        shaped::<HostTreeLog>,
+    ),
+    (
+        "tree.diff",
+        shaped::<HostTreeDiffPayload>,
+        shaped::<HostTreeDiff>,
+    ),
+    (
+        "tree.merge",
+        shaped::<HostTreeMergePayload>,
+        shaped::<HostTreeMerge>,
+    ),
+    (
+        "tree.rewind",
+        shaped::<HostTreeRewindPayload>,
+        shaped::<HostDone>,
+    ),
+    (
+        "tree.discard",
+        shaped::<HostTreePayload>,
+        shaped::<HostTreeDiscard>,
+    ),
+    (
+        "memory.save",
+        shaped::<HostMemorySavePayload>,
+        shaped::<HostMemorySaved>,
+    ),
+    (
+        "memory.read",
+        shaped::<HostMemoryNamePayload>,
+        shaped::<HostMemoryNote>,
+    ),
+    (
+        "memory.forget",
+        shaped::<HostMemoryNamePayload>,
+        shaped::<HostMemoryForgot>,
+    ),
+    (
+        "memory.search",
+        shaped::<HostMemorySearchPayload>,
+        shaped::<HostMemoryHits>,
     ),
 ];
 
@@ -401,7 +464,7 @@ mod tests {
         let (_, refused) =
             (admit(&"v".repeat(100_000), &json!({})).err()).ok_or("an unlisted verb passed")?;
         assert!(
-            refused.len() < 600 && refused.contains("kept 200 of 100000 characters"),
+            refused.len() < 1000 && refused.contains("kept 200 of 100000 characters"),
             "{refused}"
         );
         let (_, short) = (admit("rlm.wait", &json!({"timeout_ms": "soon"})).err())

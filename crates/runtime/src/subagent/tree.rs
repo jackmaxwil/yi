@@ -24,7 +24,8 @@ const CHECK_WAIT_MAX: Duration = Duration::from_secs(590);
 const SELF: &str = "self";
 const NO_GATE: &str = "no gate is configured: `t.check()` with no command runs check.gate from the config, and it is unset; set it to this project's check command, or pass t.check(cmd)";
 
-type Free = HashMap<(PathBuf, String), ChildTree>;
+/// A free tree and the host that forked it, by checkout and name.
+type Free = HashMap<(PathBuf, String), (ChildTree, usize)>;
 
 /// Trees no child holds yet, by owning session's checkout and name.
 fn free() -> &'static Mutex<Free> {
@@ -42,7 +43,7 @@ fn gates() -> &'static Mutex<HashMap<PathBuf, (String, Duration)>> {
 pub(crate) fn free_tree_path(session_cwd: &Path, name: &str) -> Option<PathBuf> {
     let trees = free().lock().unwrap_or_else(PoisonError::into_inner);
     let key = (session_cwd.to_path_buf(), name.to_owned());
-    trees.get(&key).map(|tree| tree.path().to_path_buf())
+    trees.get(&key).map(|(tree, _)| tree.path().to_path_buf())
 }
 
 fn checked_name(name: &str) -> Result<&str, String> {
@@ -108,13 +109,32 @@ impl SubagentHost {
         (self.options.cwd.clone(), name.to_owned())
     }
 
+    /// ponytail: the host's address names the forking session; a dropped host's reused address
+    /// would pass, and a session id in the key (exec.spawn's lookup too) is the upgrade.
+    fn token(&self) -> usize {
+        std::ptr::from_ref(self) as usize
+    }
+
+    /// Invariant: a client's `_yi/host` reaches only its own session's free trees, though a cell
+    /// still reaches every session's on the checkout; the key carries no session yet.
+    fn free_tree<'a>(&self, trees: &'a Free, name: &str) -> Option<&'a ChildTree> {
+        let (tree, owner) = trees.get(&self.free_key(name))?;
+        (*owner == self.token() || !crate::kernel::client::from_client()).then_some(tree)
+    }
+
+    fn take_free(&self, name: &str) -> Option<ChildTree> {
+        let mut trees = free().lock().unwrap_or_else(PoisonError::into_inner);
+        self.free_tree(&trees, name)?;
+        trees.remove(&self.free_key(name)).map(|(tree, _)| tree)
+    }
+
     fn tree_path(&self, name: &str) -> Result<PathBuf, String> {
         if name == SELF {
             return Ok(self.options.cwd.clone());
         }
         checked_name(name)?;
         let trees = free().lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(tree) = trees.get(&self.free_key(name)) {
+        if let Some(tree) = self.free_tree(&trees, name) {
             return Ok(tree.path().to_path_buf());
         }
         drop(trees);
@@ -125,7 +145,7 @@ impl SubagentHost {
     /// Where `name` was cut: a free tree's base, a child's from its branch, the session's `HEAD`.
     fn tree_base(&self, name: &str, path: &Path) -> Result<Sha, String> {
         let trees = free().lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(tree) = trees.get(&self.free_key(name)) {
+        if let Some(tree) = self.free_tree(&trees, name) {
             return Ok(tree.base().clone());
         }
         drop(trees);
@@ -182,7 +202,7 @@ impl SubagentHost {
         free()
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(self.free_key(&name), tree);
+            .insert(self.free_key(&name), (tree, self.token()));
         Ok(reply)
     }
 
@@ -442,11 +462,7 @@ impl SubagentHost {
     fn tree_discard(&self, payload: &Map<String, Value>) -> Result<Map<String, Value>, String> {
         let name = text(payload, "tree")?;
         checked_name(name)?;
-        let taken = free()
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&self.free_key(name));
-        let tree = taken.ok_or_else(|| {
+        let tree = self.take_free(name).ok_or_else(|| {
             format!(
                 "no free tree named \"{name}\": a child's goes back through rlm.discard_worktree"
             )
@@ -469,9 +485,7 @@ impl SubagentHost {
     /// `tree="name"` on `rlm.run`: the child takes that tree. A plain fork is `t.fork()`.
     pub(super) fn take_free_tree(&self, name: &str) -> Result<ChildTree, String> {
         checked_name(name)?;
-        let mut trees = free().lock().unwrap_or_else(PoisonError::into_inner);
-        trees
-            .remove(&self.free_key(name))
+        self.take_free(name)
             .ok_or_else(|| format!("no free tree named \"{name}\""))
     }
 
