@@ -315,24 +315,25 @@ fn grey_cards_keep_call_text_bright() {
     ];
     let done = (ToolStatus::Done, json!({}));
     let spans = card_in(&grey(), "bash", "ls -la && echo 'hi'", &rows, done.clone());
-    let dim = Some(theme().dim);
+    let (dim, tone) = (Some(theme().dim), grey().tool_text().fg);
     let has = |row: &str, fg| spans.iter().any(|(t, s)| t.contains(row) && s.fg == fg);
-    assert!(rows.into_iter().take(2).all(|r| has(r, dim)), "{spans:?}");
+    assert!(rows.into_iter().take(2).all(|r| has(r, tone)), "{spans:?}");
     assert!(
-        has("E a/b.rs:5", dim) && has("… 24 of 27 rows", dim),
+        has("E ", tone) && pathed(&spans, "a/b.rs:5") && has("… 24 of 27 rows", dim),
         "{spans:?}"
     );
     assert!(carries(&spans, "'hi'", Token::Str), "{spans:?}");
     let read = card_in(&grey(), "read", "src/lib.rs", &["40:    let n = 1;"], done);
     assert!(!carries(&read, "let", Token::Keyword), "{read:?}");
     assert!(
-        read.iter().any(|(t, s)| t.contains("let n") && s.fg == dim),
+        read.iter()
+            .any(|(t, s)| t.contains("let n") && s.fg == tone),
         "{read:?}"
     );
     let ran = json!({ "code": "import os", "stdout": "\u{1b}[31mred\u{1b}[0m a/b.rs:5\n" });
     let cell = card_in(&grey(), "ipython", "x", &[], (ToolStatus::Done, ran));
     assert!(
-        cell.iter().any(|(t, _)| t.contains("red a/b.rs:5")),
+        cell.iter().any(|(t, s)| t.trim() == "red" && s.fg == tone) && pathed(&cell, "a/b.rs:5"),
         "{cell:?}"
     );
 }
@@ -348,11 +349,11 @@ fn a_grey_card_still_colours_the_code_it_ran() {
         carries(&spans, "'s/tests +23/tests +20/'", Token::Str),
         "{spans:?}"
     );
-    let dim = Some(grey().dim);
+    let tone = grey().tool_text().fg;
     assert!(
         spans
             .iter()
-            .any(|(t, s)| t.contains("FAIL request_budget") && s.fg == dim),
+            .any(|(t, s)| t.contains("request_budget") && s.fg == tone),
         "{spans:?}"
     );
     let ran = json!({ "code": "import os", "stdout": "ok\n" });
@@ -462,4 +463,55 @@ fn a_shell_line_bolds_its_commands_and_colours_each_kind_apart() {
     let apart = (0..kinds.len()).all(|i| kinds[i].is_some() && !kinds[..i].contains(&kinds[i]));
     let tilde = of("~").and_then(|s| s.fg);
     assert!(apart && tilde == Some(grey().text), "{kinds:?} {spans:?}");
+}
+
+/// Rows this session's gate printed: a passing summary that says "0 failed", verdicts, a path.
+const GATE: [&str; 6] = [
+    "test result: ok. 170 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.60s",
+    "FAIL crate_size (console 23886/23889, tui 25755/25750)",
+    "ok   commit_style (3 commits)",
+    "warning: unused variable: `count`",
+    "error[E0425]: cannot find value `flash` in this scope",
+    "  --> crates/console/src/render.rs:781:22",
+];
+
+#[test]
+fn a_grey_result_is_readable_and_marks_what_a_reader_acts_on() -> TestResult {
+    let (theme, done) = (grey(), (ToolStatus::Done, json!({})));
+    let spans = card_in(&theme, "bash", "just check", &GATE, done.clone());
+    let fg = |text: &str| {
+        spans
+            .iter()
+            .find(|(t, _)| t.trim() == text)
+            .and_then(|(_, s)| s.fg)
+    };
+    let marks = [fg("FAIL"), fg("error"), fg("warning"), fg("ok")];
+    let want = [theme.error, theme.error, theme.warning, theme.success].map(Some);
+    assert_eq!(marks, want, "{spans:?}");
+    let summary = spans
+        .iter()
+        .find(|(t, _)| t.contains("ok. 170 passed; 0 failed"));
+    let Some(Color::Rgb(r, g, b)) = summary.and_then(|(_, s)| s.fg) else {
+        return Err(format!("the passing summary is split or uncoloured: {spans:?}").into());
+    };
+    let clear = crate::highlight::contrast([r, g, b], [0x22, 0x24, 0x36]);
+    assert!(clear >= 7.0, "a result row is {clear:.1}:1 on the ground");
+    assert!(
+        pathed(&spans, "crates/console/src/render.rs:781:22"),
+        "{spans:?}"
+    );
+    assert!(spans.iter().all(|(_, s)| s.bg.is_none()), "{spans:?}");
+    let read = card_in(&theme, "read", "src/lib.rs", &["40:error: String,"], done);
+    let code = read.iter().find(|(t, _)| t.contains("error: String,"));
+    assert_eq!(
+        code.and_then(|(_, s)| s.fg),
+        Some(Color::Rgb(r, g, b)),
+        "{read:?}"
+    );
+    assert!(
+        read.iter()
+            .any(|(t, s)| t.trim() == "40" && s.fg == Some(theme.dim)),
+        "{read:?}"
+    );
+    Ok(())
 }

@@ -247,12 +247,10 @@ fn stream_lines(text: &str, style: Style, width: usize, theme: &Theme) -> Vec<Li
         .lines()
         .map(show_controls)
         .collect();
-    let typed = crate::result_paint::sniff(&rows).filter(|_| theme.tool_color);
-    let mut painter = crate::result_paint::Painter::new(typed);
+    let typed = crate::result_paint::sniff(&rows);
+    let mut painter = crate::result_paint::Painter::card(typed, theme, true);
     let lead = Span::styled(format!("{BODY_INDENT}  "), style);
-    let lines =
-        crate::result_paint::paint_rows(&rows, &mut painter, lead, style, width, "        ", theme);
-    crate::result_paint::toned(lines, theme, style)
+    crate::result_paint::paint_rows(&rows, &mut painter, lead, style, width, "        ", theme)
 }
 
 pub fn traceback_of(details: &Value) -> String {
@@ -492,10 +490,7 @@ pub fn lines(
     }
     let raw_stdout = string(&cell.details, "stdout");
     let (stdout, trailing) = split_traceback(&raw_stdout);
-    let (plain, error) = (
-        Style::default().fg(theme.text),
-        Style::default().fg(theme.error),
-    );
+    let (plain, error) = (theme.tool_text(), Style::default().fg(theme.error));
     for (text, style) in [
         (stdout.to_owned(), plain),
         (string(&cell.details, "result"), plain),

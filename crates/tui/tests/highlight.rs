@@ -676,7 +676,7 @@ fn oklab([r, g, b]: [u8; 3]) -> [f64; 3] {
     ]
 }
 
-fn contrast(a: [u8; 3], b: [u8; 3]) -> f64 {
+pub fn contrast(a: [u8; 3], b: [u8; 3]) -> f64 {
     let y = |[r, g, b]: [u8; 3]| 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
     (y(a).max(y(b)) + 0.05) / (y(a).min(y(b)) + 0.05)
 }

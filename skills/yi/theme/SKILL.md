@@ -11,7 +11,7 @@ description: >
 
 Config in `~/.yi/config.json`; all of it is optional.
 
-    "theme": { "toolColor": true|false,   unset or false: every tool result is one grey tone
+    "theme": { "toolColor": true|false,   unset or false: every tool result is one quiet tone
                "dark":  "<name>",         the palette on a dark terminal; unset, built in
                "light": "<name>" }        the palette on a light terminal; unset, built in
 
@@ -21,9 +21,11 @@ Config in `~/.yi/config.json`; all of it is optional.
 shell output, and a notebook cell's output. The code a call ran, a shell command or a notebook
 cell, is highlighted whatever it says.
 
-- Unset or `false`: all of it is one grey tone. No language colour, no colour a program
-  printed, no tint on a file path. The rail, a failed call's red, an edit's added and removed
-  rows and the tool's own label keep their colour, because they say what happened.
+- Unset or `false`: all of it is one quiet tone on the plain ground. No language colour and no
+  colour a program printed. Three marks stay: a word such as `FAIL`, `error`, `warning` or `ok`
+  at the start of an output row, the tint on a file path, and a read's dim line numbers. The
+  rail, a failed call's red, an edit's added and removed rows and the tool's own label keep
+  their colour too.
 - `true`: all of it is coloured. Files by their language, shell output by what it holds (JSON,
   a diff, a script), a program's own colour codes as colour, file paths in the path tint.
 
