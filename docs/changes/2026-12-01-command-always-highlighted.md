@@ -1,4 +1,5 @@
 ---
+issue: Refs #2515
 decision: the code a tool call ran, a shell command or a notebook cell's source, is highlighted whatever `theme.toolColor` says, and the setting decides the result rows only (revises one setting deciding the command and the result together) | the owner, shown a shell command drawn in one colour under the grey default: "Always highlight" | reversible by filtering the command's grammar on `tool_color` again in `ToolCell::summary_spans` and `pycell::gutter_lines`
 ledger~: TUI | every tool card is one grey tone, command and result, unless `theme.toolColor` is on, which colours every tool result: | the code a tool call ran, a shell command or a notebook cell, is highlighted in every card, and a card's result is one grey tone unless `theme.toolColor` is on, which colours every tool result:
 raise: tests +17

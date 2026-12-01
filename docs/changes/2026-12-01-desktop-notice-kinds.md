@@ -1,4 +1,5 @@
 ---
+issue: Closes #2515
 decision: the desktop app draws a host note and a shown custom message in its chat as a row of its kind, read by the same vocabulary the TUI reads, with words to the model folded to one line a press opens, a refused or failed start under the turn it came in, and a notice's kind as its level in the Logs pane (revises the desktop chat drawing only what the user and the model said, a host note among the user's own words) | the owner, shown a mock of the six kinds in the desktop chat beside a picture of the chat drawing none: "Build the mock" | reversible by having the chat pane and the Logs pane skip `Message::notice` again
 ledger+: desktop app | a host note or a shown custom message is a row of its kind in the chat, words to the model fold to one line a press opens, and the Logs pane gives a notice its kind's level (`chat::pane::tests::a_notice_is_a_row_of_its_kind_and_words_to_the_model_fold`, T0)
 ---
