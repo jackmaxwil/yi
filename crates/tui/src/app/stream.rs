@@ -424,6 +424,7 @@ impl App {
         self.live_thought_cut = 0;
         self.live_thought_spaced = false;
         self.live_reopen = None;
+        self.live_hold = None;
         self.live_lang = None;
         self.live_seam = Seam::default();
         self.live_drawn = false;
@@ -601,9 +602,12 @@ impl App {
     /// the whole prefix let trailing-blank trimming duplicate list items mid-stream.
     pub(super) fn commit_stable_prefix(&mut self) {
         let shown = self.pacing.prose.shown();
+        let end = self
+            .visual_hold(shown)
+            .map_or(shown, |hold| hold.min(shown));
         let scanning = yi_types::trace::span("tui.stable_stream");
         let stream =
-            (self.pacing.prose_scan).scan(self.live_markdown.get(..shown).unwrap_or_default());
+            (self.pacing.prose_scan).scan(self.live_markdown.get(..end).unwrap_or_default());
         drop(scanning);
         if stream.cut > self.live_cut {
             self.commit_prose(stream.cut, true);
@@ -617,7 +621,7 @@ impl App {
         let inner = width.saturating_sub(crate::cell::gutter_cols());
         let tail = self
             .live_markdown
-            .get(self.live_cut..shown)
+            .get(self.live_cut..end)
             .unwrap_or_default();
         let context = context(&self.live_seam, tail);
         let cutting = yi_types::trace::span("tui.overflow_cut");
@@ -633,6 +637,29 @@ impl App {
             self.commit_prose(self.live_cut + cut.at, cut.spaced);
             self.live_seam = Seam::after(&cut);
         }
+    }
+
+    /// Invariant: a picture's rows name the image its whole body is drawn as, so with pictures on
+    /// the reply commits nothing from its first html or svg fence on until it ends.
+    fn visual_hold(&mut self, shown: usize) -> Option<usize> {
+        if !self.theme.visuals {
+            return None;
+        }
+        if self.live_hold.is_none() {
+            let tail = self.live_markdown.get(self.live_cut..shown);
+            let mut at = self.live_cut;
+            for line in tail.unwrap_or_default().split_inclusive('\n') {
+                let opener = line.trim_start();
+                let info = opener.trim_start_matches(['`', '~']);
+                let fence = opener.len().saturating_sub(info.len()) >= 3;
+                if line.ends_with('\n') && fence && crate::markdown::visual(info.trim()).is_some() {
+                    self.live_hold = Some(at);
+                    break;
+                }
+                at = at.saturating_add(line.len());
+            }
+        }
+        self.live_hold
     }
 
     /// `spaced` is false for a forced cut: the block after it continues a paragraph, so it

@@ -62,7 +62,7 @@ fn is_shell(info: &str) -> bool {
 /// Rows a visual fence keeps under its header for the page drawn over it.
 pub const VISUAL_ROWS: usize = 12;
 
-pub(super) fn visual(info: &str) -> Option<&'static str> {
+pub(crate) fn visual(info: &str) -> Option<&'static str> {
     match info.split_whitespace().next().unwrap_or_default() {
         lang if lang.eq_ignore_ascii_case("html") => Some("text/html"),
         lang if lang.eq_ignore_ascii_case("svg") => Some("image/svg+xml"),
@@ -156,19 +156,71 @@ pub(super) fn keep_visual_rows(b: &mut Builder<'_>) {
     }
 }
 
-/// Under [`Theme::visuals`] an html or svg fence draws nothing here: its picture is committed
-/// once the reply ends, so a streamed partial fence never names an image; true when taken.
-pub(super) fn visual_event(b: &mut Builder<'_>, event: &Event<'_>) -> bool {
+/// Under [`Theme::visuals`] an html or svg fence draws as its header over picture rows naming
+/// the image its exact body is drawn as; a fence still arriving draws its header alone.
+pub(super) fn visual_event(b: &mut Builder<'_>, event: &Event<'_>, span: &str) -> bool {
     if !b.theme.visuals {
         return false;
     }
-    match event {
-        Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(lang))) if visual(lang).is_some() => {
-            b.visual_body = Some(String::new());
+    if let Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(lang))) = event
+        && let Some(mime) = visual(lang)
+        && b.visuals_drawn < crate::visual::PER_REPLY
+    {
+        b.visual_body = Some((mime, String::new()));
+        return true;
+    }
+    match (event, b.visual_body.as_mut()) {
+        (Event::Text(text), Some((_, body))) => {
+            body.push_str(text);
             true
         }
-        Event::Text(_) if b.visual_body.is_some() => true,
-        Event::End(TagEnd::CodeBlock) if b.visual_body.take().is_some() => true,
+        (Event::End(TagEnd::CodeBlock), Some(_)) => {
+            let Some((mime, body)) = b.visual_body.take() else {
+                return false;
+            };
+            draw_visual(b, mime, &body, closed(span));
+            true
+        }
         _ => false,
     }
+}
+
+fn draw_visual(b: &mut Builder<'_>, mime: &str, body: &str, closed: bool) {
+    b.settle_marker();
+    b.blank();
+    let lead = b.prefix();
+    let kind = if mime == "image/svg+xml" {
+        "svg"
+    } else {
+        "html"
+    };
+    let fits = body.chars().count() <= yi_runtime::MAX_FENCE;
+    let note = match (closed, fits) {
+        (false, _) => " …",
+        (true, false) => " · too large to draw",
+        (true, true) => "",
+    };
+    let head = format!("{lead}◆ {kind} visual{note}");
+    b.out.push(Line::styled(head, b.theme.dim_style()));
+    if closed && fits {
+        b.visuals_drawn = b.visuals_drawn.saturating_add(1);
+        let (id, cols) = (crate::visual::id_for(body), crate::visual::cols(b.width));
+        let rows = crate::visual::placeholder_rows(&lead, id, cols, crate::visual::ROWS);
+        b.out.extend(rows);
+    }
+}
+
+/// Whether a fenced block's source ends in its closing line; the parser closes a fence the
+/// stream has not finished at the end of its input.
+fn closed(span: &str) -> bool {
+    let mut lines = span.trim_end().lines();
+    let opener = lines.next().unwrap_or_default().trim_start();
+    let Some(mark) = opener.chars().next().filter(|c| matches!(c, '`' | '~')) else {
+        return false;
+    };
+    let run = opener.chars().take_while(|c| *c == mark).count();
+    lines.last().is_some_and(|last| {
+        let last = last.trim();
+        last.chars().count() >= run && last.chars().all(|c| c == mark)
+    })
 }

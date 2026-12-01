@@ -10,6 +10,7 @@ use words::{code_hue, marked_words};
 mod run;
 mod settled;
 pub(crate) mod words;
+pub(crate) use run::visual;
 pub use run::{Block, VISUAL_ROWS, chip_blocks, render_answer, run_chip};
 pub use settled::Settled;
 
@@ -383,8 +384,9 @@ struct Builder<'t> {
     item_gap: Option<bool>,
     /// Where an open visual fence's rows began, so it can keep [`run::VISUAL_ROWS`] for its page.
     visual_from: Option<usize>,
-    /// An html or svg fence's body while it is read, when it draws as a picture instead.
-    visual_body: Option<String>,
+    /// An html or svg fence's mime and body while it is read, when it draws as a picture instead.
+    visual_body: Option<(&'static str, String)>,
+    visuals_drawn: usize,
 }
 
 struct ListLevel {
@@ -852,6 +854,7 @@ fn paint(
         item_gap: None,
         visual_from: None,
         visual_body: None,
+        visuals_drawn: 0,
     };
     for (event, range) in Parser::new_ext(source, OPTIONS).into_offset_iter() {
         // Incident: list looseness, decided by text yet to arrive, re-spaced committed items; an item
@@ -867,7 +870,7 @@ fn paint(
         let Some(event) = reduce_inline(&mut b, event) else {
             continue;
         };
-        if run::visual_event(&mut b, &event) {
+        if run::visual_event(&mut b, &event, source.get(range).unwrap_or_default()) {
             continue;
         }
         match event {

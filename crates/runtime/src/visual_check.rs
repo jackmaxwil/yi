@@ -153,8 +153,6 @@ pub(crate) fn check(shim: &Path, program: &Path, reply: &str) -> Option<String> 
     ))
 }
 
-/// A fence drawn by the installed Moli at `size` pixels, as base64 PNG; None with no Moli, or
-/// when the page does not answer within the attach and settle time.
 /// A fence drawn by the installed Moli `width` CSS pixels wide at twice the pixels, cropped to
 /// what it drew, as base64 PNG; None with no Moli or when the page does not answer in time.
 pub fn snapshot(mime: &str, body: &str, width: u32) -> Option<String> {

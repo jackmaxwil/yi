@@ -10,7 +10,7 @@ use ratatui::text::{Line, Span};
 /// Rows a picture takes under its header.
 pub const ROWS: u16 = 12;
 /// Pictures one reply draws; a later fence stays as its code.
-const PER_REPLY: usize = 4;
+pub(crate) const PER_REPLY: usize = 4;
 const ID_BASE: u32 = 7900;
 const IDS: u32 = 64;
 const PLACEHOLDER: char = '\u{10EEEE}';
@@ -83,8 +83,8 @@ pub fn engine_ready() -> bool {
 }
 
 impl crate::app::App {
-    /// Commits a header and placeholder rows under each visual fence of the reply that just
-    /// ended, and asks Moli for each picture; with no kitty or no installed Moli, nothing.
+    /// Asks Moli for the picture of each html or svg fence of the reply that just ended; the
+    /// reply's own rows already hold their placeholders. With no kitty or no Moli, nothing.
     pub(crate) fn commit_visuals(&mut self, reply: &str) {
         self.scheduler.request();
         if !self.theme.visuals {
@@ -110,16 +110,6 @@ impl crate::app::App {
             .take(PER_REPLY)
         {
             let id = id_for(&body);
-            let kind = if mime == "image/svg+xml" {
-                "svg"
-            } else {
-                "html"
-            };
-            let head = format!("  ◆ {kind} visual");
-            self.pending_commit
-                .push(Line::styled(head, self.theme.dim_style()));
-            self.pending_commit
-                .extend(placeholder_rows("  ", id, cols, ROWS));
             self.visuals.pending = self.visuals.pending.saturating_add(1);
             let sent = self.visuals.sent.clone();
             std::thread::spawn(move || {
