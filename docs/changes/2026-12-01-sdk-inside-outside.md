@@ -1,6 +1,7 @@
 ---
 issue: Refs #2450, Refs #2453
 raise: tests +8
+cut: none python/yi_sdk/src/yi_sdk/__init__.py
 decision: Inside a cell of Yi's kernel, `yi_sdk.aio.session()` is the cell's own session: the async twin's `_yi/host` frames go over the kernel's host channel (`rlm.host_request`) with the cell's authority and no new door or gate, decoded by the same typed code; prompting the session (`prompt`, `start`, a `schema=` turn, module `run` and `ask`), `connect()`, a client's other ACP calls and every launch or pick word on `session()` raise `OutsideOnly` before anything is sent | the design's section 6.9 says "a program written against `yi_sdk.aio` runs unchanged as a cell inside Yi, where the transport is the host channel that is already there instead of a subprocess", and the owner said "finish the remaining sdk stages"; a cell runs inside its session's turn, so a prompt from it would wait on itself, and a launch word has no session left to launch, so each is refused rather than dropped | drop the channel check in `yi_sdk.aio.session()`, `run`, `ask` and `connect`, which then start a `yi acp` from the cell as before
 ledger+: yi-sdk Python package | a `yi_sdk.aio` program runs unchanged as a cell inside Yi, where `session()` is the cell's own session over the kernel's host channel with the cell's authority, and a root prompt, `connect()` or a launch word raises `OutsideOnly` (`live_sdk.SameProgram.test_one_program_runs_unchanged_outside_yi_and_as_a_cell_inside`, `test_inside.Inside`, T2)
 ---
