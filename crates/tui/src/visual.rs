@@ -20,7 +20,7 @@ const ROW_MARKS: [char; ROWS as usize] = [
     '\u{0346}', '\u{034A}', '\u{034B}', '\u{034C}',
 ];
 
-type Drawn = (u32, u16, Option<String>);
+type Drawn = (u32, u16, (usize, usize), Option<String>);
 
 pub struct Visuals {
     next: u32,
@@ -74,8 +74,8 @@ impl crate::app::App {
         }
         let cols = u16::try_from(self.content_width().saturating_sub(4).min(100)).unwrap_or(80);
         let (cell_w, cell_h) = crate::chrome::cell_pixels().unwrap_or((8, 16));
-        let px = |cells: u16, cell: usize| u32::try_from(usize::from(cells) * cell).unwrap_or(800);
-        let size = (px(cols, cell_w), px(ROWS, cell_h));
+        let device = if cell_h >= 28 { 2 } else { 1 };
+        let css = u32::try_from(usize::from(cols) * cell_w / device).unwrap_or(800);
         let fences = yi_runtime::visual_fences(reply);
         for (mime, body) in fences
             .into_iter()
@@ -96,7 +96,8 @@ impl crate::app::App {
             self.pending_commit.extend(placeholder_rows(id, cols, ROWS));
             let sent = self.visuals.sent.clone();
             std::thread::spawn(move || {
-                let _ = sent.send((id, cols, yi_runtime::visual_snapshot(mime, &body, size)));
+                let png = yi_runtime::visual_snapshot(mime, &body, css);
+                let _ = sent.send((id, cols, (cell_w, cell_h), png));
             });
         }
     }
@@ -104,10 +105,10 @@ impl crate::app::App {
 
 /// Sends each picture Moli finished as a virtual placement its placeholder rows display.
 pub fn tick(app: &mut crate::app::App, out: &mut impl Write) {
-    while let Ok((id, cols, png)) = app.visuals.drawn.try_recv() {
+    while let Ok((id, cols, cell, png)) = app.visuals.drawn.try_recv() {
         app.visuals.pending = app.visuals.pending.saturating_sub(1);
         if let Some(png) = png {
-            let _ = transmit(out, id, cols, &png);
+            let _ = transmit(out, id, natural(&png, cols, cell), &png);
         }
     }
     if app.visuals.pending > 0 {
@@ -115,7 +116,32 @@ pub fn tick(app: &mut crate::app::App, out: &mut impl Write) {
     }
 }
 
-fn transmit(out: &mut impl Write, id: u32, cols: u16, png: &str) -> std::io::Result<()> {
+/// The picture's own size in cells, at most the `cols` x [`ROWS`] its placeholders hold, so it
+/// is drawn at its pixels from the top left rather than stretched over the whole block.
+fn natural(png: &str, cols: u16, (cell_w, cell_h): (usize, usize)) -> (u16, u16) {
+    let head = yi_types::image::strict_base64_head(png).unwrap_or_default();
+    let side = yi_types::image::image_side("image/png", &head);
+    let cells = |px: u32, cell: usize, cap: u16| {
+        let n = usize::try_from(px).unwrap_or(0).div_ceil(cell.max(1));
+        u16::try_from(n).unwrap_or(cap).clamp(1, cap)
+    };
+    let Some((w, h)) = side else {
+        return (cols, ROWS);
+    };
+    let tall = u64::from(ROWS) * u64::try_from(cell_h).unwrap_or(16);
+    let fit = |px: u32| match u64::from(h) > tall {
+        true => u32::try_from(u64::from(px) * tall / u64::from(h.max(1))).unwrap_or(px),
+        false => px,
+    };
+    (cells(fit(w), cell_w, cols), cells(fit(h), cell_h, ROWS))
+}
+
+fn transmit(
+    out: &mut impl Write,
+    id: u32,
+    (cols, rows): (u16, u16),
+    png: &str,
+) -> std::io::Result<()> {
     let bytes = png.as_bytes();
     let mut chunks = bytes.chunks(4096).peekable();
     let mut first = true;
@@ -124,7 +150,7 @@ fn transmit(out: &mut impl Write, id: u32, cols: u16, png: &str) -> std::io::Res
         if first {
             write!(
                 out,
-                "\x1b_Ga=T,U=1,f=100,q=2,i={id},c={cols},r={ROWS},m={more};"
+                "\x1b_Ga=T,U=1,f=100,q=2,i={id},c={cols},r={rows},m={more};"
             )?;
             first = false;
         } else {
@@ -158,7 +184,7 @@ mod tests {
             assert_eq!(text.get(1), ROW_MARKS.get(at));
         }
         let mut out = Vec::new();
-        transmit(&mut out, 7905, 5, &"A".repeat(5000)).unwrap_or_default();
+        transmit(&mut out, 7905, (5, 12), &"A".repeat(5000)).unwrap_or_default();
         let said = String::from_utf8_lossy(&out);
         assert!(
             said.starts_with("\x1b_Ga=T,U=1,f=100,q=2,i=7905,c=5,r=12,m=1;"),

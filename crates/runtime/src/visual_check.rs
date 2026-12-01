@@ -155,12 +155,15 @@ pub(crate) fn check(shim: &Path, program: &Path, reply: &str) -> Option<String> 
 
 /// A fence drawn by the installed Moli at `size` pixels, as base64 PNG; None with no Moli, or
 /// when the page does not answer within the attach and settle time.
-pub fn snapshot(mime: &str, body: &str, size: (u32, u32)) -> Option<String> {
+/// A fence drawn by the installed Moli `width` CSS pixels wide at twice the pixels, cropped to
+/// what it drew, as base64 PNG; None with no Moli or when the page does not answer in time.
+pub fn snapshot(mime: &str, body: &str, width: u32) -> Option<String> {
     let home = PathBuf::from(std::env::var_os("HOME")?);
     let (shim, program) = engine(&home)?;
     let page = yi_browser::page_file(&yi_browser::page_html(mime, body)).ok()?;
     let url = format!("file://{}", page.display());
     let profile = yi_browser::profile_dir();
+    let size = (width.clamp(64, 2000), 2000);
     let mut browser = Browser::launch(
         &shim,
         BrowserEngine::Moli,
@@ -169,16 +172,31 @@ pub fn snapshot(mime: &str, body: &str, size: (u32, u32)) -> Option<String> {
         &profile,
         "about:blank",
         size,
-        1,
+        2,
     )
     .ok()?;
     browser.router.freeze();
-    let (started, mut loaded, mut asked) = (Instant::now(), None, None);
-    while started.elapsed() < ATTACH.saturating_add(SETTLE) {
+    let (started, mut loaded) = (Instant::now(), None);
+    let (mut measured, mut shot) = (None, None);
+    while started.elapsed() < ATTACH.saturating_add(SETTLE).saturating_add(SETTLE) {
         for update in browser.poll() {
             match update {
                 Update::Failed(_) => return None,
-                Update::Answer(id, answer) if Some(id) == asked => {
+                Update::Answer(id, answer) if Some(id) == measured => {
+                    let found = answer.ok().map(|v| v["result"]["value"].clone());
+                    let side = |at: usize, default: f64| {
+                        (found.as_ref())
+                            .and_then(|v| v[at].as_f64())
+                            .unwrap_or(default)
+                    };
+                    let full = (f64::from(size.0), 300.0);
+                    let clip = json!({"x": side(0, 0.0), "y": side(1, 0.0),
+                        "width": side(2, full.0).max(1.0), "height": side(3, full.1).max(1.0),
+                        "scale": 1});
+                    let ask = json!({"format": "png", "clip": clip, "captureBeyondViewport": true});
+                    shot = Some(browser.router.raw("Page.captureScreenshot", ask));
+                }
+                Update::Answer(id, answer) if Some(id) == shot => {
                     return answer.ok()?["data"].as_str().map(str::to_owned);
                 }
                 _ => {}
@@ -188,14 +206,21 @@ pub fn snapshot(mime: &str, body: &str, size: (u32, u32)) -> Option<String> {
             browser.navigate(&url);
             loaded = Some(Instant::now());
         }
-        if asked.is_none() && loaded.is_some_and(|at| at.elapsed() >= SETTLE) {
-            let shot = json!({"format": "png"});
-            asked = Some(browser.router.raw("Page.captureScreenshot", shot));
+        if measured.is_none() && loaded.is_some_and(|at| at.elapsed() >= SETTLE) {
+            let ask = json!({"expression": EXTENT, "returnByValue": true});
+            measured = Some(browser.router.raw("Runtime.evaluate", ask));
         }
         std::thread::sleep(TICK);
     }
     None
 }
+
+/// The box every drawn element of the page fits in, `[x, y, width, height]` in CSS pixels.
+const EXTENT: &str = "(() => { let r = null; for (const e of document.body.querySelectorAll('*')) { \
+const b = e.getBoundingClientRect(); if (b.width < 1 || b.height < 1) continue; \
+r = r ? [Math.min(r[0], b.left), Math.min(r[1], b.top), Math.max(r[2], b.right), Math.max(r[3], b.bottom)] \
+: [b.left, b.top, b.right, b.bottom]; } \
+return r && [Math.max(0, r[0]), Math.max(0, r[1]), r[2] - Math.max(0, r[0]), r[3] - Math.max(0, r[1])]; })()";
 
 /// The engine the check uses: the pinned Moli when installed; the check never installs it.
 pub(crate) fn engine(home: &Path) -> Option<(PathBuf, PathBuf)> {
