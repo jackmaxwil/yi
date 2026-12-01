@@ -1055,7 +1055,7 @@ mod tests {
         }));
         let _set_once = slot.set(Arc::downgrade(&service));
         let request = service
-            .client_request("probe", Map::new())
+            .client_request(("probe", "r1".to_owned()), Map::new())
             .ok_or("no probe")?;
         let reply = request.await?;
         assert_eq!(

@@ -87,9 +87,191 @@ fn subscription(
     })
 }
 
+/// Invariant: live watchers and subscriptions a session may hold when a client arms one; the
+/// per-client cap on open waits, since each is a wait that outlives its client and wakes a turn.
+pub const STANDING_PER_SESSION: usize = 8;
+/// Invariant: a client's watcher or subscription ticks no oftener than once a minute, since each
+/// one a program leaves behind can wake a paid turn; a cell keeps the 10 s and 1 s floors.
+pub const CLIENT_FLOOR_MS: u64 = 60_000;
+
+fn floor_refusal(what: &str, every: u64) -> String {
+    format!(
+        "{what} runs every {every} ms; work a client arms runs at most once per CLIENT_FLOOR_MS, {CLIENT_FLOOR_MS} ms"
+    )
+}
+
+fn stopped(job: &Job) -> Option<String> {
+    match &job.status {
+        JobStatus::Active | JobStatus::Paused => None,
+        JobStatus::Cancelled => Some("cancelled".to_owned()),
+        JobStatus::Completed => Some("completed".to_owned()),
+        JobStatus::Other(word) => Some(word.clone()),
+    }
+}
+
+fn stopped_refusal(id: &str, word: &str) -> String {
+    format!("heartbeat job {id} is {word}: a stopped job is not paused or resumed")
+}
+
+/// A refused job's subscription, taken back from the channel it named.
+fn withdrawn(job: &Job) {
+    if let Some(sub) = &job.channel {
+        super::channel::Channel::at(&sub.path).withdraw(&job.id);
+    }
+}
+
+fn standing_full(held: usize) -> String {
+    format!(
+        "standing work: this session holds {held} live watchers and subscriptions, at the STANDING_PER_SESSION cap of {STANDING_PER_SESSION} for work a client arms; a slot frees when one stops: rlm_watch.cancel or rlm_heartbeat.delete one that rlm_watch.list or rlm_heartbeat.list shows"
+    )
+}
+
 impl HeartbeatService {
     pub(crate) fn gate(&self) -> Option<std::sync::Arc<super::GateFn>> {
         self.gate.clone()
+    }
+
+    /// The session's live watchers and subscriptions, the jobs a cancel or a delete stops.
+    fn standing(&self, jobs: &[Job]) -> usize {
+        let owner = self.session_id();
+        let subscribed = Some(yi_types::schedule::JobSource::RlmHeartbeat);
+        (jobs.iter())
+            .filter(|job| job.session_id == owner)
+            .filter(|job| matches!(job.status, JobStatus::Active | JobStatus::Paused))
+            .filter(|job| job.watcher.is_some() || job.source == subscribed)
+            .count()
+    }
+
+    /// Refuses a client's create once the session holds [`STANDING_PER_SESSION`] live jobs,
+    /// before its command is judged, so a full session asks the person nothing.
+    fn standing_room(&self) -> Result<(), String> {
+        let held = self.standing(&self.store().snapshot().jobs);
+        match crate::kernel::client::from_client() && held >= STANDING_PER_SESSION {
+            true => Err(standing_full(held)),
+            false => Ok(()),
+        }
+    }
+
+    /// Stores a job; a client's is counted against the fuse in the same write, so two clients
+    /// racing for the last slot cannot both take it.
+    fn store_counted(&self, job: Job) -> Result<Job, String> {
+        let client = crate::kernel::client::from_client();
+        self.store().mutate(|state| {
+            let held = self.standing(&state.jobs);
+            if client && held >= STANDING_PER_SESSION {
+                return Err(standing_full(held));
+            }
+            state.jobs.push(job.clone());
+            Ok(job)
+        })
+    }
+
+    /// What a client's subscription to `address` runs on each tick: a channel already made keeps
+    /// its own source, which must be the address's (a `channel://` name takes it as found).
+    fn client_source(&self, address: &str) -> Result<String, String> {
+        let made = (self.channels.as_ref()).and_then(|home| {
+            super::channel::Channel::named(home, address)
+                .ok()?
+                .meta()
+                .ok()
+        });
+        let source = match made.map(|meta| meta.source) {
+            Some(source) if address.starts_with(super::channel::CHANNEL_SCHEME) => source,
+            Some(source) if source != address => {
+                return Err(format!(
+                    "{address} names a channel already fed by {source}, which is what its ticks run, so a client does not subscribe to it"
+                ));
+            }
+            _ => address.to_owned(),
+        };
+        self.client_runnable(&source)?;
+        Ok(source)
+    }
+
+    /// A source a client may leave ticking: an adapter runs on the host outside the sandbox,
+    /// a file is read only inside the checkout, a source's own cadence keeps the client floor.
+    fn client_runnable(&self, source: &str) -> Result<(), String> {
+        match super::adapter::scheme(source) {
+            Some("exec" | "channel" | "clock") | None => {}
+            Some("file") => {
+                let written = super::adapter::file_path(source).unwrap_or_default();
+                let cwd = std::path::Path::new(&self.cwd);
+                if !super::adapter::named_inside(cwd, &written) {
+                    return Err(format!(
+                        "{source} reads a path outside this session's checkout, so a client does not subscribe to it"
+                    ));
+                }
+                if super::adapter::real_inside(cwd, &written).is_err() {
+                    return Err(format!(
+                        "{source} reads a path outside this session's checkout or not there yet, so a client does not subscribe to it: a link made later could lead out"
+                    ));
+                }
+            }
+            Some(_) => {
+                return Err(format!(
+                    "{source} is an installed adapter, which runs on the host outside the sandbox, so a client does not subscribe to it"
+                ));
+            }
+        }
+        match super::adapter::every(source) {
+            Some(every) if every < CLIENT_FLOOR_MS => Err(floor_refusal(source, every)),
+            _ => Ok(()),
+        }
+    }
+
+    /// A client's resume runs the job's source again, which a cell may have armed unjudged for
+    /// any client: a stopped job is refused unasked, then the floor, an adapter, the command.
+    fn resumable(&self, id: &str, owner: &str) -> Result<(), String> {
+        let jobs = self.store().snapshot().jobs;
+        let Some(job) = jobs
+            .iter()
+            .find(|job| job.id == id && job.session_id == owner)
+        else {
+            return Ok(());
+        };
+        if let Some(word) = stopped(job) {
+            return Err(stopped_refusal(id, &word));
+        }
+        Self::client_floor(job)?;
+        let Some(sub) = job.channel.as_ref() else {
+            return Ok(());
+        };
+        let meta = super::channel::Channel::at(&sub.path).meta()?;
+        self.client_runnable(&meta.source)?;
+        let command = super::adapter::exec_command(&meta.source);
+        match command.and_then(|command| self.gate.as_ref()?(&command)) {
+            Some(refused) => Err(refused),
+            None => Ok(()),
+        }
+    }
+
+    /// Invariant: a client runs a watcher's probe by hand at most once per [`CLIENT_FLOOR_MS`],
+    /// so asking cannot outpace the cadence the floor holds its own watchers to.
+    fn client_check(id: &str, now: u64) -> Result<(), String> {
+        static CHECKED: std::sync::OnceLock<
+            std::sync::Mutex<std::collections::HashMap<String, u64>>,
+        > = std::sync::OnceLock::new();
+        let mut checked = (CHECKED.get_or_init(Default::default).lock())
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let next = (checked.get(id)).map_or(0, |at| at.saturating_add(CLIENT_FLOOR_MS));
+        if now < next {
+            return Err(format!(
+                "watcher {id} was checked by a client {} ms ago; a client checks a watcher at most once per CLIENT_FLOOR_MS, {CLIENT_FLOOR_MS} ms, so the next check is allowed at {next} ms since the epoch, or its own ticks report sooner",
+                now.saturating_sub(next.saturating_sub(CLIENT_FLOOR_MS))
+            ));
+        }
+        checked.insert(id.to_owned(), now);
+        Ok(())
+    }
+
+    /// A client's job runs no oftener than [`CLIENT_FLOOR_MS`].
+    fn client_floor(job: &Job) -> Result<(), String> {
+        match job.schedule.interval_ms {
+            Some(every) if every < CLIENT_FLOOR_MS => {
+                Err(floor_refusal(&job.schedule.expression, every))
+            }
+            _ => Ok(()),
+        }
     }
 
     /// A clock job from `schedule` or a `clock://` address, or a channel subscription from any
@@ -126,11 +308,22 @@ impl HeartbeatService {
                 })
             }
             (None, Some(address)) => {
-                let command = super::adapter::exec_command(address);
+                let source = match crate::kernel::client::from_client() {
+                    true => self.client_source(address)?,
+                    false => address.to_owned(),
+                };
+                let command = super::adapter::exec_command(&source);
                 if let Some(refused) = command.and_then(|command| self.gate.as_ref()?(&command)) {
                     return Err(refused);
                 }
                 let spec = subscription(address, payload, label, prompt)?;
+                let every = spec.cadence_ms.or_else(|| super::adapter::every(address));
+                match every.filter(|every| *every < CLIENT_FLOOR_MS) {
+                    Some(every) if crate::kernel::client::from_client() => {
+                        return Err(floor_refusal(address, every));
+                    }
+                    _ => {}
+                }
                 let mut job = self.channel_job(&self.bound_session_id()?, spec, None, now)?;
                 job.delivery_mode = delivery;
                 job
@@ -139,7 +332,15 @@ impl HeartbeatService {
                 return Err("rlm_heartbeat.create requires a schedule or an address".to_owned());
             }
         };
-        policy(&mut job, payload)?;
+        let checked =
+            policy(&mut job, payload).and_then(|()| match crate::kernel::client::from_client() {
+                true => Self::client_floor(&job),
+                false => Ok(()),
+            });
+        if let Err(refused) = checked {
+            withdrawn(&job);
+            return Err(refused);
+        }
         if job.intent.is_empty() {
             job.intent = self.latest_words();
         }
@@ -206,6 +407,9 @@ impl HeartbeatService {
             next_run_at: now,
             now_ms: now,
         });
+        if crate::kernel::client::from_client() {
+            Self::client_floor(&job)?;
+        }
         job.source = None;
         job.unblocks = unblocks;
         job.watcher = Some(yi_types::schedule::WatcherJob::new(spec, now));
@@ -239,77 +443,78 @@ impl HeartbeatService {
         registry.register("rlm_heartbeat.create", move |payload| {
             let create = std::sync::Arc::clone(&create);
             // Off the reactor: an exec:// address may wait on the user's permission answer.
-            Box::pin(async move {
-                tokio::task::spawn_blocking(move || {
+            Box::pin(crate::lease::off_executor(
+                "rlm_heartbeat.create",
+                move || {
+                    create.standing_room()?;
                     let job = create.create_job(&payload)?;
-                    create.store().mutate(|state| state.jobs.push(job.clone()));
+                    let job = create
+                        .store_counted(job.clone())
+                        .inspect_err(|_| withdrawn(&job))?;
                     serde_json::json!({"job": job})
                         .as_object()
                         .cloned()
                         .ok_or_else(|| "serialization failed".to_owned())
-                })
-                .await
-                .map_err(|error| error.to_string())?
-            })
+                },
+            ))
         });
         let update = std::sync::Arc::clone(self);
         registry.register("rlm_heartbeat.update", move |payload| {
-            let result = (|| {
-                let id = payload
-                    .str_of("id")
-                    .ok_or("rlm_heartbeat.update requires an id")?
-                    .to_owned();
-                let target = match payload.str_of("status") {
-                    Some("pause") => JobStatus::Paused,
-                    Some("resume") => JobStatus::Active,
-                    _ => {
-                        return Err(
-                            "rlm_heartbeat.update status must be \"pause\" or \"resume\""
-                                .to_owned(),
-                        );
+            let update = std::sync::Arc::clone(&update);
+            // Off the executor: judging a client's resume may wait on the person's answer.
+            Box::pin(crate::lease::off_executor(
+                "rlm_heartbeat.update",
+                move || {
+                    let id = payload
+                        .str_of("id")
+                        .ok_or("rlm_heartbeat.update requires an id")?
+                        .to_owned();
+                    let target = match payload.str_of("status") {
+                        Some("pause") => JobStatus::Paused,
+                        Some("resume") => JobStatus::Active,
+                        _ => {
+                            return Err(
+                                "rlm_heartbeat.update status must be \"pause\" or \"resume\""
+                                    .to_owned(),
+                            );
+                        }
+                    };
+                    let now = yi_session::now_ms();
+                    let owner = update.bound_session_id()?;
+                    if target == JobStatus::Active && crate::kernel::client::from_client() {
+                        update.resumable(&id, &owner)?;
                     }
-                };
-                let now = yi_session::now_ms();
-                let owner = update.bound_session_id()?;
-                // Incident: a pause found a deleted job by id and marked it paused, and the next
-                // resume set it ticking again; an update reaches only the jobs the list shows, live.
-                let ended = |job: &yi_types::schedule::Job| match &job.status {
-                    JobStatus::Active | JobStatus::Paused => None,
-                    JobStatus::Cancelled => Some("cancelled".to_owned()),
-                    JobStatus::Completed => Some("completed".to_owned()),
-                    JobStatus::Other(word) => Some(word.clone()),
-                };
-                let updated = update.store().mutate(|state| {
-                    let found = state.jobs.iter_mut().find(|job| {
-                        job.id == id
-                            && job.session_id == owner
-                            && job.source == Some(yi_types::schedule::JobSource::RlmHeartbeat)
+                    // Incident: a pause found a deleted job by id and marked it paused, and the next
+                    // resume set it ticking again; an update reaches only the jobs the list shows, live.
+                    let updated = update.store().mutate(|state| {
+                        let found = state.jobs.iter_mut().find(|job| {
+                            job.id == id
+                                && job.session_id == owner
+                                && job.source == Some(yi_types::schedule::JobSource::RlmHeartbeat)
+                        });
+                        found.map(|job| {
+                            if let Some(word) = stopped(job) {
+                                return Err(stopped_refusal(&id, &word));
+                            }
+                            job.status = target.clone();
+                            if let (JobStatus::Active, Some(sub)) = (&target, &job.channel) {
+                                super::adapter::revive(std::path::Path::new(&sub.path));
+                            }
+                            if target == JobStatus::Active && job.next_run_at.is_none() {
+                                job.next_run_at =
+                                    next_run_at_for_schedule(&job.schedule, now).ok().flatten();
+                            }
+                            job.updated_at = now;
+                            Ok(job.clone())
+                        })
                     });
-                    found.map(|job| {
-                        if let Some(word) = ended(job) {
-                            return Err(format!(
-                                "heartbeat job {id} is {word}: a stopped job is not paused or resumed"
-                            ));
-                        }
-                        job.status = target.clone();
-                        if let (JobStatus::Active, Some(sub)) = (&target, &job.channel) {
-                            super::adapter::revive(std::path::Path::new(&sub.path));
-                        }
-                        if target == JobStatus::Active && job.next_run_at.is_none() {
-                            job.next_run_at =
-                                next_run_at_for_schedule(&job.schedule, now).ok().flatten();
-                        }
-                        job.updated_at = now;
-                        Ok(job.clone())
-                    })
-                });
-                let job = updated.ok_or(format!("unknown heartbeat job: {id}"))??;
-                serde_json::json!({"job": job})
-                    .as_object()
-                    .cloned()
-                    .ok_or_else(|| "serialization failed".to_owned())
-            })();
-            Box::pin(async move { result })
+                    let job = updated.ok_or(format!("unknown heartbeat job: {id}"))??;
+                    serde_json::json!({"job": job})
+                        .as_object()
+                        .cloned()
+                        .ok_or_else(|| "serialization failed".to_owned())
+                },
+            ))
         });
         let delete = std::sync::Arc::clone(self);
         registry.register("rlm_heartbeat.delete", move |payload| {
@@ -375,20 +580,14 @@ impl HeartbeatService {
         let w_create = std::sync::Arc::clone(self);
         registry.register("rlm_watch.create", move |payload| {
             let w_create = std::sync::Arc::clone(&w_create);
-            Box::pin(async move {
-                tokio::task::spawn_blocking(move || {
-                    let job = w_create.create_watcher_job(&payload)?;
-                    w_create
-                        .store()
-                        .mutate(|state| state.jobs.push(job.clone()));
-                    serde_json::json!({"watcher": job})
-                        .as_object()
-                        .cloned()
-                        .ok_or_else(|| "serialization failed".to_owned())
-                })
-                .await
-                .map_err(|error| error.to_string())?
-            })
+            Box::pin(crate::lease::off_executor("rlm_watch.create", move || {
+                w_create.standing_room()?;
+                let job = w_create.store_counted(w_create.create_watcher_job(&payload)?)?;
+                serde_json::json!({"watcher": job})
+                    .as_object()
+                    .cloned()
+                    .ok_or_else(|| "serialization failed".to_owned())
+            }))
         });
         let w_check = std::sync::Arc::clone(self);
         registry.register("rlm_watch.check", move |payload| {
@@ -398,8 +597,13 @@ impl HeartbeatService {
                     .str_of("id")
                     .ok_or("rlm_watch.check requires an id")?
                     .to_owned();
+                let client = crate::kernel::client::from_client();
                 tokio::task::spawn_blocking(move || {
                     let now = yi_session::now_ms();
+                    let live = |job: &Job| job.id == id && stopped(job).is_none();
+                    if client && w_check.watch_jobs().iter().any(live) {
+                        Self::client_check(&id, now)?;
+                    }
                     let summary = w_check.check_watcher_now(&id, None, &w_check.checker, now)?;
                     let job = w_check
                         .watch_jobs()
@@ -499,6 +703,42 @@ mod tests {
         let refused = send(&registry, "rlm_heartbeat.update", pause).await.err();
         let want = format!("unknown heartbeat job: {watcher}");
         assert_eq!(refused.as_deref(), Some(want.as_str()));
+        Ok(())
+    }
+
+    /// Dies with a watcher's check running the probe of a watcher already stopped, which a cell
+    /// or a client could then run as often as it asks.
+    #[tokio::test]
+    async fn a_check_runs_only_a_live_watchers_probe() -> TestResult {
+        let dir = Scratch::new("watch-check-live")?;
+        let store = Arc::new(JobStore::open(dir.join("scheduled-jobs.json")));
+        let service = Arc::new(HeartbeatService::new(
+            Arc::clone(&store),
+            dir.to_string_lossy().into_owned(),
+        ));
+        service.bind_session("sess-check".to_owned());
+        let mut registry = crate::kernel::HostRegistry::default();
+        service.register(&mut registry);
+        let marker = dir.join("probed");
+        let probe = format!("touch '{}'; false", marker.display());
+        let made = send(
+            &registry,
+            "rlm_watch.create",
+            json!({"probe": probe, "every": "1h"}),
+        )
+        .await?;
+        let id = made["watcher"]["id"]
+            .as_str()
+            .ok_or("a watcher id")?
+            .to_owned();
+        send(&registry, "rlm_watch.cancel", json!({"id": id})).await?;
+        let _ = std::fs::remove_file(&marker);
+        let refused = send(&registry, "rlm_watch.check", json!({"id": id}))
+            .await
+            .err();
+        let want = format!("watcher {id} is cancelled: a stopped watcher's probe is not run");
+        assert_eq!(refused.as_deref(), Some(want.as_str()));
+        assert!(!marker.exists(), "a stopped watcher's probe ran");
         Ok(())
     }
 }

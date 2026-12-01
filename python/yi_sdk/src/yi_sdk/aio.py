@@ -241,6 +241,9 @@ class Tree:
     async def discard(self):
         return await self._ask("discard", "HostTreeDiscard")
 
+    async def check(self, cmd=None, wait_s=None):
+        return await self._session.pipe.run(self._session._core.tree_check(self.name, cmd, wait_s))
+
 
 class Memory(_BlockingMemory):
     """`yi_sdk.Memory`, each verb awaited: the blocking class's calls, run on the async pipe."""
@@ -363,14 +366,39 @@ class Session:
     async def subscriptions(self):
         return await self.pipe.run(self._core.host("rlm_heartbeat.list", {}, "Vec<Job>", "jobs"))
 
+    async def watch(self, probe, *, every=None, success=None, fail=None, fail_probe=None, progress=None,
+                    stall=None, timeout=None, label=None, delivery_mode=None):
+        options = {"every": every, "success": success, "fail": fail, "fail_probe": fail_probe,
+                   "progress": progress, "stall": stall, "timeout": timeout,
+                   "label": label, "delivery_mode": delivery_mode}
+        return await self.pipe.run(self._core.arm_watch(probe, options))
+
+    async def check_watcher(self, job):
+        return await self.pipe.run(self._core.job("rlm_watch.check", job, "HostWatchCheck", None))
+
+    async def subscribe(self, address, create, *, filter=None, batch=None, window=None, min_interval=None,
+                        retention=None):
+        options = {"filter": filter, "batch": batch, "window": window, "min_interval": min_interval,
+                   "retention": retention}
+        return await self.pipe.run(self._core.subscribe(address, create, options))
+
     async def pause(self, job):
         return await self.pipe.run(self._core.job("rlm_heartbeat.update", job, "Job", "job", status="pause"))
+
+    async def resume(self, job):
+        return await self.pipe.run(self._core.job("rlm_heartbeat.update", job, "HostHeartbeat", None, status="resume"))
 
     async def unsubscribe(self, job):
         return await self.pipe.run(self._core.job("rlm_heartbeat.delete", job, "HostHeartbeatDeleted", None))
 
     async def goal(self):
         return await self.pipe.run(self._core.host("goal.get", {}, "Goal"))
+
+    async def goal_create(self, objective, *, token_budget, check=None, check_timeout_ms=None):
+        return await self.pipe.run(self._core.goal_create(objective, token_budget, check, check_timeout_ms))
+
+    async def goal_update(self, status):
+        return await self.pipe.run(self._core.goal_update(status))
 
     async def plan_op(self, op, args=None, *, plan=None, request_id=None, expected_revision=None):
         return await self.pipe.run(self._core.plan_op(op, args, plan, request_id, expected_revision))

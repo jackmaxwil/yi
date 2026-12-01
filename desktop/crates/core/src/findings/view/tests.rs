@@ -112,6 +112,7 @@ pub(crate) fn worked() -> Result<Model, Box<dyn Error>> {
             fingerprint: "anon-unlimited".to_owned(),
             extra: serde_json::Map::new(),
         }],
+        by_client: false,
         extra: serde_json::Map::new(),
     };
     step(

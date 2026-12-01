@@ -134,6 +134,40 @@ class HostReplies(unittest.TestCase):
         _, sent = answered(self.core, self.core.job("rlm_watch.show", job, "Job", "watcher"), {"result": {}})
         self.assertEqual(sent[0]["params"]["payload"], {"id": "watch-1"})
 
+    def test_each_recorded_command_verb_reply_reads_as_the_kernels_does(self):
+        frames = {q["id"]: r for q, r in ((json.loads(a), json.loads(b)) for a, b in zip(*[iter(
+            HOST.with_name("host-v8.jsonl").read_text().splitlines())] * 2))}
+        reply = lambda gen, rid: answered(self.core, gen, frames[rid])
+        watcher, watched = reply(self.core.arm_watch("false", {"every": 3600, "fail_probe": None}), "k0")
+        job, subscribed = reply(self.core.subscribe("clock://every 1h", {"label": "tick"}, {}), "k4")
+        check, checked = reply(self.core.tree_check("self", "true", None), "k8")
+        goal, _ = reply(self.core.goal_create("ship it", 1000, None, None), "k11")
+        self.assertEqual((watcher.watcher["spec"]["probe"], watched[0]["params"]["payload"]),
+                         ("false", {"probe": "false", "everyMs": 3600000}))
+        self.assertEqual((job.job.label, job["job"].status, subscribed[0]["params"]["payload"]),
+                         ("tick", "active", {"address": "clock://every 1h", "label": "tick", "prompt": "tick"}))
+        self.assertEqual((check.state, check.exit_code, check.next, checked[0]["params"]["payload"]),
+                         ("green", 0, None, {"tree": "self", "cmd": "true"}))
+        self.assertEqual((goal.status, goal.token_budget), ("active", 1000))
+        with self.assertRaises(yi_sdk.NotYet) as adapter:
+            reply(self.core.subscribe("webhook://hook", {"label": "p"}, {}), "k5")
+        with self.assertRaises(yi_sdk.NotYet) as unbudgeted:
+            reply(self.core.goal_create("ship it", None, None, None), "k10")
+        self.assertIn("an installed adapter runs on the host outside the sandbox", str(adapter.exception))
+        self.assertIn("names a token_budget of 1 to GOAL_TOKENS_MAX", str(unbudgeted.exception))
+
+    def test_only_an_ask_naming_a_request_in_flight_reaches_approve(self):
+        ask = lambda patch, call_id: {"title": "bash requires permission", "description": f"x: {patch}",
+                                      "subject": {"toolCall": {"toolCallId": call_id, "content": [
+                                          {"type": "diff", "patch": {"text": patch}}]}}}
+        self.assertIsNone(self.core.hosted(ask("touch x", "_yi/host:sdk3")), "no request is in flight")
+        self.core.hosting = {"sdk3"}
+        call = self.core.hosted(ask("touch x", "_yi/host:sdk3"))
+        self.assertEqual((call.tool, call.args, call.child), ("bash", {"command": "touch x"}, None))
+        self.assertIsNone(self.core.hosted(ask("touch x", "_yi/host:sdk4")), "another request's ask")
+        self.assertIsNone(self.core.hosted(ask("touch x", "")), "a cell's armed command")
+        self.assertIsNone(self.core.hosted(ask("touch x", "call-1")), "a turn's own call")
+
     def test_a_tree_is_refused_by_a_session_that_did_not_make_it(self):
         mine, theirs = object.__new__(yi_sdk.Session), object.__new__(yi_sdk.Session)
         for module in (yi_sdk, yi_sdk.aio):

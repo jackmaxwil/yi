@@ -77,6 +77,7 @@ fn goal_with(objective: &str) -> Goal {
         check_timeout_ms: None,
         check_failure: None,
         discoveries: Vec::new(),
+        by_client: false,
         extra: serde_json::Map::new(),
     }
 }
@@ -1021,12 +1022,16 @@ fn a_goal_edit_requires_an_attributed_user_citation() -> TestResult {
         dangling.is_some_and(|error| error.contains("does not resolve")),
         "citing a user message that does not exist must be refused"
     );
+    let mut marked = yi_session::lock_session(&store).goal().ok_or("a goal")?;
+    marked.by_client = true;
+    yi_session::lock_session(&store).set_goal(marked)?;
     service.set_objective("new objective", Some("user://1"))?;
-    let objective = yi_session::lock_session(&store)
-        .goal()
-        .map(|goal| goal.objective)
-        .unwrap_or_default();
-    assert_eq!(objective, "new objective");
+    let edited = yi_session::lock_session(&store).goal().ok_or("a goal")?;
+    assert_eq!(edited.objective, "new objective");
+    assert!(
+        !edited.by_client,
+        "a client's goal the person rewrote stays the client's to settle"
+    );
     Ok(())
 }
 

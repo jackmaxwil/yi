@@ -28,6 +28,10 @@ use yi_types::host_verb::{
     HostTreeLog, HostTreeLogPayload, HostTreeMerge, HostTreeMergePayload, HostTreePayload,
     HostTreeRewindPayload,
 };
+use yi_types::host_verb::{
+    HostGoalCreatePayload, HostGoalUpdatePayload, HostHeartbeatCreatePayload, HostTreeCheck,
+    HostTreeCheckPayload, HostWatchCheck, HostWatchCreatePayload,
+};
 
 use crate::LineSink;
 
@@ -75,7 +79,7 @@ type Shape = fn(Value) -> Result<Value, serde_json::Error>;
 
 /// Invariant: the only verbs `_yi/host` dispatches, each with the shape its payload must fit and
 /// the shape its reply is written in; anything else is refused before it reaches the host.
-pub(crate) const OFFERED: [(&str, Shape, Shape); 35] = [
+pub(crate) const OFFERED: [(&str, Shape, Shape); 41] = [
     (
         "rlm.run",
         shaped::<HostRunPayload>,
@@ -247,11 +251,107 @@ pub(crate) const OFFERED: [(&str, Shape, Shape); 35] = [
         shaped::<HostEmptyPayload>,
         shaped::<HostCompactStatus>,
     ),
+    (
+        "rlm_watch.create",
+        shaped::<HostWatchCreatePayload>,
+        shaped::<HostWatcher>,
+    ),
+    (
+        "rlm_watch.check",
+        shaped::<HostJobPayload>,
+        shaped::<HostWatchCheck>,
+    ),
+    (
+        "tree.check",
+        shaped::<HostTreeCheckPayload>,
+        shaped::<HostTreeCheck>,
+    ),
+    (
+        "rlm_heartbeat.create",
+        shaped::<HostHeartbeatCreatePayload>,
+        shaped::<HostHeartbeat>,
+    ),
+    (
+        "goal.create",
+        shaped::<HostGoalCreatePayload>,
+        shaped::<yi_types::goal::Goal>,
+    ),
+    (
+        "goal.update",
+        shaped::<HostGoalUpdatePayload>,
+        shaped::<yi_types::goal::Goal>,
+    ),
 ];
 
+/// The address schemes a client subscribes to: an installed adapter runs on the host outside the
+/// sandbox, where judging its command as a contained `bash` call would not hold.
+const SUBSCRIBED: [&str; 4] = ["clock", "channel", "file", "exec"];
+
+/// Incident: the host reads keys no typed field names (`intent` forged a job's `user://`
+/// provenance, `overlap` and `catchUp` multiplied its runs), so these verbs take their fields only.
+const KEYED: [(&str, &[&str]); 7] = [
+    (
+        "rlm_watch.create",
+        &[
+            "probe",
+            "every",
+            "everyMs",
+            "timeout",
+            "timeoutMs",
+            "stall",
+            "stallMs",
+            "success",
+            "fail",
+            "failProbe",
+            "progress",
+            "label",
+            "deliveryMode",
+        ],
+    ),
+    ("rlm_watch.check", &["id"]),
+    ("tree.check", &["tree", "cmd", "wait_s"]),
+    (
+        "rlm_heartbeat.create",
+        &[
+            "address",
+            "schedule",
+            "prompt",
+            "label",
+            "deliveryMode",
+            "filter",
+            "batch",
+            "windowMs",
+            "minIntervalMs",
+            "retention",
+        ],
+    ),
+    ("rlm_heartbeat.update", &["id", "status"]),
+    (
+        "goal.create",
+        &["objective", "token_budget", "check", "check_timeout_ms"],
+    ),
+    ("goal.update", &["status"]),
+];
+
+/// A client goal's largest token budget: ten fills of the largest context window the catalogue
+/// carries (1,000,000), so a goal a program leaves behind ends within a bounded spend.
+pub const GOAL_TOKENS_MAX: u64 = 10_000_000;
+
 /// A request an offered verb takes from a cell but not from a client, refused by why: it would
-/// change a plan, arm a command or wake the session again. Each is an exact shape, never a key list.
+/// change a plan, run an adapter no gate judges, or work with no end. Each is an exact shape.
 fn narrowed(verb: &str, payload: &Map<String, Value>) -> Option<String> {
+    if let Some((_, keys)) = KEYED.iter().find(|(name, _)| *name == verb)
+        && let Some(stray) = payload.keys().find(|key| !keys.contains(&key.as_str()))
+    {
+        return Some(format!(
+            "{verb} from a client takes only {}; {} is not one of them",
+            keys.join(", "),
+            echoed(stray)
+        ));
+    }
+    if let Some(why) = bounded(verb, payload) {
+        return Some(why);
+    }
     let word = |key: &str| payload.get(key).and_then(Value::as_str);
     let absent = |key: &str| payload.get(key).is_none_or(Value::is_null);
     match verb {
@@ -270,15 +370,59 @@ fn narrowed(verb: &str, payload: &Map<String, Value>) -> Option<String> {
                 "plan.op view from a client takes no artifacts and no args but a bool full: anything else is an op that writes or arms".to_owned()
             })
         }
-        "rlm_heartbeat.update" if word("status") != Some("pause") => Some(format!(
-            "rlm_heartbeat.update with status {} is not offered to a client: _yi/host offers \"pause\" alone, since a resume runs and wakes the session again",
-            echoed(
+        "rlm_heartbeat.create" => {
+            let address = word("address").unwrap_or("clock://");
+            let scheme = address.split_once("://").map(|(scheme, _)| scheme);
+            (!scheme.is_some_and(|scheme| SUBSCRIBED.contains(&scheme))).then(|| format!(
+                "rlm_heartbeat.create of {} is not offered to a client: _yi/host subscribes to clock://, channel://, file:// and exec://, since an installed adapter runs on the host outside the sandbox",
+                echoed(address)
+            ))
+        }
+        "goal.create"
+            if !(1..=GOAL_TOKENS_MAX).contains(
                 &payload
-                    .get("status")
-                    .map(Value::to_string)
-                    .unwrap_or_default()
-            )
-        )),
+                    .get("token_budget")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0),
+            ) =>
+        {
+            Some(format!(
+                "goal.create from a client names a token_budget of 1 to GOAL_TOKENS_MAX, {GOAL_TOKENS_MAX}: a goal starts turn after turn until it is complete or blocked, and a client's stops when its budget is spent"
+            ))
+        }
+        _ => None,
+    }
+}
+
+/// The sizes inside a client's allowed keys: a channel's retention keeps a counted few, and a
+/// goal's check runs no longer than the longest the goal service gives a check on its own.
+fn bounded(verb: &str, payload: &Map<String, Value>) -> Option<String> {
+    let keep = yi_runtime::schedule::channel::DEFAULT_RETENTION;
+    let ceiling = yi_runtime::goal::DEFAULT_CHECK_TIMEOUT_MS;
+    match (
+        verb,
+        payload.get("retention"),
+        payload.get("check_timeout_ms"),
+    ) {
+        ("rlm_heartbeat.create", Some(retention), _) => {
+            let fields = retention.as_object();
+            let counted = (fields.and_then(|f| f.get("count")).and_then(Value::as_u64))
+                .is_some_and(|count| (1..=keep).contains(&count));
+            let known =
+                fields.is_some_and(|f| f.keys().all(|key| key == "count" || key == "ageMs"));
+            (!counted || !known).then(|| format!(
+                "rlm_heartbeat.create from a client takes a retention of count, 1 to DEFAULT_RETENTION ({keep}), and an optional ageMs, nothing else: a channel a client makes keeps a counted few messages"
+            ))
+        }
+        ("goal.create", _, Some(timeout))
+            if !timeout
+                .as_u64()
+                .is_some_and(|ms| (1..=ceiling).contains(&ms)) =>
+        {
+            Some(format!(
+                "goal.create from a client names a check_timeout_ms of 1 to DEFAULT_CHECK_TIMEOUT_MS, {ceiling}"
+            ))
+        }
         _ => None,
     }
 }
@@ -415,6 +559,11 @@ fn drop_wait(wait: Wait, sink: &LineSink) {
     }
 }
 
+/// A request id as text, the form an ask about its command names it by.
+fn id_text(id: &Value) -> String {
+    id.as_str().map_or_else(|| id.to_string(), str::to_owned)
+}
+
 impl crate::AcpState {
     /// Answered by the verb's own task once it settles; only a refusal answers here.
     pub(crate) fn host(
@@ -445,7 +594,7 @@ impl crate::AcpState {
             Ok(started) => started,
             Err(refused) => return Some(Err(refused)),
         };
-        let Some(future) = service.client_request(&asked.verb, payload) else {
+        let Some(future) = service.client_request((&asked.verb, id_text(&id)), payload) else {
             let missing = format!(
                 "host request type \"{}\" is not available in this session",
                 asked.verb
