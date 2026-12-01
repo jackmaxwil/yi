@@ -776,6 +776,35 @@ fn a_lyber_host_in_userinfo_never_gets_the_stored_login() -> TestResult {
     })
 }
 
+/// Lyber's host over plain `http` is not the endpoint the login was issued for: the stored token
+/// would cross the wire, and any `HTTP_PROXY`, in the clear.
+#[test]
+fn a_plain_http_lyber_never_gets_the_stored_login() -> TestResult {
+    let (port, seen) = fake_gateway()?;
+    let providers = json!({"lyber": {
+        "baseUrl": "http://api.lyber.ai/v1", "models": [{"id": "m1"}]}});
+    let home = Home::new("lyber-plain-http", &providers)?;
+    store_login(
+        &home,
+        "lyber",
+        &json!({"version": 1, "kind": "key", "access": "sk-lyber-login"}),
+    )?;
+    let proxy = format!("http://127.0.0.1:{port}");
+    let ask = home.yi(
+        &["ask", "--here", "--model", "lyber/m1", "hi"],
+        &[("HTTP_PROXY", &proxy)],
+    )?;
+    let requests = seen.lock().map_err(|_| "fake lock")?.clone();
+    assert!(
+        requests
+            .iter()
+            .all(|request| !request.contains("sk-lyber-login")),
+        "{requests:?}"
+    );
+    assert_ne!(ask.status.code(), Some(0), "{}", text(&ask));
+    Ok(())
+}
+
 /// A keyless custom `lyber` entry on Lyber's own host keeps the `yi login lyber` token it had.
 #[test]
 fn a_keyless_custom_lyber_on_its_own_host_keeps_the_stored_login() -> TestResult {

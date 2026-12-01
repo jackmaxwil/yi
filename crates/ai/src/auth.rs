@@ -72,7 +72,7 @@ fn uses_store(provider: &str) -> bool {
     }
     crate::catalog::custom_base_url(provider).is_some_and(|url| {
         let own = crate::request::host_of(crate::catalog::LYBER_BASE_URL);
-        !url.contains('@') && crate::request::host_of(url) == own
+        url.starts_with("https://") && !url.contains('@') && crate::request::host_of(url) == own
     })
 }
 
