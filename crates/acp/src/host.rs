@@ -17,6 +17,11 @@ use yi_types::host_verb::{
     HostStatusReply, HostSubagents, HostTargetPayload, HostWaitPayload, HostWaitReply,
 };
 use yi_types::host_verb::{
+    HostCompactStatus, HostHeartbeat, HostHeartbeatDeleted, HostHeartbeatUpdatePayload,
+    HostHeartbeats, HostJobPayload, HostPlanOpPayload, HostPlanReply, HostWatchCancelled,
+    HostWatcher, HostWatchers,
+};
+use yi_types::host_verb::{
     HostDone, HostMemoryForgot, HostMemoryHits, HostMemoryNamePayload, HostMemoryNote,
     HostMemorySavePayload, HostMemorySaved, HostMemorySearchPayload, HostTreeDiff,
     HostTreeDiffPayload, HostTreeDiscard, HostTreeFork, HostTreeForkPayload, HostTreeHead,
@@ -70,7 +75,7 @@ type Shape = fn(Value) -> Result<Value, serde_json::Error>;
 
 /// Invariant: the only verbs `_yi/host` dispatches, each with the shape its payload must fit and
 /// the shape its reply is written in; anything else is refused before it reaches the host.
-pub(crate) const OFFERED: [(&str, Shape, Shape); 26] = [
+pub(crate) const OFFERED: [(&str, Shape, Shape); 35] = [
     (
         "rlm.run",
         shaped::<HostRunPayload>,
@@ -197,7 +202,76 @@ pub(crate) const OFFERED: [(&str, Shape, Shape); 26] = [
         shaped::<HostMemorySearchPayload>,
         shaped::<HostMemoryHits>,
     ),
+    (
+        "rlm_watch.list",
+        shaped::<HostEmptyPayload>,
+        shaped::<HostWatchers>,
+    ),
+    (
+        "rlm_watch.show",
+        shaped::<HostJobPayload>,
+        shaped::<HostWatcher>,
+    ),
+    (
+        "rlm_watch.cancel",
+        shaped::<HostJobPayload>,
+        shaped::<HostWatchCancelled>,
+    ),
+    (
+        "rlm_heartbeat.list",
+        shaped::<HostEmptyPayload>,
+        shaped::<HostHeartbeats>,
+    ),
+    (
+        "rlm_heartbeat.update",
+        shaped::<HostHeartbeatUpdatePayload>,
+        shaped::<HostHeartbeat>,
+    ),
+    (
+        "rlm_heartbeat.delete",
+        shaped::<HostJobPayload>,
+        shaped::<HostHeartbeatDeleted>,
+    ),
+    (
+        "goal.get",
+        shaped::<HostEmptyPayload>,
+        shaped::<yi_types::goal::Goal>,
+    ),
+    (
+        "plan.op",
+        shaped::<HostPlanOpPayload>,
+        shaped::<HostPlanReply>,
+    ),
+    (
+        "compact.status",
+        shaped::<HostEmptyPayload>,
+        shaped::<HostCompactStatus>,
+    ),
 ];
+
+/// A request an offered verb takes from a cell but not from a client, refused by why: it would
+/// change a plan, arm a command or wake the session again.
+fn narrowed(verb: &str, payload: &Map<String, Value>) -> Option<String> {
+    let word = |key: &str| payload.get(key).and_then(Value::as_str);
+    match verb {
+        "plan.op" if word("op") != Some("view") => Some(format!(
+            "plan.op {} is not offered to a client: _yi/host offers plan.op with op \"view\" only",
+            echoed(word("op").unwrap_or_default())
+        )),
+        "plan.op" => {
+            let args = payload.get("args").and_then(Value::as_object);
+            let carried = payload.get("artifacts").is_some_and(|blobs| !blobs.is_null());
+            let other = args.and_then(|args| args.keys().find(|key| *key != "full"));
+            (carried || other.is_some()).then(|| {
+                "plan.op view from a client takes no artifacts and no args but full: anything else is an op that writes or arms".to_owned()
+            })
+        }
+        "rlm_heartbeat.update" if word("status") == Some("resume") => Some(
+            "rlm_heartbeat.update with status \"resume\" is not offered to a client: a resumed job runs and wakes the session again; _yi/host offers \"pause\"".to_owned(),
+        ),
+        _ => None,
+    }
+}
 
 fn refusal(verb: &str) -> String {
     let refused_for_good = verb.starts_with("exec.") || verb.starts_with("tool.");
@@ -235,6 +309,9 @@ pub fn admit(verb: &str, payload: &Value) -> Result<Map<String, Value>, (i64, St
         let error = echoed(&error.to_string());
         (crate::INVALID_PARAMS, format!("{verb} payload: {error}"))
     })?;
+    if let Some(refused) = narrowed(verb, &payload) {
+        return Err((HOST_REFUSED, refused));
+    }
     // As the kernel's shim sends it: `type` last, so a payload key cannot reroute the request.
     payload.insert("type".to_owned(), Value::from(verb));
     Ok(payload)

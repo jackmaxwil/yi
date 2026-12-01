@@ -9,9 +9,9 @@ from yi_sdk import _core
 HOST = pathlib.Path(__file__).resolve().parents[3] / "crates/types/tests/fixtures/acp/host/host-v3.jsonl"
 
 
-def recorded():
+def recorded(host=HOST):
     """(verb, payload, reply frame) per recorded `_yi/host` exchange."""
-    lines = [json.loads(line) for line in HOST.read_text().splitlines()]
+    lines = [json.loads(line) for line in host.read_text().splitlines()]
     return [(q["params"]["verb"], q["params"].get("payload"), r) for q, r in zip(lines[::2], lines[1::2])]
 
 
@@ -112,6 +112,27 @@ class HostReplies(unittest.TestCase):
         self.assertEqual((searched[0]["params"]["payload"], hits.total, [h.name for h in hits.hits]), ({"query": "hook"}, 0, []))
         cut = [frame["result"] for verb, _, frame in recorded() if verb == "memory.search" and "notice" in frame.get("result", {})]
         self.assertEqual(cut[0]["notice"], "[1 of 2 notes · limit 1 · memory.search(\"hook\", limit=2) for all]")
+
+    def test_each_recorded_standing_work_reply_reads_as_the_kernels_does(self):
+        frames = {q["id"]: r for q, r in ((json.loads(a), json.loads(b)) for a, b in zip(*[iter(
+            HOST.with_name("host-v5.jsonl").read_text().splitlines())] * 2))}
+        reply = lambda gen, rid: answered(self.core, gen, frames[rid])
+        watchers, listed = reply(self.core.host("rlm_watch.list", {}, "Vec<Job>", "watchers"), "s0")
+        plan, viewed = reply(self.core.plan_op("view", None, None, None, None), "s10")
+        status, _ = reply(self.core.host("compact.status", {}, "HostCompactStatus"), "s13")
+        self.assertEqual((watchers, listed[0]["params"]["payload"]), ((), {}))
+        self.assertEqual((plan.ok, plan.revision, plan.refusal["kind"]), (False, None, "no_plan"))
+        self.assertEqual(sorted(viewed[0]["params"]["payload"]), ["op", "request_id"])
+        self.assertEqual((status.context_window, status.percent, status.scheduled), (128000, 0, False))
+        with self.assertRaises(yi_sdk.NotYet) as resumed:
+            reply(self.core.job("rlm_heartbeat.update", "rhb-nope", "Job", "job", status="resume"), "s6")
+        with self.assertRaises(yi_sdk.Failed) as unknown:
+            reply(self.core.job("rlm_watch.cancel", "watch-nope", "HostWatchCancelled", None), "s4")
+        self.assertIn("a resumed job runs and wakes the session again", str(resumed.exception))
+        self.assertEqual(str(unknown.exception), 'no watcher with id "watch-nope" in this session')
+        job = _core.decode("Job", {"id": "watch-1", "status": "active", "createdAt": 1})
+        _, sent = answered(self.core, self.core.job("rlm_watch.show", job, "Job", "watcher"), {"result": {}})
+        self.assertEqual(sent[0]["params"]["payload"], {"id": "watch-1"})
 
     def test_a_tree_is_refused_by_a_session_that_did_not_make_it(self):
         mine, theirs = object.__new__(yi_sdk.Session), object.__new__(yi_sdk.Session)

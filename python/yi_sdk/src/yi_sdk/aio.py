@@ -348,6 +348,33 @@ class Session:
     def memory(self):
         return Memory(self.pipe.run, self._core)
 
+    async def watchers(self):
+        return await self.pipe.run(self._core.host("rlm_watch.list", {}, "Vec<Job>", "watchers"))
+
+    async def watcher(self, job):
+        return await self.pipe.run(self._core.job("rlm_watch.show", job, "Job", "watcher"))
+
+    async def cancel_watcher(self, job):
+        return await self.pipe.run(self._core.job("rlm_watch.cancel", job, "HostWatchCancelled", None))
+
+    async def subscriptions(self):
+        return await self.pipe.run(self._core.host("rlm_heartbeat.list", {}, "Vec<Job>", "jobs"))
+
+    async def pause(self, job):
+        return await self.pipe.run(self._core.job("rlm_heartbeat.update", job, "Job", "job", status="pause"))
+
+    async def unsubscribe(self, job):
+        return await self.pipe.run(self._core.job("rlm_heartbeat.delete", job, "HostHeartbeatDeleted", None))
+
+    async def goal(self):
+        return await self.pipe.run(self._core.host("goal.get", {}, "Goal"))
+
+    async def plan_op(self, op, args=None, *, plan=None, request_id=None, expected_revision=None):
+        return await self.pipe.run(self._core.plan_op(op, args, plan, request_id, expected_revision))
+
+    async def compact_status(self):
+        return await self.pipe.run(self._core.host("compact.status", {}, "HostCompactStatus"))
+
     async def steer(self, text):
         await self.pipe.run(self._core.steer(text))
 

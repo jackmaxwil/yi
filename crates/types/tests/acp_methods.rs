@@ -94,6 +94,7 @@ fn every_recorded_host_reply_keeps_its_body_and_a_newer_key() -> Result<(), Box<
     assert_eq!(host_replies("host-v2.jsonl")?, 17);
     assert_eq!(host_replies("host-v3.jsonl")?, 28);
     assert_eq!(host_replies("host-v4.jsonl")?, 35);
+    assert_eq!(host_replies("host-v5.jsonl")?, 39);
     Ok(())
 }
 
@@ -102,6 +103,10 @@ fn host_replies(file: &str) -> Result<usize, Box<dyn Error>> {
         HostAgents, HostDeleteReply, HostInterruptReply, HostModels, HostReceipts,
         HostReceiveReply, HostRequestReply, HostResultReply, HostRevokeReply, HostSpawnReply,
         HostStatusReply, HostSubagents, HostWaitReply,
+    };
+    use yi_types::host_verb::{
+        HostCompactStatus, HostHeartbeat, HostHeartbeatDeleted, HostHeartbeats, HostPlanReply,
+        HostWatchCancelled, HostWatcher, HostWatchers,
     };
     use yi_types::host_verb::{
         HostDone, HostMemoryForgot, HostMemoryHits, HostMemoryNote, HostMemorySaved, HostTreeDiff,
@@ -146,6 +151,15 @@ fn host_replies(file: &str) -> Result<usize, Box<dyn Error>> {
             Some("memory.read") => through::<HostMemoryNote>,
             Some("memory.forget") => through::<HostMemoryForgot>,
             Some("memory.search") => through::<HostMemoryHits>,
+            Some("rlm_watch.list") => through::<HostWatchers>,
+            Some("rlm_watch.show") => through::<HostWatcher>,
+            Some("rlm_watch.cancel") => through::<HostWatchCancelled>,
+            Some("rlm_heartbeat.list") => through::<HostHeartbeats>,
+            Some("rlm_heartbeat.update") => through::<HostHeartbeat>,
+            Some("rlm_heartbeat.delete") => through::<HostHeartbeatDeleted>,
+            Some("goal.get") => through::<yi_types::goal::Goal>,
+            Some("plan.op") => through::<HostPlanReply>,
+            Some("compact.status") => through::<HostCompactStatus>,
             other => return Err(format!("no shape for {other:?}").into()),
         };
         let mut expected = result.clone();

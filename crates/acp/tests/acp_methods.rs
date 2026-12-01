@@ -474,12 +474,12 @@ fn every_recorded_daemon_reply_is_what_the_daemon_writes() -> TestResult {
 
 /// Dies with a `_yi/host` reply drifting off what the worker wrote (a key renamed, reordered or
 /// dropped by its shape), or a refusal the allowlist and payload check give differently. The
-/// pairs were recorded from `yi acp --model faux/faux-1` (fixtures/acp/host; v4 holds v3's
-/// requests re-recorded, then a tree's head, log, start, rewind and a paged diff).
+/// pairs were recorded from `yi acp --model faux/faux-1` (fixtures/acp/host; v5 holds v4's
+/// requests re-recorded, then the watch, heartbeat, goal, plan view and compact reads and stops).
 #[test]
 fn every_recorded_host_reply_is_what_the_worker_writes() -> TestResult {
     let (mut rebuilt, mut refused) = (0_usize, 0_usize);
-    for (request, reply) in pairs("host/host-v4.jsonl")? {
+    for (request, reply) in pairs("host/host-v5.jsonl")? {
         let params = &request["params"];
         let verb = params["verb"].as_str().ok_or("a verb")?;
         let admitted = yi_acp::host::admit(verb, &params["payload"]);
@@ -508,7 +508,7 @@ fn every_recorded_host_reply_is_what_the_worker_writes() -> TestResult {
     }
     assert_eq!(
         (rebuilt, refused),
-        (35, 15),
+        (39, 22),
         "every recorded reply and admission refusal"
     );
     Ok(())

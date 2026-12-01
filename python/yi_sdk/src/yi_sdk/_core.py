@@ -3,7 +3,7 @@
 Every method that talks to `yi acp` is a generator yielding effects, ("send", line), ("read",),
 ("call", fn, arg) answered (True, result) or (False, the exception); the blocking twin and `aio`
 each run them with their own pipes, so the logic exists once."""
-import dataclasses, inspect, json, os, re, time, types, typing
+import dataclasses, inspect, json, os, re, time, types, typing, uuid
 
 from . import _wire
 from ._version import VERSION
@@ -615,7 +615,7 @@ def _ms(timeout):
 
 
 def _selector(target, field):
-    """A child named by string, or by the object a verb returned for it."""
+    """A child or a job named by string, or by the object a verb returned for it."""
     if isinstance(target, str):
         if not target.strip():
             raise ValueError("target must not be empty")
@@ -804,6 +804,18 @@ class Core:
     def memory(self, verb, fields, kind):
         payload = {key: value for key, value in fields.items() if value is not None}
         return (yield from self.host(f"memory.{verb}", payload, kind))
+
+    def job(self, verb, job, kind, field, **fields):
+        """One watch or heartbeat verb on one of this session's jobs, by id or the `Job` a read returned."""
+        payload = {"id": _selector(job, "id"), **fields}
+        return (yield from self.host(verb, payload, kind, field))
+
+    def plan_op(self, op, args, plan, request_id, expected_revision):
+        """The kernel's `plan_op`: a minted `request_id` unless one is given; only `view` is offered."""
+        payload = {"request_id": request_id or str(uuid.uuid4()), "plan": plan,
+                   "expected_revision": expected_revision, "op": op, "args": args}
+        payload = {key: value for key, value in payload.items() if value is not None}
+        return (yield from self.host("plan.op", payload, "HostPlanReply"))
 
     def lend(self, rid, params):
         """A `_yi/tool_call`: the pipe runs the lent function off the reader and sends its reply."""
