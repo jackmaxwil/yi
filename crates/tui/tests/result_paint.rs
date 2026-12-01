@@ -461,8 +461,7 @@ fn a_shell_line_bolds_its_commands_and_colours_each_kind_apart() {
     let kinds = ["sleep", "--hostname", "st", "|"].map(|text| of(text).and_then(|s| s.fg));
     let kinds = [kinds.as_slice(), &[string.and_then(|(_, s)| s.fg)]].concat();
     let apart = (0..kinds.len()).all(|i| kinds[i].is_some() && !kinds[..i].contains(&kinds[i]));
-    let tilde = of("~").and_then(|s| s.fg);
-    assert!(apart && tilde == Some(grey().text), "{kinds:?} {spans:?}");
+    assert!(apart && bold("~/go/bin/fgj"), "{kinds:?} {spans:?}");
 }
 
 /// Rows this session's gate printed: a passing summary that says "0 failed", verdicts, a path.
@@ -514,4 +513,24 @@ fn a_grey_result_is_readable_and_marks_what_a_reader_acts_on() -> TestResult {
         "{read:?}"
     );
     Ok(())
+}
+
+/// Dies with everything inside `S=$(…)` in the string colour and `~/go/bin/fgj` in two colours.
+#[test]
+fn a_substitution_is_code_and_a_home_path_command_is_one_word() {
+    let done = (ToolStatus::Done, json!({}));
+    let spans = card_in(
+        &grey(),
+        "bash",
+        "S=$(git rev-parse HEAD); ~/go/bin/fgj api",
+        &[],
+        done,
+    );
+    let inside = spans.iter().find(|(t, _)| t.contains("rev-parse HEAD"));
+    assert_eq!(
+        inside.and_then(|(_, s)| s.fg),
+        Some(grey().text),
+        "{spans:?}"
+    );
+    assert!(carries(&spans, "~/go/bin/fgj", Token::Command), "{spans:?}");
 }

@@ -518,7 +518,11 @@ impl ToolCell {
             };
         };
         let mut spans = vec![Span::styled("$ ".to_owned(), theme.dim_style())];
-        spans.extend(crate::highlight::spans(command, &mut lang, theme, style));
+        let source = self.details.get("command").and_then(Value::as_str);
+        let source = source.unwrap_or(command);
+        spans.extend(crate::highlight::flat_spans(
+            source, command, &mut lang, theme, style,
+        ));
         spans
     }
 

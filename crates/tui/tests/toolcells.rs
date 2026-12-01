@@ -1239,3 +1239,33 @@ fn a_refused_answer_draws_no_row() -> TestResult {
     );
     Ok(())
 }
+
+/// A script from the owner's session cut to its shape: a Python heredoc, a command after its
+/// tag, a comment, and a command on the line under the comment.
+const SCRIPT: &str = "cd ~/x && python3 - <<'EOF'\nimport json\nfor c in json.load(open('/tmp/c.json')):\n    if c[\"user\"] != \"yi-bot\": continue\nEOF\ngrep -n \"Incident\" crates/console/src/render.rs  # the guard\ncargo fmt -p yi-console";
+
+/// Dies with the heredoc's Python read as shell and a comment greying the command under it: the
+/// command was coloured from its one-row form, which no longer says where a line ends.
+#[test]
+fn a_multi_line_command_is_coloured_from_its_own_lines() -> TestResult {
+    use yi_tui::highlight::Token;
+
+    let (mut app, theme) = (app(), theme());
+    started(&mut app, "s1", "bash", SCRIPT);
+    ended(&mut app, "s1", "bash", "ok");
+    let lines = app.reflowed(120);
+    let spans: Vec<_> = lines.iter().flat_map(|line| &line.spans).collect();
+    let fg = |needle: &str| {
+        let found = spans.iter().find(|span| span.content.contains(needle));
+        found.and_then(|span| span.style.fg)
+    };
+    let hue = |token| theme.syntax_style(token).fg;
+    assert_eq!(fg("for c in"), hue(Token::Str), "{spans:#?}");
+    assert_eq!(
+        [fg("grep"), fg("cargo")],
+        [hue(Token::Command); 2],
+        "{spans:#?}"
+    );
+    assert_eq!(fg("# the guard"), hue(Token::Comment), "{spans:#?}");
+    Ok(())
+}

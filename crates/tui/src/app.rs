@@ -5,7 +5,6 @@ use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{self, Event as CtEvent};
 use ratatui::text::Line;
-use serde_json::{Value, json};
 use yi_runtime::{AgentSession, ChildUpdate, SubagentHost};
 use yi_types::event::AgentEvent;
 use yi_types::message::{AgentMessage, Attribution};
@@ -698,7 +697,7 @@ impl App {
                     calls: 1,
                     // The result carries the source too, but a running cell has
                     // no result yet and its head is built from the same record.
-                    details: json!({ "code": args.get("code").unwrap_or(&Value::Null) }),
+                    details: crate::transcript::card_source(&args),
                 });
                 self.scheduler.request();
             }

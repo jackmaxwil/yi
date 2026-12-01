@@ -986,7 +986,7 @@ impl App {
             cell.digest = None;
             cell.preview = Vec::new();
         }
-        cell.details = details;
+        cell.details = crate::transcript::settled(&cell.details, details);
         // The HUD carries the list; a card per step was six cards a turn.
         if cell.name == "todo" && !is_error {
             if let Some(done) = todo_finished(text) {

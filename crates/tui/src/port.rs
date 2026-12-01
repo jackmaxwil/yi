@@ -527,7 +527,7 @@ impl App {
                         preview: Vec::new(),
                         elapsed_ms: 0,
                         calls: 1,
-                        details: Value::Null,
+                        details: crate::transcript::card_source(args),
                     };
                     let details = details.clone().unwrap_or(Value::Null);
                     let terminate = *terminate == Some(true);

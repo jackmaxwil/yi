@@ -164,7 +164,7 @@ fn scope_table() -> &'static [(Scope, Token)] {
             ("variable.other.constant.ts", Token::Plain),
             ("variable.other.constant.tsx", Token::Plain),
             ("variable.parameter.option", Token::Flag),
-            ("variable.language.tilde", Token::Plain),
+            ("meta.group.expansion.command", Token::Plain),
             ("variable", Token::Variable),
             ("entity.other.inherited-class", Token::Type),
             ("entity.name", Token::Type),
@@ -177,8 +177,17 @@ fn scope_table() -> &'static [(Scope, Token)] {
     })
 }
 
+/// A home path's `~` belongs to the word it opens, a command or an argument.
+fn tilde() -> Option<Scope> {
+    static TILDE: OnceLock<Option<Scope>> = OnceLock::new();
+    *TILDE.get_or_init(|| Scope::new("variable.language.tilde").ok())
+}
+
 fn token_for(stack: &ScopeStack) -> Token {
     for scope in stack.as_slice().iter().rev() {
+        if tilde().is_some_and(|tilde| tilde.is_prefix_of(*scope)) {
+            continue;
+        }
         if let Some((_, token)) = scope_table()
             .iter()
             .find(|(prefix, _)| prefix.is_prefix_of(*scope))
@@ -373,6 +382,63 @@ fn merge(runs: Vec<(usize, usize, Token)>) -> Vec<(usize, usize, Token)> {
     out
 }
 
+fn inked(token: Token, theme: &Theme, base: Style) -> Style {
+    let ink = theme.syntax_style(token);
+    let style = ink.fg.map_or(base, |color| base.fg(color));
+    style.patch(Style::default().add_modifier(ink.add_modifier))
+}
+
+/// Invariant: `shown` is `source` with each run of whitespace made one space, so a command drawn
+/// on one row is still read on its own lines: a heredoc ends at its tag, a comment at its line.
+pub fn flat_spans(
+    source: &str,
+    shown: &str,
+    lang: &mut Lang,
+    theme: &Theme,
+    base: Style,
+) -> Vec<Span<'static>> {
+    let mut kinds: Vec<Token> = Vec::new();
+    let mut gap = false;
+    for line in source.lines() {
+        let runs = tokens(line, lang);
+        let mut run = 0;
+        for (at, ch) in line.char_indices() {
+            if ch.is_whitespace() {
+                gap = !kinds.is_empty();
+                continue;
+            }
+            while runs.get(run).is_some_and(|(_, end, _)| *end <= at) {
+                run += 1;
+            }
+            let hit = runs.get(run).filter(|(start, ..)| *start <= at);
+            let token = hit.map_or(Token::Plain, |(.., token)| *token);
+            if std::mem::take(&mut gap) {
+                let joins = kinds.last() == Some(&token);
+                kinds.push(if joins { token } else { Token::Plain });
+            }
+            kinds.push(token);
+        }
+        gap = !kinds.is_empty();
+    }
+    let mut out: Vec<(String, Token)> = Vec::new();
+    for (ch, token) in shown
+        .chars()
+        .zip(kinds.into_iter().chain(std::iter::repeat(Token::Plain)))
+    {
+        match out.last_mut().filter(|(_, last)| *last == token) {
+            Some((text, _)) => text.push(ch),
+            None => out.push((ch.to_string(), token)),
+        }
+    }
+    let ink = |token| match token {
+        Token::Plain => base,
+        token => inked(token, theme, base),
+    };
+    out.into_iter()
+        .map(|(text, token)| Span::styled(text, ink(token)))
+        .collect()
+}
+
 /// One line as styled spans. `base` carries what the caller already decided about the row —
 /// the diff tint, a dim body — and each token adds only its foreground.
 pub fn spans(line: &str, lang: &mut Lang, theme: &Theme, base: Style) -> Vec<Span<'static>> {
@@ -385,15 +451,7 @@ pub fn spans(line: &str, lang: &mut Lang, theme: &Theme, base: Style) -> Vec<Spa
             out.push(Span::styled(plain.to_owned(), base));
         }
         if let Some(text) = line.get(start..end) {
-            let fg = theme.syntax_style(token);
-            let mut style = base;
-            if let Some(color) = fg.fg {
-                style = style.fg(color);
-            }
-            out.push(Span::styled(
-                text.to_owned(),
-                style.patch(Style::default().add_modifier(fg.add_modifier)),
-            ));
+            out.push(Span::styled(text.to_owned(), inked(token, theme, base)));
         }
         cursor = end;
     }
