@@ -1,11 +1,14 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::string_slice)]
 
-//! Headless Chrome for the console's browser pane: the installed Chrome or Chromium, else the
-//! pinned headless shell, driven by CDP over `--remote-debugging-pipe`, frames as base64 PNG.
+//! The page engine for the browser pane: Moli, or a Chrome or Chromium, driven by CDP over
+//! `--remote-debugging-pipe`, frames as base64 PNG.
 
+mod origin;
 mod router;
 mod trace_sink;
+
+pub use origin::{MAX_FENCE, Origin, page_file, page_html, visual_fences};
 
 pub use trace_sink::install_from_env;
 
@@ -21,6 +24,7 @@ use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 
 use rustix::fs::{Mode, OFlags};
 use yi_types::cdp::CdpMessage;
+pub use yi_types::config::BrowserEngine;
 
 const APPS: [&str; 2] = [
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
@@ -53,13 +57,66 @@ fn flags(no_sandbox: bool) -> impl Iterator<Item = &'static str> {
 fn no_sandbox(root: bool, chrome: &Path, pinned: Option<&Path>) -> bool {
     root && Some(chrome) == pinned
 }
+
+/// `--layout` builds the frames a screencast sends; without it Moli paints nothing.
+const MOLI_FLAGS: [&str; 5] = [
+    "serve",
+    "--layout",
+    "--remote-debugging-pipe",
+    "--screencast-interval-ms",
+    "100",
+];
+
+fn args(engine: BrowserEngine, no_sandbox: bool, profile: &Path) -> Vec<OsString> {
+    match engine {
+        BrowserEngine::Chrome => {
+            let mut profile_flag = OsString::from("--user-data-dir=");
+            profile_flag.push(profile);
+            flags(no_sandbox)
+                .map(OsString::from)
+                .chain([profile_flag])
+                .collect()
+        }
+        BrowserEngine::Moli => MOLI_FLAGS
+            .into_iter()
+            .map(OsString::from)
+            .chain([OsString::from("--profile-dir"), profile.into()])
+            .collect(),
+    }
+}
 /// A frame past this is drained to its NUL and refused; a 4K screencast PNG is about 12 MiB
 /// of base64.
 const MAX_FRAME: u64 = 32 << 20;
 
-/// The configured path, else the first installed Chrome or Chromium, else `pinned`, where
-/// `yi plugin add chrome` puts its headless shell; `Err` lists where it looked.
-pub fn find(configured: Option<&Path>, pinned: Option<&Path>) -> Result<PathBuf, Vec<String>> {
+/// Where `engine` may be, in order: Chrome's installed apps and names before its pin, and
+/// Moli's verified pin before a `moli` on PATH, which is a version Yi did not check.
+fn candidates(engine: BrowserEngine, dirs: &[PathBuf], pinned: Option<&Path>) -> Vec<PathBuf> {
+    let named = |names: &'static [&'static str]| {
+        names
+            .iter()
+            .flat_map(move |name| dirs.iter().map(move |dir| dir.join(name)))
+    };
+    match engine {
+        BrowserEngine::Chrome => APPS
+            .iter()
+            .map(PathBuf::from)
+            .chain(named(&NAMES))
+            .chain(pinned.map(Path::to_owned))
+            .collect(),
+        BrowserEngine::Moli => pinned
+            .map(Path::to_owned)
+            .into_iter()
+            .chain(named(&["moli"]))
+            .collect(),
+    }
+}
+
+/// The configured path, else the engine's first candidate on disk; `Err` lists where it looked.
+pub fn find(
+    engine: BrowserEngine,
+    configured: Option<&Path>,
+    pinned: Option<&Path>,
+) -> Result<PathBuf, Vec<String>> {
     if let Some(path) = configured {
         if path.is_file() {
             return Ok(path.to_owned());
@@ -70,47 +127,68 @@ pub fn find(configured: Option<&Path>, pinned: Option<&Path>) -> Result<PathBuf,
     let dirs: Vec<PathBuf> = std::env::split_paths(&path)
         .filter(|dir| !dir.as_os_str().is_empty())
         .collect();
-    let on_path = NAMES
-        .iter()
-        .flat_map(|name| dirs.iter().map(move |dir| dir.join(name)));
-    let found = APPS
-        .iter()
-        .map(PathBuf::from)
-        .chain(on_path)
-        .chain(pinned.map(Path::to_owned))
+    let found = candidates(engine, &dirs, pinned)
+        .into_iter()
         .find(|p| p.is_file());
     found.ok_or_else(|| {
-        let mut looked: Vec<String> = APPS.iter().map(|app| (*app).to_owned()).collect();
-        looked.push(format!("{} on PATH", NAMES.join(", ")));
+        let mut looked: Vec<String> = Vec::new();
+        if engine == BrowserEngine::Chrome {
+            looked.extend(APPS.iter().map(|app| (*app).to_owned()));
+        }
         looked.extend(pinned.map(|path| path.display().to_string()));
+        let names = match engine {
+            BrowserEngine::Chrome => NAMES.join(", "),
+            BrowserEngine::Moli => "moli".to_owned(),
+        };
+        looked.push(format!("{names} on PATH"));
         looked
     })
 }
 
-/// Runs `yi plugin add chrome`, the one verb that pins Chrome; its `error:` lines are the failure,
-/// verbatim.
-pub fn add_pinned(yi: &Path) -> Result<(), String> {
+/// The `yi` words that install `engine`'s pin.
+#[must_use]
+pub fn install_words(engine: BrowserEngine) -> &'static [&'static str] {
+    match engine {
+        BrowserEngine::Chrome => &["plugin", "add", "chrome"],
+        BrowserEngine::Moli => &["browser", "install"],
+    }
+}
+
+/// Runs the one verb that pins `engine` and returns the program it names; the verb is
+/// idempotent, re-verifying an installed pin. Its `error:` lines are the failure, verbatim.
+pub fn add_pinned(yi: &Path, engine: BrowserEngine) -> Result<PathBuf, String> {
+    let words = install_words(engine);
     #[expect(
         clippy::disallowed_methods,
-        reason = "the console installs the pinned Chrome through the verb that pins it"
+        reason = "a client installs the pinned engine through the verb that pins it"
     )]
     let ran = std::process::Command::new(yi)
-        .args(["plugin", "add", "chrome"])
+        .args(words)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
         .output()
         .map_err(|error| format!("{}: {error}", yi.display()))?;
     if ran.status.success() {
-        return Ok(());
+        let stdout = String::from_utf8_lossy(&ran.stdout);
+        return installed_at(&stdout)
+            .ok_or_else(|| format!("`yi {}` named no program: {stdout}", words.join(" ")));
     }
     let stderr = String::from_utf8_lossy(&ran.stderr);
     let errors: Vec<&str> = (stderr.lines())
         .filter(|line| line.starts_with("error:"))
         .collect();
     Err(match errors.is_empty() {
-        true => format!("`yi plugin add chrome` exited {}", ran.status),
+        true => format!("`yi {}` exited {}", words.join(" "), ran.status),
         false => errors.join(" · "),
     })
+}
+
+/// The path in the install verb's `<name> <version> installed at <path>` line.
+fn installed_at(stdout: &str) -> Option<PathBuf> {
+    stdout
+        .lines()
+        .rev()
+        .find_map(|line| line.split_once(" installed at "))
+        .map(|(_, path)| PathBuf::from(path.trim()))
 }
 
 /// One `<pid>-<n>` directory per browser under here: two Chromes cannot share a profile.
@@ -146,38 +224,115 @@ enum Inbound {
 
 pub struct Browser {
     pub router: Router,
+    engine: BrowserEngine,
     child: Child,
     inbox: Receiver<Inbound>,
     outbox: Option<SyncSender<Vec<u8>>>,
     profile: PathBuf,
+    origins: Vec<(PathBuf, Origin)>,
+}
+
+/// Files a page keeps served at once; the oldest stops when another is opened.
+const ORIGINS: usize = 4;
+
+/// The file a `file://` address names, its `%XX` escapes read back.
+fn file_path(url: &str) -> Option<PathBuf> {
+    let path = url.strip_prefix("file://")?;
+    let path = path.split(['?', '#']).next()?;
+    let mut bytes = Vec::with_capacity(path.len());
+    let mut rest = path.as_bytes();
+    while let Some((&byte, tail)) = rest.split_first() {
+        let hex = tail.get(..2).and_then(|h| std::str::from_utf8(h).ok());
+        match (byte, hex.and_then(|h| u8::from_str_radix(h, 16).ok())) {
+            (b'%', Some(decoded)) => {
+                bytes.push(decoded);
+                rest = tail.get(2..).unwrap_or_default();
+            }
+            _ => {
+                bytes.push(byte);
+                rest = tail;
+            }
+        }
+    }
+    Some(PathBuf::from(String::from_utf8(bytes).ok()?))
+}
+
+/// Incident: Moli refuses `file://` ("Navigation to a local file URL requires an explicitly
+/// granted browser capability"), so the one file is served over loopback instead.
+fn served(engine: BrowserEngine, origins: &mut Vec<(PathBuf, Origin)>, url: &str) -> String {
+    let Some(file) = file_path(url).filter(|_| engine == BrowserEngine::Moli) else {
+        return url.to_owned();
+    };
+    if let Some((_, origin)) = origins.iter().find(|(at, _)| *at == file) {
+        return origin.url();
+    }
+    let Ok(origin) = Origin::serve(&file) else {
+        return url.to_owned();
+    };
+    let address = origin.url();
+    if origins.len() >= ORIGINS {
+        origins.remove(0);
+    }
+    origins.push((file, origin));
+    address
 }
 
 impl Browser {
-    /// Starts `chrome` through `shim __fds`, which hands it this pipe pair on fds 3 and 4.
+    /// Starts `program`, the `engine` named, through `shim __fds`, which hands it this pipe pair
+    /// on fds 3 and 4.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one launch of one page: the engine, its program and pin, and the page's shape"
+    )]
     pub fn launch(
         shim: &Path,
-        chrome: &Path,
+        engine: BrowserEngine,
+        program: &Path,
         pinned: Option<&Path>,
         profile: &Path,
         url: &str,
         size: (u32, u32),
         scale: u32,
     ) -> std::io::Result<Self> {
-        let mut profile_flag = OsString::from("--user-data-dir=");
-        profile_flag.push(profile);
+        Self::launch_with(
+            shim,
+            engine,
+            program,
+            pinned,
+            profile,
+            url,
+            size,
+            scale,
+            &[],
+        )
+    }
+
+    /// [`Browser::launch`] with `flags` passed to the engine after Yi's own.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one launch of one page: the engine, its program and pin, the page's shape and flags"
+    )]
+    pub fn launch_with(
+        shim: &Path,
+        engine: BrowserEngine,
+        program: &Path,
+        pinned: Option<&Path>,
+        profile: &Path,
+        url: &str,
+        size: (u32, u32),
+        scale: u32,
+        flags: &[String],
+    ) -> std::io::Result<Self> {
+        let root = rustix::process::geteuid().is_root();
         #[expect(
             clippy::disallowed_methods,
-            reason = "Chrome is the user's own program, started by the console that shows it"
+            reason = "the page engine is started by the client that shows its frames"
         )]
         let mut child = std::process::Command::new(shim)
             .arg("__fds")
-            .arg(chrome)
-            .args(flags(no_sandbox(
-                rustix::process::geteuid().is_root(),
-                chrome,
-                pinned,
-            )))
-            .arg(profile_flag)
+            .arg(program)
+            .args(args(engine, no_sandbox(root, program, pinned), profile))
+            .args(flags)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -201,13 +356,23 @@ impl Browser {
                 }
             }
         });
+        let mut origins = Vec::new();
+        let url = served(engine, &mut origins, url);
         Ok(Self {
-            router: Router::new(url, size, scale),
+            router: Router::new(&url, size, scale),
+            engine,
             child,
             inbox,
             outbox: Some(outbox),
             profile: profile.to_owned(),
+            origins,
         })
+    }
+
+    /// Opens `url` in the page; a `file://` one under Moli through its file's origin.
+    pub fn navigate(&mut self, url: &str) {
+        let url = served(self.engine, &mut self.origins, url);
+        self.router.navigate(&url);
     }
 
     pub fn poll(&mut self) -> Vec<Update> {
@@ -344,6 +509,69 @@ mod tests {
         assert!(!no_sandbox(true, pinned, None));
         assert!(flags(true).any(|flag| flag == "--no-sandbox"));
         assert!(flags(false).all(|flag| flag != "--no-sandbox"));
+    }
+
+    /// Dies with Moli launched on Chrome's flags (no `--layout`, so no frame ever comes), a
+    /// `moli` on PATH preferred to the verified pin, or Chrome's search order disturbed.
+    #[test]
+    fn each_engine_runs_its_own_flags_and_prefers_its_verified_pin() {
+        let profile = Path::new("/p");
+        let moli = args(BrowserEngine::Moli, false, profile);
+        assert_eq!(
+            moli,
+            [
+                "serve",
+                "--layout",
+                "--remote-debugging-pipe",
+                "--screencast-interval-ms",
+                "100",
+                "--profile-dir",
+                "/p"
+            ]
+            .map(OsString::from)
+        );
+        let chrome = args(BrowserEngine::Chrome, false, profile);
+        assert_eq!(
+            chrome.first(),
+            Some(&OsString::from("--remote-debugging-pipe"))
+        );
+        assert_eq!(chrome.last(), Some(&OsString::from("--user-data-dir=/p")));
+        assert!(!chrome.iter().any(|arg| arg == "serve"));
+        let dirs = [PathBuf::from("/bin")];
+        let pin = Path::new("/home/.yi/plugins/moli/1.1.28/moli");
+        assert_eq!(
+            candidates(BrowserEngine::Moli, &dirs, Some(pin)),
+            vec![pin.to_owned(), PathBuf::from("/bin/moli")]
+        );
+        let shell = Path::new("/home/.yi/plugins/chrome/155/chrome-headless-shell");
+        let chrome = candidates(BrowserEngine::Chrome, &dirs, Some(shell));
+        assert_eq!(
+            chrome.first().map(PathBuf::as_path),
+            Some(Path::new(APPS[0]))
+        );
+        assert_eq!(chrome.last().map(PathBuf::as_path), Some(shell));
+        assert!(!chrome.iter().any(|path| path.ends_with("moli")));
+    }
+
+    /// Dies with a `file://` page sent to Moli as is (it refuses every one), with an escaped
+    /// name not found, or with Chrome's `file://` rewritten when it opens files itself.
+    #[test]
+    fn a_file_page_under_moli_is_served_alone() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("yi-file-page-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(dir.join("a b.html"), "<p>tide</p>")?;
+        let url = format!("file://{}/a%20b.html", dir.display());
+        let mut origins = Vec::new();
+        let moli = served(BrowserEngine::Moli, &mut origins, &url);
+        assert!(moli.starts_with("http://127.0.0.1:"), "{moli}");
+        assert!(moli.ends_with("/a%20b.html"), "{moli}");
+        let again = served(BrowserEngine::Moli, &mut origins, &url);
+        assert_eq!((again, origins.len()), (moli, 1), "one file, one origin");
+        assert_eq!(served(BrowserEngine::Chrome, &mut Vec::new(), &url), url);
+        let web = "http://localhost:5173/";
+        assert_eq!(served(BrowserEngine::Moli, &mut origins, web), web);
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
     }
 
     #[test]

@@ -6,7 +6,8 @@ const USAGE: &str =
     "usage: yi plugin list [--json] | add <name>|--all | remove <name> | update [name] | sync";
 
 pub(crate) fn early() {
-    if std::env::args().nth(1).as_deref() != Some("plugin") {
+    let verb = std::env::args().nth(1);
+    if !matches!(verb.as_deref(), Some("plugin" | "browser")) {
         return;
     }
     let home = match crate::update::absolute_home() {
@@ -18,7 +19,28 @@ pub(crate) fn early() {
     };
     let args: Vec<String> = std::env::args().skip(2).collect();
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    if verb.as_deref() == Some("browser") {
+        std::process::exit(browser(&home, &words));
+    }
     std::process::exit(run(&home, &words));
+}
+
+/// `yi browser install`: the pinned page engine, which no `yi plugin` verb lists or removes.
+fn browser(home: &Path, words: &[&str]) -> i32 {
+    if words != ["install"] {
+        eprintln!("usage: yi browser install");
+        return 2;
+    }
+    match add(&yi_runtime::plugin::ENGINE, home) {
+        Ok(line) => {
+            println!("{line}");
+            0
+        }
+        Err(error) => {
+            eprintln!("error: {error}");
+            1
+        }
+    }
 }
 
 /// Invariant: no `--all` installs a program that drives the user's own Mac or a multi-hundred-MB

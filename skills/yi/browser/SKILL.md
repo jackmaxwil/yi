@@ -1,31 +1,71 @@
 ---
 name: browser
 description: >
-  Where the console's browser pane gets its Chrome, and what to tell a user whose pane shows
-  an error row instead of a page. Use when the user asks about the browser pane, a
-  `[browser: …]` or `[installing chrome-headless-shell …]` row, or `yi plugin add chrome`.
-  You cannot drive the pane: it shows the user a page and gives you no tool.
+  Where the browser pane gets its page engine (Moli, or Chrome), the settings that choose it,
+  and what to tell a user whose pane shows an error row. Use when the user asks about the
+  browser pane, `browser.engine`, `yi browser install`, a `[browser: …]` or `[installing …]`
+  row, or `yi plugin add chrome`. You cannot drive the pane: it shows the user a page.
 covers: plugin:chrome
 ---
 
-# The browser pane's Chrome
+# The browser pane's engine
 
-The pane runs the first Chrome it finds: `browser.path` in `~/.yi/config.json`, then an
-installed Google Chrome or Chromium (the macOS app, or `google-chrome`, `chromium`,
-`chrome` on PATH), then the Chrome for Testing headless shell that `yi plugin add chrome`
-pins under `~/.yi/plugins/chrome/`. With none of them, the pane runs that install itself
-(about 100 MB) and says so in its row; a configured `browser.path` that is missing is never
-replaced by a download.
+`browser.engine` in `~/.yi/config.json` (the Browser engine row on the settings page's Tools
+tab) picks the engine; unset is `moli`.
+
+- `moli`: Yi's own pin, fetched and verified by `yi browser install` (about 45 MB, under
+  `~/.yi/plugins/moli/`). With no pin the pane runs that install itself and says so in its
+  row; a `moli` on PATH stands in only when no pin is installed. `yi plugin` never lists it.
+- `chrome`: an installed Google Chrome or Chromium (the macOS app, or `google-chrome`,
+  `chromium`, `chrome` on PATH), then the headless shell `yi plugin add chrome` pins (about
+  100 MB), which the pane installs itself when none is found.
+
+`browser.path` overrides either engine, and a missing one is never replaced by a download.
+`browser.automation` (`moli` or `agent-browser`) is saved but read by nothing yet.
 
 ## Recovering
 
 | The pane says | Tell the user |
 |---|---|
-| `couldn't download chrome …` | the network refused it; `yi plugin add chrome` in a terminal retries with the full error |
-| `… has sha256 …, yi pins …` | the file on disk is not the pinned build: `yi plugin remove chrome`, then `yi plugin add chrome` |
-| `yi pins no chrome build for …` | no headless shell exists for that machine (Linux on arm64): install Chromium, or set `browser.path` |
-| `Chrome closed its pipe` on Linux | the headless shell is missing system libraries: `ldd <program> \| grep 'not found'` names them, and `deb.deps` beside the program lists Debian's packages |
+| `couldn't download moli …` or `… chrome …` | the network refused it; `yi browser install` (or `yi plugin add chrome`) in a terminal retries with the full error |
+| `… has sha256 …, yi pins …` | the file on disk is not the pinned build: delete that version's folder under `~/.yi/plugins/<engine>/`, then install again |
+| `yi pins no chrome build for …` | no headless shell exists for that machine (Linux on arm64): use `browser.engine` `moli`, install Chromium, or set `browser.path` |
+| `Chrome closed its pipe` on Linux | the engine is missing system libraries: `ldd <program> \| grep 'not found'` names them; Moli needs `fontconfig` and freetype |
 | `page not drawn: … kitty graphics …` | the terminal cannot show images: open the console in Ghostty or kitty |
 
-The install is one `yi plugin add` like any other: `yi plugin list` shows whether it landed,
-and `yi plugin remove chrome` frees the space once a real Chrome is installed.
+## Driving a page from a cell: `yi.browser`
+
+`yi.browser.open(url, width=, height=, scale=, engine=, path=, flags=)` starts a page and
+returns a `Page`; every engine lever stays reachable through `page.cdp(method, **params)`,
+which sends any Chrome DevTools Protocol command the engine answers and returns its result.
+The rest are shortcuts over it: `goto`, `eval` (promises awaited), `wait_for(expr)`,
+`resize(w, h, scale)`, `read` (visible text), `tree` (accessibility tree with `@e` refs),
+`click(ref_or_selector)`, `type(target, text)`, `press(key)`, `shot(width=, format=, quality=,
+clip=, full=, path=)`, `pdf(path, **printToPDF options)`, `events()`, `errors()`, `close()`.
+
+- `flags` go to the engine after Yi's own: `moli serve --help` lists proxies, cookies, user
+  agent, `--block-private-networks`, resource families and `--realtime`.
+- `open` and `goto` refuse `file://`: a page on disk is read by the host, outside the cell's
+  sandbox. Serve its folder from a cell (`python -m http.server --bind 127.0.0.1`) and open that.
+- Measured on Moli 1.1.28: `shot(format="webp")` is refused; canvas charts (Chart.js) draw
+  blank, SVG ones (d3) draw; live screencast frames ignore the device scale, screenshots honour it.
+- A session holds 8 pages at once and each keeps its last 200 events; both caps are named in
+  the refusal or as a `dropped` event. Close pages you are done with.
+- Prefer `read()` or `tree()` over screenshots for what a page says: text is cheaper than pixels.
+
+## Moli's command line in bash
+
+Once installed, `moli` is on the PATH of bash and the kernel. One-shot reads, flags checked
+against `moli fetch --help` (1.1.28); a page on disk goes through `yi.browser`, since Moli
+refuses `file://`:
+
+    moli fetch --dump markdown --wait done https://docs.rs/serde
+    moli fetch --dump semantic_tree_text --wait-selector main http://localhost:5173
+    moli fetch --eval 'document.querySelector("form").checkValidity()' http://localhost:5173/signup
+    moli fetch --layout --dump screenshot http://localhost:5173 > shot.png
+    moli fetch --layout --dump pdf http://localhost:5173/report > report.pdf
+
+A fetch asks once as any network read does. `import`, a `serve` bound off loopback, and flags
+that weaken a page's guards or carry credentials (`--disable-web-security`, `--cookie-jar`,
+`--profile-dir`, `--client-key` …) ask every time. Markdown is about a quarter the size of the
+semantic tree for the same page: read markdown unless you need roles or refs.

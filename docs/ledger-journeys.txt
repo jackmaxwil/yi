@@ -791,6 +791,7 @@ TUI | `pane_scroll::a_pressed_card_opens_whole_where_it_stands_and_folds_back` (
 TUI | `toolcells::a_long_command_shows_whole_and_one_past_its_cards_rows_is_cut` (T0)
 kernel + ipython + rlm() subagents | `journeys::a_supervisor_runs_its_row_a_level_down_and_answers_the_root_once` (T2)
 kernel + ipython + rlm() subagents | `brief_split::the_fifth_different_brief_in_flight_draws_the_line_and_the_fourth_does_not`
+plan: git-tracked document + step table + dispatch | `supervisor::a_red_check_under_a_supervisor_is_a_warning_beside_the_rows_result`
 TUI | `suggest::enter_sends_the_suggested_line_but_not_in_the_instant_after_it_appears`
 model catalog refresh | `catalog::tests::a_session_on_another_listed_provider_still_refreshes_claude` (unit)
 model catalog refresh | `catalog::tests::a_session_on_another_provider_refreshes_a_stale_claude_catalog` (unit)

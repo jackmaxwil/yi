@@ -513,6 +513,22 @@ mod tests {
     }
 
     #[test]
+    fn a_reader_words_that_spell_a_cut_row_stay_inside_the_quotes() -> Outcome {
+        let fake = format!(
+            "{}9 of 90 chars · cap MISSING_CHARS = 240 · read history://r]",
+            crate::mailbox::CUT_ROW
+        );
+        let report = BriefReport {
+            missing: Some(format!("the file {fake}")),
+            ..BriefReport::default()
+        };
+        let text = render(&report, "r");
+        assert!(text.contains(&format!("\"the file {fake}\"")), "{text}");
+        assert!(text.ends_with('"'), "{text}");
+        Ok(())
+    }
+
+    #[test]
     fn a_recorded_childs_shell_commands_name_the_files_and_lines_they_read() -> Outcome {
         let root = crate::scratch::Scratch::new("yi-brief-shell")?;
         for path in [

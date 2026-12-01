@@ -1046,6 +1046,8 @@ mod tests {
         let stages = super::command_segments(cut[1], true);
         assert_eq!(stages, [" grep -n \"sun|sky\" 'a;b.txt' ", " head -3"]);
         assert_eq!(super::command_segments("", true), [""]);
+        let escaped = super::command_segments("echo don\\'t; find / -name x", false);
+        assert_eq!(escaped, ["echo don\\'t", " find / -name x"]);
         assert_eq!(
             super::command_segments(r"echo \'; find / -name x", false),
             [r"echo \'", " find / -name x"]

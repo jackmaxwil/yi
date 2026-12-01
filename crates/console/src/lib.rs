@@ -68,6 +68,7 @@ pub struct ConsoleOptions {
     pub pace: u16,
     pub follow: yi_types::config::FollowMode,
     pub browser: Option<PathBuf>,
+    pub engine: yi_types::config::BrowserEngine,
     pub chrome_pin: Option<crate::browser::Pinned>,
     pub home: Option<String>,
     pub theme: Option<yi_types::config::ThemeConfig>,
@@ -535,13 +536,25 @@ fn place_chat_orbs(app: &mut App, out: &mut impl std::io::Write) {
     }
 }
 
-/// The focused notebook pane's newest image rides the kitty protocol over
-/// the top half of the pane; text placeholders stay for every other terminal.
+/// The top half of a notebook pane's body, when it is big enough and nothing covers it.
+pub(crate) fn notebook_half(app: &App, pane: PaneId) -> Option<ratatui::layout::Rect> {
+    let rect = app.hits.as_ref()?.rect_of(pane)?;
+    let inner = rect.inner(crate::layout::pane_margin(true, false));
+    let half = ratatui::layout::Rect {
+        height: inner.height / 2,
+        ..inner
+    };
+    let covered = app.hits.as_ref().is_some_and(|hits| hits.covered(half));
+    (half.height >= 3 && half.width >= 8 && !covered).then_some(half)
+}
+
+/// The focused notebook's newest picture over the pane's top half: a kernel plot, or an html or
+/// svg display drawn by the page engine; other terminals keep the text placeholders.
 fn place_notebook_image(app: &mut App, out: &mut impl std::io::Write) {
     use crate::model::PaneContent;
     let playing = title_playing(app);
     let focused = app.state.focused_pane_id().filter(|_| !playing);
-    let want = focused
+    let newest = focused
         .and_then(|pane_id| app.state.panes.get(&pane_id))
         .and_then(|pane| {
             let PaneContent::Notebook { session, .. } = &pane.content else {
@@ -554,37 +567,27 @@ fn place_notebook_image(app: &mut App, out: &mut impl std::io::Write) {
             cells
                 .iter()
                 .rev()
-                .flat_map(|cell| cell.images.iter().rev())
-                .next()
-        })
-        .and_then(|image| {
-            let rect = focused.and_then(|pane| app.hits.as_ref()?.rect_of(pane));
-            let rect = rect
-                .map(|rect| {
-                    let inner = rect.inner(crate::layout::pane_margin(true, false));
-                    ratatui::layout::Rect {
-                        height: inner.height / 2,
-                        ..inner
-                    }
-                })
-                .filter(|half| {
-                    half.height >= 3
-                        && half.width >= 8
-                        && !app.hits.as_ref().is_some_and(|hits| hits.covered(*half))
-                })?;
-            let pane_id = focused?;
-            Some((
-                pane_id,
-                (rect, u64::try_from(image.len()).unwrap_or(0), image),
-            ))
+                .find(|cell| !cell.images.is_empty() || !cell.displays.is_empty())
         });
+    let picture: Option<(u64, &str)> = newest.and_then(|cell| match cell.images.last() {
+        Some(image) => Some((u64::try_from(image.len()).unwrap_or(0), image.as_str())),
+        None => {
+            let (_, page) = app.state.notebook_page.as_ref()?;
+            let (seq, png) = page.frame()?;
+            Some((seq | 1 << 63, png))
+        }
+    });
+    let want = picture.and_then(|(frame, png)| {
+        let pane_id = focused?;
+        Some((pane_id, (notebook_half(app, pane_id)?, frame, png)))
+    });
     let out = std::cell::RefCell::new(out);
     crate::placed::reconcile(
         want,
         &mut app.notebook_image,
         &mut |_: PaneId, old| crate::kitty::next_notebook_id(old),
-        &mut |_: PaneId, rect: ratatui::layout::Rect, image: &&String, id: u32| {
-            crate::kitty::place_png(&mut *out.borrow_mut(), id, image.as_str(), rect).is_ok()
+        &mut |_: PaneId, rect: ratatui::layout::Rect, image: &&str, id: u32| {
+            crate::kitty::place_png(&mut *out.borrow_mut(), id, image, rect).is_ok()
         },
         &mut |_: PaneId, id: u32| {
             let _ = yi_tui::orb::kitty::delete_id(&mut *out.borrow_mut(), id);
@@ -795,8 +798,11 @@ fn configure(app: &mut App, options: &ConsoleOptions) {
     app.state.chat_assist = options.assist.clone();
     app.state.follow_fallback = options.follow;
     app.state.home.clone_from(&options.home);
-    app.state.chrome =
-        crate::browser::Chrome::new(options.browser.clone(), options.chrome_pin.clone());
+    app.state.chrome = crate::browser::Chrome::new(
+        options.engine,
+        options.browser.clone(),
+        options.chrome_pin.clone(),
+    );
 }
 
 /// What the console wrote outside the grid (clipboard, title), kept beside the frames; the
