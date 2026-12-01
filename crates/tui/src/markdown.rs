@@ -11,7 +11,7 @@ mod run;
 mod settled;
 pub(crate) mod words;
 pub use run::{Block, VISUAL_ROWS, chip_blocks, render_answer, run_chip};
-pub(crate) use run::{closes, pictures, visual};
+pub(crate) use run::{holds, quiet, visual};
 pub use settled::Settled;
 
 const CODE_RAIL_INDENT: &str = "│ ";
@@ -386,7 +386,6 @@ struct Builder<'t> {
     visual_from: Option<usize>,
     /// An html or svg fence's mime, what it draws as, and its body while it is read.
     visual_body: Option<(&'static str, run::Shown, String)>,
-    visuals_drawn: usize,
 }
 
 struct ListLevel {
@@ -802,12 +801,12 @@ fn reduce_table(b: &mut Builder, event: &Event) -> bool {
 }
 
 pub fn render(source: &str, width: usize, theme: &Theme) -> Vec<Line<'static>> {
-    paint(source, width, theme, false, &mut None, false, false)
+    run::quiet_paint(source, width, theme, false)
 }
 
 /// Uncoloured code for thoughts, which restyle every span: a 300-line fence spent 47 ms here.
 pub fn render_plain(source: &str, width: usize, theme: &Theme) -> Vec<Line<'static>> {
-    paint(source, width, theme, false, &mut None, true, false)
+    run::quiet_paint(source, width, theme, true)
 }
 
 /// `continued` reopens a fence already on screen: its rail header is drawn once
@@ -854,7 +853,6 @@ fn paint(
         item_gap: None,
         visual_from: None,
         visual_body: None,
-        visuals_drawn: 0,
     };
     for (event, range) in Parser::new_ext(source, OPTIONS).into_offset_iter() {
         // Incident: list looseness, decided by text yet to arrive, re-spaced committed items; an item

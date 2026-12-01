@@ -403,8 +403,8 @@ fn a_streamed_reply_commits_each_picture_under_its_own_text_naming_its_whole_bod
     Ok(())
 }
 
-/// Dies with a chart's source lost: a fence too large to draw, or one past the reply's four
-/// pictures, stays its code with pictures on, while a drawable one shows no code at all.
+/// Dies with a chart's source lost or a chart left as code: a fence too large to draw stays its
+/// code with pictures on, and every drawable fence, five in one reply too, shows no code at all.
 #[test]
 fn a_fence_that_gets_no_picture_keeps_its_code() {
     let mut themed = theme();
@@ -426,5 +426,5 @@ fn a_fence_that_gets_no_picture_keeps_its_code() {
         .iter()
         .filter(|row| row.contains("<svg id=n/>"))
         .count();
-    assert_eq!((headers, code), (4, 1), "{said:#?}");
+    assert_eq!((headers, code), (5, 0), "{said:#?}");
 }

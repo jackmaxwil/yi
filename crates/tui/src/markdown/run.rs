@@ -165,57 +165,52 @@ pub(super) enum Shown {
     Code,
 }
 
-/// Whether the fence whose opener starts at `at` has its closing line in `source`.
-pub(crate) fn closes(source: &str, at: usize) -> bool {
+/// A fence's opening line and where its body starts, for the fence whose opener is at `at`.
+fn opener(source: &str, at: usize) -> (&str, usize) {
     let rest = source.get(at..).unwrap_or_default();
-    let opener_end = rest.find('\n').map_or(source.len(), |nl| at + nl + 1);
-    let opener = (source.get(super::line_start(source, at)..opener_end)).unwrap_or_default();
-    (super::fence_lines(source, opener, opener_end, source.len(), true).1).is_some()
+    let end = rest.find('\n').map_or(source.len(), |nl| at + nl + 1);
+    let line = source.get(super::line_start(source, at)..end);
+    (line.unwrap_or_default(), end)
+}
+
+/// Whether the stream holds its commit at the fence opened at `at`: the fence has not closed and
+/// its complete lines are still small enough to draw, the same body [`shown`] measures.
+pub(crate) fn holds(source: &str, at: usize) -> bool {
+    let (line, body_at) = opener(source, at);
+    let (last, closed) = super::fence_lines(source, line, body_at, source.len(), true);
+    let body = source.get(body_at..last.max(body_at)).unwrap_or_default();
+    closed.is_none() && body.chars().nth(yi_runtime::MAX_FENCE).is_none()
 }
 
 fn shown(source: &str, range: std::ops::Range<usize>) -> Shown {
-    let rest = source.get(range.start..).unwrap_or_default();
-    let opener_end = rest
-        .find('\n')
-        .map_or(source.len(), |nl| range.start + nl + 1);
-    let opener = source
-        .get(super::line_start(source, range.start)..opener_end)
+    let (line, body_at) = opener(source, range.start);
+    let (last_line, closed) = super::fence_lines(source, line, body_at, range.end, true);
+    let body = source
+        .get(body_at..last_line.max(body_at))
         .unwrap_or_default();
-    let (last_line, closed) = super::fence_lines(source, opener, opener_end, range.end, true);
-    let body = source.get(opener_end..last_line.max(opener_end));
-    match (
-        closed,
-        body.unwrap_or_default().chars().count() <= yi_runtime::MAX_FENCE,
-    ) {
+    match (closed, body.chars().count() <= yi_runtime::MAX_FENCE) {
         (_, false) => Shown::Code,
         (Some(_), true) => Shown::Picture,
         (None, true) => Shown::Arriving,
     }
 }
 
-/// The fences [`visual_event`] draws as pictures in `source`, in order, with their bodies.
-pub(crate) fn pictures(source: &str) -> Vec<(&'static str, String)> {
-    let mut found = Vec::new();
-    let mut open: Option<(&'static str, String)> = None;
-    for (event, range) in Parser::new_ext(source, OPTIONS).into_offset_iter() {
-        match event {
-            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(lang)))
-                if found.len() < crate::visual::PER_REPLY =>
-            {
-                open = (visual(&lang))
-                    .filter(|_| shown(source, range) == Shown::Picture)
-                    .map(|mime| (mime, String::new()));
-            }
-            Event::Text(text) => {
-                if let Some((_, body)) = &mut open {
-                    body.push_str(&text);
-                }
-            }
-            Event::End(TagEnd::CodeBlock) => found.extend(open.take()),
-            _ => {}
-        }
+/// Invariant: only a transcript commit asks for a fence's picture, so every other surface (a
+/// thought, a child's answer, a slice reopening a fence too large to draw) keeps it as code.
+pub(crate) fn quiet(theme: &Theme) -> Theme {
+    Theme {
+        visuals: false,
+        ..*theme
     }
-    found
+}
+
+pub(super) fn quiet_paint(
+    source: &str,
+    width: usize,
+    theme: &Theme,
+    plain: bool,
+) -> Vec<Line<'static>> {
+    paint(source, width, &quiet(theme), false, &mut None, plain, false)
 }
 
 /// Under [`Theme::visuals`] an html or svg fence draws as its header over picture rows naming
@@ -231,7 +226,6 @@ pub(super) fn visual_event(
     }
     if let Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(lang))) = event
         && let Some(mime) = visual(lang)
-        && b.visuals_drawn < crate::visual::PER_REPLY
     {
         let shown = shown(source, range);
         if shown == Shown::Code {
@@ -269,7 +263,6 @@ fn draw_visual(b: &mut Builder<'_>, mime: &str, body: &str, picture: bool) {
     let head = format!("{lead}◆ {kind} visual{note}");
     b.out.push(Line::styled(head, b.theme.dim_style()));
     if picture {
-        b.visuals_drawn = b.visuals_drawn.saturating_add(1);
         let (id, cols) = (crate::visual::id_for(body), crate::visual::cols(b.width));
         let rows = crate::visual::placeholder_rows(&lead, id, cols, crate::visual::ROWS);
         b.out.extend(rows);

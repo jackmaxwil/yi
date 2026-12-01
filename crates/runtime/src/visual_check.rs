@@ -47,6 +47,36 @@ fn open(
     .map_err(|error| format!("not checked: the page engine did not start: {error}"))
 }
 
+/// Loads `url` once the engine attaches, evaluates `ask` a settle later, and hands every update
+/// with the evaluation's id to `each` until it returns a value or `limit` passes.
+fn settle<T>(
+    browser: &mut Browser,
+    url: &str,
+    limit: Duration,
+    ask: &str,
+    mut each: impl FnMut(&mut Browser, Option<u64>, Update) -> Option<T>,
+) -> Option<T> {
+    let started = Instant::now();
+    let (mut loaded, mut asked) = (None, None);
+    while started.elapsed() < limit {
+        for update in browser.poll() {
+            if let Some(done) = each(browser, asked, update) {
+                return Some(done);
+            }
+        }
+        if browser.router.attached() && loaded.is_none() {
+            browser.navigate(url);
+            loaded = Some(Instant::now());
+        }
+        if asked.is_none() && loaded.is_some_and(|at: Instant| at.elapsed() >= SETTLE) {
+            let ask = json!({"expression": ask, "returnByValue": true});
+            asked = Some(browser.router.raw("Runtime.evaluate", ask));
+        }
+        std::thread::sleep(TICK);
+    }
+    None
+}
+
 /// What is wrong with one fence's page, or None when it drew and threw nothing; a page the
 /// engine never judged says so. Invariant: the page loads only after its listener is installed.
 fn judge(shim: &Path, program: &Path, mime: &str, body: &str) -> Option<String> {
@@ -55,43 +85,36 @@ fn judge(shim: &Path, program: &Path, mime: &str, body: &str) -> Option<String> 
         Err(why) => return Some(why),
     };
     browser.router.watch();
-    let (mut errors, mut drawn_id, mut drawn) = (Vec::new(), None, None);
-    let started = Instant::now();
-    let (mut settled_at, mut navigated) = (None, false);
-    while started.elapsed() < ATTACH.saturating_add(SETTLE) {
-        for update in browser.poll() {
-            match update {
-                Update::PageError(why) => errors.push(why),
-                Update::Failed(why) => return Some(format!("the page engine stopped: {why}")),
-                Update::Answer(id, answer) if Some(id) == drawn_id => {
-                    drawn = Some(answer.map(|v| v["result"]["value"].as_bool()));
-                }
-                _ => {}
+    let mut errors = Vec::new();
+    let limit = ATTACH.saturating_add(SETTLE);
+    let ended = settle(
+        &mut browser,
+        &url,
+        limit,
+        DRAWN,
+        |_, asked, update| match update {
+            Update::PageError(why) => {
+                errors.push(why);
+                None
             }
-        }
-        if browser.router.attached() && !navigated {
-            browser.navigate(&url);
-            (navigated, settled_at) = (true, Some(Instant::now()));
-        }
-        if drawn_id.is_none() && settled_at.is_some_and(|at| at.elapsed() >= SETTLE) {
-            let ask = json!({"expression": DRAWN, "returnByValue": true});
-            drawn_id = Some(browser.router.raw("Runtime.evaluate", ask));
-        }
-        if drawn.is_some() {
-            break;
-        }
-        std::thread::sleep(TICK);
-    }
-    let verdict = match drawn {
-        Some(Ok(Some(true))) => None,
-        Some(Ok(Some(false))) => {
+            Update::Failed(why) => Some(Err(format!("the page engine stopped: {why}"))),
+            Update::Answer(id, answer) if Some(id) == asked => {
+                Some(Ok(answer.map(|v| v["result"]["value"].as_bool())))
+            }
+            _ => None,
+        },
+    );
+    let verdict = match ended {
+        Some(Err(stopped)) => return Some(stopped),
+        Some(Ok(Ok(Some(true)))) => None,
+        Some(Ok(Ok(Some(false)))) => {
             Some("the page drew nothing: no visible text and no element with an area".to_owned())
         }
-        Some(Ok(None)) => Some("not checked: the engine's answer held no verdict".to_owned()),
-        Some(Err(why)) => Some(format!("not checked: the engine refused the check: {why}")),
+        Some(Ok(Ok(None))) => Some("not checked: the engine's answer held no verdict".to_owned()),
+        Some(Ok(Err(why))) => Some(format!("not checked: the engine refused the check: {why}")),
         None => Some(format!(
             "not checked: the page engine gave no verdict within {} s",
-            ATTACH.saturating_add(SETTLE).as_secs()
+            limit.as_secs()
         )),
     };
     if errors.is_empty() && verdict.is_none() {
@@ -162,43 +185,38 @@ pub fn snapshot(mime: &str, body: &str, width: u32, scale: u32) -> Option<String
     let size = (width.clamp(64, 2000), 2000);
     let (mut browser, url) = open((&shim, &program), (mime, body), size, scale.max(1)).ok()?;
     browser.router.freeze();
-    let (started, mut loaded) = (Instant::now(), None);
-    let (mut measured, mut shot) = (None, None);
-    while started.elapsed() < ATTACH.saturating_add(SETTLE).saturating_add(SETTLE) {
-        for update in browser.poll() {
-            match update {
-                Update::Failed(_) => return None,
-                Update::Answer(id, answer) if Some(id) == measured => {
-                    let found = answer.ok().map(|v| v["result"]["value"].clone());
-                    let side = |at: usize, default: f64| {
-                        (found.as_ref())
-                            .and_then(|v| v[at].as_f64())
-                            .unwrap_or(default)
-                    };
-                    let full = (f64::from(size.0), 300.0);
-                    let clip = json!({"x": side(0, 0.0), "y": side(1, 0.0),
-                        "width": side(2, full.0).max(1.0), "height": side(3, full.1).max(1.0),
-                        "scale": 1});
-                    let ask = json!({"format": "png", "clip": clip, "captureBeyondViewport": true});
-                    shot = Some(browser.router.raw("Page.captureScreenshot", ask));
-                }
-                Update::Answer(id, answer) if Some(id) == shot => {
-                    return answer.ok()?["data"].as_str().map(str::to_owned);
-                }
-                _ => {}
+    let limit = ATTACH.saturating_add(SETTLE).saturating_add(SETTLE);
+    let mut shot = None;
+    let drawn = settle(
+        &mut browser,
+        &url,
+        limit,
+        EXTENT,
+        |browser, asked, update| match update {
+            Update::Failed(_) => Some(None),
+            Update::Answer(id, answer) if Some(id) == asked => {
+                let found = answer.ok().map(|v| v["result"]["value"].clone());
+                let side = |at: usize, default: f64| {
+                    (found.as_ref())
+                        .and_then(|v| v[at].as_f64())
+                        .unwrap_or(default)
+                };
+                let clip = json!({"x": side(0, 0.0), "y": side(1, 0.0),
+                    "width": side(2, f64::from(size.0)).max(1.0), "height": side(3, 300.0).max(1.0),
+                    "scale": 1});
+                let ask = json!({"format": "png", "clip": clip, "captureBeyondViewport": true});
+                shot = Some(browser.router.raw("Page.captureScreenshot", ask));
+                None
             }
-        }
-        if browser.router.attached() && loaded.is_none() {
-            browser.navigate(&url);
-            loaded = Some(Instant::now());
-        }
-        if measured.is_none() && loaded.is_some_and(|at| at.elapsed() >= SETTLE) {
-            let ask = json!({"expression": EXTENT, "returnByValue": true});
-            measured = Some(browser.router.raw("Runtime.evaluate", ask));
-        }
-        std::thread::sleep(TICK);
-    }
-    None
+            Update::Answer(id, answer) if Some(id) == shot => Some(
+                answer
+                    .ok()
+                    .and_then(|v| v["data"].as_str().map(str::to_owned)),
+            ),
+            _ => None,
+        },
+    );
+    drawn.flatten()
 }
 
 /// The box every drawn element of the page fits in, `[x, y, width, height]` in CSS pixels.

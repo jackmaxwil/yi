@@ -1,7 +1,7 @@
 //! A reply's `html` and `svg` fences as pictures in the solo transcript: their rows commit as
 //! kitty placeholders, which a picture Moli draws fills wherever they have scrolled to.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::Write;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Mutex, PoisonError};
@@ -11,8 +11,8 @@ use ratatui::text::{Line, Span};
 
 /// Rows a picture takes under its header.
 pub const ROWS: u16 = 12;
-/// Pictures one reply draws; a later fence stays as its code.
-pub(crate) const PER_REPLY: usize = 4;
+/// Moli processes drawing at once; a session replay with many pictures queues the rest.
+const RUNNING: usize = 4;
 const ID_BASE: u32 = 7900;
 /// The placeholder's foreground colour carries the image id, so an id fits in 24 bits.
 const ID_MAX: u32 = 0x00FF_FFFF;
@@ -29,8 +29,19 @@ static IMAGES: Mutex<BTreeMap<u64, u32>> = Mutex::new(BTreeMap::new());
 
 type Drawn = (u32, u16, (usize, usize), Option<String>);
 
+struct Job {
+    id: u32,
+    mime: &'static str,
+    body: String,
+    css: u32,
+    scale: u32,
+    cols: u16,
+    cell: (usize, usize),
+}
+
 pub struct Visuals {
-    pending: usize,
+    running: usize,
+    queue: VecDeque<Job>,
     requested: BTreeSet<u32>,
     sent: Sender<Drawn>,
     drawn: Receiver<Drawn>,
@@ -40,11 +51,32 @@ impl Default for Visuals {
     fn default() -> Self {
         let (sent, drawn) = channel();
         Self {
-            pending: 0,
+            running: 0,
+            queue: VecDeque::new(),
             requested: BTreeSet::new(),
             sent,
             drawn,
         }
+    }
+}
+
+impl Visuals {
+    fn start(&mut self) {
+        while self.running < RUNNING {
+            let Some(job) = self.queue.pop_front() else {
+                return;
+            };
+            self.running = self.running.saturating_add(1);
+            let sent = self.sent.clone();
+            std::thread::spawn(move || {
+                let png = yi_runtime::visual_snapshot(job.mime, &job.body, job.css, job.scale);
+                let _ = sent.send((job.id, job.cols, job.cell, png));
+            });
+        }
+    }
+
+    fn busy(&self) -> bool {
+        self.running > 0 || !self.queue.is_empty()
     }
 }
 
@@ -96,8 +128,8 @@ pub fn engine_ready() -> bool {
 }
 
 impl crate::app::App {
-    /// Asks Moli once for the picture of each html or svg fence in markdown just committed,
-    /// whose rows already hold its placeholders. With no kitty or no Moli, nothing.
+    /// Queues Moli's picture of each html or svg fence in markdown just committed, whose rows
+    /// already hold its placeholders; a picture already drawn is not drawn again.
     pub(crate) fn commit_visuals(&mut self, markdown: &str) {
         if !self.theme.visuals {
             return;
@@ -110,19 +142,27 @@ impl crate::app::App {
         let scale = crate::chrome::device_scale(cell);
         let per_css = usize::try_from(scale).unwrap_or(1).max(1);
         let css = u32::try_from(usize::from(cols) * cell.0 / per_css).unwrap_or(800);
-        for (mime, body) in crate::markdown::pictures(markdown) {
+        for block in crate::markdown::chip_blocks(markdown) {
+            let crate::markdown::Block::Visual(mime, body) = block else {
+                continue;
+            };
             let id = id_for(&body);
-            if !self.visuals.requested.insert(id) {
+            if body.chars().count() > yi_runtime::MAX_FENCE || !self.visuals.requested.insert(id) {
                 continue;
             }
-            self.visuals.pending = self.visuals.pending.saturating_add(1);
-            let sent = self.visuals.sent.clone();
-            std::thread::spawn(move || {
-                let png = yi_runtime::visual_snapshot(mime, &body, css, scale);
-                let _ = sent.send((id, cols, cell, png));
-            });
-            self.scheduler.request();
+            let job = Job {
+                id,
+                mime,
+                body,
+                css,
+                scale,
+                cols,
+                cell,
+            };
+            self.visuals.queue.push_back(job);
         }
+        self.visuals.start();
+        self.scheduler.request();
     }
 
     /// Invariant: a picture's rows name the image its whole body is drawn as, so with pictures on
@@ -138,7 +178,7 @@ impl crate::app::App {
             let info = opener.trim_start_matches(['`', '~']);
             let fence = opener.len().saturating_sub(info.len()) >= 3;
             let visual = crate::markdown::visual(info.trim()).is_some();
-            if line.ends_with('\n') && fence && visual && !crate::markdown::closes(source, at) {
+            if line.ends_with('\n') && fence && visual && crate::markdown::holds(source, at) {
                 return at;
             }
             at = at.saturating_add(line.len());
@@ -147,15 +187,22 @@ impl crate::app::App {
     }
 }
 
-/// Sends each picture Moli finished as a virtual placement its placeholder rows display.
+/// Sends each picture Moli finished as a virtual placement its placeholder rows display; one
+/// that failed is drawn again the next time its fence commits.
 pub fn tick(app: &mut crate::app::App, out: &mut impl Write) {
     while let Ok((id, cols, cell, png)) = app.visuals.drawn.try_recv() {
-        app.visuals.pending = app.visuals.pending.saturating_sub(1);
-        if let Some(png) = png {
-            let _ = show(out, id, natural(&png, cols, cell), &png);
+        app.visuals.running = app.visuals.running.saturating_sub(1);
+        match png {
+            Some(png) => {
+                let _ = show(out, id, natural(&png, cols, cell), &png);
+            }
+            None => {
+                app.visuals.requested.remove(&id);
+            }
         }
     }
-    if app.visuals.pending > 0 {
+    app.visuals.start();
+    if app.visuals.busy() {
         app.scheduler.request();
     }
 }
@@ -241,23 +288,12 @@ mod tests {
     }
 
     fn png_of(width: u32, height: u32) -> String {
-        const ALPHABET: &[u8; 64] =
-            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
         let mut bytes = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13];
         bytes.extend(b"IHDR");
         bytes.extend(width.to_be_bytes());
         bytes.extend(height.to_be_bytes());
         bytes.extend([8, 6, 0, 0, 0, 0]);
-        let mut text = String::new();
-        for chunk in bytes.chunks(3) {
-            let n = u32::from_be_bytes([0, chunk[0], chunk[1], chunk[2]]);
-            text.extend(
-                (0..4)
-                    .rev()
-                    .map(|at| char::from(ALPHABET[(n >> (6 * at) & 63) as usize])),
-            );
-        }
-        text
+        yi_types::encoding::base64(&bytes)
     }
 
     /// Dies with a picture stretched over its whole block: a short chart must keep its own
