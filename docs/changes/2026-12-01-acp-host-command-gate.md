@@ -1,4 +1,6 @@
 ---
+version: 0.1208.0
+decisions: D656
 issue: Refs #2453
 shares: #2514 both change crates/runtime/src/wiring.rs; that pull request makes Yi drive a change live before it closes the work, this one gives the goal service the host gate
 cut: none .ruler/skills/yi-sdk/SKILL.md
