@@ -1,4 +1,5 @@
 ---
+version: 0.1197.0
 issue: Closes #2467, Refs #2453
 cut: none python/yi_sdk/gen_wire.py
 cut: none .ruler/skills/yi-sdk/SKILL.md

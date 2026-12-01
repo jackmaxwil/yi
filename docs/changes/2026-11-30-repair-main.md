@@ -1,4 +1,5 @@
 ---
+version: 0.1196.0
 issue: Closes #2495
 cut: none crates/runtime/tests/worker_prompt.rs
 ---

@@ -1,4 +1,5 @@
 ---
+version: 0.1185.0
 issue: Closes #2455
 cut: none crates/runtime/tests/skills_e2e.rs
 shares: #2490 both add a row to the PLUGINS table in crates/tools/src/plugin.rs; that pull request pins Moli, this one pins fast-decomp, and the rows are separate

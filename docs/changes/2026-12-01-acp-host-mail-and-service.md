@@ -1,4 +1,6 @@
 ---
+version: 0.1198.0
+decisions: D644
 issue: Refs #2453
 shares: #2446 both add a module line to crates/types/src/lib.rs; that pull request adds a built-in provider, this one the host_verb module beside it
 cut: none crates/acp/src/daemon/host.rs

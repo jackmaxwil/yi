@@ -1,4 +1,5 @@
 ---
+version: 0.1191.0
 issue: Closes #2488
 shares: #2485 both change crates/console/tests/drive.rs; that pull request splits one show-tab test, this one adds a separate mid-turn attach test
 shares: #2483 both change crates/acp/src/lib.rs and crates/types/src/acp.rs; that pull request lends client tools to a session, this one adds a running field to the resume reply's meta

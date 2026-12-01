@@ -1,4 +1,5 @@
 ---
+version: 0.1181.0
 issue: Closes #2468
 shares: #2480 both change the acp and types crates and their tests through the turn-record commits this branch stands on; that pull request lets an ACP client call child verbs
 shares: #2477 both change docs/sdk.md and yi_sdk's __init__.py and _core.py; that pull request releases yi-sdk to the forge package index, this one reads the turn record

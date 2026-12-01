@@ -1,4 +1,6 @@
 ---
+version: 0.1188.0
+decisions: D638
 issue: Refs #2453
 shares: #2442 both change crates/runtime/src/subagent/trail.rs; that pull request adds recipes, this one adds a client check at the top of the spawning-cell lookup
 shares: #2434 both change crates/acp/src/lib.rs and crates/cli/tests/acp_protocol.rs; that pull request adds a suggested next prompt, this one adds the `_yi/host` route and its release notice and opens the test client to a sibling module
