@@ -313,9 +313,8 @@ mod tests {
         assert!(!others.contains(&id_for(body)));
     }
 
-    /// Dies with blank rows under a fence Moli could not draw: a failed result through `tick`
-    /// must mark the body failed and ask for a repaint, after which the fence renders as its
-    /// code, quoted inside a list item too, where its source lines carry the indent.
+    /// Dies with blank rows under a fence Moli could not draw: the failure reaches `tick` inside a
+    /// drawn frame, and the repaint that turns the fence into its code must outlive that frame.
     #[test]
     fn a_fence_moli_could_not_draw_shows_its_code() -> Result<(), String> {
         let mut theme = crate::colors::Theme::new(crate::colors::ColorTier::TrueColor, true);
@@ -345,16 +344,21 @@ mod tests {
             assist: None,
         };
         let mut app = crate::app::App::new(options, theme, crate::keymap::default_keymap(), 80);
-        let _ = app.take_pending_repaint();
         let failure = (id_for(body), 10, (8, 16), key(body), None);
         app.visuals
             .sent
             .send(failure)
             .map_err(|error| error.to_string())?;
-        tick(&mut app, &mut Vec::new());
+        let tier = crate::colors::ColorTier::TrueColor;
+        let backend = crate::capture::RecordingBackend::new(80, 24, None, tier)
+            .map_err(|error| error.to_string())?;
+        let mut terminal =
+            crate::terminal::Terminal::new(backend, 3).map_err(|error| error.to_string())?;
+        let mut images = crate::orb::Images::default();
+        crate::render::step_frame(&mut app, &mut terminal, None, &mut images);
         assert!(
-            app.take_pending_repaint(),
-            "a failed picture asked for no repaint"
+            app.scheduler.take_request(),
+            "the failed picture's repaint was lost with its frame"
         );
         assert_eq!(code(&theme), 1, "a failed picture left its code hidden");
         Ok(())
