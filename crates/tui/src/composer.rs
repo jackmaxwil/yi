@@ -34,6 +34,7 @@ pub struct Composer {
     foot: Option<ratatui::text::Line<'static>>,
     foot_at: std::cell::Cell<Option<(u16, u16)>>,
     pub(crate) rewrite: crate::rewrite::Rewrite,
+    pub(crate) suggest: crate::suggest::Suggest,
 }
 
 /// A replacement's textarea steps, whether undo or redo takes them next, the lines they left
@@ -66,6 +67,7 @@ impl Default for Composer {
             foot: None,
             foot_at: std::cell::Cell::new(None),
             rewrite: crate::rewrite::Rewrite::default(),
+            suggest: crate::suggest::Suggest::default(),
         }
     }
 }
@@ -750,6 +752,23 @@ impl Composer {
                     room,
                     self.assist.dim_style(),
                 );
+            }
+            if index == cursor
+                && cursor_col == end
+                && self.assist.ghost().is_empty()
+                && self.textarea.is_empty()
+                && let Some(line) = self.suggest.shown()
+            {
+                let at = x.saturating_add(1);
+                let room = usize::from(inner.right().saturating_sub(at));
+                let shown: String = if line.chars().count() > room {
+                    (line.chars().take(room.saturating_sub(1)))
+                        .chain(std::iter::once('…'))
+                        .collect()
+                } else {
+                    line.to_owned()
+                };
+                buffer.set_stringn(at, y, shown, room, self.assist.dim_style());
             }
         }
     }

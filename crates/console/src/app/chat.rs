@@ -76,6 +76,9 @@ impl App {
         if let Some(start) = self.state.rewriters.get(session) {
             let _ = chat.events.0.send(UiEvent::Reply(Reply::Rewriter(*start)));
         }
+        if self.state.suggesters.contains(session) {
+            let _ = chat.events.0.send(UiEvent::Reply(Reply::Suggester));
+        }
         chat
     }
 
@@ -285,6 +288,9 @@ impl App {
                 if let Some(start) = config.rewriter {
                     self.learn_rewriter(id, start);
                 }
+                if config.suggester {
+                    self.learn_suggester(id);
+                }
             }
             Decoded::Child(child) => {
                 let evicted = self.state.children_evicted.entry(id.clone()).or_default();
@@ -453,8 +459,11 @@ impl App {
                 }
             }
         }
-        if let Some(start) = meta.and_then(|meta| meta.yi.rewriter) {
+        if let Some(start) = meta.as_ref().and_then(|meta| meta.yi.rewriter) {
             self.learn_rewriter(id, start);
+        }
+        if meta.is_some_and(|meta| meta.yi.suggester) {
+            self.learn_suggester(id);
         }
     }
 
@@ -778,6 +787,7 @@ impl App {
             Command::Rewrite { ask, length, draft } => {
                 self.send_rewrite(outbound, session, (ask, length, draft));
             }
+            Command::Suggest { ask } => self.send_suggest(outbound, session, ask),
             Command::Slash(line) => self.send_request(
                 outbound,
                 RequestKind::Slash(session.clone()),

@@ -211,6 +211,9 @@ pub struct AcpYiMeta {
     /// Present when the session has a rewriter model: the length its composer control starts at.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rewriter: Option<crate::config::RewriteLength>,
+    /// Present when the session has a suggester model: next-prompt suggestions may be asked for.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub suggester: bool,
     /// A turn was running when the session was resumed; absent means idle.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub running: bool,

@@ -64,6 +64,11 @@ pub enum Reply {
         ask: u64,
         outcome: Result<String, String>,
     },
+    Suggester,
+    Suggested {
+        ask: u64,
+        outcome: Result<Option<String>, String>,
+    },
 }
 
 pub trait SessionPort {
@@ -612,6 +617,8 @@ impl App {
                     None => {}
                 }
             }
+            Reply::Suggester => self.composer.suggest.enable(),
+            Reply::Suggested { ask, outcome } => self.suggested(ask, outcome),
         }
         self.scheduler.request();
     }
@@ -681,6 +688,7 @@ pub fn tick(
     cmd_tx: &tokio::sync::mpsc::UnboundedSender<crate::app::Command>,
 ) {
     app.poll_assist();
+    app.poll_suggest(cmd_tx);
     app.poll_mcp();
     app.poll_quota();
     app.pacing.receive(events);

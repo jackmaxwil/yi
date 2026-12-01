@@ -329,33 +329,7 @@ pub(super) fn require_kwargs(kwargs: &Map<String, Value>) -> Result<(), String> 
     let mut unsupported: Vec<&str> = kwargs
         .keys()
         .map(String::as_str)
-        .filter(|key| {
-            !matches!(
-                *key,
-                "name"
-                    | "model"
-                    | "thinking"
-                    | "fork"
-                    | "isolation"
-                    | "carry"
-                    | "tree"
-                    | "deny_write"
-                    | "deny_read"
-                    | "deny_url"
-                    | "context"
-                    | "context_chars"
-                    | "check"
-                    | "deadline_s"
-                    | "tokens"
-                    | "parent_close"
-                    | "role"
-                    | "partition"
-                    | "tools"
-                    | "turns"
-                    | "schema"
-                    | "readers"
-            )
-        })
+        .filter(|key| !yi_types::acp_method::RLM_RUN_KWARGS.contains(key))
         .collect();
     if unsupported.is_empty() {
         return Ok(());

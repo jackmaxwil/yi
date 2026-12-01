@@ -21,6 +21,28 @@ pub(super) fn deadline_of(kind: &RequestKind) -> Duration {
     }
 }
 
+pub(super) fn side_outcome(reply: &Value, nullable: bool) -> Result<Option<String>, String> {
+    let reason = reply.pointer("/result/reason");
+    let text = reply.pointer("/result/text");
+    if let Some(reason) = reason.filter(|_| nullable) {
+        return Err(reason.as_str().unwrap_or("no reason given").to_owned());
+    }
+    if let Some(value) = text
+        && (nullable || value.is_string())
+    {
+        return Ok(value.as_str().map(str::to_owned));
+    }
+    if let Some(reason) = reason.and_then(Value::as_str) {
+        return Err(reason.to_owned());
+    }
+    let name = if nullable { "suggestion" } else { "rewrite" };
+    Err(reply
+        .pointer("/error/message")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("the daemon sent no {name}")))
+}
+
 impl App {
     /// A press on a position of a chat's improve control.
     pub(super) fn pick_rewrite(&mut self, pane: PaneId, position: Option<RewriteLength>) {
@@ -53,20 +75,8 @@ impl App {
     }
 
     pub(super) fn absorb_rewrite(&mut self, session: &SessionId, ask: u64, reply: &Value) {
-        let text = |key: &str| {
-            reply
-                .pointer(&format!("/result/{key}"))
-                .and_then(Value::as_str)
-        };
-        let outcome = match (text("text"), text("reason")) {
-            (Some(rewrite), _) => Ok(rewrite.to_owned()),
-            (None, Some(reason)) => Err(reason.to_owned()),
-            (None, None) => Err(reply
-                .pointer("/error/message")
-                .and_then(Value::as_str)
-                .unwrap_or("the daemon sent no rewrite")
-                .to_owned()),
-        };
+        let outcome = side_outcome(reply, false)
+            .and_then(|text| text.ok_or_else(|| "the daemon sent no rewrite".to_owned()));
         self.answer_rewrite(session, ask, outcome);
     }
 
