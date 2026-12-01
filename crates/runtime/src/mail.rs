@@ -521,6 +521,7 @@ impl SubagentHost {
         if target.starts_with("history://") {
             return Err("a request to another session is answered by mail, not by this call: the root sends it with rlm.send(address, text, kind=\"request\"), and the reply arrives as a todo".to_owned());
         }
+        let asked_ms = timeout_ms;
         let timeout_ms = timeout_ms.min(crate::mailbox::WAIT_MAX_MS);
         let respondent = self.member_name(target);
         let (id, reply) = {
@@ -559,6 +560,8 @@ impl SubagentHost {
             ..Draft::plain(text, false)
         };
         let mut sent = self.route_mail(from, target, &draft)?;
+        sent.insert("timeout_ms".to_owned(), Value::from(timeout_ms));
+        sent.insert("clamped".to_owned(), Value::Bool(timeout_ms != asked_ms));
         if from == PARENT_NAME {
             self.waited_on(false);
         }

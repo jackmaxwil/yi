@@ -12,7 +12,8 @@ use crate::yi_bin::yi_command;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
-const FIXTURE: &str = "../types/tests/fixtures/acp/host/host-v1.jsonl";
+/// The v1 requests re-recorded, then the child and mail verbs; v1's refusals listed six verbs.
+const FIXTURE: &str = "../types/tests/fixtures/acp/host/host-v2.jsonl";
 
 /// A scratch git repository under target/ holding the run's HOME and sessions, ignored by it.
 fn scratch_repo(tag: &str) -> Result<Scratch, Box<dyn Error>> {
@@ -80,7 +81,7 @@ fn normalized(mut value: Value) -> Value {
             Value::Object(map) => {
                 for (key, field) in map.iter_mut() {
                     match key.as_str() {
-                        "rlm_child_id" | "interrupted" | "session_dir" | "idle_s" => {
+                        "rlm_child_id" | "interrupted" | "session_dir" | "idle_s" | "sentAt" => {
                             *field = json!("*");
                         }
                         _ => walk(field),
@@ -96,11 +97,20 @@ fn normalized(mut value: Value) -> Value {
 }
 
 /// Dies with any recorded `_yi/host` reply drifting on the real binary: a verb let through the
-/// allowlist, a refusal reworded or recoded, a payload let through malformed, a reply reshaped.
+/// allowlist, a refusal reworded or recoded, a payload let through malformed, a reply reshaped, a
+/// forged `from` heard, a request's clamp unreported. The fixture was recorded by these requests
+/// on `yi acp` with this script, its scratch paths then rewritten under /scratch/run/host.
 #[test]
 fn a_host_session_replays_as_recorded() -> TestResult {
     let dir = scratch_repo("yi-host-replay")?;
-    let script = faux_script(&dir, &[json!({"text": "{\"answer\": 42}"})])?;
+    let answers = [
+        "{\"answer\": 42}",
+        "thinking about it",
+        "the answer is 42",
+        "service ready",
+    ];
+    let turns: Vec<Value> = answers.iter().map(|text| json!({"text": text})).collect();
+    let script = faux_script(&dir, &turns)?;
     let mut client = spawn(&dir, &["--model", "faux/faux-1", "--faux", &script])?;
     let session = new_faux_session(&mut client, &dir)?;
     let fixture = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(FIXTURE))?;
@@ -127,13 +137,16 @@ fn a_host_session_replays_as_recorded() -> TestResult {
                 "rlm.result",
                 json!({"target": "kid"}),
             )?;
-            let typed: yi_types::acp_method::HostResultReply =
+            let typed: yi_types::host_verb::HostResultReply =
                 serde_json::from_value(result_of(&answer)?)?;
             assert_eq!(typed.json, Some(json!({"answer": 42})), "{answer}");
         }
+        if id == "h30" {
+            settled(&mut client, "svc")?;
+        }
         replayed = replayed.saturating_add(1);
     }
-    assert_eq!(replayed, 17, "every recorded request");
+    assert_eq!(replayed, 38, "every recorded request");
     client.finish()
 }
 
@@ -285,7 +298,7 @@ fn waits_are_capped_and_a_delete_releases_them() -> TestResult {
     let refused = over["error"]["message"].as_str().unwrap_or_default();
     assert!(
         refused.starts_with(&format!(
-            "busy: {cap} rlm.wait requests are open, at the per-session cap of {cap};"
+            "busy: {cap} blocking requests (rlm.wait, agent_message.request, rlm.receive) are open, at the per-session cap of {cap};"
         )),
         "{over}"
     );
@@ -569,4 +582,356 @@ fn a_host_child_through_the_daemon_streams_to_a_second_client() -> TestResult {
         assert_eq!(answer["result"]["text"], "faux: ", "{answer}");
         Ok(())
     })()
+}
+
+/// [`normalized`], with what differs between two letters of the same kind starred too.
+fn lettered(value: Value) -> Value {
+    fn walk(value: &mut Value) {
+        match value {
+            Value::Object(map) => {
+                for (key, field) in map.iter_mut() {
+                    match key.as_str() {
+                        "id" | "conversation" | "inReplyTo" | "seq" => *field = json!("*"),
+                        _ => walk(field),
+                    }
+                }
+            }
+            Value::Array(items) => items.iter_mut().for_each(walk),
+            _ => {}
+        }
+    }
+    let mut value = normalized(value);
+    walk(&mut value);
+    value
+}
+
+/// Dies with a child or mail verb answering a client's `_yi/host` other than the same request
+/// from that client's cell: a forged `from` heard on one path, a service cap one path skips, a
+/// name reaching another session's child, a reply or refusal reworded.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn each_child_and_mail_verb_answers_host_and_cell_alike() -> TestResult {
+    let dir = scratch_repo("yi-host-mail")?;
+    let answers = vec![json!({"text": "{\"answer\": 42}"}); 20];
+    let script = faux_script(&dir, &answers)?;
+    let mut client = spawn(&dir, &["--model", "faux/faux-1", "--faux", &script])?;
+    let session = new_faux_session(&mut client, &dir)?;
+    let run = |name: &str| json!({"prompt": "say hi", "kwargs": {"name": name}});
+    result_of(&host(
+        &mut client,
+        "run-c1",
+        &session,
+        "rlm.run",
+        run("c1"),
+    )?)?;
+    settled(&mut client, "c1")?;
+    let ask =
+        json!({"target": "c1", "message": "the answer?", "timeout_ms": 400_000, "from": "mallory"});
+    let brief = json!({"name": "s1", "prompt": "answer each request"});
+    let cases = [
+        ("agent_message.list_agents", json!({})),
+        ("rlm.find_models", json!({"query": "faux"})),
+        ("rlm.find_models", json!({"query": "", "limit": 1})),
+        ("rlm.receive", json!({"timeout_ms": 0})),
+        (
+            "agent_message.send",
+            json!({"target": "c1", "message": "note", "from": "mallory"}),
+        ),
+        (
+            "agent_message.send",
+            json!({"target": "nobody", "message": "x"}),
+        ),
+        (
+            "agent_message.send",
+            json!({"target": "parent", "message": "x"}),
+        ),
+        (
+            "agent_message.send",
+            json!({"target": "c1", "message": "x", "kind": "shout"}),
+        ),
+        ("agent_message.request", ask),
+        (
+            "agent_message.request",
+            json!({"target": "all", "message": "x"}),
+        ),
+        ("rlm.revoke", json!({"target": "nobody"})),
+        ("rlm.revoke", json!({"target": "c1"})),
+        ("rlm.service", json!({"name": "parent", "prompt": "x"})),
+        (
+            "rlm.service",
+            json!({"name": "s1", "prompt": "x", "restart": 11}),
+        ),
+        (
+            "rlm.service",
+            json!({"name": "s1", "prompt": "x", "kwargs": {"isolation": "worktree"}}),
+        ),
+        ("rlm.delete_subagent", json!({"target": "nobody"})),
+    ];
+    for (n, (verb, payload)) in cases.iter().enumerate() {
+        let from_cell = by_cell(&mut client, n, &session, verb, payload)?;
+        let from_host = by_host(&mut client, &format!("eq-{n}"), &session, verb, payload)?;
+        assert_eq!(lettered(from_cell), lettered(from_host), "{verb} {payload}");
+    }
+    let asked = by_host(
+        &mut client,
+        "ask",
+        &session,
+        "agent_message.request",
+        &cases[8].1,
+    )?;
+    let envelope = &asked["ok"]["envelope"];
+    assert_eq!(
+        (&envelope["from"], &envelope["to"], &asked["ok"]["clamped"]),
+        (&json!("c1"), &json!("parent"), &json!(true)),
+        "{asked}"
+    );
+    let started = by_cell(&mut client, 30, &session, "rlm.service", &brief)?;
+    settled(&mut client, "s1")?;
+    let attached = by_host(&mut client, "attach", &session, "rlm.service", &brief)?;
+    assert_eq!(attached["ok"]["attached"], true, "{attached}");
+    assert_eq!(
+        attached["ok"]["rlm_child_id"], started["ok"]["rlm_child_id"],
+        "{attached}"
+    );
+    let other = json!({"name": "s1", "prompt": "another brief"});
+    let from_cell = by_cell(&mut client, 31, &session, "rlm.service", &other)?;
+    let from_host = by_host(&mut client, "other", &session, "rlm.service", &other)?;
+    assert_eq!(from_cell, from_host);
+    result_of(&host(
+        &mut client,
+        "run-h1",
+        &session,
+        "rlm.run",
+        run("h1"),
+    )?)?;
+    settled(&mut client, "h1")?;
+    let gone_cell = by_cell(
+        &mut client,
+        32,
+        &session,
+        "rlm.delete_subagent",
+        &json!({"target": "c1"}),
+    )?;
+    let gone_host = by_host(
+        &mut client,
+        "del",
+        &session,
+        "rlm.delete_subagent",
+        &json!({"target": "h1"}),
+    )?;
+    let row = |outcome: &Value| {
+        json!([
+            outcome["ok"]["subagent"]["status"],
+            outcome["ok"]
+                .as_object()
+                .map(|r| r.keys().cloned().collect::<Vec<_>>())
+        ])
+    };
+    assert_eq!(
+        row(&gone_cell),
+        row(&gone_host),
+        "{gone_cell} vs {gone_host}"
+    );
+    let names = result_of(&host(
+        &mut client,
+        "who",
+        &session,
+        "agent_message.list_agents",
+        json!({}),
+    )?)?;
+    assert_eq!(
+        names["agents"],
+        json!([{"name": "parent", "role": "parent"}, {"name": "s1", "role": "child", "status": "completed"}]),
+        "a deleted child is still addressable"
+    );
+    let other = client.request(
+        "n2",
+        "session/new",
+        json!({"cwd": dir.display().to_string()}),
+    )?;
+    let other = (other.last()).and_then(|frame| frame["result"]["sessionId"].as_str());
+    let other = other.ok_or("a second session")?.to_owned();
+    for (n, verb) in ["rlm.delete_subagent", "rlm.revoke", "rlm.interrupt"]
+        .iter()
+        .enumerate()
+    {
+        let theirs = json!({"target": "s1"});
+        let from_cell = by_cell(&mut client, n.saturating_add(40), &other, verb, &theirs)?;
+        let from_host = by_host(&mut client, &format!("x-{n}"), &other, verb, &theirs)?;
+        assert_eq!(from_cell, from_host, "{verb}");
+        let refused = from_host["error"].as_str().unwrap_or_default();
+        assert!(
+            refused.starts_with("No RLM child matches \"s1\""),
+            "{verb}: {from_host}"
+        );
+    }
+    let mail = json!({"target": "s1", "message": "x"});
+    let from_cell = by_cell(&mut client, 50, &other, "agent_message.send", &mail)?;
+    let from_host = by_host(&mut client, "x-mail", &other, "agent_message.send", &mail)?;
+    assert_eq!(from_cell, from_host);
+    assert!(from_host.get("error").is_some(), "{from_host}");
+    client.finish()
+}
+
+fn host_frame(id: &str, session: &str, verb: &str, payload: &Value) -> Value {
+    let params = json!({"sessionId": session, "verb": verb, "payload": payload});
+    json!({"jsonrpc": "2.0", "id": id, "method": "_yi/host", "params": params})
+}
+
+/// Dies with a request to a running child that a `session/cancel` or a `session/close` leaves to
+/// run out its timeout: a client's request must be bounded by more than its own.
+#[test]
+fn a_request_is_released_by_a_cancel_and_by_a_close() -> TestResult {
+    let (_dir, mut client, session, go, _) = parked_child("yi-host-ask-cancel")?;
+    let ask = json!({"target": "b", "message": "the answer?", "timeout_ms": 60_000});
+    let started = Instant::now();
+    for (id, ends) in [("r-cancel", "session/cancel"), ("r-close", "session/close")] {
+        client.send(&host_frame(id, &session, "agent_message.request", &ask))?;
+        let end =
+            json!({"jsonrpc": "2.0", "id": ends, "method": ends, "params": {"sessionId": session}});
+        client.send(&end)?;
+        let released = first(&mut client, |frame| frame["id"] == id)?;
+        assert_eq!(released["error"]["code"], -32800, "{ends}: {released}");
+    }
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "a request outlived its release: {:?}",
+        started.elapsed()
+    );
+    std::fs::write(&go, "")?;
+    client.finish()
+}
+
+/// Dies with a request or a receive left out of the per-session wait cap, the cap off by one, or
+/// a `session/delete` that leaves either open until its 300 s ceiling.
+#[test]
+fn requests_and_receives_share_the_wait_cap_and_a_delete_releases_them() -> TestResult {
+    let (_dir, mut client, session, go, _) = parked_child("yi-host-ask-cap")?;
+    let cap = yi_acp::host::PER_SESSION;
+    let ask = json!({"target": "b", "message": "the answer?", "timeout_ms": 60_000});
+    let listen = json!({"timeout_ms": 60_000});
+    for n in 0..=cap {
+        let frame = if n < cap / 2 {
+            host_frame(&format!("w{n}"), &session, "agent_message.request", &ask)
+        } else {
+            host_frame(&format!("w{n}"), &session, "rlm.receive", &listen)
+        };
+        client.send(&frame)?;
+    }
+    let over = first(&mut client, |frame| frame["id"] == format!("w{cap}"))?;
+    let refused = over["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        refused.starts_with(&format!(
+            "busy: {cap} blocking requests (rlm.wait, agent_message.request, rlm.receive) are open, at the per-session cap of {cap};"
+        )),
+        "{over}"
+    );
+    result_of(&host(
+        &mut client,
+        "roster",
+        &session,
+        "agent_message.list_agents",
+        json!({}),
+    )?)?;
+    let answered = |frame: &Value| frame["id"].as_str().is_some_and(|id| id.starts_with('w'));
+    assert_eq!(
+        client.log.iter().filter(|frame| answered(frame)).count(),
+        1,
+        "a held request answered early: {:?}",
+        client
+            .log
+            .iter()
+            .filter(|frame| answered(frame))
+            .collect::<Vec<_>>()
+    );
+    let started = Instant::now();
+    client.request("delete", "session/delete", json!({"sessionId": session}))?;
+    for n in 0..cap {
+        let released = first(&mut client, |frame| frame["id"] == format!("w{n}"))?;
+        assert_eq!(released["error"]["code"], -32800, "{released}");
+    }
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "the delete left them open"
+    );
+    std::fs::write(&go, "")?;
+    client.finish()
+}
+
+/// Dies with a daemon client's receives left out of its per-client cap, or still holding their
+/// worker slots after it went: the per-session fuse would then refuse a later client early.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn a_gone_daemon_clients_receives_free_their_slots() -> TestResult {
+    use crate::serve_daemon::DaemonClient;
+    let dir = scratch_repo("yi-host-gone")?;
+    let home: PathBuf = dir.join("home");
+    let short = Scratch::new("yh-g")?;
+    let (daemon, socket) =
+        crate::daemon::spawn_daemon_with(&short, &home, &["--model", "faux/faux-1"])?;
+    let _daemon = crate::reaped::Reaped(daemon);
+    let per_client = 8_usize;
+    let listen = json!({"timeout_ms": 60_000});
+    let mut gone = DaemonClient::connect(&socket)?;
+    gone.request("i", "initialize", json!({"protocolVersion": 2}))?;
+    let new = gone.request(
+        "n",
+        "session/new",
+        json!({"cwd": dir.display().to_string()}),
+    )?;
+    let session = new["result"]["sessionId"]
+        .as_str()
+        .ok_or("a session")?
+        .to_owned();
+    let receive = |client: &mut DaemonClient, id: &str| {
+        let params = json!({"sessionId": session, "verb": "rlm.receive", "payload": listen});
+        client.send(id, "_yi/host", params)
+    };
+    for n in 0..=per_client {
+        receive(&mut gone, &format!("g{n}"))?;
+    }
+    let over =
+        gone.read_until(|frame| frame["id"].as_str().is_some_and(|id| id.starts_with('g')))?;
+    let over = over.last().ok_or("no refusal")?;
+    assert_eq!(over["id"], format!("g{per_client}"), "{over}");
+    let refused = over["error"]["message"].as_str().unwrap_or_default();
+    assert!(refused.contains("at the per-client cap of 8;"), "{over}");
+    drop(gone);
+    let attach = |tag: &str| -> Result<DaemonClient, Box<dyn Error>> {
+        let mut client = DaemonClient::connect(&socket)?;
+        client.request("i", "initialize", json!({"protocolVersion": 2}))?;
+        let resume =
+            json!({"sessionId": session, "cwd": dir.display().to_string(), "replayFrom": 0});
+        client.request(&format!("r-{tag}"), "session/resume", resume)?;
+        Ok(client)
+    };
+    let mut kept = Vec::new();
+    for tag in ["b", "c", "d", "e"] {
+        let mut client = attach(tag)?;
+        for n in 0..per_client {
+            receive(&mut client, &format!("{tag}{n}"))?;
+        }
+        let status =
+            json!({"sessionId": session, "verb": "rlm.status", "payload": {"quiet": true}});
+        client.send("st", "_yi/host", status)?;
+        let seen = client.read_until(|frame| frame["id"] == "st")?;
+        let early: Vec<&Value> = (seen.iter())
+            .filter(|frame| frame["id"].as_str().is_some_and(|id| id.starts_with(tag)))
+            .collect();
+        assert!(
+            early.is_empty(),
+            "{tag}: a slot the gone client held refused {early:?}"
+        );
+        kept.push(client);
+    }
+    let mut late = attach("f")?;
+    receive(&mut late, "f0")?;
+    let refused = late.read_until(|frame| frame["id"] == "f0")?;
+    let refused = refused.last().ok_or("no reply")?;
+    let message = refused["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("at the per-session cap of 32;"),
+        "{refused}"
+    );
+    Ok(())
 }

@@ -329,7 +329,7 @@ pub(super) fn require_kwargs(kwargs: &Map<String, Value>) -> Result<(), String> 
     let mut unsupported: Vec<&str> = kwargs
         .keys()
         .map(String::as_str)
-        .filter(|key| !yi_types::acp_method::RLM_RUN_KWARGS.contains(key))
+        .filter(|key| !yi_types::host_verb::RLM_RUN_KWARGS.contains(key))
         .collect();
     if unsupported.is_empty() {
         return Ok(());
