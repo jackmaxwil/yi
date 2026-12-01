@@ -66,7 +66,7 @@ async fn a_worker_is_sent_its_role_and_the_project_rules_and_nothing_of_the_root
         .iter()
         .filter_map(|tool| tool["name"].as_str())
         .collect();
-    assert_eq!(tools, ["read", "edit", "write", "grep"], "{body}");
+    assert_eq!(tools, ["read", "edit", "write", "grep", "get_context"]);
     assert!(
         body["messages"][0].to_string().contains("2:blue sky"),
         "the partition is inlined: {}",
