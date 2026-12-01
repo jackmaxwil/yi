@@ -86,6 +86,7 @@ impl Home {
             .env_remove("NO_PROXY")
             .env_remove("no_proxy")
             .env_remove("LOCALGW_API_KEY")
+            .env_remove("LYBER_API_KEY")
             .envs(env.iter().copied())
             .current_dir(self.dir.join("project"))
             .output()
@@ -614,14 +615,6 @@ fn a_legacy_lyber_provider_uses_its_models_and_key() -> TestResult {
         "baseUrl": format!("http://127.0.0.1:{port}/v1"),
         "apiKey": "sk-custom-lyber", "models": [{"id": "m1"}]}});
     let home = Home::new("lyber-static", &providers)?;
-    let catalog = home.dir.join("home/.yi/catalog");
-    std::fs::create_dir_all(&catalog)?;
-    let cached = json!({"schema": 3, "openai-completions": {"m2": {
-        "id": "m2", "name": "built-in", "api": "openai-completions", "provider": "lyber",
-        "baseUrl": "http://127.0.0.1:9/v1", "reasoning": false, "input": ["text"],
-        "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
-        "contextWindow": 1000, "maxTokens": 256}}});
-    std::fs::write(catalog.join("lyber.json"), cached.to_string())?;
     let ask = home.yi(
         &["ask", "--here", "--model", "lyber/m1", "hi"],
         &[("LYBER_API_KEY", "sk-built-in")],
@@ -646,31 +639,16 @@ fn a_legacy_lyber_provider_uses_its_models_and_key() -> TestResult {
         "{}",
         text(&unknown)
     );
-    let refresh = home.yi(&["catalog", "refresh", "lyber"], &[])?;
-    assert_eq!(refresh.status.code(), Some(0), "{}", text(&refresh));
-    assert!(
-        text(&refresh).contains("custom provider"),
-        "{}",
-        text(&refresh)
-    );
     Ok(())
 }
 
 #[test]
-fn a_legacy_dynamic_lyber_provider_discoveries_override_cached_builtins() -> TestResult {
+fn a_legacy_dynamic_lyber_provider_lists_from_its_own_endpoint() -> TestResult {
     let (port, seen) = fake_gateway()?;
     let providers = json!({"lyber": {
         "baseUrl": format!("http://127.0.0.1:{port}/v1"),
         "apiKey": "sk-custom-lyber", "models": []}});
     let home = Home::new("lyber-dynamic", &providers)?;
-    let catalog = home.dir.join("home/.yi/catalog");
-    std::fs::create_dir_all(&catalog)?;
-    let cached = json!({"schema": 3, "openai-completions": {"m2": {
-        "id": "m2", "name": "built-in", "api": "openai-completions", "provider": "lyber",
-        "baseUrl": "http://127.0.0.1:9/v1", "reasoning": false, "input": ["text"],
-        "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
-        "contextWindow": 1000, "maxTokens": 256}}});
-    std::fs::write(catalog.join("lyber.json"), cached.to_string())?;
     let ask = home.yi(
         &["ask", "--here", "--model", "lyber/m2", "hi"],
         &[("LYBER_API_KEY", "sk-built-in")],
@@ -693,6 +671,68 @@ fn a_legacy_dynamic_lyber_provider_discoveries_override_cached_builtins() -> Tes
             .lines()
             .any(|line| line.eq_ignore_ascii_case("authorization: Bearer sk-custom-lyber"))
     }));
+    Ok(())
+}
+
+/// A proxy that records each request it is sent and refuses it, so a run's destination is read
+/// off the `CONNECT` line without the run reaching the network.
+fn refusing_proxy() -> std::io::Result<(String, Seen)> {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let proxy = format!("http://127.0.0.1:{}", listener.local_addr()?.port());
+    let seen = Seen::default();
+    let record = seen.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream);
+            let request = read_request(&mut reader);
+            if let Ok(mut seen) = record.lock() {
+                seen.push(request);
+            }
+            let answer = reply("502 Bad Gateway", "application/json", "{}");
+            let _ = reader.get_mut().write_all(answer.as_bytes());
+        }
+    });
+    Ok((proxy, seen))
+}
+
+/// With no `providers.lyber` entry, a Lyber model nobody compiled in is looked up at Lyber's own
+/// host; a failed lookup names the list it asked, not "unknown model".
+#[test]
+fn the_built_in_lyber_asks_its_own_host_for_its_models() -> TestResult {
+    let (proxy, seen) = refusing_proxy()?;
+    let home = Home::new("lyber-built-in", &json!({}))?;
+    let ask = home.yi(
+        &["ask", "--here", "--model", "lyber/kimi-k31-pro", "hi"],
+        &[("LYBER_API_KEY", "sk-built-in"), ("HTTPS_PROXY", &proxy)],
+    )?;
+    let requests = seen.lock().map_err(|_| "proxy lock")?.clone();
+    let first = requests.first().ok_or("the proxy saw no request")?;
+    assert!(first.starts_with("CONNECT api.lyber.ai:443 "), "{first}");
+    assert_ne!(ask.status.code(), Some(0), "{}", text(&ask));
+    let err = text(&ask);
+    assert!(err.contains("https://api.lyber.ai/v1/models"), "{err}");
+    assert!(!err.contains("unknown model"), "{err}");
+    Ok(())
+}
+
+/// With no Lyber key the lookup is refused before any request, and says how to supply one.
+#[test]
+fn the_built_in_lyber_with_no_key_asks_nothing() -> TestResult {
+    let (proxy, seen) = refusing_proxy()?;
+    let home = Home::new("lyber-no-key", &json!({}))?;
+    let ask = home.yi(
+        &["ask", "--here", "--model", "lyber/kimi-k31-pro", "hi"],
+        &[("HTTPS_PROXY", &proxy)],
+    )?;
+    assert_eq!(ask.status.code(), Some(2), "{}", text(&ask));
+    let err = text(&ask);
+    assert!(
+        err.contains(
+            "no credential for provider lyber (run: yi login lyber or export LYBER_API_KEY)"
+        ),
+        "{err}"
+    );
+    assert!(seen.lock().map_err(|_| "proxy lock")?.is_empty());
     Ok(())
 }
 

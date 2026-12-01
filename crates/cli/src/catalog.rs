@@ -115,10 +115,6 @@ pub(crate) fn run(args: &Args) -> i32 {
                 if only.is_some_and(|name| name != provider) {
                     continue;
                 }
-                if yi_runtime::auth::is_custom(provider) {
-                    println!("{provider:<width$} custom provider");
-                    continue;
-                }
                 // A provider with no list adapter is bundled by design; there is
                 // nothing to fetch, and the run has not failed.
                 if yi_runtime::catalog_list_url(provider).is_none()

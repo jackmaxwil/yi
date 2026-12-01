@@ -156,7 +156,7 @@ pub enum RewriteLength {
 /// Ids a custom provider may not take beside the catalog's: the classifier's bearer, the script.
 const RESERVED_PROVIDERS: [&str; 2] = ["laya", "faux"];
 
-/// Invariant: ids are nonempty and hold no `/`; `lyber` is the only allowed built-in id.
+/// Invariant: no id is a built-in provider's, empty, or holds `/`, which splits `provider/id`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "std::collections::BTreeMap<String, CustomProvider>")]
 pub struct Providers(std::collections::BTreeMap<String, CustomProvider>);
@@ -168,7 +168,7 @@ impl TryFrom<std::collections::BTreeMap<String, CustomProvider>> for Providers {
         let builtin = crate::CATALOG_PROVIDERS.iter().chain(&RESERVED_PROVIDERS);
         if let Some(taken) = map
             .keys()
-            .find(|id| id.as_str() != "lyber" && builtin.clone().any(|known| known == id))
+            .find(|id| builtin.clone().any(|known| known == id))
         {
             return Err(format!(
                 "providers: `{taken}` is a built-in provider id; name the custom one otherwise"

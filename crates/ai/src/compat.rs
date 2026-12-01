@@ -18,7 +18,7 @@ pub(crate) fn max_tokens_field(model: &Model) -> &'static str {
 pub(crate) fn sends_response_format(model: &Model) -> bool {
     model.provider != "lyber"
         || crate::request::host_of(&model.base_url)
-            != crate::request::host_of(crate::refresh::LYBER_BASE_URL)
+            != crate::request::host_of(crate::catalog::LYBER_BASE_URL)
 }
 
 pub(crate) fn compat_bool(model: &Model, key: &str, default: bool) -> bool {

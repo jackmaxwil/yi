@@ -282,6 +282,8 @@ yi-ai streams one assistant message per request as `AssistantMessageEvent`s on a
   models merge after the cache, so no refresh rewrites or drops them. An empty or omitted list
   instead discovers `baseUrl/models` on first selection or model listing, caches the result for
   the process, and never delays startup for an unrelated provider.
+  Built-in Lyber is the same discovery with no entry: `https://api.lyber.ai/v1/models`, asked only
+  when a Lyber key exists.
   Requests go through that api's adapter at `baseUrl`, which each appends its own path to:
   `/chat/completions` and `/responses` (so a base ends in `/v1`), `/v1/messages` (so it does not);
   completions with plain `max_tokens` (`compat.plainMaxTokens`) and none of OpenAI's own fields,

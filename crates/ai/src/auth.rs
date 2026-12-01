@@ -67,18 +67,13 @@ pub fn is_custom(provider: &str) -> bool {
 /// Incident: a config entry reusing a built-in id with no key of its own sent that id's
 /// `yi login` token to the entry's own base URL, so it goes only to the built-in's own host.
 fn uses_store(provider: &str) -> bool {
-    if !is_custom(provider) || !yi_types::CATALOG_PROVIDERS.contains(&provider) {
+    if provider != "lyber" || !is_custom(provider) {
         return true;
     }
-    let (Some(own), Some(url)) = (
-        crate::refresh::base_url(provider),
-        crate::catalog::custom_base_url(provider),
-    ) else {
-        return false;
-    };
-    let authority = url.split_once("://").map_or(url, |(_, rest)| rest);
-    let authority = authority.split(['/', '?', '#']).next().unwrap_or_default();
-    !authority.contains('@') && crate::request::host_of(url) == crate::request::host_of(own)
+    crate::catalog::custom_base_url(provider).is_some_and(|url| {
+        let own = crate::request::host_of(crate::catalog::LYBER_BASE_URL);
+        !url.contains('@') && crate::request::host_of(url) == own
+    })
 }
 
 fn env_var(provider: &str) -> Option<&'static str> {
