@@ -1,4 +1,5 @@
 ---
+version: 0.1204.0
 issue: Refs #2481
 growth: +620 the picture path: visual.rs (386 new lines) and markdown/run.rs (131 changed) plus the transcript and app wiring that draws and repaints fences as pictures. Weighed for deletion: the branch already removes 84 lines it replaces, and the fence helpers are shared rather than copied (unquote and class, 7ab4763). The rest is the feature itself.
 cut: none crates/tui/src/app/stream.rs
