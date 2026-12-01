@@ -1202,7 +1202,7 @@ fn stable_stream_matches_fence_markers_exactly() -> TestResult {
 
 #[test]
 fn advisory_tags_are_stripped_for_display() -> TestResult {
-    let clean = yi_tui::callout::strip_tags(
+    let clean = yi_types::notice::strip_tags(
         "<advisory severity=\"note\" guidance=\"weigh\">pending bash call is irreversible.</advisory>",
     );
     assert_eq!(clean, "pending bash call is irreversible.");

@@ -47,24 +47,6 @@ pub(crate) fn custom_cell(
     details: Option<&Value>,
 ) -> Cell {
     let text = crate::transcript::user_text(content);
-    let source = mail_source(custom_type, details);
+    let source = yi_types::notice::source(custom_type, details);
     Cell::Advisory { source, text }
-}
-
-pub(crate) fn mail_source(custom_type: &str, details: Option<&Value>) -> String {
-    let field = |key: &str| details.and_then(|details| details.get(key)?.as_str());
-    match (custom_type, field("from"), field("to")) {
-        ("agent_message" | "human_answer", Some(from), Some(to)) => {
-            let kind = field("kind")
-                .filter(|kind| *kind != "inform")
-                .unwrap_or("mail");
-            let from = if field("answeredBy") == Some("human") {
-                "you"
-            } else {
-                from
-            };
-            format!("{kind} {from} → {to}")
-        }
-        _ => custom_type.to_owned(),
-    }
 }

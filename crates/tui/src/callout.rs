@@ -1,85 +1,22 @@
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr;
-use yi_types::status_mark::StatusMark;
+use yi_types::notice::Level;
 
 use crate::cell::CALLOUT_RAIL;
 use crate::colors::Theme;
 use crate::wrap::wrap_line;
 
-/// What a notice asks of its reader. The first four are for the person and draw on the rail;
-/// a note is information, and `Model` is host text the model reads.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Level {
-    Failed,
-    Refused,
-    Warning,
-    NeedsYou,
-    Note,
-    Model,
-}
-
-const CLASSES: [&str; 6] = [
-    "refusal",
-    "tool",
-    "provider",
-    "transport",
-    "invariant",
-    "harness",
-];
-
-/// The error class a refused or failed start carries as its last word: `[refusal:lane]`.
-fn class(text: &str) -> Option<(&str, &str, &str)> {
-    let (said, tag) = text.trim_end().strip_suffix(']')?.rsplit_once('[')?;
-    let (kind, detail) = tag.split_once(':')?;
-    CLASSES.contains(&kind).then_some((said, kind, detail))
-}
-
-impl Level {
-    /// Invariant: a kind is read from what the notice carries, its source word, its error class
-    /// or its advisory severity, and never guessed from its prose.
-    fn of<'a>(source: Option<&str>, text: &'a str) -> (Self, Option<&'a str>) {
-        let severity = || {
-            text.split_once("severity=\"")?
-                .1
-                .split_once('"')
-                .map(|(is, _)| is)
-        };
-        match source.and_then(|source| source.split([' ', '_']).next()) {
-            Some("advisory") => match severity() {
-                Some("hold") => (Self::NeedsYou, Some("hold")),
-                Some("warn") => (Self::Warning, None),
-                _ => (Self::Note, None),
-            },
-            Some("provider" | "editor") => (Self::Failed, None),
-            Some("kernel" | "spend" | "cache" | "classifier" | "compaction" | "deadline") => {
-                (Self::Warning, None)
-            }
-            Some(_) => (Self::Model, None),
-            None => match class(text) {
-                Some((_, "refusal", detail)) => (Self::Refused, Some(detail)),
-                Some((_, _, detail)) => (Self::Failed, Some(detail)),
-                None => (Self::Note, None),
-            },
-        }
-    }
-
-    /// The one table of how a kind looks: its mark, its own word, its colour, and the rail.
-    fn look(self, theme: &Theme) -> (&'static str, &'static str, Style, bool) {
-        let hue = |color| Style::default().fg(color);
-        match self {
-            Self::Failed => (StatusMark::Failed.glyph(), "failed", hue(theme.error), true),
-            Self::Refused => ("⊘", "refused", hue(theme.orange), true),
-            Self::Warning => ("▲", "warning", hue(theme.warning), true),
-            Self::NeedsYou => (
-                StatusMark::NeedsYou.glyph(),
-                "needs you",
-                hue(theme.teal),
-                true,
-            ),
-            Self::Note => ("·", "", theme.quiet_style(), false),
-            Self::Model => ("»", "", theme.muted_style(), false),
-        }
+/// How each kind looks here: its colour, the desktop app having its own.
+fn tone(level: Level, theme: &Theme) -> Style {
+    let hue = |color| Style::default().fg(color);
+    match level {
+        Level::Failed => hue(theme.error),
+        Level::Refused => hue(theme.orange),
+        Level::Warning => hue(theme.warning),
+        Level::NeedsYou => hue(theme.teal),
+        Level::Note => theme.quiet_style(),
+        Level::Model => theme.muted_style(),
     }
 }
 
@@ -92,9 +29,8 @@ pub(crate) fn callout(
     theme: &Theme,
 ) -> Vec<Line<'static>> {
     let (level, tag) = Level::of(source, text);
-    let (mark, word, tone, yours) = level.look(theme);
-    let word = source.map_or(word, |source| source.split('_').next().unwrap_or(source));
-    let head = match word {
+    let (mark, tone, yours) = (level.mark(), tone(level, theme), level.yours());
+    let head = match level.shown(source) {
         "" => format!("{mark} "),
         word => format!("{mark} {word:<8} "),
     };
@@ -105,26 +41,13 @@ pub(crate) fn callout(
     } else {
         (Span::raw("    "), tone, tone)
     };
-    let said = match (source, class(text)) {
-        (None, Some((said, ..))) => said,
-        _ => text,
-    };
     let indent = " ".repeat(head.width());
     let inner = width.saturating_sub(4);
-    let rows = said.lines().map(|row| match source {
-        Some("advisory") => strip_tags(row),
-        _ => row.trim().to_owned(),
-    });
     let mut out = Vec::new();
-    for (at, row) in rows
-        .filter(|row| !row.is_empty() && !is_element_row(row))
-        .enumerate()
-    {
+    for (at, row) in yi_types::notice::rows(source, text).into_iter().enumerate() {
         let room = tag.filter(|_| at == 0).map_or(0, |tag| tag.width() + 2);
         let spans = match at {
             0 => {
-                let own = format!("[{word}] ");
-                let row = row.strip_prefix(&own).map_or(row.clone(), str::to_owned);
                 let weight = if yours {
                     Modifier::BOLD
                 } else {
@@ -149,29 +72,6 @@ pub(crate) fn callout(
         }
     }
     out
-}
-
-/// The wrapper a producer puts round a body (`agent_message`, `reaped_child`) is one element.
-fn is_element_row(row: &str) -> bool {
-    row.strip_prefix('<')
-        .and_then(|rest| rest.strip_suffix('>'))
-        .is_some_and(|inner| !inner.contains(['<', '>']))
-}
-
-/// Advisories arrive as `<advisory …>text</advisory>` markup; the tags are
-/// model-facing structure, not user content.
-pub fn strip_tags(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut in_tag = false;
-    for ch in text.chars() {
-        match ch {
-            '<' => in_tag = true,
-            '>' => in_tag = false,
-            c if !in_tag => out.push(c),
-            _ => {}
-        }
-    }
-    out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 pub(crate) fn said(source: &str, text: String) -> crate::cell::Cell {

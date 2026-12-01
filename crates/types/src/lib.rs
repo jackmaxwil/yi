@@ -72,6 +72,7 @@ pub mod memory;
 pub mod message;
 pub mod model;
 pub mod node;
+pub mod notice;
 pub mod oauth;
 pub mod permission;
 pub mod plan;
