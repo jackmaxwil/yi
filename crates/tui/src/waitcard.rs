@@ -1,0 +1,322 @@
+//! The wait card: a job's start, the wait on it and its result as one subject between two rules.
+
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use serde_json::{Value, json};
+use unicode_width::UnicodeWidthStr;
+
+use crate::cell::{Cell, ToolCell, ToolStatus, TranscriptMode, elapsed_label};
+use crate::colors::Theme;
+use crate::history::History;
+use yi_types::job::Standing;
+
+const INDENT: &str = "   ";
+const BAR: usize = 44;
+const SHORT_BAR: usize = 20;
+
+/// The card's one coloured tone, by how the job stands.
+fn hue(standing: Standing, theme: &Theme) -> Color {
+    match standing {
+        Standing::Waiting | Standing::Background | Standing::Running => theme.blue5,
+        Standing::Exited(0) => theme.success,
+        Standing::Exited(_) | Standing::Killed => theme.error,
+        Standing::Stopped => theme.warning,
+    }
+}
+
+/// A call that names no command is about a job: it keeps what it asked and, from the card of
+/// the call that became that job, the command, so a wait says what is waited on.
+pub(crate) fn called(history: &History, tool: &str, args: &Value) -> Value {
+    let mut source = crate::transcript::card_source(args);
+    let named = args.get("command").is_some_and(Value::is_string);
+    if let (false, "bash", Some(kept)) = (named, tool, source.as_object_mut()) {
+        kept.insert("jobCall".to_owned(), Value::Bool(true));
+        for key in ["job", "wait", "kill"] {
+            kept.extend(args.get(key).map(|asked| (key.to_owned(), asked.clone())));
+        }
+        let job = args.get("job").and_then(Value::as_u64);
+        if let Some((job, command)) = history.job_started(job) {
+            kept.insert("job".to_owned(), json!(job));
+            kept.insert("jobCommand".to_owned(), json!(command));
+        }
+    }
+    source
+}
+
+/// A job's result that reached the session on its own is that job's card, not a note of markup.
+pub(crate) fn arrival(history: &History, text: &str) -> Option<Cell> {
+    let (job, code, body) = yi_types::job::arrival(text)?;
+    let status = match code {
+        0 => ToolStatus::Done,
+        _ => ToolStatus::Failed,
+    };
+    Some(Cell::Tool(ToolCell {
+        name: "bash".to_owned(),
+        call_id: String::new(),
+        status,
+        summary: String::new(),
+        digest: None,
+        preview: crate::transcript::preview_lines(body, 80, 40),
+        elapsed_ms: 0,
+        calls: 1,
+        details: json!({
+            "job": job, "exitCode": code, "arrived": true,
+            "jobCommand": history.job_started(Some(job)).map(|(_, command)| command),
+        }),
+    }))
+}
+
+/// `10m` for a round limit, where [`elapsed_label`] would say `10m 0s`.
+fn round_label(ms: u64) -> String {
+    match ms {
+        0 => "0s".to_owned(),
+        ms if ms % 60_000 == 0 => format!("{}m", ms / 60_000),
+        ms => elapsed_label(ms),
+    }
+}
+
+/// A measure of `done` in `total` with a bead where something changed; past `total` reads full.
+fn bar(
+    done: u64,
+    total: u64,
+    bead: Option<u64>,
+    cells: usize,
+    hue: Color,
+    theme: &Theme,
+) -> Vec<Span<'static>> {
+    let wide = u64::try_from(cells).unwrap_or(u64::MAX);
+    let cell = |at: u64| {
+        let at = at.min(total).saturating_mul(wide).checked_div(total);
+        usize::try_from(at.unwrap_or(0)).unwrap_or(cells)
+    };
+    let (filled, bead) = (
+        cell(done),
+        bead.map(|at| cell(at).min(cells.saturating_sub(1))),
+    );
+    let (mut lit, mut track) = (String::new(), String::new());
+    for at in 0..cells {
+        match (Some(at) == bead, at < filled) {
+            (true, _) => lit.push('●'),
+            (false, true) => lit.push('━'),
+            (false, false) => track.push('─'),
+        }
+    }
+    vec![
+        Span::styled(lit, Style::default().fg(hue)),
+        Span::styled(track, theme.dim_style()),
+    ]
+}
+
+/// The job's result rows: its headline, which the title already says, and the paragraph
+/// written to the model about a job it now has, are not output.
+fn output(cell: &ToolCell, standing: Standing, command: Option<&str>) -> Vec<String> {
+    let rows = cell.preview.iter();
+    let skip = match (standing, cell.preview.first()) {
+        (Standing::Waiting, _) | (_, None) => return Vec::new(),
+        (Standing::Background, _) => {
+            let told = |row: &&String| !row.starts_with("[still running after ");
+            return rows.filter(told).cloned().collect();
+        }
+        (_, Some(first)) => yi_types::job::headline_rows(first, command),
+    };
+    rows.skip(skip).cloned().collect()
+}
+
+fn count(details: &Value, key: &str) -> Option<u64> {
+    details.get(key).and_then(Value::as_u64)
+}
+
+/// A job call's card, or nothing for any other call: `elapsed` is the call's own time so far.
+pub(crate) fn lines(
+    cell: &ToolCell,
+    elapsed: u64,
+    width: usize,
+    theme: &Theme,
+    mode: TranscriptMode,
+) -> Option<Vec<Line<'static>>> {
+    let details = &cell.details;
+    let flag = |key: &str| details.get(key).and_then(Value::as_bool) == Some(true);
+    let (became, live) = (flag("backgrounded"), cell.status == ToolStatus::Running);
+    if cell.name != "bash" || !(became || flag("jobCall") || flag("arrived")) {
+        return None;
+    }
+    let headline = cell.preview.first().map_or("", String::as_str);
+    let standing = Standing::of(details, details, live, headline)?;
+    let known = ["command", "jobCommand"]
+        .into_iter()
+        .find_map(|key| details.get(key).and_then(Value::as_str));
+    let said = yi_types::job::said(headline).filter(|_| !became && !live);
+    let command = known.or(said).unwrap_or("");
+    let command = command.split_whitespace().collect::<Vec<_>>().join(" ");
+    let job = count(details, "job").map(|job| format!("job {job}"));
+    let (mark, hue, word) = (standing.mark(), hue(standing, theme), standing.word());
+    let (grey, tone) = (theme.quiet_style(), Style::default().fg(hue));
+    let strong = tone.add_modifier(Modifier::BOLD);
+    let elapsed = match elapsed {
+        0 => count(details, "durationMs").unwrap_or(0),
+        elapsed => elapsed,
+    };
+    let asked = yi_types::job::asked_ms(details);
+    let mut right = Vec::new();
+    if let Some(job) = job.as_deref().filter(|_| !command.is_empty()) {
+        right.push(Span::styled(format!("{job} · "), grey));
+    }
+    match (standing, asked) {
+        (Standing::Waiting, Some(asked)) => {
+            right.extend(bar(elapsed, asked, None, SHORT_BAR, hue, theme));
+            let left = round_label(asked.saturating_sub(elapsed) / 1000 * 1000);
+            right.push(Span::styled(format!("  {left} left"), grey));
+        }
+        _ => {
+            right.push(Span::styled(word.clone(), strong));
+            let took = (elapsed > 0 && !became).then(|| format!(" · {}", elapsed_label(elapsed)));
+            let own = flag("arrived").then(|| " · on its own".to_owned());
+            right.extend(
+                took.into_iter()
+                    .chain(own)
+                    .map(|more| Span::styled(more, grey)),
+            );
+        }
+    }
+    let mut rows = Vec::new();
+    let timeline = |at: u64, mut what: Vec<Span<'static>>| {
+        let mut spans = vec![Span::styled(format!("{:>7}  ", elapsed_label(at)), grey)];
+        spans.append(&mut what);
+        Line::from(spans)
+    };
+    let limit = count(details, "timeoutSecs").map(|secs| secs.saturating_mul(1000));
+    let after = count(details, "afterMs");
+    match (standing, limit.zip(after), asked.filter(|_| elapsed > 0)) {
+        (Standing::Background, Some((limit, after)), _) => {
+            let mut measure = bar(after, limit, Some(after), BAR, hue, theme);
+            measure.push(Span::styled(
+                format!("  limit {}", round_label(limit)),
+                grey,
+            ));
+            rows.push(Line::from(measure));
+            rows.push(timeline(after, vec![Span::styled("became a job", grey)]));
+        }
+        (Standing::Waiting | Standing::Background, ..) | (_, _, None) => {}
+        (_, _, Some(asked)) => {
+            let mut measure = bar(elapsed, asked, Some(elapsed), BAR, hue, theme);
+            measure.push(Span::styled(format!("  of {}", round_label(asked)), grey));
+            rows.push(Line::from(measure));
+            let (how, end) = match standing {
+                Standing::Running => ("when", "ran out"),
+                _ => ("while", "was open"),
+            };
+            let open = format!("  {how} a wait of {} {end}", round_label(asked));
+            let what = vec![Span::styled(word, strong), Span::styled(open, grey)];
+            rows.push(timeline(elapsed, what));
+        }
+    }
+    let shown = output(cell, standing, known);
+    let failed = cell.status == ToolStatus::Failed;
+    let keep = match mode {
+        TranscriptMode::Normal => 0,
+        TranscriptMode::Thinking => {
+            crate::budget::shown_rows(crate::budget::card_rows(theme.rows, failed), shown.len())
+        }
+        TranscriptMode::Verbose => shown.len(),
+    };
+    let from = shown.len().saturating_sub(keep);
+    let (above, tail) = shown.split_at_checked(from).unwrap_or((&shown, &[]));
+    let omitted = above.iter().find_map(|row| {
+        let hidden = row.strip_prefix("… ")?.strip_suffix(" more lines")?;
+        hidden.parse::<usize>().ok()?.checked_sub(1)
+    });
+    let hidden = above.len().saturating_add(omitted.unwrap_or(0));
+    if hidden > 0 && keep > 0 {
+        let more = format!("… {hidden} more lines");
+        rows.push(Line::from(Span::styled(more, theme.dim_style())));
+    }
+    let inner = width.saturating_sub(INDENT.len()).max(1);
+    let fold = match mode {
+        TranscriptMode::Verbose => crate::cell::REVEAL_ROWS,
+        _ => crate::cell::ELIDED_ROWS,
+    };
+    for row in crate::result_paint::body("bash", "", tail, false, theme) {
+        rows.extend(crate::wrap::capped(&row, inner, "", theme, fold));
+    }
+    let mut out = vec![title(
+        mark,
+        strong,
+        &command,
+        job.as_deref(),
+        right,
+        width,
+        theme,
+    )];
+    let rule = Span::styled("─".repeat(width), theme.dim_style());
+    let closing = (!rows.is_empty()).then(|| Line::from(rule));
+    for row in rows {
+        let mut spans = vec![Span::raw(INDENT)];
+        let inked = |span: Span<'static>| Span::styled(span.content, row.style.patch(span.style));
+        spans.extend(row.spans.into_iter().map(inked));
+        out.push(crate::wrap::fit(Line::from(spans), width.max(1)));
+    }
+    out.extend(closing);
+    Some(out)
+}
+
+/// The titled rule: mark and subject on the left, the standing flush right, a rule between.
+fn title(
+    mark: char,
+    strong: Style,
+    command: &str,
+    job: Option<&str>,
+    right: Vec<Span<'static>>,
+    width: usize,
+    theme: &Theme,
+) -> Line<'static> {
+    let tone = strong.remove_modifier(Modifier::BOLD);
+    let subject = match command {
+        "" => job.unwrap_or("job"),
+        command => command,
+    };
+    let lead = format!("── {mark} ").width();
+    let side: usize = right.iter().map(|span| span.content.width()).sum();
+    let right = match width.checked_sub(lead + side + 12) {
+        Some(_) => right,
+        None => Vec::new(),
+    };
+    let side: usize = right.iter().map(|span| span.content.width()).sum();
+    let tail = if side > 0 { side + 1 } else { 0 };
+    let room = width.saturating_sub(lead + tail + 3).max(1);
+    let subject = crate::wrap::clipped(subject, room);
+    let rule = width.saturating_sub(lead + subject.width() + 1 + tail);
+    let said = Style::default().fg(theme.text).add_modifier(Modifier::BOLD);
+    let mut spans = vec![
+        Span::styled("── ", tone),
+        Span::styled(format!("{mark} "), strong),
+        Span::styled(subject, said),
+        Span::styled(format!(" {}", "─".repeat(rule)), tone),
+    ];
+    if side > 0 {
+        spans.push(Span::raw(" "));
+        spans.extend(right);
+    }
+    crate::wrap::fit(Line::from(spans), width.max(1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn drawn(done: u64, total: u64, bead: Option<u64>) -> String {
+        let theme = Theme::new(crate::colors::ColorTier::TrueColor, true);
+        let spans = bar(done, total, bead, 10, theme.blue5, &theme);
+        spans.iter().map(|span| span.content.as_ref()).collect()
+    }
+
+    /// Dies with a bar that overflows its measure or divides by a limit of zero: a job backgrounded
+    /// past its own limit, and a record with no limit, are both things the tool can write.
+    #[test]
+    fn a_bar_reads_empty_at_nothing_full_at_its_limit_and_no_fuller_past_it() {
+        assert_eq!(drawn(0, 600, None), "──────────");
+        assert_eq!(drawn(60, 600, Some(60)), "━●────────");
+        assert_eq!(drawn(600, 600, Some(600)), "━━━━━━━━━●");
+        assert_eq!(drawn(601, 600, Some(601)), "━━━━━━━━━●");
+        assert_eq!(drawn(5, 0, Some(5)), "●─────────");
+    }
+}

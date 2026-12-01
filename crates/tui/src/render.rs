@@ -194,7 +194,11 @@ fn live_lines(app: &mut App, spinner: usize, theme: &crate::colors::Theme) -> Ve
         live_lines.extend(Cell::Tool(card).lines(content_width, theme, app.mode, spinner));
     }
     for tool in &app.live_tools {
-        live_lines.extend(tool.lines(content_width, theme, app.mode, spinner));
+        let since = app.tool_started.get(&tool.call_id);
+        let waited = since.map_or(0, |since| elapsed_ms(*since, app.clock.now()));
+        let wait = crate::waitcard::lines(tool, waited, content_width, theme, app.mode);
+        live_lines
+            .extend(wait.unwrap_or_else(|| tool.lines(content_width, theme, app.mode, spinner)));
     }
     for id in &app.task_order {
         if let Some(state) = app.tasks.get(id)

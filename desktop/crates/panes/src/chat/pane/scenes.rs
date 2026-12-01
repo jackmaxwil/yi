@@ -117,6 +117,18 @@ impl Script<'_> {
     }
 
     fn tool(&mut self, at: u64, call: [&str; 3], output: &str, details: &str) -> &mut Self {
+        self.ran(at, 50, call, output, details)
+    }
+
+    /// A call that began at `at` and answered `took` later.
+    fn ran(
+        &mut self,
+        at: u64,
+        took: u64,
+        call: [&str; 3],
+        output: &str,
+        details: &str,
+    ) -> &mut Self {
         let [id, name, args] = call;
         let end = format!(
             r#"{{"type":"tool_execution_end","toolCallId":"{id}","toolName":"{name}","result":{{"content":[{{"type":"text","text":{}}}],"details":{details}}},"isError":false}}"#,
@@ -126,7 +138,7 @@ impl Script<'_> {
             .event(&format!(
                 r#"{{"type":"tool_execution_start","toolCallId":"{id}","toolName":"{name}","args":{args}}}"#
             ))
-            .at(at.saturating_add(50))
+            .at(at.saturating_add(took))
             .event(&end)
     }
 }
@@ -569,6 +581,79 @@ pub(crate) fn notices_open(hub: &mut Hub) {
     if let Some(chat) = hub.panes.get_mut::<Chat>(Some(SCENE_PANE)) {
         chat.steps = vec![CallId::new("notes.1")];
     }
+}
+
+/// What the bash tool writes for a command that outlived its wait, as the model reads it.
+const BECAME: &str = "[still running after 60s: now job 26, killed 600s after it started (timeout_secs) or by an interrupt (Esc, the deadline). Its result reaches you on its own when it exits, starting your next turn: end the turn rather than sleep or poll; bash job=26 wait=<s> waits for it now.]\ncargo fmt --all --check\n    Checking yi-tui v0.2.0";
+
+/// Background jobs as the server tells of them: one that became a job, was waited on and
+/// failed; one whose result arrived on its own; one still running under an open wait.
+pub(crate) fn waits(hub: &mut Hub) {
+    let mut s = Script {
+        model: &mut hub.model,
+        seq: 0,
+    };
+    s.at(ASKED)
+        .line(&recv(
+            r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":2,"info":{"name":"yi","version":"0.1041.0"}}}"#,
+        ))
+        .line(r#"{"dir":"send","frame":{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"~/atlas-api","mcpServers":[]}}}"#)
+        .line(&recv(&format!(
+            r#"{{"jsonrpc":"2.0","id":2,"result":{{"sessionId":"{THREAD}","configOptions":[]}}}}"#
+        )))
+        .event(r#"{"type":"agent_start"}"#);
+    let said = |s: &mut Script, message: &str| {
+        s.event(&format!(
+            r#"{{"type":"message_start","message":{message}}}"#
+        ))
+        .event(&format!(r#"{{"type":"message_end","message":{message}}}"#));
+    };
+    let calling = |s: &mut Script, id: &str, args: &str| {
+        said(s, &assistant(&call(id, "bash", args), 0, "0"));
+    };
+    said(&mut s, &user(&quote("Run the gate, then the whole suite")));
+    let gate = r#"{"command":"just check","wait":60,"timeout_secs":600}"#;
+    calling(&mut s, "c1", gate);
+    s.ran(
+        ASKED + 1_000,
+        60_000,
+        ["c1", "bash", gate],
+        BECAME,
+        r#"{"job":26,"backgrounded":true,"timeoutSecs":600,"afterMs":60000}"#,
+    );
+    let wait = r#"{"job":26,"wait":240}"#;
+    calling(&mut s, "c2", wait);
+    s.ran(
+        ASKED + 62_000,
+        39_000,
+        ["c2", "bash", wait],
+        "job 26 finished (exit 1): just check\ncargo fmt --all --check\nerror: 2 files would be reformatted",
+        r#"{"job":26,"exitCode":1,"externalSource":null}"#,
+    );
+    let arrived = quote(
+        "<async_result job=\"25\">job 25 finished (exit 0): just baseline\nbaselines: 3 moved</async_result>",
+    );
+    said(
+        &mut s,
+        &format!(
+            r#"{{"role":"user","content":{arrived},"timestamp":0,"attribution":{{"host":"job"}}}}"#
+        ),
+    );
+    let suite = r#"{"command":"cargo nextest run --workspace","wait":60,"timeout_secs":600}"#;
+    calling(&mut s, "c3", suite);
+    s.ran(
+        ASKED + 110_000,
+        60_000,
+        ["c3", "bash", suite],
+        &BECAME
+            .replace("job 26", "job 27")
+            .replace("job=26", "job=27"),
+        r#"{"job":27,"backgrounded":true,"timeoutSecs":600,"afterMs":60000}"#,
+    );
+    calling(&mut s, "c4", r#"{"wait":240}"#);
+    s.at(ASKED + 171_000)
+        .event(r#"{"type":"tool_execution_start","toolCallId":"c4","toolName":"bash","args":{"wait":240}}"#)
+        .at(ASKED + 183_000);
 }
 
 /// The line Yi ends a stopped turn with: the thread is idle.

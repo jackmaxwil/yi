@@ -6,10 +6,14 @@ use std::error::Error;
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
+use serde_json::{Value, json};
+use std::time::{Duration, Instant};
 use yi_orb::OrbState;
 use yi_tui::app::{App, TuiOptions};
+use yi_tui::cell::{Cell, ToolCell, ToolStatus, TranscriptMode};
 use yi_tui::colors::{ColorTier, Theme};
-use yi_types::event::{AgentEvent, AssistantMessageEvent, Wait};
+use yi_types::event::{AgentEvent, AssistantMessageEvent, ToolResult, Wait};
+use yi_types::message::{AgentMessage, Attribution, Content, HostSource, UserContent};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -140,4 +144,224 @@ fn a_boot_warning_outlives_the_boot_wait() -> TestResult {
     );
     assert!(rows.iter().all(|row| !row.contains("✓ ready")), "{rows:#?}");
     Ok(())
+}
+
+fn called(app: &mut App, id: &str, args: Value) {
+    app.reduce_agent(AgentEvent::ToolExecutionStart {
+        tool_call_id: id.to_owned(),
+        tool_name: "bash".to_owned(),
+        args,
+    });
+}
+
+fn answered(app: &mut App, id: &str, text: &str, details: Value, is_error: bool) -> Vec<String> {
+    app.reduce_agent(AgentEvent::ToolExecutionEnd {
+        tool_call_id: id.to_owned(),
+        tool_name: "bash".to_owned(),
+        result: ToolResult {
+            content: vec![Content::Text {
+                text: text.to_owned(),
+                text_signature: None,
+            }],
+            details,
+            usage: None,
+            added_tool_names: None,
+            terminate: None,
+        },
+        is_error,
+    });
+    flat_trimmed(&app.take_commits())
+}
+
+/// The title row of a wait card: its mark and subject on the left, its standing on the right.
+fn titled(rows: &[String], left: &str, right: &str) -> bool {
+    rows.iter()
+        .any(|row| row.starts_with(left) && row.ends_with(right))
+}
+
+/// What `jobs::backgrounded_output` writes for a command its session owns, with a tail.
+const BECAME: &str = "[still running after 60s: now job 26, killed 600s after it started (timeout_secs) or by an interrupt (Esc, the deadline). Its result reaches you on its own when it exits, starting your next turn: end the turn rather than sleep or poll; bash job=26 wait=<s> waits for it now.]\ncargo fmt --all --check\ncargo clippy --workspace --all-targets -- -D warnings\n    Checking yi-tui v0.2.0";
+
+fn became(app: &mut App) -> Vec<String> {
+    let args = json!({ "command": "just check", "wait": 60, "timeout_secs": 600 });
+    called(app, "c1", args);
+    let details = json!({ "job": 26, "backgrounded": true, "timeoutSecs": 600, "afterMs": 60_000 });
+    answered(app, "c1", BECAME, details, false)
+}
+
+/// Dies with a long command read as unrelated cards: the one that became a job showed the
+/// model's instructions as its result, and the wait on it said only `$ Bash`.
+#[test]
+fn a_job_is_one_subject_from_its_command_through_the_wait_to_its_exit() -> TestResult {
+    let mut app = running();
+    app.set_clock(yi_tui::motion::Clock::Fixed(Instant::now()));
+    let rows = became(&mut app);
+    assert!(
+        titled(&rows, "── ◷ just check ─", "─ job 26 · in the background"),
+        "{rows:#?}"
+    );
+    let bar = rows.iter().find(|row| row.starts_with("   ━"));
+    assert!(
+        bar.is_some_and(|bar| bar.contains("━●─") && bar.ends_with("  limit 10m")),
+        "{rows:#?}"
+    );
+    for row in ["     1m 0s  became a job", "       Checking yi-tui v0.2.0"] {
+        assert!(rows.iter().any(|shown| shown == row), "{row:?}: {rows:#?}");
+    }
+    assert!(
+        rows.iter().all(|row| !row.contains("still running after")),
+        "{rows:#?}"
+    );
+    let wide = rows.first().map_or(0, |title| title.chars().count());
+    assert_eq!(rows.last(), Some(&"─".repeat(wide)), "{rows:#?}");
+
+    called(&mut app, "c2", json!({ "job": 26, "wait": 240 }));
+    app.advance_clock(Duration::from_secs(12));
+    let shown = screen(&mut app);
+    let live: Vec<String> = shown.lines().map(|row| row.trim_end().to_owned()).collect();
+    assert!(
+        titled(&live, "── ◷ just check ─", "  3m 48s left"),
+        "{shown}"
+    );
+    app.advance_clock(Duration::from_secs(27));
+    let text = "job 26 finished (exit 1): just check\ncargo fmt --all --check\nerror: 2 files would be reformatted";
+    let details = json!({ "job": 26, "exitCode": 1, "externalSource": null });
+    let rows = answered(&mut app, "c2", text, details, false);
+    assert!(
+        titled(&rows, "── ✕ just check ─", "─ job 26 · exit 1 · 39s"),
+        "{rows:#?}"
+    );
+    for row in [
+        "       39s  exit 1  while a wait of 4m was open",
+        "   error: 2 files would be reformatted",
+    ] {
+        assert!(rows.iter().any(|shown| shown == row), "{row:?}: {rows:#?}");
+    }
+    assert!(
+        rows.iter().all(|row| !row.contains("finished (exit 1)")),
+        "{rows:#?}"
+    );
+    Ok(())
+}
+
+/// The command of job 34 in a session of 2026-11, host and paths renamed: a headline carries the
+/// whole command, so its heredoc was drawn as the output of the job that ran it.
+const SCRIPT: &str = "ssh -o BatchMode=yes box 'pct exec 110 -- bash -s' <<'EOF'\nset -euo pipefail\nmkdir -p /opt/app/run5\nif [ ! -d /opt/app/venv ]; then\n  python3 -m venv /opt/app/venv\nfi\n. /opt/app/venv/bin/activate\npip install --upgrade pip -q\n\npython3 -c '\nimport torch\nprint(\"torch:\", torch.__version__)\n'\nEOF";
+
+#[test]
+fn a_many_line_command_is_never_drawn_as_its_own_result() -> TestResult {
+    let mut app = running();
+    called(&mut app, "c1", json!({ "command": SCRIPT, "wait": 60 }));
+    let details = json!({ "job": 34, "backgrounded": true, "timeoutSecs": 600, "afterMs": 60_000 });
+    let became = "[still running after 60s: now job 34, killed 600s after it started (timeout_secs) or by an interrupt (Esc, the deadline). Its result reaches you on its own when it exits, starting your next turn: end the turn rather than sleep or poll; bash job=34 wait=<s> waits for it now.]";
+    let rows = answered(&mut app, "c1", became, details, false);
+    assert!(
+        titled(
+            &rows,
+            "── ◷ ssh -o BatchMode=yes box",
+            "─ job 34 · in the background"
+        ),
+        "{rows:#?}"
+    );
+    called(&mut app, "c2", json!({ "wait": 240 }));
+    let text = format!("job 34 finished (exit 0): {SCRIPT}\ntorch: 2.14.1+rocm7.2");
+    let details = json!({ "job": 34, "exitCode": 0, "externalSource": null });
+    let rows = answered(&mut app, "c2", &text, details, false);
+    assert!(
+        titled(&rows, "── ● ssh -o BatchMode=yes box", "─ job 34 · exit 0"),
+        "{rows:#?}"
+    );
+    assert!(
+        rows.iter().any(|row| row == "   torch: 2.14.1+rocm7.2"),
+        "{rows:#?}"
+    );
+    let body = rows.get(1..).unwrap_or_default();
+    assert!(
+        body.iter()
+            .all(|row| !row.contains("pip install") && !row.contains("import torch")),
+        "{rows:#?}"
+    );
+    Ok(())
+}
+
+/// Dies with a job's own arrival drawn as a note of raw markup, and with a wait that ended
+/// with no exit code looking like one that did.
+#[test]
+fn a_result_reads_as_how_the_job_stands_however_it_came() -> TestResult {
+    let mut app = running();
+    app.reduce_agent(AgentEvent::MessageStart {
+        message: AgentMessage::User {
+            content: UserContent::Text(
+                "<async_result job=\"38\">job 38 finished (exit 0): just baseline\nbaselines: 3 moved</async_result>"
+                    .to_owned(),
+            ),
+            timestamp: 0,
+            attribution: Attribution::Host(HostSource::Job),
+        },
+    });
+    let rows = flat_trimmed(&app.take_commits());
+    assert!(
+        titled(
+            &rows,
+            "── ● just baseline ─",
+            "─ job 38 · exit 0 · on its own"
+        ),
+        "{rows:#?}"
+    );
+    assert!(
+        rows.iter().any(|row| row == "   baselines: 3 moved"),
+        "{rows:#?}"
+    );
+    assert!(
+        rows.iter().all(|row| !row.contains("async_result")),
+        "{rows:#?}"
+    );
+    let cases = [
+        (
+            "job 7 still running: cargo build\n   Compiling yi-tui v0.2.0",
+            json!({ "job": 7, "running": true }),
+            false,
+            ("── ◷ cargo build ─", "─ job 7 · still running"),
+        ),
+        (
+            "job 7 killed (timeout_secs or an interrupt): cargo build",
+            json!({ "job": 7, "exitCode": -1 }),
+            true,
+            ("── ✕ cargo build ─", "─ job 7 · killed"),
+        ),
+    ];
+    for (at, (text, details, failed, (left, right))) in cases.into_iter().enumerate() {
+        let id = format!("w{at}");
+        called(&mut app, &id, json!({ "job": 7 }));
+        let rows = answered(&mut app, &id, text, details, failed);
+        assert!(titled(&rows, left, right), "{rows:#?}");
+    }
+    Ok(())
+}
+
+/// A card is drawn at whatever width the pane has: one too narrow for its title keeps to it.
+#[test]
+fn a_wait_card_keeps_to_a_width_too_narrow_for_its_title() {
+    use unicode_width::UnicodeWidthStr;
+    let cell = Cell::Tool(ToolCell {
+        name: "bash".to_owned(),
+        call_id: "c1".to_owned(),
+        status: ToolStatus::Done,
+        summary: "$ just check".to_owned(),
+        digest: None,
+        preview: BECAME.lines().map(str::to_owned).collect(),
+        elapsed_ms: 60_000,
+        calls: 1,
+        details: json!({ "command": "just check", "job": 26, "backgrounded": true, "timeoutSecs": 600, "afterMs": 900_000 }),
+    });
+    let theme = Theme::new(ColorTier::TrueColor, true);
+    for width in [0, 1, 9, 24] {
+        let rows = common::flat(&cell.lines(width, &theme, TranscriptMode::Verbose, 0));
+        let marked = rows.iter().any(|row| row.contains('◷'));
+        assert!(marked || width < 9, "{width}: {rows:#?}");
+        assert!(
+            rows.iter().all(|row| row.width() <= width.max(1)),
+            "{width}: {rows:#?}"
+        );
+    }
 }

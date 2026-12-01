@@ -1,0 +1,158 @@
+//! Background jobs as a thread's calls tell of them: what one call says of its job, and
+//! which jobs still run.
+
+use serde_json::Value;
+use yi_types::job;
+pub use yi_types::job::Standing;
+use yi_types::message::{AgentMessage, Attribution, Content, HostSource};
+
+use crate::ids::Millis;
+use crate::reduce::turns::{Body, Message, ToolCall, ToolState, Transcript};
+
+/// What one call, or one arrival, says of a job, in the terms a pane draws.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobCall {
+    pub standing: Standing,
+    pub job: Option<u64>,
+    /// The command the job runs, on one line; empty when nothing in the thread names it.
+    pub command: String,
+    /// The wait this call asked for, in milliseconds.
+    pub asked: Option<u64>,
+    /// For the call that became the job: how long it ran first, and its limit, in milliseconds.
+    pub became: Option<(u64, u64)>,
+    /// Its result reached the session on its own, with no call waiting on it.
+    pub arrived: bool,
+}
+
+/// A job still running: its number, its command, when that began and when it is killed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Job {
+    pub job: u64,
+    pub command: String,
+    pub started: Millis,
+    pub limit: Millis,
+}
+
+fn number(from: &Value, key: &str) -> Option<u64> {
+    from.get(key)?.as_u64()
+}
+
+fn became(call: &ToolCall) -> bool {
+    call.details.get("backgrounded").and_then(Value::as_bool) == Some(true)
+}
+
+fn headline(call: &ToolCall) -> &str {
+    let said = call.output.iter().find_map(|block| match block {
+        Content::Text { text, .. } => text.lines().next(),
+        _ => None,
+    });
+    said.unwrap_or_default()
+}
+
+fn one_line(command: &str) -> String {
+    command.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+impl Transcript {
+    /// The call that became `job`: the newest one begun by `by` when no job is named.
+    fn starter(&self, job: Option<u64>, by: Option<Millis>) -> Option<&ToolCall> {
+        let ours = |call: &&ToolCall| {
+            let named = job.is_none_or(|job| number(&call.details, "job") == Some(job));
+            became(call) && named && by.is_none_or(|by| call.started.is_some_and(|at| at <= by))
+        };
+        self.tools.values().filter(ours).max_by_key(|c| c.started)
+    }
+
+    /// `call` as a call about a job; none for a command that ran to its end inside its call.
+    pub fn job_call(&self, call: &ToolCall) -> Option<JobCall> {
+        let own = call.args.get("command").and_then(Value::as_str);
+        if call.name != "bash" || (own.is_some() && !became(call)) {
+            return None;
+        }
+        let live = matches!(
+            call.state,
+            ToolState::Queued | ToolState::Asking | ToolState::Running
+        );
+        let headline = headline(call);
+        let standing = Standing::of(&call.args, &call.details, live, headline)?;
+        let named = number(&call.details, "job").or_else(|| number(&call.args, "job"));
+        let starter = self.starter(named, call.started).filter(|_| own.is_none());
+        let job = named.or_else(|| number(&starter?.details, "job"));
+        let command = own
+            .or_else(|| starter?.args.get("command")?.as_str())
+            .or_else(|| job::said(headline));
+        let ms = |key: &str| number(&call.details, key);
+        Some(JobCall {
+            standing,
+            job,
+            command: one_line(command.unwrap_or_default()),
+            asked: job::asked_ms(&call.args),
+            became: ms("afterMs").zip(ms("timeoutSecs").map(|secs| secs.saturating_mul(1000))),
+            arrived: false,
+        })
+    }
+
+    /// `message` as a job's result that came on its own, and what the job printed.
+    pub fn arrival(&self, message: &Message) -> Option<(JobCall, String)> {
+        let Body::Message(body) = &message.body else {
+            return None;
+        };
+        let AgentMessage::User {
+            attribution: Attribution::Host(HostSource::Job),
+            ..
+        } = body.as_ref()
+        else {
+            return None;
+        };
+        let text = body.plain_text();
+        let (job, code, said) = job::arrival(&text)?;
+        let starter = self.starter(Some(job), None);
+        let command = starter.and_then(|call| call.args.get("command")?.as_str());
+        let first = said.lines().next().unwrap_or_default();
+        let printed: Vec<&str> = said
+            .lines()
+            .skip(job::headline_rows(first, command))
+            .collect();
+        let standing = match code {
+            -1 => Standing::Killed,
+            code => Standing::Exited(code),
+        };
+        let call = JobCall {
+            standing,
+            job: Some(job),
+            command: one_line(command.or_else(|| job::said(first)).unwrap_or_default()),
+            asked: None,
+            became: None,
+            arrived: true,
+        };
+        Some((call, printed.join("\n")))
+    }
+
+    /// The jobs still running at `now`, oldest first: each call that became a job which no
+    /// later call or arrival says is over, and whose limit has not passed.
+    pub fn jobs(&self, now: Millis) -> Vec<Job> {
+        let ended = |call: &ToolCall| self.job_call(call).filter(|said| said.standing.over());
+        let mut over: Vec<u64> = self.tools.values().filter_map(|c| ended(c)?.job).collect();
+        let arrived = |message: &Message| self.arrival(message)?.0.job;
+        over.extend(self.messages.iter().filter_map(arrived));
+        let mut jobs: Vec<Job> = self
+            .tools
+            .values()
+            .filter(|call| became(call))
+            .filter_map(|call| {
+                let job = number(&call.details, "job").filter(|job| !over.contains(job))?;
+                let limit = number(&call.details, "timeoutSecs")?.saturating_mul(1000);
+                let started = call.started?;
+                Some(Job {
+                    job,
+                    command: one_line(call.args.get("command")?.as_str()?),
+                    started,
+                    limit: Millis(started.0.saturating_add(limit)),
+                })
+            })
+            .filter(|job| job.limit > now)
+            .collect();
+        jobs.sort_by_key(|job| job.started);
+        jobs
+    }
+}

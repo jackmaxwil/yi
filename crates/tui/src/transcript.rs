@@ -154,15 +154,18 @@ pub(crate) fn card_source(args: &Value) -> Value {
     serde_json::json!({ "code": args.get("code"), "command": args.get("command") })
 }
 
-/// A result's own record replaces the call's, and the command it ran rides along.
+/// A result's own record replaces the call's; the command it ran, and what a job call asked
+/// and of which job, ride along.
 pub(crate) fn settled(called: &Value, result: Value) -> Value {
-    let command = called.get("command").filter(|command| command.is_string());
     let mut details = match result {
         Value::Null => Value::Object(serde_json::Map::new()),
         result => result,
     };
-    if let (Some(command), Some(kept)) = (command, details.as_object_mut()) {
-        kept.entry("command").or_insert(command.clone());
+    for key in ["command", "job", "wait", "kill", "jobCall", "jobCommand"] {
+        let asked = called.get(key).filter(|asked| !asked.is_null());
+        if let (Some(asked), Some(kept)) = (asked, details.as_object_mut()) {
+            kept.entry(key).or_insert(asked.clone());
+        }
     }
     details
 }

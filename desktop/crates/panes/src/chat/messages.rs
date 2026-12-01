@@ -18,7 +18,7 @@ use yd_ui::theme::scale::RADIUS_CARET;
 
 use crate::chat::pane::chat_mut;
 use crate::chat::pane::child::spawned;
-use crate::chat::{notices, tools};
+use crate::chat::{notices, tools, waits};
 use yd_ui::win::Win;
 
 /// Characters one message may draw; the rest is named in a notice where it is cut.
@@ -201,6 +201,13 @@ impl Frame<'_> {
         };
         for (index, (message, said)) in messages.iter().zip(&read).enumerate().skip(skip) {
             let at = range.start.saturating_add(index);
+            if let Some((job, printed)) = self.transcript.arrival(message) {
+                flush(&mut steps, out);
+                close(&mut told, at, out);
+                let key = format!("{}.arrived.{at}", self.key);
+                out.push(waits::arrived(self.tokens, &key, &job, &printed));
+                continue;
+            }
             if let Some(notice) = message.notice() {
                 flush(&mut steps, out);
                 let key = format!("{}.notice.{at}", self.key);

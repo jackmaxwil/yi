@@ -1,0 +1,98 @@
+//! A background job as one call shows it, read from the records the bash tool already writes:
+//! the terminal and the desktop app say the same thing of the same call.
+
+use serde_json::Value;
+
+/// How a job stands at the call that started it, waited on it, stopped it or announced it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Standing {
+    Waiting,
+    Background,
+    Running,
+    Exited(i64),
+    Killed,
+    Stopped,
+}
+
+const ARRIVAL: &str = "<async_result job=\"";
+
+impl Standing {
+    /// Invariant: a typed detail decides wherever the result carries one; the headline is read
+    /// only to tell a kill from an exit, which the record gives the same code.
+    pub fn of(asked: &Value, details: &Value, live: bool, headline: &str) -> Option<Self> {
+        let flag = |from: &Value, key: &str| from.get(key).and_then(Value::as_bool) == Some(true);
+        Some(match details.get("exitCode").and_then(Value::as_i64) {
+            _ if flag(details, "backgrounded") => Self::Background,
+            _ if live => Self::Waiting,
+            _ if flag(details, "running") => Self::Running,
+            Some(_) if flag(asked, "kill") => Self::Stopped,
+            Some(_) if headline.contains(" killed (") => Self::Killed,
+            Some(code) => Self::Exited(code),
+            None => return None,
+        })
+    }
+
+    pub fn mark(self) -> char {
+        match self {
+            Self::Waiting | Self::Background | Self::Running => '◷',
+            Self::Exited(0) => '●',
+            Self::Exited(_) | Self::Killed => '✕',
+            Self::Stopped => '■',
+        }
+    }
+
+    pub fn word(self) -> String {
+        let word = match self {
+            Self::Waiting => "waiting",
+            Self::Background => "in the background",
+            Self::Running => "still running",
+            Self::Exited(code) => return format!("exit {code}"),
+            Self::Killed => "killed",
+            Self::Stopped => "stopped",
+        };
+        word.to_owned()
+    }
+
+    /// The job is over: no later call can find it running.
+    pub fn over(self) -> bool {
+        matches!(self, Self::Exited(_) | Self::Killed | Self::Stopped)
+    }
+}
+
+/// The wait a call asked for, in milliseconds. The tool clamps a wait to 5-300 s, so this is
+/// the wait that ran, not the number the model wrote.
+pub fn asked_ms(asked: &Value) -> Option<u64> {
+    let secs = asked.get("wait")?.as_u64()?;
+    Some(secs.clamp(5, 300).saturating_mul(1000))
+}
+
+/// A job's result that reached the session on its own, `<async_result job="7">…`: the job, its
+/// exit code (-1 for a kill) and what it said, headline first.
+pub fn arrival(text: &str) -> Option<(u64, i64, &str)> {
+    let (job, body) = text.strip_prefix(ARRIVAL)?.split_once("\">")?;
+    let job: u64 = job.parse().ok()?;
+    let body = body.strip_suffix("</async_result>").unwrap_or(body);
+    let ending = body.strip_prefix(&format!("job {job} "))?;
+    let code = match ending.strip_prefix("finished (exit ") {
+        Some(rest) => rest.split_once(')')?.0.parse().ok()?,
+        None if ending.starts_with("killed (") => -1,
+        None => return None,
+    };
+    Some((job, code, body))
+}
+
+/// The command a result's headline names, `job 7 finished (exit 0): cmd`; its first line only.
+pub fn said(headline: &str) -> Option<&str> {
+    let (job, command) = headline.split_once(": ")?;
+    job.starts_with("job ").then_some(command)
+}
+
+/// How many of a result's first lines are its headline: one, or as many as the command has
+/// when `first` ends with the command's first line, since the headline carries it whole.
+pub fn headline_rows(first: &str, command: Option<&str>) -> usize {
+    let head = command.and_then(|command| command.split('\n').next());
+    let whole = head.is_some_and(|head| first.ends_with(head));
+    command
+        .filter(|_| whole)
+        .map_or(1, |command| command.split('\n').count())
+}

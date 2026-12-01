@@ -86,6 +86,11 @@ pub const DEF: PaneDef = PaneDef {
             setup: scenes::notices_open,
         },
         Scene {
+            name: "chat/waits",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::waits,
+        },
+        Scene {
             name: "chat/approval-queue",
             stage: Stage::View(framed),
             setup: scenes::queue,

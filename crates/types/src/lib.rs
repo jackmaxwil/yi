@@ -62,6 +62,7 @@ pub mod graph;
 pub mod host_verb;
 pub mod image;
 pub mod install;
+pub mod job;
 pub mod json_salvage;
 pub mod kernel;
 pub mod lane;
