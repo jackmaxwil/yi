@@ -76,9 +76,7 @@ fn uses_store(provider: &str) -> bool {
     ) else {
         return false;
     };
-    let authority = url.split_once("://").map_or(url, |(_, rest)| rest);
-    let authority = authority.split(['/', '?', '#']).next().unwrap_or_default();
-    !authority.contains('@') && crate::request::host_of(url) == crate::request::host_of(own)
+    !url.contains('@') && crate::request::host_of(url) == crate::request::host_of(own)
 }
 
 fn env_var(provider: &str) -> Option<&'static str> {
