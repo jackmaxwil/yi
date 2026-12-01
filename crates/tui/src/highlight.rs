@@ -399,7 +399,12 @@ pub fn flat_spans(
 ) -> Vec<Span<'static>> {
     let mut kinds: Vec<Token> = Vec::new();
     let mut gap = false;
+    // Incident: each line costs the grammar about 90 us, so a clipped head reads only its rows.
+    let wanted = shown.chars().count();
     for line in source.lines() {
+        if kinds.len() >= wanted {
+            break;
+        }
         let runs = tokens(line, lang);
         let mut run = 0;
         for (at, ch) in line.char_indices() {
