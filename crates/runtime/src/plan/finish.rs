@@ -574,12 +574,13 @@ pub fn install(host: &Arc<SubagentHost>, engine: &Arc<PlanEngine>, deliver: Deli
                 super::dispatch::say(&deliver, unheld);
                 return;
             };
-            let held = (exit == ChildExit::Completed)
-                .then(|| {
-                    host.red_check(&agent, held.verified)
-                        .or_else(|| host.routed(&agent))
-                })
-                .flatten();
+            let supervised = host.options.depth > 0;
+            let completed = exit == ChildExit::Completed;
+            let red = (completed.then(|| host.red_check(&agent, held.verified))).flatten();
+            let warned = (red.as_ref().filter(|_| supervised))
+                .map(|red| format!("\nwarning: {}", engine.clip(&held.plan, red.clone())));
+            let held = (red.filter(|_| !supervised))
+                .or_else(|| completed.then(|| host.routed(&agent)).flatten());
             let (exit, error) = match held {
                 Some(reason) => (
                     ChildExit::Failed {
@@ -591,15 +592,16 @@ pub fn install(host: &Arc<SubagentHost>, engine: &Arc<PlanEngine>, deliver: Deli
             };
             // A root's ending stays one short line; a supervisor cuts its next row from the
             // brief report, and this line is the only finish notice it gets.
-            let briefed = (host.options.depth > 0)
-                .then(|| host.child_text(&agent, crate::subagent::ChildRecord::briefed));
+            let read = crate::subagent::ChildRecord::briefed;
+            let briefed = (supervised.then(|| host.child_text(&agent, read)).flatten())
+                .map_or_else(String::new, |lines| format!("\n{lines}"));
             let product = host.answer_of(&agent);
             host.hold_harvest(&agent, true);
             let line = engine.finish_child(&agent, exit, error, product);
             host.hold_harvest(&agent, false);
-            let briefed =
-                (briefed.flatten()).map_or_else(String::new, |lines| format!("\n{lines}"));
-            super::dispatch::say(&deliver, format!("{}{briefed}", line.unwrap_or(unheld)));
+            let warned = warned.unwrap_or_default();
+            let line = line.unwrap_or(unheld);
+            super::dispatch::say(&deliver, format!("{line}{warned}{briefed}"));
             host.settled(&agent);
             drop(settling);
         }));
