@@ -340,11 +340,7 @@ fn read_dir(display_path: &str, path: &Path, context: &ToolContext) -> ToolOutpu
     let mut source_files = 0_usize;
     let gate = context.read_gate();
     for (name, _) in &files {
-        let source = Path::new(name)
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .is_some_and(|extension| crate::orient::SKELETON_EXTS.contains(&extension));
-        if !source {
+        if !crate::orient::is_skeleton_source(Path::new(name)) {
             continue;
         }
         source_files = source_files.saturating_add(1);

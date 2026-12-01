@@ -200,7 +200,10 @@ fn past_its_queue_a_check_names_the_pool_that_held_it() -> TestResult {
     let Verdict::Abstain { why } = run.verdict else {
         return Err(format!("a queued check read as {:?}", run.verdict).into());
     };
-    assert!(why.contains("1 of 1 held (node.slots 1)"), "{why}");
+    assert!(
+        why.contains("1 of 1 held (the node card's slots 1)"),
+        "{why}"
+    );
     held.release_warm()?;
     Ok(())
 }

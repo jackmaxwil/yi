@@ -9,15 +9,10 @@ use crate::AgentSession;
 const ASK: &str = "Name this coding session in three to six words: a plain title, no quotes, no \
      trailing period. Reply with the title alone.";
 
-pub async fn title_session(session: &AgentSession) -> Result<Option<String>, String> {
-    let Some(store) = session.store() else {
-        return Ok(None);
-    };
-    let model = session.summarizer();
-    if lock_session(&store).name().is_some() {
-        return Ok(None);
-    }
-    let entries = lock_session(&store)
+pub(crate) fn main_messages(
+    store: &yi_session::SharedSession,
+) -> Result<Vec<AgentMessage>, String> {
+    let entries = lock_session(store)
         .find_entries_on_branch(
             "main",
             &yi_session::EntryQuery {
@@ -27,13 +22,24 @@ pub async fn title_session(session: &AgentSession) -> Result<Option<String>, Str
             &yi_session::BranchBounds::default(),
         )
         .map_err(|error| error.to_string())?;
-    let messages: Vec<&AgentMessage> = entries
-        .iter()
+    Ok(entries
+        .into_iter()
         .filter_map(|entry| match entry {
             Entry::Message { message, .. } => Some(message),
             _ => None,
         })
-        .collect();
+        .collect())
+}
+
+pub async fn title_session(session: &AgentSession) -> Result<Option<String>, String> {
+    let Some(store) = session.store() else {
+        return Ok(None);
+    };
+    let model = session.summarizer();
+    if lock_session(&store).name().is_some() {
+        return Ok(None);
+    }
+    let messages = main_messages(&store)?;
     let asked = messages.iter().find_map(|message| match message {
         AgentMessage::User { .. } => Some(message.plain_text()),
         _ => None,
@@ -93,11 +99,8 @@ pub fn clean(text: &str) -> Option<String> {
 }
 
 fn clean_within(text: &str, max: usize) -> Option<String> {
-    let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
-    let line = line
-        .trim_start_matches(['#', '*', ' '])
-        .trim_matches(['"', '\'', '`', '*', ' '])
-        .trim_end_matches('.');
+    let line =
+        first_line(text, &['#', '*', ' '], &['"', '\'', '`', '*', ' '])?.trim_end_matches('.');
     let mut title = String::new();
     for word in line.split_whitespace() {
         let word: String = word.chars().filter(|&ch| !invisible(ch)).collect();
@@ -115,9 +118,20 @@ fn clean_within(text: &str, max: usize) -> Option<String> {
     (!title.is_empty()).then_some(title)
 }
 
+pub(crate) fn first_line<'a>(
+    text: &'a str,
+    markers: &[char],
+    wrappers: &[char],
+) -> Option<&'a str> {
+    text.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(|line| line.trim_start_matches(markers).trim_matches(wrappers))
+}
+
 /// Invariant: a title never carries a character that reorders or hides text; controls are
 /// the sink's to drop.
-fn invisible(ch: char) -> bool {
+pub(crate) fn invisible(ch: char) -> bool {
     matches!(ch, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
         | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}'
         | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')

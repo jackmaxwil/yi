@@ -74,29 +74,36 @@ fn body(source: &str) -> &str {
     crate::plan::import::split_frontmatter(source).map_or(source, |(_, body)| body)
 }
 
+pub(crate) fn clip_message(text: &str, cap: usize, role: &str, suffix: &str) -> String {
+    let total = text.chars().count();
+    if total <= cap {
+        return text.to_owned();
+    }
+    let head: String = text.chars().take(cap).collect();
+    format!(
+        "{head}\n[… first {cap} of {total} characters kept: the {role}'s per-message cap is {cap}{suffix}]"
+    )
+}
+
+pub(crate) fn fenced_data(label: &str, text: &str) -> String {
+    crate::ext::fence(label, "data", &crate::ext::sanitize(text), None)
+}
+
 fn excerpt(recent: &[String]) -> String {
     let from = recent.len().saturating_sub(RECENT);
+    let note = "; the session holds the whole message";
     let kept: Vec<String> = (recent.iter().skip(from))
         .map(|message| {
-            let total = message.chars().count();
-            if total <= MESSAGE_CHARS {
-                return format!("person: {message}");
-            }
-            let head: String = message.chars().take(MESSAGE_CHARS).collect();
             format!(
-                "person: {head}\n[… first {MESSAGE_CHARS} of {total} characters kept: the rewriter's per-message cap is {MESSAGE_CHARS}; the session holds the whole message]"
+                "person: {}",
+                clip_message(message, MESSAGE_CHARS, "rewriter", note)
             )
         })
         .collect();
     if kept.is_empty() {
         return "(none: this is the first message of the session)".to_owned();
     }
-    crate::ext::fence(
-        "conversation excerpt",
-        "data",
-        &crate::ext::sanitize(&kept.join("\n\n")),
-        None,
-    )
+    fenced_data("conversation excerpt", &kept.join("\n\n"))
 }
 
 fn request(facts: &str, recent: &[String], draft: &str) -> String {

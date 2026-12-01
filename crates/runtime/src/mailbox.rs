@@ -45,30 +45,39 @@ pub const CUT_ROW: &str = "… [kept ";
 
 /// Invariant: a cut ends in a row naming kept over total, its cap and the call for the rest; a
 /// `total` that is `None` or under the chars received is not believed and reads `over <cap>`.
-pub(crate) fn cut(
+fn cut_parts(
     text: &str,
     cap: usize,
+    seen: usize,
     total: Option<usize>,
     name: &str,
     next: &str,
-) -> (String, Option<String>) {
-    let seen = text.chars().count();
+) -> (String, String) {
     if seen <= cap {
-        return (text.to_owned(), None);
+        return (text.to_owned(), String::new());
     }
     let total = total
         .filter(|total| *total >= seen)
         .map_or_else(|| format!("over {cap}"), |total| total.to_string());
     let kept: String = text.chars().take(cap).collect();
-    (kept, Some(cut_row(cap, &total, name, next)))
+    let cut = format!("{CUT_ROW}{cap} of {total} chars · cap {name} = {cap} · {next}]");
+    (kept, cut)
+}
+
+fn cut(text: &str, cap: usize, total: Option<usize>, name: &str, next: &str) -> String {
+    let seen = text.chars().count();
+    let (kept, cut) = cut_parts(text, cap, seen, total, name, next);
+    format!("{kept}{cut}")
+}
+
+pub(crate) fn clamp_parts(text: &str, cap: usize, name: &str, next: &str) -> (String, String) {
+    let seen = text.chars().count();
+    cut_parts(text, cap, seen, Some(seen), name, next)
 }
 
 pub(crate) fn clamp(text: &str, cap: usize, name: &str, next: &str) -> String {
-    let (kept, row) = cut(text, cap, Some(text.chars().count()), name, next);
-    format!("{kept}{}", row.unwrap_or_default())
-}
-fn cut_row(cap: usize, total: &str, name: &str, next: &str) -> String {
-    format!("{CUT_ROW}{cap} of {total} chars · cap {name} = {cap} · {next}]")
+    let (kept, cut) = clamp_parts(text, cap, name, next);
+    format!("{kept}{cut}")
 }
 
 /// Incident: values arrive pre-serialized because a host-side kernel read would queue behind
@@ -98,8 +107,7 @@ pub(crate) fn context_block(kwargs: &Map<String, Value>) -> Result<Option<String
             .map_or_else(|| value.to_string(), str::to_owned);
         let total = counted.and_then(|chars| usize::try_from(chars.get(name)?.as_u64()?).ok());
         let cap = crate::levers::get().mail_context_value;
-        let (kept, row) = cut(&text, cap, total, "mail.context_value", ROUTE);
-        let row = format!("{kept}{}", row.unwrap_or_default());
+        let row = cut(&text, cap, total, "mail.context_value", ROUTE);
         block.push_str(&format!("{name} = {row}\n"));
     }
     block = clamp(&block, CONTEXT_TOTAL_CAP, "mail.context_total", ROUTE);

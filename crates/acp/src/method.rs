@@ -3,8 +3,8 @@ use yi_types::acp_method::{
     AcpDaemonListedMeta, AcpDaemonListedSession, AcpDaemonListedYi, AcpDaemonSessionList,
     AcpEmptyResult, AcpGoalResult, AcpKernelExecuteResult, AcpListedMeta, AcpListedSession,
     AcpListedYi, AcpOpenResult, AcpPinResult, AcpPlanResult, AcpRewindResult, AcpRewriteResult,
-    AcpSessionList, AcpSettingsResult, AcpTextResult, AcpTodoResult, AcpTrackedResult,
-    AcpWhyAnswer, AcpWhyResult, AcpWorkerReplaceResult,
+    AcpSessionList, AcpSettingsResult, AcpSuggestResult, AcpTextResult, AcpTodoResult,
+    AcpTrackedResult, AcpWhyAnswer, AcpWhyResult, AcpWorkerReplaceResult,
 };
 use yi_types::plan::doc::Plan;
 use yi_types::settings::SettingRow;
@@ -61,6 +61,18 @@ pub fn rewrite(answer: Result<String, String>) -> Value {
         Err(reason) => (None, Some(reason)),
     };
     reply!(&AcpRewriteResult {
+        text,
+        reason,
+        extra: Map::new(),
+    })
+}
+
+pub fn suggest(answer: Result<Option<String>, String>) -> Value {
+    let (text, reason) = match answer {
+        Ok(text) => (text, None),
+        Err(reason) => (None, Some(reason)),
+    };
+    reply!(&AcpSuggestResult {
         text,
         reason,
         extra: Map::new(),
@@ -136,6 +148,12 @@ pub fn why(path: String, answers: Vec<AcpWhyAnswer>, unasked: Vec<u32>) -> Value
         unasked,
         extra: Map::new()
     })
+}
+
+/// A `_yi/host` verb's reply, written in that verb's shape; a reply off its shape is an error.
+pub fn host(verb: &str, reply: Map<String, Value>) -> Result<Value, String> {
+    let shape = crate::host::reply_shape(verb).ok_or_else(|| format!("{verb} is not offered"))?;
+    shape(Value::Object(reply)).map_err(|error| format!("{verb} replied off its shape: {error}"))
 }
 
 pub fn session_list_reply(list: AcpSessionList) -> Value {

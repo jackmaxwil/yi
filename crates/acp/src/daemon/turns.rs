@@ -7,6 +7,44 @@ use serde_json::{Value, json};
 
 use super::{ClientId, SessionEntry};
 
+impl super::Supervisor {
+    pub(super) fn turn_asks(
+        &self,
+        client: ClientId,
+        resumed: Option<&String>,
+        frame: &mut Value,
+    ) -> (Option<bool>, Option<String>) {
+        let opens = matches!(
+            frame["method"].as_str(),
+            Some("session/new" | "session/resume")
+        );
+        let turns = opens.then(|| frame.pointer("/params/_meta/yi/turns") == Some(&json!(true)));
+        // The worker keeps one opt-in per session: it stays on while any client wants it.
+        let others = resumed
+            .and_then(|id| self.sessions.get(id))
+            .is_some_and(|entry| entry.turns.iter().any(|other| *other != client));
+        if others && turns == Some(false) {
+            ask_turns(frame);
+        }
+        let schema = (frame["method"] == "session/prompt"
+            && frame
+                .pointer("/params/_meta/yi/schema")
+                .is_some_and(|s| !s.is_null()))
+        .then(|| frame.pointer("/params/sessionId").and_then(Value::as_str))
+        .flatten()
+        .map(str::to_owned);
+        (turns, schema)
+    }
+
+    pub(super) fn schema_taken(&mut self, frame: &Value, asked: Option<String>, client: ClientId) {
+        if let Some(id) = frame.pointer("/result/messageId").and_then(Value::as_str)
+            && let Some(entry) = asked.and_then(|session| self.sessions.get_mut(&session))
+        {
+            schema(entry, id, client);
+        }
+    }
+}
+
 /// A client's `turns` from its own `session/new` or `session/resume`, once the worker took it.
 pub(super) fn opt_in(entry: &mut SessionEntry, client: Option<ClientId>, turns: Option<bool>) {
     match (client, turns) {

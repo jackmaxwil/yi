@@ -893,7 +893,7 @@ async fn a_worker_writes_where_a_reader_is_walled_and_holds_a_worker_slot() -> T
     assert!(reminded, "the user's reminder reached the worker: {rows:?}");
     let tools = family.children.lock().map_err(|_| "poisoned")?;
     let names = tools.first().ok_or("no worker built")?.clone();
-    assert_eq!(names, ["read", "edit", "write", "grep"]);
+    assert_eq!(names, ["read", "edit", "write", "grep", "get_context"]);
     let turns = family.turns.lock().map_err(|_| "poisoned")?.clone();
     assert_eq!(turns, [12], "a worker's default turn cap");
     Ok(())

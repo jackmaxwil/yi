@@ -144,6 +144,9 @@ pub fn register(registry: &mut HostRegistry, tools: ToolsFn, calls: Arc<Calls>, 
     });
 }
 
+/// Why `tool.call` refuses a client: from its cell here, and from `_yi/host` in the same words.
+pub const NOT_THE_AGENTS_CELL: &str = "not from the agent's running cell: a call from a task that outlived its cell, even while a later cell runs, one made after the cell was interrupted, one naming no cell (a thread's), or one from a cell typed into the console is refused; call it inside an ipython call";
+
 /// The refusal a call earns before its tool is looked at, or `None`.
 fn refused_before(name: &str, args: &Map<String, Value>, root: bool) -> Option<Map<String, Value>> {
     if let Some(why) = excluded(name, root) {
@@ -181,8 +184,7 @@ async fn call(
     // Invariant: a call carries the request its cell ran as, which tasks inherit, so a console
     // cell or a task an earlier cell left never names the agent's open one.
     let Some(cell) = calls.admit(payload.str_of("cell")) else {
-        let message = "not from the agent's running cell: a call from a task that outlived its cell, even while a later cell runs, one made after the cell was interrupted, one naming no cell (a thread's), or one from a cell typed into the console is refused; call it inside an ipython call";
-        return failure("cancelled", message.to_owned(), Vec::new());
+        return failure("cancelled", NOT_THE_AGENTS_CELL.to_owned(), Vec::new());
     };
     if let Some(refusal) = refused_before(name, &args, root) {
         return refusal;

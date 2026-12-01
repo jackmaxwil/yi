@@ -15,13 +15,14 @@ use crate::method::params_of;
 use crate::negotiate;
 use yi_types::acp_method::{AcpPinParams, AcpSeenParams};
 
+mod host;
 mod mail;
 mod pending;
 mod settings;
 mod show;
 mod turns;
 use mail::SUPERVISOR;
-use turns::{ask_turns, opt_in, readers, without_turn};
+use turns::{opt_in, readers, without_turn};
 
 pub struct DaemonOptions {
     pub socket: PathBuf,
@@ -62,6 +63,8 @@ struct ClientRequest {
     original: Value,
     root: String,
     resumed: Option<String>,
+    /// The session a blocking `_yi/host` request holds a slot on, counted toward its client's cap.
+    blocking: Option<String>,
     /// What a `session/new` or `session/resume` asked of the turn record, for its client alone.
     turns: Option<bool>,
     /// The session a prompt naming a schema went to: its run's record is its client's.
@@ -371,31 +374,13 @@ impl Supervisor {
                 .then(|| frame.pointer("/params/sessionId").and_then(Value::as_str))
                 .flatten()
                 .map(str::to_owned);
-            let opens = matches!(
-                frame["method"].as_str(),
-                Some("session/new" | "session/resume")
-            );
-            let turns =
-                opens.then(|| frame.pointer("/params/_meta/yi/turns") == Some(&json!(true)));
-            // The worker keeps one opt-in per session: it stays on while any client wants it.
-            let others = (resumed.as_ref())
-                .and_then(|id| self.sessions.get(id))
-                .is_some_and(|entry| entry.turns.iter().any(|other| *other != client));
-            if others && turns == Some(false) {
-                ask_turns(&mut frame);
-            }
-            let schema = (frame["method"] == "session/prompt"
-                && frame
-                    .pointer("/params/_meta/yi/schema")
-                    .is_some_and(|s| !s.is_null()))
-            .then(|| frame.pointer("/params/sessionId").and_then(Value::as_str))
-            .flatten()
-            .map(str::to_owned);
+            let (turns, schema) = self.turn_asks(client, resumed.as_ref(), &mut frame);
             let request = ClientRequest {
                 client,
                 original,
                 root: root.to_owned(),
                 resumed,
+                blocking: host::blocking_session(&frame),
                 turns,
                 schema,
             };
@@ -527,6 +512,9 @@ impl Supervisor {
             "_yi/local" => self.local(client, id, &frame),
             "_yi/open" => self.open(client, id, &frame),
             "_yi/worker_replace" => self.replace(client, id, &frame).await,
+            "_yi/host" => self.host(client, id, frame).await,
+            // The worker's own ids name what it releases; a client's release is not the daemon's.
+            yi_types::acp_method::HOST_RELEASE_METHOD => {}
             _ => self.route_session_frame(client, id, &method, frame).await,
         }
     }
@@ -630,16 +618,13 @@ impl Supervisor {
                 resumed,
                 turns,
                 schema,
+                ..
             }) = self.requests.remove(&rewritten)
             else {
                 return;
             };
             let answered = frame.get("result").is_some();
-            if let Some(id) = frame.pointer("/result/messageId").and_then(Value::as_str)
-                && let Some(entry) = schema.and_then(|session| self.sessions.get_mut(&session))
-            {
-                turns::schema(entry, id, client);
-            }
+            self.schema_taken(&frame, schema, client);
             let viewer = (client != SUPERVISOR).then_some(client);
             if client == SUPERVISOR && !answered {
                 return self.forget_failed_wake(resumed, &frame);
@@ -803,7 +788,7 @@ impl Supervisor {
         self.abandon_swap(&root, "the worker exited");
     }
 
-    fn handle_client_closed(&mut self, client: ClientId) {
+    async fn handle_client_closed(&mut self, client: ClientId) {
         self.clients.remove(&client);
         for entry in self.sessions.values_mut() {
             entry.attached.remove(&client);
@@ -811,7 +796,11 @@ impl Supervisor {
         }
         self.sessions
             .retain(|_, entry| !entry.provisional || !entry.attached.is_empty());
-        self.requests.retain(|_, request| request.client != client);
+        let mut gone: Vec<(u64, ClientRequest)> = (self.requests)
+            .extract_if(|_, request| request.client == client)
+            .collect();
+        gone.sort_unstable_by_key(|(id, _)| *id);
+        self.release_host(gone).await;
     }
 }
 
@@ -935,7 +924,7 @@ pub fn run_daemon(options: DaemonOptions, runtime: tokio::runtime::Runtime) -> i
                     ));
                     supervisor.handle_client_line(client, frame).await;
                 }
-                Input::ClientClosed(client) => supervisor.handle_client_closed(client),
+                Input::ClientClosed(client) => supervisor.handle_client_closed(client).await,
                 Input::WorkerLine(root, generation, frame, line) => {
                     if !supervisor.serves(&root, generation) {
                         continue;
@@ -1173,6 +1162,7 @@ mod tests {
             original: json!(format!("r{at}")),
             root: "/repo".to_owned(),
             resumed: turns.map(|_| "pinned".to_owned()),
+            blocking: None,
             turns,
             schema: schema.map(str::to_owned),
         };

@@ -577,8 +577,6 @@ pub fn install(host: &Arc<SubagentHost>, engine: &Arc<PlanEngine>, deliver: Deli
             let supervised = host.options.depth > 0;
             let completed = exit == ChildExit::Completed;
             let red = (completed.then(|| host.red_check(&agent, held.verified))).flatten();
-            // The owner's limit: a check does not cover every kind of work, so on a supervisor's
-            // rows a red one is a warning beside the result and fails nothing.
             let warned = (red.as_ref().filter(|_| supervised))
                 .map(|red| format!("\nwarning: {}", engine.clip(&held.plan, red.clone())));
             let held = (red.filter(|_| !supervised))
