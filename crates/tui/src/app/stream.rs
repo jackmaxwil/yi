@@ -788,9 +788,9 @@ impl App {
                 let text = error_message
                     .clone()
                     .unwrap_or_else(|| "provider error".to_owned());
-                let repeated = matches!(self.history.last(), Some(Cell::Notice { text: last }) if *last == text);
+                let repeated = matches!(self.history.last(), Some(Cell::Advisory { text: last, .. }) if last.lines().next_back() == Some(text.as_str()));
                 if *stop_reason == StopReason::Error && !repeated {
-                    self.commit_cell(&Cell::Notice { text });
+                    self.commit_cell(&crate::callout::said("provider", text));
                 }
             }
             // `display: false` is the model's alone; the todo prelude leaked as a dozen callouts.

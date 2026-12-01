@@ -462,7 +462,8 @@ mod tests {
     #[test]
     fn a_new_palette_repaints_a_row_the_cache_already_holds() {
         let mut history = History::default();
-        history.retain(Cell::Notice {
+        history.retain(Cell::Advisory {
+            source: "kernel".to_owned(),
             text: "hello".to_owned(),
         });
         let mut theme = Theme::new(crate::colors::ColorTier::TrueColor, true);

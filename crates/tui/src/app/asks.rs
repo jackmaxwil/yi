@@ -40,21 +40,15 @@ impl App {
     }
 }
 
-/// A compaction note reads as the host line it always was; any other shown custom message is a
-/// callout sourced by its type or its mail envelope.
+/// A shown custom message is a callout sourced by its type or its mail envelope.
 pub(crate) fn custom_cell(
     custom_type: &str,
     content: &yi_types::message::UserContent,
     details: Option<&Value>,
 ) -> Cell {
     let text = crate::transcript::user_text(content);
-    if custom_type == yi_runtime::compaction::COMPACTION_NOTICE {
-        return Cell::Notice { text };
-    }
-    Cell::Advisory {
-        source: mail_source(custom_type, details),
-        text,
-    }
+    let source = mail_source(custom_type, details);
+    Cell::Advisory { source, text }
 }
 
 pub(crate) fn mail_source(custom_type: &str, details: Option<&Value>) -> String {

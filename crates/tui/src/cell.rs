@@ -3,6 +3,7 @@ use ratatui::text::{Line, Span};
 use serde_json::Value;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+use crate::callout::callout;
 use crate::colors::{ColorTier, Theme, name_accent};
 use crate::diffview::{self, DiffBudget};
 use crate::markdown;
@@ -954,13 +955,8 @@ impl Cell {
             Cell::Tool(tool) => tool.lines(width, theme, mode, spinner_phase),
             Cell::Explored(rows) => crate::citations::lines(rows, width, theme, mode),
             Cell::Task(task) => task.lines(width, theme, mode, spinner_phase),
-            Cell::Advisory { source, text } => {
-                callout(Some(source), text, theme.muted_style(), width, theme)
-            }
-            Cell::Notice { text } => {
-                let body = Style::default().fg(theme.warning);
-                callout(None, text, body, width, theme)
-            }
+            Cell::Advisory { source, text } => callout(Some(source), text, width, theme),
+            Cell::Notice { text } => callout(None, text, width, theme),
             Cell::Footer { text } => {
                 let line = Line::from(Span::styled(format!("  ↳ {text}"), theme.dim_style()));
                 wrap_line(&line, width, "    ")
@@ -984,64 +980,4 @@ impl Cell {
             }
         }
     }
-}
-
-/// Injected text, whoever injected it, takes one shape: the callout rail and a flag,
-/// so it never reads as the user or as the agent, and never as more than one row a line.
-fn callout(
-    source: Option<&str>,
-    text: &str,
-    body: Style,
-    width: usize,
-    theme: &Theme,
-) -> Vec<Line<'static>> {
-    let rail = Style::default().fg(theme.warning);
-    let mut head = String::from("⚑ ");
-    if let Some(source) = source {
-        head.push_str(source);
-        head.push(' ');
-    }
-    let mut out = Vec::new();
-    for row in text.lines() {
-        let row = match source {
-            Some("advisory") => strip_tags(row),
-            _ => row.trim().to_owned(),
-        };
-        if row.is_empty() || is_element_row(&row) {
-            continue;
-        }
-        let line = Line::from(vec![
-            Span::styled(head.clone(), rail.add_modifier(Modifier::BOLD)),
-            Span::styled(row, body),
-        ]);
-        for wrapped in wrap_line(&line, width.saturating_sub(4), "") {
-            let mut spans = vec![Span::styled(format!("  {CALLOUT_RAIL} "), rail)];
-            spans.extend(wrapped.spans);
-            out.push(Line::from(spans));
-        }
-    }
-    out
-}
-
-/// The wrapper a producer puts round a body (`agent_message`, `reaped_child`) is one element.
-fn is_element_row(row: &str) -> bool {
-    row.strip_prefix('<')
-        .and_then(|rest| rest.strip_suffix('>'))
-        .is_some_and(|inner| !inner.contains(['<', '>']))
-}
-
-/// Advisories arrive as `<advisory …>text</advisory>` markup; the tags are
-/// model-facing structure, not user content.
-pub fn strip_tags(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut in_tag = false;
-    for ch in text.chars() {
-        match ch {
-            '<' => in_tag = true,
-            '>' => in_tag = false,
-            c if !in_tag => out.push(c),
-            _ => {}
-        }
-    }
-    out.split_whitespace().collect::<Vec<_>>().join(" ")
 }

@@ -1426,7 +1426,10 @@ ledger `~/.yi/daemon.ledger.json` is rewritten whole by rename and reloads with 
   an in-memory screen (steps `key`, `type`, `type-ms`, `wait`, `wait-idle`, `wait-frame`, `quit`);
   it implies `--here` unless `--lanes`, and the drive flags are refused without `--headless`.
 - State: `Cell { User, Assistant, Thought, Tool, Explored, Task, Advisory, Notice, Footer, Rule,
-  Divider }`.
+  Divider }`. An advisory or a notice draws by its kind, read from its source word, its error
+  class or its advisory severity and never from its prose: failed `✕`, refused `⊘`, warning `▲`
+  and needs-you `?` sit on a rail in the kind's colour with the message in the text colour; a
+  note `·` and host words to the model `»` are quiet and carry no rail.
 - Owner: [`app.rs`](../crates/tui/src/app.rs), [`drive.rs`](../crates/tui/src/drive.rs)
 - Settled by: D45, D47, D48, D73, D107, D126, D131, D136, D198, D199, D202, D204, D208, D256, D261
 

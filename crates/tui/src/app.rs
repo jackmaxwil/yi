@@ -213,7 +213,7 @@ mod stream;
 mod working;
 
 pub use crate::frame::next_spinner_wake;
-pub(crate) use asks::mail_source;
+pub(crate) use asks::custom_cell;
 pub(crate) use bridge::spawn_runtime_bridge;
 pub use bridge::{forward, submit};
 pub use options::TuiOptions;
@@ -618,7 +618,7 @@ impl App {
                             && (self.tasks.keys().chain(&self.retired_tasks))
                                 .any(|id| text.contains(&format!("({id})")));
                         if !carded {
-                            self.commit_cell(&Cell::Notice { text });
+                            self.commit_cell(&crate::port::user_cell(text, false, &attribution));
                         }
                     }
                     Attribution::User | Attribution::Task => {
@@ -650,7 +650,8 @@ impl App {
             }
             AgentEvent::Wait { wait } => {
                 if let Some(warning) = wait.as_ref().and_then(yi_types::event::Wait::warning) {
-                    self.notice(warning);
+                    let text = warning.trim_start_matches("Warning:").trim().to_owned();
+                    self.commit_cell(&crate::callout::said("kernel", text));
                 }
                 self.wait = wait.map(|wait| (wait, self.clock.now()));
                 self.scheduler.request();
@@ -759,6 +760,7 @@ impl App {
             } => self.commit_cell(&crate::port::user_cell(
                 user_text(&content),
                 attribution == yi_types::message::Attribution::User,
+                &attribution,
             )),
             AgentEvent::MessageEnd { message } => self.reduce_child_end(&message),
             AgentEvent::ToolExecutionEnd {

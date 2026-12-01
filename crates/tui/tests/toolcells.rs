@@ -596,7 +596,7 @@ fn a_hidden_custom_message_stays_out_of_the_transcript() -> TestResult {
     let rows = flat(&app.take_commits()).join("\n");
     assert!(!rows.contains("todo_prelude"), "{rows}");
     assert!(!rows.contains("t1 read"), "{rows}");
-    assert!(rows.contains("⚑ reminder Relevant: skill://plan"), "{rows}");
+    assert!(rows.contains("» reminder Relevant: skill://plan"), "{rows}");
     Ok(())
 }
 
