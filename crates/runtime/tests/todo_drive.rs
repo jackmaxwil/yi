@@ -151,7 +151,7 @@ fn read_call(r: &Rig, content: Vec<Content>) -> TestResult {
 /// A capture of the picture: a bash run copied it, then `read` opened the copy.
 fn read_screenshot(r: &Rig) -> TestResult {
     let content = read_png()?;
-    let copy = json!({"command": format!("cp {CHECKER} shot.png")});
+    let copy = json!({"command": format!("cp captured.png {CHECKER}")});
     record(
         r,
         faux_assistant_message(
@@ -159,6 +159,7 @@ fn read_screenshot(r: &Rig) -> TestResult {
             StopReason::ToolUse,
         ),
     )?;
+    record(r, tool_result("bc1", "bash", vec![faux_text("copied")]))?;
     read_call(r, content)
 }
 
@@ -261,6 +262,109 @@ fn a_read_of_a_file_does_not_count_as_printed_output() -> TestResult {
     let claimed = "`<h1>Café menu — today</h1>` renders";
     let (_, text) = call(&tool, json!({"op": "done", "id": id, "evidence": claimed}));
     assert!(text.contains("quotes no line a tool printed"), "{text}");
+    Ok(())
+}
+
+#[test]
+fn ipython_output_closes_a_drive_row() -> TestResult {
+    let r = rig("drive-ipython")?;
+    edit_turn(&hooks(&r, true), "e1");
+    let tool = TodoTool::new(Arc::clone(&r.todos));
+    let id = drive_id(&r.todos)?;
+    call(&tool, json!({"op": "start", "id": id}));
+    record(
+        &r,
+        tool_result("cell", "ipython", vec![faux_text("result: 42")]),
+    )?;
+    let evidence = "`result: 42` no picture: CLI";
+    let (error, text) = call(&tool, json!({"op": "done", "id": id, "evidence": evidence}));
+    assert!(!error, "{text}");
+    let row = drive_rows(&r.todos).into_iter().next().ok_or("row gone")?;
+    assert_eq!(TodoStateName::of(&row.state), TodoStateName::Done, "{text}");
+    Ok(())
+}
+
+#[test]
+fn an_old_picture_mentioned_by_a_command_does_not_close_the_picture_check() -> TestResult {
+    let r = rig("drive-old-picture")?;
+    edit_turn(&hooks(&r, true), "e1");
+    let tool = TodoTool::new(Arc::clone(&r.todos));
+    let id = drive_id(&r.todos)?;
+    call(&tool, json!({"op": "start", "id": id}));
+    served_page(&r)?;
+    record(
+        &r,
+        faux_assistant_message(
+            vec![faux_tool_call(
+                "b2",
+                "bash",
+                args(json!({"command": format!("ls {CHECKER}")})),
+            )],
+            StopReason::ToolUse,
+        ),
+    )?;
+    record(&r, tool_result("b2", "bash", vec![faux_text(CHECKER)]))?;
+    read_call(&r, read_png()?)?;
+    let evidence = "`<h1>Café menu — today</h1>` renders";
+    let (_, text) = call(&tool, json!({"op": "done", "id": id, "evidence": evidence}));
+    assert!(text.contains("no picture of the program"), "{text}");
+    for (call_id, command, details) in [
+        ("b4", format!("cp {CHECKER} /tmp/other.png"), None),
+        ("b5", format!("chmod 644 {CHECKER}"), None),
+        ("b6", format!("ls {CHECKER} > /tmp/listing"), None),
+        (
+            "b7",
+            format!("capture > {CHECKER}"),
+            Some(json!({"exitCode": 1})),
+        ),
+        (
+            "b8",
+            format!("capture > {CHECKER}"),
+            Some(json!({"job": 42, "backgrounded": true})),
+        ),
+    ] {
+        record(
+            &r,
+            faux_assistant_message(
+                vec![faux_tool_call(
+                    call_id,
+                    "bash",
+                    args(json!({"command": command})),
+                )],
+                StopReason::ToolUse,
+            ),
+        )?;
+        let mut result = tool_result(call_id, "bash", vec![faux_text("ok")]);
+        if let AgentMessage::ToolResult {
+            details: output, ..
+        } = &mut result
+        {
+            *output = details;
+        }
+        record(&r, result)?;
+        read_call(&r, read_png()?)?;
+        let (_, text) = call(&tool, json!({"op": "done", "id": id, "evidence": evidence}));
+        assert!(
+            text.contains("no picture of the program"),
+            "{command}: {text}"
+        );
+    }
+    record(
+        &r,
+        faux_assistant_message(
+            vec![faux_tool_call(
+                "b3",
+                "bash",
+                args(json!({"command": format!("capture > {CHECKER}")})),
+            )],
+            StopReason::ToolUse,
+        ),
+    )?;
+    record(&r, tool_result("b3", "bash", vec![faux_text("captured")]))?;
+    read_call(&r, read_png()?)?;
+    let (_, text) = call(&tool, json!({"op": "done", "id": id, "evidence": evidence}));
+    let row = drive_rows(&r.todos).into_iter().next().ok_or("row gone")?;
+    assert_eq!(TodoStateName::of(&row.state), TodoStateName::Done, "{text}");
     Ok(())
 }
 

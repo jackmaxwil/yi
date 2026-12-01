@@ -496,7 +496,7 @@ fn called(results: &[AgentMessage], name: &str) -> bool {
     )
 }
 
-fn commands_of(message: &AgentMessage) -> Vec<(String, String)> {
+pub(crate) fn commands_of(message: &AgentMessage) -> Vec<(String, String)> {
     let AgentMessage::Assistant { content, .. } = message else {
         return Vec::new();
     };

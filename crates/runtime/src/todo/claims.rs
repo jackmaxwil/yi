@@ -1,9 +1,42 @@
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+
 use yi_types::entry::Entry;
 use yi_types::message::{AgentMessage, Attribution, Content, UserContent};
 use yi_types::plan::doc::TodoState;
 use yi_types::todo::{Claim, TodoList};
 
 use crate::AgentSession;
+
+enum CaptureCall {
+    Bash(Vec<PathBuf>),
+    Read(PathBuf),
+}
+
+fn capture_paths(command: &str) -> Vec<PathBuf> {
+    let mut paths = yi_permission::redirect_paths(command);
+    for words in yi_permission::command_segments(command) {
+        if words.first().and_then(|word| word.rsplit('/').next()) != Some("cp")
+            || words
+                .iter()
+                .any(|word| word.starts_with("-t") || word.starts_with("--target-directory"))
+        {
+            continue;
+        }
+        let mut operands = words
+            .iter()
+            .skip(1)
+            .filter(|word| !word.starts_with('-') && !word.contains(['<', '>']))
+            .rev();
+        if let (Some(target), Some(_)) = (operands.next(), operands.next()) {
+            paths.push(target.clone());
+        }
+    }
+    paths
+        .iter()
+        .map(|path| yi_permission::lexical_normalize(path.as_ref()))
+        .collect()
+}
 
 #[derive(Default)]
 pub struct History {
@@ -15,8 +48,8 @@ pub struct History {
     claims: Vec<Claim>,
     pictured: bool,
     ran: String,
-    commands: String,
-    reads: Vec<(String, String)>,
+    pending: HashMap<String, CaptureCall>,
+    captures: HashSet<PathBuf>,
 }
 
 impl History {
@@ -50,6 +83,10 @@ impl History {
                     .into_iter()
                     .map(|(id, text)| (id.to_owned(), text.to_owned())),
             );
+            for (id, command) in super::coupling::commands_of(&message) {
+                let paths = capture_paths(&command);
+                self.pending.insert(id, CaptureCall::Bash(paths));
+            }
             match message {
                 AgentMessage::User {
                     content: UserContent::Text(text),
@@ -61,8 +98,8 @@ impl History {
                         self.written.clear();
                         self.pictured = false;
                         self.ran.clear();
-                        self.commands.clear();
-                        self.reads.clear();
+                        self.pending.clear();
+                        self.captures.clear();
                     }
                     self.seen.push_str(&text);
                     self.seen.push('\n');
@@ -73,19 +110,39 @@ impl History {
                     tool_call_id,
                     tool_name,
                     content,
+                    is_error,
+                    details,
                     ..
                 } => {
+                    let captured = match self.pending.remove(&tool_call_id) {
+                        Some(CaptureCall::Bash(paths))
+                            if tool_name == "bash"
+                                && !is_error
+                                && details.as_ref().is_none_or(|d| {
+                                    d.get("exitCode").and_then(serde_json::Value::as_i64) == Some(0)
+                                }) =>
+                        {
+                            self.captures.extend(paths);
+                            false
+                        }
+                        Some(CaptureCall::Read(path)) if tool_name == "read" && !is_error => {
+                            self.captures.contains(&path)
+                        }
+                        _ => false,
+                    };
                     for block in content {
                         match block {
                             Content::Text { text, .. } => {
                                 self.seen.push_str(&text);
                                 self.seen.push('\n');
-                                if tool_name == "bash" {
+                                if matches!(tool_name.as_str(), "bash" | "ipython") {
                                     self.ran.push_str(&text);
                                     self.ran.push('\n');
                                 }
                             }
-                            Content::Image { .. } if self.captured(&tool_name, &tool_call_id) => {
+                            Content::Image { .. }
+                                if !is_error && (tool_name == "bash" || captured) =>
+                            {
                                 self.pictured = true;
                             }
                             _ => {}
@@ -103,18 +160,12 @@ impl History {
                         else {
                             continue;
                         };
-                        if name == "bash"
-                            && let Some(command) =
-                                arguments.get("command").and_then(serde_json::Value::as_str)
-                        {
-                            self.commands.push_str(command);
-                            self.commands.push('\n');
-                        }
                         if name == "read"
                             && let Some(path) =
                                 arguments.get("path").and_then(serde_json::Value::as_str)
                         {
-                            self.reads.push((id.clone(), path.to_owned()));
+                            let path = yi_permission::lexical_normalize(path.as_ref());
+                            self.pending.insert(id, CaptureCall::Read(path));
                         }
                         if name != "write" {
                             continue;
@@ -148,8 +199,8 @@ impl History {
             self.claims.clear();
             self.pictured = false;
             self.ran.clear();
-            self.commands.clear();
-            self.reads.clear();
+            self.pending.clear();
+            self.captures.clear();
         }
         let previous = std::mem::take(&mut self.claims);
         let (_, records) = self.observe_records(store);
@@ -171,17 +222,6 @@ impl History {
             .collect();
         self.touched = Some(touched);
         self.claims.clone()
-    }
-
-    fn captured(&self, tool: &str, call: &str) -> bool {
-        match tool {
-            "bash" => true,
-            "read" => self
-                .reads
-                .iter()
-                .any(|(id, path)| id.as_str() == call && self.commands.contains(path.as_str())),
-            _ => false,
-        }
     }
 
     pub(crate) fn start_prompt(&mut self) {
