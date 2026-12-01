@@ -1,0 +1,209 @@
+"""Child verbs' replies and refusals as the binary recorded them (crates/types/tests/fixtures/acp/host),
+and `@yi.tool`'s checks at decoration time, with no binary."""
+import dataclasses, json, pathlib, socket, threading, types, unittest
+
+import yi_sdk
+import yi_sdk.aio
+from yi_sdk import _core
+
+HOST = pathlib.Path(__file__).resolve().parents[3] / "crates/types/tests/fixtures/acp/host/host-v3.jsonl"
+
+
+def recorded():
+    """(verb, payload, reply frame) per recorded `_yi/host` exchange."""
+    lines = [json.loads(line) for line in HOST.read_text().splitlines()]
+    return [(q["params"]["verb"], q["params"].get("payload"), r) for q, r in zip(lines[::2], lines[1::2])]
+
+
+def answered(core, gen, reply):
+    """Runs `gen`, answering its one request with `reply` under the id the core chose."""
+    value, sent = None, []
+    while True:
+        try:
+            effect = gen.send(value)
+        except StopIteration as stop:
+            return stop.value, sent
+        if effect[0] == "send":
+            sent.append(json.loads(effect[1]))
+            value = True
+        else:
+            value = {**reply, "id": sent[-1]["id"]}
+
+
+class HostReplies(unittest.TestCase):
+    def setUp(self):
+        self.core = _core.Core({"cwd": "/scratch"})
+        self.core.sid = "s1"
+
+    def test_each_recorded_refusal_raises_its_kind_with_the_hosts_own_message(self):
+        kinds = {}
+        for verb, payload, reply in recorded():
+            if "error" in reply:
+                with self.assertRaises(Exception) as raised:
+                    answered(self.core, self.core.host(verb, payload or {}, "X"), reply)
+                self.assertEqual(str(raised.exception), reply["error"]["message"])
+                kinds.setdefault(reply["error"]["code"], set()).add(type(raised.exception))
+        self.assertEqual(kinds, {-32001: {yi_sdk.NotYet}, -32002: {yi_sdk.Failed}, -32602: {yi_sdk.Failed}})
+
+    def test_a_wait_caps_refusal_is_busy_so_a_program_can_back_off(self):
+        # Built by crates/acp/src/host.rs `busy` as the daemon answers a client's ninth open wait: no
+        # SDK program holds two waits at once on one connection, so no run records it.
+        message = ("busy: 8 blocking requests (rlm.wait, agent_message.request, rlm.receive) are open, at the "
+                   "per-client cap of 8; a slot frees when one answers, "
+                   "or when this client disconnects, or on session/cancel, session/close or session/delete")
+        with self.assertRaises(yi_sdk.Busy) as raised:
+            answered(self.core, self.core.wait(1, None), {"error": {"code": -32000, "message": message}})
+        self.assertEqual((str(raised.exception), isinstance(raised.exception, yi_sdk.Failed)), (message, True))
+
+    def test_each_recorded_reply_reads_by_attribute_and_by_key(self):
+        verbs = {verb: reply["result"] for verb, _, reply in recorded() if "result" in reply}
+        spawned, _ = answered(self.core, self.core.child_run("say hi", {"name": "kid"}), {"result": verbs["rlm.run"]})
+        waited, sent = answered(self.core, self.core.wait(5, None), {"result": verbs["rlm.wait"]})
+        kids, _ = answered(self.core, self.core.list_subagents(), {"result": verbs["rlm.list_subagents"]})
+        self.assertEqual((spawned.name, spawned["rlm_child_id"]), ("kid", "sub-68ea7b90"))
+        self.assertEqual((waited.state, waited["changed"], waited.clamped), ("settled", ("kid",), False))
+        self.assertEqual(sent[0]["params"], {"sessionId": "s1", "verb": "rlm.wait", "payload": {"timeout_ms": 5000}})
+        self.assertEqual([(k.session_name, k.status) for k in kids], [("kid", "finished")])
+        with self.assertRaises(KeyError):
+            spawned["missing"]
+
+    def test_each_recorded_mail_and_child_reply_reads_as_the_kernels_does(self):
+        verbs = {verb: reply["result"] for verb, _, reply in recorded() if "result" in reply}
+        reply = lambda gen, verb: answered(self.core, gen, {"result": verbs[verb]})
+        asked, sent = reply(self.core.request("kid", "what is the answer?", 400), "agent_message.request")
+        got, waited = reply(self.core.receive(0), "rlm.receive")
+        gone, _ = reply(self.core.delete_subagent("kid"), "rlm.delete_subagent")
+        agents, _ = reply(self.core.list_agents(), "agent_message.list_agents")
+        receipts, mailed = reply(self.core.mail("kid", "note this", False, {"kind": None}), "agent_message.send")
+        attached, _ = reply(self.core.service("svc", "answer each request", 3, {}), "rlm.service")
+        self.assertEqual(sent[0]["params"]["payload"], {"target": "kid", "message": "what is the answer?", "timeout_ms": 400000})
+        self.assertEqual((asked.reply, asked.envelope["from"], asked.envelope.to, asked.clamped, asked.timeout_ms),
+                         ("the answer is 42", "kid", "parent", True, 300000))
+        self.assertEqual((tuple(got), got.timeout_ms, got.clamped, waited[0]["params"]["payload"]), ((), 1000, True, {"timeout_ms": 0}))
+        self.assertEqual((gone.session_name, gone.status), ("kid", "finished"))
+        self.assertEqual([(a.name, a.role, a.status) for a in agents], [("parent", "parent", None), ("kid", "child", "completed")])
+        self.assertEqual((receipts.receipts[0].state, receipts.receipts[0]["presented"][:24]), ("inboxed", "when its next turn start"))
+        self.assertEqual(mailed[0]["params"]["payload"], {"target": "kid", "message": "note this", "followup": False})
+        self.assertEqual((attached.name, attached.attached, attached["attached"]), ("svc", True, True))
+        with self.assertRaises(ValueError):
+            next(self.core.request("kid", "", 1))
+        with self.assertRaises(ValueError):
+            next(self.core.service("svc", "x", -1, {}))
+        with self.assertRaises(TypeError):
+            next(self.core.service("svc", "x", 3, {"isolation": "worktree"}))
+
+    def test_each_recorded_tree_and_memory_reply_reads_as_the_kernels_does(self):
+        verbs = {}
+        for verb, payload, frame in recorded():
+            verbs.setdefault(verb, frame["result"]) if "result" in frame else None
+        reply = lambda gen, verb: answered(self.core, gen, {"result": verbs[verb]})
+        fork, forked = reply(self.core.tree_fork("self", "fx", None, None), "tree.fork")
+        diff, diffed = reply(self.core.tree("diff", "fx", {"against": None, "path": None}, "HostTreeDiff"), "tree.diff")
+        merge, _ = reply(self.core.tree("merge", "fx", {"others": []}, "HostTreeMerge"), "tree.merge")
+        saved, _ = reply(self.core.memory("save", {"markdown": "---", "fields": None}, "HostMemorySaved"), "memory.save")
+        note, _ = reply(self.core.memory("read", {"name": "first", "scope": None}, "HostMemoryNote"), "memory.read")
+        hits, searched = reply(self.core.memory("search", {"query": "hook", "scope": None, "limit": None},
+                                                "HostMemoryHits"), "memory.search")
+        self.assertEqual((forked[0]["params"]["payload"], fork.name, len(fork.base)), ({"from": "self", "name": "fx"}, "fx", 40))
+        self.assertEqual((diffed[0]["params"]["payload"], diff.summary, diff.would_conflict, diff.patch),
+                         ({"tree": "fx"}, "2 files differ", [], None))
+        self.assertEqual((merge.summary, merge.conflicts), ("merged 0 of 0", ()))
+        self.assertEqual((saved.kind, saved["type"], note.text, note.kind), ("project", "project", "body of first", "project"))
+        self.assertEqual((searched[0]["params"]["payload"], hits.total, [h.name for h in hits.hits]), ({"query": "hook"}, 0, []))
+        cut = [frame["result"] for verb, _, frame in recorded() if verb == "memory.search" and "notice" in frame.get("result", {})]
+        self.assertEqual(cut[0]["notice"], "[1 of 2 notes · limit 1 · memory.search(\"hook\", limit=2) for all]")
+
+    def test_a_tree_is_refused_by_a_session_that_did_not_make_it(self):
+        mine, theirs = object.__new__(yi_sdk.Session), object.__new__(yi_sdk.Session)
+        for module in (yi_sdk, yi_sdk.aio):
+            tree = module.Tree(theirs, "probe")
+            self.assertIs(module.Session.tree(theirs, tree), tree)
+            with self.assertRaises(ValueError) as refused:
+                module.Session.tree(mine, tree)
+            self.assertEqual(str(refused.exception), "Tree 'probe' belongs to another session; "
+                             "a session reaches only its own forks: fork it from this session's tree()")
+
+    def test_a_diff_page_sends_its_offset(self):
+        sent = []
+        session = types.SimpleNamespace(_core=self.core, _pipe=types.SimpleNamespace(
+            run=lambda gen: sent.extend(answered(self.core, gen, {"result": {"files": []}})[1])))
+        yi_sdk.Tree(session, "self").diff(offset=8)
+        self.assertEqual(sent[0]["params"]["payload"], {"tree": "self", "offset": 8})
+
+    def test_run_sends_only_the_keywords_rlm_run_takes_and_a_schema_class_as_its_schema(self):
+        @dataclasses.dataclass
+        class Found:
+            answer: int
+        with self.assertRaises(TypeError):
+            next(self.core.child_run("x", {"context_keys": ["a"]}))
+        _, sent = answered(self.core, self.core.child_run("x", {"schema": Found}), {"result": {}})
+        self.assertEqual(sent[0]["params"]["payload"]["kwargs"]["schema"],
+                         {"type": "object", "properties": {"answer": {"type": "integer"}}, "required": ["answer"]})
+
+    def test_a_keyword_for_the_other_run_names_the_run_that_takes_it(self):
+        with self.assertRaises(TypeError) as root_word:
+            next(self.core.child_run("x", {"approve": "yolo"}))
+        with self.assertRaises(TypeError) as child_word:
+            _core.check({"fork": True}, False)
+        with self.assertRaises(yi_sdk.NotYet) as both:
+            _core.check({"isolation": "worktree"}, False)
+        self.assertIn("a root's turn is yi.run or Session.start", str(root_word.exception))
+        self.assertEqual(str(child_word.exception), "unknown option fork=; a child takes it: Session.run(prompt, fork=...)")
+        self.assertIn("a child takes it: Session.run(prompt, isolation=...)", str(both.exception))
+
+
+class Tools(unittest.TestCase):
+    def test_the_declaration_comes_from_the_name_docstring_and_hints(self):
+        @yi_sdk.tool(timeout=2.5)
+        def lookup(city: str, units: list[str] | None = None) -> str:
+            """Weather for a city."""
+        self.assertEqual(lookup.declaration, {
+            "name": "lookup", "description": "Weather for a city.", "timeoutMs": 2500,
+            "inputSchema": {"type": "object", "required": ["city"],
+                            "properties": {"city": {"type": "string"}, "units": {"type": "array", "items": {"type": "string"}}}}})
+        self.assertEqual(_core.Core({"tools": [lookup]}).meta()["_meta"]["yi"]["tools"], [lookup.declaration])
+
+    def test_what_yi_or_the_schema_conversion_would_refuse_is_refused_at_decoration(self):
+        def unhinted(city): ...
+        def splat(*cities: str): ...
+        def odd(city: complex): ...
+        def fine(city: str): ...
+        for fn, name in ((unhinted, None), (splat, None), (odd, None), (fine, "a b"), (fine, "x" * 65)):
+            with self.subTest(fn=fn.__name__, name=name), self.assertRaises((TypeError, ValueError)):
+                yi_sdk.tool(fn, name=name)
+        self.assertEqual(yi_sdk.tool(fine, name="x" * 64).name, "x" * 64)
+
+    def test_a_reply_is_text_compact_json_or_the_exceptions_type_and_message(self):
+        result = lambda ok, value: json.loads(_core.tool_reply("t1", ok, value))["result"]
+        self.assertEqual(result(True, "Oslo: 4C"), {"content": [{"type": "text", "text": "Oslo: 4C"}]})
+        self.assertEqual(result(True, {"a": [1, 2]})["content"][0]["text"], '{"a":[1,2]}')
+        self.assertEqual(result(False, ValueError("no city")),
+                         {"content": [{"type": "text", "text": "ValueError: no city"}], "isError": True})
+        self.assertTrue(result(True, object())["isError"])
+
+    def test_two_calls_in_flight_are_answered_each_by_its_own_function(self):
+        # Yi runs one session's lent calls one at a time, so only the pipe can hold two at once.
+        met = threading.Event()
+
+        @yi_sdk.tool
+        def first(n: int) -> str:
+            return "met" if met.wait(10) else "alone"
+
+        @yi_sdk.tool
+        def second(n: int) -> str:
+            met.set()
+            return f"second {n}"
+        ours, yis = socket.socketpair()
+        pipe = yi_sdk.Pipe(ours.makefile("r"), ours.makefile("w"), sock=ours)
+        core = _core.Core({"tools": [first, second]})
+        for rid, name in (("t1", "first"), ("t2", "second")):
+            for effect in core.lend(rid, {"name": name, "arguments": {"n": 2}}):
+                pipe.do(effect)
+        with yis, yis.makefile("r") as replies:
+            got = {r["id"]: r["result"]["content"][0]["text"] for r in (json.loads(replies.readline()) for _ in "ab")}
+        pipe.close()
+        self.assertEqual(got, {"t1": "met", "t2": "second 2"})
+
+
+if __name__ == "__main__":
+    unittest.main()

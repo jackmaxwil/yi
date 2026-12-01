@@ -161,7 +161,7 @@ def stage_three(case: bridge.Case, repo: pathlib.Path, transport: FakeTransport)
         pull = {"number": number, "head": {"ref": bridge.branch_name(case), "sha": transport.imported}, "labels": [{"name": "external"}], "state": "open", "merged": False}
         fresh.pulls[number] = pull
         audit = bridge.audit_payload(case, transport.imported, bridge.run_checks(case), "jack", None)
-        fresh.comments[number] = [{"body": bridge.AUDIT_MARK + "\n```json\n" + json.dumps(audit) + "\n```"}] if bad.get("audit", True) else []
+        fresh.comments[number] = [{"body": bridge.ledger.INTAKE + "\n```json\n" + json.dumps(audit) + "\n```"}] if bad.get("audit", True) else []
         fresh.login = bad.get("login", "jack")
         if "labels" in bad:
             pull["labels"] = [{"name": name} for name in bad["labels"]]
@@ -215,7 +215,7 @@ def mapped_import() -> str:
     assert result.decision == bridge.ALLOW, result.decision
     history = "".join(subprocess.check_output(["git", "-C", str(repo), "cat-file", "-p", sha]).decode() for sha in subprocess.check_output(["git", "-C", str(repo), "rev-list", "--all"], text=True).split())
     assert case.login not in history and case.contributor["emails"][0] not in history, "an imported commit object names the source account"
-    comment = next(call[2]["body"] for call in transport.forge_calls if call[1].endswith("/issues/42/comments") and bridge.AUDIT_MARK in call[2]["body"])
+    comment = next(call[2]["body"] for call in transport.forge_calls if call[1].endswith("/issues/42/comments") and bridge.ledger.INTAKE in call[2]["body"])
     audit = json.loads(comment.split("```json", 1)[1].split("```", 1)[0])
     assert audit["github_login"] == case.login and audit["github_email"] == case.contributor["emails"][0], "the record lost the source account"
     assert audit["github_url"] == f"https://github.com/{bridge.GITHUB_REPO}/pull/{case.number}"

@@ -1,4 +1,5 @@
 ---
+version: 0.1179.0
 issue: Refs #2445
 cut: none scripts/intake/bridge.py
 cut: none scripts/owners.py

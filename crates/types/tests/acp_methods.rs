@@ -86,6 +86,78 @@ fn checked(
     Ok(checked)
 }
 
+/// Dies with a `_yi/host` verb's reply losing a key, a null, or a newer key through its shape
+/// (fixtures/acp/host, recorded from `yi acp` on the faux model; v2 adds the child and mail verbs).
+#[test]
+fn every_recorded_host_reply_keeps_its_body_and_a_newer_key() -> Result<(), Box<dyn Error>> {
+    assert_eq!(host_replies("host-v1.jsonl")?, 7);
+    assert_eq!(host_replies("host-v2.jsonl")?, 17);
+    assert_eq!(host_replies("host-v3.jsonl")?, 28);
+    assert_eq!(host_replies("host-v4.jsonl")?, 35);
+    Ok(())
+}
+
+fn host_replies(file: &str) -> Result<usize, Box<dyn Error>> {
+    use yi_types::host_verb::{
+        HostAgents, HostDeleteReply, HostInterruptReply, HostModels, HostReceipts,
+        HostReceiveReply, HostRequestReply, HostResultReply, HostRevokeReply, HostSpawnReply,
+        HostStatusReply, HostSubagents, HostWaitReply,
+    };
+    use yi_types::host_verb::{
+        HostDone, HostMemoryForgot, HostMemoryHits, HostMemoryNote, HostMemorySaved, HostTreeDiff,
+        HostTreeDiscard, HostTreeFork, HostTreeHead, HostTreeLog, HostTreeMerge,
+    };
+    let path = crate::workspace_root()?
+        .join("crates/types/tests/fixtures/acp/host")
+        .join(file);
+    let text = std::fs::read_to_string(path)?;
+    let lines: Vec<&str> = text.lines().collect();
+    let mut checked = 0_usize;
+    for pair in lines.chunks(2) {
+        let [request, reply] = pair else {
+            return Err("a request without its reply".into());
+        };
+        let request: Value = serde_json::from_str(request)?;
+        let Some(result) = serde_json::from_str::<Value>(reply)?.get("result").cloned() else {
+            continue;
+        };
+        let through: Through = match request["params"]["verb"].as_str() {
+            Some("rlm.run" | "rlm.service") => through::<HostSpawnReply>,
+            Some("rlm.wait") => through::<HostWaitReply>,
+            Some("rlm.status") => through::<HostStatusReply>,
+            Some("rlm.list_subagents") => through::<HostSubagents>,
+            Some("rlm.result") => through::<HostResultReply>,
+            Some("rlm.interrupt") => through::<HostInterruptReply>,
+            Some("rlm.delete_subagent") => through::<HostDeleteReply>,
+            Some("rlm.revoke") => through::<HostRevokeReply>,
+            Some("rlm.find_models") => through::<HostModels>,
+            Some("agent_message.send") => through::<HostReceipts>,
+            Some("agent_message.request") => through::<HostRequestReply>,
+            Some("agent_message.list_agents") => through::<HostAgents>,
+            Some("rlm.receive") => through::<HostReceiveReply>,
+            Some("tree.fork") => through::<HostTreeFork>,
+            Some("tree.start" | "tree.rewind") => through::<HostDone>,
+            Some("tree.head") => through::<HostTreeHead>,
+            Some("tree.log") => through::<HostTreeLog>,
+            Some("tree.diff") => through::<HostTreeDiff>,
+            Some("tree.merge") => through::<HostTreeMerge>,
+            Some("tree.discard") => through::<HostTreeDiscard>,
+            Some("memory.save") => through::<HostMemorySaved>,
+            Some("memory.read") => through::<HostMemoryNote>,
+            Some("memory.forget") => through::<HostMemoryForgot>,
+            Some("memory.search") => through::<HostMemoryHits>,
+            other => return Err(format!("no shape for {other:?}").into()),
+        };
+        let mut expected = result.clone();
+        if let Some(object) = expected.as_object_mut() {
+            object.insert("zzNewer".to_owned(), serde_json::json!([1.5, null]));
+        }
+        assert_eq!(through(&result)?, expected, "{request}");
+        checked = checked.saturating_add(1);
+    }
+    Ok(checked)
+}
+
 /// Dies with the turn record or the new request fields renamed, a null `answer` folded into an
 /// absent one, or a newer key dropped (fixtures/acp/turn, recorded from the worker; the gap
 /// line is built from a recorded one, since no run can force the update stream to lag).

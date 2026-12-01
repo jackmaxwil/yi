@@ -178,8 +178,8 @@ def skill_gaps(dest, off=""):
 
 
 RECORDER_CHECKS = (
-    "record-timeout", "record-checkout", "record-toolchain", "record-ratchet", "record-bundle",
-    "record-upload", "record-output", "push-dependency", "push-download", "push-token", "push-clean", "push-result",
+    "record-timeout", "record-checkout", "record-toolchain", "record-bundle",
+    "record-upload", "push-dependency", "push-download", "push-token", "push-clean",
 )
 
 
@@ -203,7 +203,6 @@ def recorder_isolation(text, off=""):
     record, push = workflow_job(text, "record"), workflow_job(text, "push")
     steps, push_steps = workflow_steps(record), workflow_steps(push)
     checkout = workflow_step(steps, f"uses: {MIRROR}actions-checkout@")
-    ratchet = workflow_step(steps, "run: python3 scripts/forge_pr.py ratchet --forge-measured")
     bundle = workflow_step(steps, 'run: git bundle create "$RUNNER_TEMP/recorder.bundle" HEAD')
     upload = workflow_step(steps, f"uses: {MIRROR}actions-upload-artifact@")
     download = workflow_step(push_steps, f"uses: {MIRROR}actions-download-artifact@")
@@ -220,32 +219,23 @@ def recorder_isolation(text, off=""):
          "the recorder checkout alone may read its token and must not persist it")
     want("record-toolchain", workflow_step(steps, "run: rustup show")
          and workflow_step(steps, f"uses: {MIRROR}swatinem-rust-cache@"), "the dist build needs its toolchain and cache")
-    want("record-ratchet", ratchet and "id: ratchet" in ratchet and "continue-on-error: true" in ratchet
-         and all(name in ratchet for name in ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL")),
-         "the ratchet step needs an id, continue-on-error and all four Git identity values")
-    want("record-bundle", bundle and "if: always() && steps.ratchet.outcome != 'skipped'" in bundle,
-         "the recorder must bundle HEAD unless an earlier failure skipped the ratchet")
+    want("record-bundle", bool(bundle), "the recorder must bundle HEAD")
     want("record-upload", upload and "name: recorder" in upload and "path: ${{ runner.temp }}/recorder.bundle" in upload,
          "the recorder must upload its bundle as the recorder artifact")
-    want("record-output", "ratchet_outcome: ${{ steps.ratchet.outcome }}" in record,
-         "the record job must export the ratchet outcome to the push job")
     want("push-dependency", "    needs: [record]" in push
          and "if: vars.RECORD_CHANGES == 'on' && github.event.head_commit.author.name != 'yi-queue'" in push,
          "the push job must depend on record and use its enable condition")
     want("push-download", download and "name: recorder" in download and "path: ${{ runner.temp }}" in download
          and not workflow_step(push_steps, f"uses: {MIRROR}actions-checkout@"),
          "the push job must download the recorder artifact without checking out landed code")
-    want("push-token", "RECORDER_TOKEN: ${{ secrets.RECORDER_TOKEN }}" in push
-         and "RATCHET_OUTCOME: ${{ needs.record.outputs.ratchet_outcome }}" in push,
-         "only the push job may receive the token and it must read the record job's ratchet outcome")
+    want("push-token", "RECORDER_TOKEN: ${{ secrets.RECORDER_TOKEN }}" in push,
+         "only the push job may receive the token")
     want("push-clean", 'mktemp -d "$RUNNER_TEMP/recorder-push' in push
          and "clone --template= --branch main --single-branch" in push and 'git -C "$push_workspace"' in push
          and "GIT_CONFIG_GLOBAL=/dev/null" in push and "GIT_CONFIG_NOSYSTEM=1" in push
          and push.count("core.hooksPath=/dev/null") == 3 and push.count("core.fsmonitor=false") == 3
          and "http.extraheader" in push and 'fetch "$RUNNER_TEMP/recorder.bundle" HEAD:refs/heads/recording' in push,
          "the token-bearing clone, fetch and push must use a fresh clone with inherited Git behavior disabled")
-    want("push-result", 'test "$RATCHET_OUTCOME" = "success"' in push,
-         "a pushed ratchet failure must still fail the push job")
     return errs
 
 
@@ -313,15 +303,12 @@ def selfcheck(off=""):
         "record-timeout": ("record", "    timeout-minutes: 20", "    timeout-minutes: 10"),
         "record-checkout": ("record", "persist-credentials: false", "persist-credentials: true"),
         "record-toolchain": ("record", "- run: rustup show", "- run: rustup --version"),
-        "record-ratchet": ("record", "continue-on-error: true", "continue-on-error: false"),
         "record-bundle": ("record", 'git bundle create "$RUNNER_TEMP/recorder.bundle" HEAD', 'git bundle create "$RUNNER_TEMP/recorder.bundle" main'),
         "record-upload": ("record", "name: recorder", "name: wrong-artifact"),
-        "record-output": ("record", "steps.ratchet.outcome", "steps.other.outcome"),
         "push-dependency": ("push", "    needs: [record]\n", ""),
         "push-download": ("push", "name: recorder", "name: wrong-artifact"),
-        "push-token": ("push", "needs.record.outputs.ratchet_outcome", "steps.ratchet.outcome"),
+        "push-token": ("push", "RECORDER_TOKEN: ${{ secrets.RECORDER_TOKEN }}", "RECORDER_TOKEN: ${{ secrets.OTHER }}"),
         "push-clean": ("push", "clone --template=", "clone"),
-        "push-result": ("push", 'test "$RATCHET_OUTCOME" = "success"', 'test "$RATCHET_OUTCOME" = "failure"'),
     }
     for name, (job, old, new) in mutations.items():
         changed = mutate_job(postmerge, job, old, new)

@@ -1,4 +1,4 @@
-//! Checks on warm directories: a per-repository pool of `node.slots` trees whose cargo output
+//! Checks on warm directories: a per-repository pool of the node card's `slots` trees whose cargo output
 //! outlives a check, scrubbed to cargo's bookkeeping so no borrower reads another's files.
 
 use std::collections::HashMap;
@@ -221,7 +221,7 @@ pub fn check_commit(
         Err(Ok(_)) => {
             return stopped(
                 format!(
-                    "no warm directory came free in {} s; {n} of {n} held (node.slots {n})",
+                    "no warm directory came free in {} s; {n} of {n} held (the node card's slots {n})",
                     begun.elapsed().as_secs(),
                     n = warm.slots
                 ),
@@ -364,7 +364,7 @@ pub fn ticket(
         }
         None => Asked::Waiting {
             row: format!(
-                "[check still running after {} s, in a warm directory or waiting for one (node.slots); the same call again reads this run]",
+                "[check still running after {} s, in a warm directory or waiting for one (the node card's slots); the same call again reads this run]",
                 begun.elapsed().as_secs()
             ),
         },

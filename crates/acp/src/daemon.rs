@@ -15,13 +15,16 @@ use crate::method::params_of;
 use crate::negotiate;
 use yi_types::acp_method::{AcpPinParams, AcpSeenParams};
 
+mod host;
+mod lend;
 mod mail;
+mod manage;
 mod pending;
 mod settings;
 mod show;
 mod turns;
 use mail::SUPERVISOR;
-use turns::{ask_turns, opt_in, readers, without_turn};
+use turns::{opt_in, readers, without_turn};
 
 pub struct DaemonOptions {
     pub socket: PathBuf,
@@ -62,10 +65,13 @@ struct ClientRequest {
     original: Value,
     root: String,
     resumed: Option<String>,
+    /// The session a blocking `_yi/host` request holds a slot on, counted toward its client's cap.
+    blocking: Option<String>,
     /// What a `session/new` or `session/resume` asked of the turn record, for its client alone.
     turns: Option<bool>,
     /// The session a prompt naming a schema went to: its run's record is its client's.
     schema: Option<String>,
+    lends: Option<Value>,
 }
 
 pub(crate) struct Worker {
@@ -263,6 +269,7 @@ pub(crate) struct Supervisor {
     woken: HashSet<(String, String)>,
     requests: HashMap<u64, ClientRequest>,
     worker_requests: HashMap<String, pending::Held>,
+    lenders: HashMap<String, (ClientId, Value)>,
     /// Worker-originated requests that arrived with no attached client, flushed on the next
     /// attach; without this the worker's synchronous asker blocks on an unseen answer.
     parked: HashMap<String, Vec<Value>>,
@@ -371,33 +378,17 @@ impl Supervisor {
                 .then(|| frame.pointer("/params/sessionId").and_then(Value::as_str))
                 .flatten()
                 .map(str::to_owned);
-            let opens = matches!(
-                frame["method"].as_str(),
-                Some("session/new" | "session/resume")
-            );
-            let turns =
-                opens.then(|| frame.pointer("/params/_meta/yi/turns") == Some(&json!(true)));
-            // The worker keeps one opt-in per session: it stays on while any client wants it.
-            let others = (resumed.as_ref())
-                .and_then(|id| self.sessions.get(id))
-                .is_some_and(|entry| entry.turns.iter().any(|other| *other != client));
-            if others && turns == Some(false) {
-                ask_turns(&mut frame);
-            }
-            let schema = (frame["method"] == "session/prompt"
-                && frame
-                    .pointer("/params/_meta/yi/schema")
-                    .is_some_and(|s| !s.is_null()))
-            .then(|| frame.pointer("/params/sessionId").and_then(Value::as_str))
-            .flatten()
-            .map(str::to_owned);
+            let (turns, schema) = self.turn_asks(client, resumed.as_ref(), &mut frame);
+            let lends = self.lend_through(client, &mut frame);
             let request = ClientRequest {
                 client,
                 original,
                 root: root.to_owned(),
                 resumed,
+                blocking: host::blocking_session(&frame),
                 turns,
                 schema,
+                lends,
             };
             self.requests.insert(rewritten, request);
             if let Some(map) = frame.as_object_mut() {
@@ -421,7 +412,11 @@ impl Supervisor {
         if method.is_empty() {
             if let Some(request_id) = id.as_ref().and_then(Value::as_str) {
                 let shown = request_id.starts_with("show_");
-                let asked = if frame.get("error").is_some() && shown {
+                let held = self.worker_requests.get(request_id);
+                let foreign = held
+                    .and_then(|held| held.only)
+                    .is_some_and(|only| only != client);
+                let asked = if (frame.get("error").is_some() && shown) || foreign {
                     None
                 } else {
                     self.worker_requests.remove(request_id)
@@ -454,6 +449,12 @@ impl Supervisor {
                 self.send_client(client, line);
             }
             "session/new" | "session/resume" => {
+                if let Some(refused) = self.lease_refusal(client, &frame) {
+                    if let Some(id) = id {
+                        self.send_client(client, error_frame(id, -32602, refused));
+                    }
+                    return;
+                }
                 let root = frame
                     .pointer("/params/cwd")
                     .and_then(Value::as_str)
@@ -524,9 +525,14 @@ impl Supervisor {
             "_yi/seen" => self.mark_seen(client, id, &frame),
             "_yi/pin" => self.pin(client, id, &frame),
             "_yi/settings" | "_yi/set_default" => self.settings(client, id, &method, &frame),
+            "_yi/ext_list" | "_yi/ext_act" => self.manage(client, id, &method, &frame),
             "_yi/local" => self.local(client, id, &frame),
             "_yi/open" => self.open(client, id, &frame),
             "_yi/worker_replace" => self.replace(client, id, &frame).await,
+            "_yi/host" => self.host(client, id, frame).await,
+            // The worker's own ids name what it releases; a client's release is not the daemon's.
+            yi_types::acp_method::HOST_RELEASE_METHOD => {}
+            yi_types::acp::TOOLS_WITHDRAWN_METHOD => self.refuse_withdrawal(client, id),
             _ => self.route_session_frame(client, id, &method, frame).await,
         }
     }
@@ -630,16 +636,14 @@ impl Supervisor {
                 resumed,
                 turns,
                 schema,
+                lends,
+                ..
             }) = self.requests.remove(&rewritten)
             else {
                 return;
             };
             let answered = frame.get("result").is_some();
-            if let Some(id) = frame.pointer("/result/messageId").and_then(Value::as_str)
-                && let Some(entry) = schema.and_then(|session| self.sessions.get_mut(&session))
-            {
-                turns::schema(entry, id, client);
-            }
+            self.schema_taken(&frame, schema, client);
             let viewer = (client != SUPERVISOR).then_some(client);
             if client == SUPERVISOR && !answered {
                 return self.forget_failed_wake(resumed, &frame);
@@ -671,6 +675,7 @@ impl Supervisor {
                     }
                 }
                 self.persist();
+                self.lent(client, &session_id, lends);
                 // Anything the worker said between attaching and answering waited for this.
                 if client != SUPERVISOR {
                     self.flush_parked(&session_id, client);
@@ -788,6 +793,8 @@ impl Supervisor {
         }
         self.tell_exited(&root);
         self.worker_requests.retain(|_, held| held.root != root);
+        let sessions = &self.sessions;
+        (self.lenders).retain(|id, _| sessions.get(id).is_some_and(|entry| entry.root != root));
         // Invariant: a pin outlives its worker, or the next persist writes the ledger without it.
         self.sessions
             .retain(|_, entry| entry.root != root || entry.pinned_ms.is_some());
@@ -803,15 +810,20 @@ impl Supervisor {
         self.abandon_swap(&root, "the worker exited");
     }
 
-    fn handle_client_closed(&mut self, client: ClientId) {
+    async fn handle_client_closed(&mut self, client: ClientId) {
         self.clients.remove(&client);
+        self.lender_left(client);
         for entry in self.sessions.values_mut() {
             entry.attached.remove(&client);
             turns::forget(entry, client);
         }
         self.sessions
             .retain(|_, entry| !entry.provisional || !entry.attached.is_empty());
-        self.requests.retain(|_, request| request.client != client);
+        let mut gone: Vec<(u64, ClientRequest)> = (self.requests)
+            .extract_if(|_, request| request.client == client)
+            .collect();
+        gone.sort_unstable_by_key(|(id, _)| *id);
+        self.release_host(gone).await;
     }
 }
 
@@ -902,6 +914,7 @@ pub fn run_daemon(options: DaemonOptions, runtime: tokio::runtime::Runtime) -> i
             clients: HashMap::new(),
             requests: HashMap::new(),
             worker_requests: HashMap::new(),
+            lenders: HashMap::new(),
             parked: HashMap::new(),
             settings_tail: None,
             next_request: 0,
@@ -935,7 +948,7 @@ pub fn run_daemon(options: DaemonOptions, runtime: tokio::runtime::Runtime) -> i
                     ));
                     supervisor.handle_client_line(client, frame).await;
                 }
-                Input::ClientClosed(client) => supervisor.handle_client_closed(client),
+                Input::ClientClosed(client) => supervisor.handle_client_closed(client).await,
                 Input::WorkerLine(root, generation, frame, line) => {
                     if !supervisor.serves(&root, generation) {
                         continue;
@@ -1051,6 +1064,7 @@ mod tests {
             cwd_from_disk: HashMap::new(),
             requests: HashMap::new(),
             worker_requests: HashMap::new(),
+            lenders: HashMap::new(),
             parked: HashMap::new(),
             settings_tail: None,
             next_request: 0,
@@ -1173,8 +1187,10 @@ mod tests {
             original: json!(format!("r{at}")),
             root: "/repo".to_owned(),
             resumed: turns.map(|_| "pinned".to_owned()),
+            blocking: None,
             turns,
             schema: schema.map(str::to_owned),
+            lends: None,
         };
         supervisor.requests.insert(at, request);
     }

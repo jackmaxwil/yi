@@ -168,25 +168,56 @@ def ended(name, prompts, **options):
 class Attribution(unittest.TestCase):
     """A permission ask is judged only by what the request itself names."""
 
-    def test_a_childs_ask_is_refused_without_asking_the_callback(self):
+    def test_a_childs_ask_reaches_the_callback_naming_the_child_and_its_tool(self):
         seen = []
         pipe, _, (a,) = replay("child", ["Delegate the tidy."], approve=lambda call: seen.append(call) or yi_sdk.ALLOW)
-        self.assertEqual([c.tool for c in seen], ["ipython"])
-        self.assertEqual(pipe.answers(), ["allow_once", "reject_once"])
-        (denied,) = a.denied
-        self.assertEqual((denied.call.child, denied.call.tool, denied.call.id), ("kid", "", "k1"))
-        self.assertIn("+k", denied.call.patch)
+        self.assertEqual([(c.tool, c.child) for c in seen], [("ipython", None), ("write", "kid")])
+        self.assertEqual(pipe.answers(), ["allow_once", "allow_once"])
+        self.assertEqual((seen[1].id, seen[1].args, a.denied), ("k1", {}, ()))
+        self.assertIn("+k", seen[1].patch)
 
-    def test_a_childs_ask_is_refused_even_when_its_call_id_matches_a_root_call(self):
+    def test_a_childs_ask_the_callback_refuses_is_listed_with_its_child(self):
         seen, pipe = [], Replay("child")
         for frame in pipe.incoming:
             subject = (frame.get("params") or {}).get("subject")
             if frame.get("method") == "session/request_permission" and subject:
                 subject["toolCall"]["toolCallId"] = "root1"
-        core = _core.Core({"cwd": "/scratch/child/repo", "approve": lambda call: seen.append(call) or True})
+        core = _core.Core({"cwd": "/scratch/child/repo", "approve": lambda call: seen.append(call) or not call.child})
         pipe.run(core.open())
         a = pipe.run(core.finish(pipe.run(core.start("Delegate the tidy."))))
-        self.assertEqual([c.tool for c in seen], ["ipython"])
+        self.assertEqual([c.tool for c in seen], ["ipython", "write"])
+        self.assertEqual((pipe.answers(), a.denied[0].call.child), (["allow_once", "reject_once"], "kid"))
+        self.assertEqual(a.denied[0].call.args, {}, "a child's root-matching call id must not borrow root args")
+
+    def test_an_ask_that_beats_its_prompts_reply_and_first_update_is_still_judged(self):
+        # Yi writes the prompt's reply after submitting the run, so under load the run's ask comes first.
+        seen, pipe = [], Replay("permission_allowed")
+        ask = next(f for f in pipe.incoming if f.get("method") == "session/request_permission")
+        pipe.incoming.remove(ask)
+        pipe.incoming.insert(next(i for i, f in enumerate(pipe.incoming)
+                                  if (f.get("params") or {}).get("update", {}).get("sessionUpdate") == "user_message"), ask)
+        core = _core.Core({"cwd": "/scratch/permission_allowed/repo", "approve": lambda call: seen.append(call) or True})
+        pipe.run(core.open())
+        a = pipe.run(core.finish(pipe.run(core.start("Tidy the note."))))
+        self.assertEqual(([(c.tool, c.args["path"]) for c in seen], pipe.answers(), a.final),
+                         ([("write", "note.txt")], ["allow_once"], "stop"))
+
+    def test_a_childs_ask_titled_as_a_roots_waiting_one_leaves_the_root_its_call(self):
+        turn, title = _core.TurnState({}, "s"), "write requires permission"
+        turn.requested, turn.calls = [("r1", title)], {"r1": ("write", {"path": "root.txt"})}
+        kid, _ = turn.call_of({"title": title, "_meta": {"yi": {"asker": {"childId": "kid"}}}})
+        root, why = turn.call_of({"title": title})
+        self.assertEqual((kid.id, kid.args, root.id, root.args, why), ("", {}, "r1", {"path": "root.txt"}, None))
+
+    def test_a_childs_ask_whose_title_names_no_tool_has_none_and_no_answer_refuses(self):
+        seen, pipe = [], Replay("child")
+        for frame in pipe.incoming:
+            if frame.get("method") == "session/request_permission" and (frame.get("params") or {}).get("_meta"):
+                frame["params"]["title"] = "git push"
+        core = _core.Core({"cwd": "/scratch/child/repo", "approve": lambda call: seen.append(call) or (None if call.child else True)})
+        pipe.run(core.open())
+        a = pipe.run(core.finish(pipe.run(core.start("Delegate the tidy."))))
+        self.assertEqual([(c.tool, c.child) for c in seen], [("ipython", None), (None, "kid")])
         self.assertEqual((pipe.answers(), a.denied[0].call.child), (["allow_once", "reject_once"], "kid"))
 
     def test_a_root_ask_with_no_subject_is_tied_to_its_call_by_the_permission_event(self):
@@ -366,11 +397,10 @@ class Joined(unittest.TestCase):
         drain(pipe, core)
         self.assertEqual([f for f in pipe.sent if "method" not in f], [], "a program answered the person's request")
 
-    def test_a_joined_session_takes_no_prompt_and_no_word_that_changes_it_and_sends_nothing(self):
+    def test_a_joined_session_takes_no_word_that_changes_it_and_sends_nothing(self):
         sid = "01a22c77-1fb2-7db3-a378-fde3760811a5"
-        for options, door in (({"approve": lambda c: True}, "apex/yi#2460"), ({"approve": "auto"}, "person's session"),
-                              ({"model": "loop/m1"}, "person's session"), ({"thinking": "off"}, "person's session"),
-                              ({"on_ask": print}, "apex/yi#2460")):
+        for options, door in (({"approve": "auto"}, "person's session"),
+                              ({"model": "loop/m1"}, "person's session"), ({"thinking": "off"}, "person's session")):
             pipe = Replay("attach_held")
             with self.assertRaises(yi_sdk.NotYet) as raised:
                 pipe.run(_core.Core(options, attached=True).open(sid))
@@ -378,10 +408,6 @@ class Joined(unittest.TestCase):
             self.assertEqual(pipe.sent, [])
         with self.assertRaises(ValueError):
             Replay("attach_held").run(_core.Core({"cwd": "/elsewhere"}, attached=True).open(sid))
-        pipe, core = joined("attach_held")
-        with self.assertRaises(yi_sdk.NotYet) as raised:
-            pipe.run(core.start("hello"))
-        self.assertIn("apex/yi#2460", str(raised.exception))
 
     def test_leaving_sends_nothing_so_the_session_and_its_run_go_on(self):
         pipe, core = created("attach_created_turn", "ask")
@@ -448,6 +474,18 @@ class Created(unittest.TestCase):
         a = pipe.run(core.finish(pipe.run(core.start("the program's queued prompt"))))
         self.assertEqual((a.final, bool(a)), ("dropped", False))
 
+    def test_a_record_after_an_event_gap_says_how_many_events_were_lost(self):
+        turns = pathlib.Path(__file__).resolve().parents[3] / "crates/types/tests/fixtures/acp/turn"
+        for name, lost, value in (("idle-gap-v1", 7, {"n": 1}), ("idle-v1", None, None)):
+            update = json.loads((turns / f"{name}.jsonl").read_text().splitlines()[0])["params"]["update"]
+            msg = update["_meta"]["yi"]["turn"]["messageIds"][0]
+            turn = _core.TurnState({}, "s", schema=dict)
+            turn.replied({"messageId": msg})
+            turn.feed({"sessionUpdate": "user_message", "messageId": msg})
+            turn.feed(update)
+            a = turn.end()
+            self.assertEqual((a.events_dropped, a.value, a.usage.total_tokens), (lost, value, 10020), name)
+
     def test_a_prompt_the_daemon_says_it_dropped_ends_dropped(self):
         turn = _core.TurnState({}, "s")
         turn.replied({"messageId": "msg_p9", "queuePlace": 1})
@@ -474,7 +512,7 @@ class Created(unittest.TestCase):
     def test_ask_mode_with_no_function_and_a_missing_door_raise_at_the_call(self):
         with self.assertRaises(ValueError):
             _core.Core({"approve": "ask"}, attached=True)
-        for options, door in (({"system": "Be terse."}, "apex/yi#2460"), ({"here": True}, "lanes.enabled"),
+        for options, door in (({"system": "Be terse."}, "apex/yi#2469"), ({"here": True}, "lanes.enabled"),
                               ({"model": yi_sdk.testing.faux(["x"])}, "--faux")):
             with self.assertRaises(yi_sdk.NotYet) as raised:
                 _core.Core(options, attached=True)

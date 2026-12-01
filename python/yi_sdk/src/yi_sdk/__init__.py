@@ -4,16 +4,16 @@
     import yi_sdk as yi
     print(yi.ask("What does this repository do?"))
 """
-import collections, json, os, shutil, signal, socket as sockets, subprocess, threading, weakref
+import collections, json, os, queue, shutil, signal, socket as sockets, subprocess, threading, time, weakref
 
-from ._core import (ALLOW, ALWAYS, DENY, Answer, Ask, AskOption, ChildUpdate, Core, Denied, Failed,
-                    NotYet, SessionInfo, Text, ToolCall, ToolEnd, ToolStart, argv)
+from ._core import (ALLOW, ALWAYS, DENY, Answer, Ask, AskOption, Busy, ChildUpdate, Core, Denied, Failed,
+                    NotYet, SessionInfo, Text, Tool, ToolCall, ToolEnd, ToolStart, argv, tool)
 from ._version import VERSION as __version__
-from ._wire import AgentEvent
+from ._wire import AgentEvent, SessionStats
 
-__all__ = ["ALLOW", "ALWAYS", "DENY", "AgentEvent", "Answer", "Ask", "AskOption", "ChildUpdate", "Daemon",
-           "Denied", "Failed", "NotYet", "Session", "SessionInfo", "Text", "ToolCall", "ToolEnd", "ToolStart",
-           "Turn", "Yi", "ask", "connect", "run", "session"]
+__all__ = ["ALLOW", "ALWAYS", "DENY", "AgentEvent", "Answer", "Ask", "AskOption", "Busy", "ChildUpdate", "Daemon",
+           "Denied", "Failed", "NotYet", "Session", "SessionInfo", "SessionStats", "Text", "Tool", "ToolCall",
+           "ToolEnd", "ToolStart", "Turn", "Yi", "ask", "connect", "run", "session", "tool"]
 TAIL = 40
 
 
@@ -41,6 +41,21 @@ def hang_up(sock):
     sock.close()
 
 
+def _read_lines(stream, lines):
+    """The reader thread: holds only the stream and the queue, so a dropped Pipe is still reaped."""
+    try:
+        for line in stream:
+            lines.put(line)
+    except (OSError, ValueError):
+        pass
+    lines.put(None)
+
+
+def timed_out(timeout, core, state):
+    return TimeoutError(f"result(timeout={timeout}): the turn still waits for {core.waiting(state)}; it is still "
+                        "live, so call result() again to keep waiting")
+
+
 def with_tail(error, tail):
     said = "".join(tail).strip()
     return Failed(f"{error}; yi acp said: {said}" if said else str(error), getattr(error, "answer", None))
@@ -63,7 +78,9 @@ class Pipe:
 
     def __init__(self, r, w, proc=None, sock=None):
         self.r, self.w, self.proc, self.sock = r, w, proc, sock
-        self.tail = collections.deque(maxlen=TAIL)
+        self.tail, self.lines, self.writing = collections.deque(maxlen=TAIL), queue.Queue(), threading.Lock()
+        self.reader = threading.Thread(target=_read_lines, args=(r, self.lines), daemon=True)
+        self.reader.start()
         self.drain = None
         if proc is not None:
             self.drain = threading.Thread(target=self.tail.extend, args=(proc.stderr,), daemon=True)
@@ -88,7 +105,7 @@ class Pipe:
         return cls(sock.makefile("r", encoding="utf-8", errors="replace"), sock.makefile("w", encoding="utf-8"),
                    sock=sock)
 
-    def run(self, gen):
+    def run(self, gen, deadline=None):
         value = None
         while True:
             try:
@@ -96,26 +113,46 @@ class Pipe:
             except StopIteration as stop:
                 return stop.value
             try:
-                value = self.do(effect)
+                value = self.do(effect, deadline)
             except KeyboardInterrupt:
                 self.reaper()
                 raise
 
-    def do(self, effect):
-        if effect[0] == "send":
-            try:
-                self.w.write(effect[1] + "\n")
+    def write(self, line):
+        try:
+            with self.writing:
+                self.w.write(line + "\n")
                 self.w.flush()
-                return True
-            except (BrokenPipeError, OSError, ValueError):
-                return False
+            return True
+        except (BrokenPipeError, OSError, ValueError):
+            return False
+
+    def lend(self, lent, args, reply):
+        """A lent tool's call on its own thread: the reader goes on, and a raise is a failed result."""
+        try:
+            self.write(reply(True, lent.invoke(args)))
+        except Exception as error:
+            self.write(reply(False, error))
+
+    def do(self, effect, deadline=None):
+        if effect[0] == "send":
+            return self.write(effect[1])
+        if effect[0] == "lend":
+            threading.Thread(target=self.lend, args=effect[1:], daemon=True).start()
+            return None
         if effect[0] == "read":
-            while line := self.r.readline():
+            while True:
+                try:
+                    line = self.lines.get(timeout=None if deadline is None else max(0, deadline - time.monotonic()))
+                except queue.Empty:
+                    raise TimeoutError from None
+                if line is None:
+                    self.lines.put(None)
+                    return None
                 try:
                     return json.loads(line)
                 except ValueError:
                     continue
-            return None
         try:
             return True, effect[1](effect[2])
         except Exception as error:
@@ -132,6 +169,7 @@ class Pipe:
         if self.drain is not None:
             self.drain.join(timeout=5)
             self.proc.stderr.close()
+        self.reader.join(timeout=5)
         self.r.close()
 
 
@@ -162,18 +200,24 @@ class Yi:
     def session(self, id=None, *, last=False, **options):
         return Session(self, id, last, options)
 
-    def run(self, prompt, **options):
+    def run(self, prompt, *, schema=None, **options):
         s = self.session(**options)
         try:
-            turn = s.start(prompt)
+            turn = s.start(prompt, schema=schema)
         except BaseException:
             s.close()
             raise
         turn._owner = s
         return turn
 
-    def ask(self, prompt, **options):
-        return self.run(prompt, **options).result()
+    def ask(self, prompt, *, schema=None, timeout=None, **options):
+        """`timeout=` raises TimeoutError and closes the session: an ask leaves no turn to wait on."""
+        turn = self.run(prompt, schema=schema, **options)
+        try:
+            return turn.result(timeout=timeout)
+        except TimeoutError:
+            turn._release()
+            raise
 
 
 class Daemon:
@@ -211,6 +255,80 @@ def connect(socket=None):
     return Daemon(path)
 
 
+def _own(session, tree):
+    if tree._session is not session:
+        raise ValueError(f"Tree {tree.name!r} belongs to another session; a session reaches only its own "
+                         "forks: fork it from this session's tree()")
+    return tree
+
+
+class Tree:
+    """The kernel's `Tree`: fork, diff, merge, rewind and discard a named set of files. `check`, and
+    `both` and `absent` built on it, run a command and are not offered to a client, so absent here."""
+
+    def __init__(self, session, name="self", next="", base=None):
+        self._session, self.name, self.next, self.base = session, name, next, base
+
+    def __str__(self):
+        return self.name
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        """`with session.tree().fork() as f:` discards `f` when the block ends, however it ends."""
+        self.discard()
+
+    def _ask(self, verb, kind, field=None, **fields):
+        return self._session._pipe.run(self._session._core.tree(verb, self.name, fields, kind, field))
+
+    def fork(self, name=None, *, at=None, carry=None):
+        """A new tree from this one, or from `at`, a tree id from `head()`, cut clean."""
+        reply = self._session._pipe.run(self._session._core.tree_fork(self.name, name, at, carry))
+        return Tree(self._session, reply.name, reply.next, reply.base)
+
+    def head(self):
+        return self._ask("head", "String", "tree")
+
+    def log(self, limit=20):
+        return self._ask("log", "Vec<String>", "rows", limit=limit)
+
+    def diff(self, against=None, path=None, offset=None):
+        """Files changed since the cut; `offset` starts a page where a cut row says to."""
+        return self._ask("diff", "HostTreeDiff", against=against, path=path, offset=offset)
+
+    def merge(self, *others):
+        return self._ask("merge", "HostTreeMerge", others=[str(getattr(o, "name", o)) for o in others])
+
+    def rewind(self, to, paths=None):
+        self._ask("rewind", "HostDone", to=to, paths=paths)
+
+    def discard(self):
+        return self._ask("discard", "HostTreeDiscard")
+
+
+class Memory:
+    """`memory.save`, `read`, `forget` and `search`: the repository's notes, then the user's global
+    ones; at most three saves a session, a client's and its cells' together."""
+
+    def __init__(self, run, core):
+        self._run, self._core = run, core
+
+    def save(self, markdown, fields=None):
+        return self._run(self._core.memory("save", {"markdown": markdown, "fields": fields}, "HostMemorySaved"))
+
+    def read(self, name, scope=None):
+        return self._run(self._core.memory("read", {"name": name, "scope": scope}, "HostMemoryNote"))
+
+    def forget(self, name, scope=None):
+        return self._run(self._core.memory("forget", {"name": name, "scope": scope}, "HostMemoryForgot"))
+
+    def search(self, query, scope=None, limit=None):
+        """The best hits; `notice` in the reply names the cut when `limit` (5) held some back."""
+        fields = {"query": query, "scope": scope, "limit": limit}
+        return self._run(self._core.memory("search", fields, "HostMemoryHits"))
+
+
 class Session:
     """A root session in its own `yi acp` process: new, or a stored one by id (`last=True` for the
     newest in this directory), or one joined through a [Daemon]. A context manager; `close()` reaps
@@ -237,11 +355,85 @@ class Session:
         """The version the binary reported at `initialize`."""
         return self._core.info.get("version")
 
-    def start(self, text):
-        return Turn(self, self._pipe.run(self._core.start(text)))
+    def start(self, text, *, schema=None):
+        """`schema=` (a dataclass, `list[...]`, a scalar type or a JSON schema dict) asks for a typed
+        answer: Yi checks the reply and `Answer.value` holds it. It never shares a run with another prompt."""
+        return Turn(self, self._pipe.run(self._core.start(text, schema)))
 
-    def prompt(self, text):
-        return self.start(text).result()
+    def prompt(self, text, *, schema=None, timeout=None):
+        return self.start(text, schema=schema).result(timeout=timeout)
+
+    def stats(self):
+        """The session's totals (`_yi/stats`): every run's record plus the late settled charges."""
+        return self._pipe.run(self._core.stats())
+
+    def run(self, prompt, **kwargs):
+        """Start a child (the kernel's `rlm.run`, the same keywords); not the module's `run`, which
+        starts a root's turn."""
+        return self._pipe.run(self._core.child_run(prompt, kwargs))
+
+    def wait(self, timeout=300.0, cursor=None):
+        """Block until a child moves (`rlm.wait`): `timeout` seconds, which the host clamps to 1 to 300
+        s, saying so in the reply's `clamped`."""
+        return self._pipe.run(self._core.wait(timeout, cursor))
+
+    def result(self, target, *, schema=None, timeout=None):
+        return self._pipe.run(self._core.result(target, schema, timeout))
+
+    def status(self, name=None):
+        return self._pipe.run(self._core.status(name))
+
+    def list_subagents(self):
+        return self._pipe.run(self._core.list_subagents())
+
+    def interrupt(self, target):
+        return self._pipe.run(self._core.interrupt(target))
+
+    def delete_subagent(self, target):
+        """Delete one running or retained child of this session; its last roster row."""
+        return self._pipe.run(self._core.delete_subagent(target))
+
+    def revoke(self, target, *, grace_s=30, reason=""):
+        """Take a running child's lease back: it is sent a cancel and has `grace_s` to stop."""
+        return self._pipe.run(self._core.revoke(target, grace_s, reason))
+
+    def find_models(self, query="", limit=8):
+        return self._pipe.run(self._core.find_models(query, limit))
+
+    def service(self, name, brief, restart=3, **kwargs):
+        """Start a service: a child whose `name` is its address while the session lives, respawned
+        on a crash at most `restart` times in ten minutes; the same name and brief attach to it."""
+        return self._pipe.run(self._core.service(name, brief, restart, kwargs))
+
+    def send(self, target, message, followup=False, *, reply_to=None, kind=None, ref=None,
+             conversation=None, deadline_ms=None):
+        """Send one letter from this session (`parent`); `followup=True` also starts the target's turn."""
+        options = {"reply_to": reply_to, "kind": kind, "ref": ref, "conversation": conversation,
+                   "deadline_ms": deadline_ms}
+        return self._pipe.run(self._core.mail(target, message, followup, options))
+
+    def request(self, target, message, timeout=300.0):
+        """Send a request and wait for its reply: `timeout` seconds, which the host clamps to 300 s,
+        saying so in the reply's `clamped`."""
+        return self._pipe.run(self._core.request(target, message, timeout))
+
+    def receive(self, timeout=300.0):
+        """Block until mail for this session arrives; the envelopes not yet shown, with the host's
+        `timeout_ms` and `clamped` (it clamps to 1 to 300 s). What it returns is never shown again."""
+        return self._pipe.run(self._core.receive(timeout))
+
+    def list_agents(self):
+        return self._pipe.run(self._core.list_agents())
+
+    def tree(self, name="self"):
+        """A tree by name, `self` being this session's checkout: the kernel's `rlm.tree()`. A `Tree`
+        another session made is refused: a session reaches only its own forks."""
+        return _own(self, name) if isinstance(name, Tree) else Tree(self, str(name))
+
+    @property
+    def memory(self):
+        """The notes this checkout and this user keep across sessions: `memory.*` as a cell sends it."""
+        return Memory(self._pipe.run, self._core)
 
     def steer(self, text):
         """Steer this session's turn; on a joined session, the run in flight, whoever started it."""
@@ -286,13 +478,24 @@ class Turn:
         self._session, self._state, self._owner = session, state, None
 
     def __iter__(self):
+        return self._events(None)
+
+    def _events(self, deadline):
+        """A timeout leaves the turn and its session live; every other way out closes an owned one."""
         try:
-            while (item := self._session._pipe.run(self._session._core.next(self._state))) is not None:
+            while (item := self._session._pipe.run(self._session._core.next(self._state), deadline)) is not None:
                 yield item
-        finally:
-            if self._owner:
-                self._owner.close()
-                self._owner = None
+        except TimeoutError:
+            raise
+        except BaseException:
+            self._release()
+            raise
+        self._release()
+
+    def _release(self):
+        if self._owner:
+            owner, self._owner = self._owner, None
+            owner.close()
 
     @property
     def text(self):
@@ -306,15 +509,15 @@ class Turn:
         """Raises [Failed], sending nothing, once this turn has ended or while its prompt waits behind another run."""
         self._session._pipe.run(self._session._core.cancel(self._state))
 
-    def result(self):
-        """The Answer, after the turn ends; every ending makes one and nothing is raised after it."""
+    def result(self, *, timeout=None):
+        """The Answer, after the turn ends; every ending makes one and nothing is raised after it.
+        Past `timeout` seconds it raises TimeoutError saying what the turn waits for, and stays live."""
+        deadline = None if timeout is None else time.monotonic() + timeout
         try:
-            for _ in self:
+            for _ in self._events(deadline):
                 pass
-        finally:
-            if self._owner:
-                self._owner.close()
-                self._owner = None
+        except TimeoutError:
+            raise timed_out(timeout, self._session._core, self._state) from None
         return self._state.answer
 
 
@@ -326,14 +529,14 @@ def _client(options):
     return _DEFAULT if home is None and binary is None else Yi(home=home, bin=binary)
 
 
-def ask(prompt, **options):
+def ask(prompt, *, schema=None, timeout=None, **options):
     """One question, one Answer: `run(prompt).result()` with the session closed after."""
-    return _client(options).ask(prompt, **options)
+    return _client(options).ask(prompt, schema=schema, timeout=timeout, **options)
 
 
-def run(prompt, **options):
+def run(prompt, *, schema=None, **options):
     """The same turn as `ask`, returned while it runs; its session closes when the turn ends."""
-    return _client(options).run(prompt, **options)
+    return _client(options).run(prompt, schema=schema, **options)
 
 
 def session(id=None, *, last=False, **options):

@@ -75,9 +75,13 @@ fn red_check() -> ChildExit {
 const PREVIEW_CHARS: usize = 240;
 
 pub(crate) fn preview(text: &str, name: &str) -> String {
-    let compact = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let next = format!("read history://{name}");
-    crate::mailbox::clamp(&compact, PREVIEW_CHARS, "PREVIEW_CHARS", &next)
+    let (kept, cut) = clamp_words(text, PREVIEW_CHARS, "PREVIEW_CHARS", name);
+    format!("{kept}{cut}")
+}
+
+pub(crate) fn clamp_words(text: &str, cap: usize, name: &str, child: &str) -> (String, String) {
+    let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    crate::mailbox::clamp_parts(&words, cap, name, &format!("read history://{child}"))
 }
 
 /// One incarnation's spend: its fresh fold and whether its lease is crossed.

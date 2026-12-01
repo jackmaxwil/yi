@@ -150,16 +150,6 @@ impl SidebarMode {
     }
 }
 
-impl From<yi_types::config::SidebarState> for SidebarMode {
-    fn from(state: yi_types::config::SidebarState) -> Self {
-        match state {
-            yi_types::config::SidebarState::Rail => Self::Rail,
-            yi_types::config::SidebarState::Full => Self::Full,
-            yi_types::config::SidebarState::Hidden => Self::Hidden,
-        }
-    }
-}
-
 #[expect(
     clippy::disallowed_methods,
     reason = "row ages and a fresh session's birth are read against the wall clock"
@@ -232,6 +222,8 @@ pub struct NbCell {
     pub image_bytes: Vec<usize>,
     pub dropped_image_bytes: Vec<usize>,
     pub images_past_limit: usize,
+    pub displays: Vec<(String, String)>,
+    pub display_bytes: Vec<(String, usize)>,
     pub duration_ms: Option<u64>,
     pub running: bool,
 }
@@ -276,7 +268,6 @@ pub enum PaneContent {
     Terminal(Box<crate::pty::Pty>),
     Editor(Box<crate::editor_view::Tabs>),
     Settings(Box<crate::settings::Settings>),
-    Mcp(Box<yi_tui::mcp::McpPage>),
     Browser(Box<crate::browser::BrowserPane>),
 }
 
@@ -462,7 +453,6 @@ impl Pane {
             | PaneContent::Terminal(_)
             | PaneContent::Editor(_)
             | PaneContent::Settings(_)
-            | PaneContent::Mcp(_)
             | PaneContent::Browser(_) => None,
         }
     }
@@ -513,6 +503,7 @@ pub struct ConsoleState {
     pub banner: Option<String>,
     pub orphan_asks: Vec<(String, acp::RequestPermissionRequest)>,
     pub rewriters: BTreeMap<SessionId, yi_types::config::RewriteLength>,
+    pub suggesters: std::collections::BTreeSet<SessionId>,
     pub dropped_frames: u64,
     pub quit: bool,
     pub sidebar: SidebarMode,
@@ -522,6 +513,9 @@ pub struct ConsoleState {
     pub diffs: BTreeMap<SessionId, SessionDiff>,
     pub notebooks: BTreeMap<SessionId, Vec<NbCell>>,
     pub side_opened: std::collections::BTreeSet<SessionId>,
+    /// Sessions whose live AgentStart or AgentEnd came after their resume went out, so the
+    /// reply's running flag is older than what the pane already knows.
+    pub edged: std::collections::BTreeSet<SessionId>,
     pub auto_side: bool,
     pub title: Option<yi_tui::title::Scene>,
     pub title_start: std::time::Instant,
@@ -541,6 +535,8 @@ pub struct ConsoleState {
     pub parked: BTreeMap<SessionId, Box<Chat>>,
     pub chrome: crate::browser::Chrome,
     pub browser_placed: BTreeMap<PaneId, crate::placed::Placed>,
+    pub notebook_page: Option<(PaneId, crate::browser::NotebookPage)>,
+    pub chat_page: Option<(PaneId, crate::browser::NotebookPage)>,
     pub home: Option<String>,
     /// The Files sidebar on the right edge; it stays up while a file opens in a pane beside it.
     pub files: Option<crate::files::Files>,
@@ -578,6 +574,7 @@ impl ConsoleState {
             banner: None,
             orphan_asks: Vec::new(),
             rewriters: BTreeMap::new(),
+            suggesters: std::collections::BTreeSet::new(),
             dropped_frames: 0,
             sidebar: SidebarMode::Rail,
             sidebar_cols: 0,
@@ -586,6 +583,7 @@ impl ConsoleState {
             diffs: BTreeMap::new(),
             notebooks: BTreeMap::new(),
             side_opened: std::collections::BTreeSet::new(),
+            edged: std::collections::BTreeSet::new(),
             auto_side: true,
             title: None,
             title_start: std::time::Instant::now(),
@@ -604,6 +602,8 @@ impl ConsoleState {
             parked: BTreeMap::new(),
             chrome: crate::browser::Chrome::default(),
             browser_placed: BTreeMap::new(),
+            notebook_page: None,
+            chat_page: None,
             home: None,
             files: None,
             snap: None,

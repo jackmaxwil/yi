@@ -65,16 +65,18 @@ fn fixture(tag: &str) -> Result<Scratch, Box<dyn Error>> {
 }
 
 fn run(root: &Path, input: Map<String, Value>) -> String {
-    let output = GetContextTool.execute(input, &ToolContext::new(root.to_path_buf()));
-    output
-        .result
-        .content
-        .iter()
+    run_in(&ToolContext::new(root.to_path_buf()), input).0
+}
+
+fn run_in(context: &ToolContext, input: Map<String, Value>) -> (String, Option<Value>) {
+    let output = GetContextTool.execute(input, context);
+    let text = (output.result.content.iter())
         .map(|content| match content {
             Content::Text { text, .. } => text.clone(),
             _ => String::new(),
         })
-        .collect()
+        .collect();
+    (text, output.value)
 }
 
 #[test]
@@ -193,7 +195,7 @@ fn the_task_argument_adds_one_layer_to_the_denominator() -> TestResult {
     let packet = run(&dir, input);
     let header = packet.lines().nth(1).unwrap_or_default();
     assert!(
-        header == "COMPLETE" || header.starts_with("PARTIAL - 4 of 5 layers"),
+        header == "COMPLETE" || header.starts_with("PARTIAL - 3 of 4 layers"),
         "a task map is asked for and counted: {packet}"
     );
     assert!(!packet.contains("## task map\nnot asked:"), "{packet}");
@@ -252,7 +254,7 @@ fn a_byte_capped_skeleton_layer_ends_on_whole_rows_with_its_footer() -> TestResu
     }
     let packet = run(&dir, Map::new());
     let layer = skeleton_layer(&packet);
-    assert!(!layer.contains("truncated at 4000 bytes"), "{layer}");
+    assert!(!layer.contains("layer cap 4000"), "{layer}");
     let last = layer.trim_end().lines().last().unwrap_or_default();
     assert!(
         last.starts_with("[skeletons truncated: ")
@@ -371,7 +373,7 @@ fn took_turns(args: &str) -> bool {
     let done = lines
         .iter()
         .position(|line| Some(line.to_string()) == first);
-    asked.len() == 3 && done.is_some_and(|done| asked.get(1).is_some_and(|&next| done < next))
+    asked.len() >= 3 && done.is_some_and(|done| asked.get(1).is_some_and(|&next| done < next))
 }
 
 /// Reruns `name` with PATH and HOME holding only a fake `ripwire` (a pinned install would win)
@@ -726,7 +728,13 @@ fn a_type_with_no_calls_points_at_grep() -> TestResult {
     };
     let near = ask(Path::new(&dir), "symbol", "HashlineEditTool");
     assert!(
-        near.contains("[HashlineEditTool: no call found either way; ripwire matches calls by name and does not track uses of a type — grep -rn 'HashlineEditTool' for those]"),
+        near.contains("uses of HashlineEditTool: absent: ripwire --uses="),
+        "{near}"
+    );
+    assert!(
+        near.contains(
+            "[HashlineEditTool: no call or use found; grep -rn 'HashlineEditTool' to verify]"
+        ),
         "{near}"
     );
     Ok(())
@@ -762,5 +770,287 @@ fn a_gate_command_is_listed_once() -> TestResult {
     fs::write(dir.join("Justfile"), "check:\n")?;
     let packet = run(&dir, Map::new());
     assert_eq!(packet.matches("just check  (").count(), 1, "{packet}");
+    Ok(())
+}
+
+#[test]
+fn paths_scopes_skeletons_to_requested_directories_and_files() -> TestResult {
+    let dir = fixture("scoped-paths")?;
+    fs::create_dir_all(dir.join("area_a"))?;
+    fs::create_dir_all(dir.join("area_b"))?;
+    fs::write(dir.join("area_a/one.rs"), "pub fn in_a() {}\n")?;
+    fs::write(dir.join("area_b/two.rs"), "pub fn in_b() {}\n")?;
+    let mut input = Map::new();
+    input.insert("paths".to_owned(), json!(["area_a", "area_typo"]));
+    let packet = run(&dir, input);
+    let layer = skeleton_layer(&packet);
+    assert!(layer.contains("area_a/one.rs"), "{layer}");
+    assert!(
+        layer.contains("[paths: area_typo not found, skipped]"),
+        "{layer}"
+    );
+    assert!(!layer.contains("area_b/two.rs"), "{layer}");
+    assert!(
+        packet.contains("## git change heat\nnot asked: pass include=[\"heat\"]"),
+        "{packet}"
+    );
+    Ok(())
+}
+
+#[test]
+fn focused_packet_includes_heat_when_explicitly_requested() -> TestResult {
+    let dir = fixture("include-heat")?;
+    let mut input = Map::new();
+    input.insert("paths".to_owned(), json!(["alpha.rs"]));
+    input.insert("include".to_owned(), json!(["heat"]));
+    let packet = run(&dir, input);
+    assert!(packet.contains("   2  alpha.rs"), "{packet}");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn type_uses_affected_tests_and_slices_reach_packet_and_program_value() -> TestResult {
+    const NAME: &str = "type_uses_affected_tests_and_slices_reach_packet_and_program_value";
+    let Some(dir) = std::env::var_os("YI_FAKE_RIPWIRE") else {
+        let answers = [
+            ("--for=", "for.json"),
+            ("--callers=", "callers-type.json"),
+            ("--callees=", "callees-type.json"),
+            ("--uses=", "uses.xml"),
+            ("--affected=", "affected.xml"),
+        ];
+        return with_fake_ripwire(NAME, false, &answers);
+    };
+    let dir = Path::new(&dir);
+    let mut input = Map::new();
+    input.insert("task".to_owned(), json!("change what alpha returns"));
+    input.insert("task".to_owned(), json!("change what alpha returns"));
+    input.insert("symbols".to_owned(), json!(["text_output"]));
+    input.insert("include".to_owned(), json!(["tests"]));
+    let mut context = ToolContext::new(dir.to_path_buf());
+    context.program = true;
+    let (text, value) = run_in(&context, input);
+    assert!(text.contains("uses of text_output:"), "{text}");
+    assert!(text.contains("## affected tests"), "{text}");
+    assert!(text.contains("crates/tools/tests/spell.rs"), "{text}");
+    assert!(text.contains("## partition slices"), "{text}");
+    assert!(text.contains("local://src/lib.rs#L1-44"), "{text}");
+    assert!(text.contains("[partition slices: 20 of "), "{text}");
+    let value = value.ok_or("missing program value")?;
+    let slices = value["slices"].as_array().ok_or("missing slices")?;
+    assert!(!slices.is_empty(), "{value}");
+    let tests = value["tests"].as_array().ok_or("missing tests")?;
+    assert!(
+        tests
+            .iter()
+            .any(|t| t.as_str() == Some("crates/tools/tests/spell.rs")),
+        "{value}"
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn deny_read_hides_walled_paths_from_ripwire_layers_and_slices() -> TestResult {
+    const NAME: &str = "deny_read_hides_walled_paths_from_ripwire_layers_and_slices";
+    let Some(dir) = std::env::var_os("YI_FAKE_RIPWIRE") else {
+        let answers = [
+            ("--for=", "for.json"),
+            ("--callers=", "callers.json"),
+            ("--callees=", "callees.json"),
+        ];
+        return with_fake_ripwire(NAME, false, &answers);
+    };
+    let dir = Path::new(&dir);
+    let mut input = Map::new();
+    input.insert("task".to_owned(), json!("change what alpha returns"));
+    input.insert("symbol".to_owned(), json!("alpha"));
+    let mut context = ToolContext::new(dir.to_path_buf());
+    context.deny_read = vec![dir.join("src/beta.rs")];
+    context.program = true;
+    let (text, value) = run_in(&context, input);
+    assert!(!text.contains("src/beta.rs"), "walled path leaked: {text}");
+    assert!(text.contains("walled path(s) hidden"), "{text}");
+    let value = value.ok_or("missing program value")?;
+    let serialized = value.to_string();
+    assert!(
+        !serialized.contains("src/beta.rs"),
+        "walled path leaked into ContextValue: {serialized}"
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn deny_read_hides_repo_relative_paths_when_run_from_a_subdirectory() -> TestResult {
+    const NAME: &str = "deny_read_hides_repo_relative_paths_when_run_from_a_subdirectory";
+    let Some(dir) = std::env::var_os("YI_FAKE_RIPWIRE") else {
+        let answers = [
+            ("--for=", "for.json"),
+            ("--callers=", "callers.json"),
+            ("--callees=", "callees.json"),
+        ];
+        return with_fake_ripwire(NAME, false, &answers);
+    };
+    let dir = Path::new(&dir);
+    fs::create_dir_all(dir.join(".git"))?;
+    fs::create_dir_all(dir.join("sub"))?;
+    let mut input = Map::new();
+    input.insert("task".to_owned(), json!("change what alpha returns"));
+    input.insert("symbol".to_owned(), json!("alpha"));
+    let mut context = ToolContext::new(dir.join("sub"));
+    context.deny_read = vec![dir.join("src/beta.rs")];
+    context.program = true;
+    let (text, value) = run_in(&context, input);
+    assert!(!text.contains("src/beta.rs"), "walled path leaked: {text}");
+    let value = value.ok_or("missing program value")?;
+    assert!(!value.to_string().contains("src/beta.rs"), "{value}");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn deny_read_withholds_symbol_bodies_and_says_why() -> TestResult {
+    const NAME: &str = "deny_read_withholds_symbol_bodies_and_says_why";
+    let Some(dir) = std::env::var_os("YI_FAKE_RIPWIRE") else {
+        return with_fake_ripwire(NAME, false, &[("--expand=", "expand-walled.xml")]);
+    };
+    let dir = Path::new(&dir);
+    let mut input = Map::new();
+    input.insert("symbols".to_owned(), json!(["alpha"]));
+    input.insert("include".to_owned(), json!(["bodies"]));
+    let mut context = ToolContext::new(dir.to_path_buf());
+    context.deny_read = vec![dir.join("src/beta.rs")];
+    let (text, _) = run_in(&context, input);
+    assert!(
+        !text.contains("walled_secret_body"),
+        "walled body leaked: {text}"
+    );
+    assert!(
+        text.contains("withheld while deny_read walls paths"),
+        "{text}"
+    );
+    Ok(())
+}
+
+/// Nine named files reach `--affected` as eight, and the layer names the cap that cut the ninth.
+#[cfg(unix)]
+#[test]
+fn affected_tests_name_their_target_cap_at_the_limit_plus_one() -> TestResult {
+    const NAME: &str = "affected_tests_name_their_target_cap_at_the_limit_plus_one";
+    let Some(dir) = std::env::var_os("YI_FAKE_RIPWIRE") else {
+        return with_fake_ripwire(NAME, false, &[("--affected=", "affected.xml")]);
+    };
+    let dir = Path::new(&dir);
+    let traced = |count: usize| -> Result<String, Box<dyn Error>> {
+        let names: Vec<String> = (0..count).map(|n| format!("t{n}.rs")).collect();
+        for name in &names {
+            fs::write(dir.join(name), "pub fn t() {}\n")?;
+        }
+        let mut input = Map::new();
+        input.insert("paths".to_owned(), json!(names));
+        input.insert("include".to_owned(), json!(["tests"]));
+        Ok(run(dir, input))
+    };
+    let at = traced(8)?;
+    assert!(!at.contains("[affected tests: traced from"), "{at}");
+    let past = traced(9)?;
+    let notice = "[affected tests: traced from 8 of 9 target files, cap 8 — pass paths=";
+    assert!(past.contains(notice), "{past}");
+    Ok(())
+}
+
+/// Ripwire's own budgets cut recalled docs and packed bodies; recorded from ripwire 0.6.5 with
+/// `--max-tokens=300` and `--token-budget=1500`, and each cut is named with the call past it.
+#[cfg(unix)]
+#[test]
+fn ripwires_doc_and_body_cuts_are_named() -> TestResult {
+    const NAME: &str = "ripwires_doc_and_body_cuts_are_named";
+    let Some(dir) = std::env::var_os("YI_FAKE_RIPWIRE") else {
+        let answers = [
+            ("--for=", "for.json"),
+            ("--pack-task=", "pack-task-capped.json"),
+            ("--recall=", "recall-capped.out"),
+        ];
+        return with_fake_ripwire(NAME, false, &answers);
+    };
+    let mut input = Map::new();
+    input.insert("task".to_owned(), json!("cut output ceiling"));
+    input.insert("include".to_owned(), json!(["bodies", "docs"]));
+    let packet = run(Path::new(&dir), input);
+    let recall =
+        "[recall: 1 of 6 doc files, cut at ripwire's token budget — bash: ripwire . --recall=";
+    assert!(packet.contains(recall), "{packet}");
+    let bodies =
+        "[symbol bodies: 1 of 6, cut at ripwire's byte budget — bash: ripwire . --pack-task=";
+    assert!(packet.contains(bodies), "{packet}");
+    assert!(
+        packet.contains("src/lib.rs:195\nfn view_inner("),
+        "{packet}"
+    );
+    Ok(())
+}
+
+fn wide_fixture(tag: &str) -> Result<Scratch, Box<dyn Error>> {
+    let dir = fixture(tag)?;
+    let body: String = (0..12)
+        .map(|n| format!("pub fn a_rather_long_generated_function_name_{n:02}() {{}}\n"))
+        .collect();
+    for index in 0..30 {
+        fs::write(dir.join(format!("wide{index:02}.rs")), &body)?;
+    }
+    Ok(dir)
+}
+
+/// Three full layers at a third of the budget each overflow it, so the packet's own cut speaks.
+#[test]
+fn a_budget_below_the_default_bounds_the_whole_packet_and_says_so() -> TestResult {
+    let dir = wide_fixture("budget-small")?;
+    for index in 0..15 {
+        let name = format!("heat{index:02}_a_name_long_enough_to_fill_the_heat_layer_rows.txt");
+        fs::write(dir.join(&name), "hot\n")?;
+        git(&dir, &["add", &name])?;
+    }
+    git(&dir, &["commit", "-m", "heat"])?;
+    let row = |n: usize| {
+        format!(
+            "{{\"fingerprint\":\"fp-{n}\",\"title\":\"{}\"}}\n",
+            "x".repeat(150)
+        )
+    };
+    fs::write(
+        dir.join(".yi/mining/issues.jsonl"),
+        (0..10).map(row).collect::<String>(),
+    )?;
+    let mut input = Map::new();
+    input.insert("budget".to_owned(), json!(2_000));
+    let packet = run(&dir, input);
+    let layer = skeleton_layer(&packet);
+    assert!(layer.len() <= 2_000 / 3 + 64, "{}: {layer}", layer.len());
+    let (kept, notice) = packet
+        .rsplit_once("\n[packet: ")
+        .ok_or("no packet notice")?;
+    assert!(
+        notice.starts_with(&format!("{} of ", kept.len())),
+        "{notice}"
+    );
+    assert!(
+        notice.contains(" bytes, budget 2000; pass budget up to 64000"),
+        "{notice}"
+    );
+    assert!(kept.len() <= 2_000, "{} bytes: {packet}", kept.len());
+    Ok(())
+}
+
+#[test]
+fn a_budget_above_the_default_keeps_a_layer_past_four_kilobytes() -> TestResult {
+    let dir = wide_fixture("budget-large")?;
+    let mut input = Map::new();
+    input.insert("budget".to_owned(), json!(30_000));
+    let packet = run(&dir, input);
+    let layer = skeleton_layer(&packet);
+    assert!(layer.len() > 4_000, "{}: {layer}", layer.len());
+    assert!(!packet.contains("[packet: "), "{packet}");
     Ok(())
 }

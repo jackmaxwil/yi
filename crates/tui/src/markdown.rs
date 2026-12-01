@@ -10,7 +10,7 @@ use words::{code_hue, marked_words};
 mod run;
 mod settled;
 pub(crate) mod words;
-pub use run::{render_answer, run_chip, shell_blocks};
+pub use run::{Block, VISUAL_ROWS, chip_blocks, render_answer, run_chip};
 pub use settled::Settled;
 
 const CODE_RAIL_INDENT: &str = "│ ";
@@ -381,6 +381,8 @@ struct Builder<'t> {
     link: Option<(String, String)>,
     table: Option<TableState>,
     item_gap: Option<bool>,
+    /// Where an open visual fence's rows began, so it can keep [`run::VISUAL_ROWS`] for its page.
+    visual_from: Option<usize>,
 }
 
 struct ListLevel {
@@ -709,6 +711,9 @@ fn reduce_inline<'e>(b: &mut Builder, event: Event<'e>) -> Option<Event<'e>> {
                 b.push(Span::styled(format!(" ({dest})"), url));
             }
         }
+        event @ (Event::Start(Tag::Image { .. }) | Event::End(TagEnd::Image)) => {
+            run::image(b, event);
+        }
         Event::Code(code) => {
             let style = Style::default().fg(code_hue(b.theme, &code));
             b.push(Span::styled(inline_tabs(&code), style));
@@ -843,6 +848,7 @@ fn paint(
         link: None,
         table: None,
         item_gap: None,
+        visual_from: None,
     };
     for (event, range) in Parser::new_ext(source, OPTIONS).into_offset_iter() {
         // Incident: list looseness, decided by text yet to arrive, re-spaced committed items; an item
@@ -924,6 +930,7 @@ fn paint(
                             run::offer(&mut head, lang, b.theme);
                         }
                         b.out.push(head);
+                        run::mark_visual(&mut b, lang);
                     }
                 } else if !continued {
                     *b.code_lang = None;
@@ -932,6 +939,7 @@ fn paint(
             }
             Event::End(TagEnd::CodeBlock) => {
                 b.flush_line();
+                run::keep_visual_rows(&mut b);
                 b.close_rail();
                 b.in_code_block = false;
             }

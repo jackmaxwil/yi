@@ -77,7 +77,8 @@ fn leaves() -> Vec<String> {
                 classifier,
                 selector,
                 web_search,
-                rewriter
+                rewriter,
+                suggester
             }),
         ),
         ("web_search", fields!(WebSearchConfig { engine })),
@@ -108,7 +109,14 @@ fn leaves() -> Vec<String> {
                 project_order
             }),
         ),
-        ("browser", fields!(BrowserConfig { path })),
+        (
+            "browser",
+            fields!(BrowserConfig {
+                path,
+                engine,
+                automation
+            }),
+        ),
         (
             "tui",
             fields!(TuiConfig {
@@ -397,6 +405,40 @@ fn web_search_role_and_engine_load_from_config() -> Result<(), Box<dyn std::erro
     );
     let search = config.web_search.ok_or("missing web search config")?;
     assert_eq!(search.engine.as_deref(), Some("exa"));
+    Ok(())
+}
+
+/// Dies with the engine or automation rows offering a value the strict parse refuses, with
+/// `agent-browser` spelled any other way, or with an unset engine not the row's `moli`.
+#[test]
+fn the_browser_rows_save_what_the_config_loads() -> Result<(), Box<dyn std::error::Error>> {
+    let (config, _) = yi_types::config::parse(
+        &json!({"browser": {"engine": "chrome", "automation": "agent-browser"}}).to_string(),
+    )?;
+    let browser = config.browser.ok_or("no browser section")?;
+    assert_eq!(
+        browser.engine,
+        Some(yi_types::config::BrowserEngine::Chrome)
+    );
+    assert_eq!(
+        browser.automation,
+        Some(yi_types::config::BrowserAutomation::AgentBrowser)
+    );
+    let refused = yi_types::config::parse(&json!({"browser": {"engine": "webkit"}}).to_string());
+    assert!(refused.is_err(), "an engine Yi cannot run was taken");
+    let all = rows();
+    let engine = all
+        .iter()
+        .find(|row| row.id == "browser.engine")
+        .ok_or("no browser.engine row")?;
+    assert_eq!(engine.default, json!("moli"));
+    let (unset, _) = yi_types::config::parse("{}")?;
+    let chosen = (unset.browser.and_then(|browser| browser.engine)).unwrap_or_default();
+    assert_eq!(
+        chosen,
+        yi_types::config::BrowserEngine::Moli,
+        "a config with no browser section runs another engine than its settings row says"
+    );
     Ok(())
 }
 

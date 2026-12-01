@@ -1,0 +1,478 @@
+//! `_yi/host`: a client sends a host verb and its payload as data and reads the verb's reply as
+//! data, with the authority of a cell that client sent to the same kernel and no more.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use serde_json::{Map, Value};
+use tokio::task::JoinHandle;
+use yi_types::acp_method::reshape as shaped;
+use yi_types::acp_method::{AcpHostReleaseParams, HOST_FAILED, HOST_REFUSED};
+use yi_types::host_verb::{
+    HostAgents, HostDeleteReply, HostEmptyPayload, HostFindModelsPayload, HostInterruptReply,
+    HostModels, HostReceipts, HostReceivePayload, HostReceiveReply, HostRequestPayload,
+    HostRequestReply, HostResultPayload, HostResultReply, HostRevokePayload, HostRevokeReply,
+    HostRunPayload, HostSendPayload, HostServicePayload, HostSpawnReply, HostStatusPayload,
+    HostStatusReply, HostSubagents, HostTargetPayload, HostWaitPayload, HostWaitReply,
+};
+use yi_types::host_verb::{
+    HostDone, HostMemoryForgot, HostMemoryHits, HostMemoryNamePayload, HostMemoryNote,
+    HostMemorySavePayload, HostMemorySaved, HostMemorySearchPayload, HostTreeDiff,
+    HostTreeDiffPayload, HostTreeDiscard, HostTreeFork, HostTreeForkPayload, HostTreeHead,
+    HostTreeLog, HostTreeLogPayload, HostTreeMerge, HostTreeMergePayload, HostTreePayload,
+    HostTreeRewindPayload,
+};
+
+use crate::LineSink;
+
+/// Invariant: the verbs whose request stays open until the family moves, a reply or a letter comes,
+/// or the host's 300 s wait ceiling passes; only these count toward a cap or are dropped unanswered.
+const BLOCKING: [&str; 3] = ["rlm.wait", "agent_message.request", "rlm.receive"];
+
+/// Blocking requests one session holds across every client; the daemon caps each of its clients
+/// at [`PER_CLIENT`] below this, so a client at its own cap never locks another out.
+pub const PER_SESSION: usize = 32;
+/// Blocking requests one daemon client holds on one session.
+pub(crate) const PER_CLIENT: usize = 8;
+const BUSY: i64 = -32000;
+/// Incident: a 200,000-character payload came back whole inside its own refusal.
+const ECHO_CHARS: usize = 200;
+
+pub(crate) fn blocks(verb: &str) -> bool {
+    BLOCKING.contains(&verb)
+}
+
+/// The refusal a full cap answers: what is held, the cap by name and value, and what frees a slot.
+pub(crate) fn busy(held: usize, cap: &str, value: usize, frees: &str) -> (i64, String) {
+    let message = format!(
+        "busy: {held} blocking requests ({}) are open, at the {cap} cap of {value}; a slot frees when one answers{frees}",
+        BLOCKING.join(", ")
+    );
+    (BUSY, message)
+}
+
+/// Text a peer sent, echoed back no longer than [`ECHO_CHARS`], the cut named where it falls.
+fn echoed(text: &str) -> String {
+    let total = text.chars().count();
+    let Some(cut) = total.checked_sub(ECHO_CHARS).filter(|cut| *cut > 0) else {
+        return text.to_owned();
+    };
+    let half = ECHO_CHARS / 2;
+    let head: String = text.chars().take(half).collect();
+    let tail: String = text.chars().skip(half.saturating_add(cut)).collect();
+    format!(
+        "{head}[… kept {ECHO_CHARS} of {total} characters, the ECHO_CHARS cap of {ECHO_CHARS}; the rest is the request you sent …]{tail}"
+    )
+}
+
+type Shape = fn(Value) -> Result<Value, serde_json::Error>;
+
+/// Invariant: the only verbs `_yi/host` dispatches, each with the shape its payload must fit and
+/// the shape its reply is written in; anything else is refused before it reaches the host.
+pub(crate) const OFFERED: [(&str, Shape, Shape); 26] = [
+    (
+        "rlm.run",
+        shaped::<HostRunPayload>,
+        shaped::<HostSpawnReply>,
+    ),
+    (
+        "rlm.result",
+        shaped::<HostResultPayload>,
+        shaped::<HostResultReply>,
+    ),
+    (
+        "rlm.wait",
+        shaped::<HostWaitPayload>,
+        shaped::<HostWaitReply>,
+    ),
+    (
+        "rlm.status",
+        shaped::<HostStatusPayload>,
+        shaped::<HostStatusReply>,
+    ),
+    (
+        "rlm.list_subagents",
+        shaped::<HostEmptyPayload>,
+        shaped::<HostSubagents>,
+    ),
+    (
+        "rlm.interrupt",
+        shaped::<HostTargetPayload>,
+        shaped::<HostInterruptReply>,
+    ),
+    (
+        "rlm.delete_subagent",
+        shaped::<HostTargetPayload>,
+        shaped::<HostDeleteReply>,
+    ),
+    (
+        "rlm.revoke",
+        shaped::<HostRevokePayload>,
+        shaped::<HostRevokeReply>,
+    ),
+    (
+        "rlm.find_models",
+        shaped::<HostFindModelsPayload>,
+        shaped::<HostModels>,
+    ),
+    (
+        "rlm.service",
+        shaped::<HostServicePayload>,
+        shaped::<HostSpawnReply>,
+    ),
+    (
+        "agent_message.send",
+        shaped::<HostSendPayload>,
+        shaped::<HostReceipts>,
+    ),
+    (
+        "agent_message.request",
+        shaped::<HostRequestPayload>,
+        shaped::<HostRequestReply>,
+    ),
+    (
+        "agent_message.list_agents",
+        shaped::<HostEmptyPayload>,
+        shaped::<HostAgents>,
+    ),
+    (
+        "rlm.receive",
+        shaped::<HostReceivePayload>,
+        shaped::<HostReceiveReply>,
+    ),
+    (
+        "tree.fork",
+        shaped::<HostTreeForkPayload>,
+        shaped::<HostTreeFork>,
+    ),
+    ("tree.start", shaped::<HostEmptyPayload>, shaped::<HostDone>),
+    (
+        "tree.head",
+        shaped::<HostTreePayload>,
+        shaped::<HostTreeHead>,
+    ),
+    (
+        "tree.log",
+        shaped::<HostTreeLogPayload>,
+        shaped::<HostTreeLog>,
+    ),
+    (
+        "tree.diff",
+        shaped::<HostTreeDiffPayload>,
+        shaped::<HostTreeDiff>,
+    ),
+    (
+        "tree.merge",
+        shaped::<HostTreeMergePayload>,
+        shaped::<HostTreeMerge>,
+    ),
+    (
+        "tree.rewind",
+        shaped::<HostTreeRewindPayload>,
+        shaped::<HostDone>,
+    ),
+    (
+        "tree.discard",
+        shaped::<HostTreePayload>,
+        shaped::<HostTreeDiscard>,
+    ),
+    (
+        "memory.save",
+        shaped::<HostMemorySavePayload>,
+        shaped::<HostMemorySaved>,
+    ),
+    (
+        "memory.read",
+        shaped::<HostMemoryNamePayload>,
+        shaped::<HostMemoryNote>,
+    ),
+    (
+        "memory.forget",
+        shaped::<HostMemoryNamePayload>,
+        shaped::<HostMemoryForgot>,
+    ),
+    (
+        "memory.search",
+        shaped::<HostMemorySearchPayload>,
+        shaped::<HostMemoryHits>,
+    ),
+];
+
+fn refusal(verb: &str) -> String {
+    let refused_for_good = verb.starts_with("exec.") || verb.starts_with("tool.");
+    match verb {
+        "tool.call" => yi_runtime::kernel_tools::NOT_THE_AGENTS_CELL.to_owned(),
+        _ if refused_for_good || verb == "mcp.connect" => format!(
+            "{} is refused to a client: exec, tool and mcp.connect run commands or tools with no model in the loop",
+            echoed(verb)
+        ),
+        _ => {
+            let offered: Vec<&str> = OFFERED.iter().map(|(name, ..)| *name).collect();
+            format!(
+                "{} is not offered to a client yet; _yi/host offers {}",
+                echoed(verb),
+                offered.join(", ")
+            )
+        }
+    }
+}
+
+/// The payload to dispatch, as the kernel sends it, or the refusal earned before any dispatch.
+pub fn admit(verb: &str, payload: &Value) -> Result<Map<String, Value>, (i64, String)> {
+    let Some((_, check, _)) = OFFERED.iter().find(|(name, ..)| *name == verb) else {
+        return Err((HOST_REFUSED, refusal(verb)));
+    };
+    let mut payload = match payload {
+        Value::Null => Map::new(),
+        Value::Object(payload) => payload.clone(),
+        _ => {
+            let message = format!("{verb} payload: must be an object");
+            return Err((crate::INVALID_PARAMS, message));
+        }
+    };
+    check(Value::Object(payload.clone())).map_err(|error| {
+        let error = echoed(&error.to_string());
+        (crate::INVALID_PARAMS, format!("{verb} payload: {error}"))
+    })?;
+    // As the kernel's shim sends it: `type` last, so a payload key cannot reroute the request.
+    payload.insert("type".to_owned(), Value::from(verb));
+    Ok(payload)
+}
+
+pub(crate) fn reply_shape(verb: &str) -> Option<Shape> {
+    OFFERED
+        .iter()
+        .find(|(name, ..)| *name == verb)
+        .map(|(_, _, reply)| *reply)
+}
+
+struct Wait {
+    id: Value,
+    answered: Arc<AtomicBool>,
+    task: JoinHandle<()>,
+}
+
+/// The blocking `_yi/host` requests each session holds open, answered by whichever comes first:
+/// the verb, or a cancel, close, delete or release; any other verb answers as it ends.
+#[derive(Default)]
+pub struct HostRequests {
+    waits: HashMap<String, Vec<Wait>>,
+}
+
+impl HostRequests {
+    fn room(&mut self, session: &str) -> Result<(), (i64, String)> {
+        let held = self.waits.entry(session.to_owned()).or_default();
+        held.retain(|wait| !wait.task.is_finished());
+        if held.len() >= PER_SESSION {
+            let frees = ", or on session/cancel, session/close or session/delete";
+            return Err(busy(held.len(), "per-session", PER_SESSION, frees));
+        }
+        Ok(())
+    }
+
+    fn start(
+        &mut self,
+        session: &str,
+        (id, verb): (Value, String),
+        future: impl Future<Output = Result<Map<String, Value>, String>> + Send + 'static,
+        sink: LineSink,
+    ) {
+        let answered = Arc::new(AtomicBool::new(false));
+        let waits = blocks(&verb);
+        let task = {
+            let (answered, id) = (Arc::clone(&answered), id.clone());
+            tokio::spawn(async move {
+                let outcome = match future.await {
+                    Ok(reply) => crate::method::host(&verb, reply)
+                        .map_err(|error| (crate::INTERNAL_ERROR, error)),
+                    Err(error) => Err((HOST_FAILED, error)),
+                };
+                if !answered.swap(true, Ordering::SeqCst) {
+                    crate::respond(&sink, id, outcome);
+                }
+            })
+        };
+        // A verb that answers at once is not held: it may already have acted, so it answers.
+        if waits {
+            let wait = Wait { id, answered, task };
+            self.waits.entry(session.to_owned()).or_default().push(wait);
+        }
+    }
+
+    /// Every wait the session holds is answered cancelled and dropped, its hold with it.
+    pub fn cancel(&mut self, session: &str, sink: &LineSink) {
+        for wait in self.waits.remove(session).unwrap_or_default() {
+            drop_wait(wait, sink);
+        }
+    }
+
+    /// The waits named by request id, wherever they are held: a gone client's, sent by the daemon.
+    pub fn release(&mut self, params: &Value, sink: &LineSink) {
+        let asked: AcpHostReleaseParams = crate::method::parse(params);
+        for held in self.waits.values_mut() {
+            let (gone, kept) = std::mem::take(held)
+                .into_iter()
+                .partition(|wait| asked.request_ids.contains(&wait.id));
+            *held = kept;
+            gone.into_iter().for_each(|wait| drop_wait(wait, sink));
+        }
+    }
+}
+
+fn drop_wait(wait: Wait, sink: &LineSink) {
+    if !wait.answered.swap(true, Ordering::SeqCst) {
+        wait.task.abort();
+        let cancelled = Err((crate::REQUEST_CANCELLED, "cancelled".to_owned()));
+        crate::respond(sink, wait.id, cancelled);
+    }
+}
+
+impl crate::AcpState {
+    /// Answered by the verb's own task once it settles; only a refusal answers here.
+    pub(crate) fn host(
+        &mut self,
+        id: Value,
+        params: &Value,
+    ) -> Option<Result<Value, (i64, String)>> {
+        let asked: yi_types::acp_method::AcpHostParams = crate::method::parse(params);
+        // Refused before any load: a bad verb or payload never reopens a stored session.
+        let payload = match admit(&asked.verb, &asked.payload) {
+            Ok(payload) => payload,
+            Err(refused) => return Some(Err(refused)),
+        };
+        if blocks(&asked.verb)
+            && let Err(busy) = self.host_requests.room(&asked.session_id)
+        {
+            return Some(Err(busy));
+        }
+        if !asked.session_id.is_empty() {
+            self.ensure_loaded(&asked.session_id);
+        }
+        let started = self.session(params).and_then(|(handle, session_id)| {
+            let service = (handle.session.kernel_service())
+                .ok_or((crate::INTERNAL_ERROR, "no kernel is attached".to_owned()))?;
+            Ok((session_id, service))
+        });
+        let (session_id, service) = match started {
+            Ok(started) => started,
+            Err(refused) => return Some(Err(refused)),
+        };
+        let Some(future) = service.client_request(&asked.verb, payload) else {
+            let missing = format!(
+                "host request type \"{}\" is not available in this session",
+                asked.verb
+            );
+            return Some(Err((yi_types::acp_method::HOST_REFUSED, missing)));
+        };
+        let sink = Arc::clone(&self.sink);
+        (self.host_requests).start(&session_id, (id, asked.verb), future, sink);
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::{Arc, Mutex};
+
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    /// Dies with a released wait still holding its client's cell, a release that drops a wait it
+    /// did not name, or a released wait left unanswered.
+    #[tokio::test]
+    async fn a_release_drops_only_the_waits_it_names_and_frees_their_hold() -> Result<(), String> {
+        let written: Arc<Mutex<Vec<Value>>> = Arc::default();
+        let sink: LineSink = {
+            let written = Arc::clone(&written);
+            Arc::new(move |frame: &Value| {
+                written
+                    .lock()
+                    .map(|mut seen| seen.push(frame.clone()))
+                    .unwrap_or(())
+            })
+        };
+        let holds = Arc::new(AtomicUsize::new(0));
+        let mut requests = HostRequests::default();
+        for id in ["gone", "kept"] {
+            let holds = Arc::clone(&holds);
+            let parked = async move {
+                holds.fetch_add(1, Ordering::SeqCst);
+                let _held = Unhold(holds);
+                std::future::pending::<Result<Map<String, Value>, String>>().await
+            };
+            requests.start(
+                "s",
+                (json!(id), "rlm.wait".to_owned()),
+                parked,
+                Arc::clone(&sink),
+            );
+        }
+        tokio::task::yield_now().await;
+        assert_eq!(holds.load(Ordering::SeqCst), 2);
+        requests.release(&json!({"requestIds": ["gone"]}), &sink);
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            holds.load(Ordering::SeqCst),
+            1,
+            "the released wait still holds its cell"
+        );
+        let answered: Vec<Value> = written.lock().map_err(|e| e.to_string())?.clone();
+        assert_eq!(answered.len(), 1, "{answered:?}");
+        assert_eq!(
+            (
+                answered[0]["id"].clone(),
+                answered[0]["error"]["code"].clone()
+            ),
+            (json!("gone"), json!(-32800))
+        );
+        Ok(())
+    }
+
+    struct Unhold(Arc<AtomicUsize>);
+
+    impl Drop for Unhold {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    /// Dies with a client's oversized verb or payload echoed back whole in its own refusal.
+    #[test]
+    fn a_refusal_echoes_at_most_the_cap_and_says_so() -> Result<(), String> {
+        let huge = "A".repeat(200_000);
+        let (code, message) = admit("rlm.wait", &json!({"timeout_ms": huge}))
+            .err()
+            .ok_or("a string timeout passed")?;
+        assert_eq!(code, crate::INVALID_PARAMS);
+        assert!(
+            message.len() < 600,
+            "{} characters came back",
+            message.len()
+        );
+        assert!(
+            message.contains(
+                "characters, the ECHO_CHARS cap of 200; the rest is the request you sent"
+            ),
+            "{message}"
+        );
+        assert!(message.ends_with("expected u64"), "{message}");
+        let (_, refused) =
+            (admit(&"v".repeat(100_000), &json!({})).err()).ok_or("an unlisted verb passed")?;
+        assert!(
+            refused.len() < 1000 && refused.contains("kept 200 of 100000 characters"),
+            "{refused}"
+        );
+        let (_, short) = (admit("rlm.wait", &json!({"timeout_ms": "soon"})).err())
+            .ok_or("a string timeout passed")?;
+        assert_eq!(
+            short,
+            "rlm.wait payload: invalid type: string \"soon\", expected u64"
+        );
+        Ok(())
+    }
+}

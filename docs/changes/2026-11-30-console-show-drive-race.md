@@ -1,4 +1,5 @@
 ---
+version: 0.1178.0
 issue: Closes #2484
 shares: #2474 both change crates/console/tests/drive.rs; that pull request adds local inference engines and its own drive tests, this one splits one existing test in two
 shares: #2475 both change crates/console/tests/drive.rs; that pull request manages plugins and MCP servers from settings and adds its own drive tests, this one splits one existing test in two

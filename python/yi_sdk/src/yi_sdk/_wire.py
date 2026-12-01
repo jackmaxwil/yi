@@ -2,43 +2,61 @@
 from dataclasses import dataclass
 
 
+def _key(self, key):
+    # By field or by wire name, as the kernel's replies read: env['from'] is env.from_.
+    field = key if key in self.WIRE else next((f for f, (w, _) in self.WIRE.items() if w == key), None)
+    if field is None:
+        raise KeyError(key)
+    return getattr(self, field)
+
+
+RLM_RUN_KWARGS = ('name', 'model', 'thinking', 'fork', 'isolation', 'carry', 'tree', 'deny_write', 'deny_read', 'deny_url', 'context', 'context_chars', 'check', 'deadline_s', 'tokens', 'parent_close', 'role', 'partition', 'tools', 'turns', 'schema', 'readers')
+
+
 class AgentEvent:
     TAG = 'type'
 
     @dataclass(frozen=True)
     class AgentStart:
         WIRE = {}
+        __getitem__ = _key
 
     @dataclass(frozen=True)
     class AgentEnd:
         messages: object = None
         reason: object = None
         WIRE = {'messages': ('messages', 'Vec<AgentMessage>'), 'reason': ('reason', 'Option<RunEnd>')}
+        __getitem__ = _key
 
     @dataclass(frozen=True)
     class TurnStart:
         WIRE = {}
+        __getitem__ = _key
 
     @dataclass(frozen=True)
     class TurnEnd:
         message: object = None
         tool_results: object = None
         WIRE = {'message': ('message', 'AgentMessage'), 'tool_results': ('toolResults', 'Vec<AgentMessage>')}
+        __getitem__ = _key
 
     @dataclass(frozen=True)
     class MessageStart:
         message: object = None
         WIRE = {'message': ('message', 'AgentMessage')}
+        __getitem__ = _key
 
     @dataclass(frozen=True)
     class MessageUpdate:
         assistant_message_event: object = None
         WIRE = {'assistant_message_event': ('assistantMessageEvent', 'AssistantMessageEvent')}
+        __getitem__ = _key
 
     @dataclass(frozen=True)
     class MessageEnd:
         message: object = None
         WIRE = {'message': ('message', 'AgentMessage')}
+        __getitem__ = _key
 
     @dataclass(frozen=True)
     class ToolExecutionStart:
@@ -46,6 +64,7 @@ class AgentEvent:
         tool_name: object = None
         args: object = None
         WIRE = {'tool_call_id': ('toolCallId', 'String'), 'tool_name': ('toolName', 'String'), 'args': ('args', 'Value')}
+        __getitem__ = _key
 
     @dataclass(frozen=True)
     class ToolExecutionUpdate:
@@ -54,6 +73,7 @@ class AgentEvent:
         args: object = None
         partial_result: object = None
         WIRE = {'tool_call_id': ('toolCallId', 'String'), 'tool_name': ('toolName', 'String'), 'args': ('args', 'Value'), 'partial_result': ('partialResult', 'ToolResult')}
+        __getitem__ = _key
 
     @dataclass(frozen=True)
     class ToolExecutionEnd:
@@ -62,6 +82,7 @@ class AgentEvent:
         result: object = None
         is_error: object = None
         WIRE = {'tool_call_id': ('toolCallId', 'String'), 'tool_name': ('toolName', 'String'), 'result': ('result', 'ToolResult'), 'is_error': ('isError', 'bool')}
+        __getitem__ = _key
 
     @dataclass(frozen=True)
     class PermissionRequested:
@@ -69,27 +90,32 @@ class AgentEvent:
         title: object = None
         description: object = None
         WIRE = {'tool_call_id': ('toolCallId', 'String'), 'title': ('title', 'String'), 'description': ('description', 'String')}
+        __getitem__ = _key
 
     @dataclass(frozen=True)
     class PermissionResolved:
         tool_call_id: object = None
         allowed: object = None
         WIRE = {'tool_call_id': ('toolCallId', 'String'), 'allowed': ('allowed', 'bool')}
+        __getitem__ = _key
 
     @dataclass(frozen=True)
     class ChildUpdate:
         update: object = None
         WIRE = {'update': ('update', 'crate::subagent::ChildUpdate')}
+        __getitem__ = _key
 
     @dataclass(frozen=True)
     class LandingState:
         landing: object = None
         WIRE = {'landing': ('landing', 'crate::lane::Landing')}
+        __getitem__ = _key
 
     @dataclass(frozen=True)
     class Wait:
         wait: object = None
         WIRE = {'wait': ('wait', 'Option<Wait>')}
+        __getitem__ = _key
 
     @dataclass(frozen=True)
     class Other:
@@ -105,75 +131,88 @@ class AssistantMessageEvent:
     class Start:
         partial: object = None
         WIRE = {'partial': ('partial', 'AgentMessage')}
+        __getitem__ = _key
 
     @dataclass(frozen=True)
     class TextStart:
         content_index: object = None
         WIRE = {'content_index': ('contentIndex', 'usize')}
+        __getitem__ = _key
 
     @dataclass(frozen=True)
     class TextDelta:
         content_index: object = None
         delta: object = None
         WIRE = {'content_index': ('contentIndex', 'usize'), 'delta': ('delta', 'String')}
+        __getitem__ = _key
 
     @dataclass(frozen=True)
     class TextEnd:
         content_index: object = None
         content: object = None
         WIRE = {'content_index': ('contentIndex', 'usize'), 'content': ('content', 'String')}
+        __getitem__ = _key
 
     @dataclass(frozen=True)
     class ThinkingStart:
         content_index: object = None
         WIRE = {'content_index': ('contentIndex', 'usize')}
+        __getitem__ = _key
 
     @dataclass(frozen=True)
     class ThinkingDelta:
         content_index: object = None
         delta: object = None
         WIRE = {'content_index': ('contentIndex', 'usize'), 'delta': ('delta', 'String')}
+        __getitem__ = _key
 
     @dataclass(frozen=True)
     class ThinkingEnd:
         content_index: object = None
         content: object = None
         WIRE = {'content_index': ('contentIndex', 'usize'), 'content': ('content', 'String')}
+        __getitem__ = _key
 
     @dataclass(frozen=True)
     class ToolCallStart:
         content_index: object = None
         name: object = None
         WIRE = {'content_index': ('contentIndex', 'usize'), 'name': ('name', 'Option<String>')}
+        __getitem__ = _key
 
     @dataclass(frozen=True)
     class ToolCallDelta:
         content_index: object = None
         delta: object = None
         WIRE = {'content_index': ('contentIndex', 'usize'), 'delta': ('delta', 'String')}
+        __getitem__ = _key
 
     @dataclass(frozen=True)
     class ToolCallEnd:
         content_index: object = None
         tool_call: object = None
         WIRE = {'content_index': ('contentIndex', 'usize'), 'tool_call': ('toolCall', 'Content')}
+        __getitem__ = _key
 
     @dataclass(frozen=True)
     class Waiting:
         wait: object = None
         WIRE = {'wait': ('wait', 'Wait')}
+        __getitem__ = _key
 
     @dataclass(frozen=True)
     class Done:
         reason: object = None
         message: object = None
         WIRE = {'reason': ('reason', 'StopReason'), 'message': ('message', 'AgentMessage')}
+        __getitem__ = _key
 
     @dataclass(frozen=True)
     class Error:
         reason: object = None
         error: object = None
         WIRE = {'reason': ('reason', 'StopReason'), 'error': ('error', 'AgentMessage')}
+        __getitem__ = _key
 
     @dataclass(frozen=True)
     class Other:
@@ -190,6 +229,7 @@ class ToolResult:
     added_tool_names: object = None
     terminate: object = None
     WIRE = {'content': ('content', 'Vec<Content>'), 'details': ('details', 'Value'), 'usage': ('usage', 'Option<crate::message::Usage>'), 'added_tool_names': ('addedToolNames', 'Option<Vec<String>>'), 'terminate': ('terminate', 'Option<bool>')}
+    __getitem__ = _key
 
 
 class Wait:
@@ -202,16 +242,19 @@ class Wait:
         delay_ms: object = None
         cause: object = None
         WIRE = {'attempt': ('attempt', 'u32'), 'of': ('of', 'u32'), 'delay_ms': ('delayMs', 'u64'), 'cause': ('cause', 'String')}
+        __getitem__ = _key
 
     @dataclass(frozen=True)
     class Compaction:
         tokens: object = None
         WIRE = {'tokens': ('tokens', 'u64')}
+        __getitem__ = _key
 
     @dataclass(frozen=True)
     class KernelBoot:
         step: object = None
         WIRE = {'step': ('step', 'String')}
+        __getitem__ = _key
 
     @dataclass(frozen=True)
     class Other:
@@ -233,6 +276,7 @@ class AgentMessage:
         timestamp: object = None
         attribution: object = None
         WIRE = {'content': ('content', 'UserContent'), 'timestamp': ('timestamp', 'u64'), 'attribution': ('attribution', 'Attribution')}
+        __getitem__ = _key
 
     @dataclass(frozen=True)
     class Assistant:
@@ -251,6 +295,7 @@ class AgentMessage:
         end_turn: object = None
         timestamp: object = None
         WIRE = {'content': ('content', 'Vec<Content>'), 'api': ('api', 'String'), 'provider': ('provider', 'String'), 'model': ('model', 'String'), 'response_model': ('responseModel', 'Option<String>'), 'response_id': ('responseId', 'Option<String>'), 'diagnostics': ('diagnostics', 'Option<Vec<AssistantMessageDiagnostic>>'), 'usage': ('usage', 'Usage'), 'stop_reason': ('stopReason', 'StopReason'), 'deferred': ('deferred', 'Option<DeferredHandle>'), 'error_message': ('errorMessage', 'Option<String>'), 'raw_stop_reason': ('rawStopReason', 'Option<String>'), 'end_turn': ('endTurn', 'Option<bool>'), 'timestamp': ('timestamp', 'u64')}
+        __getitem__ = _key
 
     @dataclass(frozen=True)
     class ToolResult:
@@ -263,6 +308,7 @@ class AgentMessage:
         is_error: object = None
         timestamp: object = None
         WIRE = {'tool_call_id': ('toolCallId', 'String'), 'tool_name': ('toolName', 'String'), 'content': ('content', 'Vec<Content>'), 'details': ('details', 'Option<Value>'), 'usage': ('usage', 'Option<Usage>'), 'added_tool_names': ('addedToolNames', 'Option<Vec<String>>'), 'is_error': ('isError', 'bool'), 'timestamp': ('timestamp', 'u64')}
+        __getitem__ = _key
 
     @dataclass(frozen=True)
     class BashExecution:
@@ -275,6 +321,7 @@ class AgentMessage:
         timestamp: object = None
         exclude_from_context: object = None
         WIRE = {'command': ('command', 'String'), 'output': ('output', 'String'), 'exit_code': ('exitCode', 'Option<i64>'), 'cancelled': ('cancelled', 'bool'), 'truncated': ('truncated', 'bool'), 'full_output_path': ('fullOutputPath', 'Option<String>'), 'timestamp': ('timestamp', 'u64'), 'exclude_from_context': ('excludeFromContext', 'Option<bool>')}
+        __getitem__ = _key
 
     @dataclass(frozen=True)
     class Custom:
@@ -284,6 +331,7 @@ class AgentMessage:
         details: object = None
         timestamp: object = None
         WIRE = {'custom_type': ('customType', 'String'), 'content': ('content', 'UserContent'), 'display': ('display', 'bool'), 'details': ('details', 'Option<Value>'), 'timestamp': ('timestamp', 'u64')}
+        __getitem__ = _key
 
     @dataclass(frozen=True)
     class BranchSummary:
@@ -291,6 +339,7 @@ class AgentMessage:
         from_id: object = None
         timestamp: object = None
         WIRE = {'summary': ('summary', 'String'), 'from_id': ('fromId', 'String'), 'timestamp': ('timestamp', 'u64')}
+        __getitem__ = _key
 
     @dataclass(frozen=True)
     class CompactionSummary:
@@ -298,6 +347,7 @@ class AgentMessage:
         tokens_before: object = None
         timestamp: object = None
         WIRE = {'summary': ('summary', 'String'), 'tokens_before': ('tokensBefore', 'u64'), 'timestamp': ('timestamp', 'u64')}
+        __getitem__ = _key
 
     @dataclass(frozen=True)
     class Other:
@@ -314,6 +364,7 @@ class Content:
         text: object = None
         text_signature: object = None
         WIRE = {'text': ('text', 'String'), 'text_signature': ('textSignature', 'Option<String>')}
+        __getitem__ = _key
 
     @dataclass(frozen=True)
     class Thinking:
@@ -321,12 +372,14 @@ class Content:
         thinking_signature: object = None
         redacted: object = None
         WIRE = {'thinking': ('thinking', 'String'), 'thinking_signature': ('thinkingSignature', 'Option<String>'), 'redacted': ('redacted', 'Option<bool>')}
+        __getitem__ = _key
 
     @dataclass(frozen=True)
     class Image:
         data: object = None
         mime_type: object = None
         WIRE = {'data': ('data', 'String'), 'mime_type': ('mimeType', 'String')}
+        __getitem__ = _key
 
     @dataclass(frozen=True)
     class ToolCall:
@@ -336,6 +389,7 @@ class Content:
         thought_signature: object = None
         namespace: object = None
         WIRE = {'id': ('id', 'String'), 'name': ('name', 'String'), 'arguments': ('arguments', 'Map<String, Value>'), 'thought_signature': ('thoughtSignature', 'Option<String>'), 'namespace': ('namespace', 'Option<String>')}
+        __getitem__ = _key
 
     @dataclass(frozen=True)
     class Other:
@@ -356,6 +410,7 @@ class Usage:
     cost: object = None
     unknown: object = None
     WIRE = {'input': ('input', 'i64'), 'output': ('output', 'i64'), 'cache_read': ('cacheRead', 'i64'), 'cache_write': ('cacheWrite', 'i64'), 'cache_write1h': ('cacheWrite1h', 'Option<i64>'), 'reasoning': ('reasoning', 'Option<i64>'), 'total_tokens': ('totalTokens', 'i64'), 'cost': ('cost', 'Cost'), 'unknown': ('unknown', 'bool')}
+    __getitem__ = _key
 
 
 @dataclass(frozen=True)
@@ -366,6 +421,7 @@ class Cost:
     cache_write: object = None
     total: object = None
     WIRE = {'input': ('input', 'Number'), 'output': ('output', 'Number'), 'cache_read': ('cacheRead', 'Number'), 'cache_write': ('cacheWrite', 'Number'), 'total': ('total', 'Number')}
+    __getitem__ = _key
 
 
 class StopReason:
@@ -390,10 +446,323 @@ class ChildUpdate:
     task: object = None
     elapsed_ms: object = None
     WIRE = {'id': ('id', 'ChildId'), 'name': ('name', 'String'), 'status': ('status', 'ChildStatus'), 'activity': ('activity', 'ChildActivity'), 'tool_use_count': ('toolUseCount', 'u64'), 'token_count': ('tokenCount', 'u64'), 'cost': ('cost', 'Option<serde_json::Number>'), 'answer_preview': ('answerPreview', 'Option<String>'), 'error': ('error', 'Option<String>'), 'exit': ('exit', 'Option<ChildExit>'), 'flag': ('flag', 'Option<ChildFlag>'), 'session': ('session', 'Option<String>'), 'role': ('role', 'Option<String>'), 'task': ('task', 'Option<String>'), 'elapsed_ms': ('elapsedMs', 'Option<u64>')}
+    __getitem__ = _key
 
 
 class ChildStatus:
     VALUES = ('running', 'completed', 'error')
 
 
-SHAPES = {'AgentEvent': AgentEvent, 'AssistantMessageEvent': AssistantMessageEvent, 'ToolResult': ToolResult, 'Wait': Wait, 'RunEnd': RunEnd, 'AgentMessage': AgentMessage, 'Content': Content, 'Usage': Usage, 'Cost': Cost, 'StopReason': StopReason, 'ChildUpdate': ChildUpdate, 'ChildStatus': ChildStatus}
+@dataclass(frozen=True)
+class AcpTurn:
+    message_ids: object = None
+    end: object = None
+    kind: object = None
+    class_: object = None
+    message: object = None
+    usage: object = None
+    answer: object = None
+    answer_error: object = None
+    events_dropped: object = None
+    extra: object = None
+    WIRE = {'message_ids': ('messageIds', 'Vec<String>'), 'end': ('end', 'RunEnd'), 'kind': ('kind', 'FinalKind'), 'class_': ('class', 'Option<String>'), 'message': ('message', 'Option<String>'), 'usage': ('usage', 'Usage'), 'answer': ('answer', 'Option<Value>'), 'answer_error': ('answerError', 'Option<String>'), 'events_dropped': ('eventsDropped', 'Option<u64>'), 'extra': ('extra', 'Map<String, Value>')}
+    __getitem__ = _key
+
+
+@dataclass(frozen=True)
+class SessionStats:
+    message_count: object = None
+    cached_tokens: object = None
+    uncached_tokens: object = None
+    total_tokens: object = None
+    cost_total: object = None
+    unknown_usage: object = None
+    WIRE = {'message_count': ('messageCount', 'u64'), 'cached_tokens': ('cachedTokens', 'i64'), 'uncached_tokens': ('uncachedTokens', 'i64'), 'total_tokens': ('totalTokens', 'i64'), 'cost_total': ('costTotal', 'f64'), 'unknown_usage': ('unknownUsage', 'bool')}
+    __getitem__ = _key
+
+
+@dataclass(frozen=True)
+class HostSpawnReply:
+    rlm_child_id: object = None
+    next: object = None
+    name: object = None
+    session_dir: object = None
+    model: object = None
+    attached: object = None
+    extra: object = None
+    WIRE = {'rlm_child_id': ('rlm_child_id', 'String'), 'next': ('next', 'String'), 'name': ('name', 'String'), 'session_dir': ('session_dir', 'String'), 'model': ('model', 'String'), 'attached': ('attached', 'Option<bool>'), 'extra': ('extra', 'Map<String, Value>')}
+    __getitem__ = _key
+
+
+@dataclass(frozen=True)
+class HostWaitReply:
+    state: object = None
+    finished: object = None
+    cursor: object = None
+    changed: object = None
+    causes: object = None
+    counts: object = None
+    states: object = None
+    notes: object = None
+    timeout_ms: object = None
+    clamped: object = None
+    extra: object = None
+    WIRE = {'state': ('state', 'String'), 'finished': ('finished', 'Option<Vec<String>>'), 'cursor': ('cursor', 'u64'), 'changed': ('changed', 'Vec<String>'), 'causes': ('causes', 'Map<String, Value>'), 'counts': ('counts', 'Map<String, Value>'), 'states': ('states', 'Map<String, Value>'), 'notes': ('notes', 'Map<String, Value>'), 'timeout_ms': ('timeout_ms', 'u64'), 'clamped': ('clamped', 'bool'), 'extra': ('extra', 'Map<String, Value>')}
+    __getitem__ = _key
+
+
+@dataclass(frozen=True)
+class HostResultReply:
+    name: object = None
+    text: object = None
+    json: object = None
+    brief: object = None
+    discoveries: object = None
+    value: object = None
+    extra: object = None
+    WIRE = {'name': ('name', 'String'), 'text': ('text', 'String'), 'json': ('json', 'Option<Value>'), 'brief': ('brief', 'Option<String>'), 'discoveries': ('discoveries', 'Option<Value>'), 'value': ('value', 'Option<Value>'), 'extra': ('extra', 'Map<String, Value>')}
+    __getitem__ = _key
+
+
+@dataclass(frozen=True)
+class HostMember:
+    service: object = None
+    incarnation: object = None
+    name: object = None
+    state: object = None
+    note: object = None
+    tools: object = None
+    tokens: object = None
+    cost: object = None
+    idle_s: object = None
+    worktree: object = None
+    extra: object = None
+    WIRE = {'service': ('service', 'bool'), 'incarnation': ('incarnation', 'Option<u32>'), 'name': ('name', 'String'), 'state': ('state', 'String'), 'note': ('note', 'Option<String>'), 'tools': ('tools', 'u64'), 'tokens': ('tokens', 'u64'), 'cost': ('cost', 'serde_json::Number'), 'idle_s': ('idle_s', 'u64'), 'worktree': ('worktree', 'Option<String>'), 'extra': ('extra', 'Map<String, Value>')}
+    __getitem__ = _key
+
+
+@dataclass(frozen=True)
+class HostSubagent:
+    rlm_child_id: object = None
+    session_name: object = None
+    session_dir: object = None
+    status: object = None
+    extra: object = None
+    WIRE = {'rlm_child_id': ('rlm_child_id', 'String'), 'session_name': ('session_name', 'String'), 'session_dir': ('session_dir', 'String'), 'status': ('status', 'String'), 'extra': ('extra', 'Map<String, Value>')}
+    __getitem__ = _key
+
+
+@dataclass(frozen=True)
+class HostInterruptReply:
+    interrupted: object = None
+    extra: object = None
+    WIRE = {'interrupted': ('interrupted', 'String'), 'extra': ('extra', 'Map<String, Value>')}
+    __getitem__ = _key
+
+
+@dataclass(frozen=True)
+class HostDeleteReply:
+    subagent: object = None
+    disposition: object = None
+    extra: object = None
+    WIRE = {'subagent': ('subagent', 'HostSubagent'), 'disposition': ('disposition', 'Option<Value>'), 'extra': ('extra', 'Map<String, Value>')}
+    __getitem__ = _key
+
+
+@dataclass(frozen=True)
+class HostReceipt:
+    target: object = None
+    state: object = None
+    id: object = None
+    presented: object = None
+    hint: object = None
+    extra: object = None
+    WIRE = {'target': ('target', 'String'), 'state': ('state', 'String'), 'id': ('id', 'Option<String>'), 'presented': ('presented', 'Option<String>'), 'hint': ('hint', 'Option<String>'), 'extra': ('extra', 'Map<String, Value>')}
+    __getitem__ = _key
+
+
+@dataclass(frozen=True)
+class HostRevokeReply:
+    receipts: object = None
+    revoked: object = None
+    grace_ms: object = None
+    extra: object = None
+    WIRE = {'receipts': ('receipts', 'Vec<HostReceipt>'), 'revoked': ('revoked', 'String'), 'grace_ms': ('grace_ms', 'u64'), 'extra': ('extra', 'Map<String, Value>')}
+    __getitem__ = _key
+
+
+@dataclass(frozen=True)
+class HostModel:
+    provider: object = None
+    id: object = None
+    name: object = None
+    selector: object = None
+    cost: object = None
+    extra: object = None
+    WIRE = {'provider': ('provider', 'String'), 'id': ('id', 'String'), 'name': ('name', 'String'), 'selector': ('selector', 'String'), 'cost': ('cost', 'Option<Value>'), 'extra': ('extra', 'Map<String, Value>')}
+    __getitem__ = _key
+
+
+@dataclass(frozen=True)
+class HostReceipts:
+    receipts: object = None
+    extra: object = None
+    WIRE = {'receipts': ('receipts', 'Vec<HostReceipt>'), 'extra': ('extra', 'Map<String, Value>')}
+    __getitem__ = _key
+
+
+@dataclass(frozen=True)
+class HostRequestReply:
+    receipts: object = None
+    timeout_ms: object = None
+    clamped: object = None
+    reply: object = None
+    envelope: object = None
+    extra: object = None
+    WIRE = {'receipts': ('receipts', 'Vec<HostReceipt>'), 'timeout_ms': ('timeout_ms', 'u64'), 'clamped': ('clamped', 'bool'), 'reply': ('reply', 'String'), 'envelope': ('envelope', 'crate::mail::Envelope'), 'extra': ('extra', 'Map<String, Value>')}
+    __getitem__ = _key
+
+
+@dataclass(frozen=True)
+class HostAgent:
+    name: object = None
+    role: object = None
+    status: object = None
+    extra: object = None
+    WIRE = {'name': ('name', 'String'), 'role': ('role', 'String'), 'status': ('status', 'Option<String>'), 'extra': ('extra', 'Map<String, Value>')}
+    __getitem__ = _key
+
+
+@dataclass(frozen=True)
+class HostReceiveReply:
+    envelopes: object = None
+    timeout_ms: object = None
+    clamped: object = None
+    extra: object = None
+    WIRE = {'envelopes': ('envelopes', 'Vec<crate::mail::Envelope>'), 'timeout_ms': ('timeout_ms', 'u64'), 'clamped': ('clamped', 'bool'), 'extra': ('extra', 'Map<String, Value>')}
+    __getitem__ = _key
+
+
+@dataclass(frozen=True)
+class HostTreeFork:
+    name: object = None
+    base: object = None
+    next: object = None
+    extra: object = None
+    WIRE = {'name': ('name', 'String'), 'base': ('base', 'String'), 'next': ('next', 'String'), 'extra': ('extra', 'Map<String, Value>')}
+    __getitem__ = _key
+
+
+@dataclass(frozen=True)
+class HostTreeDiff:
+    patch: object = None
+    cut: object = None
+    files: object = None
+    summary: object = None
+    would_conflict: object = None
+    extra: object = None
+    WIRE = {'patch': ('patch', 'Option<String>'), 'cut': ('cut', 'Option<String>'), 'files': ('files', 'Option<Vec<String>>'), 'summary': ('summary', 'Option<String>'), 'would_conflict': ('would_conflict', 'Option<Value>'), 'extra': ('extra', 'Map<String, Value>')}
+    __getitem__ = _key
+
+
+@dataclass(frozen=True)
+class HostTreeMerge:
+    notes: object = None
+    merged: object = None
+    summary: object = None
+    conflicts: object = None
+    cut: object = None
+    next: object = None
+    extra: object = None
+    WIRE = {'notes': ('notes', 'Option<Vec<String>>'), 'merged': ('merged', 'Vec<String>'), 'summary': ('summary', 'String'), 'conflicts': ('conflicts', 'Vec<String>'), 'cut': ('cut', 'Option<String>'), 'next': ('next', 'Option<String>'), 'extra': ('extra', 'Map<String, Value>')}
+    __getitem__ = _key
+
+
+@dataclass(frozen=True)
+class HostTreeDiscard:
+    stopped: object = None
+    extra: object = None
+    WIRE = {'stopped': ('stopped', 'Option<String>'), 'extra': ('extra', 'Map<String, Value>')}
+    __getitem__ = _key
+
+
+@dataclass(frozen=True)
+class HostMemorySaved:
+    name: object = None
+    description: object = None
+    kind: object = None
+    scope: object = None
+    updated: object = None
+    warnings: object = None
+    extra: object = None
+    WIRE = {'name': ('name', 'String'), 'description': ('description', 'String'), 'kind': ('type', 'String'), 'scope': ('scope', 'String'), 'updated': ('updated', 'bool'), 'warnings': ('warnings', 'Vec<String>'), 'extra': ('extra', 'Map<String, Value>')}
+    __getitem__ = _key
+
+
+@dataclass(frozen=True)
+class HostMemoryNote:
+    name: object = None
+    description: object = None
+    kind: object = None
+    scope: object = None
+    text: object = None
+    warnings: object = None
+    extra: object = None
+    WIRE = {'name': ('name', 'String'), 'description': ('description', 'String'), 'kind': ('type', 'Option<Value>'), 'scope': ('scope', 'String'), 'text': ('text', 'String'), 'warnings': ('warnings', 'Vec<String>'), 'extra': ('extra', 'Map<String, Value>')}
+    __getitem__ = _key
+
+
+@dataclass(frozen=True)
+class HostMemoryForgot:
+    name: object = None
+    scope: object = None
+    warnings: object = None
+    extra: object = None
+    WIRE = {'name': ('name', 'String'), 'scope': ('scope', 'String'), 'warnings': ('warnings', 'Vec<String>'), 'extra': ('extra', 'Map<String, Value>')}
+    __getitem__ = _key
+
+
+@dataclass(frozen=True)
+class HostMemoryHits:
+    notice: object = None
+    hits: object = None
+    total: object = None
+    extra: object = None
+    WIRE = {'notice': ('notice', 'Option<String>'), 'hits': ('hits', 'Vec<HostMemoryHit>'), 'total': ('total', 'u64'), 'extra': ('extra', 'Map<String, Value>')}
+    __getitem__ = _key
+
+
+@dataclass(frozen=True)
+class HostMemoryHit:
+    name: object = None
+    description: object = None
+    scope: object = None
+    extra: object = None
+    WIRE = {'name': ('name', 'String'), 'description': ('description', 'String'), 'scope': ('scope', 'String'), 'extra': ('extra', 'Map<String, Value>')}
+    __getitem__ = _key
+
+
+@dataclass(frozen=True)
+class Envelope:
+    id: object = None
+    from_: object = None
+    from_incarnation: object = None
+    to: object = None
+    to_incarnation: object = None
+    kind: object = None
+    conversation: object = None
+    in_reply_to: object = None
+    seq: object = None
+    sent_at: object = None
+    deadline_ms: object = None
+    body: object = None
+    reference: object = None
+    answered_by: object = None
+    origin: object = None
+    intent: object = None
+    hops: object = None
+    WIRE = {'id': ('id', 'MailId'), 'from_': ('from', 'String'), 'from_incarnation': ('fromIncarnation', 'Option<u32>'), 'to': ('to', 'String'), 'to_incarnation': ('toIncarnation', 'Option<u32>'), 'kind': ('kind', 'Kind'), 'conversation': ('conversation', 'MailId'), 'in_reply_to': ('inReplyTo', 'Option<MailId>'), 'seq': ('seq', 'u64'), 'sent_at': ('sentAt', 'u64'), 'deadline_ms': ('deadlineMs', 'Option<u64>'), 'body': ('body', 'String'), 'reference': ('ref', 'Option<Url>'), 'answered_by': ('answeredBy', 'Option<String>'), 'origin': ('origin', 'Option<Url>'), 'intent': ('intent', 'Vec<Url>'), 'hops': ('hops', 'Hops')}
+    __getitem__ = _key
+
+
+SHAPES = {'AgentEvent': AgentEvent, 'AssistantMessageEvent': AssistantMessageEvent, 'ToolResult': ToolResult, 'Wait': Wait, 'RunEnd': RunEnd, 'AgentMessage': AgentMessage, 'Content': Content, 'Usage': Usage, 'Cost': Cost, 'StopReason': StopReason, 'ChildUpdate': ChildUpdate, 'ChildStatus': ChildStatus, 'AcpTurn': AcpTurn, 'SessionStats': SessionStats, 'HostSpawnReply': HostSpawnReply, 'HostWaitReply': HostWaitReply, 'HostResultReply': HostResultReply, 'HostMember': HostMember, 'HostSubagent': HostSubagent, 'HostInterruptReply': HostInterruptReply, 'HostDeleteReply': HostDeleteReply, 'HostReceipt': HostReceipt, 'HostRevokeReply': HostRevokeReply, 'HostModel': HostModel, 'HostReceipts': HostReceipts, 'HostRequestReply': HostRequestReply, 'HostAgent': HostAgent, 'HostReceiveReply': HostReceiveReply, 'HostTreeFork': HostTreeFork, 'HostTreeDiff': HostTreeDiff, 'HostTreeMerge': HostTreeMerge, 'HostTreeDiscard': HostTreeDiscard, 'HostMemorySaved': HostMemorySaved, 'HostMemoryNote': HostMemoryNote, 'HostMemoryForgot': HostMemoryForgot, 'HostMemoryHits': HostMemoryHits, 'HostMemoryHit': HostMemoryHit, 'Envelope': Envelope}

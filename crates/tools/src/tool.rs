@@ -158,6 +158,12 @@ pub trait Tool: Send + Sync {
         Ok(())
     }
 
+    /// Invariant: true for a tool a client lent, whose effect Yi cannot see: its `path` names no
+    /// file in the tree, the classifier never answers it, and no cell calls it.
+    fn lent(&self) -> bool {
+        false
+    }
+
     /// Shell commands this call arms to run later on the host, outside any sandbox (a todo
     /// blocked on `exec://`); the gate judges each as the bash call it amounts to.
     fn arms(&self, _input: &Map<String, Value>) -> Vec<String> {

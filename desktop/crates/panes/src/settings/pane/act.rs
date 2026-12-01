@@ -35,7 +35,7 @@ fn kept(win: &Win, pane: PaneId, part: Part) -> Option<String> {
     match part {
         Part::Search => Some(state.map(|state| state.search.clone()).unwrap_or_default()),
         Part::Text => Some(text::shown(&hub.model, state)),
-        Part::Row => None,
+        Part::Row | Part::Add => None,
     }
 }
 
@@ -114,7 +114,10 @@ pub fn group(win: &mut Win, pane: PaneId, name: &str) {
 pub fn tab(win: &mut Win, pane: PaneId, which: TabId) {
     if let Some(tab) = Tab::of(which) {
         clear_search(win, pane);
-        with_state(win, pane, |state| state.tab = tab);
+        with_state(win, pane, |state| {
+            state.tab = tab;
+            state.confirm = None;
+        });
     }
 }
 

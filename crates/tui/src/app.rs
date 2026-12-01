@@ -35,7 +35,7 @@ pub(crate) enum Bottom {
     Approval(ApprovalView, Sender<AskChoice>),
     Question(crate::question::QuestionView),
     Agents(crate::agents::AgentsPopup),
-    Mcp(Box<crate::mcp::McpPage>),
+    Manage(Box<crate::manage::ManagePage>),
     Quota(Box<crate::quota::QuotaPage>),
     Model(Box<crate::model::ModelPopup>),
     Theme(Box<crate::theme_file::Picker>),
@@ -582,7 +582,10 @@ impl App {
     pub fn reduce_agent(&mut self, event: AgentEvent) {
         match event {
             AgentEvent::AgentStart => self.start_turn(),
-            AgentEvent::AgentEnd { .. } => {
+            AgentEvent::AgentEnd { reason, .. } => {
+                if matches!(reason, Some(yi_types::event::RunEnd::Stop)) {
+                    self.composer.suggest.arm(self.clock.now());
+                }
                 self.running = false;
                 self.gauge.invalidate();
                 self.wait = None;
@@ -786,8 +789,8 @@ impl App {
             _ => {}
         }
     }
-
     fn start_turn(&mut self) {
+        self.composer.suggest.cancel();
         self.answer = AnswerTrack::default();
         self.running = true;
         self.seen_turn = true;
@@ -887,7 +890,11 @@ pub fn run_tui(
         let timeout = app
             .scheduler
             .poll_timeout(Instant::now())
-            .min(app.reveal_wake().min(app.assist_wake()))
+            .min(
+                app.reveal_wake()
+                    .min(app.assist_wake())
+                    .min(app.suggest_wake()),
+            )
             .min(app.todo_clock.wake(Instant::now()))
             .min(
                 control

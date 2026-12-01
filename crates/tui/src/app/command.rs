@@ -12,6 +12,9 @@ pub enum Command {
         length: yi_types::config::RewriteLength,
         draft: String,
     },
+    Suggest {
+        ask: u64,
+    },
     StopChild(String),
     ChildHistory(String),
     Answer {

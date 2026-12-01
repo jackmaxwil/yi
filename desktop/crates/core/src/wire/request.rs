@@ -81,6 +81,8 @@ pub const FORK: &str = "_yi/fork";
 pub const REWIND: &str = "_yi/rewind";
 pub const SETTINGS: &str = "_yi/settings";
 pub const SET_DEFAULT: &str = "_yi/set_default";
+pub const EXT_LIST: &str = "_yi/ext_list";
+pub const EXT_ACT: &str = "_yi/ext_act";
 pub const LOCAL: &str = "_yi/local";
 pub const CHILD_REPLAY: &str = "_yi/child_replay";
 pub const CHILD_ANSWER: &str = "_yi/child_answer";
@@ -154,6 +156,16 @@ pub fn rewind(thread: &ThreadId, entry: &EntryId, files: bool) -> Value {
         params["files"] = Value::from(true);
     }
     params
+}
+
+/// The text of a `manage.act` command: the action `_yi/ext_act` takes, as JSON.
+pub fn ext_act_text(
+    kind: &yi_types::manage::ManageKind,
+    id: &str,
+    action: &yi_types::manage::ManageAction,
+    target: Option<&str>,
+) -> String {
+    json!({"kind": kind, "id": id, "action": action, "target": target}).to_string()
 }
 
 pub fn set_default(setting: &str, value: Value) -> Value {

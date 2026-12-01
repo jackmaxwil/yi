@@ -85,10 +85,10 @@ impl App {
         self.scheduler.request();
     }
 
-    /// The shell block the nth run chip of `cell` stands for, parsed from the answer once.
-    pub fn shell_block(&self, cell: usize, ordinal: usize) -> Option<String> {
-        crate::markdown::shell_blocks(self.history.source(cell)?)
-            .get(ordinal)
-            .cloned()
+    /// The block the nth chip of `cell` stands for, parsed from the answer once.
+    pub fn chip_block(&self, cell: usize, ordinal: usize) -> Option<crate::markdown::Block> {
+        crate::markdown::chip_blocks(self.history.source(cell)?)
+            .into_iter()
+            .nth(ordinal)
     }
 }

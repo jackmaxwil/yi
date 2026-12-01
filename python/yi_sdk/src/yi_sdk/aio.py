@@ -3,16 +3,31 @@
     import yi_sdk.aio as yi
     print(await yi.ask("What does this repository do?"))
 """
-import asyncio, collections, inspect, json, weakref
+import asyncio, collections, inspect, json, threading, time, weakref
 
-from . import (ALLOW, ALWAYS, DENY, TAIL, AgentEvent, Answer, Ask, AskOption, ChildUpdate, Denied, Failed,
-               NotYet, SessionInfo, Text, ToolCall, ToolEnd, ToolStart, kill_group, refused, socket_path, with_tail)
+from . import (ALLOW, ALWAYS, DENY, TAIL, AgentEvent, Answer, Ask, AskOption, Busy, ChildUpdate, Denied, Failed,
+               NotYet, SessionInfo, SessionStats, Text, Tool, ToolCall, ToolEnd, ToolStart, kill_group, refused,
+               socket_path, timed_out, tool, with_tail)
+from . import Memory as _BlockingMemory
+from . import _own
 from . import Yi as _BlockingYi
 from ._core import Core, argv
 
-__all__ = ["ALLOW", "ALWAYS", "DENY", "AgentEvent", "Answer", "Ask", "AskOption", "ChildUpdate", "Daemon",
-           "Denied", "Failed", "NotYet", "Session", "SessionInfo", "Text", "ToolCall", "ToolEnd", "ToolStart",
-           "Turn", "Yi", "ask", "connect", "run", "session"]
+__all__ = ["ALLOW", "ALWAYS", "DENY", "AgentEvent", "Answer", "Ask", "AskOption", "Busy", "ChildUpdate", "Daemon",
+           "Denied", "Failed", "NotYet", "Session", "SessionInfo", "SessionStats", "Text", "Tool", "ToolCall",
+           "ToolEnd", "ToolStart", "Turn", "Yi", "ask", "connect", "run", "session", "tool"]
+
+
+def _settle(loop, done, lent, args):
+    try:
+        outcome = (done.set_result, lent.invoke(args))
+    except Exception as error:
+        outcome = (done.set_exception, error)
+    try:
+        loop.call_soon_threadsafe(lambda: done.done() or outcome[0](outcome[1]))
+    except RuntimeError:
+        # Invariant: the loop closed while the tool ran, so Yi's timeout already failed its call.
+        return
 
 
 class Pipe:
@@ -24,6 +39,7 @@ class Pipe:
         self.r, self.w, self.proc, self.tail = reader, writer, proc, collections.deque(maxlen=TAIL)
         self.reaper = weakref.finalize(self, kill_group, proc) if proc else weakref.finalize(self, writer.transport.abort)
         self.drain = asyncio.ensure_future(self.keep_tail()) if proc else None
+        self.lent = set()
 
     @classmethod
     async def spawn(cls, args, env, cwd):
@@ -43,7 +59,7 @@ class Pipe:
         while line := await self.proc.stderr.readline():
             self.tail.append(line.decode("utf-8", "replace"))
 
-    async def run(self, gen):
+    async def run(self, gen, deadline=None):
         value = None
         while True:
             try:
@@ -51,7 +67,7 @@ class Pipe:
             except StopIteration as stop:
                 return stop.value
             try:
-                value = await self.do(effect)
+                value = await self.do(effect, deadline)
             except (KeyboardInterrupt, asyncio.CancelledError):
                 self.reaper()
                 raise
@@ -66,7 +82,26 @@ class Pipe:
             except asyncio.LimitOverrunError as long:
                 buf += await out.readexactly(long.consumed)
 
-    async def do(self, effect):
+    async def lend(self, lent, args, reply):
+        """A lent tool's call as its own task: an async function is awaited, a sync one runs on a
+        daemon thread, since `asyncio.run` joins its executor's threads at exit, a slow tool's too."""
+        try:
+            if inspect.iscoroutinefunction(lent.fn):
+                line = reply(True, await lent.invoke(args))
+            else:
+                loop, done = asyncio.get_running_loop(), asyncio.get_running_loop().create_future()
+                threading.Thread(target=_settle, args=(loop, done, lent, args), daemon=True).start()
+                line = reply(True, await done)
+        except Exception as error:
+            line = reply(False, error)
+        await self.do(("send", line))
+
+    async def do(self, effect, deadline=None):
+        if effect[0] == "lend":
+            task = asyncio.ensure_future(self.lend(*effect[1:]))
+            self.lent.add(task)
+            task.add_done_callback(self.lent.discard)
+            return None
         if effect[0] == "send":
             try:
                 self.w.write((effect[1] + "\n").encode())
@@ -75,7 +110,8 @@ class Pipe:
             except (BrokenPipeError, ConnectionResetError, OSError):
                 return False
         if effect[0] == "read":
-            while line := await self.line():
+            read = self.line if deadline is None else lambda: asyncio.wait_for(self.line(), deadline - time.monotonic())
+            while line := await read():
                 try:
                     return json.loads(line)
                 except ValueError:
@@ -110,18 +146,23 @@ class Yi(_BlockingYi):
     def session(self, id=None, *, last=False, **options):
         return Session(self, id, last, options)
 
-    async def run(self, prompt, **options):
+    async def run(self, prompt, *, schema=None, **options):
         s = await self.session(**options)
         try:
-            turn = await s.start(prompt)
+            turn = await s.start(prompt, schema=schema)
         except BaseException:
             await s.close()
             raise
         turn._owner = s
         return turn
 
-    async def ask(self, prompt, **options):
-        return await (await self.run(prompt, **options)).result()
+    async def ask(self, prompt, *, schema=None, timeout=None, **options):
+        turn = await self.run(prompt, schema=schema, **options)
+        try:
+            return await turn.result(timeout=timeout)
+        except TimeoutError:
+            await turn._release()
+            raise
 
     def pipe(self, core):
         return Pipe.spawn(argv(self.binary(), core.options), self.env(), core.cwd)
@@ -155,6 +196,51 @@ async def connect(socket=None):
     path = socket_path(socket)
     await (await Pipe.connect(path)).close()
     return Daemon(path)
+
+
+class Tree:
+    """`yi_sdk.Tree`, each verb awaited."""
+
+    def __init__(self, session, name="self", next="", base=None):
+        self._session, self.name, self.next, self.base = session, name, next, base
+
+    def __str__(self):
+        return self.name
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_):
+        await self.discard()
+
+    async def _ask(self, verb, kind, field=None, **fields):
+        return await self._session.pipe.run(self._session._core.tree(verb, self.name, fields, kind, field))
+
+    async def fork(self, name=None, *, at=None, carry=None):
+        reply = await self._session.pipe.run(self._session._core.tree_fork(self.name, name, at, carry))
+        return Tree(self._session, reply.name, reply.next, reply.base)
+
+    async def head(self):
+        return await self._ask("head", "String", "tree")
+
+    async def log(self, limit=20):
+        return await self._ask("log", "Vec<String>", "rows", limit=limit)
+
+    async def diff(self, against=None, path=None, offset=None):
+        return await self._ask("diff", "HostTreeDiff", against=against, path=path, offset=offset)
+
+    async def merge(self, *others):
+        return await self._ask("merge", "HostTreeMerge", others=[str(getattr(o, "name", o)) for o in others])
+
+    async def rewind(self, to, paths=None):
+        await self._ask("rewind", "HostDone", to=to, paths=paths)
+
+    async def discard(self):
+        return await self._ask("discard", "HostTreeDiscard")
+
+
+class Memory(_BlockingMemory):
+    """`yi_sdk.Memory`, each verb awaited: the blocking class's calls, run on the async pipe."""
 
 
 class Session:
@@ -201,11 +287,66 @@ class Session:
     def version(self):
         return self._core.info.get("version")
 
-    async def start(self, text):
-        return Turn(self, await self.pipe.run(self._core.start(text)))
+    async def start(self, text, *, schema=None):
+        return Turn(self, await self.pipe.run(self._core.start(text, schema)))
 
-    async def prompt(self, text):
-        return await (await self.start(text)).result()
+    async def prompt(self, text, *, schema=None, timeout=None):
+        return await (await self.start(text, schema=schema)).result(timeout=timeout)
+
+    async def stats(self):
+        return await self.pipe.run(self._core.stats())
+
+    async def run(self, prompt, **kwargs):
+        return await self.pipe.run(self._core.child_run(prompt, kwargs))
+
+    async def wait(self, timeout=300.0, cursor=None):
+        return await self.pipe.run(self._core.wait(timeout, cursor))
+
+    async def result(self, target, *, schema=None, timeout=None):
+        return await self.pipe.run(self._core.result(target, schema, timeout))
+
+    async def status(self, name=None):
+        return await self.pipe.run(self._core.status(name))
+
+    async def list_subagents(self):
+        return await self.pipe.run(self._core.list_subagents())
+
+    async def interrupt(self, target):
+        return await self.pipe.run(self._core.interrupt(target))
+
+    async def delete_subagent(self, target):
+        return await self.pipe.run(self._core.delete_subagent(target))
+
+    async def revoke(self, target, *, grace_s=30, reason=""):
+        return await self.pipe.run(self._core.revoke(target, grace_s, reason))
+
+    async def find_models(self, query="", limit=8):
+        return await self.pipe.run(self._core.find_models(query, limit))
+
+    async def service(self, name, brief, restart=3, **kwargs):
+        return await self.pipe.run(self._core.service(name, brief, restart, kwargs))
+
+    async def send(self, target, message, followup=False, *, reply_to=None, kind=None, ref=None,
+                   conversation=None, deadline_ms=None):
+        options = {"reply_to": reply_to, "kind": kind, "ref": ref, "conversation": conversation,
+                   "deadline_ms": deadline_ms}
+        return await self.pipe.run(self._core.mail(target, message, followup, options))
+
+    async def request(self, target, message, timeout=300.0):
+        return await self.pipe.run(self._core.request(target, message, timeout))
+
+    async def receive(self, timeout=300.0):
+        return await self.pipe.run(self._core.receive(timeout))
+
+    async def list_agents(self):
+        return await self.pipe.run(self._core.list_agents())
+
+    def tree(self, name="self"):
+        return _own(self, name) if isinstance(name, Tree) else Tree(self, str(name))
+
+    @property
+    def memory(self):
+        return Memory(self.pipe.run, self._core)
 
     async def steer(self, text):
         await self.pipe.run(self._core.steer(text))
@@ -235,14 +376,24 @@ class Turn:
     def __init__(self, session, state):
         self._session, self._state, self._owner = session, state, None
 
-    async def __aiter__(self):
+    def __aiter__(self):
+        return self._events(None)
+
+    async def _events(self, deadline):
         try:
-            while (item := await self._session.pipe.run(self._session._core.next(self._state))) is not None:
+            while (item := await self._session.pipe.run(self._session._core.next(self._state), deadline)) is not None:
                 yield item
-        finally:
-            if self._owner:
-                owner, self._owner = self._owner, None
-                await owner.close()
+        except TimeoutError:
+            raise
+        except BaseException:
+            await self._release()
+            raise
+        await self._release()
+
+    async def _release(self):
+        if self._owner:
+            owner, self._owner = self._owner, None
+            await owner.close()
 
     @property
     async def text(self):
@@ -256,14 +407,13 @@ class Turn:
     async def cancel(self):
         await self._session.pipe.run(self._session._core.cancel(self._state))
 
-    async def result(self):
+    async def result(self, *, timeout=None):
+        deadline = None if timeout is None else time.monotonic() + timeout
         try:
-            async for _ in self:
+            async for _ in self._events(deadline):
                 pass
-        finally:
-            if self._owner:
-                owner, self._owner = self._owner, None
-                await owner.close()
+        except TimeoutError:
+            raise timed_out(timeout, self._session._core, self._state) from None
         return self._state.answer
 
 
@@ -276,10 +426,10 @@ def session(id=None, *, last=False, **options):
     return _client(options).session(id, last=last, **options)
 
 
-async def run(prompt, **options):
-    return await _client(options).run(prompt, **options)
+async def run(prompt, *, schema=None, **options):
+    return await _client(options).run(prompt, schema=schema, **options)
 
 
-async def ask(prompt, **options):
+async def ask(prompt, *, schema=None, timeout=None, **options):
     """`(await run(prompt)).result()`, the session closed after."""
-    return await _client(options).ask(prompt, **options)
+    return await _client(options).ask(prompt, schema=schema, timeout=timeout, **options)

@@ -1,0 +1,76 @@
+{"jsonrpc":"2.0","id":"h0","method":"_yi/host","params":{"sessionId":"01a22f1b-9e45-79b0-9c5b-850b838ff5bd","verb":"rlm.run","payload":{"prompt":"say hi","kwargs":{"name":"kid"}}}}
+{"jsonrpc":"2.0","id":"h0","result":{"rlm_child_id":"sub-cffae3f6","next":"next: await rlm.wait(120) blocks until this child reports; rlm.send('kid', 'line') steers it","name":"kid","session_dir":"/scratch/run/host/sessions/--scratch-run-host-repo--/1796086668869_01a22f1b-9e45-79b0-9c5b-850b838ff5bd/children/sub-cffae3f6","model":"faux/faux-1"}}
+{"jsonrpc":"2.0","id":"h1","method":"_yi/host","params":{"sessionId":"01a22f1b-9e45-79b0-9c5b-850b838ff5bd","verb":"rlm.wait","payload":{"timeout_ms":5000}}}
+{"jsonrpc":"2.0","id":"h1","result":{"state":"settled","finished":["kid"],"cursor":3,"changed":["kid"],"causes":{"kid":"finished"},"counts":{"finished":1},"states":{"kid":"finished"},"notes":{},"timeout_ms":5000,"clamped":false}}
+{"jsonrpc":"2.0","id":"h2","method":"_yi/host","params":{"sessionId":"01a22f1b-9e45-79b0-9c5b-850b838ff5bd","verb":"rlm.wait","payload":{"timeout_ms":5000}}}
+{"jsonrpc":"2.0","id":"h2","error":{"code":-32002,"message":"the family is settled: nothing is running; stop waiting"}}
+{"jsonrpc":"2.0","id":"h3","method":"_yi/host","params":{"sessionId":"01a22f1b-9e45-79b0-9c5b-850b838ff5bd","verb":"rlm.status","payload":{}}}
+{"jsonrpc":"2.0","id":"h3","result":{"members":[{"service":false,"incarnation":null,"name":"kid","state":"finished","note":null,"tools":0,"tokens":0,"cost":0.0,"idle_s":0,"worktree":null}]}}
+{"jsonrpc":"2.0","id":"h4","method":"_yi/host","params":{"sessionId":"01a22f1b-9e45-79b0-9c5b-850b838ff5bd","verb":"rlm.status","payload":{"name":"kid","quiet":true}}}
+{"jsonrpc":"2.0","id":"h4","result":{"members":[{"service":false,"incarnation":null,"name":"kid","state":"finished","note":null,"tools":0,"tokens":0,"cost":0.0,"idle_s":0,"worktree":null}]}}
+{"jsonrpc":"2.0","id":"h5","method":"_yi/host","params":{"sessionId":"01a22f1b-9e45-79b0-9c5b-850b838ff5bd","verb":"rlm.list_subagents"}}
+{"jsonrpc":"2.0","id":"h5","result":{"subagents":[{"rlm_child_id":"sub-cffae3f6","session_name":"kid","session_dir":"/scratch/run/host/sessions/--scratch-run-host-repo--/1796086668869_01a22f1b-9e45-79b0-9c5b-850b838ff5bd/children/sub-cffae3f6","status":"completed"}]}}
+{"jsonrpc":"2.0","id":"h6","method":"_yi/host","params":{"sessionId":"01a22f1b-9e45-79b0-9c5b-850b838ff5bd","verb":"rlm.result","payload":{"target":"kid"}}}
+{"jsonrpc":"2.0","id":"h6","result":{"name":"kid","text":"{\"answer\": 42}","json":{"answer":42},"brief":"Its brief: 120 bytes sent; it pulled 0 bytes of tool results."}}
+{"jsonrpc":"2.0","id":"h7","method":"_yi/host","params":{"sessionId":"01a22f1b-9e45-79b0-9c5b-850b838ff5bd","verb":"rlm.result","payload":{"target":"kid","schema":{"type":"object","required":["missing"]}}}}
+{"jsonrpc":"2.0","id":"h7","error":{"code":-32002,"message":"child \"kid\" result rejected: $: missing required property missing"}}
+{"jsonrpc":"2.0","id":"h8","method":"_yi/host","params":{"sessionId":"01a22f1b-9e45-79b0-9c5b-850b838ff5bd","verb":"rlm.interrupt","payload":{"target":"kid"}}}
+{"jsonrpc":"2.0","id":"h8","result":{"interrupted":"sub-cffae3f6"}}
+{"jsonrpc":"2.0","id":"h9","method":"_yi/host","params":{"sessionId":"01a22f1b-9e45-79b0-9c5b-850b838ff5bd","verb":"rlm.result","payload":{"target":"nobody"}}}
+{"jsonrpc":"2.0","id":"h9","error":{"code":-32002,"message":"No RLM child matches \"nobody\"; the children are: kid"}}
+{"jsonrpc":"2.0","id":"h10","method":"_yi/host","params":{"sessionId":"01a22f1b-9e45-79b0-9c5b-850b838ff5bd","verb":"tool.call","payload":{"name":"bash","args":{"command":"true"}}}}
+{"jsonrpc":"2.0","id":"h10","error":{"code":-32001,"message":"not from the agent's running cell: a call from a task that outlived its cell, even while a later cell runs, one made after the cell was interrupted, one naming no cell (a thread's), or one from a cell typed into the console is refused; call it inside an ipython call"}}
+{"jsonrpc":"2.0","id":"h11","method":"_yi/host","params":{"sessionId":"01a22f1b-9e45-79b0-9c5b-850b838ff5bd","verb":"plan.op","payload":{"op":"view"}}}
+{"jsonrpc":"2.0","id":"h11","error":{"code":-32001,"message":"plan.op is not offered to a client yet; _yi/host offers rlm.run, rlm.result, rlm.wait, rlm.status, rlm.list_subagents, rlm.interrupt, rlm.delete_subagent, rlm.revoke, rlm.find_models, rlm.service, agent_message.send, agent_message.request, agent_message.list_agents, rlm.receive"}}
+{"jsonrpc":"2.0","id":"h12","method":"_yi/host","params":{"sessionId":"01a22f1b-9e45-79b0-9c5b-850b838ff5bd","verb":"exec.spawn","payload":{"command":"true"}}}
+{"jsonrpc":"2.0","id":"h12","error":{"code":-32001,"message":"exec.spawn is refused to a client: exec, tool and mcp.connect run commands or tools with no model in the loop"}}
+{"jsonrpc":"2.0","id":"h13","method":"_yi/host","params":{"sessionId":"01a22f1b-9e45-79b0-9c5b-850b838ff5bd","verb":"made.up"}}
+{"jsonrpc":"2.0","id":"h13","error":{"code":-32001,"message":"made.up is not offered to a client yet; _yi/host offers rlm.run, rlm.result, rlm.wait, rlm.status, rlm.list_subagents, rlm.interrupt, rlm.delete_subagent, rlm.revoke, rlm.find_models, rlm.service, agent_message.send, agent_message.request, agent_message.list_agents, rlm.receive"}}
+{"jsonrpc":"2.0","id":"h14","method":"_yi/host","params":{"sessionId":"01a22f1b-9e45-79b0-9c5b-850b838ff5bd","verb":"rlm.run","payload":{"prompt":5}}}
+{"jsonrpc":"2.0","id":"h14","error":{"code":-32602,"message":"rlm.run payload: invalid type: integer `5`, expected a string"}}
+{"jsonrpc":"2.0","id":"h15","method":"_yi/host","params":{"sessionId":"01a22f1b-9e45-79b0-9c5b-850b838ff5bd","verb":"rlm.run","payload":"x"}}
+{"jsonrpc":"2.0","id":"h15","error":{"code":-32602,"message":"rlm.run payload: must be an object"}}
+{"jsonrpc":"2.0","id":"h16","method":"_yi/host","params":{"sessionId":"01a22f1b-9e45-79b0-9c5b-850b838ff5bd","verb":"rlm.wait","payload":{"timeout_ms":"soon"}}}
+{"jsonrpc":"2.0","id":"h16","error":{"code":-32602,"message":"rlm.wait payload: invalid type: string \"soon\", expected u64"}}
+{"jsonrpc":"2.0","id":"h17","method":"_yi/host","params":{"sessionId":"01a22f1b-9e45-79b0-9c5b-850b838ff5bd","verb":"agent_message.list_agents","payload":{}}}
+{"jsonrpc":"2.0","id":"h17","result":{"agents":[{"name":"parent","role":"parent"},{"name":"kid","role":"child","status":"completed"}]}}
+{"jsonrpc":"2.0","id":"h18","method":"_yi/host","params":{"sessionId":"01a22f1b-9e45-79b0-9c5b-850b838ff5bd","verb":"rlm.find_models","payload":{"query":"faux"}}}
+{"jsonrpc":"2.0","id":"h18","result":{"models":[]}}
+{"jsonrpc":"2.0","id":"h19","method":"_yi/host","params":{"sessionId":"01a22f1b-9e45-79b0-9c5b-850b838ff5bd","verb":"rlm.find_models","payload":{"limit":"x"}}}
+{"jsonrpc":"2.0","id":"h19","error":{"code":-32602,"message":"rlm.find_models payload: invalid type: string \"x\", expected u64"}}
+{"jsonrpc":"2.0","id":"h20","method":"_yi/host","params":{"sessionId":"01a22f1b-9e45-79b0-9c5b-850b838ff5bd","verb":"rlm.receive","payload":{"timeout_ms":0}}}
+{"jsonrpc":"2.0","id":"h20","result":{"envelopes":[],"timeout_ms":1000,"clamped":true}}
+{"jsonrpc":"2.0","id":"h21","method":"_yi/host","params":{"sessionId":"01a22f1b-9e45-79b0-9c5b-850b838ff5bd","verb":"agent_message.send","payload":{"target":"kid","message":"note this","from":"mallory"}}}
+{"jsonrpc":"2.0","id":"h21","result":{"receipts":[{"target":"kid","state":"inboxed","id":"parent-1","presented":"when its next turn starts: it is idle and this message wakes nothing (followup=True wakes it)"}]}}
+{"jsonrpc":"2.0","id":"h22","method":"_yi/host","params":{"sessionId":"01a22f1b-9e45-79b0-9c5b-850b838ff5bd","verb":"agent_message.send","payload":{"target":"nobody","message":"x"}}}
+{"jsonrpc":"2.0","id":"h22","error":{"code":-32002,"message":"no agent named \"nobody\"; known children: kid"}}
+{"jsonrpc":"2.0","id":"h23","method":"_yi/host","params":{"sessionId":"01a22f1b-9e45-79b0-9c5b-850b838ff5bd","verb":"agent_message.send","payload":{"target":"kid"}}}
+{"jsonrpc":"2.0","id":"h23","error":{"code":-32602,"message":"agent_message.send payload: missing field `message`"}}
+{"jsonrpc":"2.0","id":"h24","method":"_yi/host","params":{"sessionId":"01a22f1b-9e45-79b0-9c5b-850b838ff5bd","verb":"agent_message.request","payload":{"target":"all","message":"x"}}}
+{"jsonrpc":"2.0","id":"h24","error":{"code":-32002,"message":"a request has one respondent; send to \"all\" instead"}}
+{"jsonrpc":"2.0","id":"h25","method":"_yi/host","params":{"sessionId":"01a22f1b-9e45-79b0-9c5b-850b838ff5bd","verb":"agent_message.request","payload":{"target":"kid","message":"what is the answer?","timeout_ms":400000,"from":"mallory"}}}
+{"jsonrpc":"2.0","id":"h25","result":{"receipts":[{"target":"kid","state":"woken","id":"parent-2","presented":"now: it is the first message of the turn it started"}],"timeout_ms":300000,"clamped":true,"reply":"the answer is 42","envelope":{"id":"kid-3","from":"kid","to":"parent","kind":"reply","conversation":"parent-2","inReplyTo":"parent-2","seq":1,"sentAt":1796086670033,"body":"the answer is 42","answeredBy":"final_text"}}}
+{"jsonrpc":"2.0","id":"h26","method":"_yi/host","params":{"sessionId":"01a22f1b-9e45-79b0-9c5b-850b838ff5bd","verb":"rlm.revoke","payload":{"target":"nobody"}}}
+{"jsonrpc":"2.0","id":"h26","error":{"code":-32002,"message":"No RLM child matches \"nobody\"; the children are: kid"}}
+{"jsonrpc":"2.0","id":"h27","method":"_yi/host","params":{"sessionId":"01a22f1b-9e45-79b0-9c5b-850b838ff5bd","verb":"rlm.service","payload":{"name":"parent","prompt":"x"}}}
+{"jsonrpc":"2.0","id":"h27","error":{"code":-32002,"message":"rlm.service needs a name of its own: it is the service's address"}}
+{"jsonrpc":"2.0","id":"h28","method":"_yi/host","params":{"sessionId":"01a22f1b-9e45-79b0-9c5b-850b838ff5bd","verb":"rlm.service","payload":{"name":"svc","prompt":"x","restart":11}}}
+{"jsonrpc":"2.0","id":"h28","error":{"code":-32002,"message":"restart asks for 11 respawns and this host allows 10 within 600 s; nothing is clamped, ask for less"}}
+{"jsonrpc":"2.0","id":"h29","method":"_yi/host","params":{"sessionId":"01a22f1b-9e45-79b0-9c5b-850b838ff5bd","verb":"rlm.service","payload":{"name":"svc","prompt":"answer each request","kwargs":{"isolation":"worktree"}}}}
+{"jsonrpc":"2.0","id":"h29","error":{"code":-32002,"message":"a service runs in the parent's tree: a respawn has no lane to settle the last incarnation's worktree into"}}
+{"jsonrpc":"2.0","id":"h30","method":"_yi/host","params":{"sessionId":"01a22f1b-9e45-79b0-9c5b-850b838ff5bd","verb":"rlm.service","payload":{"name":"svc","prompt":"answer each request"}}}
+{"jsonrpc":"2.0","id":"h30","result":{"rlm_child_id":"sub-0ebb15dd","next":"next: await rlm.wait(120) blocks until this child reports; rlm.send('svc', 'line') steers it","name":"svc","session_dir":"/scratch/run/host/sessions/--scratch-run-host-repo--/1796086668869_01a22f1b-9e45-79b0-9c5b-850b838ff5bd/children/sub-0ebb15dd","model":"faux/faux-1"}}
+{"jsonrpc":"2.0","id":"h31","method":"_yi/host","params":{"sessionId":"01a22f1b-9e45-79b0-9c5b-850b838ff5bd","verb":"rlm.service","payload":{"name":"svc","prompt":"answer each request"}}}
+{"jsonrpc":"2.0","id":"h31","result":{"rlm_child_id":"sub-0ebb15dd","next":"next: await rlm.wait(120) blocks until this child reports; rlm.send('svc', 'line') steers it","name":"svc","session_dir":"/scratch/run/host/sessions/--scratch-run-host-repo--/1796086668869_01a22f1b-9e45-79b0-9c5b-850b838ff5bd/children/sub-0ebb15dd","model":"faux/faux-1","attached":true}}
+{"jsonrpc":"2.0","id":"h32","method":"_yi/host","params":{"sessionId":"01a22f1b-9e45-79b0-9c5b-850b838ff5bd","verb":"rlm.service","payload":{"name":"svc","prompt":"another brief"}}}
+{"jsonrpc":"2.0","id":"h32","error":{"code":-32002,"message":"service \"svc\" already runs another brief; rlm.delete_subagent it before starting this one"}}
+{"jsonrpc":"2.0","id":"h33","method":"_yi/host","params":{"sessionId":"01a22f1b-9e45-79b0-9c5b-850b838ff5bd","verb":"rlm.revoke","payload":{"target":"svc","grace_ms":0}}}
+{"jsonrpc":"2.0","id":"h33","error":{"code":-32002,"message":"child \"svc\" has already ended; reap it instead"}}
+{"jsonrpc":"2.0","id":"h34","method":"_yi/host","params":{"sessionId":"01a22f1b-9e45-79b0-9c5b-850b838ff5bd","verb":"rlm.delete_subagent","payload":{"target":"svc"}}}
+{"jsonrpc":"2.0","id":"h34","result":{"subagent":{"rlm_child_id":"sub-0ebb15dd","session_name":"svc","session_dir":"/scratch/run/host/sessions/--scratch-run-host-repo--/1796086668869_01a22f1b-9e45-79b0-9c5b-850b838ff5bd/children/sub-0ebb15dd","status":"completed"}}}
+{"jsonrpc":"2.0","id":"h35","method":"_yi/host","params":{"sessionId":"01a22f1b-9e45-79b0-9c5b-850b838ff5bd","verb":"agent_message.list_agents","payload":{}}}
+{"jsonrpc":"2.0","id":"h35","result":{"agents":[{"name":"parent","role":"parent"},{"name":"kid","role":"child","status":"completed"}]}}
+{"jsonrpc":"2.0","id":"h36","method":"_yi/host","params":{"sessionId":"01a22f1b-9e45-79b0-9c5b-850b838ff5bd","verb":"rlm.delete_subagent","payload":{"target":"nobody"}}}
+{"jsonrpc":"2.0","id":"h36","error":{"code":-32002,"message":"No RLM child matches \"nobody\"; the children are: kid"}}
+{"jsonrpc":"2.0","id":"h37","method":"_yi/host","params":{"sessionId":"01a22f1b-9e45-79b0-9c5b-850b838ff5bd","verb":"rlm.delete_subagent","payload":{"target":"kid"}}}
+{"jsonrpc":"2.0","id":"h37","result":{"subagent":{"rlm_child_id":"sub-cffae3f6","session_name":"kid","session_dir":"/scratch/run/host/sessions/--scratch-run-host-repo--/1796086668869_01a22f1b-9e45-79b0-9c5b-850b838ff5bd/children/sub-cffae3f6","status":"completed"}}}

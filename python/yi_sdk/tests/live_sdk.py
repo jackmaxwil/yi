@@ -1,7 +1,8 @@
 """The design's use cases against the real binary on the stand-in model, and every example file run
 as a program. Not picked up by `unittest discover` (no `test` prefix): it needs a built `yi`, so
 crates/cli/tests/python_sdk.rs runs it with YI_BIN pointing at the binary cargo built."""
-import asyncio, dataclasses, gc, json, os, pathlib, subprocess, sys, unittest
+import ast, asyncio, contextlib, dataclasses, gc, io, json, os, pathlib, subprocess, sys, threading, time, unittest
+from unittest import mock
 
 import yi_sdk as yi
 from record import reply
@@ -97,11 +98,96 @@ class UseCases(Live):
         self.assertEqual((a.text, a.cost, a.final), ("LGTM", 0, "stop"))
         self.assertTrue(list((self.home / ".yi" / "sessions").glob(f"*/*{a.session}.jsonl")), "home= was not used")
 
-    def test_2_a_typed_answer_waits_on_the_binary_and_says_so(self):
-        with self.assertRaises(yi.NotYet) as raised:
-            self.yi.ask("List risks.", here=True, schema=list[Risk])
-        self.assertIn("apex/yi#2460", str(raised.exception))
-        self.assertEqual(children(), [])
+    def test_2_a_schema_prompt_returns_the_checked_value_as_the_type_named(self):
+        said = '[{"file": "src/auth.rs", "line": 41}, {"file": "src/pay.rs", "line": 7}]'
+        with yi.testing.faux(replies=[said]) as model:
+            a = self.yi.ask("List risks.", model=model, here=True, schema=list[Risk])
+        self.assertEqual((a.final, a.value, a.error), ("stop", [Risk("src/auth.rs", 41), Risk("src/pay.rs", 7)], None))
+
+    def test_2_an_answer_the_schema_refuses_ends_error_with_the_hosts_reason(self):
+        for said, why in (("no risks found", "answer contains no JSON value"),
+                          ('[{"file": "a.rs"}]', "$[0]: missing required property line"),
+                          ("", "answer contains no JSON value")):
+            with self.subTest(said), yi.testing.faux(replies=[said]) as model:
+                a = self.yi.ask("List risks.", model=model, here=True, schema=list[Risk])
+                self.assertEqual((a.final, a.value, a.text), ("error", None, said))
+                self.assertIn(why, a.error)
+                with self.assertRaises(yi.Failed) as raised:
+                    a.require()
+                self.assertIn(why, str(raised.exception))
+
+    def test_a_steer_joins_a_schema_turn_and_the_value_is_its_final_reply_checked(self):
+        script = [reply(tool="bash", args={"command": "sleep 1"}), reply('{"n": 2}')]
+        with self.yi.session(model=Cassette(self.where, script), here=True, approve="yolo") as s:
+            turn = s.start("Give n.", schema={"type": "object", "required": ["n"]})
+            for event in turn:
+                if isinstance(event, yi.ToolStart):
+                    turn.steer("Make n two.")
+            a = turn.result()
+        self.assertEqual((a.final, a.value, a.events_dropped), ("stop", {"n": 2}, None))
+
+    def test_a_timeout_raises_and_leaves_the_turn_live_in_both_twins(self):
+        slow = [reply(tool="bash", args={"command": "sleep 2"}), reply("done")]
+        with self.yi.session(model=Cassette(self.where, slow), here=True, approve="yolo") as s:
+            turn = s.start("Wait.")
+            # Incident: a 0.3 s wait can beat the prompt's reply; a turn's first event comes only after it.
+            next(e for e in turn if isinstance(e, yi.ToolStart))
+            with self.assertRaises(TimeoutError) as raised:
+                turn.result(timeout=0.3)
+            self.assertIn("its run's end record", str(raised.exception))
+            self.assertEqual(turn.result().text, "done")
+
+        async def main():
+            async with yi.aio.Yi(home=self.home, bin=BIN).session(model=Cassette(self.where, slow), here=True,
+                                                                    approve="yolo") as s:
+                turn = await s.start("Wait.")
+                async for event in turn:
+                    if isinstance(event, yi.ToolStart):
+                        break
+                with self.assertRaises(TimeoutError) as raised:
+                    await turn.result(timeout=0.3)
+                self.assertIn("its run's end record", str(raised.exception))
+                return (await turn.result()).text
+        self.assertEqual(asyncio.run(main()), "done")
+
+    def test_an_optional_schema_still_refuses_the_wrong_type(self):
+        for said, final, value in (('"abc"', "error", None), ("5", "stop", 5)):
+            with self.subTest(said), yi.testing.faux(replies=[said]) as model:
+                a = self.yi.ask("n?", model=model, here=True, schema=int | None)
+                self.assertEqual((a.final, a.value), (final, value))
+
+    def test_an_answer_that_does_not_build_ends_in_error_and_the_session_goes_on(self):
+        @dataclasses.dataclass
+        class Inner:
+            x: int
+        with yi.testing.faux(replies=['{"a": 5}', "next"]) as model, \
+                self.yi.session(model=model, here=True) as s:
+            a = s.prompt("Map it.", schema=dict[str, Inner])
+            b = s.prompt("And now?")
+        self.assertEqual((a.final, a.value), ("error", None))
+        self.assertIn("did not build", a.error)
+        self.assertEqual((b.final, b.text), ("stop", "next"))
+
+    def test_usage_from_each_record_adds_up_to_the_sessions_stats(self):
+        script = [reply("one", spent=100), reply(tool="bash", args={"command": "true"}, spent=30),
+                  reply("two", spent=200), reply("three", spent=7)]
+        with self.yi.session(model=Cassette(self.where, script), here=True, approve="yolo") as s:
+            answers = [s.prompt(p) for p in ("First.", "Second.", "Third.")]
+            stats = s.stats()
+        self.assertEqual([a.usage.total_tokens for a in answers], [200, 460, 14])
+        self.assertEqual((sum(a.usage.total_tokens for a in answers), stats.total_tokens), (674, 674))
+        self.assertAlmostEqual(sum(a.cost for a in answers), stats.cost_total)
+        with yi.testing.faux(replies=["zero"]) as model, self.yi.session(model=model, here=True) as s:
+            a, stats = s.prompt("Free."), s.stats()
+        self.assertEqual((a.usage.total_tokens, a.cost, stats.total_tokens, stats.cost_total), (0, 0.0, 0, 0))
+
+    def test_a_session_that_offers_no_record_sums_usage_from_the_stream(self):
+        script = [reply(tool="bash", args={"command": "true"}, spent=30), reply("done", spent=100)]
+        with mock.patch.object(yi._core.Core, "records", False), \
+                self.yi.session(model=Cassette(self.where, script), here=True, approve="yolo") as s:
+            a = s.prompt("Go.")
+            stats = s.stats()
+        self.assertEqual((a.final, a.text, a.usage.total_tokens, stats.total_tokens), ("stop", "done", 260, 260))
 
     def test_the_async_twin_runs_the_same_turns(self):
         async def main():
@@ -120,20 +206,22 @@ class UseCases(Live):
 
     def test_a_word_whose_door_is_missing_raises_not_yet_naming_it(self):
         with self.assertRaises(yi.NotYet) as raised:
-            self.yi.ask("Where is order 1182?", tools=[print], here=True)
-        self.assertIn("_yi/tool_call", str(raised.exception))
-        with self.assertRaises(TypeError):
-            self.yi.ask("x", here=True, modle="typo")
+            self.yi.ask("Edit only the docs.", scope=["docs/"], here=True)
+        self.assertIn("_meta.yi.scope", str(raised.exception))
+        for wrong in ({"modle": "typo"}, {"tools": [print]}):
+            with self.assertRaises(TypeError):
+                self.yi.ask("x", here=True, **wrong)
 
     def test_a_cancelled_turn_ends_cancelled_not_error(self):
-        with yi.testing.faux(replies=[{"tool": "bash", "args": {"command": "sleep 20"}}, "done"]) as model:
-            with self.yi.session(model=model, here=True, approve="yolo") as s:
-                turn = s.start("Run the slow job.")
-                for event in turn:
-                    if isinstance(event, yi.ToolStart):
-                        turn.cancel()
-                a = turn.result()
-        self.assertEqual((a.final, bool(a)), ("cancelled", False))
+        script = [reply(tool="bash", args={"command": "sleep 20"}, spent=50), reply("done")]
+        with self.yi.session(model=Cassette(self.where, script), here=True, approve="yolo") as s:
+            turn = s.start("Run the slow job.")
+            for event in turn:
+                if isinstance(event, yi.ToolStart):
+                    turn.cancel()
+            a = turn.result()
+            stats = s.stats()
+        self.assertEqual((a.final, bool(a), a.usage.total_tokens, stats.total_tokens), ("cancelled", False, 100, 100))
 
 
 class Cassette:
@@ -196,22 +284,317 @@ class Review(Live):
                 return turn, children()
         self.assertEqual(asyncio.run(main())[1], [], "the async twin kept the child after a break")
 
-    def test_a_childs_ask_never_reaches_the_callback(self):
+    def test_a_childs_ask_reaches_the_callback_naming_the_child(self):
         seen, cell = [], []
         script = [reply(tool="ipython", args={"code": kid()}, call="root1"),
                   reply(tool="write", args={"path": "kid.txt", "content": "k\n"}, call="k1"),
                   reply("kid done"), reply("root done")]
         turn = self.yi.run("Delegate the tidy.", model=Cassette(self.where, script), here=True,
-                           approve=lambda call: seen.append(call) or yi.ALLOW)
+                           approve=lambda call: seen.append(call) or not call.child)
         for event in turn:
             if isinstance(event, yi.ToolEnd) and event.name == "ipython":
                 cell.append(str(event.result))
         a = turn.result()
         if "no room for another session" in cell[0]:
             self.skipTest(f"host admission refused the child, so no child asked: {cell[0][:200]}")
-        self.assertEqual([c.tool for c in seen], ["ipython"])
+        self.assertEqual([(c.tool, c.child) for c in seen], [("ipython", None), ("write", "kid")])
         self.assertEqual([(d.call.child, d.call.id) for d in a.denied], [("kid", "k1")])
         self.assertFalse((self.repo / "kid.txt").exists())
+
+
+ANSWER = '{"answer": 42}'
+# One program, run unchanged by the SDK's async session and as a cell in Yi's kernel: `rlm` is the
+# kernel's module there, and the session itself here.
+PROGRAM = """import json
+h = await rlm.run("say hi", name="kid")
+res = await rlm.result("kid", timeout=60)
+st = await rlm.status("kid")
+kids = await rlm.list_subagents()
+print(json.dumps([h.name, res["text"], res["json"], st["state"], [k.status for k in kids]]))
+"""
+
+# A mail round trip: the root sends to a child and asks it; the child's reply is the request's
+# answer, taken from the end of its turn, and the root's own inbox holds nothing more.
+MAIL = """import json
+await rlm.run("say hi", name="kid")
+await rlm.result("kid", timeout=60)
+sent = await rlm.send("kid", "note this")
+got = await rlm.request("kid", "what is the answer?", timeout=60)
+heard = await rlm.receive(0)
+agents = await rlm.list_agents()
+print(json.dumps([sent["receipts"][0]["state"], got["reply"], got["envelope"]["from"], got["envelope"]["to"], len(heard), [a["name"] for a in agents]]))
+"""
+MAIL_REPLIES = [ANSWER, "thinking about it", "the answer is 42"]
+
+# A tree round trip: fork the session's files, read and fold the fork, put it back and drop it.
+TREE = """import json
+t = rlm.tree()
+f = await t.fork("probe")
+d = await f.diff()
+m = await f.merge()
+await f.rewind(await f.head())
+await f.discard()
+rows = await t.log(1)
+print(json.dumps([f.name, str(t), len(f.base), d["summary"], d["would_conflict"], m["summary"], len(rows)]))
+"""
+
+
+@dataclasses.dataclass
+class Found:
+    answer: int
+
+
+class Children(Live):
+    """The kernel's child verbs on a session, over `_yi/host`, against the real binary."""
+
+    def test_a_child_runs_waits_and_answers_through_the_session(self):
+        with yi.testing.faux(replies=[ANSWER]) as model, self.yi.session(model=model, here=True) as s:
+            h = s.run("say hi", name="kid")
+            got = s.result("kid", schema=Found, timeout=60)
+            first = s.wait(2, cursor=0)
+            st, kids, stopped = s.status("kid"), s.list_subagents(), s.interrupt("kid")
+            with self.assertRaises(yi.Failed) as gone:
+                s.result("nobody")
+        self.assertEqual((h.name, h.model, h["name"]), ("kid", "faux/faux-1", "kid"))
+        self.assertEqual((got.text, got.json, got["name"]), (ANSWER, Found(42), "kid"))
+        self.assertEqual((first.state, first.timeout_ms, first.clamped), ("settled", 2000, False))
+        self.assertEqual((st.state, [k.status for k in kids], stopped.interrupted), ("finished", ["finished"], h.rlm_child_id))
+        self.assertEqual(str(gone.exception), 'No RLM child matches "nobody"; the children are: kid')
+
+    def test_a_wait_outside_the_hosts_window_is_clamped_and_says_so(self):
+        # A second wait on a settled family is refused, so each bound gets a session of its own.
+        with self.yi.session(here=True) as s:
+            high = s.wait(301)
+        with self.yi.session(here=True) as s:
+            low = s.wait(0)
+        self.assertEqual([(r.timeout_ms, r.clamped) for r in (high, low)], [(300_000, True), (1_000, True)])
+
+    def test_an_unknown_keyword_is_refused_before_anything_is_sent(self):
+        with self.yi.session(here=True) as s:
+            with self.assertRaises(TypeError) as refused:
+                s.run("say hi", context_keys=["x"])
+            self.assertEqual(s.list_subagents(), ())
+        self.assertIn("context_keys", str(refused.exception))
+
+    def test_a_childs_ask_reaches_approve_naming_the_child(self):
+        seen = []
+        with yi.testing.faux(replies=[WRITE, "could not write"]) as model:
+            with self.yi.session(model=model, here=True, approve=lambda call: seen.append(call) or yi.DENY) as s:
+                s.run("Tidy the note.", name="w", role="worker", tools=["write"])
+                got = s.result("w", timeout=60)
+        self.assertEqual([(c.tool, c.child) for c in seen], [("write", "w")])
+        self.assertEqual((got.text, (self.repo / "note.txt").exists()), ("could not write", False))
+
+    def twins(self, program, replies):
+        """`program`'s output run by the SDK's async session, and as a cell in that session's kernel."""
+        async def outside():
+            with yi.testing.faux(replies=replies) as model:
+                async with yi.aio.Yi(home=self.home, bin=BIN).session(model=model, here=True) as s:
+                    out = io.StringIO()
+                    with contextlib.redirect_stdout(out):
+                        await eval(compile(program, "<program>", "exec", flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT),
+                                   {"rlm": s})
+                    return out.getvalue()
+
+        async def inside():
+            with yi.testing.faux(replies=replies) as model:
+                async with yi.aio.Yi(home=self.home, bin=BIN).session(model=model, here=True) as s:
+                    s._core.tailing = True
+                    sent = await s.pipe.run(s._core.call("_yi/kernel_execute", {"sessionId": s.id, "code": program}))
+                    while (ev := await s.pipe.run(s._core.tail())) is not None:
+                        if isinstance(ev, yi.ToolEnd) and ev.id == sent["callId"]:
+                            return "".join(c.text or "" for c in ev.result.content or ())
+
+        return asyncio.run(outside()), asyncio.run(inside())
+
+    def test_one_program_runs_alike_outside_yi_and_as_a_kernel_cell(self):
+        here, there = self.twins(PROGRAM, [ANSWER])
+        self.assertEqual(json.loads(here), ["kid", ANSWER, {"answer": 42}, "finished", ["finished"]])
+        # The kernel adds its one-per-session `rlm` signature notice after the program's own line.
+        self.assertEqual(there.splitlines()[0], here.rstrip("\n"), there)
+
+    def test_one_mail_round_trip_runs_alike_outside_yi_and_as_a_kernel_cell(self):
+        here, there = self.twins(MAIL, MAIL_REPLIES)
+        self.assertEqual(json.loads(here), ["inboxed", "the answer is 42", "kid", "parent", 0, ["parent", "kid"]])
+        self.assertEqual(there.splitlines()[0], here.rstrip("\n"), there)
+
+    def test_one_tree_round_trip_runs_alike_outside_yi_and_as_a_kernel_cell(self):
+        (self.repo / "dirt.txt").write_text("uncommitted\n")
+        here, there = self.twins(TREE, ["hi"])
+        seen = json.loads(here)
+        # None where this git's merge-tree has no --write-tree (before 2.38), so it cannot tell.
+        self.assertIn(seen[4], (None, []), here)
+        self.assertEqual(seen[:4] + seen[5:], ["probe", "self", 40, "1 file differs", "merged 0 of 0", 2])
+        self.assertEqual(there.splitlines()[0], here.rstrip("\n"), there)
+
+    def test_memory_answers_the_sdk_as_it_answers_a_cell_and_shares_its_save_budget(self):
+        note = lambda name: f"---\nname: {name}\ndescription: hook for {name}\ntype: project\n---\nbody\n"
+        cell = ("import json\nprint(json.dumps(await rlm.host_request('memory.search', {'query': 'hook', 'limit': 1})))\n"
+                "await rlm.host_request('memory.save', {'markdown': %r})\n" % note("three"))
+        with yi.testing.faux(replies=["hi"]) as model:
+            with self.yi.session(model=model, here=True) as s:
+                saved = [s.memory.save(note(name)) for name in ("one", "two")]
+                hits = s.memory.search("hook", limit=1)
+                s._core.tailing = True
+                sent = s._pipe.run(s._core.call("_yi/kernel_execute", {"sessionId": s.id, "code": cell}))
+                while (ev := s._pipe.run(s._core.tail())) is not None:
+                    if isinstance(ev, yi.ToolEnd) and ev.id == sent["callId"]:
+                        break
+                s._core.tailing = False
+                with self.assertRaises(yi.Failed) as spent:
+                    s.memory.save(note("four"))
+                read, gone = s.memory.read("one"), s.memory.forget("two")
+        shown = "".join(c.text or "" for c in ev.result.content or ())
+        self.assertEqual([x.updated for x in saved], [False, False])
+        self.assertEqual(json.loads(shown.splitlines()[0]), {"notice": hits.notice, "hits": [dict(h.name and {
+            "name": h.name, "description": h.description, "scope": h.scope}) for h in hits.hits], "total": hits.total})
+        self.assertEqual((hits.total, hits.notice), (2, '[1 of 2 notes · limit 1 · memory.search("hook", limit=2) for all]'))
+        self.assertEqual(str(spent.exception), "memory.save: at most 3 saves per session; this is save 4")
+        self.assertEqual((read.text, read.kind, gone.name), ("body", "project", "two"))
+
+    def test_a_service_answers_mail_and_ends_on_delete_with_the_kernels_refusals(self):
+        with yi.testing.faux(replies=["ready", "thinking about it", "the answer is 42"]) as model:
+            with self.yi.session(model=model, here=True) as s:
+                started = s.service("svc", "answer each request")
+                s.result("svc", timeout=60)
+                again = s.service("svc", "answer each request")
+                refusals = []
+                for bad in (lambda: s.service("parent", "x"), lambda: s.service("svc", "x", restart=11),
+                            lambda: s.service("svc", "another brief"), lambda: s.revoke("nobody"),
+                            lambda: s.delete_subagent("nobody"), lambda: s.request("all", "x")):
+                    with self.assertRaises(yi.Failed) as refused:
+                        bad()
+                    refusals.append(str(refused.exception))
+                asked = s.request("svc", "what is the answer?", timeout=400)
+                heard = s.receive(0)
+                gone = s.delete_subagent(started)
+                left = s.list_agents()
+                models = s.find_models("faux")
+        self.assertEqual((again.attached, again.rlm_child_id), (True, started.rlm_child_id))
+        self.assertEqual(refusals, [
+            "rlm.service needs a name of its own: it is the service's address",
+            "restart asks for 11 respawns and this host allows 10 within 600 s; nothing is clamped, ask for less",
+            'service "svc" already runs another brief; rlm.delete_subagent it before starting this one',
+            'No RLM child matches "nobody"; the children are: svc',
+            'No RLM child matches "nobody"; the children are: svc',
+            'a request has one respondent; send to "all" instead'])
+        self.assertEqual((asked.reply, asked.envelope["from"], asked.timeout_ms, asked.clamped),
+                         ("the answer is 42", "svc", 300_000, True))
+        self.assertEqual((tuple(heard), heard.timeout_ms, heard.clamped), ((), 1_000, True))
+        self.assertEqual((gone.session_name, [a.name for a in left], models), ("svc", ["parent"], ()))
+
+
+@yi.tool
+def lookup(city: str) -> str:
+    """Weather for a city, from this program's own table."""
+    if city == "Nowhere":
+        raise ValueError(f"no city called {city}")
+    return f"{city}: 4C"
+
+
+@yi.tool(timeout=0.5)
+def slow(seconds: float) -> str:
+    "Sleep, then say so."
+    time.sleep(seconds)
+    return "slept"
+
+
+def counted(called):
+    @yi.tool(name="lookup")
+    def spy(city: str) -> str:
+        """Weather for a city, from this program's own table."""
+        called.append(city)
+        return lookup(city)
+    return spy
+
+
+class LentTools(Live):
+    """`@yi.tool` functions lent to a session and called by the stand-in model through the binary."""
+
+    def ends(self, turn):
+        return [(e.name, e.is_error, "".join(c.text or "" for c in e.result.content or ()))
+                for e in turn if isinstance(e, yi.ToolEnd)]
+
+    def test_a_lent_function_is_called_and_its_return_is_the_tool_result(self):
+        seen, called = [], []
+        spy = counted(called)
+        with yi.testing.faux(replies=[{"tool": "lookup", "args": {"city": "Oslo"}}, "done"]) as model:
+            turn = self.yi.run("Weather?", model=model, here=True, tools=[spy],
+                               approve=lambda call: seen.append((call.tool, call.args)) or yi.ALLOW)
+            ends, a = self.ends(turn), turn.result()
+        self.assertEqual((ends, called, seen), ([("lookup", False, "Oslo: 4C")], ["Oslo"], [("lookup", {"city": "Oslo"})]))
+        self.assertEqual(a.final, "stop")
+
+    def test_a_raising_tool_is_a_failed_result_and_the_session_lives(self):
+        with yi.testing.faux(replies=[{"tool": "lookup", "args": {"city": "Nowhere"}}, "no such city", "still here"]) as model:
+            with self.yi.session(model=model, here=True, tools=[lookup], approve="yolo") as s:
+                ends = self.ends(s.start("Weather in Nowhere?"))
+                after = s.prompt("Still there?")
+        self.assertEqual(ends, [("lookup", True, "ValueError: no city called Nowhere")])
+        self.assertEqual(after.text, "still here")
+
+    def test_a_tool_past_its_timeout_fails_and_names_the_wait(self):
+        with yi.testing.faux(replies=[{"tool": "slow", "args": {"seconds": 3}}, "gave up"]) as model:
+            ends = self.ends(self.yi.run("Sleep.", model=model, here=True, tools=[slow], approve="yolo"))
+        (name, failed, text), = ends
+        self.assertEqual((name, failed), ("slow", True))
+        self.assertIn("500", text)
+
+    def test_a_tool_still_running_at_the_end_holds_up_neither_twin(self):
+        finished = threading.Event()
+
+        @yi.tool(name="slow", timeout=0.5)
+        def held(seconds: float) -> str:
+            "Sleep, then say so."
+            time.sleep(seconds)
+            finished.set()
+            return "slept"
+        script = [{"tool": "slow", "args": {"seconds": 8}}, "gave up"]
+        with yi.testing.faux(replies=script) as model:
+            a = self.yi.ask("Sleep.", model=model, here=True, tools=[held], approve="yolo")
+
+        async def main():
+            with yi.testing.faux(replies=script) as model:
+                return await yi.aio.ask("Sleep.", model=model, here=True, tools=[held], approve="yolo",
+                                        home=self.home, bin=BIN)
+        b = asyncio.run(main())
+        self.assertEqual((a.final, b.final, finished.is_set()), ("stop", "stop", False))
+
+    def test_arguments_that_fail_the_schema_never_reach_the_function(self):
+        called = []
+        guard = counted(called)
+        with yi.testing.faux(replies=[{"tool": "lookup", "args": {"city": 5}}, "bad args"]) as model:
+            ends = self.ends(self.yi.run("Weather?", model=model, here=True, tools=[guard], approve="yolo"))
+        self.assertEqual((called, [e[:2] for e in ends]), ([], [("lookup", True)]))
+
+    def test_a_refused_approval_stops_the_call(self):
+        called = []
+        guard = counted(called)
+        with yi.testing.faux(replies=[{"tool": "lookup", "args": {"city": "Oslo"}}, "refused"]) as model:
+            a = self.yi.ask("Weather?", model=model, here=True, tools=[guard], approve=lambda call: yi.DENY)
+        self.assertEqual((called, [(d.call.tool, d.call.args) for d in a.denied]), ([], [("lookup", {"city": "Oslo"})]))
+
+    def test_two_tools_and_an_async_one_in_the_async_twin(self):
+        @yi.tool
+        async def double(n: int) -> int:
+            "Twice n."
+            await asyncio.sleep(0)
+            return n * 2
+
+        async def main():
+            calls = [{"tool": "double", "args": {"n": 21}}, {"tool": "lookup", "args": {"city": "Oslo"}}, "done"]
+            with yi.testing.faux(replies=calls) as model:
+                turn = await yi.aio.Yi(home=self.home, bin=BIN).run("Go.", model=model, here=True,
+                                                                     tools=[double, lookup], approve="yolo")
+                return [(e.name, "".join(c.text or "" for c in e.result.content or ()))
+                        async for e in turn if isinstance(e, yi.ToolEnd)]
+        self.assertEqual(asyncio.run(main()), [("double", "42"), ("lookup", "Oslo: 4C")])
+
+    def test_a_name_yi_refuses_surfaces_the_hosts_message(self):
+        with self.assertRaises(yi.Failed) as refused:
+            self.yi.session(here=True, tools=[yi.tool(lookup.fn, name="bash")])
+        self.assertIn("session/new: a lent tool's name `bash` is a name one of Yi's own tools goes by",
+                      str(refused.exception))
 
 
 class Examples(Live):
@@ -229,7 +612,8 @@ class Examples(Live):
         expected = {"ask.py": "faux: \n", "conversation.py": "\n", "resume.py": "True\n",
                     "approve.py": "faux: \n",
                     "person.py": "Using postgres.\n", "faux_test.py": "ok\n", "stream.py": "faux: \n",
-                    "aio_ask.py": "faux: \nfaux: \nstop\n"}
+                    "aio_ask.py": "faux: \nfaux: \nstop\n", "typed.py": "src/auth.rs 41\n0\n",
+                    "children.py": "reader faux: \n", "tools.py": "It shipped.\n"}
         self.assertEqual(sorted(expected), sorted(p.name for p in EXAMPLES.glob("*.py") if not p.name.startswith("daemon_")))
         for name, out in expected.items():
             with self.subTest(name):

@@ -1002,7 +1002,7 @@ async fn a_supervisor_is_sent_its_own_prompt_and_only_read_grep_and_plan() -> Te
         .filter_map(|tool| tool["name"].as_str())
         .collect();
     tools.sort_unstable();
-    assert_eq!(tools, ["grep", "plan", "read"]);
+    assert_eq!(tools, ["get_context", "grep", "plan", "read"]);
     let prefix = system_text(body);
     assert!(
         prefix.starts_with(include_str!("../src/prompts/supervisor.md")),

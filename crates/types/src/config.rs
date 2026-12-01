@@ -28,6 +28,10 @@ pub struct ModelRoles {
     /// shown before it is sent. Unset, nothing is built and no control is drawn.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rewriter: Option<String>,
+    /// Naming a model turns on next-prompt suggestions: after a turn ends and the user is idle,
+    /// it proposes one line for the empty composer. Unset, nothing is built and nothing is shown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suggester: Option<String>,
 }
 
 /// `~/.yi/config.json` is the whole user surface. Config is not durable state, so §20's
@@ -500,12 +504,29 @@ pub struct MailConfig {
     pub hop_limit: Option<u32>,
 }
 
-/// `browser.path`: the Chrome or Chromium the console's browser pane runs; unset, the installed
-/// one is found.
+/// `browser.path`: a program run instead of the engine's own; `browser.engine`: the page engine
+/// and `browser.automation`: what drives pages for the model, each Moli unless set.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BrowserConfig {
     pub path: Option<String>,
+    pub engine: Option<BrowserEngine>,
+    pub automation: Option<BrowserAutomation>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BrowserEngine {
+    #[default]
+    Moli,
+    Chrome,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BrowserAutomation {
+    Moli,
+    AgentBrowser,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -587,7 +608,7 @@ pub enum ApprovalMode {
 }
 
 /// `node`: overrides `~/.yi/node.json` field by field; `slots` bounds the kernels this
-/// machine holds live at once, and `isolation` the placements a spawn may ask for.
+/// machine holds live at once, unset meaning no bound, and `isolation` the placements a spawn may ask for.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NodeConfig {

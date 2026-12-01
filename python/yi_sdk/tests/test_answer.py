@@ -87,7 +87,7 @@ class TwinSurface(unittest.TestCase):
 class GeneratedWire(unittest.TestCase):
     def test_the_committed_module_is_what_the_lock_gives(self):
         lock = json.loads(gen_wire.LOCK.read_text())
-        self.assertEqual(gen_wire.OUT.read_text(), gen_wire.render(lock))
+        self.assertEqual(gen_wire.OUT.read_text(), gen_wire.render(lock, gen_wire.KWARGS.read_text()))
 
     def test_a_recorded_event_decodes_by_the_locked_wire_names(self):
         raw = next(json.loads(line)["frame"]["params"]["update"]["event"]

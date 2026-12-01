@@ -320,6 +320,18 @@ pub struct AcpRewriteResult {
     pub extra: Map<String, Value>,
 }
 
+/// `_yi/suggest` result: the suggested `text`, null when nothing follows plainly, or the
+/// `reason` no suggestion ran.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AcpSuggestResult {
+    #[serde(default)]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
 /// The `text` reply of `_yi/child_answer`, `_yi/slash` and `_yi/heartbeat`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AcpTextResult {
@@ -627,6 +639,43 @@ pub struct AcpDaemonListedYi {
     pub last_state: Option<String>,
     pub last_event_ms: u64,
     pub pinned_ms: Option<u64>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `value` read as `T` and written back: what a shape keeps, in its order, or why it does not fit.
+pub fn reshape<T: DeserializeOwned + Serialize>(value: Value) -> Result<Value, serde_json::Error> {
+    serde_json::to_value(serde_json::from_value::<T>(value)?)
+}
+
+/// `_yi/host` refused the verb before dispatching it: unlisted, unknown, or refused to a client.
+pub const HOST_REFUSED: i64 = -32001;
+/// The verb ran and its handler answered an error; the message is the host's own.
+pub const HOST_FAILED: i64 = -32002;
+
+/// `_yi/host` params: one host verb and its payload, sent as data instead of as a cell's source.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpHostParams {
+    #[serde(default, deserialize_with = "text")]
+    pub session_id: String,
+    #[serde(default, deserialize_with = "text")]
+    pub verb: String,
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub payload: Value,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// The daemon's notification to a worker that a client went away holding open `_yi/host` waits.
+pub const HOST_RELEASE_METHOD: &str = "_yi/host_release";
+
+/// `_yi/host_release` params: the gone client's waits, by the request ids the worker was sent.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpHostReleaseParams {
+    #[serde(default)]
+    pub request_ids: Vec<Value>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }

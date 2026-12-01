@@ -51,7 +51,7 @@ pub struct Plugin {
 
 /// Bump a version with every digest beside it, from the release's own `.sha256` files, and
 /// record its skills' `sha256sum` as `tests/fixtures/ripwire/skills-<version>.sha256`.
-pub const PLUGINS: [Plugin; 7] = [
+pub const PLUGINS: [Plugin; 8] = [
     Plugin {
         name: "ripwire",
         version: "0.6.5",
@@ -101,6 +101,42 @@ pub const PLUGINS: [Plugin; 7] = [
                 sha256: "5c5794612f5f06632ada7c27a0f5c8f400748a70f707b64ec4d238c4fba2f7ea",
                 member_sha256: "30f961efca7c7bff70cec72b84524b03d65a93097724ccd7ee1635801f621284",
                 member: "ripwire-0.6.5-linux-x64/ripwire",
+            },
+        ],
+    },
+    // Unmodified build of DimitriFourny/fast-decomp at b64727a from jackmaxwil/fast-decomp's release
+    // workflow, which writes both digests (archive and member) beside each asset.
+    Plugin {
+        name: "fast-decomp",
+        version: "0.1.0",
+        summary: "a static decompiler: x86-64 PE and ELF programs to C-like text, one function at a time",
+        shape: Shape::Program,
+        card: include_str!("prompts/fast_decomp.md"),
+        skills: &[],
+        assets: &[
+            Asset {
+                os: "macos",
+                arch: "aarch64",
+                url: "https://github.com/jackmaxwil/fast-decomp/releases/download/v0.1.0-yi.1/fast-decomp-0.1.0-yi.1-macos-arm64.tar.gz",
+                sha256: "923c627af0a9cfd8bfe1ae5876c67c68a4902086d25b898fb81efba2438fc360",
+                member_sha256: "58a9c750e46b41934a19e79b4ca7f8483d4f48312fe340174b73756946cbda9c",
+                member: "fast-decomp-0.1.0-yi.1-macos-arm64/fast-decomp",
+            },
+            Asset {
+                os: "linux",
+                arch: "aarch64",
+                url: "https://github.com/jackmaxwil/fast-decomp/releases/download/v0.1.0-yi.1/fast-decomp-0.1.0-yi.1-linux-arm64.tar.gz",
+                sha256: "7431044484bc11f727c596a4a2779c1d29f1122f90dbf8e2843ebec9c48a0ad9",
+                member_sha256: "f4f2c0ce8dbf46d9b39d826db6c840d31b7d655137ac83a3fcf78df96f7b3f0a",
+                member: "fast-decomp-0.1.0-yi.1-linux-arm64/fast-decomp",
+            },
+            Asset {
+                os: "linux",
+                arch: "x86_64",
+                url: "https://github.com/jackmaxwil/fast-decomp/releases/download/v0.1.0-yi.1/fast-decomp-0.1.0-yi.1-linux-x64.tar.gz",
+                sha256: "998f50459489fec48a4f56661ca96106bcf54edab3a822812508881e0e8e32e8",
+                member_sha256: "7baedb126760ce615c21fc23e3fa761b9c2d8af5aa8c7f1bc77dbac557ff3dc2",
+                member: "fast-decomp-0.1.0-yi.1-linux-x64/fast-decomp",
             },
         ],
     },
@@ -223,6 +259,51 @@ pub const PLUGINS: [Plugin; 7] = [
 ];
 
 pub const BROWSER: &str = "agent-browser";
+
+/// The page engine Yi fetches on first use. Invariant: never in [`PLUGINS`], so `yi plugin`
+/// neither lists, syncs nor removes it; once installed it leads a spawn's PATH as a plugin does.
+pub const ENGINE: Plugin = Plugin {
+    name: "moli",
+    version: "1.1.28",
+    summary: "the page engine: live visuals, the browser pane and the model's pages",
+    shape: Shape::Program,
+    card: "",
+    skills: &[],
+    assets: &[
+        Asset {
+            os: "macos",
+            arch: "aarch64",
+            url: "https://github.com/lexmount/moli/releases/download/v1.1.28/moli-aarch64-apple-darwin.tar.gz",
+            sha256: "0e01bc41b797316ba19c4f1b1cbb792f49e7ae03b2e58776f40edb0e62a65fdd",
+            member_sha256: "0835bb0d39aa6c018df6778919f6f68616f619e7c3573fdeb8d1baf7eb669d3f",
+            member: "moli-v1.1.28-aarch64-apple-darwin/moli",
+        },
+        Asset {
+            os: "macos",
+            arch: "x86_64",
+            url: "https://github.com/lexmount/moli/releases/download/v1.1.28/moli-x86_64-apple-darwin.tar.gz",
+            sha256: "3a9093ac8c565b65473a325c21a561ca695f2b18fa4cda280358faa486cb9a8b",
+            member_sha256: "462397a5f1a4688a3d7f693835a0c86841b0bb4051959d75f96b6e9b6eb82606",
+            member: "moli-v1.1.28-x86_64-apple-darwin/moli",
+        },
+        Asset {
+            os: "linux",
+            arch: "aarch64",
+            url: "https://github.com/lexmount/moli/releases/download/v1.1.28/moli-aarch64-unknown-linux-gnu.tar.gz",
+            sha256: "c2da93301e31851d11c7261e2aed722b63611ea7896ae6838121d112e4228e54",
+            member_sha256: "39126a2c561b2fcf8dc0f1e7387103edff18731c44ab82b2faf1cc59717cd2aa",
+            member: "moli-v1.1.28-aarch64-unknown-linux-gnu/moli",
+        },
+        Asset {
+            os: "linux",
+            arch: "x86_64",
+            url: "https://github.com/lexmount/moli/releases/download/v1.1.28/moli-x86_64-unknown-linux-gnu.tar.gz",
+            sha256: "a0d985a1066ec2fd4c456344b867675d9ed68acdf8ccab4001e0a4e9faf672c1",
+            member_sha256: "bd31659ed3e49b74f3d7c714a87533ad1ccacedeb84f48026837f07cb84e4ae0",
+            member: "moli-v1.1.28-x86_64-unknown-linux-gnu/moli",
+        },
+    ],
+};
 
 /// The engine built as a venv from a hash-locked requirements file rather than downloaded whole.
 pub const MLX: &str = "mlx";
@@ -356,6 +437,7 @@ pub fn home() -> Option<PathBuf> {
 pub fn installed_dirs(home: &Path) -> Vec<PathBuf> {
     PLUGINS
         .iter()
+        .chain([&ENGINE])
         .filter(|plugin| plugin.shape.on_path() && plugin.installed(home).is_some())
         .map(|plugin| plugin.dir(home))
         .collect()

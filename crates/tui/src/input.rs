@@ -31,6 +31,7 @@ pub fn handle_terminal_event(
             } else if let Some(bottom) = app.bottom.as_mut() {
                 paste_into(bottom, &text);
             } else if !app.composer.search_active() {
+                app.composer.suggest.cancel();
                 let held = app.composer.text();
                 if app.composer.rewrite.locked(&held) {
                 } else if text.is_empty() {
@@ -119,6 +120,10 @@ pub fn handle_terminal_event(
                 attach_clipboard_image(app, true);
                 return;
             }
+            if app.suggest_key(&key, cmd_tx) {
+                app.sync_assist();
+                return;
+            }
             match app.keymap.resolve(&KeyInput::Single(key), &ctx) {
                 Some(action) => handle_action(app, cmd_tx, action),
                 None => {
@@ -155,7 +160,7 @@ fn paste_into(bottom: &mut Bottom, text: &str) {
         Bottom::Approval(view, _) => view.paste(text),
         Bottom::Question(view) => view.paste(text),
         Bottom::Agents(popup) => popup.paste(text),
-        Bottom::Mcp(page) => page.paste(text),
+        Bottom::Manage(page) => page.paste(text),
         Bottom::Quota(_) => {}
         Bottom::Model(popup) => popup.paste(text),
         Bottom::Theme(picker) => picker.list.paste(text),
@@ -206,7 +211,7 @@ pub(crate) fn handle_bottom_key(
         Bottom::Approval(view, _) => view.handle_key(key),
         Bottom::Question(view) => view.handle_key(key),
         Bottom::Agents(popup) => popup.handle_key(key),
-        Bottom::Mcp(page) => page.handle_key(key),
+        Bottom::Manage(page) => page.handle_key(key),
         Bottom::Quota(page) => BottomView::handle_key(page.as_mut(), key),
         Bottom::Model(popup) => popup.handle_key(key),
         Bottom::Theme(picker) => picker.list.handle_key(key),
@@ -245,8 +250,10 @@ impl App {
                             self.stop_child(&child);
                         }
                     }
-                    Bottom::Mcp(page) if page.is_busy() => self.bottom = Some(Bottom::Mcp(page)),
-                    Bottom::Mcp(_) | Bottom::Question(_) | Bottom::Quota(_) => {}
+                    Bottom::Manage(page) if page.is_busy() => {
+                        self.bottom = Some(Bottom::Manage(page));
+                    }
+                    Bottom::Manage(_) | Bottom::Question(_) | Bottom::Quota(_) => {}
                     Bottom::Model(popup) => {
                         if let Some((model, effort)) = popup.chosen {
                             self.select(model, effort);
@@ -267,7 +274,8 @@ impl App {
                         }
                     }
                     Bottom::Theme(mut picker) => self.commit_theme(&mut picker, text.trim()),
-                    Bottom::Agents(_) | Bottom::Mcp(_) | Bottom::Model(_) | Bottom::Quota(_) => {}
+                    Bottom::Agents(_) | Bottom::Manage(_) | Bottom::Model(_) | Bottom::Quota(_) => {
+                    }
                 }
             }
         }
@@ -326,7 +334,7 @@ fn enter(app: &mut App, cmd_tx: &tokio::sync::mpsc::UnboundedSender<Command>) {
 }
 
 /// Invariant: Enter in the composer and in the `/` list both submit here, so `//word` prompts.
-fn submit_line(
+pub(crate) fn submit_line(
     app: &mut App,
     cmd_tx: &tokio::sync::mpsc::UnboundedSender<Command>,
     text: String,
@@ -487,7 +495,8 @@ pub(crate) fn handle_slash(app: &mut App, line: &str) {
         "plantree" => app.pending_open_plan_tree = true,
         "editor" => app.pending_editor = true,
         "agents" => app.open_agents(),
-        "mcp" => app.open_mcp(),
+        "mcp" | "plugins" if args.is_empty() => app.open_manage(command == "mcp"),
+        "mcp" | "plugins" => app.pending_slash = Some(line.trim().to_owned()),
         "quota" => app.open_quota(args),
         "model" => app.open_model_picker(),
         "theme" => app.open_theme_list(),

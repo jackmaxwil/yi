@@ -47,6 +47,17 @@ pub(crate) fn rewriter(
     ))
 }
 
+pub(crate) fn suggester(
+    provider: &std::sync::Arc<yi_runtime::provider::ProviderStream>,
+) -> Option<yi_runtime::suggest::Suggester> {
+    let spec = crate::configured_roles().suggester;
+    let model = role_model("suggester", spec, "no next prompt is suggested")?;
+    Some(yi_runtime::suggest::Suggester::new(
+        std::sync::Arc::clone(provider),
+        model,
+    ))
+}
+
 pub(crate) fn web_search_model() -> Option<Model> {
     let spec = crate::configured_roles()
         .web_search

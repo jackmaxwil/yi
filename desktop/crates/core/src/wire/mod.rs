@@ -7,3 +7,6 @@ pub mod frame;
 pub mod replay;
 pub mod request;
 pub mod shapes;
+
+pub use yi_types::manage;
+pub use yi_types::settings::Applies;

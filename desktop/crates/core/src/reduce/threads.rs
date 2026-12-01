@@ -325,7 +325,7 @@ impl Thread {
         for fact in facts {
             match fact {
                 Fact::Permission(tool) => answered.push(tool),
-                Fact::Child(trail, at) => agents::trail(&mut self.agents, trail, at),
+                Fact::Child(trail, at) => agents::trail(&mut self.agents, *trail, at),
             }
         }
         answered

@@ -2,10 +2,12 @@ use std::path::Path;
 
 use yi_runtime::plugin::{self, PLUGINS, Plugin, Shape, State};
 
-const USAGE: &str = "usage: yi plugin list [--json] | add <name>|--all | remove <name> | sync";
+const USAGE: &str =
+    "usage: yi plugin list [--json] | add <name>|--all | remove <name> | update [name] | sync";
 
 pub(crate) fn early() {
-    if std::env::args().nth(1).as_deref() != Some("plugin") {
+    let verb = std::env::args().nth(1);
+    if !matches!(verb.as_deref(), Some("plugin" | "browser")) {
         return;
     }
     let home = match crate::update::absolute_home() {
@@ -17,7 +19,28 @@ pub(crate) fn early() {
     };
     let args: Vec<String> = std::env::args().skip(2).collect();
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    if verb.as_deref() == Some("browser") {
+        std::process::exit(browser(&home, &words));
+    }
     std::process::exit(run(&home, &words));
+}
+
+/// `yi browser install`: the pinned page engine, which no `yi plugin` verb lists or removes.
+fn browser(home: &Path, words: &[&str]) -> i32 {
+    if words != ["install"] {
+        eprintln!("usage: yi browser install");
+        return 2;
+    }
+    match add(&yi_runtime::plugin::ENGINE, home) {
+        Ok(line) => {
+            println!("{line}");
+            0
+        }
+        Err(error) => {
+            eprintln!("error: {error}");
+            1
+        }
+    }
 }
 
 /// Invariant: no `--all` installs a program that drives the user's own Mac or a multi-hundred-MB
@@ -34,10 +57,21 @@ fn run(home: &Path, words: &[&str]) -> i32 {
         ["list"] | [] => return list(home),
         ["list", "--json"] => return list_json(home),
         ["add", "--all"] => add_all(),
-        ["sync"] => PLUGINS
+        ["sync" | "update"] => PLUGINS
             .iter()
             .filter(|plugin| plugin::chosen(plugin, home))
             .collect(),
+        ["update", name] if !name.starts_with('-') => match Plugin::named(name) {
+            Some(plugin) if plugin::chosen(plugin, home) => vec![plugin],
+            Some(_) => {
+                eprintln!("error: {name} is not installed by yi: yi plugin add {name}");
+                return 2;
+            }
+            None => {
+                eprintln!("error: no plugin named {name}; `yi plugin list` names them");
+                return 2;
+            }
+        },
         ["add" | "remove", name] if !name.starts_with('-') => match Plugin::named(name) {
             Some(plugin) => vec![plugin],
             None => {
