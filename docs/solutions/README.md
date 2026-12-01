@@ -618,5 +618,7 @@ edited by hand.
 - [D645](adr/d645.md) - part 1's rule holds for the tree and memory verbs
 - [D646](adr/d646.md) - Lyber's models are read from its own model list at first use, never compiled...
 - [D647](adr/d647.md) - part 1's rule holds for the reads and stops of a session's standing work
+- [D648](adr/d648.md) - The forge bots' transport, ledger and bounded git ship as yi_sdk.kit, a...
+- [D649](adr/d649.md) - No shared rule Table is extracted into yi_sdk.kit
 
 D36-D51, D72, D73 and D74 have no ADR yet; ARCHITECTURE.md is the record for those rows.
