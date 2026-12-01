@@ -225,6 +225,10 @@ fn last_progress_line(text: &str) -> Option<String> {
     }
 }
 
+/// Changes of observation a watcher keeps: a wake's card draws a row for each, and a watcher
+/// that runs for days must not grow its stored record without bound.
+const CHANGES_KEPT: usize = 32;
+
 pub fn probe_once(
     watcher: &mut WatcherJob,
     cwd: &Path,
@@ -335,6 +339,13 @@ pub fn probe_once(
 
     if let Some(line) = progress {
         if watcher.last_progress.as_deref() != Some(line.as_str()) {
+            let (at, saw, extra) = (now_ms, line.clone(), serde_json::Map::new());
+            watcher
+                .changes
+                .push(yi_types::schedule::WatcherChange { at, saw, extra });
+            let over = watcher.changes.len().saturating_sub(CHANGES_KEPT);
+            watcher.changes.drain(..over);
+            watcher.changed = watcher.changed.saturating_add(1);
             watcher.last_progress = Some(line);
             watcher.last_progress_at = Some(now_ms);
         }
@@ -433,7 +444,7 @@ pub(crate) fn fire_with_hooks(
         None => Fired::Held("watcher has no linked todo".to_owned()),
     };
     let text = render_wake(job, &inner, &trigger, &watcher, now_ms);
-    Ok(Fired::Delivered(Box::new(inner), text))
+    Ok(Fired::Watched(Box::new(inner), text, Box::new(watcher)))
 }
 
 pub fn render_wake(

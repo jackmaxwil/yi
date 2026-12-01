@@ -97,6 +97,8 @@ pub enum Fired {
     Held(String),
     /// A channel delivery: what it did to the list, and its messages rendered as fenced data.
     Delivered(Box<Fired>, String),
+    /// A watcher's trigger: what it did to the list, its wake text, and the record it ended with.
+    Watched(Box<Fired>, String, Box<yi_types::schedule::WatcherJob>),
     /// A channel tick that found nothing past its ack.
     Idle,
     /// The channel's adapter is past its restart intensity; the subscription pauses.
@@ -370,8 +372,12 @@ fn todo_for(
 pub fn outcome(fired: &Fired) -> RunOutcome {
     match fired {
         Fired::Created(_) | Fired::Followed(..) | Fired::Unblocked(_) => RunOutcome::Ran,
-        Fired::Delivered(inner, _) if matches!(**inner, Fired::Held(_)) => RunOutcome::Idle,
-        Fired::Delivered(..) => RunOutcome::Ran,
+        Fired::Delivered(inner, _) | Fired::Watched(inner, ..)
+            if matches!(**inner, Fired::Held(_)) =>
+        {
+            RunOutcome::Idle
+        }
+        Fired::Delivered(..) | Fired::Watched(..) => RunOutcome::Ran,
         Fired::Held(_) => RunOutcome::Skipped,
         Fired::Idle => RunOutcome::Idle,
         Fired::Stopped(_) => RunOutcome::Paused,
@@ -397,10 +403,12 @@ pub fn wake_message(job: &Job, fired: &Fired, now_ms: u64) -> Option<AgentMessag
         }
         Fired::Unblocked(label) => format!("unblocked todo {label}, which waited on it"),
         Fired::Held(why) => format!("left it blocked: {why}"),
-        Fired::Delivered(..) | Fired::Idle | Fired::Stopped(_) => String::new(),
+        Fired::Delivered(..) | Fired::Watched(..) | Fired::Idle | Fired::Stopped(_) => {
+            String::new()
+        }
     };
     let text = match (fired, &job.channel) {
-        (Fired::Delivered(_, text), None) if job.watcher.is_some() => text.clone(),
+        (Fired::Watched(_, text, _), _) => text.clone(),
         (Fired::Delivered(inner, data), Some(sub)) => format!(
             "<channel job=\"{}\" address=\"{}\">messages arrived and {}.</channel>\n{data}",
             job.id,
@@ -421,17 +429,27 @@ pub fn wake_message(job: &Job, fired: &Fired, now_ms: u64) -> Option<AgentMessag
         ),
         _ => return None,
     };
+    let mut details = serde_json::json!({
+        "jobId": job.id,
+        "schedule": job.schedule,
+        "runCount": job.run_count,
+        "nextRunAt": job.next_run_at,
+    });
+    // A watcher's wake is shown, with the record it ended on: a tick's is the model's alone.
+    let watched = match (fired, details.as_object_mut()) {
+        (Fired::Watched(_, _, watcher), Some(kept)) => {
+            kept.insert("watcher".to_owned(), serde_json::json!(watcher));
+            kept.insert("createdAt".to_owned(), job.created_at.into());
+            kept.insert("firedAt".to_owned(), now_ms.into());
+            true
+        }
+        _ => false,
+    };
     Some(AgentMessage::Custom {
         custom_type: "heartbeat_prompt".to_owned(),
         content: UserContent::Text(text),
-        display: false,
-        details: serde_json::to_value(serde_json::json!({
-            "jobId": job.id,
-            "schedule": job.schedule,
-            "runCount": job.run_count,
-            "nextRunAt": job.next_run_at,
-        }))
-        .ok(),
+        display: watched,
+        details: Some(details),
         timestamp: now_ms,
     })
 }

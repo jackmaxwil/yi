@@ -47,11 +47,14 @@ pub(crate) fn poll_job(input: &Map<String, Value>, context: &ToolContext) -> Too
             let exit_code = report.exit_code.unwrap_or(-1);
             let text = format!("{}\n{}", report.headline(), report.view());
             let killed = report.state == JobState::Settled(Outcome::Killed);
-            let details = json!({
-                "job": id.0,
-                "exitCode": exit_code,
-                "externalSource": external(&report.command),
-            });
+            let details = timed(
+                &report,
+                json!({
+                    "job": id.0,
+                    "exitCode": exit_code,
+                    "externalSource": external(&report.command),
+                }),
+            );
             let value = context
                 .program
                 .then(|| crate::values::polled(id, report.exit_code, &report.output, killed));
@@ -70,6 +73,18 @@ pub(crate) fn poll_job(input: &Map<String, Value>, context: &ToolContext) -> Too
             }
         }
     }
+}
+
+/// A result about a job carries the job's own times beside the call's: how long it has run,
+/// its limit and when it became a job, the keys the backgrounding call already writes.
+fn timed(report: &JobReport, mut details: Value) -> Value {
+    let ms = |span: Duration| u64::try_from(span.as_millis()).unwrap_or(u64::MAX);
+    if let (Some((limit, after)), Some(kept)) = (report.bound, details.as_object_mut()) {
+        kept.insert("ranMs".to_owned(), ms(report.ran).into());
+        kept.insert("timeoutSecs".to_owned(), limit.as_secs().into());
+        kept.insert("afterMs".to_owned(), ms(after).into());
+    }
+    details
 }
 
 fn running(jobs: &Jobs, id: JobId, report: &JobReport, context: &ToolContext) -> ToolOutput {
@@ -100,11 +115,14 @@ fn running(jobs: &Jobs, id: JobId, report: &JobReport, context: &ToolContext) ->
         sections.push(viewed.text);
     }
     let mut output = text_output(sections.join("\n"));
-    output.result.details = json!({
-        "job": id.0,
-        "running": true,
-        "externalSource": external(&report.command),
-    });
+    output.result.details = timed(
+        report,
+        json!({
+            "job": id.0,
+            "running": true,
+            "externalSource": external(&report.command),
+        }),
+    );
     output.value = context.program.then(|| crate::values::job(id));
     output
 }

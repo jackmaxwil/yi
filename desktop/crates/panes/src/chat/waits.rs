@@ -3,7 +3,7 @@
 
 use rune::{El, Icon, Span, col, el, rich, row, text};
 use yd_core::ids::Millis;
-use yd_core::reduce::jobs::{JobCall, Standing};
+use yd_core::reduce::jobs::{JobCall, Standing, Watched, WatcherTrigger};
 use yd_core::reduce::turns::ToolCall;
 use yd_core::tokens::{Rgba, Tokens};
 use yd_ui::kit::icons::glyph;
@@ -97,26 +97,38 @@ fn bar(tokens: &Tokens, ink: Rgba, done: u64, total: u64) -> El {
         )
 }
 
-/// Under the row: the wait as a bar and, once something happened, when and what.
+/// Under the row: a bar and, once something happened, when and what. A job that says its own
+/// times is measured by its run against its limit; one from an older session by the wait.
 pub(crate) fn measure(tokens: &Tokens, key: &str, job: &JobCall, elapsed: u64) -> Option<El> {
     let word = job.standing.word();
-    let (done, total, at, said) = match (job.standing, job.became, job.asked) {
-        (Standing::Background, Some((after, limit)), _) => {
-            let said = format!("became a job · limit {}", clock(limit));
-            (after, limit, after, Some((0, said)))
+    let (how, end) = match job.standing {
+        Standing::Running => ("when", "ran out"),
+        _ => ("while", "was open"),
+    };
+    let open = match job.asked {
+        Some(asked) => format!(" {how} a wait of {} {end}", clock(asked)),
+        None if job.arrived => " with no wait open".to_owned(),
+        None => String::new(),
+    };
+    let (done, total, said) = match (job.standing, job.times, job.asked) {
+        (Standing::Waiting, _, Some(asked)) => (elapsed, asked, None),
+        (Standing::Waiting, ..) => return None,
+        (Standing::Background, Some(job), _) => {
+            let said = format!("became a job · limit {}", clock(job.limit));
+            (job.after, job.limit, Some((job.after, 0, said)))
         }
-        (Standing::Waiting, _, Some(asked)) => (elapsed, asked, elapsed, None),
-        (standing, _, Some(asked)) if elapsed > 0 => {
-            let (how, end) = match standing {
-                Standing::Running => ("when", "ran out"),
-                _ => ("while", "was open"),
-            };
-            let said = format!("{word} {how} a wait of {} {end}", clock(asked));
-            (elapsed, asked, elapsed, Some((word.len(), said)))
+        (_, Some(job), _) => {
+            let said = format!("{word}{open} · limit {}", clock(job.limit));
+            (job.ran, job.limit, Some((job.ran, word.len(), said)))
         }
+        (_, None, Some(asked)) if elapsed > 0 => (
+            elapsed,
+            asked,
+            Some((elapsed, word.len(), format!("{word}{open}"))),
+        ),
         _ => return None,
     };
-    let told = said.map(|(toned_len, said)| {
+    let told = said.map(|(at, toned_len, said)| {
         let when = format!("{} ", clock(at));
         let words = format!("{when}{said}");
         toned(tokens, job, words, when.len(), toned_len).font(META)
@@ -133,44 +145,113 @@ pub(crate) fn measure(tokens: &Tokens, key: &str, job: &JobCall, elapsed: u64) -
     )
 }
 
-/// A job's result that came on its own: the row a wait on it would have left, and the last
-/// lines it printed.
-pub(crate) fn arrived(tokens: &Tokens, key: &str, job: &JobCall, printed: &str) -> El {
-    let lines: Vec<&str> = printed.lines().collect();
-    let tail = lines
-        .get(lines.len().saturating_sub(TAIL)..)
-        .unwrap_or_default();
-    let head = row()
+/// The head of a row that no call drew: a mark, a verb, what was waited on and how it ended.
+fn head(tokens: &Tokens, ink: Rgba, verb: &str, subject: &str, result: El) -> El {
+    row()
         .w_full()
         .h(20.0)
         .gap(6.0)
         .center_y()
-        .child(glyph(&CLOCK, 13.0, tone(tokens, job.standing)))
+        .child(glyph(&CLOCK, 13.0, ink))
         .child(
-            text(verb(job.standing))
+            text(verb.to_owned())
                 .font(BODY)
                 .color(colour(tokens.fg))
                 .min_w(50.0),
         )
         .child(
-            text(line(&job.command, 200))
+            text(line(subject, 200))
                 .font(CODE_LINE)
                 .color(colour(tokens.dim))
                 .truncate()
                 .grow(1.0)
                 .min_w(60.0),
         )
-        .child(result(tokens, job, 0));
-    let said = tail.iter().map(|said| {
-        text(line(said, 200))
-            .font(CODE_LINE)
-            .color(colour(tokens.faint))
-            .truncate()
+        .child(result)
+}
+
+/// The last lines of what was printed, faint, under a row.
+fn tail(tokens: &Tokens, printed: &str) -> impl Iterator<Item = El> {
+    let lines: Vec<&str> = printed.lines().collect();
+    let from = lines.len().saturating_sub(TAIL);
+    let kept: Vec<String> = lines
+        .iter()
+        .skip(from)
+        .map(|said| line(said, 200))
+        .collect();
+    let faint = colour(tokens.faint);
+    kept.into_iter()
+        .map(move |said| text(said).font(CODE_LINE).color(faint).truncate())
+}
+
+/// A watcher's wake: what it probed, how it ended, a line for each time what it saw changed,
+/// and the last lines its probe printed.
+pub(crate) fn watched(tokens: &Tokens, key: &str, watch: &Watched) -> El {
+    let ink = match watch.trigger {
+        WatcherTrigger::Succeeded => tokens.ok,
+        WatcherTrigger::Failed => tokens.bad,
+        WatcherTrigger::Stalled => tokens.warn,
+        WatcherTrigger::Other(_) => tokens.accent,
+    };
+    let (_, word) = watch.trigger.shown();
+    let stood = |words: String, at: usize| {
+        let span = Span::new(at, at.saturating_add(word.len())).color(colour(ink));
+        rich(words, vec![span]).color(colour(tokens.faint))
+    };
+    let facts = format!(
+        "{word} · {} · {} probes",
+        clock(watch.elapsed),
+        watch.probes
+    );
+    let earlier = (watch.earlier > 0).then(|| format!("… {} earlier changes", watch.earlier));
+    let earlier = earlier.map(|said| text(said).font(META).color(colour(tokens.faint)));
+    let changes = watch.changes.iter().map(|(at, saw)| {
+        let said = format!("{} {}", clock(*at), line(saw, 200));
+        text(said).font(META).color(colour(tokens.faint)).truncate()
     });
+    let when = format!("{} ", clock(watch.elapsed));
+    let ended = stood(
+        format!("{when}{word} {}", line(&watch.reason, 200)),
+        when.len(),
+    )
+    .font(META);
+    col()
+        .key(key.to_owned())
+        .label(format!("Watch {}", line(&watch.probe, 80)))
+        .w_full()
+        .child(head(
+            tokens,
+            ink,
+            "Watched",
+            &watch.probe,
+            stood(facts, 0).font(LABEL),
+        ))
+        .child(
+            col()
+                .w_full()
+                .pl(19.0)
+                .children(earlier)
+                .children(changes)
+                .child(ended)
+                .children(tail(tokens, &watch.printed)),
+        )
+}
+
+/// A job's result that came on its own: the row a wait on it would have left, its measure, and
+/// the last lines it printed.
+pub(crate) fn arrived(tokens: &Tokens, key: &str, job: &JobCall, printed: &str) -> El {
+    let ink = tone(tokens, job.standing);
     col()
         .key(key.to_owned())
         .label(format!("Job {}", line(&job.command, 80)))
         .w_full()
-        .child(head)
-        .child(col().w_full().pl(19.0).children(said))
+        .child(head(
+            tokens,
+            ink,
+            verb(job.standing),
+            &job.command,
+            result(tokens, job, 0),
+        ))
+        .children(measure(tokens, key, job, 0))
+        .child(col().w_full().pl(19.0).children(tail(tokens, printed)))
 }

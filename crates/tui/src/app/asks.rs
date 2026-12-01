@@ -46,6 +46,9 @@ pub(crate) fn custom_cell(
     content: &yi_types::message::UserContent,
     details: Option<&Value>,
 ) -> Cell {
+    if let Some(card) = crate::waitcard::watched(details) {
+        return card;
+    }
     let text = crate::transcript::user_text(content);
     let source = yi_types::notice::source(custom_type, details);
     Cell::Advisory { source, text }

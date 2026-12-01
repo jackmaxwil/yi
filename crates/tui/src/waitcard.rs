@@ -8,11 +8,14 @@ use unicode_width::UnicodeWidthStr;
 use crate::cell::{Cell, ToolCell, ToolStatus, TranscriptMode, elapsed_label};
 use crate::colors::Theme;
 use crate::history::History;
-use yi_types::job::Standing;
+use yi_types::job::{Standing, Times};
+use yi_types::schedule::{WatcherJob, WatcherTrigger};
 
 const INDENT: &str = "   ";
 const BAR: usize = 44;
 const SHORT_BAR: usize = 20;
+/// The name a watcher's wake card goes by among tool cells; no tool is called this.
+const WATCH: &str = "watch";
 
 /// The card's one coloured tone, by how the job stands.
 fn hue(standing: Standing, theme: &Theme) -> Color {
@@ -45,7 +48,8 @@ pub(crate) fn called(history: &History, tool: &str, args: &Value) -> Value {
 
 /// A job's result that reached the session on its own is that job's card, not a note of markup.
 pub(crate) fn arrival(history: &History, text: &str) -> Option<Cell> {
-    let (job, code, body) = yi_types::job::arrival(text)?;
+    let (job, code, times, body) = yi_types::job::arrival(text)?;
+    let ms = |read: fn(Times) -> u64| times.map(read);
     let status = match code {
         0 => ToolStatus::Done,
         _ => ToolStatus::Failed,
@@ -62,6 +66,8 @@ pub(crate) fn arrival(history: &History, text: &str) -> Option<Cell> {
         details: json!({
             "job": job, "exitCode": code, "arrived": true,
             "jobCommand": history.job_started(Some(job)).map(|(_, command)| command),
+            "ranMs": ms(|times| times.ran), "afterMs": ms(|times| times.after),
+            "timeoutSecs": ms(|times| times.limit / 1000),
         }),
     }))
 }
@@ -79,7 +85,7 @@ fn round_label(ms: u64) -> String {
 fn bar(
     done: u64,
     total: u64,
-    bead: Option<u64>,
+    beads: &[u64],
     cells: usize,
     hue: Color,
     theme: &Theme,
@@ -89,13 +95,12 @@ fn bar(
         let at = at.min(total).saturating_mul(wide).checked_div(total);
         usize::try_from(at.unwrap_or(0)).unwrap_or(cells)
     };
-    let (filled, bead) = (
-        cell(done),
-        bead.map(|at| cell(at).min(cells.saturating_sub(1))),
-    );
+    let last = cells.saturating_sub(1);
+    let beads: Vec<usize> = beads.iter().map(|at| cell(*at).min(last)).collect();
+    let filled = cell(done);
     let (mut lit, mut track) = (String::new(), String::new());
     for at in 0..cells {
-        match (Some(at) == bead, at < filled) {
+        match (beads.contains(&at), at < filled) {
             (true, _) => lit.push('●'),
             (false, true) => lit.push('━'),
             (false, false) => track.push('─'),
@@ -134,6 +139,9 @@ pub(crate) fn lines(
     theme: &Theme,
     mode: TranscriptMode,
 ) -> Option<Vec<Line<'static>>> {
+    if cell.name == WATCH {
+        return watch(cell, width, theme, mode);
+    }
     let details = &cell.details;
     let flag = |key: &str| details.get(key).and_then(Value::as_bool) == Some(true);
     let (became, live) = (flag("backgrounded"), cell.status == ToolStatus::Running);
@@ -163,13 +171,14 @@ pub(crate) fn lines(
     }
     match (standing, asked) {
         (Standing::Waiting, Some(asked)) => {
-            right.extend(bar(elapsed, asked, None, SHORT_BAR, hue, theme));
+            right.extend(bar(elapsed, asked, &[], SHORT_BAR, hue, theme));
             let left = round_label(asked.saturating_sub(elapsed) / 1000 * 1000);
             right.push(Span::styled(format!("  {left} left"), grey));
         }
         _ => {
             right.push(Span::styled(word.clone(), strong));
-            let took = (elapsed > 0 && !became).then(|| format!(" · {}", elapsed_label(elapsed)));
+            let ran = Times::of(details).map_or(elapsed, |job| job.ran);
+            let took = (ran > 0 && !became).then(|| format!(" · {}", elapsed_label(ran)));
             let own = flag("arrived").then(|| " · on its own".to_owned());
             right.extend(
                 took.into_iter()
@@ -179,38 +188,148 @@ pub(crate) fn lines(
         }
     }
     let mut rows = Vec::new();
-    let timeline = |at: u64, mut what: Vec<Span<'static>>| {
-        let mut spans = vec![Span::styled(format!("{:>7}  ", elapsed_label(at)), grey)];
-        spans.append(&mut what);
-        Line::from(spans)
+    let timeline = |at, what| timeline(at, what, grey);
+    let times = Times::of(details);
+    let (how, end) = match standing {
+        Standing::Running => ("when", "ran out"),
+        _ => ("while", "was open"),
     };
-    let limit = count(details, "timeoutSecs").map(|secs| secs.saturating_mul(1000));
-    let after = count(details, "afterMs");
-    match (standing, limit.zip(after), asked.filter(|_| elapsed > 0)) {
-        (Standing::Background, Some((limit, after)), _) => {
-            let mut measure = bar(after, limit, Some(after), BAR, hue, theme);
-            measure.push(Span::styled(
-                format!("  limit {}", round_label(limit)),
-                grey,
+    let open = match asked {
+        Some(asked) => format!("  {how} a wait of {} {end}", round_label(asked)),
+        None if flag("arrived") => "  with no wait open".to_owned(),
+        None => String::new(),
+    };
+    let ended = vec![Span::styled(word, strong), Span::styled(open, grey)];
+    let measured = |done, total, beads: &[u64], said: String| {
+        let mut measure = bar(done, total, beads, BAR, hue, theme);
+        measure.push(Span::styled(said, grey));
+        Line::from(measure)
+    };
+    let limited = |limit| format!("  limit {}", round_label(limit));
+    let became_job = |at| timeline(at, vec![Span::styled("became a job", grey)]);
+    match (standing, times, asked.filter(|_| elapsed > 0)) {
+        (Standing::Waiting, ..) => {}
+        (Standing::Background, Some(job), _) => {
+            rows.push(measured(
+                job.after,
+                job.limit,
+                &[job.after],
+                limited(job.limit),
             ));
-            rows.push(Line::from(measure));
-            rows.push(timeline(after, vec![Span::styled("became a job", grey)]));
+            rows.push(became_job(job.after));
         }
-        (Standing::Waiting | Standing::Background, ..) | (_, _, None) => {}
-        (_, _, Some(asked)) => {
-            let mut measure = bar(elapsed, asked, Some(elapsed), BAR, hue, theme);
-            measure.push(Span::styled(format!("  of {}", round_label(asked)), grey));
-            rows.push(Line::from(measure));
-            let (how, end) = match standing {
-                Standing::Running => ("when", "ran out"),
-                _ => ("while", "was open"),
-            };
-            let open = format!("  {how} a wait of {} {end}", round_label(asked));
-            let what = vec![Span::styled(word, strong), Span::styled(open, grey)];
-            rows.push(timeline(elapsed, what));
+        (_, Some(job), _) => {
+            let beads = [job.after, job.ran];
+            rows.push(measured(job.ran, job.limit, &beads, limited(job.limit)));
+            rows.push(became_job(job.after));
+            rows.push(timeline(job.ran, ended));
         }
+        (_, None, Some(asked)) => {
+            let said = format!("  of {}", round_label(asked));
+            rows.push(measured(elapsed, asked, &[elapsed], said));
+            rows.push(timeline(elapsed, ended));
+        }
+        (_, None, None) => {}
     }
     let shown = output(cell, standing, known);
+    let head = title(mark, strong, &command, job.as_deref(), right, width, theme);
+    Some(framed(head, rows, &shown, cell, width, theme, mode))
+}
+
+fn timeline(at: u64, mut what: Vec<Span<'static>>, grey: Style) -> Line<'static> {
+    let mut spans = vec![Span::styled(format!("{:>7}  ", elapsed_label(at)), grey)];
+    spans.append(&mut what);
+    Line::from(spans)
+}
+
+/// A watcher's wake that carries its record is that watcher's card, not a callout of markup.
+pub(crate) fn watched(details: Option<&Value>) -> Option<Cell> {
+    let record: WatcherJob = serde_json::from_value(details?.get("watcher")?.clone()).ok()?;
+    let status = match record.triggered? {
+        WatcherTrigger::Failed => ToolStatus::Failed,
+        _ => ToolStatus::Done,
+    };
+    let printed = record.last_output.unwrap_or_default();
+    Some(Cell::Tool(ToolCell {
+        name: WATCH.to_owned(),
+        call_id: String::new(),
+        status,
+        summary: String::new(),
+        digest: None,
+        preview: crate::transcript::preview_lines(&printed, 80, 40),
+        elapsed_ms: 0,
+        calls: 1,
+        details: details?.clone(),
+    }))
+}
+
+/// The card of a watch that ended: a row for each time what it saw changed, then how it ended.
+fn watch(
+    cell: &ToolCell,
+    width: usize,
+    theme: &Theme,
+    mode: TranscriptMode,
+) -> Option<Vec<Line<'static>>> {
+    let record: WatcherJob = serde_json::from_value(cell.details.get("watcher")?.clone()).ok()?;
+    let (created, fired) = (
+        count(&cell.details, "createdAt")?,
+        count(&cell.details, "firedAt")?,
+    );
+    let trigger = record.triggered.as_ref()?;
+    let (mark, word) = trigger.shown();
+    let hue = match trigger {
+        WatcherTrigger::Succeeded => theme.success,
+        WatcherTrigger::Failed => theme.error,
+        WatcherTrigger::Stalled => theme.warning,
+        WatcherTrigger::Other(_) => theme.blue5,
+    };
+    let (grey, strong) = (
+        theme.quiet_style(),
+        Style::default().fg(hue).add_modifier(Modifier::BOLD),
+    );
+    let since = |at: u64| at.saturating_sub(created);
+    let held = usize::try_from(record.changed).unwrap_or(usize::MAX);
+    let earlier = held.saturating_sub(record.changes.len());
+    let mut rows = Vec::new();
+    if earlier > 0 {
+        let more = format!("… {earlier} earlier changes");
+        rows.push(Line::from(Span::styled(more, theme.dim_style())));
+    }
+    for change in &record.changes {
+        let saw = vec![Span::styled(change.saw.clone(), grey)];
+        rows.push(timeline(since(change.at), saw, grey));
+    }
+    let reason = record.trigger_reason.as_deref().unwrap_or_default();
+    let ended = vec![
+        Span::styled(word.to_owned(), strong),
+        Span::styled(format!("  {reason}"), grey),
+    ];
+    rows.push(timeline(since(fired), ended, grey));
+    let facts = format!(
+        " · {} · {} probes",
+        elapsed_label(since(fired)),
+        record.probe_count
+    );
+    let right = vec![
+        Span::styled(word.to_owned(), strong),
+        Span::styled(facts, grey),
+    ];
+    let probe = record.spec.probe.split_whitespace().collect::<Vec<_>>();
+    let head = title(mark, strong, &probe.join(" "), None, right, width, theme);
+    Some(framed(head, rows, &cell.preview, cell, width, theme, mode))
+}
+
+/// The card around `rows`: its titled rule, the last lines of `shown` the view keeps, with a
+/// count of the lines held back above them, and the closing rule.
+fn framed(
+    head: Line<'static>,
+    mut rows: Vec<Line<'static>>,
+    shown: &[String],
+    cell: &ToolCell,
+    width: usize,
+    theme: &Theme,
+    mode: TranscriptMode,
+) -> Vec<Line<'static>> {
     let failed = cell.status == ToolStatus::Failed;
     let keep = match mode {
         TranscriptMode::Normal => 0,
@@ -220,7 +339,7 @@ pub(crate) fn lines(
         TranscriptMode::Verbose => shown.len(),
     };
     let from = shown.len().saturating_sub(keep);
-    let (above, tail) = shown.split_at_checked(from).unwrap_or((&shown, &[]));
+    let (above, tail) = shown.split_at_checked(from).unwrap_or((shown, &[]));
     let omitted = above.iter().find_map(|row| {
         let hidden = row.strip_prefix("… ")?.strip_suffix(" more lines")?;
         hidden.parse::<usize>().ok()?.checked_sub(1)
@@ -238,15 +357,7 @@ pub(crate) fn lines(
     for row in crate::result_paint::body("bash", "", tail, false, theme) {
         rows.extend(crate::wrap::capped(&row, inner, "", theme, fold));
     }
-    let mut out = vec![title(
-        mark,
-        strong,
-        &command,
-        job.as_deref(),
-        right,
-        width,
-        theme,
-    )];
+    let mut out = vec![head];
     let rule = Span::styled("─".repeat(width), theme.dim_style());
     let closing = (!rows.is_empty()).then(|| Line::from(rule));
     for row in rows {
@@ -256,7 +367,7 @@ pub(crate) fn lines(
         out.push(crate::wrap::fit(Line::from(spans), width.max(1)));
     }
     out.extend(closing);
-    Some(out)
+    out
 }
 
 /// The titled rule: mark and subject on the left, the standing flush right, a rule between.
@@ -305,7 +416,8 @@ mod tests {
 
     fn drawn(done: u64, total: u64, bead: Option<u64>) -> String {
         let theme = Theme::new(crate::colors::ColorTier::TrueColor, true);
-        let spans = bar(done, total, bead, 10, theme.blue5, &theme);
+        let beads: Vec<u64> = bead.into_iter().collect();
+        let spans = bar(done, total, &beads, 10, theme.blue5, &theme);
         spans.iter().map(|span| span.content.as_ref()).collect()
     }
 

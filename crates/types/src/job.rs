@@ -66,11 +66,48 @@ pub fn asked_ms(asked: &Value) -> Option<u64> {
     Some(secs.clamp(5, 300).saturating_mul(1000))
 }
 
-/// A job's result that reached the session on its own, `<async_result job="7">…`: the job, its
-/// exit code (-1 for a kill) and what it said, headline first.
-pub fn arrival(text: &str) -> Option<(u64, i64, &str)> {
-    let (job, body) = text.strip_prefix(ARRIVAL)?.split_once("\">")?;
-    let job: u64 = job.parse().ok()?;
+/// A job's own times in milliseconds: how long it has run (or ran in all), the limit it is
+/// killed at, and how long it ran before it became a job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Times {
+    pub ran: u64,
+    pub limit: u64,
+    pub after: u64,
+}
+
+impl Times {
+    /// Read from a result's record: `ranMs`, `timeoutSecs` and `afterMs`. The call that became
+    /// the job writes no `ranMs`, since the job had run exactly `afterMs` then.
+    pub fn of(details: &Value) -> Option<Self> {
+        let count = |key: &str| details.get(key).and_then(Value::as_u64);
+        let (limit, after) = (
+            count("timeoutSecs")?.saturating_mul(1000),
+            count("afterMs")?,
+        );
+        let ran = count("ranMs").unwrap_or(after);
+        Some(Self { ran, limit, after })
+    }
+
+    /// Read from a wake's tag, ` ran="99s" limit="600s" after="60s"`, each in whole seconds.
+    fn tagged(tag: &str) -> Option<Self> {
+        let secs = |name: &str| {
+            let (_, rest) = tag.split_once(&format!(" {name}=\""))?;
+            let secs: u64 = rest.split_once("s\"")?.0.parse().ok()?;
+            Some(secs.saturating_mul(1000))
+        };
+        Some(Self {
+            ran: secs("ran")?,
+            limit: secs("limit")?,
+            after: secs("after")?,
+        })
+    }
+}
+
+/// A job's result that reached the session on its own, `<async_result job="7" …>…`: the job,
+/// its exit code (-1 for a kill), its times where the tag carries them, and what it said.
+pub fn arrival(text: &str) -> Option<(u64, i64, Option<Times>, &str)> {
+    let (tag, body) = text.strip_prefix(ARRIVAL)?.split_once('>')?;
+    let job: u64 = tag.split_once('"')?.0.parse().ok()?;
     let body = body.strip_suffix("</async_result>").unwrap_or(body);
     let ending = body.strip_prefix(&format!("job {job} "))?;
     let code = match ending.strip_prefix("finished (exit ") {
@@ -78,7 +115,7 @@ pub fn arrival(text: &str) -> Option<(u64, i64, &str)> {
         None if ending.starts_with("killed (") => -1,
         None => return None,
     };
-    Some((job, code, body))
+    Some((job, code, Times::tagged(tag), body))
 }
 
 /// The command a result's headline names, `job 7 finished (exit 0): cmd`; its first line only.

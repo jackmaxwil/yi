@@ -715,6 +715,7 @@ fn created(fired: &Fired) -> usize {
         | Fired::Followed(..)
         | Fired::Held(_)
         | Fired::Delivered(..)
+        | Fired::Watched(..)
         | Fired::Idle
         | Fired::Stopped(_) => 0,
     }

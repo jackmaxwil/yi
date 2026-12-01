@@ -631,7 +631,7 @@ pub(crate) fn waits(hub: &mut Hub) {
         r#"{"job":26,"exitCode":1,"externalSource":null}"#,
     );
     let arrived = quote(
-        "<async_result job=\"25\">job 25 finished (exit 0): just baseline\nbaselines: 3 moved</async_result>",
+        "<async_result job=\"25\" ran=\"99s\" limit=\"600s\" after=\"60s\">job 25 finished (exit 0): just baseline\nbaselines: 3 moved</async_result>",
     );
     said(
         &mut s,
@@ -639,6 +639,14 @@ pub(crate) fn waits(hub: &mut Hub) {
             r#"{{"role":"user","content":{arrived},"timestamp":0,"attribution":{{"host":"job"}}}}"#
         ),
     );
+    // A watcher's wake as `clock::wake_message` writes it: shown, with the record it ended on.
+    let watched = format!(
+        r#"{{"role":"custom","customType":"heartbeat_prompt","content":{},"display":true,"details":{{"jobId":"watch-2a18f914","runCount":55,"watcher":{{"spec":{{"probe":"python3 scripts/forge_pr.py pr status 2473","everyMs":10000}},"lastOutput":"success  gate (desktop)\nsuccess  gate (test)","probeCount":56,"transientErrors":0,"triggered":"succeeded","triggerReason":"no row says pending","changes":[{{"at":1001000,"saw":"pending  gate (lint) · gate (test)"}},{{"at":1150000,"saw":"pending  gate (test)"}}],"changed":5}},"createdAt":1000000,"firedAt":1560000}},"timestamp":0}}"#,
+        quote(
+            "<watcher job=\"watch-2a18f914\" trigger=\"succeeded\" todo=\"merge\">unblocked todo merge.</watcher>"
+        )
+    );
+    said(&mut s, &watched);
     let suite = r#"{"command":"cargo nextest run --workspace","wait":60,"timeout_secs":600}"#;
     calling(&mut s, "c3", suite);
     s.ran(

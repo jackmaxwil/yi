@@ -208,6 +208,13 @@ impl Frame<'_> {
                 out.push(waits::arrived(self.tokens, &key, &job, &printed));
                 continue;
             }
+            if let Some(watch) = message.watched() {
+                flush(&mut steps, out);
+                close(&mut told, at, out);
+                let key = format!("{}.watched.{at}", self.key);
+                out.push(waits::watched(self.tokens, &key, &watch));
+                continue;
+            }
             if let Some(notice) = message.notice() {
                 flush(&mut steps, out);
                 let key = format!("{}.notice.{at}", self.key);
