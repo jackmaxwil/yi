@@ -493,10 +493,9 @@ impl ToolCell {
         self.details.get("patch")?.as_str()
     }
 
-    /// A shell command is code: where cards are coloured, a dim `$` then the command highlighted.
+    /// A shell command is code whatever the card colour: a dim `$`, then the command highlighted.
     fn summary_spans(&self, summary: &str, theme: &Theme, style: Style) -> Vec<Span<'static>> {
         let command = summary.strip_prefix("$ ");
-        let command = command.filter(|_| theme.tool_color);
         let Some((mut lang, command)) = crate::highlight::lang_for("bash").zip(command) else {
             let name = Style::default()
                 .fg(crate::card::tool_hue(theme, &self.name))

@@ -2,7 +2,6 @@ use std::error::Error;
 
 use ratatui::style::{Color, Modifier, Style};
 use serde_json::{Value, json};
-use yi_tui::card::RAIL;
 use yi_tui::cell::{Cell, ToolCell, ToolStatus, TranscriptMode};
 use yi_tui::colors::{ColorTier, Theme};
 use yi_tui::highlight::Token;
@@ -323,11 +322,7 @@ fn grey_cards_keep_call_text_bright() {
         has("E a/b.rs:5", dim) && has("… 24 of 27 rows", dim),
         "{spans:?}"
     );
-    let mut call = spans.iter().skip(1).take_while(|(t, _)| t != RAIL);
-    assert!(
-        has("ls -la", Some(grey().text)) && call.all(|(_, s)| s.fg == Some(grey().text)),
-        "{spans:?}"
-    );
+    assert!(carries(&spans, "'hi'", Token::Str), "{spans:?}");
     let read = card_in(&grey(), "read", "src/lib.rs", &["40:    let n = 1;"], done);
     assert!(!carries(&read, "let", Token::Keyword), "{read:?}");
     assert!(
@@ -336,11 +331,33 @@ fn grey_cards_keep_call_text_bright() {
     );
     let ran = json!({ "code": "import os", "stdout": "\u{1b}[31mred\u{1b}[0m a/b.rs:5\n" });
     let cell = card_in(&grey(), "ipython", "x", &[], (ToolStatus::Done, ran));
-    assert!(!carries(&cell, "import", Token::Keyword), "{cell:?}");
     assert!(
         cell.iter().any(|(t, _)| t.contains("red a/b.rs:5")),
         "{cell:?}"
     );
+}
+
+/// The command is the owner's own, a chain with a `sed` script and two redirects.
+#[test]
+fn a_grey_card_still_colours_the_code_it_ran() {
+    let command = "cd ~/.yi/lanes/897d6e9162485667/24 && grep -E \"^FAIL\" -A2 /tmp/infer/fix-g4.log | grep -E \"write|says\" | head; sed -i '' -e 's/tests +23/tests +20/' docs/changes/2026-11-30-console-notice-beside-dropped.md && bash scripts/guardrails/check_guardrails.sh --fast > /tmp/infer/fix-g5.log 2>&1";
+    let done = (ToolStatus::Done, json!({}));
+    let spans = card_in(&grey(), "bash", command, &["FAIL request_budget"], done);
+    assert!(carries(&spans, "\"^FAIL\"", Token::Str), "{spans:?}");
+    assert!(
+        carries(&spans, "'s/tests +23/tests +20/'", Token::Str),
+        "{spans:?}"
+    );
+    let dim = Some(grey().dim);
+    assert!(
+        spans
+            .iter()
+            .any(|(t, s)| t.contains("FAIL request_budget") && s.fg == dim),
+        "{spans:?}"
+    );
+    let ran = json!({ "code": "import os", "stdout": "ok\n" });
+    let cell = card_in(&grey(), "ipython", "x", &[], (ToolStatus::Done, ran));
+    assert!(carries(&cell, "import", Token::Keyword), "{cell:?}");
 }
 
 #[test]

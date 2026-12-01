@@ -11,14 +11,15 @@ description: >
 
 Config in `~/.yi/config.json`; all of it is optional.
 
-    "theme": { "toolColor": true|false,   unset or false: every tool card is one grey tone
+    "theme": { "toolColor": true|false,   unset or false: every tool result is one grey tone
                "dark":  "<name>",         the palette on a dark terminal; unset, built in
                "light": "<name>" }        the palette on a light terminal; unset, built in
 
 ## Grey or coloured tool cards
 
-`theme.toolColor` decides every tool card at once: the command of a shell call, the rows of a
-read, an edit or a search, shell output, and a notebook cell's code and output.
+`theme.toolColor` decides every tool result at once: the rows of a read, an edit or a search,
+shell output, and a notebook cell's output. The code a call ran, a shell command or a notebook
+cell, is highlighted whatever it says.
 
 - Unset or `false`: all of it is one grey tone. No language colour, no colour a program
   printed, no tint on a file path. The rail, a failed call's red, an edit's added and removed
