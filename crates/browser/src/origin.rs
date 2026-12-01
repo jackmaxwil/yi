@@ -1,5 +1,5 @@
-//! A loopback HTTP origin for one folder: Moli refuses `file://`, so a visual's page is served
-//! from here, and nothing outside the folder is ever readable through it.
+//! A loopback HTTP origin for one file: Moli refuses `file://`, so a page on disk is served from
+//! here, and nothing but that file, not even its neighbours, is ever readable through it.
 
 use std::hash::{BuildHasher, Hasher};
 use std::io::{BufRead, BufReader, Write};
@@ -14,51 +14,63 @@ const MAX_LINE: u64 = 8 * 1024;
 
 pub struct Origin {
     addr: SocketAddr,
-    token: String,
+    path: String,
     stop: Arc<AtomicBool>,
 }
 
 impl Origin {
-    /// Serves `root` on `127.0.0.1` at a port the system picks, under a path only this
-    /// process knows, so another local page cannot guess its way in.
-    pub fn serve(root: &Path) -> std::io::Result<Self> {
-        let root = std::fs::canonicalize(root)?;
+    /// Serves the one file `file` on `127.0.0.1` at a port the system picks, under a path only
+    /// this process knows. Incident: a folder origin let a page read every file beside it.
+    pub fn serve(file: &Path) -> std::io::Result<Self> {
+        let file = std::fs::canonicalize(file)?;
+        let name = (file.file_name().filter(|_| file.is_file()))
+            .ok_or_else(|| std::io::Error::other(format!("{} is not a file", file.display())))?;
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
         let addr = listener.local_addr()?;
         let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
         hasher.write_u32(std::process::id());
-        let token = format!("{:016x}", hasher.finish());
+        let path = format!(
+            "/{:016x}/{}",
+            hasher.finish(),
+            encode(name.as_encoded_bytes())
+        );
         let stop = Arc::new(AtomicBool::new(false));
-        let (seen, prefix) = (Arc::clone(&stop), format!("/{token}/"));
+        let (seen, served) = (Arc::clone(&stop), path.clone());
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 if seen.load(Ordering::Relaxed) {
                     return;
                 }
                 if let Ok(stream) = stream {
-                    let _ = answer(stream, &root, &prefix);
+                    let _ = answer(stream, &file, &served);
                 }
             }
         });
-        Ok(Self { addr, token, stop })
+        Ok(Self { addr, path, stop })
     }
 
-    /// The address of `path` under the folder, `index.html` for an empty one.
+    /// The file's address.
     #[must_use]
-    pub fn url(&self, path: &str) -> String {
-        format!(
-            "http://{}/{}/{}",
-            self.addr,
-            self.token,
-            path.trim_start_matches('/')
-        )
+    pub fn url(&self) -> String {
+        format!("http://{}{}", self.addr, self.path)
     }
 
-    /// Writes `html` as a page and serves its folder.
+    /// Writes `html` as a page and serves it.
     pub fn page(html: &str) -> std::io::Result<Self> {
-        let index = page_file(html)?;
-        Self::serve(index.parent().unwrap_or(&index))
+        Self::serve(&page_file(html)?)
     }
+}
+
+/// Every byte but an unreserved one as `%XX`, so a browser sends the path back as written.
+fn encode(name: &[u8]) -> String {
+    name.iter()
+        .map(|&byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'-' | b'~' => {
+                char::from(byte).to_string()
+            }
+            _ => format!("%{byte:02X}"),
+        })
+        .collect()
 }
 
 /// Writes `html` as `index.html` in a folder named by its content under `~/.yi/visuals`, once,
@@ -139,22 +151,22 @@ impl Drop for Origin {
     }
 }
 
-fn answer(mut stream: TcpStream, root: &Path, prefix: &str) -> std::io::Result<()> {
+fn answer(mut stream: TcpStream, file: &Path, served: &str) -> std::io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(2)))?;
     let mut line = String::new();
     BufReader::new(std::io::Read::take(&stream, MAX_LINE)).read_line(&mut line)?;
     let mut words = line.split_whitespace();
     let (method, target) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
-    let found = matches!(method, "GET" | "HEAD")
-        .then(|| resolve(root, prefix, target))
-        .flatten()
-        .and_then(|path| std::fs::read(&path).ok().map(|body| (path, body)));
-    let Some((path, body)) = found else {
+    let asked = target.split(['?', '#']).next().unwrap_or_default();
+    let found = (matches!(method, "GET" | "HEAD") && asked == served)
+        .then(|| std::fs::read(file).ok())
+        .flatten();
+    let Some(body) = found else {
         return stream.write_all(b"HTTP/1.0 404 Not Found\r\nContent-Length: 0\r\n\r\n");
     };
     let head = format!(
         "HTTP/1.0 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\n\r\n",
-        mime(&path),
+        mime(file),
         body.len()
     );
     stream.write_all(head.as_bytes())?;
@@ -162,23 +174,6 @@ fn answer(mut stream: TcpStream, root: &Path, prefix: &str) -> std::io::Result<(
         stream.write_all(&body)?;
     }
     Ok(())
-}
-
-/// The file `target` names under `root`, or None: a wrong token, a byte outside a plain path,
-/// a `.` or `..` part, or a path that leaves `root` once its symlinks resolve.
-fn resolve(root: &Path, prefix: &str, target: &str) -> Option<PathBuf> {
-    let path = target.split(['?', '#']).next()?.strip_prefix(prefix)?;
-    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/');
-    if !path.chars().all(plain) || path.split('/').any(|part| part == "." || part == "..") {
-        return None;
-    }
-    let path = if path.is_empty() || path.ends_with('/') {
-        format!("{path}index.html")
-    } else {
-        path.to_owned()
-    };
-    let real = std::fs::canonicalize(root.join(path)).ok()?;
-    (real.starts_with(root) && real.is_file()).then_some(real)
 }
 
 fn mime(path: &Path) -> &'static str {
@@ -210,39 +205,46 @@ mod tests {
         Ok(said)
     }
 
-    /// Dies with a page able to read a file beside its folder: by `..`, by an encoded `..`, by
-    /// a symlink out, or without the token.
+    /// Dies with a page able to read a file beside it (a neighbour, `..`, an encoded `..`),
+    /// with no token needed, or with a name holding a space unreachable at its own address.
     #[test]
-    fn only_the_folder_is_served_and_only_under_its_token() -> TestResult {
+    fn only_the_one_file_is_served_and_only_under_its_token() -> TestResult {
         let base = std::env::temp_dir().join(format!("yi-origin-{}", std::process::id()));
         let root = base.join("page");
         std::fs::create_dir_all(root.join("data"))?;
-        std::fs::write(root.join("index.html"), "<p>tide</p>")?;
+        std::fs::write(root.join("a b.html"), "<p>tide</p>")?;
         std::fs::write(root.join("data/a.json"), "[1]")?;
+        std::fs::write(root.join(".env"), "key")?;
         std::fs::write(base.join("secret.txt"), "key")?;
-        std::os::unix::fs::symlink(base.join("secret.txt"), root.join("out.txt"))?;
-        let origin = Origin::serve(&root)?;
-        let page = origin.url("");
-        let token = format!("/{}/", origin.token);
-        let said = get(&origin, &token)?;
+        let origin = Origin::serve(&root.join("a b.html"))?;
+        let page = origin.url();
+        assert!(page.starts_with("http://127.0.0.1:"), "{page}");
+        let own = origin.path.clone();
+        assert!(
+            page.ends_with(&own) && own.ends_with("/a%20b.html"),
+            "{page}"
+        );
+        let said = get(&origin, &format!("{own}?x=1"))?;
         assert!(
             said.starts_with("HTTP/1.0 200") && said.ends_with("<p>tide</p>"),
             "{said}"
         );
         assert!(said.contains("text/html"), "{said}");
-        assert!(get(&origin, &format!("{token}data/a.json?x=1"))?.ends_with("[1]"));
+        let token = own.trim_end_matches("a%20b.html");
         for refused in [
+            format!("{token}data/a.json"),
+            format!("{token}.env"),
             format!("{token}../secret.txt"),
             format!("{token}%2e%2e/secret.txt"),
-            format!("{token}out.txt"),
-            "/index.html".to_owned(),
-            "/0000000000000000/index.html".to_owned(),
+            format!("{token}a b.html"),
+            "/a%20b.html".to_owned(),
+            "/0000000000000000/a%20b.html".to_owned(),
         ] {
             let said = get(&origin, &refused)?;
             assert!(said.starts_with("HTTP/1.0 404"), "{refused}: {said}");
-            assert!(!said.contains("key"), "{refused}");
+            assert!(!said.contains("key") && !said.contains("[1]"), "{refused}");
         }
-        assert!(page.starts_with("http://127.0.0.1:") && page.ends_with(&token));
+        assert!(Origin::serve(&root).is_err(), "a folder is no page");
         std::fs::remove_dir_all(&base)?;
         Ok(())
     }

@@ -354,6 +354,8 @@ fn moli_fetches_ask_like_curl_and_its_risky_flags_are_destructive() -> TestResul
         "moli fetch --disable-web-security https://example.com",
         "moli fetch --cookie-jar jar.txt https://example.com",
         "moli fetch -P ~/.config/chrome https://example.com",
+        "moli fetch -P~/.config/chrome https://example.com",
+        "moli serve --host 127.0.0.1 --host 0.0.0.0",
         "moli serve --host 0.0.0.0",
         "moli serve --host=192.0.2.5",
         "moli import chrome",

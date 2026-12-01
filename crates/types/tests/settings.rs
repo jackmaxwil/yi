@@ -407,8 +407,8 @@ fn web_search_role_and_engine_load_from_config() -> Result<(), Box<dyn std::erro
     Ok(())
 }
 
-/// Dies with the engine or automation rows offering a value the strict parse refuses, or with
-/// `agent-browser` spelled any other way than the plugin's own name.
+/// Dies with the engine or automation rows offering a value the strict parse refuses, with
+/// `agent-browser` spelled any other way, or with an unset engine not the row's `moli`.
 #[test]
 fn the_browser_rows_save_what_the_config_loads() -> Result<(), Box<dyn std::error::Error>> {
     let (config, _) = yi_types::config::parse(
@@ -431,6 +431,13 @@ fn the_browser_rows_save_what_the_config_loads() -> Result<(), Box<dyn std::erro
         .find(|row| row.id == "browser.engine")
         .ok_or("no browser.engine row")?;
     assert_eq!(engine.default, json!("moli"));
+    let (unset, _) = yi_types::config::parse("{}")?;
+    let chosen = (unset.browser.and_then(|browser| browser.engine)).unwrap_or_default();
+    assert_eq!(
+        chosen,
+        yi_types::config::BrowserEngine::Moli,
+        "a config with no browser section runs another engine than its settings row says"
+    );
     Ok(())
 }
 

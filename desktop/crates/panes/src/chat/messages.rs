@@ -468,8 +468,17 @@ impl Frame<'_> {
         answer
     }
 
-    /// Under a finished answer's html or svg fence: a press opens it as a page in the web pane.
+    /// Under a finished answer's html or svg fence: a press opens it as a page in the web pane;
+    /// a fence past the cap names the cap instead.
     fn view_link(&self, key: &str, n: usize, mime: &'static str, body: String) -> El {
+        let chars = body.chars().count();
+        if chars > yi_browser::MAX_FENCE {
+            return self.notice(&format!(
+                "[…] page not drawn: the fence is {chars} characters, past the {} cap (MAX_FENCE); \
+                 write it to a file and link it",
+                yi_browser::MAX_FENCE
+            ));
+        }
         let words = if mime == "image/svg+xml" {
             "View the SVG"
         } else {

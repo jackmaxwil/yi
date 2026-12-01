@@ -232,11 +232,11 @@ pub struct Browser {
     origins: Vec<(PathBuf, Origin)>,
 }
 
-/// Folders a page keeps served at once; the oldest stops when another is opened.
+/// Files a page keeps served at once; the oldest stops when another is opened.
 const ORIGINS: usize = 4;
 
-/// The folder and file a `file://` address names, its `%XX` escapes read back.
-fn file_parts(url: &str) -> Option<(PathBuf, String)> {
+/// The file a `file://` address names, its `%XX` escapes read back.
+fn file_path(url: &str) -> Option<PathBuf> {
     let path = url.strip_prefix("file://")?;
     let path = path.split(['?', '#']).next()?;
     let mut bytes = Vec::with_capacity(path.len());
@@ -254,28 +254,26 @@ fn file_parts(url: &str) -> Option<(PathBuf, String)> {
             }
         }
     }
-    let path = PathBuf::from(String::from_utf8(bytes).ok()?);
-    let name = path.file_name()?.to_str()?.to_owned();
-    Some((path.parent()?.to_owned(), name))
+    Some(PathBuf::from(String::from_utf8(bytes).ok()?))
 }
 
 /// Incident: Moli refuses `file://` ("Navigation to a local file URL requires an explicitly
-/// granted browser capability"), so a file is served from its folder over loopback instead.
+/// granted browser capability"), so the one file is served over loopback instead.
 fn served(engine: BrowserEngine, origins: &mut Vec<(PathBuf, Origin)>, url: &str) -> String {
-    let Some((dir, name)) = file_parts(url).filter(|_| engine == BrowserEngine::Moli) else {
+    let Some(file) = file_path(url).filter(|_| engine == BrowserEngine::Moli) else {
         return url.to_owned();
     };
-    if let Some((_, origin)) = origins.iter().find(|(at, _)| *at == dir) {
-        return origin.url(&name);
+    if let Some((_, origin)) = origins.iter().find(|(at, _)| *at == file) {
+        return origin.url();
     }
-    let Ok(origin) = Origin::serve(&dir) else {
+    let Ok(origin) = Origin::serve(&file) else {
         return url.to_owned();
     };
-    let address = origin.url(&name);
+    let address = origin.url();
     if origins.len() >= ORIGINS {
         origins.remove(0);
     }
-    origins.push((dir, origin));
+    origins.push((file, origin));
     address
 }
 
@@ -371,12 +369,7 @@ impl Browser {
         })
     }
 
-    /// `url` as this page can open it: a `file://` one under Moli becomes its folder's origin.
-    pub fn local_url(&mut self, url: &str) -> String {
-        served(self.engine, &mut self.origins, url)
-    }
-
-    /// Opens `url` in the page; a `file://` one under Moli through its folder's origin.
+    /// Opens `url` in the page; a `file://` one under Moli through its file's origin.
     pub fn navigate(&mut self, url: &str) {
         let url = served(self.engine, &mut self.origins, url);
         self.router.navigate(&url);
@@ -561,10 +554,9 @@ mod tests {
     }
 
     /// Dies with a `file://` page sent to Moli as is (it refuses every one), with an escaped
-    /// name left escaped, or with Chrome's `file://` rewritten when it opens files itself.
+    /// name not found, or with Chrome's `file://` rewritten when it opens files itself.
     #[test]
-    fn a_file_page_under_moli_is_served_from_its_folder() -> Result<(), Box<dyn std::error::Error>>
-    {
+    fn a_file_page_under_moli_is_served_alone() -> Result<(), Box<dyn std::error::Error>> {
         let dir = std::env::temp_dir().join(format!("yi-file-page-{}", std::process::id()));
         std::fs::create_dir_all(&dir)?;
         std::fs::write(dir.join("a b.html"), "<p>tide</p>")?;
@@ -572,9 +564,9 @@ mod tests {
         let mut origins = Vec::new();
         let moli = served(BrowserEngine::Moli, &mut origins, &url);
         assert!(moli.starts_with("http://127.0.0.1:"), "{moli}");
-        assert!(moli.ends_with("/a b.html"), "{moli}");
+        assert!(moli.ends_with("/a%20b.html"), "{moli}");
         let again = served(BrowserEngine::Moli, &mut origins, &url);
-        assert_eq!((again, origins.len()), (moli, 1), "one folder, one origin");
+        assert_eq!((again, origins.len()), (moli, 1), "one file, one origin");
         assert_eq!(served(BrowserEngine::Chrome, &mut Vec::new(), &url), url);
         let web = "http://localhost:5173/";
         assert_eq!(served(BrowserEngine::Moli, &mut origins, web), web);

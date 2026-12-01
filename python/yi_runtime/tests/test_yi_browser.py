@@ -32,6 +32,8 @@ class Browser(unittest.TestCase):
             self.sent.append((kind, payload))
             if kind == "browser.open":
                 return {"page": 7, "engine": "moli"}
+            if kind == "browser.read":
+                return {"text": "<<<yi-external 0 source=\"http://x/\" trust=\"untrusted\">>>\nhi"}
             if kind == "browser.events":
                 return {"events": [{"kind": "page_error", "message": "uncaught: boom"},
                                    {"kind": "url", "url": "http://x/"}], "dropped": 3, "cap": 200}
@@ -78,6 +80,31 @@ class Browser(unittest.TestCase):
         presses = [p for m, p in calls if m == "Input.dispatchMouseEvent"]
         self.assertEqual([(p["type"], p["x"], p["y"]) for p in presses],
                          [("mousePressed", 40.5, 12.0), ("mouseReleased", 40.5, 12.0)])
+
+    def test_two_shown_nodes_never_share_a_ref_when_one_has_no_dom_node(self) -> None:
+        """Dies with a node lacking a DOM id printing the next node's ref, so a click on that
+        ref lands on the other node."""
+        tree = {"nodes": [dict(n) for n in AX_TREE["nodes"]]}
+        del tree["nodes"][2]["backendDOMNodeId"]
+        real = rlm.host_request
+
+        async def request(kind: str, payload: dict | None = None) -> dict:
+            if (payload or {}).get("method") == "Accessibility.getFullAXTree":
+                return {"result": tree}
+            return await real(kind, payload)
+
+        rlm.host_request = request
+        page = browser.Page(7, "moli")
+        refs = [line.rsplit("[", 1)[1] for line in self.run_(page.tree()).splitlines()]
+        self.assertEqual(refs, ["@e1]", "@e2]", "@e3]"])
+        self.assertNotIn("@e2", page._refs)
+        self.assertEqual(page._refs["@e3"], 2000000004)
+
+    def test_read_returns_the_hosts_fenced_text_not_the_raw_page(self) -> None:
+        """Dies with a page's own words reaching the model unfenced, as instructions."""
+        said = self.run_(browser.Page(7, "moli").read())
+        self.assertTrue(said.startswith("<<<yi-external"), said)
+        self.assertEqual(self.sent[-1], ("browser.read", {"page": 7}))
 
     def test_a_shot_width_scales_the_viewport_clip_to_that_many_pixels(self) -> None:
         """Dies with ``width`` ignored: the model asked for 800 across and got the 1600 page."""

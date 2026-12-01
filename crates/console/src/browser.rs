@@ -159,12 +159,13 @@ pub fn body_key(mime: &str, body: &str) -> u64 {
 }
 
 impl NotebookPage {
-    pub fn open(mime: &str, body: &str) -> std::io::Result<Self> {
+    /// The page for `body`, known by `key`, which the caller derives once per display.
+    pub fn open(mime: &str, body: &str, key: u64) -> std::io::Result<Self> {
         let origin = yi_browser::Origin::page(&yi_browser::page_html(mime, body))?;
-        let mut pane = BrowserPane::new(Some(origin.url("")));
+        let mut pane = BrowserPane::new(Some(origin.url()));
         pane.editing = None;
         Ok(Self {
-            body: body_key(mime, body),
+            body: key,
             _origin: origin,
             pane,
         })

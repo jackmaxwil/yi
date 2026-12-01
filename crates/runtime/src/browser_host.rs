@@ -21,6 +21,10 @@ struct Page {
     browser: Browser,
     events: Vec<Value>,
     dropped: usize,
+    /// Answers waiting for the call that sent them, so two calls on one page never take each
+    /// other's.
+    answers: BTreeMap<u64, Result<Value, String>>,
+    url: String,
 }
 
 #[derive(Default)]
@@ -37,17 +41,19 @@ fn lock<T>(mutex: &Mutex<T>) -> Result<std::sync::MutexGuard<'_, T>, String> {
         .map_err(|_| "a browser page's lock was poisoned".to_owned())
 }
 
-/// Drains the page's updates into its event list and returns the raw answers among them.
-fn pump(page: &mut Page) -> Vec<(u64, Result<Value, String>)> {
-    let mut answers = Vec::new();
+/// Drains the page's updates into its event list and its answers.
+fn pump(page: &mut Page) {
     for update in page.browser.poll() {
         let event = match update {
             Update::Answer(id, answer) => {
-                answers.push((id, answer));
+                page.answers.insert(id, answer);
                 continue;
             }
             Update::Frame(_) => continue,
-            Update::Url(url) => json!({"kind": "url", "url": url}),
+            Update::Url(url) => {
+                page.url.clone_from(&url);
+                json!({"kind": "url", "url": url})
+            }
             Update::NavigateFailed(why) => json!({"kind": "navigate_failed", "message": why}),
             Update::Skipped(why) => json!({"kind": "skipped", "message": why}),
             Update::Failed(why) => json!({"kind": "failed", "message": why}),
@@ -59,7 +65,6 @@ fn pump(page: &mut Page) -> Vec<(u64, Result<Value, String>)> {
         }
         page.events.push(event);
     }
-    answers
 }
 
 fn wait_of(payload: &Map<String, Value>) -> Duration {
@@ -93,30 +98,67 @@ fn engine_of(payload: &Map<String, Value>) -> Result<BrowserEngine, String> {
     }
 }
 
-/// The engine's program: a path the cell named, else the pinned one, installed on first use.
-fn program(
-    engine: BrowserEngine,
-    home: &std::path::Path,
-    path: Option<&str>,
-) -> Result<PathBuf, String> {
+/// The engine's program: the pinned one, installed on first use. Invariant: a cell never names
+/// the program, since the host starts it outside the cell's sandbox.
+fn program(engine: BrowserEngine, home: &std::path::Path) -> Result<PathBuf, String> {
     let pinned = match engine {
         BrowserEngine::Moli => crate::plugin::ENGINE.program(home),
         BrowserEngine::Chrome => {
             crate::plugin::Plugin::named("chrome").and_then(|p| p.program(home))
         }
     };
-    let configured = path.map(PathBuf::from);
-    if let Ok(found) = yi_browser::find(engine, configured.as_deref(), pinned.as_deref()) {
+    if let Ok(found) = yi_browser::find(engine, None, pinned.as_deref()) {
         return Ok(found);
-    }
-    if configured.is_some() {
-        return Err(format!(
-            "browser: no program at {}",
-            path.unwrap_or_default()
-        ));
     }
     let yi = std::env::current_exe().map_err(|error| format!("browser: {error}"))?;
     yi_browser::add_pinned(&yi, engine)
+}
+
+/// Invariant: the engine runs outside the cell's sandbox, so no address a cell sends may name a
+/// local file; the host would read it past the sandbox's read denials.
+fn refuse_files(value: &Value) -> Result<(), String> {
+    match value {
+        Value::String(text) => {
+            let text = text.trim_start().to_ascii_lowercase();
+            match text.starts_with("file:") || text.contains("file://") {
+                true => Err(
+                    "browser: a `file:` address is refused, as the engine reads it outside \
+                     this cell's sandbox; serve the folder from a cell on 127.0.0.1 and open that"
+                        .to_owned(),
+                ),
+                false => Ok(()),
+            }
+        }
+        Value::Array(items) => items.iter().try_for_each(refuse_files),
+        Value::Object(fields) => fields.values().try_for_each(refuse_files),
+        _ => Ok(()),
+    }
+}
+
+/// A cell's extra engine flags: none for Chrome, and for Moli none `moli` in bash would ask for
+/// each time (a guard weakened, credentials, a profile, a server off loopback).
+fn flags_of(engine: BrowserEngine, payload: &Map<String, Value>) -> Result<Vec<String>, String> {
+    let flags: Vec<String> = (payload.get("flags").and_then(Value::as_array))
+        .into_iter()
+        .flatten()
+        .filter_map(|flag| flag.as_str().map(str::to_owned))
+        .collect();
+    if flags.is_empty() {
+        return Ok(flags);
+    }
+    let argv: Vec<String> = ["moli", "serve"]
+        .map(str::to_owned)
+        .into_iter()
+        .chain(flags.clone())
+        .collect();
+    match (engine, yi_permission::classify(&argv)) {
+        (BrowserEngine::Chrome, _) => Err("browser: Chrome takes no flags from a cell".to_owned()),
+        (BrowserEngine::Moli, yi_permission::Class::Destructive) => Err(format!(
+            "browser: refused flags {flags:?}: they weaken a page's guards, carry credentials or \
+             serve off this machine"
+        )),
+        (BrowserEngine::Moli, _) => Ok(flags),
+    }
 }
 
 fn open(
@@ -130,7 +172,9 @@ fn open(
         ));
     }
     let engine = engine_of(payload)?;
-    let program = program(engine, home, payload.get("path").and_then(Value::as_str))?;
+    let flags = flags_of(engine, payload)?;
+    refuse_files(payload.get("url").unwrap_or(&Value::Null))?;
+    let program = program(engine, home)?;
     let side = |key: &str, default: u64| {
         let value = payload.get(key).and_then(Value::as_u64).unwrap_or(default);
         u32::try_from(value.clamp(1, 16_384)).unwrap_or(1)
@@ -139,11 +183,6 @@ fn open(
         (side("width", 1024), side("height", 640)),
         side("scale", 1).min(4),
     );
-    let flags: Vec<String> = (payload.get("flags").and_then(Value::as_array))
-        .into_iter()
-        .flatten()
-        .filter_map(|flag| flag.as_str().map(str::to_owned))
-        .collect();
     let url = payload
         .get("url")
         .and_then(Value::as_str)
@@ -165,6 +204,8 @@ fn open(
         browser,
         events: Vec::new(),
         dropped: 0,
+        answers: BTreeMap::new(),
+        url: url.to_owned(),
     };
     let deadline = Instant::now() + wait_of(payload);
     while !page.browser.router.attached() {
@@ -191,29 +232,50 @@ fn open(
     Ok(reply.as_object().cloned().unwrap_or_default())
 }
 
-/// Any CDP method; `Page.navigate` to a `file://` address is served from its folder under Moli.
+/// Any CDP method but one naming a local file, answered once the engine answers it.
 fn cdp(pages: &Shared, payload: &Map<String, Value>) -> Result<Map<String, Value>, String> {
-    let (_, handle) = page_of(pages, payload)?;
     let method = payload
         .get("method")
         .and_then(Value::as_str)
         .ok_or("browser.cdp: name a `method`, e.g. `Page.captureScreenshot`")?;
-    let mut params = payload.get("params").cloned().unwrap_or_else(|| json!({}));
+    let params = payload.get("params").cloned().unwrap_or_else(|| json!({}));
+    refuse_files(&params)?;
+    let result = ask(pages, payload, method, params)?;
+    Ok(json!({"result": result})
+        .as_object()
+        .cloned()
+        .unwrap_or_default())
+}
+
+/// The page's visible text, fenced as untrusted with the page's address: a page controls it.
+fn read(pages: &Shared, payload: &Map<String, Value>) -> Result<Map<String, Value>, String> {
+    let expression = "document.body ? document.body.innerText : ''";
+    let params = json!({"expression": expression, "returnByValue": true});
+    let answer = ask(pages, payload, "Runtime.evaluate", params)?;
+    let text = answer["result"]["value"].as_str().unwrap_or_default();
+    let (_, handle) = page_of(pages, payload)?;
+    let url = lock(&handle)?.url.clone();
+    let fenced = crate::fetch::fence_untrusted(&url, text, None);
+    Ok(json!({"text": fenced})
+        .as_object()
+        .cloned()
+        .unwrap_or_default())
+}
+
+fn ask(
+    pages: &Shared,
+    payload: &Map<String, Value>,
+    method: &str,
+    params: Value,
+) -> Result<Value, String> {
+    let (_, handle) = page_of(pages, payload)?;
     let mut page = lock(&handle)?;
-    if method == "Page.navigate"
-        && let Some(url) = params.get("url").and_then(Value::as_str)
-    {
-        params["url"] = Value::String(page.browser.local_url(url));
-    }
     let id = page.browser.router.raw(method, params);
     let deadline = Instant::now() + wait_of(payload);
     loop {
-        if let Some((_, answer)) = pump(&mut page).into_iter().find(|(at, _)| *at == id) {
-            let result = answer.map_err(|why| format!("{method}: {why}"))?;
-            return Ok(json!({"result": result})
-                .as_object()
-                .cloned()
-                .unwrap_or_default());
+        pump(&mut page);
+        if let Some(answer) = page.answers.remove(&id) {
+            return answer.map_err(|why| format!("{method}: {why}"));
         }
         if let Some(failed) = page.events.iter().rev().find(|e| e["kind"] == "failed") {
             return Err(format!("{method}: the page is gone: {}", failed["message"]));
@@ -260,18 +322,19 @@ fn list(pages: &Shared) -> Result<Map<String, Value>, String> {
         .unwrap_or_default())
 }
 
-/// `browser.open`, `browser.cdp`, `browser.events`, `browser.close` and `browser.list`; each
-/// runs on a blocking thread, since a page's pipe is read by polling.
+/// `browser.open`, `browser.cdp`, `browser.read`, `browser.events`, `browser.close` and
+/// `browser.list`; each runs on a blocking thread, since a page's pipe is read by polling.
 pub(crate) fn register(registry: &mut crate::kernel::HostRegistry, home: PathBuf) {
     let pages: Shared = Arc::default();
     type Handler =
         fn(&Shared, &std::path::Path, &Map<String, Value>) -> Result<Map<String, Value>, String>;
-    let handlers: [(&str, Handler); 5] = [
+    let handlers: [(&str, Handler); 6] = [
         ("browser.open", |pages, home, payload| {
             let shim = std::env::current_exe().map_err(|error| format!("browser: {error}"))?;
             open(pages, (home, &shim), payload)
         }),
         ("browser.cdp", |pages, _, payload| cdp(pages, payload)),
+        ("browser.read", |pages, _, payload| read(pages, payload)),
         ("browser.events", |pages, _, payload| events(pages, payload)),
         ("browser.close", |pages, _, payload| close(pages, payload)),
         ("browser.list", |pages, _, _| list(pages)),
@@ -299,7 +362,33 @@ mod tests {
         value.as_object().cloned().unwrap_or_default()
     }
 
-    /// Dies with any lever unreachable on the real engine: a file page not served, a raw
+    /// Dies with a cell reaching a local file or another engine flag past what bash would allow,
+    /// through a host that runs the engine outside the cell's sandbox.
+    #[test]
+    fn a_cell_names_no_local_file_and_no_guard_weakening_flag() -> TestResult {
+        for url in ["file:///etc/passwd", " FILE:///x", "view-source:file:///x"] {
+            assert!(refuse_files(&json!({"url": url})).is_err(), "{url}");
+        }
+        let fine = json!({"targets": [{"url": "http://127.0.0.1:8/"}], "expression": "profile: 1"});
+        refuse_files(&fine)?;
+        let flags = |engine, flags: Value| flags_of(engine, &map(json!({ "flags": flags })));
+        let blocked = flags(BrowserEngine::Moli, json!(["--block-private-networks"]))?;
+        assert_eq!(blocked, ["--block-private-networks"]);
+        for risky in [
+            json!(["--disable-web-security"]),
+            json!(["-P/tmp/profile"]),
+            json!(["--host", "127.0.0.1", "--host", "0.0.0.0"]),
+        ] {
+            assert!(
+                flags(BrowserEngine::Moli, risky.clone()).is_err(),
+                "{risky}"
+            );
+        }
+        assert!(flags(BrowserEngine::Chrome, json!(["--headless"])).is_err());
+        Ok(())
+    }
+
+    /// Dies with any lever unreachable on the real engine: a file page opened past the sandbox, a raw
     /// method's answer lost, a page script error unreported, or a closed page still listed.
     #[test]
     #[ignore = "tier-2 journey: `just journeys`"]
@@ -308,14 +397,18 @@ mod tests {
         let yi = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/yi");
         let html = "<!doctype html><body><button id=b onclick=\"document.title='hit'\">Go</button>\
                     <script>setTimeout(()=>missing(),10)</script></body>";
-        let file = yi_browser::page_file(html)?;
+        let origin = yi_browser::Origin::page(html)?;
         let pages: Shared = Arc::default();
+        let file =
+            map(json!({"url": format!("file://{}", yi_browser::page_file(html)?.display())}));
+        assert!(
+            open(&pages, (&home, &yi), &file).is_err(),
+            "a file read past the sandbox"
+        );
         let opened = open(
             &pages,
             (&home, &yi),
-            &map(json!({
-                "url": format!("file://{}", file.display()), "width": 400, "height": 200
-            })),
+            &map(json!({"url": origin.url(), "width": 400, "height": 200})),
         )?;
         let page = opened.get("page").cloned().ok_or("no page number")?;
         let ask = |method: &str, params: Value| {

@@ -45,7 +45,8 @@ clip=, full=, path=)`, `pdf(path, **printToPDF options)`, `events()`, `errors()`
 
 - `flags` go to the engine after Yi's own: `moli serve --help` lists proxies, cookies, user
   agent, `--block-private-networks`, resource families and `--realtime`.
-- A `file://` page under Moli is served from its folder over loopback; Moli refuses `file://`.
+- `open` and `goto` refuse `file://`: a page on disk is read by the host, outside the cell's
+  sandbox. Serve its folder from a cell (`python -m http.server --bind 127.0.0.1`) and open that.
 - Measured on Moli 1.1.28: `shot(format="webp")` is refused; canvas charts (Chart.js) draw
   blank, SVG ones (d3) draw; live screencast frames ignore the device scale, screenshots honour it.
 - A session holds 8 pages at once and each keeps its last 200 events; both caps are named in

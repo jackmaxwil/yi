@@ -645,7 +645,7 @@ async fn run_once(parts: &RunParts, prompt: AgentMessage, admitted_epoch: u64) -
         ));
     }
     wire_queues_and_coupling(&mut config, &shared, &prompt);
-    wire_visual_check(&mut config);
+    crate::visual_check::wire(&mut config);
     // A follow-up delivered inside this run opens the work it does next: a rescue keeps it.
     if let (Some(compactor), Some(follow)) =
         (compactor.clone(), config.get_follow_up_messages.take())
@@ -895,41 +895,6 @@ fn wire_environment(config: &mut LoopConfig, shared: &Arc<Shared>) {
             .map(crate::environment::message)
             .into_iter()
             .collect()
-    }));
-}
-
-/// Chained after the stop gate: a final reply whose html or svg fence threw or drew nothing in
-/// the page engine earns one follow-up per run; with no installed Moli nothing is checked.
-fn wire_visual_check(config: &mut LoopConfig) {
-    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-    let Some((shim, program)) = home.and_then(|home| crate::visual_check::engine(&home)) else {
-        return;
-    };
-    let inner = config.intercept_stop.take();
-    let sent = std::sync::atomic::AtomicBool::new(false);
-    config.intercept_stop = Some(Box::new(move |snapshot| {
-        if let Some(message) = inner.as_ref().and_then(|inner| inner(snapshot)) {
-            return Some(message);
-        }
-        if sent.load(std::sync::atomic::Ordering::SeqCst) {
-            return None;
-        }
-        let AgentMessage::Assistant { content, .. } = snapshot.message else {
-            return None;
-        };
-        let reply: String = (content.iter())
-            .filter_map(|block| match block {
-                yi_types::message::Content::Text { text, .. } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        let said = crate::visual_check::check(&shim, &program, &reply)?;
-        sent.store(true, std::sync::atomic::Ordering::SeqCst);
-        Some(super::host_text(
-            yi_types::message::HostSource::Notice,
-            &said,
-        ))
     }));
 }
 

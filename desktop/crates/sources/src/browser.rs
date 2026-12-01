@@ -206,49 +206,50 @@ impl Chrome {
     }
 
     /// Chrome is looked for; Moli is Yi's pin, which `yi browser install` verifies (or fetches)
-    /// and names once a run, unless a configured path or a `moli` on PATH stands in for it.
+    /// and names once a run, before a `moli` on PATH, a version Yi did not check, stands in.
     fn program(&self) -> Result<PathBuf, Missing> {
-        let found = yi_browser::find(self.engine, self.chrome.as_deref(), None);
-        match (self.engine, found) {
-            (_, Ok(program)) => Ok(program),
-            (yi_browser::BrowserEngine::Chrome, Err(looked)) => Err(Missing::Chrome(looked)),
-            (yi_browser::BrowserEngine::Moli, Err(_)) if self.chrome.is_some() => {
-                Err(Missing::Chrome(
-                    self.chrome
-                        .iter()
-                        .map(|p| p.display().to_string())
-                        .collect(),
-                ))
-            }
-            (yi_browser::BrowserEngine::Moli, Err(_)) => {
-                static PINNED: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-                if let Some(program) = PINNED.get() {
-                    return Ok(program.clone());
-                }
-                let program =
-                    yi_browser::add_pinned(&self.yi, self.engine).map_err(Missing::Install)?;
-                Ok(PINNED.get_or_init(|| program).clone())
-            }
+        let pinned = match (self.engine, &self.chrome) {
+            (yi_browser::BrowserEngine::Moli, None) => Some(self.pin()),
+            _ => None,
+        };
+        let verified = pinned.as_ref().and_then(|pin| pin.as_ref().ok());
+        let found = yi_browser::find(
+            self.engine,
+            self.chrome.as_deref(),
+            verified.map(PathBuf::as_path),
+        );
+        match (found, pinned) {
+            (Ok(program), _) => Ok(program),
+            (Err(_), Some(Err(why))) => Err(Missing::Install(why)),
+            (Err(looked), _) => Err(Missing::Chrome(looked)),
         }
     }
+
+    fn pin(&self) -> Result<PathBuf, String> {
+        static PINNED: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        if let Some(program) = PINNED.get() {
+            return Ok(program.clone());
+        }
+        let program = yi_browser::add_pinned(&self.yi, self.engine)?;
+        Ok(PINNED.get_or_init(|| program).clone())
+    }
+}
+
+/// One `browser` key of Yi's own config under `home`.
+fn browser_key(home: &Path, key: &str) -> Option<String> {
+    let config = std::fs::read(home.join(".yi/config.json")).ok()?;
+    let config: serde_json::Value = serde_json::from_slice(&config).ok()?;
+    config.get("browser")?.get(key)?.as_str().map(str::to_owned)
 }
 
 /// The `browser.path` of Yi's own config under `home`, the program Yi's console runs too.
 pub fn configured_chrome(home: &Path) -> Option<PathBuf> {
-    let config = std::fs::read(home.join(".yi/config.json")).ok()?;
-    let config: serde_json::Value = serde_json::from_slice(&config).ok()?;
-    config.pointer("/browser/path")?.as_str().map(PathBuf::from)
+    browser_key(home, "path").map(PathBuf::from)
 }
 
 /// The `browser.engine` of Yi's own config under `home`; unset or unreadable is Moli.
 pub fn configured_engine(home: &Path) -> yi_browser::BrowserEngine {
-    let config = std::fs::read(home.join(".yi/config.json")).ok();
-    let config: Option<serde_json::Value> = config.and_then(|c| serde_json::from_slice(&c).ok());
-    match config
-        .as_ref()
-        .and_then(|c| c.pointer("/browser/engine"))
-        .and_then(|v| v.as_str())
-    {
+    match browser_key(home, "engine").as_deref() {
         Some("chrome") => yi_browser::BrowserEngine::Chrome,
         _ => yi_browser::BrowserEngine::Moli,
     }

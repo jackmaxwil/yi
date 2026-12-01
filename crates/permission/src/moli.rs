@@ -28,18 +28,15 @@ pub(crate) fn class(argv: &[String]) -> Class {
     }
     let risky = words
         .iter()
-        .any(|w| MOLI_RISKY.contains(&w.split('=').next().unwrap_or(w)));
-    let host = words
-        .iter()
-        .position(|w| *w == "--host")
-        .and_then(|at| words.get(at.saturating_add(1)))
-        .copied()
-        .or_else(|| words.iter().find_map(|w| w.strip_prefix("--host=")));
-    let exposed = host.is_some_and(|host| !matches!(host, "127.0.0.1" | "localhost" | "::1"));
+        .any(|w| MOLI_RISKY.contains(&w.split('=').next().unwrap_or(w)) || w.starts_with("-P"));
+    let mut hosts = (words.windows(2))
+        .filter(|pair| pair.first() == Some(&"--host"))
+        .filter_map(|pair| pair.get(1).copied())
+        .chain(words.iter().filter_map(|w| w.strip_prefix("--host=")));
+    let exposed = hosts.any(|host| !matches!(host, "127.0.0.1" | "localhost" | "::1"));
     match words.first() {
         Some(&"import") => Class::Destructive,
         _ if risky || exposed => Class::Destructive,
-        Some(&"fetch" | &"serve") => Class::Unknown,
         _ => Class::Unknown,
     }
 }

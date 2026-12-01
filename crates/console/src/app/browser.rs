@@ -70,25 +70,13 @@ impl App {
                 self.open_page(mime, &body);
             }
             Some(yi_tui::markdown::Block::File(path)) => {
-                let path = std::path::Path::new(&cwd).join(path.trim_start_matches("file://"));
                 self.focus_pane(pane);
-                self.open_beside(format!("file://{}", path.display()));
+                self.open_pane(
+                    linked_page(&cwd, &path).map(|path| format!("file://{}", path.display())),
+                );
             }
             None => {}
         }
-    }
-
-    /// `url` in a new browser pane beside the focused one.
-    fn open_beside(&mut self, url: String) {
-        let home = self.state.focused_pane_id();
-        self.split_share(Direction::Horizontal, 0.5);
-        if self.state.focused_pane_id() == home {
-            return;
-        }
-        if let Some(pane) = self.state.focused_pane_mut() {
-            pane.content = PaneContent::Browser(Box::new(BrowserPane::new(Some(url))));
-        }
-        self.state.focus_panes();
     }
 
     /// A reply's html or svg fence as a page, in a browser pane beside the chat that wrote it;
@@ -104,6 +92,11 @@ impl App {
                 .map(|file| format!("file://{}", file.display()))
                 .map_err(|error| format!("[page not drawn: {error}]")),
         };
+        self.open_pane(url);
+    }
+
+    /// A browser pane beside the focused one at `url`, or showing why there is no page.
+    fn open_pane(&mut self, url: Result<String, String>) {
         let home = self.state.focused_pane_id();
         self.split_share(Direction::Horizontal, 0.5);
         if self.state.focused_pane_id() == home {
@@ -184,8 +177,8 @@ impl App {
         let open =
             matches!(&self.state.chat_page, Some((at, page)) if *at == pane && page.shows(key));
         if !open {
-            self.state.chat_page =
-                (crate::browser::NotebookPage::open(mime, &body).ok()).map(|page| (pane, page));
+            self.state.chat_page = (crate::browser::NotebookPage::open(mime, &body, key).ok())
+                .map(|page| (pane, page));
             self.dirty = true;
         }
         if !self.kitty {
@@ -214,17 +207,18 @@ impl App {
             let cell = (cells.iter().rev())
                 .find(|cell| !cell.images.is_empty() || !cell.displays.is_empty())?;
             let (mime, body) = cell.displays.last().filter(|_| cell.images.is_empty())?;
-            let key = crate::browser::body_key(mime, body);
+            let shown = cell.displays.len().to_string();
+            let key = crate::browser::body_key(&cell.call_id, &shown);
             let open = matches!(&self.state.notebook_page, Some((at, page)) if *at == pane && page.shows(key));
-            let fresh = (!open).then(|| (mime.clone(), body.clone()));
+            let fresh = (!open).then(|| (mime.clone(), body.clone(), key));
             Some((pane, fresh, crate::notebook_half(self, pane)?))
         })();
         let Some((pane, fresh, area)) = due else {
             self.dirty |= self.state.notebook_page.take().is_some();
             return;
         };
-        if let Some((mime, body)) = fresh {
-            self.state.notebook_page = crate::browser::NotebookPage::open(&mime, &body)
+        if let Some((mime, body, key)) = fresh {
+            self.state.notebook_page = crate::browser::NotebookPage::open(&mime, &body, key)
                 .ok()
                 .map(|page| (pane, page));
             self.dirty = true;
@@ -339,6 +333,70 @@ mod tests {
         );
         Ok(())
     }
+
+    /// Dies with the browser chord opening nothing, or an older report, when the session printed
+    /// no local address but wrote a page in its latest turn.
+    #[test]
+    fn the_browser_chord_opens_the_newest_page_the_session_wrote()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let theme = yi_tui::colors::Theme::new(yi_tui::colors::ColorTier::TrueColor, true);
+        let mut app = App::new("/r".to_owned(), theme);
+        let id = crate::model::SessionId("s1".to_owned());
+        let pane = app.state.focused_pane_mut().ok_or("no pane")?;
+        pane.content = PaneContent::Session {
+            session: Some(id.clone()),
+            chat: None,
+        };
+        let file = |turn| crate::model::FileDiff {
+            patch: String::new(),
+            added: 1,
+            removed: 0,
+            tracked: true,
+            serving: None,
+            turn,
+        };
+        let files = vec![
+            ("new.html".to_owned(), file(2)),
+            ("old.html".to_owned(), file(1)),
+        ];
+        let diff = crate::model::SessionDiff {
+            files,
+            ..Default::default()
+        };
+        app.state.diffs.insert(id, diff);
+        app.open_browser();
+        let page = app
+            .state
+            .panes
+            .values_mut()
+            .find_map(|pane| match &mut pane.content {
+                PaneContent::Browser(page) => Some(page),
+                _ => None,
+            })
+            .ok_or("no browser pane")?;
+        let (_, lines) = page.view(Rect::new(0, 0, 80, 6), true, &theme);
+        let bar = lines.first().map(ToString::to_string).unwrap_or_default();
+        assert!(bar.contains("file:///r/new.html"), "{bar:?}");
+        Ok(())
+    }
+}
+
+/// A reply's linked page under the chat's folder, or why it is refused: the link is the model's
+/// words, so an absolute path, a `..` or a symlink out of the folder opens nothing.
+fn linked_page(cwd: &str, link: &str) -> Result<std::path::PathBuf, String> {
+    let path = std::path::Path::new(link);
+    let refused = || format!("[page not opened: {link} is outside {cwd}]");
+    let inside = path
+        .components()
+        .all(|part| matches!(part, std::path::Component::Normal(_)));
+    if !inside {
+        return Err(refused());
+    }
+    let root =
+        std::fs::canonicalize(cwd).map_err(|error| format!("[page not opened: {cwd}: {error}]"))?;
+    let real = std::fs::canonicalize(root.join(path))
+        .map_err(|error| format!("[page not opened: {link}: {error}]"))?;
+    real.starts_with(&root).then_some(real).ok_or_else(refused)
 }
 
 /// The `.html` file written in the latest turn, the last of them when a turn wrote several.
@@ -363,5 +421,32 @@ mod page_tests {
         ];
         assert_eq!(super::newest_page(written.into_iter()), Some("c.html"));
         assert_eq!(super::newest_page([("x.rs", 1)].into_iter()), None);
+    }
+
+    /// Dies with a reply's link (the model's words, maybe a fetched page's) opening a page
+    /// outside the chat's folder: by an absolute path, a `..`, or a symlink out.
+    #[test]
+    fn a_linked_page_opens_only_inside_the_chats_folder() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let base = std::env::temp_dir().join(format!("yi-linked-{}", std::process::id()));
+        let cwd = base.join("project");
+        std::fs::create_dir_all(cwd.join("out"))?;
+        std::fs::write(cwd.join("out/report.html"), "<p>tide</p>")?;
+        std::fs::write(base.join("other.html"), "<p>key</p>")?;
+        std::os::unix::fs::symlink(base.join("other.html"), cwd.join("out.html"))?;
+        let cwd_text = cwd.display().to_string();
+        let opened = super::linked_page(&cwd_text, "out/report.html")?;
+        assert!(opened.ends_with("project/out/report.html"), "{opened:?}");
+        let outside = base.join("other.html").display().to_string();
+        for link in [
+            "../other.html",
+            outside.as_str(),
+            "out.html",
+            "out/../../other.html",
+        ] {
+            assert!(super::linked_page(&cwd_text, link).is_err(), "{link}");
+        }
+        std::fs::remove_dir_all(&base)?;
+        Ok(())
     }
 }
