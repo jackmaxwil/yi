@@ -189,6 +189,37 @@ class Attribution(unittest.TestCase):
         self.assertEqual((pipe.answers(), a.denied[0].call.child), (["allow_once", "reject_once"], "kid"))
         self.assertEqual(a.denied[0].call.args, {}, "a child's root-matching call id must not borrow root args")
 
+    def test_an_ask_that_beats_its_prompts_reply_and_first_update_is_still_judged(self):
+        # Yi writes the prompt's reply after submitting the run, so under load the run's ask comes first.
+        seen, pipe = [], Replay("permission_allowed")
+        ask = next(f for f in pipe.incoming if f.get("method") == "session/request_permission")
+        pipe.incoming.remove(ask)
+        pipe.incoming.insert(next(i for i, f in enumerate(pipe.incoming)
+                                  if (f.get("params") or {}).get("update", {}).get("sessionUpdate") == "user_message"), ask)
+        core = _core.Core({"cwd": "/scratch/permission_allowed/repo", "approve": lambda call: seen.append(call) or True})
+        pipe.run(core.open())
+        a = pipe.run(core.finish(pipe.run(core.start("Tidy the note."))))
+        self.assertEqual(([(c.tool, c.args["path"]) for c in seen], pipe.answers(), a.final),
+                         ([("write", "note.txt")], ["allow_once"], "stop"))
+
+    def test_a_childs_ask_titled_as_a_roots_waiting_one_leaves_the_root_its_call(self):
+        turn, title = _core.TurnState({}, "s"), "write requires permission"
+        turn.requested, turn.calls = [("r1", title)], {"r1": ("write", {"path": "root.txt"})}
+        kid, _ = turn.call_of({"title": title, "_meta": {"yi": {"asker": {"childId": "kid"}}}})
+        root, why = turn.call_of({"title": title})
+        self.assertEqual((kid.id, kid.args, root.id, root.args, why), ("", {}, "r1", {"path": "root.txt"}, None))
+
+    def test_a_childs_ask_whose_title_names_no_tool_has_none_and_no_answer_refuses(self):
+        seen, pipe = [], Replay("child")
+        for frame in pipe.incoming:
+            if frame.get("method") == "session/request_permission" and (frame.get("params") or {}).get("_meta"):
+                frame["params"]["title"] = "git push"
+        core = _core.Core({"cwd": "/scratch/child/repo", "approve": lambda call: seen.append(call) or (None if call.child else True)})
+        pipe.run(core.open())
+        a = pipe.run(core.finish(pipe.run(core.start("Delegate the tidy."))))
+        self.assertEqual([(c.tool, c.child) for c in seen], [("ipython", None), (None, "kid")])
+        self.assertEqual((pipe.answers(), a.denied[0].call.child), (["allow_once", "reject_once"], "kid"))
+
     def test_a_root_ask_with_no_subject_is_tied_to_its_call_by_the_permission_event(self):
         seen = []
         pipe, _, (a,) = replay("bash_ask", ["Say hi."], approve=lambda call: seen.append(call) or True)

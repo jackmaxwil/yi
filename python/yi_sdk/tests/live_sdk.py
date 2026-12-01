@@ -1,7 +1,7 @@
 """The design's use cases against the real binary on the stand-in model, and every example file run
 as a program. Not picked up by `unittest discover` (no `test` prefix): it needs a built `yi`, so
 crates/cli/tests/python_sdk.rs runs it with YI_BIN pointing at the binary cargo built."""
-import ast, asyncio, contextlib, dataclasses, gc, io, json, os, pathlib, subprocess, sys, time, unittest
+import ast, asyncio, contextlib, dataclasses, gc, io, json, os, pathlib, subprocess, sys, threading, time, unittest
 from unittest import mock
 
 import yi_sdk as yi
@@ -130,6 +130,8 @@ class UseCases(Live):
         slow = [reply(tool="bash", args={"command": "sleep 2"}), reply("done")]
         with self.yi.session(model=Cassette(self.where, slow), here=True, approve="yolo") as s:
             turn = s.start("Wait.")
+            # Incident: a 0.3 s wait can beat the prompt's reply; a turn's first event comes only after it.
+            next(e for e in turn if isinstance(e, yi.ToolStart))
             with self.assertRaises(TimeoutError) as raised:
                 turn.result(timeout=0.3)
             self.assertIn("its run's end record", str(raised.exception))
@@ -139,8 +141,12 @@ class UseCases(Live):
             async with yi.aio.Yi(home=self.home, bin=BIN).session(model=Cassette(self.where, slow), here=True,
                                                                     approve="yolo") as s:
                 turn = await s.start("Wait.")
-                with self.assertRaises(TimeoutError):
+                async for event in turn:
+                    if isinstance(event, yi.ToolStart):
+                        break
+                with self.assertRaises(TimeoutError) as raised:
                     await turn.result(timeout=0.3)
+                self.assertIn("its run's end record", str(raised.exception))
                 return (await turn.result()).text
         self.assertEqual(asyncio.run(main()), "done")
 
@@ -330,10 +336,13 @@ class Children(Live):
         self.assertEqual((st.state, [k.status for k in kids], stopped.interrupted), ("finished", ["finished"], h.rlm_child_id))
         self.assertEqual(str(gone.exception), 'No RLM child matches "nobody"; the children are: kid')
 
-    def test_a_wait_past_the_hosts_ceiling_is_clamped_and_says_so(self):
+    def test_a_wait_outside_the_hosts_window_is_clamped_and_says_so(self):
+        # A second wait on a settled family is refused, so each bound gets a session of its own.
         with self.yi.session(here=True) as s:
-            r = s.wait(301)
-        self.assertEqual((r.timeout_ms, r.clamped), (300_000, True))
+            high = s.wait(301)
+        with self.yi.session(here=True) as s:
+            low = s.wait(0)
+        self.assertEqual([(r.timeout_ms, r.clamped) for r in (high, low)], [(300_000, True), (1_000, True)])
 
     def test_an_unknown_keyword_is_refused_before_anything_is_sent(self):
         with self.yi.session(here=True) as s:
@@ -431,6 +440,26 @@ class LentTools(Live):
         (name, failed, text), = ends
         self.assertEqual((name, failed), ("slow", True))
         self.assertIn("500", text)
+
+    def test_a_tool_still_running_at_the_end_holds_up_neither_twin(self):
+        finished = threading.Event()
+
+        @yi.tool(name="slow", timeout=0.5)
+        def held(seconds: float) -> str:
+            "Sleep, then say so."
+            time.sleep(seconds)
+            finished.set()
+            return "slept"
+        script = [{"tool": "slow", "args": {"seconds": 8}}, "gave up"]
+        with yi.testing.faux(replies=script) as model:
+            a = self.yi.ask("Sleep.", model=model, here=True, tools=[held], approve="yolo")
+
+        async def main():
+            with yi.testing.faux(replies=script) as model:
+                return await yi.aio.ask("Sleep.", model=model, here=True, tools=[held], approve="yolo",
+                                        home=self.home, bin=BIN)
+        b = asyncio.run(main())
+        self.assertEqual((a.final, b.final, finished.is_set()), ("stop", "stop", False))
 
     def test_arguments_that_fail_the_schema_never_reach_the_function(self):
         called = []

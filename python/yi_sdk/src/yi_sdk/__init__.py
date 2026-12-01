@@ -299,7 +299,8 @@ class Session:
         return self._pipe.run(self._core.child_run(prompt, kwargs))
 
     def wait(self, timeout=300.0, cursor=None):
-        """Block until a child moves (`rlm.wait`): `timeout` seconds, clamped by the host (`clamped`)."""
+        """Block until a child moves (`rlm.wait`): `timeout` seconds, which the host clamps to 1 to 300
+        s, saying so in the reply's `clamped`."""
         return self._pipe.run(self._core.wait(timeout, cursor))
 
     def result(self, target, *, schema=None, timeout=None):

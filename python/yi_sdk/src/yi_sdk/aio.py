@@ -3,7 +3,7 @@
     import yi_sdk.aio as yi
     print(await yi.ask("What does this repository do?"))
 """
-import asyncio, collections, inspect, json, time, weakref
+import asyncio, collections, inspect, json, threading, time, weakref
 
 from . import (ALLOW, ALWAYS, DENY, TAIL, AgentEvent, Answer, Ask, AskOption, Busy, ChildUpdate, Denied, Failed,
                NotYet, SessionInfo, SessionStats, Text, Tool, ToolCall, ToolEnd, ToolStart, kill_group, refused,
@@ -14,6 +14,18 @@ from ._core import Core, argv
 __all__ = ["ALLOW", "ALWAYS", "DENY", "AgentEvent", "Answer", "Ask", "AskOption", "Busy", "ChildUpdate", "Daemon",
            "Denied", "Failed", "NotYet", "Session", "SessionInfo", "SessionStats", "Text", "Tool", "ToolCall",
            "ToolEnd", "ToolStart", "Turn", "Yi", "ask", "connect", "run", "session", "tool"]
+
+
+def _settle(loop, done, lent, args):
+    try:
+        outcome = (done.set_result, lent.invoke(args))
+    except Exception as error:
+        outcome = (done.set_exception, error)
+    try:
+        loop.call_soon_threadsafe(lambda: done.done() or outcome[0](outcome[1]))
+    except RuntimeError:
+        # Invariant: the loop closed while the tool ran, so Yi's timeout already failed its call.
+        return
 
 
 class Pipe:
@@ -69,10 +81,15 @@ class Pipe:
                 buf += await out.readexactly(long.consumed)
 
     async def lend(self, lent, args, reply):
-        """A lent tool's call as its own task: a sync function runs on a thread, an async one is awaited."""
+        """A lent tool's call as its own task: an async function is awaited, a sync one runs on a
+        daemon thread, since `asyncio.run` joins its executor's threads at exit, a slow tool's too."""
         try:
-            value = await asyncio.to_thread(lent.invoke, args)
-            line = reply(True, await value if inspect.isawaitable(value) else value)
+            if inspect.iscoroutinefunction(lent.fn):
+                line = reply(True, await lent.invoke(args))
+            else:
+                loop, done = asyncio.get_running_loop(), asyncio.get_running_loop().create_future()
+                threading.Thread(target=_settle, args=(loop, done, lent, args), daemon=True).start()
+                line = reply(True, await done)
         except Exception as error:
             line = reply(False, error)
         await self.do(("send", line))

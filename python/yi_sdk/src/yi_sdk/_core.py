@@ -43,7 +43,8 @@ JOINED_NOT_YET = {
 DROPPED = "the daemon closed this connection: it stopped, or it dropped a client more than 4096 lines behind"
 # `AgentEnd.reason` (a RunEnd) is the run's own end; the idle update's stopReason is only the last reply's.
 RUN_ENDS = {"error": "error", "length": "length", "guard": "guard", "drained": "drained", "aborted": "cancelled"}
-# Every ask's title is Yi's "<tool> requires permission"; a child's ask names its tool nowhere else.
+# A child's ask names its tool only in a title of Yi's "<tool> requires permission"; any other title
+# (egress, git push, a plan's proof) leaves `ToolCall.tool` None, never a guessed name.
 ASKED = re.compile(r"(\S+) requires permission")
 TOOL_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
 # The kernel's `list_subagents` reads the roster's words as `status()` states.
@@ -117,7 +118,7 @@ def tool_reply(rid, ok, value):
 
 @dataclasses.dataclass(frozen=True)
 class ToolCall:
-    tool: str
+    tool: str | None
     args: dict
     id: str
     title: str
@@ -493,14 +494,15 @@ class TurnState:
         rules = tuple(o.get("name", "") for o in params.get("options") or () if o.get("kind") == "allow_always")
         child = (((params.get("_meta") or {}).get("yi") or {}).get("asker") or {}).get("childId")
         sid = subject.get("toolCallId")
+        if child is not None:
+            asked = ASKED.fullmatch(title)
+            return ToolCall(asked[1] if asked else None, {}, sid or "", title, params.get("description", ""),
+                            rules, child, patch), None
         named = [i for i, t in self.requested if t == title and (sid is None or i == sid)]
         if consume:
             self.requested = [(i, t) for i, t in self.requested if i not in named[:1]]
         cid = sid or (named[0] if len(named) == 1 else "")
         call = ToolCall("", {}, cid, title, params.get("description", ""), rules, child, patch)
-        if child is not None:
-            asked = ASKED.fullmatch(title)
-            return dataclasses.replace(call, tool=asked[1] if asked else ""), None
         if cid not in self.calls or (sid is None and len(named) != 1):
             return call, "the ask names no call this session started, so it was refused without asking approve"
         tool, args = self.calls[cid]
@@ -567,10 +569,11 @@ def verdict(choice):
 
 def check(options, attached):
     for word, value in options.items():
+        kid = f"; a child takes it: Session.run(prompt, {word}=...)" if word in _wire.RLM_RUN_KWARGS else ""
         if word in NOT_YET:
-            raise NotYet(f"{word}=: {NOT_YET[word]}")
+            raise NotYet(f"{word}=: {NOT_YET[word]}{kid if 'Session.run' not in NOT_YET[word] else ''}")
         if word not in WORDS:
-            raise TypeError(f"unknown option {word}=")
+            raise TypeError(f"unknown option {word}={kid}")
         if attached and word in ATTACHED_NOT_YET and value:
             raise NotYet(f"{word}=: {ATTACHED_NOT_YET[word]}")
     if attached and hasattr(options.get("model"), "flags"):
@@ -653,7 +656,8 @@ class Core:
     def child_run(self, prompt, kwargs):
         unknown = sorted(set(kwargs) - set(_wire.RLM_RUN_KWARGS))
         if unknown:
-            raise TypeError(f"run() got {', '.join(unknown)}; rlm.run takes {', '.join(_wire.RLM_RUN_KWARGS)}")
+            raise TypeError(f"Session.run() starts a child and got {', '.join(unknown)}; rlm.run takes "
+                            f"{', '.join(_wire.RLM_RUN_KWARGS)} (a root's turn is yi.run or Session.start)")
         if "schema" in kwargs:
             kwargs = {**kwargs, "schema": json_schema(kwargs["schema"])}
         return (yield from self.host("rlm.run", {"prompt": prompt, "kwargs": kwargs}, "HostSpawnReply"))
@@ -758,14 +762,19 @@ class Core:
         Attached, only an ask from this program's own running turn is its to answer; the rest,
         the person's, a child's or one held from before, get nothing, and so does a None."""
         turn = self.turn if self.attached else self.turn or TurnState(self.options, self.sid, self.children)
+        # Incident: Yi writes a prompt's reply after submitting its run, so the run's ask can come first;
+        # an unqueued prompt's run is the one asking, so read on until its first update.
+        while (turn is not None and turn.prompt_id is not None and not turn.mine and not turn.done and not self.dead
+               and turn.answer is None and not (turn.replied_to and turn.queued)):
+            yield from self.pump()
         own = turn is not None and turn.mine and not turn.done and turn.answer is None and not self.closing
         if self.attached and not own:
             return
         subject = (params.get("subject") or {}).get("toolCall")
         is_child = (((params.get("_meta") or {}).get("yi") or {}).get("asker") or {}).get("childId")
         # Invariant: Yi emits PermissionRequested around the ask; through the daemon it can land after it.
-        while not (subject or is_child or not turn.mine or self.dead or turn.done or turn.answer is not None
-                   or any(t == params.get("title") for _, t in turn.requested)):
+        while not ((subject and subject.get("toolCallId") in turn.calls) or is_child or not turn.mine or self.dead
+                   or turn.done or turn.answer is not None or any(t == params.get("title") for _, t in turn.requested)):
             yield from self.pump()
         call, why = turn.call_of(params)
         if self.attached and why is not None:

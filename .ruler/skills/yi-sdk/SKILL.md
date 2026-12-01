@@ -1,6 +1,6 @@
 ---
 name: yi-sdk
-description: Write a Python program that drives Yi with yi-sdk — ask, run, session, approvals, events, the aio twin, faux-model tests, the daemon, and what raises NotYet
+description: Write a Python program that drives Yi with yi-sdk — ask, run, session, typed answers, approvals, children, lent tools, events, the aio twin, faux-model tests, the daemon, and what raises NotYet
 ---
 
 # Writing a program with yi-sdk
@@ -33,20 +33,45 @@ with yi.session() as s:                            # the `with` reaps the child
 An `Answer` is never raised away: every ending (`stop`, `error`, `length`, `cancelled`, `denied`,
 `asked`, ...) is one `final` value. Only opening a session raises (`yi.Failed`).
 
+## Typed answers, timeouts, totals
+
+```python
+import dataclasses
+
+@dataclasses.dataclass
+class Risk:
+    file: str
+    line: int
+
+with yi.testing.faux(replies=['[{"file": "src/auth.rs", "line": 41}]']) as model:
+    a = yi.ask("List risks.", schema=list[Risk], model=model)   # Yi checks the answer; a.value is built
+print(a.value[0].file, a.error)                    # a refused answer ends final "error", a.error says why
+
+with yi.session() as s:
+    turn = s.start("Hello")
+    a = turn.result(timeout=30)                    # TimeoutError past it; the turn stays live
+    print(a.usage.total_tokens, a.events_dropped, s.stats().total_tokens)
+```
+
 ## Approvals and questions
 
 Fail closed: with no `approve`, every permission request is refused and listed in `answer.denied`.
 
 ```python
 def cargo_only(call):                              # call.tool, call.args, call.title, call.child
+    if call.child:                                 # a child's ask: no args, call.tool may be None
+        return False
     return call.tool != "bash" or call.args["command"].startswith("cargo ")
 
 a = yi.ask("Clean up the build scripts.", approve=cargo_only)   # or "auto" (default), "ask", "yolo"
 a = yi.ask("Upgrade the driver.", on_ask=lambda ask: ask.options[0].label)   # the model's questions
 ```
 
-Return `yi.ALLOW`, `yi.ALWAYS`, `yi.DENY` or a bool. Without `on_ask` a question ends the turn
-`asked` and the next `prompt` answers it.
+Return `yi.ALLOW`, `yi.ALWAYS`, `yi.DENY` or a bool; None or anything else refuses. Children's
+asks reach the same function: `call.child` names the child, `call.args` is `{}` and `call.tool`
+is read from Yi's `<tool> requires permission` title, else None. A function keyed on `call.tool`
+alone also judges children's calls. Without `on_ask` a question ends the turn `asked` and the next
+`prompt` answers it.
 
 ## Children
 
@@ -60,9 +85,10 @@ with yi.session() as s:
     print(kid.name, s.result("reader", timeout=60).text)  # also s.wait(), s.status(), s.list_subagents(), s.interrupt()
 ```
 
-A refusal is `yi.NotYet` (verb not offered), `yi.Failed` (the host's error, its message as is) or
-`yi.Busy` (a wait cap; back off). A child's permission ask reaches `approve` with `call.child` set
-and empty `call.args`.
+`yi.run(prompt)` / `Session.start(prompt)` is a turn of the root; `Session.run(prompt)` is a
+child, and a keyword for the other one is refused naming it. `s.wait(timeout)` is held 1 s to 300 s
+by the host (`clamped` says it moved yours). A refusal is `yi.NotYet` (verb not offered),
+`yi.Failed` (the host's error, its message as is) or `yi.Busy` (a wait cap; back off).
 
 ## Your functions as tools
 
@@ -77,8 +103,10 @@ with yi.testing.faux(replies=script) as model:
     a = yi.ask("Where is order 1182?", tools=[order_status], model=model, approve=lambda call: call.tool == "order_status")
 ```
 
-A lent call is asked like any command, so pass an `approve` that allows it. A raise is a failed
-result (`TypeName: message`); `@yi.tool(timeout=5)` bounds the wait. Through a daemon one program
+A lent call is asked like any command, so pass an `approve` that allows it. The function runs in
+your process on arguments the model chose: Yi checks their types, not their meaning, so validate
+them as untrusted input. A raise is a failed result (`TypeName: message`, no traceback);
+`@yi.tool(timeout=5)` bounds Yi's wait but does not stop the function. Through a daemon one program
 lends a session tools at a time.
 
 ## Async
@@ -136,7 +164,7 @@ not prompted.
 ## NotYet
 
 A word whose door the wire lacks raises `yi.NotYet` naming the issue; nothing is faked. Today:
-`schema=`, `role=` and `partition=` on a root (a child takes them), `allow=`, `scope=`, `deny_*=`, `check=`, `deadline_s=`,
-`tokens=`, `isolation=`, `name=`, and on a joined daemon session `prompt`, `approve=`,
-`on_ask=`, `model=`, `thinking=`. The table in `docs/sdk.md` is current; read it before reaching
+`role=` and `partition=` on a root (a child takes them), `allow=`, `scope=`, `deny_*=`, `check=`,
+`deadline_s=`, `tokens=`, `isolation=`, `name=`; `system=` and `here=` on any daemon session; and
+on a joined one a mode word for `approve=`, `model=` and `thinking=`. The table in `docs/sdk.md` is current; read it before reaching
 past the five stable names. An older `yi` that does not speak ACP 2 fails at open with `yi.Failed`.

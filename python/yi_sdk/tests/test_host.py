@@ -1,6 +1,6 @@
 """Child verbs' replies and refusals as the binary recorded them (crates/types/tests/fixtures/acp/host),
 and `@yi.tool`'s checks at decoration time, with no binary."""
-import dataclasses, json, pathlib, unittest
+import dataclasses, json, pathlib, socket, threading, unittest
 
 import yi_sdk
 from yi_sdk import _core
@@ -75,6 +75,17 @@ class HostReplies(unittest.TestCase):
         self.assertEqual(sent[0]["params"]["payload"]["kwargs"]["schema"],
                          {"type": "object", "properties": {"answer": {"type": "integer"}}, "required": ["answer"]})
 
+    def test_a_keyword_for_the_other_run_names_the_run_that_takes_it(self):
+        with self.assertRaises(TypeError) as root_word:
+            next(self.core.child_run("x", {"approve": "yolo"}))
+        with self.assertRaises(TypeError) as child_word:
+            _core.check({"fork": True}, False)
+        with self.assertRaises(yi_sdk.NotYet) as both:
+            _core.check({"isolation": "worktree"}, False)
+        self.assertIn("a root's turn is yi.run or Session.start", str(root_word.exception))
+        self.assertEqual(str(child_word.exception), "unknown option fork=; a child takes it: Session.run(prompt, fork=...)")
+        self.assertIn("a child takes it: Session.run(prompt, isolation=...)", str(both.exception))
+
 
 class Tools(unittest.TestCase):
     def test_the_declaration_comes_from_the_name_docstring_and_hints(self):
@@ -104,6 +115,29 @@ class Tools(unittest.TestCase):
         self.assertEqual(result(False, ValueError("no city")),
                          {"content": [{"type": "text", "text": "ValueError: no city"}], "isError": True})
         self.assertTrue(result(True, object())["isError"])
+
+    def test_two_calls_in_flight_are_answered_each_by_its_own_function(self):
+        # Yi runs one session's lent calls one at a time, so only the pipe can hold two at once.
+        met = threading.Event()
+
+        @yi_sdk.tool
+        def first(n: int) -> str:
+            return "met" if met.wait(10) else "alone"
+
+        @yi_sdk.tool
+        def second(n: int) -> str:
+            met.set()
+            return f"second {n}"
+        ours, yis = socket.socketpair()
+        pipe = yi_sdk.Pipe(ours.makefile("r"), ours.makefile("w"), sock=ours)
+        core = _core.Core({"tools": [first, second]})
+        for rid, name in (("t1", "first"), ("t2", "second")):
+            for effect in core.lend(rid, {"name": name, "arguments": {"n": 2}}):
+                pipe.do(effect)
+        with yis, yis.makefile("r") as replies:
+            got = {r["id"]: r["result"]["content"][0]["text"] for r in (json.loads(replies.readline()) for _ in "ab")}
+        pipe.close()
+        self.assertEqual(got, {"t1": "met", "t2": "second 2"})
 
 
 if __name__ == "__main__":
