@@ -782,7 +782,7 @@ impl App {
                     self.live_markdown = prose;
                 }
                 self.commit_prose(self.live_markdown.len(), true);
-                self.commit_visuals();
+                self.commit_visuals(&crate::transcript::prose_of(content));
                 self.reset_live();
                 // A retried stream fails with the same words twice; one line says it.
                 let text = error_message

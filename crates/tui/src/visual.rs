@@ -65,7 +65,7 @@ pub fn placeholder_rows(id: u32, cols: u16, rows: u16) -> Vec<Line<'static>> {
 impl crate::app::App {
     /// Commits a header and placeholder rows under each visual fence of the reply that just
     /// ended, and asks Moli for each picture; with no kitty or no installed Moli, nothing.
-    pub(crate) fn commit_visuals(&mut self) {
+    pub(crate) fn commit_visuals(&mut self, reply: &str) {
         self.scheduler.request();
         let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
         let ready = home.is_some_and(|home| yi_runtime::plugin::ENGINE.installed(&home).is_some());
@@ -76,7 +76,7 @@ impl crate::app::App {
         let (cell_w, cell_h) = crate::chrome::cell_pixels().unwrap_or((8, 16));
         let px = |cells: u16, cell: usize| u32::try_from(usize::from(cells) * cell).unwrap_or(800);
         let size = (px(cols, cell_w), px(ROWS, cell_h));
-        let fences = yi_runtime::visual_fences(&self.live_markdown);
+        let fences = yi_runtime::visual_fences(reply);
         for (mime, body) in fences
             .into_iter()
             .filter(|(_, body)| body.chars().count() <= yi_runtime::MAX_FENCE)
