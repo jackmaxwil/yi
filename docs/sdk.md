@@ -334,15 +334,18 @@ cut in `diff` or `log` names the session's own call for the rest, such as
 `absent` built on it, run a command with no model in the loop, so a session has none of them.
 Standing work is read and stopped, never started: a session reads the watchers and
 subscriptions its cells or its model armed, and stops them, as a cell does, whoever armed them and
-whether or not that client is still connected (a `job` is an id or the `Job` a read returned); a
-session reaches only its own, and another session's job is refused as unknown to it. `pause` is offered and a
-resume is not, since a resumed job runs and wakes the session again; `plan_op` takes `op="view"`
-alone, with no `artifacts` and no `args` but `full`, and any other op raises `NotYet` naming it. A
-view's text shows ready, running and blocked todos, at most 8, and its cut row names the call for
-the rest, `plan.op(request_id="all", op="view", args={"full": true})`, where a cell is told the
-`plan` tool's; `plan` in the reply holds every todo either way. A cell never reads a goal's
-`status`, which the kernel's reply envelope overwrites; a session reads it. Arming a watcher,
-subscription, goal or plan, and `check_watcher`, which runs the probe, are not on a session.
+whether or not that client is still connected (a `job` is an id or the `Job` a read returned).
+Watchers, subscriptions and the goal are the session's own; another session's job is refused as
+unknown to it. Plans are the checkout's: `plan_op("view")` reads the session's latest plan, and
+`plan=` reads any plan on the checkout, another session's included, as a cell's view does.
+`pause` is offered and a resume is not, since a resumed job runs and wakes the session again; a
+pause or a cell's resume of a stopped job is refused for both. `plan_op` takes `op="view"` alone,
+with no `artifacts` and no `args` but a bool `full`, and anything else raises `NotYet`. A view's
+text shows ready, running and blocked todos, at most 8, and its cut row names the call for the
+rest of that plan, `plan.op(request_id="all", op="view", plan="<id>", args={"full": true})`, where
+a cell is told the `plan` tool's; `plan` in the reply holds every todo either way. A cell never
+reads a goal's `status`, which the kernel's reply envelope overwrites; a session reads it. Arming a
+watcher, subscription, goal or plan, and `check_watcher`, which runs the probe, are not on a session.
 Memory reaches what a cell's does: the repository's notes, then the user's global ones, shared by
 every session on the checkout or the machine; a session saves at most three notes, its cells' and
 its program's together, and a fourth is refused naming the cap, as is a note over 8 KiB as stored,

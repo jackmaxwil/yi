@@ -102,7 +102,8 @@ inbox. `request` and `receive` block and count toward the same caps as `wait`. A
 the session's own; `t.check()` runs a command, so a session has none. Memory is the checkout's and
 the user's notes, as a cell's is, three saves a session. Standing work (watchers, subscriptions,
 the goal, a plan) is read and stopped, never started: whatever this session's cells armed, even
-from a client that has gone; a resume and any plan op but `view` raise `NotYet`.
+from a client that has gone; a plan view reads any plan on the checkout, as a cell's does; a
+resume and any plan op but a bare `view` raise `NotYet`.
 
 ## Your functions as tools
 

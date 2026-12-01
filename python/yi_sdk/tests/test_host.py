@@ -115,7 +115,7 @@ class HostReplies(unittest.TestCase):
 
     def test_each_recorded_standing_work_reply_reads_as_the_kernels_does(self):
         frames = {q["id"]: r for q, r in ((json.loads(a), json.loads(b)) for a, b in zip(*[iter(
-            HOST.with_name("host-v5.jsonl").read_text().splitlines())] * 2))}
+            HOST.with_name("host-v6.jsonl").read_text().splitlines())] * 2))}
         reply = lambda gen, rid: answered(self.core, gen, frames[rid])
         watchers, listed = reply(self.core.host("rlm_watch.list", {}, "Vec<Job>", "watchers"), "s0")
         plan, viewed = reply(self.core.plan_op("view", None, None, None, None), "s10")
@@ -128,7 +128,7 @@ class HostReplies(unittest.TestCase):
             reply(self.core.job("rlm_heartbeat.update", "rhb-nope", "Job", "job", status="resume"), "s6")
         with self.assertRaises(yi_sdk.Failed) as unknown:
             reply(self.core.job("rlm_watch.cancel", "watch-nope", "HostWatchCancelled", None), "s4")
-        self.assertIn("a resumed job runs and wakes the session again", str(resumed.exception))
+        self.assertIn("a resume runs and wakes the session again", str(resumed.exception))
         self.assertEqual(str(unknown.exception), 'no watcher with id "watch-nope" in this session')
         job = _core.decode("Job", {"id": "watch-1", "status": "active", "createdAt": 1})
         _, sent = answered(self.core, self.core.job("rlm_watch.show", job, "Job", "watcher"), {"result": {}})

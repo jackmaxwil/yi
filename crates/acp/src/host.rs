@@ -250,25 +250,35 @@ pub(crate) const OFFERED: [(&str, Shape, Shape); 35] = [
 ];
 
 /// A request an offered verb takes from a cell but not from a client, refused by why: it would
-/// change a plan, arm a command or wake the session again.
+/// change a plan, arm a command or wake the session again. Each is an exact shape, never a key list.
 fn narrowed(verb: &str, payload: &Map<String, Value>) -> Option<String> {
     let word = |key: &str| payload.get(key).and_then(Value::as_str);
+    let absent = |key: &str| payload.get(key).is_none_or(Value::is_null);
     match verb {
         "plan.op" if word("op") != Some("view") => Some(format!(
             "plan.op {} is not offered to a client: _yi/host offers plan.op with op \"view\" only",
             echoed(word("op").unwrap_or_default())
         )),
         "plan.op" => {
+            // Invariant: the host judges every `on` in the args, at any depth, before it refuses
+            // a key, so a view's args are nothing or a bool `full`.
+            let bare = |args: &Map<String, Value>| {
+                (args.iter()).all(|(key, value)| key == "full" && value.is_boolean())
+            };
             let args = payload.get("args").and_then(Value::as_object);
-            let carried = payload.get("artifacts").is_some_and(|blobs| !blobs.is_null());
-            let other = args.and_then(|args| args.keys().find(|key| *key != "full"));
-            (carried || other.is_some()).then(|| {
-                "plan.op view from a client takes no artifacts and no args but full: anything else is an op that writes or arms".to_owned()
+            (!absent("artifacts") || !args.is_none_or(bare)).then(|| {
+                "plan.op view from a client takes no artifacts and no args but a bool full: anything else is an op that writes or arms".to_owned()
             })
         }
-        "rlm_heartbeat.update" if word("status") == Some("resume") => Some(
-            "rlm_heartbeat.update with status \"resume\" is not offered to a client: a resumed job runs and wakes the session again; _yi/host offers \"pause\"".to_owned(),
-        ),
+        "rlm_heartbeat.update" if word("status") != Some("pause") => Some(format!(
+            "rlm_heartbeat.update with status {} is not offered to a client: _yi/host offers \"pause\" alone, since a resume runs and wakes the session again",
+            echoed(
+                &payload
+                    .get("status")
+                    .map(Value::to_string)
+                    .unwrap_or_default()
+            )
+        )),
         _ => None,
     }
 }
