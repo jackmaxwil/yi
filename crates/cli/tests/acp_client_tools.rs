@@ -274,23 +274,33 @@ fn calling(tag: &str, tools: Value, args: Value, method: &str) -> Result<Calling
 /// words not being the result the model reads.
 #[test]
 fn a_lent_tool_is_asked_of_its_client_and_the_reply_is_what_the_model_reads() -> TestResult {
-    let (_dir, mut worker, session, frames) = calling(
+    let (_dir, mut worker, session, mut frames) = calling(
         "call",
         json!([lookup()]),
         json!({"city": "Oslo"}),
         "_yi/tool_call",
     )?;
-    let call = frames.last().ok_or("no call")?;
+    let call = frames.last().ok_or("no call")?.clone();
     let params = json!({"sessionId": session, "toolCallId": "c1", "name": "lookup",
         "arguments": {"city": "Oslo"}});
     assert_eq!(call["params"], params);
-    let started = frames.iter().any(|frame| {
-        frame["params"]["update"]["sessionUpdate"] == "tool_call_update"
-            && frame["params"]["update"]["toolCallId"] == "c1"
-    });
-    assert!(started, "a watching client sees the call as any tool's");
+    let started = |frame: &Value| {
+        let update = &frame["params"]["update"];
+        update["sessionUpdate"] == "tool_call_update"
+            && update["toolCallId"] == "c1"
+            && update["status"] == "in_progress"
+    };
+    // Invariant: the update rides the event forwarder and the ask the tool's own thread, so
+    // either may reach the client first.
+    if !frames.iter().any(started) {
+        frames.extend(worker.until(|frame| started(frame) || idle(frame))?);
+    }
+    assert!(
+        frames.iter().any(started),
+        "a watching client sees the call as any tool's"
+    );
     worker.answer(
-        call,
+        &call,
         json!({"content": [{"type": "text", "text": "Oslo: 4C"}]}),
     )?;
     let frames = worker.until(idle)?;
