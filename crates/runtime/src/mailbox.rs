@@ -45,20 +45,39 @@ pub const CUT_ROW: &str = "… [kept ";
 
 /// Invariant: a cut ends in a row naming kept over total, its cap and the call for the rest; a
 /// `total` that is `None` or under the chars received is not believed and reads `over <cap>`.
-fn cut(text: &str, cap: usize, total: Option<usize>, name: &str, next: &str) -> String {
-    let seen = text.chars().count();
+fn cut_parts(
+    text: &str,
+    cap: usize,
+    seen: usize,
+    total: Option<usize>,
+    name: &str,
+    next: &str,
+) -> (String, String) {
     if seen <= cap {
-        return text.to_owned();
+        return (text.to_owned(), String::new());
     }
     let total = total
         .filter(|total| *total >= seen)
         .map_or_else(|| format!("over {cap}"), |total| total.to_string());
     let kept: String = text.chars().take(cap).collect();
-    format!("{kept}{CUT_ROW}{cap} of {total} chars · cap {name} = {cap} · {next}]")
+    let cut = format!("{CUT_ROW}{cap} of {total} chars · cap {name} = {cap} · {next}]");
+    (kept, cut)
+}
+
+fn cut(text: &str, cap: usize, total: Option<usize>, name: &str, next: &str) -> String {
+    let seen = text.chars().count();
+    let (kept, cut) = cut_parts(text, cap, seen, total, name, next);
+    format!("{kept}{cut}")
+}
+
+pub(crate) fn clamp_parts(text: &str, cap: usize, name: &str, next: &str) -> (String, String) {
+    let seen = text.chars().count();
+    cut_parts(text, cap, seen, Some(seen), name, next)
 }
 
 pub(crate) fn clamp(text: &str, cap: usize, name: &str, next: &str) -> String {
-    cut(text, cap, Some(text.chars().count()), name, next)
+    let (kept, cut) = clamp_parts(text, cap, name, next);
+    format!("{kept}{cut}")
 }
 
 /// Incident: values arrive pre-serialized because a host-side kernel read would queue behind

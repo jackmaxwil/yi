@@ -148,7 +148,7 @@ pub(crate) enum Fact {
     /// The permission ask for this tool call was answered.
     Permission(CallId),
     /// A child agent was started or ended.
-    Child(ChildTrail, Millis),
+    Child(Box<ChildTrail>, Millis),
 }
 
 impl ToolCall {
@@ -583,7 +583,7 @@ impl Transcript {
         if kind == CHILD_ENTRY {
             return serde_json::from_value(data)
                 .ok()
-                .map(|trail| Fact::Child(trail, at));
+                .map(|trail| Fact::Child(Box::new(trail), at));
         }
         if kind != "permission" {
             return None;
