@@ -9,6 +9,7 @@ from . import (ALLOW, ALWAYS, DENY, TAIL, AgentEvent, Answer, Ask, AskOption, Bu
                NotYet, SessionInfo, SessionStats, Text, Tool, ToolCall, ToolEnd, ToolStart, kill_group, refused,
                socket_path, timed_out, tool, with_tail)
 from . import Memory as _BlockingMemory
+from . import _own
 from . import Yi as _BlockingYi
 from ._core import Core, argv
 
@@ -225,8 +226,8 @@ class Tree:
     async def log(self, limit=20):
         return await self._ask("log", "Vec<String>", "rows", limit=limit)
 
-    async def diff(self, against=None, path=None):
-        return await self._ask("diff", "HostTreeDiff", against=against, path=path)
+    async def diff(self, against=None, path=None, offset=None):
+        return await self._ask("diff", "HostTreeDiff", against=against, path=path, offset=offset)
 
     async def merge(self, *others):
         return await self._ask("merge", "HostTreeMerge", others=[str(getattr(o, "name", o)) for o in others])
@@ -341,7 +342,7 @@ class Session:
         return await self.pipe.run(self._core.list_agents())
 
     def tree(self, name="self"):
-        return name if isinstance(name, Tree) else Tree(self, str(name))
+        return _own(self, name) if isinstance(name, Tree) else Tree(self, str(name))
 
     @property
     def memory(self):

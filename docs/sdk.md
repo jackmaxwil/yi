@@ -288,7 +288,7 @@ and permission asks. They keep the kernel's names and keywords:
 | `rlm.tree(name="self")` | `s.tree(name="self")` | a `Tree`; its methods below |
 | `await t.fork(name=None, *, at=None, carry=None)` | `t.fork(...)`, the same | a new `Tree` (`name`, `base`, `next`) |
 | `await t.head()`, `await t.log(limit=20)` | `t.head()`, `t.log(limit=20)` | a tree id; the commits, one a row, a full page ending in its cut row |
-| `await t.diff(against=None, path=None)` | `t.diff(...)`, the same | `HostTreeDiff` (`files`, `summary`, `would_conflict`; or a `path`'s `patch`, `cut` past 16 KiB) |
+| `await t.diff(against=None, path=None)` | `t.diff(against=None, path=None, offset=None)` | `HostTreeDiff` (`files`, `summary`, `would_conflict`; or a `path`'s `patch`, `cut` past 16 KiB); `offset` starts the page a cut row names |
 | `await t.merge(*others)`, `await t.rewind(to, paths=None)`, `await t.discard()` | `t.merge(...)`, `t.rewind(...)`, `t.discard()` | `HostTreeMerge` (`merged`, `summary`, `conflicts`), nothing, `HostTreeDiscard` |
 | `await rlm.host_request("memory.save", {"markdown": ..., "fields": ...})` | `s.memory.save(markdown, fields=None)` | `HostMemorySaved` (`name`, `description`, `kind` read as `type`, `scope`, `updated`, `warnings`) |
 | `... "memory.read"` / `"memory.forget"`, `{"name": ..., "scope": ...}` | `s.memory.read(name, scope=None)`, `s.memory.forget(name, scope=None)` | `HostMemoryNote` (`text`, ...), `HostMemoryForgot` |
@@ -318,12 +318,17 @@ session's mail the model would otherwise read, as the kernel's does. A service o
 program that started it: `delete_subagent`, `revoke` or the session's close end it.
 
 A tree is a checkout's: `self` is the session's files, and a fork a session makes is reached by
-name only from that session (a program asking for another session's fork is told `no tree named`,
-though a cell on the same checkout still reaches it). `t.check()`, and the kernel's `both` and
+name only from that session, across a close and resume (a program asking for another session's
+fork is told `no tree named`, though a cell on the same checkout still reaches it; a `Tree` one
+session made is refused by another's `tree()`), and is discarded when its session is deleted. A
+cut in `diff` or `log` names the session's own call for the rest, such as
+`tree.diff(tree="self", offset=8)`, which is `t.diff(offset=8)` here, where a cell is told
+`read("tree://self/", offset=...)` or `t.log(limit=...)`. `t.check()`, and the kernel's `both` and
 `absent` built on it, run a command with no model in the loop, so a session has none of them.
 Memory reaches what a cell's does: the repository's notes, then the user's global ones, shared by
 every session on the checkout or the machine; a session saves at most three notes, its cells' and
-its program's together, and a fourth is refused naming the cap.
+its program's together, and a fourth is refused naming the cap, as is a note over 8 KiB as stored,
+front matter and `fields` included.
 
 A refusal carries the host's own message: `NotYet` for a verb the host does not offer a client
 (`-32001`), `Failed` for an error the verb's handler raised (`-32002`) or a payload that does not

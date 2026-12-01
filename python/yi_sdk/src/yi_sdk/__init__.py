@@ -255,6 +255,13 @@ def connect(socket=None):
     return Daemon(path)
 
 
+def _own(session, tree):
+    if tree._session is not session:
+        raise ValueError(f"Tree {tree.name!r} belongs to another session; a session reaches only its own "
+                         "forks: fork it from this session's tree()")
+    return tree
+
+
 class Tree:
     """The kernel's `Tree`: fork, diff, merge, rewind and discard a named set of files. `check`, and
     `both` and `absent` built on it, run a command and are not offered to a client, so absent here."""
@@ -286,8 +293,9 @@ class Tree:
     def log(self, limit=20):
         return self._ask("log", "Vec<String>", "rows", limit=limit)
 
-    def diff(self, against=None, path=None):
-        return self._ask("diff", "HostTreeDiff", against=against, path=path)
+    def diff(self, against=None, path=None, offset=None):
+        """Files changed since the cut; `offset` starts a page where a cut row says to."""
+        return self._ask("diff", "HostTreeDiff", against=against, path=path, offset=offset)
 
     def merge(self, *others):
         return self._ask("merge", "HostTreeMerge", others=[str(getattr(o, "name", o)) for o in others])
@@ -418,8 +426,9 @@ class Session:
         return self._pipe.run(self._core.list_agents())
 
     def tree(self, name="self"):
-        """A tree by name, `self` being this session's checkout: the kernel's `rlm.tree()`."""
-        return name if isinstance(name, Tree) else Tree(self, str(name))
+        """A tree by name, `self` being this session's checkout: the kernel's `rlm.tree()`. A `Tree`
+        another session made is refused: a session reaches only its own forks."""
+        return _own(self, name) if isinstance(name, Tree) else Tree(self, str(name))
 
     @property
     def memory(self):

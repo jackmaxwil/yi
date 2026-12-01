@@ -1,8 +1,9 @@
 """Child verbs' replies and refusals as the binary recorded them (crates/types/tests/fixtures/acp/host),
 and `@yi.tool`'s checks at decoration time, with no binary."""
-import dataclasses, json, pathlib, socket, threading, unittest
+import dataclasses, json, pathlib, socket, threading, types, unittest
 
 import yi_sdk
+import yi_sdk.aio
 from yi_sdk import _core
 
 HOST = pathlib.Path(__file__).resolve().parents[3] / "crates/types/tests/fixtures/acp/host/host-v3.jsonl"
@@ -111,6 +112,23 @@ class HostReplies(unittest.TestCase):
         self.assertEqual((searched[0]["params"]["payload"], hits.total, [h.name for h in hits.hits]), ({"query": "hook"}, 0, []))
         cut = [frame["result"] for verb, _, frame in recorded() if verb == "memory.search" and "notice" in frame.get("result", {})]
         self.assertEqual(cut[0]["notice"], "[1 of 2 notes · limit 1 · memory.search(\"hook\", limit=2) for all]")
+
+    def test_a_tree_is_refused_by_a_session_that_did_not_make_it(self):
+        mine, theirs = object.__new__(yi_sdk.Session), object.__new__(yi_sdk.Session)
+        for module in (yi_sdk, yi_sdk.aio):
+            tree = module.Tree(theirs, "probe")
+            self.assertIs(module.Session.tree(theirs, tree), tree)
+            with self.assertRaises(ValueError) as refused:
+                module.Session.tree(mine, tree)
+            self.assertEqual(str(refused.exception), "Tree 'probe' belongs to another session; "
+                             "a session reaches only its own forks: fork it from this session's tree()")
+
+    def test_a_diff_page_sends_its_offset(self):
+        sent = []
+        session = types.SimpleNamespace(_core=self.core, _pipe=types.SimpleNamespace(
+            run=lambda gen: sent.extend(answered(self.core, gen, {"result": {"files": []}})[1])))
+        yi_sdk.Tree(session, "self").diff(offset=8)
+        self.assertEqual(sent[0]["params"]["payload"], {"tree": "self", "offset": 8})
 
     def test_run_sends_only_the_keywords_rlm_run_takes_and_a_schema_class_as_its_schema(self):
         @dataclasses.dataclass
