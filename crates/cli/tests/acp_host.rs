@@ -2178,18 +2178,27 @@ fn a_clients_command_is_asked_about_and_a_rejection_arms_nothing() -> TestResult
         "a rejected command ran"
     );
     let fed = format!("touch '{}'", dir.join("fed").display());
-    let made = cell_allowing(
+    let feed = json!({"address": format!("exec://{fed}?every=1h"), "prompt": "p", "label": "fed"});
+    let (_, made) = answered(
         &mut client,
+        "feed",
         &session,
-        &format!(
-            "h = await rlm.subscribe({:?}, {{'label': 'fed'}})\nawait rlm.unsubscribe(h['job']['id'])\nprint('FED', h['job']['channel']['path'])",
-            format!("exec://{fed}?every=1h")
-        ),
+        ("rlm_heartbeat.create", &feed),
+        ("fed", "allow_once"),
     )?;
-    let path = (made.split_once("FED ")).and_then(|(_, rest)| rest.split_whitespace().next());
+    let job = result_of(&made)?["job"].clone();
+    let gone = json!({"id": job["id"]});
+    result_of(&host(
+        &mut client,
+        "gone",
+        &session,
+        "rlm_heartbeat.delete",
+        gone,
+    )?)?;
+    let path = job["channel"]["path"].as_str();
     let name = path
         .and_then(|path| Path::new(path).file_stem()?.to_str())
-        .ok_or(made.clone())?;
+        .ok_or(made.to_string())?;
     let through = json!({"address": format!("channel://{name}"), "prompt": "p", "label": "c"});
     let (ask, reply) = answered(
         &mut client,
@@ -2347,7 +2356,6 @@ fn idle_tick() -> Value {
 /// refusal not naming the cap, the count and the call that frees a slot, a stop or another
 /// session's work not moving the count as it should, or a paused job escaping the count.
 #[test]
-#[ignore = "tier-2 journey: `just journeys`"]
 fn a_clients_standing_work_is_capped_per_session() -> TestResult {
     let dir = scratch_repo("yi-host-fuse")?;
     let script = faux_script(&dir, &[json!({"text": "hi"})])?;
@@ -2441,6 +2449,29 @@ fn a_clients_standing_work_is_capped_per_session() -> TestResult {
         idle_watch(),
     )?;
     assert_eq!(refilled["error"]["message"], standing_full(cap).as_str());
+    client.finish()
+}
+
+/// Dies with the fuse refusing a cell's watcher, or not counting it against the next client's.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn a_cell_is_not_held_to_the_fuse_and_its_work_counts() -> TestResult {
+    let dir = scratch_repo("yi-host-fusecell")?;
+    let script = faux_script(&dir, &[json!({"text": "hi"})])?;
+    let flags = ["--model", "faux/faux-1", "--yolo", "--faux", &script];
+    let mut client = spawn(&dir, &flags)?;
+    let session = new_faux_session(&mut client, &dir)?;
+    let cap = yi_runtime::schedule::STANDING_PER_SESSION;
+    for n in 0..cap {
+        let id = format!("a{n}");
+        result_of(&host(
+            &mut client,
+            &id,
+            &session,
+            "rlm_watch.create",
+            idle_watch(),
+        )?)?;
+    }
     let from_cell = by_cell(&mut client, 0, &session, "rlm_watch.create", &idle_watch())?;
     assert!(
         from_cell.get("ok").is_some(),
@@ -2818,6 +2849,7 @@ fn adapter(dir: &Path) -> TestResult {
 /// Dies with a client's resume running a source a cell armed with no judgment for that client:
 /// an `exec://` command must be asked about again, an adapter (or a channel it feeds) refused.
 #[test]
+#[ignore = "tier-2 journey: `just journeys`"]
 fn a_clients_resume_judges_the_source_a_cell_armed() -> TestResult {
     let dir = scratch_repo("yi-host-resume")?;
     adapter(&dir)?;
@@ -3072,7 +3104,11 @@ fn a_client_settles_and_replaces_only_its_own_goal() -> TestResult {
     let mut client = spawn(&dir, &flags)?;
     let session = new_faux_session(&mut client, &dir)?;
     let goal = |budget: Value| json!({"objective": "ship it", "token_budget": budget});
-    by_cell(&mut client, 0, &session, "goal.create", &goal(json!(100)))?;
+    let person = |action: Value| json!({"sessionId": session, "action": action});
+    let mut made = person(json!("create"));
+    (made["objective"], made["tokenBudget"]) = (json!("ship it"), json!(100));
+    let made = client.request("person", "_yi/goal", made)?;
+    result_of(made.last().ok_or("a reply")?)?;
     let theirs = "this session's goal was set by the person or the model, not by a client: a client settles or replaces only a goal a client created";
     let attempts = [
         ("goal.update", json!({"status": "blocked"})),
@@ -3089,13 +3125,10 @@ fn a_client_settles_and_replaces_only_its_own_goal() -> TestResult {
         )?;
         assert_eq!(reply["error"]["message"], theirs, "{verb}: {reply}");
     }
-    by_cell(
-        &mut client,
-        1,
-        &session,
-        "goal.update",
-        &json!({"status": "complete"}),
-    )?;
+    let mut done = person(json!("update"));
+    done["status"] = json!("complete");
+    let done = client.request("done", "_yi/goal", done)?;
+    result_of(done.last().ok_or("a reply")?)?;
     let replaced = host(
         &mut client,
         "rep",
