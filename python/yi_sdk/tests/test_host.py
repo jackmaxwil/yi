@@ -158,7 +158,7 @@ class HostReplies(unittest.TestCase):
 
     def test_each_recorded_plan_reply_reads_as_the_kernels_plan_does(self):
         frames = {q["id"]: r for q, r in ((json.loads(a), json.loads(b)) for a, b in zip(*[iter(
-            HOST.with_name("host-v9.jsonl").read_text().splitlines())] * 2))}
+            HOST.with_name("host-v10.jsonl").read_text().splitlines())] * 2))}
         run = lambda rid: lambda gen: answered(self.core, gen, frames[rid])[0]
         plan, sent = answered(self.core, yi_sdk.plan.opened(run("q0"), self.core, "rec", "q0"), frames["q0"])
         self.assertEqual((plan.id, plan.revision, sent[0]["params"]["payload"]),
@@ -170,13 +170,18 @@ class HostReplies(unittest.TestCase):
         refusals = {}
         for rid, step in (("q8", lambda p: p["a"]._op("accepted_by_user", note="n")),
                           ("q9", lambda p: p["a"].block({"watch": {"probe": "false", "everyMs": 59000}}, "n")),
-                          ("q10", lambda p: p._run(p._step("set", {"rows": []})))):
+                          ("q10", lambda p: p._run(p._step("set", {"rows": []}))),
+                          ("q16", lambda p: p._run(p._step("append", {"todos": [
+                              {"label": "g", "delegation": yi_sdk.Reader().note_blobs()[0]}]}))),
+                          ("q17", lambda p: run("q17")(yi_sdk.plan.opened(run("q17"), self.core, "again")))):
             plan._run = run(rid)
             with self.assertRaises(Exception) as raised:
                 step(plan)
             refusals[rid] = (type(raised.exception).__name__, getattr(raised.exception, "kind", None))
         self.assertEqual(refusals, {"q8": ("PlanError", "not_owner"), "q9": ("Refused", "denied"),
-                                    "q10": ("NotYet", None)})
+                                    "q10": ("NotYet", None), "q16": ("PlanError", "bad_args"),
+                                    "q17": ("PlanError", "not_owner")})
+        self.assertEqual(yi_sdk.Reader(budget=1000).note_blobs()[0]["spec"]["budget"], 1000)
         self.assertIn("CLIENT_FLOOR_MS", frames["q9"]["result"]["refusal"]["message"])
 
     def test_a_contract_renders_as_the_kernels_does_and_names_its_checker_by_content(self):

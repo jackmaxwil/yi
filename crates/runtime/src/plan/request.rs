@@ -283,6 +283,7 @@ fn answer(
     // then every command it sets, then its wait against the session's standing work.
     let wait = match client.then(|| {
         super::client::owned(engine, &request).map_err(|why| ("not_owner", why))?;
+        super::client::bounded(engine, &request).map_err(|why| ("bad_args", why))?;
         let sent = (blobs.as_slice(), artifacts.as_slice());
         super::client::judged(engine, &request, sent, gate, armed(&args))
             .and_then(|()| super::client::armed_wait(beat, engine, &request))

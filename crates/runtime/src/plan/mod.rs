@@ -50,6 +50,7 @@ pub mod trace;
 pub mod verify;
 pub mod why;
 
+pub use client::{CLIENT_CHILD_TOKENS, CLIENT_PLAN_SPAWNS};
 pub use loop_coupling::gate;
 use store::{PlanStore, StoreError};
 

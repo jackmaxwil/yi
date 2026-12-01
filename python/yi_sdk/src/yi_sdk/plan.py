@@ -137,12 +137,13 @@ class Role:
     context: tuple = ()
     note: str = None
     accept: Contract = None
+    budget: int = None
 
     def note_blobs(self):
         """The wire delegation, and the blob of a note over the cap."""
         wall = {"deny_write": list(self.deny_write), "deny_read": list(self.deny_read), "deny_url": list(self.deny_url)}
         spec = {"role": self.role, "model": self.model, "effort": self.effort, "tools": list(self.tools),
-                "isolation": self.isolation, "wall": wall}
+                "isolation": self.isolation, "wall": wall, "budget": self.budget}
         wire = _pruned({"spec": spec, "accept": {"stated": "the todo's contract decides"},
                         "context": list(self.context), "note": self.note})
         data = (self.note or "").encode()
@@ -157,19 +158,21 @@ class Role:
         return wire, [blob]
 
 
-def Writer(accept, *, isolation="worktree", deny_write=(), model=None, effort=None, tools=(), context=(), note=None):
+def Writer(accept, *, isolation="worktree", deny_write=(), model=None, effort=None, tools=(), context=(), note=None,
+           budget=None):
     """A child that changes files, in its own worktree unless told otherwise; a string `accept` is
-    one critical command: `Writer(accept="make -s check")`."""
+    one critical command: `Writer(accept="make -s check", budget=200_000)`. `budget` is the child's
+    token lease, 1 to 1,250,000, which a client's plan must name and the kernel's need not."""
     if isinstance(accept, str):
         accept = contract(cmd(accept, critical=True))
     return Role("writer", "writer", isolation=isolation, model=model, effort=effort, tools=tuple(tools),
-                deny_write=tuple(deny_write), context=tuple(context), note=note, accept=accept)
+                deny_write=tuple(deny_write), context=tuple(context), note=note, accept=accept, budget=budget)
 
 
-def Reader(*, partition=(), deny_read=(), model=None, effort=None, tools=(), note=None):
-    """A child that reads and answers; it may write nothing."""
+def Reader(*, partition=(), deny_read=(), model=None, effort=None, tools=(), note=None, budget=None):
+    """A child that reads and answers; it may write nothing. `budget` is as `Writer`'s."""
     return Role("reader", "reader", model=model, effort=effort, tools=tuple(tools), deny_write=(".",),
-                deny_read=tuple(deny_read), context=tuple(partition), note=note)
+                deny_read=tuple(deny_read), context=tuple(partition), note=note, budget=budget)
 
 
 class PlanError(RuntimeError):

@@ -434,7 +434,15 @@ const PLAN_SHAPES: [(&str, &[&str]); 18] = [
     ),
     (
         "spec",
-        &["role", "model", "effort", "tools", "isolation", "wall"],
+        &[
+            "role",
+            "model",
+            "effort",
+            "tools",
+            "isolation",
+            "wall",
+            "budget",
+        ],
     ),
     ("wall", &["deny_write", "deny_read", "deny_url"]),
     ("accept", &["stated", "command"]),
@@ -483,6 +491,9 @@ const PLAN_RESOLVED: [(&str, &[&str]); 3] = [
     ("failed", &["cause"]),
 ];
 
+/// The words a shaped key may hold in place of its object: a block on the person, a retry.
+const WORDS: [(&str, &str); 2] = [("on", "user"), ("action", "retry")];
+
 /// The first key, by its path, that the shape holding it does not name: an object or a list of
 /// objects under a key with no shape is stray whole.
 fn stray(shape: &str, keys: &[&str], object: &Map<String, Value>, at: &str) -> Option<String> {
@@ -501,9 +512,14 @@ fn stray(shape: &str, keys: &[&str], object: &Map<String, Value>, at: &str) -> O
             Value::Array(items) => items.iter().collect(),
             value => vec![value],
         };
+        // Invariant: a shaped key holds its object, never text the parser would read into one
+        // (todos as JSON, a cmd shorthand), so what is walked is what the engine stores.
         let found = items.into_iter().find_map(|item| match (item, inner_keys) {
             (Value::Object(object), Some(keys)) => stray(inner, keys, object, &path),
             (Value::Object(_) | Value::Array(_), _) => Some(path.clone()),
+            (Value::String(word), Some(_)) if !WORDS.contains(&(inner, word.as_str())) => {
+                Some(format!("{path} as text"))
+            }
             _ => None,
         });
         if found.is_some() {
@@ -865,8 +881,8 @@ mod tests {
             ),
             (
                 "retry",
-                json!({"label": "t", "delegation": {"spec": {"budget": 9}}}),
-                "payload.args.delegation.spec.budget",
+                json!({"label": "t", "delegation": {"spec": {"budget": 9, "parent_close": {}}}}),
+                "payload.args.delegation.spec.parent_close",
             ),
             (
                 "block",

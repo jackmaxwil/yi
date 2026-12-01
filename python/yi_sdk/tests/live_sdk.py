@@ -846,6 +846,19 @@ class SameProgram(Live):
         # The cell's child is the cell's own session's, not one in a yi acp the cell started.
         self.assertEqual(family, ["greeter"])
 
+    PLAN = (b"import asyncio, json\n\nimport yi_sdk.aio as yi\n\n\nasync def main():\n"
+            b"    async with yi.session() as s:\n        plan = await s.plan('ship it')\n"
+            b"        todo = await plan.todo('build', accept=yi.contract(yi.cmd('true', critical=True)))\n"
+            b"        await todo.start()\n        await todo.done()\n"
+            b"        print(json.dumps([plan.id, await todo.state(), (await s.attach_plan(plan.id)).id]))\n\n\n"
+            b"asyncio.run(main())\n")
+
+    def test_one_plan_program_runs_unchanged_outside_yi_and_as_a_cell_inside(self):
+        here = json.loads(self.outside(self.PLAN))
+        shown, _ = self.inside(self.PLAN)
+        self.assertEqual(here, ["ship-it", "done", "ship-it"])
+        self.assertEqual(json.loads(shown.splitlines()[0]), here, shown)
+
 
 class Examples(Live):
     """Every documented example is run as a program, so none can rot."""

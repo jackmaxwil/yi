@@ -120,6 +120,23 @@ fn withdrawn(job: &Job) {
     }
 }
 
+/// A client stops a todo's wait through the todo, so the plan and the store never disagree.
+fn a_todos_wait(jobs: &[Job], id: &str, owner: &str) -> Result<(), String> {
+    let held = jobs
+        .iter()
+        .find(|job| job.id == id && job.session_id == owner);
+    let client = crate::kernel::client::from_client();
+    match held
+        .and_then(|job| job.unblocks.as_ref())
+        .filter(|_| client)
+    {
+        Some(label) => Err(format!(
+            "{id} is the wait of todo {label}: a client stops it by unblocking or dropping that todo with plan.op, which frees its slot"
+        )),
+        None => Ok(()),
+    }
+}
+
 fn standing_full(held: usize) -> String {
     format!(
         "standing work: this session holds {held} live watchers, subscriptions and waits, at the STANDING_PER_SESSION cap of {STANDING_PER_SESSION} for work a client arms; a slot frees when one stops: rlm_watch.cancel or rlm_heartbeat.delete one that rlm_watch.list or rlm_heartbeat.list shows, or unblock or drop the todo a wait holds"
@@ -311,7 +328,7 @@ impl HeartbeatService {
     }
 
     /// Completes the waits of `plan`'s todos no longer blocked, as a tick that unblocked them
-    /// would: a todo an op unblocked, dropped or settled frees its standing slot at once.
+    /// would: a todo an op unblocked, dropped or settled frees its slot, and a later block re-arms.
     pub(crate) fn release_waits(
         &self,
         plan: &yi_types::plan::doc::PlanId,
@@ -322,7 +339,10 @@ impl HeartbeatService {
             let live = |job: &&mut Job| {
                 job.session_id == owner
                     && job.plan.as_ref() == Some(plan)
-                    && matches!(job.status, JobStatus::Active | JobStatus::Paused)
+                    && matches!(
+                        job.status,
+                        JobStatus::Active | JobStatus::Paused | JobStatus::Cancelled
+                    )
                     && job
                         .unblocks
                         .as_ref()
@@ -341,9 +361,11 @@ impl HeartbeatService {
 
     /// Takes back a wait [`HeartbeatService::arm_client`] armed for an op the plan then refused.
     pub(crate) fn unarm(&self, id: &str) {
+        let owner = self.session_id();
         let taken = self.store().mutate(|state| {
-            let taken = state.jobs.iter().find(|job| job.id == id).cloned();
-            state.jobs.retain(|job| job.id != id);
+            let ours = |job: &Job| job.id == id && job.session_id == owner;
+            let taken = state.jobs.iter().find(|job| ours(job)).cloned();
+            state.jobs.retain(|job| !ours(job));
             taken
         });
         taken.iter().for_each(withdrawn);
@@ -593,13 +615,15 @@ impl HeartbeatService {
         });
         let delete = std::sync::Arc::clone(self);
         registry.register("rlm_heartbeat.delete", move |payload| {
-            let result = (|| {
+            let delete = std::sync::Arc::clone(&delete);
+            Box::pin(async move {
                 let id = payload
                     .str_of("id")
                     .ok_or("rlm_heartbeat.delete requires an id")?
                     .to_owned();
                 let now = yi_session::now_ms();
                 let owner = delete.bound_session_id()?;
+                a_todos_wait(&delete.store().snapshot().jobs, &id, &owner)?;
                 let found = delete.store().mutate(|state| {
                     let target = state
                         .jobs
@@ -618,8 +642,7 @@ impl HeartbeatService {
                     .as_object()
                     .cloned()
                     .ok_or_else(|| "serialization failed".to_owned())
-            })();
-            Box::pin(async move { result })
+            })
         });
         self.register_watchers(registry);
     }
@@ -696,19 +719,21 @@ impl HeartbeatService {
         });
         let w_cancel = std::sync::Arc::clone(self);
         registry.register("rlm_watch.cancel", move |payload| {
-            let result = (|| {
+            let w_cancel = std::sync::Arc::clone(&w_cancel);
+            Box::pin(async move {
                 let id = payload
                     .str_of("id")
                     .ok_or("rlm_watch.cancel requires an id")?
                     .to_owned();
                 let now = yi_session::now_ms();
+                let jobs = w_cancel.store().snapshot().jobs;
+                a_todos_wait(&jobs, &id, &w_cancel.session_id())?;
                 w_cancel.cancel_watcher(&id, now)?;
                 serde_json::json!({"cancelled": true, "id": id})
                     .as_object()
                     .cloned()
                     .ok_or_else(|| "serialization failed".to_owned())
-            })();
-            Box::pin(async move { result })
+            })
         });
     }
 }

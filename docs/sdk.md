@@ -434,16 +434,26 @@ Every command an op sets is judged when the op arrives, before anything is store
 call with it is: a contract's `cmd` checker and `example` runner, a delegate's `accept` command, a
 `block`'s `exec://`, probe or watcher commands, at any depth of `todo`, `decompose`, `retry` and
 `supersede`. A rejection raises `Refused` and leaves the plan as it was, and `done` runs the
-checks byte for byte as judged (a check is named by its content's digest). A program changes only
-a plan a program opened; the person's and the model's it reads, and their edit of a program's plan
-makes the plan theirs. A `block` whose wait polls (a watcher, an `exec://`, `file://`, `clock://`
-or channel address) counts against the session's 8 standing jobs and ticks at most once a minute,
-and unblocking, dropping or settling the todo frees its slot. A delegate starts its child through
-the same spawn `s.run` uses. `accepted_by_user`, `resolve`, `fuse_reset` and a `repair` with
+checks byte for byte as judged (a check is named by its content's digest); a check that runs after
+the program left runs those bytes, and an ask it raises goes to whoever is attached then. A program
+changes only a plan a program of the same session opened, and a session holds one such plan live
+at a time; any other plan it reads, and the person's or the model's edit of a program's plan makes
+the plan theirs. A `block` whose wait polls (a watcher, an `exec://`, `file://`, `clock://` or
+channel address) counts against the session's 8 standing jobs, the model's own todo waits among
+them (a model holding 8 leaves a program none), and ticks at most once a minute; unblocking,
+dropping or settling the todo frees its slot, and the scheduler's own stop verbs refuse a todo's
+wait. A delegate starts its child through the same spawn `s.run` uses and names its token lease,
+`Writer(..., budget=200_000)` or `Reader(budget=...)`, 1 to 1,250,000; a program's plan starts at
+most 8 delegated attempts, retries included. A todo's `intent` and `waived` are the model's words
+and refused from a program: the host cites the person's latest message itself. `accepted_by_user`, `resolve`, `fuse_reset` and a `repair` with
 resolutions are the person's and are refused as they are to a cell; `set`, `split`, `reorder`,
 `add_edge`, `reconcile`, `import` and `program` are not offered. The kernel's scheduler,
 `plan.run`, is not on a session: a program starts and settles its own todos, and the engine starts
 and settles a delegated one when its child ends.
+
+In a kernel cell `s.plan` and every verb above go through the cell's own `plan.op`: the plan is
+the model's, as one `rlm.plan_op` opens, no lease is asked for, and a program outside Yi later
+reads it and changes nothing.
 
 One program runs unchanged outside Yi and as a cell inside it, with the same result, through the
 async twin: the kernel binds `rlm` to its module, and a program binds `rlm` to the session.
