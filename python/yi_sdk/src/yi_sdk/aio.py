@@ -8,6 +8,7 @@ import asyncio, collections, inspect, json, threading, time, weakref
 from . import (ALLOW, ALWAYS, DENY, TAIL, AgentEvent, Answer, Ask, AskOption, Busy, ChildUpdate, Denied, Failed,
                NotYet, SessionInfo, SessionStats, Text, Tool, ToolCall, ToolEnd, ToolStart, kill_group, refused,
                socket_path, timed_out, tool, with_tail)
+from . import Memory as _BlockingMemory
 from . import Yi as _BlockingYi
 from ._core import Core, argv
 
@@ -196,6 +197,51 @@ async def connect(socket=None):
     return Daemon(path)
 
 
+class Tree:
+    """`yi_sdk.Tree`, each verb awaited."""
+
+    def __init__(self, session, name="self", next="", base=None):
+        self._session, self.name, self.next, self.base = session, name, next, base
+
+    def __str__(self):
+        return self.name
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_):
+        await self.discard()
+
+    async def _ask(self, verb, kind, field=None, **fields):
+        return await self._session.pipe.run(self._session._core.tree(verb, self.name, fields, kind, field))
+
+    async def fork(self, name=None, *, at=None, carry=None):
+        reply = await self._session.pipe.run(self._session._core.tree_fork(self.name, name, at, carry))
+        return Tree(self._session, reply.name, reply.next, reply.base)
+
+    async def head(self):
+        return await self._ask("head", "String", "tree")
+
+    async def log(self, limit=20):
+        return await self._ask("log", "Vec<String>", "rows", limit=limit)
+
+    async def diff(self, against=None, path=None):
+        return await self._ask("diff", "HostTreeDiff", against=against, path=path)
+
+    async def merge(self, *others):
+        return await self._ask("merge", "HostTreeMerge", others=[str(getattr(o, "name", o)) for o in others])
+
+    async def rewind(self, to, paths=None):
+        await self._ask("rewind", "HostDone", to=to, paths=paths)
+
+    async def discard(self):
+        return await self._ask("discard", "HostTreeDiscard")
+
+
+class Memory(_BlockingMemory):
+    """`yi_sdk.Memory`, each verb awaited: the blocking class's calls, run on the async pipe."""
+
+
 class Session:
     """`await session(...)` or `async with session(...) as s`."""
 
@@ -293,6 +339,13 @@ class Session:
 
     async def list_agents(self):
         return await self.pipe.run(self._core.list_agents())
+
+    def tree(self, name="self"):
+        return name if isinstance(name, Tree) else Tree(self, str(name))
+
+    @property
+    def memory(self):
+        return Memory(self.pipe.run, self._core)
 
     async def steer(self, text):
         await self.pipe.run(self._core.steer(text))

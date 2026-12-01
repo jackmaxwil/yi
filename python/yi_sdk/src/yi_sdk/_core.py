@@ -791,6 +791,20 @@ class Core:
     def list_agents(self):
         return (yield from self.host("agent_message.list_agents", {}, "Vec<HostAgent>", "agents"))
 
+    def tree(self, verb, name, fields, kind, field=None):
+        """One `tree.*` verb on the tree `name`; an unset field is not sent, as the kernel's `Tree` does."""
+        payload = {"tree": name, **{key: value for key, value in fields.items() if value is not None}}
+        return (yield from self.host(f"tree.{verb}", payload, kind, field))
+
+    def tree_fork(self, name, new, at, carry):
+        fields = {"from": name, "name": new, "at": at, "carry": carry}
+        payload = {key: value for key, value in fields.items() if value is not None}
+        return (yield from self.host("tree.fork", payload, "HostTreeFork"))
+
+    def memory(self, verb, fields, kind):
+        payload = {key: value for key, value in fields.items() if value is not None}
+        return (yield from self.host(f"memory.{verb}", payload, kind))
+
     def lend(self, rid, params):
         """A `_yi/tool_call`: the pipe runs the lent function off the reader and sends its reply."""
         lent = {t.name: t for t in self.options.get("tools") or ()}.get(params.get("name"))

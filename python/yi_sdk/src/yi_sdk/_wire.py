@@ -644,6 +644,105 @@ class HostReceiveReply:
 
 
 @dataclass(frozen=True)
+class HostTreeFork:
+    name: object = None
+    base: object = None
+    next: object = None
+    extra: object = None
+    WIRE = {'name': ('name', 'String'), 'base': ('base', 'String'), 'next': ('next', 'String'), 'extra': ('extra', 'Map<String, Value>')}
+    __getitem__ = _key
+
+
+@dataclass(frozen=True)
+class HostTreeDiff:
+    patch: object = None
+    cut: object = None
+    files: object = None
+    summary: object = None
+    would_conflict: object = None
+    extra: object = None
+    WIRE = {'patch': ('patch', 'Option<String>'), 'cut': ('cut', 'Option<String>'), 'files': ('files', 'Option<Vec<String>>'), 'summary': ('summary', 'Option<String>'), 'would_conflict': ('would_conflict', 'Option<Value>'), 'extra': ('extra', 'Map<String, Value>')}
+    __getitem__ = _key
+
+
+@dataclass(frozen=True)
+class HostTreeMerge:
+    notes: object = None
+    merged: object = None
+    summary: object = None
+    conflicts: object = None
+    cut: object = None
+    next: object = None
+    extra: object = None
+    WIRE = {'notes': ('notes', 'Option<Vec<String>>'), 'merged': ('merged', 'Vec<String>'), 'summary': ('summary', 'String'), 'conflicts': ('conflicts', 'Vec<String>'), 'cut': ('cut', 'Option<String>'), 'next': ('next', 'Option<String>'), 'extra': ('extra', 'Map<String, Value>')}
+    __getitem__ = _key
+
+
+@dataclass(frozen=True)
+class HostTreeDiscard:
+    stopped: object = None
+    extra: object = None
+    WIRE = {'stopped': ('stopped', 'Option<String>'), 'extra': ('extra', 'Map<String, Value>')}
+    __getitem__ = _key
+
+
+@dataclass(frozen=True)
+class HostMemorySaved:
+    name: object = None
+    description: object = None
+    kind: object = None
+    scope: object = None
+    updated: object = None
+    warnings: object = None
+    extra: object = None
+    WIRE = {'name': ('name', 'String'), 'description': ('description', 'String'), 'kind': ('type', 'String'), 'scope': ('scope', 'String'), 'updated': ('updated', 'bool'), 'warnings': ('warnings', 'Vec<String>'), 'extra': ('extra', 'Map<String, Value>')}
+    __getitem__ = _key
+
+
+@dataclass(frozen=True)
+class HostMemoryNote:
+    name: object = None
+    description: object = None
+    kind: object = None
+    scope: object = None
+    text: object = None
+    warnings: object = None
+    extra: object = None
+    WIRE = {'name': ('name', 'String'), 'description': ('description', 'String'), 'kind': ('type', 'Option<Value>'), 'scope': ('scope', 'String'), 'text': ('text', 'String'), 'warnings': ('warnings', 'Vec<String>'), 'extra': ('extra', 'Map<String, Value>')}
+    __getitem__ = _key
+
+
+@dataclass(frozen=True)
+class HostMemoryForgot:
+    name: object = None
+    scope: object = None
+    warnings: object = None
+    extra: object = None
+    WIRE = {'name': ('name', 'String'), 'scope': ('scope', 'String'), 'warnings': ('warnings', 'Vec<String>'), 'extra': ('extra', 'Map<String, Value>')}
+    __getitem__ = _key
+
+
+@dataclass(frozen=True)
+class HostMemoryHits:
+    notice: object = None
+    hits: object = None
+    total: object = None
+    extra: object = None
+    WIRE = {'notice': ('notice', 'Option<String>'), 'hits': ('hits', 'Vec<HostMemoryHit>'), 'total': ('total', 'u64'), 'extra': ('extra', 'Map<String, Value>')}
+    __getitem__ = _key
+
+
+@dataclass(frozen=True)
+class HostMemoryHit:
+    name: object = None
+    description: object = None
+    scope: object = None
+    extra: object = None
+    WIRE = {'name': ('name', 'String'), 'description': ('description', 'String'), 'scope': ('scope', 'String'), 'extra': ('extra', 'Map<String, Value>')}
+    __getitem__ = _key
+
+
+@dataclass(frozen=True)
 class Envelope:
     id: object = None
     from_: object = None
@@ -666,4 +765,4 @@ class Envelope:
     __getitem__ = _key
 
 
-SHAPES = {'AgentEvent': AgentEvent, 'AssistantMessageEvent': AssistantMessageEvent, 'ToolResult': ToolResult, 'Wait': Wait, 'RunEnd': RunEnd, 'AgentMessage': AgentMessage, 'Content': Content, 'Usage': Usage, 'Cost': Cost, 'StopReason': StopReason, 'ChildUpdate': ChildUpdate, 'ChildStatus': ChildStatus, 'AcpTurn': AcpTurn, 'SessionStats': SessionStats, 'HostSpawnReply': HostSpawnReply, 'HostWaitReply': HostWaitReply, 'HostResultReply': HostResultReply, 'HostMember': HostMember, 'HostSubagent': HostSubagent, 'HostInterruptReply': HostInterruptReply, 'HostDeleteReply': HostDeleteReply, 'HostReceipt': HostReceipt, 'HostRevokeReply': HostRevokeReply, 'HostModel': HostModel, 'HostReceipts': HostReceipts, 'HostRequestReply': HostRequestReply, 'HostAgent': HostAgent, 'HostReceiveReply': HostReceiveReply, 'Envelope': Envelope}
+SHAPES = {'AgentEvent': AgentEvent, 'AssistantMessageEvent': AssistantMessageEvent, 'ToolResult': ToolResult, 'Wait': Wait, 'RunEnd': RunEnd, 'AgentMessage': AgentMessage, 'Content': Content, 'Usage': Usage, 'Cost': Cost, 'StopReason': StopReason, 'ChildUpdate': ChildUpdate, 'ChildStatus': ChildStatus, 'AcpTurn': AcpTurn, 'SessionStats': SessionStats, 'HostSpawnReply': HostSpawnReply, 'HostWaitReply': HostWaitReply, 'HostResultReply': HostResultReply, 'HostMember': HostMember, 'HostSubagent': HostSubagent, 'HostInterruptReply': HostInterruptReply, 'HostDeleteReply': HostDeleteReply, 'HostReceipt': HostReceipt, 'HostRevokeReply': HostRevokeReply, 'HostModel': HostModel, 'HostReceipts': HostReceipts, 'HostRequestReply': HostRequestReply, 'HostAgent': HostAgent, 'HostReceiveReply': HostReceiveReply, 'HostTreeFork': HostTreeFork, 'HostTreeDiff': HostTreeDiff, 'HostTreeMerge': HostTreeMerge, 'HostTreeDiscard': HostTreeDiscard, 'HostMemorySaved': HostMemorySaved, 'HostMemoryNote': HostMemoryNote, 'HostMemoryForgot': HostMemoryForgot, 'HostMemoryHits': HostMemoryHits, 'HostMemoryHit': HostMemoryHit, 'Envelope': Envelope}

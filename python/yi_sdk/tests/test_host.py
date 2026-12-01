@@ -5,7 +5,7 @@ import dataclasses, json, pathlib, socket, threading, unittest
 import yi_sdk
 from yi_sdk import _core
 
-HOST = pathlib.Path(__file__).resolve().parents[3] / "crates/types/tests/fixtures/acp/host/host-v2.jsonl"
+HOST = pathlib.Path(__file__).resolve().parents[3] / "crates/types/tests/fixtures/acp/host/host-v3.jsonl"
 
 
 def recorded():
@@ -59,7 +59,7 @@ class HostReplies(unittest.TestCase):
         spawned, _ = answered(self.core, self.core.child_run("say hi", {"name": "kid"}), {"result": verbs["rlm.run"]})
         waited, sent = answered(self.core, self.core.wait(5, None), {"result": verbs["rlm.wait"]})
         kids, _ = answered(self.core, self.core.list_subagents(), {"result": verbs["rlm.list_subagents"]})
-        self.assertEqual((spawned.name, spawned["rlm_child_id"]), ("kid", "sub-cffae3f6"))
+        self.assertEqual((spawned.name, spawned["rlm_child_id"]), ("kid", "sub-68ea7b90"))
         self.assertEqual((waited.state, waited["changed"], waited.clamped), ("settled", ("kid",), False))
         self.assertEqual(sent[0]["params"], {"sessionId": "s1", "verb": "rlm.wait", "payload": {"timeout_ms": 5000}})
         self.assertEqual([(k.session_name, k.status) for k in kids], [("kid", "finished")])
@@ -90,6 +90,27 @@ class HostReplies(unittest.TestCase):
             next(self.core.service("svc", "x", -1, {}))
         with self.assertRaises(TypeError):
             next(self.core.service("svc", "x", 3, {"isolation": "worktree"}))
+
+    def test_each_recorded_tree_and_memory_reply_reads_as_the_kernels_does(self):
+        verbs = {}
+        for verb, payload, frame in recorded():
+            verbs.setdefault(verb, frame["result"]) if "result" in frame else None
+        reply = lambda gen, verb: answered(self.core, gen, {"result": verbs[verb]})
+        fork, forked = reply(self.core.tree_fork("self", "fx", None, None), "tree.fork")
+        diff, diffed = reply(self.core.tree("diff", "fx", {"against": None, "path": None}, "HostTreeDiff"), "tree.diff")
+        merge, _ = reply(self.core.tree("merge", "fx", {"others": []}, "HostTreeMerge"), "tree.merge")
+        saved, _ = reply(self.core.memory("save", {"markdown": "---", "fields": None}, "HostMemorySaved"), "memory.save")
+        note, _ = reply(self.core.memory("read", {"name": "first", "scope": None}, "HostMemoryNote"), "memory.read")
+        hits, searched = reply(self.core.memory("search", {"query": "hook", "scope": None, "limit": None},
+                                                "HostMemoryHits"), "memory.search")
+        self.assertEqual((forked[0]["params"]["payload"], fork.name, len(fork.base)), ({"from": "self", "name": "fx"}, "fx", 40))
+        self.assertEqual((diffed[0]["params"]["payload"], diff.summary, diff.would_conflict, diff.patch),
+                         ({"tree": "fx"}, "2 files differ", [], None))
+        self.assertEqual((merge.summary, merge.conflicts), ("merged 0 of 0", ()))
+        self.assertEqual((saved.kind, saved["type"], note.text, note.kind), ("project", "project", "body of first", "project"))
+        self.assertEqual((searched[0]["params"]["payload"], hits.total, [h.name for h in hits.hits]), ({"query": "hook"}, 0, []))
+        cut = [frame["result"] for verb, _, frame in recorded() if verb == "memory.search" and "notice" in frame.get("result", {})]
+        self.assertEqual(cut[0]["notice"], "[1 of 2 notes · limit 1 · memory.search(\"hook\", limit=2) for all]")
 
     def test_run_sends_only_the_keywords_rlm_run_takes_and_a_schema_class_as_its_schema(self):
         @dataclasses.dataclass

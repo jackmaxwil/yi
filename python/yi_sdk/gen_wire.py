@@ -23,7 +23,10 @@ ROOTS = ("event::AgentEvent", "event::AssistantMessageEvent", "event::ToolResult
          "host_verb::HostSubagent", "host_verb::HostInterruptReply", "host_verb::HostDeleteReply",
          "host_verb::HostReceipt", "host_verb::HostRevokeReply", "host_verb::HostModel",
          "host_verb::HostReceipts", "host_verb::HostRequestReply", "host_verb::HostAgent",
-         "host_verb::HostReceiveReply", "mail::Envelope")
+         "host_verb::HostReceiveReply", "host_verb::HostTreeFork", "host_verb::HostTreeDiff",
+         "host_verb::HostTreeMerge", "host_verb::HostTreeDiscard", "host_verb::HostMemorySaved",
+         "host_verb::HostMemoryNote", "host_verb::HostMemoryForgot", "host_verb::HostMemoryHits",
+         "host_verb::HostMemoryHit", "mail::Envelope")
 PAIRS = {"(": ")", "<": ">", "{": "}", "[": "]"}
 
 

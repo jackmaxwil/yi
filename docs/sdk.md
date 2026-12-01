@@ -285,6 +285,14 @@ and permission asks. They keep the kernel's names and keywords:
 | `await rlm.request(target, message, timeout=300.0)` | `s.request(target, message, timeout=300.0)` | `HostRequestReply` (`reply`, `envelope`, `receipts`, `timeout_ms`, `clamped`) |
 | `await rlm.receive(timeout=300.0)` | `s.receive(timeout=300.0)` | the envelopes (`Envelope`, read by `env["from"]` or `env.from_`), with `timeout_ms` and `clamped` |
 | `await rlm.list_agents()` | `s.list_agents()` | a tuple of `HostAgent` (`name`, `role`, `status`) |
+| `rlm.tree(name="self")` | `s.tree(name="self")` | a `Tree`; its methods below |
+| `await t.fork(name=None, *, at=None, carry=None)` | `t.fork(...)`, the same | a new `Tree` (`name`, `base`, `next`) |
+| `await t.head()`, `await t.log(limit=20)` | `t.head()`, `t.log(limit=20)` | a tree id; the commits, one a row, a full page ending in its cut row |
+| `await t.diff(against=None, path=None)` | `t.diff(...)`, the same | `HostTreeDiff` (`files`, `summary`, `would_conflict`; or a `path`'s `patch`, `cut` past 16 KiB) |
+| `await t.merge(*others)`, `await t.rewind(to, paths=None)`, `await t.discard()` | `t.merge(...)`, `t.rewind(...)`, `t.discard()` | `HostTreeMerge` (`merged`, `summary`, `conflicts`), nothing, `HostTreeDiscard` |
+| `await rlm.host_request("memory.save", {"markdown": ..., "fields": ...})` | `s.memory.save(markdown, fields=None)` | `HostMemorySaved` (`name`, `description`, `kind` read as `type`, `scope`, `updated`, `warnings`) |
+| `... "memory.read"` / `"memory.forget"`, `{"name": ..., "scope": ...}` | `s.memory.read(name, scope=None)`, `s.memory.forget(name, scope=None)` | `HostMemoryNote` (`text`, ...), `HostMemoryForgot` |
+| `... "memory.search"`, `{"query": ..., "scope": ..., "limit": ...}` | `s.memory.search(query, scope=None, limit=None)` | `HostMemoryHits` (`hits`, `total`, and `notice`, the cut row, when `limit` (5) held some back) |
 
 Two `run`s, two jobs. `yi.run(prompt)` (the module's, and `Yi.run`) starts a root's turn and
 returns a `Turn`; it is the promised stable name. `Session.run(prompt)` starts a child of that
@@ -309,6 +317,14 @@ host (`request` to 300 s, `receive` to 1 to 300 s) and reported in `clamped`. `r
 session's mail the model would otherwise read, as the kernel's does. A service outlives the
 program that started it: `delete_subagent`, `revoke` or the session's close end it.
 
+A tree is a checkout's: `self` is the session's files, and a fork a session makes is reached by
+name only from that session (a program asking for another session's fork is told `no tree named`,
+though a cell on the same checkout still reaches it). `t.check()`, and the kernel's `both` and
+`absent` built on it, run a command with no model in the loop, so a session has none of them.
+Memory reaches what a cell's does: the repository's notes, then the user's global ones, shared by
+every session on the checkout or the machine; a session saves at most three notes, its cells' and
+its program's together, and a fourth is refused naming the cap.
+
 A refusal carries the host's own message: `NotYet` for a verb the host does not offer a client
 (`-32001`), `Failed` for an error the verb's handler raised (`-32002`) or a payload that does not
 fit (`-32602`), and `yi.Busy` (a `Failed`) for a wait refused at a cap (`-32000`, naming the cap
@@ -325,6 +341,20 @@ res = await rlm.result("kid", timeout=60)
 st = await rlm.status("kid")
 kids = await rlm.list_subagents()
 print(json.dumps([h.name, res["text"], res["json"], st["state"], [k.status for k in kids]]))
+```
+
+A tree round trip runs the same way, forking the session's files, reading and folding the fork:
+
+```python
+import json
+t = rlm.tree()
+f = await t.fork("probe")
+d = await f.diff()
+m = await f.merge()
+await f.rewind(await f.head())
+await f.discard()
+rows = await t.log(1)
+print(json.dumps([f.name, str(t), len(f.base), d["summary"], d["would_conflict"], m["summary"], len(rows)]))
 ```
 
 A mail round trip runs the same way, the child's reply arriving as the request's answer:
@@ -349,9 +379,11 @@ the kernel's `rlm.run` returns an `RLMSpawnHandle`, whose `session_dir` is a `Pa
 unknown name in `status` raises the kernel's `NoSuchChild` and the session's `Failed`; and the
 blocking twin cannot run the same text, since the kernel's verbs are awaited; `receive` gives the
 kernel a list and the session a tuple carrying `timeout_ms` and `clamped`; `delete_subagent` gives
-an `RLMSubagent` and a `HostSubagent`; `find_models` gives `RLMModel`s and `HostModel`s. The
-kernel's other verbs (`ask`, plans, trees, watchers, heartbeats, memory, worktree merges) are not
-on a session yet.
+an `RLMSubagent` and a `HostSubagent`; `find_models` gives `RLMModel`s and `HostModel`s; a tree's
+`diff` and `merge` give the kernel a `Reply` and the session a `HostTreeDiff` and `HostTreeMerge`,
+`log` a list and a tuple; and the kernel has no `memory` object, so its cell spells each memory verb
+as `rlm.host_request`. The kernel's other verbs (`ask`, plans, watchers, subscriptions, heartbeats,
+goals, worktree merges) are not on a session yet.
 
 ### Your functions as tools (`examples/tools.py`)
 
