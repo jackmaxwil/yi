@@ -77,6 +77,7 @@ fn goal_with(objective: &str) -> Goal {
         check_timeout_ms: None,
         check_failure: None,
         discoveries: Vec::new(),
+        by_client: false,
         extra: serde_json::Map::new(),
     }
 }

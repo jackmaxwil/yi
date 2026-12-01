@@ -532,7 +532,7 @@ class Children(Live):
         self.assertEqual(refused, [True] * 5)
         self.assertEqual(left, ((), ()))
         self.assertFalse(any((self.repo / name).exists() for name in "wfxtg"))
-        self.assertIn("names a token_budget of at least 1", str(unbudgeted.exception))
+        self.assertIn("names a token_budget of 1 to GOAL_TOKENS_MAX", str(unbudgeted.exception))
         self.assertEqual(seen, [("bash", touch("w"), None), ("bash", "false", None), ("bash", touch("f"), None),
                                 ("bash", touch("x"), None), ("bash", touch("t"), None), ("bash", touch("g"), None),
                                 ("bash", "false", None)])

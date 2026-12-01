@@ -90,6 +90,15 @@ fn subscription(
 /// Invariant: live watchers and subscriptions a session may hold when a client arms one; the
 /// per-client cap on open waits, since each is a wait that outlives its client and wakes a turn.
 pub const STANDING_PER_SESSION: usize = 8;
+/// Invariant: a client's watcher or subscription ticks no oftener than once a minute, since each
+/// one a program leaves behind can wake a paid turn; a cell keeps the 10 s and 1 s floors.
+pub const CLIENT_FLOOR_MS: u64 = 60_000;
+
+fn floor_refusal(what: &str, every: u64) -> String {
+    format!(
+        "{what} runs every {every} ms; work a client arms runs at most once per CLIENT_FLOOR_MS, {CLIENT_FLOOR_MS} ms"
+    )
+}
 
 fn standing_full(held: usize) -> String {
     format!(
@@ -137,28 +146,94 @@ impl HeartbeatService {
         })
     }
 
-    /// What a subscription to `address` runs on each tick: for a client, a channel's own source,
-    /// which an earlier subscription armed; an installed adapter there is refused, as by name.
-    fn fed_by(&self, address: &str) -> Result<String, String> {
-        let named = (address.starts_with(super::channel::CHANNEL_SCHEME))
-            .then_some(self.channels.as_ref())
-            .flatten()
-            .filter(|_| crate::kernel::client::from_client());
-        let meta = named.and_then(|home| {
+    /// What a client's subscription to `address` runs on each tick: a channel already made keeps
+    /// its own source, which must be the address's (a `channel://` name takes it as found).
+    fn client_source(&self, address: &str) -> Result<String, String> {
+        let made = (self.channels.as_ref()).and_then(|home| {
             super::channel::Channel::named(home, address)
                 .ok()?
                 .meta()
                 .ok()
         });
-        let Some(source) = meta.map(|meta| meta.source) else {
-            return Ok(address.to_owned());
+        let source = match made.map(|meta| meta.source) {
+            Some(source) if address.starts_with(super::channel::CHANNEL_SCHEME) => source,
+            Some(source) if source != address => {
+                return Err(format!(
+                    "{address} names a channel already fed by {source}, which is what its ticks run, so a client does not subscribe to it"
+                ));
+            }
+            _ => address.to_owned(),
         };
-        match super::adapter::scheme(&source) {
-            Some("exec" | "file" | "channel" | "clock") | None => Ok(source),
-            Some(_) => Err(format!(
-                "{address} is fed by {source}, an installed adapter that runs on the host outside the sandbox, so a client does not subscribe to it"
-            )),
+        self.client_runnable(&source)?;
+        Ok(source)
+    }
+
+    /// A source a client may leave ticking: an adapter runs on the host outside the sandbox,
+    /// a file is read only inside the checkout, a source's own cadence keeps the client floor.
+    fn client_runnable(&self, source: &str) -> Result<(), String> {
+        match super::adapter::scheme(source) {
+            Some("exec" | "channel" | "clock") | None => {}
+            Some("file") => {
+                let path = source.trim_start_matches("file://");
+                let path = path.rsplit_once("?every=").map_or(path, |(path, _)| path);
+                let cwd = std::path::Path::new(&self.cwd);
+                let target = yi_permission::lexical_normalize(&cwd.join(path));
+                if !target.starts_with(yi_permission::lexical_normalize(cwd)) {
+                    return Err(format!(
+                        "{source} reads a path outside this session's checkout, so a client does not subscribe to it"
+                    ));
+                }
+            }
+            Some(_) => {
+                return Err(format!(
+                    "{source} is an installed adapter, which runs on the host outside the sandbox, so a client does not subscribe to it"
+                ));
+            }
         }
+        match super::adapter::every(source) {
+            Some(every) if every < CLIENT_FLOOR_MS => Err(floor_refusal(source, every)),
+            _ => Ok(()),
+        }
+    }
+
+    /// A client's resume runs the job's source again, which a cell may have armed unjudged for
+    /// any client: an adapter is refused and an `exec://` command judged, as at a create.
+    fn resumable(&self, id: &str, owner: &str) -> Result<(), String> {
+        let jobs = self.store().snapshot().jobs;
+        let job = jobs
+            .iter()
+            .find(|job| job.id == id && job.session_id == owner);
+        let Some(sub) = job.and_then(|job| job.channel.as_ref()) else {
+            return Ok(());
+        };
+        let meta = super::channel::Channel::at(&sub.path).meta()?;
+        self.client_runnable(&meta.source)?;
+        let command = super::adapter::exec_command(&meta.source);
+        match command.and_then(|command| self.gate.as_ref()?(&command)) {
+            Some(refused) => Err(refused),
+            None => Ok(()),
+        }
+    }
+
+    /// A client's job runs no oftener than [`CLIENT_FLOOR_MS`].
+    fn client_floor(job: &Job) -> Result<(), String> {
+        match job.schedule.interval_ms {
+            Some(every) if every < CLIENT_FLOOR_MS => {
+                Err(floor_refusal(&job.schedule.expression, every))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// The channel a create's address would make, while it is not made yet: a refused create
+    /// takes it back, so nothing is left stored.
+    fn unmade_channel(
+        &self,
+        payload: &serde_json::Map<String, serde_json::Value>,
+    ) -> Option<super::channel::Channel> {
+        let address = payload.str_of("address")?;
+        let channel = super::channel::Channel::named(self.channels.as_ref()?, address).ok()?;
+        channel.meta().is_err().then_some(channel)
     }
 
     /// A clock job from `schedule` or a `clock://` address, or a channel subscription from any
@@ -195,7 +270,10 @@ impl HeartbeatService {
                 })
             }
             (None, Some(address)) => {
-                let source = self.fed_by(address)?;
+                let source = match crate::kernel::client::from_client() {
+                    true => self.client_source(address)?,
+                    false => address.to_owned(),
+                };
                 let command = super::adapter::exec_command(&source);
                 if let Some(refused) = command.and_then(|command| self.gate.as_ref()?(&command)) {
                     return Err(refused);
@@ -210,6 +288,9 @@ impl HeartbeatService {
             }
         };
         policy(&mut job, payload)?;
+        if crate::kernel::client::from_client() {
+            Self::client_floor(&job)?;
+        }
         if job.intent.is_empty() {
             job.intent = self.latest_words();
         }
@@ -276,6 +357,9 @@ impl HeartbeatService {
             next_run_at: now,
             now_ms: now,
         });
+        if crate::kernel::client::from_client() {
+            Self::client_floor(&job)?;
+        }
         job.source = None;
         job.unblocks = unblocks;
         job.watcher = Some(yi_types::schedule::WatcherJob::new(spec, now));
@@ -313,7 +397,13 @@ impl HeartbeatService {
                 "rlm_heartbeat.create",
                 move || {
                     create.standing_room()?;
-                    let job = create.store_counted(create.create_job(&payload)?)?;
+                    let unmade = create.unmade_channel(&payload);
+                    let made =
+                        (create.create_job(&payload)).and_then(|job| create.store_counted(job));
+                    if let (Err(_), Some(channel)) = (&made, unmade) {
+                        channel.unmake();
+                    }
+                    let job = made?;
                     serde_json::json!({"job": job})
                         .as_object()
                         .cloned()
@@ -323,7 +413,9 @@ impl HeartbeatService {
         });
         let update = std::sync::Arc::clone(self);
         registry.register("rlm_heartbeat.update", move |payload| {
-            let result = (|| {
+            let update = std::sync::Arc::clone(&update);
+            // Off the executor: judging a client's resume may wait on the person's answer.
+            Box::pin(crate::lease::off_executor("rlm_heartbeat.update", move || {
                 let id = payload
                     .str_of("id")
                     .ok_or("rlm_heartbeat.update requires an id")?
@@ -340,6 +432,9 @@ impl HeartbeatService {
                 };
                 let now = yi_session::now_ms();
                 let owner = update.bound_session_id()?;
+                if target == JobStatus::Active && crate::kernel::client::from_client() {
+                    update.resumable(&id, &owner)?;
+                }
                 // Incident: a pause found a deleted job by id and marked it paused, and the next
                 // resume set it ticking again; an update reaches only the jobs the list shows, live.
                 let ended = |job: &yi_types::schedule::Job| match &job.status {
@@ -377,8 +472,7 @@ impl HeartbeatService {
                     .as_object()
                     .cloned()
                     .ok_or_else(|| "serialization failed".to_owned())
-            })();
-            Box::pin(async move { result })
+            }))
         });
         let delete = std::sync::Arc::clone(self);
         registry.register("rlm_heartbeat.delete", move |payload| {
@@ -562,6 +656,42 @@ mod tests {
         let refused = send(&registry, "rlm_heartbeat.update", pause).await.err();
         let want = format!("unknown heartbeat job: {watcher}");
         assert_eq!(refused.as_deref(), Some(want.as_str()));
+        Ok(())
+    }
+
+    /// Dies with a watcher's check running the probe of a watcher already stopped, which a cell
+    /// or a client could then run as often as it asks.
+    #[tokio::test]
+    async fn a_check_runs_only_a_live_watchers_probe() -> TestResult {
+        let dir = Scratch::new("watch-check-live")?;
+        let store = Arc::new(JobStore::open(dir.join("scheduled-jobs.json")));
+        let service = Arc::new(HeartbeatService::new(
+            Arc::clone(&store),
+            dir.to_string_lossy().into_owned(),
+        ));
+        service.bind_session("sess-check".to_owned());
+        let mut registry = crate::kernel::HostRegistry::default();
+        service.register(&mut registry);
+        let marker = dir.join("probed");
+        let probe = format!("touch '{}'; false", marker.display());
+        let made = send(
+            &registry,
+            "rlm_watch.create",
+            json!({"probe": probe, "every": "1h"}),
+        )
+        .await?;
+        let id = made["watcher"]["id"]
+            .as_str()
+            .ok_or("a watcher id")?
+            .to_owned();
+        send(&registry, "rlm_watch.cancel", json!({"id": id})).await?;
+        let _ = std::fs::remove_file(&marker);
+        let refused = send(&registry, "rlm_watch.check", json!({"id": id}))
+            .await
+            .err();
+        let want = format!("watcher {id} is cancelled: a stopped watcher's probe is not run");
+        assert_eq!(refused.as_deref(), Some(want.as_str()));
+        assert!(!marker.exists(), "a stopped watcher's probe ran");
         Ok(())
     }
 }

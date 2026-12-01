@@ -342,7 +342,10 @@ on `check` in the kernel's own Python, are not on a session; `t.check()` is, and
 host's `output` with no `rows`, which the kernel parses out in its cell.
 
 Every command a session's request would run or arm is judged when the request arrives, before
-anything is stored or run, exactly as a `bash` call with that command is in that session: the
+anything is stored or run, exactly as a `bash` call with that command is in that session (these
+gates bind what a program sends as a request; a program that sends its own kernel cell is not
+judged there, as tracked in apex/yi#2518, so they protect a program from arming something
+unjudged and are not a wall against one that sends cells): the
 user's gate rules, the wall, the permission mode, and an ask where `bash` would ask. That covers a
 watcher's `probe`, `fail_probe` and `progress`, an `exec://` subscription's command, `t.check`'s
 `cmd` (with none, the project's configured `check.gate`, which is asked about like any other), and
@@ -354,7 +357,10 @@ any other command is asked about again. `yolo` runs it unasked, as `bash` does; 
 refuses it. An installed adapter's address (`webhook://...`) is refused by `subscribe` with
 `NotYet`: an adapter runs on the host outside the sandbox, where no `bash` judgment holds. A
 `channel://` subscription is judged by the source feeding that channel, which its ticks keep
-running: an `exec://` source is asked about, an adapter source refused.
+running: an `exec://` source is asked about, an adapter source refused; so is a `resume` of a
+job a cell armed. A `file://` address reads only inside the session's checkout. A program's
+watcher or subscription ticks at most once a minute (`CLIENT_FLOOR_MS`, 60 s), and `subscribe`
+takes no `intent`, `overlap` or `catchUp`: a key the verb's shape does not name is refused.
 
 Standing work belongs to the session, as children do: it outlives the program that armed it, and
 a later program stops it with `cancel_watcher` or `unsubscribe`, whoever armed it and whether or
@@ -362,8 +368,9 @@ not that client is still connected (a `job` is an id or the `Job` a read returne
 a watcher or subscription only while the session holds fewer than 8 live ones
 (`STANDING_PER_SESSION`), counting those its cells and its model armed and paused ones; past it,
 `Failed` names the cap, the count and the calls that free a slot. A cell is not held to it. A
-program's goal names a `token_budget` of at least 1 (`goal_create` takes it as a required
-keyword, and the host refuses a goal without one): once the session's turns on it have spent that
+program's goal names a `token_budget` of 1 to 10,000,000 (`goal_create` takes it as a required
+keyword, and the host refuses a goal without one), and a program completes, blocks or replaces
+only a goal a program created, never the person's or the model's: once the session's turns on it have spent that
 many fresh tokens, the goal turns `budget_limited`, the model is told so in one more turn to wrap
 up, and no continuation follows. A session holds one unfinished goal at a time.
 Watchers, subscriptions and the goal are the session's own; another session's job is refused as

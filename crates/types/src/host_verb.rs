@@ -839,8 +839,6 @@ pub struct HostHeartbeatCreatePayload {
     pub min_interval_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retention: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub intent: Option<Vec<String>>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }

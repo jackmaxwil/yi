@@ -27,6 +27,9 @@ pub(crate) static OBJECTIVE_UPDATED: std::sync::LazyLock<String> =
 pub(crate) static RELEASED: std::sync::LazyLock<String> = crate::packed::packed!("released");
 
 pub const GOAL_EXISTS_ERROR: &str = "A goal already exists and is not finished; use goal.update(status=\"complete\"|\"blocked\") to finish it first.";
+/// Invariant: the person's goal changes only with a `user://` citation, so a client settles or
+/// replaces only a goal a client made.
+const NOT_THE_CLIENTS_GOAL: &str = "this session's goal was set by the person or the model, not by a client: a client settles or replaces only a goal a client created";
 pub const NO_GOAL_ERROR: &str = "No goal exists for this session; create one with goal.create.";
 
 /// Checks are integration gates (`just check`-class), not unit runs; 10 min
@@ -612,9 +615,12 @@ impl GoalService {
         if objective.trim().is_empty() {
             return Err("objective must not be empty".to_owned());
         }
-        if let Some(existing) = self.read_goal()
-            && !existing.status.is_terminal()
-        {
+        let client = crate::kernel::client::from_client();
+        let existing = self.read_goal();
+        if client && existing.as_ref().is_some_and(|goal| !goal.by_client) {
+            return Err(NOT_THE_CLIENTS_GOAL.to_owned());
+        }
+        if existing.is_some_and(|goal| !goal.status.is_terminal()) {
             return Err(GOAL_EXISTS_ERROR.to_owned());
         }
         let check = check.filter(|command| !command.trim().is_empty());
@@ -632,6 +638,7 @@ impl GoalService {
             check_timeout_ms,
             check_failure: None,
             discoveries: Vec::new(),
+            by_client: client,
             extra: Map::new(),
         };
         self.write_goal(goal.clone())?;
@@ -655,6 +662,9 @@ impl GoalService {
             }
         };
         let mut goal = self.read_goal().ok_or(NO_GOAL_ERROR)?;
+        if crate::kernel::client::from_client() && !goal.by_client {
+            return Err(NOT_THE_CLIENTS_GOAL.to_owned());
+        }
         if status == GoalStatus::Complete {
             self.judged(&self.completion_checks(&goal))?;
         }

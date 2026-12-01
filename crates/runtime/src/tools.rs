@@ -165,8 +165,10 @@ pub(crate) fn host_gate(
         let spared: Vec<PathBuf> = own.iter().flat_map(|own| own(None)).collect();
         let rules = rules();
         let rules = rules.as_deref().map(|rules| (rules, scan));
-        host_wall(command, rules, &wall, (&roots, &spared), &cwd)
-            .or_else(|| refuse_armed(command, contained, broker.as_deref(), ""))
+        host_wall(command, rules, &wall, (&roots, &spared), &cwd).or_else(|| {
+            let asking = crate::kernel::client::asking_id();
+            refuse_armed(command, contained, broker.as_deref(), &asking)
+        })
     })
 }
 

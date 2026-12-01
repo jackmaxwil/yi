@@ -652,8 +652,8 @@ class Core:
         self.options, self.attached, self.sid, self.turn = options, attached, None, None
         self.dead, self.closing, self.tailing, self.created = False, False, False, False
         self.replies, self.forget, self.serial, self.children, self.info = {}, set(), 0, {}, {}
-        # The commands a `_yi/host` request in flight carries: an ask about one is this program's.
-        self.hosting = ()
+        # The `_yi/host` requests in flight: an ask about a command one carries names its id.
+        self.hosting = set()
         cwd = options.get("cwd") or (None if attached else os.getcwd())
         self.cwd = cwd and os.path.abspath(os.fspath(cwd))
         # Every run on the session, any client's: `events()` and `pending()` read it.
@@ -674,8 +674,13 @@ class Core:
 
     def call(self, method, params):
         rid = yield from self.send(method, params)
-        while rid not in self.replies and not self.dead:
-            yield from self.pump()
+        if method == "_yi/host":
+            self.hosting.add(rid)
+        try:
+            while rid not in self.replies and not self.dead:
+                yield from self.pump()
+        finally:
+            self.hosting.discard(rid)
         frame = self.replies.pop(rid, None)
         if frame is None or "error" in frame:
             why = (frame or {}).get("error", DROPPED if self.attached else "yi acp closed its stream")
@@ -812,15 +817,6 @@ class Core:
         payload = {"id": _selector(job, "id"), **fields}
         return (yield from self.host(verb, payload, kind, field))
 
-    def commanded(self, verb, payload, commands, kind, field=None):
-        """A verb that runs or arms a command: Yi asks about each one as about a `bash` call with
-        it, and the ask goes to `approve` while the request is in flight."""
-        self.hosting = tuple(commands)
-        try:
-            return (yield from self.host(verb, payload, kind, field))
-        finally:
-            self.hosting = ()
-
     def arm_watch(self, probe, options):
         """The kernel's `rlm.watch`: a duration is seconds or a string such as `"90s"`."""
         if not isinstance(probe, str) or not probe.strip():
@@ -835,16 +831,13 @@ class Core:
                           ("delivery_mode", "deliveryMode")):
             if options.get(key) is not None:
                 payload[wire] = options[key]
-        commands = (probe, options.get("fail_probe"), options.get("progress"))
-        return (yield from self.commanded("rlm_watch.create", payload, filter(None, commands), "Job", "watcher"))
+        return (yield from self.host("rlm_watch.create", payload, "Job", "watcher"))
 
     def subscribe(self, address, create, options):
         """The kernel's `rlm.subscribe`: `create` is `{label, note, intent?}`."""
         if not isinstance(create, dict) or not isinstance(create.get("label"), str):
             raise TypeError("create must be a dict with a label")
         payload = {"address": address, "label": create["label"], "prompt": create.get("note") or create["label"]}
-        if "intent" in create:
-            payload["intent"] = create["intent"]
         for key in ("filter", "batch"):
             if options.get(key) is not None:
                 payload[key] = options[key]
@@ -856,35 +849,30 @@ class Core:
             kept = {"count": retention.get("count"),
                     "ageMs": _ms(retention["age"]) if retention.get("age") is not None else None}
             payload["retention"] = {key: value for key, value in kept.items() if value is not None}
-        command = address.removeprefix("exec://").rsplit("?every=", 1)[0] if address.startswith("exec://") else None
-        return (yield from self.commanded("rlm_heartbeat.create", payload, filter(None, (command,)), "HostHeartbeat"))
+        return (yield from self.host("rlm_heartbeat.create", payload, "HostHeartbeat"))
 
     def tree_check(self, name, cmd, wait_s):
         """`Tree.check`: with no `cmd`, the project's configured gate is the command asked about."""
         payload = {key: value for key, value in {"tree": name, "cmd": cmd, "wait_s": wait_s}.items() if value is not None}
-        return (yield from self.commanded("tree.check", payload, (cmd,), "HostTreeCheck"))
+        return (yield from self.host("tree.check", payload, "HostTreeCheck"))
 
     def goal_create(self, objective, token_budget, check, check_timeout_ms):
         payload = {"objective": objective, "token_budget": token_budget, "check": check,
                    "check_timeout_ms": check_timeout_ms}
         payload = {key: value for key, value in payload.items() if value is not None}
-        return (yield from self.commanded("goal.create", payload, filter(None, (check,)), "Goal"))
+        return (yield from self.host("goal.create", payload, "Goal"))
 
     def goal_update(self, status):
-        """`complete` runs the goal's check (and each check a recorded discovery names), so any
-        ask while it is in flight is this request's."""
-        return (yield from self.commanded("goal.update", {"status": status}, (None,), "Goal"))
+        return (yield from self.host("goal.update", {"status": status}, "Goal"))
 
     def hosted(self, params):
-        """The ask a `_yi/host` request in flight brought, as a `bash` call, or None: Yi puts the
-        command it judges in the ask's patch, under no tool call id."""
+        """The ask one of this program's `_yi/host` requests in flight brought, as a `bash` call,
+        or None: Yi names the request as `_yi/host:<id>` and puts the command in the patch."""
         subject = (params.get("subject") or {}).get("toolCall") or {}
         diff = next((c for c in subject.get("content") or () if c.get("type") == "diff"), {})
         patch = (diff.get("patch") or {}).get("text")
-        child = (((params.get("_meta") or {}).get("yi") or {}).get("asker") or {}).get("childId")
-        if not self.hosting or child is not None or subject.get("toolCallId") or patch is None:
-            return None
-        if None not in self.hosting and patch not in self.hosting:
+        asker = str(subject.get("toolCallId") or "")
+        if patch is None or not asker.startswith("_yi/host:") or asker[len("_yi/host:"):] not in self.hosting:
             return None
         rules = tuple(o.get("name", "") for o in params.get("options") or () if o.get("kind") == "allow_always")
         return ToolCall("bash", {"command": patch}, "", params.get("title", ""), params.get("description", ""),

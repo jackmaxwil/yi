@@ -104,6 +104,13 @@ impl Channel {
         yi_session::lock_file(&path).map_err(|error| io(&path, error))
     }
 
+    /// Takes back a channel a refused create made: its metadata and its lock, before any entry.
+    pub(crate) fn unmake(&self) {
+        for kind in ["json", "lock"] {
+            let _ = std::fs::remove_file(self.path.with_extension(kind));
+        }
+    }
+
     pub fn meta(&self) -> Result<ChannelMeta, String> {
         let path = self.path.with_extension("json");
         let text = std::fs::read_to_string(&path).map_err(|error| io(&path, error))?;

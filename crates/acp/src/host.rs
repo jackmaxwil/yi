@@ -287,9 +287,69 @@ pub(crate) const OFFERED: [(&str, Shape, Shape); 41] = [
 /// sandbox, where judging its command as a contained `bash` call would not hold.
 const SUBSCRIBED: [&str; 4] = ["clock", "channel", "file", "exec"];
 
+/// Incident: the host reads keys no typed field names (`intent` forged a job's `user://`
+/// provenance, `overlap` and `catchUp` multiplied its runs), so these verbs take their fields only.
+const KEYED: [(&str, &[&str]); 7] = [
+    (
+        "rlm_watch.create",
+        &[
+            "probe",
+            "every",
+            "everyMs",
+            "timeout",
+            "timeoutMs",
+            "stall",
+            "stallMs",
+            "success",
+            "fail",
+            "failProbe",
+            "progress",
+            "todo",
+            "label",
+            "deliveryMode",
+        ],
+    ),
+    ("rlm_watch.check", &["id"]),
+    ("tree.check", &["tree", "cmd", "wait_s"]),
+    (
+        "rlm_heartbeat.create",
+        &[
+            "address",
+            "schedule",
+            "prompt",
+            "label",
+            "deliveryMode",
+            "filter",
+            "batch",
+            "windowMs",
+            "minIntervalMs",
+            "retention",
+        ],
+    ),
+    ("rlm_heartbeat.update", &["id", "status"]),
+    (
+        "goal.create",
+        &["objective", "token_budget", "check", "check_timeout_ms"],
+    ),
+    ("goal.update", &["status"]),
+];
+
+/// A client goal's largest token budget: ten fills of the largest context window the catalogue
+/// carries (1,000,000), so a goal a program leaves behind ends within a bounded spend.
+pub const GOAL_TOKENS_MAX: u64 = 10_000_000;
+
 /// A request an offered verb takes from a cell but not from a client, refused by why: it would
 /// change a plan, run an adapter no gate judges, or work with no end. Each is an exact shape.
 fn narrowed(verb: &str, payload: &Map<String, Value>) -> Option<String> {
+    if let Some((_, keys)) = KEYED.iter().find(|(name, _)| *name == verb)
+        && let Some(stray) = payload.keys().find(|key| !keys.contains(&key.as_str()))
+    {
+        return Some(format!(
+            "{verb} from a client takes only {}; {} is not one of them",
+            keys.join(", "),
+            echoed(stray)
+        ));
+    }
     let word = |key: &str| payload.get(key).and_then(Value::as_str);
     let absent = |key: &str| payload.get(key).is_none_or(Value::is_null);
     match verb {
@@ -316,8 +376,17 @@ fn narrowed(verb: &str, payload: &Map<String, Value>) -> Option<String> {
                 echoed(address)
             ))
         }
-        "goal.create" if payload.get("token_budget").and_then(Value::as_u64).unwrap_or(0) == 0 => {
-            Some("goal.create from a client names a token_budget of at least 1: a goal starts turn after turn until it is complete or blocked, and a client's stops when its budget is spent".to_owned())
+        "goal.create"
+            if !(1..=GOAL_TOKENS_MAX).contains(
+                &payload
+                    .get("token_budget")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0),
+            ) =>
+        {
+            Some(format!(
+                "goal.create from a client names a token_budget of 1 to GOAL_TOKENS_MAX, {GOAL_TOKENS_MAX}: a goal starts turn after turn until it is complete or blocked, and a client's stops when its budget is spent"
+            ))
         }
         _ => None,
     }
@@ -455,6 +524,11 @@ fn drop_wait(wait: Wait, sink: &LineSink) {
     }
 }
 
+/// A request id as text, the form an ask about its command names it by.
+fn id_text(id: &Value) -> String {
+    id.as_str().map_or_else(|| id.to_string(), str::to_owned)
+}
+
 impl crate::AcpState {
     /// Answered by the verb's own task once it settles; only a refusal answers here.
     pub(crate) fn host(
@@ -485,7 +559,7 @@ impl crate::AcpState {
             Ok(started) => started,
             Err(refused) => return Some(Err(refused)),
         };
-        let Some(future) = service.client_request(&asked.verb, payload) else {
+        let Some(future) = service.client_request((&asked.verb, id_text(&id)), payload) else {
             let missing = format!(
                 "host request type \"{}\" is not available in this session",
                 asked.verb

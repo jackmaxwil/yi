@@ -809,8 +809,9 @@ class Goal:
     check_timeout_ms: object = None
     check_failure: object = None
     discoveries: object = None
+    by_client: object = None
     extra: object = None
-    WIRE = {'objective': ('objective', 'String'), 'status': ('status', 'GoalStatus'), 'token_budget': ('tokenBudget', 'Option<u64>'), 'tokens_used': ('tokensUsed', 'u64'), 'time_used_seconds': ('timeUsedSeconds', 'u64'), 'created': ('created', 'u64'), 'updated': ('updated', 'u64'), 'check': ('check', 'Option<String>'), 'check_timeout_ms': ('checkTimeoutMs', 'Option<u64>'), 'check_failure': ('checkFailure', 'Option<String>'), 'discoveries': ('discoveries', 'Vec<crate::subagent::Discovery>'), 'extra': ('extra', 'Map<String, Value>')}
+    WIRE = {'objective': ('objective', 'String'), 'status': ('status', 'GoalStatus'), 'token_budget': ('tokenBudget', 'Option<u64>'), 'tokens_used': ('tokensUsed', 'u64'), 'time_used_seconds': ('timeUsedSeconds', 'u64'), 'created': ('created', 'u64'), 'updated': ('updated', 'u64'), 'check': ('check', 'Option<String>'), 'check_timeout_ms': ('checkTimeoutMs', 'Option<u64>'), 'check_failure': ('checkFailure', 'Option<String>'), 'discoveries': ('discoveries', 'Vec<crate::subagent::Discovery>'), 'by_client': ('byClient', 'bool'), 'extra': ('extra', 'Map<String, Value>')}
     __getitem__ = _key
 
 

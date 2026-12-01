@@ -136,7 +136,7 @@ class HostReplies(unittest.TestCase):
 
     def test_each_recorded_command_verb_reply_reads_as_the_kernels_does(self):
         frames = {q["id"]: r for q, r in ((json.loads(a), json.loads(b)) for a, b in zip(*[iter(
-            HOST.with_name("host-v7.jsonl").read_text().splitlines())] * 2))}
+            HOST.with_name("host-v8.jsonl").read_text().splitlines())] * 2))}
         reply = lambda gen, rid: answered(self.core, gen, frames[rid])
         watcher, watched = reply(self.core.arm_watch("false", {"every": 3600, "fail_probe": None}), "k0")
         job, subscribed = reply(self.core.subscribe("clock://every 1h", {"label": "tick"}, {}), "k4")
@@ -154,20 +154,19 @@ class HostReplies(unittest.TestCase):
         with self.assertRaises(yi_sdk.NotYet) as unbudgeted:
             reply(self.core.goal_create("ship it", None, None, None), "k10")
         self.assertIn("an installed adapter runs on the host outside the sandbox", str(adapter.exception))
-        self.assertIn("names a token_budget of at least 1", str(unbudgeted.exception))
+        self.assertIn("names a token_budget of 1 to GOAL_TOKENS_MAX", str(unbudgeted.exception))
 
-    def test_only_an_ask_about_a_command_in_flight_reaches_approve(self):
-        ask = lambda patch, call_id="": {"title": "bash requires permission", "description": f"x: {patch}",
-                                         "subject": {"toolCall": {"toolCallId": call_id, "content": [
-                                             {"type": "diff", "patch": {"text": patch}}]}}}
-        self.assertIsNone(self.core.hosted(ask("touch x")), "no request is in flight")
-        self.core.hosting = ("touch x",)
-        call = self.core.hosted(ask("touch x"))
+    def test_only_an_ask_naming_a_request_in_flight_reaches_approve(self):
+        ask = lambda patch, call_id: {"title": "bash requires permission", "description": f"x: {patch}",
+                                      "subject": {"toolCall": {"toolCallId": call_id, "content": [
+                                          {"type": "diff", "patch": {"text": patch}}]}}}
+        self.assertIsNone(self.core.hosted(ask("touch x", "_yi/host:sdk3")), "no request is in flight")
+        self.core.hosting = {"sdk3"}
+        call = self.core.hosted(ask("touch x", "_yi/host:sdk3"))
         self.assertEqual((call.tool, call.args, call.child), ("bash", {"command": "touch x"}, None))
-        self.assertIsNone(self.core.hosted(ask("touch y")), "a command the request does not carry")
+        self.assertIsNone(self.core.hosted(ask("touch x", "_yi/host:sdk4")), "another request's ask")
+        self.assertIsNone(self.core.hosted(ask("touch x", "")), "a cell's armed command")
         self.assertIsNone(self.core.hosted(ask("touch x", "call-1")), "a turn's own call")
-        self.core.hosting = (None,)
-        self.assertEqual(self.core.hosted(ask("make check")).args, {"command": "make check"})
 
     def test_a_tree_is_refused_by_a_session_that_did_not_make_it(self):
         mine, theirs = object.__new__(yi_sdk.Session), object.__new__(yi_sdk.Session)

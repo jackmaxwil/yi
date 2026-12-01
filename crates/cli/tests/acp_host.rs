@@ -13,8 +13,8 @@ use crate::yi_bin::yi_command;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
-/// v6's requests re-recorded, since the verbs that arm or run a command are offered, then theirs.
-const FIXTURE: &str = "../types/tests/fixtures/acp/host/host-v7.jsonl";
+/// v7's requests re-recorded, since a client's keys, budget and floor are held, then refusals.
+const FIXTURE: &str = "../types/tests/fixtures/acp/host/host-v8.jsonl";
 
 /// A scratch git repository under target/ holding the run's HOME and sessions, ignored by it.
 fn scratch_repo(tag: &str) -> Result<Scratch, Box<dyn Error>> {
@@ -167,7 +167,7 @@ fn a_host_session_replays_as_recorded() -> TestResult {
         }
         replayed = replayed.saturating_add(1);
     }
-    assert_eq!(replayed, 100, "every recorded request");
+    assert_eq!(replayed, 104, "every recorded request");
     client.finish()
 }
 
@@ -2168,7 +2168,6 @@ fn a_clients_command_is_asked_about_and_a_rejection_arms_nothing() -> TestResult
         (None, &json!(-32001)),
         "{reply}"
     );
-    std::thread::sleep(Duration::from_secs(2));
     assert_eq!(
         standing(&mut client, &session)?,
         json!([[], [], false]),
@@ -2207,31 +2206,46 @@ fn a_clients_command_is_asked_about_and_a_rejection_arms_nothing() -> TestResult
         standing(&mut client, &session)?[1].as_array().map(Vec::len),
         Some(1)
     );
-    let first = format!("touch '{}'; false", dir.join("once").display());
+    // A program named by path gets an always for the exact command; a bare name's would cover
+    // the program in this tree, and a file write's a directory.
+    let first = "./frobnicate --mark once";
     let watch = |probe: &str| json!({"probe": probe, "every": "1h"});
     let (ask, reply) = answered(
         &mut client,
         "once",
         &session,
-        ("rlm_watch.create", &watch(&first)),
-        ("touch", "allow_once"),
+        ("rlm_watch.create", &watch(first)),
+        ("frobnicate", "allow_always"),
     )?;
-    assert!(ask.is_some() && reply.get("result").is_some(), "{reply}");
-    let changed = format!("{first}; touch '{}'", dir.join("changed").display());
+    let label = ask.as_ref().map(|ask| ask["params"]["options"].to_string());
+    assert!(
+        reply.get("result").is_some() && label.is_some_and(|label| label.contains("exact command")),
+        "{reply}"
+    );
+    let (ask, reply) = answered(
+        &mut client,
+        "again",
+        &session,
+        ("rlm_watch.create", &watch(first)),
+        ("frobnicate", "reject_once"),
+    )?;
+    assert!(
+        ask.is_none() && reply.get("result").is_some(),
+        "the always did not hold for its own command: {reply}"
+    );
     let (ask, reply) = answered(
         &mut client,
         "changed",
         &session,
-        ("rlm_watch.create", &watch(&changed)),
-        ("touch", "reject_once"),
+        ("rlm_watch.create", &watch("./frobnicate --mark twice")),
+        ("frobnicate", "reject_once"),
     )?;
     assert!(
-        ask.is_some(),
-        "an approval reached a changed command: {reply}"
+        ask.is_some() && reply.get("error").is_some(),
+        "an always for one command reached a changed one: {reply}"
     );
     let listed = &standing(&mut client, &session)?[0];
-    assert_eq!(listed.as_array().map(Vec::len), Some(1), "{listed}");
-    assert!(!dir.join("changed").exists(), "the changed command ran");
+    assert_eq!(listed.as_array().map(Vec::len), Some(2), "{listed}");
     client.finish()
 }
 
@@ -2251,7 +2265,7 @@ fn a_clients_command_runs_unasked_under_yolo_and_a_gate_rule_refuses_it() -> Tes
     let session = new_faux_session(&mut client, &dir)?;
     let file = dir.join("home/probes.txt");
     let probe = format!("echo x >> '{}'; false", file.display());
-    let watch = json!({"probe": probe, "every": "1s"});
+    let watch = json!({"probe": probe, "every": "60s"});
     let (ask, reply) = answered(
         &mut client,
         "yolo",
@@ -2300,7 +2314,7 @@ fn a_closed_pipe_rejects_the_ask_about_a_clients_command() -> TestResult {
     let mode = json!({"sessionId": session, "configId": "mode", "type": "id", "value": "ask"});
     gone.request("mode", "session/set_config_option", mode)?;
     let touch = format!("touch '{}'", dir.join("ran").display());
-    let watch = json!({"probe": touch, "every": "1s"});
+    let watch = json!({"probe": touch, "every": "60s"});
     gone.send(&host_frame("w", &session, "rlm_watch.create", &watch))?;
     gone.read_until(|frame| frame["method"] == "session/request_permission")?;
     gone.finish()?;
@@ -2308,7 +2322,6 @@ fn a_closed_pipe_rejects_the_ask_about_a_clients_command() -> TestResult {
     next.request("i", "initialize", json!({"protocolVersion": 2}))?;
     let resume = json!({"sessionId": session, "cwd": dir.display().to_string()});
     next.request("resume", "session/resume", resume)?;
-    std::thread::sleep(Duration::from_secs(2));
     assert_eq!(standing(&mut next, &session)?[0], json!([]));
     assert!(!dir.join("ran").exists(), "the probe of a rejected ask ran");
     next.finish()
@@ -2497,7 +2510,7 @@ fn a_clients_goal_needs_a_budget_and_stops_when_it_is_spent() -> TestResult {
     let flags = ["--model", "faux/faux-1", "--yolo", "--faux", &script];
     let mut client = spawn(&dir, &flags)?;
     let session = new_faux_session(&mut client, &dir)?;
-    let budget = "goal.create from a client names a token_budget of at least 1: a goal starts turn after turn until it is complete or blocked, and a client's stops when its budget is spent";
+    let budget = "goal.create from a client names a token_budget of 1 to GOAL_TOKENS_MAX, 10000000: a goal starts turn after turn until it is complete or blocked, and a client's stops when its budget is spent";
     for (n, payload) in [
         json!({"objective": "ship it"}),
         json!({"objective": "ship it", "token_budget": 0}),
@@ -2668,22 +2681,27 @@ fn each_command_verb_answers_host_and_cell_alike() -> TestResult {
         )?;
     }
     // Invariant: the kernel's reply envelope carries its own `status`, so a cell never reads a
-    // goal's; a client does, and nothing else differs.
+    // goal's; a client does, and its own goal carries `byClient`; nothing else differs.
     let unstatused = |mut outcome: Value| {
         if let Some(reply) = outcome["ok"].as_object_mut() {
             reply.remove("status");
+            reply.remove("byClient");
         }
         unminted(outcome)
     };
     let goal = json!({"objective": "ship it", "token_budget": 1000, "check": "true"});
     let made = by_cell(&mut client, 90, &session, "goal.create", &goal)?;
-    both(&mut client, "goal.create", &goal, &goal)?;
     let done = json!({"status": "complete"});
     let completed = by_cell(&mut client, 91, &session, "goal.update", &done)?;
-    let host_made = by_host(&mut client, "goal", &session, "goal.create", &goal)?;
+    let other = second_session(&mut client, "goals", &dir)?;
+    let host_made = by_host(&mut client, "goal", &other, "goal.create", &goal)?;
     assert_eq!(unstatused(made), unstatused(host_made.clone()));
-    assert_eq!(host_made["ok"]["status"], "active", "{host_made}");
-    let host_done = by_host(&mut client, "done", &session, "goal.update", &done)?;
+    assert_eq!(
+        (&host_made["ok"]["status"], &host_made["ok"]["byClient"]),
+        (&json!("active"), &json!(true)),
+        "{host_made}"
+    );
+    let host_done = by_host(&mut client, "done", &other, "goal.update", &done)?;
     assert_eq!(unstatused(completed), unstatused(host_done.clone()));
     assert_eq!(host_done["ok"]["status"], "complete", "{host_done}");
     both(
@@ -2692,5 +2710,275 @@ fn each_command_verb_answers_host_and_cell_alike() -> TestResult {
         &json!({"status": "bogus"}),
         &json!({"status": "bogus"}),
     )?;
+    client.finish()
+}
+
+/// An installed adapter in the test's home: it reads its acks and sends nothing.
+fn adapter(dir: &Path) -> TestResult {
+    let adapters = dir.join("home/.yi/adapters");
+    std::fs::create_dir_all(&adapters)?;
+    let program = adapters.join("yi-adapter-hook");
+    std::fs::write(&program, "#!/bin/sh\nexec cat >/dev/null\n")?;
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))?;
+    Ok(())
+}
+
+/// Dies with a client's resume running a source a cell armed with no judgment for that client:
+/// an `exec://` command must be asked about again, an adapter (or a channel it feeds) refused.
+#[test]
+fn a_clients_resume_judges_the_source_a_cell_armed() -> TestResult {
+    let dir = scratch_repo("yi-host-resume")?;
+    adapter(&dir)?;
+    let script = faux_script(&dir, &[json!({"text": "hi"})])?;
+    let mut client = spawn(&dir, &["--model", "faux/faux-1", "--faux", &script])?;
+    let session = new_faux_session(&mut client, &dir)?;
+    let mode = json!({"sessionId": session, "configId": "mode", "type": "id", "value": "ask"});
+    client.request("mode", "session/set_config_option", mode)?;
+    let printed = cell_allowing(
+        &mut client,
+        &session,
+        "e = await rlm.subscribe('exec://echo resumed-probe?every=1h', {'label': 'e'})\na = await rlm.subscribe('hook://x', {'label': 'a'})\nfor j in (e, a):\n    await rlm.host_request('rlm_heartbeat.update', {'id': j['job']['id'], 'status': 'pause'})\nprint('IDS', e['job']['id'], a['job']['id'], a['job']['channel']['path'])",
+    )?;
+    let ids: Vec<&str> = (printed.split_once("IDS ").map(|(_, rest)| rest))
+        .and_then(|rest| rest.split("\\n").next())
+        .map(|line| line.split(' ').collect())
+        .ok_or(printed.clone())?;
+    let [exec, hook, path] = ids.as_slice() else {
+        return Err(printed.into());
+    };
+    let resume = |id: &str| json!({"id": id, "status": "resume"});
+    let (ask, reply) = answered(
+        &mut client,
+        "r-exec",
+        &session,
+        ("rlm_heartbeat.update", &resume(exec)),
+        ("resumed-probe", "reject_once"),
+    )?;
+    assert!(
+        ask.is_some(),
+        "a cell's exec source resumed unjudged: {reply}"
+    );
+    let (ask, reply) = answered(
+        &mut client,
+        "r-hook",
+        &session,
+        ("rlm_heartbeat.update", &resume(hook)),
+        ("hook", "allow_once"),
+    )?;
+    let refused = reply["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        ask.is_none() && refused.contains("is an installed adapter"),
+        "{reply}"
+    );
+    let name = Path::new(path).file_stem().and_then(|stem| stem.to_str());
+    let fed = json!({"address": format!("channel://{}", name.ok_or("a channel")?), "prompt": "p"});
+    let (ask, reply) = answered(
+        &mut client,
+        "fed",
+        &session,
+        ("rlm_heartbeat.create", &fed),
+        ("hook", "allow_once"),
+    )?;
+    let refused = reply["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        ask.is_none() && refused.contains("is an installed adapter"),
+        "{reply}"
+    );
+    let jobs = standing(&mut client, &session)?;
+    let statuses: Vec<&Value> = (jobs[1].as_array().into_iter().flatten())
+        .map(|job| &job["status"])
+        .collect();
+    assert_eq!(statuses, [&json!("paused"), &json!("paused")], "{jobs}");
+    client.finish()
+}
+
+/// Dies with work a client arms ticking oftener than the client floor, multiplying its runs by
+/// a policy key, forging provenance through a key no field names, reading outside the checkout,
+/// subscribing to a channel another source feeds, or a refused create leaving a channel behind.
+#[test]
+fn a_clients_subscription_keeps_the_floor_the_checkout_and_its_own_source() -> TestResult {
+    let dir = scratch_repo("yi-host-floor")?;
+    let script = faux_script(&dir, &[json!({"text": "hi"})])?;
+    let flags = ["--model", "faux/faux-1", "--yolo", "--faux", &script];
+    let mut client = spawn(&dir, &flags)?;
+    let session = new_faux_session(&mut client, &dir)?;
+    let floor = "work a client arms runs at most once per CLIENT_FLOOR_MS, 60000 ms";
+    let sub = |address: &str| json!({"address": address, "prompt": "p", "label": "l"});
+    let refused = [
+        (
+            "rlm_watch.create",
+            json!({"probe": "false", "every": "59s"}),
+            floor,
+        ),
+        ("rlm_heartbeat.create", sub("clock://every 59s"), floor),
+        ("rlm_heartbeat.create", sub("exec://true?every=59s"), floor),
+        (
+            "rlm_heartbeat.create",
+            json!({"address": "exec://true?every=2h", "prompt": "p", "minIntervalMs": 59_000}),
+            floor,
+        ),
+        (
+            "rlm_heartbeat.create",
+            json!({"address": "clock://every 1h", "prompt": "p", "overlap": "allow"}),
+            "overlap is not one of them",
+        ),
+        (
+            "rlm_heartbeat.create",
+            json!({"address": "clock://every 1h", "prompt": "p", "intent": ["user://1"]}),
+            "intent is not one of them",
+        ),
+        (
+            "rlm_heartbeat.create",
+            sub("file:///etc/passwd"),
+            "reads a path outside this session's checkout",
+        ),
+    ];
+    let channels = dir.join("sessions/channels");
+    let listed = |dir: &Path| -> Vec<PathBuf> {
+        let mut names: Vec<PathBuf> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| !path.to_string_lossy().contains("/mail-"))
+            .collect();
+        names.sort();
+        names
+    };
+    let before = listed(&channels);
+    for (n, (verb, payload, why)) in refused.iter().enumerate() {
+        let reply = host(
+            &mut client,
+            &format!("f{n}"),
+            &session,
+            verb,
+            payload.clone(),
+        )?;
+        let message = reply["error"]["message"].as_str().unwrap_or_default();
+        assert!(message.contains(why), "{verb} {payload}: {reply}");
+    }
+    assert_eq!(listed(&channels), before, "a refused create left a channel");
+    for (n, (verb, payload)) in [
+        (
+            "rlm_watch.create",
+            json!({"probe": "false", "every": "60s"}),
+        ),
+        ("rlm_heartbeat.create", sub("clock://every 60s")),
+        ("rlm_heartbeat.create", sub("exec://true?every=60s")),
+        ("rlm_heartbeat.create", sub("file://README.md")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        result_of(&host(
+            &mut client,
+            &format!("ok{n}"),
+            &session,
+            verb,
+            payload,
+        )?)?;
+    }
+    let address = "exec://true?every=3h";
+    let name = yi_runtime::schedule::channel::name_of(address)?;
+    std::fs::create_dir_all(&channels)?;
+    let swapped = format!("exec://touch '{}'", dir.join("swapped").display());
+    let meta = json!({"source": swapped, "retention": {"count": 256}, "acks": {}});
+    std::fs::write(channels.join(format!("{name}.json")), meta.to_string())?;
+    let reply = host(
+        &mut client,
+        "swap",
+        &session,
+        "rlm_heartbeat.create",
+        sub(address),
+    )?;
+    let message = reply["error"]["message"].as_str().unwrap_or_default();
+    assert!(message.contains("already fed by"), "{reply}");
+    client.finish()
+}
+
+/// Dies with a client completing, blocking or replacing a goal the person or the model set
+/// (which changes only with a `user://` citation), or with a client goal's budget unbounded.
+#[test]
+fn a_client_settles_and_replaces_only_its_own_goal() -> TestResult {
+    let dir = scratch_repo("yi-host-owngoal")?;
+    let script = faux_script(&dir, &[json!({"text": "hi"})])?;
+    let flags = ["--model", "faux/faux-1", "--yolo", "--faux", &script];
+    let mut client = spawn(&dir, &flags)?;
+    let session = new_faux_session(&mut client, &dir)?;
+    let goal = |budget: Value| json!({"objective": "ship it", "token_budget": budget});
+    by_cell(&mut client, 0, &session, "goal.create", &goal(json!(100)))?;
+    let theirs = "this session's goal was set by the person or the model, not by a client: a client settles or replaces only a goal a client created";
+    let attempts = [
+        ("goal.update", json!({"status": "blocked"})),
+        ("goal.update", json!({"status": "complete"})),
+        ("goal.create", goal(json!(100))),
+    ];
+    for (n, (verb, payload)) in attempts.iter().enumerate() {
+        let reply = host(
+            &mut client,
+            &format!("t{n}"),
+            &session,
+            verb,
+            payload.clone(),
+        )?;
+        assert_eq!(reply["error"]["message"], theirs, "{verb}: {reply}");
+    }
+    by_cell(
+        &mut client,
+        1,
+        &session,
+        "goal.update",
+        &json!({"status": "complete"}),
+    )?;
+    let replaced = host(
+        &mut client,
+        "rep",
+        &session,
+        "goal.create",
+        goal(json!(100)),
+    )?;
+    assert_eq!(replaced["error"]["message"], theirs, "{replaced}");
+    let other = second_session(&mut client, "other", &dir)?;
+    let max = yi_acp::host::GOAL_TOKENS_MAX;
+    for (n, budget) in [json!(u64::MAX), json!(max.saturating_add(1))]
+        .into_iter()
+        .enumerate()
+    {
+        let reply = host(
+            &mut client,
+            &format!("b{n}"),
+            &other,
+            "goal.create",
+            goal(budget),
+        )?;
+        assert_eq!(reply["error"]["code"], -32001, "{reply}");
+    }
+    let mine = result_of(&host(
+        &mut client,
+        "mine",
+        &other,
+        "goal.create",
+        goal(json!(max)),
+    )?)?;
+    assert_eq!(mine["byClient"], true, "{mine}");
+    let blocked = host(
+        &mut client,
+        "own",
+        &other,
+        "goal.update",
+        json!({"status": "blocked"}),
+    )?;
+    assert_eq!(result_of(&blocked)?["status"], "blocked");
+    let done = json!({"status": "complete"});
+    let done = host(&mut client, "done", &other, "goal.update", done)?;
+    assert_eq!(result_of(&done)?["status"], "complete");
+    result_of(&host(
+        &mut client,
+        "again",
+        &other,
+        "goal.create",
+        goal(json!(100)),
+    )?)?;
     client.finish()
 }
