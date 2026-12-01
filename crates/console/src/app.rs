@@ -35,11 +35,6 @@ struct Anim {
     start: Instant,
 }
 
-fn ease_out_cubic(t: f32) -> f32 {
-    let inverse = 1.0 - t.clamp(0.0, 1.0);
-    1.0 - inverse * inverse * inverse
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RequestKind {
     Initialize,
@@ -59,12 +54,14 @@ pub enum RequestKind {
     Plan(SessionId),
     SetConfig(SessionId),
     Settings(PaneId, settings::Ask),
+    Manage(PaneId),
     Sidebar,
     Fork(PaneId),
     Open(String),
     Steer,
     Shutdown,
     Rewrite(SessionId, u64),
+    Suggest(SessionId, u64),
 }
 
 struct Pending {
@@ -263,13 +260,8 @@ impl App {
             .map(|(id, _)| *id)
             .collect();
         for id in expired {
-            match self.pending.remove(&id) {
-                Some(Pending {
-                    kind: RequestKind::Rewrite(session, ask),
-                    ..
-                }) => self.answer_rewrite(&session, ask, Err("the daemon did not answer".into())),
-                Some(pending) => self.note(&format!("request timed out: {:?}", pending.kind)),
-                None => {}
+            if let Some(pending) = self.pending.remove(&id) {
+                self.expired(&pending.kind);
             }
         }
         if self.connected() && now >= self.next_list_poll {
@@ -319,7 +311,8 @@ impl App {
             };
             let elapsed = now.saturating_duration_since(anim.start);
             let t = elapsed.as_secs_f32() / SPLIT_ANIM.as_secs_f32();
-            let ratio = 0.12 + (anim.to - 0.12) * ease_out_cubic(t);
+            let inverse = 1.0 - t.clamp(0.0, 1.0);
+            let ratio = 0.12 + (anim.to - 0.12) * (1.0 - inverse * inverse * inverse);
             let tab = anim.tab;
             let path = anim.path.clone();
             if let Some(tab) = self.state.tabs.get_mut(tab) {
@@ -461,8 +454,8 @@ impl App {
             return;
         };
         trace_answered(&pending);
-        if let RequestKind::Rewrite(session, ask) = &pending.kind {
-            return self.absorb_rewrite(session, *ask, value);
+        if self.absorb_side(&pending.kind, value) {
+            return;
         }
         let _span = yi_types::trace::span("console.reduce_response");
         if self.pane_reply(outbound, &pending.kind, value) {
@@ -527,11 +520,13 @@ impl App {
             RequestKind::Why(session) => self.absorb_why(&session, &result),
             RequestKind::SetConfig(_)
             | RequestKind::Settings(..)
+            | RequestKind::Manage(_)
             | RequestKind::Fork(_)
             | RequestKind::Steer
             | RequestKind::Shutdown
             | RequestKind::Sidebar
-            | RequestKind::Rewrite(..) => {}
+            | RequestKind::Rewrite(..)
+            | RequestKind::Suggest(..) => {}
             RequestKind::Open(name) => self.note(&format!("launched {name}")),
             RequestKind::Slash(session) => {
                 if let Some(text) = result.get("text").and_then(Value::as_str) {
@@ -876,6 +871,9 @@ impl App {
                     self.dirty = true;
                 }
                 Mode::Normal if self.state.zone == Zone::Panes => {
+                    if self.settings_paste(&text) {
+                        return;
+                    }
                     self.chat_event(CtEvent::Paste(text));
                 }
                 _ => {}
@@ -993,6 +991,7 @@ mod rows;
 mod settings;
 mod show;
 pub(crate) mod snap;
+mod suggest;
 mod terminal;
 
 pub use mouse::MouseKind;

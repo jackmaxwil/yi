@@ -28,6 +28,10 @@ pub struct ModelRoles {
     /// shown before it is sent. Unset, nothing is built and no control is drawn.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rewriter: Option<String>,
+    /// Naming a model turns on next-prompt suggestions: after a turn ends and the user is idle,
+    /// it proposes one line for the empty composer. Unset, nothing is built and nothing is shown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suggester: Option<String>,
 }
 
 /// `~/.yi/config.json` is the whole user surface. Config is not durable state, so §20's
@@ -604,7 +608,7 @@ pub enum ApprovalMode {
 }
 
 /// `node`: overrides `~/.yi/node.json` field by field; `slots` bounds the kernels this
-/// machine holds live at once, and `isolation` the placements a spawn may ask for.
+/// machine holds live at once, unset meaning no bound, and `isolation` the placements a spawn may ask for.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NodeConfig {

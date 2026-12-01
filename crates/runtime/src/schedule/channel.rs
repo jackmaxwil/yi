@@ -52,19 +52,11 @@ fn replace(path: &Path, text: &str) -> Result<(), String> {
     yi_session::replace_file(path, text.as_bytes()).map_err(|error| io(path, error))
 }
 
-fn valid_name(name: &str) -> bool {
-    !name.is_empty()
-        && !name.starts_with('.')
-        && name
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
-}
-
 /// A channel address without its filter: `channel://<name>`, or an adapter URI whose channel is
 /// named `<scheme>-<12 hex of its sha256>`.
 pub fn name_of(address: &str) -> Result<String, String> {
     if let Some(name) = address.strip_prefix(CHANNEL_SCHEME) {
-        return if valid_name(name) {
+        return if yi_types::mcp::valid_name(name) {
             Ok(name.to_owned())
         } else {
             Err(format!(

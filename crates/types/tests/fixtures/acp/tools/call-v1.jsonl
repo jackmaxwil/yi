@@ -1,0 +1,4 @@
+{"jsonrpc":"2.0","id":"tool_01a22db3-f761-7078-94b3-da321132fc94_0","method":"_yi/tool_call","params":{"sessionId":"01a22db3-f761-7078-94b3-da321132fc94","toolCallId":"c1","name":"lookup","arguments":{"city":"Oslo","units":["c"]}}}
+{"jsonrpc":"2.0","id":"tool_01a22db3-f761-7078-94b3-da321132fc94_0","result":{"content":[{"type":"text","text":"Oslo: 4C, wind 3 m/s"},{"type":"text","text":"Source: the client's table."}]}}
+{"jsonrpc":"2.0","id":"tool_01a22db3-f761-7078-94b3-da321132fc94_1","method":"_yi/tool_call","params":{"sessionId":"01a22db3-f761-7078-94b3-da321132fc94","toolCallId":"c2","name":"lookup","arguments":{"city":"Nowhere"}}}
+{"jsonrpc":"2.0","id":"tool_01a22db3-f761-7078-94b3-da321132fc94_1","result":{"content":[{"type":"text","text":"No city called Nowhere."}],"isError":true,"_meta":{"client":"recorder"}}}

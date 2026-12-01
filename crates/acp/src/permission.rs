@@ -15,7 +15,7 @@ use crate::LineSink;
 
 /// `None` once stdin has ended: no answer can come, so an ask rejects instead of waiting.
 pub(crate) type PendingAsks = Arc<Mutex<Option<HashMap<String, std::sync::mpsc::Sender<Value>>>>>;
-const POLL: Duration = Duration::from_millis(100);
+pub(crate) const POLL: Duration = Duration::from_millis(100);
 
 pub(crate) enum PendingWait {
     UntilStopped,

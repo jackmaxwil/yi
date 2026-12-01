@@ -11,7 +11,7 @@ impl Supervisor {
     /// told at once. True when `frame` was a show and is dealt with.
     pub(super) fn worker_asked(&mut self, root: &str, frame: &Value, line: &str) -> bool {
         if frame.get("method").and_then(Value::as_str) != Some(SHOW_METHOD) {
-            return false;
+            return self.ask_lender(root, frame, line);
         }
         let session = frame.pointer("/params/sessionId").and_then(Value::as_str);
         let entry = session.and_then(|session| self.sessions.get(session));

@@ -65,6 +65,7 @@ pub mod kernel;
 pub mod lane;
 pub mod lease;
 pub mod mail;
+pub mod manage;
 pub mod mcp;
 pub mod memory;
 pub mod message;

@@ -86,6 +86,46 @@ fn checked(
     Ok(checked)
 }
 
+/// Dies with a `_yi/host` verb's reply losing a key, a null, or a newer key through its shape
+/// (fixtures/acp/host, recorded from `yi acp` on the faux model).
+#[test]
+fn every_recorded_host_reply_keeps_its_body_and_a_newer_key() -> Result<(), Box<dyn Error>> {
+    use yi_types::acp_method::{
+        HostInterruptReply, HostResultReply, HostSpawnReply, HostStatusReply, HostSubagents,
+        HostWaitReply,
+    };
+    let path = crate::workspace_root()?.join("crates/types/tests/fixtures/acp/host/host-v1.jsonl");
+    let text = std::fs::read_to_string(path)?;
+    let lines: Vec<&str> = text.lines().collect();
+    let mut checked = 0_usize;
+    for pair in lines.chunks(2) {
+        let [request, reply] = pair else {
+            return Err("a request without its reply".into());
+        };
+        let request: Value = serde_json::from_str(request)?;
+        let Some(result) = serde_json::from_str::<Value>(reply)?.get("result").cloned() else {
+            continue;
+        };
+        let through: Through = match request["params"]["verb"].as_str() {
+            Some("rlm.run") => through::<HostSpawnReply>,
+            Some("rlm.wait") => through::<HostWaitReply>,
+            Some("rlm.status") => through::<HostStatusReply>,
+            Some("rlm.list_subagents") => through::<HostSubagents>,
+            Some("rlm.result") => through::<HostResultReply>,
+            Some("rlm.interrupt") => through::<HostInterruptReply>,
+            other => return Err(format!("no shape for {other:?}").into()),
+        };
+        let mut expected = result.clone();
+        if let Some(object) = expected.as_object_mut() {
+            object.insert("zzNewer".to_owned(), serde_json::json!([1.5, null]));
+        }
+        assert_eq!(through(&result)?, expected, "{request}");
+        checked = checked.saturating_add(1);
+    }
+    assert_eq!(checked, 7);
+    Ok(())
+}
+
 /// Dies with the turn record or the new request fields renamed, a null `answer` folded into an
 /// absent one, or a newer key dropped (fixtures/acp/turn, recorded from the worker; the gap
 /// line is built from a recorded one, since no run can force the update stream to lag).

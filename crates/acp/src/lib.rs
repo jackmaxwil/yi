@@ -3,9 +3,11 @@
 
 mod attach;
 pub mod cells;
+pub mod client_tools;
 pub mod daemon;
 mod fork;
 mod forward;
+pub mod host;
 pub mod method;
 mod quota;
 pub mod replay;
@@ -13,6 +15,7 @@ mod resident;
 pub mod review;
 mod rewrite;
 pub mod show;
+mod suggest;
 pub(crate) mod swap;
 mod turn;
 pub mod update;
@@ -20,7 +23,7 @@ pub mod update;
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use agent_client_protocol_schema::v2 as acp;
@@ -40,7 +43,7 @@ use yi_types::subagent::ChildId;
 
 use crate::forward::{Forward, Parent, forward_parent, session_name};
 use crate::permission::PendingAsks;
-use crate::update::{IdMap, PendingPrompt, PendingPrompts, update_notification};
+use crate::update::{IdMap, PendingPrompts, update_notification};
 
 pub const PROTOCOL_VERSION: u16 = 2;
 pub const VERSION_MISMATCH_ERROR: &str =
@@ -114,6 +117,7 @@ struct SessionHandle {
     forwarder: JoinHandle<()>,
     prompts: PendingPrompts,
     last_active: Arc<AtomicU64>,
+    running: Arc<AtomicBool>,
 }
 
 impl Drop for SessionHandle {
@@ -127,6 +131,7 @@ impl Drop for SessionHandle {
 
 struct AcpState {
     user_cells: crate::cells::UserCells,
+    host_requests: crate::host::HostRequests,
     repo: JsonlRepo,
     schedules_root: std::path::PathBuf,
     sessions: HashMap<String, SessionHandle>,
@@ -137,6 +142,7 @@ struct AcpState {
     /// The sessions a client opened saying it can show things: built with the `show` tool.
     shows: HashSet<String>,
     opened: crate::turn::Opened,
+    lent: HashMap<String, Vec<yi_types::acp::AcpClientTool>>,
     wake: tokio::sync::mpsc::WeakUnboundedSender<attach::Incoming>,
     defaults: Arc<dyn Fn() -> Option<SessionDefaults> + Send + Sync>,
     build: SessionBuilder,
@@ -229,6 +235,7 @@ impl AcpState {
         if let Some(lane) = session.lane() {
             lane.reattach();
         }
+        self.relend(&session_id, &session);
         let session = Arc::new(session);
         if let Some(todos) = session.todos() {
             let sink = Arc::clone(&self.sink);
@@ -262,13 +269,13 @@ impl AcpState {
         parent.watch_workdir();
         parent.watch_claims();
         parent.watch_plan();
-        let forwarder = tokio::spawn(forward_parent(events, parent));
         self.sessions.insert(
             session_id.clone(),
             SessionHandle {
                 session,
                 host,
-                forwarder,
+                running: Arc::clone(&parent.running),
+                forwarder: tokio::spawn(forward_parent(events, parent)),
                 prompts,
                 last_active,
             },
@@ -339,9 +346,12 @@ impl AcpState {
         meta.yi.name = self
             .store_of(session_id)
             .and_then(|store| session_name(&store));
-        meta.yi.rewriter = (self.sessions.get(session_id))
-            .and_then(|handle| handle.session.rewriter())
-            .map(|rewriter| rewriter.start());
+        meta.yi.rewriter = self.rewriter_start(session_id);
+        meta.yi.suggester = self.suggester_on(session_id);
+        meta.yi.running = self
+            .sessions
+            .get(session_id)
+            .is_some_and(|handle| handle.running.load(Ordering::SeqCst));
         meta
     }
 
@@ -360,54 +370,6 @@ impl AcpState {
         self.settle(id);
     }
 
-    /// Answered by the forwarder once the prompt is inserted; only a refusal answers here.
-    fn prompt(&mut self, request: Value, params: &Value) -> Option<Result<Value, (i64, String)>> {
-        if let Some(id) = params.get("sessionId").and_then(Value::as_str) {
-            let id = id.to_owned();
-            self.ensure_loaded(&id);
-        }
-        self.prompt_serial = self.prompt_serial.saturating_add(1);
-        let message_id = format!("msg_p{}", self.prompt_serial);
-        let (handle, _) = match self.session(params) {
-            Ok(found) => found,
-            Err(refused) => return Some(Err(refused)),
-        };
-        (handle.last_active).store(daemon::now_ms(), std::sync::atomic::Ordering::Relaxed);
-        let (text, images, schema) = match crate::turn::prompt_parts(params) {
-            Ok(parts) => parts,
-            Err(error) => return Some(Err((INVALID_PARAMS, format!("_meta.yi.schema: {error}")))),
-        };
-        let alone = schema.is_some();
-        let pending = PendingPrompt {
-            text: text.clone(),
-            message_id: message_id.clone(),
-            request: Some(request),
-            schema,
-        };
-        crate::update::queued(&handle.prompts).push(pending);
-        let prompt = yi_types::message::AgentMessage::user_input_with_images(&text, images);
-        let submitted = if alone {
-            handle.session.submit_alone(prompt)
-        } else {
-            handle.session.submit_message(prompt)
-        };
-        match submitted {
-            Ok(Some(place)) => {
-                // The forwarder may have inserted it first and answered with the request.
-                crate::update::queued(&handle.prompts)
-                    .iter_mut()
-                    .find(|held| held.message_id == message_id)
-                    .and_then(|held| held.request.take())?;
-                let answer = yi_types::acp::AcpPromptResult {
-                    message_id,
-                    queue_place: u64::try_from(place).ok(),
-                };
-                Some(Ok(json!(answer)))
-            }
-            _ => None,
-        }
-    }
-
     fn emit_config(&self, session_id: &str) {
         let Some(handle) = self.sessions.get(session_id) else {
             return;
@@ -419,6 +381,7 @@ impl AcpState {
             options.collect(),
             handle.session.model().context_window,
             handle.session.rewriter().map(|rewriter| rewriter.start()),
+            Some(self.suggester_on(session_id)),
         );
         (self.sink)(&update_notification(session_id, update));
     }
@@ -511,6 +474,7 @@ impl AcpState {
         match method {
             "initialize" => self.initialize(params),
             "session/new" => {
+                let lent = client_tools::declared(params)?;
                 let creating = yi_types::trace::span("acp.repo_create");
                 let store = self
                     .repo
@@ -522,6 +486,7 @@ impl AcpState {
                     let session_id = self
                         .attach(&store)
                         .map_err(|error| (INTERNAL_ERROR, error))?;
+                    self.lend_new(&session_id, lent)?;
                     self.emit_servers_notice(&session_id, params);
                     return Ok(json!(self.session_result(&session_id)));
                 };
@@ -531,14 +496,16 @@ impl AcpState {
                     mode_value(Some(defaults.mode)),
                 );
                 let session_id = self.attach_later(&store);
+                self.lend_new(&session_id, lent)?;
                 self.emit_servers_notice(&session_id, params);
                 let mut result = self.session_result(&session_id);
                 result.config_options = options;
                 Ok(json!(result))
             }
             "session/cancel" => {
-                let (handle, _) = self.session(params)?;
+                let (handle, id) = self.session(params)?;
                 handle.session.abort();
+                self.host_requests.cancel(&id, &self.sink);
                 Ok(json!({}))
             }
             "session/list" => {
@@ -552,6 +519,7 @@ impl AcpState {
                 )))
             }
             "session/resume" => {
+                let lent = client_tools::declared(params)?;
                 let id = self.reopened(params)?;
                 let store = match self.store_of(&id) {
                     Some(store) => store,
@@ -559,6 +527,7 @@ impl AcpState {
                         .open_later(&id)
                         .map_err(|error| (INVALID_PARAMS, error))?,
                 };
+                self.lend_resumed(&id, lent)?;
                 self.emit_servers_notice(&id, params);
                 let mut meta = self.session_meta(&id);
                 // v2 clients send `{"type": "start"}`; a bare number is the
@@ -592,8 +561,10 @@ impl AcpState {
                     crate::resident::forget(&id);
                 }
                 self.user_cells.close(&id);
+                self.host_requests.cancel(&id, &self.sink);
                 self.drop_session(&id);
                 self.opened.forget(&id);
+                self.lent.remove(&id);
                 self.closed.insert(id);
                 Ok(json!({}))
             }
@@ -601,6 +572,7 @@ impl AcpState {
                 let id = Self::session_id(params)?;
                 self.building.remove(&id);
                 let loaded = self.sessions.contains_key(&id);
+                self.host_requests.cancel(&id, &self.sink);
                 self.drop_session(&id);
                 self.opened.forget(&id);
                 if !loaded {
@@ -881,6 +853,7 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
     let (line_tx, mut line_rx) = tokio::sync::mpsc::unbounded_channel::<attach::Incoming>();
     let mut state = AcpState {
         user_cells: crate::cells::UserCells::default(),
+        host_requests: crate::host::HostRequests::default(),
         repo,
         schedules_root,
         sessions: HashMap::new(),
@@ -889,6 +862,7 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
         closed: HashSet::new(),
         shows: HashSet::new(),
         opened: crate::turn::Opened::default(),
+        lent: HashMap::new(),
         wake: line_tx.downgrade(),
         defaults: options.defaults,
         build: options.build,
@@ -975,18 +949,25 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
                         "_yi/prepare_replace" => Some(Ok(state.prepare_replace().await)),
                         "_yi/restore" => Some(Ok(state.restore(&params))),
                         "_yi/rewrite" => state.rewrite(id.clone(), &params),
+                        "_yi/suggest" => state.suggest(id.clone(), &params),
                         "_yi/slash" => state.slash(id.clone(), &params),
+                        "_yi/host" => state.host(id.clone(), &params),
                         _ => Some(state.handle(&method, &params)),
                     };
                     if let Some(outcome) = outcome {
                         respond(&sink, id, outcome);
                     }
                 }
-                None => {
-                    if method == "session/cancel" {
-                        let _ = state.handle("session/cancel", &params);
-                    }
+                None if method == "session/cancel" => {
+                    let _ = state.handle("session/cancel", &params);
                 }
+                None if method == yi_types::acp::TOOLS_WITHDRAWN_METHOD => {
+                    state.withdraw(&params);
+                }
+                None if method == yi_types::acp_method::HOST_RELEASE_METHOD => {
+                    state.host_requests.release(&params, &sink);
+                }
+                None => {}
             }
         }
         for handle in state.sessions.values() {

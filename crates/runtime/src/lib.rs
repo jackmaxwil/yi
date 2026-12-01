@@ -14,6 +14,7 @@ mod cell_live;
 pub mod checkpoint;
 pub mod classifier;
 pub mod claude_hooks;
+mod client_tool;
 pub mod compaction;
 pub mod egress;
 pub mod environment;
@@ -39,6 +40,7 @@ mod listed;
 pub mod local;
 mod mail;
 pub mod mailbox;
+pub mod manage;
 pub mod mcp_page;
 pub mod memory;
 pub mod node;
@@ -70,6 +72,7 @@ pub mod slash;
 pub mod spec;
 pub mod spend;
 pub mod subagent;
+pub mod suggest;
 pub mod telemetry;
 #[cfg(test)]
 #[path = "../tests/support/archive.rs"]
@@ -92,6 +95,7 @@ pub use compaction::{CompactStatus, Compactor};
 /// Hands the session a message for its transcript: the classifier's verdicts and the
 /// extension host's reminders and late fragments ride it.
 pub type Deliver = std::sync::Arc<dyn Fn(yi_types::message::AgentMessage) + Send + Sync>;
+pub use client_tool::{ClientAnswer, ClientCall, ClientCaller, check_lent};
 pub use ext::{ExtOptions, Host as ExtensionHost, Trust, TrustGate};
 pub use kernel::{
     HostRegistry, KernelService, KernelServiceOptions, compaction_notice, restore_notice_text,

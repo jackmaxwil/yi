@@ -68,6 +68,16 @@ impl App {
                 let query = query.clone();
                 let index = *selected;
                 self.state.mode = Mode::Normal;
+                let tab = match query.trim() {
+                    "mcp" => Some(crate::settings::MCP),
+                    "plugins" => Some(crate::settings::PLUGINS),
+                    _ => None,
+                };
+                if let Some(tab) = tab {
+                    self.open_settings(outbound, tab);
+                    self.dirty = true;
+                    return;
+                }
                 if self.run_navigator_command(&query) {
                     self.dirty = true;
                     return;
@@ -107,10 +117,6 @@ impl App {
             _ if path.starts_with('/') => path.to_owned(),
             _ => format!("{dir}/{path}"),
         };
-        if query.trim() == "mcp" {
-            self.open_mcp();
-            return true;
-        }
         if query.trim() == "nb" {
             if let Some(pane) = self.state.focused_pane_mut() {
                 let session = pane.session().cloned();
@@ -246,21 +252,6 @@ mod tests {
         );
         let _ = std::fs::remove_file(&first);
         let _ = std::fs::remove_file(&second);
-        Ok(())
-    }
-
-    #[test]
-    fn mcp_opens_an_mcp_pane() -> Result<(), Box<dyn std::error::Error>> {
-        let theme = yi_tui::colors::Theme::new(yi_tui::colors::ColorTier::TrueColor, true);
-        let mut app = crate::app::App::new("/r".to_owned(), theme);
-        assert!(app.run_navigator_command("mcp"));
-        let pane = app.state.focused_pane_id().ok_or("a pane")?;
-        let opens_mcp = app
-            .state
-            .panes
-            .get(&pane)
-            .is_some_and(|pane| matches!(pane.content, crate::model::PaneContent::Mcp(_)));
-        assert!(opens_mcp, "the palette opened an MCP pane");
         Ok(())
     }
 }

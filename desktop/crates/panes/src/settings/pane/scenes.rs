@@ -26,6 +26,7 @@ pub const SCENES: &[Scene] = &[
     scene("settings/search", search),
     scene("settings/bad-line", bad_line),
     scene("settings/yi", yi),
+    scene("settings/manage", manage),
     scene("settings/local", local),
     // The same pane under the fixtures of its two side columns: parity reads a scene by name.
     scene("settings-groups/mockup", mockup),
@@ -176,6 +177,46 @@ fn mockup(hub: &mut Hub) {
     if let Some(state) = state(hub) {
         state.tab = Tab::All;
         state.group = Some("Appearance".to_owned());
+    }
+}
+
+pub(super) fn manage(hub: &mut Hub) {
+    use yd_core::wire::Applies;
+    use yd_core::wire::frame::Kept;
+    use yd_core::wire::manage::{ManageAction, ManageKind, ManageRow, ManageState};
+    let plugin = |id: &str, state, actions, needs: Option<&str>| {
+        Kept::Known(ManageRow {
+            kind: ManageKind::Plugin,
+            id: id.to_owned(),
+            state,
+            applies: Applies::NextSession,
+            actions,
+            version: Some("1".to_owned()),
+            summary: String::new(),
+            source: String::new(),
+            needs: needs.map(str::to_owned),
+            transport: None,
+            target: None,
+            tools: None,
+            editable: false,
+        })
+    };
+    hub.model.wire.manage = vec![
+        plugin(
+            "ripwire",
+            ManageState::Missing,
+            vec![ManageAction::Install],
+            None,
+        ),
+        plugin(
+            "agent-desktop",
+            ManageState::Installed,
+            vec![ManageAction::Remove],
+            Some("drives this Mac"),
+        ),
+    ];
+    if let Some(state) = state(hub) {
+        state.tab = Tab::Plugins;
     }
 }
 

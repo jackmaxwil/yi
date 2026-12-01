@@ -1018,6 +1018,65 @@ fn resume_replays_and_prompt_streams() -> TestResult {
     )
 }
 
+fn resume_alpha_mid_turn(frame: &Value) -> Vec<Value> {
+    let mut frames = resume_alpha(frame);
+    if let Some(reply) = frames.last_mut() {
+        reply["result"]["_meta"]["yi"]["running"] = json!(true);
+    }
+    frames
+}
+
+/// The turn ended after the worker read its flag: the live AgentEnd lands before the reply.
+fn resume_alpha_ended_before_reply(frame: &Value) -> Vec<Value> {
+    let mut frames = resume_alpha_mid_turn(frame);
+    let end = AgentEvent::AgentEnd {
+        messages: Vec::new(),
+        reason: None,
+    };
+    frames.insert(1, event("s-alpha", 1, &end));
+    frames
+}
+
+/// Incident: a pane opened on a session whose turn was already running took the idle
+/// branch, so Esc sent nothing and Enter sent a prompt the worker held until the turn ended.
+#[test]
+fn a_pane_opened_mid_turn_steers_and_cancels_the_running_turn() -> TestResult {
+    let mut fixture = replayed_session(resume_alpha_mid_turn);
+    fixture.extend([
+        Step::Expect("_yi/steer", seen_ok),
+        Step::Expect("session/cancel", seen_ok),
+    ]);
+    run(
+        "mid-turn",
+        fixture,
+        "wait-frame 5000 s-alpha\n\
+         key enter\n\
+         wait-frame 5000 [esc] interrupt\n\
+         type check the queue\n\
+         key enter\n\
+         key esc\n\
+         key esc\n\
+         quit\n",
+    )
+}
+
+/// A reply that says running is older than an AgentEnd the pane already got, so it stays idle.
+#[test]
+fn a_turn_that_ended_before_the_resume_reply_leaves_the_pane_idle() -> TestResult {
+    let mut fixture = replayed_session(resume_alpha_ended_before_reply);
+    fixture.push(Step::Expect("session/prompt", seen_ok));
+    run(
+        "ended-before-reply",
+        fixture,
+        "wait-frame 5000 s-alpha\n\
+         key enter\n\
+         wait-frame 5000 faux-1\n\
+         type next question\n\
+         key enter\n\
+         quit\n",
+    )
+}
+
 fn resume_alpha_on_a_lane(frame: &Value) -> Vec<Value> {
     let mut frames = resume_alpha(frame);
     frames.insert(

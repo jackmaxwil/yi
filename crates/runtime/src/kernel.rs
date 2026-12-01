@@ -19,6 +19,8 @@ use crate::kernel_variables::{
 pub use crate::kernel_variables::{VariableName, VariableReadError};
 use crate::wiring::make_board;
 
+pub(crate) mod client;
+
 pub type HostHandlerFn = dyn Fn(Map<String, Value>) -> HostFuture + Send + Sync;
 
 #[derive(Default)]
@@ -747,16 +749,11 @@ impl KernelService {
     }
 
     pub async fn execute_user_cell(&self, code: &str, cancelled: &CancelFlag) -> ToolOutput {
-        use std::sync::atomic::Ordering::SeqCst;
-        // Invariant: only an abort skips the decrement, and a user cell is aborted only when its
-        // session closes, after which no notice can wake it.
-        self.user_cells.fetch_add(1, SeqCst);
-        let output = match self.execute_async(code, cancelled, None, None).await {
+        let _held = client::ClientHold::new(&self.user_cells);
+        match self.execute_async(code, cancelled, None, None).await {
             Ok(outcome) => yi_tools::cell_output(code, outcome, None),
             Err(message) => yi_tools::error_output(message),
-        };
-        self.user_cells.fetch_sub(1, SeqCst);
-        output
+        }
     }
 
     /// A cell a client sent, not the model, is executing: it awaits its own children.
@@ -1022,6 +1019,57 @@ mod tests {
     use std::error::Error;
 
     type TestResult = Result<(), Box<dyn Error>>;
+
+    /// Dies with a client's host request read as the model's: a child it spawns would name the
+    /// model's running cell as its spawner, and a child's end would wake an idle root mid-wait.
+    #[tokio::test]
+    async fn a_client_request_runs_as_that_clients_cell() -> TestResult {
+        let scratch = crate::scratch::Scratch::new("kernel-client-request")?;
+        let home = scratch.home()?;
+        let slot = Arc::new(std::sync::OnceLock::<std::sync::Weak<KernelService>>::new());
+        let mut registry = HostRegistry::default();
+        let probe = Arc::clone(&slot);
+        registry.register("probe", move |_| {
+            let probe = Arc::clone(&probe);
+            Box::pin(async move {
+                let held = probe.get().and_then(std::sync::Weak::upgrade);
+                let busy = held.is_some_and(|service| service.user_cell_running());
+                let client =
+                    crate::lease::off_executor("probe", || Ok(client::from_client())).await?;
+                let reply = serde_json::json!({"busy": busy, "client": client});
+                Ok(reply.as_object().cloned().unwrap_or_default())
+            })
+        });
+        let service = Arc::new(KernelService::new(KernelServiceOptions {
+            cwd: home.clone(),
+            home,
+            session_dir: None,
+            family_dir: None,
+            host: Arc::new(registry),
+            on_restore: None,
+            on_boot: None,
+            sandbox: None,
+            snapshot_key: None,
+            per_session_state: false,
+            cell_ceiling: None,
+        }));
+        let _set_once = slot.set(Arc::downgrade(&service));
+        let request = service
+            .client_request("probe", Map::new())
+            .ok_or("no probe")?;
+        let reply = request.await?;
+        assert_eq!(
+            Value::Object(reply),
+            serde_json::json!({"busy": true, "client": true})
+        );
+        assert!(
+            !service.user_cell_running(),
+            "the hold outlived the request"
+        );
+        let outside = crate::lease::off_executor("probe", || Ok(client::from_client())).await?;
+        assert!(!outside, "a request no client sent reads as a client's");
+        Ok(())
+    }
 
     /// A kernel `bash()` finds an installed plugin by name, as the bash tool does; a home with
     /// none leaves the kernel's PATH to the process.

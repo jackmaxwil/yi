@@ -11,6 +11,7 @@ use yi_tui::app::command_channel;
 use yi_tui::input::handle_terminal_event;
 use yi_tui::{AskChoice, AskRequest, Command, Reply, TuiOptions, UiEvent};
 use yi_types::entry::Entry;
+use yi_types::event::AgentEvent;
 use yi_types::subagent::{ChildId, ChildStatus, ChildUpdate};
 
 use super::port::{
@@ -74,6 +75,9 @@ impl App {
         let chat = self.build_chat(session);
         if let Some(start) = self.state.rewriters.get(session) {
             let _ = chat.events.0.send(UiEvent::Reply(Reply::Rewriter(*start)));
+        }
+        if self.state.suggesters.contains(session) {
+            let _ = chat.events.0.send(UiEvent::Reply(Reply::Suggester));
         }
         chat
     }
@@ -225,6 +229,11 @@ impl App {
                     return self.heal(outbound, id);
                 }
                 self.seq.insert(id.clone(), Some(seq));
+                if child.is_none()
+                    && matches!(*event, AgentEvent::AgentStart | AgentEvent::AgentEnd { .. })
+                {
+                    self.state.edged.insert(id.clone());
+                }
                 self.fan_out(id, || match &child {
                     Some(child_id) => UiEvent::Child {
                         child_id: child_id.clone(),
@@ -278,6 +287,9 @@ impl App {
                 self.apply_config(id, &config, in_flight <= 1);
                 if let Some(start) = config.rewriter {
                     self.learn_rewriter(id, start);
+                }
+                if config.suggester {
+                    self.learn_suggester(id);
                 }
             }
             Decoded::Child(child) => {
@@ -440,8 +452,18 @@ impl App {
         }
         let config = config_of(&result.config_options);
         self.apply_config(id, &config, false);
-        if let Some(start) = meta.and_then(|meta| meta.yi.rewriter) {
+        if meta.as_ref().is_some_and(|meta| meta.yi.running) && !self.state.edged.contains(id) {
+            for chat in self.state.chats_mut(id) {
+                if !chat.app.is_running() {
+                    let _ = chat.events.0.send(UiEvent::Agent(AgentEvent::AgentStart));
+                }
+            }
+        }
+        if let Some(start) = meta.as_ref().and_then(|meta| meta.yi.rewriter) {
             self.learn_rewriter(id, start);
+        }
+        if meta.is_some_and(|meta| meta.yi.suggester) {
+            self.learn_suggester(id);
         }
     }
 
@@ -632,6 +654,7 @@ impl App {
             .sessions
             .get(session)
             .map_or_else(|| self.state.root.clone(), |row| row.root.clone());
+        self.state.edged.remove(session);
         self.send_request(
             outbound,
             RequestKind::Resume(session.clone()),
@@ -764,6 +787,7 @@ impl App {
             Command::Rewrite { ask, length, draft } => {
                 self.send_rewrite(outbound, session, (ask, length, draft));
             }
+            Command::Suggest { ask } => self.send_suggest(outbound, session, ask),
             Command::Slash(line) => self.send_request(
                 outbound,
                 RequestKind::Slash(session.clone()),

@@ -3,7 +3,7 @@
 use crate::{AgentSession, PermissionMode};
 
 /// The verbs a host advertises; `/pr` and `/base` still answer, as pointers to `/land`.
-pub const SESSION_VERBS: [&str; 15] = [
+pub const SESSION_VERBS: [&str; 17] = [
     "advisor",
     "plan",
     "goal",
@@ -18,6 +18,8 @@ pub const SESSION_VERBS: [&str; 15] = [
     "learn",
     "queue",
     "quota",
+    "plugins",
+    "mcp",
     "local",
 ];
 
@@ -86,6 +88,10 @@ pub fn run(session: &AgentSession, command: &str, args: &str) -> Option<String> 
         "todo" => todo(session, args),
         "learn" => learn(session, args),
         "queue" => queue(session, args),
+        "plugins" | "mcp" => match std::env::var_os("HOME") {
+            Some(home) => crate::manage::verb(std::path::Path::new(&home), command, args),
+            None => format!("/{command}: HOME is not set"),
+        },
         "local" => match yi_tools::plugin::home() {
             Some(home) => format!("/local\n{}", crate::local::verb(&home, args)),
             None => "/local: HOME is not set".to_owned(),

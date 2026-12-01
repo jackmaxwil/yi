@@ -897,3 +897,12 @@ impl App {
         self.files_key(key);
     }
 }
+impl From<yi_types::config::SidebarState> for crate::model::SidebarMode {
+    fn from(state: yi_types::config::SidebarState) -> Self {
+        match state {
+            yi_types::config::SidebarState::Rail => Self::Rail,
+            yi_types::config::SidebarState::Full => Self::Full,
+            yi_types::config::SidebarState::Hidden => Self::Hidden,
+        }
+    }
+}

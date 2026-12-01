@@ -2,7 +2,8 @@ use std::path::Path;
 
 use yi_runtime::plugin::{self, PLUGINS, Plugin, Shape, State};
 
-const USAGE: &str = "usage: yi plugin list [--json] | add <name>|--all | remove <name> | sync";
+const USAGE: &str =
+    "usage: yi plugin list [--json] | add <name>|--all | remove <name> | update [name] | sync";
 
 pub(crate) fn early() {
     let verb = std::env::args().nth(1);
@@ -56,10 +57,21 @@ fn run(home: &Path, words: &[&str]) -> i32 {
         ["list"] | [] => return list(home),
         ["list", "--json"] => return list_json(home),
         ["add", "--all"] => add_all(),
-        ["sync"] => PLUGINS
+        ["sync" | "update"] => PLUGINS
             .iter()
             .filter(|plugin| plugin::chosen(plugin, home))
             .collect(),
+        ["update", name] if !name.starts_with('-') => match Plugin::named(name) {
+            Some(plugin) if plugin::chosen(plugin, home) => vec![plugin],
+            Some(_) => {
+                eprintln!("error: {name} is not installed by yi: yi plugin add {name}");
+                return 2;
+            }
+            None => {
+                eprintln!("error: no plugin named {name}; `yi plugin list` names them");
+                return 2;
+            }
+        },
         ["add" | "remove", name] if !name.starts_with('-') => match Plugin::named(name) {
             Some(plugin) => vec![plugin],
             None => {
