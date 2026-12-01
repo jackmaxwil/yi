@@ -1,4 +1,6 @@
 ---
+version: 0.1199.0
+decisions: D645
 issue: Refs #2453
 shares: #2498 both change crates/runtime/src/lib.rs; that pull request draws html and svg fences in the solo TUI, this one re-exports the discard of a deleted session's forks for crates/acp
 cut: none crates/cli/tests/acp_host.rs

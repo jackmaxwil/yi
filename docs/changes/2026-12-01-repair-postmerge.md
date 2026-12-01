@@ -1,4 +1,5 @@
 ---
+version: 0.1200.0
 issue: Closes #2503
 cut: none .forgejo/workflows/postmerge.yml
 cut: none crates/cli/tests/acp_client_tools.rs

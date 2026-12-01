@@ -615,5 +615,6 @@ edited by hand.
 - [D642](adr/d642.md) - Under a supervisor a row's red accept command is a warning beside the row's...
 - [D643](adr/d643.md) - The page engine is a Yi primitive whose default is Moli, pinned per release...
 - [D644](adr/d644.md) - part 1's rule holds for the child and mail verbs
+- [D645](adr/d645.md) - part 1's rule holds for the tree and memory verbs
 
 D36-D51, D72, D73 and D74 have no ADR yet; ARCHITECTURE.md is the record for those rows.
