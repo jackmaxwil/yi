@@ -50,6 +50,7 @@ class Pipe:
 
     @classmethod
     async def connect(cls, path):
+        _inside.outside("client")
         try:
             return cls(*await asyncio.open_unix_connection(path))
         except OSError as error:

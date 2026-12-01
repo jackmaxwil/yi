@@ -1,6 +1,6 @@
 """`yi_sdk.aio` as a cell of Yi's kernel: the core's `_yi/host` frames go over the kernel's own host
 channel (`rlm.host_request`), with the cell's authority, and nothing else is sent."""
-import json, sys
+import json, os, sys
 
 from ._core import Failed
 
@@ -15,7 +15,13 @@ WHY = {
     "ask": PROMPT,
     "connect": "connect(): a daemon is joined from outside Yi; in a cell, `yi_sdk.aio.session()` is already "
                "the cell's own session",
+    "client": "a cell of Yi's kernel uses `yi_sdk.aio.session()` with no arguments: starting a `yi acp` or "
+              "joining a daemon from inside the kernel would open a second root session with the kernel's "
+              "home and keys",
 }
+# Incident: the kernel's bridge writes its own `status` over a reply's and `rlm.host_request` strips it,
+# so a goal, whose state is that key, read with no status in a cell (apex/yi#2523).
+STRIPPED = ("goal.",)
 
 
 class OutsideOnly(Failed):
@@ -25,10 +31,13 @@ class OutsideOnly(Failed):
 
 def channel():
     """The kernel's `rlm.host_request` when this runs in a cell of Yi's kernel, else None: the
-    `rlm` module with its Jupyter comm and a live kernel, never a variable someone could set."""
+    `rlm` module with its Jupyter comm and a live kernel, in the environment Yi starts its kernel
+    with, so a foreign Jupyter kernel that can import `rlm` is not taken for one."""
     rlm = sys.modules.get("rlm")
     shell = getattr(rlm, "get_ipython", None)
     if getattr(rlm, "Comm", None) is None or shell is None or getattr(shell(), "kernel", None) is None:
+        return None
+    if "RLM_CONTEXT_VALUE_CAP" not in os.environ:
         return None
     return getattr(rlm, "host_request", None)
 
@@ -77,7 +86,11 @@ class Channel:
         if method != "_yi/host":
             raise OutsideOnly(WHY.get(method) or f"{method}: a program inside Yi reaches its session through "
                               "the cell's host verbs only (children, mail, tree, memory, watchers, "
-                              "subscriptions, goals); run the program outside Yi for this")
+                              "subscriptions); run the program outside Yi for this")
+        if params["verb"].startswith(STRIPPED):
+            raise OutsideOnly(f"{params['verb']}: the kernel's host channel drops a reply's top-level `status`, "
+                              "which is a goal's state, so a cell would read a goal with none (apex/yi#2523); "
+                              "read and set the goal from a program outside Yi until that lands")
         try:
             reply = {"id": frame["id"], "result": await self.ask(params["verb"], params["payload"])}
         except RuntimeError as refused:

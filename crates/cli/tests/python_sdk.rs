@@ -57,14 +57,6 @@ fn the_sdk_use_cases_and_every_example_run_on_the_built_binary() -> TestResult {
     live("live_sdk")
 }
 
-/// Dies when examples/same_program.py, unchanged, prints one thing as a program outside Yi and
-/// another as a cell inside it, or when the cell's child lands anywhere but the cell's own session.
-#[test]
-#[ignore = "tier-2 journey: `just journeys`"]
-fn one_sdk_program_runs_unchanged_outside_yi_and_as_a_cell_inside() -> TestResult {
-    live("live_sdk.SameProgram")
-}
-
 #[test]
 #[ignore = "tier-2 journey: `just journeys`"]
 fn the_sdk_joins_a_daemon_session_beside_another_client() -> TestResult {

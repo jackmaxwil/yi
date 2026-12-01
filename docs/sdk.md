@@ -540,10 +540,11 @@ The blocking and async twins share one protocol core; only the pipes differ, and
 
 A program written against `yi_sdk.aio` runs unchanged as a cell in a Yi session's kernel. There,
 `yi_sdk.aio.session()` is the cell's own session: each family verb (children, mail, services,
-trees, memory, watchers, subscriptions, goals) goes over the kernel's host channel,
-`rlm.host_request`, instead of a `yi acp` process, and its reply is read by the same typed code.
-The SDK knows it is in a cell by the kernel's `rlm` module and its live kernel, never by a
-variable.
+trees, memory, watchers, subscriptions) goes over the kernel's host channel, `rlm.host_request`,
+instead of a `yi acp` process, and its reply is read by the same typed code. The SDK knows it is
+in a cell by the kernel's `rlm` module, its comm and a live kernel, in the environment Yi starts
+its kernel with (`RLM_CONTEXT_VALUE_CAP`), so a foreign Jupyter kernel that can import `rlm` is
+not taken for one.
 
 ```python
 async with yi.session() as s:                     # outside: a private yi acp; in a cell: the cell's session
@@ -557,17 +558,27 @@ Inside, the program has the cell's authority and no more, exactly as `rlm.*` cal
 cell do. The SDK adds no door and no gate of its own there: a verb the cell may call, it may call,
 and the host judges it as it judges the cell.
 
+The rules ACP adds for a client therefore do not run in a cell, and their errors never come back there:
+
+- the cap on open waits (`yi.Busy`, -32000): `except yi.Busy` never fires in a cell;
+- payload shape refusals (-32602): a malformed payload meets the verb handler's own check instead;
+- the client-only rules (`yi.NotYet`, -32001): the floor on a watcher's interval, the cap of 8
+  standing jobs, the keys a payload may carry, plan ops past `view`.
+
 What only a client outside can do raises `yi.OutsideOnly` (a `yi.Failed`) inside, before anything
 is sent, saying why and what to call instead: prompting the session (`prompt`, `start`, a
 `schema=` turn, module `run` and `ask`), since the cell runs inside that session's turn and the
 prompt would wait on itself (start a child instead); `connect()`; `stats()`, `steer()`,
 `cancel()`, `events()` and `pending()`, which are a client's ACP calls; `kill()`, since no
-process of the program's holds the session. `session()` takes no
+process of the program's holds the session; and the goal verbs (`goal()`, `goal_create()`,
+`goal_update()`), because the kernel's host channel drops a reply's top-level `status`, which is a
+goal's state, so a cell would read a goal with none (apex/yi#2523). `session()` takes no
 arguments there: `model=`, `cwd=`, `here=`, `system=`, `approve=`, `on_ask=`, `tools=`, an `id`
 or `last=True` each pick or launch a session, and the cell's is already running, so each raises
 rather than being dropped (a child still takes `model=`: `s.run(prompt, model=...)`). `s.id` is
-None, since a cell is not told its session's id. Only the async twin knows the cell: the
-blocking `yi_sdk` always starts its own `yi acp`.
+None, since a cell is not told its session's id. Every other way to reach Yi raises too in a
+cell: `yi_sdk.aio.Yi(...)`, the whole blocking `yi_sdk` and a daemon client would start a `yi acp`
+or join a daemon from inside the kernel, a second root session with the kernel's home and keys.
 
 The kernel's environment has no `yi_sdk` installed. To import it in a cell today, put a checkout's
 source on the path first, in a cell of its own:

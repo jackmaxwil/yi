@@ -149,7 +149,7 @@ async def main():
 asyncio.run(main())
 ```
 
-Sent as a cell inside Yi, the same `yi_sdk.aio` program runs unchanged: `ayi.session()` (no arguments) is the cell's own session over the kernel's host channel, with the cell's authority, and a root prompt, `connect()` or a launch word raises `ayi.OutsideOnly` (`examples/same_program.py`).
+Sent as a cell inside Yi, the same `yi_sdk.aio` program runs unchanged: `ayi.session()` (no arguments) is the cell's own session over the kernel's host channel, with the cell's authority, and a root prompt, `connect()`, a goal verb (apex/yi#2523), a launch word or any other client raises `ayi.OutsideOnly` (`examples/same_program.py`).
 
 ## Tests: never the real home, never the real daemon
 
