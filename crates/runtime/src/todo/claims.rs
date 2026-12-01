@@ -13,6 +13,7 @@ pub struct History {
     written: Vec<(String, String)>,
     touched: Option<u64>,
     claims: Vec<Claim>,
+    pictured: bool,
 }
 
 impl History {
@@ -55,6 +56,7 @@ impl History {
                     if attribution == Attribution::User {
                         self.seen.clear();
                         self.written.clear();
+                        self.pictured = false;
                     }
                     self.seen.push_str(&text);
                     self.seen.push('\n');
@@ -63,9 +65,13 @@ impl History {
                 }
                 AgentMessage::ToolResult { content, .. } => {
                     for block in content {
-                        if let Content::Text { text, .. } = block {
-                            self.seen.push_str(&text);
-                            self.seen.push('\n');
+                        match block {
+                            Content::Text { text, .. } => {
+                                self.seen.push_str(&text);
+                                self.seen.push('\n');
+                            }
+                            Content::Image { .. } => self.pictured = true,
+                            _ => {}
                         }
                     }
                 }
@@ -107,6 +113,7 @@ impl History {
             self.written.clear();
             self.asked.clear();
             self.claims.clear();
+            self.pictured = false;
         }
         let previous = std::mem::take(&mut self.claims);
         let (_, records) = self.observe_records(store);
@@ -137,6 +144,15 @@ impl History {
 
     pub(crate) fn seen(&self) -> &str {
         &self.seen
+    }
+
+    /// A tool printed `span` since the typed prompt, and the prompt's own words did not.
+    pub(crate) fn printed(&self, span: &str) -> bool {
+        self.seen.contains(span) && !self.asked.contains(span)
+    }
+
+    pub(crate) fn pictured(&self) -> bool {
+        self.pictured
     }
 
     pub(crate) fn written(&self) -> &[(String, String)] {
@@ -208,7 +224,7 @@ pub fn session_claims(session: &AgentSession) -> Vec<Claim> {
     };
     history.claims_cached(&todos.list(), &store, todos.touched())
 }
-fn quoted(evidence: &str) -> Vec<&str> {
+pub(crate) fn quoted(evidence: &str) -> Vec<&str> {
     evidence
         .split('`')
         .skip(1)

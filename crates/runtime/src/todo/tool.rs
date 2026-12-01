@@ -12,7 +12,7 @@ pub const NAME: &str = "todo";
 
 pub const DESCRIPTION: &str = "Your task list; the user sees every change live. Create it before multi-step work: set with a checklist (`## Phase`, `- [ ] label`, `[>]` running, `[x]` done, `[-]` dropped, `[!]` blocked). While a plan is open the plan is the list, and these ops move only your own items. One op per state change: start, done with evidence, block, unblock, drop, append, rm, view. A todo call rides with real work. Full guide: read(\"yi://tools/todo\").";
 
-pub const GUIDE: &str = "Task list; the user sees changes. Before multi-step work, `init` phases or `set` a checklist (`## Phase`, `- [ ] label`; states `[>]` running, `[x]` done, `[-]` dropped, `[!]` blocked; two spaces nest). An open plan owns its todos; these ops move only your items. Ops: `start` (pending→running, one at a time), `done` with evidence after its check passes, `block` on user|external|child or an address with an unblock note, `unblock`, `drop` with a reason, `append` (optionally under a parent), `rm`, `view`. Reminders block on `clock://at <ISO time>`, `clock://in 30m` or `file://<path>` and survive restarts. Repeat with `await rlm.subscribe(\"clock://<cron>\", create={\"label\": ...})` in ipython, never a system scheduler this session cannot see or stop. Labels are verbatim and unique. Batch todo calls with real work. Results end with next: lines to copy. `start check=` sets a row's check once; `done` runs it, closing only on exit 0 with the command as evidence, else leaving the row running with output. No call replaces or blanks it; only `drop` with a reason bypasses a red.";
+pub const GUIDE: &str = "Task list; the user sees changes. Before multi-step work, `init` phases or `set` a checklist (`## Phase`, `- [ ] label`; states `[>]` running, `[x]` done, `[-]` dropped, `[!]` blocked; two spaces nest). An open plan owns its todos; these ops move only your items. Ops: `start` (pending→running, one at a time), `done` with evidence after its check passes, `block` on user|external|child or an address with an unblock note, `unblock`, `drop` with a reason, `append` (optionally under a parent), `rm`, `view`. Reminders block on `clock://at <ISO time>`, `clock://in 30m` or `file://<path>` and survive restarts. Repeat with `await rlm.subscribe(\"clock://<cron>\", create={\"label\": ...})` in ipython, never a system scheduler this session cannot see or stop. Labels are verbatim and unique. Batch todo calls with real work. Results end with next: lines to copy. `start check=` sets a row's check once; `done` runs it, closing only on exit 0 with the command as evidence, else leaving the row running with output. No call replaces or blanks it; only `drop` with a reason bypasses a red. After edits the runtime appends a drive row; its `done` needs a quoted line a tool printed and a picture read this request, or `no picture: <surface>` (how: read(\"yi://skills/verify\")).";
 
 const OPS: [&str; 10] = [
     "set", "init", "append", "start", "done", "drop", "block", "unblock", "rm", "view",
@@ -526,6 +526,10 @@ pub enum TodoToolError {
     Todo(#[from] TodoError),
     #[error("{0}")]
     Plan(String),
+    #[error(
+        "rm cannot remove {0:?}: the runtime added it after edits; `drop` it with the reason the change has no surface to drive"
+    )]
+    DriveRow(String),
 }
 
 pub struct TodoTool {
@@ -596,6 +600,11 @@ impl TodoTool {
                 None => Ok(None),
             },
             Op::Done { target, evidence } => {
+                if let Some(held) =
+                    super::done::drive_held(&self.store, target, evidence.as_deref())
+                {
+                    return Ok(Some(held));
+                }
                 let rows = self.commands_for(target);
                 if rows.is_empty() {
                     return Ok(None);
@@ -669,9 +678,17 @@ impl TodoTool {
                 op.name()
             ));
         }
+        let drive = super::done::drive_row(&self.store, &op);
+        if let (Some(row), Op::Rm { .. }) = (&drive, &op) {
+            return Err(TodoToolError::DriveRow(row.label.to_string()));
+        }
         if let Some(text) = self.checked(&mut op, context)? {
             return Ok(format!("{inferred}{text}"));
         }
+        let drive_note = match (drive, &op) {
+            (Some(_), Op::Start { .. }) => super::done::DRIVE_START_NOTE,
+            _ => "",
+        };
         let expected = args.get("touched").and_then(Value::as_u64);
         let whole = matches!(op, Op::Set { .. } | Op::Init { .. });
         let again = matches!(op, Op::Done { .. });
@@ -714,7 +731,7 @@ impl TodoTool {
             .map(|note| format!("\nnote: {note}"))
             .collect();
         Ok(format!(
-            "{inferred}{replaced}{body}\ntouched: {}{notes}",
+            "{inferred}{replaced}{body}\ntouched: {}{notes}{drive_note}",
             applied.touched
         ))
     }
@@ -774,6 +791,7 @@ impl Tool for TodoTool {
                     TodoToolError::Arg(_) => yi_types::event::ToolErrorKind::InvalidArgs,
                     TodoToolError::Todo(error) => error.kind(),
                     TodoToolError::Plan(_) => yi_types::event::ToolErrorKind::ToolError,
+                    TodoToolError::DriveRow(_) => yi_types::event::ToolErrorKind::Verdict,
                 };
                 error_output_kind(error.to_string(), kind)
             }

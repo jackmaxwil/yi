@@ -818,3 +818,7 @@ yi-sdk Python package | `python_sdk::the_sdk_use_cases_and_every_example_run_on_
 yi-sdk Python package | `python_sdk::the_sdk_hello_world_prints_the_answer_from_the_built_binary`
 yi-sdk Python package | `python_sdk::the_sdk_joins_a_daemon_session_beside_another_client` (T2)
 local inference engines | `local::tests::a_started_engine_serves_its_model_writes_the_config_and_stops_with_its_group`
+todo tool + loop coupling | `todo_drive::an_edit_in_a_root_session_adds_one_drive_row_last`
+todo tool + loop coupling | `todo_drive::a_drive_rows_done_is_held_until_printed_output_and_a_picture`
+todo tool + loop coupling | `todo_drive::the_stop_ladder_names_what_closes_a_running_drive_row`
+todo tool + loop coupling | `ask_drive::an_ask_that_edits_gets_a_drive_row_and_its_early_stop_is_sent_back`

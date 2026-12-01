@@ -35,8 +35,8 @@ one Yi cannot parse, asks. In ask mode every bash call asks.
 
 So keep inspection pure and separate from work:
 
-- `ls crates/x` and `git log -- crates/x` are reads; `cd crates/x && ls`
-  and `git -C crates/x log` are execs, since `cd` and `-C` are not
+- `ls src/x` and `git log -- src/x` are reads; `cd src/x && ls`
+  and `git -C src/x log` are execs, since `cd` and `-C` are not
   inspection verbs.
 - A pipe into `sort`, `uniq`, `awk`, `jq`, `sed` or `xargs` makes the whole
   call an exec. `sed -n 10,40p f` is an exec where `read` with a range is not.

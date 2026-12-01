@@ -571,6 +571,10 @@ fn wire_plan_engine(
             children_running: Arc::new(move || children.busy()),
             inner,
             deadline: wiring.deadline,
+            drive: (wiring.depth == 0).then(|| crate::todo::coupling::Own {
+                cwd: wiring.cwd.clone(),
+                spills: board_spills(&wiring.family_dir()),
+            }),
         },
     );
 }

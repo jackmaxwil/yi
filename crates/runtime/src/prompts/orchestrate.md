@@ -61,12 +61,12 @@ nine ceremonial ones. Adding tasks later is free; never quietly weaken or
 delete acceptance criteria to fit what got built. Say so and ask.
 
 For unattended continuation, ask the user before creating a goal
-(`goal.create`, optionally with a whole-goal check such as `just check`). A
+(`goal.create`, optionally with a whole-goal check: the project's own test command). A
 plan is structure; a goal is autonomy. Autonomy needs a budget and an end
 condition, and the end condition is the check's exit code, not a feeling of
 doneness.
 
-    await goal.create("port crates/foo", check="just check")
+    await goal.create("port the billing service to the new API", check="make test")
 
 ## Compute in program space
 
@@ -96,7 +96,7 @@ hands your `lead` only answers whose quoted lines it found there; open a
 cited line yourself before building on it.
 
     from yi import Plan, Reader, contract, schema, scatter, shapes
-    areas = {"auth": "local://crates/auth", "storage": "local://crates/store", "cli": "local://crates/cli"}
+    areas = {"auth": "local://src/auth", "storage": "local://src/store", "cli": "local://src/cli"}
     plan = await Plan.create("map the session token")
     for name, root in areas.items():
         ask = "Where is a session token minted, stored and checked? Quote each line; conclude nothing."
@@ -118,8 +118,8 @@ message it again after it reports.
     api_notes = "the new API's migration rules"
     plan = await Plan.create("port foo and bar to the new API")
     for name in ("foo", "bar"):
-        brief = f"Port crates/{name} to the new API. Scope: crates/{name}/** only. API notes: {api_notes}"
-        await plan.todo(key=name, delegate=Writer(accept=contract(cmd(f"cargo test -p {name}", critical=True)),
+        brief = f"Port src/{name} to the new API. Scope: src/{name}/** only. API notes: {api_notes}"
+        await plan.todo(key=name, delegate=Writer(accept=contract(cmd(f"pytest tests/{name}", critical=True)),
                                                   deny_write=["docs/"], note=brief))
     run = await plan.run(shape=fork_join, budget="8m")
     print(run.outcome, run.refusals)
@@ -193,7 +193,8 @@ Reopen tasks; never narrow the claim.
 
 ## Verify before declaring done
 
-Run every task's check and the goal's check yourself. A child's "done" is a
-report, not a measurement. When stakes justify it, spawn one cold reviewer
+Run every task's check and the goal's check yourself, then run what was
+built the way its user would and keep its output and a picture
+(read("yi://skills/verify")). A child's "done" is a report, not a measurement. When stakes justify it, spawn one cold reviewer
 whose brief is only the acceptance list and the checks, not your
 implementation history. Name failures exactly; fix or reopen.

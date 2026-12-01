@@ -223,7 +223,7 @@ def _row(row: Any, *keys: str) -> str:
 async def outcome(tree: rlm.Tree | None, claims: list, left: list, **more: Any) -> Any:
     """What a recipe hands back: the tree that holds the work, what was proven, what is left.
     ``summary`` is the whole of it to print once: the counts, each row, the patch, the next call."""
-    said = [f"{len(claims)} proven, {len(left)} left", *NEWS]
+    said = [f"{len(claims)} proven by tests, {len(left)} left", *NEWS]
     NEWS.clear()
     said += [f"proven: {_row(row, 'proof', 'claim')}" for row in claims]
     said += [f"left: {_row(row, 'why', 'text')}" for row in left]
