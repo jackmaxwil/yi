@@ -463,6 +463,9 @@ pub struct HostTreeDiffPayload {
     pub against: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    /// Where a page starts: a file row of the listing, or a byte of `path`'s patch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<u64>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }

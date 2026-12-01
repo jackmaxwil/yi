@@ -16,7 +16,8 @@ Invariants:
   (`PRIVATE KEY-----`, or an `sk-`, `ghp_`, `github_pat_` or `AKIA` run that starts at a token
   edge and holds a digit, so `disk-backed` is a word and not a key). Other
   refusals, each naming the field and bound: a missing or placeholder `description`, one over
-  240 characters, a missing or unknown `type`, a body over 8 KiB.
+  240 characters, a missing or unknown `type`, a body over 8 KiB, or a note over 8 KiB as stored,
+  its front matter and `fields` counted with the body.
 - A note file that does not parse is never refused on disk. It is indexed by its first body line
   and counted as unparsed.
 - Every write holds the store's `.lock` file lock and replaces files by staged rename.
