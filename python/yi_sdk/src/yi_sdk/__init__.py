@@ -26,6 +26,28 @@ def kill_group(proc):
             pass
 
 
+def kill_tree(pid):
+    """Kill `pid`'s process group and every group a process below it leads: Yi's bash tool runs each
+    command in a group of its own, which a kill of the child's group alone leaves running."""
+    try:
+        rows = subprocess.run(["ps", "-axo", "pid=,ppid=,pgid="], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        rows = ""
+    table = [tuple(int(n) for n in row.split()) for row in rows.splitlines() if len(row.split()) == 3]
+    below, groups, grew = {pid}, {pid}, True
+    while grew:
+        found = [(p, group) for p, parent, group in table if parent in below and p not in below]
+        below |= {p for p, _ in found}
+        groups |= {group for _, group in found}
+        grew = bool(found)
+    # Invariant: the child leads its own session, so a group under it is never this program's or a stranger's.
+    for group in groups - {os.getpgrp()}:
+        try:
+            os.killpg(group, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+
 def _reap(proc):
     kill_group(proc)
     if isinstance(proc, subprocess.Popen):
@@ -175,10 +197,11 @@ class Pipe:
 
 class Yi:
     """The one client object: a hermetic home directory or a specific binary. The module-level
-    functions use a default one. The binary is `bin=`, then `YI_BIN`, then `yi` on PATH."""
+    functions use a default one. The binary is `bin=`, then `YI_BIN`, then `yi` on PATH; `env=` is the
+    child's whole environment (this program's when None), and `home=` still sets its HOME."""
 
-    def __init__(self, home=None, bin=None):
-        self.home, self.bin = home, bin
+    def __init__(self, home=None, bin=None, env=None):
+        self.home, self.bin, self.environ = home, bin, env
 
     def binary(self):
         """An absolute path, resolved against this program's working directory: `Popen` would resolve
@@ -192,7 +215,8 @@ class Yi:
         return found
 
     def env(self):
-        return {**os.environ, **({"HOME": os.fspath(self.home)} if self.home is not None else {})}
+        return {**(os.environ if self.environ is None else self.environ),
+                **({"HOME": os.fspath(self.home)} if self.home is not None else {})}
 
     def pipe(self, core):
         return Pipe.spawn(argv(self.binary(), core.options), self.env(), core.cwd)
@@ -501,6 +525,14 @@ class Session:
         finally:
             self._pipe.close()
 
+    def kill(self):
+        """End now, sending nothing: the child and its whole process group are killed (a daemon session's
+        connection is dropped). Safe from another thread: a turn waiting there ends `error`."""
+        if self._pipe.proc is not None and self._pipe.proc.returncode is None:
+            kill_tree(self._pipe.proc.pid)
+        self._pipe.reaper()
+        self._pipe.close()
+
     def __enter__(self):
         return self
 
@@ -562,8 +594,8 @@ _DEFAULT = Yi()
 
 
 def _client(options):
-    home, binary = options.pop("home", None), options.pop("bin", None)
-    return _DEFAULT if home is None and binary is None else Yi(home=home, bin=binary)
+    home, binary, env = options.pop("home", None), options.pop("bin", None), options.pop("env", None)
+    return _DEFAULT if home is None and binary is None and env is None else Yi(home=home, bin=binary, env=env)
 
 
 def ask(prompt, *, schema=None, timeout=None, **options):

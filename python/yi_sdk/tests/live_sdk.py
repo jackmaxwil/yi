@@ -284,6 +284,46 @@ class Review(Live):
                 return turn, children()
         self.assertEqual(asyncio.run(main())[1], [], "the async twin kept the child after a break")
 
+    def test_kill_ends_the_turn_and_every_command_its_tools_left_in_both_twins(self):
+        marker = f"sleep {800 + os.getpid() % 100}"
+        hung = [{"tool": "bash", "args": {"command": f"{marker} & {marker}.5"}}]
+
+        def left():
+            pids = subprocess.run(["pgrep", "-f", marker], capture_output=True, text=True).stdout.split()
+            for pid in pids:
+                os.kill(int(pid), 9)
+            return pids
+        with yi.testing.faux(replies=hung) as model:
+            s = self.yi.session(model=model, here=True, approve="yolo")
+            turn = s.start("Wait.")
+            next(e for e in turn if isinstance(e, yi.ToolStart))
+            time.sleep(1)
+            threading.Thread(target=s.kill).start()
+            self.assertEqual(turn.result(timeout=30).final, "error")
+        self.assertEqual(left(), [], "a command the bash tool started outlived the blocking twin's kill()")
+
+        async def main():
+            with yi.testing.faux(replies=hung) as model:
+                s = await yi.aio.Yi(home=self.home, bin=BIN).session(model=model, here=True, approve="yolo")
+                turn = await s.start("Wait.")
+                async for event in turn:
+                    if isinstance(event, yi.ToolStart):
+                        break
+                await asyncio.sleep(1)
+                await s.kill()
+        asyncio.run(main())
+        self.assertEqual(left(), [], "a command the bash tool started outlived the async twin's kill()")
+
+    def test_a_session_directory_and_an_environment_reach_the_child(self):
+        with mock.patch.dict(os.environ, {"OUTSIDE": "x"}):
+            env = {**{k: v for k, v in os.environ.items() if k != "OUTSIDE"}, "CANARY": "seen"}
+            with yi.testing.faux(replies=[{"tool": "bash", "args": {"command": "env > env.txt"}}, "done"]) as model:
+                a = yi.Yi(home=self.home, bin=BIN, env=env).ask("Look.", model=model, here=True, approve="yolo",
+                                                               session_dir=self.where / "kept")
+        said = (self.repo / "env.txt").read_text()
+        self.assertEqual(("CANARY=seen" in said, "OUTSIDE=" in said), (True, False))
+        self.assertTrue(list((self.where / "kept").rglob(f"*{a.session}.jsonl")), "the session's file is not under session_dir")
+
     def test_a_childs_ask_reaches_the_callback_naming_the_child(self):
         seen, cell = [], []
         script = [reply(tool="ipython", args={"code": kid()}, call="root1"),

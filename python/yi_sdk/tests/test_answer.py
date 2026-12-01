@@ -47,6 +47,22 @@ class Callbacks(unittest.TestCase):
         self.assertIn("--confirm", yi_sdk._core.argv("/bin/yi", {"approve": lambda call: True}))
 
 
+class Launch(unittest.TestCase):
+    def test_a_session_directory_and_a_deadline_are_launch_flags_a_daemon_session_refuses(self):
+        args = yi_sdk._core.argv("/bin/yi", {"session_dir": pathlib.Path("/s"), "deadline_s": 90.5})
+        self.assertEqual(args[args.index("--session-dir") + 1:args.index("--session-dir") + 2], ["/s"])
+        self.assertEqual(args[args.index("--deadline") + 1:args.index("--deadline") + 2], ["90"])
+        yi_sdk._core.check({"session_dir": "/s", "deadline_s": 90}, False)
+        for word, door in (("session_dir", "session directory"), ("deadline_s", "--deadline")):
+            with self.assertRaises(yi_sdk.NotYet) as raised:
+                yi_sdk._core.check({word: 1}, True)
+            self.assertIn(door, str(raised.exception))
+
+    def test_env_is_the_childs_whole_environment_and_home_still_sets_its_home(self):
+        self.assertEqual(yi_sdk.Yi(env={"ONLY": "1"}, home="/h").env(), {"ONLY": "1", "HOME": "/h"})
+        self.assertEqual(yi_sdk.Yi().env(), dict(os.environ))
+
+
 class Binary(unittest.TestCase):
     def test_a_relative_binary_is_made_absolute_against_the_programs_directory(self):
         found = yi_sdk.Yi(bin="bin/yi").binary()

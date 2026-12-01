@@ -73,6 +73,8 @@ jobs:
           YI_ROUND_AUTHORS: yi-bot,jack
           # `on` stops a PR's rounds at pr_review.py's CAP_REVIEW; anything else only logs where it would.
           REVIEW_CAP: ${{ vars.REVIEW_CAP }}
+          # `sdk` makes each lens and refuter call through yi_sdk over `yi acp`; unset or `cli` runs `yi ask` (pr_review.ask_path).
+          BOT_ASK: ${{ vars.BOT_ASK }}
         run: |
           set -euo pipefail
           if [ -z "${FGJ_TOKEN:-}" ] || [ -z "${OPENROUTER_API_KEY:-}" ]; then

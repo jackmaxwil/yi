@@ -21,11 +21,10 @@ NOT_YET = {
     "isolation": "isolation: no worktree or container choice per ACP session",
     "role": "roles: a role belongs to a child; start one with `Session.run(prompt, role=...)`",
     "name": "names: no `_yi/name` setter for a client on ACP",
-    "deadline_s": "deadlines: `--deadline` is `yi ask` only",
     "tokens": "token limits: no per-session token budget on ACP",
     "partition": "a partition is a child's: `Session.run(prompt, partition=[...])`",
 }
-WORDS = {"model", "thinking", "cwd", "here", "system", "approve", "on_ask", "tools"}
+WORDS = {"model", "thinking", "cwd", "here", "system", "approve", "on_ask", "tools", "session_dir", "deadline_s"}
 SESSION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 BY_NAME = ("a session by name: `yi acp` lists a stored session with no name to look up; a client of "
            "`yi serve` can, by the title the daemon lists")
@@ -33,6 +32,8 @@ BY_NAME = ("a session by name: `yi acp` lists a stored session with no name to l
 ATTACHED_NOT_YET = {
     "system": "system text per session: `yi serve` refuses `--system` and `session/new` takes none (apex/yi#2469)",
     "here": "the lane choice: the daemon's workers take no `--here`; `lanes.enabled` in its config decides",
+    "session_dir": "the session directory: the daemon's workers store sessions where the daemon does",
+    "deadline_s": "deadlines: the daemon's workers take no `--deadline`",
 }
 # A joined session is someone else's: a program prompts it, but never reconfigures it.
 JOINED_NOT_YET = {
@@ -602,6 +603,10 @@ def argv(binary, options):
         args += ["--cwd", os.fspath(options["cwd"])]
     if options.get("system"):
         args += ["--system", options["system"]]
+    if options.get("session_dir") is not None:
+        args += ["--session-dir", os.fspath(options["session_dir"])]
+    if options.get("deadline_s") is not None:
+        args += ["--deadline", str(int(options["deadline_s"]))]
     approve = options.get("approve", "auto")
     args.append(MODES.get(approve, "--confirm") if not callable(approve) else "--confirm")
     return args

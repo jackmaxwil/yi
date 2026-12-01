@@ -79,6 +79,8 @@ jobs:
           FIXER_TIER_SPLIT: ${{ vars.FIXER_TIER_SPLIT }}
           # `shadow` records what a gate's lanes named and what `on` would hold; `on` buys one fix per head, evidence and tier (pr_autofix.stops_mode).
           FIXER_STOPS: ${{ vars.FIXER_STOPS }}
+          # `sdk` makes the fixer's model call through yi_sdk over `yi acp`; unset or `cli` runs `yi ask` (pr_review.ask_path).
+          BOT_ASK: ${{ vars.BOT_ASK }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           # The rounds the findings fixer answers: the bot's and the owner's, as the review job counts them.
           YI_ROUND_AUTHORS: yi-bot,jack

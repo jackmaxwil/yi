@@ -6,7 +6,7 @@
 import asyncio, collections, inspect, json, threading, time, weakref
 
 from . import (ALLOW, ALWAYS, DENY, TAIL, AgentEvent, Answer, Ask, AskOption, Busy, ChildUpdate, Denied, Failed,
-               NotYet, SessionInfo, SessionStats, Text, Tool, ToolCall, ToolEnd, ToolStart, kill_group, refused,
+               NotYet, SessionInfo, SessionStats, Text, Tool, ToolCall, ToolEnd, ToolStart, kill_group, kill_tree, refused,
                socket_path, timed_out, tool, with_tail)
 from . import Memory as _BlockingMemory
 from . import _own
@@ -398,6 +398,12 @@ class Session:
         finally:
             await self.pipe.close()
 
+    async def kill(self):
+        if self.pipe.proc is not None and self.pipe.proc.returncode is None:
+            kill_tree(self.pipe.proc.pid)
+        self.pipe.reaper()
+        await self.pipe.close()
+
 
 class Turn:
     def __init__(self, session, state):
@@ -445,8 +451,7 @@ class Turn:
 
 
 def _client(options):
-    home, binary = options.pop("home", None), options.pop("bin", None)
-    return Yi(home=home, bin=binary)
+    return Yi(home=options.pop("home", None), bin=options.pop("bin", None), env=options.pop("env", None))
 
 
 def session(id=None, *, last=False, **options):
