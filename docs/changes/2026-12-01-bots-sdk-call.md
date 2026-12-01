@@ -1,4 +1,6 @@
 ---
+version: 0.1207.0
+decisions: D650, D651, D652, D653, D654, D655
 issue: Refs #2511
 decision: The bots' one model call, `pr_review.ask`, gains a second path through yi_sdk that ships off behind `BOT_ASK` (`cli` or `sdk`; unset is `cli`), as the fixer's stops shipped behind `FIXER_STOPS`; turning it on is the owner's | the SDK was approved to be paid for by "The copies it replaces", and the owner said "finish the remaining sdk stages"; a second path that is off changes nothing live while both paths are proved alike on the stand-in model | unset the forge variable, or delete `sdk_call` and its one dispatch line
 decision: The SDK path answers as `yi ask`'s process does (its exit code and error line), and the switch sits inside `ask`'s one-process step, so the budget, the repair, the throttle retries and the `forge.Unanswered` messages are the same code on both paths | a second copy of the retry loop would be a second place for those rules to drift | give the SDK path its own loop once the CLI path is removed
