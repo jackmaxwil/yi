@@ -1,7 +1,7 @@
 import contextlib, json, os, pathlib, re, shutil, subprocess, sys, tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-sys.path.append(str(ROOT / "scripts"))
+sys.path += [str(ROOT / "scripts"), str(ROOT / "python/yi_sdk/src/yi_sdk/kit")]
 import gitrun  # noqa: E402
 # Net src lines a version may add unpriced (040). Here rather than in check_growth
 # because check_pr_metadata prices the same band on a PR's own diff, and two
@@ -197,7 +197,7 @@ def scratch_repo(prefix, seed):
     run = lambda *a: subprocess.run(a, cwd=tmp, capture_output=True, text=True, env=env)
     try:
         shutil.copytree(pathlib.Path(__file__).parent, tmp / "scripts/guardrails", ignore=shutil.ignore_patterns("baselines", "__pycache__"))
-        shutil.copy(ROOT / "scripts/gitrun.py", tmp / "scripts/gitrun.py")
+        shutil.copytree(ROOT / "python/yi_sdk/src/yi_sdk/kit", tmp / "python/yi_sdk/src/yi_sdk/kit", ignore=shutil.ignore_patterns("__pycache__"))
         for name, body in seed.items():
             (tmp / name).parent.mkdir(parents=True, exist_ok=True)
             (tmp / name).write_bytes(body if isinstance(body, bytes) else body.encode())

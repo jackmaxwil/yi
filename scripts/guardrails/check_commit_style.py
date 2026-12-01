@@ -91,12 +91,13 @@ def trailer_errors(trailers):
 
 
 BASELINES = "scripts/guardrails/baselines/"
+KIT = "python/yi_sdk/src/yi_sdk/kit/"
 
 
 def code_path(path):
     if path.startswith("crates/") and "/src/" in path:
         return True
-    return path == "justfile" or (path.startswith("scripts/") and not path.startswith(BASELINES))
+    return path == "justfile" or path.startswith(KIT) or (path.startswith("scripts/") and not path.startswith(BASELINES))
 
 
 def mix_errors(parents, edits):
@@ -117,6 +118,7 @@ def selfcheck():
     cases = {
         "a modified baseline beside code": (mix_errors(1, [("M", b), ("M", code)]), True),
         "a modified baseline beside a src file": (mix_errors(1, [("M", b), ("M", "crates/a/src/lib.rs")]), True),
+        "a modified baseline beside the bots' kit": (mix_errors(1, [("M", b), ("M", KIT + "gitrun.py")]), True),
         "a modified baseline alone": (mix_errors(1, [("M", b)]), False),
         "a deleted baseline beside its gate": (mix_errors(1, [("D", b), ("M", code)]), False),
         "a new baseline seeding with its gate": (mix_errors(1, [("A", b), ("A", code)]), False),

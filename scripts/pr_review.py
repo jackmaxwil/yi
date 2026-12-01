@@ -37,7 +37,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "scripts"))
+sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "python/yi_sdk/src/yi_sdk/kit")]
 sys.path.insert(0, str(ROOT / "scripts/guardrails"))
 import bot_meter  # noqa: E402
 import check_intent  # noqa: E402
@@ -1796,7 +1796,7 @@ def fetch_cases():
 def ledger_bytes_cases():
     """Every review row the forge holds in today's shape is the row `render` or `void_body` writes from its fields."""
     bad = []
-    for row in json.loads(ledger.RECORDED.read_text())["rows"]:
+    for row in json.loads(ledger.recorded().read_text())["rows"]:
         kind = row["row"][5:].split("-meta ", 1)[0]
         got = ledger.fields(row["row"], kind)
         if kind not in ("yi-round", "yi-round-void") or got is None or "skipped" in got:

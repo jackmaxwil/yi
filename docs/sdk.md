@@ -637,6 +637,33 @@ root session, so these launch flags are that session's own; `--system` was check
 ACP session's system text. On a daemon session, see the section above; `system=` and `here=`
 raise `NotYet` there, and so does a `testing.faux` model, since `yi serve` refuses `--faux`.
 
+## The bot kit (`yi_sdk.kit`)
+
+The forge bots' shared modules ship in the same wheel as `yi_sdk.kit`, outside the stable promise: any
+release may change them. They need the standard library only, and `import yi_sdk` does not load them.
+
+- `forge`: the bounded transport to a Forgejo forge through `fgj`. Every call names its timeout, and a
+  call that did not answer is never read as an answer (`Unanswered`, `Unconfirmed`).
+- `ledger`: the one writer and parser of the bots' record rows on a pull request, `<!-- yi-<kind>-meta k=v -->`.
+- `gitrun`: the one bounded way to run git (`run`, `out`).
+
+The bot scripts import the same files as top-level `forge`, `ledger` and `gitrun`; Python loads those apart from
+`yi_sdk.kit.forge` and the rest, so `forge.Unanswered` is not `yi_sdk.kit.forge.Unanswered`. Use one of the two names per process.
+
+Every record row on one pull request (`examples/kit_rows.py`; its test runs it over a stub transport):
+
+```python
+from yi_sdk.kit import forge, ledger
+
+def rows(number, repo="apex/yi", transport=forge.api):
+    page = lambda method, url, body: forge.listed(transport(method, url, body, timeout=30), f"#{number}'s comments")
+    comments = forge.paged(page, f"repos/{repo}/issues/{number}/comments?x=1")
+    return [row for comment in comments for row in ledger.found(comment["body"])]
+
+for kind, fields in rows(2396):
+    print(kind, fields)
+```
+
 ## Not built yet
 
 A word or verb whose door the wire lacks raises `yi.NotYet` naming the door; nothing is faked.
@@ -652,7 +679,6 @@ A word or verb whose door the wire lacks raises `yi.NotYet` naming the door; not
 | A private session by name (`yi.session("release-notes")`) | a name for `id` | `yi acp` lists stored sessions with no name to look up; through `connect()` the daemon's exact listed name works |
 | Per-session rules, scope and the wall | `allow=`, `scope=`, `deny_write=`, `deny_read=`, `deny_url=` | R2 on `session/new` |
 | Check loops, deadlines, token limits, isolation, names | `check=`, `deadline_s=`, `tokens=`, `isolation=`, `name=` | `yi ask` only today |
-| The bot kit (`yi_sdk.kit`) | | F |
 
 `queue` (input held for after the running turn) is not built. A second `start()` waits for the
 running turn's answer first.
