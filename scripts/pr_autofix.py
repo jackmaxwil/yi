@@ -3705,7 +3705,7 @@ def unread_git_cases():
 def ledger_bytes_cases():
     """Every fixer row the forge holds is the row `render` writes from the same fields, byte for byte."""
     errs = []
-    for row in json.loads(ledger.RECORDED.read_text())["rows"]:
+    for row in json.loads(ledger.recorded().read_text())["rows"]:
         got = ledger.fields(row["row"], "yi-autofix")
         if got is None or "cost" not in got:
             continue

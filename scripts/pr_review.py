@@ -1796,7 +1796,7 @@ def fetch_cases():
 def ledger_bytes_cases():
     """Every review row the forge holds in today's shape is the row `render` or `void_body` writes from its fields."""
     bad = []
-    for row in json.loads(ledger.RECORDED.read_text())["rows"]:
+    for row in json.loads(ledger.recorded().read_text())["rows"]:
         kind = row["row"][5:].split("-meta ", 1)[0]
         got = ledger.fields(row["row"], kind)
         if kind not in ("yi-round", "yi-round-void") or got is None or "skipped" in got:

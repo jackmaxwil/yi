@@ -112,7 +112,7 @@ jobs:
   # one-second python script.
   title:
     # Same hold as `gate`, and the same runner question: this job holds the repo token, so an
-    # external head's scripts are replaced by main's before any of them runs.
+    # external head's scripts, and the yi_sdk kit they import, are replaced by main's before any of them runs.
     if: ${{ github.event_name == 'pull_request' && (!contains(github.event.pull_request.labels.*.name, 'external') || contains(github.event.pull_request.labels.*.name, 'run-ci')) }}
     runs-on: ${{ contains(github.event.pull_request.labels.*.name, 'external') && 'external' || 'ubuntu-latest' }}
     timeout-minutes: 20
@@ -123,9 +123,10 @@ jobs:
       # The body rule measures this branch against the merge base, the way
       # pr_body.py does — the fetch is what gives it an origin/main to find.
       - run: git fetch --no-tags origin main
-      - name: an external head runs main's scripts beside the token
+      # Both paths: the gate imports gitrun and forge from the kit, so a head's own kit would run beside the token.
+      - name: an external head runs main's scripts and kit beside the token
         if: contains(github.event.pull_request.labels.*.name, 'external')
-        run: git checkout FETCH_HEAD -- scripts/
+        run: git checkout FETCH_HEAD -- scripts/ python/yi_sdk/src/yi_sdk/kit/
       - env:
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_BODY: ${{ github.event.pull_request.body }}

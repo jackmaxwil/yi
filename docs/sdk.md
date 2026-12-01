@@ -593,6 +593,9 @@ release may change them. They need the standard library only, and `import yi_sdk
 - `ledger`: the one writer and parser of the bots' record rows on a pull request, `<!-- yi-<kind>-meta k=v -->`.
 - `gitrun`: the one bounded way to run git (`run`, `out`).
 
+The bot scripts import the same files as top-level `forge`, `ledger` and `gitrun`; Python loads those apart from
+`yi_sdk.kit.forge` and the rest, so `forge.Unanswered` is not `yi_sdk.kit.forge.Unanswered`. Use one of the two names per process.
+
 Every record row on one pull request (`examples/kit_rows.py`; its test runs it over a stub transport):
 
 ```python

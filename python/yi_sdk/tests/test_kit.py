@@ -1,5 +1,5 @@
 """The kit's documented example over a stub forge, and the kit's import cost: standard library only, never pulled in by `import yi_sdk`."""
-import json, os, pathlib, re, subprocess, sys, unittest
+import json, os, pathlib, re, subprocess, sys, types, unittest
 
 from yi_sdk.kit import forge
 
@@ -41,6 +41,19 @@ class KitRows(unittest.TestCase):
 
 
 class KitImport(unittest.TestCase):
+    def test_a_shallow_install_imports_and_says_why_its_selfchecks_cannot_run(self):
+        # `pip install --target /opt/app` puts the kit at /opt/app/yi_sdk/kit, five directories from the root.
+        kit = pathlib.Path(forge.__file__).parent
+        for name in ("forge", "gitrun", "ledger"):
+            module = types.ModuleType(name)
+            module.__file__ = f"/opt/app/yi_sdk/kit/{name}.py"
+            exec(compile((kit / f"{name}.py").read_text(), module.__file__, "exec"), module.__dict__)
+            needs = {"forge": "graph", "ledger": "recorded"}.get(name)
+            if needs:
+                with self.assertRaises(SystemExit) as said:
+                    getattr(module, needs)()
+                self.assertIn("in a Yi checkout above /opt/app/yi_sdk/kit", str(said.exception))
+
     def run_python(self, code):
         env = {**os.environ, "PYTHONPATH": str(HERE.parent / "src")}
         return subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, timeout=60, check=True).stdout

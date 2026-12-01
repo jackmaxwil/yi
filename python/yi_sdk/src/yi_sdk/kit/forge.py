@@ -188,7 +188,10 @@ def graph(here=None):
     selfcheck code (`*selfcheck*`, `*cases`, SELFCHECK_CODE) and a `cmd_*` verb only while no code a bot runs names it."""
     import ast, pathlib
 
-    here, names = pathlib.Path(here or pathlib.Path(__file__).resolve().parents[5] / "scripts"), {*BOTS, "forge", "gitrun", "ledger"}
+    kit = pathlib.Path(__file__).resolve()
+    here, names = pathlib.Path(here or (kit.parents[5] if len(kit.parents) > 5 else kit) / "scripts"), {*BOTS, "forge", "gitrun", "ledger"}
+    if not here.is_dir():
+        raise SystemExit(f"forge: no scripts/ in a Yi checkout above {kit.parent}")
     files = [*here.glob("*.py"), *here.glob("*/*.py"), *pathlib.Path(__file__).parent.glob("*.py")]
     tops = [(path.stem, top) for path in files if path.stem in names for top in ast.parse(path.read_text()).body]
     runs = lambda name: not (name in ("main", "build_parser", *SELFCHECK_CODE) or "selfcheck" in name or name.endswith("cases"))
