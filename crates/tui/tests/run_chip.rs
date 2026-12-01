@@ -402,3 +402,29 @@ fn a_streamed_reply_commits_each_picture_under_its_own_text_naming_its_whole_bod
     );
     Ok(())
 }
+
+/// Dies with a chart's source lost: a fence too large to draw, or one past the reply's four
+/// pictures, stays its code with pictures on, while a drawable one shows no code at all.
+#[test]
+fn a_fence_that_gets_no_picture_keeps_its_code() {
+    let mut themed = theme();
+    themed.visuals = true;
+    let huge = format!("```svg\n<svg>{}</svg>\n```\n", "x".repeat(20_000));
+    let said: Vec<String> = render_answer(&huge, 80, &themed).iter().map(text).collect();
+    assert!(
+        said.iter().any(|row| row.contains("<svg>")),
+        "{:.200?}",
+        said
+    );
+    let five = "```svg\n<svg id=n/>\n```\n\n".repeat(5);
+    let said: Vec<String> = render_answer(&five, 80, &themed).iter().map(text).collect();
+    let headers = said
+        .iter()
+        .filter(|row| row.contains("◆ svg visual"))
+        .count();
+    let code = said
+        .iter()
+        .filter(|row| row.contains("<svg id=n/>"))
+        .count();
+    assert_eq!((headers, code), (4, 1), "{said:#?}");
+}

@@ -424,7 +424,6 @@ impl App {
         self.live_thought_cut = 0;
         self.live_thought_spaced = false;
         self.live_reopen = None;
-        self.live_hold = None;
         self.live_lang = None;
         self.live_seam = Seam::default();
         self.live_drawn = false;
@@ -601,10 +600,7 @@ impl App {
     /// Each newly stable slice renders standalone against a byte cursor. Re-rendering
     /// the whole prefix let trailing-blank trimming duplicate list items mid-stream.
     pub(super) fn commit_stable_prefix(&mut self) {
-        let shown = self.pacing.prose.shown();
-        let end = self
-            .visual_hold(shown)
-            .map_or(shown, |hold| hold.min(shown));
+        let end = self.held(self.pacing.prose.shown());
         let scanning = yi_types::trace::span("tui.stable_stream");
         let stream =
             (self.pacing.prose_scan).scan(self.live_markdown.get(..end).unwrap_or_default());
@@ -639,29 +635,6 @@ impl App {
         }
     }
 
-    /// Invariant: a picture's rows name the image its whole body is drawn as, so with pictures on
-    /// the reply commits nothing from its first html or svg fence on until it ends.
-    fn visual_hold(&mut self, shown: usize) -> Option<usize> {
-        if !self.theme.visuals {
-            return None;
-        }
-        if self.live_hold.is_none() {
-            let tail = self.live_markdown.get(self.live_cut..shown);
-            let mut at = self.live_cut;
-            for line in tail.unwrap_or_default().split_inclusive('\n') {
-                let opener = line.trim_start();
-                let info = opener.trim_start_matches(['`', '~']);
-                let fence = opener.len().saturating_sub(info.len()) >= 3;
-                if line.ends_with('\n') && fence && crate::markdown::visual(info.trim()).is_some() {
-                    self.live_hold = Some(at);
-                    break;
-                }
-                at = at.saturating_add(line.len());
-            }
-        }
-        self.live_hold
-    }
-
     /// `spaced` is false for a forced cut: the block after it continues a paragraph, so it
     /// gets no blank line above it; a stable cut ends one, so the next block needs air.
     pub(super) fn commit_prose(&mut self, cut: usize, spaced: bool) {
@@ -683,6 +656,7 @@ impl App {
         // Incident: a lone closing fence renders no rows; dropped here, it left the
         // rest of the message rendering as code on every replay.
         let before = self.history.len();
+        self.commit_visuals(&slice);
         self.retain(Cell::Assistant { markdown: slice });
         self.answer.wrote(before, self.history.len());
         self.live_drawn |= !lines.is_empty();
@@ -809,7 +783,6 @@ impl App {
                     self.live_markdown = prose;
                 }
                 self.commit_prose(self.live_markdown.len(), true);
-                self.commit_visuals(&crate::transcript::prose_of(content));
                 self.reset_live();
                 // A retried stream fails with the same words twice; one line says it.
                 let text = error_message

@@ -67,6 +67,12 @@ pub fn cell_pixels() -> Option<(usize, usize)> {
     ))
 }
 
+/// The page's pixel ratio, guessed from the cell: the terminal reports backing pixels and no
+/// escape reports the ratio, so a cell 28 or more pixels tall is taken for a 2x display.
+pub fn device_scale((_, height): (usize, usize)) -> u32 {
+    if height >= 28 { 2 } else { 1 }
+}
+
 #[derive(Clone)]
 pub(crate) struct Canvas {
     pub(crate) width: usize,

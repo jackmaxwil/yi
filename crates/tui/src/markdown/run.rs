@@ -156,9 +156,76 @@ pub(super) fn keep_visual_rows(b: &mut Builder<'_>) {
     }
 }
 
+/// What an html or svg fence draws as under [`Theme::visuals`]: its picture once closed, its
+/// header alone while it arrives, or its code when it is too large to draw.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Shown {
+    Picture,
+    Arriving,
+    Code,
+}
+
+/// Whether the fence whose opener starts at `at` has its closing line in `source`.
+pub(crate) fn closes(source: &str, at: usize) -> bool {
+    let rest = source.get(at..).unwrap_or_default();
+    let opener_end = rest.find('\n').map_or(source.len(), |nl| at + nl + 1);
+    let opener = (source.get(super::line_start(source, at)..opener_end)).unwrap_or_default();
+    (super::fence_lines(source, opener, opener_end, source.len(), true).1).is_some()
+}
+
+fn shown(source: &str, range: std::ops::Range<usize>) -> Shown {
+    let rest = source.get(range.start..).unwrap_or_default();
+    let opener_end = rest
+        .find('\n')
+        .map_or(source.len(), |nl| range.start + nl + 1);
+    let opener = source
+        .get(super::line_start(source, range.start)..opener_end)
+        .unwrap_or_default();
+    let (last_line, closed) = super::fence_lines(source, opener, opener_end, range.end, true);
+    let body = source.get(opener_end..last_line.max(opener_end));
+    match (
+        closed,
+        body.unwrap_or_default().chars().count() <= yi_runtime::MAX_FENCE,
+    ) {
+        (_, false) => Shown::Code,
+        (Some(_), true) => Shown::Picture,
+        (None, true) => Shown::Arriving,
+    }
+}
+
+/// The fences [`visual_event`] draws as pictures in `source`, in order, with their bodies.
+pub(crate) fn pictures(source: &str) -> Vec<(&'static str, String)> {
+    let mut found = Vec::new();
+    let mut open: Option<(&'static str, String)> = None;
+    for (event, range) in Parser::new_ext(source, OPTIONS).into_offset_iter() {
+        match event {
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(lang)))
+                if found.len() < crate::visual::PER_REPLY =>
+            {
+                open = (visual(&lang))
+                    .filter(|_| shown(source, range) == Shown::Picture)
+                    .map(|mime| (mime, String::new()));
+            }
+            Event::Text(text) => {
+                if let Some((_, body)) = &mut open {
+                    body.push_str(&text);
+                }
+            }
+            Event::End(TagEnd::CodeBlock) => found.extend(open.take()),
+            _ => {}
+        }
+    }
+    found
+}
+
 /// Under [`Theme::visuals`] an html or svg fence draws as its header over picture rows naming
-/// the image its exact body is drawn as; a fence still arriving draws its header alone.
-pub(super) fn visual_event(b: &mut Builder<'_>, event: &Event<'_>, span: &str) -> bool {
+/// the image its exact body is drawn as; true when the event was taken.
+pub(super) fn visual_event(
+    b: &mut Builder<'_>,
+    event: &Event<'_>,
+    source: &str,
+    range: std::ops::Range<usize>,
+) -> bool {
     if !b.theme.visuals {
         return false;
     }
@@ -166,26 +233,30 @@ pub(super) fn visual_event(b: &mut Builder<'_>, event: &Event<'_>, span: &str) -
         && let Some(mime) = visual(lang)
         && b.visuals_drawn < crate::visual::PER_REPLY
     {
-        b.visual_body = Some((mime, String::new()));
+        let shown = shown(source, range);
+        if shown == Shown::Code {
+            return false;
+        }
+        b.visual_body = Some((mime, shown, String::new()));
         return true;
     }
     match (event, b.visual_body.as_mut()) {
-        (Event::Text(text), Some((_, body))) => {
+        (Event::Text(text), Some((.., body))) => {
             body.push_str(text);
             true
         }
         (Event::End(TagEnd::CodeBlock), Some(_)) => {
-            let Some((mime, body)) = b.visual_body.take() else {
+            let Some((mime, shown, body)) = b.visual_body.take() else {
                 return false;
             };
-            draw_visual(b, mime, &body, closed(span));
+            draw_visual(b, mime, &body, shown == Shown::Picture);
             true
         }
         _ => false,
     }
 }
 
-fn draw_visual(b: &mut Builder<'_>, mime: &str, body: &str, closed: bool) {
+fn draw_visual(b: &mut Builder<'_>, mime: &str, body: &str, picture: bool) {
     b.settle_marker();
     b.blank();
     let lead = b.prefix();
@@ -194,33 +265,13 @@ fn draw_visual(b: &mut Builder<'_>, mime: &str, body: &str, closed: bool) {
     } else {
         "html"
     };
-    let fits = body.chars().count() <= yi_runtime::MAX_FENCE;
-    let note = match (closed, fits) {
-        (false, _) => " …",
-        (true, false) => " · too large to draw",
-        (true, true) => "",
-    };
+    let note = if picture { "" } else { " …" };
     let head = format!("{lead}◆ {kind} visual{note}");
     b.out.push(Line::styled(head, b.theme.dim_style()));
-    if closed && fits {
+    if picture {
         b.visuals_drawn = b.visuals_drawn.saturating_add(1);
         let (id, cols) = (crate::visual::id_for(body), crate::visual::cols(b.width));
         let rows = crate::visual::placeholder_rows(&lead, id, cols, crate::visual::ROWS);
         b.out.extend(rows);
     }
-}
-
-/// Whether a fenced block's source ends in its closing line; the parser closes a fence the
-/// stream has not finished at the end of its input.
-fn closed(span: &str) -> bool {
-    let mut lines = span.trim_end().lines();
-    let opener = lines.next().unwrap_or_default().trim_start();
-    let Some(mark) = opener.chars().next().filter(|c| matches!(c, '`' | '~')) else {
-        return false;
-    };
-    let run = opener.chars().take_while(|c| *c == mark).count();
-    lines.last().is_some_and(|last| {
-        let last = last.trim();
-        last.chars().count() >= run && last.chars().all(|c| c == mark)
-    })
 }

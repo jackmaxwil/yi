@@ -10,8 +10,8 @@ use words::{code_hue, marked_words};
 mod run;
 mod settled;
 pub(crate) mod words;
-pub(crate) use run::visual;
 pub use run::{Block, VISUAL_ROWS, chip_blocks, render_answer, run_chip};
+pub(crate) use run::{closes, pictures, visual};
 pub use settled::Settled;
 
 const CODE_RAIL_INDENT: &str = "│ ";
@@ -384,8 +384,8 @@ struct Builder<'t> {
     item_gap: Option<bool>,
     /// Where an open visual fence's rows began, so it can keep [`run::VISUAL_ROWS`] for its page.
     visual_from: Option<usize>,
-    /// An html or svg fence's mime and body while it is read, when it draws as a picture instead.
-    visual_body: Option<(&'static str, String)>,
+    /// An html or svg fence's mime, what it draws as, and its body while it is read.
+    visual_body: Option<(&'static str, run::Shown, String)>,
     visuals_drawn: usize,
 }
 
@@ -870,7 +870,7 @@ fn paint(
         let Some(event) = reduce_inline(&mut b, event) else {
             continue;
         };
-        if run::visual_event(&mut b, &event, source.get(range).unwrap_or_default()) {
+        if run::visual_event(&mut b, &event, source, range) {
             continue;
         }
         match event {

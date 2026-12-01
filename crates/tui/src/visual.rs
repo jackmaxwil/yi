@@ -1,8 +1,10 @@
 //! A reply's `html` and `svg` fences as pictures in the solo transcript: their rows commit as
 //! kitty placeholders, which a picture Moli draws fills wherever they have scrolled to.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Mutex, PoisonError};
 
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
@@ -12,7 +14,8 @@ pub const ROWS: u16 = 12;
 /// Pictures one reply draws; a later fence stays as its code.
 pub(crate) const PER_REPLY: usize = 4;
 const ID_BASE: u32 = 7900;
-const IDS: u32 = 64;
+/// The placeholder's foreground colour carries the image id, so an id fits in 24 bits.
+const ID_MAX: u32 = 0x00FF_FFFF;
 const PLACEHOLDER: char = '\u{10EEEE}';
 /// Kitty's row diacritics, row 0 first; a cell without one continues the row on its left.
 const ROW_MARKS: [char; ROWS as usize] = [
@@ -20,10 +23,15 @@ const ROW_MARKS: [char; ROWS as usize] = [
     '\u{0346}', '\u{034A}', '\u{034B}', '\u{034C}',
 ];
 
+/// Invariant: one id per distinct body for the whole process, since kitty replaces an image
+/// whose id is reused and an older picture in history would show the newer one.
+static IMAGES: Mutex<BTreeMap<u64, u32>> = Mutex::new(BTreeMap::new());
+
 type Drawn = (u32, u16, (usize, usize), Option<String>);
 
 pub struct Visuals {
     pending: usize,
+    requested: BTreeSet<u32>,
     sent: Sender<Drawn>,
     drawn: Receiver<Drawn>,
 }
@@ -33,6 +41,7 @@ impl Default for Visuals {
         let (sent, drawn) = channel();
         Self {
             pending: 0,
+            requested: BTreeSet::new(),
             sent,
             drawn,
         }
@@ -66,7 +75,11 @@ pub fn id_for(body: &str) -> u32 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     body.trim().hash(&mut hasher);
-    ID_BASE.saturating_add(u32::try_from(hasher.finish() % u64::from(IDS)).unwrap_or(0))
+    let mut images = IMAGES.lock().unwrap_or_else(PoisonError::into_inner);
+    let next = u32::try_from(images.len()).unwrap_or(u32::MAX);
+    *images
+        .entry(hasher.finish())
+        .or_insert_with(|| ID_BASE.saturating_add(next).min(ID_MAX))
 }
 
 /// Placeholder columns for a transcript `width` cells wide.
@@ -78,15 +91,14 @@ pub fn cols(width: usize) -> u16 {
 /// Whether the pinned Moli is installed, which pictures need.
 #[must_use]
 pub fn engine_ready() -> bool {
-    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-    home.is_some_and(|home| yi_runtime::plugin::ENGINE.installed(&home).is_some())
+    crate::theme_file::home()
+        .is_some_and(|home| yi_runtime::plugin::ENGINE.installed(&home).is_some())
 }
 
 impl crate::app::App {
-    /// Asks Moli for the picture of each html or svg fence of the reply that just ended; the
-    /// reply's own rows already hold their placeholders. With no kitty or no Moli, nothing.
-    pub(crate) fn commit_visuals(&mut self, reply: &str) {
-        self.scheduler.request();
+    /// Asks Moli once for the picture of each html or svg fence in markdown just committed,
+    /// whose rows already hold its placeholders. With no kitty or no Moli, nothing.
+    pub(crate) fn commit_visuals(&mut self, markdown: &str) {
         if !self.theme.visuals {
             return;
         }
@@ -94,29 +106,44 @@ impl crate::app::App {
             self.content_width()
                 .saturating_sub(crate::cell::gutter_cols()),
         );
-        let (cell_w, cell_h) = crate::chrome::cell_pixels().unwrap_or((8, 16));
-        let device = if cell_h >= 28 { 2 } else { 1 };
-        let css = u32::try_from(usize::from(cols) * cell_w / device).unwrap_or(800);
-        let fences: Vec<(&'static str, String)> = crate::markdown::chip_blocks(reply)
-            .into_iter()
-            .filter_map(|block| match block {
-                crate::markdown::Block::Visual(mime, body) => Some((mime, body)),
-                crate::markdown::Block::Shell(_) | crate::markdown::Block::File(_) => None,
-            })
-            .collect();
-        for (mime, body) in fences
-            .into_iter()
-            .filter(|(_, body)| body.chars().count() <= yi_runtime::MAX_FENCE)
-            .take(PER_REPLY)
-        {
+        let cell = crate::chrome::cell_pixels().unwrap_or((8, 16));
+        let scale = crate::chrome::device_scale(cell);
+        let per_css = usize::try_from(scale).unwrap_or(1).max(1);
+        let css = u32::try_from(usize::from(cols) * cell.0 / per_css).unwrap_or(800);
+        for (mime, body) in crate::markdown::pictures(markdown) {
             let id = id_for(&body);
+            if !self.visuals.requested.insert(id) {
+                continue;
+            }
             self.visuals.pending = self.visuals.pending.saturating_add(1);
             let sent = self.visuals.sent.clone();
             std::thread::spawn(move || {
-                let png = yi_runtime::visual_snapshot(mime, &body, css);
-                let _ = sent.send((id, cols, (cell_w, cell_h), png));
+                let png = yi_runtime::visual_snapshot(mime, &body, css, scale);
+                let _ = sent.send((id, cols, cell, png));
             });
+            self.scheduler.request();
         }
+    }
+
+    /// Invariant: a picture's rows name the image its whole body is drawn as, so with pictures on
+    /// nothing commits from an html or svg fence's opener until the fence closes.
+    pub(crate) fn held(&self, shown: usize) -> usize {
+        if !self.theme.visuals {
+            return shown;
+        }
+        let source = self.live_markdown.get(..shown).unwrap_or_default();
+        let mut at = self.live_cut;
+        for line in source.get(at..).unwrap_or_default().split_inclusive('\n') {
+            let opener = line.trim_start();
+            let info = opener.trim_start_matches(['`', '~']);
+            let fence = opener.len().saturating_sub(info.len()) >= 3;
+            let visual = crate::markdown::visual(info.trim()).is_some();
+            if line.ends_with('\n') && fence && visual && !crate::markdown::closes(source, at) {
+                return at;
+            }
+            at = at.saturating_add(line.len());
+        }
+        shown
     }
 }
 
@@ -125,7 +152,7 @@ pub fn tick(app: &mut crate::app::App, out: &mut impl Write) {
     while let Ok((id, cols, cell, png)) = app.visuals.drawn.try_recv() {
         app.visuals.pending = app.visuals.pending.saturating_sub(1);
         if let Some(png) = png {
-            let _ = transmit(out, id, natural(&png, cols, cell), &png);
+            let _ = show(out, id, natural(&png, cols, cell), &png);
         }
     }
     if app.visuals.pending > 0 {
@@ -140,7 +167,7 @@ fn natural(png: &str, cols: u16, (cell_w, cell_h): (usize, usize)) -> (u16, u16)
     let side = yi_types::image::image_side("image/png", &head);
     let cells = |px: u32, cell: usize, cap: u16| {
         let n = usize::try_from(px).unwrap_or(0).div_ceil(cell.max(1));
-        u16::try_from(n).unwrap_or(cap).clamp(1, cap)
+        u16::try_from(n).unwrap_or(cap).clamp(1, cap.max(1))
     };
     let Some((w, h)) = side else {
         return (cols, ROWS);
@@ -153,30 +180,14 @@ fn natural(png: &str, cols: u16, (cell_w, cell_h): (usize, usize)) -> (u16, u16)
     (cells(fit(w), cell_w, cols), cells(fit(h), cell_h, ROWS))
 }
 
-fn transmit(
-    out: &mut impl Write,
-    id: u32,
-    (cols, rows): (u16, u16),
-    png: &str,
-) -> std::io::Result<()> {
-    let bytes = png.as_bytes();
-    let mut chunks = bytes.chunks(4096).peekable();
-    let mut first = true;
-    while let Some(chunk) = chunks.next() {
-        let more = u8::from(chunks.peek().is_some());
-        if first {
-            write!(
-                out,
-                "\x1b_Ga=T,U=1,f=100,q=2,i={id},c={cols},r={rows},m={more};"
-            )?;
-            first = false;
-        } else {
-            write!(out, "\x1b_Gm={more};")?;
-        }
-        out.write_all(chunk)?;
-        write!(out, "\x1b\\")?;
+/// Invariant: a byte outside base64 could end the escape and start another, so only strict
+/// base64 is sent; the placement is virtual, shown by the placeholder cells alone.
+fn show(out: &mut impl Write, id: u32, (cols, rows): (u16, u16), png: &str) -> std::io::Result<()> {
+    if !yi_types::image::is_strict_base64(png) {
+        return Ok(());
     }
-    Ok(())
+    crate::orb::kitty::transmit_base64(out, id, png, "f=100")?;
+    write!(out, "\x1b_Ga=p,U=1,i={id},c={cols},r={rows},q=2\x1b\\")
 }
 
 #[cfg(test)]
@@ -201,12 +212,62 @@ mod tests {
             assert_eq!(text.get(1), ROW_MARKS.get(at));
         }
         let mut out = Vec::new();
-        transmit(&mut out, 7905, (5, 12), &"A".repeat(5000)).unwrap_or_default();
+        show(&mut out, 7905, (5, 12), &"A".repeat(5000)).unwrap_or_default();
         let said = String::from_utf8_lossy(&out);
+        assert!(said.starts_with("\x1b_Gf=100,a=t,i=7905,"), "{said:.60}");
         assert!(
-            said.starts_with("\x1b_Ga=T,U=1,f=100,q=2,i=7905,c=5,r=12,m=1;"),
+            said.ends_with("\x1b_Ga=p,U=1,i=7905,c=5,r=12,q=2\x1b\\"),
             "{said:.60}"
         );
-        assert!(said.contains("\x1b_Gm=0;"));
+    }
+
+    /// Dies with an older picture in history showing a newer one: two bodies sharing an id, or
+    /// one body given two ids when several threads first draw it at once.
+    #[test]
+    fn each_body_keeps_one_id_and_no_two_bodies_share_one() {
+        let body = "<svg id=each-body-keeps-one-id/>";
+        let ids: Vec<u32> = std::thread::scope(|scope| {
+            let running: Vec<_> = (0..8).map(|_| scope.spawn(|| id_for(body))).collect();
+            running
+                .into_iter()
+                .filter_map(|run| run.join().ok())
+                .collect()
+        });
+        assert_eq!(ids.len(), 8);
+        assert!(ids.iter().all(|id| *id == id_for(body)), "{ids:?}");
+        let others: BTreeSet<u32> = (0..100).map(|n| id_for(&format!("<b>{n}</b>"))).collect();
+        assert_eq!(others.len(), 100);
+        assert!(!others.contains(&id_for(body)));
+    }
+
+    fn png_of(width: u32, height: u32) -> String {
+        const ALPHABET: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut bytes = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13];
+        bytes.extend(b"IHDR");
+        bytes.extend(width.to_be_bytes());
+        bytes.extend(height.to_be_bytes());
+        bytes.extend([8, 6, 0, 0, 0, 0]);
+        let mut text = String::new();
+        for chunk in bytes.chunks(3) {
+            let n = u32::from_be_bytes([0, chunk[0], chunk[1], chunk[2]]);
+            text.extend(
+                (0..4)
+                    .rev()
+                    .map(|at| char::from(ALPHABET[(n >> (6 * at) & 63) as usize])),
+            );
+        }
+        text
+    }
+
+    /// Dies with a picture stretched over its whole block: a short chart must keep its own
+    /// cells, and a tall one shrinks to the rows with its width in proportion.
+    #[test]
+    fn a_picture_takes_its_own_cells_within_its_block() {
+        let cell = (10, 20);
+        assert_eq!(natural(&png_of(400, 100), 80, cell), (40, 5));
+        assert_eq!(natural(&png_of(400, 480), 80, cell), (20, 12));
+        assert_eq!(natural(&png_of(4000, 100), 80, cell), (80, 5));
+        assert_eq!(natural(&png_of(400, 100), 0, cell), (1, 5));
     }
 }

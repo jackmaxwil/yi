@@ -99,9 +99,6 @@ pub struct App {
     /// Fence-open line active at `live_cut`: any slice rendered from there
     /// reopens the fence so its rows still render as code.
     pub(crate) live_reopen: Option<String>,
-    /// Where the reply's first html or svg fence opens while pictures are on: nothing past it
-    /// commits until the reply ends.
-    pub(crate) live_hold: Option<usize>,
     /// Syntax parse state at `live_cut`: a string or comment that spans the cut
     /// keeps one colour instead of being re-lexed from the reopened fence.
     pub(crate) live_lang: Option<crate::highlight::Lang>,
@@ -261,7 +258,6 @@ impl App {
             streaming: None,
             live_markdown: String::new(),
             live_reopen: None,
-            live_hold: None,
             live_lang: None,
             live_seam: stream::Seam::default(),
             live_drawn: false,
@@ -527,6 +523,9 @@ impl App {
         }
         // Incident: a console replay rendered every cell for scrollback the pane drops (1.3 s).
         if !self.pane {
+            if let Cell::Assistant { markdown } = cell {
+                self.commit_visuals(markdown);
+            }
             let spinner = self.spinner_phase();
             let width = self.content_width();
             let rendering = yi_types::trace::span("tui.cell_lines");

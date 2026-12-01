@@ -22,36 +22,37 @@ if (b.innerText.trim().length) return true; \
 return [...b.querySelectorAll('*')].some(e => { const r = e.getBoundingClientRect(); \
 return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility !== 'hidden'; }); })()";
 
-/// What is wrong with one fence's page, or None when it drew and threw nothing; a page the
-/// engine never judged says so. Invariant: the page loads only after its listener is installed.
-fn judge(shim: &Path, program: &Path, mime: &str, body: &str) -> Option<String> {
-    let page = match yi_browser::page_file(&yi_browser::page_html(mime, body)) {
-        Ok(page) => page,
-        Err(error) => {
-            return Some(format!(
-                "not checked: the page could not be written: {error}"
-            ));
-        }
-    };
-    let url = format!("file://{}", page.display());
+/// A fence's page and an engine to load it in, `size` CSS pixels at `scale` device pixels each.
+fn open(
+    (shim, program): (&Path, &Path),
+    (mime, body): (&str, &str),
+    size: (u32, u32),
+    scale: u32,
+) -> Result<(Browser, String), String> {
+    let page = yi_browser::page_file(&yi_browser::page_html(mime, body))
+        .map_err(|error| format!("not checked: the page could not be written: {error}"))?;
     let profile = yi_browser::profile_dir();
-    let launched = Browser::launch(
+    let engine = BrowserEngine::Moli;
+    Browser::launch(
         shim,
-        BrowserEngine::Moli,
+        engine,
         program,
         None,
         &profile,
         "about:blank",
-        (800, 450),
-        1,
-    );
-    let mut browser = match launched {
-        Ok(browser) => browser,
-        Err(error) => {
-            return Some(format!(
-                "not checked: the page engine did not start: {error}"
-            ));
-        }
+        size,
+        scale,
+    )
+    .map(|browser| (browser, format!("file://{}", page.display())))
+    .map_err(|error| format!("not checked: the page engine did not start: {error}"))
+}
+
+/// What is wrong with one fence's page, or None when it drew and threw nothing; a page the
+/// engine never judged says so. Invariant: the page loads only after its listener is installed.
+fn judge(shim: &Path, program: &Path, mime: &str, body: &str) -> Option<String> {
+    let (mut browser, url) = match open((shim, program), (mime, body), (800, 450), 1) {
+        Ok(opened) => opened,
+        Err(why) => return Some(why),
     };
     browser.router.watch();
     let (mut errors, mut drawn_id, mut drawn) = (Vec::new(), None, None);
@@ -153,26 +154,13 @@ pub(crate) fn check(shim: &Path, program: &Path, reply: &str) -> Option<String> 
     ))
 }
 
-/// A fence drawn by the installed Moli `width` CSS pixels wide at twice the pixels, cropped to
-/// what it drew, as base64 PNG; None with no Moli or when the page does not answer in time.
-pub fn snapshot(mime: &str, body: &str, width: u32) -> Option<String> {
+/// A fence drawn by the installed Moli `width` CSS pixels wide at `scale` device pixels each,
+/// cropped to what it drew, as base64 PNG; None with no Moli or when the page does not answer.
+pub fn snapshot(mime: &str, body: &str, width: u32, scale: u32) -> Option<String> {
     let home = PathBuf::from(std::env::var_os("HOME")?);
     let (shim, program) = engine(&home)?;
-    let page = yi_browser::page_file(&yi_browser::page_html(mime, body)).ok()?;
-    let url = format!("file://{}", page.display());
-    let profile = yi_browser::profile_dir();
     let size = (width.clamp(64, 2000), 2000);
-    let mut browser = Browser::launch(
-        &shim,
-        BrowserEngine::Moli,
-        &program,
-        None,
-        &profile,
-        "about:blank",
-        size,
-        2,
-    )
-    .ok()?;
+    let (mut browser, url) = open((&shim, &program), (mime, body), size, scale.max(1)).ok()?;
     browser.router.freeze();
     let (started, mut loaded) = (Instant::now(), None);
     let (mut measured, mut shot) = (None, None);
