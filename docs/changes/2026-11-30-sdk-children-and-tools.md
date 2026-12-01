@@ -1,10 +1,13 @@
 ---
 issue: Closes #2467, Refs #2453
-shares: #2489 both change crates/acp/src/lib.rs, crates/cli/tests/acp_protocol.rs and crates/types/src/acp.rs through the turn-record, host-verb and lent-tool branches merged here; that pull request lets a pane opened mid-turn steer the running turn, this one adds nothing of its own to those files beyond the merge's seam moves
-cut: none crates/acp/src/daemon.rs
-cut: none crates/acp/src/daemon/pending.rs
-cut: none crates/acp/src/lib.rs
 cut: none python/yi_sdk/gen_wire.py
+cut: none .ruler/skills/yi-sdk/SKILL.md
+cut: none docs/sdk.md
+cut: none python/yi_sdk/src/yi_sdk/__init__.py
+cut: none python/yi_sdk/src/yi_sdk/_core.py
+cut: none python/yi_sdk/src/yi_sdk/aio.py
+cut: none python/yi_sdk/tests/live_sdk.py
+cut: none python/yi_sdk/tests/test_frames.py
 ---
 The SDK offers a session's children and lends it the program's own functions. `Session.run`,
 `wait`, `result`, `status`, `list_subagents` and `interrupt`, in both twins, are the kernel's `rlm`
