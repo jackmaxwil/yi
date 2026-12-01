@@ -122,8 +122,7 @@ pub struct ChildUpdate {
     /// This incarnation's fresh spend: the cache-excluded fold of its replies, so a cached
     /// prefix is not charged to the child again on every turn.
     pub token_count: u64,
-    /// Dollars this incarnation's replies were billed; absent before its first priced reply,
-    /// and from a host older than the field.
+    /// Dollars this incarnation's replies were billed; absent before its first priced reply, and from a host older than the field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost: Option<serde_json::Number>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -215,8 +214,7 @@ pub struct ChildEnded {
     pub report: Option<BriefReport>,
 }
 
-/// What a finished child's own calls say about the brief it was sent. Sizes are bytes;
-/// `looked_up` holds at most the rows a notice shows, `looked_up_total` every file.
+/// What a finished child's own calls say about the brief it was sent. Sizes are bytes; `looked_up` holds at most the rows a notice shows, `looked_up_total` every file.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BriefReport {
@@ -228,6 +226,8 @@ pub struct BriefReport {
     pub looked_up: Vec<LookedUp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub missing: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missing_cut: Option<String>,
 }
 
 /// `held` is the line range (`L10-40`, `whole`) the parent's transcript already carried when it
