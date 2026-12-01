@@ -217,7 +217,12 @@ pub(crate) fn paint_slice(
         .content_width()
         .saturating_sub(crate::cell::gutter_cols());
     let mut lang = app.live_lang.clone();
-    let theme = &app.theme;
+    let quiet = crate::markdown::quiet(&app.theme);
+    let theme = if app.live_reopen.is_some() {
+        &quiet
+    } else {
+        &app.theme
+    };
     if slice.is_empty() {
         return (Vec::new(), lang);
     }

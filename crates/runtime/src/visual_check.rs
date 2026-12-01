@@ -22,75 +22,99 @@ if (b.innerText.trim().length) return true; \
 return [...b.querySelectorAll('*')].some(e => { const r = e.getBoundingClientRect(); \
 return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility !== 'hidden'; }); })()";
 
-/// What is wrong with one fence's page, or None when it drew and threw nothing; a page the
-/// engine never judged says so. Invariant: the page loads only after its listener is installed.
-fn judge(shim: &Path, program: &Path, mime: &str, body: &str) -> Option<String> {
-    let page = match yi_browser::page_file(&yi_browser::page_html(mime, body)) {
-        Ok(page) => page,
-        Err(error) => {
-            return Some(format!(
-                "not checked: the page could not be written: {error}"
-            ));
-        }
-    };
-    let url = format!("file://{}", page.display());
+/// A fence's page and an engine to load it in, `size` CSS pixels at `scale` device pixels each.
+fn open(
+    (shim, program): (&Path, &Path),
+    (mime, body): (&str, &str),
+    size: (u32, u32),
+    scale: u32,
+) -> Result<(Browser, String), String> {
+    let page = yi_browser::page_file(&yi_browser::page_html(mime, body))
+        .map_err(|error| format!("not checked: the page could not be written: {error}"))?;
     let profile = yi_browser::profile_dir();
-    let launched = Browser::launch(
+    let engine = BrowserEngine::Moli;
+    Browser::launch(
         shim,
-        BrowserEngine::Moli,
+        engine,
         program,
         None,
         &profile,
         "about:blank",
-        (800, 450),
-        1,
-    );
-    let mut browser = match launched {
-        Ok(browser) => browser,
-        Err(error) => {
-            return Some(format!(
-                "not checked: the page engine did not start: {error}"
-            ));
-        }
-    };
-    browser.router.watch();
-    let (mut errors, mut drawn_id, mut drawn) = (Vec::new(), None, None);
+        size,
+        scale,
+    )
+    .map(|browser| (browser, format!("file://{}", page.display())))
+    .map_err(|error| format!("not checked: the page engine did not start: {error}"))
+}
+
+/// Loads `url` once the engine attaches, evaluates `ask` a settle later, and hands every update
+/// with the evaluation's id to `each` until it returns a value or `limit` passes.
+fn settle<T>(
+    browser: &mut Browser,
+    url: &str,
+    limit: Duration,
+    ask: &str,
+    mut each: impl FnMut(&mut Browser, Option<u64>, Update) -> Option<T>,
+) -> Option<T> {
     let started = Instant::now();
-    let (mut settled_at, mut navigated) = (None, false);
-    while started.elapsed() < ATTACH.saturating_add(SETTLE) {
+    let (mut loaded, mut asked) = (None, None);
+    while started.elapsed() < limit {
         for update in browser.poll() {
-            match update {
-                Update::PageError(why) => errors.push(why),
-                Update::Failed(why) => return Some(format!("the page engine stopped: {why}")),
-                Update::Answer(id, answer) if Some(id) == drawn_id => {
-                    drawn = Some(answer.map(|v| v["result"]["value"].as_bool()));
-                }
-                _ => {}
+            if let Some(done) = each(browser, asked, update) {
+                return Some(done);
             }
         }
-        if browser.router.attached() && !navigated {
-            browser.navigate(&url);
-            (navigated, settled_at) = (true, Some(Instant::now()));
+        if browser.router.attached() && loaded.is_none() {
+            browser.navigate(url);
+            loaded = Some(Instant::now());
         }
-        if drawn_id.is_none() && settled_at.is_some_and(|at| at.elapsed() >= SETTLE) {
-            let ask = json!({"expression": DRAWN, "returnByValue": true});
-            drawn_id = Some(browser.router.raw("Runtime.evaluate", ask));
-        }
-        if drawn.is_some() {
-            break;
+        if asked.is_none() && loaded.is_some_and(|at: Instant| at.elapsed() >= SETTLE) {
+            let ask = json!({"expression": ask, "returnByValue": true});
+            asked = Some(browser.router.raw("Runtime.evaluate", ask));
         }
         std::thread::sleep(TICK);
     }
-    let verdict = match drawn {
-        Some(Ok(Some(true))) => None,
-        Some(Ok(Some(false))) => {
+    None
+}
+
+/// What is wrong with one fence's page, or None when it drew and threw nothing; a page the
+/// engine never judged says so. Invariant: the page loads only after its listener is installed.
+fn judge(shim: &Path, program: &Path, mime: &str, body: &str) -> Option<String> {
+    let (mut browser, url) = match open((shim, program), (mime, body), (800, 450), 1) {
+        Ok(opened) => opened,
+        Err(why) => return Some(why),
+    };
+    browser.router.watch();
+    let mut errors = Vec::new();
+    let limit = ATTACH.saturating_add(SETTLE);
+    let ended = settle(
+        &mut browser,
+        &url,
+        limit,
+        DRAWN,
+        |_, asked, update| match update {
+            Update::PageError(why) => {
+                errors.push(why);
+                None
+            }
+            Update::Failed(why) => Some(Err(format!("the page engine stopped: {why}"))),
+            Update::Answer(id, answer) if Some(id) == asked => {
+                Some(Ok(answer.map(|v| v["result"]["value"].as_bool())))
+            }
+            _ => None,
+        },
+    );
+    let verdict = match ended {
+        Some(Err(stopped)) => return Some(stopped),
+        Some(Ok(Ok(Some(true)))) => None,
+        Some(Ok(Ok(Some(false)))) => {
             Some("the page drew nothing: no visible text and no element with an area".to_owned())
         }
-        Some(Ok(None)) => Some("not checked: the engine's answer held no verdict".to_owned()),
-        Some(Err(why)) => Some(format!("not checked: the engine refused the check: {why}")),
+        Some(Ok(Ok(None))) => Some("not checked: the engine's answer held no verdict".to_owned()),
+        Some(Ok(Err(why))) => Some(format!("not checked: the engine refused the check: {why}")),
         None => Some(format!(
             "not checked: the page engine gave no verdict within {} s",
-            ATTACH.saturating_add(SETTLE).as_secs()
+            limit.as_secs()
         )),
     };
     if errors.is_empty() && verdict.is_none() {
@@ -115,7 +139,7 @@ fn judge(shim: &Path, program: &Path, mime: &str, body: &str) -> Option<String> 
 pub(crate) fn check(shim: &Path, program: &Path, reply: &str) -> Option<String> {
     let fences: Vec<(usize, (&str, String))> = (yi_browser::visual_fences(reply).into_iter())
         .enumerate()
-        .filter(|(_, (_, body))| body.chars().count() <= yi_browser::MAX_FENCE)
+        .filter(|(_, (_, body))| yi_browser::fits(body))
         .collect();
     let judged = fences.iter().take(MAX_JUDGED);
     let mut found: Vec<String> = std::thread::scope(|scope| {
@@ -152,6 +176,55 @@ pub(crate) fn check(shim: &Path, program: &Path, reply: &str) -> Option<String> 
         found.join("\n")
     ))
 }
+
+/// A fence drawn by the installed Moli `width` CSS pixels wide at `scale` device pixels each,
+/// cropped to what it drew, as base64 PNG; None with no Moli or when the page does not answer.
+pub fn snapshot(mime: &str, body: &str, width: u32, scale: u32) -> Option<String> {
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    let (shim, program) = engine(&home)?;
+    let size = (width.clamp(64, 2000), 2000);
+    let (mut browser, url) = open((&shim, &program), (mime, body), size, scale.max(1)).ok()?;
+    browser.router.freeze();
+    let limit = ATTACH.saturating_add(SETTLE).saturating_add(SETTLE);
+    let mut shot = None;
+    let drawn = settle(
+        &mut browser,
+        &url,
+        limit,
+        EXTENT,
+        |browser, asked, update| match update {
+            Update::Failed(_) => Some(None),
+            Update::Answer(id, answer) if Some(id) == asked => {
+                let found = answer.ok().map(|v| v["result"]["value"].clone());
+                let side = |at: usize, default: f64| {
+                    (found.as_ref())
+                        .and_then(|v| v[at].as_f64())
+                        .unwrap_or(default)
+                };
+                let clip = json!({"x": side(0, 0.0), "y": side(1, 0.0),
+                    "width": side(2, f64::from(size.0)).max(1.0), "height": side(3, 300.0).max(1.0),
+                    "scale": 1});
+                let ask = json!({"format": "png", "clip": clip, "captureBeyondViewport": true});
+                shot = Some(browser.router.raw("Page.captureScreenshot", ask));
+                None
+            }
+            Update::Answer(id, answer) if Some(id) == shot => Some(
+                answer
+                    .ok()
+                    .and_then(|v| v["data"].as_str().map(str::to_owned)),
+            ),
+            _ => None,
+        },
+    );
+    drawn.flatten()
+}
+
+/// The box every drawn element of the page fits in, `[x, y, width, height]` in CSS pixels.
+const EXTENT: &str = "(() => { let r = null; for (const e of document.body.querySelectorAll('*')) { \
+const b = e.getBoundingClientRect(); if (b.width < 1 || b.height < 1) continue; \
+r = r ? [Math.min(r[0], b.left), Math.min(r[1], b.top), Math.max(r[2], b.right), Math.max(r[3], b.bottom)] \
+: [b.left, b.top, b.right, b.bottom]; } \
+return r && [Math.max(0, r[0]), Math.max(0, r[1]), r[2] - Math.max(0, r[0]), r[3] - Math.max(0, r[1])]; })()";
 
 /// The engine the check uses: the pinned Moli when installed; the check never installs it.
 pub(crate) fn engine(home: &Path) -> Option<(PathBuf, PathBuf)> {

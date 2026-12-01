@@ -310,3 +310,121 @@ fn a_visual_fence_keeps_its_rows_for_the_page() {
         "{said:#?}"
     );
 }
+
+/// The demo reply that showed both pictures blank: a chart, a line of prose, then a live page.
+const CHARTS: &str = "Here is a chart:\n\n```svg\n<svg xmlns=\"http://www.w3.org/2000/svg\" \
+width=\"600\" height=\"300\"><rect width=\"600\" height=\"300\" fill=\"#fff\"/><g fill=\"#3a8\">\n\
+<rect x=\"20\" y=\"200\" width=\"60\" height=\"90\"/><rect x=\"100\" y=\"120\" width=\"60\" \
+height=\"170\"/>\n<rect x=\"260\" y=\"60\" width=\"60\" height=\"230\"/></g>\n<text x=\"20\" \
+y=\"25\" font-size=\"20\">Test durations</text></svg>\n```\n\nAnd an html one:\n\n```html\n\
+<div style=\"font:24px sans-serif;padding:20px;background:#fde\">Hello from <b>Moli</b></div>\n\
+<script>document.title = new Date().toISOString()</script>\n```\n";
+
+/// Dies with a picture's rows naming an image nothing is drawn as (a body split across stream
+/// commits hashes to another id), or with a picture landing below text that follows its fence.
+#[test]
+fn a_streamed_reply_commits_each_picture_under_its_own_text_naming_its_whole_body() -> TestResult {
+    use yi_types::event::{AgentEvent, AssistantMessageEvent};
+    let message = |text: &str| {
+        yi_runtime::faux::faux_assistant_message(
+            vec![yi_runtime::faux::faux_text(text)],
+            yi_types::message::StopReason::Stop,
+        )
+    };
+    let mut themed = theme();
+    themed.visuals = true;
+    let mut app = yi_tui::app::App::new(
+        crate::common::options(),
+        themed,
+        yi_tui::keymap::default_keymap(),
+        80,
+    );
+    app.set_rows(24);
+    app.reduce_agent(AgentEvent::AgentStart);
+    app.reduce_agent(AgentEvent::MessageStart {
+        message: message(""),
+    });
+    let mut rows: Vec<Line<'static>> = Vec::new();
+    let chars: Vec<char> = CHARTS.chars().collect();
+    for delta in chars.chunks(7) {
+        app.reduce_agent(AgentEvent::MessageUpdate {
+            assistant_message_event: AssistantMessageEvent::TextDelta {
+                content_index: 0,
+                delta: delta.iter().collect(),
+            },
+        });
+        rows.extend(app.take_commits());
+    }
+    app.reduce_agent(AgentEvent::MessageEnd {
+        message: message(CHARTS),
+    });
+    rows.extend(app.take_commits());
+
+    let image = |line: &Line<'_>| {
+        line.spans.iter().find_map(|span| match span.style.fg {
+            Some(ratatui::style::Color::Rgb(r, g, b)) if span.content.contains('\u{10EEEE}') => {
+                Some(u32::from_be_bytes([0, r, g, b]))
+            }
+            _ => None,
+        })
+    };
+    let mut drawn: Vec<(usize, u32)> = Vec::new();
+    for (at, line) in rows.iter().enumerate() {
+        if let Some(id) = image(line)
+            && drawn.last().is_none_or(|(_, last)| *last != id)
+        {
+            drawn.push((at, id));
+        }
+    }
+    let wanted: Vec<u32> = chip_blocks(CHARTS)
+        .into_iter()
+        .filter_map(|block| match block {
+            Block::Visual(_, body) => Some(yi_tui::visual::id_for(&body)),
+            Block::Shell(_) | Block::File(_) => None,
+        })
+        .collect();
+    let ids: Vec<u32> = drawn.iter().map(|(_, id)| *id).collect();
+    assert_eq!(ids, wanted, "the pictures' rows name other images");
+    let said: Vec<String> = rows.iter().map(text).collect();
+    let between = said
+        .iter()
+        .position(|row| row.contains("And an html one"))
+        .ok_or("the prose between the pictures never committed")?;
+    let (first, second) = (drawn.first().map(|d| d.0), drawn.get(1).map(|d| d.0));
+    assert!(
+        first < Some(between) && Some(between) < second,
+        "pictures at {first:?} and {second:?}, the prose between them at {between}"
+    );
+    assert!(
+        said.iter()
+            .all(|row| !row.contains("<svg") && !row.contains("<div")),
+        "a picture's raw code reached scrollback"
+    );
+    Ok(())
+}
+
+/// Dies with a chart's source lost or a chart left as code: a fence too large to draw stays its
+/// code with pictures on, and every drawable fence, five in one reply too, shows no code at all.
+#[test]
+fn a_fence_that_gets_no_picture_keeps_its_code() {
+    let mut themed = theme();
+    themed.visuals = true;
+    let huge = format!("```svg\n<svg>{}</svg>\n```\n", "x".repeat(20_000));
+    let said: Vec<String> = render_answer(&huge, 80, &themed).iter().map(text).collect();
+    assert!(
+        said.iter().any(|row| row.contains("<svg>")),
+        "{:.200?}",
+        said
+    );
+    let five = "```svg\n<svg id=n/>\n```\n\n".repeat(5);
+    let said: Vec<String> = render_answer(&five, 80, &themed).iter().map(text).collect();
+    let headers = said
+        .iter()
+        .filter(|row| row.contains("◆ svg visual"))
+        .count();
+    let code = said
+        .iter()
+        .filter(|row| row.contains("<svg id=n/>"))
+        .count();
+    assert_eq!((headers, code), (5, 0), "{said:#?}");
+}

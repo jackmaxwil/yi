@@ -82,6 +82,9 @@ pub fn step_frame<B>(
         let start = std::time::Instant::now();
         draw_with_images(app, terminal, port, |app, out| images.tick(app, out));
         app.scheduler.mark_drawn(start, std::time::Instant::now());
+        if app.pending_repaint {
+            app.scheduler.request();
+        }
     } else {
         let _ = term::framed(terminal.backend_mut(), |out| images.tick(app, out));
     }

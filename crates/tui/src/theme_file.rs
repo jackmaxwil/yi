@@ -238,6 +238,7 @@ pub(crate) fn home() -> Option<PathBuf> {
 impl App {
     pub fn set_theme(&mut self, mut theme: Theme) {
         theme.run = self.theme.run;
+        theme.visuals = self.theme.visuals;
         theme.rows = self.theme.rows;
         theme.tool_color = self.theme.tool_color;
         self.theme = theme;

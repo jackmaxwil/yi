@@ -560,11 +560,7 @@ pub fn last_local_url<'a>(sources: impl Iterator<Item = &'a str>) -> Option<Stri
     last
 }
 
-/// The page's pixel ratio, guessed from the cell: the terminal reports backing pixels and no
-/// escape reports the ratio, so a cell 28 or more pixels tall is taken for a 2x display.
-pub fn device_scale((_, height): (usize, usize)) -> u32 {
-    if height >= 28 { 2 } else { 1 }
-}
+pub use yi_tui::chrome::device_scale;
 
 /// A cell in CSS pixels: the terminal's backing pixels over [`device_scale`].
 pub fn css_cell(cell: (usize, usize)) -> (usize, usize) {

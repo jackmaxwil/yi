@@ -62,7 +62,7 @@ fn is_shell(info: &str) -> bool {
 /// Rows a visual fence keeps under its header for the page drawn over it.
 pub const VISUAL_ROWS: usize = 12;
 
-pub(super) fn visual(info: &str) -> Option<&'static str> {
+pub(crate) fn visual(info: &str) -> Option<&'static str> {
     match info.split_whitespace().next().unwrap_or_default() {
         lang if lang.eq_ignore_ascii_case("html") => Some("text/html"),
         lang if lang.eq_ignore_ascii_case("svg") => Some("image/svg+xml"),
@@ -153,5 +153,134 @@ pub(super) fn keep_visual_rows(b: &mut Builder<'_>) {
             let rail = Span::styled(b.prefix(), b.theme.dim_style());
             b.out.push(Line::from(rail));
         }
+    }
+}
+
+/// What an html or svg fence draws as under [`Theme::visuals`]: its picture once closed, its
+/// header alone while it arrives, or its code when it is too large or Moli could not draw it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Shown {
+    Picture,
+    Arriving,
+    Code,
+}
+
+/// A fence's opening line and where its body starts, for the fence whose opener is at `at`;
+/// `None` while that line is still arriving.
+pub(super) fn opener(source: &str, at: usize) -> Option<(&str, usize)> {
+    let end = (at.saturating_add(source.get(at..)?.find('\n')?)).saturating_add(1);
+    Some((source.get(super::line_start(source, at)..end)?, end))
+}
+
+/// The fence opened at `at`, read from `from` with `chars` already counted: where that read
+/// began, where its last complete line ends, where it closes if it has, and its body's chars.
+fn measure(
+    source: &str,
+    at: usize,
+    (from, chars): (usize, usize),
+    end: usize,
+) -> Option<(usize, usize, Option<usize>, usize)> {
+    let (line, body_at) = opener(source, at)?;
+    let from = from.max(body_at);
+    let (last, closed) = super::fence_lines(source, line, from, end, true);
+    let last = last.max(from);
+    let read = source.get(from..last)?.chars().count();
+    Some((from, last, closed, chars.saturating_add(read)))
+}
+
+/// The rule [`shown`] and [`holds`] share: a closed fence draws unless it failed, an open one
+/// waits, and one past the size cap is code either way.
+fn class(closed: Option<usize>, chars: usize, failed: impl FnOnce() -> bool) -> Shown {
+    match (closed, chars <= yi_runtime::MAX_FENCE) {
+        (_, false) => Shown::Code,
+        (Some(_), true) if failed() => Shown::Code,
+        (Some(_), true) => Shown::Picture,
+        (None, true) => Shown::Arriving,
+    }
+}
+
+/// Whether the stream holds its commit at the fence opened at `at`, the [`Shown::Arriving`] of
+/// [`shown`]; resumes from `read`, what an earlier call returned for this fence.
+pub(crate) fn holds(source: &str, at: usize, read: (usize, usize)) -> Option<(usize, usize)> {
+    let (_, last, closed, chars) = measure(source, at, read, source.len())?;
+    (class(closed, chars, || false) == Shown::Arriving).then_some((last, chars))
+}
+
+fn shown(source: &str, range: std::ops::Range<usize>) -> Shown {
+    let Some((from, last, closed, chars)) = measure(source, range.start, (0, 0), range.end) else {
+        return Shown::Arriving;
+    };
+    class(closed, chars, || {
+        crate::visual::failed(source.get(from..last).unwrap_or_default())
+    })
+}
+
+/// A fence line without the container indent and quote marks around it.
+pub(crate) fn unquote(line: &str) -> &str {
+    line.trim_start_matches([' ', '\t', '>'])
+}
+
+/// Invariant: only a transcript commit asks for a fence's picture, so every other surface (a
+/// thought, a child's answer, a slice reopening a fence too large to draw) keeps it as code.
+pub(crate) fn quiet(theme: &Theme) -> Theme {
+    Theme {
+        visuals: false,
+        ..*theme
+    }
+}
+
+/// Under [`Theme::visuals`] an html or svg fence draws as its header over picture rows naming
+/// the image its exact body is drawn as; true when the event was taken.
+pub(super) fn visual_event(
+    b: &mut Builder<'_>,
+    event: &Event<'_>,
+    source: &str,
+    range: std::ops::Range<usize>,
+) -> bool {
+    if !b.theme.visuals {
+        return false;
+    }
+    if let Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(lang))) = event
+        && let Some(mime) = visual(lang)
+    {
+        let shown = shown(source, range);
+        if shown == Shown::Code {
+            return false;
+        }
+        b.visual_body = Some((mime, shown, String::new()));
+        return true;
+    }
+    match (event, b.visual_body.as_mut()) {
+        (Event::Text(text), Some((.., body))) => {
+            body.push_str(text);
+            true
+        }
+        (Event::End(TagEnd::CodeBlock), Some(_)) => {
+            let Some((mime, shown, body)) = b.visual_body.take() else {
+                return false;
+            };
+            draw_visual(b, mime, &body, shown == Shown::Picture);
+            true
+        }
+        _ => false,
+    }
+}
+
+fn draw_visual(b: &mut Builder<'_>, mime: &str, body: &str, picture: bool) {
+    b.settle_marker();
+    b.blank();
+    let lead = b.prefix();
+    let kind = if mime == "image/svg+xml" {
+        "svg"
+    } else {
+        "html"
+    };
+    let note = if picture { "" } else { " …" };
+    let head = format!("{lead}◆ {kind} visual{note}");
+    b.out.push(Line::styled(head, b.theme.dim_style()));
+    if picture {
+        let (id, cols) = (crate::visual::id_for(body), crate::visual::cols(b.width));
+        let rows = crate::visual::placeholder_rows(&lead, id, cols, crate::visual::ROWS);
+        b.out.extend(rows);
     }
 }

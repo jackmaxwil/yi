@@ -166,7 +166,7 @@ impl App {
                 width: inner.width.saturating_sub(2),
                 height: rows.min(floor.saturating_sub(top)),
             };
-            let fits = area.height >= 3 && body.chars().count() <= yi_browser::MAX_FENCE;
+            let fits = area.height >= 3 && yi_browser::fits(&body);
             fits.then_some((pane, area, mime, body))
         })();
         let Some((pane, area, mime, body)) = due else {

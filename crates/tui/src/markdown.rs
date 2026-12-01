@@ -11,6 +11,7 @@ mod run;
 mod settled;
 pub(crate) mod words;
 pub use run::{Block, VISUAL_ROWS, chip_blocks, render_answer, run_chip};
+pub(crate) use run::{holds, quiet, unquote, visual};
 pub use settled::Settled;
 
 const CODE_RAIL_INDENT: &str = "│ ";
@@ -109,16 +110,9 @@ pub fn stable_stream(source: &str) -> StableStream {
     let Some(fence) = fence else {
         return block;
     };
-    let Some(opener_end) = source
-        .get(fence.range.start..)
-        .and_then(|rest| rest.find('\n'))
-        .map(|nl| fence.range.start + nl + 1)
-    else {
+    let Some((opener, opener_end)) = run::opener(source, fence.range.start) else {
         return block;
     };
-    let opener = source
-        .get(line_start(source, fence.range.start)..opener_end)
-        .unwrap_or_default();
     let (last_line, closed) =
         fence_lines(source, opener, opener_end, fence.range.end, fence.contained);
     if let Some(end) = closed
@@ -270,7 +264,7 @@ fn fence_lines(
     contained: bool,
 ) -> (usize, Option<usize>) {
     fn run(line: &str, marker: char) -> (usize, &str) {
-        let body = line.trim_start_matches([' ', '\t', '>']);
+        let body = run::unquote(line);
         (
             body.chars().take_while(|ch| *ch == marker).count(),
             body.trim(),
@@ -282,11 +276,7 @@ fn fence_lines(
             .take_while(|ch| matches!(ch, ' ' | '\t' | '>'))
             .fold(0, |at: usize, ch| at.saturating_add(cell_width(ch, at)))
     };
-    let marker = opener
-        .trim_start_matches([' ', '\t', '>'])
-        .chars()
-        .next()
-        .unwrap_or('`');
+    let marker = run::unquote(opener).chars().next().unwrap_or('`');
     let (open_len, _) = run(opener, marker);
     let indent = columns(opener);
     let mut last_line = opener_end;
@@ -383,6 +373,8 @@ struct Builder<'t> {
     item_gap: Option<bool>,
     /// Where an open visual fence's rows began, so it can keep [`run::VISUAL_ROWS`] for its page.
     visual_from: Option<usize>,
+    /// An html or svg fence's mime, what it draws as, and its body while it is read.
+    visual_body: Option<(&'static str, run::Shown, String)>,
 }
 
 struct ListLevel {
@@ -798,12 +790,14 @@ fn reduce_table(b: &mut Builder, event: &Event) -> bool {
 }
 
 pub fn render(source: &str, width: usize, theme: &Theme) -> Vec<Line<'static>> {
-    paint(source, width, theme, false, &mut None, false, false)
+    let quiet = run::quiet(theme);
+    paint(source, width, &quiet, false, &mut None, false, false)
 }
 
 /// Uncoloured code for thoughts, which restyle every span: a 300-line fence spent 47 ms here.
 pub fn render_plain(source: &str, width: usize, theme: &Theme) -> Vec<Line<'static>> {
-    paint(source, width, theme, false, &mut None, true, false)
+    let quiet = run::quiet(theme);
+    paint(source, width, &quiet, false, &mut None, true, false)
 }
 
 /// `continued` reopens a fence already on screen: its rail header is drawn once
@@ -849,6 +843,7 @@ fn paint(
         table: None,
         item_gap: None,
         visual_from: None,
+        visual_body: None,
     };
     for (event, range) in Parser::new_ext(source, OPTIONS).into_offset_iter() {
         // Incident: list looseness, decided by text yet to arrive, re-spaced committed items; an item
@@ -864,6 +859,9 @@ fn paint(
         let Some(event) = reduce_inline(&mut b, event) else {
             continue;
         };
+        if run::visual_event(&mut b, &event, source, range) {
+            continue;
+        }
         match event {
             Event::Start(Tag::Heading { level, .. }) => {
                 b.blank();

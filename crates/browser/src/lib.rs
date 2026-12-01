@@ -8,7 +8,7 @@ mod origin;
 mod router;
 mod trace_sink;
 
-pub use origin::{MAX_FENCE, Origin, page_file, page_html, visual_fences};
+pub use origin::{MAX_FENCE, Origin, fits, page_file, page_html, visual_fences};
 
 pub use trace_sink::install_from_env;
 

@@ -55,6 +55,8 @@ pub struct Theme {
     pub user_bg: Option<Color>,
     /// Set by a surface that can press a run chip, so only it draws one.
     pub run: bool,
+    /// Set where html and svg fences draw as pictures (the solo TUI on kitty with Moli).
+    pub visuals: bool,
     /// The screen's height, which the [`crate::budget`] sizes thought windows and cards from.
     pub rows: usize,
     /// `theme.toolColor`: a tool card's command and result are coloured; unset, one grey tone.
@@ -91,6 +93,7 @@ impl Theme {
             blue5: pick(Color::LightBlue, 123),
             user_bg: None,
             run: false,
+            visuals: false,
             rows: 24,
             tool_color: false,
             file: [None; OVERS],
@@ -169,6 +172,7 @@ impl Theme {
         let mut hasher = std::hash::DefaultHasher::new();
         let colors = Self {
             run: false,
+            visuals: false,
             rows: 0,
             ..*self
         };

@@ -56,6 +56,7 @@ pub mod thought;
 pub mod title;
 pub mod transcript;
 pub mod tree;
+pub mod visual;
 pub mod wizard;
 pub mod wrap;
 

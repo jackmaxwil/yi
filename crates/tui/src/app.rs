@@ -86,7 +86,7 @@ pub struct App {
     pub(crate) pending_focus: Option<String>,
     pub(crate) clip_read: Option<ClipRead>,
     pub selection: crate::model::Selection,
-    pending_repaint: bool,
+    pub(crate) pending_repaint: bool,
     pub(crate) answer: AnswerTrack,
     pub(crate) pending_prompt_mark: bool,
     pub(crate) pane: bool,
@@ -99,6 +99,8 @@ pub struct App {
     /// Fence-open line active at `live_cut`: any slice rendered from there
     /// reopens the fence so its rows still render as code.
     pub(crate) live_reopen: Option<String>,
+    /// The open html or svg fence the stream holds its commit at, and how far it was read.
+    pub(crate) live_held: Option<(usize, (usize, usize))>,
     /// Syntax parse state at `live_cut`: a string or comment that spans the cut
     /// keeps one colour instead of being re-lexed from the reopened fence.
     pub(crate) live_lang: Option<crate::highlight::Lang>,
@@ -149,6 +151,7 @@ pub struct App {
     user_turns: usize,
     pub(crate) mode: TranscriptMode,
     pub(crate) kitty: bool,
+    pub(crate) visuals: crate::visual::Visuals,
     pub(crate) title_cover: bool,
     pub(crate) orb_slot: Option<(u16, u16)>,
     /// Where the picker's first model row sits, set by the last paint; the logo slot column.
@@ -257,6 +260,7 @@ impl App {
             streaming: None,
             live_markdown: String::new(),
             live_reopen: None,
+            live_held: None,
             live_lang: None,
             live_seam: stream::Seam::default(),
             live_drawn: false,
@@ -296,6 +300,7 @@ impl App {
             user_turns: 0,
             mode: TranscriptMode::default(),
             kitty: false,
+            visuals: Default::default(),
             title_cover: false,
             orb_slot: None,
             logo_rows: None,
@@ -521,6 +526,9 @@ impl App {
         }
         // Incident: a console replay rendered every cell for scrollback the pane drops (1.3 s).
         if !self.pane {
+            if let Cell::Assistant { markdown } = cell {
+                self.commit_visuals(markdown);
+            }
             let spinner = self.spinner_phase();
             let width = self.content_width();
             let rendering = yi_types::trace::span("tui.cell_lines");
@@ -875,6 +883,7 @@ pub fn run_tui(
     let mut app = App::new(options, theme, keymap, usize::from(cols));
     app.set_rows(usize::from(rows));
     app.kitty = yi_orb::kitty::supported();
+    app.theme.visuals = app.kitty && crate::visual::engine_ready();
 
     app.load_history(&mut port);
     if let Some(prompt) = app.options.initial_prompt.clone() {
