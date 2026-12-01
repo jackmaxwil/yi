@@ -74,6 +74,7 @@ mod kernel_sandbox;
 mod kernel_tools;
 mod lanes;
 mod lease_e2e;
+mod lent_tool;
 mod levers;
 mod memo;
 mod memory_inject;
