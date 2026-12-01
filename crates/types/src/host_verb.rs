@@ -634,6 +634,132 @@ pub struct HostMemoryHits {
     pub extra: Map<String, Value>,
 }
 
+/// `rlm_watch.show`, `rlm_watch.cancel` and `rlm_heartbeat.delete` payload: one job of this session.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostJobPayload {
+    pub id: String,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `rlm_heartbeat.update` payload: `status` is `pause`; a client's `resume` is refused, since a
+/// resumed job runs and wakes the session again.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostHeartbeatUpdatePayload {
+    pub id: String,
+    pub status: String,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `rlm_watch.list` reply: every watcher this session armed, stopped ones included, uncut.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostWatchers {
+    pub watchers: Vec<crate::schedule::Job>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `rlm_watch.show` reply: one watcher with its latest probe state.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostWatcher {
+    pub watcher: crate::schedule::Job,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `rlm_watch.cancel` reply.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostWatchCancelled {
+    pub cancelled: bool,
+    pub id: String,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `rlm_heartbeat.list` reply: every subscription and heartbeat of this session, stopped ones
+/// included, uncut.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostHeartbeats {
+    pub jobs: Vec<crate::schedule::Job>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `rlm_heartbeat.update` reply: the job as it now stands.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostHeartbeat {
+    pub job: crate::schedule::Job,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `rlm_heartbeat.delete` reply.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostHeartbeatDeleted {
+    pub deleted: bool,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `plan.op` payload. A client sends `op` `view` alone, with no `artifacts` and no `args` but
+/// `full`; `request_id` is any id, a view journals nothing.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostPlanOpPayload {
+    pub request_id: String,
+    pub op: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub args: Option<Map<String, Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifacts: Option<Value>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `plan.op` reply: `ok` false carries `refusal` (open JSON: `code`, `message`, `kind`); true
+/// carries `text`, its window cut named in a row, and `plan`, the whole plan as stored.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostPlanReply {
+    pub ok: bool,
+    pub request_id: String,
+    pub revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub plan: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notices: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left: Option<Map<String, Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unstarted: Option<Map<String, Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refusal: Option<Value>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `compact.status` reply: the context's `tokens` of `context_window`, as a whole `percent`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostCompactStatus {
+    pub tokens: u64,
+    pub context_window: u64,
+    pub percent: u64,
+    pub scheduled: bool,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
 /// One `memory.search` hit: the note's name, its hook, and the store it is in.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HostMemoryHit {

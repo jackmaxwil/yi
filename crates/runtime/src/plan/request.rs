@@ -381,8 +381,11 @@ pub fn register(
                 return Ok(reply);
             }
             let request_id = payload.request_id.clone();
+            let client = crate::kernel::client::from_client();
             let reply = tokio::task::spawn_blocking(move || {
-                answer(&engine, &actor, gate.as_deref(), payload)
+                crate::kernel::client::as_client(client, || {
+                    answer(&engine, &actor, gate.as_deref(), payload)
+                })
             })
             .await
             .map_err(|error| format!("plan.op task failed: {error}"))?;

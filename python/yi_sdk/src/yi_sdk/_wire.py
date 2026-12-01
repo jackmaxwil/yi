@@ -765,4 +765,98 @@ class Envelope:
     __getitem__ = _key
 
 
-SHAPES = {'AgentEvent': AgentEvent, 'AssistantMessageEvent': AssistantMessageEvent, 'ToolResult': ToolResult, 'Wait': Wait, 'RunEnd': RunEnd, 'AgentMessage': AgentMessage, 'Content': Content, 'Usage': Usage, 'Cost': Cost, 'StopReason': StopReason, 'ChildUpdate': ChildUpdate, 'ChildStatus': ChildStatus, 'AcpTurn': AcpTurn, 'SessionStats': SessionStats, 'HostSpawnReply': HostSpawnReply, 'HostWaitReply': HostWaitReply, 'HostResultReply': HostResultReply, 'HostMember': HostMember, 'HostSubagent': HostSubagent, 'HostInterruptReply': HostInterruptReply, 'HostDeleteReply': HostDeleteReply, 'HostReceipt': HostReceipt, 'HostRevokeReply': HostRevokeReply, 'HostModel': HostModel, 'HostReceipts': HostReceipts, 'HostRequestReply': HostRequestReply, 'HostAgent': HostAgent, 'HostReceiveReply': HostReceiveReply, 'HostTreeFork': HostTreeFork, 'HostTreeDiff': HostTreeDiff, 'HostTreeMerge': HostTreeMerge, 'HostTreeDiscard': HostTreeDiscard, 'HostMemorySaved': HostMemorySaved, 'HostMemoryNote': HostMemoryNote, 'HostMemoryForgot': HostMemoryForgot, 'HostMemoryHits': HostMemoryHits, 'HostMemoryHit': HostMemoryHit, 'Envelope': Envelope}
+@dataclass(frozen=True)
+class Job:
+    id: object = None
+    status: object = None
+    source: object = None
+    delivery_mode: object = None
+    session_id: object = None
+    cwd: object = None
+    label: object = None
+    prompt: object = None
+    schedule: object = None
+    created_at: object = None
+    updated_at: object = None
+    next_run_at: object = None
+    last_run_at: object = None
+    last_skipped_at: object = None
+    last_error: object = None
+    run_count: object = None
+    intent: object = None
+    overlap: object = None
+    catch_up: object = None
+    unblocks: object = None
+    halted: object = None
+    channel: object = None
+    plan: object = None
+    watcher: object = None
+    extra: object = None
+    WIRE = {'id': ('id', 'String'), 'status': ('status', 'JobStatus'), 'source': ('source', 'Option<JobSource>'), 'delivery_mode': ('deliveryMode', 'Option<DeliveryMode>'), 'session_id': ('sessionId', 'String'), 'cwd': ('cwd', 'String'), 'label': ('label', 'Option<String>'), 'prompt': ('prompt', 'String'), 'schedule': ('schedule', 'CronSchedule'), 'created_at': ('createdAt', 'u64'), 'updated_at': ('updatedAt', 'u64'), 'next_run_at': ('nextRunAt', 'Option<u64>'), 'last_run_at': ('lastRunAt', 'Option<u64>'), 'last_skipped_at': ('lastSkippedAt', 'Option<u64>'), 'last_error': ('lastError', 'Option<String>'), 'run_count': ('runCount', 'u64'), 'intent': ('intent', 'Vec<Url>'), 'overlap': ('overlap', 'Option<Overlap>'), 'catch_up': ('catchUp', 'Option<CatchUp>'), 'unblocks': ('unblocks', 'Option<TodoLabel>'), 'halted': ('halted', 'bool'), 'channel': ('channel', 'Option<crate::channel::ChannelSub>'), 'plan': ('plan', 'Option<crate::plan::doc::PlanId>'), 'watcher': ('watcher', 'Option<WatcherJob>'), 'extra': ('extra', 'Map<String, Value>')}
+    __getitem__ = _key
+
+
+@dataclass(frozen=True)
+class Goal:
+    objective: object = None
+    status: object = None
+    token_budget: object = None
+    tokens_used: object = None
+    time_used_seconds: object = None
+    created: object = None
+    updated: object = None
+    check: object = None
+    check_timeout_ms: object = None
+    check_failure: object = None
+    discoveries: object = None
+    extra: object = None
+    WIRE = {'objective': ('objective', 'String'), 'status': ('status', 'GoalStatus'), 'token_budget': ('tokenBudget', 'Option<u64>'), 'tokens_used': ('tokensUsed', 'u64'), 'time_used_seconds': ('timeUsedSeconds', 'u64'), 'created': ('created', 'u64'), 'updated': ('updated', 'u64'), 'check': ('check', 'Option<String>'), 'check_timeout_ms': ('checkTimeoutMs', 'Option<u64>'), 'check_failure': ('checkFailure', 'Option<String>'), 'discoveries': ('discoveries', 'Vec<crate::subagent::Discovery>'), 'extra': ('extra', 'Map<String, Value>')}
+    __getitem__ = _key
+
+
+@dataclass(frozen=True)
+class HostWatchCancelled:
+    cancelled: object = None
+    id: object = None
+    extra: object = None
+    WIRE = {'cancelled': ('cancelled', 'bool'), 'id': ('id', 'String'), 'extra': ('extra', 'Map<String, Value>')}
+    __getitem__ = _key
+
+
+@dataclass(frozen=True)
+class HostHeartbeatDeleted:
+    deleted: object = None
+    extra: object = None
+    WIRE = {'deleted': ('deleted', 'bool'), 'extra': ('extra', 'Map<String, Value>')}
+    __getitem__ = _key
+
+
+@dataclass(frozen=True)
+class HostPlanReply:
+    ok: object = None
+    request_id: object = None
+    revision: object = None
+    text: object = None
+    plan: object = None
+    notices: object = None
+    held: object = None
+    left: object = None
+    unstarted: object = None
+    refusal: object = None
+    extra: object = None
+    WIRE = {'ok': ('ok', 'bool'), 'request_id': ('request_id', 'String'), 'revision': ('revision', 'Option<u64>'), 'text': ('text', 'Option<String>'), 'plan': ('plan', 'Option<Value>'), 'notices': ('notices', 'Option<Vec<String>>'), 'held': ('held', 'Option<Vec<String>>'), 'left': ('left', 'Option<Map<String, Value>>'), 'unstarted': ('unstarted', 'Option<Map<String, Value>>'), 'refusal': ('refusal', 'Option<Value>'), 'extra': ('extra', 'Map<String, Value>')}
+    __getitem__ = _key
+
+
+@dataclass(frozen=True)
+class HostCompactStatus:
+    tokens: object = None
+    context_window: object = None
+    percent: object = None
+    scheduled: object = None
+    extra: object = None
+    WIRE = {'tokens': ('tokens', 'u64'), 'context_window': ('context_window', 'u64'), 'percent': ('percent', 'u64'), 'scheduled': ('scheduled', 'bool'), 'extra': ('extra', 'Map<String, Value>')}
+    __getitem__ = _key
+
+
+SHAPES = {'AgentEvent': AgentEvent, 'AssistantMessageEvent': AssistantMessageEvent, 'ToolResult': ToolResult, 'Wait': Wait, 'RunEnd': RunEnd, 'AgentMessage': AgentMessage, 'Content': Content, 'Usage': Usage, 'Cost': Cost, 'StopReason': StopReason, 'ChildUpdate': ChildUpdate, 'ChildStatus': ChildStatus, 'AcpTurn': AcpTurn, 'SessionStats': SessionStats, 'HostSpawnReply': HostSpawnReply, 'HostWaitReply': HostWaitReply, 'HostResultReply': HostResultReply, 'HostMember': HostMember, 'HostSubagent': HostSubagent, 'HostInterruptReply': HostInterruptReply, 'HostDeleteReply': HostDeleteReply, 'HostReceipt': HostReceipt, 'HostRevokeReply': HostRevokeReply, 'HostModel': HostModel, 'HostReceipts': HostReceipts, 'HostRequestReply': HostRequestReply, 'HostAgent': HostAgent, 'HostReceiveReply': HostReceiveReply, 'HostTreeFork': HostTreeFork, 'HostTreeDiff': HostTreeDiff, 'HostTreeMerge': HostTreeMerge, 'HostTreeDiscard': HostTreeDiscard, 'HostMemorySaved': HostMemorySaved, 'HostMemoryNote': HostMemoryNote, 'HostMemoryForgot': HostMemoryForgot, 'HostMemoryHits': HostMemoryHits, 'HostMemoryHit': HostMemoryHit, 'Envelope': Envelope, 'Job': Job, 'Goal': Goal, 'HostWatchCancelled': HostWatchCancelled, 'HostHeartbeatDeleted': HostHeartbeatDeleted, 'HostPlanReply': HostPlanReply, 'HostCompactStatus': HostCompactStatus}

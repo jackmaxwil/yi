@@ -271,12 +271,26 @@ impl HeartbeatService {
                 };
                 let now = yi_session::now_ms();
                 let owner = update.bound_session_id()?;
+                // Incident: a pause found a deleted job by id and marked it paused, and the next
+                // resume set it ticking again; an update reaches only the jobs the list shows, live.
+                let ended = |job: &yi_types::schedule::Job| match &job.status {
+                    JobStatus::Active | JobStatus::Paused => None,
+                    JobStatus::Cancelled => Some("cancelled".to_owned()),
+                    JobStatus::Completed => Some("completed".to_owned()),
+                    JobStatus::Other(word) => Some(word.clone()),
+                };
                 let updated = update.store().mutate(|state| {
-                    let found = state
-                        .jobs
-                        .iter_mut()
-                        .find(|job| job.id == id && job.session_id == owner);
+                    let found = state.jobs.iter_mut().find(|job| {
+                        job.id == id
+                            && job.session_id == owner
+                            && job.source == Some(yi_types::schedule::JobSource::RlmHeartbeat)
+                    });
                     found.map(|job| {
+                        if let Some(word) = ended(job) {
+                            return Err(format!(
+                                "heartbeat job {id} is {word}: a stopped job is not paused or resumed"
+                            ));
+                        }
                         job.status = target.clone();
                         if let (JobStatus::Active, Some(sub)) = (&target, &job.channel) {
                             super::adapter::revive(std::path::Path::new(&sub.path));
@@ -286,10 +300,10 @@ impl HeartbeatService {
                                 next_run_at_for_schedule(&job.schedule, now).ok().flatten();
                         }
                         job.updated_at = now;
-                        job.clone()
+                        Ok(job.clone())
                     })
                 });
-                let job = updated.ok_or(format!("unknown heartbeat job: {id}"))?;
+                let job = updated.ok_or(format!("unknown heartbeat job: {id}"))??;
                 serde_json::json!({"job": job})
                     .as_object()
                     .cloned()
@@ -417,5 +431,74 @@ impl HeartbeatService {
             })();
             Box::pin(async move { result })
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use serde_json::{Map, Value, json};
+
+    use yi_kernel::client::HostHandlers;
+
+    use super::super::{HeartbeatService, JobStore};
+    use crate::scratch::Scratch;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    async fn send(
+        registry: &crate::kernel::HostRegistry,
+        verb: &str,
+        payload: Value,
+    ) -> Result<Map<String, Value>, String> {
+        let payload = payload.as_object().cloned().unwrap_or_default();
+        let future = registry.dispatch(verb, payload).ok_or("no handler")?;
+        future.await
+    }
+
+    /// Dies with a pause bringing a deleted subscription back as paused, which the next resume
+    /// sets ticking, or with `rlm_heartbeat.update` reaching a watcher the heartbeat list hides.
+    #[tokio::test]
+    async fn an_update_reaches_only_a_live_job_the_heartbeat_list_shows() -> TestResult {
+        let dir = Scratch::new("heartbeat-update-live")?;
+        let store = Arc::new(JobStore::open(dir.join("scheduled-jobs.json")));
+        let service = Arc::new(HeartbeatService::new(
+            Arc::clone(&store),
+            dir.to_string_lossy().into_owned(),
+        ));
+        service.bind_session("sess-update".to_owned());
+        let mut registry = crate::kernel::HostRegistry::default();
+        service.register(&mut registry);
+        let tick = json!({"address": "clock://every 1h", "prompt": "tick"});
+        let made = send(&registry, "rlm_heartbeat.create", tick).await?;
+        let id = made["job"]["id"].as_str().ok_or("a job id")?.to_owned();
+        send(&registry, "rlm_heartbeat.delete", json!({"id": id})).await?;
+        for status in ["pause", "resume"] {
+            let refused = send(
+                &registry,
+                "rlm_heartbeat.update",
+                json!({"id": id, "status": status}),
+            )
+            .await
+            .err();
+            let want =
+                format!("heartbeat job {id} is cancelled: a stopped job is not paused or resumed");
+            assert_eq!(refused.as_deref(), Some(want.as_str()), "{status}");
+        }
+        let stored = store.snapshot().jobs.into_iter().find(|job| job.id == id);
+        let status = stored.map(|job| job.status);
+        assert_eq!(status, Some(yi_types::schedule::JobStatus::Cancelled));
+        let watch = json!({"probe": "exit 1", "every": "1h"});
+        let made = send(&registry, "rlm_watch.create", watch).await?;
+        let watcher = made["watcher"]["id"]
+            .as_str()
+            .ok_or("a watcher id")?
+            .to_owned();
+        let pause = json!({"id": watcher, "status": "pause"});
+        let refused = send(&registry, "rlm_heartbeat.update", pause).await.err();
+        let want = format!("unknown heartbeat job: {watcher}");
+        assert_eq!(refused.as_deref(), Some(want.as_str()));
+        Ok(())
     }
 }

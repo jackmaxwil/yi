@@ -435,6 +435,43 @@ class Session:
         """The notes this checkout and this user keep across sessions: `memory.*` as a cell sends it."""
         return Memory(self._pipe.run, self._core)
 
+    def watchers(self):
+        """`rlm.watchers()`: this session's durable watchers as stored, stopped ones included."""
+        return self._pipe.run(self._core.host("rlm_watch.list", {}, "Vec<Job>", "watchers"))
+
+    def watcher(self, job):
+        """`rlm.watcher(job)`: one watcher by id, with its latest probe state and output."""
+        return self._pipe.run(self._core.job("rlm_watch.show", job, "Job", "watcher"))
+
+    def cancel_watcher(self, job):
+        """`rlm.cancel_watcher(job)`: it stops polling, whoever armed it in this session."""
+        return self._pipe.run(self._core.job("rlm_watch.cancel", job, "HostWatchCancelled", None))
+
+    def subscriptions(self):
+        """`rlm.subscriptions()`: this session's subscriptions and heartbeats, stopped ones included."""
+        return self._pipe.run(self._core.host("rlm_heartbeat.list", {}, "Vec<Job>", "jobs"))
+
+    def pause(self, job):
+        """Pause a subscription by id; it stops ticking until a cell's `rlm.resume`, which a client
+        cannot send."""
+        return self._pipe.run(self._core.job("rlm_heartbeat.update", job, "Job", "job", status="pause"))
+
+    def unsubscribe(self, job):
+        """`rlm.unsubscribe(job)`: cancel a subscription; it stops ticking."""
+        return self._pipe.run(self._core.job("rlm_heartbeat.delete", job, "HostHeartbeatDeleted", None))
+
+    def goal(self):
+        """The session's goal (`goal.get`); `Failed` when it has none."""
+        return self._pipe.run(self._core.host("goal.get", {}, "Goal"))
+
+    def plan_op(self, op, args=None, *, plan=None, request_id=None, expected_revision=None):
+        """`rlm.plan_op(op, args)`: `op="view"` alone is offered; a refusal is data, read `ok`."""
+        return self._pipe.run(self._core.plan_op(op, args, plan, request_id, expected_revision))
+
+    def compact_status(self):
+        """How full the context is (`compact.status`): `tokens` of `context_window`, `percent`."""
+        return self._pipe.run(self._core.host("compact.status", {}, "HostCompactStatus"))
+
     def steer(self, text):
         """Steer this session's turn; on a joined session, the run in flight, whoever started it."""
         self._pipe.run(self._core.steer(text))

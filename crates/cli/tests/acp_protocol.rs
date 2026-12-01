@@ -741,7 +741,7 @@ pub(crate) fn new_faux_session(
         .ok_or_else(|| "missing sessionId".into())
 }
 
-fn prompt_until_idle(
+pub(crate) fn prompt_until_idle(
     client: &mut AcpClient,
     id: &str,
     session_id: &str,

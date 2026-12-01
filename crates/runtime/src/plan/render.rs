@@ -132,7 +132,15 @@ fn body(outcome: &Outcome, full: bool, stepped: Option<&Todo>, out: &mut Vec<Str
     if hidden > 0 {
         let what = "todos: the window shows ready, running and blocked ones";
         let all = plan.todos.len();
-        let row = yi_tools::cut_row(printed, all, what, "WINDOW", WINDOW, super::VIEW_ALL);
+        // A client has no `plan` tool: its row names the `_yi/host` request for this plan's rest.
+        let all_of = match crate::kernel::client::from_client() {
+            true => format!(
+                r#"plan.op(request_id="all", op="view", plan="{}", args={{"full": true}})"#,
+                plan.id.as_str()
+            ),
+            false => super::VIEW_ALL.to_owned(),
+        };
+        let row = yi_tools::cut_row(printed, all, what, "WINDOW", WINDOW, &all_of);
         out.push(row);
     }
 }

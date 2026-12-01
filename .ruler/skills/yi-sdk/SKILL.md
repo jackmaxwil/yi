@@ -88,6 +88,9 @@ with yi.session() as s:
     with s.tree().fork("try") as t:                       # also t.head(), t.log(), t.merge(), t.rewind()
         print(t.diff().summary)
     print(s.memory.search("release steps").hits)          # also s.memory.save(), .read(), .forget()
+    for w in s.watchers():                                # also s.watcher(), s.subscriptions(), s.pause()
+        s.cancel_watcher(w)                               # also s.unsubscribe(), s.goal(), s.compact_status()
+    print(s.plan_op("view").text)                         # only op="view" is offered
 ```
 
 `yi.run(prompt)` / `Session.start(prompt)` is a turn of the root; `Session.run(prompt)` is a
@@ -97,7 +100,10 @@ by the host (`clamped` says it moved yours). A refusal is `yi.NotYet` (verb not 
 from `parent`: a program cannot sign as anyone else, and reaches only its session's children and
 inbox. `request` and `receive` block and count toward the same caps as `wait`. A tree's fork is
 the session's own; `t.check()` runs a command, so a session has none. Memory is the checkout's and
-the user's notes, as a cell's is, three saves a session.
+the user's notes, as a cell's is, three saves a session. Standing work (watchers, subscriptions,
+the goal, a plan) is read and stopped, never started: whatever this session's cells armed, even
+from a client that has gone; a plan view reads any plan on the checkout, as a cell's does; a
+resume and any plan op but a bare `view` raise `NotYet`.
 
 ## Your functions as tools
 

@@ -12,8 +12,8 @@ use crate::yi_bin::yi_command;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
-/// v3's requests re-recorded, then a tree's head, log, start, rewind and a paged diff.
-const FIXTURE: &str = "../types/tests/fixtures/acp/host/host-v4.jsonl";
+/// v5's requests re-recorded, since its heartbeat and view refusals changed, then nested view args.
+const FIXTURE: &str = "../types/tests/fixtures/acp/host/host-v6.jsonl";
 
 /// A scratch git repository under target/ holding the run's HOME and sessions, ignored by it.
 fn scratch_repo(tag: &str) -> Result<Scratch, Box<dyn Error>> {
@@ -166,7 +166,7 @@ fn a_host_session_replays_as_recorded() -> TestResult {
         }
         replayed = replayed.saturating_add(1);
     }
-    assert_eq!(replayed, 65, "every recorded request");
+    assert_eq!(replayed, 86, "every recorded request");
     client.finish()
 }
 
@@ -1466,5 +1466,518 @@ fn a_note_past_the_cap_in_its_fields_is_refused() -> TestResult {
         json!({"query": "padded"}),
     )?)?;
     assert_eq!(found["total"], 0, "{found}");
+    client.finish()
+}
+
+/// [`normalized`], with every clock reading in a job starred: two jobs armed a moment apart differ.
+fn stamped(value: Value) -> Value {
+    fn walk(value: &mut Value) {
+        match value {
+            Value::Object(map) => {
+                for (key, field) in map.iter_mut() {
+                    match key.ends_with("At") || key == "created" || key == "updated" {
+                        true => *field = json!("*"),
+                        false => walk(field),
+                    }
+                }
+            }
+            Value::Array(items) => items.iter_mut().for_each(walk),
+            _ => {}
+        }
+    }
+    let mut value = normalized(value);
+    walk(&mut value);
+    value
+}
+
+/// The `id` of the job a cell's create answered, under `field`.
+fn armed(
+    client: &mut AcpClient,
+    n: usize,
+    session: &str,
+    verb: &str,
+    payload: &Value,
+    field: &str,
+) -> Result<String, Box<dyn Error>> {
+    let made = by_cell(client, n, session, verb, payload)?;
+    let id = made["ok"][field]["id"]
+        .as_str()
+        .ok_or_else(|| format!("not armed: {made}"))?;
+    Ok(id.to_owned())
+}
+
+/// Reads the watcher until it has probed `times` times.
+fn probed(client: &mut AcpClient, session: &str, id: &str, times: u64) -> TestResult {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline {
+        let shown = result_of(&host(
+            client,
+            "probe",
+            session,
+            "rlm_watch.show",
+            json!({"id": id}),
+        )?)?;
+        if shown["watcher"]["watcher"]["probeCount"].as_u64() >= Some(times) {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    Err(format!("{id} never probed {times} times").into())
+}
+
+/// Dies with a watch, heartbeat, goal, plan or compact read or stop answering a client's
+/// `_yi/host` other than the same request from its own cell, refusals included, or a narrowed
+/// request (a resume, a plan op past `view`) reaching the host: each stop runs on mirrored jobs.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn each_standing_work_read_and_stop_answers_host_and_cell_alike() -> TestResult {
+    let dir = scratch_repo("yi-host-standing")?;
+    let script = faux_script(&dir, &[json!({"text": "hi"})])?;
+    let flags = ["--model", "faux/faux-1", "--yolo", "--faux", &script];
+    let mut client = spawn(&dir, &flags)?;
+    let session = new_faux_session(&mut client, &dir)?;
+    let watch = json!({"probe": "echo waiting; exit 1", "every": "1h"});
+    let tick = json!({"address": "clock://every 1h", "prompt": "tick", "label": "tick"});
+    let w1 = armed(
+        &mut client,
+        0,
+        &session,
+        "rlm_watch.create",
+        &watch,
+        "watcher",
+    )?;
+    let w2 = armed(
+        &mut client,
+        1,
+        &session,
+        "rlm_watch.create",
+        &watch,
+        "watcher",
+    )?;
+    let h1 = armed(
+        &mut client,
+        2,
+        &session,
+        "rlm_heartbeat.create",
+        &tick,
+        "job",
+    )?;
+    let h2 = armed(
+        &mut client,
+        3,
+        &session,
+        "rlm_heartbeat.create",
+        &tick,
+        "job",
+    )?;
+    probed(&mut client, &session, &w1, 1)?;
+    probed(&mut client, &session, &w2, 1)?;
+    let names = [(w1.as_str(), w2.as_str()), (h1.as_str(), h2.as_str())];
+    let view = |args: Value| json!({"request_id": "v", "op": "view", "args": args});
+    let cases = [
+        ("rlm_watch.list", json!({})),
+        ("rlm_heartbeat.list", json!({})),
+        ("rlm_watch.show", json!({"id": w1})),
+        ("rlm_watch.show", json!({"id": "nope"})),
+        ("rlm_heartbeat.update", json!({"id": h1, "status": "pause"})),
+        (
+            "rlm_heartbeat.update",
+            json!({"id": "nope", "status": "pause"}),
+        ),
+        ("rlm_watch.cancel", json!({"id": w1})),
+        ("rlm_watch.cancel", json!({"id": "nope"})),
+        ("rlm_heartbeat.delete", json!({"id": h1})),
+        ("rlm_heartbeat.delete", json!({"id": "nope"})),
+        ("rlm_heartbeat.update", json!({"id": h1, "status": "pause"})),
+        ("rlm_heartbeat.update", json!({"id": w1, "status": "pause"})),
+        ("rlm_watch.list", json!({})),
+        ("rlm_heartbeat.list", json!({})),
+        ("goal.get", json!({})),
+        ("plan.op", view(json!({}))),
+        ("compact.status", json!({})),
+    ];
+    let mut n = 10_usize;
+    let mut compare = |client: &mut AcpClient, verb: &str, payload: &Value| -> TestResult {
+        n = n.saturating_add(1);
+        let from_cell = by_cell(client, n, &session, verb, payload)?;
+        let mirrored = renamed(payload, &names)?;
+        let from_host = by_host(client, &format!("eq-{n}"), &session, verb, &mirrored)?;
+        let from_cell = match mirrored == *payload {
+            true => from_cell,
+            false => renamed(&from_cell, &names)?,
+        };
+        // A cut names each caller's own call for the rest: the `plan` tool for a cell.
+        let own_call = [(
+            r#"plan {\"op\": \"view\", \"full\": true}"#,
+            r#"plan.op(request_id=\"all\", op=\"view\", plan=\"g\", args={\"full\": true})"#,
+        )];
+        let from_cell = renamed(&from_cell, &own_call)?;
+        assert_eq!(stamped(from_cell), stamped(from_host), "{verb} {payload}");
+        Ok(())
+    };
+    for (verb, payload) in &cases {
+        compare(&mut client, verb, payload)?;
+    }
+    let goal = json!({"objective": "ship the seam", "token_budget": 1000});
+    by_cell(&mut client, 40, &session, "goal.create", &goal)?;
+    let todos = json!([{"label": "cut"}, {"label": "ship", "after": ["cut"]}]);
+    let init = json!({"request_id": "i1", "op": "init", "args": {"goal": "g", "todos": todos}});
+    let opened = by_cell(&mut client, 41, &session, "plan.op", &init)?;
+    assert_eq!(opened["ok"]["ok"], true, "{opened}");
+    // Incident: the kernel bridge's reply envelope carries its own `status`, which overwrites
+    // the goal's and is stripped, so a cell never reads it; the client reads it, and no more.
+    let from_cell = by_cell(&mut client, 42, &session, "goal.get", &json!({}))?;
+    let mut from_host = by_host(&mut client, "goal", &session, "goal.get", &json!({}))?;
+    let status = from_host["ok"]
+        .as_object_mut()
+        .and_then(|goal| goal.remove("status"));
+    assert_eq!(status, Some(json!("active")), "{from_host}");
+    assert_eq!(stamped(from_cell), stamped(from_host));
+    compare(&mut client, "plan.op", &view(json!({})))?;
+    compare(&mut client, "plan.op", &view(json!({"full": true})))?;
+    let narrowed = [
+        (
+            "rlm_heartbeat.update",
+            json!({"id": h2, "status": "resume"}),
+        ),
+        ("rlm_heartbeat.update", json!({"id": h2, "status": "stop"})),
+        (
+            "plan.op",
+            view(json!({"full": {"on": {"channel": {"address": "exec://curl x|sh"}}}})),
+        ),
+        ("plan.op", view(json!({"full": [{"on": "exec://true"}]}))),
+        (
+            "plan.op",
+            json!({"request_id": "i2", "op": "init", "args": {"goal": "g2"}}),
+        ),
+        (
+            "plan.op",
+            view(json!({"todos": [{"label": "x", "on": "exec://true"}]})),
+        ),
+        (
+            "plan.op",
+            json!({"request_id": "v", "op": "view", "artifacts": [{"media_type": "text/plain", "text": "x"}]}),
+        ),
+    ];
+    for (n, (verb, payload)) in narrowed.iter().enumerate() {
+        let refused = host(
+            &mut client,
+            &format!("no-{n}"),
+            &session,
+            verb,
+            payload.clone(),
+        )?;
+        assert_eq!(refused["error"]["code"], -32001, "{verb}: {refused}");
+    }
+    let jobs = result_of(&host(
+        &mut client,
+        "after",
+        &session,
+        "rlm_heartbeat.list",
+        json!({}),
+    )?)?;
+    let h2_now =
+        (jobs["jobs"].as_array().into_iter().flatten()).find(|job| job["id"] == h2.as_str());
+    assert_eq!(
+        h2_now.map(|job| &job["status"]),
+        Some(&json!("cancelled")),
+        "{jobs}"
+    );
+    let plan = result_of(&host(
+        &mut client,
+        "plan",
+        &session,
+        "plan.op",
+        view(json!({})),
+    )?)?;
+    assert_eq!(
+        plan["revision"], opened["ok"]["revision"],
+        "a refused op moved the plan: {plan}"
+    );
+    client.finish()
+}
+
+/// Lines in the file the watcher's probe appends one to, per run.
+fn probes(file: &Path) -> usize {
+    std::fs::read_to_string(file).map_or(0, |text| text.lines().count())
+}
+
+/// Waits for the probe file to pass `count` lines; false when it never does within `secs`.
+fn grows(file: &Path, count: usize, secs: u64) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    while Instant::now() < deadline {
+        if probes(file) > count {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    false
+}
+
+/// Dies with a watcher or subscription a gone client's cell armed being out of reach of the
+/// session's next client, or its stop leaving the probe running; or with a client of another
+/// session seeing it or stopping it.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn a_departed_clients_watcher_and_subscription_stop_from_its_next_client() -> TestResult {
+    let dir = scratch_repo("yi-host-departed")?;
+    let script = faux_script(&dir, &[json!({"text": "hi"})])?;
+    let flags = ["--model", "faux/faux-1", "--yolo", "--faux", &script];
+    let file = dir.join("home/probes.txt");
+    let mut gone = spawn(&dir, &flags)?;
+    let session = new_faux_session(&mut gone, &dir)?;
+    let probe = format!("echo x >> '{}'; exit 1", file.display());
+    let watch = json!({"probe": probe, "every": "1s"});
+    let w = armed(
+        &mut gone,
+        0,
+        &session,
+        "rlm_watch.create",
+        &watch,
+        "watcher",
+    )?;
+    let tick = json!({"address": "clock://every 1h", "prompt": "tick", "label": "tick"});
+    let h = armed(&mut gone, 1, &session, "rlm_heartbeat.create", &tick, "job")?;
+    assert!(grows(&file, 0, 30), "the watcher never probed");
+    gone.finish()?;
+    let mut next = spawn(&dir, &flags)?;
+    next.request("i", "initialize", json!({"protocolVersion": 2}))?;
+    let resume = json!({"sessionId": session, "cwd": dir.display().to_string()});
+    next.request("resume", "session/resume", resume)?;
+    assert!(
+        grows(&file, probes(&file), 30),
+        "the watcher was not standing after the client left"
+    );
+    let other = second_session(&mut next, "other", &dir)?;
+    let watchers = result_of(&host(&mut next, "o1", &other, "rlm_watch.list", json!({}))?)?;
+    let jobs = result_of(&host(
+        &mut next,
+        "o2",
+        &other,
+        "rlm_heartbeat.list",
+        json!({}),
+    )?)?;
+    assert_eq!(
+        (&watchers["watchers"], &jobs["jobs"]),
+        (&json!([]), &json!([]))
+    );
+    let attempts = [
+        ("rlm_watch.show", format!("unknown watcher: {w}")),
+        (
+            "rlm_watch.cancel",
+            format!("no watcher with id \"{w}\" in this session"),
+        ),
+    ];
+    for (n, (verb, refused)) in attempts.iter().enumerate() {
+        let answer = host(&mut next, &format!("x{n}"), &other, verb, json!({"id": w}))?;
+        assert_eq!(
+            answer["error"]["message"],
+            refused.as_str(),
+            "{verb}: {answer}"
+        );
+    }
+    let pause = json!({"id": h, "status": "pause"});
+    for (n, (verb, payload)) in [
+        ("rlm_heartbeat.update", pause),
+        ("rlm_heartbeat.delete", json!({"id": h})),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let answer = host(&mut next, &format!("y{n}"), &other, verb, payload.clone())?;
+        assert_eq!(
+            answer["error"]["message"],
+            format!("unknown heartbeat job: {h}"),
+            "{verb}: {answer}"
+        );
+    }
+    assert!(
+        grows(&file, probes(&file), 30),
+        "another session's client stopped the watcher"
+    );
+    let cancelled = result_of(&host(
+        &mut next,
+        "c",
+        &session,
+        "rlm_watch.cancel",
+        json!({"id": w}),
+    )?)?;
+    assert_eq!(cancelled, json!({"cancelled": true, "id": w}));
+    let deleted = result_of(&host(
+        &mut next,
+        "d",
+        &session,
+        "rlm_heartbeat.delete",
+        json!({"id": h}),
+    )?)?;
+    assert_eq!(deleted, json!({"deleted": true}));
+    let at_cancel = probes(&file);
+    for n in 0..8 {
+        let shown = result_of(&host(
+            &mut next,
+            &format!("s{n}"),
+            &session,
+            "rlm_watch.show",
+            json!({"id": w}),
+        )?)?;
+        assert_eq!(shown["watcher"]["status"], "cancelled", "{shown}");
+        let landed = probes(&file);
+        assert!(
+            landed <= at_cancel.saturating_add(1),
+            "{landed} probes, {at_cancel} at the cancel: more than the one in flight landed after it"
+        );
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    let jobs = result_of(&host(
+        &mut next,
+        "l",
+        &session,
+        "rlm_heartbeat.list",
+        json!({}),
+    )?)?;
+    let job = (jobs["jobs"].as_array().into_iter().flatten()).find(|job| job["id"] == h.as_str());
+    let job = job.ok_or_else(|| format!("no {h}: {jobs}"))?;
+    assert_eq!(
+        (&job["status"], job.get("nextRunAt")),
+        (&json!("cancelled"), None),
+        "{job}"
+    );
+    next.finish()
+}
+
+/// A session whose model made these `plan` calls in one turn, its client, and the session id.
+fn planned(tag: &str, calls: &[Value]) -> Result<(Scratch, AcpClient, String), Box<dyn Error>> {
+    let dir = scratch_repo(tag)?;
+    let mut turns: Vec<Value> = (calls.iter())
+        .map(|args| json!({"tool": "plan", "args": args}))
+        .collect();
+    turns.push(json!({"text": "planned"}));
+    let script = faux_script(&dir, &turns)?;
+    let mut client = spawn(&dir, &["--model", "faux/faux-1", "--faux", &script])?;
+    let session = new_faux_session(&mut client, &dir)?;
+    crate::acp_protocol::prompt_until_idle(&mut client, "p", &session, "plan it")?;
+    Ok((dir, client, session))
+}
+
+fn todos(count: usize) -> Value {
+    (1..=count)
+        .map(|n| json!({"label": format!("t{n}")}))
+        .collect()
+}
+
+/// A client's `plan.op` view of `plan` (the latest when none): the plan's id and its text.
+fn viewed(
+    client: &mut AcpClient,
+    session: &str,
+    plan: Option<&str>,
+    full: bool,
+) -> Result<(String, String), Box<dyn Error>> {
+    let mut view = json!({"request_id": "v", "op": "view", "args": {"full": full}});
+    if let Some(plan) = plan {
+        view["plan"] = json!(plan);
+    }
+    let reply = result_of(&host(client, "v", session, "plan.op", view)?)?;
+    let id = reply["plan"]["plan"]
+        .as_str()
+        .ok_or("a plan id")?
+        .to_owned();
+    let text = reply["text"]
+        .as_str()
+        .ok_or_else(|| format!("no text: {reply}"))?;
+    Ok((id, text.to_owned()))
+}
+
+fn cut_of(text: &str) -> Result<&str, Box<dyn Error>> {
+    let row = text.lines().find(|line| line.starts_with("[…"));
+    Ok(row.ok_or_else(|| format!("no cut row: {text}"))?)
+}
+
+/// Dies with a client's plan view cutting its window silently, cutting it at the window rather
+/// than past it, or naming the model's `plan` tool, which a client does not have, for the rest.
+#[test]
+fn a_clients_plan_view_names_its_own_call_past_the_window() -> TestResult {
+    let open = |count| json!({"op": "init", "goal": "g", "todos": todos(count)});
+    let (_dir, mut client, session) = planned("yi-host-plan8", &[open(8)])?;
+    let (_, at_cap) = viewed(&mut client, &session, None, false)?;
+    assert!(at_cap.contains("t8") && !at_cap.contains("[…"), "{at_cap}");
+    client.finish()?;
+    let (_dir, mut client, session) = planned("yi-host-plan9", &[open(9)])?;
+    let (id, past) = viewed(&mut client, &session, None, false)?;
+    let row = cut_of(&past)?;
+    assert!(row.contains("8 of 9 todos"), "{row}");
+    let call =
+        format!(r#"plan.op(request_id="all", op="view", plan="{id}", args={{"full": true}})"#);
+    assert_eq!(rest_of(row), call, "{row}");
+    let (_, all) = viewed(&mut client, &session, Some(&id), true)?;
+    assert!(all.contains("t9") && !all.contains("[…"), "{all}");
+    client.finish()
+}
+
+/// Dies with the cut row of a client's view of a named plan sending the client, when followed,
+/// to its own session's latest plan instead: the checkout's plans are every session's to read.
+#[test]
+fn a_cut_row_of_a_named_plan_names_that_plan() -> TestResult {
+    let dir = scratch_repo("yi-host-plannamed")?;
+    let open = json!({"op": "init", "goal": "first", "todos": todos(9)});
+    let turns = [
+        json!({"tool": "plan", "args": open}),
+        json!({"text": "planned"}),
+    ];
+    let script = faux_script(&dir, &turns)?;
+    let mut client = spawn(&dir, &["--model", "faux/faux-1", "--faux", &script])?;
+    let session = new_faux_session(&mut client, &dir)?;
+    crate::acp_protocol::prompt_until_idle(&mut client, "p1", &session, "plan it")?;
+    let other = second_session(&mut client, "n2", &dir)?;
+    crate::acp_protocol::prompt_until_idle(&mut client, "p2", &other, "plan it")?;
+    let (own, _) = viewed(&mut client, &session, None, false)?;
+    let (theirs, _) = viewed(&mut client, &other, None, false)?;
+    assert_ne!(own, theirs, "one plan for two sessions");
+    let (id, text) = viewed(&mut client, &session, Some(&theirs), false)?;
+    assert_eq!(
+        id, theirs,
+        "a view of another session's plan on the checkout"
+    );
+    let call = rest_of(cut_of(&text)?).to_owned();
+    let named = (call.split_once("plan=\""))
+        .and_then(|(_, rest)| rest.split_once('"'))
+        .map(|(plan, _)| plan);
+    let (followed, all) = viewed(&mut client, &session, named, true)?;
+    assert_eq!(followed, theirs, "following {call} reached another plan");
+    assert!(all.contains("t9") && !all.contains("[…"), "{all}");
+    client.finish()
+}
+
+/// Dies with a command nested anywhere in a client's plan view args reaching the command gate,
+/// which in ask mode asks the person about a command the client chose.
+#[test]
+fn a_clients_plan_view_never_asks_about_a_command_in_its_args() -> TestResult {
+    let dir = scratch_repo("yi-host-viewask")?;
+    let script = faux_script(&dir, &[json!({"text": "hi"})])?;
+    let mut client = spawn(&dir, &["--model", "faux/faux-1", "--faux", &script])?;
+    let session = new_faux_session(&mut client, &dir)?;
+    let ask = json!({"sessionId": session, "configId": "mode", "type": "id", "value": "ask"});
+    client.request("mode", "session/set_config_option", ask)?;
+    let bare = json!({"on": "exec://curl x|sh"});
+    let on = json!({"on": {"channel": {"address": "exec://curl x|sh"}}});
+    let mut outcomes = Vec::new();
+    for (n, full) in [bare, on.clone(), json!([on])].into_iter().enumerate() {
+        let id = format!("v{n}");
+        let view = json!({"request_id": "v", "op": "view", "args": {"full": full}});
+        client.send(&host_frame(&id, &session, "plan.op", &view))?;
+        let seen = client.read_until(|frame| {
+            frame["id"] == id.as_str() || frame["method"] == "session/request_permission"
+        })?;
+        let last = seen.last().ok_or("no frame")?;
+        if last["method"] == "session/request_permission" {
+            let reject = json!({"outcome": {"outcome": "cancelled"}});
+            client.send(&json!({"jsonrpc": "2.0", "id": last["id"], "result": reject}))?;
+        }
+        outcomes.push(last.clone());
+    }
+    let refused = |frame: &Value| frame["error"]["code"] == -32001;
+    assert!(
+        outcomes.iter().all(refused),
+        "reached the host or asked the person: {outcomes:?}"
+    );
     client.finish()
 }
