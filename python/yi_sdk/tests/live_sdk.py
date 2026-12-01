@@ -7,6 +7,7 @@ from unittest import mock
 import yi_sdk as yi
 from record import reply
 from scratch import BIN, Live, children, cmdline
+import test_kit
 
 EXAMPLES = pathlib.Path(__file__).resolve().parents[1] / "examples"
 WRITE = {"tool": "write", "args": {"path": "note.txt", "content": "tidy\n"}}
@@ -693,7 +694,14 @@ class Examples(Live):
                     "person.py": "Using postgres.\n", "faux_test.py": "ok\n", "stream.py": "faux: \n",
                     "aio_ask.py": "faux: \nfaux: \nstop\n", "typed.py": "src/auth.rs 41\n0\n",
                     "children.py": "reader faux: \n", "tools.py": "It shipped.\n"}
-        self.assertEqual(sorted(expected), sorted(p.name for p in EXAMPLES.glob("*.py") if not p.name.startswith("daemon_")))
+        # Examples that drive no yi, each run elsewhere: running one here would reach a real forge.
+        elsewhere = {"kit_rows.py": test_kit.KitRows}
+        self.assertEqual(sorted([*expected, *elsewhere]),
+                         sorted(p.name for p in EXAMPLES.glob("*.py") if not p.name.startswith("daemon_")))
+        for name, case in elsewhere.items():
+            with self.subTest(name):
+                ran = unittest.TextTestRunner(stream=io.StringIO()).run(unittest.defaultTestLoader.loadTestsFromTestCase(case))
+                self.assertTrue(ran.wasSuccessful() and ran.testsRun, f"{name}'s own test {case.__name__} did not pass")
         for name, out in expected.items():
             with self.subTest(name):
                 self.assertEqual(self.run_example(name), out)
