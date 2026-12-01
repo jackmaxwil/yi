@@ -74,11 +74,20 @@ class Launch(unittest.TestCase):
                 mock.patch.object(yi_sdk, "_started", lambda pid: {600: "B", 700: "reused", 1: "D", own: "E"}.get(pid)), \
                 mock.patch.object(yi_sdk.os, "killpg", lambda group, sig: killed.append(group)):
             yi_sdk.kill_tree(500, lambda: False, lambda: None)
-        self.assertEqual(sorted(killed), [500, 600], "a reused group, group 1 or this program's own group was signalled")
+        self.assertEqual(sorted(killed), [500, 500, 600, 600], "a reused group, group 1 or this program's own group was signalled")
         with mock.patch.object(yi_sdk, "_tree", lambda pid: None), \
                 mock.patch.object(yi_sdk.os, "killpg", lambda group, sig: killed.append(group)), self.assertWarns(UserWarning) as said:
             yi_sdk.kill_tree(500, lambda: False, lambda: None)
         self.assertIn("ps", str(said.warning))
+
+    def test_a_group_started_after_the_first_listing_is_stopped_and_killed(self):
+        listings, sent = iter([{500: (500, "A")}, {500: (500, "A"), 501: (501, "B")}, {500: (500, "A"), 501: (501, "B")}]), []
+        with mock.patch.object(yi_sdk, "_tree", lambda pid: next(listings)), mock.patch.object(yi_sdk, "_started", lambda pid: "B"), \
+                mock.patch.object(yi_sdk.os, "killpg", lambda group, sig: sent.append((group, sig))):
+            yi_sdk.kill_tree(500, lambda: False, lambda: None)
+        kill = yi_sdk.signal.SIGKILL
+        self.assertEqual(sorted(g for g, sig in sent if sig == kill), [500, 501], "a group born after the first listing escaped")
+        self.assertLess(sent.index((501, yi_sdk.signal.SIGSTOP)), sent.index((500, kill)), "the tree was killed before it was still")
 
     def test_env_is_the_childs_whole_environment_and_home_still_sets_its_home(self):
         self.assertEqual(yi_sdk.Yi(env={"ONLY": "1"}, home="/h").env(), {"ONLY": "1", "HOME": "/h"})

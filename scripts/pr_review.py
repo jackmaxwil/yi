@@ -1957,6 +1957,8 @@ def send(frame):
 
 
 def hang():
+    # The kill's own ask (stdin's end) starts a process in a group of its own: the one its first listing cannot see.
+    sys.stdin.read()
     subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)", LOG], process_group=0)
     while True:
         time.sleep(60)
@@ -1978,6 +1980,7 @@ for line in sys.stdin:
         send(dict(id=rid, result=dict(messageId="m1")))
         update = lambda u: send(dict(method="session/update", params=dict(sessionId=SID, update=u)))
         update(dict(sessionUpdate="user_message", messageId="m1"))
+        update(dict(sessionUpdate="_yi/event", event=dict(type="agent_start")))
         if HOW == "crash":
             sys.exit(101)
         record = dict(messageIds=["m1"], end="stop", kind="stop", answer=dict(ok=True))
@@ -2012,9 +2015,12 @@ def stand_in_cases():
         return pids
     try:
         for how, extra in (("init", []), ("close", []), ("resume", ["--continue"])):
-            run, began = sdk_call(stand_in(how), schema, tmp, False, None, None, dict(os.environ), tmp / "s", ()), time.monotonic()
-            if how == "resume":
-                run([], "q", 5, 1)
+            run = sdk_call(stand_in(how), schema, tmp, False, None, None, dict(os.environ), tmp / "s", ())
+            # The repair resumes the session the first call opened, so it waits on that call's answer, not a clock.
+            if how == "resume" and (first := run([], "q", 600, 1)).returncode != 3:
+                bad.append(f"sdk: the call before a resume answered {first.returncode} {first.stderr!r}, not a schema miss")
+                continue
+            began = time.monotonic()
             out, took = run(extra, "q", 3, 1), time.monotonic() - began
             if (out.returncode, out.stderr) != (124, "timed out after 3s") or took > 3 + 2 + 3 or left_running(how):
                 bad.append(f"sdk: a yi acp that hangs at {how} answered {out.returncode} {out.stderr!r} in {took:.1f}s")
@@ -2069,9 +2075,13 @@ def sdk_cases(binary):
     def both(name, replies, **kw):
         got, launched = {}, []
         for path in ("cli", "sdk"):
-            meter, sessions, argv = bot_meter.Meter(), tmp / f"{name}-{path}", yi_sdk.argv
+            meter, sessions, argv, ran, made = bot_meter.Meter(), tmp / f"{name}-{path}", yi_sdk.argv, [], subprocess.CompletedProcess
+            # Each attempt's whole exit and error line, before `ask` keeps only the tail of the last: how far back that
+            # tail reaches depends on the paths in it, so a long TMPDIR cut the two paths' messages at different words.
+            attempt = lambda args, code, out=None, err=None: ran.append((code, err or "")) or made(args, code, out, err)
             with mock.patch.dict(os.environ, {"BOT_ASK": path, "YI_BIN": binary}), contextlib.redirect_stdout(io.StringIO()), \
-                    mock.patch.object(yi_sdk, "argv", lambda *a: launched.append((path, argv(*a))) or argv(*a)):
+                    mock.patch.object(yi_sdk, "argv", lambda *a: launched.append((path, argv(*a))) or argv(*a)), \
+                    mock.patch.object(subprocess, "CompletedProcess", attempt):
                 try:
                     said = ask("q", schema, repo, model="faux/faux-1", flags=("--faux", str(cassette(tmp / f"{name}.jsonl", replies, 0.25))),
                                env=env, sessions=sessions, meter=meter, deadline=120, **kw)
@@ -2080,7 +2090,7 @@ def sdk_cases(binary):
             fields = {k: v for k, v in meter.fields().items() if k != "secs"}
             asked = [[(e.get("message") or {}).get("content") for e in map(json.loads, f.read_text().splitlines())
                       if (e.get("message") or {}).get("role") == "user"] for f in sorted(sessions.rglob("*.jsonl"))]
-            got[path] = (said, fields, asked)
+            got[path] = (said, fields, asked, ran)
         # The SDK path launches `yi acp` with the CLI's deadline (a writer's shares its budget, so a second may be gone),
         # session directory and mode; the CLI path never does.
         mode = "--yolo" if kw.get("write") else "--confirm"
@@ -2111,9 +2121,10 @@ def sdk_cases(binary):
         if got["cli"][0] != got["sdk"][0] or got["sdk"][0] != {"ok": True}:
             bad.append(f"sdk: a question nobody answers read {got['sdk'][0]!r} through yi_sdk and {got['cli'][0]!r} through yi ask")
         got = both("reader", [write("r.txt"), ok])
-        refusal = "Unanswered: yi ask exited 4: error: the run ended on a denied write call "
-        if not all(str(got[p][0]).startswith(refusal) for p in got) or (repo / "r.txt").exists():
-            bad.append(f"sdk: a reader's write was not refused alike: {str(got['sdk'][0])[:120]!r}, {str(got['cli'][0])[:120]!r}")
+        refusal = 'error: the run ended on a denied write call {"path":"r.txt","content":"w\\n"}: '
+        if not all(str(got[p][0]).startswith("Unanswered: yi ask exited 4: ") and got[p][3][-1][0] == 4
+                   and got[p][3][-1][1].startswith(refusal) for p in got) or (repo / "r.txt").exists():
+            bad.append(f"sdk: a reader's write was not refused alike: {got['sdk'][3][-1:]!r}, {got['cli'][3][-1:]!r}")
         got = both("repair", ["prose"] * 6)
         shape = lambda asked: [[str(t)[:1] + ("r" if str(t).startswith(repair_prompt(schema)) else "") for t in s] for s in asked]
         if [got[p][0][:36] for p in got] != ["Unanswered: yi ask exited 3: error: "] * 2 or shape(got["sdk"][2]) != shape(got["cli"][2]) \
@@ -2123,7 +2134,7 @@ def sdk_cases(binary):
         with mock.patch.object(time, "sleep") as slept, mock.patch.dict(globals(), THROTTLE_DELAY=0.125):
             got = both("busy", [busy])
         waits = [c for c in slept.call_args_list if c.args == (0.125,)]
-        if len(waits) != 2 * THROTTLE_RETRIES or any("HTTP 503" not in got[p][0] for p in got):
+        if len(waits) != 2 * THROTTLE_RETRIES or any(not all("HTTP 503" in err for _, err in got[p][3]) for p in got):
             bad.append(f"sdk: an overloaded provider was waited out {len(waits)} times over both paths, not {2 * THROTTLE_RETRIES}")
         # Sleepers named by this run's own path, so a concurrent run neither sees nor kills them.
         marker = str(tmp / "sleeper")
@@ -2145,6 +2156,10 @@ def sdk_cases(binary):
 def selfcheck():
     # Invariant: each case below picks its own path, so the job's switch decides none of them.
     os.environ.pop("BOT_ASK", None)
+    # Incident: two worktrees' selfchecks took PR 9's round lock in the git dir they share, and one read "another
+    # round is running"; the cases' locks live in this run's own directory.
+    locks = pathlib.Path(tempfile.mkdtemp(prefix="yi-round-locks-"))
+    globals()["held"].__init__ = lambda self, number: setattr(self, "path", locks / f"yi-round-{number}.lock")
     bad = honest_cases() + fetch_cases() + ledger_bytes_cases() + scratch_cases() + paging_cases()
     with mock.patch.object(forge_pr, "GIT_SECS", None):
         bad += [] if fetch_cases() else ["refute: the fetch's timeout disabled and the fetch case still passes"]

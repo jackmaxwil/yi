@@ -50,6 +50,8 @@ def kill_tree(pid, alive, ask, grace=2.0):
     """`ask` the child to stop (Yi takes its tools' groups down on stdin's end, not on SIGTERM), then kill what is
     left of its group and of every group a process below it led: Yi's bash tool runs each command in a group of its own."""
     listed = _tree(pid)
+    if listed is None:
+        warnings.warn("kill: `ps` could not list the child's processes, so only its own group was killed", stacklevel=3)
     try:
         ask()
     except (OSError, ValueError):
@@ -57,24 +59,36 @@ def kill_tree(pid, alive, ask, grace=2.0):
     ends = time.monotonic() + grace
     while alive() and time.monotonic() < ends:
         time.sleep(0.05)
-    if listed is None:
-        warnings.warn("kill: `ps` could not list the child's processes, so only its own group was killed", stacklevel=3)
-    starts = {p: start for p, (_, start) in (listed or {}).items()}
-    for group in {pid} | {group for group, _ in (listed or {}).values()}:
-        # Invariant: a group is signalled only while its leader is the process listed (same pid, same start);
-        # its number can still be reused between that check and the kill.
-        if group in (0, 1, os.getpgrp()) or (group != pid and (group not in starts or _started(group) != starts[group])):
-            continue
-        try:
-            os.killpg(group, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
+    listed, held, fresh = dict(listed or {}), set(), True
+    # Incident: a process spawned between the listing and the kill held the child's pipe for ten minutes. Every
+    # group found is stopped, and the tree listed again, until a listing finds none new; then all are killed.
+    while fresh:
+        listed.update(_tree(pid) or {})
+        starts = {p: start for p, (_, start) in listed.items()}
+        fresh = [group for group in ({pid} | {group for group, _ in listed.values()}) - held if group == pid or (
+            # Invariant: a group is signalled only while its leader is the process listed (same pid, same start);
+            # its number can still be reused between that check and the signal.
+            group not in (0, 1, os.getpgrp()) and group in starts and _started(group) == starts[group])]
+        for group in fresh:
+            _signal(group, signal.SIGSTOP)
+        held |= set(fresh)
+    for group in held:
+        _signal(group, signal.SIGKILL)
+
+
+def _signal(group, sig):
+    try:
+        os.killpg(group, sig)
+    except (ProcessLookupError, PermissionError):
+        pass
 
 
 def _end(pipe):
     if pipe.proc is not None and pipe.proc.poll() is None:
         kill_tree(pipe.proc.pid, lambda: pipe.proc.poll() is None, pipe.proc.stdin.close)
     pipe.reaper()
+    # A killed session is over even while a process outside its tree still holds the pipe's other end.
+    pipe.lines.put(None)
 
 
 def _reap(proc):
@@ -217,11 +231,15 @@ class Pipe:
         except (OSError, ValueError, subprocess.TimeoutExpired):
             pass
         self.reaper()
+        # Incident: closing a stream a reader thread still blocks on waits for that read, and a process that outlived
+        # the child kept one open for ten minutes; a stream still held is left to the daemon thread instead.
         if self.drain is not None:
             self.drain.join(timeout=5)
-            self.proc.stderr.close()
+            if not self.drain.is_alive():
+                self.proc.stderr.close()
         self.reader.join(timeout=5)
-        self.r.close()
+        if not self.reader.is_alive():
+            self.r.close()
 
 
 class Yi:
