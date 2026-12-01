@@ -616,5 +616,6 @@ edited by hand.
 - [D643](adr/d643.md) - The page engine is a Yi primitive whose default is Moli, pinned per release...
 - [D644](adr/d644.md) - part 1's rule holds for the child and mail verbs
 - [D645](adr/d645.md) - part 1's rule holds for the tree and memory verbs
+- [D646](adr/d646.md) - Lyber's models are read from its own model list at first use, never compiled...
 
 D36-D51, D72, D73 and D74 have no ADR yet; ARCHITECTURE.md is the record for those rows.
