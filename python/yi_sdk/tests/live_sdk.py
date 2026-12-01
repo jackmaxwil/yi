@@ -1,7 +1,7 @@
 """The design's use cases against the real binary on the stand-in model, and every example file run
 as a program. Not picked up by `unittest discover` (no `test` prefix): it needs a built `yi`, so
 crates/cli/tests/python_sdk.rs runs it with YI_BIN pointing at the binary cargo built."""
-import asyncio, dataclasses, gc, json, os, pathlib, subprocess, sys, unittest
+import ast, asyncio, contextlib, dataclasses, gc, io, json, os, pathlib, subprocess, sys, threading, time, unittest
 from unittest import mock
 
 import yi_sdk as yi
@@ -130,6 +130,8 @@ class UseCases(Live):
         slow = [reply(tool="bash", args={"command": "sleep 2"}), reply("done")]
         with self.yi.session(model=Cassette(self.where, slow), here=True, approve="yolo") as s:
             turn = s.start("Wait.")
+            # Incident: a 0.3 s wait can beat the prompt's reply; a turn's first event comes only after it.
+            next(e for e in turn if isinstance(e, yi.ToolStart))
             with self.assertRaises(TimeoutError) as raised:
                 turn.result(timeout=0.3)
             self.assertIn("its run's end record", str(raised.exception))
@@ -139,8 +141,12 @@ class UseCases(Live):
             async with yi.aio.Yi(home=self.home, bin=BIN).session(model=Cassette(self.where, slow), here=True,
                                                                     approve="yolo") as s:
                 turn = await s.start("Wait.")
-                with self.assertRaises(TimeoutError):
+                async for event in turn:
+                    if isinstance(event, yi.ToolStart):
+                        break
+                with self.assertRaises(TimeoutError) as raised:
                     await turn.result(timeout=0.3)
+                self.assertIn("its run's end record", str(raised.exception))
                 return (await turn.result()).text
         self.assertEqual(asyncio.run(main()), "done")
 
@@ -200,10 +206,11 @@ class UseCases(Live):
 
     def test_a_word_whose_door_is_missing_raises_not_yet_naming_it(self):
         with self.assertRaises(yi.NotYet) as raised:
-            self.yi.ask("Where is order 1182?", tools=[print], here=True)
-        self.assertIn("_yi/tool_call", str(raised.exception))
-        with self.assertRaises(TypeError):
-            self.yi.ask("x", here=True, modle="typo")
+            self.yi.ask("Edit only the docs.", scope=["docs/"], here=True)
+        self.assertIn("_meta.yi.scope", str(raised.exception))
+        for wrong in ({"modle": "typo"}, {"tools": [print]}):
+            with self.assertRaises(TypeError):
+                self.yi.ask("x", here=True, **wrong)
 
     def test_a_cancelled_turn_ends_cancelled_not_error(self):
         script = [reply(tool="bash", args={"command": "sleep 20"}, spent=50), reply("done")]
@@ -277,22 +284,218 @@ class Review(Live):
                 return turn, children()
         self.assertEqual(asyncio.run(main())[1], [], "the async twin kept the child after a break")
 
-    def test_a_childs_ask_never_reaches_the_callback(self):
+    def test_a_childs_ask_reaches_the_callback_naming_the_child(self):
         seen, cell = [], []
         script = [reply(tool="ipython", args={"code": kid()}, call="root1"),
                   reply(tool="write", args={"path": "kid.txt", "content": "k\n"}, call="k1"),
                   reply("kid done"), reply("root done")]
         turn = self.yi.run("Delegate the tidy.", model=Cassette(self.where, script), here=True,
-                           approve=lambda call: seen.append(call) or yi.ALLOW)
+                           approve=lambda call: seen.append(call) or not call.child)
         for event in turn:
             if isinstance(event, yi.ToolEnd) and event.name == "ipython":
                 cell.append(str(event.result))
         a = turn.result()
         if "no room for another session" in cell[0]:
             self.skipTest(f"host admission refused the child, so no child asked: {cell[0][:200]}")
-        self.assertEqual([c.tool for c in seen], ["ipython"])
+        self.assertEqual([(c.tool, c.child) for c in seen], [("ipython", None), ("write", "kid")])
         self.assertEqual([(d.call.child, d.call.id) for d in a.denied], [("kid", "k1")])
         self.assertFalse((self.repo / "kid.txt").exists())
+
+
+ANSWER = '{"answer": 42}'
+# One program, run unchanged by the SDK's async session and as a cell in Yi's kernel: `rlm` is the
+# kernel's module there, and the session itself here.
+PROGRAM = """import json
+h = await rlm.run("say hi", name="kid")
+res = await rlm.result("kid", timeout=60)
+st = await rlm.status("kid")
+kids = await rlm.list_subagents()
+print(json.dumps([h.name, res["text"], res["json"], st["state"], [k.status for k in kids]]))
+"""
+
+
+@dataclasses.dataclass
+class Found:
+    answer: int
+
+
+class Children(Live):
+    """The kernel's child verbs on a session, over `_yi/host`, against the real binary."""
+
+    def test_a_child_runs_waits_and_answers_through_the_session(self):
+        with yi.testing.faux(replies=[ANSWER]) as model, self.yi.session(model=model, here=True) as s:
+            h = s.run("say hi", name="kid")
+            got = s.result("kid", schema=Found, timeout=60)
+            first = s.wait(2, cursor=0)
+            st, kids, stopped = s.status("kid"), s.list_subagents(), s.interrupt("kid")
+            with self.assertRaises(yi.Failed) as gone:
+                s.result("nobody")
+        self.assertEqual((h.name, h.model, h["name"]), ("kid", "faux/faux-1", "kid"))
+        self.assertEqual((got.text, got.json, got["name"]), (ANSWER, Found(42), "kid"))
+        self.assertEqual((first.state, first.timeout_ms, first.clamped), ("settled", 2000, False))
+        self.assertEqual((st.state, [k.status for k in kids], stopped.interrupted), ("finished", ["finished"], h.rlm_child_id))
+        self.assertEqual(str(gone.exception), 'No RLM child matches "nobody"; the children are: kid')
+
+    def test_a_wait_outside_the_hosts_window_is_clamped_and_says_so(self):
+        # A second wait on a settled family is refused, so each bound gets a session of its own.
+        with self.yi.session(here=True) as s:
+            high = s.wait(301)
+        with self.yi.session(here=True) as s:
+            low = s.wait(0)
+        self.assertEqual([(r.timeout_ms, r.clamped) for r in (high, low)], [(300_000, True), (1_000, True)])
+
+    def test_an_unknown_keyword_is_refused_before_anything_is_sent(self):
+        with self.yi.session(here=True) as s:
+            with self.assertRaises(TypeError) as refused:
+                s.run("say hi", context_keys=["x"])
+            self.assertEqual(s.list_subagents(), ())
+        self.assertIn("context_keys", str(refused.exception))
+
+    def test_a_childs_ask_reaches_approve_naming_the_child(self):
+        seen = []
+        with yi.testing.faux(replies=[WRITE, "could not write"]) as model:
+            with self.yi.session(model=model, here=True, approve=lambda call: seen.append(call) or yi.DENY) as s:
+                s.run("Tidy the note.", name="w", role="worker", tools=["write"])
+                got = s.result("w", timeout=60)
+        self.assertEqual([(c.tool, c.child) for c in seen], [("write", "w")])
+        self.assertEqual((got.text, (self.repo / "note.txt").exists()), ("could not write", False))
+
+    def test_one_program_runs_alike_outside_yi_and_as_a_kernel_cell(self):
+        async def outside():
+            with yi.testing.faux(replies=[ANSWER]) as model:
+                async with yi.aio.Yi(home=self.home, bin=BIN).session(model=model, here=True) as s:
+                    out = io.StringIO()
+                    with contextlib.redirect_stdout(out):
+                        await eval(compile(PROGRAM, "<program>", "exec", flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT),
+                                   {"rlm": s})
+                    return out.getvalue()
+
+        async def inside():
+            with yi.testing.faux(replies=[ANSWER]) as model:
+                async with yi.aio.Yi(home=self.home, bin=BIN).session(model=model, here=True) as s:
+                    s._core.tailing = True
+                    sent = await s.pipe.run(s._core.call("_yi/kernel_execute", {"sessionId": s.id, "code": PROGRAM}))
+                    while (ev := await s.pipe.run(s._core.tail())) is not None:
+                        if isinstance(ev, yi.ToolEnd) and ev.id == sent["callId"]:
+                            return "".join(c.text or "" for c in ev.result.content or ())
+
+        here, there = asyncio.run(outside()), asyncio.run(inside())
+        self.assertEqual(json.loads(here), ["kid", ANSWER, {"answer": 42}, "finished", ["finished"]])
+        # The kernel adds its one-per-session `rlm` signature notice after the program's own line.
+        self.assertEqual(there.splitlines()[0], here.rstrip("\n"), there)
+
+
+@yi.tool
+def lookup(city: str) -> str:
+    """Weather for a city, from this program's own table."""
+    if city == "Nowhere":
+        raise ValueError(f"no city called {city}")
+    return f"{city}: 4C"
+
+
+@yi.tool(timeout=0.5)
+def slow(seconds: float) -> str:
+    "Sleep, then say so."
+    time.sleep(seconds)
+    return "slept"
+
+
+def counted(called):
+    @yi.tool(name="lookup")
+    def spy(city: str) -> str:
+        """Weather for a city, from this program's own table."""
+        called.append(city)
+        return lookup(city)
+    return spy
+
+
+class LentTools(Live):
+    """`@yi.tool` functions lent to a session and called by the stand-in model through the binary."""
+
+    def ends(self, turn):
+        return [(e.name, e.is_error, "".join(c.text or "" for c in e.result.content or ()))
+                for e in turn if isinstance(e, yi.ToolEnd)]
+
+    def test_a_lent_function_is_called_and_its_return_is_the_tool_result(self):
+        seen, called = [], []
+        spy = counted(called)
+        with yi.testing.faux(replies=[{"tool": "lookup", "args": {"city": "Oslo"}}, "done"]) as model:
+            turn = self.yi.run("Weather?", model=model, here=True, tools=[spy],
+                               approve=lambda call: seen.append((call.tool, call.args)) or yi.ALLOW)
+            ends, a = self.ends(turn), turn.result()
+        self.assertEqual((ends, called, seen), ([("lookup", False, "Oslo: 4C")], ["Oslo"], [("lookup", {"city": "Oslo"})]))
+        self.assertEqual(a.final, "stop")
+
+    def test_a_raising_tool_is_a_failed_result_and_the_session_lives(self):
+        with yi.testing.faux(replies=[{"tool": "lookup", "args": {"city": "Nowhere"}}, "no such city", "still here"]) as model:
+            with self.yi.session(model=model, here=True, tools=[lookup], approve="yolo") as s:
+                ends = self.ends(s.start("Weather in Nowhere?"))
+                after = s.prompt("Still there?")
+        self.assertEqual(ends, [("lookup", True, "ValueError: no city called Nowhere")])
+        self.assertEqual(after.text, "still here")
+
+    def test_a_tool_past_its_timeout_fails_and_names_the_wait(self):
+        with yi.testing.faux(replies=[{"tool": "slow", "args": {"seconds": 3}}, "gave up"]) as model:
+            ends = self.ends(self.yi.run("Sleep.", model=model, here=True, tools=[slow], approve="yolo"))
+        (name, failed, text), = ends
+        self.assertEqual((name, failed), ("slow", True))
+        self.assertIn("500", text)
+
+    def test_a_tool_still_running_at_the_end_holds_up_neither_twin(self):
+        finished = threading.Event()
+
+        @yi.tool(name="slow", timeout=0.5)
+        def held(seconds: float) -> str:
+            "Sleep, then say so."
+            time.sleep(seconds)
+            finished.set()
+            return "slept"
+        script = [{"tool": "slow", "args": {"seconds": 8}}, "gave up"]
+        with yi.testing.faux(replies=script) as model:
+            a = self.yi.ask("Sleep.", model=model, here=True, tools=[held], approve="yolo")
+
+        async def main():
+            with yi.testing.faux(replies=script) as model:
+                return await yi.aio.ask("Sleep.", model=model, here=True, tools=[held], approve="yolo",
+                                        home=self.home, bin=BIN)
+        b = asyncio.run(main())
+        self.assertEqual((a.final, b.final, finished.is_set()), ("stop", "stop", False))
+
+    def test_arguments_that_fail_the_schema_never_reach_the_function(self):
+        called = []
+        guard = counted(called)
+        with yi.testing.faux(replies=[{"tool": "lookup", "args": {"city": 5}}, "bad args"]) as model:
+            ends = self.ends(self.yi.run("Weather?", model=model, here=True, tools=[guard], approve="yolo"))
+        self.assertEqual((called, [e[:2] for e in ends]), ([], [("lookup", True)]))
+
+    def test_a_refused_approval_stops_the_call(self):
+        called = []
+        guard = counted(called)
+        with yi.testing.faux(replies=[{"tool": "lookup", "args": {"city": "Oslo"}}, "refused"]) as model:
+            a = self.yi.ask("Weather?", model=model, here=True, tools=[guard], approve=lambda call: yi.DENY)
+        self.assertEqual((called, [(d.call.tool, d.call.args) for d in a.denied]), ([], [("lookup", {"city": "Oslo"})]))
+
+    def test_two_tools_and_an_async_one_in_the_async_twin(self):
+        @yi.tool
+        async def double(n: int) -> int:
+            "Twice n."
+            await asyncio.sleep(0)
+            return n * 2
+
+        async def main():
+            calls = [{"tool": "double", "args": {"n": 21}}, {"tool": "lookup", "args": {"city": "Oslo"}}, "done"]
+            with yi.testing.faux(replies=calls) as model:
+                turn = await yi.aio.Yi(home=self.home, bin=BIN).run("Go.", model=model, here=True,
+                                                                     tools=[double, lookup], approve="yolo")
+                return [(e.name, "".join(c.text or "" for c in e.result.content or ()))
+                        async for e in turn if isinstance(e, yi.ToolEnd)]
+        self.assertEqual(asyncio.run(main()), [("double", "42"), ("lookup", "Oslo: 4C")])
+
+    def test_a_name_yi_refuses_surfaces_the_hosts_message(self):
+        with self.assertRaises(yi.Failed) as refused:
+            self.yi.session(here=True, tools=[yi.tool(lookup.fn, name="bash")])
+        self.assertIn("session/new: a lent tool's name `bash` is a name one of Yi's own tools goes by",
+                      str(refused.exception))
 
 
 class Examples(Live):
@@ -310,7 +513,8 @@ class Examples(Live):
         expected = {"ask.py": "faux: \n", "conversation.py": "\n", "resume.py": "True\n",
                     "approve.py": "faux: \n",
                     "person.py": "Using postgres.\n", "faux_test.py": "ok\n", "stream.py": "faux: \n",
-                    "aio_ask.py": "faux: \nfaux: \nstop\n", "typed.py": "src/auth.rs 41\n0\n"}
+                    "aio_ask.py": "faux: \nfaux: \nstop\n", "typed.py": "src/auth.rs 41\n0\n",
+                    "children.py": "reader faux: \n", "tools.py": "It shipped.\n"}
         self.assertEqual(sorted(expected), sorted(p.name for p in EXAMPLES.glob("*.py") if not p.name.startswith("daemon_")))
         for name, out in expected.items():
             with self.subTest(name):

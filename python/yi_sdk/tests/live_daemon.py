@@ -214,6 +214,14 @@ class Attach(Served):
         a, rows = asyncio.run(main())
         self.assertEqual((a.text, [r.id for r in rows]), ("gateway: async hello", [a.session]))
 
+    def test_a_child_starts_and_answers_through_a_daemon_session(self):
+        with self.client().session(cwd=self.repo) as s:
+            h = s.run("say hi", name="kid")
+            got = s.result("kid", timeout=60)
+            kids = s.list_subagents()
+        self.assertEqual((h.name, [k.status for k in kids]), ("kid", ["finished"]))
+        self.assertIn("gateway: ", got.text)
+
     def test_every_daemon_example_runs_against_the_daemon_it_is_given(self):
         run = lambda name, *args: live_sdk.Examples.run_example(self, name, *args)
         for name in ("daemon_outlives.py", "daemon_list.py", "daemon_approve.py", "daemon_attach.py", "daemon_prompt.py"):

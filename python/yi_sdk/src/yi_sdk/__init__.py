@@ -6,14 +6,14 @@
 """
 import collections, json, os, queue, shutil, signal, socket as sockets, subprocess, threading, time, weakref
 
-from ._core import (ALLOW, ALWAYS, DENY, Answer, Ask, AskOption, ChildUpdate, Core, Denied, Failed,
-                    NotYet, SessionInfo, Text, ToolCall, ToolEnd, ToolStart, argv)
+from ._core import (ALLOW, ALWAYS, DENY, Answer, Ask, AskOption, Busy, ChildUpdate, Core, Denied, Failed,
+                    NotYet, SessionInfo, Text, Tool, ToolCall, ToolEnd, ToolStart, argv, tool)
 from ._version import VERSION as __version__
 from ._wire import AgentEvent, SessionStats
 
-__all__ = ["ALLOW", "ALWAYS", "DENY", "AgentEvent", "Answer", "Ask", "AskOption", "ChildUpdate", "Daemon",
-           "Denied", "Failed", "NotYet", "Session", "SessionInfo", "SessionStats", "Text", "ToolCall", "ToolEnd",
-           "ToolStart", "Turn", "Yi", "ask", "connect", "run", "session"]
+__all__ = ["ALLOW", "ALWAYS", "DENY", "AgentEvent", "Answer", "Ask", "AskOption", "Busy", "ChildUpdate", "Daemon",
+           "Denied", "Failed", "NotYet", "Session", "SessionInfo", "SessionStats", "Text", "Tool", "ToolCall",
+           "ToolEnd", "ToolStart", "Turn", "Yi", "ask", "connect", "run", "session", "tool"]
 TAIL = 40
 
 
@@ -78,7 +78,7 @@ class Pipe:
 
     def __init__(self, r, w, proc=None, sock=None):
         self.r, self.w, self.proc, self.sock = r, w, proc, sock
-        self.tail, self.lines = collections.deque(maxlen=TAIL), queue.Queue()
+        self.tail, self.lines, self.writing = collections.deque(maxlen=TAIL), queue.Queue(), threading.Lock()
         self.reader = threading.Thread(target=_read_lines, args=(r, self.lines), daemon=True)
         self.reader.start()
         self.drain = None
@@ -118,14 +118,28 @@ class Pipe:
                 self.reaper()
                 raise
 
+    def write(self, line):
+        try:
+            with self.writing:
+                self.w.write(line + "\n")
+                self.w.flush()
+            return True
+        except (BrokenPipeError, OSError, ValueError):
+            return False
+
+    def lend(self, lent, args, reply):
+        """A lent tool's call on its own thread: the reader goes on, and a raise is a failed result."""
+        try:
+            self.write(reply(True, lent.invoke(args)))
+        except Exception as error:
+            self.write(reply(False, error))
+
     def do(self, effect, deadline=None):
         if effect[0] == "send":
-            try:
-                self.w.write(effect[1] + "\n")
-                self.w.flush()
-                return True
-            except (BrokenPipeError, OSError, ValueError):
-                return False
+            return self.write(effect[1])
+        if effect[0] == "lend":
+            threading.Thread(target=self.lend, args=effect[1:], daemon=True).start()
+            return None
         if effect[0] == "read":
             while True:
                 try:
@@ -278,6 +292,28 @@ class Session:
     def stats(self):
         """The session's totals (`_yi/stats`): every run's record plus the late settled charges."""
         return self._pipe.run(self._core.stats())
+
+    def run(self, prompt, **kwargs):
+        """Start a child (the kernel's `rlm.run`, the same keywords); not the module's `run`, which
+        starts a root's turn."""
+        return self._pipe.run(self._core.child_run(prompt, kwargs))
+
+    def wait(self, timeout=300.0, cursor=None):
+        """Block until a child moves (`rlm.wait`): `timeout` seconds, which the host clamps to 1 to 300
+        s, saying so in the reply's `clamped`."""
+        return self._pipe.run(self._core.wait(timeout, cursor))
+
+    def result(self, target, *, schema=None, timeout=None):
+        return self._pipe.run(self._core.result(target, schema, timeout))
+
+    def status(self, name=None):
+        return self._pipe.run(self._core.status(name))
+
+    def list_subagents(self):
+        return self._pipe.run(self._core.list_subagents())
+
+    def interrupt(self, target):
+        return self._pipe.run(self._core.interrupt(target))
 
     def steer(self, text):
         """Steer this session's turn; on a joined session, the run in flight, whoever started it."""
