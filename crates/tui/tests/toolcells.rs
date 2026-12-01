@@ -1269,3 +1269,72 @@ fn a_multi_line_command_is_coloured_from_its_own_lines() -> TestResult {
     assert_eq!(fg("# the guard"), hue(Token::Comment), "{spans:#?}");
     Ok(())
 }
+
+#[test]
+fn running_bash_cards_reuse_their_highlighted_commands() -> TestResult {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Parses(Arc<AtomicUsize>);
+    impl yi_types::trace::TraceSink for Parses {
+        fn write(&self, event: &str) {
+            if event.contains("\"name\":\"tui.highlight_line\"") {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+    let parses = Arc::new(AtomicUsize::new(0));
+    yi_types::trace::install(Box::new(Parses(Arc::clone(&parses))), 1, 0);
+    let mut app = app();
+    started(&mut app, "s1", "bash", "grep -E 'error' report.log");
+    let rows = common::live_rows(&mut app)?;
+    assert!(
+        rows.iter().any(|row| row.contains("grep -E 'error'")),
+        "{rows:?}"
+    );
+    assert_eq!(
+        parses.load(Ordering::Relaxed),
+        1,
+        "spinner redraws reparse the command"
+    );
+    common::live_rows(&mut app)?;
+    assert_eq!(
+        parses.load(Ordering::Relaxed),
+        1,
+        "unchanged commands must stay cached"
+    );
+    started(&mut app, "s2", "bash", "echo 'second'");
+    common::live_rows(&mut app)?;
+    assert_eq!(
+        parses.load(Ordering::Relaxed),
+        2,
+        "each live command parses once"
+    );
+    app.set_theme(Theme::new(ColorTier::TrueColor, false));
+    common::live_rows(&mut app)?;
+    assert_eq!(
+        parses.load(Ordering::Relaxed),
+        4,
+        "both commands repaint in the new theme"
+    );
+    common::live_rows(&mut app)?;
+    assert_eq!(
+        parses.load(Ordering::Relaxed),
+        4,
+        "the new theme is cached too"
+    );
+    ended(&mut app, "s1", "bash", "ok");
+    let before = parses.load(Ordering::Relaxed);
+    started(&mut app, "s1", "bash", "printf 'replacement'");
+    let rows = common::live_rows(&mut app)?;
+    assert!(
+        rows.iter().any(|row| row.contains("printf 'replacement'")),
+        "{rows:?}"
+    );
+    assert_eq!(
+        parses.load(Ordering::Relaxed),
+        before + 1,
+        "a reused call id cannot keep an old command"
+    );
+    Ok(())
+}

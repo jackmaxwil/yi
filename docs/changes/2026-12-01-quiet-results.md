@@ -6,6 +6,6 @@ cut: none crates/tui/src/pycell.rs
 cut: none crates/tui/src/result_paint.rs
 cut: none crates/tui/tests/result_paint.rs
 cut: none skills/yi/theme/SKILL.md
-raise: crate tui +178, crate types +165, tests +284, comments +12
+raise: crate tui +253, crate types +165, tests +347, comments +12
 ---
 A grey tool card's result is readable. The result text was a dim grey on a lighter band, 2.5:1, and a failed check looked the same as a passing one. It is now one quiet tone on the plain ground, 7.2:1 on the built-in dark palette, with the band gone. Three marks stay in it: a word such as `FAIL`, `error`, `warning` or `ok` at the very start of an output row takes its colour, a file path keeps its tint, and a read's or a search's line numbers are dimmer than the code. Code is still not coloured on the grey side, and the colour a program printed is still dropped. `theme.toolColor` on is unchanged.

@@ -121,6 +121,8 @@ pub struct App {
     pub(crate) segment: usize,
     pub(crate) pacing: stream::Pacing,
     pub(crate) live_tools: Vec<ToolCell>,
+    pub(crate) command_cache: HashMap<String, crate::cell::CommandCache>,
+    pub(crate) pen_command_cache: crate::cell::CommandCache,
     /// Finished read-only calls waiting to commit as one `Explored` cell.
     pub(crate) explored: Vec<ToolCell>,
     pub(crate) last_commit_rows: usize,
@@ -274,6 +276,8 @@ impl App {
             segment: 0,
             pacing: stream::Pacing::new(options.pace),
             live_tools: Vec::new(),
+            command_cache: HashMap::new(),
+            pen_command_cache: crate::cell::CommandCache::default(),
             explored: Vec::new(),
             last_commit_rows: 0,
             last_commit_blank: false,
@@ -485,13 +489,13 @@ impl App {
     }
 
     pub fn commit_cell(&mut self, cell: &Cell) {
-        if let Cell::Tool(tool) = cell
-            && tool.status == ToolStatus::Done
-            && crate::cell::explore_verb(&tool.name).is_some()
-        {
-            self.explored.push(tool.clone());
-            self.scheduler.request();
-            return;
+        if let Cell::Tool(tool) = cell {
+            self.command_cache.remove(&tool.call_id);
+            if tool.status == ToolStatus::Done && crate::cell::explore_verb(&tool.name).is_some() {
+                self.explored.push(tool.clone());
+                self.scheduler.request();
+                return;
+            }
         }
         self.flush_explored();
         self.write_cell(cell);
@@ -600,6 +604,8 @@ impl App {
                 self.esc_armed_at = None;
                 self.steering.clear();
                 self.live_tools.clear();
+                self.command_cache.clear();
+                self.pen_command_cache = crate::cell::CommandCache::default();
                 self.flush_explored();
                 self.release_child_rows();
                 self.commit_turn_footer();

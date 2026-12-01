@@ -339,18 +339,19 @@ pub(crate) fn rgb_of(color: Color) -> Option<(u8, u8, u8)> {
     }
 }
 
+pub fn srgb_linear(c: u8) -> f64 {
+    let c = f64::from(c) / 255.0;
+    if c <= 0.039_28 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
 /// WCAG's contrast ratio between two colours, when the terminal does not choose either.
-pub(crate) fn contrast(one: Color, two: Color) -> Option<f64> {
+pub fn contrast(one: Color, two: Color) -> Option<f64> {
     let luminance = |(r, g, b): (u8, u8, u8)| {
-        let linear = |c: u8| {
-            let c = f64::from(c) / 255.0;
-            if c <= 0.039_28 {
-                c / 12.92
-            } else {
-                ((c + 0.055) / 1.055).powf(2.4)
-            }
-        };
-        0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+        0.2126 * srgb_linear(r) + 0.7152 * srgb_linear(g) + 0.0722 * srgb_linear(b)
     };
     let (one, two) = (luminance(rgb_of(one)?), luminance(rgb_of(two)?));
     Some((one.max(two) + 0.05) / (one.min(two) + 0.05))
