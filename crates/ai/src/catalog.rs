@@ -17,6 +17,8 @@ const ANTIGRAVITY_DATA: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/antigr
 
 pub const PROVIDERS: [&str; 8] = yi_types::CATALOG_PROVIDERS;
 
+pub const LYBER_BASE_URL: &str = "https://api.lyber.ai/v1";
+
 /// A fetched file's top-level `"schema"`. One under another is stale and rewritten by the next
 /// session; its entries still load, so a model only the fetch knows keeps resolving.
 pub const SCHEMA: u64 = 3;
@@ -29,7 +31,13 @@ pub struct Catalog {
 
 static SHARED: OnceLock<Catalog> = OnceLock::new();
 static CACHE_DIR: OnceLock<PathBuf> = OnceLock::new();
-static CUSTOM: OnceLock<Vec<Model>> = OnceLock::new();
+static CUSTOM: OnceLock<yi_types::config::Providers> = OnceLock::new();
+
+pub(crate) fn custom_base_url(provider: &str) -> Option<&'static str> {
+    (CUSTOM.get()?.iter())
+        .find(|(id, _)| *id == provider)
+        .map(|(_, custom)| custom.base_url.as_str())
+}
 
 impl Catalog {
     /// The bundled catalog under the cache dir's overlay and the config's own providers, parsed
@@ -40,13 +48,17 @@ impl Catalog {
                 Some(dir) => Self::bundled().with_cache(dir),
                 None => Self::bundled(),
             };
-            catalog.with_custom(CUSTOM.get().map(Vec::as_slice).unwrap_or_default())
+            let models: Vec<Model> = (CUSTOM.get().into_iter())
+                .flat_map(|providers| providers.iter())
+                .flat_map(|(id, provider)| provider.catalog(id))
+                .collect();
+            catalog.with_custom(&models)
         })
     }
 
     /// Set before the first lookup, beside [`Catalog::set_cache_dir`].
-    pub fn set_custom(models: Vec<Model>) {
-        let _already_set = CUSTOM.set(models);
+    pub fn set_custom(providers: &yi_types::config::Providers) {
+        let _already_set = CUSTOM.set(providers.clone());
     }
 
     /// Invariant: applied after the cache, so no fetched file can replace or drop a model the

@@ -59,7 +59,7 @@ pub struct CodeLogin {
 }
 
 /// Providers whose login is a pasted key: no endpoints, no identity, nothing to supply.
-pub const API_KEY_IDS: [&str; 4] = ["anthropic", "openai", "openrouter", "google"];
+pub const API_KEY_IDS: [&str; 5] = ["anthropic", "openai", "openrouter", "google", "lyber"];
 pub const CURSOR_ID: &str = "cursor";
 pub const CODEX_ID: &str = "openai-codex";
 

@@ -31,3 +31,7 @@ miniz_oxide = { workspace = true }
 [[test]]
 name = "integration"
 path = "tests/integration.rs"
+
+[[test]]
+name = "custom_lyber"
+path = "tests/custom_lyber.rs"

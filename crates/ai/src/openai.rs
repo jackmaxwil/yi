@@ -362,7 +362,11 @@ pub fn build_params(model: &Model, context: &LlmContext, options: &OpenAiOptions
     if let Some(routing) = routing_params(model, options, context.schema.is_some()) {
         params["provider"] = routing;
     }
-    if let Some(schema) = &context.schema {
+    if let Some(schema) = context
+        .schema
+        .as_ref()
+        .filter(|_| crate::compat::sends_response_format(model))
+    {
         params["response_format"] = crate::schema::chat(schema);
     }
     if let Some(max_tokens) = options.max_tokens {

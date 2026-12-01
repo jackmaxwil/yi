@@ -10,6 +10,28 @@ static CUSTOM_PROVIDERS: OnceLock<yi_types::config::Providers> = OnceLock::new()
 pub(crate) fn install(providers: &yi_types::config::Providers) {
     let _ = CUSTOM_PROVIDERS.set(providers.clone());
 }
+
+/// Invariant: Lyber has no compiled-in models; this entry stands in when config declares none.
+static LYBER: LazyLock<yi_types::config::CustomProvider> =
+    LazyLock::new(|| yi_types::config::CustomProvider {
+        base_url: yi_ai::catalog::LYBER_BASE_URL.to_owned(),
+        api: None,
+        api_key_env: None,
+        api_key: None,
+        models: Vec::new(),
+    });
+
+fn built_in(id: &str) -> bool {
+    id == "lyber" && !yi_ai::auth::is_custom(id)
+}
+
+fn provider(id: &str) -> Option<&'static yi_types::config::CustomProvider> {
+    let declared = CUSTOM_PROVIDERS
+        .get()
+        .and_then(|providers| providers.iter().find(|(known, _)| *known == id))
+        .map(|(_, provider)| provider);
+    declared.or_else(|| built_in(id).then(|| &*LYBER))
+}
 static DISCOVERED_MODELS: LazyLock<Mutex<BTreeMap<String, Discovery>>> =
     LazyLock::new(|| Mutex::new(BTreeMap::new()));
 static DISCOVERY_WAKE: LazyLock<Condvar> = LazyLock::new(Condvar::new);
@@ -69,11 +91,7 @@ pub fn select_model(provider: &str, id: &str) -> Result<Model, String> {
 }
 
 fn dynamic_provider(id: &str) -> bool {
-    CUSTOM_PROVIDERS.get().is_some_and(|providers| {
-        providers
-            .iter()
-            .any(|(provider_id, provider)| provider_id == id && provider.models.is_empty())
-    })
+    provider(id).is_some_and(|provider| provider.models.is_empty())
 }
 
 /// A Cursor id is taken on trust only until the account's model list has been fetched: with a
@@ -99,13 +117,13 @@ pub(crate) fn resolve_in(catalog: &Catalog, provider: &str, id: &str) -> Option<
 
 pub fn available_models() -> Vec<Model> {
     let mut models = Catalog::shared().models();
-    let Some(providers) = CUSTOM_PROVIDERS.get() else {
-        return models;
-    };
-    for (id, provider) in providers.iter() {
-        if provider.models.is_empty()
-            && let Ok(discovered) = discover_models(id)
-        {
+    let declared = CUSTOM_PROVIDERS.get().into_iter().flat_map(|providers| {
+        (providers.iter())
+            .filter(|(_, provider)| provider.models.is_empty())
+            .map(|(id, _)| id)
+    });
+    for id in declared.chain(built_in("lyber").then_some("lyber")) {
+        if let Ok(discovered) = discover_models(id) {
             models.extend(discovered.iter().cloned());
         }
     }
@@ -142,14 +160,11 @@ pub fn proxy_from_env() -> Result<Option<yi_ai::request::ProxyConfig>, String> {
 }
 
 fn discover_models(id: &str) -> Result<Arc<Vec<Model>>, String> {
-    let providers = CUSTOM_PROVIDERS
-        .get()
-        .ok_or("custom providers are not configured")?;
-    let provider = providers
-        .iter()
-        .find(|(provider_id, _)| *provider_id == id)
-        .map(|(_, provider)| provider)
-        .ok_or("unknown custom provider")?;
+    let provider = provider(id).ok_or("unknown custom provider")?;
+    // Invariant: with no Lyber key, no model list and no picker sends Lyber a request.
+    if built_in(id) && !yi_ai::auth::has_credential(id) {
+        return Err(yi_ai::auth::missing_message(id));
+    }
     if !provider.models.is_empty() {
         return Ok(Arc::new(provider.catalog(id)));
     }

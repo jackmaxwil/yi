@@ -7,10 +7,11 @@ pub const SECRET_NAME_MARKS: [&str; 5] = ["KEY", "TOKEN", "SECRET", "PASSWORD", 
 
 /// Each provider's key variable, by provider name. No host process running code the model wrote
 /// or can edit (bash, the kernel, checks, lane setup) inherits one, contained or not (#906).
-pub const PROVIDER_KEY_VARS: [(&str, &str); 4] = [
+pub const PROVIDER_KEY_VARS: [(&str, &str); 5] = [
     ("anthropic", "ANTHROPIC_API_KEY"),
     ("openai", "OPENAI_API_KEY"),
     ("openrouter", "OPENROUTER_API_KEY"),
+    ("lyber", "LYBER_API_KEY"),
     ("google", "GEMINI_API_KEY"),
 ];
 
