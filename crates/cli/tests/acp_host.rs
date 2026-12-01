@@ -1162,6 +1162,9 @@ fn each_tree_and_memory_verb_answers_host_and_cell_alike() -> TestResult {
             true => from_cell,
             false => renamed(&from_cell, &names)?,
         };
+        // A cut names each caller's own call for the rest: the kernel's for a cell, the verb's here.
+        let own_call = [("the rest: t.log(", "the rest: tree.log(tree=\\\"self\\\", ")];
+        let from_cell = renamed(&from_cell, &own_call)?;
         assert_eq!(
             normalized(from_cell),
             normalized(from_host),
