@@ -60,6 +60,22 @@ fn custom_key(provider: &str) -> Option<&'static CustomKey> {
         .map(|(_, key)| key)
 }
 
+pub fn is_custom(provider: &str) -> bool {
+    custom_key(provider).is_some()
+}
+
+/// Incident: a config entry reusing a built-in id with no key of its own sent that id's
+/// `yi login` token to the entry's own base URL, so it goes only to the built-in's own host.
+fn uses_store(provider: &str) -> bool {
+    if provider != "lyber" || !is_custom(provider) {
+        return true;
+    }
+    crate::catalog::custom_base_url(provider).is_some_and(|url| {
+        let own = crate::request::host_of(crate::catalog::LYBER_BASE_URL);
+        url.starts_with("https://") && !url.contains('@') && crate::request::host_of(url) == own
+    })
+}
+
 fn env_var(provider: &str) -> Option<&'static str> {
     if let Some(custom) = custom_key(provider) {
         return custom.env.as_deref();
@@ -113,6 +129,9 @@ fn load_valid(
     store: &Store,
     provider: &str,
 ) -> Option<(yi_oauth::store::Credential, Option<registry::Kind>)> {
+    if !uses_store(provider) {
+        return None;
+    }
     let current = store.load(provider)?;
     let kind = registry::refresh_kind(provider, current.kind == Kind::Oauth).ok()?;
     Some((current, kind))

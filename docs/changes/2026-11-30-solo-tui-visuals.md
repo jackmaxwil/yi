@@ -1,0 +1,8 @@
+---
+version: 0.1204.0
+issue: Refs #2481
+growth: +620 the picture path: visual.rs (386 new lines) and markdown/run.rs (131 changed) plus the transcript and app wiring that draws and repaints fences as pictures. Weighed for deletion: the branch already removes 84 lines it replaces, and the fence helpers are shared rather than copied (unquote and class, 7ab4763). The rest is the feature itself.
+cut: none crates/tui/src/app/stream.rs
+raise: crate browser +6, crate runtime +75, crate tui +543, tests +239, comments +51
+---
+The solo TUI draws a reply's `html` and `svg` fences as pictures in place, each under the text that leads to it, scrolling with the text into the terminal's history. Each fence renders as a header and 12 rows of kitty Unicode placeholders naming the image its whole body is drawn as, and its raw code is not shown; the installed Moli draws the fence off the frame loop at its own size, four pictures at a time with the rest queued, and the picture is sent as a virtual placement those rows display wherever they have scrolled to. Every fence in a reply gets a picture; there is no per-reply cap. With pictures on, nothing commits from a visual fence's opener until the fence closes, so a fence is never split across stream commits; the text after it streams on as usual. A resumed session and a reply that ended in a provider error draw their pictures too, since each commit asks for the pictures it writes. A picture Moli could not draw repaints history with that fence as its code. Each distinct picture keeps its own image id for the session. A fence over 16,384 characters, and every fence with no kitty graphics or no installed Moli, stays its code. A terminal resize can leave a picture in history at its old width.

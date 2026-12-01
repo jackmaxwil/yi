@@ -452,6 +452,45 @@ class Children(Live):
         self.assertEqual(str(spent.exception), "memory.save: at most 3 saves per session; this is save 4")
         self.assertEqual((read.text, read.kind, gone.name), ("body", "project", "two"))
 
+    def test_standing_work_a_cell_armed_reads_and_stops_from_the_sdk_as_from_the_cell(self):
+        cell = ("import json\nw = await rlm.watch('echo waiting; exit 1', every='1h')\n"
+                "h = await rlm.subscribe('clock://every 1h', {'label': 'tick'})\n"
+                "print(json.dumps([w['id'], h['job']['id'], await rlm.watchers(), await rlm.subscriptions()]))")
+        with yi.testing.faux(replies=["hi"]) as model:
+            with self.yi.session(model=model, here=True, approve="yolo") as s:
+                s._core.tailing = True
+                sent = s._pipe.run(s._core.call("_yi/kernel_execute", {"sessionId": s.id, "code": cell}))
+                while (ev := s._pipe.run(s._core.tail())) is not None:
+                    if isinstance(ev, yi.ToolEnd) and ev.id == sent["callId"]:
+                        break
+                s._core.tailing = False
+                w, h, cells_watchers, cells_jobs = json.loads("".join(c.text or "" for c in ev.result.content).splitlines()[0])
+                watchers, jobs = s.watchers(), s.subscriptions()
+                shown, paused = s.watcher(w), s.pause(h)
+                view, status = s.plan_op("view"), s.compact_status()
+                refusals = []
+                for bad in (s.goal, lambda: s.plan_op("init", {"goal": "g"})):
+                    with self.assertRaises((yi.Failed, yi.NotYet)) as refused:
+                        bad()
+                    refusals.append((type(refused.exception), str(refused.exception)))
+                stopped, gone = s.cancel_watcher(shown), s.unsubscribe(paused)
+                after = (s.watcher(w).status, s.subscriptions()[0].status)
+        self.assertEqual([j.id for j in watchers], [j["id"] for j in cells_watchers])
+        self.assertEqual([(j.id, j.label, j.prompt) for j in jobs], [(j["id"], j["label"], j["prompt"]) for j in cells_jobs])
+        self.assertEqual((shown.id, shown["watcher"]["spec"]["probe"], paused.status), (w, "echo waiting; exit 1", "paused"))
+        self.assertEqual((view.ok, view.refusal["kind"], status.scheduled), (False, "no_plan", False))
+        self.assertEqual(refusals, [
+            (yi.Failed, "No goal exists for this session; create one with goal.create."),
+            (yi.NotYet, 'plan.op init is not offered to a client: _yi/host offers plan.op with op "view" only')])
+        self.assertEqual((stopped.cancelled, stopped.id, gone.deleted, after), (True, w, True, ("cancelled", "cancelled")))
+
+    def test_the_async_twin_reads_standing_work_too(self):
+        async def main():
+            async with yi.aio.Yi(home=self.home, bin=BIN).session(here=True) as s:
+                return (await s.watchers(), await s.subscriptions(), (await s.plan_op("view")).ok,
+                        (await s.compact_status()).context_window > 0)
+        self.assertEqual(asyncio.run(main()), ((), (), False, True))
+
     def test_a_service_answers_mail_and_ends_on_delete_with_the_kernels_refusals(self):
         with yi.testing.faux(replies=["ready", "thinking about it", "the answer is 42"]) as model:
             with self.yi.session(model=model, here=True) as s:

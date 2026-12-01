@@ -293,6 +293,13 @@ and permission asks. They keep the kernel's names and keywords:
 | `await rlm.host_request("memory.save", {"markdown": ..., "fields": ...})` | `s.memory.save(markdown, fields=None)` | `HostMemorySaved` (`name`, `description`, `kind` read as `type`, `scope`, `updated`, `warnings`) |
 | `... "memory.read"` / `"memory.forget"`, `{"name": ..., "scope": ...}` | `s.memory.read(name, scope=None)`, `s.memory.forget(name, scope=None)` | `HostMemoryNote` (`text`, ...), `HostMemoryForgot` |
 | `... "memory.search"`, `{"query": ..., "scope": ..., "limit": ...}` | `s.memory.search(query, scope=None, limit=None)` | `HostMemoryHits` (`hits`, `total`, and `notice`, the cut row, when `limit` (5) held some back) |
+| `await rlm.watchers()`, `await rlm.watcher(job)` | `s.watchers()`, `s.watcher(job)` | a tuple of `Job`, every watcher the session armed, stopped ones included; one `Job` (its probe state under `watcher`) |
+| `await rlm.cancel_watcher(job)` | `s.cancel_watcher(job)` | `HostWatchCancelled` (`cancelled`, `id`) |
+| `await rlm.subscriptions()`, `await rlm.unsubscribe(job)` | `s.subscriptions()`, `s.unsubscribe(job)` | a tuple of `Job`, stopped ones included; `HostHeartbeatDeleted` (`deleted`) |
+| `await rlm.host_request("rlm_heartbeat.update", {"id": ..., "status": "pause"})` | `s.pause(job)` | the paused `Job` |
+| `await rlm.host_request("goal.get", {})` | `s.goal()` | `Goal` (`objective`, `status`, `token_budget`, `tokens_used`, ...); `Failed` when there is none |
+| `await rlm.plan_op("view", {"full": ...})` | `s.plan_op("view", {"full": ...}, *, plan=None, request_id=None)` | `HostPlanReply` (`ok`, `revision`, `text`, `plan`, or `refusal` when `ok` is false) |
+| `await rlm.host_request("compact.status", {})` | `s.compact_status()` | `HostCompactStatus` (`tokens`, `context_window`, `percent`, `scheduled`) |
 
 Two `run`s, two jobs. `yi.run(prompt)` (the module's, and `Yi.run`) starts a root's turn and
 returns a `Turn`; it is the promised stable name. `Session.run(prompt)` starts a child of that
@@ -325,6 +332,20 @@ cut in `diff` or `log` names the session's own call for the rest, such as
 `tree.diff(tree="self", offset=8)`, which is `t.diff(offset=8)` here, where a cell is told
 `read("tree://self/", offset=...)` or `t.log(limit=...)`. `t.check()`, and the kernel's `both` and
 `absent` built on it, run a command with no model in the loop, so a session has none of them.
+Standing work is read and stopped, never started: a session reads the watchers and
+subscriptions its cells or its model armed, and stops them, as a cell does, whoever armed them and
+whether or not that client is still connected (a `job` is an id or the `Job` a read returned).
+Watchers, subscriptions and the goal are the session's own; another session's job is refused as
+unknown to it. Plans are the checkout's: `plan_op("view")` reads the session's latest plan, and
+`plan=` reads any plan on the checkout, another session's included, as a cell's view does.
+`pause` is offered and a resume is not, since a resumed job runs and wakes the session again; a
+pause or a cell's resume of a stopped job is refused for both. `plan_op` takes `op="view"` alone,
+with no `artifacts` and no `args` but a bool `full`, and anything else raises `NotYet`. A view's
+text shows ready, running and blocked todos, at most 8, and its cut row names the call for the
+rest of that plan, `plan.op(request_id="all", op="view", plan="<id>", args={"full": true})`, where
+a cell is told the `plan` tool's; `plan` in the reply holds every todo either way. A cell never
+reads a goal's `status`, which the kernel's reply envelope overwrites; a session reads it. Arming a
+watcher, subscription, goal or plan, and `check_watcher`, which runs the probe, are not on a session.
 Memory reaches what a cell's does: the repository's notes, then the user's global ones, shared by
 every session on the checkout or the machine; a session saves at most three notes, its cells' and
 its program's together, and a fourth is refused naming the cap, as is a note over 8 KiB as stored,
@@ -387,8 +408,9 @@ kernel a list and the session a tuple carrying `timeout_ms` and `clamped`; `dele
 an `RLMSubagent` and a `HostSubagent`; `find_models` gives `RLMModel`s and `HostModel`s; a tree's
 `diff` and `merge` give the kernel a `Reply` and the session a `HostTreeDiff` and `HostTreeMerge`,
 `log` a list and a tuple; and the kernel has no `memory` object, so its cell spells each memory verb
-as `rlm.host_request`. The kernel's other verbs (`ask`, plans, watchers, subscriptions, heartbeats,
-goals, worktree merges) are not on a session yet.
+as `rlm.host_request`; the watch and subscription reads give the kernel dicts and the session
+`Job`s. The kernel's other verbs (`ask`, creating plans, watchers, subscriptions or goals, `resume`,
+worktree merges, `fetch`, `history`) are not on a session yet.
 
 ### Your functions as tools (`examples/tools.py`)
 
@@ -583,13 +605,40 @@ root session, so these launch flags are that session's own; `--system` was check
 ACP session's system text. On a daemon session, see the section above; `system=` and `here=`
 raise `NotYet` there, and so does a `testing.faux` model, since `yi serve` refuses `--faux`.
 
+## The bot kit (`yi_sdk.kit`)
+
+The forge bots' shared modules ship in the same wheel as `yi_sdk.kit`, outside the stable promise: any
+release may change them. They need the standard library only, and `import yi_sdk` does not load them.
+
+- `forge`: the bounded transport to a Forgejo forge through `fgj`. Every call names its timeout, and a
+  call that did not answer is never read as an answer (`Unanswered`, `Unconfirmed`).
+- `ledger`: the one writer and parser of the bots' record rows on a pull request, `<!-- yi-<kind>-meta k=v -->`.
+- `gitrun`: the one bounded way to run git (`run`, `out`).
+
+The bot scripts import the same files as top-level `forge`, `ledger` and `gitrun`; Python loads those apart from
+`yi_sdk.kit.forge` and the rest, so `forge.Unanswered` is not `yi_sdk.kit.forge.Unanswered`. Use one of the two names per process.
+
+Every record row on one pull request (`examples/kit_rows.py`; its test runs it over a stub transport):
+
+```python
+from yi_sdk.kit import forge, ledger
+
+def rows(number, repo="apex/yi", transport=forge.api):
+    page = lambda method, url, body: forge.listed(transport(method, url, body, timeout=30), f"#{number}'s comments")
+    comments = forge.paged(page, f"repos/{repo}/issues/{number}/comments?x=1")
+    return [row for comment in comments for row in ledger.found(comment["body"])]
+
+for kind, fields in rows(2396):
+    print(kind, fields)
+```
+
 ## Not built yet
 
 A word or verb whose door the wire lacks raises `yi.NotYet` naming the door; nothing is faked.
 
 | Not yet | Raised for | Which stage |
 |---|---|---|
-| `ask`, plans, trees, watchers, heartbeats, memory, worktree merges on a session | `role=`, `partition=` on a root (a child takes them: `Session.run`) | C: `_yi/host` offers the child and mail verbs so far |
+| `ask`, plan ops past `view`, arming watchers, subscriptions and goals, worktree merges on a session | `role=`, `partition=` on a root (a child takes them: `Session.run`) | C: `_yi/host` offers the child, mail, tree and memory verbs and the reads and stops of standing work so far |
 | Changing a joined session's mode, model or thinking | `approve="auto"` and the other mode words, `model=`, `thinking=` | not planned: they would change the person's session |
 | System text on a daemon session | `system=` with `connect()` | apex/yi#2469: `yi serve` refuses `--system` and `session/new` takes none |
 | The lane choice on a daemon session | `here=` with `connect()` | the daemon's workers take no `--here`; `lanes.enabled` in its config decides |
@@ -598,7 +647,6 @@ A word or verb whose door the wire lacks raises `yi.NotYet` naming the door; not
 | A private session by name (`yi.session("release-notes")`) | a name for `id` | `yi acp` lists stored sessions with no name to look up; through `connect()` the daemon's exact listed name works |
 | Per-session rules, scope and the wall | `allow=`, `scope=`, `deny_write=`, `deny_read=`, `deny_url=` | R2 on `session/new` |
 | Check loops, deadlines, token limits, isolation, names | `check=`, `deadline_s=`, `tokens=`, `isolation=`, `name=` | `yi ask` only today |
-| The bot kit (`yi_sdk.kit`) | | F |
 
 `queue` (input held for after the running turn) is not built. A second `start()` waits for the
 running turn's answer first.

@@ -239,6 +239,19 @@ def recorder_isolation(text, off=""):
     return errs
 
 
+# Every directory the title job's python imports from; an external head's own copy would run beside the repo token.
+TRUSTED = ("scripts/", "python/yi_sdk/src/yi_sdk/kit/")
+
+
+def untrusted(text, off=""):
+    """The imported directories an external head keeps in pr.yml's token-bearing title job: those its checkout from main omits."""
+    if off == "trust":
+        return []
+    step = workflow_step(workflow_steps(workflow_job(text, "title")), "git checkout FETCH_HEAD --")
+    taken = step.split("git checkout FETCH_HEAD --", 1)[-1].split() if step else []
+    return [path for path in TRUSTED if path not in taken]
+
+
 def mutate_job(text, name, old, new):
     job = workflow_job(text, name)
     changed = job.replace(old, new, 1)
@@ -297,6 +310,11 @@ def selfcheck(off=""):
         bad.append("a bot job that installs no skills is not refused")
     if no_skills("steps:\n  - run: just install-skills\n", "") or no_skills("steps:\n  - if: x\n    run: just install-skills\n", ""):
         bad.append("a bot job that installs the skills is refused")
+    pr = (ROOT / ".forgejo/workflows/pr.yml").read_text()
+    if untrusted(pr, off):
+        bad.append(f"the current pr.yml: an external head keeps its own {untrusted(pr, off)} beside the token")
+    if untrusted(mutate_job(pr, "title", " python/yi_sdk/src/yi_sdk/kit/", ""), off) != ["python/yi_sdk/src/yi_sdk/kit/"]:
+        bad.append("an external head's checkout of main that leaves out the kit is not refused")
     postmerge = (ROOT / ".forgejo/workflows/postmerge.yml").read_text()
     bad.extend(f"the current postmerge workflow: {err}" for err in recorder_isolation(postmerge, off))
     mutations = {
@@ -336,7 +354,7 @@ def selfcheck(off=""):
 if __name__ == "__main__":
     if "--selfcheck" in sys.argv:
         errs = selfcheck()
-        for off in ("plain", "blocks", "comments", "silenced", "outside", "lane", "candidate", "skills", "install", *RECORDER_CHECKS):
+        for off in ("plain", "blocks", "comments", "silenced", "outside", "lane", "candidate", "skills", "install", "trust", *RECORDER_CHECKS):
             if not selfcheck(off):
                 errs.append(f"selfcheck passes with the {off} check disabled, so it refutes nothing")
         fail(errs, "workflows selfcheck")
@@ -372,6 +390,8 @@ if __name__ == "__main__":
              "footer says `skills read none`"
              for name in ("review.yml", "autofix.yml") if no_skills((ROOT / ".forgejo/workflows" / name).read_text())]
     errs += [f".forgejo/workflows/postmerge.yml: {err}" for err in recorder_isolation(postmerge)]
+    errs += [f".forgejo/workflows/pr.yml: the title job's checkout of main for an external head leaves out {path}, "
+             "so the head's own copy runs beside the repo token" for path in untrusted(gate)]
     dest = pathlib.Path(tempfile.mkdtemp(prefix="yi-install-skills-"))
     try:
         ran = subprocess.run(["just", "install-skills", str(dest)], cwd=ROOT, capture_output=True, text=True)

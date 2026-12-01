@@ -62,6 +62,7 @@ impl Images {
         tick(app, out, &mut self.orb, true);
         crate::logos::tick(app, out, &mut self.logos);
         crate::question::tick(app, out, &mut self.card);
+        crate::visual::tick(app, out);
     }
 }
 

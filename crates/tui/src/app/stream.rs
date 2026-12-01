@@ -423,7 +423,7 @@ impl App {
         self.live_cut = 0;
         self.live_thought_cut = 0;
         self.live_thought_spaced = false;
-        self.live_reopen = None;
+        (self.live_reopen, self.live_held) = (None, None);
         self.live_lang = None;
         self.live_seam = Seam::default();
         self.live_drawn = false;
@@ -600,10 +600,10 @@ impl App {
     /// Each newly stable slice renders standalone against a byte cursor. Re-rendering
     /// the whole prefix let trailing-blank trimming duplicate list items mid-stream.
     pub(super) fn commit_stable_prefix(&mut self) {
-        let shown = self.pacing.prose.shown();
+        let end = self.held(self.pacing.prose.shown());
         let scanning = yi_types::trace::span("tui.stable_stream");
         let stream =
-            (self.pacing.prose_scan).scan(self.live_markdown.get(..shown).unwrap_or_default());
+            (self.pacing.prose_scan).scan(self.live_markdown.get(..end).unwrap_or_default());
         drop(scanning);
         if stream.cut > self.live_cut {
             self.commit_prose(stream.cut, true);
@@ -617,7 +617,7 @@ impl App {
         let inner = width.saturating_sub(crate::cell::gutter_cols());
         let tail = self
             .live_markdown
-            .get(self.live_cut..shown)
+            .get(self.live_cut..end)
             .unwrap_or_default();
         let context = context(&self.live_seam, tail);
         let cutting = yi_types::trace::span("tui.overflow_cut");
@@ -626,7 +626,7 @@ impl App {
             tail,
             crate::render::live_tail_rows(self.rows),
             width,
-            |text| crate::markdown::render(text, inner, &theme).len(),
+            |text| crate::markdown::render_stream(text, inner, &theme, false, &mut None).len(),
         );
         drop(cutting);
         if let Some(cut) = cut {
@@ -656,6 +656,7 @@ impl App {
         // Incident: a lone closing fence renders no rows; dropped here, it left the
         // rest of the message rendering as code on every replay.
         let before = self.history.len();
+        self.commit_visuals(&slice);
         self.retain(Cell::Assistant { markdown: slice });
         self.answer.wrote(before, self.history.len());
         self.live_drawn |= !lines.is_empty();
@@ -782,7 +783,6 @@ impl App {
                     self.live_markdown = prose;
                 }
                 self.commit_prose(self.live_markdown.len(), true);
-                self.scheduler.request();
                 self.reset_live();
                 // A retried stream fails with the same words twice; one line says it.
                 let text = error_message

@@ -6,7 +6,7 @@ name: box
 
 on:
   pull_request:
-    paths: [".forgejo/workflows/**", "desktop/justfile", "desktop/rust-toolchain.toml", "justfile", "rust-toolchain.toml", "scripts/bot_meter.py", "scripts/forge.py", "scripts/forge_pr.py", "scripts/forge_tracking.py", "scripts/forgejo_pr_comment.py", "scripts/gitrun.py", "scripts/hooks/**", "scripts/lane_needs.sh", "scripts/ledger.py", "scripts/pr_autofix.py", "scripts/pr_queue.py", "scripts/pr_review.py", "scripts/runner_retry.py"]
+    paths: [".forgejo/workflows/**", "desktop/justfile", "desktop/rust-toolchain.toml", "justfile", "python/yi_sdk/src/yi_sdk/kit/**", "rust-toolchain.toml", "scripts/bot_meter.py", "scripts/forge_pr.py", "scripts/forge_tracking.py", "scripts/forgejo_pr_comment.py", "scripts/hooks/**", "scripts/lane_needs.sh", "scripts/pr_autofix.py", "scripts/pr_queue.py", "scripts/pr_review.py", "scripts/runner_retry.py"]
 
 concurrency:
   group: box-${{ github.event.pull_request.number || github.ref }}

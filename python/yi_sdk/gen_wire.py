@@ -26,7 +26,9 @@ ROOTS = ("event::AgentEvent", "event::AssistantMessageEvent", "event::ToolResult
          "host_verb::HostReceiveReply", "host_verb::HostTreeFork", "host_verb::HostTreeDiff",
          "host_verb::HostTreeMerge", "host_verb::HostTreeDiscard", "host_verb::HostMemorySaved",
          "host_verb::HostMemoryNote", "host_verb::HostMemoryForgot", "host_verb::HostMemoryHits",
-         "host_verb::HostMemoryHit", "mail::Envelope")
+         "host_verb::HostMemoryHit", "mail::Envelope", "schedule::Job", "goal::Goal",
+         "host_verb::HostWatchCancelled", "host_verb::HostHeartbeatDeleted", "host_verb::HostPlanReply",
+         "host_verb::HostCompactStatus")
 PAIRS = {"(": ")", "<": ">", "{": "}", "[": "]"}
 
 
