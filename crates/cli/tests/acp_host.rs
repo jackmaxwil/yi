@@ -86,6 +86,10 @@ fn normalized(mut value: Value) -> Value {
                         | "base" => {
                             *field = json!("*");
                         }
+                        // Invariant: null where this git's `merge-tree` has no `--write-tree`.
+                        "would_conflict" if field.is_null() || field.is_array() => {
+                            *field = json!("*");
+                        }
                         _ => walk(field),
                     }
                 }

@@ -2216,6 +2216,15 @@ fn committed_updates_include_ordered_model_and_tool_entries() -> TestResult {
                 .is_some_and(|frame| frame.get("error").is_none()),
             "{response:?}"
         );
+        // Incident: off macOS bash asks after its in-progress update, and an ask read here
+        // unanswered held the turn until the read deadline.
+        for ask in response
+            .iter()
+            .filter(|frame| frame["method"] == "session/request_permission")
+        {
+            client.send(&json!({"jsonrpc": "2.0", "id": ask["id"],
+                "result": {"outcome": {"outcome": "selected", "optionId": "allow_once"}}}))?;
+        }
     }
     std::fs::write(&go, "")?;
     let frames = read_allowing(&mut client, is_idle)?;
