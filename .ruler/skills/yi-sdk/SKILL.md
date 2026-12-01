@@ -177,3 +177,5 @@ A word whose door the wire lacks raises `yi.NotYet` naming the issue; nothing is
 `deadline_s=`, `tokens=`, `isolation=`, `name=`; `system=` and `here=` on any daemon session; and
 on a joined one a mode word for `approve=`, `model=` and `thinking=`. The table in `docs/sdk.md` is current; read it before reaching
 past the five stable names. An older `yi` that does not speak ACP 2 fails at open with `yi.Failed`.
+
+A bot that talks to the forge uses `yi_sdk.kit` (`forge`, `ledger`, `gitrun`), outside the stable promise: `docs/sdk.md`, "The bot kit".

@@ -188,8 +188,9 @@ def graph(here=None):
     selfcheck code (`*selfcheck*`, `*cases`, SELFCHECK_CODE) and a `cmd_*` verb only while no code a bot runs names it."""
     import ast, pathlib
 
-    here, names = pathlib.Path(here or pathlib.Path(__file__).resolve().parent), {*BOTS, "forge", "gitrun", "ledger"}
-    tops = [(path.stem, top) for path in [*here.glob("*.py"), *here.glob("*/*.py")] if path.stem in names for top in ast.parse(path.read_text()).body]
+    here, names = pathlib.Path(here or pathlib.Path(__file__).resolve().parents[5] / "scripts"), {*BOTS, "forge", "gitrun", "ledger"}
+    files = [*here.glob("*.py"), *here.glob("*/*.py"), *pathlib.Path(__file__).parent.glob("*.py")]
+    tops = [(path.stem, top) for path in files if path.stem in names for top in ast.parse(path.read_text()).body]
     runs = lambda name: not (name in ("main", "build_parser", *SELFCHECK_CODE) or "selfcheck" in name or name.endswith("cases"))
     live, verbs = set(), {"pending"}
     while verbs:

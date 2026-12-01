@@ -34,7 +34,7 @@ import urllib.parse
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 # Incident: CI reaches python through a /root symlink the dropped worker user cannot open; spawns and shebangs use the real path.
 PYTHON = os.path.realpath(sys.executable)
-sys.path.insert(0, str(ROOT / "scripts"))
+sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "python/yi_sdk/src/yi_sdk/kit")]
 import bot_meter  # noqa: E402
 import forge  # noqa: E402
 import gitrun  # noqa: E402

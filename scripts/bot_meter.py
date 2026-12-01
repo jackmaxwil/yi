@@ -17,7 +17,7 @@ import time
 from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "scripts"))
+sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "python/yi_sdk/src/yi_sdk/kit")]
 import forge  # noqa: E402
 import forge_pr  # noqa: E402
 import ledger  # noqa: E402

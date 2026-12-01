@@ -3,7 +3,7 @@
 
 A row is one line, `<!-- yi-<kind>-meta k=v k=v -->`, under the comment's marker line `<!-- yi-<kind> -->`
 (a round's marker carries its number). The rows are the durable record the caps, the retries and the rounds
-are counted from, on live pull requests, so their bytes never change: fixtures/ledger/rows.json holds rows the
+are counted from, on live pull requests, so their bytes never change: scripts/fixtures/ledger/rows.json holds rows the
 bots wrote, read back from the forge. This module imports none of the bot scripts, which import it.
 """
 import json
@@ -13,7 +13,7 @@ import sys
 
 KINDS = ("yi-round", "yi-round-void", "yi-autofix")
 INTAKE = "<!-- yi-intake -->"
-RECORDED = pathlib.Path(__file__).resolve().parent / "fixtures/ledger/rows.json"
+RECORDED = pathlib.Path(__file__).resolve().parents[5] / "scripts/fixtures/ledger/rows.json"
 
 
 def head(kind, n=None):
