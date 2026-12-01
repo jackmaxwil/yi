@@ -810,7 +810,6 @@ kernel + ipython + rlm() subagents | `wake::tests::a_program_that_ends_wakes_an_
 kernel + ipython + rlm() subagents | `affordance::the_third_read_of_a_root_session_carries_the_one_program_line_once`
 rewind while a turn runs | `drive::a_tree_rewind_takes_the_abandoned_turn_off_the_screen` (T2)
 rewind while a turn runs | `drive::a_resume_draws_the_leaf_branch_alone` (T2)
-lyber provider | `lyber_request::lyber_catalog_keeps_only_ids_the_key_can_reach`
 plugins and MCP management | `mcp_cli::disabled_server_is_refused_by_connect`
 `yi plugin` | `ext_e2e::the_fast_decomp_card_attaches_only_when_fast_decomp_is_found`
 `yi plugin` | `skills_e2e::the_fast_decomp_pointer_is_listed_only_when_its_plugin_is_installed`
