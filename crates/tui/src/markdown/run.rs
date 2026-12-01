@@ -2,27 +2,54 @@ use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
-use super::{OPTIONS, paint};
+use super::{Builder, OPTIONS, paint};
 use crate::colors::Theme;
 
 const RUN_CHIP: &str = " ▶ run ";
+const VIEW_CHIP: &str = " ◆ view ";
 const SHELL_LANGS: [&str; 4] = ["bash", "sh", "shell", "zsh"];
 
-/// An answer's rows, with a [`run_chip`] on each shell fence's header when `theme.run` says
-/// the surface can press one.
+/// What a pressed chip stands for: a shell block to run, an html or svg page to view, or a
+/// linked `.html` or `.svg` file to open as a page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Block {
+    Shell(String),
+    Visual(&'static str, String),
+    File(String),
+}
+
+/// A linked file a page engine draws: an image link to one ends its paragraph in a view chip.
+pub(super) fn is_page(dest: &str) -> bool {
+    let path = dest.split(['?', '#']).next().unwrap_or_default();
+    let lower = path.to_ascii_lowercase();
+    !path.contains("://") && (lower.ends_with(".html") || lower.ends_with(".svg"))
+}
+
+pub(super) fn view_chip(theme: &Theme) -> [Span<'static>; 2] {
+    let style = Style::default()
+        .fg(theme.accent)
+        .add_modifier(Modifier::REVERSED);
+    [Span::raw(" "), Span::styled(VIEW_CHIP, style)]
+}
+
+/// An answer's rows, with a [`run_chip`] on each shell or visual fence's header when
+/// `theme.run` says the surface can press one.
 pub fn render_answer(source: &str, width: usize, theme: &Theme) -> Vec<Line<'static>> {
     paint(source, width, theme, false, &mut None, false, theme.run)
 }
 
-/// Ends a fence's header row in the chip when the fence is a shell's.
+/// Ends a fence's header row in its chip when the fence is a shell's or a page's.
 pub(super) fn offer(head: &mut Line<'static>, info: &str, theme: &Theme) {
-    if is_shell(info) {
-        let chip = Style::default()
-            .fg(theme.accent)
-            .add_modifier(Modifier::REVERSED);
-        head.spans.push(Span::raw(" "));
-        head.spans.push(Span::styled(RUN_CHIP, chip));
-    }
+    let chip = match (is_shell(info), visual(info)) {
+        (true, _) => RUN_CHIP,
+        (false, Some(_)) => VIEW_CHIP,
+        (false, None) => return,
+    };
+    let style = Style::default()
+        .fg(theme.accent)
+        .add_modifier(Modifier::REVERSED);
+    head.spans.push(Span::raw(" "));
+    head.spans.push(Span::styled(chip, style));
 }
 
 fn is_shell(info: &str) -> bool {
@@ -32,34 +59,99 @@ fn is_shell(info: &str) -> bool {
         .any(|shell| lang.eq_ignore_ascii_case(shell))
 }
 
-/// The code of each shell fence in `source`, in the order [`render_answer`] draws their chips.
-pub fn shell_blocks(source: &str) -> Vec<String> {
+/// Rows a visual fence keeps under its header for the page drawn over it.
+pub const VISUAL_ROWS: usize = 12;
+
+pub(super) fn visual(info: &str) -> Option<&'static str> {
+    match info.split_whitespace().next().unwrap_or_default() {
+        lang if lang.eq_ignore_ascii_case("html") => Some("text/html"),
+        lang if lang.eq_ignore_ascii_case("svg") => Some("image/svg+xml"),
+        _ => None,
+    }
+}
+
+/// The body of each chipped fence in `source`, in the order [`render_answer`] draws chips.
+pub fn chip_blocks(source: &str) -> Vec<Block> {
     let mut blocks = Vec::new();
-    let mut open: Option<String> = None;
+    let mut open: Option<(Option<&'static str>, String)> = None;
     for event in Parser::new_ext(source, OPTIONS) {
         match event {
-            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(lang))) if is_shell(&lang) => {
-                open = Some(String::new());
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(lang))) => {
+                open = (is_shell(&lang) || visual(&lang).is_some())
+                    .then(|| (visual(&lang), String::new()));
+            }
+            Event::Start(Tag::Image { dest_url, .. }) if is_page(&dest_url) => {
+                blocks.push(Block::File(dest_url.to_string()));
             }
             Event::Text(text) => {
-                if let Some(code) = &mut open {
+                if let Some((_, code)) = &mut open {
                     code.push_str(&text);
                 }
             }
-            Event::End(TagEnd::CodeBlock) => blocks.extend(open.take()),
+            Event::End(TagEnd::CodeBlock) => {
+                blocks.extend(open.take().map(|(kind, code)| match kind {
+                    Some(mime) => Block::Visual(mime, code),
+                    None => Block::Shell(code),
+                }))
+            }
             _ => {}
         }
     }
     blocks
 }
 
-/// The columns a row's run chip covers, when its last span is one; no markdown text is
+/// The columns a row's chip covers, when its last span is one; no markdown text is
 /// reversed, so a paragraph that spells the chip is not mistaken for it.
 pub fn run_chip(line: &Line<'_>) -> Option<(usize, usize)> {
     let (chip, before) = line.spans.split_last()?;
     let reversed = chip.style.add_modifier.contains(Modifier::REVERSED);
-    (chip.content == RUN_CHIP && reversed).then(|| {
+    let shown = chip.content.trim_end();
+    let ours = shown == RUN_CHIP.trim_end() || shown == VIEW_CHIP.trim_end();
+    (ours && reversed).then(|| {
         let start = (before.iter()).fold(0usize, |at, span| at.saturating_add(span.width()));
         (start, start.saturating_add(chip.width()))
     })
+}
+
+/// An image link draws as its alt text and address; one to a page file ends in a view chip.
+pub(super) fn image(b: &mut Builder<'_>, event: Event<'_>) {
+    match event {
+        Event::Start(Tag::Image { dest_url, .. }) => {
+            b.link = Some((dest_url.to_string(), String::new()));
+            b.push_style(|s| s.add_modifier(Modifier::ITALIC));
+        }
+        _ => {
+            b.pop_style();
+            let Some((dest, _)) = b.link.take() else {
+                return;
+            };
+            let url = b
+                .theme
+                .file_or(crate::colors::Over::MdLinkUrl, b.theme.dim_style());
+            b.push(Span::styled(format!(" ({dest})"), url));
+            if b.run && is_page(&dest) {
+                for span in view_chip(b.theme) {
+                    b.push(span);
+                }
+                b.hard_break();
+            }
+        }
+    }
+}
+
+/// A visual fence's header was drawn: its rows are counted from here.
+pub(super) fn mark_visual(b: &mut Builder<'_>, lang: &str) {
+    if b.run && visual(lang).is_some() {
+        b.visual_from = Some(b.out.len());
+    }
+}
+
+/// A visual fence ended: it keeps [`VISUAL_ROWS`] rows for the page drawn over it.
+pub(super) fn keep_visual_rows(b: &mut Builder<'_>) {
+    if let Some(from) = b.visual_from.take() {
+        while b.out.len().saturating_sub(from) < VISUAL_ROWS {
+            let rail = Span::styled(b.prefix(), b.theme.dim_style());
+            b.out.push(Line::from(rail));
+        }
+    }
 }

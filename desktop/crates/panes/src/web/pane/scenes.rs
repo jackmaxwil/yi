@@ -110,9 +110,9 @@ fn mockup(hub: &mut Hub) {
     let _ = state.screen.push(w, h, white);
 }
 
-/// Chrome is not installed: the status the source sends, and no page.
+/// No page engine found: the status the source sends, and no page.
 fn missing(hub: &mut Hub) {
-    let why = "Chrome was not found; looked in /Applications/Google Chrome.app/Contents/MacOS/\
+    let why = "the page engine was not found; looked in /Applications/Google Chrome.app/Contents/MacOS/\
                Google Chrome, /Applications/Chromium.app/Contents/MacOS/Chromium, google-chrome, \
                chromium on PATH";
     let status = FeedStatus::Error(why.to_owned());

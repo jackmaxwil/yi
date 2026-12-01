@@ -915,6 +915,15 @@ pub fn notebook_lines(
             let kb = bytes.saturating_mul(3) / 4 / 1024;
             out.push(Line::styled(format!("  ▲ image · {kb} KB png"), teal));
         }
+        for (mime, bytes) in &cell.display_bytes {
+            let kind = if mime == "image/svg+xml" {
+                "svg"
+            } else {
+                "html"
+            };
+            let kb = bytes.div_ceil(1024);
+            out.push(Line::styled(format!("  ▲ {kind} display · {kb} KB"), teal));
+        }
         out.push(Line::default());
     }
     out

@@ -536,6 +536,7 @@ pub fn classify(argv: &[String]) -> Class {
             Class::Safe
         }
         "curl" | "wget" | "http" => network_class(argv),
+        "moli" => crate::moli::class(argv),
         "sed" => sed_class(argv),
         "awk" if (argv.iter()).any(|word| word.contains("system") || word.contains(['|', '>'])) => {
             Class::Unknown

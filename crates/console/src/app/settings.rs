@@ -21,6 +21,8 @@ impl App {
 
     pub(super) fn pump_panes(&mut self) {
         self.pump_browsers();
+        self.pump_notebook_page();
+        self.pump_chat_page();
     }
 }
 

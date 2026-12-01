@@ -260,6 +260,51 @@ pub const PLUGINS: [Plugin; 8] = [
 
 pub const BROWSER: &str = "agent-browser";
 
+/// The page engine Yi fetches on first use. Invariant: never in [`PLUGINS`], so `yi plugin`
+/// neither lists, syncs nor removes it; once installed it leads a spawn's PATH as a plugin does.
+pub const ENGINE: Plugin = Plugin {
+    name: "moli",
+    version: "1.1.28",
+    summary: "the page engine: live visuals, the browser pane and the model's pages",
+    shape: Shape::Program,
+    card: "",
+    skills: &[],
+    assets: &[
+        Asset {
+            os: "macos",
+            arch: "aarch64",
+            url: "https://github.com/lexmount/moli/releases/download/v1.1.28/moli-aarch64-apple-darwin.tar.gz",
+            sha256: "0e01bc41b797316ba19c4f1b1cbb792f49e7ae03b2e58776f40edb0e62a65fdd",
+            member_sha256: "0835bb0d39aa6c018df6778919f6f68616f619e7c3573fdeb8d1baf7eb669d3f",
+            member: "moli-v1.1.28-aarch64-apple-darwin/moli",
+        },
+        Asset {
+            os: "macos",
+            arch: "x86_64",
+            url: "https://github.com/lexmount/moli/releases/download/v1.1.28/moli-x86_64-apple-darwin.tar.gz",
+            sha256: "3a9093ac8c565b65473a325c21a561ca695f2b18fa4cda280358faa486cb9a8b",
+            member_sha256: "462397a5f1a4688a3d7f693835a0c86841b0bb4051959d75f96b6e9b6eb82606",
+            member: "moli-v1.1.28-x86_64-apple-darwin/moli",
+        },
+        Asset {
+            os: "linux",
+            arch: "aarch64",
+            url: "https://github.com/lexmount/moli/releases/download/v1.1.28/moli-aarch64-unknown-linux-gnu.tar.gz",
+            sha256: "c2da93301e31851d11c7261e2aed722b63611ea7896ae6838121d112e4228e54",
+            member_sha256: "39126a2c561b2fcf8dc0f1e7387103edff18731c44ab82b2faf1cc59717cd2aa",
+            member: "moli-v1.1.28-aarch64-unknown-linux-gnu/moli",
+        },
+        Asset {
+            os: "linux",
+            arch: "x86_64",
+            url: "https://github.com/lexmount/moli/releases/download/v1.1.28/moli-x86_64-unknown-linux-gnu.tar.gz",
+            sha256: "a0d985a1066ec2fd4c456344b867675d9ed68acdf8ccab4001e0a4e9faf672c1",
+            member_sha256: "bd31659ed3e49b74f3d7c714a87533ad1ccacedeb84f48026837f07cb84e4ae0",
+            member: "moli-v1.1.28-x86_64-unknown-linux-gnu/moli",
+        },
+    ],
+};
+
 /// The engine built as a venv from a hash-locked requirements file rather than downloaded whole.
 pub const MLX: &str = "mlx";
 
@@ -392,6 +437,7 @@ pub fn home() -> Option<PathBuf> {
 pub fn installed_dirs(home: &Path) -> Vec<PathBuf> {
     PLUGINS
         .iter()
+        .chain([&ENGINE])
         .filter(|plugin| plugin.shape.on_path() && plugin.installed(home).is_some())
         .map(|plugin| plugin.dir(home))
         .collect()
