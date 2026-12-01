@@ -935,3 +935,143 @@ fn a_gone_daemon_clients_receives_free_their_slots() -> TestResult {
     );
     Ok(())
 }
+
+/// Dies with `_yi/host` reaching a child through a session other than the one it names: a
+/// request on one session must never resolve a name in another loaded beside it.
+#[test]
+fn a_child_of_one_session_is_out_of_reach_from_another() -> TestResult {
+    let dir = scratch_repo("yi-host-reach")?;
+    let script = faux_script(&dir, &[json!({"text": "hi"})])?;
+    let mut client = spawn(&dir, &["--model", "faux/faux-1", "--faux", &script])?;
+    let owner = new_faux_session(&mut client, &dir)?;
+    let other = client.request(
+        "n2",
+        "session/new",
+        json!({"cwd": dir.display().to_string()}),
+    )?;
+    let other = (other.last()).and_then(|frame| frame["result"]["sessionId"].as_str());
+    let other = other.ok_or("a second session")?.to_owned();
+    let run = json!({"prompt": "say hi", "kwargs": {"name": "kid"}});
+    result_of(&host(&mut client, "run", &owner, "rlm.run", run)?)?;
+    let kid = json!({"target": "kid"});
+    let refused = host(
+        &mut client,
+        "del",
+        &other,
+        "rlm.delete_subagent",
+        kid.clone(),
+    )?;
+    assert_eq!(
+        refused["error"]["message"], "No RLM child matches \"kid\"; the children are: none",
+        "{refused}"
+    );
+    let kids = result_of(&host(
+        &mut client,
+        "list",
+        &owner,
+        "rlm.list_subagents",
+        json!({}),
+    )?)?;
+    assert_eq!(kids["subagents"][0]["session_name"], "kid", "{kids}");
+    client.finish()
+}
+
+/// Dies with a `rlm.revoke` from a client that answers but leaves the running child working: its
+/// command gives up on its own after 20 s, and a revoke with a short grace ends it well before.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn a_host_revoke_repossesses_a_running_child() -> TestResult {
+    let (_dir, mut client, session, go, _) = parked_child("yi-host-revoke")?;
+    let revoke = json!({"target": "b", "grace_ms": 200, "reason": "client says stop"});
+    let revoked = result_of(&host(
+        &mut client,
+        "revoke",
+        &session,
+        "rlm.revoke",
+        revoke,
+    )?)?;
+    assert_eq!(
+        (&revoked["revoked"], &revoked["grace_ms"]),
+        (&json!("b"), &json!(200)),
+        "{revoked}"
+    );
+    let started = Instant::now();
+    settled(&mut client, "b")?;
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "b ran on past its grace"
+    );
+    let still = result_of(&host(
+        &mut client,
+        "st",
+        &session,
+        "rlm.status",
+        json!({"quiet": true}),
+    )?)?;
+    let running =
+        (still["members"].as_array().into_iter().flatten()).any(|m| m["state"] == "running");
+    assert!(!running, "{still}");
+    std::fs::write(&go, "")?;
+    client.finish()
+}
+
+/// Every file under `dir` whose text holds `needle`, read as it stands now.
+fn holding(dir: &Path, needle: &str) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut walk = vec![dir.to_path_buf()];
+    while let Some(next) = walk.pop() {
+        for entry in std::fs::read_dir(&next).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk.push(path);
+            } else if std::fs::read_to_string(&path).is_ok_and(|text| text.contains(needle)) {
+                found.push(path);
+            }
+        }
+    }
+    found
+}
+
+/// Dies with a running service a client started outliving the session's close: the close must
+/// revoke it as "the parent closed" and repossess it, as it does a cell-started one.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn a_client_started_service_ends_when_its_session_closes() -> TestResult {
+    let dir = scratch_repo("yi-host-svc-close")?;
+    let (go, wait) = blocking_tool(&dir);
+    let turns = [
+        json!({"tool": "bash", "args": {"command": wait}}),
+        json!({"text": "svc is done"}),
+    ];
+    let script = faux_script(&dir, &turns)?;
+    let flags = ["--model", "faux/faux-1", "--yolo", "--faux", &script];
+    let mut client = spawn(&dir, &flags)?;
+    let session = new_faux_session(&mut client, &dir)?;
+    let kwargs = json!({"role": "worker", "tools": ["bash"], "parent_close": {"policy": "terminate", "grace_ms": 0}});
+    let service = json!({"name": "svc", "prompt": "wait for go", "kwargs": kwargs});
+    result_of(&host(&mut client, "svc", &session, "rlm.service", service)?)?;
+    still(&mut client, &session, "still")?;
+    let started = Instant::now();
+    client.request("close", "session/close", json!({"sessionId": session}))?;
+    let sessions = dir.join("sessions");
+    let deadline = Instant::now() + Duration::from_secs(180);
+    while holding(&sessions, "repossessed").is_empty() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let closed = holding(&sessions, "the parent closed");
+    assert!(
+        !closed.is_empty(),
+        "no revoke naming the close under {}",
+        sessions.display()
+    );
+    assert!(
+        !holding(&sessions, "repossessed").is_empty(),
+        "the service was never repossessed"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(15),
+        "the service ran on past the close"
+    );
+    std::fs::write(&go, "")?;
+    client.finish()
+}

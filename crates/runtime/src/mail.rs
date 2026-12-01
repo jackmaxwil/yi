@@ -575,8 +575,13 @@ impl SubagentHost {
             _ => None,
         };
         let Some(answer) = answer else {
+            let cut = if timeout_ms == asked_ms {
+                String::new()
+            } else {
+                format!(" (asked {asked_ms} ms, clamped to the WAIT_MAX_MS cap of {timeout_ms} ms)")
+            };
             return Err(format!(
-                "no reply to {id} from \"{respondent}\" within {timeout_ms} ms; the request stays in its inbox, and a late reply lands in history without resolving this call"
+                "no reply to {id} from \"{respondent}\" within {timeout_ms} ms{cut}; the request stays in its inbox, and a late reply lands in history without resolving this call"
             ));
         };
         sent.insert("reply".to_owned(), Value::String(answer.body.clone()));
