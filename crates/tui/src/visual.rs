@@ -85,7 +85,7 @@ fn key(body: &str) -> u64 {
     let mut hasher = DefaultHasher::new();
     let lines = body
         .lines()
-        .map(|line| (line.trim_start_matches([' ', '\t', '>'])).trim_end());
+        .map(|line| crate::markdown::unquote(line).trim_end());
     lines
         .filter(|line| !line.is_empty())
         .for_each(|line| line.hash(&mut hasher));
@@ -164,7 +164,7 @@ impl crate::app::App {
                 continue;
             };
             let id = id_for(&body);
-            let drawable = body.chars().count() <= yi_runtime::MAX_FENCE && !failed(&body);
+            let drawable = yi_runtime::fence_fits(&body) && !failed(&body);
             if !drawable || !self.visuals.requested.insert(id) {
                 continue;
             }
@@ -313,8 +313,9 @@ mod tests {
         assert!(!others.contains(&id_for(body)));
     }
 
-    /// Dies with blank rows under a fence Moli could not draw: once it failed, the fence renders
-    /// as its code, quoted inside a list item too, where its source lines carry the indent.
+    /// Dies with blank rows under a fence Moli could not draw: a failed result through `tick`
+    /// must mark the body failed and ask for a repaint, after which the fence renders as its
+    /// code, quoted inside a list item too, where its source lines carry the indent.
     #[test]
     fn a_fence_moli_could_not_draw_shows_its_code() -> Result<(), String> {
         let mut theme = crate::colors::Theme::new(crate::colors::ColorTier::TrueColor, true);
@@ -330,7 +331,31 @@ mod tests {
         let Some(crate::markdown::Block::Visual(_, body)) = blocks.first() else {
             return Err(format!("no visual fence in {blocks:?}"));
         };
-        (FAILED.lock().unwrap_or_else(PoisonError::into_inner)).insert(key(body));
+        let options = crate::app::TuiOptions {
+            model: yi_runtime::faux::faux_model(),
+            session_name: "s".to_owned(),
+            cwd: "/tmp".to_owned(),
+            lane: None,
+            context_window: 128_000,
+            session_dir: String::new(),
+            keys: Vec::new(),
+            initial_prompt: None,
+            pace: 0,
+            follow: yi_types::config::FollowMode::default(),
+            assist: None,
+        };
+        let mut app = crate::app::App::new(options, theme, crate::keymap::default_keymap(), 80);
+        let _ = app.take_pending_repaint();
+        let failure = (id_for(body), 10, (8, 16), key(body), None);
+        app.visuals
+            .sent
+            .send(failure)
+            .map_err(|error| error.to_string())?;
+        tick(&mut app, &mut Vec::new());
+        assert!(
+            app.take_pending_repaint(),
+            "a failed picture asked for no repaint"
+        );
         assert_eq!(code(&theme), 1, "a failed picture left its code hidden");
         Ok(())
     }

@@ -139,7 +139,7 @@ fn judge(shim: &Path, program: &Path, mime: &str, body: &str) -> Option<String> 
 pub(crate) fn check(shim: &Path, program: &Path, reply: &str) -> Option<String> {
     let fences: Vec<(usize, (&str, String))> = (yi_browser::visual_fences(reply).into_iter())
         .enumerate()
-        .filter(|(_, (_, body))| body.chars().count() <= yi_browser::MAX_FENCE)
+        .filter(|(_, (_, body))| yi_browser::fits(body))
         .collect();
     let judged = fences.iter().take(MAX_JUDGED);
     let mut found: Vec<String> = std::thread::scope(|scope| {

@@ -11,7 +11,7 @@ mod run;
 mod settled;
 pub(crate) mod words;
 pub use run::{Block, VISUAL_ROWS, chip_blocks, render_answer, run_chip};
-pub(crate) use run::{holds, quiet, visual};
+pub(crate) use run::{holds, quiet, unquote, visual};
 pub use settled::Settled;
 
 const CODE_RAIL_INDENT: &str = "│ ";
@@ -264,7 +264,7 @@ fn fence_lines(
     contained: bool,
 ) -> (usize, Option<usize>) {
     fn run(line: &str, marker: char) -> (usize, &str) {
-        let body = line.trim_start_matches([' ', '\t', '>']);
+        let body = run::unquote(line);
         (
             body.chars().take_while(|ch| *ch == marker).count(),
             body.trim(),
@@ -276,11 +276,7 @@ fn fence_lines(
             .take_while(|ch| matches!(ch, ' ' | '\t' | '>'))
             .fold(0, |at: usize, ch| at.saturating_add(cell_width(ch, at)))
     };
-    let marker = opener
-        .trim_start_matches([' ', '\t', '>'])
-        .chars()
-        .next()
-        .unwrap_or('`');
+    let marker = run::unquote(opener).chars().next().unwrap_or('`');
     let (open_len, _) = run(opener, marker);
     let indent = columns(opener);
     let mut last_line = opener_end;

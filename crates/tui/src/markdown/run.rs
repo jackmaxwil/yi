@@ -188,24 +188,36 @@ fn measure(
     Some((from, last, closed, chars.saturating_add(read)))
 }
 
-/// Whether the stream holds its commit at the fence opened at `at`, the [`Shown::Arriving`] of
-/// [`shown`]; resumes from `read`, what an earlier call returned for this fence.
-pub(crate) fn holds(source: &str, at: usize, read: (usize, usize)) -> Option<(usize, usize)> {
-    let (_, last, closed, chars) = measure(source, at, read, source.len())?;
-    (closed.is_none() && chars <= yi_runtime::MAX_FENCE).then_some((last, chars))
-}
-
-fn shown(source: &str, range: std::ops::Range<usize>) -> Shown {
-    let Some((from, last, closed, chars)) = measure(source, range.start, (0, 0), range.end) else {
-        return Shown::Arriving;
-    };
-    let failed = || crate::visual::failed(source.get(from..last).unwrap_or_default());
+/// The rule [`shown`] and [`holds`] share: a closed fence draws unless it failed, an open one
+/// waits, and one past the size cap is code either way.
+fn class(closed: Option<usize>, chars: usize, failed: impl FnOnce() -> bool) -> Shown {
     match (closed, chars <= yi_runtime::MAX_FENCE) {
         (_, false) => Shown::Code,
         (Some(_), true) if failed() => Shown::Code,
         (Some(_), true) => Shown::Picture,
         (None, true) => Shown::Arriving,
     }
+}
+
+/// Whether the stream holds its commit at the fence opened at `at`, the [`Shown::Arriving`] of
+/// [`shown`]; resumes from `read`, what an earlier call returned for this fence.
+pub(crate) fn holds(source: &str, at: usize, read: (usize, usize)) -> Option<(usize, usize)> {
+    let (_, last, closed, chars) = measure(source, at, read, source.len())?;
+    (class(closed, chars, || false) == Shown::Arriving).then_some((last, chars))
+}
+
+fn shown(source: &str, range: std::ops::Range<usize>) -> Shown {
+    let Some((from, last, closed, chars)) = measure(source, range.start, (0, 0), range.end) else {
+        return Shown::Arriving;
+    };
+    class(closed, chars, || {
+        crate::visual::failed(source.get(from..last).unwrap_or_default())
+    })
+}
+
+/// A fence line without the container indent and quote marks around it.
+pub(crate) fn unquote(line: &str) -> &str {
+    line.trim_start_matches([' ', '\t', '>'])
 }
 
 /// Invariant: only a transcript commit asks for a fence's picture, so every other surface (a

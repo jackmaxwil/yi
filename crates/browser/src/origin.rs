@@ -108,6 +108,12 @@ pub fn page_html(mime: &str, body: &str) -> String {
 /// Characters of one fence drawn; a longer one is drawn as its code with the cap named.
 pub const MAX_FENCE: usize = 16_384;
 
+/// Whether a fence's body is small enough to draw.
+#[must_use]
+pub fn fits(body: &str) -> bool {
+    body.chars().nth(MAX_FENCE).is_none()
+}
+
 /// The `html` and `svg` fences in a reply's markdown, as `(mime, body)` in order; a fence still
 /// open at the end (a reply mid-stream) is not one yet.
 #[must_use]
