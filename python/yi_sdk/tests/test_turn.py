@@ -71,6 +71,11 @@ class Matching(unittest.TestCase):
 
 
 class Endings(unittest.TestCase):
+    def test_a_run_that_failed_on_a_spent_quota_ends_quota_not_error(self):
+        turn = mine()
+        turn.feed(idle(record("m1", end="error", kind="quota", message="the provider's quota is spent")))
+        self.assertEqual((turn.end().final, turn.answer.error), ("quota", "the provider's quota is spent"))
+
     def test_a_schema_turn_that_ends_with_no_record_is_an_error(self):
         turn = mine(schema=list)
         turn.binary = "0.1100.0"

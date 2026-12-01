@@ -36,8 +36,8 @@ use yi_types::config::{DEFAULT_MAX_DEPTH, RlmConfig};
 use args::{Args, Resume, parse_args};
 use lanes::{SHUTDOWN_GRACE, claim_lane, configured_lanes, end_host, release_lane};
 use user_config::{
-    config, configured_auto_background, configured_roles, home, load_config, refreshed,
-    reload_config,
+    acp_session_kind, config, configured_auto_background, configured_roles, home, load_config,
+    refreshed, reload_config,
 };
 
 use yi_runtime::{AgentSession, ProviderStream, SessionConfig};
@@ -944,7 +944,8 @@ fn run_acp(args: &Args) -> i32 {
         let runtime_handle = runtime.handle().clone();
         std::sync::Arc::new(move |asker, shower, session| {
             let _guard = runtime_handle.enter();
-            build_session(&build_args, asker, shower, session, false, [false; 2])
+            let kind = acp_session_kind(build_args.headless);
+            build_session(&build_args, asker, shower, session, false, kind)
                 .map_err(|refused| format!("{} [{}]", refused.reason, refused.class))
         })
     };

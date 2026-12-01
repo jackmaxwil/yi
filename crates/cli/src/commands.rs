@@ -91,7 +91,7 @@ const FLAGS: &[Flag] = &[
     Flag { name: "if-running", value: None, summary: "with worker replace: no daemon is a success" },
     Flag { name: "fix", value: None, summary: "let doctor or gc change what it reports" },
     Flag { name: "socket", value: Some("path"), summary: "daemon socket path" },
-    Flag { name: "headless", value: None, summary: "drive the tui or console without a terminal" },
+    Flag { name: "headless", value: None, summary: "drive the tui or console without a terminal; acp: sessions nobody attends" },
     Flag { name: "lanes", value: None, summary: "claim a lane in a headless or cassette run" },
     Flag { name: "solo", value: None, summary: "bare yi opens the tui, not the console" },
     Flag { name: "keys", value: Some("file"), summary: "headless key script" },

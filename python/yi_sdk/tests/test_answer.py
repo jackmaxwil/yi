@@ -1,6 +1,7 @@
 """The Answer's truthiness and require(), callbacks, the binary path, both twins' surface, and the
 generated wire classes."""
 import json, os, pathlib, sys, unittest
+from unittest import mock
 
 import yi_sdk
 
@@ -45,6 +46,43 @@ class Callbacks(unittest.TestCase):
         self.assertIn("--auto", args)
         self.assertNotIn("--yolo", args)
         self.assertIn("--confirm", yi_sdk._core.argv("/bin/yi", {"approve": lambda call: True}))
+
+
+class Launch(unittest.TestCase):
+    def test_a_session_directory_and_a_deadline_are_launch_flags_a_daemon_session_refuses(self):
+        args = yi_sdk._core.argv("/bin/yi", {"session_dir": pathlib.Path("/s"), "deadline_s": 90.5})
+        self.assertEqual(args[args.index("--session-dir") + 1:args.index("--session-dir") + 2], ["/s"])
+        self.assertEqual(args[args.index("--deadline") + 1:args.index("--deadline") + 2], ["90"])
+        yi_sdk._core.check({"session_dir": "/s", "deadline_s": 90}, False)
+        for word, door in (("session_dir", "session directory"), ("deadline_s", "--deadline")):
+            with self.assertRaises(yi_sdk.NotYet) as raised:
+                yi_sdk._core.check({word: 1}, True)
+            self.assertIn(door, str(raised.exception))
+
+    def test_a_deadline_under_a_second_is_refused_before_anything_starts(self):
+        for secs in (0, 0.5, -3, float("inf"), "60"):
+            with self.assertRaises(ValueError, msg=secs):
+                yi_sdk._core.check({"deadline_s": secs}, False)
+        self.assertIn("--headless", yi_sdk._core.argv("/bin/yi", {"unattended": True}))
+        with self.assertRaises(yi_sdk.NotYet):
+            yi_sdk._core.check({"unattended": True}, True)
+
+    def test_the_tree_kill_signals_only_groups_its_listing_still_names(self):
+        own, killed = os.getpgrp(), []
+        listed = {500: (500, "A"), 501: (500, "A"), 600: (600, "B"), 700: (700, "C"), 1: (1, "D"), own: (own, "E")}
+        with mock.patch.object(yi_sdk, "_tree", lambda pid: listed), \
+                mock.patch.object(yi_sdk, "_started", lambda pid: {600: "B", 700: "reused", 1: "D", own: "E"}.get(pid)), \
+                mock.patch.object(yi_sdk.os, "killpg", lambda group, sig: killed.append(group)):
+            yi_sdk.kill_tree(500, lambda: False, lambda: None)
+        self.assertEqual(sorted(killed), [500, 600], "a reused group, group 1 or this program's own group was signalled")
+        with mock.patch.object(yi_sdk, "_tree", lambda pid: None), \
+                mock.patch.object(yi_sdk.os, "killpg", lambda group, sig: killed.append(group)), self.assertWarns(UserWarning) as said:
+            yi_sdk.kill_tree(500, lambda: False, lambda: None)
+        self.assertIn("ps", str(said.warning))
+
+    def test_env_is_the_childs_whole_environment_and_home_still_sets_its_home(self):
+        self.assertEqual(yi_sdk.Yi(env={"ONLY": "1"}, home="/h").env(), {"ONLY": "1", "HOME": "/h"})
+        self.assertEqual(yi_sdk.Yi().env(), dict(os.environ))
 
 
 class Binary(unittest.TestCase):
