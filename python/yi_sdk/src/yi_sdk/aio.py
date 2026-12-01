@@ -6,7 +6,7 @@
 import asyncio, collections, inspect, json, threading, time, weakref
 
 from . import (ALLOW, ALWAYS, DENY, TAIL, AgentEvent, Answer, Ask, AskOption, Busy, ChildUpdate, Denied, Failed,
-               NotYet, SessionInfo, SessionStats, Text, Tool, ToolCall, ToolEnd, ToolStart, kill_group, refused,
+               NotYet, SessionInfo, SessionStats, Text, Tool, ToolCall, ToolEnd, ToolStart, kill_group, kill_tree, refused,
                socket_path, timed_out, tool, with_tail)
 from . import Memory as _BlockingMemory
 from . import _own
@@ -166,6 +166,9 @@ class Yi(_BlockingYi):
 
     def pipe(self, core):
         return Pipe.spawn(argv(self.binary(), core.options), self.env(), core.cwd)
+
+    def kill(self):
+        raise NotYet("Yi.kill() is the blocking client's; an async session ends with `await session.kill()`")
 
 
 class Daemon:
@@ -426,6 +429,18 @@ class Session:
         finally:
             await self.pipe.close()
 
+    async def kill(self):
+        proc = self.pipe.proc
+        if proc is not None and proc.returncode is None:
+            # `ps` and the grace wait block, so they run off the event loop.
+            await asyncio.to_thread(kill_tree, proc.pid, lambda: proc.returncode is None, proc.stdin.close)
+        self.pipe.reaper()
+        await self.pipe.close()
+
+    @property
+    def exit_code(self):
+        return None if self.pipe.proc is None else self.pipe.proc.returncode
+
 
 class Turn:
     def __init__(self, session, state):
@@ -473,8 +488,7 @@ class Turn:
 
 
 def _client(options):
-    home, binary = options.pop("home", None), options.pop("bin", None)
-    return Yi(home=home, bin=binary)
+    return Yi(home=options.pop("home", None), bin=options.pop("bin", None), env=options.pop("env", None))
 
 
 def session(id=None, *, last=False, **options):

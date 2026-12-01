@@ -61,9 +61,11 @@ call. To check up front: `with yi.session() as s: print(s.version)` prints the b
 | `Session.stats()` | `SessionStats` | the session's totals (`_yi/stats`): `message_count`, `cached_tokens`, `uncached_tokens`, `total_tokens`, `cost_total`, `unknown_usage` |
 | `Session.steer(text)`, `Session.cancel()` | | steer the running turn, or cancel it |
 | `Session.id`, `Session.version`, `Session.close()` | | the session id; the version the binary reported; reap the child (the `with` block does this) |
+| `Session.kill()`, `Session.exit_code` | | end now, sending nothing: the child's stdin is closed (Yi then exits and takes its tools' process groups down; it does not on SIGTERM), and after a 2 s grace its group and every group a process under it led are killed (Yi's bash tool runs each command in its own). A group is killed only while `ps` still lists the same leader; when `ps` is missing a warning says only the child's group was. From another thread, a turn waiting there ends `error`; a daemon session's connection is dropped. `exit_code` is the child's exit status once it has exited (negative: the signal), else None |
+| `Yi.kill()` | | the same end for every session this client started, one still opening or closing included, and the client opens no more: from another thread it bounds a session's whole life, where `timeout=` bounds only a turn. The blocking client's only |
 | `Turn` iteration, `Turn.text` | events, text deltas | the turn's typed events, or only its text |
 | `Turn.steer(text)`, `Turn.cancel()`, `Turn.result(*, timeout=None)` | `Answer` | `result()` waits for the turn to end; past `timeout` seconds it raises the builtin `TimeoutError` naming what the turn waits for, and the turn stays live for another `result()` |
-| `yi.Yi(home=None, bin=None)` | client | a hermetic home or a specific binary; the module functions use a default one |
+| `yi.Yi(home=None, bin=None, env=None)` | client | a hermetic home, a specific binary, or the child's whole environment (this program's when None; `home=` still sets HOME); the module functions use a default one |
 | `yi.testing.faux(replies=[...])` | model | Yi's stand-in provider answering from a script: no key, no spend |
 | `yi_sdk.aio` | | the same verbs with `await` |
 | `yi.connect(socket=None)` | `Daemon` | a client of a running `yi serve`; see below |
@@ -99,7 +101,7 @@ print(yi.ask("What does this repository do?"))
 `session`, `denied`, `asked`, `value` (the checked answer to `schema=`, else None), `error` (why
 the turn failed, from the run's record or a refused prompt, when it did) and `events_dropped` (None, or how many events
 were lost mid-run: the events the caller saw are incomplete, but the answer and usage are right). `str(answer)` is the text. `bool(answer)` is true only when `final`
-is `stop`. `final` follows the run's own end: `stop`, `error` (the run failed), `length`, `guard` (Yi's loop guard stopped it), `drained`, `cancelled` (ended by
+is `stop`. `final` follows the run's own end: `stop`, `error` (the run failed), `quota` (it failed on a provider's spent quota or credit), `length`, `guard` (Yi's loop guard stopped it), `drained`, `cancelled` (ended by
 `cancel()`); then the SDK's own `denied` (an ask was refused), `asked` (the model asked a question
 nobody answered) and `no_answer` (it stopped with no text); and, when another client shares the
 session, `dropped` (the session closed before the prompt ran, `_yi/prompt_dropped`; a prompt
@@ -650,11 +652,15 @@ level set on a created session outlasts `close()`.
 
 `model=` (`"provider/id"` or a `testing.faux` model), `thinking=`, `cwd=`, `here=`
 (work in this directory, not a lane), `system=` (extra system text), `approve=`, `on_ask=`,
-`tools=` (`@yi.tool` functions), and on
-the module functions `home=` and `bin=` (a `Yi` for that one call). One `yi acp` process holds one
+`tools=` (`@yi.tool` functions), `session_dir=` (where the session's files are written, `--session-dir`),
+`deadline_s=` (the session's wall clock in seconds from its open, `--deadline`, which Yi counts down to the
+model and enforces; under 1 second raises `ValueError`), `unattended=True` (`--headless`: the session is built as
+headless `yi ask` builds one, for nobody to attend: Yi's unattended system text, a question the model asks
+answered with its own default so the turn goes on instead of ending `asked`, and no command moved to the
+background after 60 s), and on the module functions `home=`, `bin=` and `env=` (a `Yi` for that one call). One `yi acp` process holds one
 root session, so these launch flags are that session's own; `--system` was checked to reach an
-ACP session's system text. On a daemon session, see the section above; `system=` and `here=`
-raise `NotYet` there, and so does a `testing.faux` model, since `yi serve` refuses `--faux`.
+ACP session's system text. On a daemon session, see the section above; `system=`, `here=`,
+`session_dir=`, `deadline_s=` and `unattended=` raise `NotYet` there, and so does a `testing.faux` model, since `yi serve` refuses `--faux`.
 
 ## The bot kit (`yi_sdk.kit`)
 
@@ -697,7 +703,7 @@ A word or verb whose door the wire lacks raises `yi.NotYet` naming the door; not
 | `Answer.leftovers` (children and services still running) | | no turn-end record lists them (R3) |
 | A private session by name (`yi.session("release-notes")`) | a name for `id` | `yi acp` lists stored sessions with no name to look up; through `connect()` the daemon's exact listed name works |
 | Per-session rules, scope and the wall | `allow=`, `scope=`, `deny_write=`, `deny_read=`, `deny_url=` | R2 on `session/new` |
-| Check loops, deadlines, token limits, isolation, names | `check=`, `deadline_s=`, `tokens=`, `isolation=`, `name=` | `yi ask` only today |
+| Check loops, token limits, isolation, names | `check=`, `tokens=`, `isolation=`, `name=` | `yi ask` only today |
 
 `queue` (input held for after the running turn) is not built. A second `start()` waits for the
 running turn's answer first.

@@ -190,7 +190,7 @@ not prompted.
 
 A word whose door the wire lacks raises `yi.NotYet` naming the issue; nothing is faked. Today:
 `role=` and `partition=` on a root (a child takes them), `allow=`, `scope=`, `deny_*=`, `check=`,
-`deadline_s=`, `tokens=`, `isolation=`, `name=`; `system=` and `here=` on any daemon session; and
+`tokens=`, `isolation=`, `name=`; `system=`, `here=`, `session_dir=`, `deadline_s=` and `unattended=` on any daemon session; and
 on a joined one a mode word for `approve=`, `model=` and `thinking=`. The table in `docs/sdk.md` is current; read it before reaching
 past the five stable names. An older `yi` that does not speak ACP 2 fails at open with `yi.Failed`.
 
