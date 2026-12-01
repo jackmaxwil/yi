@@ -35,7 +35,7 @@ fn kept(win: &Win, pane: PaneId, part: Part) -> Option<String> {
     match part {
         Part::Search => Some(state.map(|state| state.search.clone()).unwrap_or_default()),
         Part::Text => Some(text::shown(&hub.model, state)),
-        Part::Row => None,
+        Part::Row | Part::Add => None,
     }
 }
 
@@ -114,7 +114,10 @@ pub fn group(win: &mut Win, pane: PaneId, name: &str) {
 pub fn tab(win: &mut Win, pane: PaneId, which: TabId) {
     if let Some(tab) = Tab::of(which) {
         clear_search(win, pane);
-        with_state(win, pane, |state| state.tab = tab);
+        with_state(win, pane, |state| {
+            state.tab = tab;
+            state.confirm = None;
+        });
     }
 }
 
@@ -136,6 +139,15 @@ pub fn cancel(win: &mut Win, pane: PaneId) {
 /// Sets the row from its field; a word its control refuses is said and the field stays open.
 pub fn commit(win: &mut Win, pane: PaneId, key: &SettingKey) {
     let words = field(win, pane, Part::Row).text.clone();
+    if let Some(engine) = yd_core::local_engine_of(key.as_str()) {
+        let model = words.trim();
+        if model.is_empty() || model.contains(char::is_whitespace) {
+            let why = "a model is one word: owner/repo[:variant] or a path".to_owned();
+            return with_state(win, pane, |state| state.problem = Some(why));
+        }
+        cancel(win, pane);
+        return super::rows::local(win, format!("model {engine} {model}"));
+    }
     let Ok(hub) = win.hub.try_borrow() else {
         return;
     };

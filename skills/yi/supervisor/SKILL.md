@@ -30,6 +30,7 @@ Say what the area is, what must be true when it is done, and which check judges 
 ## What comes back
 
 - Its `result` is the one object. `evidence` holds addresses: open the ones your answer depends on.
+- A row's red command does not fail the row under a supervisor: the result arrives with `warning: its check is red: …` and the command's output, and rows after it still start. A critical contract item still fails its row, and a `check` on a child of your own still withholds its result while red.
 - `warnings` are what it could not clear. A row no command judged stays open with its product's address: the supervisor reads it and reports it, and only the user's answer closes such a row, so nothing after it runs when nobody is there. Ask for a `command` on every row another row waits on.
 - Its finish carries a brief report like any child's: what it looked up itself is what your next brief to it should carry.
 - Its rows' children live under it: `read("history://<supervisor>")` for its transcript, and its plan at the `plan://` address its answer names.

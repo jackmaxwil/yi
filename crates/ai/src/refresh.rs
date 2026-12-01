@@ -126,9 +126,10 @@ fn model_from(
         context_window: u64_at(limit.and_then(|l| l.get("context"))),
         max_tokens: u64_at(limit.and_then(|l| l.get("output"))),
         compat: known.and_then(|k| k.compat.clone()),
-        thinking_level_map: known
-            .and_then(|k| k.thinking_level_map.clone())
-            .or(if ladder.is_null() { None } else { Some(ladder) }),
+        thinking_level_map: match known {
+            Some(known) => known.thinking_level_map.clone(),
+            None => (!ladder.is_null()).then_some(ladder),
+        },
         headers: known.and_then(|k| k.headers.clone()),
         read_timeout_secs: known.and_then(|k| k.read_timeout_secs),
     })
@@ -370,13 +371,30 @@ pub fn refresh(
 mod tests {
     use super::*;
 
+    fn bundled_model(provider: &str, id: &str) -> Result<Model, Box<dyn std::error::Error>> {
+        Catalog::bundled()
+            .get(provider, id)
+            .cloned()
+            .ok_or_else(|| format!("the bundle no longer carries {provider}/{id}").into())
+    }
+
+    #[test]
+    fn a_known_model_without_a_ladder_gains_none_on_refresh()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let known = bundled_model("anthropic", "claude-haiku-4-5")?;
+        let entry = Map::new();
+        let model = |known| model_from("anthropic", "claude-haiku-4-5", &entry, known);
+        let kept = model(Some(&known)).ok_or("anthropic no longer has an adapter")?;
+        let new = model(None).ok_or("anthropic no longer has an adapter")?;
+        assert_eq!(kept.thinking_level_map, None);
+        assert!(new.thinking_level_map.is_some());
+        Ok(())
+    }
+
     #[test]
     fn a_refreshed_model_carries_the_deadline_the_cache_held()
     -> Result<(), Box<dyn std::error::Error>> {
-        let known = Catalog::bundled()
-            .get("openai", "gpt-5.6-luna")
-            .cloned()
-            .ok_or("the bundle no longer carries gpt-5.6-luna")?;
+        let known = bundled_model("openai", "gpt-5.6-luna")?;
         let entry = Map::new();
         let refreshed = model_from("openai", "gpt-5.6-luna", &entry, Some(&known))
             .ok_or("openai no longer has an adapter")?;

@@ -17,6 +17,7 @@ mod deadline;
 mod hooks;
 mod prompt;
 pub mod run;
+mod toolset;
 
 pub(crate) use answer::{AnswerHandle, FINISH, StatusLine, headed};
 use deadline::Deadline;
@@ -100,6 +101,8 @@ struct Shared {
     turn_time: Mutex<(Option<std::time::Instant>, Option<Duration>)>,
     cancelled: std::sync::atomic::AtomicBool,
     held: std::sync::atomic::AtomicBool,
+    /// The running run took a prompt that runs on its own.
+    alone: std::sync::atomic::AtomicBool,
     runs: std::sync::atomic::AtomicU64,
     job_owner: yi_tools::jobs::JobOwner,
     retired: std::sync::atomic::AtomicBool,
@@ -256,6 +259,7 @@ impl AgentSession {
                 turn_time: Mutex::new((None, None)),
                 cancelled: false.into(),
                 held: false.into(),
+                alone: false.into(),
                 runs: 0.into(),
                 job_owner: yi_tools::jobs::JobOwner::mint(),
                 retired: false.into(),
@@ -610,63 +614,6 @@ impl AgentSession {
         })
     }
 
-    pub fn use_tools(
-        &mut self,
-        tools: Vec<Arc<dyn yi_tools::Tool>>,
-        cwd: std::path::PathBuf,
-        permission: Option<Arc<crate::permission::PermissionBroker>>,
-    ) {
-        self.use_tools_with_background(tools, cwd, permission, None);
-    }
-
-    pub fn use_tools_with_background(
-        &mut self,
-        tools: Vec<Arc<dyn yi_tools::Tool>>,
-        cwd: std::path::PathBuf,
-        permission: Option<Arc<crate::permission::PermissionBroker>>,
-        auto_background: Option<std::time::Duration>,
-    ) {
-        if let Ok(mut slot) = self.permission.lock() {
-            slot.clone_from(&permission);
-        }
-        if let Ok(mut slot) = self.tool_cwd.lock() {
-            *slot = Some(cwd.clone());
-        }
-        if let Some(broker) = &permission {
-            self.wire_broker(broker);
-        }
-        let spills = self.spills.lock().ok().and_then(|dir| dir.clone());
-        let selector = self.selector.lock().ok().and_then(|slot| slot.clone());
-        let hooks = crate::claude_hooks::Attached::of(self.claude_hooks(&cwd));
-        let adapters = tools
-            .into_iter()
-            .map(|tool| {
-                let shared = Arc::clone(&self.shared);
-                // The deadline cancels like Esc, a last word early: bash dies, the cell stops.
-                let cancelled: yi_tools::CancelFlag =
-                    Arc::new(move || shared.signal.is_fired() || shared.last_word_due());
-                Arc::new(
-                    crate::tools::ToolAdapter::new(
-                        tool,
-                        cwd.clone(),
-                        cancelled,
-                        permission.clone(),
-                    )
-                    .with_auto_background(auto_background)
-                    .with_rules(self.rules_engine())
-                    .with_wall(self.wall())
-                    .with_spills(spills.clone())
-                    .with_selector(selector.clone())
-                    .with_transcript(self.store_handle())
-                    .with_job_owner(self.shared.job_owner)
-                    .with_extensions(Some(self.ext_hook()))
-                    .with_claude_hooks(hooks.clone()),
-                ) as Arc<dyn yi_loop::AgentTool>
-            })
-            .collect();
-        self.set_tools(adapters);
-    }
-
     pub fn events_sender(&self) -> tokio::sync::broadcast::Sender<AgentEvent> {
         self.shared.events.clone()
     }
@@ -840,28 +787,6 @@ impl AgentSession {
             .is_ok_and(|status| *status == Status::Running);
         let started = self.shared.runs.load(std::sync::atomic::Ordering::SeqCst);
         (started, started.saturating_sub(u64::from(running)))
-    }
-
-    pub(crate) fn adopt_pending(&self, dead: &AgentSession) {
-        let taken = dead
-            .shared
-            .steer
-            .lock()
-            .map(|mut queue| std::mem::take(&mut *queue));
-        if let (Ok(taken), Ok(mut queue)) = (taken, self.shared.steer.lock()) {
-            taken
-                .into_iter()
-                .for_each(|entry| run::push(&mut queue, entry));
-            self.shared.mail.notify_waiters();
-        }
-        let follow_ups = dead
-            .shared
-            .follow_up
-            .lock()
-            .map(|mut queue| std::mem::take(&mut *queue));
-        if let (Ok(taken), Ok(mut queue)) = (follow_ups, self.shared.follow_up.lock()) {
-            queue.extend(taken);
-        }
     }
 
     pub fn prompt(&self, text: &str) -> Result<(), SessionError> {

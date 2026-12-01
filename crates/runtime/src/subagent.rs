@@ -16,6 +16,7 @@ use crate::schedule::GateFn;
 use crate::session::AgentSession;
 
 mod build;
+mod memo;
 pub(crate) mod tree;
 pub use build::{Fork, Isolation};
 use build::{parse_fork, parse_isolation};
@@ -231,7 +232,7 @@ pub struct SubagentHost {
     pub(crate) mailboxes: std::sync::OnceLock<PathBuf>,
     pub(crate) partitions: Mutex<HashMap<String, std::time::Instant>>,
     pub(crate) leads: Mutex<HashMap<String, tokio::sync::watch::Receiver<bool>>>,
-    pub(crate) looked: report::Looked,
+    pub(crate) brief_reports: (report::Looked, Mutex<report::Held>),
     /// Invariant: a `check` runs `sh -c` on the host at `rlm.result`, so the host gate judges it
     /// at spawn, then again as the same attempt before it runs, since a rule can arrive between.
     pub(crate) check_gate: std::sync::OnceLock<(Arc<GateFn>, Arc<GateFn>)>,
@@ -315,7 +316,7 @@ impl SubagentHost {
             resolver: std::sync::OnceLock::new(),
             mailboxes: std::sync::OnceLock::new(),
             partitions: Mutex::default(),
-            looked: Mutex::default(),
+            brief_reports: (Mutex::default(), Mutex::default()),
             leads: Mutex::default(),
             check_gate: std::sync::OnceLock::new(),
             checker: std::sync::OnceLock::new(),
@@ -897,6 +898,7 @@ impl SubagentHost {
         });
         self.register_stops(registry);
         self.register_service(registry);
+        self.register_memo(registry);
         let host = Arc::clone(self);
         registry.register("rlm.result", move |payload| {
             let target = payload.str_of("target").map(str::to_owned);

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Position, Rect};
 use ratatui::text::Line;
-use yi_browser::{Browser, Update};
+use yi_browser::{Browser, BrowserEngine, Update};
 use yi_tui::colors::Theme;
 use yi_types::cdp::{KeyInput, KeyKind, MouseButton, MouseInput, MouseKind as CdpMouse};
 
@@ -26,14 +26,14 @@ const BAR: &str = "‹ › ↻ ";
 
 pub enum Engine {
     Idle,
-    /// The `[…]` row shown while `yi plugin add chrome` runs.
+    /// The `[…]` row shown while the engine's pin installs.
     Installing(String),
     Live(Box<Browser>),
     Failed(String),
 }
 
-/// Where `yi plugin add chrome` puts its headless shell, from the composition root: the plugin
-/// table is not the console's to read.
+/// Where the chosen engine's pin goes, from the composition root: the plugin table is not the
+/// console's to read.
 #[derive(Debug, Clone)]
 pub struct Pinned {
     pub program: PathBuf,
@@ -41,10 +41,11 @@ pub struct Pinned {
     pub dir: PathBuf,
 }
 
-/// The console's one source of Chrome: the configured path, the pin, and the one install of
-/// it every browser pane waits on.
+/// The console's one source of a page engine: the choice, the configured path, the pin, and
+/// the one install of it every browser pane waits on.
 #[derive(Default)]
 pub struct Chrome {
+    engine: BrowserEngine,
     configured: Option<PathBuf>,
     pinned: Option<Pinned>,
     installer: Option<PathBuf>,
@@ -60,8 +61,9 @@ enum Install {
 }
 
 impl Chrome {
-    pub fn new(configured: Option<PathBuf>, pinned: Option<Pinned>) -> Self {
+    pub fn new(engine: BrowserEngine, configured: Option<PathBuf>, pinned: Option<Pinned>) -> Self {
         Self {
+            engine,
             configured,
             pinned,
             installer: std::env::current_exe().ok(),
@@ -69,30 +71,42 @@ impl Chrome {
         }
     }
 
-    /// No Chrome found: a configured path or a target with no pin is a row naming the fix;
+    /// No engine found: a configured path or a target with no pin is a row naming the fix;
     /// otherwise the pane waits on the install, started here unless one is running.
     fn missing(&mut self, looked: &[String]) -> Engine {
+        let words = yi_browser::install_words(self.engine).join(" ");
         let pinned = self.pinned.as_ref().filter(|_| self.configured.is_none());
         let Some(pinned) = pinned else {
+            let what = match self.engine {
+                BrowserEngine::Chrome => "no Chrome or Chromium found",
+                BrowserEngine::Moli => "no Moli found",
+            };
             return Engine::Failed(format!(
-                "no Chrome or Chromium found · looked in {} · install one, or set browser.path \
-                 in ~/.yi/config.json",
+                "{what} · looked in {} · install one, or set browser.path in ~/.yi/config.json",
                 looked.join(", ")
             ));
         };
         if matches!(self.install, Install::Done(Ok(()))) {
             return Engine::Failed(format!(
-                "`yi plugin add chrome` finished, yet {} is not there",
+                "`yi {words}` finished, yet {} is not there",
                 pinned.program.display()
             ));
         }
+        let what = match self.engine {
+            BrowserEngine::Chrome => "chrome-headless-shell",
+            BrowserEngine::Moli => "moli",
+        };
+        let size = match self.engine {
+            BrowserEngine::Chrome => "~100 MB",
+            BrowserEngine::Moli => "~45 MB",
+        };
         let row = format!(
-            "[installing chrome-headless-shell {} (~100 MB) with `yi plugin add chrome` · {}]",
+            "[installing {what} {} ({size}) with `yi {words}` · {}]",
             pinned.version,
             pinned.dir.display()
         );
         if !matches!(self.install, Install::Running(_)) {
-            self.install = Install::Running(spawn_install(self.installer.clone()));
+            self.install = Install::Running(spawn_install(self.installer.clone(), self.engine));
         }
         Engine::Installing(row)
     }
@@ -115,16 +129,79 @@ impl Chrome {
 }
 
 /// Runs [`yi_browser::add_pinned`] off the frame loop.
-fn spawn_install(yi: Option<PathBuf>) -> Receiver<Result<(), String>> {
+fn spawn_install(yi: Option<PathBuf>, engine: BrowserEngine) -> Receiver<Result<(), String>> {
     let (done, outcome) = std::sync::mpsc::sync_channel(1);
     std::thread::spawn(move || {
         let result = match yi {
-            Some(yi) => yi_browser::add_pinned(&yi),
-            None => Err("couldn't find the running yi to install Chrome with".into()),
+            Some(yi) => yi_browser::add_pinned(&yi, engine).map(drop),
+            None => Err("couldn't find the running yi to install the page engine with".into()),
         };
         let _ = done.send(result);
     });
     outcome
+}
+
+/// A notebook's newest html or svg display: its body served from a folder of its own and run
+/// by the page engine, whose frames take the place the newest plot takes.
+pub struct NotebookPage {
+    body: u64,
+    _origin: yi_browser::Origin,
+    pane: BrowserPane,
+}
+
+/// A body's identity, so a redraw of the same display keeps its page.
+#[must_use]
+pub fn body_key(mime: &str, body: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (mime, body).hash(&mut hasher);
+    hasher.finish()
+}
+
+impl NotebookPage {
+    /// The page for `body`, known by `key`, which the caller derives once per display.
+    pub fn open(mime: &str, body: &str, key: u64) -> std::io::Result<Self> {
+        let origin = yi_browser::Origin::page(&yi_browser::page_html(mime, body))?;
+        let mut pane = BrowserPane::new(Some(origin.url()));
+        pane.editing = None;
+        Ok(Self {
+            body: key,
+            _origin: origin,
+            pane,
+        })
+    }
+
+    #[must_use]
+    pub fn shows(&self, key: u64) -> bool {
+        self.body == key
+    }
+
+    /// Sizes the page to `area` and drains the engine; true when a redraw is due.
+    pub fn pump(&mut self, area: Rect, cell: (usize, usize), chrome: &mut Chrome) -> bool {
+        self.pane.page = area;
+        self.pane.pump(true, cell, chrome)
+    }
+
+    /// A press inside the page, and the drag and release it began; a press elsewhere is not its.
+    pub fn mouse(&mut self, kind: MouseKind, x: u16, y: u16, cell: (usize, usize)) -> bool {
+        if !self.pane.page.contains(Position { x, y }) && !self.pane.pressed {
+            return false;
+        }
+        self.pane.mouse(kind, x, y, cell)
+    }
+
+    #[must_use]
+    pub fn area(&self) -> Rect {
+        self.pane.page
+    }
+
+    #[must_use]
+    pub fn frame(&self) -> Option<(u64, &str)> {
+        self.pane
+            .frame
+            .as_ref()
+            .map(|(seq, png)| (*seq, png.as_str()))
+    }
 }
 
 pub struct BrowserPane {
@@ -250,6 +327,10 @@ impl BrowserPane {
                 Update::Skipped(why) => {
                     self.notice = Some(format!("[skipped a frame from Chrome: {why}]"));
                 }
+                Update::PageError(why) => {
+                    self.notice = Some(format!("[the page's script failed: {why}]"));
+                }
+                Update::Answer(..) => {}
                 Update::Failed(why) => self.engine = Engine::Failed(why),
             }
         }
@@ -307,7 +388,7 @@ impl BrowserPane {
                 self.editing = None;
                 self.url.clone_from(&url);
                 if let Some(browser) = self.live() {
-                    browser.router.navigate(&url);
+                    browser.navigate(&url);
                 }
             }
             _ => {}
@@ -324,6 +405,12 @@ impl BrowserPane {
                 }
             }
         }
+    }
+
+    /// Shows `why` in place of a page that will never load.
+    pub fn fail(&mut self, why: String) {
+        self.editing = None;
+        self.engine = Engine::Failed(why);
     }
 
     /// A press landed on the page and its release has not: the page owns the drag until then.
@@ -414,18 +501,20 @@ impl BrowserPane {
     }
 }
 fn launch(chrome: &mut Chrome, url: &str, size: (u32, u32), scale: u32) -> Engine {
+    let engine = chrome.engine;
     let pinned = chrome
         .pinned
         .as_ref()
         .map(|pinned| pinned.program.as_path());
-    let chrome = match yi_browser::find(chrome.configured.as_deref(), pinned) {
+    let program = match yi_browser::find(engine, chrome.configured.as_deref(), pinned) {
         Ok(found) => found,
         Err(looked) => return chrome.missing(&looked),
     };
     let launched = std::env::current_exe().and_then(|yi| {
         Browser::launch(
             &yi,
-            &chrome,
+            engine,
+            &program,
             pinned,
             &yi_browser::profile_dir(),
             url,
@@ -435,7 +524,7 @@ fn launch(chrome: &mut Chrome, url: &str, size: (u32, u32), scale: u32) -> Engin
     });
     match launched {
         Ok(browser) => Engine::Live(Box::new(browser)),
-        Err(error) => Engine::Failed(format!("{}: {error}", chrome.display())),
+        Err(error) => Engine::Failed(format!("{}: {error}", program.display())),
     }
 }
 
@@ -623,6 +712,12 @@ pub fn place(app: &mut App, out: &mut impl Write) {
             if let (Some((seq, png)), false) = (&pane.frame, covered || pane.page.is_empty()) {
                 want.insert(*id, (pane.page, *seq, png.as_str()));
             }
+        }
+        if let Some((id, page)) = &app.state.chat_page
+            && let Some((seq, png)) = page.frame()
+            && !hits.covered(page.area())
+        {
+            want.insert(*id, (page.area(), seq, png));
         }
     }
     let out = std::cell::RefCell::new(out);
@@ -815,6 +910,7 @@ mod tests {
         )?;
         std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755))?;
         let mut chrome = Chrome {
+            engine: BrowserEngine::Chrome,
             configured: None,
             pinned: Some(Pinned {
                 program: dir.join("absent/chrome-headless-shell"),

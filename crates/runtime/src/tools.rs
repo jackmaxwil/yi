@@ -521,6 +521,25 @@ impl ToolAdapter {
         let ext = self.ext.clone();
         let call_id = tool_call_id.to_owned();
         Box::pin(async move {
+            // Incident: a cell's interrupt never reached a lent call, which held the kernel for
+            // the client's whole wait; only the model's turn, which cancel stops, calls one.
+            if context.program && tool.lent() {
+                let why = format!(
+                    "{} is a tool a client lent the session, so only the model calls it: a cell's interrupt could not release the client's call",
+                    tool.name()
+                );
+                let result = yi_loop::tool::error_tool_result_kind(
+                    &why,
+                    yi_types::event::ToolErrorKind::Denied,
+                );
+                return (
+                    ToolOutcome {
+                        result,
+                        is_error: true,
+                    },
+                    None,
+                );
+            }
             let cancel = Arc::clone(&context.cancelled);
             let mut template = template;
             if hooks.as_ref().is_some_and(|hooks| {
@@ -663,12 +682,9 @@ impl ToolAdapter {
                     drop(span);
                     let _span = yi_types::trace::span("tool.decide").arg("tool", gate_tool.name());
                     let (name, kind) = (gate_tool.name(), gate_tool.kind());
-                    let call = (
-                        name,
-                        kind,
-                        gate_tool.irreversible(&gate_args),
-                        gate_call_id.as_str(),
-                    );
+                    let irreversible = gate_tool.irreversible(&gate_args);
+                    let lent = gate_tool.lent();
+                    let call = (name, kind, irreversible, gate_call_id.as_str(), lent);
                     broker.decide_hooked(call, &gate_args, preview.as_deref(), &hook)
                 })
                 .await;
@@ -729,6 +745,8 @@ impl ToolAdapter {
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_owned();
+            let guide = (args.get("path").and_then(Value::as_str))
+                .is_some_and(|path| path.starts_with("yi://"));
             // Outside the sandbox the command text is the only wall left (#1001).
             let on_host = context.sandbox.is_none() && context.container.is_none();
             if let Some(denial) = on_host
@@ -810,7 +828,13 @@ impl ToolAdapter {
                             }
                         }
                     }
-                    let holds = facts_of(&name, &output);
+                    let mut holds = facts_of(&name, &output);
+                    if !output.is_error
+                        && !guide
+                        && rules.as_ref().is_some_and(|rules| rules.third_call(&name))
+                    {
+                        holds.push(yi_types::graph::REPEATED_CALLS.to_owned());
+                    }
                     let facts = crate::affordance::Facts {
                         holds: &holds.iter().map(String::as_str).collect::<Vec<_>>(),
                         name: "",

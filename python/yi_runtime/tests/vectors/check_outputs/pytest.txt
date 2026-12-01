@@ -1,0 +1,24 @@
+FF                                                                       [100%]
+=================================== FAILURES ===================================
+______________________________ Doubles.test_boom _______________________________
+
+self = <test_doubles.Doubles testMethod=test_boom>
+
+    def test_boom(self):
+>       raise ValueError("boom")
+E       ValueError: boom
+
+tests/test_doubles.py:13: ValueError
+_______________________________ Doubles.test_two _______________________________
+
+self = <test_doubles.Doubles testMethod=test_two>
+
+    def test_two(self):
+>       self.assertEqual(double(2), 4)
+E       AssertionError: 5 != 4
+
+tests/test_doubles.py:10: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_doubles.py::Doubles::test_boom - ValueError: boom
+FAILED tests/test_doubles.py::Doubles::test_two - AssertionError: 5 != 4
+2 failed in 0.03s

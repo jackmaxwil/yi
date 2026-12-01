@@ -151,3 +151,23 @@ fn discovered_variants_advertise_xhigh_and_max() -> Result<(), Box<dyn std::erro
     assert_eq!(efforts(2), Some(vec![Effort::Off]));
     Ok(())
 }
+
+/// Splash 1.7.4's `/v1/models` for Inkling, captured live: its window is `context_length`, and a
+/// session that read none would compact at the catalog default far below 1M.
+#[test]
+fn a_served_context_length_is_the_discovered_window() -> Result<(), Box<dyn std::error::Error>> {
+    let provider: yi_types::config::CustomProvider = serde_json::from_value(
+        json!({"baseUrl": "http://127.0.0.1:8740", "api": "anthropic-messages"}),
+    )?;
+    let list: yi_types::config::CustomModelList = serde_json::from_value(json!({"data": [
+        {"id": "nokeepai/Inkling-2-Mini-Unbound-GGUF:v3.1-Q4_K_M", "object": "model", "created": 0,
+         "owned_by": "splash", "max_model_len": 1010000, "context_length": 1010000, "vision": true,
+         "input_modalities": ["text", "image", "pdf"],
+         "reasoning": {"thinks": true, "efforts": ["minimal", "low", "medium", "high", "xhigh"], "default": "high"}},
+        {"id": "vllm", "max_model_len": 32768}
+    ]}))?;
+    let models = provider.discovered_catalog("splash", list);
+    let windows: Vec<u64> = models.iter().map(|model| model.context_window).collect();
+    assert_eq!(windows, [1_010_000, 32_768]);
+    Ok(())
+}

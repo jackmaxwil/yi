@@ -41,7 +41,11 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "scripts/guardrails"))
 import bot_meter  # noqa: E402
 import check_intent  # noqa: E402
+import forge  # noqa: E402
 import forge_pr  # noqa: E402
+import forgejo_pr_comment  # noqa: E402
+import gitrun  # noqa: E402
+import ledger  # noqa: E402
 import forge_tracking  # noqa: E402
 from check_commit_style import subject_errors  # noqa: E402
 from check_pr_metadata import CITE, DRAFT, section, template_problems  # noqa: E402
@@ -152,8 +156,6 @@ LENS_SCHEMA = {"type": "object", "required": ["findings"], "properties": {"findi
 REFUTE_SCHEMA = {"type": "object", "required": ["refuted", "reason"], "properties": {"refuted": {"type": "boolean"}, "reason": {"type": "string"}}}
 
 ROUND_KEY = re.compile(r"^<!-- yi-round (\d+) -->$")
-ROUND_META = re.compile(r"^<!-- yi-round-meta (.*) -->$")
-ROUND_FINDINGS = re.compile(r"^<!-- yi-round-findings (.*) -->$", re.M)
 OVERRIDE = re.compile(r"^/override\s+(\S.*)$")
 
 
@@ -171,21 +173,15 @@ def parse_round(comment, authors, pr=None):
     lines = (comment.get("body") or "").splitlines()
     if len(lines) < 2:
         return None
-    key, meta = ROUND_KEY.match(lines[0]), ROUND_META.match(lines[1])
-    if not key or not meta:
+    key, fields = ROUND_KEY.match(lines[0]), ledger.fields(lines[1], "yi-round")
+    if not key or fields is None:
         return None
-    fields = dict(part.split("=", 1) for part in meta.group(1).split() if "=" in part)
     if not re.fullmatch(r"[0-9a-f]{7,40}", fields.get("sha", "")) or fields.get("verdict") not in ("clean", "blocked", "override", "partial"):
         return None
     # A round posted on one PR says so; copied onto another it reviews nothing there.
     if pr is not None and fields.get("pr") != str(pr):
         return None
-    found = ROUND_FINDINGS.search(comment.get("body") or "")
-    try:
-        findings = json.loads(found.group(1).replace("--\\u003e", "-->")) if found else []
-    except json.JSONDecodeError:
-        findings = []
-    r = {"n": int(key.group(1)), "id": comment.get("id", 0), "findings": findings, **fields, "at": comment.get("created_at") or "",
+    r = {"n": int(key.group(1)), "id": comment.get("id", 0), "findings": ledger.findings_of(comment.get("body")), **fields, "at": comment.get("created_at") or "",
          "edited": comment["updated_at"] if comment.get("updated_at") not in (None, comment.get("created_at")) else None}
     # Incident: one refuter seat in 141 of 388 rounds counted as an unread head, so every lens read it
     # again. A lens read the head whatever its refuters did; only a lost lens left part of it unread.
@@ -475,14 +471,14 @@ def render(n, pr, sha, base, findings, dropped, overridden, mode, outside=0, una
     own = {"dropped": dropped, "refused": list(refused), "cleared": cleared, "outside": outside}
     every = [*(earlier or []), own]
     kept = earlier is not None or any(who.endswith(" lens") for who in unanswered)
-    meta = " ".join([f"pr={pr}", f"sha={sha}", f"base={base}", f"verdict={said}", f"mode={mode}"]
-                    + [f"{s}={counts[s]}" for s in SEVERITIES]
-                    + ([bot_meter.meta(meter.fields())] if meter else []) + ([f"tries={tries}"] if tries > 1 else [])
-                    + ([f"notes={urllib.parse.quote(json.dumps(every, separators=(',', ':')), safe='')}"] if kept else []))
+    meta = ledger.line("yi-round", *[f"pr={pr}", f"sha={sha}", f"base={base}", f"verdict={said}", f"mode={mode}"],
+                       *[f"{s}={counts[s]}" for s in SEVERITIES],
+                       *([bot_meter.meta(meter.fields())] if meter else []), *([f"tries={tries}"] if tries > 1 else []),
+                       *([f"notes={urllib.parse.quote(json.dumps(every, separators=(',', ':')), safe='')}"] if kept else []))
     note = "shadow: nothing blocks yet" if mode == "shadow" else "a blocked round keeps this draft"
     lines = [
-        f"<!-- yi-round {n} -->",
-        f"<!-- yi-round-meta {meta} -->",
+        ledger.head("yi-round", n),
+        meta,
         f"**Review round {n}** on `{sha[:8]}`, reading `{base[:8]}..{sha[:8]}`: **{said}** ({note}).",
         "",
     ]
@@ -509,7 +505,7 @@ def render(n, pr, sha, base, findings, dropped, overridden, mode, outside=0, una
         lines += [note] if note.startswith("- ") else ["", note]
     if status:
         lines += ["", status]
-    lines += ["", "<!-- yi-round-findings " + json.dumps(findings).replace("-->", "--\\u003e") + " -->"]
+    lines += ["", ledger.findings_row(findings)]
     return "\n".join(lines) + "\n"
 
 
@@ -790,10 +786,6 @@ def recorded_errors():
     return json.loads((ROOT / "scripts/fixtures/failure-sorter/errors.json").read_text())
 
 
-class Unanswered(Exception):
-    """A model call that did not answer. A round missing a lens is not a clean round."""
-
-
 def repair_prompt(schema):
     return ("Your last reply was not the JSON this task asks for. Reply now with only that JSON value, nothing "
             f"before or after it, matching this schema: {json.dumps(schema)}")
@@ -801,7 +793,7 @@ def repair_prompt(schema):
 
 def ask(prompt, schema, cwd, *, write=False, deadline=900, model=None, thinking=None, env=None, sessions=None, meter=None,
         until=None, flags=()):
-    """One `yi ask` answering `schema`; raises Unanswered. A reader runs under --confirm
+    """One `yi ask` answering `schema`; raises forge.Unanswered. A reader runs under --confirm
     with no terminal, so every write and command that would ask is refused; the fixer runs
     --yolo (owner, 2026-10-04): --auto asked about a network or install command, which a
     runner with no terminal refused."""
@@ -874,7 +866,7 @@ def ask(prompt, schema, cwd, *, write=False, deadline=900, model=None, thinking=
                 and time.monotonic() + THROTTLE_DELAY <= ends):
             time.sleep(THROTTLE_DELAY)
     (meter or METER).add_sessions(sessions)
-    raise Unanswered(f"yi ask exited {out.returncode}: {out.stderr.strip()[-600:]}")
+    raise forge.Unanswered(f"yi ask exited {out.returncode}: {out.stderr.strip()[-600:]}")
 
 
 def read_round(pr, diff, base, sha, tree, answer, probes, full_read=True, own=None, carry=(), fix_note="", memory=(), narrow=lambda fit: fit,
@@ -896,7 +888,7 @@ def read_round(pr, diff, base, sha, tree, answer, probes, full_read=True, own=No
     def tried(what, *call):
         try:
             return answer(*call)
-        except Unanswered as err:
+        except forge.Unanswered as err:
             unanswered.append(what)
             last[0] = err
             print(f"{what}: {err}", flush=True)
@@ -946,14 +938,8 @@ def read_round(pr, diff, base, sha, tree, answer, probes, full_read=True, own=No
 # --- the verbs ------------------------------------------------------------------------
 
 
-def comments(repo, number, timeout=None):
-    def transport(method, path, payload):
-        answer = forge_pr.fgj_api(method, path, payload, timeout=timeout) or []
-        if not isinstance(answer, list):
-            raise Unanswered(f"#{number}: the forge did not list the comments: {answer.get('message') if isinstance(answer, dict) else answer}")
-        return answer
-
-    return list(forge_tracking.paged(transport, f"repos/{repo}/issues/{number}/comments?x=1"))
+def comments(repo, number, timeout=forge_pr.FORGE_SECS):
+    return forge_pr.every(f"repos/{repo}/issues/{number}/comments?x=1", f"#{number}: the forge did not list the comments", timeout)
 
 
 def authors():
@@ -966,7 +952,8 @@ def merges_since(sha, head, base, repo=ROOT):
     branch up to date adds the base's work, and the patch against the base stays the same."""
     if head.startswith(sha):
         return True
-    run = lambda *a: subprocess.run(("git", "-C", str(repo)) + a, capture_output=True, timeout=forge_pr.GIT_SECS)
+    # Invariant: any git failure here reads as "the round does not hold", which re-reads the head: never a pass it did not earn.
+    run = lambda *a: gitrun.run(("git", "-C", str(repo)) + a, timeout=forge_pr.GIT_SECS)
     def patch(tip):
         fork = run("merge-base", base, tip).stdout.strip()
         # The rows and baselines a renumber moves are bookkeeping, as for the duplicate check.
@@ -988,7 +975,7 @@ def holds_for(number, base="main"):
     try:
         forge_pr.git("fetch", "-q", "origin", f"refs/pull/{number}/head", base, timeout=forge_pr.GIT_SECS)
     except subprocess.TimeoutExpired as err:
-        raise Unanswered(f"the fetch of #{number}'s head and {base} did not answer within {err.timeout} s") from err
+        raise forge.Unanswered(f"the fetch of #{number}'s head and {base} did not answer within {err.timeout} s") from err
     # Cached: a PR's rounds are asked about the same head several times a read, each a few git calls.
     return functools.lru_cache(maxsize=None)(lambda sha, head: merges_since(sha, head, f"origin/{base}"))
 
@@ -996,11 +983,11 @@ def holds_for(number, base="main"):
 @functools.lru_cache(maxsize=None)
 def raw_diff(repo, number):
     # Incident: one open PR's diff held a Latin-1 byte and every round died decoding it.
-    out = subprocess.run(["fgj", "api", "--hostname", forge_pr.HOST, f"repos/{repo}/pulls/{number}.diff"],
-                         capture_output=True, text=True, errors="replace", check=False, timeout=forge_pr.FORGE_SECS)
+    out = forge.fgj(["fgj", "api", "--hostname", forge.HOST, f"repos/{repo}/pulls/{number}.diff"], errors="replace",
+                    timeout=forge_pr.FORGE_SECS)
     if out.returncode:
         # An empty diff would read as "no twin" and the round would post as if it had looked.
-        raise Unanswered(f"the forge did not serve #{number}'s diff: {out.stderr.strip()[-200:]}")
+        raise forge.Unanswered(f"the forge did not serve #{number}'s diff: {out.stderr.strip()[-200:]}")
     return out.stdout
 
 
@@ -1013,7 +1000,8 @@ def scratch_worktree(run, rev, prefix, name="w"):
         run("worktree", "add", "-q", "--detach", "-f", str(tree), rev, check=True)
         yield tree
     finally:
-        run("worktree", "remove", "--force", str(tree), check=False)
+        # Incident: a failed remove replaced the block's forge.Unanswered, so the voided round's spend row was never posted.
+        gitrun.drop_worktree(tree)
         shutil.rmtree(tmp, ignore_errors=True)
 
 
@@ -1065,7 +1053,7 @@ def lost_only(probes, attempts, head, holds=on_head):
 
 def read_pr(repo, number, allowed):
     """One round's reading of a PR, posted nowhere: the number it would take, its range and
-    its findings. Raises Unanswered when a lens or refuter stays silent."""
+    its findings. Raises forge.Unanswered when a lens or refuter stays silent."""
     pr = forge_pr.pull(number, forge_pr.FORGE_SECS)
     notes = comments(repo, number, forge_pr.FORGE_SECS)
     rounds, sha = rounds_of(notes, allowed, number), pr["head"]["sha"]
@@ -1076,8 +1064,12 @@ def read_pr(repo, number, allowed):
         git = functools.partial(forge_pr.git, timeout=forge_pr.GIT_SECS)
         git("fetch", "-q", "origin", pr["base"]["ref"])
         merge_base = git("merge-base", f"origin/{pr['base']['ref']}", sha, check=True)
-        is_ancestor = lambda rev: subprocess.run(("git", "-C", str(ROOT), "merge-base", "--is-ancestor", rev, sha), capture_output=True,
-                                                 timeout=forge_pr.GIT_SECS).returncode == 0
+        def is_ancestor(rev):
+            # A round's head a force-push dropped is in no history git holds, so exit 128 reads as "no".
+            try:
+                return forge_pr.ancestor(rev, sha)
+            except gitrun.Failed:
+                return False
         base = delta_base(rounds, merge_base, is_ancestor, sha)
         diff, base = review_diff(git, merge_base, base, sha)
         whole = git("diff", f"{merge_base}..{sha}")
@@ -1158,7 +1150,7 @@ def cmd_review(args):
         if twin and not args.dry_run:
             try:
                 standing = twins(intake_of(repo, pr))
-            except Unanswered as err:
+            except forge.Unanswered as err:
                 print(f"#{number}: no round — the twin check could not run ({err})")
                 return 1
             if standing and standing == twins(twin["findings"]):
@@ -1171,7 +1163,7 @@ def cmd_review(args):
         pr_base, day_base = bot_meter.totals(repo, notes, bot_meter.Meter(), forge_pr.FORGE_SECS) if not args.dry_run else (0.0, 0.0)
         try:
             read = read_pr(repo, number, allowed)
-        except Unanswered as err:
+        except forge.Unanswered as err:
             print(f"#{number}: no round — a lens or refuter did not answer ({err})")
             # Incident: voided rounds spent money and posted nothing, so no total counted them.
             if not args.dry_run:
@@ -1197,8 +1189,6 @@ def cmd_review(args):
         if args.dry_run:
             print(body)
             return 0
-        import forgejo_pr_comment
-
         if finish:
             answer, how = finish_round(repo, number, finish, body, own)
             if how == "raced":
@@ -1287,8 +1277,8 @@ def review_cap(notes):
 def void_body(number, sha, err, pr_total, day_total):
     """A round that a model left unanswered: no verdict, but its spend is on the record."""
     return "\n".join([
-        "<!-- yi-round-void -->",
-        f"<!-- yi-round-void-meta pr={number} sha={sha} {bot_meter.meta(METER.fields())} -->",
+        ledger.head("yi-round-void"),
+        ledger.line("yi-round-void", f"pr={number}", f"sha={sha}", bot_meter.meta(METER.fields())),
         f"**Review round voided** on `{sha[:8]}`: a lens or refuter did not answer, so no verdict was posted. "
         "The next push or `just pr review --again` reads it again.", "", "```", str(err)[-600:], "```", "",
         bot_meter.status_line(METER, pr_total, day_total, "voided round"),
@@ -1317,7 +1307,7 @@ def cmd_replay(args):
         for number in args.numbers:
             try:
                 row = replay_row(read_pr(repo, number, allowed), args.label)
-            except Unanswered as err:
+            except forge.Unanswered as err:
                 row = {"pr": number, "label": args.label, "unanswered": str(err)}
             out.write(json.dumps(row) + "\n")
             out.flush()
@@ -1364,14 +1354,12 @@ def walled(paths):
 
 # Incident: #1111 left draft on a clean round while its test lane was red; a sweep retries
 # each draft, so one whose lanes are still running or red leaves on a later sweep.
-GATE_LANES = ("gate (desktop)", "gate (guardrails)", "gate (lint)", "gate (test)")
-
-
-def head_lanes(jobs, lanes=GATE_LANES):
-    """Invariant: the forge makes every lane of the gate a `Waiting to run` status in the second it
-    makes the run, so a head whose other lanes have one and whose desktop lane has none predates it."""
-    predates = "gate (desktop)" not in jobs and all(lane in jobs for lane in GATE_LANES if lane != "gate (desktop)")
-    return [lane for lane in lanes if lane != "gate (desktop)" or not predates]
+def unreviewed(number, pr):
+    """What the rounds still owe before a merge; nothing while rounds only report (shadow)."""
+    if MODE != "blocking":
+        return []
+    rounds = rounds_of(comments(forge_pr.repo(), number), authors(), number)
+    return ready_problems(rounds, pr["head"]["sha"], holds_for(number, pr["base"]["ref"]))
 
 
 def promote(repo, pr, rounds):
@@ -1380,7 +1368,7 @@ def promote(repo, pr, rounds):
     if not (title.startswith(DRAFT) and promotes(rounds, pr["head"]["sha"], holds_for(number, pr["base"]["ref"]))):
         return False
     jobs = forge_pr.jobs_of(pr, forge_pr.FORGE_SECS)
-    waiting = [lane for lane in head_lanes(jobs) if jobs.get(lane) != "success"]
+    waiting = [lane for lane in forge_pr.head_lanes(jobs) if jobs.get(lane) != "success"]
     if waiting:
         print(f"#{number}: stays a draft until its gate passes: " + ", ".join(f"{lane} {jobs.get(lane, 'not run')}" for lane in waiting))
         return False
@@ -1418,11 +1406,15 @@ def cmd_sweep(args):
     """One pass over the open pull requests: promote a draft already clean, review a draft head no round has read
     and no review job is reading (a push whose job died, or a draft opened before the job ran), finish a lost
     lens on any head, draft or ready; the autofixer answers a blocked one."""
-    repo, allowed = forge_pr.repo(), authors()
-    pulls = forge_pr.open_pulls(forge_pr.FORGE_SECS)
+    repo, pulls = forge_pr.repo(), forge_pr.open_pulls(forge_pr.FORGE_SECS)
     # Incident: an unsigned fgj answered the list with an error object and the loop died indexing it.
     if not isinstance(pulls, list):
         print(f"sweep: the forge did not list the pull requests: {(pulls or {}).get('message')}")
+        return 1
+    try:
+        allowed = authors()
+    except forge.Unanswered as err:
+        print(f"sweep: {err}")
         return 1
     started, read = time.monotonic(), 0
     mine = [pr for pr in sorted(pulls, key=lambda p: p["number"]) if pr["head"]["repo"]["full_name"] == repo]
@@ -1470,10 +1462,10 @@ def sweep_heads(listing, notes=None, patched=None, running=(), broken=(), holds=
 
     try:
         forge_pr.fgj_api, forge_pr.repo = served, (lambda: "o/r")
-        forge_pr.jobs_of = lambda pr, timeout=None: {**dict.fromkeys(GATE_LANES, "success"), **({"review": "pending"} if pr["number"] in running else {})}
+        forge_pr.jobs_of = lambda pr, timeout=None: {**dict.fromkeys(forge_pr.GATE_LANES, "success"), **({"review": "pending"} if pr["number"] in running else {})}
         def listed(repo, n, timeout=None):
             if n in broken:
-                raise Unanswered(f"#{n}: the forge did not list the comments")
+                raise forge.Unanswered(f"#{n}: the forge did not list the comments")
             return notes.get(n, [])
         globals().update(comments=listed, holds_for=lambda n, base: holds,
                          cmd_review=lambda a: got.append(a.number), authors=lambda: {BOT})
@@ -1670,7 +1662,7 @@ def written_cases(notes, head):
             bad.append(f"post: {hang} timed-out post(s) of a paid round exit {code}, not {want}: {[w[:2] for w in writes]}")
     def lose(prompt):
         if " as its reuse lens" in prompt:
-            raise Unanswered("timed out")
+            raise forge.Unanswered("timed out")
         return {"findings": []}
 
     code, writes, lenses, out = run_review([], "b" * 40, lens=lose)
@@ -1681,7 +1673,7 @@ def written_cases(notes, head):
 
 def retried(body):
     """A recorded round's body as the round reads once it finished in place on its second try."""
-    return "\n".join(line[:-4] + " tries=2 -->" if ROUND_META.match(line) else line for line in body.splitlines())
+    return "\n".join(line[:-4] + " tries=2 -->" if ledger.fields(line, "yi-round") is not None else line for line in body.splitlines())
 
 
 def honest_cases():
@@ -1730,7 +1722,7 @@ def honest_cases():
     draft_pr = {"number": 8, "title": DRAFT + "t", "head": {"sha": "abc1234ff"}, "base": {"ref": "main"}}
     clean_round = parse_round({"id": 9, "user": {"login": BOT}, "body": render(1, 8, "abc1234", "base000", [], 0, None, MODE)}, {BOT}, 8)
     with mock.patch.object(forge_pr, "fgj_api", lambda *a, **k: {"message": "403 Forbidden"}), mock.patch.object(forge_pr, "repo", lambda: "o/r"), \
-            mock.patch.object(forge_pr, "jobs_of", lambda pr, timeout=None: dict.fromkeys(GATE_LANES, "success")), \
+            mock.patch.object(forge_pr, "jobs_of", lambda pr, timeout=None: dict.fromkeys(forge_pr.GATE_LANES, "success")), \
             mock.patch.dict(globals(), {"holds_for": lambda n, base: on_head}), contextlib.redirect_stdout(io.StringIO()):
         if promote("o/r", draft_pr, [clean_round]):
             bad.append("undraft: a draft the forge refused to take out of draft read as promoted")
@@ -1795,14 +1787,71 @@ def fetch_cases():
     with mock.patch.object(forge_pr, "git", git):
         try:
             return [f"fetch: a hung fetch answered {holds_for(7)!r}"]
-        except Unanswered as err:
+        except forge.Unanswered as err:
             return [] if "#7" in str(err) else [f"fetch: the unanswered fetch names no PR: {err}"]
         except (Exception, SystemExit) as err:
-            return [f"fetch: a hung fetch raised {err!r}, not Unanswered"]
+            return [f"fetch: a hung fetch raised {err!r}, not forge.Unanswered"]
+
+
+def ledger_bytes_cases():
+    """Every review row the forge holds in today's shape is the row `render` or `void_body` writes from its fields."""
+    bad = []
+    for row in json.loads(ledger.RECORDED.read_text())["rows"]:
+        kind = row["row"][5:].split("-meta ", 1)[0]
+        got = ledger.fields(row["row"], kind)
+        if kind not in ("yi-round", "yi-round-void") or got is None or "skipped" in got:
+            continue
+        meter = type("Recorded", (), {"fields": lambda self, got=got: {"skills": "none", **{k: v for k, v in got.items() if k in bot_meter.FIELDS}}})()
+        if kind == "yi-round-void":
+            with mock.patch.object(sys.modules[__name__], "METER", meter):
+                written = void_body(got["pr"], got["sha"], "", 0.0, 0.0).splitlines()[:2]
+        else:
+            notes = json.loads(urllib.parse.unquote(got["notes"])) if "notes" in got else None
+            own = notes[-1] if notes else {"dropped": 0, "refused": [], "cleared": 0, "outside": 0}
+            findings = [{"severity": s, "claim": "", "lens": "", "path": "", "line": 0} for s in SEVERITIES for _ in range(int(got[s]))]
+            # The verdict rule has moved since some of these were written; the row's bytes are the subject here.
+            with mock.patch.object(sys.modules[__name__], "verdict", lambda *a, got=got: got["verdict"]):
+                written = render(int(row["marker"].split()[2]), got["pr"], got["sha"], got["base"], findings, own["dropped"], None, got["mode"],
+                                 outside=own["outside"], meter=meter, cleared=own["cleared"], refused=own["refused"], tries=int(got.get("tries", 1)),
+                                 earlier=notes[:-1] if notes else None).splitlines()[:2]
+        if written != [row["marker"], row["row"]]:
+            bad.append(f"#{row['pr']}'s recorded {kind} row is written as {written[1]!r}, not {row['row']!r}")
+    return bad
+
+
+def scratch_cases():
+    """A scratch worktree's cleanup failing never replaces what the block raised, and its temp dir goes either way."""
+    bad = []
+    with tempfile.TemporaryDirectory() as repo, mock.patch.object(forge_pr, "ROOT", pathlib.Path(repo)):
+        run = functools.partial(forge_pr.git, timeout=forge_pr.GIT_SECS)
+        run("init", "-q"), run("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "seed")
+        prefix = f"yi-scratch-{os.getpid()}-"
+        for why, rev, want in (("a checkout of a missing commit", "f" * 40, SystemExit), ("a block that raised forge.Unanswered", "HEAD", forge.Unanswered)):
+            try:
+                with contextlib.redirect_stdout(io.StringIO()), scratch_worktree(run, rev, prefix) as tree:
+                    run("worktree", "lock", str(tree))
+                    raise forge.Unanswered("a lens did not answer")
+            except BaseException as err:
+                if type(err) is not want:
+                    bad.append(f"scratch: {why} came back as {err!r}")
+            if list(pathlib.Path(tempfile.gettempdir()).glob(prefix + "*")):
+                bad.append(f"scratch: {why} left its temp dir")
+    return bad
+
+
+def paging_cases():
+    """A PR past fifty comments keeps every row the caps read: the forge pages its comments by fifty."""
+    row = lambda i, cost: {"id": i, "user": {"login": BOT}, "created_at": "2026-11-30T00:00:00Z",
+                           "body": f"<!-- yi-autofix -->\n<!-- yi-autofix-meta pr=7 from=abc verdict=failed cost={cost} -->\n"}
+    first = [row(0, "1.0000")] + [{"id": i, "user": {"login": "jack"}, "body": "lgtm"} for i in range(1, 50)]
+    forge_ = lambda method, path, payload=None, timeout=None: first if "page=1" in path else [row(50, "2.0000")] if "page=2" in path else []
+    with mock.patch.object(forge_pr, "fgj_api", forge_):
+        spent = bot_meter.spent(bot_meter.rows(comments("o/r", 7)))
+    return [] if spent == 3.0 else [f"a PR's comments past the first fifty read a spend of {spent}, not 3.0"]
 
 
 def selfcheck():
-    bad = honest_cases() + fetch_cases()
+    bad = honest_cases() + fetch_cases() + ledger_bytes_cases() + scratch_cases() + paging_cases()
     with mock.patch.object(forge_pr, "GIT_SECS", None):
         bad += [] if fetch_cases() else ["refute: the fetch's timeout disabled and the fetch case still passes"]
     real = verdict
@@ -1890,7 +1939,7 @@ def selfcheck():
     assert parse_round({"id": 9, "user": {"login": "jack"}, "body": costed}, me, 588)["cost"] == "0.2700"
     assert bot_meter.spent(bot_meter.rows([{"user": {"login": BOT}, "body": costed}])) == 0.27
     METER.cost = 0.05
-    void = void_body(588, "4f1c2e9a", Unanswered("yi ask exited 3"), 0.05, 1.0)
+    void = void_body(588, "4f1c2e9a", forge.Unanswered("yi ask exited 3"), 0.05, 1.0)
     assert parse_round({"id": 10, "user": {"login": BOT}, "body": void}, me, 588) is None, "a void is not a round"
     assert bot_meter.spent(bot_meter.rows([{"user": {"login": BOT}, "body": void}])) == 0.05, "a void's spend is counted"
 
@@ -2177,16 +2226,16 @@ def selfcheck():
         assert REFUTE_SCHEMA not in seen, "a finding outside the PR's own change meets no refuter"
         # Incident: the first dry run on #733 had every lens exit 4 (no key) and read clean.
         def silent(prompt, schema, cwd):
-            raise Unanswered("exit 4")
+            raise forge.Unanswered("exit 4")
         try:
             read_round({"number": 1, "title": "t", "body": ""}, "diff", "a" * 8, "b" * 8, tree, silent, probes)
             raise AssertionError("a round with a silent lens must not return")
-        except Unanswered:
+        except forge.Unanswered:
             pass
         # Incident: #1002's review job failed whole when one lens answered text, and no round posted.
         def one_silent(prompt, schema, cwd):
             if schema is LENS_SCHEMA and " as its correctness lens" in prompt:
-                raise Unanswered("yi ask exited 3: error: answer is not valid JSON")
+                raise forge.Unanswered("yi ask exited 3: error: answer is not valid JSON")
             return answer(prompt, schema, cwd)
         kept, dropped, outside, skipped, _ = read_round({"number": 1, "title": "t", "body": ""}, change, "a" * 8, "b" * 8, tree, one_silent, probes)
         assert skipped == ["correctness lens"] and kept == [], (kept, skipped)
@@ -2194,7 +2243,7 @@ def selfcheck():
 
         def no_refuter(prompt, schema, cwd):
             if schema is REFUTE_SCHEMA:
-                raise Unanswered("exit 3")
+                raise forge.Unanswered("exit 3")
             return answer(prompt, schema, cwd)
         job_log = io.StringIO()
         with contextlib.redirect_stdout(job_log):
@@ -2209,7 +2258,7 @@ def selfcheck():
                     return answer(prompt, schema, cwd)
                 if lone:
                     return first(lone.pop())
-                raise Unanswered("exit 3")
+                raise forge.Unanswered("exit 3")
             return say
         lone[:] = [{"refuted": True, "reason": "no"}]
         kept, dropped, _, skipped, _ = read_round({"number": 1, "title": "t", "body": ""}, change, "a" * 8, "b" * 8, tree, partial(lambda v: v), probes)
@@ -2346,13 +2395,13 @@ def selfcheck():
             try:
                 ask("p", LENS_SCHEMA, tree, sessions=tree / "s", deadline=-115, write=True)
                 raise AssertionError("a writer that never answers returned")
-            except Unanswered as err:
+            except forge.Unanswered as err:
                 assert time.monotonic() - began < 9 and "budget is spent" in str(err), (time.monotonic() - began, err)
             began = time.monotonic()
             try:
                 ask("p", LENS_SCHEMA, tree, sessions=tree / "s", deadline=-110, until=time.monotonic() + 3)
                 raise AssertionError("a reader past the job's time returned")
-            except Unanswered as err:
+            except forge.Unanswered as err:
                 assert time.monotonic() - began < 9 and "job's time" in str(err), (time.monotonic() - began, err)
         finally:
             del os.environ["YI_BIN"]
@@ -2370,7 +2419,7 @@ def selfcheck():
         try:
             ask("p", LENS_SCHEMA, tree, sessions=tree / "s", deadline=-118)
             raise AssertionError("a hung yi ask must not return")
-        except Unanswered as err:
+        except forge.Unanswered as err:
             assert "timed out" in str(err), err
         finally:
             del os.environ["YI_BIN"]
@@ -2381,7 +2430,7 @@ def selfcheck():
         try:
             ask("p", LENS_SCHEMA, tree, sessions=tree / "s")
             raise AssertionError("prose on stdout with exit 0 must not return")
-        except Unanswered as err:
+        except forge.Unanswered as err:
             assert "not valid JSON" in str(err), err
         finally:
             del os.environ["YI_BIN"]
@@ -2623,7 +2672,7 @@ def selfcheck():
     try:
         forge_pr.fgj_api = lambda method, url, body=None, timeout=None: patched.append(url) or {"number": 1}
         globals().update(holds_for=lambda n, base: on_head)
-        forge_pr.jobs_of = lambda pr, timeout=None: {**dict.fromkeys(GATE_LANES, "success"), "gate (test)": "failure"}
+        forge_pr.jobs_of = lambda pr, timeout=None: {**dict.fromkeys(forge_pr.GATE_LANES, "success"), "gate (test)": "failure"}
         red = promote("o/r", drafts[0], [{"user": {}, **parse_round(c, {BOT}, None)} for c in notes[1]])
     finally:
         forge_pr.fgj_api, forge_pr.jobs_of = saved[0], saved[1]
@@ -2719,7 +2768,7 @@ def selfcheck():
             try:
                 ask("lens", {"type": "object"}, flaky)
                 raise AssertionError("a third 429 must record the loss")
-            except Unanswered as err:
+            except forge.Unanswered as err:
                 assert "429" in str(err), err
             assert time.monotonic() - started >= THROTTLE_RETRIES * wait, "a spent retry waited it out too"
             assert counter.read_text().strip() == "3", "two retries and no more"
@@ -2753,12 +2802,19 @@ def selfcheck():
     assert '{"refuted": true or false' in refute_prompt(finding), "a refuter is shown the JSON it must answer with"
     for row in recorded_errors():
         assert throttled(row["text"]) == (row["reads"] == "provider"), f"a recorded {row['reads']} error read wrong: {row['text'][-90:]!r}"
+    # The intake's three forge reads, which no case above reaches, run once for the recorder to judge their limits.
+    read = lambda method, path, payload=None, timeout=None: [] if "/pulls" in path else {"number": 5, "state": "open", "labels": []}
+    with mock.patch.object(forge_pr, "fgj_api", read), mock.patch.object(forge_pr, "repo", lambda: "o/r"), \
+            mock.patch.object(sys.modules[__name__], "raw_diff", lambda repo, number: ""):
+        intake_of("o/r", {"number": 7, "title": "Fix x", "body": "Closes #5", "head": {"sha": "a" * 40, "ref": "x"},
+                          "base": {"ref": "main"}, "user": {"login": "jack"}})
     print("ok   pr_review selfcheck")
 
 
 if __name__ == "__main__":
     if "--selfcheck" in sys.argv[1:]:
-        selfcheck()
+        with forge.watched():
+            selfcheck()
         sys.exit(0)
     print("use `just pr review|fix|sweep`", file=sys.stderr)
     sys.exit(2)

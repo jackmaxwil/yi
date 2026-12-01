@@ -3655,6 +3655,122 @@ fn a_run_with_no_text_exits_one_except_under_eval() -> TestResult {
     Ok(())
 }
 
+/// Dies with a `final` line that names neither what the run cost nor which session holds it:
+/// every caller re-summed the session files to price a run and guessed which file was its own.
+#[test]
+fn a_json_run_closes_with_its_summed_usage_and_session_id() -> TestResult {
+    use yi_runtime::faux::{faux_assistant_message, faux_text, faux_tool_call};
+    use yi_types::message::{AgentMessage, StopReason};
+    let workspace = Workspace::new("final-usage")?;
+    let billed = |content, stop, input: i64, total: f64| -> Result<String, Box<dyn Error>> {
+        let mut message = faux_assistant_message(content, stop);
+        if let AgentMessage::Assistant { usage, .. } = &mut message {
+            (usage.input, usage.output, usage.total_tokens) = (input, 7, input + 7);
+            usage.cost.total = serde_json::Number::from_f64(total).ok_or("cost")?;
+        }
+        Ok(serde_json::to_string(&message)?)
+    };
+    let args = json!({"command": "true"})
+        .as_object()
+        .cloned()
+        .ok_or("args")?;
+    let call = vec![faux_tool_call("c0", "bash", args)];
+    let lines = [
+        billed(call, StopReason::ToolUse, 300, 0.25)?,
+        billed(vec![faux_text("done")], StopReason::Stop, 100, 0.5)?,
+    ];
+    let script = workspace.project().join("billed.jsonl");
+    std::fs::write(&script, lines.join("\n"))?;
+    let run = ask(
+        &workspace,
+        "go",
+        &["--yolo", "--json", "--faux", &script.display().to_string()],
+    )?;
+    assert_eq!(run.status.code(), Some(0), "{run:?}");
+    let out = stdout(&run);
+    let last: Value = serde_json::from_str(out.lines().last().ok_or("no output")?)?;
+    assert_eq!(
+        (&last["type"], &last["kind"]),
+        (&json!("final"), &json!("stop")),
+        "{last}"
+    );
+    let usage = &last["usage"];
+    assert_eq!(
+        (&usage["input"], &usage["output"]),
+        (&json!(400), &json!(14)),
+        "{last}"
+    );
+    assert_eq!(usage["cost"]["total"].as_f64(), Some(0.75), "{last}");
+    let listed: Value =
+        serde_json::from_str(&stdout(&workspace.yi(&["sessions", "--json", "list"])?))?;
+    let id = listed
+        .get(0)
+        .and_then(|entry| entry.get("id"))
+        .ok_or("no session")?;
+    assert_eq!(&last["sessionId"], id, "{last}");
+    Ok(())
+}
+
+/// Dies with a resumed run's `final` priced as the whole session: a `--continue` turn that cost
+/// 50 input tokens reported every earlier turn's too, and a caller billed it twice.
+#[test]
+fn a_resumed_run_closes_with_its_own_usage_not_the_sessions() -> TestResult {
+    use yi_runtime::faux::{faux_assistant_message, faux_text};
+    use yi_types::message::{AgentMessage, StopReason};
+    let workspace = Workspace::new("final-usage-resume")?;
+    let mut finals = Vec::new();
+    for (round, input) in [("first", 400), ("second", 50)] {
+        let mut message = faux_assistant_message(vec![faux_text(round)], StopReason::Stop);
+        if let AgentMessage::Assistant { usage, .. } = &mut message {
+            (usage.input, usage.total_tokens) = (input, input);
+        }
+        let script = workspace.project().join(format!("{round}.jsonl"));
+        std::fs::write(&script, serde_json::to_string(&message)?)?;
+        let script = script.display().to_string();
+        let mut flags = vec!["--yolo", "--json", "--faux", &script];
+        if round == "second" {
+            flags.push("--continue");
+        }
+        let run = ask(&workspace, round, &flags)?;
+        assert_eq!(run.status.code(), Some(0), "{run:?}");
+        let out = stdout(&run);
+        let last: Value = serde_json::from_str(out.lines().last().ok_or("no output")?)?;
+        finals.push(last);
+    }
+    let (first, second) = (&finals[0], &finals[1]);
+    assert_eq!(
+        first["sessionId"], second["sessionId"],
+        "one session: {finals:?}"
+    );
+    let mut total = 0;
+    for path in walk(&workspace.0.join("home/sessions"))? {
+        for line in std::fs::read_to_string(path)?.lines() {
+            let row: Value = serde_json::from_str(line)?;
+            if row["message"]["role"] == "assistant" {
+                total += row["message"]["usage"]["input"].as_i64().unwrap_or(0);
+            }
+        }
+    }
+    assert_eq!(total, 450, "the session file holds both runs");
+    let own = second["usage"]["input"].as_i64().ok_or("no usage")?;
+    assert!(own < total, "{second}");
+    assert_eq!(own, 50, "{second}");
+    Ok(())
+}
+
+fn walk(dir: &std::path::Path) -> Result<Vec<std::path::PathBuf>, Box<dyn Error>> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            found.extend(walk(&path)?);
+        } else if path.extension().is_some_and(|ext| ext == "jsonl") {
+            found.push(path);
+        }
+    }
+    Ok(found)
+}
+
 /// Incident (#580): the contained bash tool's writable roots held the whole session corpus,
 /// where every session's kernel snapshot sits and is loaded at that session's next boot.
 #[cfg(target_os = "macos")]
@@ -3729,6 +3845,89 @@ fn loopback(
 }
 
 const OK_STREAM: &str = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+
+#[test]
+fn an_openrouter_session_starts_a_stale_claude_refresh() -> TestResult {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let workspace = Workspace::new("claude-refresh")?;
+    let model = TcpListener::bind("127.0.0.1:0")?;
+    let model_address = model.local_addr()?;
+    let proxy = TcpListener::bind("127.0.0.1:0")?;
+    let proxy_address = proxy.local_addr()?;
+    let (release, held) = mpsc::channel();
+    std::thread::spawn(move || -> std::io::Result<()> {
+        let (stream, _) = model.accept()?;
+        stream.set_read_timeout(Some(Duration::from_secs(15)))?;
+        let mut reader = BufReader::new(stream);
+        let _request = crate::loopback::read_request(&mut reader);
+        let _released = held.recv_timeout(Duration::from_secs(15));
+        reader
+            .into_inner()
+            .write_all(crate::loopback::reply("200 OK", "text/event-stream", OK_STREAM).as_bytes())
+    });
+    let (seen, requests) = mpsc::channel();
+    let proxy_thread = std::thread::spawn(move || -> std::io::Result<()> {
+        let (stream, _) = proxy.accept()?;
+        stream.set_read_timeout(Some(Duration::from_secs(15)))?;
+        let mut line = String::new();
+        BufReader::new(stream).read_line(&mut line)?;
+        let _sent = seen.send(line);
+        Ok(())
+    });
+    let catalog = workspace.0.join("home/.yi/catalog");
+    std::fs::create_dir_all(&catalog)?;
+    let entry = json!({"schema": 3, "openai-completions": {"probe/flash": {
+        "id": "probe/flash", "name": "probe", "api": "openai-completions", "provider": "openrouter",
+        "baseUrl": format!("http://{model_address}/api/v1"), "reasoning": false, "input": ["text"],
+        "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
+        "contextWindow": 100000, "maxTokens": 256}}});
+    std::fs::write(catalog.join("openrouter.json"), entry.to_string())?;
+    let now = std::time::UNIX_EPOCH + Duration::from_millis(yi_runtime::session_store::now_ms());
+    std::fs::File::open(catalog.join("openrouter.json"))?.set_modified(
+        now.checked_sub(Duration::from_secs(60))
+            .ok_or("clock before epoch")?,
+    )?;
+    assert!(
+        !yi_runtime::catalog_is_stale(&catalog, "openrouter", 24, now),
+        "openrouter cache age: {:?}, contents: {}",
+        yi_runtime::catalog_age(&catalog, "openrouter", now),
+        std::fs::read_to_string(catalog.join("openrouter.json"))?
+    );
+    assert!(!catalog.join("anthropic.json").exists());
+    let mut command = yi_command(&workspace.0.join("home"));
+    let child = command
+        .args(["ask", "--model", "openrouter/probe/flash", "--json", "hi"])
+        .arg("--session-dir")
+        .arg(workspace.0.join("home/sessions"))
+        .arg("--cwd")
+        .arg(workspace.project())
+        .current_dir(workspace.project())
+        .env("OPENROUTER_API_KEY", "sk-test")
+        .env("HTTPS_PROXY", format!("http://{proxy_address}"))
+        .env("NO_PROXY", "127.0.0.1,localhost")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()?;
+    let request = requests.recv_timeout(Duration::from_secs(10));
+    let _released = release.send(());
+    if request.is_err() {
+        drop(TcpStream::connect(proxy_address));
+    }
+    let output = child.wait_with_output()?;
+    proxy_thread.join().map_err(|_| "proxy thread panicked")??;
+    let request = request.unwrap_or_default();
+    assert!(
+        request.starts_with("CONNECT models.dev:443"),
+        "Claude refresh did not contact models.dev: {request:?}; stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.status.code(), Some(0), "{}", stdout(&output));
+    Ok(())
+}
 
 /// A root session sends its own id as OpenRouter's affinity key, the one its children inherit
 /// (D314): `build_session` hands the session id to the stream.

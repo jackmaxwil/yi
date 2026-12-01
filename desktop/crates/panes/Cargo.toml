@@ -14,3 +14,4 @@ rune-kit = { workspace = true }
 rune-luau = { workspace = true }
 yd-core = { workspace = true }
 yd-ui = { workspace = true }
+yi-browser = { workspace = true }

@@ -1,0 +1,4 @@
+{"sessionUpdate":"_yi/tool_progress","stream":"stdout","text":"hi from the child\n","toolCallId":"c1"}
+{"sessionUpdate":"_yi/tool_progress","stream":"stdout","text":"tick 0\n","toolCallId":"c1"}
+{"sessionUpdate":"_yi/tool_progress","stream":"stdout","text":"tick 1\n","toolCallId":"c1"}
+{"sessionUpdate":"_yi/tool_progress","stream":"stdout","text":"tick 2\n","toolCallId":"c1"}

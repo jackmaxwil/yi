@@ -13,8 +13,8 @@ use crate::model::Model;
 use crate::msg::{Msg, step};
 use crate::reduce::state::{Asked, Failure};
 use crate::reduce::step::commands::{
-    CANCEL, FORK, NEW, OPEN, PIN, PROMPT, REWIND, SEEN, SET_OPTION, SETTINGS_READ, SETTINGS_WRITE,
-    SLASH, STEER, message_address,
+    CANCEL, FORK, LOCAL_RUN, MANAGE_ACT, MANAGE_READ, NEW, OPEN, PIN, PROMPT, REWIND, SEEN,
+    SET_OPTION, SETTINGS_READ, SETTINGS_WRITE, SLASH, STEER, message_address,
 };
 use crate::wire::event::{Down, WireEvent};
 use crate::wire::frame::Refusal;
@@ -69,6 +69,22 @@ fn each_command_sends_what_the_recorded_client_sent() -> Check {
     assert_eq!(option(m, "model=faux/faux-1")?, recorded(45)?);
     assert_eq!(option(m, "thought_level=high")?, recorded(47)?);
     assert_eq!(option(m, "mode=ask")?, recorded(50)?);
+    Ok(())
+}
+
+/// A press on an engine's Start button reaches Yi as the one verb `yi local` takes; with no
+/// words the pane is asking for every engine's state.
+#[test]
+fn an_engine_button_sends_its_verb_and_a_bare_run_asks_for_status() -> Check {
+    let (mut model, _) = played(&head("lists.jsonl", 27)?)?;
+    assert_eq!(
+        call(&mut model, LOCAL_RUN, Target::App, Some("start splash"))?,
+        (json!("_yi/local"), json!({"args": "start splash"}))
+    );
+    assert_eq!(
+        call(&mut model, LOCAL_RUN, Target::App, None)?,
+        (json!("_yi/local"), json!({"args": "status"}))
+    );
     Ok(())
 }
 
@@ -472,5 +488,34 @@ fn a_prompt_typed_while_the_turn_runs_goes_once_the_turn_ends() -> Check {
         (frame["method"].clone(), words(frame)),
         (json!("session/prompt"), json!("and the docs"))
     );
+    Ok(())
+}
+
+#[test]
+fn the_plugins_and_mcp_rows_are_asked_for_acted_on_and_kept() -> Check {
+    let (mut model, _) = played(&head("lists.jsonl", 27)?)?;
+    let m = &mut model;
+    assert_eq!(
+        call(m, MANAGE_READ, Target::App, None)?,
+        (json!("_yi/ext_list"), json!({}))
+    );
+    let action = r#"{"kind":"mcp","id":"web","action":"remove","target":null}"#;
+    let frames = sent(&run(m, MANAGE_ACT, Target::App, Some(action)))?;
+    let [frame] = frames.as_slice() else {
+        return Err("one call expected".into());
+    };
+    assert_eq!(frame["method"], "_yi/ext_act");
+    assert_eq!(frame["params"]["id"], "web");
+    let rows = json!([{
+        "kind": "mcp", "id": "web", "state": "live", "applies": "live",
+        "actions": ["probe", "remove"], "editable": true
+    }]);
+    feed(
+        m,
+        1,
+        &json!({"jsonrpc": "2.0", "id": frame["id"], "result": {"rows": rows}}),
+    );
+    assert_eq!(m.wire.manage.len(), 1);
+    assert!(matches!(&m.wire.manage[0], crate::wire::frame::Kept::Known(row) if row.id == "web"));
     Ok(())
 }

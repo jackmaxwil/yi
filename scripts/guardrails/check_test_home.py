@@ -11,7 +11,7 @@ NAME = 'CARGO_BIN_EXE_yi'
 HELPER = 'crates/cli/tests/support/yi_bin.rs'
 BARE = 'yi_bin::bin('
 BARE_OK = {'crates/cli/tests/tui_drive.rs', 'crates/cli/tests/monkey.rs', 'crates/cli/tests/browser.rs',
-           'crates/cli/tests/cli_surfaces.rs'}
+           'crates/cli/tests/cli_surfaces.rs', 'crates/cli/tests/python_sdk.rs'}
 
 
 def strays(files, root=ROOT):

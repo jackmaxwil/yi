@@ -10,6 +10,7 @@ import json
 import math
 import os
 import pathlib
+import subprocess
 import sys
 import threading
 import time
@@ -17,12 +18,13 @@ from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
+import forge  # noqa: E402
 import forge_pr  # noqa: E402
+import ledger  # noqa: E402
 import forge_tracking  # noqa: E402
 
 BOT = forge_tracking.BOT
 # The meta lines whose `cost=` the totals sum: a review round, a voided round, an autofix attempt.
-MARKERS = ("<!-- yi-round-meta ", "<!-- yi-round-void-meta ", "<!-- yi-autofix-meta ")
 FIELDS = ("cost", "tin", "tout", "tcache", "calls", "turns", "secs", "models", "spends")
 
 
@@ -130,7 +132,17 @@ def status_line(meter, pr_total, day_total, what):
     f = meter.fields()
     return (f"<sub>{what} · {f['models'].replace(',', ', ')} · {f['calls']} call(s), {f['turns']} turn(s) · in {tokens(f['tin'])} "
             f"(cached {tokens(f['tcache'])}) · out {tokens(f['tout'])} · ${float(f['cost']):.2f} · "
-            f"{duration(f['secs'])} · skills read {f['skills']} · this PR ${pr_total:.2f} · today ${day_total:.2f}</sub>")
+            f"{duration(f['secs'])} · skills read {f['skills']} · " + (f"this PR ${pr_total:.2f} · today ${day_total:.2f}</sub>"
+            if pr_total is not None else "totals not read: the forge did not answer</sub>"))
+
+
+def footer(repo, notes, meter, what):
+    """The status line under a comment whose row must post: a totals read that did not answer leaves the totals
+    out and says so, since the row above it is what the caps read."""
+    try:
+        return status_line(meter, *totals(repo, notes, meter), what)
+    except (subprocess.TimeoutExpired, forge.Unanswered):
+        return status_line(meter, None, None, what)
 
 
 def authors():
@@ -139,8 +151,11 @@ def authors():
     named = os.environ.get("YI_ROUND_AUTHORS")
     if named:
         return set(named.split(","))
-    me = forge_pr.fgj_api("GET", "user") or {}
-    return {BOT, me.get("login") if isinstance(me, dict) else None} - {None}
+    me = forge.answered(forge_pr.fgj_api, "GET", "user", timeout=forge_pr.FORGE_SECS)
+    if not (isinstance(me, dict) and me.get("login")):
+        # Invariant: an unread login is never the bot alone: the owner's rows would go uncounted and a cap read short.
+        raise forge.Unanswered(f"the forge did not say whose rows count beside {BOT}'s: {me.get('message') if isinstance(me, dict) else me}")
+    return {BOT, me["login"]}
 
 
 def rows(comments):
@@ -150,19 +165,16 @@ def rows(comments):
     for comment in comments:
         login = (comment.get("user") or {}).get("login")
         bot = login == BOT
-        for line in (comment.get("body") or "").splitlines()[:3]:
-            for marker in MARKERS:
-                if line.startswith(marker) and line.endswith(" -->"):
-                    fields = dict(p.split("=", 1) for p in line[len(marker):-4].split() if "=" in p)
-                    if not bot:
-                        if fields.get("verdict") != "rerun":
-                            continue
-                        allowed = authors() if allowed is None else allowed
-                        if login not in allowed:
-                            continue
-                    url = comment.get("pull_request_url") or comment.get("issue_url") or ""
-                    out.append({**fields, "kind": marker[5:].split("-meta")[0], "at": comment.get("created_at", ""), "id": comment.get("id", 0),
-                                "pr": fields.get("pr") or url.rsplit("/", 1)[-1]})
+        for kind, fields in ledger.found(comment.get("body")):
+            if not bot:
+                if fields.get("verdict") != "rerun":
+                    continue
+                allowed = authors() if allowed is None else allowed
+                if login not in allowed:
+                    continue
+            url = comment.get("pull_request_url") or comment.get("issue_url") or ""
+            out.append({**fields, "kind": kind, "at": comment.get("created_at", ""), "id": comment.get("id", 0),
+                        "pr": fields.get("pr") or url.rsplit("/", 1)[-1]})
     return out
 
 
@@ -179,17 +191,16 @@ def spent(found):
     return sum(cost(row) for row in found)
 
 
-def since(repo, start, timeout=None):
-    """Every comment on the repository since `start`."""
-    transport = lambda method, url, body: forge_pr.fgj_api(method, url, body, timeout=timeout)
-    return [c for c in forge_tracking.paged(transport, f"repos/{repo}/issues/comments?since={start}") if isinstance(c, dict)]
+def since(repo, start, timeout=forge_pr.FORGE_SECS):
+    """Every comment on the repository since `start`; Unanswered when a page is no listing or a 404, each of which read as no spend before."""
+    return forge_pr.every(f"repos/{repo}/issues/comments?since={start}", "the forge did not list today's comments", timeout)
 
 
 def midnight():
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT00:00:00Z")
 
 
-def totals(repo, pr_comments, meter, timeout=None):
+def totals(repo, pr_comments, meter, timeout=forge_pr.FORGE_SECS):
     """(this PR's bot spend, today's bot spend), each including the comment about to be posted. Invariant: the forge
     lists a comment edited today under `since=`, so only the attempts that ran today count toward today."""
     today = [r for r in per_attempt(rows(since(repo, midnight(), timeout))) if r["at"] >= midnight()]
@@ -292,6 +303,26 @@ def selfcheck():
         errs.append("a meta line from before `spends=` no longer counts on its comment's day")
     if tokens(1_234_567) != "1.23M" or duration(492) != "8m12s":
         errs.append("the units misprint")
+    # An unread login never shrinks the authors to the bot's alone, and an unread total never stops the row's comment.
+    for unread in (lambda method, path, payload=None, timeout=None: (_ for _ in ()).throw(subprocess.TimeoutExpired("fgj", timeout)),
+                   lambda method, path, payload=None, timeout=None: {"message": "401 token is required"}):
+        with mock.patch.object(forge_pr, "fgj_api", unread), mock.patch.dict(os.environ, {"YI_ROUND_AUTHORS": ""}):
+            try:
+                errs.append(f"an unread login read as the authors {authors()}")
+            except forge.Unanswered as err:
+                if "401" not in str(err) and "no answer" not in str(err):
+                    errs.append(f"an unread login said {err}")
+    slow = lambda repo, start, timeout=None: (_ for _ in ()).throw(subprocess.TimeoutExpired("fgj", timeout))
+    with mock.patch.object(day, "since", slow):
+        line = footer("o/r", [edited], Meter(), "autofix")
+    if not line.endswith("totals not read: the forge did not answer</sub>"):
+        errs.append(f"an unread total gave the footer {line!r}")
+    # A day's comments the forge refused to list are no spend read, never a spend of nothing.
+    with mock.patch.object(forge_pr, "fgj_api", lambda *a, **k: {"message": "database is locked"}):
+        try:
+            errs.append(f"a refused listing of today's comments read as {since('o/r', '2026-11-30T00:00:00Z')}")
+        except forge.Unanswered:
+            pass
     if errs:
         print("FAIL bot_meter selfcheck")
         for err in errs:
@@ -302,4 +333,8 @@ def selfcheck():
 
 
 if __name__ == "__main__":
-    sys.exit(selfcheck() if "--selfcheck" in sys.argv[1:] else (print("use `just pr spend`", file=sys.stderr) or 2))
+    if "--selfcheck" in sys.argv[1:]:
+        with forge.watched():
+            code = selfcheck()
+        sys.exit(code)
+    sys.exit(print("use `just pr spend`", file=sys.stderr) or 2)

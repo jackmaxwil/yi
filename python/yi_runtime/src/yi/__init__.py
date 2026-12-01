@@ -8,9 +8,11 @@
     Writer    a child that changes files behind a wall; Reader, one that only answers
     in_order  the default shape; fork_join and scatter are the other two (``help(yi.shapes)``)
     review_pod  a recipe: readers, then an arbiter whose command decides (``help(yi.recipes.review_pod)``)
+    recipes   whole pieces of work as one call: ``await yi.recipes.do(task)`` (``help(yi.recipes.tasks)``)
     mail      send, request and inbox: messages between family members (``help(yi.mail)``)
     watch     durable multi-hour watchers: create, list, show, check, cancel (``help(yi.watch)``)
     tools     this session's own tools from a cell: ``await yi.tools.grep(pattern=...)``
+    browser   pages in the page engine, any CDP lever: ``await yi.browser.open(url)``
 
 The host decides everything: admission, step legality, verification. A refusal
 raises ``PlanError`` (``Refused`` and ``Stale`` from ``done``, ``SpecDrift`` from
@@ -25,7 +27,7 @@ source is recorded in the plan before its first effect and is never run again.
 """
 from .contract import cmd, contract, example, schema
 from .plan import Plan, PlanError, Refused, Run, RunActive, SpecDrift, Stale, Todo, in_order
-from . import mail, shapes, tools, watch
+from . import browser, mail, recipes, shapes, tools, watch
 from .mail import HopLimit
 from .recipes.review_pod import review_pod
 from .roles import Reader, Writer, verify_quotes
@@ -41,8 +43,10 @@ __all__ = [
     "review_pod",
     "verify_quotes",
     "mail",
+    "recipes",
     "watch",
     "tools",
+    "browser",
     "contract",
     "cmd",
     "schema",

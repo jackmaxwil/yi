@@ -1,0 +1,187 @@
+//! `_yi/*` method results as `yi acp` wrote them at e90d332b6 (fixtures/acp/methods, request then
+//! reply per pair), read back by a client of this version and by one a version older.
+use std::error::Error;
+
+use serde_json::Value;
+use yi_types::acp_method::{
+    AcpDaemonSessionList, AcpEmptyResult, AcpPinResult, AcpPlanResult, AcpRewindResult,
+    AcpRewriteResult, AcpSessionList, AcpSettingsResult, AcpTextResult, AcpTodoResult,
+    AcpTrackedResult, AcpWhyResult, AcpWorkerReplaceResult,
+};
+
+type Through = fn(&Value) -> Result<Value, Box<dyn Error>>;
+
+/// Decodes `result` as `T`, a stray key added, and hands back what `T` re-encodes.
+fn through<T: serde::de::DeserializeOwned + serde::Serialize>(
+    result: &Value,
+) -> Result<Value, Box<dyn Error>> {
+    let mut result = result.clone();
+    if let Some(object) = result.as_object_mut() {
+        object.insert("zzNewer".to_owned(), serde_json::json!([1.5, null]));
+    }
+    Ok(serde_json::to_value(serde_json::from_value::<T>(result)?)?)
+}
+
+/// Dies with a key renamed, a null dropped, or an extra map turned off on any method result.
+#[test]
+fn every_recorded_result_keeps_its_body_and_a_newer_key() -> Result<(), Box<dyn Error>> {
+    let dir = crate::workspace_root()?.join("crates/types/tests/fixtures/acp/methods");
+    let typed: [(&str, Through); 9] = [
+        ("rewind-v1.jsonl", through::<AcpRewindResult>),
+        ("todo-v1.jsonl", through::<AcpTodoResult>),
+        ("child-answer-v1.jsonl", through::<AcpTextResult>),
+        ("slash-v1.jsonl", through::<AcpTextResult>),
+        ("heartbeat-v1.jsonl", through::<AcpTextResult>),
+        ("tracked-v1.jsonl", through::<AcpTrackedResult>),
+        ("why-v1.jsonl", through::<AcpWhyResult>),
+        ("rewrite-v1.jsonl", through::<AcpRewriteResult>),
+        ("session-list-v1.jsonl", through::<AcpSessionList>),
+    ];
+    let plan = [("plan-v1.jsonl", through::<AcpPlanResult> as _)];
+    assert_eq!(checked(&dir, typed.into_iter().chain(plan))?, 14);
+    Ok(())
+}
+
+/// Dies the same way on a daemon result, `yi serve`'s fixtures/acp/daemon.
+#[test]
+fn every_recorded_daemon_result_keeps_its_body_and_a_newer_key() -> Result<(), Box<dyn Error>> {
+    let dir = crate::workspace_root()?.join("crates/types/tests/fixtures/acp/daemon");
+    let typed: [(&str, Through); 6] = [
+        ("session-list-v1.jsonl", through::<AcpDaemonSessionList>),
+        ("pin-v1.jsonl", through::<AcpPinResult>),
+        ("settings-v1.jsonl", through::<AcpSettingsResult>),
+        (
+            "worker-replace-cli-v1.jsonl",
+            through::<AcpWorkerReplaceResult>,
+        ),
+        ("seen-v1.jsonl", through::<AcpEmptyResult>),
+        ("shutdown-v1.jsonl", through::<AcpEmptyResult>),
+    ];
+    assert_eq!(checked(&dir, typed.into_iter())?, 8);
+    Ok(())
+}
+
+fn checked(
+    dir: &std::path::Path,
+    typed: impl Iterator<Item = (&'static str, Through)>,
+) -> Result<usize, Box<dyn Error>> {
+    let mut checked = 0_usize;
+    for (name, through) in typed {
+        for line in std::fs::read_to_string(dir.join(name))?.lines() {
+            let frame: Value = serde_json::from_str(line)?;
+            let Some(result) = frame.get("result") else {
+                continue;
+            };
+            if result.get("plan").is_some_and(Value::is_string) {
+                continue;
+            }
+            let mut expected = result.clone();
+            if let Some(object) = expected.as_object_mut() {
+                object.insert("zzNewer".to_owned(), serde_json::json!([1.5, null]));
+            }
+            assert_eq!(through(result)?, expected, "{name}");
+            checked = checked.saturating_add(1);
+        }
+    }
+    Ok(checked)
+}
+
+/// Dies with a `_yi/host` verb's reply losing a key, a null, or a newer key through its shape
+/// (fixtures/acp/host, recorded from `yi acp` on the faux model; v2 adds the child and mail verbs).
+#[test]
+fn every_recorded_host_reply_keeps_its_body_and_a_newer_key() -> Result<(), Box<dyn Error>> {
+    assert_eq!(host_replies("host-v1.jsonl")?, 7);
+    assert_eq!(host_replies("host-v2.jsonl")?, 17);
+    Ok(())
+}
+
+fn host_replies(file: &str) -> Result<usize, Box<dyn Error>> {
+    use yi_types::host_verb::{
+        HostAgents, HostDeleteReply, HostInterruptReply, HostModels, HostReceipts,
+        HostReceiveReply, HostRequestReply, HostResultReply, HostRevokeReply, HostSpawnReply,
+        HostStatusReply, HostSubagents, HostWaitReply,
+    };
+    let path = crate::workspace_root()?
+        .join("crates/types/tests/fixtures/acp/host")
+        .join(file);
+    let text = std::fs::read_to_string(path)?;
+    let lines: Vec<&str> = text.lines().collect();
+    let mut checked = 0_usize;
+    for pair in lines.chunks(2) {
+        let [request, reply] = pair else {
+            return Err("a request without its reply".into());
+        };
+        let request: Value = serde_json::from_str(request)?;
+        let Some(result) = serde_json::from_str::<Value>(reply)?.get("result").cloned() else {
+            continue;
+        };
+        let through: Through = match request["params"]["verb"].as_str() {
+            Some("rlm.run" | "rlm.service") => through::<HostSpawnReply>,
+            Some("rlm.wait") => through::<HostWaitReply>,
+            Some("rlm.status") => through::<HostStatusReply>,
+            Some("rlm.list_subagents") => through::<HostSubagents>,
+            Some("rlm.result") => through::<HostResultReply>,
+            Some("rlm.interrupt") => through::<HostInterruptReply>,
+            Some("rlm.delete_subagent") => through::<HostDeleteReply>,
+            Some("rlm.revoke") => through::<HostRevokeReply>,
+            Some("rlm.find_models") => through::<HostModels>,
+            Some("agent_message.send") => through::<HostReceipts>,
+            Some("agent_message.request") => through::<HostRequestReply>,
+            Some("agent_message.list_agents") => through::<HostAgents>,
+            Some("rlm.receive") => through::<HostReceiveReply>,
+            other => return Err(format!("no shape for {other:?}").into()),
+        };
+        let mut expected = result.clone();
+        if let Some(object) = expected.as_object_mut() {
+            object.insert("zzNewer".to_owned(), serde_json::json!([1.5, null]));
+        }
+        assert_eq!(through(&result)?, expected, "{request}");
+        checked = checked.saturating_add(1);
+    }
+    Ok(checked)
+}
+
+/// Dies with the turn record or the new request fields renamed, a null `answer` folded into an
+/// absent one, or a newer key dropped (fixtures/acp/turn, recorded from the worker; the gap
+/// line is built from a recorded one, since no run can force the update stream to lag).
+#[test]
+fn every_recorded_turn_record_and_request_keeps_its_body() -> Result<(), Box<dyn Error>> {
+    let dir = crate::workspace_root()?.join("crates/types/tests/fixtures/acp/turn");
+    let mut kinds = Vec::new();
+    let recorded = std::fs::read_to_string(dir.join("idle-v1.jsonl"))?;
+    let gap = std::fs::read_to_string(dir.join("idle-gap-v1.jsonl"))?;
+    for line in recorded.lines().chain(gap.lines()) {
+        let frame: Value = serde_json::from_str(line)?;
+        let turn = &frame["params"]["update"]["_meta"]["yi"]["turn"];
+        let typed: yi_types::acp_update::AcpTurn = serde_json::from_value(turn.clone())?;
+        assert_eq!(serde_json::to_string(&typed)?, serde_json::to_string(turn)?);
+        assert_eq!(through::<yi_types::acp_update::AcpTurn>(turn)?, newer(turn));
+        kinds.push(typed.kind);
+    }
+    assert_eq!(kinds.len(), 6);
+    let gap: Value = serde_json::from_str(gap.trim())?;
+    let typed: yi_types::acp_update::AcpTurn =
+        serde_json::from_value(gap["params"]["update"]["_meta"]["yi"]["turn"].clone())?;
+    assert_eq!(typed.events_dropped, Some(7));
+    let null: yi_types::acp_update::AcpTurn = serde_json::from_value(serde_json::json!({
+        "end": "stop", "kind": "stop", "usage": serde_json::to_value(yi_types::message::Usage::zero())?,
+        "answer": null}))?;
+    assert_eq!(null.answer, Some(Value::Null));
+    for line in std::fs::read_to_string(dir.join("requests-v1.jsonl"))?.lines() {
+        let frame: Value = serde_json::from_str(line)?;
+        let asked: yi_types::acp_method::AcpSessionParams =
+            yi_types::acp_method::parse_params(&frame["params"]);
+        let yi = &frame["params"]["_meta"]["yi"];
+        assert_eq!(asked.meta.yi.turns, yi["turns"] == true);
+        assert_eq!(asked.meta.yi.schema, yi.get("schema").cloned());
+    }
+    Ok(())
+}
+
+fn newer(value: &Value) -> Value {
+    let mut value = value.clone();
+    if let Some(object) = value.as_object_mut() {
+        object.insert("zzNewer".to_owned(), serde_json::json!([1.5, null]));
+    }
+    value
+}

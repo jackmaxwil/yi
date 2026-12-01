@@ -108,3 +108,60 @@ pub struct McpTokenSet {
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
+
+/// Invariant: a name a person types for an MCP server or a channel is ASCII letters, digits,
+/// `.`, `_` and `-`, never leading with `.` or `-`, so it is neither a hidden file nor a flag.
+pub fn valid_name(name: &str) -> bool {
+    !name.starts_with(['.', '-'])
+        && !name.is_empty()
+        && (name.chars()).all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
+}
+
+/// One config entry from what `yi mcp add` and the walkthrough take: an http(s) address, a
+/// command line split on whitespace, or JSON (one entry, or a README's one-server `mcpServers`).
+pub fn config_entry(text: &str) -> Result<(Option<String>, Value), String> {
+    let text = text.trim();
+    if text.starts_with('{') {
+        let value: Value = serde_json::from_str(text)
+            .map_err(|error| format!("that is not valid JSON: {error}"))?;
+        let wrapped = ["mcpServers", "servers"]
+            .iter()
+            .find_map(|key| value.get(*key))
+            .and_then(Value::as_object);
+        let (name, entry) = match wrapped {
+            Some(map) if map.len() == 1 => match map.iter().next() {
+                Some((name, entry)) => (Some(name.clone()), entry.clone()),
+                None => return Err("that snippet lists no server".to_owned()),
+            },
+            Some(_) => {
+                return Err("paste one server at a time: that snippet lists several".to_owned());
+            }
+            None => (None, value),
+        };
+        if entry.get("url").and_then(Value::as_str).is_none()
+            && entry.get("command").and_then(Value::as_str).is_none()
+        {
+            return Err("the JSON entry has neither \"command\" nor \"url\"".to_owned());
+        }
+        return Ok((name, entry));
+    }
+    let words: Vec<&str> = text.split_whitespace().collect();
+    match words.as_slice() {
+        [] => Err("add requires a URL, a command, or a JSON entry".to_owned()),
+        [url] if url.contains("://") => {
+            if url.starts_with("https://") || url.starts_with("http://") {
+                Ok((None, serde_json::json!({ "url": url })))
+            } else {
+                Err("a web address starts with https:// and has no spaces".to_owned())
+            }
+        }
+        [command, ..] if command.contains("://") => {
+            Err("a web address starts with https:// and has no spaces".to_owned())
+        }
+        [command] => Ok((None, serde_json::json!({ "command": command }))),
+        [command, args @ ..] => Ok((
+            None,
+            serde_json::json!({ "command": command, "args": args }),
+        )),
+    }
+}

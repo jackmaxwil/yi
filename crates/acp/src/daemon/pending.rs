@@ -4,7 +4,10 @@
 use std::collections::HashSet;
 
 use serde_json::{Value, json};
-use yi_types::acp::{AcpPendingRequest, AcpPendingResult, AcpPermissionParams, SHOW_METHOD};
+use yi_types::acp::{
+    AcpPendingRequest, AcpPendingResult, AcpPermissionParams, SHOW_METHOD, TOOL_CALL_METHOD,
+};
+use yi_types::acp_method::AcpPendingParams;
 
 use super::{ClientId, Supervisor, now_ms};
 
@@ -13,6 +16,7 @@ pub(super) struct Held {
     frame: Value,
     at_ms: u64,
     sent: HashSet<ClientId>,
+    pub(super) only: Option<ClientId>,
 }
 
 impl Held {
@@ -22,12 +26,15 @@ impl Held {
             frame: frame.clone(),
             at_ms: now_ms(),
             sent: HashSet::new(),
+            only: None,
         }
     }
 
-    /// A show is for whoever watches now: it is never sent again to a client that attaches later.
+    /// A show is for whoever watches now and a lent tool's call for its lender: neither is sent
+    /// again to a client that attaches later.
     fn shown(&self) -> bool {
-        self.frame.get("method").and_then(Value::as_str) == Some(SHOW_METHOD)
+        let method = self.frame.get("method").and_then(Value::as_str);
+        method == Some(SHOW_METHOD) || method == Some(TOOL_CALL_METHOD)
     }
 
     fn session(&self) -> Option<&str> {
@@ -54,7 +61,7 @@ impl Supervisor {
     /// Remembers a worker's request until a client answers it or the worker closes it.
     pub(super) fn hold_request(&mut self, root: &str, method: &str, frame: &Value) {
         let id = frame.get("id").and_then(Value::as_str);
-        if method == "_yi/permission_closed" {
+        if method == yi_types::acp_update::PERMISSION_CLOSED_METHOD {
             let closed = frame.pointer("/params/requestId").and_then(Value::as_str);
             self.worker_requests.remove(closed.unwrap_or_default());
         } else if let Some(id) = id {
@@ -71,7 +78,8 @@ impl Supervisor {
 
     pub(super) fn pending(&self, client: ClientId, id: Option<Value>, frame: &Value) {
         let Some(id) = id else { return };
-        let session = frame.pointer("/params/sessionId").and_then(Value::as_str);
+        let asked: AcpPendingParams = crate::method::parse(crate::method::params_of(frame));
+        let session = asked.session_id.as_deref();
         let attached: HashSet<&str> = self
             .sessions
             .iter()
@@ -95,11 +103,20 @@ impl Supervisor {
     }
 
     pub(super) fn flush_parked(&mut self, session_id: &str, client: ClientId) {
-        if let Some(entry) = self.sessions.get_mut(session_id) {
+        let mut entry = self.sessions.get_mut(session_id);
+        if let Some(entry) = entry.as_deref_mut() {
             (entry.headless, entry.owed) = (false, Vec::new());
         }
+        let mut lines = Vec::new();
         for frame in self.parked.remove(session_id).unwrap_or_default() {
-            self.send_client(client, frame.to_string());
+            let reads = |entry: &mut super::SessionEntry| super::readers(entry, &frame);
+            let opted = entry.as_deref_mut().map(reads);
+            let bare =
+                super::without_turn(&frame).filter(|_| !opted.is_some_and(|r| r.contains(&client)));
+            lines.push(bare.unwrap_or(frame).to_string());
+        }
+        for line in lines {
+            self.send_client(client, line);
         }
         let mut held: Vec<&mut Held> = self
             .worker_requests

@@ -1,0 +1,10 @@
+{"type":"final","kind":"stop"}
+{"type":"final","kind":"error","class":"provider:error","message":"upstream exploded: 500 internal"}
+{"type":"final","kind":"quota","class":"provider:quota","message":"HTTP 429 quota exhausted: {\"error\":{\"message\":\"You have reached the 5 hour usage limit, resets at 2026-10-27T18:00:00Z\"}}","window":"5h","reset":"2026-10-27T18:00:00Z"}
+{"type":"final","kind":"quota","class":"provider:quota","message":"HTTP 429 quota exhausted: try later","window":null,"reset":null}
+{"type":"final","kind":"timeout","class":"transport:timeout","message":"timed out reading response after 2 s"}
+{"type":"final","kind":"no_answer"}
+{"type":"final","kind":"error","class":"harness:denied","message":"the run ended on a denied tool call"}
+{"type":"final","kind":"error","class":"harness:schema","message":"answer does not match --schema"}
+{"type":"final","kind":"error","class":"refusal:config","message":"schema missing.json: No such file or directory (os error 2)"}
+{"type":"final","kind":"deadline"}

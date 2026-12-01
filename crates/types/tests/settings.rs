@@ -1,9 +1,9 @@
 use serde_json::{Value, json};
 use yi_types::config::{
-    BashConfig, BrowserConfig, CatalogConfig, ClassifierConfig, CompactionConfig, ConsoleConfig,
-    EditConfig, KernelConfig, MailConfig, McpConfig, MemoryConfig, ModelRoles, NodeConfig,
-    PermissionsConfig, PlanConfig, PlansConfig, RewriteConfig, RlmConfig, SandboxConfig,
-    SkillsConfig, SpendConfig, TelemetryConfig, ThemeConfig, TuiConfig, UserConfig,
+    BashConfig, BrowserConfig, CatalogConfig, CheckConfig, ClassifierConfig, CompactionConfig,
+    ConsoleConfig, EditConfig, KernelConfig, LocalConfig, MailConfig, McpConfig, MemoryConfig,
+    ModelRoles, NodeConfig, PermissionsConfig, PlanConfig, PlansConfig, RewriteConfig, RlmConfig,
+    SandboxConfig, SkillsConfig, SpendConfig, TelemetryConfig, ThemeConfig, TuiConfig, UserConfig,
     WebSearchConfig,
 };
 use yi_types::lane::LanesConfig;
@@ -51,6 +51,7 @@ fn leaves() -> Vec<String> {
         routing,
         rlm,
         spend,
+        check,
         compaction,
         node,
         skills,
@@ -64,6 +65,7 @@ fn leaves() -> Vec<String> {
         providers,
         web_search,
         rewrite,
+        local,
     });
     let nested = [
         (
@@ -75,7 +77,8 @@ fn leaves() -> Vec<String> {
                 classifier,
                 selector,
                 web_search,
-                rewriter
+                rewriter,
+                suggester
             }),
         ),
         ("web_search", fields!(WebSearchConfig { engine })),
@@ -106,7 +109,14 @@ fn leaves() -> Vec<String> {
                 project_order
             }),
         ),
-        ("browser", fields!(BrowserConfig { path })),
+        (
+            "browser",
+            fields!(BrowserConfig {
+                path,
+                engine,
+                automation
+            }),
+        ),
         (
             "tui",
             fields!(TuiConfig {
@@ -142,6 +152,13 @@ fn leaves() -> Vec<String> {
         ),
         ("telemetry", fields!(TelemetryConfig { enabled })),
         ("rlm", fields!(RlmConfig { max_depth })),
+        (
+            "check",
+            fields!(CheckConfig {
+                gate,
+                gate_budget_s
+            }),
+        ),
         (
             "spend",
             fields!(SpendConfig {
@@ -195,6 +212,15 @@ fn leaves() -> Vec<String> {
             }),
         ),
         ("routing", vec!["order", "only"]),
+        (
+            "local",
+            fields!(LocalConfig {
+                auto_start,
+                splash,
+                llama_cpp,
+                mlx
+            }),
+        ),
     ];
     top.into_iter()
         .flat_map(
@@ -380,4 +406,54 @@ fn web_search_role_and_engine_load_from_config() -> Result<(), Box<dyn std::erro
     let search = config.web_search.ok_or("missing web search config")?;
     assert_eq!(search.engine.as_deref(), Some("exa"));
     Ok(())
+}
+
+/// Dies with the engine or automation rows offering a value the strict parse refuses, with
+/// `agent-browser` spelled any other way, or with an unset engine not the row's `moli`.
+#[test]
+fn the_browser_rows_save_what_the_config_loads() -> Result<(), Box<dyn std::error::Error>> {
+    let (config, _) = yi_types::config::parse(
+        &json!({"browser": {"engine": "chrome", "automation": "agent-browser"}}).to_string(),
+    )?;
+    let browser = config.browser.ok_or("no browser section")?;
+    assert_eq!(
+        browser.engine,
+        Some(yi_types::config::BrowserEngine::Chrome)
+    );
+    assert_eq!(
+        browser.automation,
+        Some(yi_types::config::BrowserAutomation::AgentBrowser)
+    );
+    let refused = yi_types::config::parse(&json!({"browser": {"engine": "webkit"}}).to_string());
+    assert!(refused.is_err(), "an engine Yi cannot run was taken");
+    let all = rows();
+    let engine = all
+        .iter()
+        .find(|row| row.id == "browser.engine")
+        .ok_or("no browser.engine row")?;
+    assert_eq!(engine.default, json!("moli"));
+    let (unset, _) = yi_types::config::parse("{}")?;
+    let chosen = (unset.browser.and_then(|browser| browser.engine)).unwrap_or_default();
+    assert_eq!(
+        chosen,
+        yi_types::config::BrowserEngine::Moli,
+        "a config with no browser section runs another engine than its settings row says"
+    );
+    Ok(())
+}
+
+/// Every `local.*` engine row resolves to an engine, and each engine has its row: a rename on
+/// one side would leave a Local row that installs and starts nothing.
+#[test]
+fn every_local_engine_has_its_settings_row() {
+    let rows = yi_types::settings::rows();
+    let engines: Vec<&str> = (rows.iter())
+        .filter(|row| row.tab == "Local" && row.id != "local.autoStart")
+        .filter_map(|row| yi_types::config::local_engine_of(&row.id))
+        .collect();
+    let named: Vec<&str> = yi_types::config::LOCAL_ENGINES
+        .iter()
+        .map(|(name, _)| *name)
+        .collect();
+    assert_eq!(engines, named);
 }

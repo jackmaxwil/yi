@@ -18,7 +18,17 @@ pub enum Update {
     /// One frame from Chrome was refused (over the cap, or not CDP); the browser carries on.
     Skipped(String),
     Failed(String),
+    /// The page's own script threw or logged an error; only a watching router reports it.
+    PageError(String),
+    /// The answer to a command sent with [`Router::raw`], by its id: the result, or the
+    /// engine's own error message.
+    Answer(u64, Result<Value, String>),
 }
+
+/// Incident: Moli never sends `Runtime.exceptionThrown`, so an uncaught error reaches the
+/// router only as this listener's `console.error`, installed before the page's own scripts.
+const LISTENER: &str = "addEventListener('error',e=>console.error('uncaught: '+e.message));\
+addEventListener('unhandledrejection',e=>console.error('unhandled: '+e.reason))";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Waiting {
@@ -26,6 +36,7 @@ enum Waiting {
     Attach,
     Navigate,
     History(i64),
+    Raw,
     Other,
 }
 
@@ -36,6 +47,8 @@ pub struct Router {
     queued: Vec<CdpCommand>,
     size: (u32, u32),
     scale: u32,
+    watching: bool,
+    frozen: bool,
 }
 
 impl Router {
@@ -49,6 +62,8 @@ impl Router {
             queued: Vec::new(),
             size,
             scale: scale.max(1),
+            watching: false,
+            frozen: false,
         };
         router.call(
             Waiting::Target,
@@ -58,8 +73,46 @@ impl Router {
         router
     }
 
+    /// Reports the page's script errors as [`Update::PageError`]; set before the page attaches.
+    pub fn watch(&mut self) {
+        self.watching = true;
+    }
+
+    /// Stops the screencast; the last frame stays the page's picture until [`Router::thaw`].
+    pub fn freeze(&mut self) {
+        if !self.frozen && self.session.is_some() {
+            self.call(Waiting::Other, "Page.stopScreencast", json!({}));
+        }
+        self.frozen = true;
+    }
+
+    pub fn thaw(&mut self) {
+        self.frozen = false;
+        if self.session.is_some() {
+            self.cast();
+        }
+    }
     pub fn take(&mut self) -> Vec<CdpCommand> {
         std::mem::take(&mut self.queued)
+    }
+
+    /// True once the page target is attached and page commands can be sent.
+    #[must_use]
+    pub fn attached(&self) -> bool {
+        self.session.is_some()
+    }
+
+    /// Sends any CDP command and returns its id; the answer arrives as [`Update::Answer`].
+    /// `Browser.*` and `Target.*` go to the browser, every other domain to the page.
+    pub fn raw(&mut self, method: &str, params: Value) -> u64 {
+        let browser_level = method.starts_with("Browser.") || method.starts_with("Target.");
+        let session = std::mem::take(&mut self.session);
+        if !browser_level {
+            self.session.clone_from(&session);
+        }
+        self.call(Waiting::Raw, method, params);
+        self.session = session;
+        self.next
     }
 
     fn call(&mut self, waiting: Waiting, method: &str, params: Value) {
@@ -76,6 +129,13 @@ impl Router {
     pub fn feed(&mut self, message: CdpMessage) -> Option<Update> {
         if let Some(id) = message.id {
             let (waiting, method) = self.waiting.remove(&id)?;
+            if waiting == Waiting::Raw {
+                let answer = match message.error {
+                    Some(error) => Err(error.message),
+                    None => Ok(message.result),
+                };
+                return Some(Update::Answer(id, answer));
+            }
             if let Some(error) = message.error {
                 // Invariant: a navigation Chrome refused is a page outcome, never a dead engine.
                 if waiting == Waiting::Navigate {
@@ -104,6 +164,25 @@ impl Router {
             Some("Target.detachedFromTarget" | "Inspector.detached") => {
                 Some(Update::Failed("the page closed".to_owned()))
             }
+            Some("Runtime.consoleAPICalled") if message.params["type"] == "error" => {
+                let args = message.params["args"].as_array()?;
+                let said: Vec<String> = args
+                    .iter()
+                    .map(|arg| match &arg["value"] {
+                        Value::String(text) => text.clone(),
+                        Value::Null => arg["description"].as_str().unwrap_or("").to_owned(),
+                        other => other.to_string(),
+                    })
+                    .collect();
+                Some(Update::PageError(said.join(" ")))
+            }
+            Some("Runtime.exceptionThrown") => {
+                let details = &message.params["exceptionDetails"];
+                let text = details["exception"]["description"]
+                    .as_str()
+                    .or_else(|| details["text"].as_str())?;
+                Some(Update::PageError(text.to_owned()))
+            }
             _ => None,
         }
     }
@@ -118,6 +197,15 @@ impl Router {
             Waiting::Attach => {
                 self.session = Some(result.get("sessionId")?.as_str()?.to_owned());
                 self.call(Waiting::Other, "Page.enable", json!({}));
+                if self.watching {
+                    self.call(Waiting::Other, "Runtime.enable", json!({}));
+                    let script = json!({ "source": LISTENER });
+                    self.call(
+                        Waiting::Other,
+                        "Page.addScriptToEvaluateOnNewDocument",
+                        script,
+                    );
+                }
                 self.resize(self.size, self.scale);
             }
             Waiting::Navigate => {
@@ -133,7 +221,7 @@ impl Router {
                 let params = json!({ "entryId": entry });
                 self.call(Waiting::Other, "Page.navigateToHistoryEntry", params);
             }
-            Waiting::Other => {}
+            Waiting::Raw | Waiting::Other => {}
         }
         None
     }
@@ -159,6 +247,9 @@ impl Router {
     /// Incident: after a cross-document navigation headless Chrome sent no frame until the
     /// screencast restarted, and it refuses a start while one runs, so a start follows a stop.
     fn cast(&mut self) {
+        if self.frozen {
+            return;
+        }
         let (width, height) = (
             self.size.0.saturating_mul(self.scale),
             self.size.1.saturating_mul(self.scale),

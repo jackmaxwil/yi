@@ -3,7 +3,7 @@ use std::error::Error;
 use ratatui::text::Line;
 use yi_tui::cell::{Cell, TranscriptMode};
 use yi_tui::colors::{ColorTier, Theme};
-use yi_tui::markdown::{render, render_answer, run_chip, shell_blocks};
+use yi_tui::markdown::{Block, chip_blocks, render, render_answer, run_chip};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -70,16 +70,46 @@ fn only_a_surface_that_can_press_it_gets_a_chip_and_only_on_shell_fences() -> Te
 /// Dies with a chip that points at another fence's command: the console recovers the code by the
 /// chip's ordinal, so the ordinals must follow the order the fences are drawn in.
 #[test]
-fn the_shell_blocks_are_the_fences_in_the_order_their_chips_are_drawn() {
+fn the_chip_blocks_are_the_fences_in_the_order_their_chips_are_drawn() {
+    let shell = |code: &str| Block::Shell(code.to_owned());
     assert_eq!(
-        shell_blocks(REPLY),
+        chip_blocks(REPLY),
         [
-            "cd ~/Development/yi && git pull --ff-only origin main && scripts/build_dist.sh && \\\n  \
-             cp target/dist/yi ~/.local/bin/yi && yi --version\n",
-            "echo hi\n",
-            "",
+            shell(
+                "cd ~/Development/yi && git pull --ff-only origin main && scripts/build_dist.sh && \\\n  \
+                 cp target/dist/yi ~/.local/bin/yi && yi --version\n"
+            ),
+            shell("echo hi\n"),
+            shell(""),
         ]
     );
+}
+
+/// Dies with a reply's chart given no chip (nothing to press to see it), its chip counted out of
+/// draw order so a press opens a neighbour's page, or a plain code fence chipped.
+#[test]
+fn an_html_or_svg_fence_gets_a_view_chip_in_draw_order() {
+    let reply = "```html\n<b>tide</b>\n```\n\n```rust\nfn main() {}\n```\n\n\
+                 ```sh\nls\n```\n\n```svg\n<svg/>\n```\n";
+    assert_eq!(
+        chip_blocks(reply),
+        [
+            Block::Visual("text/html", "<b>tide</b>\n".to_owned()),
+            Block::Shell("ls\n".to_owned()),
+            Block::Visual("image/svg+xml", "<svg/>\n".to_owned()),
+        ]
+    );
+    let mut theme = theme();
+    theme.run = true;
+    let rows = render_answer(reply, 60, &theme);
+    let chipped: Vec<String> = rows
+        .iter()
+        .filter(|line| run_chip(line).is_some())
+        .map(|line| line.spans.iter().map(|s| s.content.as_ref()).collect())
+        .collect();
+    assert_eq!(chipped.len(), 3, "{chipped:#?}");
+    assert!(chipped[0].ends_with("◆ view "), "{chipped:#?}");
+    assert!(chipped[1].ends_with("▶ run "), "{chipped:#?}");
 }
 
 /// Dies with a chip drawn where its columns are not: the press resolves against the span's
@@ -144,7 +174,10 @@ fn each_painted_chip_runs_the_fence_it_sits_on_at_every_scroll() -> TestResult {
         let mut held = scroll;
         yi_tui::render::paint_pane(&mut app, None, &mut buffer, area, &mut held);
         for (rect, cell, ordinal) in app.run_chips() {
-            let code = app.shell_block(cell, ordinal).unwrap_or_default();
+            let code = match app.chip_block(cell, ordinal) {
+                Some(Block::Shell(code)) => code,
+                _ => String::new(),
+            };
             let row: String = (0..60)
                 .filter_map(|x| {
                     buffer
@@ -207,8 +240,8 @@ fn a_chip_past_its_pane_is_clamped_to_it_and_one_entirely_outside_is_not_offered
     let wide = paint(&mut app, area.width);
     let (chip, cell, ordinal) = app.run_chips().first().copied().ok_or("no chip")?;
     assert_eq!(
-        app.shell_block(cell, ordinal).as_deref(),
-        Some("git pull\n")
+        app.chip_block(cell, ordinal),
+        Some(Block::Shell("git pull\n".to_owned()))
     );
     let start = chip.x.saturating_sub(wide.x);
 
@@ -232,4 +265,48 @@ fn a_chip_past_its_pane_is_clamped_to_it_and_one_entirely_outside_is_not_offered
         app.run_chips()
     );
     Ok(())
+}
+
+/// Dies with a linked page given no chip (nothing to press to open it), a linked PNG or a web
+/// address chipped as a page, or the file's chip counted out of draw order.
+#[test]
+fn an_image_link_to_a_page_file_gets_a_view_chip() {
+    let reply = "See ![coverage](out/coverage.html) and ![plot](out/plot.png).\n\n\
+                 ![remote](https://x.dev/a.html)\n\n```sh\nls\n```\n";
+    assert_eq!(
+        chip_blocks(reply),
+        [
+            Block::File("out/coverage.html".to_owned()),
+            Block::Shell("ls\n".to_owned()),
+        ]
+    );
+    let mut theme = theme();
+    theme.run = true;
+    let rows = render_answer(reply, 80, &theme);
+    let chipped = rows.iter().filter(|line| run_chip(line).is_some()).count();
+    assert_eq!(chipped, 2);
+}
+
+/// Dies with a one-line chart fence keeping one row, so the page drawn over it is a sliver.
+#[test]
+fn a_visual_fence_keeps_its_rows_for_the_page() {
+    let mut theme = theme();
+    theme.run = true;
+    let rows = render_answer("```svg\n<svg/>\n```\n\nafter", 60, &theme);
+    let said: Vec<String> = rows
+        .iter()
+        .map(|line| line.spans.iter().map(|s| s.content.as_ref()).collect())
+        .collect();
+    let head = said
+        .iter()
+        .position(|row| row.contains("svg"))
+        .unwrap_or(usize::MAX);
+    let after = said
+        .iter()
+        .position(|row| row.contains("after"))
+        .unwrap_or(0);
+    assert!(
+        after > head.saturating_add(yi_tui::markdown::VISUAL_ROWS),
+        "{said:#?}"
+    );
 }

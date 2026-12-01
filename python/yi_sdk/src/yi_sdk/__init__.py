@@ -1,0 +1,463 @@
+"""yi-sdk: drive the Yi coding agent from Python over a private `yi acp` child, or join a running
+`yi serve` with `connect()`.
+
+    import yi_sdk as yi
+    print(yi.ask("What does this repository do?"))
+"""
+import collections, json, os, queue, shutil, signal, socket as sockets, subprocess, threading, time, weakref
+
+from ._core import (ALLOW, ALWAYS, DENY, Answer, Ask, AskOption, Busy, ChildUpdate, Core, Denied, Failed,
+                    NotYet, SessionInfo, Text, Tool, ToolCall, ToolEnd, ToolStart, argv, tool)
+from ._version import VERSION as __version__
+from ._wire import AgentEvent, SessionStats
+
+__all__ = ["ALLOW", "ALWAYS", "DENY", "AgentEvent", "Answer", "Ask", "AskOption", "Busy", "ChildUpdate", "Daemon",
+           "Denied", "Failed", "NotYet", "Session", "SessionInfo", "SessionStats", "Text", "Tool", "ToolCall",
+           "ToolEnd", "ToolStart", "Turn", "Yi", "ask", "connect", "run", "session", "tool"]
+TAIL = 40
+
+
+def kill_group(proc):
+    """Last resort: the child leads its own process group (its kernel and tools are in it)."""
+    if proc.returncode is None:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+
+def _reap(proc):
+    kill_group(proc)
+    if isinstance(proc, subprocess.Popen):
+        proc.wait()
+
+
+def hang_up(sock):
+    """Shut the socket down, not only close it: a reader made by `makefile` keeps a closed one open."""
+    try:
+        sock.shutdown(sockets.SHUT_RDWR)
+    except OSError:
+        pass
+    sock.close()
+
+
+def _read_lines(stream, lines):
+    """The reader thread: holds only the stream and the queue, so a dropped Pipe is still reaped."""
+    try:
+        for line in stream:
+            lines.put(line)
+    except (OSError, ValueError):
+        pass
+    lines.put(None)
+
+
+def timed_out(timeout, core, state):
+    return TimeoutError(f"result(timeout={timeout}): the turn still waits for {core.waiting(state)}; it is still "
+                        "live, so call result() again to keep waiting")
+
+
+def with_tail(error, tail):
+    said = "".join(tail).strip()
+    return Failed(f"{error}; yi acp said: {said}" if said else str(error), getattr(error, "answer", None))
+
+
+def socket_path(socket=None):
+    """The daemon's socket as `yi` resolves it: `--socket`, else `$HOME/.yi/daemon.sock`."""
+    return os.fspath(socket) if socket is not None else os.path.join(os.environ.get("HOME", ""), ".yi", "daemon.sock")
+
+
+def refused(path, error):
+    return Failed(f"no yi daemon listens on {path} ({error.strerror or error}): start one with "
+                  f"`yi serve --socket {path}`; yi-sdk never starts one")
+
+
+class Pipe:
+    """The blocking twin's effects over one stream: a child process, killed on every exit path (it
+    runs in its own session, so a Ctrl-C reaches the program, which kills it and re-raises), or a
+    daemon's socket, which is only closed."""
+
+    def __init__(self, r, w, proc=None, sock=None):
+        self.r, self.w, self.proc, self.sock = r, w, proc, sock
+        self.tail, self.lines, self.writing = collections.deque(maxlen=TAIL), queue.Queue(), threading.Lock()
+        self.reader = threading.Thread(target=_read_lines, args=(r, self.lines), daemon=True)
+        self.reader.start()
+        self.drain = None
+        if proc is not None:
+            self.drain = threading.Thread(target=self.tail.extend, args=(proc.stderr,), daemon=True)
+            self.drain.start()
+        self.reaper = weakref.finalize(self, _reap, proc) if proc is not None else weakref.finalize(self, hang_up, sock)
+
+    @classmethod
+    def spawn(cls, args, env, cwd):
+        proc = subprocess.Popen(args, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
+                                bufsize=1, start_new_session=True)
+        return cls(proc.stdout, proc.stdin, proc=proc)
+
+    @classmethod
+    def connect(cls, path):
+        sock = sockets.socket(sockets.AF_UNIX)
+        try:
+            sock.connect(path)
+        except OSError as error:
+            sock.close()
+            raise refused(path, error) from None
+        return cls(sock.makefile("r", encoding="utf-8", errors="replace"), sock.makefile("w", encoding="utf-8"),
+                   sock=sock)
+
+    def run(self, gen, deadline=None):
+        value = None
+        while True:
+            try:
+                effect = gen.send(value)
+            except StopIteration as stop:
+                return stop.value
+            try:
+                value = self.do(effect, deadline)
+            except KeyboardInterrupt:
+                self.reaper()
+                raise
+
+    def write(self, line):
+        try:
+            with self.writing:
+                self.w.write(line + "\n")
+                self.w.flush()
+            return True
+        except (BrokenPipeError, OSError, ValueError):
+            return False
+
+    def lend(self, lent, args, reply):
+        """A lent tool's call on its own thread: the reader goes on, and a raise is a failed result."""
+        try:
+            self.write(reply(True, lent.invoke(args)))
+        except Exception as error:
+            self.write(reply(False, error))
+
+    def do(self, effect, deadline=None):
+        if effect[0] == "send":
+            return self.write(effect[1])
+        if effect[0] == "lend":
+            threading.Thread(target=self.lend, args=effect[1:], daemon=True).start()
+            return None
+        if effect[0] == "read":
+            while True:
+                try:
+                    line = self.lines.get(timeout=None if deadline is None else max(0, deadline - time.monotonic()))
+                except queue.Empty:
+                    raise TimeoutError from None
+                if line is None:
+                    self.lines.put(None)
+                    return None
+                try:
+                    return json.loads(line)
+                except ValueError:
+                    continue
+        try:
+            return True, effect[1](effect[2])
+        except Exception as error:
+            return False, error
+
+    def close(self):
+        try:
+            self.w.close()
+            if self.proc is not None:
+                self.proc.wait(timeout=10)
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            pass
+        self.reaper()
+        if self.drain is not None:
+            self.drain.join(timeout=5)
+            self.proc.stderr.close()
+        self.reader.join(timeout=5)
+        self.r.close()
+
+
+class Yi:
+    """The one client object: a hermetic home directory or a specific binary. The module-level
+    functions use a default one. The binary is `bin=`, then `YI_BIN`, then `yi` on PATH."""
+
+    def __init__(self, home=None, bin=None):
+        self.home, self.bin = home, bin
+
+    def binary(self):
+        """An absolute path, resolved against this program's working directory: `Popen` would resolve
+        a relative one inside the session's, which may be a repository that is not the program's."""
+        given = self.bin or os.environ.get("YI_BIN")
+        found = os.path.abspath(os.fspath(given)) if given else shutil.which("yi")
+        if not found:
+            raise FileNotFoundError("no yi binary: pass Yi(bin=...), set YI_BIN, or put yi on PATH")
+        if not os.path.isabs(found):
+            raise FileNotFoundError(f"PATH found yi at the relative path {found!r}; give an absolute bin=")
+        return found
+
+    def env(self):
+        return {**os.environ, **({"HOME": os.fspath(self.home)} if self.home is not None else {})}
+
+    def pipe(self, core):
+        return Pipe.spawn(argv(self.binary(), core.options), self.env(), core.cwd)
+
+    def session(self, id=None, *, last=False, **options):
+        return Session(self, id, last, options)
+
+    def run(self, prompt, *, schema=None, **options):
+        s = self.session(**options)
+        try:
+            turn = s.start(prompt, schema=schema)
+        except BaseException:
+            s.close()
+            raise
+        turn._owner = s
+        return turn
+
+    def ask(self, prompt, *, schema=None, timeout=None, **options):
+        """`timeout=` raises TimeoutError and closes the session: an ask leaves no turn to wait on."""
+        turn = self.run(prompt, schema=schema, **options)
+        try:
+            return turn.result(timeout=timeout)
+        except TimeoutError:
+            turn._release()
+            raise
+
+
+class Daemon:
+    """A client of a running `yi serve`: its sessions are shared with every other client, a
+    person's console included. Made by [connect]."""
+
+    attached = True
+
+    def __init__(self, socket):
+        self.socket = socket
+
+    def pipe(self, core):
+        return Pipe.connect(self.socket)
+
+    def sessions(self):
+        """The daemon's sessions as [SessionInfo] rows: live ones and those its ledger remembers."""
+        core, pipe = Core({}, attached=True), Pipe.connect(self.socket)
+        try:
+            pipe.run(core.hello())
+            return pipe.run(core.listing())
+        finally:
+            pipe.close()
+
+    def session(self, id=None, **options):
+        """Join a session by id, or by the name the daemon lists, or open a new one (in `cwd=`, else
+        here). Closing it detaches: the session, its worker and any run go on."""
+        return Session(self, id, False, options)
+
+
+def connect(socket=None):
+    """A [Daemon] client for the `yi serve` listening on `socket` (default `$HOME/.yi/daemon.sock`).
+    Raises [Failed] naming how to start one when nothing listens; it never starts a daemon."""
+    path = socket_path(socket)
+    Pipe.connect(path).close()
+    return Daemon(path)
+
+
+class Session:
+    """A root session in its own `yi acp` process: new, or a stored one by id (`last=True` for the
+    newest in this directory), or one joined through a [Daemon]. A context manager; `close()` reaps
+    the child, or detaches from the daemon."""
+
+    def __init__(self, yi, id, last, options):
+        self._core = Core(options, getattr(yi, "attached", False))
+        self._pipe = yi.pipe(self._core)
+        try:
+            self._pipe.run(self._core.open(id, last))
+        except Failed as error:
+            self._pipe.close()
+            raise with_tail(error, self._pipe.tail) from None
+        except BaseException:
+            self._pipe.close()
+            raise
+
+    @property
+    def id(self):
+        return self._core.sid
+
+    @property
+    def version(self):
+        """The version the binary reported at `initialize`."""
+        return self._core.info.get("version")
+
+    def start(self, text, *, schema=None):
+        """`schema=` (a dataclass, `list[...]`, a scalar type or a JSON schema dict) asks for a typed
+        answer: Yi checks the reply and `Answer.value` holds it. It never shares a run with another prompt."""
+        return Turn(self, self._pipe.run(self._core.start(text, schema)))
+
+    def prompt(self, text, *, schema=None, timeout=None):
+        return self.start(text, schema=schema).result(timeout=timeout)
+
+    def stats(self):
+        """The session's totals (`_yi/stats`): every run's record plus the late settled charges."""
+        return self._pipe.run(self._core.stats())
+
+    def run(self, prompt, **kwargs):
+        """Start a child (the kernel's `rlm.run`, the same keywords); not the module's `run`, which
+        starts a root's turn."""
+        return self._pipe.run(self._core.child_run(prompt, kwargs))
+
+    def wait(self, timeout=300.0, cursor=None):
+        """Block until a child moves (`rlm.wait`): `timeout` seconds, which the host clamps to 1 to 300
+        s, saying so in the reply's `clamped`."""
+        return self._pipe.run(self._core.wait(timeout, cursor))
+
+    def result(self, target, *, schema=None, timeout=None):
+        return self._pipe.run(self._core.result(target, schema, timeout))
+
+    def status(self, name=None):
+        return self._pipe.run(self._core.status(name))
+
+    def list_subagents(self):
+        return self._pipe.run(self._core.list_subagents())
+
+    def interrupt(self, target):
+        return self._pipe.run(self._core.interrupt(target))
+
+    def delete_subagent(self, target):
+        """Delete one running or retained child of this session; its last roster row."""
+        return self._pipe.run(self._core.delete_subagent(target))
+
+    def revoke(self, target, *, grace_s=30, reason=""):
+        """Take a running child's lease back: it is sent a cancel and has `grace_s` to stop."""
+        return self._pipe.run(self._core.revoke(target, grace_s, reason))
+
+    def find_models(self, query="", limit=8):
+        return self._pipe.run(self._core.find_models(query, limit))
+
+    def service(self, name, brief, restart=3, **kwargs):
+        """Start a service: a child whose `name` is its address while the session lives, respawned
+        on a crash at most `restart` times in ten minutes; the same name and brief attach to it."""
+        return self._pipe.run(self._core.service(name, brief, restart, kwargs))
+
+    def send(self, target, message, followup=False, *, reply_to=None, kind=None, ref=None,
+             conversation=None, deadline_ms=None):
+        """Send one letter from this session (`parent`); `followup=True` also starts the target's turn."""
+        options = {"reply_to": reply_to, "kind": kind, "ref": ref, "conversation": conversation,
+                   "deadline_ms": deadline_ms}
+        return self._pipe.run(self._core.mail(target, message, followup, options))
+
+    def request(self, target, message, timeout=300.0):
+        """Send a request and wait for its reply: `timeout` seconds, which the host clamps to 300 s,
+        saying so in the reply's `clamped`."""
+        return self._pipe.run(self._core.request(target, message, timeout))
+
+    def receive(self, timeout=300.0):
+        """Block until mail for this session arrives; the envelopes not yet shown, with the host's
+        `timeout_ms` and `clamped` (it clamps to 1 to 300 s). What it returns is never shown again."""
+        return self._pipe.run(self._core.receive(timeout))
+
+    def list_agents(self):
+        return self._pipe.run(self._core.list_agents())
+
+    def steer(self, text):
+        """Steer this session's turn; on a joined session, the run in flight, whoever started it."""
+        self._pipe.run(self._core.steer(text))
+
+    def cancel(self):
+        """Cancel this session's turn; on a joined session, the run in flight, whoever started it."""
+        self._pipe.run(self._core.cancel())
+
+    def events(self):
+        """Every event of every run on this session from now on, any client's; it ends only when the
+        stream does, so leave it with `break`."""
+        self._core.tailing = True
+        try:
+            while (item := self._pipe.run(self._core.tail())) is not None:
+                yield item
+        finally:
+            self._core.tailing = False
+
+    def pending(self):
+        """The asks no client has answered, as [ToolCall] rows (`tool` and `args` filled when this
+        client saw the call start)."""
+        return self._pipe.run(self._core.pending())
+
+    def close(self):
+        try:
+            self._pipe.run(self._core.close())
+        finally:
+            self._pipe.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+
+class Turn:
+    """One prompt's run: iterate it for events, steer or cancel it, take its `result()`."""
+
+    def __init__(self, session, state):
+        self._session, self._state, self._owner = session, state, None
+
+    def __iter__(self):
+        return self._events(None)
+
+    def _events(self, deadline):
+        """A timeout leaves the turn and its session live; every other way out closes an owned one."""
+        try:
+            while (item := self._session._pipe.run(self._session._core.next(self._state), deadline)) is not None:
+                yield item
+        except TimeoutError:
+            raise
+        except BaseException:
+            self._release()
+            raise
+        self._release()
+
+    def _release(self):
+        if self._owner:
+            owner, self._owner = self._owner, None
+            owner.close()
+
+    @property
+    def text(self):
+        return (event.delta for event in self if isinstance(event, Text))
+
+    def steer(self, text):
+        """Raises [Failed], sending nothing, once this turn has ended or while its prompt waits behind another run."""
+        self._session._pipe.run(self._session._core.steer(text, self._state))
+
+    def cancel(self):
+        """Raises [Failed], sending nothing, once this turn has ended or while its prompt waits behind another run."""
+        self._session._pipe.run(self._session._core.cancel(self._state))
+
+    def result(self, *, timeout=None):
+        """The Answer, after the turn ends; every ending makes one and nothing is raised after it.
+        Past `timeout` seconds it raises TimeoutError saying what the turn waits for, and stays live."""
+        deadline = None if timeout is None else time.monotonic() + timeout
+        try:
+            for _ in self._events(deadline):
+                pass
+        except TimeoutError:
+            raise timed_out(timeout, self._session._core, self._state) from None
+        return self._state.answer
+
+
+_DEFAULT = Yi()
+
+
+def _client(options):
+    home, binary = options.pop("home", None), options.pop("bin", None)
+    return _DEFAULT if home is None and binary is None else Yi(home=home, bin=binary)
+
+
+def ask(prompt, *, schema=None, timeout=None, **options):
+    """One question, one Answer: `run(prompt).result()` with the session closed after."""
+    return _client(options).ask(prompt, schema=schema, timeout=timeout, **options)
+
+
+def run(prompt, *, schema=None, **options):
+    """The same turn as `ask`, returned while it runs; its session closes when the turn ends."""
+    return _client(options).run(prompt, schema=schema, **options)
+
+
+def session(id=None, *, last=False, **options):
+    """A root that stays: a new session, or a stored one by id, or the newest here with `last=True`."""
+    return _client(options).session(id, last=last, **options)
+
+
+from . import aio, testing  # noqa: E402  (both read names defined above)

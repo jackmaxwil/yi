@@ -15,7 +15,7 @@ use crate::LineSink;
 
 /// `None` once stdin has ended: no answer can come, so an ask rejects instead of waiting.
 pub(crate) type PendingAsks = Arc<Mutex<Option<HashMap<String, std::sync::mpsc::Sender<Value>>>>>;
-const POLL: Duration = Duration::from_millis(100);
+pub(crate) const POLL: Duration = Duration::from_millis(100);
 
 pub(crate) enum PendingWait {
     UntilStopped,
@@ -126,8 +126,10 @@ pub fn bridge_asker(session_id: String, sink: LineSink, pending: PendingAsks) ->
             &stopped,
         );
         let Some(response) = response else {
-            sink(&json!({"jsonrpc": "2.0", "method": "_yi/permission_closed",
-                "params": {"sessionId": session_id, "requestId": id}}));
+            sink(&crate::update::permission_closed_frame(
+                session_id.clone(),
+                id,
+            ));
             return AskOutcome::Reject;
         };
         let result = response.get("result").cloned().unwrap_or(Value::Null);

@@ -5,12 +5,12 @@ use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::sync::mpsc::WeakUnboundedSender;
 use yi_types::subagent::ChildStatus;
 
 use crate::attach::Incoming;
-use crate::update::{PendingPrompts, extension, update_notification};
+use crate::update::{PendingPrompts, prompt_dropped_update, update_notification};
 use crate::{AcpState, LineSink, SessionHandle, respond};
 
 /// Idle sessions a worker keeps loaded, the console's own count of parked chats.
@@ -101,13 +101,7 @@ pub(crate) fn refuse(
         match prompt.request {
             Some(request) => respond(sink, request, Err((code, why.to_owned()))),
             None => {
-                let dropped = extension(
-                    "_yi/prompt_dropped",
-                    [
-                        ("messageId", json!(prompt.message_id)),
-                        ("reason", json!(why)),
-                    ],
-                );
+                let dropped = prompt_dropped_update(prompt.message_id, why.to_owned());
                 sink(&update_notification(session_id, dropped));
             }
         }
@@ -202,6 +196,7 @@ impl AcpState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn a_lag_refuses_only_unanswered_prompts() -> Result<(), Box<dyn std::error::Error>> {
@@ -210,11 +205,13 @@ mod tests {
                 text: "pending".to_owned(),
                 message_id: "pending-id".to_owned(),
                 request: Some(json!({"id": "pending"})),
+                schema: None,
             },
             crate::update::PendingPrompt {
                 text: "acknowledged".to_owned(),
                 message_id: "acknowledged-id".to_owned(),
                 request: None,
+                schema: None,
             },
         ]));
         let sink: LineSink = std::sync::Arc::new(|_| {});
@@ -271,6 +268,7 @@ mod tests {
         let (sender, mut wakes) = tokio::sync::mpsc::unbounded_channel();
         let mut state = AcpState {
             user_cells: crate::cells::UserCells::default(),
+            host_requests: crate::host::HostRequests::default(),
             repo,
             schedules_root: root.join("schedules"),
             sessions: HashMap::new(),
@@ -278,6 +276,8 @@ mod tests {
             failed: HashMap::new(),
             closed: std::collections::HashSet::new(),
             shows: std::collections::HashSet::new(),
+            opened: crate::turn::Opened::default(),
+            lent: HashMap::new(),
             wake: sender.downgrade(),
             defaults: Arc::new(|| None),
             build: Arc::new(|_, _, _| Err("not built".to_owned())),

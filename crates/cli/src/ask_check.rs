@@ -3,6 +3,7 @@ use std::time::Instant;
 
 use yi_runtime::goal::{CheckFailure, DEFAULT_CHECK_TIMEOUT_MS};
 
+use yi_types::ask_close::{AskLine, CheckKind, CheckLine, FinalKind};
 use yi_types::telemetry::ErrorClass;
 
 use super::ask::{Outcome, Screen, refuse, stream};
@@ -25,14 +26,14 @@ enum Release {
 }
 
 impl Release {
-    fn name(self) -> &'static str {
+    fn kind(self) -> CheckKind {
         match self {
-            Self::Green => "green",
-            Self::Cap => "cap",
-            Self::Deadline => "deadline",
-            Self::Ended => "ended",
-            Self::Spawn => "spawn",
-            Self::Timeout => "timeout",
+            Self::Green => CheckKind::Green,
+            Self::Cap => CheckKind::Cap,
+            Self::Deadline => CheckKind::Deadline,
+            Self::Ended => CheckKind::Ended,
+            Self::Spawn => CheckKind::Spawn,
+            Self::Timeout => CheckKind::Timeout,
         }
     }
 }
@@ -82,7 +83,7 @@ pub(super) async fn chase(
     };
     let mut evidence = String::new();
     let release = loop {
-        if run.code != 0 || run.kind != "stop" {
+        if run.code != 0 || run.line.kind != FinalKind::Stop {
             break Release::Ended;
         }
         if spent(ends) {
@@ -129,13 +130,12 @@ pub(super) async fn chase(
         checks,
         &tally,
         &evidence,
-        run.kind.as_str(),
+        &name(&run.line.kind),
         screen.modes.json,
     );
     Outcome {
         code,
         line: run.line,
-        ..run
     }
 }
 
@@ -183,16 +183,20 @@ fn report(
     };
     eprintln!("{row}");
     if json {
-        let line = serde_json::json!({
-            "type": "check",
-            "kind": release.name(),
-            "commands": checks,
-            "reds": reds,
-            "reprompts": reprompts,
-            "evidence": first_line(evidence),
-        });
-        println!("{line}");
+        crate::print_json(serde_json::to_string(&AskLine::Check(CheckLine {
+            kind: release.kind(),
+            commands: checks.to_vec(),
+            reds,
+            reprompts,
+            evidence: first_line(evidence),
+            extra: serde_json::Map::new(),
+        })));
     }
+}
+
+fn name(kind: &FinalKind) -> String {
+    let quoted = serde_json::to_string(kind).unwrap_or_default();
+    quoted.trim_matches('"').to_owned()
 }
 
 fn first_line(text: &str) -> String {

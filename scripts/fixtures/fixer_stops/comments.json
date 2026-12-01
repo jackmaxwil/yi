@@ -1,0 +1,349 @@
+{
+ "2396": [
+  {
+   "created_at": "2026-11-27T04:33:22Z",
+   "user": {
+    "login": "yi-bot"
+   },
+   "body": "<!-- yi-autofix -->\n<!-- yi-autofix-meta pr=2396 from=56269916a7e1 cost=0.0318 tin=8703 tout=20306 tcache=811285 calls=2 turns=19 secs=315 models=claude-haiku-5.5 verdict=missed -->\n**Autofix missed**; the next pass tries again a tier up while one is left, and a miss on the top tier stops it.\n\n```\nthe lanes still fail after the fix and one more turn:\n`just lane desktop` failed:\nerror: override toolchain '1.99.1-x86_64-unknown-linux-gnu' is not installed: the toolchain file at '/workspace/apex/autofix-tmp/yi-autofix-5yddj19f/work/clone/desktop/rust-toolchain.toml' specifies an uninstalled toolchain\n```\n\n<sub>autofix (gate) \u00b7 claude-haiku-5.5 \u00b7 2 call(s), 19 turn(s) \u00b7 in 8.7k (cached 811.3k) \u00b7 out 20.3k \u00b7 $0.03 \u00b7 5m15s \u00b7 skills read none \u00b7 this PR $9.07 \u00b7 today $11.55</sub>\n"
+  },
+  {
+   "created_at": "2026-11-27T04:48:08Z",
+   "user": {
+    "login": "yi-bot"
+   },
+   "body": "<!-- yi-autofix -->\n<!-- yi-autofix-meta pr=2396 from=56269916a7e1 cost=1.5768 tin=129 tout=25963 tcache=2682127 calls=2 turns=45 secs=885 models=gpt-5.6-terra verdict=missed -->\n**Autofix missed**; the next pass tries again a tier up while one is left, and a miss on the top tier stops it.\n\n```\nthe lanes still fail after the fix and one more turn:\n`just lane desktop` failed:\nerror: 'cargo-fmt' is not installed for the toolchain '1.97.1-x86_64-unknown-linux-gnu'.\n```\n\n<sub>autofix (gate) \u00b7 gpt-5.6-terra \u00b7 2 call(s), 45 turn(s) \u00b7 in 129 (cached 2.68M) \u00b7 out 26.0k \u00b7 $1.58 \u00b7 14m45s \u00b7 skills read caveman:2,debug:2,har:2,ponytail:2 \u00b7 this PR $10.65 \u00b7 today $13.13</sub>\n"
+  },
+  {
+   "created_at": "2026-11-27T04:57:50Z",
+   "user": {
+    "login": "yi-bot"
+   },
+   "body": "<!-- yi-autofix -->\n<!-- yi-autofix-meta pr=2396 from=56269916a7e1 cost=1.0428 tin=12410 tout=12125 tcache=1226722 calls=2 turns=28 secs=581 models=claude-opus-5.5 verdict=failed -->\n**Autofix failed**; `autofix:failed` stays: no more automatic retries, a person is next\n\n```\nthe lanes still fail after the fix and one more turn:\n`just lane desktop` failed:\nerror: override toolchain '1.99.1-x86_64-unknown-linux-gnu' is not installed: the toolchain file at '/workspace/apex/autofix-tmp/yi-autofix-ww4rhw03/work/clone/desktop/rust-toolchain.toml' specifies an uninstalled toolchain\n```\n\n<sub>autofix (gate) \u00b7 claude-opus-5.5 \u00b7 2 call(s), 28 turn(s) \u00b7 in 12.4k (cached 1.23M) \u00b7 out 12.1k \u00b7 $1.04 \u00b7 9m41s \u00b7 skills read none \u00b7 this PR $11.69 \u00b7 today $14.17</sub>\n"
+  },
+  {
+   "created_at": "2026-11-27T05:22:02Z",
+   "user": {
+    "login": "yi-bot"
+   },
+   "body": "<!-- yi-autofix -->\n<!-- yi-autofix-meta pr=2396 from=56269916a7e1 cost=0.7857 tin=11209 tout=11685 tcache=1130855 calls=2 turns=25 secs=586 models=claude-opus-5.5 verdict=failed -->\n**Autofix failed**; `autofix:failed` stays: no more automatic retries, a person is next\n\n```\nthe lanes still fail after the fix and one more turn:\n`just lane desktop` failed:\nerror: override toolchain '1.99.1-x86_64-unknown-linux-gnu' is not installed: the toolchain file at '/workspace/apex/autofix-tmp/yi-autofix-y9fvm5hk/work/clone/desktop/rust-toolchain.toml' specifies an uninstalled toolchain\n```\n\n<sub>autofix (gate) \u00b7 claude-opus-5.5 \u00b7 2 call(s), 25 turn(s) \u00b7 in 11.2k (cached 1.13M) \u00b7 out 11.7k \u00b7 $0.79 \u00b7 9m46s \u00b7 skills read none \u00b7 this PR $12.47 \u00b7 today $16.64</sub>\n"
+  },
+  {
+   "created_at": "2026-11-27T06:18:42Z",
+   "user": {
+    "login": "yi-bot"
+   },
+   "body": "<!-- yi-autofix -->\n<!-- yi-autofix-meta pr=2396 from=56269916a7e1 cost=0.2643 tin=5200 tout=5061 tcache=539246 calls=2 turns=12 secs=231 models=claude-opus-5.5 verdict=failed -->\n**Autofix failed**; `autofix:failed` stays: no more automatic retries, a person is next\n\n```\nthe lanes still fail after the fix and one more turn:\n`just lane desktop` failed:\nerror: override toolchain '1.99.1-x86_64-unknown-linux-gnu' is not installed: the toolchain file at '/workspace/apex/autofix-tmp/yi-autofix-yuhe9rf2/work/clone/desktop/rust-toolchain.toml' specifies an uninstalled toolchain\n```\n\n<sub>autofix (gate) \u00b7 claude-opus-5.5 \u00b7 2 call(s), 12 turn(s) \u00b7 in 5.2k (cached 539.2k) \u00b7 out 5.1k \u00b7 $0.26 \u00b7 3m51s \u00b7 skills read none \u00b7 this PR $12.74 \u00b7 today $18.00</sub>\n"
+  },
+  {
+   "created_at": "2026-11-27T07:15:00Z",
+   "user": {
+    "login": "yi-bot"
+   },
+   "body": "<!-- yi-autofix -->\n<!-- yi-autofix-meta pr=2396 from=56269916a7e1 cost=0.1971 tin=3838 tout=3626 tcache=401824 calls=2 turns=9 secs=212 models=claude-opus-5.5 verdict=failed -->\n**Autofix failed**; `autofix:failed` stays: no more automatic retries, a person is next\n\n```\nthe lanes still fail after the fix and one more turn:\n`just lane desktop` failed:\nerror: override toolchain '1.99.1-x86_64-unknown-linux-gnu' is not installed: the toolchain file at '/workspace/apex/autofix-tmp/yi-autofix-49q6di5d/work/clone/desktop/rust-toolchain.toml' specifies an uninstalled toolchain\n```\n\n<sub>autofix (gate) \u00b7 claude-opus-5.5 \u00b7 2 call(s), 9 turn(s) \u00b7 in 3.8k (cached 401.8k) \u00b7 out 3.6k \u00b7 $0.20 \u00b7 3m32s \u00b7 skills read none \u00b7 this PR $12.94 \u00b7 today $21.11</sub>\n"
+  },
+  {
+   "created_at": "2026-11-27T08:49:55Z",
+   "user": {
+    "login": "yi-bot"
+   },
+   "body": "<!-- yi-autofix -->\n<!-- yi-autofix-meta pr=2396 from=56269916a7e1 cost=0.6234 tin=8042 tout=8168 tcache=796714 calls=2 turns=18 secs=360 models=claude-opus-5.5 verdict=failed -->\n**Autofix failed**; `autofix:failed` stays: no more automatic retries, a person is next\n\n```\nthe lanes still fail after the fix and one more turn:\n`just lane desktop` failed:\nerror: override toolchain '1.99.1-x86_64-unknown-linux-gnu' is not installed: the toolchain file at '/workspace/apex/autofix-tmp/yi-autofix-v7uvsmji/work/clone/desktop/rust-toolchain.toml' specifies an uninstalled toolchain\n```\n\n<sub>autofix (gate) \u00b7 claude-opus-5.5 \u00b7 2 call(s), 18 turn(s) \u00b7 in 8.0k (cached 796.7k) \u00b7 out 8.2k \u00b7 $0.62 \u00b7 6m00s \u00b7 skills read none \u00b7 this PR $13.56 \u00b7 today $25.73</sub>\n"
+  },
+  {
+   "created_at": "2026-11-27T10:08:21Z",
+   "user": {
+    "login": "yi-bot"
+   },
+   "body": "<!-- yi-autofix -->\n<!-- yi-autofix-meta pr=2396 from=56269916a7e1 cost=0.6474 tin=7890 tout=8558 tcache=802720 calls=2 turns=18 secs=614 models=claude-opus-5.5 verdict=failed -->\n**Autofix failed**; `autofix:failed` stays: no more automatic retries, a person is next\n\n```\nthe lanes still fail after the fix and one more turn:\n`just lane desktop` failed:\nerror: override toolchain '1.99.1-x86_64-unknown-linux-gnu' is not installed: the toolchain file at '/workspace/apex/autofix-tmp/yi-autofix-tw7oehat/work/clone/desktop/rust-toolchain.toml' specifies an uninstalled toolchain\n```\n\n<sub>autofix (gate) \u00b7 claude-opus-5.5 \u00b7 2 call(s), 18 turn(s) \u00b7 in 7.9k (cached 802.7k) \u00b7 out 8.6k \u00b7 $0.65 \u00b7 10m14s \u00b7 skills read none \u00b7 this PR $14.21 \u00b7 today $30.34</sub>\n"
+  },
+  {
+   "created_at": "2026-11-27T11:09:25Z",
+   "user": {
+    "login": "yi-bot"
+   },
+   "body": "<!-- yi-autofix -->\n<!-- yi-autofix-meta pr=2396 from=56269916a7e1 cost=0.6774 tin=8940 tout=8982 tcache=913832 calls=2 turns=20 secs=613 models=claude-opus-5.5 verdict=failed -->\n**Autofix failed**; `autofix:failed` stays: no more automatic retries, a person is next\n\n```\nthe lanes still fail after the fix and one more turn:\n`just lane desktop` failed:\nerror: override toolchain '1.99.1-x86_64-unknown-linux-gnu' is not installed: the toolchain file at '/workspace/apex/autofix-tmp/yi-autofix-zwqae2_p/work/clone/desktop/rust-toolchain.toml' specifies an uninstalled toolchain\n```\n\n<sub>autofix (gate) \u00b7 claude-opus-5.5 \u00b7 2 call(s), 20 turn(s) \u00b7 in 8.9k (cached 913.8k) \u00b7 out 9.0k \u00b7 $0.68 \u00b7 10m13s \u00b7 skills read none \u00b7 this PR $14.88 \u00b7 today $34.02</sub>\n"
+  },
+  {
+   "created_at": "2026-11-27T12:07:01Z",
+   "user": {
+    "login": "yi-bot"
+   },
+   "body": "<!-- yi-autofix -->\n<!-- yi-autofix-meta pr=2396 from=56269916a7e1 cost=0.7044 tin=9353 tout=8800 tcache=965213 calls=2 turns=21 secs=632 models=claude-opus-5.5 verdict=failed -->\n**Autofix failed**; `autofix:failed` stays: no more automatic retries, a person is next\n\n```\nthe lanes still fail after the fix and one more turn:\n`just lane desktop` failed:\nerror: override toolchain '1.99.1-x86_64-unknown-linux-gnu' is not installed: the toolchain file at '/workspace/apex/autofix-tmp/yi-autofix-b_g3l_6j/work/clone/desktop/rust-toolchain.toml' specifies an uninstalled toolchain\n```\n\n<sub>autofix (gate) \u00b7 claude-opus-5.5 \u00b7 2 call(s), 21 turn(s) \u00b7 in 9.4k (cached 965.2k) \u00b7 out 8.8k \u00b7 $0.70 \u00b7 10m32s \u00b7 skills read none \u00b7 this PR $15.59 \u00b7 today $36.85</sub>\n"
+  },
+  {
+   "created_at": "2026-11-27T12:31:56Z",
+   "user": {
+    "login": "yi-bot"
+   },
+   "body": "<!-- yi-autofix -->\n<!-- yi-autofix-meta pr=2396 from=56269916a7e1 cost=0.3751 tin=7474 tout=6116 tcache=792943 calls=2 turns=17 secs=294 models=claude-opus-5.5 verdict=failed -->\n**Autofix failed**; `autofix:failed` stays: no more automatic retries, a person is next\n\n```\nthe lanes still fail after the fix and one more turn:\n`just lane desktop` failed:\nerror: override toolchain '1.99.1-x86_64-unknown-linux-gnu' is not installed: the toolchain file at '/workspace/apex/autofix-tmp/yi-autofix-imfpdi3h/work/clone/desktop/rust-toolchain.toml' specifies an uninstalled toolchain\n```\n\n<sub>autofix (gate) \u00b7 claude-opus-5.5 \u00b7 2 call(s), 17 turn(s) \u00b7 in 7.5k (cached 792.9k) \u00b7 out 6.1k \u00b7 $0.38 \u00b7 4m54s \u00b7 skills read none \u00b7 this PR $15.96 \u00b7 today $38.47</sub>\n"
+  },
+  {
+   "created_at": "2026-11-27T13:03:33Z",
+   "user": {
+    "login": "yi-bot"
+   },
+   "body": "<!-- yi-autofix -->\n<!-- yi-autofix-meta pr=2396 from=56269916a7e1 cost=0.7013 tin=9431 tout=9947 tcache=942665 calls=2 turns=21 secs=753 models=claude-opus-5.5 verdict=failed -->\n**Autofix failed**; `autofix:failed` stays: no more automatic retries, a person is next\n\n```\nthe lanes still fail after the fix and one more turn:\n`just lane desktop` failed:\nerror: override toolchain '1.99.1-x86_64-unknown-linux-gnu' is not installed: the toolchain file at '/workspace/apex/autofix-tmp/yi-autofix-jjt5zem3/work/clone/desktop/rust-toolchain.toml' specifies an uninstalled toolchain\n```\n\n<sub>autofix (gate) \u00b7 claude-opus-5.5 \u00b7 2 call(s), 21 turn(s) \u00b7 in 9.4k (cached 942.7k) \u00b7 out 9.9k \u00b7 $0.70 \u00b7 12m33s \u00b7 skills read none \u00b7 this PR $16.67 \u00b7 today $39.73</sub>\n"
+  },
+  {
+   "created_at": "2026-11-27T13:47:18Z",
+   "user": {
+    "login": "yi-bot"
+   },
+   "body": "<!-- yi-autofix -->\n<!-- yi-autofix-meta pr=2396 from=56269916a7e1 cost=0.8383 tin=11544 tout=12850 tcache=1190166 calls=2 turns=26 secs=713 models=claude-opus-5.5 verdict=failed -->\n**Autofix failed**; `autofix:failed` stays: no more automatic retries, a person is next\n\n```\nthe lanes still fail after the fix and one more turn:\n`just lane desktop` failed:\nerror: override toolchain '1.99.1-x86_64-unknown-linux-gnu' is not installed: the toolchain file at '/workspace/apex/autofix-tmp/yi-autofix-b_4fgp1q/work/clone/desktop/rust-toolchain.toml' specifies an uninstalled toolchain\n```\n\n<sub>autofix (gate) \u00b7 claude-opus-5.5 \u00b7 2 call(s), 26 turn(s) \u00b7 in 11.5k (cached 1.19M) \u00b7 out 12.8k \u00b7 $0.84 \u00b7 11m53s \u00b7 skills read none \u00b7 this PR $17.50 \u00b7 today $42.56</sub>\n"
+  },
+  {
+   "created_at": "2026-11-27T14:04:36Z",
+   "user": {
+    "login": "yi-bot"
+   },
+   "body": "<!-- yi-autofix -->\n<!-- yi-autofix-meta pr=2396 from=56269916a7e1 cost=0.6628 tin=4775 tout=4802 tcache=407695 calls=2 turns=11 secs=228 models=claude-opus-5.5 verdict=failed -->\n**Autofix failed**; `autofix:failed` stays: no more automatic retries, a person is next\n\n```\nthe lanes still fail after the fix and one more turn:\n`just lane desktop` failed:\nerror: override toolchain '1.99.1-x86_64-unknown-linux-gnu' is not installed: the toolchain file at '/workspace/apex/autofix-tmp/yi-autofix-_8l0esbu/work/clone/desktop/rust-toolchain.toml' specifies an uninstalled toolchain\n```\n\n<sub>autofix (gate) \u00b7 claude-opus-5.5 \u00b7 2 call(s), 11 turn(s) \u00b7 in 4.8k (cached 407.7k) \u00b7 out 4.8k \u00b7 $0.66 \u00b7 3m48s \u00b7 skills read none \u00b7 this PR $18.17 \u00b7 today $43.65</sub>\n"
+  },
+  {
+   "created_at": "2026-11-27T14:39:35Z",
+   "user": {
+    "login": "yi-bot"
+   },
+   "body": "<!-- yi-autofix -->\n<!-- yi-autofix-meta pr=2396 from=56269916a7e1 cost=1.6971 tin=12105 tout=10726 tcache=1152301 calls=2 turns=27 secs=985 models=claude-opus-5.5 verdict=failed -->\n**Autofix failed**; `autofix:failed` stays: no more automatic retries, a person is next\n\n```\nthe lanes still fail after the fix and one more turn:\n`just lane desktop` failed:\nerror: override toolchain '1.99.1-x86_64-unknown-linux-gnu' is not installed: the toolchain file at '/workspace/apex/autofix-tmp/yi-autofix-3hzn98v3/work/clone/desktop/rust-toolchain.toml' specifies an uninstalled toolchain\n```\n\n<sub>autofix (gate) \u00b7 claude-opus-5.5 \u00b7 2 call(s), 27 turn(s) \u00b7 in 12.1k (cached 1.15M) \u00b7 out 10.7k \u00b7 $1.70 \u00b7 16m25s \u00b7 skills read none \u00b7 this PR $19.86 \u00b7 today $46.21</sub>\n"
+  },
+  {
+   "created_at": "2026-11-27T15:10:09Z",
+   "user": {
+    "login": "yi-bot"
+   },
+   "body": "<!-- yi-autofix -->\n<!-- yi-autofix-meta pr=2396 from=56269916a7e1 cost=0.7340 tin=9767 tout=11016 tcache=977785 calls=2 turns=22 secs=759 models=claude-opus-5.5 verdict=failed -->\n**Autofix failed**; `autofix:failed` stays: no more automatic retries, a person is next\n\n```\nthe lanes still fail after the fix and one more turn:\n`just lane desktop` failed:\nerror: override toolchain '1.99.1-x86_64-unknown-linux-gnu' is not installed: the toolchain file at '/workspace/apex/autofix-tmp/yi-autofix-05v_xubn/work/clone/desktop/rust-toolchain.toml' specifies an uninstalled toolchain\n```\n\n<sub>autofix (gate) \u00b7 claude-opus-5.5 \u00b7 2 call(s), 22 turn(s) \u00b7 in 9.8k (cached 977.8k) \u00b7 out 11.0k \u00b7 $0.73 \u00b7 12m39s \u00b7 skills read none \u00b7 this PR $20.60 \u00b7 today $47.88</sub>\n"
+  },
+  {
+   "created_at": "2026-11-27T15:43:17Z",
+   "user": {
+    "login": "yi-bot"
+   },
+   "body": "<!-- yi-autofix -->\n<!-- yi-autofix-meta pr=2396 from=56269916a7e1 cost=0.5917 tin=11516 tout=11435 tcache=1237891 calls=2 turns=26 secs=452 models=claude-opus-5.5 verdict=failed -->\n**Autofix failed**; `autofix:failed` stays: no more automatic retries, a person is next\n\n```\nthe lanes still fail after the fix and one more turn:\n`just lane desktop` failed:\nerror: override toolchain '1.99.1-x86_64-unknown-linux-gnu' is not installed: the toolchain file at '/workspace/apex/autofix-tmp/yi-autofix-q1fedd43/work/clone/desktop/rust-toolchain.toml' specifies an uninstalled toolchain\n```\n\n<sub>autofix (gate) \u00b7 claude-opus-5.5 \u00b7 2 call(s), 26 turn(s) \u00b7 in 11.5k (cached 1.24M) \u00b7 out 11.4k \u00b7 $0.59 \u00b7 7m32s \u00b7 skills read none \u00b7 this PR $21.19 \u00b7 today $49.67</sub>\n"
+  },
+  {
+   "created_at": "2026-11-27T16:12:28Z",
+   "user": {
+    "login": "yi-bot"
+   },
+   "body": "<!-- yi-autofix -->\n<!-- yi-autofix-meta pr=2396 from=56269916a7e1 cost=0.7558 tin=10246 tout=10714 tcache=1048196 calls=2 turns=23 secs=700 models=claude-opus-5.5 verdict=failed -->\n**Autofix failed**; `autofix:failed` stays: no more automatic retries, a person is next\n\n```\nthe lanes still fail after the fix and one more turn:\n`just lane desktop` failed:\nerror: override toolchain '1.99.1-x86_64-unknown-linux-gnu' is not installed: the toolchain file at '/workspace/apex/autofix-tmp/yi-autofix-hcsrrna8/work/clone/desktop/rust-toolchain.toml' specifies an uninstalled toolchain\n```\n\n<sub>autofix (gate) \u00b7 claude-opus-5.5 \u00b7 2 call(s), 23 turn(s) \u00b7 in 10.2k (cached 1.05M) \u00b7 out 10.7k \u00b7 $0.76 \u00b7 11m40s \u00b7 skills read none \u00b7 this PR $21.95 \u00b7 today $51.22</sub>\n"
+  },
+  {
+   "created_at": "2026-11-27T16:43:06Z",
+   "user": {
+    "login": "yi-bot"
+   },
+   "body": "<!-- yi-autofix -->\n<!-- yi-autofix-meta pr=2396 from=56269916a7e1 cost=1.3884 tin=9727 tout=10237 tcache=907168 calls=2 turns=22 secs=737 models=claude-opus-5.5 verdict=failed -->\n**Autofix failed**; `autofix:failed` stays: no more automatic retries, a person is next\n\n```\nthe lanes still fail after the fix and one more turn:\n`just lane desktop` failed:\nerror: override toolchain '1.99.1-x86_64-unknown-linux-gnu' is not installed: the toolchain file at '/workspace/apex/autofix-tmp/yi-autofix-pa3egoom/work/clone/desktop/rust-toolchain.toml' specifies an uninstalled toolchain\n```\n\n<sub>autofix (gate) \u00b7 claude-opus-5.5 \u00b7 2 call(s), 22 turn(s) \u00b7 in 9.7k (cached 907.2k) \u00b7 out 10.2k \u00b7 $1.39 \u00b7 12m17s \u00b7 skills read none \u00b7 this PR $23.33 \u00b7 today $52.61</sub>\n"
+  },
+  {
+   "created_at": "2026-11-27T17:01:44Z",
+   "user": {
+    "login": "yi-bot"
+   },
+   "body": "<!-- yi-autofix -->\n<!-- yi-autofix-meta pr=2396 from=56269916a7e1 price=1.29 cost=0.0000 tin=0 tout=0 tcache=0 calls=0 turns=0 secs=0 models=none verdict=capped -->\n**Autofix is waiting**, not stopped: a spend limit delays a fix.\n\nthis PR's fixes have spent $14.90 of the $16.00 they may in 24 hours, and the next fix, priced at $1.29 (its tier's mean), would cross that; that window reopens at 2026-11-28 03:04 UTC, and the next pass after it tries again\n\n<sub>autofix \u00b7 none \u00b7 0 call(s), 0 turn(s) \u00b7 in 0 (cached 0) \u00b7 out 0 \u00b7 $0.00 \u00b7 0s \u00b7 skills read none \u00b7 this PR $23.33 \u00b7 today $52.61</sub>\n"
+  }
+ ],
+ "2375": [
+  {
+   "created_at": "2026-11-26T06:21:07Z",
+   "user": {
+    "login": "yi-bot"
+   },
+   "body": "<!-- yi-autofix -->\n<!-- yi-autofix-meta pr=2375 from=5e89640e4d44 cost=0.0429 tin=8637 tout=27225 tcache=795943 calls=2 turns=21 secs=377 models=claude-haiku-5.5 verdict=missed -->\n**Autofix missed**; the next pass tries again a tier up while one is left, and a miss on the top tier stops it.\n\n```\nthe lanes still fail after the fix and one more turn:\n`just lane desktop` failed:\nerror: override toolchain '1.99.1-x86_64-unknown-linux-gnu' is not installed: the toolchain file at '/workspace/apex/autofix-tmp/yi-autofix-4_io1094/work/clone/desktop/rust-toolchain.toml' specifies an uninstalled toolchain\n```\n\n<sub>autofix (gate) \u00b7 claude-haiku-5.5 \u00b7 2 call(s), 21 turn(s) \u00b7 in 8.6k (cached 795.9k) \u00b7 out 27.2k \u00b7 $0.04 \u00b7 6m17s \u00b7 skills read none \u00b7 this PR $11.72 \u00b7 today $29.65</sub>\n"
+  },
+  {
+   "created_at": "2026-11-26T06:43:26Z",
+   "user": {
+    "login": "yi-bot"
+   },
+   "body": "<!-- yi-autofix -->\n<!-- yi-autofix-meta pr=2375 from=5e89640e4d44 cost=1.9716 tin=216 tout=35743 tcache=4296294 calls=2 turns=73 secs=1338 models=gpt-5.6-terra verdict=missed -->\n**Autofix missed**; the next pass tries again a tier up while one is left, and a miss on the top tier stops it.\n\n```\nthe lanes still fail after the fix and one more turn:\n`just lane desktop` failed:\nerror: 'cargo-fmt' is not installed for the toolchain '1.97.1-x86_64-unknown-linux-gnu'.\n```\n\n<sub>autofix (gate) \u00b7 gpt-5.6-terra \u00b7 2 call(s), 73 turn(s) \u00b7 in 216 (cached 4.30M) \u00b7 out 35.7k \u00b7 $1.97 \u00b7 22m18s \u00b7 skills read caveman:2,debug:2,har:2,ponytail:2,spec:1 \u00b7 this PR $13.69 \u00b7 today $31.63</sub>\n"
+  },
+  {
+   "created_at": "2026-11-26T06:48:18Z",
+   "user": {
+    "login": "yi-bot"
+   },
+   "body": "<!-- yi-autofix -->\n<!-- yi-autofix-meta pr=2375 from=5e89640e4d44 cost=0.6831 tin=5239 tout=5178 tcache=450072 calls=2 turns=12 secs=291 models=claude-opus-5.5 verdict=failed -->\n**Autofix failed**; `autofix:failed` stays: no more automatic retries, a person is next\n\n```\nthe lanes still fail after the fix and one more turn:\n`just lane desktop` failed:\nerror: override toolchain '1.99.1-x86_64-unknown-linux-gnu' is not installed: the toolchain file at '/workspace/apex/autofix-tmp/yi-autofix-w7ehh6rf/work/clone/desktop/rust-toolchain.toml' specifies an uninstalled toolchain\n```\n\n<sub>autofix (gate) \u00b7 claude-opus-5.5 \u00b7 2 call(s), 12 turn(s) \u00b7 in 5.2k (cached 450.1k) \u00b7 out 5.2k \u00b7 $0.68 \u00b7 4m51s \u00b7 skills read none \u00b7 this PR $14.38 \u00b7 today $32.31</sub>\n"
+  },
+  {
+   "created_at": "2026-11-26T07:34:47Z",
+   "user": {
+    "login": "yi-bot"
+   },
+   "body": "<!-- yi-autofix -->\n<!-- yi-autofix-meta pr=2375 from=5e89640e4d44 cost=0.9890 tin=10724 tout=11371 tcache=1044919 calls=2 turns=24 secs=1037 models=claude-opus-5.5 verdict=failed -->\n**Autofix failed**; `autofix:failed` stays: no more automatic retries, a person is next\n\n```\nthe lanes still fail after the fix and one more turn:\n`just lane desktop` failed:\nerror: override toolchain '1.99.1-x86_64-unknown-linux-gnu' is not installed: the toolchain file at '/workspace/apex/autofix-tmp/yi-autofix-p5oquzfj/work/clone/desktop/rust-toolchain.toml' specifies an uninstalled toolchain\n```\n\n<sub>autofix (gate) \u00b7 claude-opus-5.5 \u00b7 2 call(s), 24 turn(s) \u00b7 in 10.7k (cached 1.04M) \u00b7 out 11.4k \u00b7 $0.99 \u00b7 17m17s \u00b7 skills read none \u00b7 this PR $15.37 \u00b7 today $35.12</sub>\n"
+  },
+  {
+   "created_at": "2026-11-26T08:40:34Z",
+   "user": {
+    "login": "yi-bot"
+   },
+   "body": "<!-- yi-autofix -->\n<!-- yi-autofix-meta pr=2375 from=5e89640e4d44 cost=1.1356 tin=13345 tout=15257 tcache=1324428 calls=2 turns=30 secs=761 models=claude-opus-5.5 verdict=failed -->\n**Autofix failed**; `autofix:failed` stays: no more automatic retries, a person is next\n\n```\nthe lanes still fail after the fix and one more turn:\n`just lane desktop` failed:\nerror: override toolchain '1.99.1-x86_64-unknown-linux-gnu' is not installed: the toolchain file at '/workspace/apex/autofix-tmp/yi-autofix-sarirz0c/work/clone/desktop/rust-toolchain.toml' specifies an uninstalled toolchain\n```\n\n<sub>autofix (gate) \u00b7 claude-opus-5.5 \u00b7 2 call(s), 30 turn(s) \u00b7 in 13.3k (cached 1.32M) \u00b7 out 15.3k \u00b7 $1.14 \u00b7 12m41s \u00b7 skills read none \u00b7 this PR $16.50 \u00b7 today $39.44</sub>\n"
+  },
+  {
+   "created_at": "2026-11-26T09:30:45Z",
+   "user": {
+    "login": "yi-bot"
+   },
+   "body": "<!-- yi-autofix -->\n<!-- yi-autofix-meta pr=2375 from=5e89640e4d44 cost=0.7601 tin=6531 tout=6815 tcache=593177 calls=2 turns=15 secs=464 models=claude-opus-5.5 verdict=failed -->\n**Autofix failed**; `autofix:failed` stays: no more automatic retries, a person is next\n\n```\nthe lanes still fail after the fix and one more turn:\n`just lane desktop` failed:\nerror: override toolchain '1.99.1-x86_64-unknown-linux-gnu' is not installed: the toolchain file at '/workspace/apex/autofix-tmp/yi-autofix-j721qv4k/work/clone/desktop/rust-toolchain.toml' specifies an uninstalled toolchain\n```\n\n<sub>autofix (gate) \u00b7 claude-opus-5.5 \u00b7 2 call(s), 15 turn(s) \u00b7 in 6.5k (cached 593.2k) \u00b7 out 6.8k \u00b7 $0.76 \u00b7 7m44s \u00b7 skills read none \u00b7 this PR $17.26 \u00b7 today $42.35</sub>\n"
+  },
+  {
+   "created_at": "2026-11-26T10:28:35Z",
+   "user": {
+    "login": "yi-bot"
+   },
+   "body": "<!-- yi-autofix -->\n<!-- yi-autofix-meta pr=2375 from=5e89640e4d44 cost=0.7572 tin=6537 tout=6625 tcache=595781 calls=2 turns=15 secs=515 models=claude-opus-5.5 verdict=failed -->\n**Autofix failed**; `autofix:failed` stays: no more automatic retries, a person is next\n\n```\nthe lanes still fail after the fix and one more turn:\n`just lane desktop` failed:\nerror: override toolchain '1.99.1-x86_64-unknown-linux-gnu' is not installed: the toolchain file at '/workspace/apex/autofix-tmp/yi-autofix-bxuaxhaq/work/clone/desktop/rust-toolchain.toml' specifies an uninstalled toolchain\n```\n\n<sub>autofix (gate) \u00b7 claude-opus-5.5 \u00b7 2 call(s), 15 turn(s) \u00b7 in 6.5k (cached 595.8k) \u00b7 out 6.6k \u00b7 $0.76 \u00b7 8m35s \u00b7 skills read none \u00b7 this PR $18.02 \u00b7 today $47.90</sub>\n"
+  },
+  {
+   "created_at": "2026-11-26T11:32:11Z",
+   "user": {
+    "login": "yi-bot"
+   },
+   "body": "<!-- yi-autofix -->\n<!-- yi-autofix-meta pr=2375 from=5e89640e4d44 price=1.29 cost=0.0000 tin=0 tout=0 tcache=0 calls=0 turns=0 secs=0 models=none verdict=capped -->\n**Autofix is waiting**, not stopped: a spend limit delays a fix.\n\nthis PR's fixes have spent $15.35 of the $16.00 they may in 24 hours, and the next fix, priced at $1.29 (its tier's mean), would cross that; that window reopens at 2026-11-27 01:18 UTC, and the next pass after it tries again\n\n<sub>autofix \u00b7 none \u00b7 0 call(s), 0 turn(s) \u00b7 in 0 (cached 0) \u00b7 out 0 \u00b7 $0.00 \u00b7 0s \u00b7 skills read none \u00b7 this PR $18.02 \u00b7 today $52.33</sub>\n"
+  },
+  {
+   "created_at": "2026-11-27T01:44:40Z",
+   "user": {
+    "login": "yi-bot"
+   },
+   "body": "<!-- yi-autofix -->\n<!-- yi-autofix-meta pr=2375 from=5e89640e4d44 cost=0.9555 tin=10240 tout=10424 tcache=1011371 calls=2 turns=23 secs=948 models=claude-opus-5.5 verdict=failed -->\n**Autofix failed**; `autofix:failed` stays: no more automatic retries, a person is next\n\n```\nthe lanes still fail after the fix and one more turn:\n`just lane desktop` failed:\nerror: override toolchain '1.99.1-x86_64-unknown-linux-gnu' is not installed: the toolchain file at '/workspace/apex/autofix-tmp/yi-autofix-pq5a24sx/work/clone/desktop/rust-toolchain.toml' specifies an uninstalled toolchain\n```\n\n<sub>autofix (gate) \u00b7 claude-opus-5.5 \u00b7 2 call(s), 23 turn(s) \u00b7 in 10.2k (cached 1.01M) \u00b7 out 10.4k \u00b7 $0.96 \u00b7 15m48s \u00b7 skills read none \u00b7 this PR $18.98 \u00b7 today $3.65</sub>\n"
+  },
+  {
+   "created_at": "2026-11-27T02:55:26Z",
+   "user": {
+    "login": "yi-bot"
+   },
+   "body": "<!-- yi-autofix -->\n<!-- yi-autofix-meta pr=2375 from=5e89640e4d44 cost=0.8416 tin=7906 tout=8730 tcache=743756 calls=2 turns=18 secs=397 models=claude-opus-5.5 verdict=failed -->\n**Autofix failed**; `autofix:failed` stays: no more automatic retries, a person is next\n\n```\nthe lanes still fail after the fix and one more turn:\n`just lane desktop` failed:\nerror: override toolchain '1.99.1-x86_64-unknown-linux-gnu' is not installed: the toolchain file at '/workspace/apex/autofix-tmp/yi-autofix-ymcyrj8d/work/clone/desktop/rust-toolchain.toml' specifies an uninstalled toolchain\n```\n\n<sub>autofix (gate) \u00b7 claude-opus-5.5 \u00b7 2 call(s), 18 turn(s) \u00b7 in 7.9k (cached 743.8k) \u00b7 out 8.7k \u00b7 $0.84 \u00b7 6m37s \u00b7 skills read none \u00b7 this PR $19.82 \u00b7 today $7.04</sub>\n"
+  },
+  {
+   "created_at": "2026-11-27T04:28:06Z",
+   "user": {
+    "login": "yi-bot"
+   },
+   "body": "<!-- yi-autofix -->\n<!-- yi-autofix-meta pr=2375 from=5e89640e4d44 cost=1.0302 tin=11152 tout=11421 tcache=1131808 calls=2 turns=25 secs=782 models=claude-opus-5.5 verdict=failed -->\n**Autofix failed**; `autofix:failed` stays: no more automatic retries, a person is next\n\n```\nthe lanes still fail after the fix and one more turn:\n`just lane desktop` failed:\nerror: override toolchain '1.99.1-x86_64-unknown-linux-gnu' is not installed: the toolchain file at '/workspace/apex/autofix-tmp/yi-autofix-nvsfy217/work/clone/desktop/rust-toolchain.toml' specifies an uninstalled toolchain\n```\n\n<sub>autofix (gate) \u00b7 claude-opus-5.5 \u00b7 2 call(s), 25 turn(s) \u00b7 in 11.2k (cached 1.13M) \u00b7 out 11.4k \u00b7 $1.03 \u00b7 13m02s \u00b7 skills read none \u00b7 this PR $20.85 \u00b7 today $11.52</sub>\n"
+  },
+  {
+   "created_at": "2026-11-27T05:12:15Z",
+   "user": {
+    "login": "yi-bot"
+   },
+   "body": "<!-- yi-autofix -->\n<!-- yi-autofix-meta pr=2375 from=5e89640e4d44 cost=0.8456 tin=8490 tout=8475 tcache=789237 calls=2 turns=19 secs=429 models=claude-opus-5.5 verdict=failed -->\n**Autofix failed**; `autofix:failed` stays: no more automatic retries, a person is next\n\n```\nthe lanes still fail after the fix and one more turn:\n`just lane desktop` failed:\nerror: override toolchain '1.99.1-x86_64-unknown-linux-gnu' is not installed: the toolchain file at '/workspace/apex/autofix-tmp/yi-autofix-prtxqhsf/work/clone/desktop/rust-toolchain.toml' specifies an uninstalled toolchain\n```\n\n<sub>autofix (gate) \u00b7 claude-opus-5.5 \u00b7 2 call(s), 19 turn(s) \u00b7 in 8.5k (cached 789.2k) \u00b7 out 8.5k \u00b7 $0.85 \u00b7 7m09s \u00b7 skills read none \u00b7 this PR $21.69 \u00b7 today $15.85</sub>\n"
+  },
+  {
+   "created_at": "2026-11-27T06:14:50Z",
+   "user": {
+    "login": "yi-bot"
+   },
+   "body": "<!-- yi-autofix -->\n<!-- yi-autofix-meta pr=2375 from=5e89640e4d44 cost=0.7042 tin=5201 tout=5862 tcache=453069 calls=2 turns=12 secs=240 models=claude-opus-5.5 verdict=failed -->\n**Autofix failed**; `autofix:failed` stays: no more automatic retries, a person is next\n\n```\nthe lanes still fail after the fix and one more turn:\n`just lane desktop` failed:\nerror: override toolchain '1.99.1-x86_64-unknown-linux-gnu' is not installed: the toolchain file at '/workspace/apex/autofix-tmp/yi-autofix-83oh5o4i/work/clone/desktop/rust-toolchain.toml' specifies an uninstalled toolchain\n```\n\n<sub>autofix (gate) \u00b7 claude-opus-5.5 \u00b7 2 call(s), 12 turn(s) \u00b7 in 5.2k (cached 453.1k) \u00b7 out 5.9k \u00b7 $0.70 \u00b7 4m00s \u00b7 skills read none \u00b7 this PR $22.40 \u00b7 today $17.73</sub>\n"
+  },
+  {
+   "created_at": "2026-11-27T07:11:26Z",
+   "user": {
+    "login": "yi-bot"
+   },
+   "body": "<!-- yi-autofix -->\n<!-- yi-autofix-meta pr=2375 from=5e89640e4d44 cost=0.8118 tin=7044 tout=8557 tcache=643494 calls=2 turns=16 secs=275 models=claude-opus-5.5 verdict=failed -->\n**Autofix failed**; `autofix:failed` stays: no more automatic retries, a person is next\n\n```\nthe lanes still fail after the fix and one more turn:\n`just lane desktop` failed:\nerror: override toolchain '1.99.1-x86_64-unknown-linux-gnu' is not installed: the toolchain file at '/workspace/apex/autofix-tmp/yi-autofix-vwqou8kl/work/clone/desktop/rust-toolchain.toml' specifies an uninstalled toolchain\n```\n\n<sub>autofix (gate) \u00b7 claude-opus-5.5 \u00b7 2 call(s), 16 turn(s) \u00b7 in 7.0k (cached 643.5k) \u00b7 out 8.6k \u00b7 $0.81 \u00b7 4m35s \u00b7 skills read none \u00b7 this PR $23.21 \u00b7 today $20.91</sub>\n"
+  },
+  {
+   "created_at": "2026-11-27T08:43:53Z",
+   "user": {
+    "login": "yi-bot"
+   },
+   "body": "<!-- yi-autofix -->\n<!-- yi-autofix-meta pr=2375 from=5e89640e4d44 cost=0.8458 tin=7450 tout=9456 tcache=695459 calls=2 turns=17 secs=399 models=claude-opus-5.5 verdict=failed -->\n**Autofix failed**; `autofix:failed` stays: no more automatic retries, a person is next\n\n```\nthe lanes still fail after the fix and one more turn:\n`just lane desktop` failed:\nerror: override toolchain '1.99.1-x86_64-unknown-linux-gnu' is not installed: the toolchain file at '/workspace/apex/autofix-tmp/yi-autofix-kjjumlxc/work/clone/desktop/rust-toolchain.toml' specifies an uninstalled toolchain\n```\n\n<sub>autofix (gate) \u00b7 claude-opus-5.5 \u00b7 2 call(s), 17 turn(s) \u00b7 in 7.5k (cached 695.5k) \u00b7 out 9.5k \u00b7 $0.85 \u00b7 6m39s \u00b7 skills read none \u00b7 this PR $24.05 \u00b7 today $25.11</sub>\n"
+  },
+  {
+   "created_at": "2026-11-27T09:58:05Z",
+   "user": {
+    "login": "yi-bot"
+   },
+   "body": "<!-- yi-autofix -->\n<!-- yi-autofix-meta pr=2375 from=5e89640e4d44 cost=0.7428 tin=6075 tout=6377 tcache=547485 calls=2 turns=14 secs=334 models=claude-opus-5.5 verdict=failed -->\n**Autofix failed**; `autofix:failed` stays: no more automatic retries, a person is next\n\n```\nthe lanes still fail after the fix and one more turn:\n`just lane desktop` failed:\nerror: override toolchain '1.99.1-x86_64-unknown-linux-gnu' is not installed: the toolchain file at '/workspace/apex/autofix-tmp/yi-autofix-1de217lw/work/clone/desktop/rust-toolchain.toml' specifies an uninstalled toolchain\n```\n\n<sub>autofix (gate) \u00b7 claude-opus-5.5 \u00b7 2 call(s), 14 turn(s) \u00b7 in 6.1k (cached 547.5k) \u00b7 out 6.4k \u00b7 $0.74 \u00b7 5m34s \u00b7 skills read none \u00b7 this PR $24.80 \u00b7 today $29.69</sub>\n"
+  },
+  {
+   "created_at": "2026-11-27T10:59:09Z",
+   "user": {
+    "login": "yi-bot"
+   },
+   "body": "<!-- yi-autofix -->\n<!-- yi-autofix-meta pr=2375 from=5e89640e4d44 cost=1.4526 tin=6998 tout=7349 tcache=560851 calls=2 turns=16 secs=757 models=claude-opus-5.5 verdict=failed -->\n**Autofix failed**; `autofix:failed` stays: no more automatic retries, a person is next\n\n```\nthe lanes still fail after the fix and one more turn:\n`just lane desktop` failed:\nerror: override toolchain '1.99.1-x86_64-unknown-linux-gnu' is not installed: the toolchain file at '/workspace/apex/autofix-tmp/yi-autofix-htifhm62/work/clone/desktop/rust-toolchain.toml' specifies an uninstalled toolchain\n```\n\n<sub>autofix (gate) \u00b7 claude-opus-5.5 \u00b7 2 call(s), 16 turn(s) \u00b7 in 7.0k (cached 560.9k) \u00b7 out 7.3k \u00b7 $1.45 \u00b7 12m37s \u00b7 skills read none \u00b7 this PR $26.25 \u00b7 today $33.34</sub>\n"
+  },
+  {
+   "created_at": "2026-11-27T11:56:28Z",
+   "user": {
+    "login": "yi-bot"
+   },
+   "body": "<!-- yi-autofix -->\n<!-- yi-autofix-meta pr=2375 from=5e89640e4d44 cost=0.4587 tin=4275 tout=5458 tcache=404384 calls=2 turns=10 secs=303 models=claude-opus-5.5 verdict=failed -->\n**Autofix failed**; `autofix:failed` stays: no more automatic retries, a person is next\n\n```\nthe lanes still fail after the fix and one more turn:\n`just lane desktop` failed:\nerror: override toolchain '1.99.1-x86_64-unknown-linux-gnu' is not installed: the toolchain file at '/workspace/apex/autofix-tmp/yi-autofix-322u1jin/work/clone/desktop/rust-toolchain.toml' specifies an uninstalled toolchain\n```\n\n<sub>autofix (gate) \u00b7 claude-opus-5.5 \u00b7 2 call(s), 10 turn(s) \u00b7 in 4.3k (cached 404.4k) \u00b7 out 5.5k \u00b7 $0.46 \u00b7 5m03s \u00b7 skills read none \u00b7 this PR $26.71 \u00b7 today $36.14</sub>\n"
+  },
+  {
+   "created_at": "2026-11-27T12:26:59Z",
+   "user": {
+    "login": "yi-bot"
+   },
+   "body": "<!-- yi-autofix -->\n<!-- yi-autofix-meta pr=2375 from=5e89640e4d44 cost=0.4758 tin=5208 tout=5212 tcache=495106 calls=2 turns=12 secs=291 models=claude-opus-5.5 verdict=failed -->\n**Autofix failed**; `autofix:failed` stays: no more automatic retries, a person is next\n\n```\nthe lanes still fail after the fix and one more turn:\n`just lane desktop` failed:\nerror: override toolchain '1.99.1-x86_64-unknown-linux-gnu' is not installed: the toolchain file at '/workspace/apex/autofix-tmp/yi-autofix-8zed396q/work/clone/desktop/rust-toolchain.toml' specifies an uninstalled toolchain\n```\n\n<sub>autofix (gate) \u00b7 claude-opus-5.5 \u00b7 2 call(s), 12 turn(s) \u00b7 in 5.2k (cached 495.1k) \u00b7 out 5.2k \u00b7 $0.48 \u00b7 4m51s \u00b7 skills read none \u00b7 this PR $27.18 \u00b7 today $38.09</sub>\n"
+  },
+  {
+   "created_at": "2026-11-27T12:50:58Z",
+   "user": {
+    "login": "yi-bot"
+   },
+   "body": "<!-- yi-autofix -->\n<!-- yi-autofix-meta pr=2375 from=5e89640e4d44 cost=0.5622 tin=6517 tout=7372 tcache=637397 calls=2 turns=15 secs=304 models=claude-opus-5.5 verdict=failed -->\n**Autofix failed**; `autofix:failed` stays: no more automatic retries, a person is next\n\n```\nthe lanes still fail after the fix and one more turn:\n`just lane desktop` failed:\nerror: override toolchain '1.99.1-x86_64-unknown-linux-gnu' is not installed: the toolchain file at '/workspace/apex/autofix-tmp/yi-autofix-b7ixcgvy/work/clone/desktop/rust-toolchain.toml' specifies an uninstalled toolchain\n```\n\n<sub>autofix (gate) \u00b7 claude-opus-5.5 \u00b7 2 call(s), 15 turn(s) \u00b7 in 6.5k (cached 637.4k) \u00b7 out 7.4k \u00b7 $0.56 \u00b7 5m04s \u00b7 skills read none \u00b7 this PR $27.75 \u00b7 today $39.03</sub>\n"
+  },
+  {
+   "created_at": "2026-11-27T13:35:23Z",
+   "user": {
+    "login": "yi-bot"
+   },
+   "body": "<!-- yi-autofix -->\n<!-- yi-autofix-meta pr=2375 from=5e89640e4d44 cost=1.0848 tin=12397 tout=13055 tcache=1270237 calls=2 turns=28 secs=862 models=claude-opus-5.5 verdict=failed -->\n**Autofix failed**; `autofix:failed` stays: no more automatic retries, a person is next\n\n```\nthe lanes still fail after the fix and one more turn:\n`just lane desktop` failed:\nerror: override toolchain '1.99.1-x86_64-unknown-linux-gnu' is not installed: the toolchain file at '/workspace/apex/autofix-tmp/yi-autofix-neltiamr/work/clone/desktop/rust-toolchain.toml' specifies an uninstalled toolchain\n```\n\n<sub>autofix (gate) \u00b7 claude-opus-5.5 \u00b7 2 call(s), 28 turn(s) \u00b7 in 12.4k (cached 1.27M) \u00b7 out 13.1k \u00b7 $1.08 \u00b7 14m22s \u00b7 skills read none \u00b7 this PR $28.83 \u00b7 today $41.72</sub>\n"
+  },
+  {
+   "created_at": "2026-11-27T13:51:23Z",
+   "user": {
+    "login": "yi-bot"
+   },
+   "body": "<!-- yi-autofix -->\n<!-- yi-autofix-meta pr=2375 from=5e89640e4d44 cost=0.4228 tin=3856 tout=4263 tcache=357784 calls=2 turns=9 secs=223 models=claude-opus-5.5 verdict=failed -->\n**Autofix failed**; `autofix:failed` stays: no more automatic retries, a person is next\n\n```\nthe lanes still fail after the fix and one more turn:\n`just lane desktop` failed:\nerror: override toolchain '1.99.1-x86_64-unknown-linux-gnu' is not installed: the toolchain file at '/workspace/apex/autofix-tmp/yi-autofix-0uf20__k/work/clone/desktop/rust-toolchain.toml' specifies an uninstalled toolchain\n```\n\n<sub>autofix (gate) \u00b7 claude-opus-5.5 \u00b7 2 call(s), 9 turn(s) \u00b7 in 3.9k (cached 357.8k) \u00b7 out 4.3k \u00b7 $0.42 \u00b7 3m43s \u00b7 skills read none \u00b7 this PR $29.25 \u00b7 today $42.98</sub>\n"
+  },
+  {
+   "created_at": "2026-11-27T14:23:08Z",
+   "user": {
+    "login": "yi-bot"
+   },
+   "body": "<!-- yi-autofix -->\n<!-- yi-autofix-meta pr=2375 from=5e89640e4d44 cost=0.8664 tin=7816 tout=9866 tcache=740228 calls=2 turns=18 secs=440 models=claude-opus-5.5 verdict=failed -->\n**Autofix failed**; `autofix:failed` stays: no more automatic retries, a person is next\n\n```\nthe lanes still fail after the fix and one more turn:\n`just lane desktop` failed:\nerror: override toolchain '1.99.1-x86_64-unknown-linux-gnu' is not installed: the toolchain file at '/workspace/apex/autofix-tmp/yi-autofix-frd242ar/work/clone/desktop/rust-toolchain.toml' specifies an uninstalled toolchain\n```\n\n<sub>autofix (gate) \u00b7 claude-opus-5.5 \u00b7 2 call(s), 18 turn(s) \u00b7 in 7.8k (cached 740.2k) \u00b7 out 9.9k \u00b7 $0.87 \u00b7 7m20s \u00b7 skills read none \u00b7 this PR $30.12 \u00b7 today $44.51</sub>\n"
+  },
+  {
+   "created_at": "2026-11-27T14:57:09Z",
+   "user": {
+    "login": "yi-bot"
+   },
+   "body": "<!-- yi-autofix -->\n<!-- yi-autofix-meta pr=2375 from=5e89640e4d44 cost=0.9342 tin=11993 tout=11903 tcache=1246114 calls=2 turns=27 secs=1034 models=claude-opus-5.5 verdict=failed -->\n**Autofix failed**; `autofix:failed` stays: no more automatic retries, a person is next\n\n```\nthe lanes still fail after the fix and one more turn:\n`just lane desktop` failed:\nerror: override toolchain '1.99.1-x86_64-unknown-linux-gnu' is not installed: the toolchain file at '/workspace/apex/autofix-tmp/yi-autofix-r0mja1rh/work/clone/desktop/rust-toolchain.toml' specifies an uninstalled toolchain\n```\n\n<sub>autofix (gate) \u00b7 claude-opus-5.5 \u00b7 2 call(s), 27 turn(s) \u00b7 in 12.0k (cached 1.25M) \u00b7 out 11.9k \u00b7 $0.93 \u00b7 17m14s \u00b7 skills read none \u00b7 this PR $31.05 \u00b7 today $47.14</sub>\n"
+  },
+  {
+   "created_at": "2026-11-27T15:14:35Z",
+   "user": {
+    "login": "yi-bot"
+   },
+   "body": "<!-- yi-autofix -->\n<!-- yi-autofix-meta pr=2375 from=5e89640e4d44 cost=0.5245 tin=5768 tout=6484 tcache=549498 calls=2 turns=13 secs=247 models=claude-opus-5.5 verdict=failed -->\n**Autofix failed**; `autofix:failed` stays: no more automatic retries, a person is next\n\n```\nthe lanes still fail after the fix and one more turn:\n`just lane desktop` failed:\nerror: override toolchain '1.99.1-x86_64-unknown-linux-gnu' is not installed: the toolchain file at '/workspace/apex/autofix-tmp/yi-autofix-8e6r37j_/work/clone/desktop/rust-toolchain.toml' specifies an uninstalled toolchain\n```\n\n<sub>autofix (gate) \u00b7 claude-opus-5.5 \u00b7 2 call(s), 13 turn(s) \u00b7 in 5.8k (cached 549.5k) \u00b7 out 6.5k \u00b7 $0.52 \u00b7 4m07s \u00b7 skills read none \u00b7 this PR $31.58 \u00b7 today $48.40</sub>\n"
+  },
+  {
+   "created_at": "2026-11-27T15:35:43Z",
+   "user": {
+    "login": "yi-bot"
+   },
+   "body": "<!-- yi-autofix -->\n<!-- yi-autofix-meta pr=2375 from=5e89640e4d44 cost=0.6753 tin=9258 tout=9193 tcache=921150 calls=2 turns=21 secs=295 models=claude-opus-5.5 verdict=failed -->\n**Autofix failed**; `autofix:failed` stays: no more automatic retries, a person is next\n\n```\nthe lanes still fail after the fix and one more turn:\n`just lane desktop` failed:\nerror: override toolchain '1.99.1-x86_64-unknown-linux-gnu' is not installed: the toolchain file at '/workspace/apex/autofix-tmp/yi-autofix-vekf__o1/work/clone/desktop/rust-toolchain.toml' specifies an uninstalled toolchain\n```\n\n<sub>autofix (gate) \u00b7 claude-opus-5.5 \u00b7 2 call(s), 21 turn(s) \u00b7 in 9.3k (cached 921.1k) \u00b7 out 9.2k \u00b7 $0.68 \u00b7 4m55s \u00b7 skills read none \u00b7 this PR $32.25 \u00b7 today $49.08</sub>\n"
+  },
+  {
+   "created_at": "2026-11-27T15:57:37Z",
+   "user": {
+    "login": "yi-bot"
+   },
+   "body": "<!-- yi-autofix -->\n<!-- yi-autofix-meta pr=2375 from=5e89640e4d44 cost=0.7993 tin=10704 tout=10603 tcache=1133525 calls=2 turns=24 secs=708 models=claude-opus-5.5 verdict=failed -->\n**Autofix failed**; `autofix:failed` stays: no more automatic retries, a person is next\n\n```\nthe lanes still fail after the fix and one more turn:\n`just lane desktop` failed:\nerror: override toolchain '1.99.1-x86_64-unknown-linux-gnu' is not installed: the toolchain file at '/workspace/apex/autofix-tmp/yi-autofix-42m_xa80/work/clone/desktop/rust-toolchain.toml' specifies an uninstalled toolchain\n```\n\n<sub>autofix (gate) \u00b7 claude-opus-5.5 \u00b7 2 call(s), 24 turn(s) \u00b7 in 10.7k (cached 1.13M) \u00b7 out 10.6k \u00b7 $0.80 \u00b7 11m48s \u00b7 skills read none \u00b7 this PR $33.05 \u00b7 today $50.47</sub>\n"
+  },
+  {
+   "created_at": "2026-11-27T16:16:43Z",
+   "user": {
+    "login": "yi-bot"
+   },
+   "body": "<!-- yi-autofix -->\n<!-- yi-autofix-meta pr=2375 from=5e89640e4d44 price=1.29 cost=0.0000 tin=0 tout=0 tcache=0 calls=0 turns=0 secs=0 models=none verdict=capped -->\n**Autofix is waiting**, not stopped: a spend limit delays a fix.\n\nthis PR's fixes have spent $15.03 of the $16.00 they may in 24 hours, and the next fix, priced at $1.29 (its tier's mean), would cross that; that window reopens at 2026-11-28 01:44 UTC, and the next pass after it tries again\n\n<sub>autofix \u00b7 none \u00b7 0 call(s), 0 turn(s) \u00b7 in 0 (cached 0) \u00b7 out 0 \u00b7 $0.00 \u00b7 0s \u00b7 skills read none \u00b7 this PR $33.05 \u00b7 today $51.22</sub>\n"
+  },
+  {
+   "created_at": "2026-11-28T04:38:07Z",
+   "user": {
+    "login": "yi-bot"
+   },
+   "body": "<!-- yi-autofix -->\n<!-- yi-autofix-meta pr=2375 from=5e89640e4d44 cost=1.0260 tin=11131 tout=6254 tcache=1347042 calls=2 turns=24 secs=2144 models=claude-opus-5.5 verdict=failed -->\n**Autofix failed**; `autofix:failed` stays: no more automatic retries, a person is next Lifting the label does not retry this head; `just pr autofix N` does.\n\n```\nthe lanes still fail after the fix and one more turn:\n`just lane desktop` failed:\nerror: test failed, to rerun pass `-p yi-desktop --lib`\n```\n\n<sub>autofix (gate) \u00b7 claude-opus-5.5 \u00b7 2 call(s), 24 turn(s) \u00b7 in 11.1k (cached 1.35M) \u00b7 out 6.3k \u00b7 $1.03 \u00b7 35m44s \u00b7 skills read none \u00b7 this PR $34.08 \u00b7 today $2.01</sub>\n"
+  }
+ ]
+}

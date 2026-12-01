@@ -27,6 +27,30 @@ fn walled(provider: &str) -> Option<String> {
         .find_map(|url| wall.check_url(&url, &workspace))
 }
 
+fn refresh_targets(provider: &str) -> Vec<&str> {
+    if !yi_runtime::CATALOG_PROVIDERS.contains(&provider) {
+        return Vec::new();
+    }
+    let mut targets = vec![provider];
+    if provider != "anthropic" {
+        targets.push("anthropic");
+    }
+    targets
+}
+
+fn due_targets<'a>(
+    provider: &'a str,
+    dir: &std::path::Path,
+    hours: u64,
+    now: std::time::SystemTime,
+    refused: impl Fn(&str) -> bool,
+) -> Vec<&'a str> {
+    refresh_targets(provider)
+        .into_iter()
+        .filter(|target| yi_runtime::catalog_is_stale(dir, target, hours, now) && !refused(target))
+        .collect()
+}
+
 /// A refresh runs beside the session, never in it: the file it writes is read by the next
 /// process, so a slow or failing fetch costs this turn nothing.
 pub(crate) fn spawn_refresh(
@@ -34,24 +58,26 @@ pub(crate) fn spawn_refresh(
     key: Option<&yi_runtime::auth::Secret>,
     proxy: Option<&yi_runtime::ProxyConfig>,
 ) {
-    let Some(hours) = refresh_hours(config().catalog.as_ref()).filter(|_| {
-        yi_runtime::CATALOG_PROVIDERS.contains(&provider) && !yi_runtime::auth::is_custom(provider)
-    }) else {
+    let Some(hours) = refresh_hours(config().catalog.as_ref()) else {
         return;
     };
     let Some(dir) = yi_runtime::catalog_cache_dir() else {
         return;
     };
-    if !yi_runtime::catalog_is_stale(dir, provider, hours, clock()) || walled(provider).is_some() {
-        return;
+    for target in due_targets(provider, dir, hours, clock(), |target| {
+        walled(target).is_some()
+    }) {
+        let session = (target == provider && !yi_runtime::auth::is_custom(provider))
+            .then(|| key.map(|secret| secret.expose().to_owned()));
+        let target = target.to_owned();
+        let proxy = proxy.cloned();
+        std::thread::spawn(move || {
+            let key =
+                session.unwrap_or_else(|| yi_ai_key(&target).map(|key| key.expose().to_owned()));
+            let _next_session_reads_it =
+                yi_runtime::refresh_catalog(dir, &target, key.as_deref(), proxy.as_ref());
+        });
     }
-    let provider = provider.to_owned();
-    let key = key.map(|secret| secret.expose().to_owned());
-    let proxy = proxy.cloned();
-    std::thread::spawn(move || {
-        let _next_session_reads_it =
-            yi_runtime::refresh_catalog(dir, &provider, key.as_deref(), proxy.as_ref());
-    });
 }
 
 pub(crate) fn run(args: &Args) -> i32 {
@@ -157,5 +183,38 @@ pub(crate) fn run(args: &Args) -> i32 {
             );
             2
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_session_on_another_listed_provider_still_refreshes_claude() {
+        let targets = super::refresh_targets;
+        assert_eq!(targets("openrouter"), ["openrouter", "anthropic"]);
+        assert_eq!(targets("anthropic"), ["anthropic"]);
+        assert!(targets("my-local-box").is_empty());
+    }
+
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the staleness check is judged against the real clock, as the refresh itself is"
+    )]
+    fn a_session_on_another_provider_refreshes_a_stale_claude_catalog() {
+        let dir = std::env::temp_dir().join(format!("yi-catalog-due-{}", std::process::id()));
+        let now = std::time::SystemTime::now();
+        assert_eq!(
+            super::due_targets("openrouter", &dir, 24, now, |_| false),
+            ["openrouter", "anthropic"]
+        );
+        assert_eq!(
+            super::due_targets("openrouter", &dir, 24, now, |target| target == "anthropic"),
+            ["openrouter"]
+        );
+        assert_eq!(
+            super::due_targets("anthropic", &dir, 24, now, |_| false),
+            ["anthropic"]
+        );
     }
 }

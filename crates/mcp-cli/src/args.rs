@@ -62,6 +62,18 @@ pub enum Command {
         profile: String,
         purge: bool,
     },
+    Add {
+        name: String,
+        target: Vec<String>,
+        project: bool,
+    },
+    Remove {
+        name: String,
+    },
+    SetDisabled {
+        name: String,
+        disabled: bool,
+    },
     Close {
         session: String,
     },
@@ -100,7 +112,7 @@ fn split_flags(args: &[String]) -> Result<SplitArgs, String> {
         let arg = &args[index];
         match arg.as_str() {
             "--json" => flags.json = true,
-            "--no-profile" | "--no-browser" | "--purge" => {
+            "--no-profile" | "--no-browser" | "--purge" | "--project" => {
                 options.push((arg.clone(), String::new()));
             }
             "--max-chars" | "--max-results" | "--schema" | "--schema-mode" | "-m" | "--profile"
@@ -303,6 +315,30 @@ pub fn parse(args: &[String]) -> Result<Parsed, String> {
                 Command::Grep {
                     pattern,
                     max_results,
+                }
+            }
+            "add" => {
+                let name = positional
+                    .get(1)
+                    .ok_or("add requires a name, then a URL, a command, or a JSON entry")?
+                    .clone();
+                Command::Add {
+                    name,
+                    target: positional.get(2..).unwrap_or_default().to_vec(),
+                    project: option(&options, "--project").is_some(),
+                }
+            }
+            "remove" | "enable" | "disable" => {
+                let name = positional
+                    .get(1)
+                    .ok_or_else(|| format!("{first} requires a server name"))?
+                    .clone();
+                match first {
+                    "remove" => Command::Remove { name },
+                    other => Command::SetDisabled {
+                        name,
+                        disabled: other == "disable",
+                    },
                 }
             }
             other => return Err(format!("unknown command {other} (try help)")),

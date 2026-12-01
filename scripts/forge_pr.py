@@ -35,9 +35,12 @@ def job_secs(workflow):
     return int(found.group(1)) * 60
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "scripts/guardrails"))
-import forge_tracking  # noqa: E402
+import forge  # noqa: E402
+import gitrun  # noqa: E402
 import checkout_guard  # noqa: E402
+import check_pr_metadata as gate  # noqa: E402
 from check_pr_metadata import DRAFT  # noqa: E402
+from forge_tracking import BOT  # noqa: E402
 from _common import base_commit  # noqa: E402
 import check_intent  # noqa: E402
 from check_changes import pending  # noqa: E402
@@ -47,17 +50,24 @@ SUBJECT_LIMIT = 72
 LINUX_TARGET = "x86_64-unknown-linux-gnu"
 PLATFORM = sys.platform
 POLL = 20
-WEB = "https://git.example.invalid"
-HOST = WEB.removeprefix("https://")
+WEB = f"https://{forge.HOST}"
 # Invariant: a bot pass gives every forge call one of these, so a hung fgj or fetch ends that one PR's step;
 # a fetch moves history and gets the longer one.
-FORGE_SECS, GIT_SECS = 60, 300
+FORGE_SECS, GIT_SECS = 60, gitrun.SECS
+# A merge or an update is a git merge on the forge, hooks and a status fan-out, so it gets the longest limit here.
+MERGE_SECS = GIT_SECS
+# A person's commit and push run the repository's hooks, which run the gates, so they get two hours.
+HOOK_SECS = 2 * 3600
 
 
-def git(*args, check=False, timeout=None):
-    out = subprocess.run(("git", "-C", str(ROOT)) + args, capture_output=True, text=True, errors="replace", check=False, timeout=timeout)
+def git(*args, check=False, timeout=None, quiet=False):
+    """git in this checkout, its stdout stripped. A nonzero exit is SystemExit under `check` (a person's verb), the output
+    as it stands under `quiet` (the caller reads a failure as an answer and says why), else gitrun.Failed."""
+    out = gitrun.run(("git", "-C", str(ROOT)) + args, timeout=timeout or GIT_SECS, text=True, errors="replace")
     if check and out.returncode != 0:
         raise SystemExit(f"git {' '.join(args)}: {out.stderr.strip()}")
+    if out.returncode and not quiet:
+        raise gitrun.Failed(f"git {' '.join(args)}: {out.stderr.strip()}")
     return out.stdout.strip()
 
 
@@ -81,41 +91,24 @@ def repo():
 
 def scope():
     """`-R` and `--hostname` on every fgj verb: a worktree's `.git` is a file fgj cannot read."""
-    return ("-R", repo(), "--hostname", HOST)
+    return ("-R", repo(), "--hostname", forge.HOST)
 
 
-def fgj_api(method, path, payload=None, timeout=None):
-    """A missing resource is None, the way check_pr_metadata's transport expects.
-
-    fgj prints the response body on stdout whatever the status and `HTTP <code>` on
-    stderr with exit 1 when it is not 2xx, so a 404 is read from stderr, not parsed."""
-    command = ["fgj", "api", "--hostname", HOST, "-X", method, path.lstrip("/")]
-    body = None
-    if payload is not None:
-        command += ["--input", "-"]
-        body = json.dumps(payload)
-    out = subprocess.run(command, input=body, capture_output=True, text=True, check=False, timeout=timeout)
-    if out.returncode and "HTTP 404" in out.stderr:
-        return None
-    text = (out.stdout or out.stderr).strip()
-    try:
-        return json.loads(text)
-    except json.JSONDecodeError:
-        return {"message": text}
+fgj_api = forge.api
 
 
 def branch():
     return git("rev-parse", "--abbrev-ref", "HEAD")
 
 
-def pull(number, timeout=None):
+def pull(number, timeout=FORGE_SECS):
     pr = fgj_api("GET", f"repos/{repo()}/pulls/{number}", timeout=timeout)
     if not pr or "number" not in pr:
         raise SystemExit(f"#{number}: {pr.get('message') if pr else 'no such pull request'}")
     return pr
 
 
-def open_pulls(timeout=None):
+def open_pulls(timeout=FORGE_SECS):
     """Every open pull request, page by page: the forge returns 50 a page, and a reader of page one
     alone never sees the oldest. Incident: 102 were open and a pass saw #1830..#1891 only."""
     bad = []
@@ -126,7 +119,7 @@ def open_pulls(timeout=None):
             bad.append(batch)
         return batch
 
-    found = list(forge_tracking.paged(transport, f"repos/{repo()}/pulls?state=open"))
+    found = list(forge.paged(transport, f"repos/{repo()}/pulls?state=open"))
     # Incident: an unsigned fgj answered the listing with an error object the loop then indexed, so
     # every page's reply is judged, and a 404 (None) is a failed page, not an empty one.
     return bad[0] if bad else found
@@ -151,6 +144,39 @@ def pull_number(arg):
 # --- the pure decisions ----------------------------------------------------------
 
 
+GATE_LANES = ("gate (desktop)", "gate (guardrails)", "gate (lint)", "gate (test)")
+
+
+def head_lanes(jobs, lanes=GATE_LANES):
+    """Invariant: the forge makes every lane of the gate a `Waiting to run` status in the second it
+    makes the run, so a head whose other lanes have one and whose desktop lane has none predates it."""
+    predates = "gate (desktop)" not in jobs and all(lane in jobs for lane in GATE_LANES if lane != "gate (desktop)")
+    return [lane for lane in lanes if lane != "gate (desktop)" or not predates]
+
+
+BOT_PATHS = (".forgejo/workflows/", "scripts/hooks/", "scripts/pr_review.py", "scripts/pr_autofix.py", "scripts/pr_queue.py",
+             "scripts/forge.py", "scripts/forge_pr.py", "scripts/gitrun.py", "scripts/ledger.py", "scripts/forge_tracking.py", "scripts/forgejo_pr_comment.py", "scripts/runner_retry.py", "scripts/bot_meter.py",
+             "scripts/lane_needs.sh")
+# What the fixer's worker runs or is built from: a change to any of these is proven in that worker before it lands (box.yml).
+BOX_PATHS = (*BOT_PATHS, "justfile", "desktop/justfile", "rust-toolchain.toml", "desktop/rust-toolchain.toml")
+
+
+def every(path, words, timeout=FORGE_SECS, gone_empty=False):
+    """Every page of the listing at `path`; Unanswered in the caller's `words` when a page is no listing, a 404 included
+    unless `gone_empty`, where an empty answer (a 404's None) lists nothing: only the labels, where every write then refuses."""
+    def page(method, url, _):
+        answer = fgj_api(method, url, timeout=timeout)
+        return forge.listed(answer or [] if gone_empty else answer, words)
+    return list(forge.paged(page, path))
+
+
+def bots(number, among=BOT_PATHS):
+    """Invariant: the workflows run main's scripts, so landing a PR that edits a bot deploys it; only the owner's label does."""
+    paths = (f.get(key) or "" for f in every(f"repos/{repo()}/pulls/{number}/files?x=1", f"the forge did not list #{number}'s changed files")
+             for key in ("filename", "previous_filename"))
+    return any(path.startswith(among) for path in paths)
+
+
 def required_jobs(contexts):
     """`pr / gate (test) (pull_request)` is the job named `gate (test)`."""
     jobs = []
@@ -168,9 +194,7 @@ def decide(pr, jobs, required, behind):
         return "closed"
     if behind:
         return "behind"
-    import pr_review
-
-    required = pr_review.head_lanes(jobs, required)
+    required = head_lanes(jobs, required)
     failed = [job for job in required if jobs.get(job) == "failure"]
     if "title" in failed:
         return "failed:title"
@@ -279,10 +303,11 @@ def cmd_commit(args):
     message = ["-m", args.subject.strip()]
     if args.body:
         message += ["-m", read_body(args.body)]
-    out = subprocess.run(("git", "-C", str(ROOT), "commit", "-q", *message, *(("--", *args.paths) if args.paths else ())), check=False)
+    out = gitrun.run(("git", "-C", str(ROOT), "commit", "-q", *message, *(("--", *args.paths) if args.paths else ())), capture=False, timeout=HOOK_SECS)
     if out.returncode != 0:
         return out.returncode
-    print(f"committed {git('rev-parse', '--short', 'HEAD')} {args.subject.strip()}")
+    # The commit landed, so an unread short hash is only missing from this line.
+    print(f"committed {git('rev-parse', '--short', 'HEAD', quiet=True)} {args.subject.strip()}")
     return 0
 
 
@@ -377,7 +402,7 @@ def cmd_push(args):
     if linux_clippy():
         return 1
     print(f"push: {name}; the forge gate runs the lanes — `just pr status N` reads the verdict")
-    out = subprocess.run(("git", "-C", str(ROOT), "push", "-u", "origin", name), check=False)
+    out = gitrun.run(("git", "-C", str(ROOT), "push", "-u", "origin", name), capture=False, timeout=HOOK_SECS)
     return out.returncode
 
 
@@ -387,9 +412,15 @@ def pushed():
     return bool(remote) and remote[0] == git("rev-parse", "HEAD")
 
 
-def check_problems(title, body):
-    import check_pr_metadata as gate
+def issue_reader(method, url, payload=None):
+    """check_pr_metadata's transport, bounded: an issue read that did not answer is a forge that did not say."""
+    try:
+        return fgj_api(method, url, payload, timeout=FORGE_SECS)
+    except subprocess.TimeoutExpired:
+        raise forge.Unanswered(f"the forge did not answer {url} within {FORGE_SECS} s, so the body's issues are unread") from None
 
+
+def check_problems(title, body):
     errs = [f"title: {err}" for err in gate.title_errors(title.strip())]
     errs += gate.template_problems(body)
     measured, why = gate.measure()
@@ -397,9 +428,7 @@ def check_problems(title, body):
         return errs + [why]
     ledger_added, changelog_added, src_net, (surface_added, surface_changed) = measured
     errs += gate.surface_problems(body, surface_added, surface_changed)
-    errs += gate.body_problems(
-        fgj_api, "", repo(), body, [gate.row_key(row) for row in ledger_added], changelog_added, src_net
-    )
+    errs += gate.body_problems(issue_reader, "", repo(), body, [gate.row_key(row) for row in ledger_added], changelog_added, src_net)
     return errs
 
 
@@ -467,10 +496,12 @@ def cmd_open(args):
     if not pushed():
         print("open: this branch is not pushed — just push first")
         return 1
-    out = subprocess.run(
-        ("fgj", "pr", "create", *scope(), "--head", branch(), "--base", "main", "--title", title, "--body", body),
-        capture_output=True, text=True, check=False,
-    )
+    try:
+        out = forge.fgj(("fgj", "pr", "create", *scope(), "--head", branch(), "--base", "main", "--title", title, "--body", body),
+                        timeout=FORGE_SECS)
+    except subprocess.TimeoutExpired:
+        print(f"open: the forge did not answer within {FORGE_SECS} s; just pr status before opening it again")
+        return 1
     found = re.search(r"#(\d+)", out.stdout + out.stderr)
     if not found:
         print((out.stdout + out.stderr).strip())
@@ -483,8 +514,6 @@ def cmd_open(args):
 def cmd_edit(args):
     payload = {}
     if args.title:
-        import check_pr_metadata as gate
-
         errs = gate.title_errors(args.title)
         if errs:
             for err in errs:
@@ -503,7 +532,7 @@ def cmd_edit(args):
     if not payload:
         print("edit: nothing to change (--title, --body)")
         return 1
-    answer = fgj_api("PATCH", f"repos/{repo()}/pulls/{args.number}", payload)
+    answer = forge.answered(fgj_api, "PATCH", f"repos/{repo()}/pulls/{args.number}", payload, timeout=FORGE_SECS)
     if not answer or answer.get("message"):
         print(f"#{args.number} not edited: {(answer or {}).get('message', 'the forge answered 404')}")
         return 1
@@ -511,12 +540,87 @@ def cmd_edit(args):
     return 0
 
 
-def comment(number, text, timeout=None):
+def comment(number, text, timeout=FORGE_SECS):
     """Post `text` on the pull request; the forge's answer, which carries an `id` once it took it."""
     return fgj_api("POST", f"repos/{repo()}/issues/{number}/comments", {"body": text}, timeout=timeout)
 
 
-def undraft(number, title, timeout=None):
+def label_ids(name, made=None, timeout=FORGE_SECS):
+    """Label name to id in repository `name`, every page, after making each of `made` (name to color and description) it
+    lacks, an id None where the forge made none; Unanswered when the forge did not list them, which read as no labels before."""
+    have = {label["name"]: label["id"] for label in every(f"repos/{name}/labels?x=1", "the forge did not list the labels", timeout, True)}
+    for label, (color, description) in (made or {}).items():
+        if label not in have:
+            have[label] = (forge.answered(fgj_api, "POST", f"repos/{name}/labels", {"name": label, "color": color, "description": description},
+                                          timeout=timeout) or {}).get("id")
+    return have
+
+
+def set_label(name, number, ids, label, on, timeout=FORGE_SECS):
+    """Put `label` on #`number` or take it off (`ids` None lists them first): True once the forge confirmed it, else a falsy
+    forge.Unconfirmed after one line naming the pull request, the label and the forge's words: a forge that refused, did not
+    answer or listed a label row with no id, and an fgj that never ran, each come back so, never as a raise."""
+    what = f"#{number}'s label {label} {'on' if on else 'off'}"
+    try:
+        ids = label_ids(name, timeout=timeout) if ids is None else ids
+        missed = None if ids.get(label) else forge.Unconfirmed(f"refused: {name} has no `{label}` label")
+    except forge.Unanswered as err:
+        missed = forge.Unconfirmed(f"refused: {err}")
+    except subprocess.TimeoutExpired:
+        missed = forge.Unconfirmed(f"unanswered: the labels were not listed within {timeout} s")
+    except (KeyError, OSError) as err:
+        missed = forge.Unconfirmed(f"unanswered: the labels were not read: {err!r}")
+    if missed is not None:
+        print(f"{what}: {missed}"[:300])
+        return missed
+    moved = forge.wrote(fgj_api, what, *(("POST", f"repos/{name}/issues/{number}/labels", {"labels": [ids[label]]}) if on else
+                                         ("DELETE", f"repos/{name}/issues/{number}/labels/{ids[label]}")), timeout=timeout)
+    return True if moved else moved
+
+
+def alarms(name, timeout=FORGE_SECS):
+    """The bots' own open forge-plumbing issues, every page, False when the forge did not say. Not `q`: a search page
+    of a 2,000-issue repo can miss one, which reads as a green base, and so would a first page of 50 alone."""
+    try:
+        found = every(f"repos/{name}/issues?state=open&type=issues&labels=area:forge-ci&created_by={BOT}", "the forge did not list the alarms", timeout)
+    except (forge.Unanswered, subprocess.TimeoutExpired):
+        # Invariant: False keeps a head red on its base waiting; an empty list would read as a green base.
+        return False
+    return [i for i in found if (i.get("user") or {}).get("login") == BOT]
+
+
+def alarm_of(name, title, timeout=FORGE_SECS):
+    """The bots' one open alarm titled `title`; None for none, False when the forge did not say."""
+    found = alarms(name, timeout)
+    return found if found is False else next((i for i in found if i.get("title") == title), None)
+
+
+def alarm(name, ids, title, body, have=None, timeout=FORGE_SECS):
+    """Open one of the bots' alarms, or give the open one `have` this body: its number, or None after saying why (`ids` None
+    lists them). Invariant: an alarm is no planned work, so no size or milestone; `area:forge-ci` is how alarm_of finds it."""
+    if have:
+        forge.wrote(fgj_api, f"#{have['number']}'s body", "PATCH", f"repos/{name}/issues/{have['number']}", {"body": body}, timeout=timeout)
+        return have["number"]
+    area = (label_ids(name, timeout=timeout) if ids is None else ids).get("area:forge-ci")
+    if area is None:
+        print(f"no `area:forge-ci` label, which is how the next run finds {title!r}, so it is not opened")
+        return None
+    made = forge.wrote(fgj_api, f"opening {title!r}", "POST", f"repos/{name}/issues", {"title": title, "body": body, "labels": [area]}, timeout=timeout)
+    number = made.get("number") if isinstance(made, dict) else None
+    if made:
+        print(f"opening {title!r} answered {number}")
+    return number
+
+
+def close_alarm(name, number, why, timeout=FORGE_SECS):
+    """Close alarm #`number`, saying `why`: whether the forge confirmed it, so a refused or unanswered one is never logged as closed."""
+    closed = forge.wrote(fgj_api, f"{why}; closing #{number}", "PATCH", f"repos/{name}/issues/{number}", {"state": "closed"}, timeout=timeout)
+    if closed:
+        print(f"{why}; #{number} closed")
+    return bool(closed)
+
+
+def undraft(number, title, timeout=FORGE_SECS):
     """Take the pull request titled `title` out of draft: the forge's refusal, or None once it left."""
     answer = fgj_api("PATCH", f"repos/{repo()}/pulls/{number}", {"title": title.removeprefix(DRAFT)}, timeout=timeout) or {}
     return None if answer.get("number") else answer.get("message", "the forge answered 404")
@@ -545,35 +649,53 @@ def cmd_ready(args):
     return 0
 
 
+def ancestor(rev, sha, repo=None):
+    """Whether `rev` is in `sha`'s history: git's exit 0 or 1, and gitrun.Failed on any other.
+    Incident: exit 128 read as behind chose a paid conflict fix."""
+    check = gitrun.run(("git", "-C", str(repo or ROOT), "merge-base", "--is-ancestor", rev, sha), timeout=GIT_SECS, text=True, errors="replace")
+    if check.returncode not in (0, 1):
+        raise gitrun.Failed(f"git merge-base --is-ancestor {rev} {sha[:12]}: {check.stderr.strip()}")
+    return check.returncode == 0
+
+
 def is_behind(pr):
     """The forge's own refusal reason, computed here so it is seen before the merge."""
     git("fetch", "-q", "origin", "main", pr["head"]["ref"])
-    check = subprocess.run(
-        ("git", "-C", str(ROOT), "merge-base", "--is-ancestor", "origin/main", pr["head"]["sha"]),
-        capture_output=True, check=False,
-    )
-    return check.returncode != 0
+    return not ancestor("origin/main", pr["head"]["sha"])
 
 
-def required(timeout=None):
+def required(timeout=FORGE_SECS):
     """Invariant: a merge waits on every gate lane whatever the protection rule lists, because the
     rule is a setting someone can shorten and the merge verb is where red must stop."""
-    import pr_review
-
     protections = fgj_api("GET", f"repos/{repo()}/branch_protections", timeout=timeout)
     protected = ["title"]
     for protection in protections if isinstance(protections, list) else []:
         if protection.get("branch_name") == "main":
             protected = required_jobs(protection.get("status_check_contexts") or [])
     # Rounds are the review's check (unreviewed): an /override leaves the job's status red for good.
-    return [job for job in dict.fromkeys([*pr_review.GATE_LANES, *protected]) if job != "review"]
+    return [job for job in dict.fromkeys([*GATE_LANES, *protected]) if job != "review"]
+
+
+BOX = "box"
+
+
+def with_box(need, jobs):
+    """`need` and the box job where it ran on this head: its paths started it, so the head is not green before it is."""
+    return [*need, *([BOX] if BOX in jobs and BOX not in need else [])]
+
+
+def needed(pr, jobs):
+    """What a merge of `pr` waits on: `required`, and the box job where it ran or where the pull request changes what the
+    fixer's worker runs, so a head that predates the job or deletes it is not merged unproven."""
+    need = with_box(required(), jobs)
+    return need if BOX in need or not bots(pr["number"], BOX_PATHS) else [*need, BOX]
 
 
 # Invariant: a 403 or 500 answers with a message and no statuses, which must not read as nothing waiting.
 UNREAD = "the commit's statuses, unreadable"
 
 
-def status_rows(name, sha, timeout=None):
+def status_rows(name, sha, timeout=FORGE_SECS):
     """The forge's own status objects on one head, in its order; None when the forge did not say."""
     combined = fgj_api("GET", f"repos/{name}/commits/{sha}/status", timeout=timeout)
     if not isinstance(combined, dict) or "message" in combined:
@@ -586,25 +708,19 @@ def as_jobs(rows):
     return [(required_jobs([s["context"]])[0], s["status"], s.get("description") or "") for s in rows]
 
 
-def head_statuses(name, sha, timeout=None):
-    """(job, state, description) for each status on one head, in the forge's order; None when the forge did not say."""
-    rows = status_rows(name, sha, timeout)
-    return None if rows is None else as_jobs(rows)
-
-
 def job_states(rows):
     """Job name to its newest state among `as_jobs` rows; an `error` is a failure."""
     return {job: "failure" if status == "error" else status for job, status, _ in rows}
 
 
-def head_jobs(name, sha, timeout=None):
+def head_jobs(name, sha, timeout=FORGE_SECS):
     """Job name to its newest status on one head. Incident: the task list has no row until a runner
     claims a job, so #1887's waiting rerun read as its old failure, and 60 rows is an hour or two."""
-    rows = head_statuses(name, sha, timeout)
-    return {UNREAD: "pending"} if rows is None else job_states(rows)
+    rows = status_rows(name, sha, timeout)
+    return {UNREAD: "pending"} if rows is None else job_states(as_jobs(rows))
 
 
-def jobs_of(pr, timeout=None):
+def jobs_of(pr, timeout=FORGE_SECS):
     return head_jobs(repo(), pr["head"]["sha"], timeout)
 
 
@@ -627,20 +743,25 @@ def report(pr, jobs, need, verdict):
         hints[verdict] = (f"{verdict[7:]} failed — `just pr retry {pr['number']}` classifies its logs and retries "
                           "only runner failures; push a fix for a code failure")
     print(f"  {hints.get(verdict, verdict)}")
+    if verdict == "failed:title":
+        print("".join(f"  {err}\n" for err in check_problems(pr["title"], pr.get("body") or "")), end="")
 
 
 def cmd_status(args):
     pr = pull(pull_number(args.number))
-    jobs, need = jobs_of(pr), required()
+    jobs = jobs_of(pr)
+    need = needed(pr, jobs)
     verdict = decide(pr, jobs, need, is_behind(pr))
     report(pr, jobs, need, verdict)
-    if verdict == "failed:title":
-        for err in check_problems(pr["title"], pr.get("body") or ""):
-            print(f"  {err}")
     return 0
 
 
-def merge_main(number, timeout=None):
+def unanswered_merge(number):
+    print(f"#{number}: the forge did not answer the merge within {MERGE_SECS} s, and it may still land; just pr status {number}")
+    return 1
+
+
+def merge_main(number, timeout=MERGE_SECS):
     """The forge's refusal to merge main into the pull request, or None once it did."""
     answer = fgj_api("POST", f"repos/{repo()}/pulls/{number}/update?style=merge", timeout=timeout)
     return answer.get("message") if answer else None
@@ -648,14 +769,19 @@ def merge_main(number, timeout=None):
 
 def cmd_update(args):
     number = pull_number(args.number)
-    if refused := merge_main(number):
+    try:
+        refused = merge_main(number)
+    except subprocess.TimeoutExpired:
+        print(f"#{number}: the forge did not answer the update within {MERGE_SECS} s, and it may still land; just pr status {number}")
+        return 1
+    if refused:
         print(refused)
         return 1
     print(f"#{number} brought up to date with main; the gate reruns")
     return 0
 
 
-def rerun_waits(pr, timeout=None):
+def rerun_waits(pr, timeout=FORGE_SECS):
     """The gate's jobs still waiting on this head. The review job is left out: a round runs for hours."""
     jobs = jobs_of(pr, timeout)
     return [job for job in (*required(timeout), UNREAD) if jobs.get(job) == "pending"]
@@ -669,7 +795,7 @@ RERUN_SECS = FORGE_SECS // 4
 def fgj_pr(verb, number, secs):
     """(exit, words) of `fgj pr <verb>`: 0 once done, a refusal's code and words, None when it did not answer in `secs`."""
     try:
-        out = subprocess.run(("fgj", "pr", verb, *scope(), str(number)), capture_output=True, text=True, check=False, timeout=secs)
+        out = forge.fgj(("fgj", "pr", verb, *scope(), str(number)), timeout=secs)
     except subprocess.TimeoutExpired:
         return None, f"no answer within {secs} s"
     return out.returncode, (out.stderr or out.stdout).strip()[-200:]
@@ -734,38 +860,32 @@ def cmd_retry(args):
 def queue_mode():
     """The queue's switch as the tick reads it: the forge's repository variable, and the environment only
     when that read fails, because a workflow exports the variable to the tick and a shell has nothing."""
-    answer = fgj_api("GET", f"repos/{repo()}/actions/variables/MERGE_QUEUE")
+    answer = forge.answered(fgj_api, "GET", f"repos/{repo()}/actions/variables/MERGE_QUEUE", timeout=FORGE_SECS)
     mode = answer.get("data") if isinstance(answer, dict) else None
     if mode in ("off", "shadow", "on"):
         return mode
     why = answer.get("message") if isinstance(answer, dict) else "no answer"
-    told = os.environ.get("MERGE_QUEUE") or "off"
+    told = os.environ.get("MERGE_QUEUE")
+    if not told:
+        # Invariant: an unread switch is never "off": that would merge past a queue that may be on.
+        raise forge.Unanswered(f"merge: the forge did not say whether the queue is on ({why}), and no MERGE_QUEUE is set here, "
+                               "so nothing merges")
     print(f"merge: the forge did not read MERGE_QUEUE ({why}), so the environment says {told}")
     return told
 
 
-def unreviewed(number, pr):
-    """What the rounds still owe before a merge; nothing while rounds only report (shadow)."""
-    import pr_review
-
-    if pr_review.MODE != "blocking":
-        return []
-    rounds = pr_review.rounds_of(pr_review.comments(repo(), number), pr_review.authors(), number)
-    return pr_review.ready_problems(rounds, pr["head"]["sha"], pr_review.holds_for(number, pr["base"]["ref"]))
-
-
 def cmd_merge(args):
+    import pr_queue, pr_review
+
     number = pull_number(args.number)
     if getattr(args, "now", False):
-        import pr_queue
-
         return pr_queue.cmd_merge_now(number)
     mode = queue_mode()
-    need = required()
     deadline = time.monotonic() + args.timeout * 60
     while True:
         pr = pull(number)
         jobs = jobs_of(pr)
+        need = needed(pr, jobs)
         verdict = decide(pr, jobs, need, is_behind(pr))
         if verdict == "behind" and pr.get("mergeable") is not False and mode != "on":
             # Invariant: main's rule no longer blocks an outdated branch, so a clean behind PR merges as it stands.
@@ -780,19 +900,20 @@ def cmd_merge(args):
                     print(f"merge: stopped — the forge refused to update #{number}; merge origin/main by hand")
                     return 1
             else:
-                import pr_queue
-
                 print(f"#{number} is behind main without a conflict; queueing it")
                 return pr_queue.cmd_queue(argparse.Namespace(number=number), mode)
         elif verdict == "green":
-            if errs := unreviewed(number, pr):
+            if errs := pr_review.unreviewed(number, pr):
                 for err in errs:
                     print(f"  {err}")
                 print(f"merge: refused — #{number} needs a review round clean on its head")
                 return 1
             # The head the gates were read on: the forge refuses a head that moved since.
-            answer = fgj_api("POST", f"repos/{repo()}/pulls/{number}/merge",
-                             {"Do": "merge", "head_commit_id": pr["head"]["sha"]})
+            try:
+                answer = fgj_api("POST", f"repos/{repo()}/pulls/{number}/merge", {"Do": "merge", "head_commit_id": pr["head"]["sha"]},
+                                 timeout=MERGE_SECS)
+            except subprocess.TimeoutExpired:
+                return unanswered_merge(number)
             if answer and answer.get("message"):
                 print(f"merge refused: {answer['message']}")
                 if "behind" not in answer["message"]:
@@ -807,9 +928,6 @@ def cmd_merge(args):
                 time.sleep(POLL)
                 continue
             report(pr, jobs, need, verdict)
-            if verdict == "failed:title":
-                for err in check_problems(pr["title"], pr.get("body") or ""):
-                    print(f"  {err}")
             return 1
         elif not args.wait:
             report(pr, jobs, need, verdict)
@@ -828,14 +946,14 @@ def refresh_from_main():
         print(f"land: {why}")
         return 1
     git("fetch", "--no-tags", "origin", "main", check=True)
-    subprocess.run(("git", "-C", str(ROOT), "config", "merge.baseline.driver",
-                    f"{sys.executable} scripts/merge_baseline.py %O %A %B"), check=False)
-    if subprocess.run(("git", "-C", str(ROOT), "merge-base", "--is-ancestor", "origin/main", "HEAD")).returncode == 0:
+    git("config", "merge.baseline.driver", f"{sys.executable} scripts/merge_baseline.py %O %A %B", check=True)
+    if gitrun.run(("git", "-C", str(ROOT), "merge-base", "--is-ancestor", "origin/main", "HEAD"), timeout=GIT_SECS).returncode == 0:
         print("land: up to date with origin/main")
         return 0
-    merged = subprocess.run(("git", "-C", str(ROOT), "merge", "--no-edit", "origin/main"), capture_output=True, text=True)
+    merged = gitrun.run(("git", "-C", str(ROOT), "merge", "--no-edit", "origin/main"), text=True, timeout=GIT_SECS)
     if merged.returncode != 0:
-        left = git("diff", "--name-only", "--diff-filter=U")
+        # The merge already failed and says so below; the list is what a person resolves, empty when unread.
+        left = git("diff", "--name-only", "--diff-filter=U", quiet=True)
         print("land: origin/main merged with conflicts a person resolves:")
         for path in left.splitlines():
             print(f"  {path}")
@@ -948,7 +1066,6 @@ def selfcheck():
     assert dedupe_counted("## Summary\n\na\n\n## Files edited\n\nb\n", counted) == "", "nothing owed, nothing appended"
     # Incident: measure() grew the surface delta and this unpack still took three, so
     # `just pr open`, `pr check` and `land` died on a ValueError before asking anything.
-    import check_pr_metadata as gate
     def fake_measure(measured):
         """Replaces check_pr_metadata.measure with one returning `measured`; returns (the saved measure, the body with every REQUIRED section)."""
         saved = gate.measure
@@ -970,8 +1087,10 @@ def selfcheck():
     import contextlib, io, types
     import pr_review
 
-    real_fgj, real_pull = globals()["fgj_api"], globals()["pull"]
+    real_fgj, real_pull, real_git = globals()["fgj_api"], globals()["pull"], pr_review.forge_pr.git
     real_rounds = pr_review.comments, pr_review.authors
+    # Incident: the ready case fetched the PR from the real forge, and only the runner, holding no credential, said so.
+    pr_review.forge_pr.git = lambda *a, **k: "" if a[0] == "fetch" else real_git(*a, **k)
     globals()["pull"] = lambda n: {"number": n, "title": DRAFT + "Keep the gate", "head": {"sha": "abc1234"}, "base": {"ref": "main"}}
     globals()["fgj_api"] = lambda method, path, payload=None, timeout=None: {"message": "edits are forbidden"}
     clean = [{"id": n, "user": {"login": "jack"}, "body": f"<!-- yi-round {n} -->\n<!-- yi-round-meta pr=7 sha=abc1234 verdict=clean -->\n"} for n in (1, 2)]
@@ -984,11 +1103,15 @@ def selfcheck():
         with contextlib.redirect_stdout(io.StringIO()) as patched:
             stopped = cmd_ready(argparse.Namespace(number=7))
     finally:
-        globals()["fgj_api"], globals()["pull"] = real_fgj, real_pull
+        globals()["fgj_api"], globals()["pull"], pr_review.forge_pr.git = real_fgj, real_pull, real_git
         pr_review.comments, pr_review.authors = real_rounds
     assert unread == 1 and "refused" in said.getvalue(), "a draft with no rounds is not readied"
     assert stopped == 1 and "not readied" in patched.getvalue(), "a refused title PATCH stops the ready verb"
-    fakes = {name: globals()[name] for name in ("pull", "jobs_of", "required", "is_behind", "decide", "unreviewed", "fgj_api")}
+    def stub(**names):
+        """Stand in for this module's names and for the review's `unreviewed`, which the merge verb asks."""
+        pr_review.unreviewed = names.pop("unreviewed", pr_review.unreviewed)
+        globals().update(names)
+    fakes = {**{name: globals()[name] for name in ("pull", "jobs_of", "required", "is_behind", "decide", "fgj_api")}, "unreviewed": pr_review.unreviewed}
     def forge_variable(mode, sink=None, merge=None):
         """A forge whose MERGE_QUEUE answers `mode` (None: the token may not read it); other calls land in `sink`."""
         def forge(method, path, payload=None, timeout=None):
@@ -1000,7 +1123,7 @@ def selfcheck():
         return forge
 
     posted = []
-    globals().update(pull=lambda n: {"number": n, "title": "Keep the gate", "head": {"sha": "abc1234"}, "base": {"ref": "main"}},
+    stub(pull=lambda n: {"number": n, "title": "Keep the gate", "head": {"sha": "abc1234"}, "base": {"ref": "main"}},
                      jobs_of=lambda pr: {}, required=lambda: [], is_behind=lambda pr: False, decide=lambda *a: "green",
                      unreviewed=lambda n, pr: ["0 review round(s); a PR needs one"],
                      fgj_api=forge_variable("off", posted))
@@ -1008,41 +1131,80 @@ def selfcheck():
         with contextlib.redirect_stdout(io.StringIO()) as merging:
             held = cmd_merge(argparse.Namespace(number=7, timeout=1, wait=False))
     finally:
-        globals().update(fakes)
+        stub(**fakes)
     assert held == 1 and not posted and "needs a review round" in merging.getvalue(), "a green PR without rounds is not merged"
-    globals().update(pull=lambda n: {"number": n, "title": "Keep the gate", "mergeable": False,
+    stub(pull=lambda n: {"number": n, "title": "Keep the gate", "mergeable": False,
                                      "head": {"sha": "abc1234"}, "base": {"ref": "main"}},
                      jobs_of=lambda pr: {}, required=lambda: [], is_behind=lambda pr: True, decide=lambda *a: "behind",
                      fgj_api=lambda method, path, payload=None, timeout=None: {"message": "merge conflict"})
     try:
-        with contextlib.redirect_stdout(io.StringIO()) as conflicted:
+        with contextlib.redirect_stdout(io.StringIO()) as conflicted, __import__("unittest.mock").mock.patch.dict(__import__("os").environ, {"MERGE_QUEUE": "off"}):
             refused = cmd_merge(argparse.Namespace(number=7, timeout=0, wait=True))
     finally:
-        globals().update(fakes)
+        stub(**fakes)
     assert refused == 1 and "refused to update" in conflicted.getvalue(), "a refused update stops the merge loop"
     import os, pr_queue
     from unittest import mock
 
     # The switch is the forge's repository variable: queue.yml exports it to the tick, and a shell has nothing.
-    globals().update(fgj_api=forge_variable("on"))
+    stub(fgj_api=forge_variable("on"))
     try:
         with mock.patch.dict(os.environ, {"MERGE_QUEUE": "off"}), contextlib.redirect_stdout(io.StringIO()):
             told = queue_mode()
     finally:
-        globals().update(fakes)
+        stub(**fakes)
     assert told == "on", f"the queue's switch was read from the shell while the forge said on: {told}"
-    globals().update(fgj_api=forge_variable(None))
+    stub(fgj_api=forge_variable(None))
     try:
         with mock.patch.dict(os.environ, {"MERGE_QUEUE": "shadow"}), contextlib.redirect_stdout(io.StringIO()) as unread:
             told = queue_mode()
     finally:
-        globals().update(fakes)
+        stub(**fakes)
     assert told == "shadow" and "403 the token may not read variables" in unread.getvalue() and "shadow" in unread.getvalue(), (
         f"a forge that cannot answer MERGE_QUEUE fell back without saying which it used: {told}, {unread.getvalue()!r}")
+    # A switch nothing names is never "off": unread with no environment, the merge says so and lands nothing.
+    def slow(method, path, payload=None, timeout=None):
+        raise subprocess.TimeoutExpired("fgj", timeout)
+    for unread_forge in (forge_variable(None), slow):
+        stub(fgj_api=unread_forge)
+        try:
+            with mock.patch.dict(os.environ, {"MERGE_QUEUE": ""}), contextlib.redirect_stdout(io.StringIO()):
+                told = queue_mode()
+        except forge.Unanswered as err:
+            told = str(err)
+        finally:
+            stub(**fakes)
+        assert "did not say whether the queue is on" in told, f"an unread queue switch with no environment read as {told!r}"
+    merges = []
+    def timed_out(method, path, payload=None, timeout=None):
+        if path.endswith("/merge") or "/update" in path:
+            merges.append(timeout)
+            raise subprocess.TimeoutExpired("fgj", timeout)
+        return forge_variable("off")(method, path, payload, timeout)
+    stub(pull=lambda n: {"number": n, "title": "Keep the gate", "head": {"sha": "abc1234"}, "base": {"ref": "main"}},
+                     jobs_of=lambda pr: {}, required=lambda: [], is_behind=lambda pr: False, decide=lambda *a: "green",
+                     unreviewed=lambda n, pr: [], fgj_api=timed_out)
+    try:
+        with contextlib.redirect_stdout(io.StringIO()) as slow_merge:
+            got = cmd_merge(argparse.Namespace(number=7, timeout=0, wait=False)), cmd_update(argparse.Namespace(number=7))
+    finally:
+        stub(**fakes)
+    assert got == (1, 1) and merges == [GIT_SECS] * 2 and "merge refused" not in slow_merge.getvalue() \
+        and slow_merge.getvalue().count("may still land; just pr status 7") == 2, \
+        f"a merge and an update that did not answer said {slow_merge.getvalue()!r} with limits {merges}, exits {got}"
+    stub(fgj_api=slow)
+    try:
+        issue_reader("GET", "repos/o/r/issues/5")
+        read = "an answer"
+    except forge.Unanswered as err:
+        read = str(err)
+    finally:
+        stub(**fakes)
+    assert "did not answer" in read, f"an issue read that did not answer read as {read}"
 
     behind = {"number": 7, "title": "Keep the gate", "mergeable": True, "head": {"sha": "abc1234"}, "base": {"ref": "main"}}
     queued = []
-    globals().update(pull=lambda n: behind, jobs_of=lambda pr: {}, required=lambda: [], is_behind=lambda pr: True,
+    stub(pull=lambda n: behind, jobs_of=lambda pr: {}, required=lambda: [], is_behind=lambda pr: True,
                      decide=lambda pr, jobs, need, is_behind: "behind" if is_behind else "green", unreviewed=lambda n, pr: [],
                      fgj_api=forge_variable("on", queued))
     try:
@@ -1051,11 +1213,11 @@ def selfcheck():
                 contextlib.redirect_stdout(io.StringIO()):
             clean = cmd_merge(argparse.Namespace(number=7, timeout=0, wait=False))
     finally:
-        globals().update(fakes)
+        stub(**fakes)
     assert clean == 0 and queued == [(7, "on")], (
         f"a behind, clean PR did not reach the queue the forge says is on: exit={clean}, calls={queued}")
     merged = []
-    globals().update(pull=lambda n: {"number": n, "title": "Keep the gate", "mergeable": True, "merged": bool(merged),
+    stub(pull=lambda n: {"number": n, "title": "Keep the gate", "mergeable": True, "merged": bool(merged),
                                      "state": "open", "head": {"sha": "abc1234"}, "base": {"ref": "main"}},
                      jobs_of=lambda pr: {}, required=lambda: [], is_behind=lambda pr: True, unreviewed=lambda n, pr: [],
                      decide=lambda pr, jobs, need, behind: "merged" if pr["merged"] else "behind" if behind else "green",
@@ -1064,11 +1226,11 @@ def selfcheck():
         with mock.patch.dict(os.environ, {"MERGE_QUEUE": "on"}), contextlib.redirect_stdout(io.StringIO()):
             cmd_merge(argparse.Namespace(number=7, timeout=0, wait=False))
     finally:
-        globals().update(fakes)
+        stub(**fakes)
     assert merged and merged[-1].endswith("pulls/7/merge"), (
         f"a behind, clean PR was queued for a forge whose variable is off: {merged}")
     updated = []
-    globals().update(pull=lambda n: {"number": n, "title": "Keep the gate", "mergeable": True, "merged": False,
+    stub(pull=lambda n: {"number": n, "title": "Keep the gate", "mergeable": True, "merged": False,
                                      "state": "open", "head": {"sha": "abc1234"}, "base": {"ref": "main"}},
                      jobs_of=lambda pr: {}, required=lambda: [], is_behind=lambda pr: False,
                      decide=lambda pr, jobs, need, behind: "green", unreviewed=lambda n, pr: [],
@@ -1077,7 +1239,7 @@ def selfcheck():
         with mock.patch.dict(os.environ, {"MERGE_QUEUE": "off"}), contextlib.redirect_stdout(io.StringIO()):
             code = cmd_merge(argparse.Namespace(number=7, timeout=0, wait=True))
     finally:
-        globals().update(fakes)
+        stub(**fakes)
     assert code == 0 and [path.rsplit("/pulls/7/", 1)[-1] for path in updated] == ["merge", "update?style=merge"], (
         f"a green merge the forge refused as out of date never reached the update: exit={code}, calls={updated}")
 
@@ -1097,19 +1259,17 @@ def selfcheck():
             return {"number": 7, "title": "Keep the gate", "state": "closed" if posts else "open", "merged": bool(posts),
                     "head": {"sha": "abc1234", "ref": "x"}, "base": {"ref": "main"}}
 
-        saved = {name: globals()[name] for name in ("fgj_api", "repo", "is_behind", "unreviewed", "POLL")}
-        globals().update(fgj_api=forge, repo=lambda: "apex/yi", is_behind=lambda pr: False,
+        saved = {**{name: globals()[name] for name in ("fgj_api", "repo", "is_behind", "POLL")}, "unreviewed": pr_review.unreviewed}
+        stub(fgj_api=forge, repo=lambda: "apex/yi", is_behind=lambda pr: False,
                          unreviewed=lambda n, pr: [], POLL=0)
         try:
-            with contextlib.redirect_stdout(io.StringIO()):
+            with contextlib.redirect_stdout(io.StringIO()), __import__("unittest.mock").mock.patch.dict(__import__("os").environ, {"MERGE_QUEUE": "off"}):
                 code = cmd_merge(argparse.Namespace(number=7, timeout=1, wait=False))
         finally:
-            globals().update(saved)
+            stub(**saved)
         return code, posts
 
-    import pr_review
-
-    green = {**dict.fromkeys(pr_review.GATE_LANES, "success"), "title": "success"}
+    green = {**dict.fromkeys(GATE_LANES, "success"), "title": "success"}
     listed = ["pr / title (pull_request)"]
     code, posts = merge_on_fake_forge(listed, green)
     assert code == 0 and posts == [{"Do": "merge", "head_commit_id": "abc1234"}], ("the merge names the head the gates ran on", posts)
@@ -1158,10 +1318,23 @@ def selfcheck():
                          ([{"branch_name": "main", "status_check_contexts": ["pr / title (pull_request)", "review / review (pull_request_target)"]}], ["title"])):
         globals().update(fgj_api=lambda *a, **k: answer, repo=lambda: "o/r")
         try:
-            assert required() == [*pr_review.GATE_LANES, *want], ("required()", answer, required())
+            assert required() == [*GATE_LANES, *want], ("required()", answer, required())
             assert "gate (desktop)" in required(), "a merge does not wait on the desktop lane"
         finally:
             globals().update(fgj_api=saved_forge[0], repo=saved_forge[1])
+    # The box job is waited on where it ran, and where the pull request's own paths start it and it never did.
+    passed, real_bots = {**dict.fromkeys(GATE_LANES, "success"), "title": "success"}, bots
+    globals().update(fgj_api=lambda *a, **k: None, repo=lambda: "o/r")
+    try:
+        for touched, jobs, waits in ((False, passed, False), (False, {**passed, BOX: "pending"}, True), (True, passed, True), (True, {**passed, BOX: "success"}, True)):
+            globals()["bots"] = lambda number, among=None: touched and among == BOX_PATHS
+            need = needed({"number": 7}, jobs)
+            assert (BOX in need) == waits and need.count(BOX) <= 1, ("needed()", touched, jobs.get(BOX), need)
+            green = decide({"state": "open", "title": "t"}, jobs, need, False) == "green"
+            assert green == (not waits or jobs.get(BOX) == "success"), ("a merge's verdict with the box job", touched, jobs.get(BOX))
+    finally:
+        globals()["bots"] = real_bots
+        globals().update(fgj_api=saved_forge[0], repo=saved_forge[1])
     real_measure, _ = fake_measure(([], [], 0, ([], [])))
     body_file = pathlib.Path(tempfile.gettempdir()) / "forge_pr_selfcheck_body.md"
     body_file.write_text("## Summary\n\nwords\n")
@@ -1215,7 +1388,7 @@ def selfcheck():
     import runner_retry
     assert runner_retry.selfcheck() == 0, "runner retry selfcheck"
     land_guard_selfcheck()
-    assert not (bad := rerun_cases()), bad
+    assert not (bad := rerun_cases() + git_failure_cases("forge_pr.git", git) + behind_cases()), bad
     for off in ("timeout", "close-timeout", "close-short", "close", "read"):
         assert rerun_cases(off), f"a rerun with its {off} rule disabled passes every case, so the case refutes nothing"
     assert (spent := rerun_worst()) <= 270, f"a rerun whose every call answers at its limit takes {spent} s, past 270"
@@ -1319,6 +1492,140 @@ def rerun_cases(off=""):
                 or read == "prehang" and acts or read == "hang" and acts.count("reopen") > 1:
             bad.append(f"close {close}, reopen {reopen}, read {read}: answered {got} saying {out.getvalue().strip()!r} with {acts}, "
                        f"not {code} naming {said!r} {'with' if reopened else 'without'} a reopen; the PR ends {state[0]}")
+    return bad
+
+
+def git_failure_cases(name, call):
+    """`call(*args)`, a wrapper running git in ROOT, against a scratch repository: a failure is never its answer."""
+    from unittest import mock
+    bad = []
+    with tempfile.TemporaryDirectory() as tmp, mock.patch.object(sys.modules[__name__], "ROOT", pathlib.Path(tmp)):
+        gitrun.run(("git", "init", "-q", tmp), timeout=30)
+        path = os.environ.get("PATH", "")
+        for why, args, secs, path in (("exit 1", ("config", "--get", "no.such.key"), GIT_SECS, path), ("exit 128", ("rev-parse", "nope"), GIT_SECS, path),
+                                      ("a timeout", ("-c", "alias.slow=!sleep 5", "slow"), 0.5, path), ("git missing from PATH", ("status",), GIT_SECS, tmp)):
+            with mock.patch.dict(os.environ, {"PATH": path}), mock.patch.object(sys.modules[__name__], "GIT_SECS", secs):
+                try:
+                    bad.append(f"{name}: {why} read as the answer {call(*args)!r}")
+                except (gitrun.Failed, SystemExit, subprocess.TimeoutExpired, OSError):
+                    pass
+    return bad
+
+
+def helper_cases(real_bots):
+    """The label and alarm calls the fixer, the queue and the heartbeat share: a listing that failed is no labels, a label
+    the repository lacks is never sent, and an alarm write the forge refused or did not answer neither raises nor reads as done."""
+    import contextlib, io
+    from unittest import mock
+    bad, calls = [], []
+
+    def forge_(answer):
+        def call(method, path, payload=None, timeout=None):
+            calls.append((method, path))
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        return mock.patch.object(sys.modules[__name__], "fgj_api", call)
+    with forge_({"message": "database is locked"}):
+        try:
+            bad.append(f"a label listing that failed read as {label_ids('o/r')}")
+        except forge.Unanswered as err:
+            bad += [] if "database is locked" in str(err) else [f"a label listing that failed said {err}"]
+    calls.clear()
+    with forge_({"id": 1}), contextlib.redirect_stdout(io.StringIO()):
+        if set_label("o/r", 7, {"autofix": None}, "autofix", True) or calls:
+            bad.append(f"a label the forge never made was sent as {calls}")
+    # A label write is moved only when the forge confirmed it; a refusal, a silence and a failed listing are falsy, said, and never raise.
+    for answer, ids, words in (({"message": "database is locked"}, {"queue": 1}, "refused: database is locked"),
+                               (subprocess.TimeoutExpired("fgj", 60), {"queue": 1}, "unanswered within 60 s"),
+                               ({"message": "database is locked"}, None, "refused: the forge did not list the labels: database is locked"),
+                               (subprocess.TimeoutExpired("fgj", 60), None, "unanswered: the labels were not listed within 60 s"), ([], {"queue": 1}, "")):
+        with forge_(answer), contextlib.redirect_stdout(io.StringIO()) as said:
+            try:
+                moved = set_label("o/r", 7, ids, "queue", False)
+            except Exception as err:
+                moved = f"a raise: {err!r}"
+        if not (moved is True if not words else not moved and words in str(moved) and f"#7's label queue off: {words}" in said.getvalue()):
+            bad.append(f"a label write answered {answer!r} (labels {ids}) read as {moved!r}, saying {said.getvalue()!r}")
+    # A listing row with no id, or an fgj that never ran, is a label that did not move, never a raise out of the bot's step.
+    for broken in ([{"name": "queue"}], FileNotFoundError("fgj")):
+        with forge_(broken), contextlib.redirect_stdout(io.StringIO()):
+            try:
+                if moved := set_label("o/r", 7, None, "queue", False):
+                    bad.append(f"a label write over {broken!r} read as {moved!r}")
+            except Exception as err:
+                bad.append(f"a label write over {broken!r} raised {err!r}")
+    # Every page is read: a label, a changed bot file and a 404 past the first fifty rows.
+    def pages(first, second):
+        return lambda method, path, payload=None, timeout=None: first if "page=1" in path else second if "page=2" in path else []
+    with mock.patch.object(sys.modules[__name__], "fgj_api", pages([{"name": f"l{i}", "id": i} for i in range(50)], [{"name": "queue", "id": 99}])):
+        if label_ids("o/r").get("queue") != 99:
+            bad.append("a label on the second page of labels read as missing")
+    with mock.patch.object(sys.modules[__name__], "fgj_api", pages([{"filename": f"docs/{i}.md"} for i in range(50)], [{"filename": "scripts/pr_queue.py"}])), \
+            mock.patch.object(sys.modules[__name__], "repo", lambda: "o/r"):
+        if not real_bots(7):
+            bad.append("a bot script past the 50th changed file read as touching no bot")
+    # Invariant: run as a script this module is `__main__`, and the bots read the imported `forge_pr`, so both are stood in for.
+    import forge_pr as lib
+    with mock.patch.object(sys.modules[__name__], "fgj_api", lambda *a, **k: None), mock.patch.object(sys.modules[__name__], "repo", lambda: "o/r"), \
+            mock.patch.object(lib, "fgj_api", lambda *a, **k: None), mock.patch.object(lib, "repo", lambda: "o/r"):
+        try:
+            bad.append(f"a listing the forge answered 404 read as {every('x?y=1', 'listing')} where no caller asked for that")
+        except forge.Unanswered:
+            pass
+        if every("x?y=1", "listing", gone_empty=True) != []:
+            bad.append("a caller that reads a 404 as gone got something else")
+        # A 404 reads as nothing only for the labels, where every write then refuses; a spend, a bot file, a round or a
+        # person's stop read as nothing would let a bot pay or act, so those raise.
+        import bot_meter, pr_queue, pr_review
+        for name, read in (("bots", lambda: real_bots(7)), ("since", lambda: bot_meter.since("o/r", "t")),
+                           ("comments", lambda: pr_review.comments("o/r", 7)), ("timeline", lambda: pr_queue.timeline(7))):
+            try:
+                bad.append(f"{name} read a 404 as {read()!r}")
+            except forge.Unanswered:
+                pass
+        if label_ids("o/r") != {}:
+            bad.append("a 404 on the labels read as something")
+    with forge_(subprocess.TimeoutExpired("fgj", 60)), contextlib.redirect_stdout(io.StringIO()) as said:
+        try:
+            opened = alarm("o/r", {"area:forge-ci": 5}, "t", "b")
+            close_alarm("o/r", 9, "x")
+            if opened is not None or "#9 closed" in said.getvalue():
+                bad.append(f"an alarm write that did not answer read as done: {said.getvalue()!r}")
+        except subprocess.TimeoutExpired:
+            bad.append("an alarm write that did not answer raised out of the bot's step")
+    with forge_({"message": "403 forbidden"}), contextlib.redirect_stdout(io.StringIO()) as said:
+        close_alarm("o/r", 9, "x")
+    if "#9 closed" in said.getvalue() or "403 forbidden" not in said.getvalue():
+        bad.append(f"an alarm close the forge refused said {said.getvalue()!r}")
+    return bad
+
+
+def behind_cases():
+    """`is_behind` against a real origin: exit 0 and 1 are its answers, and a fetch or an ancestry check that failed is none."""
+    from unittest import mock
+    bad = []
+    with tempfile.TemporaryDirectory() as tmp:
+        origin, here = pathlib.Path(tmp, "origin"), pathlib.Path(tmp, "here")
+        run = lambda *a: gitrun.out(("git", "-C", str(origin), "-c", "user.name=t", "-c", "user.email=t@t", *a), timeout=30).strip()
+        gitrun.run(("git", "init", "-q", "-b", "main", str(origin)), timeout=30)
+        run("commit", "-q", "--allow-empty", "-m", "fork")
+        run("checkout", "-q", "-b", "topic")
+        run("commit", "-q", "--allow-empty", "-m", "topic")
+        topic = run("rev-parse", "HEAD")
+        run("checkout", "-q", "main")
+        run("commit", "-q", "--allow-empty", "-m", "main moved")
+        gitrun.run(("git", "clone", "-q", str(origin), str(here)), timeout=30)
+        with mock.patch.object(sys.modules[__name__], "ROOT", here):
+            for head, want in (({"ref": "main", "sha": run("rev-parse", "main")}, False), ({"ref": "topic", "sha": topic}, True),
+                               ({"ref": "gone", "sha": topic}, "a fetch that failed"), ({"ref": "topic", "sha": "f" * 40}, "exit 128")):
+                try:
+                    said = is_behind({"head": head})
+                    if said is not want:
+                        bad.append(f"is_behind: {want if isinstance(want, str) else head['ref']} read as behind={said}")
+                except gitrun.Failed:
+                    if not isinstance(want, str):
+                        bad.append(f"is_behind: {head['ref']} raised where git answered")
     return bad
 
 
@@ -1468,7 +1775,7 @@ def commit_selfcheck():
             (pathlib.Path(scratch) / "b.txt").write_text("b\n")
             with contextlib.redirect_stdout(io.StringIO()) as said:
                 refused = cmd_commit(parse(["commit", "Add the files"]))
-            assert refused == 1 and "b.txt" in said.getvalue() and not git("log", "--oneline"), ("nothing named, nothing staged", said.getvalue())
+            assert refused == 1 and "b.txt" in said.getvalue() and not git("log", "--oneline", quiet=True), ("nothing named, nothing staged", said.getvalue())
             with contextlib.redirect_stdout(io.StringIO()):
                 done = cmd_commit(parse(["commit", "Add the named file", "a.txt"]))
             assert done == 0 and git("show", "--name-only", "--format=", "HEAD") == "a.txt", git("show", "--name-only", "--format=", "HEAD")
@@ -1584,6 +1891,7 @@ def build_parser():
     autofix = pr.add_parser("autofix", help="fix conflicts with the base: one PR now, or one pass oldest first")
     autofix.add_argument("number", nargs="?")
     autofix.set_defaults(run=pr_autofix.cmd_autofix)
+    pr.add_parser("box", help="run every gate lane over this checkout in the fixer's worker").set_defaults(run=pr_autofix.cmd_box)
     import bot_meter
 
     spend = pr.add_parser("spend", help="what the review and autofix bots spent, from their comments")
@@ -1614,11 +1922,19 @@ def build_parser():
 
 def main(argv):
     if "--selfcheck" in argv:
-        selfcheck()
+        with forge.watched():
+            assert not (bad := helper_cases(bots)), bad
+            # Invariant: a case's stand-in forge serves no file list, so the box rule's read of one answers "none" unless the case says.
+            with __import__("unittest.mock").mock.patch.object(sys.modules[__name__], "bots", lambda number, among=None: False):
+                selfcheck()
         return 0
     parser = build_parser()
     args = parser.parse_args(argv)
-    return args.run(args)
+    try:
+        return args.run(args)
+    except (forge.Unanswered, gitrun.Failed) as err:
+        print(err)
+        return 1
 
 
 if __name__ == "__main__":
