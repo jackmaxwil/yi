@@ -11,7 +11,7 @@ import argparse, contextlib, datetime, functools, io, itertools, json, os, pathl
 from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "scripts/guardrails")]
+sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "scripts/guardrails"), str(ROOT / "python/yi_sdk/src/yi_sdk/kit")]
 import bot_meter, forge, forge_pr, gitrun, ledger, pr_review
 from check_pr_metadata import CITE
 from _common import scratch_repo

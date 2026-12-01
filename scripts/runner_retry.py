@@ -10,7 +10,7 @@ import sys
 from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "scripts"))
+sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "python/yi_sdk/src/yi_sdk/kit")]
 import bot_meter
 import forge
 import forge_pr

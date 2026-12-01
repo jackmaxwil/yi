@@ -19,7 +19,7 @@ import subprocess
 import sys
 import tempfile
 
-sys.path[:0] = [str(pathlib.Path(__file__).parent), str(pathlib.Path(__file__).parent / "guardrails")]
+sys.path[:0] = [str(pathlib.Path(__file__).parent), str(pathlib.Path(__file__).parent / "guardrails"), str(pathlib.Path(__file__).parents[1] / "python/yi_sdk/src/yi_sdk/kit")]
 import forge  # noqa: E402
 import forge_pr  # noqa: E402
 from check_changes import pending  # noqa: E402

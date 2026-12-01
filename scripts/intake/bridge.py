@@ -17,7 +17,7 @@ import urllib.request
 from typing import Any, Callable, Optional
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "scripts"))
+sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "python/yi_sdk/src/yi_sdk/kit")]
 sys.path.insert(0, str(ROOT / "scripts/guardrails"))
 import check_public_surface as surface
 import checkout_guard

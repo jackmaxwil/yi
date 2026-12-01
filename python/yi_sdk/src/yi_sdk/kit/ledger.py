@@ -3,7 +3,7 @@
 
 A row is one line, `<!-- yi-<kind>-meta k=v k=v -->`, under the comment's marker line `<!-- yi-<kind> -->`
 (a round's marker carries its number). The rows are the durable record the caps, the retries and the rounds
-are counted from, on live pull requests, so their bytes never change: fixtures/ledger/rows.json holds rows the
+are counted from, on live pull requests, so their bytes never change: scripts/fixtures/ledger/rows.json holds rows the
 bots wrote, read back from the forge. This module imports none of the bot scripts, which import it.
 """
 import json
@@ -13,7 +13,15 @@ import sys
 
 KINDS = ("yi-round", "yi-round-void", "yi-autofix")
 INTAKE = "<!-- yi-intake -->"
-RECORDED = pathlib.Path(__file__).resolve().parent / "fixtures/ledger/rows.json"
+
+
+def recorded():
+    """The rows the bots wrote, which only a Yi checkout holds: an installed kit has no repository above it."""
+    here = pathlib.Path(__file__).resolve()
+    found = here.parents[5] / "scripts/fixtures/ledger/rows.json" if len(here.parents) > 5 else None
+    if found is None or not found.is_file():
+        raise SystemExit(f"ledger: no scripts/fixtures/ledger/rows.json in a Yi checkout above {here.parent}")
+    return found
 
 
 def head(kind, n=None):
@@ -62,7 +70,7 @@ def repoint(sha):
 def cases(off=""):
     """What the parser must hold, against rows the bots wrote and a reading that did not come from it."""
     bad = []
-    rows = json.loads(RECORDED.read_text())["rows"]
+    rows = json.loads(recorded().read_text())["rows"]
     for row in rows:
         kind = row["row"][5:].split("-meta ", 1)[0]
         reference = dict(re.findall(r"(?:^| )([^ =]+)=(\S*)", row["row"][len(f"<!-- {kind}-meta "):-4]))
@@ -76,7 +84,7 @@ def cases(off=""):
     row = "<!-- yi-autofix-meta cost=7 -->"
     if [len(found("\n".join(["x"] * at + [row]))) for at in (2, 3)] != [1, 0]:
         bad.append("a row on a comment's third line went unread, or one on its fourth was read")
-    data = json.loads(RECORDED.read_text())
+    data = json.loads(recorded().read_text())
     for row in data["findings"]:
         if findings_row(findings_of(f"x\n{row['row']}\n")) != row["row"]:
             bad.append(f"#{row['pr']}'s findings row was not written back byte for byte")

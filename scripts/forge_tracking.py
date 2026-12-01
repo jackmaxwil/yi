@@ -17,7 +17,8 @@ import pathlib
 import re
 import sys
 
-import gitrun
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "python/yi_sdk/src/yi_sdk/kit"))
+import gitrun  # noqa: E402
 from forge import paged
 from forgejo_pr_comment import send, upsert
 
