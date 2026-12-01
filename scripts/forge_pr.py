@@ -164,9 +164,14 @@ BOX_PATHS = (*BOT_PATHS, "justfile", "desktop/justfile", "rust-toolchain.toml", 
 def every(path, words, timeout=FORGE_SECS, gone_empty=False):
     """Every page of the listing at `path`; Unanswered in the caller's `words` when a page is no listing, a 404 included
     unless `gone_empty`, where an empty answer (a 404's None) lists nothing: only the labels, where every write then refuses."""
+    listed = []
+
     def page(method, url, _):
         answer = fgj_api(method, url, timeout=timeout)
-        return forge.listed(answer or [] if gone_empty else answer, words)
+        # Incident: the timeline answers a page past its last with `null`, not `[]`, so a timeline of exactly one
+        # full page stopped every queue tick; after a page that listed, nothing is the end and not a missing listing.
+        listed.append(forge.listed(answer or [] if gone_empty or listed else answer, words))
+        return listed[-1]
     return list(forge.paged(page, path))
 
 
@@ -1586,6 +1591,13 @@ def helper_cases(real_bots):
                 pass
         if label_ids("o/r") != {}:
             bad.append("a 404 on the labels read as something")
+    full = [{"id": i} for i in range(30)]
+    with mock.patch.object(lib, "fgj_api", pages(full, None)), mock.patch.object(lib, "repo", lambda: "o/r"):
+        try:
+            if pr_queue.timeline(7) != full:
+                bad.append("a timeline of one full page lost rows")
+        except forge.Unanswered as err:
+            bad.append(f"a timeline whose second page the forge answers `null` read as unlisted: {err}")
     with forge_(subprocess.TimeoutExpired("fgj", 60)), contextlib.redirect_stdout(io.StringIO()) as said:
         try:
             opened = alarm("o/r", {"area:forge-ci": 5}, "t", "b")
