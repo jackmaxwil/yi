@@ -520,10 +520,6 @@ fn pane_view_content(
             let (title, lines) = browser.view(inner, view.kitty, theme);
             (title, lines, None)
         }
-        PaneContent::Mcp(page) => {
-            use yi_tui::popup::BottomView;
-            ("MCP".to_owned(), page.lines(width, theme), None)
-        }
         PaneContent::Settings(settings) => {
             let options = settings
                 .session

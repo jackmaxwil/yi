@@ -12,6 +12,8 @@ pub enum Tab {
     Group,
     All,
     Changed,
+    Plugins,
+    Mcp,
 }
 
 impl Tab {
@@ -20,7 +22,7 @@ impl Tab {
     }
 
     pub fn of(id: TabId) -> Option<Tab> {
-        [Tab::Group, Tab::All, Tab::Changed]
+        [Tab::Group, Tab::All, Tab::Changed, Tab::Plugins, Tab::Mcp]
             .into_iter()
             .find(|tab| tab.id() == id)
     }
@@ -41,6 +43,8 @@ pub struct State {
     pub heard: Option<Vec<(SettingKey, SettingValue)>>,
     /// Why the last change could not be kept, said under the rows.
     pub problem: Option<String>,
+    /// The Plugins or MCP press waiting for its second press, as `kind/id/action`.
+    pub confirm: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -66,7 +70,7 @@ impl State {
             return browse::search(rows, &self.search);
         }
         match self.tab {
-            Tab::All => rows.iter().collect(),
+            Tab::All | Tab::Plugins | Tab::Mcp => rows.iter().collect(),
             Tab::Changed => rows.iter().filter(|row| row.changed()).collect(),
             Tab::Group => {
                 let group = self.group_in(rows);
@@ -84,6 +88,7 @@ pub enum Part {
     Search,
     Text,
     Row,
+    Add,
 }
 
 impl Part {
@@ -92,6 +97,7 @@ impl Part {
             Part::Search => "search",
             Part::Text => "text",
             Part::Row => "row",
+            Part::Add => "add",
         }
     }
 }

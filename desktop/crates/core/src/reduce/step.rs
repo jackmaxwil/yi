@@ -297,6 +297,11 @@ impl Wire {
                     self.settings = rows.iter().cloned().map(Kept::read).collect();
                 }
             }
+            Asked::Manage => {
+                if let Some(Value::Array(rows)) = result.get("rows") {
+                    self.manage = rows.iter().cloned().map(Kept::read).collect();
+                }
+            }
             Asked::New { cwd, first } => {
                 let Some(made) = text(&result, "/sessionId").map(ThreadId::new) else {
                     return;
@@ -407,6 +412,7 @@ impl Wire {
             (
                 Asked::Threads(_)
                 | Asked::Settings
+                | Asked::Manage
                 | Asked::Local
                 | Asked::New { .. }
                 | Asked::Options(_)

@@ -35,11 +35,6 @@ struct Anim {
     start: Instant,
 }
 
-fn ease_out_cubic(t: f32) -> f32 {
-    let inverse = 1.0 - t.clamp(0.0, 1.0);
-    1.0 - inverse * inverse * inverse
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RequestKind {
     Initialize,
@@ -59,6 +54,7 @@ pub enum RequestKind {
     Plan(SessionId),
     SetConfig(SessionId),
     Settings(PaneId, settings::Ask),
+    Manage(PaneId),
     Sidebar,
     Fork(PaneId),
     Open(String),
@@ -315,7 +311,8 @@ impl App {
             };
             let elapsed = now.saturating_duration_since(anim.start);
             let t = elapsed.as_secs_f32() / SPLIT_ANIM.as_secs_f32();
-            let ratio = 0.12 + (anim.to - 0.12) * ease_out_cubic(t);
+            let inverse = 1.0 - t.clamp(0.0, 1.0);
+            let ratio = 0.12 + (anim.to - 0.12) * (1.0 - inverse * inverse * inverse);
             let tab = anim.tab;
             let path = anim.path.clone();
             if let Some(tab) = self.state.tabs.get_mut(tab) {
@@ -523,6 +520,7 @@ impl App {
             RequestKind::Why(session) => self.absorb_why(&session, &result),
             RequestKind::SetConfig(_)
             | RequestKind::Settings(..)
+            | RequestKind::Manage(_)
             | RequestKind::Fork(_)
             | RequestKind::Steer
             | RequestKind::Shutdown
@@ -873,6 +871,9 @@ impl App {
                     self.dirty = true;
                 }
                 Mode::Normal if self.state.zone == Zone::Panes => {
+                    if self.settings_paste(&text) {
+                        return;
+                    }
                     self.chat_event(CtEvent::Paste(text));
                 }
                 _ => {}

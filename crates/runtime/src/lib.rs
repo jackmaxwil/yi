@@ -38,6 +38,7 @@ mod listed;
 pub mod local;
 mod mail;
 pub mod mailbox;
+pub mod manage;
 pub mod mcp_page;
 pub mod memory;
 pub mod node;

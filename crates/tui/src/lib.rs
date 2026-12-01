@@ -28,8 +28,8 @@ pub mod hud;
 pub mod input;
 pub mod keymap;
 pub mod logos;
+pub mod manage;
 pub mod markdown;
-pub mod mcp;
 pub mod model;
 pub mod motion;
 pub mod orb;
@@ -56,6 +56,7 @@ pub mod thought;
 pub mod title;
 pub mod transcript;
 pub mod tree;
+pub mod wizard;
 pub mod wrap;
 
 pub use app::{Command, TuiOptions, UiEvent, run_tui};

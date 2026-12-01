@@ -75,6 +75,7 @@ impl Newer for Entry {
 
 impl Newer for AcpPermissionParams {}
 impl Newer for SettingRow {}
+impl Newer for yi_types::manage::ManageRow {}
 
 impl<T> Kept<T> {
     pub fn known(&self) -> Option<&T> {

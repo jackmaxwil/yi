@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
+use yi_types::manage::ManageRow;
 use yi_types::settings::SettingRow;
 
 use crate::ids::{AgentId, EntryId, Millis, ThreadId};
@@ -37,6 +38,8 @@ pub struct Wire {
     pub asks: Vec<Ask>,
     /// Yi's own settings, as the server last sent them.
     pub settings: Vec<Kept<SettingRow>>,
+    /// The Plugins and MCP rows, as the server last sent them.
+    pub manage: Vec<Kept<ManageRow>>,
     /// Each local inference engine as `_yi/local` last answered, and that verb's own words.
     pub local: Vec<LocalEngine>,
     pub local_said: Option<String>,
@@ -108,6 +111,8 @@ pub enum Asked {
         child: AgentId,
     },
     Settings,
+    /// The Plugins and MCP rows, listed or changed by one action.
+    Manage,
     Local,
     /// A call whose answer carries nothing this app keeps.
     Other {
@@ -157,6 +162,7 @@ impl Asked {
         match (method, thread) {
             (request::LIST, _) => Self::Threads(text("/cwd").map(str::to_owned)),
             (request::SETTINGS | request::SET_DEFAULT, _) => Self::Settings,
+            (request::EXT_LIST | request::EXT_ACT, _) => Self::Manage,
             (request::LOCAL, _) => Self::Local,
             (request::NEW, _) => Self::New {
                 cwd: text("/cwd").unwrap_or_default().to_owned(),
@@ -207,6 +213,7 @@ impl Wire {
             }
             Asked::Threads(_)
             | Asked::Settings
+            | Asked::Manage
             | Asked::Local
             | Asked::New { .. }
             | Asked::Prompt { .. }

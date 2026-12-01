@@ -17,6 +17,7 @@ use yi_types::acp_method::{AcpPinParams, AcpSeenParams};
 
 mod host;
 mod mail;
+mod manage;
 mod pending;
 mod settings;
 mod show;
@@ -509,6 +510,7 @@ impl Supervisor {
             "_yi/seen" => self.mark_seen(client, id, &frame),
             "_yi/pin" => self.pin(client, id, &frame),
             "_yi/settings" | "_yi/set_default" => self.settings(client, id, &method, &frame),
+            "_yi/ext_list" | "_yi/ext_act" => self.manage(client, id, &method, &frame),
             "_yi/local" => self.local(client, id, &frame),
             "_yi/open" => self.open(client, id, &frame),
             "_yi/worker_replace" => self.replace(client, id, &frame).await,

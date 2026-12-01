@@ -35,17 +35,34 @@ fn spec_from_entry(entry: &Value) -> Result<McpServerSpec, String> {
     })
 }
 
-fn entries_of(config: &Value) -> Option<&serde_json::Map<String, Value>> {
+pub(crate) fn entries_key(config: &Value) -> &'static str {
+    if config.get("mcpServers").is_none() && config.get("servers").is_some() {
+        "servers"
+    } else {
+        "mcpServers"
+    }
+}
+
+pub(crate) fn entries_of(config: &Value) -> Option<&serde_json::Map<String, Value>> {
     config
         .get("mcpServers")
         .or_else(|| config.get("servers"))
         .and_then(Value::as_object)
 }
 
-fn load_config(path: &Path) -> Result<Value, String> {
+pub(crate) fn load_config(path: &Path) -> Result<Value, String> {
     let text = std::fs::read_to_string(path)
         .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
     serde_json::from_str(&text).map_err(|error| format!("bad JSON in {}: {error}", path.display()))
+}
+
+const DISABLED: &str = "is disabled; run: yi mcp enable";
+
+fn live_spec(path: &Path, name: &str, entry: &Value) -> Result<McpServerSpec, String> {
+    if entry.get("disabled").and_then(Value::as_bool) == Some(true) {
+        return Err(format!("{name} in {} {DISABLED} {name}", path.display()));
+    }
+    spec_from_entry(entry)
 }
 
 fn from_file(path: &Path, entry: Option<&str>) -> Result<(String, McpServerSpec), String> {
@@ -61,7 +78,7 @@ fn from_file(path: &Path, entry: Option<&str>) -> Result<(String, McpServerSpec)
             let value = entries
                 .get(name)
                 .ok_or_else(|| format!("{}: no entry {name}", path.display()))?;
-            Ok((name.to_owned(), spec_from_entry(value)?))
+            Ok((name.to_owned(), live_spec(path, name, value)?))
         }
         None => {
             let mut names: Vec<&String> = entries.keys().collect();
@@ -70,7 +87,7 @@ fn from_file(path: &Path, entry: Option<&str>) -> Result<(String, McpServerSpec)
                 let value = entries
                     .get(only.as_str())
                     .ok_or_else(|| format!("{}: entry vanished", path.display()))?;
-                return Ok(((*only).clone(), spec_from_entry(value)?));
+                return Ok(((*only).clone(), live_spec(path, only, value)?));
             }
             Err(format!(
                 "{}: multiple entries ({}); pick one with {}:<entry>",
@@ -107,10 +124,13 @@ pub fn resolve_server(server: &str, home: &Path) -> Result<(String, McpServerSpe
         return from_file(Path::new(server), None);
     }
     for (_, path) in config_sources(home) {
-        if path.is_file()
-            && let Ok(found) = from_file(&path, Some(server))
-        {
-            return Ok(found);
+        if !path.is_file() {
+            continue;
+        }
+        match from_file(&path, Some(server)) {
+            Ok(found) => return Ok(found),
+            Err(why) if why.contains(DISABLED) => return Err(why),
+            Err(_) => {}
         }
     }
     Err(format!(
@@ -126,7 +146,7 @@ const CONFIG_SOURCES: [&str; 4] = [
     ".cursor/mcp.json",
 ];
 
-fn config_sources(home: &Path) -> impl Iterator<Item = (&'static str, PathBuf)> {
+pub(crate) fn config_sources(home: &Path) -> impl Iterator<Item = (&'static str, PathBuf)> {
     CONFIG_SOURCES.into_iter().map(move |source| {
         let path = source
             .strip_prefix("~/")
@@ -178,4 +198,46 @@ pub fn list_servers(home: &Path, store: &crate::sessions::SessionsStore) -> Valu
         }
     }
     Value::Array(rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_disabled_entry_is_refused_by_name_and_names_the_enable_command() -> Result<(), String> {
+        let dir = std::env::temp_dir().join(format!("yi-mcp-cfg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let path = dir.join("mcp.json");
+        std::fs::write(
+            &path,
+            r#"{"mcpServers":{"off":{"command":"x","disabled":true},"on":{"command":"y"}}}"#,
+        )
+        .map_err(|e| e.to_string())?;
+        let refused = from_file(&path, Some("off"));
+        assert!(
+            refused
+                .is_err_and(|why| why.contains("is disabled") && why.contains("yi mcp enable off"))
+        );
+        assert!(from_file(&path, Some("on")).is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn a_bare_name_that_is_disabled_says_so_instead_of_not_found() -> Result<(), String> {
+        let home = std::env::temp_dir().join(format!("yi-mcp-home-{}", std::process::id()));
+        std::fs::create_dir_all(home.join(".yi")).map_err(|e| e.to_string())?;
+        std::fs::write(
+            home.join(".yi/mcp.json"),
+            r#"{"mcpServers":{"off":{"command":"x","disabled":true}}}"#,
+        )
+        .map_err(|e| e.to_string())?;
+        let refused = resolve_server("off", &home);
+        assert!(
+            refused
+                .is_err_and(|why| why.contains("is disabled") && !why.contains("cannot resolve"))
+        );
+
+        Ok(())
+    }
 }
