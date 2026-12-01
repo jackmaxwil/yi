@@ -5,7 +5,7 @@ import dataclasses, json, pathlib, socket, threading, unittest
 import yi_sdk
 from yi_sdk import _core
 
-HOST = pathlib.Path(__file__).resolve().parents[3] / "crates/types/tests/fixtures/acp/host/host-v1.jsonl"
+HOST = pathlib.Path(__file__).resolve().parents[3] / "crates/types/tests/fixtures/acp/host/host-v2.jsonl"
 
 
 def recorded():
@@ -47,7 +47,8 @@ class HostReplies(unittest.TestCase):
     def test_a_wait_caps_refusal_is_busy_so_a_program_can_back_off(self):
         # Built by crates/acp/src/host.rs `busy` as the daemon answers a client's ninth open wait: no
         # SDK program holds two waits at once on one connection, so no run records it.
-        message = ("busy: 8 rlm.wait requests are open, at the per-client cap of 8; a slot frees when one answers, "
+        message = ("busy: 8 blocking requests (rlm.wait, agent_message.request, rlm.receive) are open, at the "
+                   "per-client cap of 8; a slot frees when one answers, "
                    "or when this client disconnects, or on session/cancel, session/close or session/delete")
         with self.assertRaises(yi_sdk.Busy) as raised:
             answered(self.core, self.core.wait(1, None), {"error": {"code": -32000, "message": message}})
@@ -58,12 +59,37 @@ class HostReplies(unittest.TestCase):
         spawned, _ = answered(self.core, self.core.child_run("say hi", {"name": "kid"}), {"result": verbs["rlm.run"]})
         waited, sent = answered(self.core, self.core.wait(5, None), {"result": verbs["rlm.wait"]})
         kids, _ = answered(self.core, self.core.list_subagents(), {"result": verbs["rlm.list_subagents"]})
-        self.assertEqual((spawned.name, spawned["rlm_child_id"]), ("kid", "sub-a2413fbf"))
+        self.assertEqual((spawned.name, spawned["rlm_child_id"]), ("kid", "sub-cffae3f6"))
         self.assertEqual((waited.state, waited["changed"], waited.clamped), ("settled", ("kid",), False))
         self.assertEqual(sent[0]["params"], {"sessionId": "s1", "verb": "rlm.wait", "payload": {"timeout_ms": 5000}})
         self.assertEqual([(k.session_name, k.status) for k in kids], [("kid", "finished")])
         with self.assertRaises(KeyError):
             spawned["missing"]
+
+    def test_each_recorded_mail_and_child_reply_reads_as_the_kernels_does(self):
+        verbs = {verb: reply["result"] for verb, _, reply in recorded() if "result" in reply}
+        reply = lambda gen, verb: answered(self.core, gen, {"result": verbs[verb]})
+        asked, sent = reply(self.core.request("kid", "what is the answer?", 400), "agent_message.request")
+        got, waited = reply(self.core.receive(0), "rlm.receive")
+        gone, _ = reply(self.core.delete_subagent("kid"), "rlm.delete_subagent")
+        agents, _ = reply(self.core.list_agents(), "agent_message.list_agents")
+        receipts, mailed = reply(self.core.mail("kid", "note this", False, {"kind": None}), "agent_message.send")
+        attached, _ = reply(self.core.service("svc", "answer each request", 3, {}), "rlm.service")
+        self.assertEqual(sent[0]["params"]["payload"], {"target": "kid", "message": "what is the answer?", "timeout_ms": 400000})
+        self.assertEqual((asked.reply, asked.envelope["from"], asked.envelope.to, asked.clamped, asked.timeout_ms),
+                         ("the answer is 42", "kid", "parent", True, 300000))
+        self.assertEqual((tuple(got), got.timeout_ms, got.clamped, waited[0]["params"]["payload"]), ((), 1000, True, {"timeout_ms": 0}))
+        self.assertEqual((gone.session_name, gone.status), ("kid", "finished"))
+        self.assertEqual([(a.name, a.role, a.status) for a in agents], [("parent", "parent", None), ("kid", "child", "completed")])
+        self.assertEqual((receipts.receipts[0].state, receipts.receipts[0]["presented"][:24]), ("inboxed", "when its next turn start"))
+        self.assertEqual(mailed[0]["params"]["payload"], {"target": "kid", "message": "note this", "followup": False})
+        self.assertEqual((attached.name, attached.attached, attached["attached"]), ("svc", True, True))
+        with self.assertRaises(ValueError):
+            next(self.core.request("kid", "", 1))
+        with self.assertRaises(ValueError):
+            next(self.core.service("svc", "x", -1, {}))
+        with self.assertRaises(TypeError):
+            next(self.core.service("svc", "x", 3, {"isolation": "worktree"}))
 
     def test_run_sends_only_the_keywords_rlm_run_takes_and_a_schema_class_as_its_schema(self):
         @dataclasses.dataclass

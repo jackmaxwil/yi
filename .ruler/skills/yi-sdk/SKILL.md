@@ -83,12 +83,16 @@ child) are different verbs on different objects.
 with yi.session() as s:
     kid = s.run("Summarise the README.", name="reader")   # rlm.run's keywords: role=, schema=, ...
     print(kid.name, s.result("reader", timeout=60).text)  # also s.wait(), s.status(), s.list_subagents(), s.interrupt()
+    s.service("svc", "Answer each request.")              # also s.revoke(), s.delete_subagent(), s.find_models()
+    print(s.request("svc", "What changed?", timeout=120).reply)  # also s.send(), s.receive(), s.list_agents()
 ```
 
 `yi.run(prompt)` / `Session.start(prompt)` is a turn of the root; `Session.run(prompt)` is a
 child, and a keyword for the other one is refused naming it. `s.wait(timeout)` is held 1 s to 300 s
 by the host (`clamped` says it moved yours). A refusal is `yi.NotYet` (verb not offered),
-`yi.Failed` (the host's error, its message as is) or `yi.Busy` (a wait cap; back off).
+`yi.Failed` (the host's error, its message as is) or `yi.Busy` (a wait cap; back off). Mail is
+from `parent`: a program cannot sign as anyone else, and reaches only its session's children and
+inbox. `request` and `receive` block and count toward the same caps as `wait`.
 
 ## Your functions as tools
 

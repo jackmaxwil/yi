@@ -71,6 +71,9 @@ call. To check up front: `with yi.session() as s: print(s.version)` prints the b
 | `Session.wait(timeout=300.0, cursor=None)` | `HostWaitReply` | block until a child moves (`rlm.wait`); the host holds a wait 1 s to 300 s, and `clamped` says it moved yours |
 | `Session.result(target, *, schema=None, timeout=None)` | `HostResultReply` | a finished child's answer (`rlm.result`) |
 | `Session.status(name=None)`, `Session.list_subagents()`, `Session.interrupt(target)` | `HostMember`s, `HostSubagent`s, `HostInterruptReply` | the family's states, its roster, end a child's run |
+| `Session.service(name, brief, restart=3, **kwargs)`, `Session.revoke(target, *, grace_s=30, reason="")`, `Session.delete_subagent(target)` | `HostSpawnReply`, `HostRevokeReply`, `HostSubagent` | start or join a service, take a running child's lease back, delete a child |
+| `Session.send(target, message, followup=False, ...)`, `Session.request(target, message, timeout=300.0)`, `Session.receive(timeout=300.0)`, `Session.list_agents()` | `HostReceipts`, `HostRequestReply`, envelopes, `HostAgent`s | mail as the session (`parent`): send, ask and wait for the reply, read the session's own inbox, the names it can address |
+| `Session.find_models(query="", limit=8)` | `HostModel`s | the models a credential reaches |
 | `@yi.tool`, `tools=[...]` | `Tool` | lend the session a Python function the model may call |
 
 `session/prompt` is answered when the prompt is queued, not when the turn ends, and a session can
@@ -274,6 +277,14 @@ and permission asks. They keep the kernel's names and keywords:
 | `await rlm.status(name=None)` | `s.status(name=None)` | a tuple of `HostMember`, or the one named |
 | `await rlm.list_subagents()` | `s.list_subagents()` | a tuple of `HostSubagent`, `status` in `status()`'s words |
 | `await rlm.interrupt(target)` | `s.interrupt(target)` | `HostInterruptReply` (`interrupted`) |
+| `await rlm.service(name, brief, restart=3, **kwargs)` | `s.service(name, brief, restart=3, **kwargs)` | `HostSpawnReply`, `attached` true when it joined the running service |
+| `await rlm.revoke(target, *, grace_s=30, reason="")` | `s.revoke(target, *, grace_s=30, reason="")` | `HostRevokeReply` (`receipts`, `revoked`, `grace_ms`) |
+| `await rlm.delete_subagent(target)` | `s.delete_subagent(target)` | the child's last `HostSubagent` row |
+| `await rlm.find_models(query="", limit=8)` | `s.find_models(query="", limit=8)` | a tuple of `HostModel`; a cut row is printed, as in the kernel |
+| `await rlm.send(target, message, followup=False, *, reply_to=, kind=, ref=, conversation=, deadline_ms=)` | `s.send(...)`, the same | `HostReceipts` (`receipts`, each `target`, `state`, `id`, `presented`) |
+| `await rlm.request(target, message, timeout=300.0)` | `s.request(target, message, timeout=300.0)` | `HostRequestReply` (`reply`, `envelope`, `receipts`, `timeout_ms`, `clamped`) |
+| `await rlm.receive(timeout=300.0)` | `s.receive(timeout=300.0)` | the envelopes (`Envelope`, read by `env["from"]` or `env.from_`), with `timeout_ms` and `clamped` |
+| `await rlm.list_agents()` | `s.list_agents()` | a tuple of `HostAgent` (`name`, `role`, `status`) |
 
 Two `run`s, two jobs. `yi.run(prompt)` (the module's, and `Yi.run`) starts a root's turn and
 returns a `Turn`; it is the promised stable name. `Session.run(prompt)` starts a child of that
@@ -288,6 +299,15 @@ seconds, sent as the verb's `timeout_ms`; the host clamps it to its 1 to 300 s w
 in `clamped`. `result(timeout=)` waits for a running child on a cursor of its own and raises
 `TimeoutError` past it; without one a running child raises `Failed`. Each reply is a generated
 class that reads by key or by attribute (`r.state`, `r["state"]`), as the kernel's replies do.
+
+Mail from a session is from `parent`, whichever path sent it: a `from` in the payload is read by
+nothing, so a program cannot sign as a child. A name reaches only this session's children and its
+own inbox; another session's child is `No RLM child matches`. `request` and `receive` block, so
+they count with `wait` toward the host's caps (8 open per daemon client, 32 per session) and a
+`cancel`, `close` or a dropped connection answers them; their `timeout` is seconds, clamped by the
+host (`request` to 300 s, `receive` to 1 to 300 s) and reported in `clamped`. `receive` takes the
+session's mail the model would otherwise read, as the kernel's does. A service outlives the
+program that started it: `delete_subagent`, `revoke` or the session's close end it.
 
 A refusal carries the host's own message: `NotYet` for a verb the host does not offer a client
 (`-32001`), `Failed` for an error the verb's handler raised (`-32002`) or a payload that does not
@@ -307,6 +327,19 @@ kids = await rlm.list_subagents()
 print(json.dumps([h.name, res["text"], res["json"], st["state"], [k.status for k in kids]]))
 ```
 
+A mail round trip runs the same way, the child's reply arriving as the request's answer:
+
+```python
+import json
+await rlm.run("say hi", name="kid")
+await rlm.result("kid", timeout=60)
+sent = await rlm.send("kid", "note this")
+got = await rlm.request("kid", "what is the answer?", timeout=60)
+heard = await rlm.receive(0)
+agents = await rlm.list_agents()
+print(json.dumps([sent["receipts"][0]["state"], got["reply"], got["envelope"]["from"], got["envelope"]["to"], len(heard), [a["name"] for a in agents]]))
+```
+
 Outside, `exec` it with `{"rlm": session}` for an `aio` session (compiled with
 `ast.PyCF_ALLOW_TOP_LEVEL_AWAIT`); inside, send it as a cell. What is identical: the verb names,
 keywords, the payloads sent, the replies' fields and values, and reading them by key. What is not:
@@ -314,8 +347,11 @@ the kernel's `rlm.run` returns an `RLMSpawnHandle`, whose `session_dir` is a `Pa
 `.result()` and `.state`, where the session returns a `HostSpawnReply` with neither; the kernel's
 `list_subagents` gives `RLMSubagent`s (with `active_session_id`), the session `HostSubagent`s; an
 unknown name in `status` raises the kernel's `NoSuchChild` and the session's `Failed`; and the
-blocking twin cannot run the same text, since the kernel's verbs are awaited. The kernel's other
-verbs (`ask`, `service`, mail, plans, trees, watchers, heartbeats, memory) are not on a session yet.
+blocking twin cannot run the same text, since the kernel's verbs are awaited; `receive` gives the
+kernel a list and the session a tuple carrying `timeout_ms` and `clamped`; `delete_subagent` gives
+an `RLMSubagent` and a `HostSubagent`; `find_models` gives `RLMModel`s and `HostModel`s. The
+kernel's other verbs (`ask`, plans, trees, watchers, heartbeats, memory, worktree merges) are not
+on a session yet.
 
 ### Your functions as tools (`examples/tools.py`)
 
@@ -516,7 +552,7 @@ A word or verb whose door the wire lacks raises `yi.NotYet` naming the door; not
 
 | Not yet | Raised for | Which stage |
 |---|---|---|
-| `ask`, `service`, mail, plans, trees, watchers, heartbeats, memory on a session | `role=`, `partition=` on a root (a child takes them: `Session.run`) | C: `_yi/host` offers only the six child verbs so far |
+| `ask`, plans, trees, watchers, heartbeats, memory, worktree merges on a session | `role=`, `partition=` on a root (a child takes them: `Session.run`) | C: `_yi/host` offers the child and mail verbs so far |
 | Changing a joined session's mode, model or thinking | `approve="auto"` and the other mode words, `model=`, `thinking=` | not planned: they would change the person's session |
 | System text on a daemon session | `system=` with `connect()` | apex/yi#2469: `yi serve` refuses `--system` and `session/new` takes none |
 | The lane choice on a daemon session | `here=` with `connect()` | the daemon's workers take no `--here`; `lanes.enabled` in its config decides |
