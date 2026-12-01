@@ -1415,7 +1415,7 @@ ledger `~/.yi/daemon.ledger.json` is rewritten whole by rename and reloads with 
   Yi paints (text, markdown, syntax, diff, status); chrome keeps its session hue (D436), a
   16-color terminal keeps its colors, and a 256-color one gets the nearest cube colors. The
   console's settings pane and solo `/theme` preview a theme live and save it. `theme.toolColor`, off
-  unless set, colours every tool card's result; off, a result is one grey tone. The code a call ran, a shell command or a notebook cell, is highlighted either way. The orb is [`yi-orb`](../crates/orb/src/lib.rs) over kitty graphics: the `Yi` mark at rest and one
+  unless set, colours every tool card's result; off, a result is one grey tone. The code a call ran, a shell command or a notebook cell, is highlighted either way. Code is coloured by kind, and the built-in dark truecolor colours are measured to sit apart from each other and from the text; a shell line bolds its commands and gives flags, strings, variables and operators a colour each. The orb is [`yi-orb`](../crates/orb/src/lib.rs) over kitty graphics: the `Yi` mark at rest and one
   exact loop per agent state, left only at its exit points by a least-travel morph.
 - The solo TUI's OSC 2 title is `Yi > <prompt>` while ready, `Yi ! <prompt>` while an approval
   or question waits, and `Yi` plus `◌ ◍ ◉ ◍` every 250 ms while the foreground run is live, which

@@ -390,7 +390,7 @@ fn a_shell_variable_and_a_flag_are_not_left_plain() -> TestResult {
     assert!(
         found
             .iter()
-            .any(|(text, token)| text.trim() == "-sSL" && *token == Token::Variable),
+            .any(|(text, token)| text.trim() == "-sSL" && *token == Token::Flag),
         "{found:?}"
     );
     assert!(
@@ -398,7 +398,7 @@ fn a_shell_variable_and_a_flag_are_not_left_plain() -> TestResult {
         "{found:?}"
     );
     assert!(
-        found.contains(&("curl".to_owned(), Token::Function)),
+        found.contains(&("curl".to_owned(), Token::Command)),
         "{found:?}"
     );
     Ok(())
@@ -650,6 +650,79 @@ fn a_non_ascii_identifier_is_coloured_whole_or_not_at_all() -> TestResult {
     assert!(
         !found.contains(&("berfoo".to_owned(), Token::Function)),
         "{found:?}"
+    );
+    Ok(())
+}
+
+fn linear(v: u8) -> f64 {
+    let v = f64::from(v) / 255.0;
+    if v <= 0.04045 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// Oklab, where equal distances look equally different; two units is the least the eye notices.
+fn oklab([r, g, b]: [u8; 3]) -> [f64; 3] {
+    let (r, g, b) = (linear(r), linear(g), linear(b));
+    let l = (0.412_221_470_8 * r + 0.536_332_536_3 * g + 0.051_445_992_9 * b).cbrt();
+    let m = (0.211_903_498_2 * r + 0.680_699_545_1 * g + 0.107_396_956_6 * b).cbrt();
+    let s = (0.088_302_461_9 * r + 0.281_718_837_6 * g + 0.629_978_700_5 * b).cbrt();
+    [
+        0.210_454_255_3 * l + 0.793_617_785 * m - 0.004_072_046_8 * s,
+        1.977_998_495_1 * l - 2.428_592_205 * m + 0.450_593_709_9 * s,
+        0.025_904_037_1 * l + 0.782_771_766_2 * m - 0.808_675_766 * s,
+    ]
+}
+
+fn contrast(a: [u8; 3], b: [u8; 3]) -> f64 {
+    let y = |[r, g, b]: [u8; 3]| 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
+    (y(a).max(y(b)) + 0.05) / (y(a).min(y(b)) + 0.05)
+}
+
+/// The ground and text are TokyoNight Moon's, which the built-in palette is written for.
+#[test]
+fn the_built_in_code_colours_stay_apart_and_clear_of_the_ground() -> TestResult {
+    let (ground, text) = ([0x22, 0x24, 0x36], [0xc8, 0xd3, 0xf5]);
+    let theme = Theme::new(ColorTier::TrueColor, true);
+    let rgb = |token| match theme.syntax_style(token).fg {
+        Some(ratatui::style::Color::Rgb(r, g, b)) => Ok([r, g, b]),
+        other => Err(format!("{token:?} is {other:?}")),
+    };
+    let kinds = [
+        Token::Command,
+        Token::Flag,
+        Token::Str,
+        Token::Variable,
+        Token::Number,
+        Token::Type,
+    ];
+    let mut colours = vec![("text".to_owned(), text)];
+    for token in kinds {
+        colours.push((format!("{token:?}"), rgb(token)?));
+    }
+    for (i, (name, colour)) in colours.iter().enumerate() {
+        assert!(
+            contrast(*colour, ground) >= 7.0,
+            "{name} on the ground: {}",
+            contrast(*colour, ground)
+        );
+        for (other, earlier) in colours.iter().take(i) {
+            let gap = oklab(*colour)
+                .iter()
+                .zip(oklab(*earlier))
+                .map(|(a, b)| (a - b).powi(2))
+                .sum::<f64>()
+                .sqrt()
+                * 100.0;
+            assert!(gap >= 12.0, "{name} and {other} are {gap:.1} apart");
+        }
+    }
+    let operator = rgb(Token::Operator)?;
+    assert!(
+        contrast(operator, ground) >= 6.0 && contrast(operator, text) > 1.3,
+        "{operator:?}"
     );
     Ok(())
 }

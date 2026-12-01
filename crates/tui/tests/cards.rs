@@ -8,7 +8,6 @@ use serde_json::json;
 use yi_tui::app::{App, TuiOptions};
 use yi_tui::cell::{Cell, TaskCell, TaskStatus, TranscriptMode};
 use yi_tui::colors::{ColorTier, Theme};
-use yi_tui::highlight::Token;
 use yi_tui::keymap::default_keymap;
 use yi_tui::tree::{TreeFilter, TreeView};
 use yi_types::event::{AgentEvent, AssistantMessageEvent, ToolResult};
@@ -87,10 +86,6 @@ fn task(status: TaskStatus, answer: &str) -> TaskCell {
 #[test]
 fn palette_maps_tokens_and_headings() -> TestResult {
     let theme = theme();
-    assert_eq!(
-        theme.syntax_style(Token::Keyword).fg,
-        Some(ratatui::style::Color::Rgb(0xc0, 0x99, 0xff))
-    );
     let lines = yi_tui::markdown::render("# Title\n\nsome `code` here", 40, &theme);
     let title = lines
         .iter()

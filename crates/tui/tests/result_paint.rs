@@ -441,3 +441,25 @@ fn notebook_output_colours_codes_and_json() {
     assert!(pathed(&spans, "tests/test_a.py:12"), "{spans:?}");
     assert!(carries(&spans, "4", Token::Number), "{spans:?}");
 }
+
+/// A poll loop from the owner's session: a keyword, a variable, a flag, a pipe and a string.
+const POLL: &str = "for i in $(seq 1 55); do st=$(~/go/bin/fgj api --hostname git.example.invalid \"repos/apex/yi/commits/$S/status\" 2>/dev/null | python3 -c 'import json,sys'); case \"$st\" in \"0 \"[1-9]*) break;; esac; sleep 10; done";
+
+#[test]
+fn a_shell_line_bolds_its_commands_and_colours_each_kind_apart() {
+    let spans = card_in(&grey(), "bash", POLL, &[], (ToolStatus::Done, json!({})));
+    let of = |text: &str| {
+        spans
+            .iter()
+            .find(|(t, _)| t.trim() == text)
+            .map(|(_, s)| *s)
+    };
+    let bold = |text| of(text).is_some_and(|s| s.add_modifier.contains(Modifier::BOLD));
+    assert!(bold("sleep") && !bold("|") && !bold("for"), "{spans:?}");
+    let string = spans.iter().find(|(t, _)| t.contains("import json"));
+    let kinds = ["sleep", "--hostname", "st", "|"].map(|text| of(text).and_then(|s| s.fg));
+    let kinds = [kinds.as_slice(), &[string.and_then(|(_, s)| s.fg)]].concat();
+    let apart = (0..kinds.len()).all(|i| kinds[i].is_some() && !kinds[..i].contains(&kinds[i]));
+    let tilde = of("~").and_then(|s| s.fg);
+    assert!(apart && tilde == Some(grey().text), "{kinds:?} {spans:?}");
+}

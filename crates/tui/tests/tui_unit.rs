@@ -988,8 +988,8 @@ fn fenced_code_body_reads_bright_while_the_rail_stays_dim() -> TestResult {
             .iter()
             .find(|s| s.content.contains("let"))
             .ok_or("missing keyword span")?;
-        assert_eq!(keyword.style.fg, Some(theme.magenta), "dark={dark}");
-        assert!(keyword.style.add_modifier.contains(Modifier::BOLD));
+        let want = theme.syntax_style(yi_tui::highlight::Token::Keyword).fg;
+        assert_eq!(keyword.style.fg, want, "dark={dark}");
     }
     Ok(())
 }
