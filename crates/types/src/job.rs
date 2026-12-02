@@ -83,7 +83,7 @@ pub struct Times {
 
 impl Times {
     /// Read from a result's record: `ranMs`, `timeoutSecs` and `afterMs`. The call that became
-    /// the job writes no `ranMs`, since the job had run exactly `afterMs` then.
+    /// the job writes no `ranMs`: it had run about `afterMs` then, the wait it was given.
     pub fn of(details: &Value) -> Option<Self> {
         let count = |key: &str| details.get(key).and_then(Value::as_u64);
         let (limit, after) = (

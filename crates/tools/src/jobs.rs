@@ -814,8 +814,9 @@ pub fn run_or_background(
         }
         Ok(Err(message)) => Err(message),
         Err(RecvTimeoutError::Timeout) if background.is_some() => {
-            registry().set_reported(id, false);
+            // Bound first: a job that settled in this instant is announced with its times.
             registry().bind(id, begun, timeout);
+            registry().set_reported(id, false);
             let left = timeout.saturating_sub(begun.elapsed());
             std::thread::spawn(move || {
                 registry().wait_settled(Some(id), left);
@@ -834,6 +835,7 @@ pub fn run_or_background(
                 }
                 Ok(Err(message)) => Err(message),
                 Err(_) => {
+                    registry().bind(id, begun, timeout);
                     registry().set_reported(id, false);
                     Ok(Run::TimedOut(Box::new(CommandCapture {
                         stdout: String::new(),
@@ -1349,7 +1351,7 @@ mod tests {
         context.job_owner = Some(JobOwner::mint());
         let (after, limit) = (Duration::from_millis(150), Duration::from_secs(30));
         let run = run_or_background(
-            "sleep 0.6; echo done",
+            "sleep 2; echo done",
             &context,
             Some(after),
             limit,
@@ -1371,11 +1373,14 @@ mod tests {
         let running = poll(None);
         assert_eq!(running["timeoutSecs"], 30, "{running}");
         let became = ms(&running, "afterMs").ok_or("no afterMs")?;
-        assert!((150..600).contains(&became), "{running}");
+        assert!((150..2_000).contains(&became), "{running}");
         assert!(ms(&running, "ranMs") >= Some(became), "{running}");
-        let (done, again) = (poll(Some(5)), poll(None));
+        let done = poll(Some(5));
+        // Long enough that a clock still running after the job settled would show.
+        std::thread::sleep(Duration::from_millis(400));
+        let again = poll(None);
         let ran = ms(&done, "ranMs").ok_or("no ranMs")?;
-        assert!((600..5_000).contains(&ran), "{done}");
+        assert!((2_000..20_000).contains(&ran), "{done}");
         assert_eq!(
             (done["afterMs"].clone(), done["timeoutSecs"].clone()),
             (became.into(), 30.into())
@@ -1386,7 +1391,11 @@ mod tests {
             "a settled job's run time stands still"
         );
         let report = registry().report(id).ok_or("no report")?;
-        let said = format!(" ran=\"{}s\" limit=\"30s\" after=\"0s\"", ran / 1000);
+        let said = format!(
+            " ran=\"{}s\" limit=\"30s\" after=\"{}s\"",
+            ran / 1000,
+            became / 1000
+        );
         assert_eq!(report.attrs(), said);
         Ok(())
     }

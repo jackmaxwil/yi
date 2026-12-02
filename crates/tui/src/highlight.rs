@@ -10,11 +10,6 @@ use crate::colors::{ColorTier, Over, Theme};
 /// more than reading it is worth.
 const LINE_CAP: usize = 4_096;
 
-type CachedCommand = (String, String, u64, Style, Vec<Span<'static>>);
-
-#[derive(Default)]
-pub(crate) struct CommandCache(pub(crate) Option<CachedCommand>);
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Token {
     Plain,

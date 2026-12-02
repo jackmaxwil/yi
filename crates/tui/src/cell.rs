@@ -3,8 +3,6 @@ use ratatui::text::{Line, Span};
 use serde_json::Value;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-pub(crate) use crate::highlight::CommandCache;
-
 use crate::callout::callout;
 use crate::colors::{ColorTier, Theme, name_accent};
 use crate::diffview::{self, DiffBudget};
@@ -82,6 +80,11 @@ pub struct ToolCell {
     /// merged from the call's arguments and its result.
     pub details: Value,
 }
+
+type CachedCommand = (String, String, u64, Style, Vec<Span<'static>>);
+
+#[derive(Default)]
+pub(crate) struct CommandCache(Option<CachedCommand>);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskStatus {
@@ -521,8 +524,7 @@ impl ToolCell {
         style: Style,
         cache: &mut CommandCache,
     ) -> Vec<Span<'static>> {
-        let command = summary.strip_prefix("$ ");
-        let Some((mut lang, command)) = crate::highlight::lang_for("bash").zip(command) else {
+        let Some(command) = summary.strip_prefix("$ ") else {
             let name = Style::default()
                 .fg(crate::card::tool_hue(theme, &self.name))
                 .add_modifier(Modifier::BOLD);
@@ -542,11 +544,8 @@ impl ToolCell {
                 None => vec![Span::styled(summary.to_owned(), style)],
             };
         };
-        let source = self
-            .details
-            .get("command")
-            .and_then(Value::as_str)
-            .unwrap_or(command);
+        let source = self.details.get("command").and_then(Value::as_str);
+        let source = source.unwrap_or(command);
         let palette = theme.palette();
         if let Some((old_source, old_command, old_palette, old_style, spans)) = &cache.0
             && old_source == source
@@ -557,9 +556,13 @@ impl ToolCell {
             return spans.clone();
         }
         let mut spans = vec![Span::styled("$ ".to_owned(), theme.dim_style())];
-        spans.extend(crate::highlight::flat_spans(
-            source, command, &mut lang, theme, style,
-        ));
+        if let Some(mut lang) = crate::highlight::lang_for("bash") {
+            spans.extend(crate::highlight::flat_spans(
+                source, command, &mut lang, theme, style,
+            ));
+        } else {
+            spans.push(Span::styled(command.to_owned(), style));
+        }
         cache.0 = Some((
             source.to_owned(),
             command.to_owned(),

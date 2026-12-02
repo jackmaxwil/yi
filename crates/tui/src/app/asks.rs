@@ -46,7 +46,8 @@ pub(crate) fn custom_cell(
     content: &yi_types::message::UserContent,
     details: Option<&Value>,
 ) -> Cell {
-    if let Some(card) = crate::waitcard::watched(details) {
+    let wake = details.filter(|_| custom_type == "heartbeat_prompt");
+    if let Some(card) = crate::waitcard::watched(wake) {
         return card;
     }
     let text = crate::transcript::user_text(content);

@@ -441,7 +441,7 @@ fn a_watchers_wake_is_a_card_of_what_it_saw_and_how_it_ended() -> TestResult {
         "{rows:#?}"
     );
     for row in [
-        "   … 3 earlier changes",
+        "   … 3 earlier changes (the watch keeps its latest 2)",
         "        1s  pending  gate (lint) · gate (test) · title",
         "    2m 30s  pending  gate (test)",
         "    9m 20s  met  output matched regex:^(?!.*pending)",
