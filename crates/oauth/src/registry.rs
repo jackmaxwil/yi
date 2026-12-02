@@ -60,6 +60,8 @@ pub struct CodeLogin {
 
 /// Providers whose login is a pasted key: no endpoints, no identity, nothing to supply.
 pub const API_KEY_IDS: [&str; 5] = ["anthropic", "openai", "openrouter", "google", "lyber"];
+/// OAuth-only providers Yi ships no client id for: a pasted key is no login for them.
+pub const PROFILE_ONLY_IDS: [&str; 1] = ["kimi"];
 pub const CURSOR_ID: &str = "cursor";
 pub const CODEX_ID: &str = "openai-codex";
 
@@ -93,6 +95,11 @@ fn home() -> PathBuf {
 
 pub fn profile_root() -> PathBuf {
     home().join(".yi").join(PROFILE_DIR)
+}
+
+/// A provider id that names one token file: [`safe`] would otherwise fold two spellings into one.
+pub fn valid_id(provider: &str) -> bool {
+    !provider.is_empty() && safe(provider) == provider
 }
 
 fn safe(provider: &str) -> String {
