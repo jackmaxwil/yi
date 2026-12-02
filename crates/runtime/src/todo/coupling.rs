@@ -537,6 +537,7 @@ fn count_call(tool: &str, mutating: bool, (landed, todo_touched): (&mut u32, &mu
 
 pub fn landed(message: &AgentMessage, results: &[AgentMessage]) -> (u32, bool) {
     let commands = commands_of(message);
+    let labelled = crate::ride::labelled(message);
     let mut landed = 0_u32;
     let mut todo_touched = false;
     for result in results {
@@ -568,6 +569,7 @@ pub fn landed(message: &AgentMessage, results: &[AgentMessage]) -> (u32, bool) {
         let ran =
             (commands.iter()).any(|(id, command)| id == tool_call_id && mutating_command(command));
         count_call(tool_name, ran, (&mut landed, &mut todo_touched));
+        todo_touched |= labelled.contains(&tool_call_id.as_str());
     }
     (landed, todo_touched)
 }

@@ -42,6 +42,7 @@ impl AgentSession {
         let selector = self.selector.lock().ok().and_then(|slot| slot.clone());
         let hooks = crate::claude_hooks::Attached::of(self.claude_hooks(&cwd));
         let waits = tools.iter().any(|tool| tool.name() == "wait");
+        let (todos, proof) = (self.todos_handle(), crate::ride::Proof::default());
         tools
             .into_iter()
             .map(|tool| {
@@ -68,6 +69,7 @@ impl AgentSession {
                     .with_claude_hooks(hooks.clone()),
                 ) as Arc<dyn yi_loop::AgentTool>
             })
+            .map(|tool| crate::ride::Ride::wrap(tool, Arc::clone(&todos), Arc::clone(&proof)))
             .collect()
     }
 }

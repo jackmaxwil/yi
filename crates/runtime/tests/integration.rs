@@ -138,6 +138,7 @@ mod todo_coupling;
 mod todo_drive;
 mod todo_e2e;
 mod todo_mirror;
+mod todo_ride;
 mod tree_verbs;
 mod undo_to;
 mod wait_tool;

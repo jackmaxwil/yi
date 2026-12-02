@@ -401,8 +401,28 @@ fn before_and_after() -> Result<String, Box<dyn Error>> {
 #[test]
 fn old_session_lists_read_as_they_did_before_the_merge() -> TestResult {
     let now = before_and_after()?;
-    assert_eq!(now, include_str!("fixtures/todo-before.txt"));
+    assert_eq!(now, hinted(include_str!("fixtures/todo-before.txt")));
     Ok(())
+}
+
+/// The reference's `next:` lines in today's words: a tick and a start ride the call that does
+/// the work, so the hint names that call where the pre-merge code named a todo op.
+fn hinted(text: &str) -> String {
+    let line = |line: &str| -> String {
+        let done = (line.strip_prefix("next: done "))
+            .and_then(|rest| rest.split_once(" evidence=`<command>` <output line> · "));
+        let start = (line.strip_prefix("next: start ")).and_then(|rest| rest.split_once(" · "));
+        match (done, start) {
+            (Some((name, rest)), _) => {
+                format!("next: the call that finishes it carries todo `{name} done` · {rest}")
+            }
+            (None, Some((name, rest))) => {
+                format!("next: its first call carries todo `{name}` · {rest}")
+            }
+            (None, None) => line.to_owned(),
+        }
+    };
+    text.split('\n').map(line).collect::<Vec<_>>().join("\n")
 }
 
 /// Seen in the console: a model blocked a todo with its own label as the reason, and the row
