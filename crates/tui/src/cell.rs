@@ -312,11 +312,8 @@ impl ToolCell {
         spinner_phase: usize,
         cache: &mut CommandCache,
     ) -> Vec<Line<'static>> {
-        if self.name == "ipython" {
-            return crate::pycell::lines(self, width, theme, mode, spinner_phase);
-        }
-        if let Some(card) = crate::waitcard::lines(self, self.elapsed_ms, width, theme, mode) {
-            return card;
+        if let Some(own) = crate::waitcard::own(self, width, theme, mode, spinner_phase) {
+            return own;
         }
         let expanded = mode == TranscriptMode::Verbose;
         let failed = matches!(self.status, ToolStatus::Failed | ToolStatus::Denied);

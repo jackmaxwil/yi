@@ -859,7 +859,7 @@ pub fn run_or_background(
 
 /// Clamped so a poll can neither spin nor hang the turn.
 pub fn clamp_wait(seconds: u64) -> Duration {
-    Duration::from_secs(seconds.clamp(5, 300))
+    Duration::from_secs(yi_types::job::clamp_secs(seconds))
 }
 
 /// Matches the wait clamp's top: a build or a short suite finishes inside the default,

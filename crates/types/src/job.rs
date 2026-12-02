@@ -26,7 +26,9 @@ impl Standing {
             _ if live => Self::Waiting,
             _ if flag(details, "running") => Self::Running,
             Some(_) if flag(asked, "kill") => Self::Stopped,
-            Some(_) if headline.contains(" killed (") => Self::Killed,
+            Some(_) if ending(headline).is_some_and(|how| how.starts_with("killed (")) => {
+                Self::Killed
+            }
             Some(code) => Self::Exited(code),
             None => return None,
         })
@@ -63,7 +65,11 @@ impl Standing {
 /// the wait that ran, not the number the model wrote.
 pub fn asked_ms(asked: &Value) -> Option<u64> {
     let secs = asked.get("wait")?.as_u64()?;
-    Some(secs.clamp(5, 300).saturating_mul(1000))
+    Some(clamp_secs(secs).saturating_mul(1000))
+}
+
+pub fn clamp_secs(seconds: u64) -> u64 {
+    seconds.clamp(5, 300)
 }
 
 /// A job's own times in milliseconds: how long it has run (or ran in all), the limit it is
@@ -121,6 +127,20 @@ pub fn arrival(text: &str) -> Option<(u64, i64, Option<Times>, &str)> {
         None => return None,
     };
     Some((job, code, Times::tagged(tag), body))
+}
+
+/// The wake a finished job sends: `times` is [`Times::tag`], or nothing for a job with none.
+pub fn arrival_text(job: u64, times: &str, headline: &str, body: &str) -> String {
+    format!("{ARRIVAL}{job}\"{times}>{headline}\n{body}</async_result>")
+}
+
+/// How a headline says its job ended, `finished (exit 0): cmd` of `job 7 finished (exit 0): cmd`:
+/// read from its own place, since the command after it may hold the same words.
+fn ending(headline: &str) -> Option<&str> {
+    let numbered = headline.strip_prefix("job ")?;
+    numbered
+        .trim_start_matches(|c: char| c.is_ascii_digit())
+        .strip_prefix(' ')
 }
 
 /// The command a result's headline names, `job 7 finished (exit 0): cmd`; its first line only.

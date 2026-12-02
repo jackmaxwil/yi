@@ -21,9 +21,7 @@ pub(crate) fn wire_job_completions(session: &AgentSession) {
             .into_iter()
             .map(|report| {
                 let (job, headline, body) = (report.id, report.headline(), report.view());
-                let times = report.attrs();
-                let text =
-                    format!("<async_result job=\"{job}\"{times}>{headline}\n{body}</async_result>");
+                let text = yi_types::job::arrival_text(job.0, &report.attrs(), &headline, &body);
                 let unread: crate::session::StillNews =
                     Arc::new(move || !yi_tools::jobs::registry().delivered(job));
                 (job, (text, unread))

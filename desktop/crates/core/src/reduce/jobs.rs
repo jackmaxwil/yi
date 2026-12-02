@@ -161,10 +161,9 @@ impl Transcript {
             .lines()
             .skip(job::headline_rows(first, command))
             .collect();
-        let standing = match code {
-            -1 => Standing::Killed,
-            code => Standing::Exited(code),
-        };
+        // The headline tells a kill from an exit, as it does for a call's result.
+        let record = serde_json::json!({ "exitCode": code });
+        let standing = Standing::of(&Value::Null, &record, false, first)?;
         let call = JobCall {
             standing,
             job: Some(job),
@@ -179,18 +178,28 @@ impl Transcript {
     /// The jobs still running at `now`, oldest first: each call that became a job which no
     /// later call or arrival says is over, and whose limit has not passed.
     pub fn jobs(&self, now: Millis) -> Vec<Job> {
-        let ended = |call: &ToolCall| self.job_call(call).filter(|said| said.standing.over());
-        let mut over: Vec<u64> = self.tools.values().filter_map(|c| ended(c)?.job).collect();
-        let arrived = |message: &Message| self.arrival(message)?.0.job;
+        // Invariant: job numbers start again in a new process, so an end counts against a job
+        // only when it came after that job began.
+        let ended = |call: &ToolCall| {
+            let said = self.job_call(call).filter(|said| said.standing.over())?;
+            Some((said.job?, call.started?))
+        };
+        let mut over: Vec<(u64, Millis)> = self.tools.values().filter_map(ended).collect();
+        let arrived = |message: &Message| Some((self.arrival(message)?.0.job?, message.at));
         over.extend(self.messages.iter().filter_map(arrived));
         let mut jobs: Vec<Job> = self
             .tools
             .values()
             .filter(|call| became(call))
             .filter_map(|call| {
-                let job = number(&call.details, "job").filter(|job| !over.contains(job))?;
+                let (job, started) = (number(&call.details, "job")?, call.started?);
+                if over
+                    .iter()
+                    .any(|(ended, at)| *ended == job && *at >= started)
+                {
+                    return None;
+                }
                 let limit = number(&call.details, "timeoutSecs")?.saturating_mul(1000);
-                let started = call.started?;
                 Some(Job {
                     job,
                     command: one_line(call.args.get("command")?.as_str()?),
