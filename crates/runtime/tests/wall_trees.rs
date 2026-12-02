@@ -642,6 +642,142 @@ async fn a_launch_walled_child_is_held_to_its_parents_launch() -> TestResult {
     Ok(())
 }
 
+/// A hard link to a walled file is a second name for it: a fork copies no file under that name
+/// and no snapshot stores its bytes.
+#[tokio::test]
+async fn a_hard_link_to_a_walled_file_is_never_copied_or_stored() -> TestResult {
+    let root = Scratch::new("yi-wall-hard-link")?;
+    let repo = repo(&root)?;
+    std::fs::hard_link(repo.join("untracked.txt"), repo.join("hl.txt"))?;
+    let (_family, registry) = host(&root, &repo, "parent", &launched(&repo, Table::default())?);
+    let before = worktrees(&repo)?;
+    ask(&registry, "tree.fork", json!({"name": "f"})).await?;
+    let fork = worktrees(&repo)?
+        .into_iter()
+        .find(|tree| !before.contains(tree));
+    let fork = fork.ok_or("no fork")?;
+    assert!(fork.join("open.txt").is_file(), "the fork has its files");
+    assert!(
+        !texts(&fork).iter().any(|text| text.contains("SECRET")),
+        "a copy by its other name"
+    );
+    ask(&registry, "tree.head", json!({"tree": "self"})).await?;
+    let objects = git(&repo, &["cat-file", "--batch-all-objects", "--batch"])?;
+    assert!(
+        !objects.contains("SECRET"),
+        "a snapshot stored it by its other name"
+    );
+    Ok(())
+}
+
+/// A wall whose read entries were edited after its launch check is refused every call, though
+/// it still reads as a launch wall.
+#[test]
+fn a_read_entry_added_after_launch_refuses_every_call() -> TestResult {
+    let root = Scratch::new("yi-wall-unjudged")?;
+    let repo = repo(&root)?;
+    let wall = launched(&repo, Table::default())?;
+    let edited = Wall {
+        deny_read: vec![repo.join("open.txt")],
+        ..wall.clone()
+    };
+    assert!(edited.binding());
+    let table = Table::default();
+    let lift = yi_runtime::wall::table::LAUNCHED;
+    for name in ["read", "memory.save", "answer"] {
+        assert_eq!(table.gate(name, name, &wall, lift), None, "{name}");
+        let said = table.gate(name, name, &edited, lift).unwrap_or_default();
+        assert!(
+            said.contains("no check ever asked git's store about it"),
+            "{name}: {said}"
+        );
+    }
+    Ok(())
+}
+
+/// Under a launch wall a Confined tool runs only where a sandbox holds it: with none, `bash` is
+/// refused with the reason, where the same entries a model gave run it as on main.
+#[tokio::test]
+async fn a_confined_tool_with_no_sandbox_is_refused_under_a_launch_wall() -> TestResult {
+    let root = Scratch::new("yi-wall-unconfined")?;
+    let repo = repo(&root)?;
+    let launched = launched(&repo, Table::default())?;
+    let model = Wall {
+        deny_read: launched.deny_read.clone(),
+        deny_write: launched.deny_write.clone(),
+        ..Wall::default()
+    };
+    let mut said = Vec::new();
+    for wall in [launched, model] {
+        let bash = yi_tools::builtin_tools()
+            .into_iter()
+            .find(|tool| tool.name() == "bash");
+        let cancelled: yi_tools::CancelFlag = Arc::new(|| false);
+        let adapter =
+            yi_runtime::ToolAdapter::new(bash.ok_or("bash")?, repo.clone(), cancelled, None)
+                .with_wall(wall);
+        let args = json!({"command": "echo ran"})
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        let signal = yi_loop::interrupt::InterruptSignal::default();
+        let outcome = yi_loop::AgentTool::execute(&adapter, "c1", args, &signal).await;
+        said.push(json!(outcome.result).to_string());
+    }
+    assert!(
+        said[0].contains("only a sandbox confines it") && !said[0].contains("ran\\n"),
+        "{}",
+        said[0]
+    );
+    assert!(said[1].contains("ran"), "{}", said[1]);
+    Ok(())
+}
+
+/// A walled folder of `count` files with bytes no store holds: launched or refused, and how long.
+fn folder_of(root: &Path, count: usize) -> Result<(PathBuf, std::time::Duration), Box<dyn Error>> {
+    let repo = root.join(format!("repo-{count}"));
+    std::fs::create_dir_all(repo.join("many"))?;
+    git(&repo, &["init", "-q", "-b", "main"])?;
+    for n in 0..count {
+        std::fs::write(repo.join(format!("many/{n}")), format!("{count}-{n}\n"))?;
+    }
+    let started = std::time::Instant::now();
+    let entry = repo.join("many");
+    let _made = Wall {
+        deny_read: vec![entry.clone()],
+        ..Wall::default()
+    }
+    .launched();
+    Ok((entry, started.elapsed()))
+}
+
+/// The store check reads a walled folder's files in two git calls, up to its cap; past the cap
+/// it refuses and says what it kept, the cap and what to do.
+#[test]
+fn a_walled_folder_is_checked_at_its_cap_and_refused_past_it() -> TestResult {
+    let root = Scratch::new("yi-wall-cap")?;
+    let (_, took) = folder_of(&root, 1000)?;
+    eprintln!("a 1000-file walled folder launched in {took:?}");
+    for (count, accepted) in [(4096, true), (4097, false)] {
+        let (entry, took) = folder_of(&root, count)?;
+        eprintln!("a {count}-file walled folder judged in {took:?}");
+        let made = Wall {
+            deny_read: vec![entry],
+            ..Wall::default()
+        }
+        .launched();
+        match accepted {
+            true => assert!(made.is_ok(), "{count}: {made:?}"),
+            false => {
+                let said = made.err().map(|e| e.to_string()).unwrap_or_default();
+                let named = "it holds 4097 files and a launch checks git's store for at most 4096 under one entry (STORE_FILES_MAX), so 0 of 4097 were checked; wall a narrower folder";
+                assert!(said.contains(named), "{said}");
+            }
+        }
+    }
+    Ok(())
+}
+
 /// A launch wall refuses to be made over a read entry git already stores, since `git show` or
 /// `git cat-file` reads it past any wall: tracked, staged, in an old commit only, in the reflog
 /// only after the amend the refusal advises, added then unstaged, or inside a walled folder that
@@ -673,9 +809,42 @@ fn a_launch_wall_refuses_a_read_entry_git_already_stores() -> TestResult {
     std::fs::write(repo.join("unstaged.txt"), "unstaged\n")?;
     git(&repo, &["add", "unstaged.txt"])?;
     git(&repo, &["reset", "-q", "unstaged.txt"])?;
+    std::fs::write(repo.join("stashed.txt"), "stashed\n")?;
+    git(&repo, &["stash", "push", "-q", "-u", "--", "stashed.txt"])?;
+    std::fs::write(repo.join("stashed.txt"), "stashed, rewritten since\n")?;
+    std::fs::write(repo.join("empty.txt"), "")?;
+    git(&repo, &["add", "empty.txt"])?;
+    git(&repo, &["commit", "-q", "-m", "an empty file"])?;
+    std::fs::write(repo.join("d/zero.txt"), "")?;
+    std::fs::write(repo.join("one.txt"), "x")?;
+    std::fs::write(repo.join("x.txt"), "x")?;
+    git(&repo, &["add", "x.txt"])?;
+    git(&repo, &["commit", "-q", "-m", "one byte"])?;
     for file in ["untracked.txt", "d/u.txt"] {
         std::fs::write(repo.join(file), format!("clean {file}\n"))?;
     }
+    let side = root.join("side");
+    std::fs::create_dir_all(&side)?;
+    git(&side, &["init", "-q", "-b", "main"])?;
+    git(&side, &["commit", "-q", "--allow-empty", "-m", "first"])?;
+    git(&side, &["checkout", "-q", "-b", "side"])?;
+    std::fs::write(side.join("sided.txt"), "sided\n")?;
+    git(&side, &["add", "sided.txt"])?;
+    git(&side, &["commit", "-q", "-m", "side adds"])?;
+    git(&side, &["rm", "-q", "sided.txt"])?;
+    git(&side, &["commit", "-q", "-m", "side removes"])?;
+    git(&side, &["checkout", "-q", "main"])?;
+    git(
+        &side,
+        &["commit", "-q", "--allow-empty", "-m", "main moves on"],
+    )?;
+    git(
+        &side,
+        &["merge", "-q", "--no-ff", "-m", "merge side", "side"],
+    )?;
+    git(&side, &["branch", "-q", "-D", "side"])?;
+    git(&side, &["reflog", "expire", "--expire=now", "--all"])?;
+    std::fs::write(side.join("sided.txt"), "sided, rewritten since\n")?;
     let broken = root.join("broken");
     std::fs::create_dir_all(&broken)?;
     git(&broken, &["init", "-q", "-b", "main"])?;
@@ -695,10 +864,15 @@ fn a_launch_wall_refuses_a_read_entry_git_already_stores() -> TestResult {
         "amended.txt",
         "staged.txt",
         "unstaged.txt",
+        "stashed.txt",
+        "one.txt",
         "d",
     ];
     let stored = stored.map(|file| repo.join(file));
-    for entry in stored.into_iter().chain([broken.join("u.txt")]) {
+    for entry in stored
+        .into_iter()
+        .chain([broken.join("u.txt"), side.join("sided.txt")])
+    {
         let refused = made(entry.clone()).err().map(|e| e.to_string());
         let said = refused.as_deref().unwrap_or_default();
         assert!(
@@ -709,7 +883,16 @@ fn a_launch_wall_refuses_a_read_entry_git_already_stores() -> TestResult {
             entry.display()
         );
     }
-    for fine in [repo.join("untracked.txt"), repo.join("d/u.txt"), outside] {
+    std::fs::create_dir_all(repo.join("z"))?;
+    std::fs::write(repo.join("z/zero.txt"), "")?;
+    let fine = [
+        repo.join("untracked.txt"),
+        repo.join("d/u.txt"),
+        repo.join("d/zero.txt"),
+        repo.join("z"),
+        outside,
+    ];
+    for fine in fine {
         assert!(
             made(fine.clone()).is_ok_and(|binding| binding),
             "{}",

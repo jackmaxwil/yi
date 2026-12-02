@@ -99,6 +99,14 @@ impl Table {
         if !wall.binding() || wall.is_empty() {
             return None;
         }
+        if let Some(entry) = wall.unjudged() {
+            let why = "no check ever asked git's store about it";
+            let reach = format!(
+                "whatever a read entry added after launch walls, {}, since {why}",
+                entry.display()
+            );
+            return Some(refusal(shown, &reach, &["deny_read"], lift));
+        }
         let Some(row) = self.0.iter().find(|row| row.name == name) else {
             let kinds = kinds(wall, name).into_iter().filter(|(_, has)| *has);
             let kinds: Vec<&str> = kinds.map(|(kind, _)| kind).collect();
@@ -126,6 +134,35 @@ impl Table {
         wall.binding()
             && !wall.is_empty()
             && self.0.iter().filter(checked).any(|row| row.name == name)
+    }
+
+    /// Incident: with no sandbox a Confined row ran unconfined under a launch wall, its text
+    /// check its only wall. `contained` says whether a profile will hold this call.
+    pub fn unconfined(
+        &self,
+        name: &str,
+        wall: &Wall,
+        contained: bool,
+        lift: &str,
+    ) -> Option<String> {
+        if contained || !wall.binding() || wall.is_empty() {
+            return None;
+        }
+        let row = self.0.iter().find(|row| row.name == name)?;
+        let named: Vec<&str> = ([row.read, row.write, row.url]
+            .into_iter()
+            .zip(kinds(wall, name)))
+        .filter(|(meet, (_, has))| *meet == Confined && *has)
+        .map(|(_, (kind, _))| kind)
+        .collect();
+        let none = match yi_tools::Sandbox::available() {
+            false => "this host, whose sandbox probe found none",
+            true => "this session, which runs with no sandbox profile or in yolo mode",
+        };
+        let reach = format!(
+            "whatever it runs, since only a sandbox confines it and {none} has no sandbox to give it"
+        );
+        (!named.is_empty()).then(|| refusal(name, &reach, &named, lift))
     }
 
     pub fn effect(

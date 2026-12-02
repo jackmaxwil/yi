@@ -147,10 +147,10 @@ impl SubagentHost {
     }
 
     /// The launch wall's `deny_read` entries as repository paths, which no snapshot stores.
-    pub(crate) fn unstored(&self) -> Vec<String> {
+    pub(crate) fn unstored(&self) -> Result<Vec<String>, String> {
         let wall = self.held_wall();
         if !wall.binding() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let top = crate::wall::real(&ops::top(&self.options.cwd));
         let rel = |entry: &PathBuf| {
@@ -163,7 +163,9 @@ impl SubagentHost {
                     .into_owned(),
             )
         };
-        wall.deny_read.iter().filter_map(rel).collect()
+        let mut names: Vec<String> = wall.deny_read.iter().filter_map(rel).collect();
+        names.extend(crate::wall::other_names(&top, &wall.deny_read)?);
+        Ok(names)
     }
 
     fn take_free(&self, name: &str, strict: bool) -> Option<ChildTree> {
@@ -228,9 +230,15 @@ impl SubagentHost {
             .map(|at| Sha::parse(at).ok_or_else(|| format!("at must be a tree id, got {at}")))
             .transpose()?;
         let id = format!("fork-{}", super::random_suffix()?);
+        let linked = strict
+            .map(|_| self.unstored())
+            .transpose()?
+            .unwrap_or_default();
         let plan = Carry {
             extra: strings(payload, "carry")?,
-            denied: self.uncarried("tree.fork", &self.held_wall()),
+            denied: (self.uncarried("tree.fork", &self.held_wall()).into_iter())
+                .chain(linked.iter().map(|name| ops::top(&source).join(name)))
+                .collect(),
             first_use: true,
             dirt: at.is_none(),
             at,
@@ -321,7 +329,7 @@ impl SubagentHost {
         let strict = self.strict("tree.diff");
         let path = self.tree_path(name, strict.is_some())?;
         let base = self.tree_base(name, &path)?;
-        let rows = warm::leaving_out(self.unstored(), || ops::diff_rows(&path, &base));
+        let rows = warm::leaving_out(self.unstored()?, || ops::diff_rows(&path, &base));
         let (mut rows, cut) = self.unwalled_rows(rows.map_err(|e| e.to_string())?, strict.as_ref());
         rows.extend(cut);
         Ok(rows)
@@ -678,7 +686,7 @@ impl SubagentHost {
                 let host = Arc::clone(&host);
                 let (strict, unstored) = (host.strict(method), host.unstored());
                 Box::pin(off_executor(method, move || {
-                    warm::leaving_out(unstored, || verb(&host, &payload, strict.as_ref()))
+                    warm::leaving_out(unstored?, || verb(&host, &payload, strict.as_ref()))
                 }))
             });
         }

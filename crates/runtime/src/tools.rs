@@ -666,7 +666,11 @@ impl ToolAdapter {
                 (false, false) => tool.name(),
             };
             let lift = crate::wall::table::LAUNCHED;
+            let contained = permission
+                .as_deref()
+                .is_some_and(PermissionBroker::contains);
             if let Some(denial) = (wall.table.gate(row, tool.name(), &wall, lift))
+                .or_else(|| wall.table.unconfined(row, &wall, contained, lift))
                 .or_else(|| wall.check(tool.name(), kind, &args, &context.cwd))
             {
                 return refuse(yi_loop::tool::error_tool_result_kind(

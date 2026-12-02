@@ -7,7 +7,7 @@ use yi_types::lane::SlotState;
 
 use reap::{Uncommitted, Wiped};
 
-pub(crate) use hostgit::{PLUMBING_CAP, capture, capture_named, git, git_capture};
+pub(crate) use hostgit::{PLUMBING_CAP, capture, capture_named, git, git_capture, git_fed};
 pub use names::{BranchName, Head, Sha};
 
 pub mod carry;
