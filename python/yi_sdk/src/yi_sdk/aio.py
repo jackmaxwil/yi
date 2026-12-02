@@ -12,10 +12,14 @@ from . import Memory as _BlockingMemory
 from . import _inside, _own
 from . import Yi as _BlockingYi
 from ._core import Core, argv
+from . import plan as _plan
+from .plan import Plan, PlanError, Reader, Refused, SpecDrift, Stale, Todo, Writer, cmd, contract, example, schema
 
 __all__ = ["ALLOW", "ALWAYS", "DENY", "AgentEvent", "Answer", "Ask", "AskOption", "Busy", "ChildUpdate", "Daemon",
            "Denied", "Failed", "NotYet", "OutsideOnly", "Session", "SessionInfo", "SessionStats", "Text", "Tool",
-           "ToolCall", "ToolEnd", "ToolStart", "Turn", "Yi", "ask", "connect", "run", "session", "tool"]
+           "ToolCall", "ToolEnd", "ToolStart", "Turn", "Yi", "ask", "connect", "run", "session", "tool", "Plan",
+           "PlanError", "Reader", "Refused", "SpecDrift", "Stale", "Todo", "Writer", "cmd", "contract", "example",
+           "schema"]
 
 
 def _settle(loop, done, lent, args):
@@ -402,8 +406,18 @@ class Session:
     async def goal_update(self, status):
         return await self.pipe.run(self._core.goal_update(status))
 
-    async def plan_op(self, op, args=None, *, plan=None, request_id=None, expected_revision=None):
-        return await self.pipe.run(self._core.plan_op(op, args, plan, request_id, expected_revision))
+    async def plan_op(self, op, args=None, *, plan=None, request_id=None, expected_revision=None, artifacts=None):
+        return await self.pipe.run(self._core.plan_op(op, args, plan, request_id, expected_revision, artifacts))
+
+    async def plan(self, goal, request_id=None):
+        """`yi_sdk.Session.plan`; each method of the plan it returns is awaited."""
+        return await self.pipe.run(_plan.opened(self.pipe.run, self._core, goal, request_id))
+
+    async def attach_plan(self, plan_id=None):
+        return await self.pipe.run(_plan.attached(self.pipe.run, self._core, plan_id))
+
+    async def resume_plan(self, plan_id):
+        return await self.pipe.run(_plan.resumed(self.pipe.run, self._core, plan_id))
 
     async def compact_status(self):
         return await self.pipe.run(self._core.host("compact.status", {}, "HostCompactStatus"))
@@ -433,10 +447,14 @@ class Session:
 
     async def kill(self):
         proc = self.pipe.proc
-        if proc is not None and proc.returncode is None:
-            # `ps` and the grace wait block, so they run off the event loop.
-            await asyncio.to_thread(kill_tree, proc.pid, lambda: proc.returncode is None, proc.stdin.close)
-        self.pipe.reaper()
+        try:
+            if proc is not None and proc.returncode is None:
+                # The listing and the grace wait block, so they run off the event loop.
+                await asyncio.to_thread(kill_tree, proc.pid, lambda: proc.returncode is None, proc.stdin.close)
+        finally:
+            self.pipe.reaper()
+            # A killed session is over even while a process outside its tree still holds the pipe's other end.
+            self.pipe.r.feed_eof()
         await self.pipe.close()
 
     @property
