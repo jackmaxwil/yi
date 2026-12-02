@@ -403,6 +403,7 @@ fn family_root(
             rlm_dir: root.join("rlm"),
             family_dir: None,
             summarizer: None,
+            exits_idle: false,
             advisor: None,
             plan_stale_turns: None,
             plans_dir: Some(root.join("plans")),

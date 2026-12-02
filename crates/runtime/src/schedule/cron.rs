@@ -63,7 +63,9 @@ fn parse_in_clause(text: &str) -> Option<u64> {
         .or_else(|| text.strip_prefix("In "))
         .or_else(|| text.strip_prefix("IN "))?;
     let (amount, unit) = split_amount_unit(rest.trim())?;
-    let unit_secs = if is_unit(unit, &MINUTE_UNITS) {
+    let unit_secs = if is_unit(unit, &SECOND_UNITS) {
+        1
+    } else if is_unit(unit, &MINUTE_UNITS) {
         60
     } else if is_unit(unit, &HOUR_UNITS) {
         3_600

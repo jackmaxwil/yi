@@ -38,21 +38,7 @@ fn ran(app: &mut App, id: &str, text: &str, is_error: bool) {
         tool_name: "bash".to_owned(),
         args: json!({ "command": "grid scope" }),
     });
-    app.reduce_agent(AgentEvent::ToolExecutionEnd {
-        tool_call_id: id.to_owned(),
-        tool_name: "bash".to_owned(),
-        result: ToolResult {
-            content: vec![Content::Text {
-                text: text.to_owned(),
-                text_signature: None,
-            }],
-            details: serde_json::Value::Null,
-            usage: None,
-            added_tool_names: None,
-            terminate: None,
-        },
-        is_error,
-    });
+    common::tool_ended(app, (id, "bash"), text, is_error, serde_json::Value::Null);
 }
 
 /// The verbose body of one bash call, rendered at 80 columns.

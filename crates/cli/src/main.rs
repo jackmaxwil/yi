@@ -343,6 +343,7 @@ fn build_session(
                 .and_then(|plan| plan.stale_reminder_turns),
             plans_dir: configured_plans_dir(&work),
             auto_background: configured_auto_background(exits_idle),
+            exits_idle,
             deadline: args.deadline.map(std::time::Duration::from_secs),
             // A cold venv installs from PyPI; a scripted run boots it at its first cell.
             kernel_prewarm: !faux

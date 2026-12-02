@@ -77,6 +77,7 @@ fn bind(
             rlm_dir: scratch.join(format!("rlm-{name}")),
             family_dir: None,
             summarizer: None,
+            exits_idle: false,
             advisor: None,
             plan_stale_turns: None,
             plans_dir: Some(scratch.join(format!("plans-{name}"))),

@@ -139,6 +139,9 @@ pub enum WatcherTrigger {
     Succeeded,
     Failed,
     Stalled,
+    /// The watch's own limit passed with none of the others reached.
+    #[serde(rename = "timed_out")]
+    TimedOut,
     #[serde(untagged)]
     Other(String),
 }
@@ -149,7 +152,19 @@ impl WatcherTrigger {
             Self::Succeeded => "succeeded",
             Self::Failed => "failed",
             Self::Stalled => "stalled",
+            Self::TimedOut => "timed_out",
             Self::Other(tag) => tag.as_str(),
+        }
+    }
+
+    /// The mark and the word every surface shows for how a watch ended.
+    pub fn shown(&self) -> (char, &str) {
+        match self {
+            Self::Succeeded => ('●', "met"),
+            Self::Failed => ('✕', "failed"),
+            Self::Stalled => ('▲', "stalled"),
+            Self::TimedOut => ('▲', "ran out"),
+            Self::Other(tag) => ('◷', tag.as_str()),
         }
     }
 }
@@ -213,6 +228,31 @@ pub struct WatcherJob {
     pub triggered: Option<WatcherTrigger>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger_reason: Option<String>,
+    /// Each time what the probe saw changed, oldest first; past a cap the oldest are let go.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<WatcherChange>,
+    /// How many changes there have been in all, which `changes` may hold fewer of.
+    #[serde(default, skip_serializing_if = "none")]
+    pub changed: u64,
+    /// The longest the watch runs and when it began, in milliseconds, written together: a
+    /// watch with no limit, as a todo arms, carries neither.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_ms: Option<u64>,
+    #[serde(default, flatten)]
+    pub extra: Map<String, Value>,
+}
+
+fn none(count: &u64) -> bool {
+    *count == 0
+}
+
+/// One change in what a watcher's probe saw: when, on the scheduler's clock, and the line.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WatcherChange {
+    pub at: u64,
+    pub saw: String,
     #[serde(default, flatten)]
     pub extra: Map<String, Value>,
 }
@@ -230,8 +270,18 @@ impl WatcherJob {
             transient_errors: 0,
             triggered: None,
             trigger_reason: None,
+            changes: Vec::new(),
+            changed: 0,
+            started_at: None,
+            limit_ms: None,
             extra: Map::new(),
         }
+    }
+
+    pub fn limited(mut self, limit_ms: Option<u64>, now_ms: u64) -> Self {
+        self.started_at = limit_ms.map(|_| now_ms);
+        self.limit_ms = limit_ms;
+        self
     }
 }
 

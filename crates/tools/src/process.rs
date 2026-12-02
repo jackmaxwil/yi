@@ -13,7 +13,7 @@ use crate::tool::CancelFlag;
 
 pub const OUTPUT_CAP: usize = 30_000;
 
-pub(crate) fn quoted(text: &str) -> String {
+pub fn quoted(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 

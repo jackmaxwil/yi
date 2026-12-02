@@ -12,8 +12,8 @@ use yi_orb::OrbState;
 use yi_tui::app::{App, TuiOptions};
 use yi_tui::cell::{Cell, ToolCell, ToolStatus, TranscriptMode};
 use yi_tui::colors::{ColorTier, Theme};
-use yi_types::event::{AgentEvent, AssistantMessageEvent, ToolResult, Wait};
-use yi_types::message::{AgentMessage, Attribution, Content, HostSource, UserContent};
+use yi_types::event::{AgentEvent, AssistantMessageEvent, Wait};
+use yi_types::message::{AgentMessage, Attribution, HostSource, UserContent};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -147,29 +147,30 @@ fn a_boot_warning_outlives_the_boot_wait() -> TestResult {
 }
 
 fn called(app: &mut App, id: &str, args: Value) {
+    called_as(app, "bash", id, args);
+}
+
+fn called_as(app: &mut App, tool: &str, id: &str, args: Value) {
     app.reduce_agent(AgentEvent::ToolExecutionStart {
         tool_call_id: id.to_owned(),
-        tool_name: "bash".to_owned(),
+        tool_name: tool.to_owned(),
         args,
     });
 }
 
 fn answered(app: &mut App, id: &str, text: &str, details: Value, is_error: bool) -> Vec<String> {
-    app.reduce_agent(AgentEvent::ToolExecutionEnd {
-        tool_call_id: id.to_owned(),
-        tool_name: "bash".to_owned(),
-        result: ToolResult {
-            content: vec![Content::Text {
-                text: text.to_owned(),
-                text_signature: None,
-            }],
-            details,
-            usage: None,
-            added_tool_names: None,
-            terminate: None,
-        },
-        is_error,
-    });
+    answered_as(app, "bash", id, text, details, is_error)
+}
+
+fn answered_as(
+    app: &mut App,
+    tool: &str,
+    id: &str,
+    text: &str,
+    details: Value,
+    is_error: bool,
+) -> Vec<String> {
+    common::tool_ended(app, (id, tool), text, is_error, details);
     flat_trimmed(&app.take_commits())
 }
 
@@ -336,6 +337,252 @@ fn a_result_reads_as_how_the_job_stands_however_it_came() -> TestResult {
         let rows = answered(&mut app, &id, text, details, failed);
         assert!(titled(&rows, left, right), "{rows:#?}");
     }
+    Ok(())
+}
+
+/// Dies with a finished job measured by the one call that waited on it: a job that ran 1m 39s
+/// of its ten minutes read as 39 s of a four-minute wait, and an arrival had no measure at all.
+#[test]
+fn a_finished_job_is_measured_by_its_own_run_against_its_own_limit() -> TestResult {
+    let mut app = running();
+    app.set_clock(yi_tui::motion::Clock::Fixed(Instant::now()));
+    became(&mut app);
+    called(&mut app, "c2", json!({ "job": 26, "wait": 240 }));
+    app.advance_clock(Duration::from_secs(39));
+    let text = "job 26 finished (exit 1): just check\nerror: 2 files would be reformatted";
+    let details =
+        json!({ "job": 26, "exitCode": 1, "ranMs": 99_000, "timeoutSecs": 600, "afterMs": 60_000 });
+    let rows = answered(&mut app, "c2", text, details, false);
+    assert!(
+        titled(&rows, "── ✕ just check ─", "─ job 26 · exit 1 · 1m 39s"),
+        "{rows:#?}"
+    );
+    let bar = rows.iter().find(|row| row.starts_with("   ━"));
+    let beads = bar.map_or(0, |bar| bar.matches('●').count());
+    assert!(
+        beads == 2 && bar.is_some_and(|bar| bar.ends_with("  limit 10m")),
+        "{rows:#?}"
+    );
+    for row in [
+        "     1m 0s  became a job",
+        "    1m 39s  exit 1  while a wait of 4m was open",
+    ] {
+        assert!(rows.iter().any(|shown| shown == row), "{row:?}: {rows:#?}");
+    }
+    app.reduce_agent(AgentEvent::MessageStart {
+        message: AgentMessage::User {
+            content: UserContent::Text(
+                "<async_result job=\"38\" ran=\"99s\" limit=\"600s\" after=\"60s\">job 38 finished (exit 0): just baseline\nbaselines: 3 moved</async_result>"
+                    .to_owned(),
+            ),
+            timestamp: 0,
+            attribution: Attribution::Host(HostSource::Job),
+        },
+    });
+    let rows = flat_trimmed(&app.take_commits());
+    assert!(
+        titled(
+            &rows,
+            "── ● just baseline ─",
+            "─ job 38 · exit 0 · 1m 39s · on its own"
+        ),
+        "{rows:#?}"
+    );
+    for row in [
+        "     1m 0s  became a job",
+        "    1m 39s  exit 0  with no wait open",
+    ] {
+        assert!(rows.iter().any(|shown| shown == row), "{row:?}: {rows:#?}");
+    }
+    Ok(())
+}
+
+/// Dies with a watcher's wake drawn as a callout of `<watcher …>` markup, or not at all: hours
+/// of probing ended in nothing a person could read. The record is the shape
+/// `clock::wake_message` writes, with the changes of a watch on a pull request's checks.
+#[test]
+fn a_watchers_wake_is_a_card_of_what_it_saw_and_how_it_ended() -> TestResult {
+    let mut app = running();
+    let created = 1_796_166_944_303_u64;
+    let record = json!({
+        "jobId": "watch-2a18f914", "runCount": 55, "nextRunAt": created + 570_000,
+        "schedule": { "kind": "interval", "expression": "every 10s", "intervalMs": 10_000 },
+        "watcher": {
+            "spec": { "probe": "python3 scripts/forge_pr.py pr status 2473", "everyMs": 10_000, "success": "regex:^(?!.*pending)" },
+            "lastProbeAt": created + 560_000, "lastProgress": "pending  gate (test)",
+            "lastProgressAt": created + 150_000,
+            "lastOutput": "success  gate (desktop)\nsuccess  gate (test)",
+            "probeCount": 56, "transientErrors": 0, "triggered": "succeeded",
+            "triggerReason": "output matched regex:^(?!.*pending)",
+            "changes": [
+                { "at": created + 1_000, "saw": "pending  gate (lint) · gate (test) · title" },
+                { "at": created + 150_000, "saw": "pending  gate (test)" },
+            ],
+            "changed": 5,
+        },
+        "createdAt": created, "firedAt": created + 560_000,
+    });
+    let text = "<watcher job=\"watch-2a18f914\" trigger=\"succeeded\" todo=\"merge\">unblocked todo merge. trigger=succeeded · reason=output matched regex:^(?!.*pending) · elapsed=9m 20s · probes=56</watcher>";
+    app.reduce_agent(AgentEvent::MessageEnd {
+        message: AgentMessage::Custom {
+            custom_type: "heartbeat_prompt".to_owned(),
+            content: UserContent::Text(text.to_owned()),
+            display: true,
+            details: Some(record),
+            timestamp: 0,
+        },
+    });
+    let rows = flat_trimmed(&app.take_commits());
+    assert!(
+        titled(
+            &rows,
+            "── ● python3 scripts/forge_pr.py pr status 2473 ─",
+            "─ met · 9m 20s · 56 probes"
+        ),
+        "{rows:#?}"
+    );
+    for row in [
+        "   … 3 earlier changes (the watch keeps its latest 2)",
+        "        1s  pending  gate (lint) · gate (test) · title",
+        "    2m 30s  pending  gate (test)",
+        "    9m 20s  met  output matched regex:^(?!.*pending)",
+        "   success  gate (test)",
+    ] {
+        assert!(rows.iter().any(|shown| shown == row), "{row:?}: {rows:#?}");
+    }
+    assert!(
+        rows.iter().all(|row| !row.contains("<watcher")),
+        "{rows:#?}"
+    );
+    Ok(())
+}
+
+/// Dies with the `wait` tool drawn as an unknown tool: a line of JSON arguments over the words
+/// written for the model. The records are the shapes `WaitTool` writes for each source.
+#[test]
+fn a_wait_call_is_a_wait_card_whatever_it_waits_on() -> TestResult {
+    let mut app = running();
+    app.set_clock(yi_tui::motion::Clock::Fixed(Instant::now()));
+    became(&mut app);
+    called_as(&mut app, "wait", "w1", json!({ "on": "job" }));
+    let text = "job 26 still running: just check\n    Checking yi-tui v0.2.0\n[End the turn: the job's result starts your next one.]";
+    let details = json!({ "job": 26, "running": true, "ranMs": 72_000, "timeoutSecs": 600, "afterMs": 60_000, "detached": true });
+    let rows = answered_as(&mut app, "wait", "w1", text, details, false);
+    assert!(
+        titled(&rows, "── ◷ just check ─", "─ job 26 · waiting · 1m 12s"),
+        "{rows:#?}"
+    );
+    assert!(
+        rows.iter()
+            .any(|row| row == "    1m 12s  waiting  the turn ended here"),
+        "{rows:#?}"
+    );
+    assert!(
+        rows.iter().all(|row| !row.contains("End the turn")),
+        "{rows:#?}"
+    );
+
+    let on = "exec://python3 scripts/forge_pr.py pr status 2473?every=10s";
+    called_as(&mut app, "wait", "w2", json!({ "on": on, "hold": 300 }));
+    app.advance_clock(Duration::from_secs(12));
+    let shown = screen(&mut app);
+    let live: Vec<String> = shown.lines().map(|row| row.trim_end().to_owned()).collect();
+    assert!(
+        titled(
+            &live,
+            "── ◷ python3 scripts/forge_pr.py pr stat",
+            "  4m 48s left"
+        ),
+        "{shown}"
+    );
+    let record = json!({
+        "watcher": {
+            "spec": { "probe": "python3 scripts/forge_pr.py pr status 2473", "everyMs": 10_000 },
+            "lastOutput": "success  gate (test)", "probeCount": 2, "transientErrors": 0,
+            "triggered": "succeeded", "triggerReason": "probe exited 0",
+            "startedAt": 1_000_000, "limitMs": 3_600_000,
+        },
+        "createdAt": 1_000_000, "firedAt": 1_012_000, "waiting": false,
+    });
+    let text = "[met: probe exited 0 after 12s, 2 probes]\nsuccess  gate (test)";
+    let rows = answered_as(&mut app, "wait", "w2", text, record, false);
+    assert!(
+        titled(
+            &rows,
+            "── ● python3 scripts/forge_pr.py pr status 2473 ─",
+            "─ met · 12s · 2 probes"
+        ),
+        "{rows:#?}"
+    );
+
+    called_as(
+        &mut app,
+        "wait",
+        "w3",
+        json!({ "on": "exec://test -f done?every=30s", "for": "30m" }),
+    );
+    let details = json!({ "watch": "watch-1f", "probe": "test -f done", "everyMs": 30_000, "limitMs": 1_800_000, "detached": true });
+    let text = "[watching every 30s for up to 30m: test -f done]\n[End the turn: you are woken when it is met or its limit passes.]";
+    let rows = answered_as(&mut app, "wait", "w3", text, details, false);
+    assert!(
+        titled(
+            &rows,
+            "── ◷ test -f done ─",
+            "─ watching · every 30s · limit 30m"
+        ),
+        "{rows:#?}"
+    );
+    assert!(
+        rows.iter().all(|row| !row.contains("End the turn")),
+        "{rows:#?}"
+    );
+
+    called_as(&mut app, "wait", "w4", json!({ "on": "clock://in 2m" }));
+    let details =
+        json!({ "wait": "wait-2a", "address": "clock://in 2m", "at": 1_120_000, "detached": true });
+    let rows = answered_as(
+        &mut app,
+        "wait",
+        "w4",
+        "[waiting until 2026-12-01T15:42:00Z: clock://in 2m]",
+        details,
+        false,
+    );
+    assert!(
+        titled(&rows, "── ◷ clock://in 2m ─", "─ waiting"),
+        "{rows:#?}"
+    );
+
+    // A hold that ended before its time armed nothing: the card does not say it still waits.
+    called_as(
+        &mut app,
+        "wait",
+        "w5",
+        json!({ "on": "clock://in 2m", "hold": 5 }),
+    );
+    let details = json!({ "waiting": true, "address": "clock://in 2m", "at": 1_120_000, "createdAt": 1_000_000, "firedAt": 1_003_000 });
+    let text =
+        "[not met yet: the hold ended before clock://in 2m came due at 2026-12-01T15:42:00Z]";
+    let rows = answered_as(&mut app, "wait", "w5", text, details, false);
+    assert!(
+        titled(&rows, "── ◷ clock://in 2m ─", "─ not met"),
+        "{rows:#?}"
+    );
+
+    app.reduce_agent(AgentEvent::MessageEnd {
+        message: AgentMessage::Custom {
+            custom_type: "heartbeat_prompt".to_owned(),
+            content: UserContent::Text("<heartbeat job=\"wait-2a\">clock://in 2m came due at 2026-12-01T15:42:00Z: the wait you set has ended.</heartbeat>".to_owned()),
+            display: true,
+            details: Some(json!({ "jobId": "wait-2a", "rang": "clock://in 2m", "createdAt": 1_000_000, "firedAt": 1_120_000 })),
+            timestamp: 0,
+        },
+    });
+    let rows = flat_trimmed(&app.take_commits());
+    assert!(
+        titled(&rows, "── ● clock://in 2m ─", "─ came due · 2m 0s"),
+        "{rows:#?}"
+    );
     Ok(())
 }
 

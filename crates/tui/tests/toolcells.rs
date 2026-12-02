@@ -53,21 +53,7 @@ fn ended_with(
     is_error: bool,
     details: serde_json::Value,
 ) {
-    app.reduce_agent(AgentEvent::ToolExecutionEnd {
-        tool_call_id: id.to_owned(),
-        tool_name: tool.to_owned(),
-        result: ToolResult {
-            content: vec![Content::Text {
-                text: text.to_owned(),
-                text_signature: None,
-            }],
-            details,
-            usage: None,
-            added_tool_names: None,
-            terminate: None,
-        },
-        is_error,
-    });
+    common::tool_ended(app, (id, tool), text, is_error, details);
 }
 
 #[test]
@@ -1274,6 +1260,10 @@ fn a_multi_line_command_is_coloured_from_its_own_lines() -> TestResult {
 fn running_bash_cards_reuse_their_highlighted_commands() -> TestResult {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    if common::isolated("toolcells::running_bash_cards_reuse_their_highlighted_commands")? {
+        return Ok(());
+    }
 
     struct Parses(Arc<AtomicUsize>);
     impl yi_types::trace::TraceSink for Parses {

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::process::{
     CommandCapture, OUTPUT_CAP, command, run_child_captured_live, spawn_captured,
@@ -76,6 +76,11 @@ pub struct JobReport {
     pub exit_code: Option<i32>,
     pub state: JobState,
     pub output: String,
+    /// How long the command has run, or ran in all once it settled.
+    pub ran: Duration,
+    /// The limit its watchdog kills it at, and how long it ran before it became a job; a job no
+    /// bash call started has neither.
+    pub bound: Option<(Duration, Duration)>,
     capture: Option<CommandCapture>,
     recovery_dir: Option<PathBuf>,
 }
@@ -110,6 +115,9 @@ struct Job {
     kill: Arc<AtomicBool>,
     /// Invariant: set only on a running job whose owner is gone; [`Jobs::finish`] drops it.
     retired: bool,
+    begun: Instant,
+    ran: Option<Duration>,
+    bound: Option<(Duration, Duration)>,
 }
 
 #[derive(Debug, Default)]
@@ -211,6 +219,9 @@ impl Jobs {
                 live,
                 kill,
                 retired: false,
+                begun: Instant::now(),
+                ran: None,
+                bound: None,
             },
         );
         let owner = match jobs.get(&id).map(|job| &job.reaper) {
@@ -225,6 +236,7 @@ impl Jobs {
         let mut jobs = self.lock();
         let retired = jobs.get_mut(&id.0).map(|job| {
             job.capture = Some(capture);
+            job.ran = Some(job.begun.elapsed());
             job.retired
         });
         if retired == Some(true) {
@@ -233,6 +245,14 @@ impl Jobs {
         self.settles.fetch_add(1, Ordering::SeqCst);
         drop(jobs);
         self.settled.notify_all();
+    }
+
+    /// Invariant: a job's deadline is `begun` plus `limit`, the clock its watchdog reads; the
+    /// job itself held neither, so nothing about it could say how far through its limit it was.
+    fn bind(&self, id: JobId, begun: Instant, limit: Duration) {
+        if let Some(job) = self.lock().get_mut(&id.0) {
+            (job.begun, job.bound) = (begun, Some((limit, begun.elapsed())));
+        }
     }
 
     /// Blocks until the settle count passes `seen`, and returns the new count.
@@ -441,6 +461,21 @@ impl JobReport {
         format!("job {} {ending}: {}", self.id, self.command)
     }
 
+    pub fn times(&self) -> Option<yi_types::job::Times> {
+        let ms = |span: Duration| u64::try_from(span.as_millis()).unwrap_or(u64::MAX);
+        self.bound.map(|(limit, after)| yi_types::job::Times {
+            ran: ms(self.ran),
+            limit: ms(limit),
+            after: ms(after),
+        })
+    }
+
+    /// The job's times as the wake's tag carries them, ` ran="99s" limit="600s" after="60s"`,
+    /// and none for a job with no limit.
+    pub fn attrs(&self) -> String {
+        self.times().map_or_else(String::new, |times| times.tag())
+    }
+
     /// What the model reads of a finished job, poll and announcement alike; `output` stays whole.
     pub fn view(&self) -> String {
         let Some(capture) = &self.capture else {
@@ -506,6 +541,8 @@ fn render(id: u64, job: &Job) -> JobReport {
         },
         state,
         output,
+        ran: job.ran.unwrap_or_else(|| job.begun.elapsed()),
+        bound: job.bound,
         capture: job.capture.clone(),
         recovery_dir: job.recovery_dir.clone(),
     }
@@ -777,6 +814,8 @@ pub fn run_or_background(
         }
         Ok(Err(message)) => Err(message),
         Err(RecvTimeoutError::Timeout) if background.is_some() => {
+            // Bound first: a job that settled in this instant is announced with its times.
+            registry().bind(id, begun, timeout);
             registry().set_reported(id, false);
             let left = timeout.saturating_sub(begun.elapsed());
             std::thread::spawn(move || {
@@ -796,6 +835,7 @@ pub fn run_or_background(
                 }
                 Ok(Err(message)) => Err(message),
                 Err(_) => {
+                    registry().bind(id, begun, timeout);
                     registry().set_reported(id, false);
                     Ok(Run::TimedOut(Box::new(CommandCapture {
                         stdout: String::new(),
@@ -1298,6 +1338,65 @@ mod tests {
             capture.stderr
         );
         assert!(capture.stdout.contains("ready"), "{}", capture.stderr);
+        Ok(())
+    }
+
+    /// Dies with a job that cannot say how long it ran or when it is killed: a wait on it, and its
+    /// result arriving later, could measure only the call that waited.
+    #[test]
+    fn a_job_says_how_long_it_ran_its_limit_and_when_it_became_a_job() -> Fallible {
+        use crate::Tool;
+        let dir = Scratch::new("yi-jobs")?;
+        let mut context = crate::tool::ToolContext::new(dir.to_path_buf());
+        context.job_owner = Some(JobOwner::mint());
+        let (after, limit) = (Duration::from_millis(150), Duration::from_secs(30));
+        let run = run_or_background(
+            "sleep 2; echo done",
+            &context,
+            Some(after),
+            limit,
+            None,
+            None,
+        )?;
+        let Run::Backgrounded(id) = run else {
+            return Err("the command did not become a job".into());
+        };
+        let poll = |wait: Option<u64>| {
+            let mut input = serde_json::Map::from_iter([("job".to_owned(), id.0.into())]);
+            input.extend(wait.map(|wait| ("wait".to_owned(), wait.into())));
+            crate::BashTool::default()
+                .execute(input, &context)
+                .result
+                .details
+        };
+        let ms = |details: &serde_json::Value, key: &str| details[key].as_u64();
+        let running = poll(None);
+        assert_eq!(running["timeoutSecs"], 30, "{running}");
+        let became = ms(&running, "afterMs").ok_or("no afterMs")?;
+        assert!((150..2_000).contains(&became), "{running}");
+        assert!(ms(&running, "ranMs") >= Some(became), "{running}");
+        let done = poll(Some(5));
+        // Long enough that a clock still running after the job settled would show.
+        std::thread::sleep(Duration::from_millis(400));
+        let again = poll(None);
+        let ran = ms(&done, "ranMs").ok_or("no ranMs")?;
+        assert!((2_000..20_000).contains(&ran), "{done}");
+        assert_eq!(
+            (done["afterMs"].clone(), done["timeoutSecs"].clone()),
+            (became.into(), 30.into())
+        );
+        assert_eq!(
+            ms(&again, "ranMs"),
+            Some(ran),
+            "a settled job's run time stands still"
+        );
+        let report = registry().report(id).ok_or("no report")?;
+        let said = format!(
+            " ran=\"{}s\" limit=\"30s\" after=\"{}s\"",
+            ran / 1000,
+            became / 1000
+        );
+        assert_eq!(report.attrs(), said);
         Ok(())
     }
 

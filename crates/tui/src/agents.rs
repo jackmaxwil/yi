@@ -69,16 +69,16 @@ fn tokens_label(tokens: u64) -> String {
 pub(crate) fn fill_track(
     cells: usize,
     filled: usize,
-    bead: Option<(usize, char)>,
+    beads: (&[usize], char),
     glyphs: (char, char),
     styles: (Style, Style),
 ) -> [Span<'static>; 2] {
     let (mut lit, mut track) = (String::new(), String::new());
     for at in 0..cells {
-        match (bead.filter(|(position, _)| *position == at), at < filled) {
-            (Some((_, glyph)), _) => lit.push(glyph),
-            (None, true) => lit.push(glyphs.0),
-            (None, false) => track.push(glyphs.1),
+        match (beads.0.contains(&at), at < filled) {
+            (true, _) => lit.push(beads.1),
+            (false, true) => lit.push(glyphs.0),
+            (false, false) => track.push(glyphs.1),
         }
     }
     [Span::styled(lit, styles.0), Span::styled(track, styles.1)]
@@ -133,7 +133,7 @@ impl AgentsPopup {
         let mut spans = Vec::from(fill_track(
             cells,
             filled,
-            None,
+            (&[], ' '),
             ('▓', '░'),
             (style, theme.dim_style()),
         ));

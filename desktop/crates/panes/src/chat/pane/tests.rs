@@ -783,6 +783,11 @@ fn a_job_is_named_at_every_call_about_it_and_listed_while_it_runs() -> Result<()
         "job 26 · exit 1",
         "0:39 exit 1 while a wait of 4:00 was open",
         "job 25 · exit 0 · on its own",
+        "1:39 exit 0 with no wait open · limit 10:00",
+        "met · 9:20 · 56 probes",
+        "… 3 earlier changes",
+        "2:30 pending  gate (test)",
+        "9:20 met no row says pending",
         "job 27 · 0:12 of 4:00",
         "Job 27 cargo nextest run --workspace",
     ] {
@@ -790,6 +795,7 @@ fn a_job_is_named_at_every_call_about_it_and_listed_while_it_runs() -> Result<()
     }
     for needle in [
         "async_result",
+        "<watcher",
         "still running after",
         "Nothing running in the background",
         "Job 26",

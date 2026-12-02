@@ -51,6 +51,7 @@ fn verb(name: &str) -> (&'static Icon, String) {
         "grep" | "find" | "glob" | "search" => (&SEARCH, "Searched".to_owned()),
         "edit" | "write" => (&EDIT, "Edited".to_owned()),
         "bash" => (&SHELL, "Ran".to_owned()),
+        "wait" => (&waits::CLOCK, "Waited".to_owned()),
         other => (&TOOL, line(other, 40)),
     }
 }
@@ -76,6 +77,7 @@ fn aimed(call: &ToolCall) -> Option<(&'static str, String)> {
         .or(patched)
         .or_else(|| arg("pattern").map(|(name, p)| (name, format!("\"{p}\""))))
         .or_else(|| arg("command"))
+        .or_else(|| arg("on"))
         .or_else(|| arg("query"))
         .or_else(|| arg("code"))
         .or_else(|| arg("address"))
@@ -385,6 +387,10 @@ fn opened(frame: &Frame, key: &str, call: &ToolCall) -> El {
 /// ask leaves its receipt under it, and a lost one says so.
 pub fn step(frame: &Frame, call: &ToolCall) -> El {
     let tokens = frame.tokens;
+    let key = format!("{}.step.{}", frame.key, call.id.as_str());
+    if let Some(watch) = yd_core::reduce::jobs::Watched::read(&call.details) {
+        return waits::watched(tokens, &key, &watch);
+    }
     let job = frame.transcript.job_call(call);
     let ran = waits::elapsed(call, frame.now);
     let (icon, verb) = match &job {
@@ -393,7 +399,6 @@ pub fn step(frame: &Frame, call: &ToolCall) -> El {
     };
     let ink = job.as_ref().map(|job| waits::tone(tokens, job.standing));
     let named = job.as_ref().map(|job| line(&job.command, MAX_LINE));
-    let key = format!("{}.step.{}", frame.key, call.id.as_str());
     let shown = frame.steps.contains(&call.id);
     let (pane, id, held) = (frame.pane, call.id.clone(), key.clone());
     let said = format!("{} {verb}", if shown { "Close" } else { "Open" });

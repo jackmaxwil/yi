@@ -631,7 +631,7 @@ pub(crate) fn waits(hub: &mut Hub) {
         r#"{"job":26,"exitCode":1,"externalSource":null}"#,
     );
     let arrived = quote(
-        "<async_result job=\"25\">job 25 finished (exit 0): just baseline\nbaselines: 3 moved</async_result>",
+        "<async_result job=\"25\" ran=\"99s\" limit=\"600s\" after=\"60s\">job 25 finished (exit 0): just baseline\nbaselines: 3 moved</async_result>",
     );
     said(
         &mut s,
@@ -639,6 +639,14 @@ pub(crate) fn waits(hub: &mut Hub) {
             r#"{{"role":"user","content":{arrived},"timestamp":0,"attribution":{{"host":"job"}}}}"#
         ),
     );
+    // A watcher's wake as `clock::wake_message` writes it: shown, with the record it ended on.
+    let watched = format!(
+        r#"{{"role":"custom","customType":"heartbeat_prompt","content":{},"display":true,"details":{{"jobId":"watch-2a18f914","runCount":55,"watcher":{{"spec":{{"probe":"python3 scripts/forge_pr.py pr status 2473","everyMs":10000}},"lastOutput":"success  gate (desktop)\nsuccess  gate (test)","probeCount":56,"transientErrors":0,"triggered":"succeeded","triggerReason":"no row says pending","changes":[{{"at":1001000,"saw":"pending  gate (lint) · gate (test)"}},{{"at":1150000,"saw":"pending  gate (test)"}}],"changed":5}},"createdAt":1000000,"firedAt":1560000}},"timestamp":0}}"#,
+        quote(
+            "<watcher job=\"watch-2a18f914\" trigger=\"succeeded\" todo=\"merge\">unblocked todo merge.</watcher>"
+        )
+    );
+    said(&mut s, &watched);
     let suite = r#"{"command":"cargo nextest run --workspace","wait":60,"timeout_secs":600}"#;
     calling(&mut s, "c3", suite);
     s.ran(
@@ -650,9 +658,13 @@ pub(crate) fn waits(hub: &mut Hub) {
             .replace("job=26", "job=27"),
         r#"{"job":27,"backgrounded":true,"timeoutSecs":600,"afterMs":60000}"#,
     );
-    calling(&mut s, "c4", r#"{"wait":240}"#);
+    // The `wait` tool on a job, held: the same step a `bash` wait draws.
+    let held = r#"{"on":"job","hold":240}"#;
+    said(&mut s, &assistant(&call("c4", "wait", held), 0, "0"));
     s.at(ASKED + 171_000)
-        .event(r#"{"type":"tool_execution_start","toolCallId":"c4","toolName":"bash","args":{"wait":240}}"#)
+        .event(&format!(
+            r#"{{"type":"tool_execution_start","toolCallId":"c4","toolName":"wait","args":{held}}}"#
+        ))
         .at(ASKED + 183_000);
 }
 

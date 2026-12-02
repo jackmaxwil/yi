@@ -17,11 +17,61 @@ pub mod session {
 }
 pub use crate::tool_cell_support::flat;
 
+/// A tool call's end as the runtime sends it: its text, its record and whether it failed.
+#[allow(dead_code, reason = "the shared harness serves several test binaries")]
+pub fn tool_ended(
+    app: &mut yi_tui::app::App,
+    (id, tool): (&str, &str),
+    text: &str,
+    is_error: bool,
+    details: serde_json::Value,
+) {
+    app.reduce_agent(yi_types::event::AgentEvent::ToolExecutionEnd {
+        tool_call_id: id.to_owned(),
+        tool_name: tool.to_owned(),
+        result: yi_types::event::ToolResult {
+            content: vec![yi_types::message::Content::Text {
+                text: text.to_owned(),
+                text_signature: None,
+            }],
+            details,
+            usage: None,
+            added_tool_names: None,
+            terminate: None,
+        },
+        is_error,
+    });
+}
+
 pub fn flat_trimmed(lines: &[Line<'_>]) -> Vec<String> {
     flat(lines)
         .into_iter()
         .map(|row| row.trim_end().to_owned())
         .collect()
+}
+
+pub fn isolated(test: &str) -> Result<bool, Box<dyn std::error::Error>> {
+    const CHILD: &str = "TUI_ISOLATED_TEST";
+    if std::env::var(CHILD).is_ok_and(|name| name == test) {
+        return Ok(false);
+    }
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the catalog and trace sink need a fresh process for this test"
+    )]
+    let output = std::process::Command::new(std::env::current_exe()?)
+        .args(["--exact", test, "--nocapture"])
+        .env(CHILD, test)
+        .output()?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    if !output.status.success() || !stdout.contains("test result: ok. 1 passed;") {
+        return Err(format!(
+            "isolated {test} failed: {stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        )
+        .into());
+    }
+    Ok(true)
 }
 
 use std::sync::{Arc, Mutex};

@@ -776,6 +776,7 @@ mod tests {
             parent_link,
             wall: crate::wall::Wall::default(),
             auto_background: None,
+            exits_idle: false,
             deadline: None,
             kernel_prewarm: false,
             mcp_read: None,

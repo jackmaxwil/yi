@@ -3,8 +3,10 @@
 
 use serde_json::Value;
 use yi_types::job;
-pub use yi_types::job::Standing;
+pub use yi_types::job::{Standing, Times};
 use yi_types::message::{AgentMessage, Attribution, Content, HostSource};
+use yi_types::schedule::WatcherJob;
+pub use yi_types::schedule::WatcherTrigger;
 
 use crate::ids::Millis;
 use crate::reduce::turns::{Body, Message, ToolCall, ToolState, Transcript};
@@ -18,8 +20,8 @@ pub struct JobCall {
     pub command: String,
     /// The wait this call asked for, in milliseconds.
     pub asked: Option<u64>,
-    /// For the call that became the job: how long it ran first, and its limit, in milliseconds.
-    pub became: Option<(u64, u64)>,
+    /// The job's own run, limit and the moment it became a job, where its record says them.
+    pub times: Option<Times>,
     /// Its result reached the session on its own, with no call waiting on it.
     pub arrived: bool,
 }
@@ -53,6 +55,60 @@ fn one_line(command: &str) -> String {
     command.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// A watcher's wake, in the terms a pane draws: how it ended, what it probed, how long it
+/// watched, and each time what it saw changed, as milliseconds since it began.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Watched {
+    pub trigger: WatcherTrigger,
+    pub probe: String,
+    pub reason: String,
+    pub elapsed: u64,
+    pub probes: u64,
+    /// Changes the record no longer holds.
+    pub earlier: u64,
+    pub changes: Vec<(u64, String)>,
+    pub printed: String,
+}
+
+impl Message {
+    /// This message as a watcher's wake; none unless it carries the watcher's record.
+    pub fn watched(&self) -> Option<Watched> {
+        let Body::Message(body) = &self.body else {
+            return None;
+        };
+        let AgentMessage::Custom {
+            details: Some(details),
+            ..
+        } = body.as_ref()
+        else {
+            return None;
+        };
+        Watched::read(details)
+    }
+}
+
+impl Watched {
+    /// A watch that ended, from the record its wake or a held `wait` carries.
+    pub fn read(details: &Value) -> Option<Self> {
+        let record: WatcherJob = serde_json::from_value(details.get("watcher")?.clone()).ok()?;
+        let (created, fired) = (number(details, "createdAt")?, number(details, "firedAt")?);
+        let since = |at: u64| at.saturating_sub(created);
+        let kept = u64::try_from(record.changes.len()).unwrap_or(u64::MAX);
+        Some(Self {
+            trigger: record.triggered?,
+            probe: one_line(&record.spec.probe),
+            reason: record.trigger_reason.unwrap_or_default(),
+            elapsed: since(fired),
+            probes: record.probe_count,
+            earlier: record.changed.saturating_sub(kept),
+            changes: (record.changes.into_iter())
+                .map(|change| (since(change.at), change.saw))
+                .collect(),
+            printed: record.last_output.unwrap_or_default(),
+        })
+    }
+}
+
 impl Transcript {
     /// The call that became `job`: the newest one begun by `by` when no job is named.
     fn starter(&self, job: Option<u64>, by: Option<Millis>) -> Option<&ToolCall> {
@@ -63,10 +119,18 @@ impl Transcript {
         job::starter(starts, job, by.map(Some)).map(|(_, call)| call)
     }
 
-    /// `call` as a call about a job; none for a command that ran to its end inside its call.
+    /// `call` as a call about a job: a `bash` call that became one or names no command, or a
+    /// `wait` on one; none for a command that ran to its end inside its call.
     pub fn job_call(&self, call: &ToolCall) -> Option<JobCall> {
         let own = call.args.get("command").and_then(Value::as_str);
-        if call.name != "bash" || (own.is_some() && !became(call)) {
+        let on = call.args.get("on").and_then(Value::as_str);
+        let numbered = on.and_then(|on| on.strip_prefix("job://")?.parse::<u64>().ok());
+        let about = match (call.name.as_str(), on) {
+            ("bash", _) => own.is_none() || became(call),
+            ("wait", Some(on)) => on == "job" || numbered.is_some(),
+            _ => false,
+        };
+        if !about {
             return None;
         }
         let live = matches!(
@@ -75,7 +139,12 @@ impl Transcript {
         );
         let headline = headline(call);
         let standing = Standing::of(&call.args, &call.details, live, headline)?;
-        let named = number(&call.details, "job").or_else(|| number(&call.args, "job"));
+        let named = number(&call.details, "job")
+            .or_else(|| number(&call.args, "job"))
+            .or(numbered);
+        // A `wait` holds for `hold` seconds, which the tool clamps as `bash` clamps its `wait`.
+        let held = serde_json::json!({ "wait": call.args.get("hold") });
+        let asked = job::asked_ms(&call.args).or_else(|| job::asked_ms(&held));
         let starter = self.starter(named, call.started).filter(|_| own.is_none());
         let job = named.or_else(|| number(&starter?.details, "job"));
         let said = (!live && !became(call))
@@ -85,13 +154,12 @@ impl Transcript {
             .or_else(|| starter?.args.get("command")?.as_str())
             .filter(|command| job::command_matches(said, || command.lines().next()))
             .or(said);
-        let ms = |key: &str| number(&call.details, key);
         Some(JobCall {
             standing,
             job,
             command: one_line(command.unwrap_or_default()),
-            asked: job::asked_ms(&call.args),
-            became: ms("afterMs").zip(ms("timeoutSecs").map(|secs| secs.saturating_mul(1000))),
+            asked,
+            times: Times::of(&call.details),
             arrived: false,
         })
     }
@@ -109,7 +177,7 @@ impl Transcript {
             return None;
         };
         let text = body.plain_text();
-        let (job, code, said) = job::arrival(&text)?;
+        let (job, code, times, said) = job::arrival(&text)?;
         let starter = self.starter(Some(job), Some(message.at));
         let first = said.lines().next().unwrap_or_default();
         let named = job::said(first);
@@ -128,7 +196,7 @@ impl Transcript {
             job: Some(job),
             command: one_line(command.or(named).unwrap_or_default()),
             asked: None,
-            became: None,
+            times,
             arrived: true,
         };
         Some((call, printed.join("\n")))
