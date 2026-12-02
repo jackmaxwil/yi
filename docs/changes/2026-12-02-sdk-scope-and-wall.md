@@ -1,6 +1,7 @@
 ---
 issue: Refs #2545
 raise: crate cli +38, tests +90
+shares: #2542 both change docs/sdk.md: that pull request rewrites its Install section, this one the options and the not-built table, and neither touches the other's lines; whichever lands later merges main
 cut: none crates/cli/src/args.rs
 cut: none docs/sdk.md
 cut: none python/yi_sdk/src/yi_sdk/_core.py
