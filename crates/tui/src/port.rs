@@ -385,7 +385,16 @@ impl SessionPort for Arc<AgentSession> {
 }
 
 /// Invariant: only what the human typed draws as theirs; the host's words draw as a notice.
-pub(crate) fn user_cell(text: String, typed: bool, attribution: &Attribution) -> Cell {
+pub(crate) fn user_cell(
+    history: &crate::history::History,
+    text: String,
+    typed: bool,
+    attribution: &Attribution,
+) -> Cell {
+    let job = *attribution == Attribution::Host(HostSource::Job);
+    if let Some(card) = crate::waitcard::arrival(history, &text).filter(|_| job && !typed) {
+        return card;
+    }
     let source = match attribution {
         _ if typed => return Cell::User { text },
         Attribution::Host(HostSource::Mail) => "mail",
@@ -458,7 +467,8 @@ impl App {
                         self.open_user_turn();
                     }
                     self.answer = crate::app::AnswerTrack::default();
-                    self.commit_cell(&user_cell(user_text(content), typed, attribution));
+                    let cell = user_cell(&self.history, user_text(content), typed, attribution);
+                    self.commit_cell(&cell);
                 }
                 AgentMessage::Custom {
                     custom_type,
@@ -527,7 +537,7 @@ impl App {
                         preview: Vec::new(),
                         elapsed_ms: 0,
                         calls: 1,
-                        details: crate::transcript::card_source(args),
+                        details: crate::waitcard::called(&self.history, tool_name, args),
                     };
                     let details = details.clone().unwrap_or(Value::Null);
                     let terminate = *terminate == Some(true);

@@ -207,6 +207,12 @@ fn live_lines(app: &mut App, spinner: usize, theme: &crate::colors::Theme) -> Ve
         app.pen_command_cache = crate::cell::CommandCache::default();
     }
     for tool in &app.live_tools {
+        let since = app.tool_started.get(&tool.call_id);
+        let waited = since.map_or(0, |since| elapsed_ms(*since, app.clock.now()));
+        if let Some(wait) = crate::waitcard::lines(tool, waited, content_width, theme, app.mode) {
+            live_lines.extend(wait);
+            continue;
+        }
         let rows = if tool.name == "bash" {
             let cache = app.command_cache.entry(tool.call_id.clone()).or_default();
             tool.lines_cached(content_width, theme, app.mode, spinner, cache)

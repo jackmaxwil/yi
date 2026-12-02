@@ -84,6 +84,7 @@ pub mod tools;
 mod visual_check;
 pub use visual_check::snapshot as visual_snapshot;
 pub use yi_browser::{MAX_FENCE, fits as fence_fits, visual_fences};
+pub mod wait;
 mod wake;
 pub mod wall;
 pub mod web_search;

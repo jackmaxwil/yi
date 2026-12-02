@@ -908,6 +908,7 @@ fn wired_child(
             wall,
             auto_background: None,
             deadline: None,
+            exits_idle: false,
             kernel_prewarm: false,
             mcp_read: None,
             sessions_dir: None,

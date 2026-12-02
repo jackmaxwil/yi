@@ -302,19 +302,6 @@ fn supervise(uri: &str, channel: &Channel, cwd: &Path, supervisor: &Arc<Supervis
     }
 }
 
-fn nap(supervisor: &Supervisor, span: Duration) -> bool {
-    let until = Instant::now()
-        .checked_add(span)
-        .unwrap_or_else(Instant::now);
-    while Instant::now() < until {
-        if lapsed(supervisor) {
-            return true;
-        }
-        std::thread::sleep(NAP.min(until.saturating_duration_since(Instant::now())));
-    }
-    lapsed(supervisor)
-}
-
 /// Invariant: a source emits only a changed level (its last is the channel's newest entry), and
 /// read only by waits it doubles its cadence up to `plan.probe_max_s` until the level changes.
 fn poll(
@@ -348,7 +335,7 @@ fn poll(
                 span = base;
             }
         }
-        if nap(supervisor, span) {
+        if !yi_ai::request::sleep_in_slices(span, || lapsed(supervisor)) {
             return Ended::Lapsed;
         }
     }

@@ -45,7 +45,7 @@ pub use jobs::{JobId, JobReport, MAX_TIMEOUT_SECS, Run, run_or_background};
 pub use orient::{GUIDE as GET_CONTEXT_GUIDE, GetContextTool};
 pub use process::{
     CommandCapture, HostRefused, OUTPUT_CAP, command, edit_file, git_root, host_command,
-    keyless_command, run_captured, run_captured_until, spill_path,
+    keyless_command, quoted, run_captured, run_captured_until, spill_path,
 };
 pub use redact::Redactor;
 pub use reduce::{Involuntary, Reduced, VIEW_CEILING, reduce, rerun, view};

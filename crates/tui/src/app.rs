@@ -127,7 +127,7 @@ pub struct App {
     pub(crate) explored: Vec<ToolCell>,
     pub(crate) last_commit_rows: usize,
     pub(crate) last_commit_blank: bool,
-    tool_started: HashMap<String, Instant>,
+    pub(crate) tool_started: HashMap<String, Instant>,
     pub(crate) tasks: HashMap<String, TaskState>,
     pub(crate) task_order: Vec<String>,
     pub(crate) committed_tasks: HashSet<String>,
@@ -631,7 +631,9 @@ impl App {
                             && (self.tasks.keys().chain(&self.retired_tasks))
                                 .any(|id| text.contains(&format!("({id})")));
                         if !carded {
-                            self.commit_cell(&crate::port::user_cell(text, false, &attribution));
+                            let cell =
+                                crate::port::user_cell(&self.history, text, false, &attribution);
+                            self.commit_cell(&cell);
                         }
                     }
                     Attribution::User | Attribution::Task => {
@@ -711,7 +713,7 @@ impl App {
                     calls: 1,
                     // The result carries the source too, but a running cell has
                     // no result yet and its head is built from the same record.
-                    details: crate::transcript::card_source(&args),
+                    details: crate::waitcard::called(&self.history, &tool_name, &args),
                 });
                 self.scheduler.request();
             }
@@ -771,6 +773,7 @@ impl App {
                         ..
                     },
             } => self.commit_cell(&crate::port::user_cell(
+                &self.history,
                 user_text(&content),
                 attribution == yi_types::message::Attribution::User,
                 &attribution,

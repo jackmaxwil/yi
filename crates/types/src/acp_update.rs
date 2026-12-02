@@ -14,6 +14,7 @@ use crate::config::RewriteLength;
 use crate::entry::Entry;
 use crate::event::{AgentEvent, RunEnd};
 use crate::goal::Goal;
+use crate::host_verb::HostSubagent;
 use crate::lane::Landing;
 use crate::message::Usage;
 use crate::present;
@@ -445,6 +446,10 @@ pub struct AcpTurn {
     /// name a run whose own end was lost; `usage` still covers every charge since the last record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub events_dropped: Option<u64>,
+    /// The session's children still `running` as the run ended, as `rlm.list_subagents` lists
+    /// them at that instant; absent when none is.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub leftovers: Vec<HostSubagent>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }

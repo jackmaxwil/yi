@@ -234,7 +234,9 @@ fn a_duplicate_message_id_is_delivered_once() -> TestResult {
     assert_eq!(channel.append("run-7", 2, red)?, Appended::Duplicate);
 
     let first = clock::fire(&todos, &job, &Firing::at(0))?;
-    assert!(matches!(&first, Fired::Delivered(inner, _) if matches!(**inner, Fired::Created(_))));
+    assert!(
+        matches!(&first, Fired::Delivered(inner, _, None) if matches!(**inner, Fired::Created(_)))
+    );
     let mut meta = channel.meta()?;
     meta.acks.insert("sub-ci".to_owned(), 0);
     std::fs::write(
@@ -326,7 +328,7 @@ fn an_unthreaded_group_does_not_hold_a_threaded_groups_delivery_and_a_joined_thr
     channel.append("unthreaded-held", 3, serde_json::json!({"body": "second"}))?;
     channel.append("thread-follow", 4, threaded("second"))?;
     let fired = clock::fire(&todos, &job, &Firing::at(0))?;
-    let Fired::Delivered(inner, _) = &fired else {
+    let Fired::Delivered(inner, _, None) = &fired else {
         return Err(format!("the threaded message was held: {fired:?}").into());
     };
     let Fired::Followed(created, joined) = inner.as_ref() else {
@@ -830,7 +832,7 @@ async fn an_external_probe_unblocks_through_an_exec_wait() -> TestResult {
     );
     let fired = clock::fire(&todos, &job, &Firing::at(0))?;
     assert!(
-        matches!(&fired, Fired::Delivered(inner, _) if **inner == Fired::Unblocked(label.clone())),
+        matches!(&fired, Fired::Delivered(inner, _, None) if **inner == Fired::Unblocked(label.clone())),
         "{fired:?}"
     );
     assert!(
@@ -1065,7 +1067,7 @@ async fn a_probe_wait_in_a_sub_plan_is_armed_and_unblocks_it() -> TestResult {
     adapter::halt(true);
     adapter::halt(false);
     assert!(
-        matches!(&fired, Fired::Delivered(inner, _) if **inner == Fired::Unblocked(label.clone())),
+        matches!(&fired, Fired::Delivered(inner, _, None) if **inner == Fired::Unblocked(label.clone())),
         "{fired:?}"
     );
     let state = engine
@@ -1146,7 +1148,7 @@ async fn a_file_wait_holds_until_the_file_exists() -> TestResult {
     adapter::halt(false);
     assert!(landed, "the file appeared and the wait never saw it");
     assert!(
-        matches!(&fired, Fired::Delivered(inner, _) if **inner == Fired::Unblocked(label.clone())),
+        matches!(&fired, Fired::Delivered(inner, _, None) if **inner == Fired::Unblocked(label.clone())),
         "{fired:?}"
     );
     Ok(())

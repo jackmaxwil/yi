@@ -351,6 +351,76 @@ fn a_headless_acp_session_goes_on_past_a_question_nobody_answers() -> TestResult
     Ok(())
 }
 
+/// Dies when `yi acp` drops `--scope`, which `yi ask` honours: a write outside the glob runs in a
+/// session opened without the flag and is refused in one opened with it, `--yolo` or not; a glob
+/// `yi ask` refuses is refused at the session's first prompt.
+#[test]
+fn an_acp_session_refuses_a_write_outside_its_scope() -> TestResult {
+    let dir = temp_dir("scoped")?;
+    std::fs::create_dir_all(dir.join("evals"))?;
+    let usage = json!({"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 0,
+                       "cost": {"input": 0.0, "output": 0.0, "cacheRead": 0.0, "cacheWrite": 0.0, "total": 0.0}});
+    let reply = |content: Value, stop: &str| {
+        json!({"role": "assistant", "api": "faux", "provider": "faux",
+        "model": "faux-1", "usage": usage, "content": content, "stopReason": stop, "timestamp": 0})
+    };
+    let call = json!([{"type": "toolCall", "id": "c1", "name": "write",
+                       "arguments": {"path": "lock.rs", "content": "x"}}]);
+    let done = json!([{"type": "text", "text": "done"}]);
+    let cassette = dir.join("cassette.jsonl");
+    std::fs::write(
+        &cassette,
+        format!("{}\n{}\n", reply(call, "toolUse"), reply(done, "stop")),
+    )?;
+    let cassette = cassette.display().to_string();
+    for scoped in [true, false] {
+        let given: &[&str] = if scoped {
+            &["--scope", "evals/**"]
+        } else {
+            &[]
+        };
+        let model = [
+            &["--model", "faux/faux-1", "--faux", &cassette, "--yolo"][..],
+            given,
+        ]
+        .concat();
+        let mut client = AcpClient::spawn_with(&dir, &model)?;
+        let id = new_faux_session(&mut client, &dir)?;
+        let frames = prompt_until_idle(&mut client, "3", &id, "go")?;
+        let ended = updates_of(&frames, "tool_call_update")
+            .into_iter()
+            .map(|frame| &frame["params"]["update"])
+            .find(|update| update["status"] == "completed" || update["status"] == "failed")
+            .ok_or_else(|| format!("no settled call in {frames:?}"))?;
+        let text = ended.to_string();
+        assert_eq!(
+            (
+                ended["status"] == "failed",
+                text.contains("write scope (evals/**)"),
+                dir.join("lock.rs").exists()
+            ),
+            (scoped, scoped, !scoped),
+            "scoped: {scoped}: {text}"
+        );
+        client.finish()?;
+        let _absent = std::fs::remove_file(dir.join("lock.rs"));
+    }
+    let mut client =
+        AcpClient::spawn_with(&dir, &["--model", "faux/faux-1", "--scope", "/abs/**"])?;
+    let id = new_faux_session(&mut client, &dir)?;
+    client.send(
+        &json!({"jsonrpc": "2.0", "id": "3", "method": "session/prompt",
+                        "params": {"sessionId": id, "prompt": [{"type": "text", "text": "go"}]}}),
+    )?;
+    let answer = client.read_until(|frame| frame["id"] == "3")?;
+    let refused = answer.last().ok_or("no prompt answer")?.to_string();
+    assert!(
+        refused.contains("is not relative to the working directory"),
+        "{refused}"
+    );
+    client.finish()
+}
+
 #[test]
 fn a_schedule_mutation_notifies_the_client() -> TestResult {
     let dir = temp_dir("heartbeat")?;

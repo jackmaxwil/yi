@@ -552,44 +552,75 @@ fn background(pane: &PaneCx<'_>, key: &str, thread: &Thread) -> Vec<El> {
         .agents
         .iter()
         .filter(|agent| agent.update.status.as_str() == "running");
-    let mut out: Vec<El> = running
-        .map(|agent| {
-            let id = agent.id.clone();
-            let task = agent.update.task.as_deref().unwrap_or_default();
-            row()
-                .key(format!("{key}.environment.child.{}", id.as_str()))
-                .label(format!("Open {}", agent.update.name))
-                .w_full()
-                .h(tokens.row)
-                .px(tokens.gutter)
-                .gap(6.0)
-                .center_y()
-                .cursor(Cursor::Pointer)
-                .child(dot(tokens, Dot::Work))
-                .child(
-                    text(line(&agent.update.name, 40))
-                        .font(LABEL)
-                        .color(colour(tokens.fg)),
-                )
-                .child(
-                    text(line(task, 80))
-                        .font(META)
-                        .color(colour(tokens.faint))
-                        .truncate()
-                        .min_w(0.0),
-                )
-                .on_background_press_tx(move |win: &mut Win, tx: &mut Tx| {
-                    let Some(agents) = show_pane(win, tx, PaneKind::Agents) else {
-                        return;
-                    };
-                    if let Ok(mut hub) = win.hub.try_borrow_mut()
-                        && let Some(lists) = hub.panes.get_mut::<Lists>(Some(agents))
-                    {
-                        lists.list_mut("").set_open(Some(RowId::new(id.as_str())));
-                    }
-                })
-        })
-        .collect();
+    let now = pane.model().now;
+    let jobs = thread.transcript.jobs(now).into_iter().map(|job| {
+        let ran = crate::chat::waits::clock(now.0.saturating_sub(job.started.0));
+        let limit = crate::chat::waits::clock(job.limit.0.saturating_sub(job.started.0));
+        row()
+            .key(format!("{key}.environment.job.{}", job.job))
+            .label(format!("Job {} {}", job.job, line(&job.command, 80)))
+            .w_full()
+            .h(tokens.row)
+            .px(tokens.gutter)
+            .gap(6.0)
+            .center_y()
+            .child(dot(tokens, Dot::Work))
+            .child(
+                text(format!("job {}", job.job))
+                    .font(LABEL)
+                    .color(colour(tokens.fg)),
+            )
+            .child(
+                text(line(&job.command, 80))
+                    .font(META)
+                    .color(colour(tokens.faint))
+                    .truncate()
+                    .grow(1.0)
+                    .min_w(0.0),
+            )
+            .child(
+                text(format!("{ran} of {limit}"))
+                    .font(META)
+                    .color(colour(tokens.faint)),
+            )
+    });
+    let mut out: Vec<El> = jobs.collect();
+    out.extend(running.map(|agent| {
+        let id = agent.id.clone();
+        let task = agent.update.task.as_deref().unwrap_or_default();
+        row()
+            .key(format!("{key}.environment.child.{}", id.as_str()))
+            .label(format!("Open {}", agent.update.name))
+            .w_full()
+            .h(tokens.row)
+            .px(tokens.gutter)
+            .gap(6.0)
+            .center_y()
+            .cursor(Cursor::Pointer)
+            .child(dot(tokens, Dot::Work))
+            .child(
+                text(line(&agent.update.name, 40))
+                    .font(LABEL)
+                    .color(colour(tokens.fg)),
+            )
+            .child(
+                text(line(task, 80))
+                    .font(META)
+                    .color(colour(tokens.faint))
+                    .truncate()
+                    .min_w(0.0),
+            )
+            .on_background_press_tx(move |win: &mut Win, tx: &mut Tx| {
+                let Some(agents) = show_pane(win, tx, PaneKind::Agents) else {
+                    return;
+                };
+                if let Ok(mut hub) = win.hub.try_borrow_mut()
+                    && let Some(lists) = hub.panes.get_mut::<Lists>(Some(agents))
+                {
+                    lists.list_mut("").set_open(Some(RowId::new(id.as_str())));
+                }
+            })
+    }));
     if let Some(plan) = &thread.work.plan {
         let doing = plan
             .running

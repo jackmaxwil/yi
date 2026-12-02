@@ -420,11 +420,12 @@ A `yi_tools::Tool` adapted to the loop's `AgentTool`; the set is fixed at sessio
 ### 7.1 Table and trait
 | Read | Write | Exec | Ledger |
 |---|---|---|---|
-| `read`, `grep`, `get_context`, `ask_user`, `annotate`, `web_search` | `edit`, `write` | `bash`, `ipython` | `plan`, `todo` |
+| `read`, `grep`, `get_context`, `ask_user`, `annotate`, `web_search` | `edit`, `write` | `bash`, `ipython`, `wait` | `plan`, `todo` |
 
+- `wait` (`on`, `until`, `for`, `hold`) waits on a background job (`job`, `job://N`), a probe (`exec://<command>?every=30s`, met when `until` holds or it exits 0), a path (`file://`) or the clock (`clock://in 2m`, `clock://at <ISO time>`). It ends the turn (`terminate`) and the wait's end starts the next one: a job through its own wake, a probe or a path as a watcher no todo owns, with a limit (`for`, one hour unset) that ends it as `timed_out`, and the clock as a job that wakes and touches no todo. `hold` (5-300 s) keeps the turn open instead, and a session whose process exits when idle (`RuntimeWiring.exits_idle`) always holds. The `job`, `kill` and wait-only arguments of `bash` are unchanged.
 - `builtin_tools_with` builds `read edit write grep bash get_context`; `session_tools` adds exec
   tools from `~/.yi/tools` (`--schema`, JSON on stdin, exit ≠ 0 is an error); wiring pushes
-  `ipython`, `annotate`, `plan`, `todo`, and `ask_user`, and `wire_search` adds `web_search` when
+  `ipython`, `annotate`, `plan`, `todo`, `ask_user` and `wait`, and `wire_search` adds `web_search` when
   its provider is registered and gates its skill catalog entry on the same availability.
   `show` (address, strength `peek`/`tab`/`front`) is pushed only for a session whose client set
   `_meta.yi.shows` on `session/new` or `session/resume`: it sends that client `_yi/show`
@@ -678,7 +679,7 @@ A pure `decide` over the call, mode, rules, grants, holds and catastrophic conte
   decided per segment; an unparseable command is its own input.
 - `git_dirs` reads `.git`, `gitdir:` and `commondir` with bounded reads, trusting a pointer only
   to a `HEAD`; catastrophic matching covers every spelling and reads through wrappers.
-- `yi ask --scope GLOB` (repeatable, relative to the working directory) keeps a command rule per glob,
+- `yi ask --scope GLOB` (repeatable, relative to the working directory; `yi acp` takes it for every session it opens) keeps a command rule per glob,
   never journaled, so a child inherits it and `--continue` opens unscoped. A call that writes inside
   the tree must name only paths a glob names, itself or by a directory above it, else it is denied in
   every mode, yolo too, naming scope and path. Judged: `write`, `edit` (`MV` destinations too),
@@ -1418,7 +1419,7 @@ ledger `~/.yi/daemon.ledger.json` is rewritten whole by rename and reloads with 
   Yi paints (text, markdown, syntax, diff, status); chrome keeps its session hue (D436), a
   16-color terminal keeps its colors, and a 256-color one gets the nearest cube colors. The
   console's settings pane and solo `/theme` preview a theme live and save it. `theme.toolColor`, off
-  unless set, colours every tool card's result; off, a result is one quiet tone on the plain ground that keeps a verdict word at the start of an output row, a path's hue and a read's dim line numbers. The code a call ran, a shell command or a notebook cell, is highlighted either way. Code is coloured by kind, and the built-in dark truecolor colours are measured to sit apart from each other and from the text; a shell line bolds its commands and gives flags, strings, variables and operators a colour each. The orb is [`yi-orb`](../crates/orb/src/lib.rs) over kitty graphics: the `Yi` mark at rest and one
+  unless set, colours every tool card's result; off, a result is one quiet tone on the plain ground that keeps a verdict word at the start of an output row, a path's hue and a read's dim line numbers. The code a call ran, a shell command or a notebook cell, is highlighted either way. A call about a background job (the command that became one, a wait on it, a stop, a result that arrived on its own) is a wait card in place of a tool card: a titled rule in the one colour of how the job stands, the command in the text colour, a bar with a bead where the job changed and a thin closing rule, read from the records the bash tool already writes by one vocabulary in yi-types that the desktop app shares. A job records when its command began, its limit and when it became a job; every result about it, and the result that reaches the session on its own, says how long it ran against that limit, so the card measures the job and not the call that waited. A durable watcher keeps each time its probe's output changed (the latest 32), and its wake is shown as a card of those changes and of how the watch ended; before, the wake was a message only the model read. Code is coloured by kind, and the built-in dark truecolor colours are measured to sit apart from each other and from the text; a shell line bolds its commands and gives flags, strings, variables and operators a colour each. The orb is [`yi-orb`](../crates/orb/src/lib.rs) over kitty graphics: the `Yi` mark at rest and one
   exact loop per agent state, left only at its exit points by a least-travel morph.
 - The solo TUI's OSC 2 title is `Yi > <prompt>` while ready, `Yi ! <prompt>` while an approval
   or question waits, and `Yi` plus `◌ ◍ ◉ ◍` every 250 ms while the foreground run is live, which

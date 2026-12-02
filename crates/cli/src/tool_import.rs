@@ -10,13 +10,14 @@ const USAGE: &str = "usage: yi tool import just [recipe ...]";
 const MARKER: &str = "# yi: ";
 const MARKED: &str = "# yi: {";
 const SKIP: &str = "yi: skip";
-const WIRED: [&str; 7] = [
+const WIRED: [&str; 8] = [
     "annotate",
     "answer",
     "ask_user",
     "ipython",
     "plan",
     "todo",
+    "wait",
     "web_search",
 ];
 const ARGV: &str = r#"import json, os, sys

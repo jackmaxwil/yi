@@ -442,7 +442,9 @@ impl HeartbeatService {
         Ok(job)
     }
 
-    fn create_watcher_job(
+    /// `limit`, the longest the watch runs, comes from the `wait` tool's `for`; `rlm.watch` and a
+    /// todo's `watch` set none.
+    pub(crate) fn create_watcher_job(
         &self,
         payload: &serde_json::Map<String, serde_json::Value>,
     ) -> Result<Job, String> {
@@ -507,7 +509,9 @@ impl HeartbeatService {
         }
         job.source = None;
         job.unblocks = unblocks;
-        job.watcher = Some(yi_types::schedule::WatcherJob::new(spec, now));
+        let limit = duration_of(payload, "limit", "limitMs")?;
+        let watch = yi_types::schedule::WatcherJob::new(spec, now);
+        job.watcher = Some(watch.limited(limit, now));
         if job.intent.is_empty() {
             job.intent = self.latest_words();
         }
@@ -757,6 +761,35 @@ mod tests {
         let payload = payload.as_object().cloned().unwrap_or_default();
         let future = registry.dispatch(verb, payload).ok_or("no handler")?;
         future.await
+    }
+
+    /// Dies with a wait naming a call that does not stop it: the watch probes on, or the timer
+    /// still wakes the session. These are the handlers behind the two calls a wait's text names.
+    #[tokio::test]
+    async fn a_wait_is_stopped_by_the_call_its_text_names() -> TestResult {
+        let dir = Scratch::new("wait-stop")?;
+        let store = Arc::new(JobStore::open(dir.join("scheduled-jobs.json")));
+        let service = Arc::new(HeartbeatService::new(
+            Arc::clone(&store),
+            dir.to_string_lossy().into_owned(),
+        ));
+        service.bind_session("sess-stop".to_owned());
+        let mut registry = crate::kernel::HostRegistry::default();
+        service.register(&mut registry);
+        let timer = service.wait_until("clock://in 10m")?;
+        send(&registry, "rlm_heartbeat.delete", json!({"id": timer.id})).await?;
+        let Value::Object(probe) = json!({"probe": "false", "label": "wait"}) else {
+            return Err("not an object".into());
+        };
+        let watch = service.create_watcher_job(&probe)?;
+        store.mutate(|state| state.jobs.push(watch.clone()));
+        send(&registry, "rlm_watch.cancel", json!({"id": watch.id})).await?;
+        let jobs = store.snapshot().jobs;
+        let stopped = |job: &yi_types::schedule::Job| {
+            job.status == yi_types::schedule::JobStatus::Cancelled && job.next_run_at.is_none()
+        };
+        assert!(jobs.len() == 2 && jobs.iter().all(stopped), "{jobs:#?}");
+        Ok(())
     }
 
     /// Dies with a pause bringing a deleted subscription back as paused, which the next resume

@@ -104,6 +104,35 @@ fn a_prompt_era_job_store_reads_with_default_policies_and_writes_back_unchanged(
     Ok(())
 }
 
+/// Recorded by the binary that first kept a watcher's changes: a todo blocked on a watch whose
+/// probe printed three different lines, stored by `JobStore` as the watch ended (the working
+/// directory renamed). It reads with its changes and writes back the bytes it was read from.
+#[test]
+fn a_stored_watcher_reads_with_the_changes_it_saw_and_writes_back_unchanged()
+-> Result<(), Box<dyn std::error::Error>> {
+    let path = fixtures()?.join("scheduled-jobs-v2-watcher.json");
+    let stored = fs::read_to_string(path)?;
+    let state: yi_types::schedule::ScheduleState = serde_json::from_str(&stored)?;
+    let watch = state.jobs.iter().find_map(|job| job.watcher.as_ref());
+    let watch = watch.ok_or("the recorded watcher")?;
+    let saw: Vec<&str> = watch
+        .changes
+        .iter()
+        .map(|change| change.saw.as_str())
+        .collect();
+    assert_eq!(
+        saw,
+        ["pending  gate (lint) · gate (test)", "pending  gate (test)"]
+    );
+    assert_eq!(watch.changed, 2);
+    assert_eq!(
+        watch.triggered,
+        Some(yi_types::schedule::WatcherTrigger::Succeeded)
+    );
+    assert_eq!(serde_json::to_string_pretty(&state)?, stored);
+    Ok(())
+}
+
 #[test]
 fn daemon_ledger_fixture_round_trips_with_unknown_fields() -> Result<(), Box<dyn std::error::Error>>
 {

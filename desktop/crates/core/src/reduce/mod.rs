@@ -4,6 +4,7 @@
 pub mod agents;
 pub mod approvals;
 pub mod cells;
+pub mod jobs;
 pub mod pointed;
 pub mod said;
 pub mod state;

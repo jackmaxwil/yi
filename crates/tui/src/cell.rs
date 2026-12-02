@@ -224,8 +224,8 @@ pub(crate) fn subject_of<'a>(name: &str, summary: &'a str) -> &'a str {
         .unwrap_or(summary)
 }
 
-const ELIDED_ROWS: usize = 2;
-const REVEAL_ROWS: usize = 24;
+pub(crate) const ELIDED_ROWS: usize = 2;
+pub(crate) const REVEAL_ROWS: usize = 24;
 
 pub(crate) fn glyph(tool: &str) -> char {
     match tool {
@@ -298,13 +298,8 @@ impl ToolCell {
         mode: TranscriptMode,
         spinner_phase: usize,
     ) -> Vec<Line<'static>> {
-        self.lines_cached(
-            width,
-            theme,
-            mode,
-            spinner_phase,
-            &mut CommandCache::default(),
-        )
+        let mut cache = CommandCache::default();
+        self.lines_cached(width, theme, mode, spinner_phase, &mut cache)
     }
 
     pub(crate) fn lines_cached(
@@ -317,6 +312,9 @@ impl ToolCell {
     ) -> Vec<Line<'static>> {
         if self.name == "ipython" {
             return crate::pycell::lines(self, width, theme, mode, spinner_phase);
+        }
+        if let Some(own) = crate::waitcard::lines(self, self.elapsed_ms, width, theme, mode) {
+            return own;
         }
         let expanded = mode == TranscriptMode::Verbose;
         let failed = matches!(self.status, ToolStatus::Failed | ToolStatus::Denied);
