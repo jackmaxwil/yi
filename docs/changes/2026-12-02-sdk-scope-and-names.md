@@ -1,4 +1,6 @@
 ---
+version: 0.1230.0
+decisions: D670, D671
 issue: Refs #2545
 raise: crate cli +2, crate runtime +24, tests +130, comments +2
 cut: none crates/runtime/src/wall.rs
