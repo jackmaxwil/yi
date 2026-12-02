@@ -83,6 +83,22 @@ class Launch(unittest.TestCase):
                 yi_sdk._core.check({word: 1}, True)
             self.assertIn(door, str(raised.exception))
 
+    def test_scope_and_the_wall_are_repeated_launch_flags_a_daemon_session_refuses(self):
+        words = {"scope": "evals/**", "deny_write": ["secrets", pathlib.Path("keys")], "deny_read": (),
+                 "deny_url": ["https://x.test/a", "local://notes"]}
+        yi_sdk._core.check(words, False)
+        args = yi_sdk._core.argv("/bin/yi", words)
+        flags = [(f, v) for f, v in zip(args, args[1:]) if f in ("--scope", "--deny-write", "--deny-read", "--deny-url")]
+        self.assertEqual(flags, [("--scope", "evals/**"), ("--deny-write", "secrets"), ("--deny-write", "keys"),
+                                 ("--deny-url", "https://x.test/a"), ("--deny-url", "local://notes")])
+        for wrong in (3, [b"secrets"], {"a": 1}):
+            with self.assertRaises(TypeError, msg=wrong):
+                yi_sdk._core.check({"deny_read": wrong}, False)
+        for word, flag in yi_sdk._core.NARROWING.items():
+            with self.assertRaises(yi_sdk.NotYet) as raised:
+                yi_sdk._core.check({word: "x"}, True)
+            self.assertIn(f"{word}=: the daemon's workers launch with its own flags, and `{flag}`", str(raised.exception))
+
     def test_a_deadline_under_a_second_is_refused_before_anything_starts(self):
         for secs in (0, 0.5, -3, float("inf"), "60"):
             with self.assertRaises(ValueError, msg=secs):

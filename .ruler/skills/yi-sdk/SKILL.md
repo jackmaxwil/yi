@@ -27,7 +27,7 @@ for event in yi.run("Refactor the parser"):        # typed events; yi.Text(delta
 
 with yi.session() as s:                            # the `with` reaps the child
     s.prompt("Read the auth module.")
-    print(s.prompt("Now add rate limiting."), s.id)   # yi.session(s.id) or last=True resumes it later
+    print(s.prompt("Now add rate limiting."), s.id)   # yi.session(s.id), its listed name, or last=True resumes it
 ```
 
 An `Answer` is never raised away: every ending (`stop`, `error`, `length`, `cancelled`, `denied`,
@@ -195,11 +195,23 @@ with d.session(cwd=".") as s:                      # a session the daemon keeps;
 A session you join by id can be watched (`events()`, `pending()`) and nudged (`steer`, `cancel`),
 not prompted.
 
+## Narrowing a session
+
+`scope=` (a glob relative to the tree; a write inside it that no scope names is refused in every
+mode) and the wall, `deny_write=`, `deny_read=` (paths) and `deny_url=` (URL prefixes), each a
+string or a list, are `yi ask`'s `--scope` and `--deny-*` flags on the private session. They only
+narrow; rules that allow come from `permissions.allow` in config.
+
+```python
+yi.ask("Fix the eval harness.", scope="evals/**", deny_write=["secrets"], deny_url="https://")
+```
+
 ## NotYet
 
 A word whose door the wire lacks raises `yi.NotYet` naming the issue; nothing is faked. Today:
-`role=` and `partition=` on a root (a child takes them), `allow=`, `scope=`, `deny_*=`, `check=`,
-`tokens=`, `isolation=`, `name=`; `system=`, `here=`, `session_dir=`, `deadline_s=` and `unattended=` on any daemon session; and
+`role=` and `partition=` on a root (a child takes them), `allow=`, `check=`,
+`tokens=`, `isolation=`, `name=`; `system=`, `here=`, `session_dir=`, `deadline_s=`, `unattended=`, `scope=` and
+`deny_write=`/`deny_read=`/`deny_url=` on any daemon session; and
 on a joined one a mode word for `approve=`, `model=` and `thinking=`. The table in `docs/sdk.md` is current; read it before reaching
 past the five stable names. An older `yi` that does not speak ACP 2 fails at open with `yi.Failed`.
 

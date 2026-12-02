@@ -268,13 +268,14 @@ fn build_session(
                 class: yi_types::telemetry::ErrorClass::RefusalConfig,
             })?;
     }
-    for glob in &args.scope {
+    for glob in args.narrowed("scope") {
         broker.grant_scope(glob).map_err(|reason| Refused {
             code: 2,
             reason: format!("scope: {reason}"),
             class: yi_types::telemetry::ErrorClass::RefusalConfig,
         })?;
     }
+    let wall = args.wall(&work)?;
     if prompts_close {
         broker.prompts_close_on_settle();
     }
@@ -336,7 +337,7 @@ fn build_session(
             summarizer: roles::summarizer_model(args),
             advisor: roles::advisor_model(),
             parent_link: None,
-            wall: yi_runtime::Wall::default(),
+            wall,
             plan_stale_turns: config()
                 .plan
                 .as_ref()

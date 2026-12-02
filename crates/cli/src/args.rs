@@ -23,7 +23,7 @@ pub(crate) struct Args {
     pub(crate) mode: yi_runtime::PermissionMode,
     pub(crate) mode_pinned: bool,
     pub(crate) allow_write: Vec<String>,
-    pub(crate) scope: Vec<String>,
+    pub(crate) narrowing: Vec<(String, String)>,
     pub(crate) session_dir: Option<String>,
     pub(crate) cwd: Option<String>,
     pub(crate) here: bool,
@@ -75,6 +75,35 @@ impl Resume {
     }
 }
 
+impl Args {
+    pub(crate) fn narrowed<'a>(&'a self, flag: &'a str) -> impl Iterator<Item = &'a str> {
+        (self.narrowing.iter())
+            .filter(move |(given, _)| given == flag)
+            .map(|(_, value)| value.as_str())
+    }
+
+    pub(crate) fn wall(&self, work: &std::path::Path) -> Result<yi_runtime::Wall, crate::Refused> {
+        let words = [
+            ("deny_write", "deny-write"),
+            ("deny_read", "deny-read"),
+            ("deny_url", "deny-url"),
+        ]
+        .map(|(key, flag)| {
+            (
+                key.to_owned(),
+                self.narrowed(flag).collect::<Vec<_>>().into(),
+            )
+        });
+        yi_runtime::Wall::from_kwargs(&words.into_iter().collect(), work).map_err(|reason| {
+            crate::Refused {
+                code: 2,
+                reason,
+                class: yi_types::telemetry::ErrorClass::RefusalConfig,
+            }
+        })
+    }
+}
+
 pub(crate) fn parse_args() -> Result<Args, lexopt::Error> {
     parse_from(std::env::args_os())
 }
@@ -93,10 +122,9 @@ pub(super) fn parse_from(
     let mut no_deltas = false;
     let mut no_tools = false;
     let mut mode = None;
-    let (mut allow_write, mut scope) = (Vec::new(), Vec::new());
+    let (mut allow_write, mut narrowing) = (Vec::new(), Vec::new());
     let (mut session_dir, mut cwd, mut here, mut fix) = (None, None, false, false);
-    let mut binary = None;
-    let mut if_running = false;
+    let (mut binary, mut if_running) = (None, false);
     let mut socket = None;
     let mut headless = false;
     let mut lanes = false;
@@ -138,7 +166,9 @@ pub(super) fn parse_from(
             Long("auto") => mode = Some(yi_runtime::PermissionMode::Auto),
             Long("confirm") => mode = Some(yi_runtime::PermissionMode::Ask),
             Long("allow-write") => allow_write.push(parser.value()?.string()?),
-            Long("scope") => scope.push(parser.value()?.string()?),
+            Long(flag @ ("scope" | "deny-write" | "deny-read" | "deny-url")) => {
+                narrowing.push((flag.to_owned(), parser.value()?.string()?))
+            }
             Long("session-dir") => session_dir = Some(parser.value()?.string()?),
             Long("cwd") => cwd = Some(parser.value()?.string()?),
             Long("here") => here = true,
@@ -199,7 +229,7 @@ pub(super) fn parse_from(
         mode: mode.unwrap_or_else(configured_mode),
         mode_pinned: mode.is_some(),
         allow_write,
-        scope,
+        narrowing,
         session_dir,
         cwd,
         here,
@@ -258,8 +288,12 @@ fn inert_flags(args: &Args) -> Result<(), lexopt::Error> {
             "--no-deltas needs `yi ask --json`".into(),
         ));
     }
-    if !args.scope.is_empty() && args.command != "ask" {
-        return Err(lexopt::Error::Custom("--scope needs `yi ask`".into()));
+    if let Some((flag, _)) = args.narrowing.first()
+        && !matches!(args.command.as_str(), "ask" | "acp")
+    {
+        return Err(lexopt::Error::Custom(
+            format!("--{flag} needs `yi ask` or `yi acp`").into(),
+        ));
     }
     // The console, headless too, is a client of a daemon that never sees the cassette, and
     // `yi serve` does not hand it to its workers (#943).

@@ -351,6 +351,96 @@ fn a_headless_acp_session_goes_on_past_a_question_nobody_answers() -> TestResult
     Ok(())
 }
 
+/// Dies when `yi acp` drops a narrowing flag `yi ask` honours: each case's call runs in a session
+/// opened without the flag and is refused in one opened with it; a glob `yi ask` refuses refuses the open.
+#[test]
+fn an_acp_session_refuses_what_its_scope_and_wall_flags_refuse() -> TestResult {
+    let dir = temp_dir("narrowed")?;
+    for sub in ["secrets", "notes", "evals"] {
+        std::fs::create_dir_all(dir.join(sub))?;
+    }
+    std::fs::write(dir.join("secrets/key.txt"), "hush")?;
+    std::fs::write(dir.join("notes/a.txt"), "hi")?;
+    let usage = json!({"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 0,
+                       "cost": {"input": 0.0, "output": 0.0, "cacheRead": 0.0, "cacheWrite": 0.0, "total": 0.0}});
+    let reply = |content: Value, stop: &str| {
+        json!({"role": "assistant", "api": "faux", "provider": "faux",
+        "model": "faux-1", "usage": usage, "content": content, "stopReason": stop, "timestamp": 0})
+    };
+    let write = |path: &str| ("write", json!({"path": path, "content": "x"}));
+    let cases = [
+        ("--scope", "evals/**", write("lock.rs"), "write scope"),
+        (
+            "--deny-write",
+            "secrets",
+            write("secrets/new.txt"),
+            "deny_write",
+        ),
+        (
+            "--deny-read",
+            "secrets",
+            ("read", json!({"path": "secrets/key.txt"})),
+            "deny_read",
+        ),
+        (
+            "--deny-url",
+            "local://notes",
+            ("read", json!({"path": "local://notes/a.txt"})),
+            "deny_url",
+        ),
+    ];
+    for (flag, value, (tool, args), said) in cases {
+        let call = json!([{"type": "toolCall", "id": "c1", "name": tool, "arguments": args}]);
+        let done = json!([{"type": "text", "text": "done"}]);
+        let cassette = dir.join("cassette.jsonl");
+        std::fs::write(
+            &cassette,
+            format!("{}\n{}\n", reply(call, "toolUse"), reply(done, "stop")),
+        )?;
+        let cassette = cassette.display().to_string();
+        for narrowed in [true, false] {
+            let given: &[&str] = if narrowed { &[flag, value] } else { &[] };
+            let model = [
+                &["--model", "faux/faux-1", "--faux", &cassette, "--yolo"][..],
+                given,
+            ]
+            .concat();
+            let mut client = AcpClient::spawn_with(&dir, &model)?;
+            let id = new_faux_session(&mut client, &dir)?;
+            let frames = prompt_until_idle(&mut client, "3", &id, "go")?;
+            let ended = updates_of(&frames, "tool_call_update")
+                .into_iter()
+                .map(|frame| &frame["params"]["update"])
+                .find(|update| update["status"] == "completed" || update["status"] == "failed")
+                .ok_or_else(|| format!("{flag}: no settled call in {frames:?}"))?;
+            let text = ended.to_string();
+            assert_eq!(
+                (ended["status"] == "failed", text.contains(said)),
+                (narrowed, narrowed),
+                "{flag} given: {narrowed}: {text}"
+            );
+            client.finish()?;
+            for left in ["lock.rs", "secrets/new.txt"] {
+                let _absent = std::fs::remove_file(dir.join(left));
+            }
+        }
+    }
+    let mut client =
+        AcpClient::spawn_with(&dir, &["--model", "faux/faux-1", "--scope", "/abs/**"])?;
+    let id = new_faux_session(&mut client, &dir)?;
+    client.send(
+        &json!({"jsonrpc": "2.0", "id": "3", "method": "session/prompt",
+                        "params": {"sessionId": id, "prompt": [{"type": "text", "text": "go"}]}}),
+    )?;
+    let answer = client.read_until(|frame| frame["id"] == "3")?;
+    let refused = answer.last().ok_or("no prompt answer")?.to_string();
+    assert!(
+        refused.contains("is not relative to the working directory"),
+        "{refused}"
+    );
+    client.finish()
+}
+
 #[test]
 fn a_schedule_mutation_notifies_the_client() -> TestResult {
     let dir = temp_dir("heartbeat")?;

@@ -55,7 +55,7 @@ call. To check up front: `with yi.session() as s: print(s.version)` prints the b
 |---|---|---|
 | `yi.ask(prompt, *, schema=None, timeout=None, **options)` | `Answer` | `run(prompt).result()`, with the session closed after (a timeout closes it too) |
 | `yi.run(prompt, *, schema=None, **options)` | `Turn` | the same turn, handed back while it runs; its session closes when the turn ends |
-| `yi.session(id=None, *, last=False, **options)` | `Session` | a root that stays: new, a stored one by id, or the newest in this directory |
+| `yi.session(id=None, *, last=False, **options)` | `Session` | a root that stays: new, a stored one by id or by its exact stored name, or the newest in this directory |
 | `Session.prompt(text, *, schema=None, timeout=None)` | `Answer` | one turn on this session |
 | `Session.start(text, *, schema=None)` | `Turn` | one turn, handed back while it runs |
 | `Session.stats()` | `SessionStats` | the session's totals (`_yi/stats`): `message_count`, `cached_tokens`, `uncached_tokens`, `total_tokens`, `cost_total`, `unknown_usage` |
@@ -201,7 +201,13 @@ with yi.session(a.session) as s:        # any later process, by the answer's ses
     s.prompt("Go ahead with step 1.")
 with yi.session(last=True) as s:        # the newest session in this directory
     print(s.prompt("And step 2.").session == a.session)
+with yi.session("Plan the migration.") as s:   # by the name `yi acp` lists it under
+    print(s.prompt("And step 3.").session == a.session)
 ```
+
+A name is matched exactly against the titles `yi acp`'s `session/list` gives the stored sessions
+of this directory: a session is listed under its first prompt's words until Yi titles it, so a
+name can change. A name no session has, or one several share, raises `Failed` listing the matches.
 
 ### Approve each action (`examples/approve.py`)
 
@@ -620,7 +626,7 @@ prompt would wait on itself (start a child instead); `connect()`; `stats()`, `st
 process of the program's holds the session; and the goal verbs (`goal()`, `goal_create()`,
 `goal_update()`), because the kernel's host channel drops a reply's top-level `status`, which is a
 goal's state, so a cell would read a goal with none (apex/yi#2523). `session()` takes no
-arguments there: `model=`, `cwd=`, `here=`, `system=`, `approve=`, `on_ask=`, `tools=`, an `id`
+arguments there: `model=`, `cwd=`, `here=`, `system=`, `approve=`, `on_ask=`, `tools=`, `scope=`, the deny words, an `id`
 or `last=True` each pick or launch a session, and the cell's is already running, so each raises
 rather than being dropped (a child still takes `model=`: `s.run(prompt, model=...)`). `s.id` is
 None, since a cell is not told its session's id. Every other way to reach Yi raises too in a
@@ -757,6 +763,26 @@ root session, so these launch flags are that session's own; `--system` was check
 ACP session's system text. On a daemon session, see the section above; `system=`, `here=`,
 `session_dir=`, `deadline_s=` and `unattended=` raise `NotYet` there, and so does a `testing.faux` model, since `yi serve` refuses `--faux`.
 
+Four words only narrow what the session may do, each a string or a list of them passed as its
+repeatable flag, which `yi ask` takes too and means the same:
+
+```python
+yi.ask("Fix the eval harness.", scope="evals/**", deny_write=["secrets"], deny_read=".env", deny_url="https://")
+```
+
+`scope=` (`--scope`) is a glob relative to the working tree: every write inside the tree that no
+scope names is refused in every mode, `yolo` included. An absolute glob is refused as `yi ask`
+refuses it, and since `yi acp` builds a session at its first prompt, that turn ends `error` with
+`scope: "/abs/**" is not relative to the working directory` and nothing runs. `deny_write=`, `deny_read=` and `deny_url=`
+(`--deny-write`, `--deny-read`, `--deny-url`) are the wall `rlm.run` gives a child, read the
+same way: a path relative to the working directory or absolute, walling writes (`deny_read`
+walls reads and writes) under it, and a URL prefix walling fetches (`local://notes` walls the
+checkout's `notes/` as a `read` addresses it). A walled call is refused before it runs and the
+model is told which list covers it; the session's children inherit the wall, and its kernel writes
+no family board, as a walled child's does. None of them widens anything, and none is a sandbox
+against a command written to get around it. A daemon session refuses all four with `NotYet`:
+its workers launch with the daemon's own flags, shared by every client.
+
 ## The bot kit (`yi_sdk.kit`)
 
 The forge bots' shared modules ship in the same wheel as `yi_sdk.kit`, outside the stable promise: any
@@ -796,9 +822,11 @@ A word or verb whose door the wire lacks raises `yi.NotYet` naming the door; not
 | The lane choice on a daemon session | `here=` with `connect()` | the daemon's workers take no `--here`; `lanes.enabled` in its config decides |
 | `events()` from a cursor | | `session/resume`'s `replayFrom` replays stored entries, not the event stream, so `events()` tails from now |
 | `Answer.leftovers` (children and services still running) | | no turn-end record lists them (R3) |
-| A private session by name (`yi.session("release-notes")`) | a name for `id` | `yi acp` lists stored sessions with no name to look up; through `connect()` the daemon's exact listed name works |
-| Per-session rules, scope and the wall | `allow=`, `scope=`, `deny_write=`, `deny_read=`, `deny_url=` | R2 on `session/new` |
-| Check loops, token limits, isolation, names | `check=`, `tokens=`, `isolation=`, `name=` | `yi ask` only today |
+| Per-session allow rules | `allow=` | `yi ask` takes none either: rules come from `permissions.allow` in config |
+| Check loops | `check=` | `yi ask --check` re-prompts around its one prompt; a `yi acp` turn has no such loop and its turn-end record carries no check result |
+| Token limits, isolation, names for a root | `tokens=`, `isolation=`, `name=` | neither `yi ask` nor `yi acp` takes them for a root (a child does: `Session.run`; a goal's `token_budget` is one limit a root has) |
 
-`queue` (input held for after the running turn) is not built. A second `start()` waits for the
-running turn's answer first.
+`queue` (input held for after the running turn) is not built: a prompt sent while a run is in
+flight joins that run, and the runtime's follow-up, which waits for the run's answer, has no ACP
+method and would start a run no prompt's record names. A second `start()` waits for the running
+turn's answer first.
