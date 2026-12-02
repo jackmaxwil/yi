@@ -10,6 +10,7 @@ use crate::scratch::Scratch;
 use crate::yi_bin::yi_command;
 
 use crate::acp_schema::Schema;
+use crate::faux::faux_usage;
 use crate::session_files::{first_session_text, session_files};
 #[path = "../../runtime/tests/support/faux_model.rs"]
 mod faux_model;
@@ -156,11 +157,6 @@ fn updates_of<'a>(frames: &'a [Value], kind: &str) -> Vec<&'a Value> {
                 && frame["params"]["update"]["sessionUpdate"] == kind
         })
         .collect()
-}
-
-fn faux_usage() -> Value {
-    json!({"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 0,
-           "cost": {"input": 0.0, "output": 0.0, "cacheRead": 0.0, "cacheWrite": 0.0, "total": 0.0}})
 }
 
 #[test]

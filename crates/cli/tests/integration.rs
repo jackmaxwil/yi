@@ -8,6 +8,8 @@ mod acp_schema;
 mod config_option;
 #[path = "support/daemon.rs"]
 mod daemon;
+#[path = "support/faux.rs"]
+mod faux;
 #[path = "support/gateway.rs"]
 mod gateway;
 #[path = "../../types/tests/support/loopback.rs"]
