@@ -1,4 +1,6 @@
 ---
+version: 0.1218.0
+decisions: D665
 issue: Closes #2453
 shares: #2522 both change the SDK session, its async twin, its live tests, docs/sdk.md and the yi-sdk skill; that pull request runs one program unchanged outside Yi and as a cell, this one adds the plan verbs beside the others
 shares: #2514 both change crates/runtime/src/wiring.rs; that pull request makes Yi drive a change live before it closes the work, this one hands plan.op the session's scheduler

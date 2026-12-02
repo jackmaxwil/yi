@@ -1,4 +1,5 @@
 ---
+version: 0.1217.0
 issue: Closes #2528
 cut: none python/yi_sdk/src/yi_sdk/__init__.py
 cut: none scripts/pr_review.py
