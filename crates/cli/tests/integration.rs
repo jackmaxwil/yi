@@ -41,6 +41,7 @@ mod acp_client_tools;
 mod acp_host;
 mod acp_protocol;
 mod ask_check;
+mod ask_drive;
 mod browser;
 mod cli_surfaces;
 mod console_drive;

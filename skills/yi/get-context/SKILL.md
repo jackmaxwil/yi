@@ -16,7 +16,7 @@ covers: tool:get_context
 
 ## When
 
-Call it at the start of a task, when entering an unfamiliar crate or folder (`paths=["crates/foo"]`), or when building a tight `partition=[...]` for a child.
+Call it at the start of a task, when entering an unfamiliar crate or folder (`paths=["src/foo"]`), or when building a tight `partition=[...]` for a child.
 Skip it when you already know the exact file (`read`) or exact literal (`grep`).
 
 - `task`: plain words for ripwire's task map, doc mentions, and task-ranked file skeletons.

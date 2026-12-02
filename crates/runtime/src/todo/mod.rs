@@ -15,7 +15,7 @@ use names::{known_labels, known_phases, named, rows};
 pub mod check;
 pub mod claims;
 pub mod coupling;
-mod done;
+pub mod done;
 pub mod mirror;
 pub mod names;
 pub mod text;

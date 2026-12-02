@@ -45,7 +45,7 @@ every navigation or click that redraws.
     agent-browser wait --load networkidle
 
 For a picture, `agent-browser screenshot` prints where it saved one; pass no path. Then
-`print(await attach_image("<path>"))` in ipython, since `read` refuses an image. A saved path, `pdf`,
+`read` that path. A saved path, `pdf`,
 `download`, `upload`, `read`, `cookies`, `set` and any flag the gate does not know ask every time.
 
 ## What the permission gate reads
