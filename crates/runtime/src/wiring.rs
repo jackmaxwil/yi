@@ -988,8 +988,42 @@ fn register_recipe_approval(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    pub(crate) fn wiring(
+        provider: &Arc<crate::provider::ProviderStream>,
+        root: &std::path::Path,
+        parent_link: Option<crate::ParentLink>,
+    ) -> RuntimeWiring {
+        RuntimeWiring {
+            provider: Arc::clone(provider),
+            system_prompt: String::new(),
+            tool_execution: yi_loop::ExecutionMode::Sequential,
+            cwd: root.join("cwd"),
+            home: root.join("home"),
+            lane_slots: 1,
+            broker: None,
+            tools: Arc::new(Vec::new),
+            depth: u8::from(parent_link.is_some()),
+            max_depth: 1,
+            rlm_dir: root.join("rlm"),
+            family_dir: None,
+            summarizer: None,
+            advisor: None,
+            plan_stale_turns: None,
+            plans_dir: Some(root.join("plans")),
+            parent_link,
+            wall: Wall::default(),
+            auto_background: None,
+            exits_idle: false,
+            deadline: None,
+            kernel_prewarm: false,
+            mcp_read: None,
+            sessions_dir: None,
+            kernels: crate::fetch::KernelServiceMap::new(),
+        }
+    }
 
     /// Dies when a launch wall with no sandbox for shell commands strips the kernel's profile:
     /// its cells would then read what the wall denies.
@@ -1018,32 +1052,11 @@ mod tests {
         let broker = PermissionBroker::new(mode, root.join("cwd"), Vec::new(), None, events)
             .with_sandbox(None)
             .with_launch_wall(&wall);
+        let provider = Arc::new(crate::provider::ProviderStream::new(None));
         let wiring = RuntimeWiring {
-            provider: Arc::new(crate::provider::ProviderStream::new(None)),
-            system_prompt: String::new(),
-            tool_execution: yi_loop::ExecutionMode::Sequential,
-            cwd: root.join("cwd"),
-            home: root.join("home"),
-            lane_slots: 1,
             broker: Some(Arc::new(broker)),
-            tools: Arc::new(Vec::new),
-            depth: 0,
-            max_depth: 1,
-            rlm_dir: root.join("rlm"),
-            family_dir: None,
-            summarizer: None,
-            advisor: None,
-            plan_stale_turns: None,
-            plans_dir: None,
-            parent_link: None,
             wall,
-            auto_background: None,
-            exits_idle: false,
-            deadline: None,
-            kernel_prewarm: false,
-            mcp_read: None,
-            sessions_dir: None,
-            kernels: crate::fetch::KernelServiceMap::new(),
+            ..wiring(&provider, &root, None)
         };
         let profile = wiring
             .session_sandbox()
