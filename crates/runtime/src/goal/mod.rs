@@ -175,7 +175,7 @@ impl Checker {
     /// the sandbox the same command met in bash. Yolo keeps its promise and contains nothing.
     fn profile(&self, cwd: &std::path::Path) -> Option<yi_tools::Sandbox> {
         let broker = self.broker.as_ref()?;
-        if broker.mode() == yi_permission::PermissionMode::Yolo && !broker.binds() {
+        if broker.yolo_passes() {
             return None;
         }
         broker.sandbox_for(cwd, &self.wall, &broker.kept_writes())

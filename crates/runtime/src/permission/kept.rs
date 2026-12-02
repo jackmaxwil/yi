@@ -131,13 +131,11 @@ impl PermissionBroker {
     /// Invariant: where Seatbelt exists, a walled holder's call never runs unconfined, unless the
     /// user chose yolo: outside, its text would be its only wall, and text is bypassable (#1001).
     pub(crate) fn confines_walled(&self) -> bool {
-        self.walled
-            && self.sandbox.is_some()
-            && (self.binding || self.mode() != crate::PermissionMode::Yolo)
+        self.walled && self.sandbox.is_some() && !self.yolo_passes()
     }
 
-    pub(crate) fn binds(&self) -> bool {
-        self.binding
+    pub(crate) fn yolo_passes(&self) -> bool {
+        self.mode() == crate::PermissionMode::Yolo && !self.binding
     }
 
     /// A launch-walled holder with no sandbox: its commands run nowhere a wall holds.

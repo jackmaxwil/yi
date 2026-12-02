@@ -303,7 +303,7 @@ impl PermissionBroker {
         let Some(command) = command.filter(|_| self.sandbox.is_some()) else {
             return Ok(outside(reason));
         };
-        if self.mode() == PermissionMode::Yolo && !self.binding {
+        if self.yolo_passes() {
             return Ok(outside(reason));
         }
         match leaves_sandbox(command, &self.context) {
