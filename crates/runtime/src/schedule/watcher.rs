@@ -247,7 +247,8 @@ pub fn probe_once(
         Err(error) => {
             watcher.transient_errors = watcher.transient_errors.saturating_add(1);
             watcher.last_error = Some(format!("probe did not run: {error}"));
-            return None;
+            let last = watcher.last_output.clone().unwrap_or_default();
+            return timed_out(watcher, now_ms, last);
         }
     };
 
@@ -257,7 +258,7 @@ pub fn probe_once(
     if let Some(why) = is_transient_error(capture.exit_code, capture.cancelled, &capture.stderr) {
         watcher.transient_errors = watcher.transient_errors.saturating_add(1);
         watcher.last_error = Some(why);
-        return None;
+        return timed_out(watcher, now_ms, bounded);
     }
 
     let succeeded = match &watcher.spec.success {
@@ -297,7 +298,7 @@ pub fn probe_once(
                 {
                     watcher.transient_errors = watcher.transient_errors.saturating_add(1);
                     watcher.last_error = Some(format!("fail_probe {why}"));
-                    return None;
+                    return timed_out(watcher, now_ms, bounded);
                 }
                 if fail_cap.exit_code == Some(0) {
                     let fail_out = bound_output(&fail_combined, fail_cmd, cwd);
@@ -317,7 +318,7 @@ pub fn probe_once(
             Err(error) => {
                 watcher.transient_errors = watcher.transient_errors.saturating_add(1);
                 watcher.last_error = Some(format!("fail_probe did not run: {error}"));
-                return None;
+                return timed_out(watcher, now_ms, bounded);
             }
         }
     }
@@ -365,15 +366,17 @@ pub fn probe_once(
         return Some(finish(watcher, WatcherTrigger::Stalled, reason, bounded));
     }
 
-    // A watch with a limit ends at it: one nobody stops would probe for as long as its store lives.
-    if let (Some(limit), Some(started)) = (watcher.limit_ms, watcher.started_at)
-        && now_ms.saturating_sub(started) >= limit
-    {
-        let reason = format!("not met within {}", format_duration_ms(limit));
-        return Some(finish(watcher, WatcherTrigger::TimedOut, reason, bounded));
-    }
+    timed_out(watcher, now_ms, bounded)
+}
 
-    None
+/// Incident: the limit was read only after a probe that ran clean, so a watch on a host that
+/// stayed down probed for as long as its store lived. Every way out of a probe reads it.
+fn timed_out(watcher: &mut WatcherJob, now_ms: u64, output: String) -> Option<WatcherTrigger> {
+    let (limit, started) = (watcher.limit_ms?, watcher.started_at?);
+    (now_ms.saturating_sub(started) >= limit).then(|| {
+        let reason = format!("not met within {}", format_duration_ms(limit));
+        finish(watcher, WatcherTrigger::TimedOut, reason, output)
+    })
 }
 
 fn finish(
@@ -453,7 +456,11 @@ pub(crate) fn fire_with_hooks(
         None => Fired::Idle,
     };
     let text = render_wake(job, &inner, &trigger, &watcher, now_ms);
-    Ok(Fired::Watched(Box::new(inner), text, Box::new(watcher)))
+    Ok(Fired::Delivered(
+        Box::new(inner),
+        text,
+        Some(Box::new(watcher)),
+    ))
 }
 
 pub fn render_wake(

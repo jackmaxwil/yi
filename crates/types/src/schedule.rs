@@ -234,8 +234,8 @@ pub struct WatcherJob {
     /// How many changes there have been in all, which `changes` may hold fewer of.
     #[serde(default, skip_serializing_if = "none")]
     pub changed: u64,
-    /// When the watch began and the longest it runs, in milliseconds; a watch armed by a todo
-    /// has no limit.
+    /// The longest the watch runs and when it began, in milliseconds, written together: a
+    /// watch with no limit, as a todo arms, carries neither.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -272,10 +272,16 @@ impl WatcherJob {
             trigger_reason: None,
             changes: Vec::new(),
             changed: 0,
-            started_at: Some(now_ms),
+            started_at: None,
             limit_ms: None,
             extra: Map::new(),
         }
+    }
+
+    pub fn limited(mut self, limit_ms: Option<u64>, now_ms: u64) -> Self {
+        self.started_at = limit_ms.map(|_| now_ms);
+        self.limit_ms = limit_ms;
+        self
     }
 }
 

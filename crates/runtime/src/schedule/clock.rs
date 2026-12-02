@@ -95,10 +95,12 @@ pub enum Fired {
     Followed(Vec<String>, Vec<String>),
     Unblocked(TodoLabel),
     Held(String),
-    /// A channel delivery: what it did to the list, and its messages rendered as fenced data.
-    Delivered(Box<Fired>, String),
-    /// A watcher's trigger: what it did to the list, its wake text, and the record it ended with.
-    Watched(Box<Fired>, String, Box<yi_types::schedule::WatcherJob>),
+    /// A channel or watcher delivery: what it did, its wake text, and any watcher record.
+    Delivered(
+        Box<Fired>,
+        String,
+        Option<Box<yi_types::schedule::WatcherJob>>,
+    ),
     /// A bare wait on the clock came due: it wakes the session and touches no todo.
     Rang,
     /// A channel tick that found nothing past its ack.
@@ -376,12 +378,8 @@ fn todo_for(
 pub fn outcome(fired: &Fired) -> RunOutcome {
     match fired {
         Fired::Created(_) | Fired::Followed(..) | Fired::Unblocked(_) => RunOutcome::Ran,
-        Fired::Delivered(inner, _) | Fired::Watched(inner, ..)
-            if matches!(**inner, Fired::Held(_)) =>
-        {
-            RunOutcome::Idle
-        }
-        Fired::Watched(..) => RunOutcome::Ended,
+        Fired::Delivered(inner, ..) if matches!(**inner, Fired::Held(_)) => RunOutcome::Idle,
+        Fired::Delivered(_, _, Some(_)) => RunOutcome::Ended,
         Fired::Delivered(..) | Fired::Rang => RunOutcome::Ran,
         Fired::Held(_) => RunOutcome::Skipped,
         Fired::Idle => RunOutcome::Idle,
@@ -408,21 +406,17 @@ pub fn wake_message(job: &Job, fired: &Fired, now_ms: u64) -> Option<AgentMessag
         }
         Fired::Unblocked(label) => format!("unblocked todo {label}, which waited on it"),
         Fired::Held(why) => format!("left it blocked: {why}"),
-        Fired::Delivered(..)
-        | Fired::Watched(..)
-        | Fired::Rang
-        | Fired::Idle
-        | Fired::Stopped(_) => String::new(),
+        Fired::Delivered(..) | Fired::Rang | Fired::Idle | Fired::Stopped(_) => String::new(),
     };
     let text = match (fired, &job.channel) {
-        (Fired::Watched(_, text, _), _) => text.clone(),
+        (Fired::Delivered(_, text, Some(_)), _) => text.clone(),
         (Fired::Rang, _) => format!(
             "<heartbeat job=\"{}\">{} came due at {}: the wait you set has ended.</heartbeat>",
             job.id,
             address(job),
             crate::plan::program::iso(now_ms)
         ),
-        (Fired::Delivered(inner, data), Some(sub)) => format!(
+        (Fired::Delivered(inner, data, None), Some(sub)) => format!(
             "<channel job=\"{}\" address=\"{}\">messages arrived and {}.</channel>\n{data}",
             job.id,
             sub.address,
@@ -450,9 +444,9 @@ pub fn wake_message(job: &Job, fired: &Fired, now_ms: u64) -> Option<AgentMessag
     });
     // A watcher's wake and a bare wait's are shown, with their record: a tick's is the model's alone.
     let watched = match (fired, details.as_object_mut()) {
-        (Fired::Watched(..) | Fired::Rang, Some(kept)) => {
+        (Fired::Delivered(_, _, Some(_)) | Fired::Rang, Some(kept)) => {
             let record = match fired {
-                Fired::Watched(_, _, watcher) => ("watcher", serde_json::json!(watcher)),
+                Fired::Delivered(_, _, Some(watcher)) => ("watcher", serde_json::json!(watcher)),
                 _ => ("rang", address(job).into()),
             };
             kept.insert(record.0.to_owned(), record.1);

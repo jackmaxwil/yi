@@ -119,39 +119,63 @@ fn bar(
     };
     let last = cells.saturating_sub(1);
     let beads: Vec<usize> = beads.iter().map(|at| cell(*at).min(last)).collect();
-    let filled = cell(done);
-    let (mut lit, mut track) = (String::new(), String::new());
-    for at in 0..cells {
-        match (beads.contains(&at), at < filled) {
-            (true, _) => lit.push('●'),
-            (false, true) => lit.push('━'),
-            (false, false) => track.push('─'),
-        }
-    }
-    vec![
-        Span::styled(lit, Style::default().fg(hue)),
-        Span::styled(track, theme.dim_style()),
-    ]
+    Vec::from(crate::agents::fill_track(
+        cells,
+        cell(done),
+        (&beads, '●'),
+        ('━', '─'),
+        (Style::default().fg(hue), theme.dim_style()),
+    ))
 }
 
 /// The job's result rows: its headline, which the title already says, and the paragraph
 /// written to the model about a job it now has, are not output.
 fn output(cell: &ToolCell, standing: Standing, command: Option<&str>) -> Vec<String> {
     let rows = cell.preview.iter();
-    let skip = match (standing, cell.preview.first()) {
-        (Standing::Waiting, _) | (_, None) => return Vec::new(),
-        (Standing::Background, _) => {
+    let skip = match standing {
+        Standing::Waiting => return Vec::new(),
+        Standing::Background => {
             let told = |row: &&String| !row.starts_with("[still running after ");
             return rows.filter(told).cloned().collect();
         }
-        (_, Some(first)) => yi_types::job::headline_rows(first, command),
+        // The headline carries the whole command, one row for each of its lines; the caller
+        // has matched `command` to it as the preview redraws it, tabs and all.
+        _ => command.map_or(1, |command| command.split('\n').count()),
     };
     let told = |row: &&String| !row.starts_with("[End the turn: ");
     rows.skip(skip).filter(told).cloned().collect()
 }
 
+fn plural(count: usize, noun: &str) -> String {
+    match count {
+        1 => noun.to_owned(),
+        _ => format!("{noun}s"),
+    }
+}
+
 fn count(details: &Value, key: &str) -> Option<u64> {
     details.get(key).and_then(Value::as_u64)
+}
+
+/// The rows of a cell that draws itself in place of the tool card: a notebook cell, or a call
+/// about a job.
+pub(crate) fn own(
+    cell: &ToolCell,
+    width: usize,
+    theme: &Theme,
+    mode: TranscriptMode,
+    spinner_phase: usize,
+) -> Option<Vec<Line<'static>>> {
+    match cell.name.as_str() {
+        "ipython" => Some(crate::pycell::lines(
+            cell,
+            width,
+            theme,
+            mode,
+            spinner_phase,
+        )),
+        _ => lines(cell, cell.elapsed_ms, width, theme, mode),
+    }
 }
 
 /// A job call's card, or nothing for any other call: `elapsed` is the call's own time so far.
@@ -178,6 +202,14 @@ pub(crate) fn lines(
         .into_iter()
         .find_map(|key| details.get(key).and_then(Value::as_str));
     let said = yi_types::job::said(headline).filter(|_| !became && !live);
+    // Incident: job numbers start again in a new process, so the card found by number may be
+    // an older job's; a result's own headline decides, read as the preview redraws it.
+    let first = |command: &str| crate::transcript::show_controls(command.lines().next()?).into();
+    let ours = |command: &&str| {
+        let first: Option<String> = first(command);
+        said.is_none() || first.is_some_and(|first| headline.ends_with(&first))
+    };
+    let known = known.filter(ours);
     let command = known.or(said).unwrap_or("");
     let command = command.split_whitespace().collect::<Vec<_>>().join(" ");
     let job = count(details, "job").map(|job| format!("job {job}"));
@@ -343,7 +375,12 @@ fn other(
         let facts = format!(" · every {} · limit {}", label(every), label(limit));
         ('◷', theme.blue5, probe, said("watching", facts))
     } else if let Some(address) = text("address") {
-        ('◷', theme.blue5, address, said("waiting", String::new()))
+        // A hold that ended before its time armed nothing: nothing waits any more.
+        let word = match details.get("waiting") == Some(&Value::Bool(true)) {
+            true => "not met",
+            false => "waiting",
+        };
+        ('◷', theme.blue5, address, said(word, String::new()))
     } else if cell.status == ToolStatus::Running {
         let right = match yi_types::job::asked_ms(details) {
             Some(hold) => {
@@ -397,7 +434,8 @@ fn watch(
     let earlier = held.saturating_sub(record.changes.len());
     let mut rows = Vec::new();
     if earlier > 0 {
-        let more = format!("… {earlier} earlier changes");
+        let (noun, kept) = (plural(earlier, "change"), record.changes.len());
+        let more = format!("… {earlier} earlier {noun} (the watch keeps its latest {kept})");
         rows.push(Line::from(Span::styled(more, theme.dim_style())));
     }
     for change in &record.changes {

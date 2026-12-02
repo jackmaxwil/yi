@@ -81,8 +81,10 @@ pub struct ToolCell {
     pub details: Value,
 }
 
+type CachedCommand = (String, String, u64, Style, Vec<Span<'static>>);
+
 #[derive(Default)]
-pub(crate) struct CommandCache(Option<(String, String, u64, Style, Vec<Span<'static>>)>);
+pub(crate) struct CommandCache(Option<CachedCommand>);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskStatus {
@@ -313,11 +315,8 @@ impl ToolCell {
         spinner_phase: usize,
         cache: &mut CommandCache,
     ) -> Vec<Line<'static>> {
-        if self.name == "ipython" {
-            return crate::pycell::lines(self, width, theme, mode, spinner_phase);
-        }
-        if let Some(card) = crate::waitcard::lines(self, self.elapsed_ms, width, theme, mode) {
-            return card;
+        if let Some(own) = crate::waitcard::own(self, width, theme, mode, spinner_phase) {
+            return own;
         }
         let expanded = mode == TranscriptMode::Verbose;
         let failed = matches!(self.status, ToolStatus::Failed | ToolStatus::Denied);
@@ -525,8 +524,7 @@ impl ToolCell {
         style: Style,
         cache: &mut CommandCache,
     ) -> Vec<Span<'static>> {
-        let command = summary.strip_prefix("$ ");
-        let Some((mut lang, command)) = crate::highlight::lang_for("bash").zip(command) else {
+        let Some(command) = summary.strip_prefix("$ ") else {
             let name = Style::default()
                 .fg(crate::card::tool_hue(theme, &self.name))
                 .add_modifier(Modifier::BOLD);
@@ -549,15 +547,22 @@ impl ToolCell {
         let source = self.details.get("command").and_then(Value::as_str);
         let source = source.unwrap_or(command);
         let palette = theme.palette();
-        if let Some((s, c, p, st, spans)) = &cache.0
-            && (s.as_str(), c.as_str(), *p, *st) == (source, command, palette, style)
+        if let Some((old_source, old_command, old_palette, old_style, spans)) = &cache.0
+            && old_source == source
+            && old_command == command
+            && *old_palette == palette
+            && *old_style == style
         {
             return spans.clone();
         }
         let mut spans = vec![Span::styled("$ ".to_owned(), theme.dim_style())];
-        spans.extend(crate::highlight::flat_spans(
-            source, command, &mut lang, theme, style,
-        ));
+        if let Some(mut lang) = crate::highlight::lang_for("bash") {
+            spans.extend(crate::highlight::flat_spans(
+                source, command, &mut lang, theme, style,
+            ));
+        } else {
+            spans.push(Span::styled(command.to_owned(), style));
+        }
         cache.0 = Some((
             source.to_owned(),
             command.to_owned(),
