@@ -44,16 +44,7 @@ fn home() -> PathBuf {
 }
 
 fn safe(provider: &str) -> String {
-    provider
-        .chars()
-        .map(|ch| {
-            if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
-                ch
-            } else {
-                '_'
-            }
-        })
-        .collect()
+    provider.replace('/', "_")
 }
 
 #[expect(

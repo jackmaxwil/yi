@@ -97,22 +97,8 @@ pub fn profile_root() -> PathBuf {
     home().join(".yi").join(PROFILE_DIR)
 }
 
-/// A provider id that names one token file: [`safe`] would otherwise fold two spellings into one.
-pub fn valid_id(provider: &str) -> bool {
-    !provider.is_empty() && safe(provider) == provider
-}
-
 fn safe(provider: &str) -> String {
-    provider
-        .chars()
-        .map(|ch| {
-            if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
-                ch
-            } else {
-                '_'
-            }
-        })
-        .collect()
+    provider.replace('/', "_")
 }
 
 pub fn profile_path(provider: &str) -> PathBuf {

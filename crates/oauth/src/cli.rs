@@ -157,16 +157,14 @@ fn login(args: &[String]) -> i32 {
             );
             return 2;
         }
-        Ok(None) if registry::valid_id(&provider) => {
+        Ok(None) if yi_types::config::is_provider_id(&provider) => {
             eprintln!(
                 "note: {provider} has no built-in login, so what you paste is stored as its API key (Ctrl-C to cancel)."
             );
             registry::Kind::ApiKey
         }
         Ok(None) => {
-            eprintln!(
-                "error: `{provider}` is not a provider id (letters, digits, `-` and `_` only)."
-            );
+            eprintln!("error: {}.", yi_types::config::not_a_provider_id(&provider));
             return 2;
         }
         Err(broken) => {
