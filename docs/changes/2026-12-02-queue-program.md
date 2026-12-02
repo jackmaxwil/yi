@@ -1,4 +1,6 @@
 ---
+version: 0.1232.0
+decisions: D673, D674, D675
 issue: Refs #2546
 decision: The merge queue's tick is a program beside the live one: a Snapshot read once, a pure reconcile(snapshot) that returns a closed set of Acts, and an executor that is the live tick's own act code; in shadow a recorder runs that executor with every forge write and push kept as a row and git only in a scratch clone | the bots plan (stage 6) and the SDK redraw (stage F) both ask for the bots as tables plus one reconcile function, run a week in shadow beside the old scripts before a swap, and the owner said "finish the sdk work" | delete scripts/queue_program.py and its selfcheck line; the live tick never imports it
 decision: yi_sdk.kit carries Table, the first-match rule table with its refute pass, superseding the 2026-12-01 decision that none should exist yet | the queue holds two such tables (RULES, STATES), both read through it by the queue program, and the fixer's `decide`, written as an if-chain, is the next one under the same issue | drop kit/table.py and wrap the two tuples in the program with a local first-match loop
