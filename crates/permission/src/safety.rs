@@ -777,6 +777,15 @@ pub fn refused_scopes(command: &str) -> Vec<String> {
 mod redirects;
 pub(crate) use redirects::redirect_targets;
 
+/// The files written by shell output redirects, excluding ambiguous relative paths after a directory change.
+pub fn redirect_paths(command: &str) -> Vec<String> {
+    redirect_targets(command)
+        .into_iter()
+        .filter(|target| target.directory_known)
+        .map(|target| target.path)
+        .collect()
+}
+
 /// What a command writes as an honest agent spells it: redirects (which the lenient splitter
 /// skips), in-place edits, file verbs. `2>&1` names no file.
 pub fn write_targets(command: &str) -> Vec<String> {

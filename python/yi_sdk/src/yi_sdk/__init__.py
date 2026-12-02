@@ -4,16 +4,22 @@
     import yi_sdk as yi
     print(yi.ask("What does this repository do?"))
 """
-import collections, json, os, queue, shutil, signal, socket as sockets, subprocess, threading, time, weakref
+import collections, json, os, queue, shutil, signal, socket as sockets, subprocess, threading, time, warnings, weakref
 
 from ._core import (ALLOW, ALWAYS, DENY, Answer, Ask, AskOption, Busy, ChildUpdate, Core, Denied, Failed,
                     NotYet, SessionInfo, Text, Tool, ToolCall, ToolEnd, ToolStart, argv, tool)
+from . import _inside
+from ._inside import OutsideOnly
 from ._version import VERSION as __version__
 from ._wire import AgentEvent, SessionStats
+from . import plan as _plan
+from .plan import Plan, PlanError, Reader, Refused, SpecDrift, Stale, Todo, Writer, cmd, contract, example, schema
 
 __all__ = ["ALLOW", "ALWAYS", "DENY", "AgentEvent", "Answer", "Ask", "AskOption", "Busy", "ChildUpdate", "Daemon",
-           "Denied", "Failed", "NotYet", "Session", "SessionInfo", "SessionStats", "Text", "Tool", "ToolCall",
-           "ToolEnd", "ToolStart", "Turn", "Yi", "ask", "connect", "run", "session", "tool"]
+           "Denied", "Failed", "NotYet", "OutsideOnly", "Session", "SessionInfo", "SessionStats", "Text", "Tool",
+           "ToolCall", "ToolEnd", "ToolStart", "Turn", "Yi", "ask", "connect", "run", "session", "tool", "Plan",
+           "PlanError", "Reader", "Refused", "SpecDrift", "Stale", "Todo", "Writer", "cmd", "contract", "example",
+           "schema"]
 TAIL = 40
 
 
@@ -24,6 +30,96 @@ def kill_group(proc):
             os.killpg(proc.pid, signal.SIGKILL)
         except (ProcessLookupError, PermissionError):
             pass
+
+
+def _table(secs):
+    """{pid: (parent, group, session, start)} for every process, or None when they cannot be listed within `secs`.
+    Linux's /proc holds them whether or not `ps` is installed (the CI image ships none); elsewhere `ps` lists them."""
+    if os.path.isdir("/proc/self"):
+        table = {}
+        for name in filter(str.isdigit, os.listdir("/proc")):
+            try:
+                with open(f"/proc/{name}/stat", encoding="utf-8", errors="replace") as stat:
+                    # Invariant: the command name may hold spaces and parentheses, so the fields start after the last ')'.
+                    cells = stat.read().rpartition(")")[2].split()
+                table[int(name)] = (int(cells[1]), int(cells[2]), int(cells[3]), cells[19])
+            except (OSError, IndexError, ValueError):
+                continue
+        return table or None
+    try:
+        done = subprocess.run(["ps", "-axo", "pid=,ppid=,pgid=,lstart="], capture_output=True, text=True, timeout=secs)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    table = {}
+    for row in done.stdout.splitlines():
+        cells = row.split(None, 3)
+        try:
+            table[int(cells[0])] = (int(cells[1]), int(cells[2]), os.getsid(int(cells[0])), cells[3].strip())
+        except (OSError, IndexError, ValueError):
+            continue
+    return table if done.returncode == 0 and table else None
+
+
+def _groups(pid, known, ends):
+    """The groups holding the child's processes now, or None when they cannot be listed before `ends`. A process is the
+    child's when it is in the child's session, below the child, or below one seen so (same pid, same start)."""
+    left = ends - time.monotonic()
+    table = _table(min(left, 5)) if left > 0 else None
+    if table is None:
+        return None
+    # Invariant: a process the child started keeps its session when it is re-parented; only `setsid` leaves it.
+    ours = {p for p, (_, _, session, start) in table.items() if p == pid or session == pid or known.get(p) == start}
+    while found := {p for p, (parent, _, _, _) in table.items() if parent in ours and p not in ours}:
+        ours |= found
+    known.update((p, table[p][3]) for p in ours)
+    return {table[p][1] for p in ours} - {0, 1, os.getpgrp()}
+
+
+def kill_tree(pid, alive, ask, grace=2.0, bound=10.0):
+    """`ask` the child to stop (Yi takes its tools' groups down on stdin's end, not on SIGTERM), then kill what is
+    left of every group its processes are in: Yi's bash tool runs each command in a group of its own."""
+    ends, known, held, groups = time.monotonic() + grace + bound, {}, set(), set()
+    try:
+        # The tree is learnt while the child lives: one that exits within the grace leaves no parent link to walk.
+        first = _groups(pid, known, ends)
+        try:
+            ask()
+        except (OSError, ValueError):
+            pass
+        quits = time.monotonic() + grace
+        while alive() and time.monotonic() < quits:
+            time.sleep(0.05)
+        # Incident: a process spawned between the listing and the kill held the child's pipe for ten minutes. Every
+        # group found is stopped, and the processes listed again, until a listing finds no new group; then all die.
+        while (groups := _groups(pid, known, ends)) and (fresh := groups - held):
+            for group in fresh:
+                _signal(group, signal.SIGSTOP)
+            held |= fresh
+        if first is None or groups is None:
+            warnings.warn("kill: the child's processes could not be listed in time (`ps -axo pid=,ppid=,pgid=,lstart=`"
+                          " or /proc), so only the groups already found and its own were killed", stacklevel=3)
+    finally:
+        # Invariant: a group is signalled only while a listing shows one of the child's processes in it; a stopped
+        # process never outlives this call, whatever stopped the listing.
+        for group in held | {pid}:
+            _signal(group, signal.SIGKILL)
+
+
+def _signal(group, sig):
+    try:
+        os.killpg(group, sig)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def _end(pipe):
+    try:
+        if pipe.proc is not None and pipe.proc.poll() is None:
+            kill_tree(pipe.proc.pid, lambda: pipe.proc.poll() is None, pipe.proc.stdin.close)
+    finally:
+        pipe.reaper()
+        # A killed session is over even while a process outside its tree still holds the pipe's other end.
+        pipe.lines.put(None)
 
 
 def _reap(proc):
@@ -96,6 +192,7 @@ class Pipe:
 
     @classmethod
     def connect(cls, path):
+        _inside.outside("client")
         sock = sockets.socket(sockets.AF_UNIX)
         try:
             sock.connect(path)
@@ -166,23 +263,31 @@ class Pipe:
         except (OSError, ValueError, subprocess.TimeoutExpired):
             pass
         self.reaper()
+        # Incident: closing a stream a reader thread blocks on waits for that read, which a process outliving the child
+        # held for ten minutes; such a stream and its daemon thread are left open, leaked until that holder exits.
         if self.drain is not None:
             self.drain.join(timeout=5)
-            self.proc.stderr.close()
+            if not self.drain.is_alive():
+                self.proc.stderr.close()
         self.reader.join(timeout=5)
-        self.r.close()
+        if not self.reader.is_alive():
+            self.r.close()
 
 
 class Yi:
     """The one client object: a hermetic home directory or a specific binary. The module-level
-    functions use a default one. The binary is `bin=`, then `YI_BIN`, then `yi` on PATH."""
+    functions use a default one. The binary is `bin=`, then `YI_BIN`, then `yi` on PATH; `env=` is the
+    child's whole environment (this program's when None), and `home=` still sets its HOME."""
 
-    def __init__(self, home=None, bin=None):
-        self.home, self.bin = home, bin
+    def __init__(self, home=None, bin=None, env=None):
+        self.home, self.bin, self.environ = home, bin, env
+        self._held, self._lock, self._killed = weakref.WeakSet(), threading.Lock(), False
 
     def binary(self):
         """An absolute path, resolved against this program's working directory: `Popen` would resolve
-        a relative one inside the session's, which may be a repository that is not the program's."""
+        a relative one inside the session's, which may be a repository that is not the program's.
+        Every client that starts a `yi acp` finds it here, so a kernel cell is refused here too."""
+        _inside.outside("client")
         given = self.bin or os.environ.get("YI_BIN")
         found = os.path.abspath(os.fspath(given)) if given else shutil.which("yi")
         if not found:
@@ -192,10 +297,24 @@ class Yi:
         return found
 
     def env(self):
-        return {**os.environ, **({"HOME": os.fspath(self.home)} if self.home is not None else {})}
+        return {**(os.environ if self.environ is None else self.environ),
+                **({"HOME": os.fspath(self.home)} if self.home is not None else {})}
 
     def pipe(self, core):
-        return Pipe.spawn(argv(self.binary(), core.options), self.env(), core.cwd)
+        with self._lock:
+            if self._killed:
+                raise Failed("this client was killed, so it opens no session")
+            pipe = Pipe.spawn(argv(self.binary(), core.options), self.env(), core.cwd)
+            self._held.add(pipe)
+        return pipe
+
+    def kill(self):
+        """End every session this client started, one still opening or closing included, and open no more:
+        from another thread, it bounds a whole session's life, where `timeout=` bounds only a turn."""
+        with self._lock:
+            self._killed, held = True, list(self._held)
+        for pipe in held:
+            _end(pipe)
 
     def session(self, id=None, *, last=False, **options):
         return Session(self, id, last, options)
@@ -263,8 +382,8 @@ def _own(session, tree):
 
 
 class Tree:
-    """The kernel's `Tree`: fork, diff, merge, rewind and discard a named set of files. `check`, and
-    `both` and `absent` built on it, run a command and are not offered to a client, so absent here."""
+    """The kernel's `Tree`: fork, diff, check, merge, rewind and discard a named set of files.
+    `both` and `absent`, which the kernel builds on `check` in its own cell, are not here."""
 
     def __init__(self, session, name="self", next="", base=None):
         self._session, self.name, self.next, self.base = session, name, next, base
@@ -305,6 +424,12 @@ class Tree:
 
     def discard(self):
         return self._ask("discard", "HostTreeDiscard")
+
+    def check(self, cmd=None, wait_s=None):
+        """`cmd` on these files in a warm directory: `state` green, red, abstain or running (call
+        again with the same `cmd` to read the same run). No `cmd` runs the project's configured
+        gate. The command is asked about as a `bash` call with it, through `approve`."""
+        return self._session._pipe.run(self._session._core.tree_check(self.name, cmd, wait_s))
 
 
 class Memory:
@@ -451,10 +576,37 @@ class Session:
         """`rlm.subscriptions()`: this session's subscriptions and heartbeats, stopped ones included."""
         return self._pipe.run(self._core.host("rlm_heartbeat.list", {}, "Vec<Job>", "jobs"))
 
+    def watch(self, probe, *, every=None, success=None, fail=None, fail_probe=None, progress=None,
+              stall=None, timeout=None, label=None, delivery_mode=None):
+        """`rlm.watch(probe, ...)`: arm a watcher that polls `probe` with no model in the loop and
+        wakes the session on success, failure or stall; it outlives this client. `probe`,
+        `fail_probe` and `progress` are asked about as `bash` calls, through `approve`. A session
+        holds at most `STANDING_PER_SESSION` (8) live watchers and subscriptions a client arms."""
+        options = {"every": every, "success": success, "fail": fail, "fail_probe": fail_probe,
+                   "progress": progress, "stall": stall, "timeout": timeout,
+                   "label": label, "delivery_mode": delivery_mode}
+        return self._pipe.run(self._core.arm_watch(probe, options))
+
+    def check_watcher(self, job):
+        """`rlm.check_watcher(job)`: run the watcher's probe now; `{watcher, summary}`."""
+        return self._pipe.run(self._core.job("rlm_watch.check", job, "HostWatchCheck", None))
+
+    def subscribe(self, address, create, *, filter=None, batch=None, window=None, min_interval=None,
+                  retention=None):
+        """`rlm.subscribe(address, create)`: `clock://`, `channel://`, `file://` or `exec://`
+        (its command asked about through `approve`); an installed adapter's address is refused."""
+        options = {"filter": filter, "batch": batch, "window": window, "min_interval": min_interval,
+                   "retention": retention}
+        return self._pipe.run(self._core.subscribe(address, create, options))
+
     def pause(self, job):
-        """Pause a subscription by id; it stops ticking until a cell's `rlm.resume`, which a client
-        cannot send."""
+        """Pause a subscription by id; it stops ticking until `resume`."""
         return self._pipe.run(self._core.job("rlm_heartbeat.update", job, "Job", "job", status="pause"))
+
+    def resume(self, job):
+        """`rlm.resume(job)`: a paused subscription ticks again, with the command judged when it
+        was armed; a stopped one is refused."""
+        return self._pipe.run(self._core.job("rlm_heartbeat.update", job, "HostHeartbeat", None, status="resume"))
 
     def unsubscribe(self, job):
         """`rlm.unsubscribe(job)`: cancel a subscription; it stops ticking."""
@@ -464,9 +616,32 @@ class Session:
         """The session's goal (`goal.get`); `Failed` when it has none."""
         return self._pipe.run(self._core.host("goal.get", {}, "Goal"))
 
-    def plan_op(self, op, args=None, *, plan=None, request_id=None, expected_revision=None):
-        """`rlm.plan_op(op, args)`: `op="view"` alone is offered; a refusal is data, read `ok`."""
-        return self._pipe.run(self._core.plan_op(op, args, plan, request_id, expected_revision))
+    def goal_create(self, objective, *, token_budget, check=None, check_timeout_ms=None):
+        """`goal.create`: the session works turn after turn toward `objective` until the goal is
+        complete or blocked, or it spends `token_budget` fresh tokens (at least 1, required of a
+        client); `check` is asked about through `approve` and runs when the goal is completed."""
+        return self._pipe.run(self._core.goal_create(objective, token_budget, check, check_timeout_ms))
+
+    def goal_update(self, status):
+        """`goal.update`: `complete` (the check must pass) or `blocked`."""
+        return self._pipe.run(self._core.goal_update(status))
+
+    def plan_op(self, op, args=None, *, plan=None, request_id=None, expected_revision=None, artifacts=None):
+        """`rlm.plan_op(op, args)`: a refusal is data, read `ok`. `Session.plan` is the program's road."""
+        return self._pipe.run(self._core.plan_op(op, args, plan, request_id, expected_revision, artifacts))
+
+    def plan(self, goal, request_id=None):
+        """`yi.Plan.create(goal)`: a new plan this client may change; every check a todo sets is
+        asked about through `approve` before it is stored, and `done` runs that string."""
+        return self._pipe.run(_plan.opened(self._pipe.run, self._core, goal, request_id))
+
+    def attach_plan(self, plan_id=None):
+        """`yi.Plan.attach(plan_id)`; with no id, the session's open plan. Another's plan is read-only."""
+        return self._pipe.run(_plan.attached(self._pipe.run, self._core, plan_id))
+
+    def resume_plan(self, plan_id):
+        """`yi.Plan.resume(plan_id)`: reattach after a restart through `repair`."""
+        return self._pipe.run(_plan.resumed(self._pipe.run, self._core, plan_id))
 
     def compact_status(self):
         """How full the context is (`compact.status`): `tokens` of `context_window`, `percent`."""
@@ -500,6 +675,17 @@ class Session:
             self._pipe.run(self._core.close())
         finally:
             self._pipe.close()
+
+    def kill(self):
+        """End now, sending nothing more: the child's stdin is closed, then after a grace it and every process group
+        under it are killed (a daemon session's connection is dropped). Safe from another thread: a turn waiting there ends `error`."""
+        _end(self._pipe)
+        self._pipe.close()
+
+    @property
+    def exit_code(self):
+        """The child's exit status once it has exited (a negative one names the signal); None before, and on a daemon session."""
+        return None if self._pipe.proc is None else self._pipe.proc.returncode
 
     def __enter__(self):
         return self
@@ -562,8 +748,8 @@ _DEFAULT = Yi()
 
 
 def _client(options):
-    home, binary = options.pop("home", None), options.pop("bin", None)
-    return _DEFAULT if home is None and binary is None else Yi(home=home, bin=binary)
+    home, binary, env = options.pop("home", None), options.pop("bin", None), options.pop("env", None)
+    return _DEFAULT if home is None and binary is None and env is None else Yi(home=home, bin=binary, env=env)
 
 
 def ask(prompt, *, schema=None, timeout=None, **options):

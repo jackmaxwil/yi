@@ -4,8 +4,8 @@ description: >
   /learn: turn this session into memories and at most three
   queued refine variants, each backed by a quoted line of the
   session. Writes memory and ~/.yi/refine/queue.jsonl only;
-  never a prompt, rule or skill. `just refine round` judges the
-  queue later.
+  never a prompt, rule or skill. A refine round in Yi's own
+  repository judges the queue later.
 ---
 
 # Learn from this session
@@ -33,15 +33,14 @@ description: >
 4. Queue at most three variants, one JSON object a line:
    `{"patch": "<unified diff against Yi's repository>", "target": "<what it should change, one line>", "quote": "<the backing line>", "entry": "history://self/<id>"}`.
    A variant with no patch (the session ran outside Yi's repository) keeps
-   `"patch": ""`; `just refine round` skips it and a person reads it. The queue
+   `"patch": ""`; the refine round skips it and a person reads it. The queue
    holds 64 rows: if it already does, write none and say so.
 5. Reply with what was saved, what was queued and what was dropped, one line each.
 
 **Recover**
 
 - `memory.save` refused: its error names the field; fix the frontmatter and save again.
-- The diff does not apply in `just refine round` (`patch_does_not_apply`): the
+- The diff does not apply in the refine round (`patch_does_not_apply`): the
   base moved; the row stays queued until someone regenerates it.
-- Never edit `crates/runtime/src/prompts`, `.ruler`, `skills/` or any rule file
-  here: a variant only lands as a pull request the owner merges, after the round
-  judges it better.
+- Never edit Yi's prompts, rules or skills here: a variant only lands as a
+  pull request the owner merges, after the round judges it better.

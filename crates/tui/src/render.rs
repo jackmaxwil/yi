@@ -5,7 +5,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Widget};
 
 use crate::app::{App, Bottom, ORB_COLS, ORB_ROWS};
-use crate::cell::{Cell, TaskStatus, TranscriptMode};
+use crate::cell::{TaskStatus, TranscriptMode};
 use crate::hud::GoalView;
 use crate::motion::elapsed_ms;
 use crate::popup::BottomView;
@@ -191,14 +191,35 @@ fn live_lines(app: &mut App, spinner: usize, theme: &crate::colors::Theme) -> Ve
     }
     if let Some(pen) = &app.pen {
         let card = pen.card(app.clock.now());
-        live_lines.extend(Cell::Tool(card).lines(content_width, theme, app.mode, spinner));
+        let rows = if card.name == "bash" {
+            card.lines_cached(
+                content_width,
+                theme,
+                app.mode,
+                spinner,
+                &mut app.pen_command_cache,
+            )
+        } else {
+            card.lines(content_width, theme, app.mode, spinner)
+        };
+        live_lines.extend(rows);
+    } else {
+        app.pen_command_cache = crate::cell::CommandCache::default();
     }
     for tool in &app.live_tools {
         let since = app.tool_started.get(&tool.call_id);
         let waited = since.map_or(0, |since| elapsed_ms(*since, app.clock.now()));
-        let wait = crate::waitcard::lines(tool, waited, content_width, theme, app.mode);
-        live_lines
-            .extend(wait.unwrap_or_else(|| tool.lines(content_width, theme, app.mode, spinner)));
+        if let Some(wait) = crate::waitcard::lines(tool, waited, content_width, theme, app.mode) {
+            live_lines.extend(wait);
+            continue;
+        }
+        let rows = if tool.name == "bash" {
+            let cache = app.command_cache.entry(tool.call_id.clone()).or_default();
+            tool.lines_cached(content_width, theme, app.mode, spinner, cache)
+        } else {
+            tool.lines(content_width, theme, app.mode, spinner)
+        };
+        live_lines.extend(rows);
     }
     for id in &app.task_order {
         if let Some(state) = app.tasks.get(id)

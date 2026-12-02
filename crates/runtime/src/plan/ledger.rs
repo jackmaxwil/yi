@@ -95,6 +95,14 @@ impl super::ops::PlanEngine {
         }
     }
 
+    /// The session this engine stamps its records with; `None` for the CLI and a bare engine.
+    pub(super) fn own_session(&self) -> Option<String> {
+        match &self.host {
+            Host::Session(owned) => owned().sessions.into_iter().next(),
+            Host::Cli | Host::Bare => None,
+        }
+    }
+
     /// Every journal record carries the session that applied it, in the same line as the op.
     pub(super) fn stamped(
         &self,

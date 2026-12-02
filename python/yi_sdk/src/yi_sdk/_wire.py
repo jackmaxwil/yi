@@ -809,8 +809,9 @@ class Goal:
     check_timeout_ms: object = None
     check_failure: object = None
     discoveries: object = None
+    by_client: object = None
     extra: object = None
-    WIRE = {'objective': ('objective', 'String'), 'status': ('status', 'GoalStatus'), 'token_budget': ('tokenBudget', 'Option<u64>'), 'tokens_used': ('tokensUsed', 'u64'), 'time_used_seconds': ('timeUsedSeconds', 'u64'), 'created': ('created', 'u64'), 'updated': ('updated', 'u64'), 'check': ('check', 'Option<String>'), 'check_timeout_ms': ('checkTimeoutMs', 'Option<u64>'), 'check_failure': ('checkFailure', 'Option<String>'), 'discoveries': ('discoveries', 'Vec<crate::subagent::Discovery>'), 'extra': ('extra', 'Map<String, Value>')}
+    WIRE = {'objective': ('objective', 'String'), 'status': ('status', 'GoalStatus'), 'token_budget': ('tokenBudget', 'Option<u64>'), 'tokens_used': ('tokensUsed', 'u64'), 'time_used_seconds': ('timeUsedSeconds', 'u64'), 'created': ('created', 'u64'), 'updated': ('updated', 'u64'), 'check': ('check', 'Option<String>'), 'check_timeout_ms': ('checkTimeoutMs', 'Option<u64>'), 'check_failure': ('checkFailure', 'Option<String>'), 'discoveries': ('discoveries', 'Vec<crate::subagent::Discovery>'), 'by_client': ('byClient', 'bool'), 'extra': ('extra', 'Map<String, Value>')}
     __getitem__ = _key
 
 
@@ -859,4 +860,35 @@ class HostCompactStatus:
     __getitem__ = _key
 
 
-SHAPES = {'AgentEvent': AgentEvent, 'AssistantMessageEvent': AssistantMessageEvent, 'ToolResult': ToolResult, 'Wait': Wait, 'RunEnd': RunEnd, 'AgentMessage': AgentMessage, 'Content': Content, 'Usage': Usage, 'Cost': Cost, 'StopReason': StopReason, 'ChildUpdate': ChildUpdate, 'ChildStatus': ChildStatus, 'AcpTurn': AcpTurn, 'SessionStats': SessionStats, 'HostSpawnReply': HostSpawnReply, 'HostWaitReply': HostWaitReply, 'HostResultReply': HostResultReply, 'HostMember': HostMember, 'HostSubagent': HostSubagent, 'HostInterruptReply': HostInterruptReply, 'HostDeleteReply': HostDeleteReply, 'HostReceipt': HostReceipt, 'HostRevokeReply': HostRevokeReply, 'HostModel': HostModel, 'HostReceipts': HostReceipts, 'HostRequestReply': HostRequestReply, 'HostAgent': HostAgent, 'HostReceiveReply': HostReceiveReply, 'HostTreeFork': HostTreeFork, 'HostTreeDiff': HostTreeDiff, 'HostTreeMerge': HostTreeMerge, 'HostTreeDiscard': HostTreeDiscard, 'HostMemorySaved': HostMemorySaved, 'HostMemoryNote': HostMemoryNote, 'HostMemoryForgot': HostMemoryForgot, 'HostMemoryHits': HostMemoryHits, 'HostMemoryHit': HostMemoryHit, 'Envelope': Envelope, 'Job': Job, 'Goal': Goal, 'HostWatchCancelled': HostWatchCancelled, 'HostHeartbeatDeleted': HostHeartbeatDeleted, 'HostPlanReply': HostPlanReply, 'HostCompactStatus': HostCompactStatus}
+@dataclass(frozen=True)
+class HostWatchCheck:
+    watcher: object = None
+    summary: object = None
+    extra: object = None
+    WIRE = {'watcher': ('watcher', 'crate::schedule::Job'), 'summary': ('summary', 'String'), 'extra': ('extra', 'Map<String, Value>')}
+    __getitem__ = _key
+
+
+@dataclass(frozen=True)
+class HostTreeCheck:
+    state: object = None
+    next: object = None
+    exit_code: object = None
+    output: object = None
+    waited_s: object = None
+    ran_s: object = None
+    why: object = None
+    extra: object = None
+    WIRE = {'state': ('state', 'String'), 'next': ('next', 'Option<String>'), 'exit_code': ('exit_code', 'Option<Value>'), 'output': ('output', 'Option<String>'), 'waited_s': ('waited_s', 'Option<serde_json::Number>'), 'ran_s': ('ran_s', 'Option<serde_json::Number>'), 'why': ('why', 'Option<String>'), 'extra': ('extra', 'Map<String, Value>')}
+    __getitem__ = _key
+
+
+@dataclass(frozen=True)
+class HostHeartbeat:
+    job: object = None
+    extra: object = None
+    WIRE = {'job': ('job', 'crate::schedule::Job'), 'extra': ('extra', 'Map<String, Value>')}
+    __getitem__ = _key
+
+
+SHAPES = {'AgentEvent': AgentEvent, 'AssistantMessageEvent': AssistantMessageEvent, 'ToolResult': ToolResult, 'Wait': Wait, 'RunEnd': RunEnd, 'AgentMessage': AgentMessage, 'Content': Content, 'Usage': Usage, 'Cost': Cost, 'StopReason': StopReason, 'ChildUpdate': ChildUpdate, 'ChildStatus': ChildStatus, 'AcpTurn': AcpTurn, 'SessionStats': SessionStats, 'HostSpawnReply': HostSpawnReply, 'HostWaitReply': HostWaitReply, 'HostResultReply': HostResultReply, 'HostMember': HostMember, 'HostSubagent': HostSubagent, 'HostInterruptReply': HostInterruptReply, 'HostDeleteReply': HostDeleteReply, 'HostReceipt': HostReceipt, 'HostRevokeReply': HostRevokeReply, 'HostModel': HostModel, 'HostReceipts': HostReceipts, 'HostRequestReply': HostRequestReply, 'HostAgent': HostAgent, 'HostReceiveReply': HostReceiveReply, 'HostTreeFork': HostTreeFork, 'HostTreeDiff': HostTreeDiff, 'HostTreeMerge': HostTreeMerge, 'HostTreeDiscard': HostTreeDiscard, 'HostMemorySaved': HostMemorySaved, 'HostMemoryNote': HostMemoryNote, 'HostMemoryForgot': HostMemoryForgot, 'HostMemoryHits': HostMemoryHits, 'HostMemoryHit': HostMemoryHit, 'Envelope': Envelope, 'Job': Job, 'Goal': Goal, 'HostWatchCancelled': HostWatchCancelled, 'HostHeartbeatDeleted': HostHeartbeatDeleted, 'HostPlanReply': HostPlanReply, 'HostCompactStatus': HostCompactStatus, 'HostWatchCheck': HostWatchCheck, 'HostTreeCheck': HostTreeCheck, 'HostHeartbeat': HostHeartbeat}

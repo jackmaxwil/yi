@@ -493,7 +493,8 @@ fn a_grey_result_is_readable_and_marks_what_a_reader_acts_on() -> TestResult {
     let Some(Color::Rgb(r, g, b)) = summary.and_then(|(_, s)| s.fg) else {
         return Err(format!("the passing summary is split or uncoloured: {spans:?}").into());
     };
-    let clear = crate::highlight::contrast([r, g, b], [0x22, 0x24, 0x36]);
+    let clear = yi_tui::colors::contrast(Color::Rgb(r, g, b), Color::Rgb(0x22, 0x24, 0x36))
+        .ok_or("RGB contrast unavailable")?;
     assert!(clear >= 7.0, "a result row is {clear:.1}:1 on the ground");
     assert!(
         pathed(&spans, "crates/console/src/render.rs:781:22"),

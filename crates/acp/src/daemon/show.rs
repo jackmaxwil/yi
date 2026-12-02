@@ -11,7 +11,7 @@ impl Supervisor {
     /// told at once. True when `frame` was a show and is dealt with.
     pub(super) fn worker_asked(&mut self, root: &str, frame: &Value, line: &str) -> bool {
         if frame.get("method").and_then(Value::as_str) != Some(SHOW_METHOD) {
-            return self.ask_lender(root, frame, line);
+            return self.ask_requester(root, frame) || self.ask_lender(root, frame, line);
         }
         let session = frame.pointer("/params/sessionId").and_then(Value::as_str);
         let entry = session.and_then(|session| self.sessions.get(session));
@@ -201,6 +201,72 @@ mod tests {
         let answer = json!({"jsonrpc": "2.0", "id": "show_pinned_0", "result": {}});
         supervisor.handle_client_line(7, answer).await;
         assert!(supervisor.worker_requests.is_empty());
+        Ok(())
+    }
+
+    /// Dies with a client's `_yi/host` ask sent to another client, named by the daemon's id
+    /// rather than the requester's own, or left open once the requester is gone.
+    #[tokio::test]
+    async fn a_host_requests_ask_reaches_its_requester_alone_and_dies_with_it() -> Result<(), String>
+    {
+        let mut supervisor = supervisor_with_rows();
+        let (asker, mut asked) = mpsc::channel(8);
+        let (other, mut overheard) = mpsc::channel(8);
+        supervisor.clients.extend([(7, asker), (8, other)]);
+        if let Some(entry) = supervisor.sessions.get_mut("pinned") {
+            entry.attached.insert(8);
+        }
+        let (input, mut inputs) = mpsc::unbounded_channel();
+        supervisor.input = input;
+        let request = super::super::ClientRequest {
+            client: 7,
+            original: json!("h1"),
+            root: "/repo".to_owned(),
+            resumed: None,
+            blocking: None,
+            turns: None,
+            schema: None,
+            lends: None,
+        };
+        supervisor.requests.insert(3, request);
+        let ask = |n: u64| {
+            let subject = json!({"toolCall": {"toolCallId": format!("_yi/host:sup_{n}")}});
+            json!({"jsonrpc": "2.0", "id": format!("perm_{n}"), "method": "session/request_permission",
+                "params": {"sessionId": "pinned", "subject": subject}})
+        };
+        supervisor.handle_worker_line("/repo".to_owned(), ask(3), ask(3).to_string());
+        let mine: Value = serde_json::from_str(&asked.try_recv().map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+        assert_eq!(
+            mine["params"]["subject"]["toolCall"]["toolCallId"],
+            "_yi/host:h1"
+        );
+        assert!(
+            overheard.try_recv().is_err(),
+            "another client was sent the ask"
+        );
+        supervisor.flush_parked("pinned", 8);
+        assert!(
+            overheard.try_recv().is_err(),
+            "a client attaching later was sent the ask"
+        );
+        supervisor.handle_client_closed(7).await;
+        let Ok(Input::WorkerReply(_, reply)) = inputs.try_recv() else {
+            return Err("the ask stayed open after its requester left".to_owned());
+        };
+        assert_eq!(
+            (&reply["id"], &reply["result"]["outcome"]["outcome"]),
+            (&json!("perm_3"), &json!("cancelled"))
+        );
+        supervisor.handle_worker_line("/repo".to_owned(), ask(4), ask(4).to_string());
+        let Ok(Input::WorkerReply(_, reply)) = inputs.try_recv() else {
+            return Err("an ask for a request no client holds was left open".to_owned());
+        };
+        assert_eq!(
+            reply["result"]["outcome"]["outcome"], "cancelled",
+            "{reply}"
+        );
+        assert!(overheard.try_recv().is_err() && supervisor.worker_requests.is_empty());
         Ok(())
     }
 }

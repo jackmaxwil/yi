@@ -3,6 +3,8 @@ use ratatui::text::{Line, Span};
 use serde_json::Value;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+pub(crate) use crate::highlight::CommandCache;
+
 use crate::callout::callout;
 use crate::colors::{ColorTier, Theme, name_accent};
 use crate::diffview::{self, DiffBudget};
@@ -293,6 +295,23 @@ impl ToolCell {
         mode: TranscriptMode,
         spinner_phase: usize,
     ) -> Vec<Line<'static>> {
+        self.lines_cached(
+            width,
+            theme,
+            mode,
+            spinner_phase,
+            &mut CommandCache::default(),
+        )
+    }
+
+    pub(crate) fn lines_cached(
+        &self,
+        width: usize,
+        theme: &Theme,
+        mode: TranscriptMode,
+        spinner_phase: usize,
+        cache: &mut CommandCache,
+    ) -> Vec<Line<'static>> {
         if self.name == "ipython" {
             return crate::pycell::lines(self, width, theme, mode, spinner_phase);
         }
@@ -320,7 +339,7 @@ impl ToolCell {
         let budget = crate::budget::card_rows(theme.rows, failed);
         let room = inner.saturating_mul(budget).saturating_sub(1);
         let head = clipped(&self.summary, if expanded { usize::MAX } else { room });
-        spans.extend(self.summary_spans(&head, theme, style));
+        spans.extend(self.summary_spans(&head, theme, style, cache));
         let revealed = if expanded || failed {
             REVEAL_ROWS
         } else {
@@ -498,7 +517,13 @@ impl ToolCell {
     }
 
     /// A shell command is code whatever the card colour: a dim `$`, then the command highlighted.
-    fn summary_spans(&self, summary: &str, theme: &Theme, style: Style) -> Vec<Span<'static>> {
+    fn summary_spans(
+        &self,
+        summary: &str,
+        theme: &Theme,
+        style: Style,
+        cache: &mut CommandCache,
+    ) -> Vec<Span<'static>> {
         let command = summary.strip_prefix("$ ");
         let Some((mut lang, command)) = crate::highlight::lang_for("bash").zip(command) else {
             let name = Style::default()
@@ -520,11 +545,30 @@ impl ToolCell {
                 None => vec![Span::styled(summary.to_owned(), style)],
             };
         };
+        let source = self
+            .details
+            .get("command")
+            .and_then(Value::as_str)
+            .unwrap_or(command);
+        let palette = theme.palette();
+        if let Some((old_source, old_command, old_palette, old_style, spans)) = &cache.0
+            && old_source == source
+            && old_command == command
+            && *old_palette == palette
+            && *old_style == style
+        {
+            return spans.clone();
+        }
         let mut spans = vec![Span::styled("$ ".to_owned(), theme.dim_style())];
-        let source = self.details.get("command").and_then(Value::as_str);
-        let source = source.unwrap_or(command);
         spans.extend(crate::highlight::flat_spans(
             source, command, &mut lang, theme, style,
+        ));
+        cache.0 = Some((
+            source.to_owned(),
+            command.to_owned(),
+            palette,
+            style,
+            spans.clone(),
         ));
         spans
     }

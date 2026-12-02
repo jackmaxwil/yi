@@ -28,6 +28,10 @@ use yi_types::host_verb::{
     HostTreeLog, HostTreeLogPayload, HostTreeMerge, HostTreeMergePayload, HostTreePayload,
     HostTreeRewindPayload,
 };
+use yi_types::host_verb::{
+    HostGoalCreatePayload, HostGoalUpdatePayload, HostHeartbeatCreatePayload, HostTreeCheck,
+    HostTreeCheckPayload, HostWatchCheck, HostWatchCreatePayload,
+};
 
 use crate::LineSink;
 
@@ -75,7 +79,7 @@ type Shape = fn(Value) -> Result<Value, serde_json::Error>;
 
 /// Invariant: the only verbs `_yi/host` dispatches, each with the shape its payload must fit and
 /// the shape its reply is written in; anything else is refused before it reaches the host.
-pub(crate) const OFFERED: [(&str, Shape, Shape); 35] = [
+pub(crate) const OFFERED: [(&str, Shape, Shape); 41] = [
     (
         "rlm.run",
         shaped::<HostRunPayload>,
@@ -247,18 +251,111 @@ pub(crate) const OFFERED: [(&str, Shape, Shape); 35] = [
         shaped::<HostEmptyPayload>,
         shaped::<HostCompactStatus>,
     ),
+    (
+        "rlm_watch.create",
+        shaped::<HostWatchCreatePayload>,
+        shaped::<HostWatcher>,
+    ),
+    (
+        "rlm_watch.check",
+        shaped::<HostJobPayload>,
+        shaped::<HostWatchCheck>,
+    ),
+    (
+        "tree.check",
+        shaped::<HostTreeCheckPayload>,
+        shaped::<HostTreeCheck>,
+    ),
+    (
+        "rlm_heartbeat.create",
+        shaped::<HostHeartbeatCreatePayload>,
+        shaped::<HostHeartbeat>,
+    ),
+    (
+        "goal.create",
+        shaped::<HostGoalCreatePayload>,
+        shaped::<yi_types::goal::Goal>,
+    ),
+    (
+        "goal.update",
+        shaped::<HostGoalUpdatePayload>,
+        shaped::<yi_types::goal::Goal>,
+    ),
 ];
 
+/// The address schemes a client subscribes to: an installed adapter runs on the host outside the
+/// sandbox, where judging its command as a contained `bash` call would not hold.
+const SUBSCRIBED: [&str; 4] = ["clock", "channel", "file", "exec"];
+
+/// Incident: the host reads keys no typed field names (`intent` forged a job's `user://`
+/// provenance, `overlap` and `catchUp` multiplied its runs), so these verbs take their fields only.
+const KEYED: [(&str, &[&str]); 7] = [
+    (
+        "rlm_watch.create",
+        &[
+            "probe",
+            "every",
+            "everyMs",
+            "timeout",
+            "timeoutMs",
+            "stall",
+            "stallMs",
+            "success",
+            "fail",
+            "failProbe",
+            "progress",
+            "label",
+            "deliveryMode",
+        ],
+    ),
+    ("rlm_watch.check", &["id"]),
+    ("tree.check", &["tree", "cmd", "wait_s"]),
+    (
+        "rlm_heartbeat.create",
+        &[
+            "address",
+            "schedule",
+            "prompt",
+            "label",
+            "deliveryMode",
+            "filter",
+            "batch",
+            "windowMs",
+            "minIntervalMs",
+            "retention",
+        ],
+    ),
+    ("rlm_heartbeat.update", &["id", "status"]),
+    (
+        "goal.create",
+        &["objective", "token_budget", "check", "check_timeout_ms"],
+    ),
+    ("goal.update", &["status"]),
+];
+
+/// A client goal's largest token budget: ten fills of the largest context window the catalogue
+/// carries (1,000,000), so a goal a program leaves behind ends within a bounded spend.
+pub const GOAL_TOKENS_MAX: u64 = 10_000_000;
+
 /// A request an offered verb takes from a cell but not from a client, refused by why: it would
-/// change a plan, arm a command or wake the session again. Each is an exact shape, never a key list.
+/// change a plan, run an adapter no gate judges, or work with no end. Each is an exact shape.
 fn narrowed(verb: &str, payload: &Map<String, Value>) -> Option<String> {
+    if let Some((_, keys)) = KEYED.iter().find(|(name, _)| *name == verb)
+        && let Some(stray) = payload.keys().find(|key| !keys.contains(&key.as_str()))
+    {
+        return Some(format!(
+            "{verb} from a client takes only {}; {} is not one of them",
+            keys.join(", "),
+            echoed(stray)
+        ));
+    }
+    if let Some(why) = bounded(verb, payload) {
+        return Some(why);
+    }
     let word = |key: &str| payload.get(key).and_then(Value::as_str);
     let absent = |key: &str| payload.get(key).is_none_or(Value::is_null);
     match verb {
-        "plan.op" if word("op") != Some("view") => Some(format!(
-            "plan.op {} is not offered to a client: _yi/host offers plan.op with op \"view\" only",
-            echoed(word("op").unwrap_or_default())
-        )),
+        "plan.op" if word("op") != Some("view") => planned(word("op").unwrap_or_default(), payload),
         "plan.op" => {
             // Invariant: the host judges every `on` in the args, at any depth, before it refuses
             // a key, so a view's args are nothing or a bool `full`.
@@ -270,15 +367,220 @@ fn narrowed(verb: &str, payload: &Map<String, Value>) -> Option<String> {
                 "plan.op view from a client takes no artifacts and no args but a bool full: anything else is an op that writes or arms".to_owned()
             })
         }
-        "rlm_heartbeat.update" if word("status") != Some("pause") => Some(format!(
-            "rlm_heartbeat.update with status {} is not offered to a client: _yi/host offers \"pause\" alone, since a resume runs and wakes the session again",
-            echoed(
+        "rlm_heartbeat.create" => {
+            let address = word("address").unwrap_or("clock://");
+            let scheme = address.split_once("://").map(|(scheme, _)| scheme);
+            (!scheme.is_some_and(|scheme| SUBSCRIBED.contains(&scheme))).then(|| format!(
+                "rlm_heartbeat.create of {} is not offered to a client: _yi/host subscribes to clock://, channel://, file:// and exec://, since an installed adapter runs on the host outside the sandbox",
+                echoed(address)
+            ))
+        }
+        "goal.create"
+            if !(1..=GOAL_TOKENS_MAX).contains(
                 &payload
-                    .get("status")
-                    .map(Value::to_string)
-                    .unwrap_or_default()
-            )
-        )),
+                    .get("token_budget")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0),
+            ) =>
+        {
+            Some(format!(
+                "goal.create from a client names a token_budget of 1 to GOAL_TOKENS_MAX, {GOAL_TOKENS_MAX}: a goal starts turn after turn until it is complete or blocked, and a client's stops when its budget is spent"
+            ))
+        }
+        _ => None,
+    }
+}
+
+/// The plan ops a client sends, each with the keys of its `args`: the kernel `Plan`'s verbs, and
+/// the ones only the person may apply, which reach the engine to be refused in its own words.
+const PLAN_OPS: [(&str, &[&str]); 16] = [
+    ("init", &["goal", "todos"]),
+    ("append", &["todos"]),
+    ("start", &["label"]),
+    ("submit", &["label", "attempt", "output"]),
+    ("done", &["label", "output"]),
+    ("fail", &["label", "cause"]),
+    ("block", &["label", "on", "note"]),
+    ("unblock", &["label"]),
+    ("retry", &["label", "delegation"]),
+    ("drop", &["label"]),
+    ("decompose", &["label", "todos"]),
+    ("supersede", &["reason", "todos"]),
+    ("repair", &["resolutions"]),
+    ("accepted_by_user", &["label", "note", "output"]),
+    ("resolve", &["label", "attempt", "resolution"]),
+    ("fuse_reset", &[]),
+];
+
+/// Invariant: every object a client's plan op carries, by the key that holds it, and the keys it
+/// may take; an object under any other key is refused, so no field the host reads goes unlisted.
+const PLAN_SHAPES: [(&str, &[&str]); 18] = [
+    (
+        "plan.op",
+        &[
+            "request_id",
+            "op",
+            "plan",
+            "expected_revision",
+            "args",
+            "artifacts",
+        ],
+    ),
+    ("artifacts", &["media_type", "text"]),
+    ("todos", &["label", "after", "delegation", "contract"]),
+    (
+        "delegation",
+        &["spec", "accept", "context", "note", "note_ref"],
+    ),
+    (
+        "spec",
+        &[
+            "role",
+            "model",
+            "effort",
+            "tools",
+            "isolation",
+            "wall",
+            "budget",
+        ],
+    ),
+    ("wall", &["deny_write", "deny_read", "deny_url"]),
+    ("accept", &["stated", "command"]),
+    ("contract", &["class", "items", "threshold", "min_coverage"]),
+    ("items", &["id", "critical", "weight", "decider"]),
+    ("decider", &["cmd", "schema", "example"]),
+    ("cmd", &["checker", "timeout_ms"]),
+    ("criterion", &["schema"]),
+    ("example", &["cases", "runner", "timeout_ms"]),
+    ("ref", &["digest", "media_type", "length", "provenance"]),
+    ("on", &["child", "external", "channel", "watch"]),
+    ("external", &["probe"]),
+    ("channel", &["address", "filter"]),
+    (
+        "watch",
+        &[
+            "probe",
+            "everyMs",
+            "timeoutMs",
+            "success",
+            "fail",
+            "failProbe",
+            "progress",
+            "stallMs",
+        ],
+    ),
+];
+
+/// The shape an object takes from the key holding it, where the key alone does not name it.
+const PLAN_NESTED: [(&str, &str, &str); 9] = [
+    ("decider", "schema", "criterion"),
+    ("criterion", "schema", "ref"),
+    ("cmd", "checker", "ref"),
+    ("example", "cases", "ref"),
+    ("example", "runner", "ref"),
+    ("delegation", "note_ref", "ref"),
+    ("args", "resolution", "action"),
+    ("resolutions", "action", "action"),
+    ("action", "fail", "failed"),
+];
+
+/// The objects a repair or a resolve carries, read by the engine only to refuse a client.
+const PLAN_RESOLVED: [(&str, &[&str]); 3] = [
+    ("resolutions", &["label", "action"]),
+    ("action", &["fail"]),
+    ("failed", &["cause"]),
+];
+
+/// The words a shaped key may hold in place of its object: a block on the person, a retry.
+const WORDS: [(&str, &str); 2] = [("on", "user"), ("action", "retry")];
+
+/// The first key, by its path, that the shape holding it does not name: an object or a list of
+/// objects under a key with no shape is stray whole.
+fn stray(shape: &str, keys: &[&str], object: &Map<String, Value>, at: &str) -> Option<String> {
+    for (key, value) in object {
+        let path = format!("{at}.{key}");
+        if !keys.contains(&key.as_str()) {
+            return Some(path);
+        }
+        let inner = (PLAN_NESTED.iter())
+            .find(|(outer, held, _)| *outer == shape && held == key)
+            .map_or(key.as_str(), |(.., inner)| inner);
+        let inner_keys = (PLAN_SHAPES.iter().chain(&PLAN_RESOLVED))
+            .find(|(name, _)| *name == inner)
+            .map(|(_, keys)| *keys);
+        let items = match value {
+            Value::Array(items) => items.iter().collect(),
+            value => vec![value],
+        };
+        // Invariant: a shaped key holds its object, never text the parser would read into one
+        // (todos as JSON, a cmd shorthand), so what is walked is what the engine stores.
+        let found = items.into_iter().find_map(|item| match (item, inner_keys) {
+            (Value::Object(object), Some(keys)) => stray(inner, keys, object, &path),
+            (Value::Object(_) | Value::Array(_), _) => Some(path.clone()),
+            (Value::String(word), Some(_)) if !WORDS.contains(&(inner, word.as_str())) => {
+                Some(format!("{path} as text"))
+            }
+            _ => None,
+        });
+        if found.is_some() {
+            return found;
+        }
+    }
+    None
+}
+
+/// A client's plan op past `view`: one of [`PLAN_OPS`], every key its shape's, nested included.
+fn planned(op: &str, payload: &Map<String, Value>) -> Option<String> {
+    let Some((_, args)) = PLAN_OPS.iter().find(|(name, _)| *name == op) else {
+        let offered: Vec<&str> = PLAN_OPS.iter().map(|(name, _)| *name).collect();
+        return Some(format!(
+            "plan.op {} is not offered to a client: _yi/host offers plan.op view, {}; set, split, reorder, add_edge and reconcile are the model's plan tool's, import reads a plan from a url no gate judges before it is stored, and program records a kernel cell a client does not have",
+            echoed(op),
+            offered.join(", ")
+        ));
+    };
+    let mut top = payload.clone();
+    let given = top.remove("args");
+    let top_keys = PLAN_SHAPES.first().map_or(&[][..], |(_, keys)| *keys);
+    let stray = stray("plan.op", top_keys, &top, "payload").or_else(|| match given {
+        Some(Value::Object(given)) => stray("args", args, &given, "payload.args"),
+        _ => None,
+    })?;
+    Some(format!(
+        "plan.op {op} from a client takes only the keys its shape names; {} is not one of them",
+        echoed(&stray)
+    ))
+}
+
+/// The sizes inside a client's allowed keys: a channel's retention keeps a counted few, and a
+/// goal's check runs no longer than the longest the goal service gives a check on its own.
+fn bounded(verb: &str, payload: &Map<String, Value>) -> Option<String> {
+    let keep = yi_runtime::schedule::channel::DEFAULT_RETENTION;
+    let ceiling = yi_runtime::goal::DEFAULT_CHECK_TIMEOUT_MS;
+    match (
+        verb,
+        payload.get("retention"),
+        payload.get("check_timeout_ms"),
+    ) {
+        ("rlm_heartbeat.create", Some(retention), _) => {
+            let fields = retention.as_object();
+            let counted = (fields.and_then(|f| f.get("count")).and_then(Value::as_u64))
+                .is_some_and(|count| (1..=keep).contains(&count));
+            let known =
+                fields.is_some_and(|f| f.keys().all(|key| key == "count" || key == "ageMs"));
+            (!counted || !known).then(|| format!(
+                "rlm_heartbeat.create from a client takes a retention of count, 1 to DEFAULT_RETENTION ({keep}), and an optional ageMs, nothing else: a channel a client makes keeps a counted few messages"
+            ))
+        }
+        ("goal.create", _, Some(timeout))
+            if !timeout
+                .as_u64()
+                .is_some_and(|ms| (1..=ceiling).contains(&ms)) =>
+        {
+            Some(format!(
+                "goal.create from a client names a check_timeout_ms of 1 to DEFAULT_CHECK_TIMEOUT_MS, {ceiling}"
+            ))
+        }
         _ => None,
     }
 }
@@ -415,6 +717,11 @@ fn drop_wait(wait: Wait, sink: &LineSink) {
     }
 }
 
+/// A request id as text, the form an ask about its command names it by.
+fn id_text(id: &Value) -> String {
+    id.as_str().map_or_else(|| id.to_string(), str::to_owned)
+}
+
 impl crate::AcpState {
     /// Answered by the verb's own task once it settles; only a refusal answers here.
     pub(crate) fn host(
@@ -445,7 +752,7 @@ impl crate::AcpState {
             Ok(started) => started,
             Err(refused) => return Some(Err(refused)),
         };
-        let Some(future) = service.client_request(&asked.verb, payload) else {
+        let Some(future) = service.client_request((&asked.verb, id_text(&id)), payload) else {
             let missing = format!(
                 "host request type \"{}\" is not available in this session",
                 asked.verb
@@ -526,6 +833,100 @@ mod tests {
         fn drop(&mut self) {
             self.0.fetch_sub(1, Ordering::SeqCst);
         }
+    }
+
+    /// Dies with a key the host reads let through a client's plan op at any depth, a list of
+    /// objects under a key with no shape, or a plan op past the kernel `Plan`'s verbs offered.
+    #[test]
+    fn a_clients_plan_op_takes_only_its_shapes_keys() -> Result<(), String> {
+        let sent = |op: &str, args: Value| {
+            admit(
+                "plan.op",
+                &json!({"request_id": "r", "op": op, "args": args}),
+            )
+        };
+        let checker = json!({"digest": "d", "media_type": "m", "length": 1});
+        let item = |checker: Value| {
+            json!({"id": "c", "critical": true, "weight": 1,
+                "decider": {"cmd": {"checker": checker, "timeout_ms": 1}}})
+        };
+        let writer =
+            json!({"spec": {"role": "writer", "isolation": "worktree"}, "accept": {"stated": "x"}});
+        let todo = json!({"label": "t", "after": ["s"], "delegation": writer,
+            "contract": {"class": "writer", "items": [item(checker.clone())]}});
+        sent("append", json!({"todos": [todo]})).map_err(|refused| refused.1)?;
+        let mut stray = checker;
+        stray["extra"] = json!(1);
+        let contracted = json!({"label": "t", "contract": {"items": [item(stray)]}});
+        for (op, args, path) in [
+            (
+                "append",
+                json!({"todos": [{"label": "t", "children": []}]}),
+                "payload.args.todos.children",
+            ),
+            (
+                "append",
+                json!({"todos": [{"label": "t", "intent": ["user://1"]}]}),
+                "payload.args.todos.intent",
+            ),
+            (
+                "append",
+                json!({"todos": [], "for_task": "t"}),
+                "payload.args.for_task",
+            ),
+            (
+                "append",
+                json!({"todos": [contracted]}),
+                "payload.args.todos.contract.items.decider.cmd.checker.extra",
+            ),
+            (
+                "retry",
+                json!({"label": "t", "delegation": {"spec": {"budget": 9, "parent_close": {}}}}),
+                "payload.args.delegation.spec.parent_close",
+            ),
+            (
+                "block",
+                json!({"label": "t", "on": {"watch": {"probe": "p", "todo": "x"}}}),
+                "payload.args.on.watch.todo",
+            ),
+            (
+                "done",
+                json!({"label": "t", "output": {"url": "x"}}),
+                "payload.args.output",
+            ),
+            (
+                "done",
+                json!({"label": "t", "output": [["x"]]}),
+                "payload.args.output",
+            ),
+        ] {
+            let (code, message) = sent(op, args).err().ok_or(op)?;
+            assert_eq!(code, HOST_REFUSED);
+            assert!(
+                message.ends_with(&format!("{path} is not one of them")),
+                "{message}"
+            );
+        }
+        let forged =
+            json!({"request_id": "r", "op": "start", "actor": "user://1", "args": {"label": "t"}});
+        let (_, message) = admit("plan.op", &forged).err().ok_or("an actor passed")?;
+        assert!(
+            message.ends_with("payload.actor is not one of them"),
+            "{message}"
+        );
+        for op in [
+            "set",
+            "split",
+            "import",
+            "program",
+            "reorder",
+            "add_edge",
+            "reconcile",
+        ] {
+            let (_, message) = sent(op, json!({})).err().ok_or(op)?;
+            assert!(message.contains("is not offered to a client"), "{message}");
+        }
+        Ok(())
     }
 
     /// Dies with a client's oversized verb or payload echoed back whole in its own refusal.

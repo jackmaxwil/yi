@@ -299,6 +299,12 @@ fn wire_goal(
 ) {
     let plan_stale_turns = wiring.plan_stale_turns;
     let service = crate::goal::attach_goal(session, plans_dir.to_path_buf(), wiring.cwd.clone());
+    service.set_gate(crate::tools::host_gate(
+        wiring,
+        session.rules_handle(),
+        RuleEngine::check_tool,
+        wiring.own_paths(session),
+    ));
     service.register(registry);
     session.set_goal_service(service);
     let plan = crate::plan::attach_plan(session, plan_stale_turns, plans_dir.to_path_buf());
@@ -466,8 +472,8 @@ fn wire_plan_request(
     if wiring.owns_plan() {
         todos.set_carry(crate::todo::mirror::carry(Arc::downgrade(&engine)));
     }
-    let gate = session.heartbeat_service().and_then(|beat| beat.gate());
-    crate::plan::request::register(Arc::clone(&engine), actor.clone(), gate, registry);
+    let beat = session.heartbeat_service();
+    crate::plan::request::register_serving(Arc::clone(&engine), actor.clone(), beat, registry);
     Some((engine, actor, todos))
 }
 
@@ -547,9 +553,9 @@ fn wire_plan_engine(
             });
         if let Some(clock) = session.heartbeat_service() {
             let clock = Arc::downgrade(&clock);
-            timer = timer.with_arm(Arc::new(move |waits| {
+            timer = timer.with_arm(Arc::new(move |scanned, waits| {
                 if let Some(clock) = clock.upgrade() {
-                    clock.arm(waits);
+                    clock.arm_plans(scanned, waits);
                 }
             }));
         }
@@ -571,6 +577,10 @@ fn wire_plan_engine(
             children_running: Arc::new(move || children.busy()),
             inner,
             deadline: wiring.deadline,
+            drive: (wiring.depth == 0).then(|| crate::todo::coupling::Own {
+                cwd: wiring.cwd.clone(),
+                spills: board_spills(&wiring.family_dir()),
+            }),
         },
     );
 }

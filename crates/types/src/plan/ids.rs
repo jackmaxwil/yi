@@ -335,6 +335,10 @@ impl Spawns {
 /// bug spawns children forever and the fuse trips it. Placeholder until fitted.
 pub const SPAWN_CAP: Spawns = Spawns(64);
 
+/// The fuse of a root plan an ACP client opened: every child it ever starts, a retry the
+/// engine makes included, counts against it, so its `init` sets the most it can spend.
+pub const CLIENT_SPAWN_CAP: Spawns = Spawns(8);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
 pub struct RetryCount(pub u8);
 
