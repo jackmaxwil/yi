@@ -433,10 +433,14 @@ class Session:
 
     async def kill(self):
         proc = self.pipe.proc
-        if proc is not None and proc.returncode is None:
-            # `ps` and the grace wait block, so they run off the event loop.
-            await asyncio.to_thread(kill_tree, proc.pid, lambda: proc.returncode is None, proc.stdin.close)
-        self.pipe.reaper()
+        try:
+            if proc is not None and proc.returncode is None:
+                # The listing and the grace wait block, so they run off the event loop.
+                await asyncio.to_thread(kill_tree, proc.pid, lambda: proc.returncode is None, proc.stdin.close)
+        finally:
+            self.pipe.reaper()
+            # A killed session is over even while a process outside its tree still holds the pipe's other end.
+            self.pipe.r.feed_eof()
         await self.pipe.close()
 
     @property
