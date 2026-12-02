@@ -129,6 +129,11 @@ fn defer_table_matches_the_reference_rules() {
         !should_defer(&cron, &compacting),
         "non-heartbeat jobs never defer"
     );
+    // A bare wait on the clock has no source: its wake waits out a compaction like any other.
+    let bare = job_with(None, None);
+    assert!(should_defer(&bare, &compacting));
+    assert!(should_defer(&bare, &queued_behind_a_turn));
+    assert!(!should_defer(&bare, &idle));
 }
 
 #[test]

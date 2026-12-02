@@ -224,8 +224,8 @@ pub(crate) fn subject_of<'a>(name: &str, summary: &'a str) -> &'a str {
         .unwrap_or(summary)
 }
 
-const ELIDED_ROWS: usize = 2;
-const REVEAL_ROWS: usize = 24;
+pub(crate) const ELIDED_ROWS: usize = 2;
+pub(crate) const REVEAL_ROWS: usize = 24;
 
 pub(crate) fn glyph(tool: &str) -> char {
     match tool {
@@ -315,8 +315,8 @@ impl ToolCell {
         spinner_phase: usize,
         cache: &mut CommandCache,
     ) -> Vec<Line<'static>> {
-        if self.name == "ipython" {
-            return crate::pycell::lines(self, width, theme, mode, spinner_phase);
+        if let Some(own) = crate::waitcard::own(self, width, theme, mode, spinner_phase) {
+            return own;
         }
         let expanded = mode == TranscriptMode::Verbose;
         let failed = matches!(self.status, ToolStatus::Failed | ToolStatus::Denied);

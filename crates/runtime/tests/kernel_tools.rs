@@ -558,6 +558,7 @@ async fn an_attached_session_answers_tool_calls_and_stores_their_rows() -> Resul
             rlm_dir: sessions.join("rlm-1"),
             family_dir: None,
             summarizer: None,
+            exits_idle: false,
             advisor: None,
             plan_stale_turns: None,
             plans_dir: Some(cwd.join("plans")),

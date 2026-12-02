@@ -225,6 +225,10 @@ fn last_progress_line(text: &str) -> Option<String> {
     }
 }
 
+/// Changes of observation a watcher keeps: a wake's card draws a row for each, and a watcher
+/// that runs for days must not grow its stored record without bound.
+const CHANGES_KEPT: usize = 32;
+
 pub fn probe_once(
     watcher: &mut WatcherJob,
     cwd: &Path,
@@ -243,7 +247,8 @@ pub fn probe_once(
         Err(error) => {
             watcher.transient_errors = watcher.transient_errors.saturating_add(1);
             watcher.last_error = Some(format!("probe did not run: {error}"));
-            return None;
+            let last = watcher.last_output.clone().unwrap_or_default();
+            return timed_out(watcher, now_ms, last);
         }
     };
 
@@ -253,7 +258,7 @@ pub fn probe_once(
     if let Some(why) = is_transient_error(capture.exit_code, capture.cancelled, &capture.stderr) {
         watcher.transient_errors = watcher.transient_errors.saturating_add(1);
         watcher.last_error = Some(why);
-        return None;
+        return timed_out(watcher, now_ms, bounded);
     }
 
     let succeeded = match &watcher.spec.success {
@@ -293,7 +298,7 @@ pub fn probe_once(
                 {
                     watcher.transient_errors = watcher.transient_errors.saturating_add(1);
                     watcher.last_error = Some(format!("fail_probe {why}"));
-                    return None;
+                    return timed_out(watcher, now_ms, bounded);
                 }
                 if fail_cap.exit_code == Some(0) {
                     let fail_out = bound_output(&fail_combined, fail_cmd, cwd);
@@ -313,7 +318,7 @@ pub fn probe_once(
             Err(error) => {
                 watcher.transient_errors = watcher.transient_errors.saturating_add(1);
                 watcher.last_error = Some(format!("fail_probe did not run: {error}"));
-                return None;
+                return timed_out(watcher, now_ms, bounded);
             }
         }
     }
@@ -335,6 +340,13 @@ pub fn probe_once(
 
     if let Some(line) = progress {
         if watcher.last_progress.as_deref() != Some(line.as_str()) {
+            let (at, saw, extra) = (now_ms, line.clone(), serde_json::Map::new());
+            watcher
+                .changes
+                .push(yi_types::schedule::WatcherChange { at, saw, extra });
+            let over = watcher.changes.len().saturating_sub(CHANGES_KEPT);
+            watcher.changes.drain(..over);
+            watcher.changed = watcher.changed.saturating_add(1);
             watcher.last_progress = Some(line);
             watcher.last_progress_at = Some(now_ms);
         }
@@ -354,7 +366,17 @@ pub fn probe_once(
         return Some(finish(watcher, WatcherTrigger::Stalled, reason, bounded));
     }
 
-    None
+    timed_out(watcher, now_ms, bounded)
+}
+
+/// Incident: the limit was read only after a probe that ran clean, so a watch on a host that
+/// stayed down probed for as long as its store lived. Every way out of a probe reads it.
+fn timed_out(watcher: &mut WatcherJob, now_ms: u64, output: String) -> Option<WatcherTrigger> {
+    let (limit, started) = (watcher.limit_ms?, watcher.started_at?);
+    (now_ms.saturating_sub(started) >= limit).then(|| {
+        let reason = format!("not met within {}", format_duration_ms(limit));
+        finish(watcher, WatcherTrigger::TimedOut, reason, output)
+    })
 }
 
 fn finish(
@@ -430,10 +452,15 @@ pub(crate) fn fire_with_hooks(
     };
     let inner = match &job.unblocks {
         Some(label) => clock::unblock(todos, job, label, WATCHER_ACTOR)?,
-        None => Fired::Held("watcher has no linked todo".to_owned()),
+        // A watch no todo waits on has nothing to hold: it fired, and that ends it.
+        None => Fired::Idle,
     };
     let text = render_wake(job, &inner, &trigger, &watcher, now_ms);
-    Ok(Fired::Delivered(Box::new(inner), text))
+    Ok(Fired::Delivered(
+        Box::new(inner),
+        text,
+        Some(Box::new(watcher)),
+    ))
 }
 
 pub fn render_wake(

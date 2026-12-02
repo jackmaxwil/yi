@@ -241,6 +241,7 @@ async fn an_untargeted_hold_warns_instead_of_holding_every_call() -> TestResult 
             max_depth: 1,
             rlm_dir: root.join("rlm"),
             summarizer: None,
+            exits_idle: false,
             advisor: Some(faux_model(128_000)),
             plan_stale_turns: None,
             plans_dir: Some(root.join("plans")),
