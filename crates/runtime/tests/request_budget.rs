@@ -1433,3 +1433,63 @@ fn every_model_tool_and_plugin_is_covered_by_a_skill_or_pending() -> Result<(), 
     );
     Ok(())
 }
+
+/// Words only Yi's own repository can act on: a model told them in someone else's project is told
+/// to run tools it does not have.
+const REPOSITORY_ONLY_WORDS: [&str; 9] = [
+    "crates/",
+    "just check",
+    "just land",
+    "just refine",
+    "tui-see",
+    "nextest",
+    "faux/faux-1",
+    "yi tui --headless",
+    ".ruler",
+];
+
+/// The prompt and every skill a session in another project can list name nothing of Yi's
+/// repository: the doctrine and skills were distilled from its house rules, and leaked them.
+#[test]
+fn a_project_that_is_not_yis_is_taught_nothing_of_yis_repository() -> TestResult {
+    use yi_runtime::ext::{ExtOptions, install};
+
+    let root = Scratch::new("yi-not-yis")?;
+    let (cwd, home) = (root.join("shop"), root.join("home"));
+    std::fs::create_dir_all(&cwd)?;
+    let bundle = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/yi");
+    scratch::copy_tree(&bundle, &home.join(".yi/skills/yi"))?;
+    let mut host = install(ExtOptions {
+        cwd: cwd.clone(),
+        home: home.clone(),
+        mode: PermissionMode::Ask,
+        user_system: String::new(),
+        schema_instruction: None,
+        context_window: 128_000,
+        global_skills: Vec::new(),
+        pointer: None,
+        can_delegate: true,
+    });
+    host.start(None, false);
+    let mut taught = vec![("the system prompt".to_owned(), host.system_prompt())];
+    for skill in yi_runtime::skills::discover(&cwd, &home) {
+        taught.push((skill.name.clone(), std::fs::read_to_string(&skill.path)?));
+    }
+    assert!(
+        taught.len() > 20,
+        "the bundle was listed: {} sources",
+        taught.len()
+    );
+    let leaks: Vec<String> = (taught.iter())
+        .flat_map(|(source, text)| {
+            (REPOSITORY_ONLY_WORDS.iter())
+                .filter(|word| text.contains(**word))
+                .map(move |word| format!("{source}: {word}"))
+        })
+        .collect();
+    assert!(
+        leaks.is_empty(),
+        "taught outside Yi's repository: {leaks:?}"
+    );
+    Ok(())
+}

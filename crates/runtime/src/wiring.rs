@@ -299,6 +299,12 @@ fn wire_goal(
 ) {
     let plan_stale_turns = wiring.plan_stale_turns;
     let service = crate::goal::attach_goal(session, plans_dir.to_path_buf(), wiring.cwd.clone());
+    service.set_gate(crate::tools::host_gate(
+        wiring,
+        session.rules_handle(),
+        RuleEngine::check_tool,
+        wiring.own_paths(session),
+    ));
     service.register(registry);
     session.set_goal_service(service);
     let plan = crate::plan::attach_plan(session, plan_stale_turns, plans_dir.to_path_buf());
@@ -571,6 +577,10 @@ fn wire_plan_engine(
             children_running: Arc::new(move || children.busy()),
             inner,
             deadline: wiring.deadline,
+            drive: (wiring.depth == 0).then(|| crate::todo::coupling::Own {
+                cwd: wiring.cwd.clone(),
+                spills: board_spills(&wiring.family_dir()),
+            }),
         },
     );
 }

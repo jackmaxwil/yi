@@ -88,6 +88,9 @@ with yi.session() as s:
     with s.tree().fork("try") as t:                       # also t.head(), t.log(), t.merge(), t.rewind()
         print(t.diff().summary)
     print(s.memory.search("release steps").hits)          # also s.memory.save(), .read(), .forget()
+    w = s.watch("test -f done.flag", every="30s")         # also s.subscribe(), s.check_watcher(), s.resume()
+    print(s.tree().check("cargo test").state)             # the command is asked about as a bash call
+    s.goal_create("Ship it", token_budget=200_000)        # a client's goal names its budget
     for w in s.watchers():                                # also s.watcher(), s.subscriptions(), s.pause()
         s.cancel_watcher(w)                               # also s.unsubscribe(), s.goal(), s.compact_status()
     print(s.plan_op("view").text)                         # only op="view" is offered
@@ -99,11 +102,18 @@ by the host (`clamped` says it moved yours). A refusal is `yi.NotYet` (verb not 
 `yi.Failed` (the host's error, its message as is) or `yi.Busy` (a wait cap; back off). Mail is
 from `parent`: a program cannot sign as anyone else, and reaches only its session's children and
 inbox. `request` and `receive` block and count toward the same caps as `wait`. A tree's fork is
-the session's own; `t.check()` runs a command, so a session has none. Memory is the checkout's and
-the user's notes, as a cell's is, three saves a session. Standing work (watchers, subscriptions,
-the goal, a plan) is read and stopped, never started: whatever this session's cells armed, even
-from a client that has gone; a plan view reads any plan on the checkout, as a cell's does; a
-resume and any plan op but a bare `view` raise `NotYet`.
+the session's own. Memory is the checkout's and the user's notes, as a cell's is, three saves a
+session. Every command a request runs or arms (a watcher's probe, an `exec://` subscription,
+`t.check`, a goal's check) meets the gate a `bash` call with it meets: rules, wall, mode, and an
+ask that reaches `approve=` as a `bash` call; a refusal raises `Failed` and stores nothing. These
+gates bind requests, not a kernel cell a program sends (#2518). A session holds at most 8 live
+watchers and subscriptions a program arms (`Failed` names the cap and
+`cancel_watcher`/`unsubscribe`), each ticking at most once a minute; `watch` takes no `todo`, a
+`file://` address must exist inside the checkout, links followed, and through a daemon an ask goes
+to the requesting program alone; a program's goal needs `token_budget=` (at most 10,000,000) and
+it settles only a goal a program made. Standing work is the
+session's: a later program stops what an earlier one, a cell or the model armed. A plan view reads
+any plan on the checkout; any plan op but a bare `view`, and an adapter address, raise `NotYet`.
 
 ## Your functions as tools
 
@@ -138,6 +148,8 @@ async def main():
 
 asyncio.run(main())
 ```
+
+Sent as a cell inside Yi, the same `yi_sdk.aio` program runs unchanged: `ayi.session()` (no arguments) is the cell's own session over the kernel's host channel, with the cell's authority, and a root prompt, `connect()`, a goal verb (apex/yi#2523), a launch word or any other client raises `ayi.OutsideOnly` (`examples/same_program.py`).
 
 ## Tests: never the real home, never the real daemon
 
@@ -180,7 +192,7 @@ not prompted.
 
 A word whose door the wire lacks raises `yi.NotYet` naming the issue; nothing is faked. Today:
 `role=` and `partition=` on a root (a child takes them), `allow=`, `scope=`, `deny_*=`, `check=`,
-`deadline_s=`, `tokens=`, `isolation=`, `name=`; `system=` and `here=` on any daemon session; and
+`tokens=`, `isolation=`, `name=`; `system=`, `here=`, `session_dir=`, `deadline_s=` and `unattended=` on any daemon session; and
 on a joined one a mode word for `approve=`, `model=` and `thinking=`. The table in `docs/sdk.md` is current; read it before reaching
 past the five stable names. An older `yi` that does not speak ACP 2 fails at open with `yi.Failed`.
 

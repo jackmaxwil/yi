@@ -3186,7 +3186,7 @@ async fn a_clients_child_names_no_spawner_while_the_models_cell_runs() -> TestRe
     payload.insert("prompt".to_owned(), json!("greet"));
     payload.insert("kwargs".to_owned(), json!({"name": "by-client"}));
     let spawned = service
-        .client_request("rlm.run", payload)
+        .client_request(("rlm.run", "r1".to_owned()), payload)
         .ok_or("no rlm.run")?
         .await;
     std::fs::write(&go, "")?;
@@ -3963,6 +3963,25 @@ fn gate_rule_root(label: &str, rule: Option<&str>) -> Result<Scratch, Box<dyn Er
     Ok(root)
 }
 
+/// The active goal the discovery-drain tests adjudicate against.
+fn retry_goal() -> yi_types::goal::Goal {
+    yi_types::goal::Goal {
+        objective: "ship the retry fix".to_owned(),
+        status: yi_types::goal::GoalStatus::Active,
+        token_budget: None,
+        tokens_used: 0,
+        time_used_seconds: 0,
+        created: 0,
+        updated: 0,
+        check: None,
+        check_timeout_ms: None,
+        check_failure: None,
+        discoveries: Vec::new(),
+        by_client: false,
+        extra: Map::new(),
+    }
+}
+
 const DENY_MARKER: &str =
     "---\ntrigger: denied-marker\nscope: tool:bash\nmode: gate\n---\nNever run denied-marker.\n";
 
@@ -4510,20 +4529,7 @@ async fn criticality_is_derived_by_re_running_the_ancestors_check() -> TestResul
         wake_parent: None,
     })?;
     own(&harness.store, "adjudication")?;
-    yi_session::lock_session(&harness.store).set_goal(yi_types::goal::Goal {
-        objective: "ship the retry fix".to_owned(),
-        status: yi_types::goal::GoalStatus::Active,
-        token_budget: None,
-        tokens_used: 0,
-        time_used_seconds: 0,
-        created: 0,
-        updated: 0,
-        check: None,
-        check_timeout_ms: None,
-        check_failure: None,
-        discoveries: Vec::new(),
-        extra: Map::new(),
-    })?;
+    yi_session::lock_session(&harness.store).set_goal(retry_goal())?;
     harness
         .host
         .spawn(
@@ -4633,20 +4639,7 @@ async fn two_discoveries_on_one_red_task_print_its_evidence_once() -> TestResult
         wake_parent: None,
     })?;
     own(&harness.store, "adjudication")?;
-    yi_session::lock_session(&harness.store).set_goal(yi_types::goal::Goal {
-        objective: "ship the retry fix".to_owned(),
-        status: yi_types::goal::GoalStatus::Active,
-        token_budget: None,
-        tokens_used: 0,
-        time_used_seconds: 0,
-        created: 0,
-        updated: 0,
-        check: None,
-        check_timeout_ms: None,
-        check_failure: None,
-        discoveries: Vec::new(),
-        extra: Map::new(),
-    })?;
+    yi_session::lock_session(&harness.store).set_goal(retry_goal())?;
     harness
         .host
         .spawn(

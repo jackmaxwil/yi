@@ -788,7 +788,7 @@ impl App {
                 let text = error_message
                     .clone()
                     .unwrap_or_else(|| "provider error".to_owned());
-                let repeated = matches!(self.history.last(), Some(Cell::Advisory { text: last, .. }) if last.lines().next_back() == Some(text.as_str()));
+                let repeated = matches!(self.history.last(), Some(Cell::Advisory { source, text: last }) if source == "provider" && last == &text);
                 if *stop_reason == StopReason::Error && !repeated {
                     self.commit_cell(&crate::callout::said("provider", text));
                 }

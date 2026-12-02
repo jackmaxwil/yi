@@ -791,6 +791,87 @@ def repair_prompt(schema):
             f"before or after it, matching this schema: {json.dumps(schema)}")
 
 
+def ask_path():
+    """BOT_ASK as cli or sdk, from the job's environment alone; any other word is said and read as cli."""
+    told = os.environ.get("BOT_ASK", "")
+    if told not in ("", "cli", "sdk"):
+        print(f"ask: BOT_ASK reads {told!r}, neither cli nor sdk, so the call stays cli", flush=True)
+    return "sdk" if told == "sdk" else "cli"
+
+
+def sdk_module():
+    """yi_sdk from this checkout, imported only when a call takes its path."""
+    if str(ROOT / "python/yi_sdk/src") not in sys.path:
+        sys.path.insert(0, str(ROOT / "python/yi_sdk/src"))
+    import yi_sdk
+    return yi_sdk
+
+
+def sdk_call(binary, schema, cwd, write, model, thinking, env, sessions, flags):
+    """`ask`'s one process through yi_sdk (BOT_ASK=sdk), answering as `yi ask` exits: its code and its error
+    line, so the budget, the repair, the throttle retries and the refusals above read both paths alike."""
+    yi_sdk, held = sdk_module(), []
+    launch = [*(["--model", model] if model else []), *flags]
+    # `flags` ride on the launch argv as they do on `yi ask`'s; the SDK takes a model's own flags there.
+    model = type("Launch", (), {"flags": lambda self: launch})() if flags else model
+    words = dict(cwd=cwd, here=True, session_dir=sessions, approve="yolo" if write else "ask", model=model, thinking=thinking,
+                 unattended=True)
+
+    def attempt(client, extra, text, secs, seen):
+        session = client.session(held[0] if extra else None, deadline_s=secs, **words)
+        held[:], seen["open"] = [session.id], True
+        try:
+            turn = session.start(text, schema=schema)
+            for event in turn:
+                seen["events"] += 1
+                message = getattr(event, "message", None) if isinstance(event, yi_sdk.AgentEvent.MessageEnd) else None
+                if getattr(message, "stop_reason", None) == "error":
+                    seen["said"].append(f"error: {message.error_message or 'provider error'}")
+                if isinstance(event, yi_sdk.ToolStart):
+                    seen["calls"][event.id] = event.args
+                elif isinstance(event, yi_sdk.ToolEnd):
+                    denied = event.is_error and (getattr(event.result, "details", None) or {}).get("errorKind") == "denied"
+                    why = "\n".join(c.text for c in getattr(event.result, "content", None) or () if getattr(c, "text", None))
+                    # Invariant: `yi ask` exits 4 when the run's last tool call was refused, whatever it answered.
+                    seen["refused"] = (event.name, seen["calls"].pop(event.id, {}), why) if denied else None
+            answer = turn.result()
+        finally:
+            session.close()
+        said, died = seen["said"], session.exit_code
+        # `yi ask` exits 4 on a spent quota, whatever the answer, and the loop above stops there.
+        if answer.final == "quota":
+            return 4, "", "\n".join([*said, f"error: {answer.error}"])
+        if answer.value is None and died not in (0, None):
+            return died, "", "\n".join([*said, f"error: yi acp exited {died} before the turn ended"])
+        if answer.value is None and not seen["events"] and answer.final == "error":
+            return 2, "", f"error: the prompt was refused: {answer.error}"
+        if answer.value is None:
+            return 3, "", "\n".join([*said, f"error: {answer.error or answer.final}"])
+        out = json.dumps(answer.value)
+        if seen["refused"]:
+            tool, args, why = seen["refused"]
+            return 4, out, (f"error: the run ended on a denied {tool} call "
+                            f"{json.dumps(args, separators=(',', ':'), ensure_ascii=False)}: {why}")
+        return (1, out, f"error: {answer.error}") if answer.final == "error" else (0, out, "")
+
+    def run(extra, text, left, secs):
+        client, fired, seen = yi_sdk.Yi(bin=binary, env=env), [], {"open": False, "events": 0, "said": [], "calls": {}, "refused": None}
+        # As `communicate(timeout=left)` does, one deadline holds the whole process, from its start to its reaping,
+        # and the kill takes the tool's process groups with it: a timed-out turn's git outlived its call (#1779).
+        timer = threading.Timer(left, lambda: (fired.append(left), client.kill()))
+        timer.start()
+        try:
+            got = attempt(client, extra, text, secs, seen)
+        except (yi_sdk.Failed, OSError) as err:
+            # A session that never opened was refused at launch, which `yi ask` exits 2 on.
+            got = (1 if seen["open"] else 2, "", f"error: {err}")
+        finally:
+            timer.cancel()
+            timer.join()
+        return subprocess.CompletedProcess((), *((124, "", f"timed out after {left:.0f}s") if fired else got))
+    return run
+
+
 def ask(prompt, schema, cwd, *, write=False, deadline=900, model=None, thinking=None, env=None, sessions=None, meter=None,
         until=None, flags=()):
     """One `yi ask` answering `schema`; raises forge.Unanswered. A reader runs under --confirm
@@ -813,6 +894,8 @@ def ask(prompt, schema, cwd, *, write=False, deadline=900, model=None, thinking=
     # and a forge round lost one to a host that closed mid-answer (exit 1, 503 provider_overloaded).
     # A lens reads PR text; the forge token it never needs stays out of its reach.
     token_free_env = token_free()
+    sdk = sdk_call(command[0], schema, cwd, write, model, thinking, env if env is not None else token_free_env, sessions,
+                   flags) if ask_path() == "sdk" else None
     # Incident: a fix that timed out was retried with a fresh window, and the runner killed the
     # pass at 45 minutes before it posted anything; a writer's retries share one budget.
     ends = time.monotonic() + deadline + 120
@@ -826,6 +909,8 @@ def ask(prompt, schema, cwd, *, write=False, deadline=900, model=None, thinking=
         # Under a tenth of the budget is no attempt: it could only time out.
         if left < (deadline + 120) / 10:
             return subprocess.CompletedProcess(command, 124, "", spent)
+        if sdk:
+            return sdk(extra, text, left, max(int(left) - 120, 1))
         # Incident: #1779's clone kept a git the model's timed-out turn left running; killing only `yi ask`
         # orphaned its children, so the child leads its own session and the whole group dies on timeout.
         with subprocess.Popen(command + ["--deadline", str(max(int(left) - 120, 1))] + extra + ["-"], stdin=subprocess.PIPE,
@@ -1850,7 +1935,216 @@ def paging_cases():
     return [] if spent == 3.0 else [f"a PR's comments past the first fifty read a spend of {spent}, not 3.0"]
 
 
+def switch_cases():
+    """BOT_ASK is the job's environment alone: unset, cli or any other word is the CLI path, and a misspelling is said."""
+    bad = []
+    for told, want in ((None, "cli"), ("cli", "cli"), ("sdk", "sdk"), ("SDK", "cli"), ("on", "cli")):
+        with mock.patch.dict(os.environ, {} if told is None else {"BOT_ASK": told}), contextlib.redirect_stdout(io.StringIO()) as out:
+            got = ask_path()
+        if got != want or (told not in (None, "cli", "sdk")) != ("neither cli nor sdk" in out.getvalue()):
+            bad.append(f"BOT_ASK {told!r} read {got!r}, saying {out.getvalue()!r}")
+    return bad
+
+
+STAND_IN_ACP = """import json, signal, subprocess, sys, time
+HOW, LOG, SID = {how!r}, {log!r}, "00000000-0000-4000-8000-000000000001"
+open(LOG, "a").write("start ")
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+
+
+def send(frame):
+    print(json.dumps(dict(jsonrpc="2.0", **frame)), flush=True)
+
+
+def hang():
+    subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)", LOG], process_group=0)
+    while True:
+        time.sleep(60)
+
+
+for line in sys.stdin:
+    msg = json.loads(line)
+    method, rid = msg.get("method"), msg.get("id")
+    if method == "initialize" and HOW == "init" or method == "session/resume" and HOW == "resume" \\
+            or method == "session/close" and HOW == "close":
+        hang()
+    if method == "initialize":
+        send(dict(id=rid, result=dict(protocolVersion=2, info=dict(name="yi", version="stand-in"))))
+    elif method in ("session/new", "session/resume"):
+        send(dict(id=rid, result=dict(sessionId=SID)))
+    elif method == "session/prompt" and HOW == "refuse":
+        send(dict(id=rid, error=dict(code=-32602, message="_meta.yi.schema: not a schema")))
+    elif method == "session/prompt":
+        send(dict(id=rid, result=dict(messageId="m1")))
+        update = lambda u: send(dict(method="session/update", params=dict(sessionId=SID, update=u)))
+        update(dict(sessionUpdate="user_message", messageId="m1"))
+        if HOW == "crash":
+            sys.exit(101)
+        record = dict(messageIds=["m1"], end="stop", kind="stop", answer=dict(ok=True))
+        if HOW in ("prose", "resume"):
+            record = dict(messageIds=["m1"], end="stop", kind="error", message="answer does not match --schema",
+                          answerError="answer contains no JSON value")
+        if HOW == "quota":
+            record = dict(messageIds=["m1"], end="error", kind="quota", message="the provider's quota is spent")
+        update(dict(sessionUpdate="state_update", state="idle", stopReason="end_turn", _meta=dict(yi=dict(turn=record))))
+    elif rid is not None:
+        send(dict(id=rid, result=dict()))
+"""
+
+
+def stand_in_cases():
+    """The SDK path against a stand-in `yi acp` that hangs where a real one could, or fails as one can: a hang anywhere
+    in a process's life is the one deadline's, and a crash, a refused prompt or a spent quota is never repaired or retried."""
+    bad, tmp = [], pathlib.Path(tempfile.mkdtemp(prefix="yi-round-acp-"))
+    schema = {"type": "object", "required": ["ok"], "properties": {"ok": {"type": "boolean"}}}
+
+    def stand_in(how):
+        path = tmp / how
+        path.write_text(f"#!{sys.executable}\n" + STAND_IN_ACP.format(how=how, log=str(tmp / f"{how}.log")))
+        path.chmod(0o755)
+        return str(path)
+
+    def left_running(how):
+        pids = subprocess.run(["pgrep", "-f", str(tmp / how)], capture_output=True, text=True).stdout.split()
+        for pid in pids:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(int(pid), 9)
+        return pids
+    try:
+        for how, extra in (("init", []), ("close", []), ("resume", ["--continue"])):
+            run, began = sdk_call(stand_in(how), schema, tmp, False, None, None, dict(os.environ), tmp / "s", ()), time.monotonic()
+            if how == "resume":
+                run([], "q", 5, 1)
+            out, took = run(extra, "q", 3, 1), time.monotonic() - began
+            if (out.returncode, out.stderr) != (124, "timed out after 3s") or took > 3 + 2 + 3 or left_running(how):
+                bad.append(f"sdk: a yi acp that hangs at {how} answered {out.returncode} {out.stderr!r} in {took:.1f}s")
+        for how, code in (("quota", 4), ("crash", 101), ("refuse", 2)):
+            with mock.patch.dict(os.environ, {"BOT_ASK": "sdk", "YI_BIN": stand_in(how)}), contextlib.redirect_stdout(io.StringIO()):
+                try:
+                    said = ask("q", schema, tmp, sessions=tmp / "s", meter=bot_meter.Meter(), deadline=60)
+                except forge.Unanswered as err:
+                    said = str(err)
+            starts = (tmp / f"{how}.log").read_text().split()
+            if not str(said).startswith(f"yi ask exited {code}: ") or len(starts) != 1:
+                bad.append(f"sdk: a {how} read {str(said)[:120]!r} after {len(starts)} start(s), not exit {code} after one")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return bad
+
+
+def built_yi(given=None):
+    """The yi the SDK cases drive (`given`, else YI_BIN, else target/debug/yi); the build-free gates may have none, and
+    then those cases are skipped and say so."""
+    return next((str(p) for p in (given or os.environ.get("YI_BIN"), ROOT / "target/debug/yi") if p and pathlib.Path(p).is_file()), None)
+
+
+def faux_home(tmp):
+    """A HOME and a one-commit repository for a stand-in model's call: never the person's own HOME."""
+    (tmp / "home/.yi").mkdir(parents=True)
+    (tmp / "home/.yi/config.json").write_text('{"kernel": {"prewarm": false}, "lanes": {"enabled": false}}')
+    (tmp / "repo").mkdir()
+    (tmp / "repo/README.md").write_text("A scratch repository.\n")
+    for step in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base"]):
+        gitrun.run(["git", *step], cwd=tmp / "repo", timeout=forge_pr.GIT_SECS)
+    return {**token_free(), "HOME": str(tmp / "home")}
+
+
+def cassette(path, replies, cost=0.0):
+    """A `--faux` cassette in the shape yi_sdk.testing writes (a dict with a role is a message as is), each reply
+    priced `cost` so the meter has a sum to read."""
+    testing = sdk_module().testing
+    priced = lambda m: {**m, "usage": {**m["usage"], "input": 3, "output": 2, "totalTokens": 5, "cost": {**m["usage"]["cost"], "total": cost}}}
+    said = [r if isinstance(r, dict) and "role" in r else testing.message(r, at) for at, r in enumerate(replies)]
+    path.write_text("".join(json.dumps(priced(m)) + "\n" for m in said))
+    return path
+
+
+def sdk_cases(binary):
+    """BOT_ASK=sdk beside `yi ask` on the stand-in model: the same value, meter, repair, retries and refusals."""
+    yi_sdk = sdk_module()
+    tmp = pathlib.Path(tempfile.mkdtemp(prefix="yi-round-sdk-"))
+    env, repo, schema, bad = faux_home(tmp), tmp / "repo", {"type": "object", "required": ["ok"], "properties": {"ok": {"type": "boolean"}}}, []
+    ok, write = '{"ok": true}', lambda name: {"tool": "write", "args": {"path": name, "content": "w\n"}}
+
+    def both(name, replies, **kw):
+        got, launched = {}, []
+        for path in ("cli", "sdk"):
+            meter, sessions, argv = bot_meter.Meter(), tmp / f"{name}-{path}", yi_sdk.argv
+            with mock.patch.dict(os.environ, {"BOT_ASK": path, "YI_BIN": binary}), contextlib.redirect_stdout(io.StringIO()), \
+                    mock.patch.object(yi_sdk, "argv", lambda *a: launched.append((path, argv(*a))) or argv(*a)):
+                try:
+                    said = ask("q", schema, repo, model="faux/faux-1", flags=("--faux", str(cassette(tmp / f"{name}.jsonl", replies, 0.25))),
+                               env=env, sessions=sessions, meter=meter, deadline=120, **kw)
+                except forge.Unanswered as err:
+                    said = f"Unanswered: {err}"
+            fields = {k: v for k, v in meter.fields().items() if k != "secs"}
+            asked = [[(e.get("message") or {}).get("content") for e in map(json.loads, f.read_text().splitlines())
+                      if (e.get("message") or {}).get("role") == "user"] for f in sorted(sessions.rglob("*.jsonl"))]
+            got[path] = (said, fields, asked)
+        # The SDK path launches `yi acp` with the CLI's deadline (a writer's shares its budget, so a second may be gone),
+        # session directory and mode; the CLI path never does.
+        mode = "--yolo" if kw.get("write") else "--confirm"
+        after = lambda a, flag: a[a.index(flag) + 1] if flag in a else ""
+        if not launched or any(p != "sdk" or a[1] != "acp" or mode not in a or "--headless" not in a or after(a, "--deadline") not in ("119", "120")
+                               or not after(a, "--session-dir").startswith(str(tmp / f"{name}-sdk")) for p, a in launched):
+            bad.append(f"sdk: {name} launched {launched}")
+        return got
+    try:
+        got = both("plain", [ok])
+        if got["cli"][:2] != got["sdk"][:2] or got["sdk"][0] != {"ok": True}:
+            bad.append(f"sdk: one answer read {got['sdk'][:2]} through yi_sdk and {got['cli'][:2]} through yi ask")
+        with yi_sdk.Yi(bin=binary, env=env).session(cwd=repo, here=True, session_dir=tmp / "usage", model=type(
+                "Faux", (), {"flags": lambda self: ["--model", "faux/faux-1", "--faux", str(tmp / "plain.jsonl")]})()) as s:
+            cost = s.prompt("q", schema=schema).cost
+        meter = bot_meter.Meter()
+        meter.add_sessions(tmp / "usage")
+        if cost != meter.cost or cost != 0.25:
+            bad.append(f"sdk: the answer's usage priced the call at {cost}, the meter at {meter.cost}")
+        with mock.patch.dict(os.environ, {"FGJ_TOKEN": "canary"}):
+            got = both("writer", [{"tool": "bash", "args": {"command": "env > seen.txt"}}, write("w.txt"), ok], write=True)
+        if got["cli"][0] != got["sdk"][0] or got["sdk"][0] != {"ok": True} or not (repo / "w.txt").exists() \
+                or "canary" in (repo / "seen.txt").read_text():
+            bad.append(f"sdk: a writer's write read {got['sdk'][0]!r} through yi_sdk and {got['cli'][0]!r} through yi ask, "
+                       "or its command saw the forge token")
+        question = {"tool": "ask_user", "args": {"question": "Which?", "options": [{"label": "a"}, {"label": "b"}], "default": "a"}}
+        got = both("question", [question, ok])
+        if got["cli"][0] != got["sdk"][0] or got["sdk"][0] != {"ok": True}:
+            bad.append(f"sdk: a question nobody answers read {got['sdk'][0]!r} through yi_sdk and {got['cli'][0]!r} through yi ask")
+        got = both("reader", [write("r.txt"), ok])
+        refusal = "Unanswered: yi ask exited 4: error: the run ended on a denied write call "
+        if not all(str(got[p][0]).startswith(refusal) for p in got) or (repo / "r.txt").exists():
+            bad.append(f"sdk: a reader's write was not refused alike: {str(got['sdk'][0])[:120]!r}, {str(got['cli'][0])[:120]!r}")
+        got = both("repair", ["prose"] * 6)
+        shape = lambda asked: [[str(t)[:1] + ("r" if str(t).startswith(repair_prompt(schema)) else "") for t in s] for s in asked]
+        if [got[p][0][:36] for p in got] != ["Unanswered: yi ask exited 3: error: "] * 2 or shape(got["sdk"][2]) != shape(got["cli"][2]) \
+                or shape(got["sdk"][2]) != [["q", "Yr"]] * 3:
+            bad.append(f"sdk: prose was not repaired once per try in its own session: {got['sdk'][2]} beside {got['cli'][2]}")
+        busy = {**yi_sdk.testing.message("", 0), "stopReason": "error", "errorMessage": "HTTP 503: provider_overloaded"}
+        with mock.patch.object(time, "sleep") as slept, mock.patch.dict(globals(), THROTTLE_DELAY=0.125):
+            got = both("busy", [busy])
+        waits = [c for c in slept.call_args_list if c.args == (0.125,)]
+        if len(waits) != 2 * THROTTLE_RETRIES or any("HTTP 503" not in got[p][0] for p in got):
+            bad.append(f"sdk: an overloaded provider was waited out {len(waits)} times over both paths, not {2 * THROTTLE_RETRIES}")
+        # Sleepers named by this run's own path, so a concurrent run neither sees nor kills them.
+        marker = str(tmp / "sleeper")
+        sleeper = f"{sys.executable} -c 'import time; time.sleep(600)' {marker}"
+        run = sdk_call(binary, schema, repo, True, "faux/faux-1", None, env, tmp / "hung",
+                       ("--faux", str(cassette(tmp / "hung.jsonl", [{"tool": "bash", "args": {"command": f"{sleeper} & {sleeper}"}}]))))
+        out = run([], "q", 5, 600)
+        left = subprocess.run(["pgrep", "-f", marker], capture_output=True, text=True).stdout.split()
+        for pid in left:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(int(pid), 9)
+        if (out.returncode, out.stderr) != (124, "timed out after 5s") or left:
+            bad.append(f"sdk: a hung call answered {out.returncode} {out.stderr!r} and left {len(left)} process(es) running")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return bad
+
+
 def selfcheck():
+    # Invariant: each case below picks its own path, so the job's switch decides none of them.
+    os.environ.pop("BOT_ASK", None)
     bad = honest_cases() + fetch_cases() + ledger_bytes_cases() + scratch_cases() + paging_cases()
     with mock.patch.object(forge_pr, "GIT_SECS", None):
         bad += [] if fetch_cases() else ["refute: the fetch's timeout disabled and the fetch case still passes"]
@@ -2808,6 +3102,10 @@ def selfcheck():
             mock.patch.object(sys.modules[__name__], "raw_diff", lambda repo, number: ""):
         intake_of("o/r", {"number": 7, "title": "Fix x", "body": "Closes #5", "head": {"sha": "a" * 40, "ref": "x"},
                           "base": {"ref": "main"}, "user": {"login": "jack"}})
+    bad, binary = switch_cases() + stand_in_cases(), built_yi()
+    if not binary:
+        print("skip pr_review sdk cases (no yi built: cargo build -p yi-cli, or set YI_BIN)")
+    assert not (bad := bad + (sdk_cases(binary) if binary else [])), "\n".join(bad)
     print("ok   pr_review selfcheck")
 
 
