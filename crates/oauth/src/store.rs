@@ -43,8 +43,17 @@ fn home() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-fn safe(provider: &str) -> String {
-    provider.replace('/', "_")
+pub(crate) fn safe(provider: &str) -> String {
+    provider
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect()
 }
 
 #[expect(

@@ -97,12 +97,8 @@ pub fn profile_root() -> PathBuf {
     home().join(".yi").join(PROFILE_DIR)
 }
 
-fn safe(provider: &str) -> String {
-    provider.replace('/', "_")
-}
-
 pub fn profile_path(provider: &str) -> PathBuf {
-    profile_root().join(format!("{}.json", safe(provider)))
+    profile_root().join(format!("{}.json", crate::store::safe(provider)))
 }
 
 /// Header and query maps are JSON objects so a generator can write them by name;
