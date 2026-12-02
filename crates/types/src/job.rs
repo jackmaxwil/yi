@@ -2,6 +2,9 @@
 //! the terminal and the desktop app say the same thing of the same call.
 
 use serde_json::Value;
+pub fn became(details: &Value) -> bool {
+    details.get("backgrounded").and_then(Value::as_bool) == Some(true)
+}
 /// How a job stands at the call that started it, waited on it, stopped it or announced it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Standing {
@@ -19,7 +22,7 @@ impl Standing {
     pub fn of(asked: &Value, details: &Value, live: bool, headline: &str) -> Option<Self> {
         let flag = |from: &Value, key: &str| from.get(key).and_then(Value::as_bool) == Some(true);
         Some(match details.get("exitCode").and_then(Value::as_i64) {
-            _ if flag(details, "backgrounded") => Self::Background,
+            _ if became(details) => Self::Background,
             _ if live => Self::Waiting,
             _ if flag(details, "running") => Self::Running,
             Some(_) if flag(asked, "kill") => Self::Stopped,
@@ -91,11 +94,8 @@ impl Times {
             let secs: u64 = rest.split_once("s\"")?.0.parse().ok()?;
             Some(secs.saturating_mul(1000))
         };
-        Some(Self {
-            ran: secs("ran")?,
-            limit: secs("limit")?,
-            after: secs("after")?,
-        })
+        let (ran, limit, after) = (secs("ran")?, secs("limit")?, secs("after")?);
+        Some(Self { ran, limit, after })
     }
 }
 /// A job's result that reached the session on its own, `<async_result job="7" …>…`: the job,
@@ -104,10 +104,7 @@ pub fn arrival(text: &str) -> Option<(u64, i64, Option<Times>, &str)> {
     let (tag, body) = text.strip_prefix(ARRIVAL)?.split_once('>')?;
     let job: u64 = tag.split_once('"')?.0.parse().ok()?;
     let body = body.strip_suffix("</async_result>").unwrap_or(body);
-    let (number, ending) = ending(body)?;
-    if number != job {
-        return None;
-    }
+    let (_, ending) = ending(body).filter(|(number, _)| *number == job)?;
     let code = match ending.strip_prefix("finished (exit ") {
         Some(rest) => rest.split_once(')')?.0.parse().ok()?,
         None if ending.starts_with("killed (") => -1,
@@ -130,6 +127,9 @@ pub fn said(headline: &str) -> Option<&str> {
     let (job, command) = headline.split_once(": ")?;
     job.starts_with("job ").then_some(command)
 }
+pub fn said_for_call(headline: &str, live: bool, became: bool) -> Option<&str> {
+    (!live && !became).then(|| said(headline)).flatten()
+}
 pub fn command_matches<T: AsRef<str>>(
     said: Option<&str>,
     first: impl FnOnce() -> Option<T>,
@@ -145,9 +145,8 @@ pub fn starter<A: Ord, T>(
 ) -> Option<(u64, T)> {
     starts
         .into_iter()
-        .filter(|(number, at, _)| {
-            job.is_none_or(|job| job == *number) && by.as_ref().is_none_or(|by| at <= by)
-        })
+        .filter(|(number, _, _)| job.is_none_or(|job| job == *number))
+        .filter(|(_, at, _)| by.as_ref().is_none_or(|by| at <= by))
         .max_by(|a, b| a.1.cmp(&b.1))
         .map(|(number, _, start)| (number, start))
 }
