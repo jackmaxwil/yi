@@ -873,8 +873,8 @@ def sdk_call(binary, schema, cwd, write, model, thinking, env, sessions, flags):
 
 
 def ask(prompt, schema, cwd, *, write=False, deadline=900, model=None, thinking=None, env=None, sessions=None, meter=None,
-        until=None, flags=()):
-    """One `yi ask` answering `schema`; raises forge.Unanswered. A reader runs under --confirm
+        until=None, flags=(), attempts=None):
+    """One `yi ask` answering `schema`; raises forge.Unanswered, and appends each attempt's (exit, error) to `attempts`. A reader runs under --confirm
     with no terminal, so every write and command that would ask is refused; the fixer runs
     --yolo (owner, 2026-10-04): --auto asked about a network or install command, which a
     runner with no terminal refused."""
@@ -932,12 +932,18 @@ def ask(prompt, schema, cwd, *, write=False, deadline=900, model=None, thinking=
         except ValueError:
             return False
 
+    def attempt(extra, text):
+        out = run(extra, text)
+        if attempts is not None:
+            attempts.append((out.returncode, out.stderr))
+        return out
+
     for tries in range(THROTTLE_RETRIES + 1):
-        out = run([], prompt)
+        out = attempt([], prompt)
         # Incident: all 9 voided review jobs of 2026-10-01 were a refuter that read the code and
         # answered in prose; asking the same session for the JSON keeps its reading.
         if out.returncode == 3 or (out.returncode == 0 and not is_json(out.stdout)):
-            out = run(["--continue"], repair_prompt(schema))
+            out = attempt(["--continue"], repair_prompt(schema))
         if out.returncode == 0:
             if is_json(out.stdout):
                 (meter or METER).add_sessions(sessions)
@@ -1957,9 +1963,12 @@ def send(frame):
 
 
 def hang():
-    # The kill's own ask (stdin's end) starts a process in a group of its own: the one its first listing cannot see.
+    # The kill's own ask (stdin's end) starts a process in a group of its own: the one its first listing cannot see;
+    # "quit" then exits within the kill's grace, so no parent link leads from it to that process.
     sys.stdin.read()
     subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)", LOG], process_group=0)
+    if HOW == "quit":
+        sys.exit(0)
     while True:
         time.sleep(60)
 
@@ -1967,7 +1976,7 @@ def hang():
 for line in sys.stdin:
     msg = json.loads(line)
     method, rid = msg.get("method"), msg.get("id")
-    if method == "initialize" and HOW == "init" or method == "session/resume" and HOW == "resume" \\
+    if method == "initialize" and HOW in ("init", "quit") or method == "session/resume" and HOW == "resume" \\
             or method == "session/close" and HOW == "close":
         hang()
     if method == "initialize":
@@ -2014,7 +2023,7 @@ def stand_in_cases():
                 os.kill(int(pid), 9)
         return pids
     try:
-        for how, extra in (("init", []), ("close", []), ("resume", ["--continue"])):
+        for how, extra in (("init", []), ("quit", []), ("close", []), ("resume", ["--continue"])):
             run = sdk_call(stand_in(how), schema, tmp, False, None, None, dict(os.environ), tmp / "s", ())
             # The repair resumes the session the first call opened, so it waits on that call's answer, not a clock.
             if how == "resume" and (first := run([], "q", 600, 1)).returncode != 3:
@@ -2075,16 +2084,14 @@ def sdk_cases(binary):
     def both(name, replies, **kw):
         got, launched = {}, []
         for path in ("cli", "sdk"):
-            meter, sessions, argv, ran, made = bot_meter.Meter(), tmp / f"{name}-{path}", yi_sdk.argv, [], subprocess.CompletedProcess
-            # Each attempt's whole exit and error line, before `ask` keeps only the tail of the last: how far back that
-            # tail reaches depends on the paths in it, so a long TMPDIR cut the two paths' messages at different words.
-            attempt = lambda args, code, out=None, err=None: ran.append((code, err or "")) or made(args, code, out, err)
+            meter, sessions, argv, ran = bot_meter.Meter(), tmp / f"{name}-{path}", yi_sdk.argv, []
             with mock.patch.dict(os.environ, {"BOT_ASK": path, "YI_BIN": binary}), contextlib.redirect_stdout(io.StringIO()), \
-                    mock.patch.object(yi_sdk, "argv", lambda *a: launched.append((path, argv(*a))) or argv(*a)), \
-                    mock.patch.object(subprocess, "CompletedProcess", attempt):
+                    mock.patch.object(yi_sdk, "argv", lambda *a: launched.append((path, argv(*a))) or argv(*a)):
                 try:
+                    # Each attempt's whole exit and error line, before `ask` keeps only the tail of the last: how far back
+                    # that tail reaches depends on the paths in it, so a long TMPDIR cut the two paths at different words.
                     said = ask("q", schema, repo, model="faux/faux-1", flags=("--faux", str(cassette(tmp / f"{name}.jsonl", replies, 0.25))),
-                               env=env, sessions=sessions, meter=meter, deadline=120, **kw)
+                               env=env, sessions=sessions, meter=meter, deadline=120, attempts=ran, **kw)
                 except forge.Unanswered as err:
                     said = f"Unanswered: {err}"
             fields = {k: v for k, v in meter.fields().items() if k != "secs"}

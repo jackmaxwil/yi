@@ -28,54 +28,77 @@ def kill_group(proc):
             pass
 
 
-def _tree(pid):
-    """{pid: (group, start time)} for `pid` and every process below it, or None when `ps` cannot list them."""
+def _table(secs):
+    """{pid: (parent, group, session, start)} for every process, or None when they cannot be listed within `secs`.
+    Linux's /proc holds them whether or not `ps` is installed (the CI image ships none); elsewhere `ps` lists them."""
+    if os.path.isdir("/proc/self"):
+        table = {}
+        for name in filter(str.isdigit, os.listdir("/proc")):
+            try:
+                with open(f"/proc/{name}/stat", encoding="utf-8", errors="replace") as stat:
+                    # Invariant: the command name may hold spaces and parentheses, so the fields start after the last ')'.
+                    cells = stat.read().rpartition(")")[2].split()
+                table[int(name)] = (int(cells[1]), int(cells[2]), int(cells[3]), cells[19])
+            except (OSError, IndexError, ValueError):
+                continue
+        return table or None
     try:
-        rows = subprocess.run(["ps", "-axo", "pid=,ppid=,pgid=,lstart="], capture_output=True, text=True, timeout=10).stdout
+        done = subprocess.run(["ps", "-axo", "pid=,ppid=,pgid=,lstart="], capture_output=True, text=True, timeout=secs)
     except (OSError, subprocess.SubprocessError):
         return None
-    table = {int(p): (int(parent), int(group), start.strip()) for p, parent, group, start in
-             (row.split(None, 3) for row in rows.splitlines() if len(row.split(None, 3)) == 4 and row.split()[0].isdigit())}
-    below, grew = {pid}, True
-    while grew:
-        found = {p for p, (parent, _, _) in table.items() if parent in below and p not in below}
-        below, grew = below | found, bool(found)
-    return {p: table[p][1:] for p in below if p in table}
+    table = {}
+    for row in done.stdout.splitlines():
+        cells = row.split(None, 3)
+        try:
+            table[int(cells[0])] = (int(cells[1]), int(cells[2]), os.getsid(int(cells[0])), cells[3].strip())
+        except (OSError, IndexError, ValueError):
+            continue
+    return table if done.returncode == 0 and table else None
 
 
-def _started(pid):
-    rows = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=10).stdout
-    return rows.strip() or None
+def _groups(pid, known, ends):
+    """The groups holding the child's processes now, or None when they cannot be listed before `ends`. A process is the
+    child's when it is in the child's session, below the child, or below one seen so (same pid, same start)."""
+    left = ends - time.monotonic()
+    table = _table(min(left, 5)) if left > 0 else None
+    if table is None:
+        return None
+    # Invariant: a process the child started keeps its session when it is re-parented; only `setsid` leaves it.
+    ours = {p for p, (_, _, session, start) in table.items() if p == pid or session == pid or known.get(p) == start}
+    while found := {p for p, (parent, _, _, _) in table.items() if parent in ours and p not in ours}:
+        ours |= found
+    known.update((p, table[p][3]) for p in ours)
+    return {table[p][1] for p in ours} - {0, 1, os.getpgrp()}
 
 
-def kill_tree(pid, alive, ask, grace=2.0):
+def kill_tree(pid, alive, ask, grace=2.0, bound=10.0):
     """`ask` the child to stop (Yi takes its tools' groups down on stdin's end, not on SIGTERM), then kill what is
-    left of its group and of every group a process below it led: Yi's bash tool runs each command in a group of its own."""
-    listed = _tree(pid)
-    if listed is None:
-        warnings.warn("kill: `ps` could not list the child's processes, so only its own group was killed", stacklevel=3)
+    left of every group its processes are in: Yi's bash tool runs each command in a group of its own."""
+    ends, known, held, groups = time.monotonic() + grace + bound, {}, set(), set()
     try:
-        ask()
-    except (OSError, ValueError):
-        pass
-    ends = time.monotonic() + grace
-    while alive() and time.monotonic() < ends:
-        time.sleep(0.05)
-    listed, held, fresh = dict(listed or {}), set(), True
-    # Incident: a process spawned between the listing and the kill held the child's pipe for ten minutes. Every
-    # group found is stopped, and the tree listed again, until a listing finds none new; then all are killed.
-    while fresh:
-        listed.update(_tree(pid) or {})
-        starts = {p: start for p, (_, start) in listed.items()}
-        fresh = [group for group in ({pid} | {group for group, _ in listed.values()}) - held if group == pid or (
-            # Invariant: a group is signalled only while its leader is the process listed (same pid, same start);
-            # its number can still be reused between that check and the signal.
-            group not in (0, 1, os.getpgrp()) and group in starts and _started(group) == starts[group])]
-        for group in fresh:
-            _signal(group, signal.SIGSTOP)
-        held |= set(fresh)
-    for group in held:
-        _signal(group, signal.SIGKILL)
+        # The tree is learnt while the child lives: one that exits within the grace leaves no parent link to walk.
+        first = _groups(pid, known, ends)
+        try:
+            ask()
+        except (OSError, ValueError):
+            pass
+        quits = time.monotonic() + grace
+        while alive() and time.monotonic() < quits:
+            time.sleep(0.05)
+        # Incident: a process spawned between the listing and the kill held the child's pipe for ten minutes. Every
+        # group found is stopped, and the processes listed again, until a listing finds no new group; then all die.
+        while (groups := _groups(pid, known, ends)) and (fresh := groups - held):
+            for group in fresh:
+                _signal(group, signal.SIGSTOP)
+            held |= fresh
+        if first is None or groups is None:
+            warnings.warn("kill: the child's processes could not be listed in time (`ps -axo pid=,ppid=,pgid=,lstart=`"
+                          " or /proc), so only the groups already found and its own were killed", stacklevel=3)
+    finally:
+        # Invariant: a group is signalled only while a listing shows one of the child's processes in it; a stopped
+        # process never outlives this call, whatever stopped the listing.
+        for group in held | {pid}:
+            _signal(group, signal.SIGKILL)
 
 
 def _signal(group, sig):
@@ -86,11 +109,13 @@ def _signal(group, sig):
 
 
 def _end(pipe):
-    if pipe.proc is not None and pipe.proc.poll() is None:
-        kill_tree(pipe.proc.pid, lambda: pipe.proc.poll() is None, pipe.proc.stdin.close)
-    pipe.reaper()
-    # A killed session is over even while a process outside its tree still holds the pipe's other end.
-    pipe.lines.put(None)
+    try:
+        if pipe.proc is not None and pipe.proc.poll() is None:
+            kill_tree(pipe.proc.pid, lambda: pipe.proc.poll() is None, pipe.proc.stdin.close)
+    finally:
+        pipe.reaper()
+        # A killed session is over even while a process outside its tree still holds the pipe's other end.
+        pipe.lines.put(None)
 
 
 def _reap(proc):
@@ -234,8 +259,8 @@ class Pipe:
         except (OSError, ValueError, subprocess.TimeoutExpired):
             pass
         self.reaper()
-        # Incident: closing a stream a reader thread still blocks on waits for that read, and a process that outlived
-        # the child kept one open for ten minutes; a stream still held is left to the daemon thread instead.
+        # Incident: closing a stream a reader thread blocks on waits for that read, which a process outliving the child
+        # held for ten minutes; such a stream and its daemon thread are left open, leaked until that holder exits.
         if self.drain is not None:
             self.drain.join(timeout=5)
             if not self.drain.is_alive():
