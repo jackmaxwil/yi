@@ -444,7 +444,8 @@ them (a model holding 8 leaves a program none), and ticks at most once a minute;
 dropping or settling the todo frees its slot, and the scheduler's own stop verbs refuse a todo's
 wait. A delegate starts its child through the same spawn `s.run` uses and names its token lease,
 `Writer(..., budget=200_000)` or `Reader(budget=...)`, 1 to 1,250,000; a program's plan starts at
-most 8 delegated attempts, retries included. A todo's `intent` and `waived` are the model's words
+most 8 children ever, the engine's own retries included and no `supersede` resetting the count; a
+delegated todo past that stays pending. A todo's `intent` and `waived` are the model's words
 and refused from a program: the host cites the person's latest message itself. `accepted_by_user`, `resolve`, `fuse_reset` and a `repair` with
 resolutions are the person's and are refused as they are to a cell; `set`, `split`, `reorder`,
 `add_edge`, `reconcile`, `import` and `program` are not offered. The kernel's scheduler,

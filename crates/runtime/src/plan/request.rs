@@ -222,6 +222,26 @@ fn detail_of(error: &PlanToolError, refusal: &mut Map<String, Value>) {
 }
 
 /// `view` reads and `init` opens, so neither has a revision to compare.
+/// Each plan of `id`'s family and the todos it holds blocked; an abandoned plan holds none.
+pub(crate) fn blocked_in(engine: &PlanEngine, id: &PlanId) -> Vec<(PlanId, Vec<TodoLabel>)> {
+    let family = super::state::root_of(id)
+        .ok()
+        .and_then(|root| engine.family(&root));
+    (family
+        .into_iter()
+        .flat_map(|family| family.plans.into_values()))
+    .map(|plan| {
+        let blocked = (plan.state == yi_types::plan::doc::PlanState::Active)
+            .then(|| plan.todos.iter())
+            .into_iter()
+            .flatten()
+            .filter(|todo| matches!(todo.state, TodoState::Blocked { .. }))
+            .map(|todo| todo.label.clone());
+        (plan.id.clone(), blocked.collect())
+    })
+    .collect()
+}
+
 fn guarded(op: &Op) -> bool {
     !matches!(op.kind(), OpKind::View | OpKind::Init)
 }
@@ -313,10 +333,7 @@ fn answer(
     match super::apply::apply_set(engine, request, &blobs) {
         Ok(outcome) => {
             if let Some(beat) = beat.filter(|_| guarded(&op)) {
-                let blocked = (outcome.plan.todos.iter())
-                    .filter(|todo| matches!(todo.state, TodoState::Blocked { .. }))
-                    .map(|todo| &todo.label);
-                beat.release_waits(&outcome.plan.id, &blocked.collect::<Vec<_>>());
+                beat.release_waits(&blocked_in(engine, &outcome.plan.id), true);
             }
             let mut reply = Map::new();
             reply.insert("ok".to_owned(), Value::Bool(true));

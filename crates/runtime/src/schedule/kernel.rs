@@ -3,6 +3,7 @@ use super::{
     normalize_heartbeat_schedule, parse_schedule,
 };
 use crate::args::Args;
+use yi_types::plan::doc::{PlanId, TodoLabel};
 use yi_types::schedule::{CatchUp, Job, Overlap};
 
 fn parse_delivery(
@@ -327,26 +328,23 @@ impl HeartbeatService {
         }
     }
 
-    /// Completes the waits of `plan`'s todos no longer blocked, as a tick that unblocked them
-    /// would: a todo an op unblocked, dropped or settled frees its slot, and a later block re-arms.
-    pub(crate) fn release_waits(
-        &self,
-        plan: &yi_types::plan::doc::PlanId,
-        blocked: &[&yi_types::plan::doc::TodoLabel],
-    ) {
+    /// Completes the cancelled waits (with `live`, every wait) of the listed plans' todos no longer
+    /// blocked: an unblocked, dropped, settled or superseded todo frees its slot and arms afresh.
+    pub(crate) fn release_waits(&self, plans: &[(PlanId, Vec<TodoLabel>)], live: bool) {
         let owner = self.session_id();
         let done = self.store().mutate(|state| {
             let live = |job: &&mut Job| {
+                let blocked = plans
+                    .iter()
+                    .find(|(plan, _)| job.plan.as_ref() == Some(plan));
                 job.session_id == owner
-                    && job.plan.as_ref() == Some(plan)
-                    && matches!(
-                        job.status,
-                        JobStatus::Active | JobStatus::Paused | JobStatus::Cancelled
-                    )
-                    && job
-                        .unblocks
-                        .as_ref()
-                        .is_some_and(|label| !blocked.contains(&label))
+                    && (job.status == JobStatus::Cancelled
+                        || (live && matches!(job.status, JobStatus::Active | JobStatus::Paused)))
+                    && blocked.is_some_and(|(_, blocked)| {
+                        job.unblocks
+                            .as_ref()
+                            .is_some_and(|label| !blocked.contains(label))
+                    })
             };
             let mut done = Vec::new();
             for job in state.jobs.iter_mut().filter(live) {

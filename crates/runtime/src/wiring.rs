@@ -553,9 +553,9 @@ fn wire_plan_engine(
             });
         if let Some(clock) = session.heartbeat_service() {
             let clock = Arc::downgrade(&clock);
-            timer = timer.with_arm(Arc::new(move |waits| {
+            timer = timer.with_arm(Arc::new(move |scanned, waits| {
                 if let Some(clock) = clock.upgrade() {
-                    clock.arm(waits);
+                    clock.arm_plans(scanned, waits);
                 }
             }));
         }

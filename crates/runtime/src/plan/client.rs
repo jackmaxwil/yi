@@ -4,7 +4,11 @@
 use serde_json::{Map, Value};
 use yi_types::plan::canonical::Digest;
 use yi_types::plan::contract::Decider;
-use yi_types::plan::doc::{BlockedOn, Check, Delegation, PlanId, PlanState, Todo};
+use yi_types::plan::doc::{
+    BlockedOn, CLIENT_SPAWN_CAP, Check, Delegation, PlanId, PlanState, SPAWN_CAP, Spawns, Todo,
+    TodoState,
+};
+use yi_types::plan::ledger::JournalRecord;
 use yi_types::plan::op::TodoSpec;
 
 use super::declare::Blob;
@@ -14,6 +18,10 @@ use crate::schedule::{GateFn, HeartbeatService};
 /// Invariant: every journal record drafted while a client's request runs carries this key; a
 /// plan is a client's while its `init` does and no later record by the owner or the person lacks it.
 const CLIENT_MARK: &str = "client";
+
+pub(super) fn marked(extra: &Map<String, Value>) -> bool {
+    extra.get(CLIENT_MARK) == Some(&Value::Bool(true))
+}
 
 pub(super) fn mark() -> Map<String, Value> {
     let client = crate::kernel::client::from_client();
@@ -39,7 +47,7 @@ fn client_made(engine: &PlanEngine, root: &PlanId) -> bool {
     let records = (engine.store().journal(root).read()).map_or_else(|_| Vec::new(), |r| r.records);
     let mut client = false;
     for record in records.iter().filter(|record| !record.is_refusal()) {
-        let marked = record.record.extra.get(CLIENT_MARK) == Some(&Value::Bool(true));
+        let marked = marked(&record.record.extra);
         let by = record.record.actor.trim_start_matches("agent://");
         if record.record.op == "init" && record.record.plan == *root {
             let stamp = record.record.extra.get(super::ledger::SESSION_KEY);
@@ -49,6 +57,18 @@ fn client_made(engine: &PlanEngine, root: &PlanId) -> bool {
         }
     }
     client
+}
+
+/// Invariant: a root whose `init` a client sent starts at most [`CLIENT_SPAWN_CAP`] children
+/// ever, read where a child would start, so no op sequence or engine retry starts another.
+pub(super) fn spawn_cap(root: &PlanId, records: &[JournalRecord]) -> Spawns {
+    let init = records
+        .iter()
+        .find(|r| !r.is_refusal() && r.record.op == "init" && r.record.plan == *root);
+    match init.is_some_and(|init| marked(&init.record.extra)) {
+        true => CLIENT_SPAWN_CAP,
+        false => SPAWN_CAP,
+    }
 }
 
 /// A client changes only a plan a client of this session opened; any other it views.
@@ -91,9 +111,9 @@ fn one_live(engine: &PlanEngine) -> Result<(), String> {
     }
 }
 
-/// Invariant: a client's plan starts at most this many delegated attempts, each leased at most
+/// Invariant: a client's plan starts at most this many children, each leased at most
 /// [`CLIENT_CHILD_TOKENS`], so it spends at most 10,000,000 fresh tokens, a client goal's ceiling.
-pub const CLIENT_PLAN_SPAWNS: u32 = 8;
+pub const CLIENT_PLAN_SPAWNS: u32 = CLIENT_SPAWN_CAP.get();
 pub const CLIENT_CHILD_TOKENS: u64 = 1_250_000;
 
 fn shape_refusal(what: &str) -> String {
@@ -155,21 +175,26 @@ fn declared(op: &Op) -> Result<(Vec<&TodoSpec>, Vec<&Delegation>), String> {
     Ok((specs, delegations))
 }
 
-/// The delegated attempts a plan family already holds: each delegated todo's attempts so far.
+/// The children a plan family has started, which the root's fuse counts and no op lowers, and
+/// the delegated todos it holds that have not started one yet.
 fn attempts(engine: &PlanEngine, request: &OpRequest) -> u32 {
-    let Some(family) = (engine.resolve(request.plan.clone()).ok())
+    let Some((root, family)) = (engine.resolve(request.plan.clone()).ok())
         .and_then(|id| super::state::root_of(&id).ok())
-        .and_then(|root| engine.family(&root))
+        .and_then(|root| Some((root.clone(), engine.family(&root)?)))
     else {
         return 0;
     };
+    let started = family
+        .plans
+        .get(&root)
+        .map_or(0, |plan| plan.spawns().get());
     let (mut held, mut stack): (u32, Vec<&Todo>) = (
-        0,
+        started,
         family.plans.values().flat_map(|plan| &plan.todos).collect(),
     );
     while let Some(todo) = stack.pop() {
-        if todo.delegation.is_some() {
-            held = held.saturating_add(todo.attempt.get());
+        if todo.delegation.is_some() && matches!(todo.state, TodoState::Pending) {
+            held = held.saturating_add(1);
         }
         stack.extend(&todo.children);
     }
@@ -193,7 +218,7 @@ pub(super) fn bounded(engine: &PlanEngine, request: &OpRequest) -> Result<(), St
     let held = attempts(engine, request);
     if added > 0 && held.saturating_add(added) > CLIENT_PLAN_SPAWNS {
         return Err(format!(
-            "this plan holds {held} delegated attempts and the op adds {added}, past CLIENT_PLAN_SPAWNS, {CLIENT_PLAN_SPAWNS}, the children a client's plan starts; drop or settle them, or open the next plan once this one is finished"
+            "this plan has started or holds {held} children and the op adds {added}, past CLIENT_PLAN_SPAWNS, {CLIENT_PLAN_SPAWNS}, the children a client's plan ever starts; open the next plan once this one is finished"
         ));
     }
     Ok(())

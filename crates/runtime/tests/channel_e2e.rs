@@ -903,7 +903,9 @@ fn planned(
     let (owned, arm) = (root.clone(), Arc::clone(service));
     let timer = PlanTimer::new(Arc::clone(&engine))
         .with_owned(Arc::new(move || vec![owned.clone()]))
-        .with_arm(Arc::new(move |waits| arm.arm(waits)));
+        .with_arm(Arc::new(move |scanned, waits| {
+            arm.arm_plans(scanned, waits)
+        }));
     Ok((engine, root, timer))
 }
 
@@ -914,6 +916,78 @@ fn waiting_on(store: &JobStore, label: &TodoLabel) -> Vec<Job> {
         .into_iter()
         .filter(|job| job.unblocks.as_ref() == Some(label))
         .collect()
+}
+
+/// Dies with a wait the model deleted counted as armed for good: a todo still blocked keeps
+/// its cancelled wait, but once unblocked and blocked again on the same address it gets a new one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_deleted_wait_stays_stopped_until_its_todo_is_blocked_again() -> TestResult {
+    let dir = Scratch::new("yi-channel-reblock")?;
+    let (_session, todos) = session(&[])?;
+    let store = Arc::new(JobStore::open(dir.join("scheduled-jobs.json")));
+    let service = Arc::new(
+        HeartbeatService::new(Arc::clone(&store), dir.to_string_lossy())
+            .with_channels(dir.join("channels")),
+    );
+    service.bind_session("test".to_owned());
+    let mut registry = HostRegistry::default();
+    service.register(&mut registry);
+    let (engine, root, timer) = planned(&dir, &todos, &service, "wait an hour")?;
+    let label = TodoLabel::new("wait an hour")?;
+    let hourly = || BlockedOn::Channel {
+        address: "clock://every 1h".to_owned(),
+        filter: None,
+    };
+    let block = |on: BlockedOn| {
+        engine.apply(own(
+            Some(&root),
+            plan_ops::Op::Block {
+                label: label.clone(),
+                on,
+                note: "n".to_owned(),
+                ask: None,
+            },
+        ))
+    };
+    let live = || {
+        let jobs = waiting_on(&store, &label).into_iter();
+        jobs.filter(|job| job.status == yi_types::schedule::JobStatus::Active)
+            .count()
+    };
+    block(hourly())?;
+    timer.tick(std::time::Instant::now());
+    let id = (waiting_on(&store, &label).first())
+        .map(|job| job.id.clone())
+        .ok_or("no wait armed")?;
+    let payload = serde_json::json!({"id": id});
+    let deleted = registry.dispatch(
+        "rlm_heartbeat.delete",
+        payload.as_object().cloned().unwrap_or_default(),
+    );
+    deleted.ok_or("no delete handler")?.await?;
+    timer.tick(std::time::Instant::now());
+    assert_eq!(
+        live(),
+        0,
+        "the tick armed again a wait the model deleted while its todo stays blocked"
+    );
+    engine.apply(own(
+        Some(&root),
+        plan_ops::Op::Unblock {
+            label: label.clone(),
+            answer: None,
+        },
+    ))?;
+    timer.tick(std::time::Instant::now());
+    block(hourly())?;
+    timer.tick(std::time::Instant::now());
+    assert_eq!(
+        live(),
+        1,
+        "a todo blocked again on the same address got no wait: {:?}",
+        waiting_on(&store, &label)
+    );
+    Ok(())
 }
 
 /// Dies with waits armed only from the session's list (clock.rs `watch`): a sub-plan's todo

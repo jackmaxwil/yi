@@ -117,7 +117,7 @@ it settles only a goal a program made. Standing work is the
 session's: a later program stops what an earlier one, a cell or the model armed. A plan view reads
 any plan on the checkout; a program changes only a plan a program of its session opened, one live
 at a time, every check or command an op sets is judged before the op is stored, a delegate names
-`budget=` (1 to 1,250,000 tokens; at most 8 delegated attempts a plan), a `block` that polls counts
+`budget=` (1 to 1,250,000 tokens; at most 8 children a plan ever starts), a `block` that polls counts
 against the same 8 (the model's waits among them) and the same minute floor, and `intent`, the
 person's ops and `set`, `split`, `import` stay refused, as does an adapter address (`NotYet`). In a
 cell a plan is the model's own. There is no `plan.run` on a session.

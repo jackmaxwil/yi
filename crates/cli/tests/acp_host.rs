@@ -3807,7 +3807,7 @@ fn a_clients_plan_holds_its_children_to_the_spawn_and_lease_caps() -> TestResult
     let message = more["refusal"]["message"].as_str().unwrap_or_default();
     assert!(
         message.starts_with(&format!(
-            "this plan holds {spawns} delegated attempts and the op adds 1"
+            "this plan has started or holds {spawns} children and the op adds 1"
         )),
         "{more}"
     );
@@ -3822,6 +3822,141 @@ fn a_clients_plan_holds_its_children_to_the_spawn_and_lease_caps() -> TestResult
         message.starts_with("plan spend is this session's live plan a client opened"),
         "{second}"
     );
+    client.finish()
+}
+
+/// The children a plan's journal says were ever started: one `spawn_intent` record each.
+fn started(dir: &Path, plan: &str) -> Result<usize, Box<dyn Error>> {
+    Ok(journal_of(dir, plan)?
+        .matches("\"op\":\"spawn_intent\"")
+        .count())
+}
+
+/// An `append` of `count` delegated readers whose answers miss their schema: the one failure
+/// the engine retries by itself, the schema riding the op as an artifact.
+fn unparsed_readers(id: &str, plan: &str, prefix: &str, count: usize) -> Value {
+    let schema = json!({"type": "object", "required": ["x"]}).to_string();
+    let digest = yi_types::plan::canonical::Digest::of(schema.as_bytes()).to_string();
+    let reference =
+        json!({"digest": digest, "media_type": "application/json", "length": schema.len()});
+    let item = json!({"id": "s1", "critical": true, "weight": 1, "decider": {"schema": {"schema": reference}}});
+    let reader = |n: usize| {
+        json!({"label": format!("{prefix}{n}"), "contract": {"class": "reader", "items": [item]},
+        "delegation": {"spec": {"role": "reader", "budget": 1000}, "accept": {"stated": "s"}}})
+    };
+    let todos: Vec<Value> = (0..count).map(reader).collect();
+    let mut append = plan_payload(id, "append", Some(plan), json!({"todos": todos}));
+    append["artifacts"] = json!([{"media_type": "application/json", "text": schema}]);
+    append
+}
+
+/// Waits until `plan` has started `count` children and none is running; the view text then.
+fn settled_at(
+    client: &mut AcpClient,
+    session: &str,
+    (dir, plan): (&Path, &str),
+    count: usize,
+) -> Result<String, Box<dyn Error>> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut text = String::new();
+    while Instant::now() < deadline {
+        let view = op(
+            client,
+            "v",
+            session,
+            ("view", Some(plan), json!({"full": true})),
+        )?;
+        text = view["text"].as_str().unwrap_or_default().to_owned();
+        if !text.contains("- running") && started(dir, plan)? >= count {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    std::thread::sleep(Duration::from_secs(3));
+    Ok(text)
+}
+
+/// Dies with `supersede` lowering a client plan's count of children: the superseded todos
+/// stop counting, and eight more delegates start past the fuse a client's `init` set.
+#[test]
+fn a_supersede_gives_a_client_plan_no_more_children() -> TestResult {
+    let dir = plan_repo("yi-host-plansuperloop")?;
+    let script = faux_script(&dir, &vec![json!({"text": "not json"}); 40])?;
+    let mut client = spawn(
+        &dir,
+        &["--model", "faux/faux-1", "--yolo", "--faux", &script],
+    )?;
+    let session = new_faux_session(&mut client, &dir)?;
+    let cap = usize::try_from(yi_runtime::plan::CLIENT_PLAN_SPAWNS)?;
+    op(
+        &mut client,
+        "i",
+        &session,
+        ("init", None, json!({"goal": "loop", "todos": []})),
+    )?;
+    for round in 0..2 {
+        let payload = unparsed_readers(&format!("a{round}"), "loop", &format!("r{round}-"), cap);
+        let appended = result_of(&host(
+            &mut client,
+            &format!("a{round}"),
+            &session,
+            "plan.op",
+            payload,
+        )?)?;
+        let text = settled_at(&mut client, &session, (&dir, "loop"), cap)?;
+        let fresh = json!({"reason": "again", "todos": [{"label": format!("plain{round}")}]});
+        op(
+            &mut client,
+            &format!("s{round}"),
+            &session,
+            ("supersede", Some("loop"), fresh),
+        )?;
+        assert!(
+            round == 0 || appended["ok"] == false,
+            "round {round} added children past the fuse: {appended} {text}"
+        );
+    }
+    assert_eq!(
+        started(&dir, "loop")?,
+        cap,
+        "children started past the fuse"
+    );
+    client.finish()
+}
+
+/// Dies with the engine's own retry of a failed child escaping a client plan's fuse: eight
+/// delegates whose acceptance fails start sixteen children with no client request among them.
+#[test]
+fn the_engines_retries_count_against_a_client_plans_children() -> TestResult {
+    let dir = plan_repo("yi-host-planretry")?;
+    let script = faux_script(&dir, &vec![json!({"text": "not json"}); 40])?;
+    let mut client = spawn(
+        &dir,
+        &["--model", "faux/faux-1", "--yolo", "--faux", &script],
+    )?;
+    let session = new_faux_session(&mut client, &dir)?;
+    let cap = usize::try_from(yi_runtime::plan::CLIENT_PLAN_SPAWNS)?;
+    op(
+        &mut client,
+        "i",
+        &session,
+        ("init", None, json!({"goal": "retry", "todos": []})),
+    )?;
+    let added = result_of(&host(
+        &mut client,
+        "a",
+        &session,
+        "plan.op",
+        unparsed_readers("a", "retry", "f", cap),
+    )?)?;
+    assert_eq!(added["ok"], true, "{added}");
+    let text = settled_at(&mut client, &session, (&dir, "retry"), cap)?;
+    assert_eq!(
+        started(&dir, "retry")?,
+        cap,
+        "children started past the fuse: {text}"
+    );
+    assert!(text.contains("- pending f0 retries 1"), "{text}");
     client.finish()
 }
 
@@ -4021,6 +4156,82 @@ fn a_clients_stop_of_a_todos_wait_is_refused_and_the_count_holds() -> TestResult
         ("block", at, watched("w2", 3_600_000)),
     )?;
     assert_eq!(armed["ok"], true, "{armed}");
+    client.finish()
+}
+
+/// Dies with a superseded plan's sub-plan wait left live: the todo is gone with its sub-plan, so
+/// its slot must free with the op, not linger counted until the wait next ticks.
+#[test]
+fn a_supersede_frees_the_waits_of_the_todos_it_removes() -> TestResult {
+    let dir = plan_repo("yi-host-plansup")?;
+    let script = faux_script(&dir, &[json!({"text": "hi"})])?;
+    let flags = ["--model", "faux/faux-1", "--yolo", "--faux", &script];
+    let mut client = spawn(&dir, &flags)?;
+    let session = new_faux_session(&mut client, &dir)?;
+    op(
+        &mut client,
+        "i",
+        &session,
+        (
+            "init",
+            None,
+            json!({"goal": "sup", "todos": [{"label": "p"}]}),
+        ),
+    )?;
+    let at = Some("sup");
+    op(
+        &mut client,
+        "s",
+        &session,
+        ("start", at, json!({"label": "p"})),
+    )?;
+    let split = op(
+        &mut client,
+        "d",
+        &session,
+        (
+            "decompose",
+            at,
+            json!({"label": "p", "todos": [{"label": "w"}]}),
+        ),
+    )?;
+    let todos = split["plan"]["todos"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let sub = (todos.iter().find_map(|todo| todo["subplan"].as_str()))
+        .ok_or_else(|| format!("no sub-plan: {split}"))?
+        .to_owned();
+    let blocked = op(
+        &mut client,
+        "b",
+        &session,
+        ("block", Some(&sub), watched("w", 3_600_000)),
+    )?;
+    assert_eq!(blocked["ok"], true, "{blocked}");
+    let live = |client: &mut AcpClient, tag: &str| -> Result<usize, Box<dyn Error>> {
+        let listed = result_of(&host(client, tag, &session, "rlm_watch.list", json!({}))?)?;
+        Ok((listed["watchers"].as_array().into_iter().flatten())
+            .filter(|job| job["status"] == "active")
+            .count())
+    };
+    assert_eq!(live(&mut client, "l0")?, 1);
+    let gone = op(
+        &mut client,
+        "r",
+        &session,
+        (
+            "supersede",
+            at,
+            json!({"reason": "r", "todos": [{"label": "q"}]}),
+        ),
+    )?;
+    assert_eq!(gone["ok"], true, "{gone}");
+    assert_eq!(
+        live(&mut client, "l1")?,
+        0,
+        "the superseded sub-plan's wait still holds its slot"
+    );
     client.finish()
 }
 

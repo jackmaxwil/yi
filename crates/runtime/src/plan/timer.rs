@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tokio::sync::Notify;
-use yi_types::plan::doc::{Plan, PlanId, PlanState, TodoState};
+use yi_types::plan::doc::{Plan, PlanId, PlanState, TodoLabel, TodoState};
 
 use super::ops::PlanEngine;
 use crate::family::{MemberView, StuckLatch};
@@ -17,7 +17,8 @@ const IDLE_POLL: Duration = Duration::from_secs(60);
 pub type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
 pub type Children = Arc<dyn Fn() -> Vec<MemberView> + Send + Sync>;
 pub type Owned = Arc<dyn Fn() -> Vec<PlanId> + Send + Sync>;
-pub type Arm = Arc<dyn Fn(&[crate::schedule::clock::Wait]) + Send + Sync>;
+pub type Arm =
+    Arc<dyn Fn(&[(PlanId, Vec<TodoLabel>)], &[crate::schedule::clock::Wait]) + Send + Sync>;
 
 /// The plan's host timer: each wake runs the lease job, the stuck job and the dispatch backstop.
 /// A blocked todo's wait is a channel subscription, never this loop's (D287).
@@ -96,7 +97,7 @@ impl PlanTimer {
                 .ok()
                 .filter(|plan| plan.state == PlanState::Active)
         };
-        let mut waits = Vec::new();
+        let (mut waits, mut scanned) = (Vec::new(), Vec::new());
         for root in roots.iter().filter_map(active) {
             let subs: Vec<Plan> = root
                 .todos
@@ -104,14 +105,17 @@ impl PlanTimer {
                 .filter_map(|todo| active(todo.subplan.as_ref()?))
                 .collect();
             for plan in std::iter::once(&root).chain(&subs) {
+                let mut blocked = Vec::new();
                 for todo in &plan.todos {
                     if let TodoState::Blocked { on, .. } = &todo.state {
                         waits.push((Some(plan.id.clone()), todo.label.clone(), on.clone()));
+                        blocked.push(todo.label.clone());
                     }
                 }
+                scanned.push((plan.id.clone(), blocked));
             }
         }
-        arm(&waits);
+        arm(&scanned, &waits);
     }
 
     /// The stuck job: one `[child <name> stuck: <note>]` per episode, from the records the

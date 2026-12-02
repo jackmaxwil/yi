@@ -6,8 +6,8 @@ use serde_json::Value;
 use yi_types::plan::canonical::Digest;
 use yi_types::plan::contract::{self, Outcome, Verdict, VerificationToken};
 use yi_types::plan::doc::{
-    AgentId, BlockedOn, Check, GoalText, Plan, PlanId, PlanState, PlanTier, SPAWN_CAP, Todo,
-    TodoAddr, TodoLabel, TodoState, TodoStateName,
+    AgentId, BlockedOn, Check, GoalText, Plan, PlanId, PlanState, PlanTier, SPAWN_CAP, Spawns,
+    Todo, TodoAddr, TodoLabel, TodoState, TodoStateName,
 };
 use yi_types::plan::ledger::{AttemptId, EffectId, JournalRecord, Seq};
 use yi_types::url::Url;
@@ -99,9 +99,15 @@ pub struct RootState {
     pub effects: BTreeSet<EffectId>,
     pub verifications: BTreeMap<EffectId, Verification>,
     pub mark: Option<(Seq, Digest)>,
+    /// The root's fuse when its `init` set one below [`SPAWN_CAP`]: a client's plan's.
+    pub spawn_cap: Option<Spawns>,
 }
 
 impl RootState {
+    pub fn cap(&self) -> Spawns {
+        self.spawn_cap.unwrap_or(SPAWN_CAP)
+    }
+
     pub fn plan(&self, id: &PlanId) -> Result<&Plan, PlanOpError> {
         self.plans.get(id).ok_or(PlanOpError::NoPlan)
     }
@@ -230,6 +236,9 @@ pub fn apply(state: &mut RootState, record: &JournalRecord) -> Result<(), Reduce
     if record.is_refusal() {
         return apply_refusal(state, record, &id, kind, bad_args);
     }
+    if kind == "init" && id.is_root() && super::client::marked(&record.record.extra) {
+        state.spawn_cap = Some(yi_types::plan::doc::CLIENT_SPAWN_CAP);
+    }
     match kind {
         KIND_VERIFICATION_REQUESTED => {
             let label = record.record.todo.clone().ok_or(ReduceError::NoTodo {
@@ -290,11 +299,12 @@ pub fn apply(state: &mut RootState, record: &JournalRecord) -> Result<(), Reduce
             }
             let attempt = record.attempt.unwrap_or(AttemptId::FIRST);
             let root = root_of(&id).map_err(failed)?;
+            let cap = state.cap();
             let plan = state.plan_mut(&root).map_err(failed)?;
-            if plan.spawns() >= SPAWN_CAP {
+            if plan.spawns() >= cap {
                 return Err(failed(PlanOpError::SpawnCeilingExhausted {
                     spent: plan.spawns(),
-                    cap: SPAWN_CAP,
+                    cap,
                 }));
             }
             plan.charge_spawn();

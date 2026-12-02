@@ -533,6 +533,13 @@ impl HeartbeatService {
         self.arm(&waits);
     }
 
+    /// The plan timer's arming: a cancelled wait whose todo the scanned plans no longer hold
+    /// blocked is completed first, so a later block of that todo on the same address arms anew.
+    pub fn arm_plans(&self, scanned: &[(PlanId, Vec<TodoLabel>)], waits: &[Wait]) {
+        self.release_waits(scanned, false);
+        self.arm(waits);
+    }
+
     /// Invariant: a cancelled wait of a still-blocked todo stays cancelled, so a cancel never
     /// frees a standing slot the plan timer's next tick fills again uncounted.
     pub fn arm(&self, waits: &[Wait]) {
@@ -568,6 +575,7 @@ impl HeartbeatService {
                     && (job.plan.is_none() || job.plan.as_ref() == plan)
                     && (matches!(job.status, JobStatus::Active | JobStatus::Paused)
                         || (job.status == JobStatus::Cancelled
+                            && job.plan.as_ref() == plan
                             && (spec.is_none() || job.watcher.as_ref().map(|w| &w.spec) == spec)))
             })
         };
