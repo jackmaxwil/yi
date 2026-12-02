@@ -1,9 +1,42 @@
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+
 use yi_types::entry::Entry;
 use yi_types::message::{AgentMessage, Attribution, Content, UserContent};
 use yi_types::plan::doc::TodoState;
 use yi_types::todo::{Claim, TodoList};
 
 use crate::AgentSession;
+
+enum CaptureCall {
+    Bash(Vec<PathBuf>),
+    Read(PathBuf),
+}
+
+fn capture_paths(command: &str) -> Vec<PathBuf> {
+    let mut paths = yi_permission::redirect_paths(command);
+    for words in yi_permission::command_segments(command) {
+        if words.first().and_then(|word| word.rsplit('/').next()) != Some("cp")
+            || words
+                .iter()
+                .any(|word| word.starts_with("-t") || word.starts_with("--target-directory"))
+        {
+            continue;
+        }
+        let mut operands = words
+            .iter()
+            .skip(1)
+            .filter(|word| !word.starts_with('-') && !word.contains(['<', '>']))
+            .rev();
+        if let (Some(target), Some(_)) = (operands.next(), operands.next()) {
+            paths.push(target.clone());
+        }
+    }
+    paths
+        .iter()
+        .map(|path| yi_permission::lexical_normalize(path.as_ref()))
+        .collect()
+}
 
 #[derive(Default)]
 pub struct History {
@@ -13,6 +46,10 @@ pub struct History {
     written: Vec<(String, String)>,
     touched: Option<u64>,
     claims: Vec<Claim>,
+    pictured: bool,
+    ran: String,
+    pending: HashMap<String, CaptureCall>,
+    captures: HashSet<PathBuf>,
 }
 
 impl History {
@@ -46,6 +83,10 @@ impl History {
                     .into_iter()
                     .map(|(id, text)| (id.to_owned(), text.to_owned())),
             );
+            for (id, command) in super::coupling::commands_of(&message) {
+                let paths = capture_paths(&command);
+                self.pending.insert(id, CaptureCall::Bash(paths));
+            }
             match message {
                 AgentMessage::User {
                     content: UserContent::Text(text),
@@ -55,28 +96,77 @@ impl History {
                     if attribution == Attribution::User {
                         self.seen.clear();
                         self.written.clear();
+                        self.pictured = false;
+                        self.ran.clear();
+                        self.pending.clear();
+                        self.captures.clear();
                     }
                     self.seen.push_str(&text);
                     self.seen.push('\n');
                     self.asked.push_str(&text);
                     self.asked.push('\n');
                 }
-                AgentMessage::ToolResult { content, .. } => {
+                AgentMessage::ToolResult {
+                    tool_call_id,
+                    tool_name,
+                    content,
+                    is_error,
+                    details,
+                    ..
+                } => {
+                    let captured = match self.pending.remove(&tool_call_id) {
+                        Some(CaptureCall::Bash(paths))
+                            if tool_name == "bash"
+                                && !is_error
+                                && details.as_ref().is_none_or(|d| {
+                                    d.get("exitCode").and_then(serde_json::Value::as_i64) == Some(0)
+                                }) =>
+                        {
+                            self.captures.extend(paths);
+                            false
+                        }
+                        Some(CaptureCall::Read(path)) if tool_name == "read" && !is_error => {
+                            self.captures.contains(&path)
+                        }
+                        _ => false,
+                    };
                     for block in content {
-                        if let Content::Text { text, .. } = block {
-                            self.seen.push_str(&text);
-                            self.seen.push('\n');
+                        match block {
+                            Content::Text { text, .. } => {
+                                self.seen.push_str(&text);
+                                self.seen.push('\n');
+                                if matches!(tool_name.as_str(), "bash" | "ipython") {
+                                    self.ran.push_str(&text);
+                                    self.ran.push('\n');
+                                }
+                            }
+                            Content::Image { .. }
+                                if !is_error && (tool_name == "bash" || captured) =>
+                            {
+                                self.pictured = true;
+                            }
+                            _ => {}
                         }
                     }
                 }
                 AgentMessage::Assistant { content, .. } => {
                     for block in content {
                         let Content::ToolCall {
-                            name, arguments, ..
+                            id,
+                            name,
+                            arguments,
+                            ..
                         } = block
                         else {
                             continue;
                         };
+                        if name == "read"
+                            && let Some(path) =
+                                arguments.get("path").and_then(serde_json::Value::as_str)
+                        {
+                            let path = yi_permission::lexical_normalize(path.as_ref());
+                            self.pending.insert(id, CaptureCall::Read(path));
+                        }
                         if name != "write" {
                             continue;
                         }
@@ -107,6 +197,10 @@ impl History {
             self.written.clear();
             self.asked.clear();
             self.claims.clear();
+            self.pictured = false;
+            self.ran.clear();
+            self.pending.clear();
+            self.captures.clear();
         }
         let previous = std::mem::take(&mut self.claims);
         let (_, records) = self.observe_records(store);
@@ -137,6 +231,15 @@ impl History {
 
     pub(crate) fn seen(&self) -> &str {
         &self.seen
+    }
+
+    /// A tool printed `span` since the typed prompt, and the prompt's own words did not.
+    pub(crate) fn printed(&self, span: &str) -> bool {
+        self.ran.contains(span) && !self.asked.contains(span)
+    }
+
+    pub(crate) fn pictured(&self) -> bool {
+        self.pictured
     }
 
     pub(crate) fn written(&self) -> &[(String, String)] {
@@ -208,7 +311,7 @@ pub fn session_claims(session: &AgentSession) -> Vec<Claim> {
     };
     history.claims_cached(&todos.list(), &store, todos.touched())
 }
-fn quoted(evidence: &str) -> Vec<&str> {
+pub(crate) fn quoted(evidence: &str) -> Vec<&str> {
     evidence
         .split('`')
         .skip(1)

@@ -345,7 +345,7 @@ async fn do_goes_on_after_its_cell_returns_and_tells_the_host_when_it_ends() -> 
     tokio::time::timeout(std::time::Duration::from_secs(60), waited).await?;
     let ended = rig.ended.lock().map_err(|_| "poisoned")?.join("\n");
     assert!(
-        ended.contains("\"name\":\"run1\"") && ended.contains("0 proven, 0 left"),
+        ended.contains("\"name\":\"run1\"") && ended.contains("0 proven by tests, 0 left"),
         "{ended}"
     );
     let read = rig

@@ -3,7 +3,7 @@ use std::error::Error;
 use ratatui::style::Style;
 use serde_json::json;
 use yi_tui::cell::{Cell, ToolCell, ToolStatus, TranscriptMode};
-use yi_tui::colors::{ColorTier, Theme};
+use yi_tui::colors::{ColorTier, Theme, srgb_linear};
 use yi_tui::highlight::{Token, lang_for, spans, tokens};
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -654,18 +654,9 @@ fn a_non_ascii_identifier_is_coloured_whole_or_not_at_all() -> TestResult {
     Ok(())
 }
 
-fn linear(v: u8) -> f64 {
-    let v = f64::from(v) / 255.0;
-    if v <= 0.04045 {
-        v / 12.92
-    } else {
-        ((v + 0.055) / 1.055).powf(2.4)
-    }
-}
-
 /// Oklab, where equal distances look equally different; two units is the least the eye notices.
 fn oklab([r, g, b]: [u8; 3]) -> [f64; 3] {
-    let (r, g, b) = (linear(r), linear(g), linear(b));
+    let (r, g, b) = (srgb_linear(r), srgb_linear(g), srgb_linear(b));
     let l = (0.412_221_470_8 * r + 0.536_332_536_3 * g + 0.051_445_992_9 * b).cbrt();
     let m = (0.211_903_498_2 * r + 0.680_699_545_1 * g + 0.107_396_956_6 * b).cbrt();
     let s = (0.088_302_461_9 * r + 0.281_718_837_6 * g + 0.629_978_700_5 * b).cbrt();
@@ -676,15 +667,17 @@ fn oklab([r, g, b]: [u8; 3]) -> [f64; 3] {
     ]
 }
 
-pub fn contrast(a: [u8; 3], b: [u8; 3]) -> f64 {
-    let y = |[r, g, b]: [u8; 3]| 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
-    (y(a).max(y(b)) + 0.05) / (y(a).min(y(b)) + 0.05)
-}
-
 /// The ground and text are TokyoNight Moon's, which the built-in palette is written for.
 #[test]
 fn the_built_in_code_colours_stay_apart_and_clear_of_the_ground() -> TestResult {
     let (ground, text) = ([0x22, 0x24, 0x36], [0xc8, 0xd3, 0xf5]);
+    let contrast = |[r, g, b]: [u8; 3], [s, t, u]: [u8; 3]| {
+        yi_tui::colors::contrast(
+            ratatui::style::Color::Rgb(r, g, b),
+            ratatui::style::Color::Rgb(s, t, u),
+        )
+        .ok_or("RGB contrast unavailable")
+    };
     let theme = Theme::new(ColorTier::TrueColor, true);
     let rgb = |token| match theme.syntax_style(token).fg {
         Some(ratatui::style::Color::Rgb(r, g, b)) => Ok([r, g, b]),
@@ -704,9 +697,9 @@ fn the_built_in_code_colours_stay_apart_and_clear_of_the_ground() -> TestResult 
     }
     for (i, (name, colour)) in colours.iter().enumerate() {
         assert!(
-            contrast(*colour, ground) >= 7.0,
+            contrast(*colour, ground)? >= 7.0,
             "{name} on the ground: {}",
-            contrast(*colour, ground)
+            contrast(*colour, ground)?
         );
         for (other, earlier) in colours.iter().take(i) {
             let gap = oklab(*colour)
@@ -721,7 +714,7 @@ fn the_built_in_code_colours_stay_apart_and_clear_of_the_ground() -> TestResult 
     }
     let operator = rgb(Token::Operator)?;
     assert!(
-        contrast(operator, ground) >= 6.0 && contrast(operator, text) > 1.3,
+        contrast(operator, ground)? >= 6.0 && contrast(operator, text)? > 1.3,
         "{operator:?}"
     );
     Ok(())

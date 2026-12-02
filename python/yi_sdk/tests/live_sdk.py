@@ -1,12 +1,13 @@
 """The design's use cases against the real binary on the stand-in model, and every example file run
 as a program. Not picked up by `unittest discover` (no `test` prefix): it needs a built `yi`, so
 crates/cli/tests/python_sdk.rs runs it with YI_BIN pointing at the binary cargo built."""
-import ast, asyncio, contextlib, dataclasses, gc, io, json, os, pathlib, subprocess, sys, threading, time, unittest
+import ast, asyncio, contextlib, dataclasses, gc, io, json, os, pathlib, shutil, subprocess, sys, threading, time, unittest
 from unittest import mock
 
 import yi_sdk as yi
 from record import reply
-from scratch import BIN, Live, children, cmdline
+from scratch import BIN, Live, children, cmdline, place
+import test_kit
 
 EXAMPLES = pathlib.Path(__file__).resolve().parents[1] / "examples"
 WRITE = {"tool": "write", "args": {"path": "note.txt", "content": "tidy\n"}}
@@ -284,6 +285,59 @@ class Review(Live):
                 return turn, children()
         self.assertEqual(asyncio.run(main())[1], [], "the async twin kept the child after a break")
 
+    def test_kill_ends_the_turn_and_every_command_its_tools_left_in_both_twins(self):
+        # Sleepers named by this test's own path, so a concurrent run neither sees nor kills them.
+        marker = str(self.where / "sleeper")
+        sleeper = f"{sys.executable} -c 'import time; time.sleep(600)' {marker}"
+        hung = [{"tool": "bash", "args": {"command": f"{sleeper} & {sleeper}"}}]
+
+        def left():
+            pids = subprocess.run(["pgrep", "-f", marker], capture_output=True, text=True).stdout.split()
+            for pid in pids:
+                os.kill(int(pid), 9)
+            return pids
+        with yi.testing.faux(replies=hung) as model:
+            s = self.yi.session(model=model, here=True, approve="yolo")
+            turn = s.start("Wait.")
+            next(e for e in turn if isinstance(e, yi.ToolStart))
+            time.sleep(1)
+            killer = threading.Thread(target=s.kill)
+            killer.start()
+            self.assertEqual(turn.result(timeout=30).final, "error")
+            killer.join()
+        self.assertEqual(left(), [], "a command the bash tool started outlived the blocking twin's kill()")
+
+        async def main():
+            with yi.testing.faux(replies=hung) as model:
+                s = await yi.aio.Yi(home=self.home, bin=BIN).session(model=model, here=True, approve="yolo")
+                turn = await s.start("Wait.")
+                async for event in turn:
+                    if isinstance(event, yi.ToolStart):
+                        break
+                await asyncio.sleep(1)
+                await s.kill()
+        asyncio.run(main())
+        self.assertEqual(left(), [], "a command the bash tool started outlived the async twin's kill()")
+
+    def test_an_unattended_session_goes_on_past_a_question_where_a_plain_one_ends_asked(self):
+        question = {"tool": "ask_user", "args": {"question": "Which?", "options": [{"label": "a"}, {"label": "b"}], "default": "a"}}
+        got = []
+        for unattended in (True, False):
+            with yi.testing.faux(replies=[question, "went on with a"]) as model:
+                a = self.yi.ask("Pick.", model=model, here=True, unattended=unattended)
+            got.append((a.final, a.text))
+        self.assertEqual(got, [("stop", "went on with a"), ("asked", "")])
+
+    def test_a_session_directory_and_an_environment_reach_the_child(self):
+        with mock.patch.dict(os.environ, {"OUTSIDE": "x"}):
+            env = {**{k: v for k, v in os.environ.items() if k != "OUTSIDE"}, "CANARY": "seen"}
+            with yi.testing.faux(replies=[{"tool": "bash", "args": {"command": "env > env.txt"}}, "done"]) as model:
+                a = yi.Yi(home=self.home, bin=BIN, env=env).ask("Look.", model=model, here=True, approve="yolo",
+                                                               session_dir=self.where / "kept")
+        said = (self.repo / "env.txt").read_text()
+        self.assertEqual(("CANARY=seen" in said, "OUTSIDE=" in said), (True, False))
+        self.assertTrue(list((self.where / "kept").rglob(f"*{a.session}.jsonl")), "the session's file is not under session_dir")
+
     def test_a_childs_ask_reaches_the_callback_naming_the_child(self):
         seen, cell = [], []
         script = [reply(tool="ipython", args={"code": kid()}, call="root1"),
@@ -336,6 +390,15 @@ await f.rewind(await f.head())
 await f.discard()
 rows = await t.log(1)
 print(json.dumps([f.name, str(t), len(f.base), d["summary"], d["would_conflict"], m["summary"], len(rows)]))
+"""
+
+# Work that runs or arms a command: a watcher and its check, a subscription, a tree check.
+STANDING = """import json
+w = await rlm.watch("false", every="1h")
+c = await rlm.check_watcher(w["id"])
+h = await rlm.subscribe("clock://every 1h", {"label": "tick"})
+t = await rlm.tree().check("true")
+print(json.dumps([w["watcher"]["spec"]["probe"], c["watcher"]["watcher"]["probeCount"] >= 1, h["job"]["label"], t["state"], t["exit_code"]]))
 """
 
 
@@ -469,7 +532,7 @@ class Children(Live):
                 shown, paused = s.watcher(w), s.pause(h)
                 view, status = s.plan_op("view"), s.compact_status()
                 refusals = []
-                for bad in (s.goal, lambda: s.plan_op("init", {"goal": "g"})):
+                for bad in (s.goal, lambda: s.plan_op("set", {"rows": []})):
                     with self.assertRaises((yi.Failed, yi.NotYet)) as refused:
                         bad()
                     refusals.append((type(refused.exception), str(refused.exception)))
@@ -481,7 +544,11 @@ class Children(Live):
         self.assertEqual((view.ok, view.refusal["kind"], status.scheduled), (False, "no_plan", False))
         self.assertEqual(refusals, [
             (yi.Failed, "No goal exists for this session; create one with goal.create."),
-            (yi.NotYet, 'plan.op init is not offered to a client: _yi/host offers plan.op with op "view" only')])
+            (yi.NotYet, "plan.op set is not offered to a client: _yi/host offers plan.op view, init, append, start, "
+                        "submit, done, fail, block, unblock, retry, drop, decompose, supersede, repair, accepted_by_user, "
+                        "resolve, fuse_reset; set, split, reorder, add_edge and reconcile are the model's plan tool's, "
+                        "import reads a plan from a url no gate judges before it is stored, and program records a kernel "
+                        "cell a client does not have")])
         self.assertEqual((stopped.cancelled, stopped.id, gone.deleted, after), (True, w, True, ("cancelled", "cancelled")))
 
     def test_the_async_twin_reads_standing_work_too(self):
@@ -490,6 +557,86 @@ class Children(Live):
                 return (await s.watchers(), await s.subscriptions(), (await s.plan_op("view")).ok,
                         (await s.compact_status()).context_window > 0)
         self.assertEqual(asyncio.run(main()), ((), (), False, True))
+
+    def test_one_standing_work_program_runs_alike_outside_yi_and_as_a_kernel_cell(self):
+        here, there = self.twins(STANDING, ["hi"])
+        self.assertEqual(json.loads(here), ["false", True, "tick", "green", 0])
+        self.assertEqual(there.splitlines()[0], here.rstrip("\n"), there)
+
+    def test_a_commands_ask_reaches_approve_as_a_bash_call_and_a_denial_arms_nothing(self):
+        seen = []
+
+        def approve(call):
+            seen.append((call.tool, call.args["command"], call.child))
+            return yi.DENY if "touch" in call.args["command"] else yi.ALLOW
+
+        touch = lambda name: f"touch '{self.repo / name}'"
+        with self.yi.session(here=True, approve=approve) as s:
+            refused = []
+            for arm in (lambda: s.watch(touch("w"), every="1h"),
+                        lambda: s.watch("false", fail_probe=touch("f"), every="1h"),
+                        lambda: s.subscribe(f"exec://{touch('x')}?every=1h", {"label": "x"}),
+                        lambda: s.tree().check(touch("t")),
+                        lambda: s.goal_create("ship it", token_budget=100, check=touch("g"))):
+                with self.assertRaises(yi.Failed) as denied:
+                    arm()
+                refused.append("Permission denied" in str(denied.exception))
+            left = (s.watchers(), s.subscriptions())
+            with self.assertRaises(yi.NotYet) as unbudgeted:
+                s.goal_create("ship it", token_budget=0)
+            kept = s.watch("false", every="1h")
+            paused = s.pause(s.subscribe("clock://every 1h", {"label": "tick"}).job)
+            resumed = s.resume(paused)
+        self.assertEqual(refused, [True] * 5)
+        self.assertEqual(left, ((), ()))
+        self.assertFalse(any((self.repo / name).exists() for name in "wfxtg"))
+        self.assertIn("names a token_budget of 1 to GOAL_TOKENS_MAX", str(unbudgeted.exception))
+        self.assertEqual(seen, [("bash", touch("w"), None), ("bash", "false", None), ("bash", touch("f"), None),
+                                ("bash", touch("x"), None), ("bash", touch("t"), None), ("bash", touch("g"), None),
+                                ("bash", "false", None)])
+        self.assertEqual((kept.watcher["spec"]["probe"], paused.status, resumed.job.status), ("false", "paused", "active"))
+
+    def test_the_async_twin_arms_and_resumes_too(self):
+        async def main():
+            async with yi.aio.Yi(home=self.home, bin=BIN).session(here=True, approve="yolo") as s:
+                job = (await s.subscribe("clock://every 1h", {"label": "tick"})).job
+                await s.pause(job)
+                goal = await s.goal_create("ship it", token_budget=100)
+                return ((await s.resume(job)).job.status, (await s.watch("false", every="1h")).status,
+                        (await s.tree().check("true")).state, goal.token_budget, (await s.goal_update("blocked")).status)
+        self.assertEqual(asyncio.run(main()), ("active", "active", "green", 100, "blocked"))
+
+    def test_a_programs_plan_check_is_asked_about_and_done_runs_the_judged_one(self):
+        seen = []
+
+        def approve(call):
+            seen.append(call.args["command"])
+            return yi.DENY if "gone" in call.args["command"] else yi.ALLOW
+
+        check = lambda command: yi.contract(yi.cmd(command, critical=True))
+        with self.yi.session(here=True, approve=approve) as s:
+            plan = s.plan("ship it")
+            with self.assertRaises(yi.Refused) as denied:
+                plan.todo("doomed", accept=check("rm -f gone"))
+            build = plan.todo("build", accept=check("rm -f kept"))
+            again = plan.todo("build", accept=check("rm -f kept"))
+            build.start()
+            build.done()
+            later = s.attach_plan()
+        self.assertIn("Permission denied", str(denied.exception))
+        self.assertEqual(seen, ["rm -f gone", "rm -f kept"])
+        self.assertEqual((again.label, later.id, later["build"]._doc["resolution"]), ("build", plan.id, "verified_done"))
+        self.assertEqual([t.key for t in later.todos], ["build"])
+
+    def test_the_async_twin_runs_a_plan_too(self):
+        async def main():
+            async with yi.aio.Yi(home=self.home, bin=BIN).session(here=True, approve="yolo") as s:
+                plan = await s.plan("ship it")
+                todo = await plan.todo("build", accept=yi.aio.contract(yi.aio.cmd("true", critical=True)))
+                await todo.start()
+                await todo.done()
+                return await todo.state(), (await s.attach_plan(plan.id)).id
+        self.assertEqual(asyncio.run(main()), ("done", "ship-it"))
 
     def test_a_service_answers_mail_and_ends_on_delete_with_the_kernels_refusals(self):
         with yi.testing.faux(replies=["ready", "thinking about it", "the answer is 42"]) as model:
@@ -636,6 +783,83 @@ class LentTools(Live):
                       str(refused.exception))
 
 
+class SameProgram(Live):
+    """examples/same_program.py, not one byte changed, run as a program outside Yi and sent as a cell
+    to a session's kernel inside it: both on the stand-in model with one cassette, in places of their own."""
+
+    GREETING = "hello from the greeter"
+
+    def stage(self, name):
+        where = place(f"{self.slot()}-{name}")
+        self.addCleanup(shutil.rmtree, where, ignore_errors=True)
+        (where / "repo" / "dirt.txt").write_text("uncommitted\n")
+        cassette = where / "cassette.jsonl"
+        cassette.write_text(json.dumps(reply(self.GREETING)) + "\n")
+        return where, cassette
+
+    def outside(self, program):
+        where, cassette = self.stage("out")
+        (where / "program.py").write_bytes(program)
+        # The binary the program finds on YI_BIN, with the cassette as one more launch flag.
+        wrapper = where / "yi"
+        wrapper.write_text(f'#!/bin/sh\nexec "{BIN}" "$@" --faux "{cassette}"\n')
+        wrapper.chmod(0o755)
+        env = {**os.environ, "HOME": str(where / "home"), "YI_BIN": str(wrapper), "PYTHONPATH": os.pathsep.join(sys.path)}
+        done = subprocess.run([sys.executable, str(where / "program.py")], cwd=where / "repo", env=env,
+                              capture_output=True, text=True, timeout=90)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout
+
+    def inside(self, program):
+        where, cassette = self.stage("in")
+        src = str(pathlib.Path(yi.__file__).parents[1])
+
+        async def run(s, code):
+            sent = await s.pipe.run(s._core.call("_yi/kernel_execute", {"sessionId": s.id, "code": code}))
+            while (ev := await s.pipe.run(s._core.tail())) is not None:
+                if isinstance(ev, yi.ToolEnd) and ev.id == sent["callId"]:
+                    return "".join(c.text or "" for c in ev.result.content or ())
+
+        async def main():
+            model = yi.testing.Faux(())
+            model.path = str(cassette)
+            async with yi.aio.Yi(home=where / "home", bin=BIN).session(model=model, here=True, cwd=where / "repo") as s:
+                s._core.tailing = True
+                # The kernel venv has no yi_sdk; the checkout's is put on the path by a cell of its own.
+                await run(s, f"import sys; sys.path.insert(0, {src!r})")
+                shown = await run(s, program.decode())
+                s._core.tailing = False
+                return shown, [k.session_name for k in await s.list_subagents()]
+
+        return asyncio.run(main())
+
+    def test_one_program_runs_unchanged_outside_yi_and_as_a_cell_inside(self):
+        program = (EXAMPLES / "same_program.py").read_bytes()
+        here = json.loads(self.outside(program))
+        shown, family = self.inside(program)
+        # The kernel may add its once-per-session `rlm` notice after the program's own line.
+        there = json.loads(shown.splitlines()[0]) if shown.strip().startswith("{") else shown
+        # Equal where they must be; the child's id, session directory and the fork's base commit
+        # differ between the two places by construction, so the summary leaves them out.
+        self.assertEqual(there, here, shown)
+        self.assertEqual(here, {"child": self.GREETING, "diff": ["+1 -0 dirt.txt"], "note": self.GREETING})
+        # The cell's child is the cell's own session's, not one in a yi acp the cell started.
+        self.assertEqual(family, ["greeter"])
+
+    PLAN = (b"import asyncio, json\n\nimport yi_sdk.aio as yi\n\n\nasync def main():\n"
+            b"    async with yi.session() as s:\n        plan = await s.plan('ship it')\n"
+            b"        todo = await plan.todo('build', accept=yi.contract(yi.cmd('true', critical=True)))\n"
+            b"        await todo.start()\n        await todo.done()\n"
+            b"        print(json.dumps([plan.id, await todo.state(), (await s.attach_plan(plan.id)).id]))\n\n\n"
+            b"asyncio.run(main())\n")
+
+    def test_one_plan_program_runs_unchanged_outside_yi_and_as_a_cell_inside(self):
+        here = json.loads(self.outside(self.PLAN))
+        shown, _ = self.inside(self.PLAN)
+        self.assertEqual(here, ["ship-it", "done", "ship-it"])
+        self.assertEqual(json.loads(shown.splitlines()[0]), here, shown)
+
+
 class Examples(Live):
     """Every documented example is run as a program, so none can rot."""
 
@@ -652,8 +876,16 @@ class Examples(Live):
                     "approve.py": "faux: \n",
                     "person.py": "Using postgres.\n", "faux_test.py": "ok\n", "stream.py": "faux: \n",
                     "aio_ask.py": "faux: \nfaux: \nstop\n", "typed.py": "src/auth.rs 41\n0\n",
-                    "children.py": "reader faux: \n", "tools.py": "It shipped.\n"}
-        self.assertEqual(sorted(expected), sorted(p.name for p in EXAMPLES.glob("*.py") if not p.name.startswith("daemon_")))
+                    "children.py": "reader faux: \n", "tools.py": "It shipped.\n",
+                    "same_program.py": '{"child": "faux: ", "diff": [], "note": "faux:"}\n'}
+        # Examples that drive no yi, each run elsewhere: running one here would reach a real forge.
+        elsewhere = {"kit_rows.py": test_kit.KitRows}
+        self.assertEqual(sorted([*expected, *elsewhere]),
+                         sorted(p.name for p in EXAMPLES.glob("*.py") if not p.name.startswith("daemon_")))
+        for name, case in elsewhere.items():
+            with self.subTest(name):
+                ran = unittest.TextTestRunner(stream=io.StringIO()).run(unittest.defaultTestLoader.loadTestsFromTestCase(case))
+                self.assertTrue(ran.wasSuccessful() and ran.testsRun, f"{name}'s own test {case.__name__} did not pass")
         for name, out in expected.items():
             with self.subTest(name):
                 self.assertEqual(self.run_example(name), out)

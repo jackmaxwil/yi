@@ -642,8 +642,8 @@ pub struct HostJobPayload {
     pub extra: Map<String, Value>,
 }
 
-/// `rlm_heartbeat.update` payload: `status` is `pause`; a client's `resume` is refused, since a
-/// resumed job runs and wakes the session again.
+/// `rlm_heartbeat.update` payload: `status` is `pause` or `resume`; a resume reaches only a live
+/// job, and re-arms the command judged when it was armed.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HostHeartbeatUpdatePayload {
     pub id: String,
@@ -766,6 +766,141 @@ pub struct HostMemoryHit {
     pub name: String,
     pub description: String,
     pub scope: String,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `rlm_watch.create` payload as `rlm.watch` sends it: a duration is a string or milliseconds;
+/// `probe`, `failProbe` and `progress` are commands, each judged as a `bash` call before storing.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostWatchCreatePayload {
+    pub probe: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub every: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub every_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stall: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stall_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub success: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fail_probe: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub todo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_mode: Option<String>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `rlm_watch.check` reply: the watcher after one probe run now, and what that run found.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostWatchCheck {
+    pub watcher: crate::schedule::Job,
+    pub summary: String,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `rlm_heartbeat.create` payload as `rlm.subscribe` sends it: `address` is `clock://`,
+/// `channel://`, `file://` or `exec://` (its command judged first); none takes `schedule`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostHeartbeatCreatePayload {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<String>,
+    pub prompt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_interval_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retention: Option<Value>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `tree.check` payload: `cmd` judged as a `bash` call with it would be; with none, the project's
+/// configured gate is the command judged and run.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostTreeCheckPayload {
+    pub tree: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cmd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_s: Option<serde_json::Number>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `tree.check` reply: `state` `running` carries `next`, the call that reads the same run; a
+/// finished one carries `exit_code` (null for an abstain, which says `why`), `output` and times.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostTreeCheck {
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub exit_code: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waited_s: Option<serde_json::Number>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ran_s: Option<serde_json::Number>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `goal.create` payload. A client names `token_budget`, at least 1: its goal stops continuing
+/// once the session spends that many fresh tokens on it. `check` is judged before it is stored.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostGoalCreatePayload {
+    pub objective: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_budget: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_timeout_ms: Option<u64>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `goal.update` payload: `status` is `complete` (which runs the goal's check, judged first) or
+/// `blocked`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostGoalUpdatePayload {
+    pub status: String,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }

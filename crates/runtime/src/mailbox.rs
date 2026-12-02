@@ -1032,6 +1032,7 @@ mod tests {
             check_timeout_ms: None,
             check_failure: None,
             discoveries: Vec::new(),
+            by_client: false,
             extra: Map::new(),
         };
         if goal {

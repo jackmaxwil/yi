@@ -1,10 +1,11 @@
 ---
 name: browser
 description: >
-  Where the browser pane gets its page engine (Moli, or Chrome), the settings that choose it,
-  and what to tell a user whose pane shows an error row. Use when the user asks about the
-  browser pane, `browser.engine`, `yi browser install`, a `[browser: …]` or `[installing …]`
-  row, or `yi plugin add chrome`. You cannot drive the pane: it shows the user a page.
+  Drive, read and screenshot web pages with Moli from a cell, to check a web app you changed
+  or read a page that needs a browser; plus where the browser pane gets its engine and what
+  to tell a user whose pane shows an error row. Use before the first `yi.browser` call, or
+  when the user asks about the pane, `browser.engine`, `yi browser install` or `yi plugin add
+  chrome`. The pane itself only shows the user a page: drive pages through `yi.browser`.
 covers: plugin:chrome
 ---
 

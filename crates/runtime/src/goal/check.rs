@@ -32,3 +32,29 @@ pub(crate) fn captured(
     }
     Ok(capture)
 }
+
+impl super::GoalService {
+    /// A client's request runs no command the gate refuses: each is judged before anything is
+    /// stored or run, as a `bash` call with that command would be.
+    pub(super) fn judged(&self, commands: &[String]) -> Result<(), String> {
+        let gate = (self.gate.get()).filter(|_| crate::kernel::client::from_client());
+        match gate.and_then(|gate| commands.iter().find_map(|command| gate(command))) {
+            Some(refused) => Err(format!(
+                "the check is refused before it runs on the host: {refused}"
+            )),
+            None => Ok(()),
+        }
+    }
+
+    /// Every command a completion runs: the goal's check and each check a recorded row names.
+    pub(super) fn completion_checks(&self, goal: &yi_types::goal::Goal) -> Vec<String> {
+        let plan = (!goal.discoveries.is_empty())
+            .then(|| self.read_plan().ok())
+            .flatten();
+        let named = goal.discoveries.iter().filter_map(|row| {
+            let id = row.violates_check_of.as_ref()?;
+            crate::plan::todo_check(plan.as_ref()?, id.as_str())
+        });
+        goal.check.iter().cloned().chain(named).collect()
+    }
+}

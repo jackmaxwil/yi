@@ -85,6 +85,33 @@ fn command_of(uri: &str, scheme: &str) -> String {
     .to_owned()
 }
 
+/// A `file://` source's path as the host reads it, the one parse its check and its ticks share.
+pub fn file_path(address: &str) -> Option<String> {
+    (scheme(address) == Some("file")).then(|| command_of(address, "file"))
+}
+
+pub fn named_inside(cwd: &Path, written: &str) -> bool {
+    let normal = yi_permission::lexical_normalize;
+    normal(&cwd.join(written)).starts_with(normal(cwd))
+}
+
+/// The real path of a file named in the checkout, symlinks followed, or why it is not read.
+pub fn real_inside(cwd: &Path, written: &str) -> Result<PathBuf, String> {
+    let named = cwd.join(written);
+    let real = std::fs::canonicalize(&named)
+        .map_err(|error| format!("{} does not resolve: {error}", named.display()))?;
+    let root = std::fs::canonicalize(cwd).map_err(|error| format!("{}: {error}", cwd.display()))?;
+    match real.starts_with(&root) {
+        true => Ok(real),
+        false => Err(format!(
+            "{} resolves to {}, outside the checkout {}, so it is not read",
+            named.display(),
+            real.display(),
+            root.display()
+        )),
+    }
+}
+
 pub fn exec_command(address: &str) -> Option<String> {
     (scheme(address) == Some("exec")).then(|| command_of(address, "exec"))
 }
@@ -238,8 +265,14 @@ fn supervise(uri: &str, channel: &Channel, cwd: &Path, supervisor: &Arc<Supervis
                 )
             }
             Some("file") => {
-                let path = cwd.join(command_of(uri, "file"));
-                poll(uri, channel, supervisor, || file(&path), Value::clone)
+                let written = command_of(uri, "file");
+                poll(
+                    uri,
+                    channel,
+                    supervisor,
+                    || file(cwd, &written),
+                    Value::clone,
+                )
             }
             _ => external(uri, channel, cwd, supervisor),
         };
@@ -362,14 +395,24 @@ fn exec(command: &str, cwd: &Path, checker: &crate::goal::Checker) -> Value {
     }
 }
 
-fn file(path: &Path) -> Value {
+/// Invariant: a file named inside the checkout is read only while its real path stays inside,
+/// so a symlink swapped in after arming reads nothing; one named outside is a cell's own choice.
+fn file(cwd: &Path, written: &str) -> Value {
+    let path = cwd.join(written);
+    let read = match named_inside(cwd, written).then(|| real_inside(cwd, written)) {
+        Some(Ok(real)) => real,
+        Some(Err(why)) if path.symlink_metadata().is_ok() => {
+            return json!({"path": path.to_string_lossy(), "exists": false, "refused": why});
+        }
+        _ => path.clone(),
+    };
     let modified = |meta: &std::fs::Metadata| {
         meta.modified()
             .ok()
             .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX))
     };
-    match std::fs::metadata(path) {
+    match std::fs::metadata(&read) {
         Ok(meta) => json!({
             "path": path.to_string_lossy(),
             "exists": true,
@@ -544,6 +587,29 @@ mod tests {
         )?;
         assert_eq!(exec("true", &scratch, &checker)["ok"], true);
         assert_eq!(std::fs::read_to_string(&marker)?, "x");
+        Ok(())
+    }
+
+    /// Dies with a tick reading through a symlink swapped in for a file armed inside the
+    /// checkout: the tick says why and reads nothing past the link.
+    #[test]
+    fn a_file_swapped_for_a_link_out_reads_nothing_and_says_why() -> Result<(), Box<dyn Error>> {
+        let (repo, outside) = (
+            crate::scratch::Scratch::new("file-tick-repo")?,
+            crate::scratch::Scratch::new("file-tick-out")?,
+        );
+        std::fs::write(repo.join("watched"), "in")?;
+        assert_eq!(super::file(&repo, "watched")["exists"], true);
+        std::fs::write(outside.join("secret"), "twelve bytes")?;
+        std::fs::remove_file(repo.join("watched"))?;
+        std::os::unix::fs::symlink(outside.join("secret"), repo.join("watched"))?;
+        let read = super::file(&repo, "watched");
+        let why = read["refused"].as_str().unwrap_or_default();
+        assert!(why.contains("outside the checkout"), "{read}");
+        assert_eq!(
+            (read.get("size"), &read["exists"]),
+            (None, &serde_json::json!(false))
+        );
         Ok(())
     }
 }
