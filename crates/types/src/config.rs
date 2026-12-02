@@ -760,7 +760,7 @@ pub enum CompleteEngine {
 pub struct ThemeConfig {
     pub dark: Option<String>,
     pub light: Option<String>,
-    /// `theme.toolColor`: colour every tool card's command and result; unset, one grey tone.
+    /// `theme.toolColor`: colour every tool card's result; unset, one quiet tone. The command is highlighted either way.
     pub tool_color: Option<bool>,
 }
 

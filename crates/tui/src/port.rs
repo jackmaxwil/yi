@@ -19,7 +19,7 @@ use crate::plantree::PlanTreeView;
 use crate::transcript::{card_head, text_of, user_text};
 use crate::tree::{TreeFilter, TreeView};
 use serde_json::Value;
-use yi_types::message::{AgentMessage, Content};
+use yi_types::message::{AgentMessage, Attribution, Content, HostSource};
 
 pub enum Answer {
     Now(Box<Reply>),
@@ -385,12 +385,15 @@ impl SessionPort for Arc<AgentSession> {
 }
 
 /// Invariant: only what the human typed draws as theirs; the host's words draw as a notice.
-pub(crate) fn user_cell(text: String, typed: bool) -> Cell {
-    if typed {
-        Cell::User { text }
-    } else {
-        Cell::Notice { text }
-    }
+pub(crate) fn user_cell(text: String, typed: bool, attribution: &Attribution) -> Cell {
+    let source = match attribution {
+        _ if typed => return Cell::User { text },
+        Attribution::Host(HostSource::Mail) => "mail",
+        Attribution::Host(HostSource::Deadline) => "deadline",
+        _ => return Cell::Notice { text },
+    };
+    let source = source.to_owned();
+    Cell::Advisory { source, text }
 }
 
 impl App {
@@ -455,7 +458,7 @@ impl App {
                         self.open_user_turn();
                     }
                     self.answer = crate::app::AnswerTrack::default();
-                    self.commit_cell(&user_cell(user_text(content), typed));
+                    self.commit_cell(&user_cell(user_text(content), typed, attribution));
                 }
                 AgentMessage::Custom {
                     custom_type,
@@ -463,10 +466,11 @@ impl App {
                     display: true,
                     details,
                     ..
-                } => self.commit_cell(&Cell::Advisory {
-                    source: crate::app::mail_source(custom_type, details.as_ref()),
-                    text: user_text(content),
-                }),
+                } => self.commit_cell(&crate::app::custom_cell(
+                    custom_type,
+                    content,
+                    details.as_ref(),
+                )),
                 AgentMessage::Assistant {
                     content,
                     usage,
@@ -523,7 +527,7 @@ impl App {
                         preview: Vec::new(),
                         elapsed_ms: 0,
                         calls: 1,
-                        details: Value::Null,
+                        details: crate::transcript::card_source(args),
                     };
                     let details = details.clone().unwrap_or(Value::Null);
                     let terminate = *terminate == Some(true);

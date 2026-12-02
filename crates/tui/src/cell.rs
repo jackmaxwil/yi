@@ -3,6 +3,7 @@ use ratatui::text::{Line, Span};
 use serde_json::Value;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+use crate::callout::callout;
 use crate::colors::{ColorTier, Theme, name_accent};
 use crate::diffview::{self, DiffBudget};
 use crate::markdown;
@@ -79,6 +80,11 @@ pub struct ToolCell {
     /// merged from the call's arguments and its result.
     pub details: Value,
 }
+
+type CachedCommand = (String, String, u64, Style, Vec<Span<'static>>);
+
+#[derive(Default)]
+pub(crate) struct CommandCache(Option<CachedCommand>);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskStatus {
@@ -292,6 +298,23 @@ impl ToolCell {
         mode: TranscriptMode,
         spinner_phase: usize,
     ) -> Vec<Line<'static>> {
+        self.lines_cached(
+            width,
+            theme,
+            mode,
+            spinner_phase,
+            &mut CommandCache::default(),
+        )
+    }
+
+    pub(crate) fn lines_cached(
+        &self,
+        width: usize,
+        theme: &Theme,
+        mode: TranscriptMode,
+        spinner_phase: usize,
+        cache: &mut CommandCache,
+    ) -> Vec<Line<'static>> {
         if self.name == "ipython" {
             return crate::pycell::lines(self, width, theme, mode, spinner_phase);
         }
@@ -316,7 +339,7 @@ impl ToolCell {
         let budget = crate::budget::card_rows(theme.rows, failed);
         let room = inner.saturating_mul(budget).saturating_sub(1);
         let head = clipped(&self.summary, if expanded { usize::MAX } else { room });
-        spans.extend(self.summary_spans(&head, theme, style));
+        spans.extend(self.summary_spans(&head, theme, style, cache));
         let revealed = if expanded || failed {
             REVEAL_ROWS
         } else {
@@ -493,11 +516,15 @@ impl ToolCell {
         self.details.get("patch")?.as_str()
     }
 
-    /// A shell command is code: where cards are coloured, a dim `$` then the command highlighted.
-    fn summary_spans(&self, summary: &str, theme: &Theme, style: Style) -> Vec<Span<'static>> {
-        let command = summary.strip_prefix("$ ");
-        let command = command.filter(|_| theme.tool_color);
-        let Some((mut lang, command)) = crate::highlight::lang_for("bash").zip(command) else {
+    /// A shell command is code whatever the card colour: a dim `$`, then the command highlighted.
+    fn summary_spans(
+        &self,
+        summary: &str,
+        theme: &Theme,
+        style: Style,
+        cache: &mut CommandCache,
+    ) -> Vec<Span<'static>> {
+        let Some(command) = summary.strip_prefix("$ ") else {
             let name = Style::default()
                 .fg(crate::card::tool_hue(theme, &self.name))
                 .add_modifier(Modifier::BOLD);
@@ -517,8 +544,32 @@ impl ToolCell {
                 None => vec![Span::styled(summary.to_owned(), style)],
             };
         };
+        let source = self.details.get("command").and_then(Value::as_str);
+        let source = source.unwrap_or(command);
+        let palette = theme.palette();
+        if let Some((old_source, old_command, old_palette, old_style, spans)) = &cache.0
+            && old_source == source
+            && old_command == command
+            && *old_palette == palette
+            && *old_style == style
+        {
+            return spans.clone();
+        }
         let mut spans = vec![Span::styled("$ ".to_owned(), theme.dim_style())];
-        spans.extend(crate::highlight::spans(command, &mut lang, theme, style));
+        if let Some(mut lang) = crate::highlight::lang_for("bash") {
+            spans.extend(crate::highlight::flat_spans(
+                source, command, &mut lang, theme, style,
+            ));
+        } else {
+            spans.push(Span::styled(command.to_owned(), style));
+        }
+        cache.0 = Some((
+            source.to_owned(),
+            command.to_owned(),
+            palette,
+            style,
+            spans.clone(),
+        ));
         spans
     }
 
@@ -955,13 +1006,8 @@ impl Cell {
             Cell::Tool(tool) => tool.lines(width, theme, mode, spinner_phase),
             Cell::Explored(rows) => crate::citations::lines(rows, width, theme, mode),
             Cell::Task(task) => task.lines(width, theme, mode, spinner_phase),
-            Cell::Advisory { source, text } => {
-                callout(Some(source), text, theme.muted_style(), width, theme)
-            }
-            Cell::Notice { text } => {
-                let body = Style::default().fg(theme.warning);
-                callout(None, text, body, width, theme)
-            }
+            Cell::Advisory { source, text } => callout(Some(source), text, width, theme),
+            Cell::Notice { text } => callout(None, text, width, theme),
             Cell::Footer { text } => {
                 let line = Line::from(Span::styled(format!("  ↳ {text}"), theme.dim_style()));
                 wrap_line(&line, width, "    ")
@@ -985,64 +1031,4 @@ impl Cell {
             }
         }
     }
-}
-
-/// Injected text, whoever injected it, takes one shape: the callout rail and a flag,
-/// so it never reads as the user or as the agent, and never as more than one row a line.
-fn callout(
-    source: Option<&str>,
-    text: &str,
-    body: Style,
-    width: usize,
-    theme: &Theme,
-) -> Vec<Line<'static>> {
-    let rail = Style::default().fg(theme.warning);
-    let mut head = String::from("⚑ ");
-    if let Some(source) = source {
-        head.push_str(source);
-        head.push(' ');
-    }
-    let mut out = Vec::new();
-    for row in text.lines() {
-        let row = match source {
-            Some("advisory") => strip_tags(row),
-            _ => row.trim().to_owned(),
-        };
-        if row.is_empty() || is_element_row(&row) {
-            continue;
-        }
-        let line = Line::from(vec![
-            Span::styled(head.clone(), rail.add_modifier(Modifier::BOLD)),
-            Span::styled(row, body),
-        ]);
-        for wrapped in wrap_line(&line, width.saturating_sub(4), "") {
-            let mut spans = vec![Span::styled(format!("  {CALLOUT_RAIL} "), rail)];
-            spans.extend(wrapped.spans);
-            out.push(Line::from(spans));
-        }
-    }
-    out
-}
-
-/// The wrapper a producer puts round a body (`agent_message`, `reaped_child`) is one element.
-fn is_element_row(row: &str) -> bool {
-    row.strip_prefix('<')
-        .and_then(|rest| rest.strip_suffix('>'))
-        .is_some_and(|inner| !inner.contains(['<', '>']))
-}
-
-/// Advisories arrive as `<advisory …>text</advisory>` markup; the tags are
-/// model-facing structure, not user content.
-pub fn strip_tags(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut in_tag = false;
-    for ch in text.chars() {
-        match ch {
-            '<' => in_tag = true,
-            '>' => in_tag = false,
-            c if !in_tag => out.push(c),
-            _ => {}
-        }
-    }
-    out.split_whitespace().collect::<Vec<_>>().join(" ")
 }

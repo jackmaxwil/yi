@@ -158,7 +158,11 @@ pub fn card(
         }
     }
     for row in body {
-        let ground = theme.user_style();
+        let ground = if theme.tool_color {
+            theme.user_style()
+        } else {
+            Style::default()
+        };
         let used = line_width(&row) + INSET.len();
         let mut spans = vec![Span::styled(INSET, ground)];
         spans.extend(
