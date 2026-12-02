@@ -114,6 +114,23 @@ pub fn command_matches<T: AsRef<str>>(
     said.is_none_or(|said| first().is_some_and(|first| said == first.as_ref()))
 }
 
+/// Invariant: job numbers start again in a new process, so a call about `job` (the newest job
+/// when none is named) belongs to the newest start no later than `by`.
+pub fn starter<A: Ord, T>(
+    starts: impl IntoIterator<Item = (u64, A, T)>,
+    job: Option<u64>,
+    by: Option<A>,
+) -> Option<(u64, T)> {
+    let ours = |(number, at, _): &(u64, A, T)| {
+        job.is_none_or(|job| job == *number) && by.as_ref().is_none_or(|by| at <= by)
+    };
+    let (number, _, start) = starts
+        .into_iter()
+        .filter(ours)
+        .max_by(|a, b| a.1.cmp(&b.1))?;
+    Some((number, start))
+}
+
 /// How many of a result's first lines are its headline: one, or as many as the command has
 /// when `first` ends with the command's first line, since the headline carries it whole.
 pub fn headline_rows(first: &str, command: Option<&str>) -> usize {

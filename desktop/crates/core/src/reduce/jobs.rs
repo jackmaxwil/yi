@@ -56,11 +56,11 @@ fn one_line(command: &str) -> String {
 impl Transcript {
     /// The call that became `job`: the newest one begun by `by` when no job is named.
     fn starter(&self, job: Option<u64>, by: Option<Millis>) -> Option<&ToolCall> {
-        let ours = |call: &&ToolCall| {
-            let named = job.is_none_or(|job| number(&call.details, "job") == Some(job));
-            became(call) && named && by.is_none_or(|by| call.started.is_some_and(|at| at <= by))
-        };
-        self.tools.values().filter(ours).max_by_key(|c| c.started)
+        let timed = |call: &&ToolCall| became(call) && (by.is_none() || call.started.is_some());
+        let starts = self.tools.values().filter(timed);
+        let starts =
+            starts.filter_map(|call| Some((number(&call.details, "job")?, call.started, call)));
+        job::starter(starts, job, by.map(Some)).map(|(_, call)| call)
     }
 
     /// `call` as a call about a job; none for a command that ran to its end inside its call.
