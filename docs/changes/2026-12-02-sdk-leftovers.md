@@ -2,6 +2,8 @@
 issue: Closes #2545
 shares: #2547 both add tests to crates/cli/tests/acp_host.rs, each a new function of its own; whichever lands later merges main
 shares: #2542 both change docs/sdk.md: that pull request rewrites its Install section, this one the Answer paragraph and the not-built table; whichever lands later merges main
+shares: #2550 both change docs/sdk.md in different sections; whichever lands later merges main
+shares: #2549 the launch-wall work waiting on #2552 also edits the SDK's core, its tests, docs and skill, in other places; #2549 merges main before it lands
 raise: crate acp +12, crate types +5, tests +90, comments +1
 decision: A turn's record (`AcpTurn`, `_meta.yi.turn`) gains `leftovers`, additive and absent when empty: the session's children still `running` as the run ends, as `HostSubagent` rows taken from the very `rlm.list_subagents` reply a client would read at that instant, uncapped like that reply; yi-sdk reads it as `Answer.leftovers` | the owner said "finish the sdk work", and the design's `Answer` names `leftovers: Leftovers # children and services still running`; the roster already held the rows, so the record reuses its source and its shape rather than a second notion of a live child | drop the field from `AcpTurn` (old records decode either way) and `Answer.leftovers`
 ledger~: ACP v2 server | the run's `usage` and a schema's `answer` or `answerError` | the run's `usage`, a schema's `answer` or `answerError`, and `leftovers`, the children still running as `rlm.list_subagents` lists them at that instant (`acp_host::a_turn_record_lists_what_it_left_running_as_the_roster_does`, T2)
