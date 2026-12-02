@@ -400,8 +400,9 @@ def credential_cases():
 
 
 def scrub_cases():
-    """A 1 MB answer of one unbroken word is taped well inside 2 s (the unbounded URL pattern took 5 s on 50,000 characters,
-    and grows with the square); every credential spelling is hidden and nothing near one is; an answer past FIELD_CAP is
+    """A 200,000-character answer of one unbroken word is taped inside 20 s: the unbounded URL pattern took 5 s on 50,000
+    and grows with the square, so about 80 s here, while a loaded forge runner took 3 s on 1 MB of the bounded ones, which
+    a 2 s limit read as a failure; every credential spelling is hidden and nothing near one is; an answer past FIELD_CAP is
     cut, said, and untaped on replay; and outside a forge job nothing is taped at all."""
     bad = []
     with tempfile.TemporaryDirectory(prefix="yi-queue-shadow-") as tmp:
@@ -409,9 +410,9 @@ def scrub_cases():
         answer = lambda out: (lambda: subprocess.CompletedProcess(("git", "x"), 0, out, ""))
         with mock.patch.dict(os.environ, {tape.VAR: line, **JOB}):
             started = time.monotonic()
-            tape.taped("git", ("git", "show"), None, answer("x" * 1_000_000))
-            if time.monotonic() - started > 2:
-                bad.append(f"a 1 MB word took {time.monotonic() - started:.1f} s to tape")
+            tape.taped("git", ("git", "show"), None, answer("x" * 200_000))
+            if time.monotonic() - started > 20:
+                bad.append(f"a 200,000-character word took {time.monotonic() - started:.1f} s to tape")
         secrets = {"MY_API_KEY": "KEYSECRET11", "GH_PAT": "PATSECRET22", "PAT_FORGE": "PATSECRET33"}
         said = ("https://h/x?access_token=QSECRET1&a=1", "https://h/x?token=QSECRET2", "https://h/x?a=1&token=QSECRET3",
                 "X-Api-Key: HSECRET4", "Private-Token: HSECRET5", "[sha: ESECRET6]", '{"header": "X-Api-Key: HSECRET7"}', *secrets.values())
