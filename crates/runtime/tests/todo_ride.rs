@@ -344,6 +344,49 @@ async fn an_answer_that_names_its_todo_with_done_closes_it() -> TestResult {
     Ok(())
 }
 
+#[tokio::test]
+async fn an_answer_cannot_use_another_todos_proof() -> TestResult {
+    let bench = rig("ride-answer-other-proof", "bash")?;
+    bench
+        .fake
+        .returns("third item", json!({"exitCode": 0}), false)?;
+    run(&bench, "work on third", Some("t3")).await;
+    let handle = {
+        let todos = Arc::clone(&bench.todos);
+        Arc::new(move || Some(Arc::clone(&todos)))
+    };
+    let answer = Ride::wrap(Fake::new("answer"), handle, Arc::clone(&bench.proof));
+    answer
+        .execute(
+            "call",
+            args("", Some("t2 done")),
+            &InterruptSignal::default(),
+        )
+        .await;
+    assert_eq!(state(&bench.todos, "t2")?, (TodoStateName::Running, None));
+    assert_eq!(state(&bench.todos, "t3")?, (TodoStateName::Pending, None));
+
+    bench
+        .fake
+        .returns("second item", json!({"exitCode": 0}), false)?;
+    run(&bench, "work on second", Some("t2")).await;
+    answer
+        .execute(
+            "call",
+            args("", Some("t2 done")),
+            &InterruptSignal::default(),
+        )
+        .await;
+    assert_eq!(
+        state(&bench.todos, "t2")?,
+        (
+            TodoStateName::Done,
+            Some("`work on second`: second item".to_owned())
+        )
+    );
+    Ok(())
+}
+
 #[test]
 fn a_call_that_names_its_todo_counts_as_moving_the_list() {
     let message = faux_assistant_message(

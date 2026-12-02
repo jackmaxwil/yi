@@ -9,7 +9,7 @@ use yi_loop::tool::ToolFuture;
 use yi_loop::{AgentTool, ToolOutcome};
 use yi_types::message::Content;
 use yi_types::model::ToolDef;
-use yi_types::plan::doc::{Todo, TodoState};
+use yi_types::plan::doc::{Todo, TodoLabel, TodoState};
 use yi_types::todo::TodoList;
 
 use yi_types::message::AgentMessage;
@@ -26,7 +26,7 @@ const ANSWER: &str = "answer";
 const EVIDENCE_CHARS: usize = 160;
 
 pub type Todos = Arc<dyn Fn() -> Option<Arc<TodoStore>> + Send + Sync>;
-pub type Proof = Arc<Mutex<Option<String>>>;
+pub type Proof = Arc<Mutex<Option<(TodoLabel, String)>>>;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Label {
@@ -146,6 +146,13 @@ fn own(store: &TodoStore) -> Option<TodoList> {
     mirror::plan_of(&list).is_none().then_some(list)
 }
 
+fn aimed<'a>(list: &'a TodoList, needle: Option<&str>) -> Option<&'a Todo> {
+    match needle {
+        Some(needle) => list.items().nth(names::locate(list, needle).ok()?),
+        None => list.running(),
+    }
+}
+
 fn tick(store: &TodoStore, todo: &Todo, evidence: String) -> Result<TodoList, String> {
     let done = Op::Done {
         target: Target::Label(id_needle(todo)),
@@ -175,18 +182,22 @@ impl Ride {
         })
     }
 
-    fn held(&self) -> Option<String> {
-        self.proof.lock().ok().and_then(|slot| slot.clone())
+    fn held(&self, todo: &Todo) -> Option<String> {
+        self.proof.lock().ok().and_then(|slot| {
+            slot.as_ref()
+                .filter(|(id, _)| *id == id_needle(todo))
+                .map(|(_, proof)| proof.clone())
+        })
     }
 
-    fn hold(&self, proof: Option<String>) {
+    fn hold(&self, proof: Option<(TodoLabel, String)>) {
         if let Ok(mut slot) = self.proof.lock() {
             *slot = proof;
         }
     }
 
     fn close(&self, store: &TodoStore, todo: &Todo) -> Option<String> {
-        let proof = self.held()?;
+        let proof = self.held(todo)?;
         tick(store, todo, proof).ok()?;
         self.hold(None);
         Some(format!("{} done", id_needle(todo).as_str()))
@@ -248,8 +259,8 @@ impl Ride {
         if self.inner.name() == ANSWER {
             let store = (self.todos)()?;
             let list = own(&store)?;
-            let at = names::locate(&list, label.needle.as_ref()?).ok()?;
-            let aimed = list.items().nth(at).filter(|todo| is_running(todo))?;
+            let aimed =
+                aimed(&list, Some(label.needle.as_deref()?)).filter(|todo| is_running(todo))?;
             return Some(match self.close(&store, aimed) {
                 Some(closed) => closed,
                 None => format!(
@@ -260,12 +271,7 @@ impl Ride {
         }
         let store = (self.todos)()?;
         let list = own(&store)?;
-        let aimed = match &label.needle {
-            Some(needle) => names::locate(&list, needle)
-                .ok()
-                .and_then(|at| list.items().nth(at)),
-            None => list.running(),
-        };
+        let aimed = aimed(&list, label.needle.as_deref());
         let Some(aimed) = aimed else {
             return Some("nothing ticked: no item is running".to_owned());
         };
@@ -360,7 +366,14 @@ impl AgentTool for Ride {
             let mut outcome = self.inner.execute(tool_call_id, args, signal).await;
             let output = yi_types::message::join_text(&outcome.result.content, "\n");
             if self.inner.name() != ANSWER && landed(&outcome, &output) {
-                self.hold(Some(proof_of(&kept, &output)));
+                let target = label.as_ref().and_then(|label| {
+                    let store = (self.todos)()?;
+                    let list = own(&store)?;
+                    aimed(&list, label.needle.as_deref())
+                        .filter(|todo| is_running(todo))
+                        .map(id_needle)
+                });
+                self.hold(target.map(|id| (id, proof_of(&kept, &output))));
             }
             said.extend(
                 label
