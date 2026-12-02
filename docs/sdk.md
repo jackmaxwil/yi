@@ -798,6 +798,8 @@ release may change them. They need the standard library only, and `import yi_sdk
   call that did not answer is never read as an answer (`Unanswered`, `Unconfirmed`).
 - `ledger`: the one writer and parser of the bots' record rows on a pull request, `<!-- yi-<kind>-meta k=v -->`.
 - `gitrun`: the one bounded way to run git (`run`, `out`).
+- `table`: `Table(name, rows)`, a first-match table of named rules (`first(facts, off="")`) and its refute pass
+  (`refute(check)` names each row whose switching off fails none of the caller's cases).
 
 The bot scripts import the same files as top-level `forge`, `ledger` and `gitrun`; Python loads those apart from
 `yi_sdk.kit.forge` and the rest, so `forge.Unanswered` is not `yi_sdk.kit.forge.Unanswered`. Use one of the two names per process.
