@@ -363,6 +363,62 @@ async fn a_subagents_wait_holds_its_turn() -> TestResult {
     Ok(())
 }
 
+/// Dies with a held shell where a wait would do: 51 commands in 25 sessions opened with a bare
+/// `sleep` and 18 were poll loops, under a doctrine that already said never to. The note names
+/// a `wait` call, so the call it names is run, as written.
+#[tokio::test]
+async fn a_command_that_only_sleeps_is_pointed_at_the_wait_it_names() -> TestResult {
+    let dir = Scratch::new("wait-note")?;
+    let run = armed(&dir, "sess-note", "Seen.");
+    let bash = |waits: bool, program: bool, args: Value| {
+        let mut context = owned(&dir);
+        (context.waits, context.program) = (waits, program);
+        let args = args.as_object().cloned().unwrap_or_default();
+        said(&yi_tools::BashTool::default().execute(args, &context))
+    };
+    // The four commands run side by side: three of them really sleep five seconds.
+    let sleep = || json!({ "command": "sleep 5" });
+    let [slept, cut, cell, bare] = std::thread::scope(|scope| {
+        let runs = [
+            scope.spawn(|| bash(true, false, sleep())),
+            scope.spawn(|| {
+                bash(
+                    true,
+                    false,
+                    json!({ "command": "sleep 6", "timeout_secs": 1 }),
+                )
+            }),
+            scope.spawn(|| bash(true, true, sleep())),
+            scope.spawn(|| bash(false, false, sleep())),
+        ];
+        runs.map(|run| run.join().unwrap_or_default())
+    });
+    let row = slept.lines().find(|row| row.contains("wait on=\""));
+    let row = row.ok_or_else(|| format!("no note: {slept}"))?;
+    assert!(row.starts_with("[this only slept 5 s: "), "{slept}");
+    let on = row
+        .split_once("wait on=\"")
+        .and_then(|(_, rest)| rest.split_once('"'));
+    let on = on.ok_or("the row names no wait")?.0;
+    let named = call(&run.tool, &owned(&dir), json!({ "on": on }));
+    assert_eq!(named.result.terminate, Some(true), "{named:?}");
+    assert_eq!(
+        named.result.details["address"], "clock://in 5s",
+        "{named:?}"
+    );
+
+    // No note where it would be false: a sleep cut off at its limit did not sleep what it names,
+    // a cell cannot call `wait`, and a session without the tool has nothing to name.
+    assert!(
+        cut.contains("timed out") && !cut.contains("wait on="),
+        "{cut}"
+    );
+    assert!(!cell.contains("wait on="), "{cell}");
+    assert!(!bare.contains("wait on="), "{bare}");
+    run.scheduler.stop();
+    Ok(())
+}
+
 struct Armed {
     session: AgentSession,
     store: Arc<JobStore>,
