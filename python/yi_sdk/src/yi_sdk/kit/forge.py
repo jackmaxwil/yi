@@ -10,6 +10,11 @@ import json
 import subprocess
 import sys
 
+try:
+    from . import tape
+except ImportError:
+    import tape
+
 HOST = "git.example.invalid"
 
 
@@ -21,11 +26,12 @@ def fgj(command, *, timeout, **options):
     """Run one `fgj` command, bounded by `timeout` seconds; TimeoutExpired when it did not answer."""
     if timeout is None:
         raise TypeError(f"a forge call names its timeout: {' '.join(command[:3])}")
-    return subprocess.run(command, capture_output=True, text=True, check=False, timeout=timeout, **options)
+    return tape.taped("fgj", command, options.get("input"), lambda: subprocess.run(command, capture_output=True, text=True, check=False,
+                                                                                   timeout=timeout, **options), options.get("env"))
 
 
-def api(method, path, payload=None, *, timeout):
-    """A missing resource is None, the way check_pr_metadata's transport expects.
+def api(method, path, payload=None, *, timeout, run=None):
+    """A missing resource is None, the way check_pr_metadata's transport expects; `run` stands in for `fgj` (a replay).
 
     fgj prints the response body on stdout whatever the status and `HTTP <code>` on
     stderr with exit 1 when it is not 2xx, so a 404 is read from stderr, not parsed."""
@@ -34,7 +40,7 @@ def api(method, path, payload=None, *, timeout):
     if payload is not None:
         command += ["--input", "-"]
         body = json.dumps(payload)
-    out = fgj(command, input=body, timeout=timeout)
+    out = (run or fgj)(command, input=body, timeout=timeout)
     if out.returncode and "HTTP 404" in out.stderr:
         return None
     text = (out.stdout or out.stderr).strip()
@@ -85,7 +91,7 @@ def paged(transport, url):
 
 
 BOTS = ("forge_pr", "pr_review", "pr_autofix", "pr_queue", "bot_meter", "runner_retry", "owners", "bridge", "forge_tracking",
-        "forgejo_pr_comment", "record_changes", "queue_program")
+        "forgejo_pr_comment", "record_changes", "queue_program", "queue_shadow")
 
 
 class Unconfirmed(str):
