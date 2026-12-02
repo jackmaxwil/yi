@@ -77,7 +77,14 @@ def said(err, token):
     return f"HTTP {err.code} {words.replace(token, '***')!r}"
 
 
-def refusal(err, base, token, send):
+def shape(token, secret):
+    """Which token was sent and what it looks like, never its text: a forge token is 40 hex characters."""
+    whose = {"true": "the SDK_PACKAGES_TOKEN secret", "false": "the job's own token (the SDK_PACKAGES_TOKEN secret is empty or not passed to this job)"}.get(secret, "the token in SDK_TOKEN")
+    looks = "as a forge token is" if re.fullmatch(r"[0-9a-f]{40}", token) else "which no forge token is"
+    return f"  sent {whose}: {len(token)} characters, {looks} (40 hex characters)"
+
+
+def refusal(err, base, token, send, secret=""):
     """Why an upload was refused: the forge's words, and for a 401 or 403 whether it knows the token at all.
     Incident: two tagged runs died on a bare `HTTP Error 401`, which cannot tell a token the forge does not know from one that may not write packages."""
     lines = [f"FAIL sdk_release: the forge refused the upload: {said(err, token)}"]
@@ -89,7 +96,7 @@ def refusal(err, base, token, send):
             words = said(asked, token)
             who = (f"the forge knows this token ({words})" if asked.code == 403
                    else f"the forge does not know this token: the secret is wrong or empty ({words})")
-        lines += [f"  {who}", "  a known token needs the package scope with write, and its user must be able to write this owner's packages"]
+        lines += [f"  {who}", shape(token, secret), "  a known token needs the package scope with write, and its user must be able to write this owner's packages"]
     return lines
 
 
@@ -120,7 +127,7 @@ def publish(tag, env, build=build, send=forgejo_pr_comment.send):
         try:
             upload(dist, f"{base}/api/packages/{env['FORGEJO_OWNER']}/pypi", env["SDK_TOKEN"], send)
         except urllib.error.HTTPError as err:
-            print("\n".join(refusal(err, base, env["SDK_TOKEN"], send)))
+            print("\n".join(refusal(err, base, env["SDK_TOKEN"], send, env.get("SDK_SECRET_SET", ""))))
             return 1
     return 0
 
@@ -189,6 +196,10 @@ def selfcheck():
             raise urllib.error.HTTPError(url, 401, "Unauthorized", {}, io.BytesIO(words))
         with contextlib.redirect_stdout(io.StringIO()) as out:
             publish(f"yi-sdk-v{version()}", env, clean, unknown)
+        with contextlib.redirect_stdout(io.StringIO()) as fell:
+            publish(f"yi-sdk-v{version()}", {**env, "SDK_SECRET_SET": "false", "SDK_TOKEN": "a" * 40}, clean, unknown)
+        if "the job's own token" not in fell.getvalue() or "40 characters, as a forge token is" not in fell.getvalue() or "1 characters, which no forge token is" not in out.getvalue():
+            errs.append(f"a refusal does not say which token was sent and its shape: {fell.getvalue()!r}")
         if "does not know this token" not in out.getvalue() or "[sha: T]" in out.getvalue() or "[sha: ***]" not in out.getvalue():
             errs.append(f"a token the forge does not know is not named as one, or is printed: {out.getvalue()!r}")
     return errs
