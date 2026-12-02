@@ -9,6 +9,8 @@ on:
   push:
     tags:
       - "yi-sdk-v*"
+  # By hand: no upload, only the check that the index holds pyproject's version and that it installs.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -16,7 +18,7 @@ permissions:
 
 jobs:
   publish:
-    if: ${{ startsWith(github.ref, 'refs/tags/yi-sdk-v') }}
+    if: ${{ startsWith(github.ref, 'refs/tags/yi-sdk-v') || github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -24,6 +26,7 @@ jobs:
         with:
           persist-credentials: false
       - name: build, check against the tag, upload
+        if: ${{ startsWith(github.ref, 'refs/tags/yi-sdk-v') }}
         env:
           FORGEJO_URL: ${{ github.server_url }}
           FORGEJO_OWNER: ${{ github.repository_owner }}
@@ -33,3 +36,10 @@ jobs:
         # Incident: the runner's bare python3 is 3.10 and the version reader needs tomllib, so the first tagged run died
         # before it built anything; py.sh is the interpreter ladder the gates use.
         run: '"$(scripts/py.sh)" scripts/sdk_release.py publish "$TAG"'
+      - name: install what the index holds, in a clean environment
+        env:
+          FORGEJO_URL: ${{ github.server_url }}
+          FORGEJO_OWNER: ${{ github.repository_owner }}
+          SDK_TOKEN: ${{ secrets.SDK_PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
+          SDK_SECRET_SET: ${{ secrets.SDK_PACKAGES_TOKEN != '' }}
+        run: '"$(scripts/py.sh)" scripts/sdk_release.py installs'
