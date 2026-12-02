@@ -88,6 +88,11 @@ impl Times {
         Some(Self { ran, limit, after })
     }
 
+    pub fn tag(self) -> String {
+        let (ran, limit, after) = (self.ran / 1000, self.limit / 1000, self.after / 1000);
+        format!(" ran=\"{ran}s\" limit=\"{limit}s\" after=\"{after}s\"")
+    }
+
     /// Read from a wake's tag, ` ran="99s" limit="600s" after="60s"`, each in whole seconds.
     fn tagged(tag: &str) -> Option<Self> {
         let secs = |name: &str| {

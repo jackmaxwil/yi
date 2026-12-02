@@ -78,11 +78,10 @@ pub(crate) fn poll_job(input: &Map<String, Value>, context: &ToolContext) -> Too
 /// A result about a job carries the job's own times beside the call's: how long it has run,
 /// its limit and when it became a job, the keys the backgrounding call already writes.
 fn timed(report: &JobReport, mut details: Value) -> Value {
-    let ms = |span: Duration| u64::try_from(span.as_millis()).unwrap_or(u64::MAX);
-    if let (Some((limit, after)), Some(kept)) = (report.bound, details.as_object_mut()) {
-        kept.insert("ranMs".to_owned(), ms(report.ran).into());
-        kept.insert("timeoutSecs".to_owned(), limit.as_secs().into());
-        kept.insert("afterMs".to_owned(), ms(after).into());
+    if let (Some(times), Some(kept)) = (report.times(), details.as_object_mut()) {
+        kept.insert("ranMs".to_owned(), times.ran.into());
+        kept.insert("timeoutSecs".to_owned(), (times.limit / 1000).into());
+        kept.insert("afterMs".to_owned(), times.after.into());
     }
     details
 }

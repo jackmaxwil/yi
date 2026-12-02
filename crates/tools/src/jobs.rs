@@ -461,14 +461,19 @@ impl JobReport {
         format!("job {} {ending}: {}", self.id, self.command)
     }
 
+    pub fn times(&self) -> Option<yi_types::job::Times> {
+        let ms = |span: Duration| u64::try_from(span.as_millis()).unwrap_or(u64::MAX);
+        self.bound.map(|(limit, after)| yi_types::job::Times {
+            ran: ms(self.ran),
+            limit: ms(limit),
+            after: ms(after),
+        })
+    }
+
     /// The job's times as the wake's tag carries them, ` ran="99s" limit="600s" after="60s"`,
     /// and none for a job with no limit.
     pub fn attrs(&self) -> String {
-        let secs = |span: Duration| span.as_secs();
-        self.bound.map_or_else(String::new, |(limit, after)| {
-            let (ran, limit, after) = (secs(self.ran), secs(limit), secs(after));
-            format!(" ran=\"{ran}s\" limit=\"{limit}s\" after=\"{after}s\"")
-        })
+        self.times().map_or_else(String::new, |times| times.tag())
     }
 
     /// What the model reads of a finished job, poll and announcement alike; `output` stays whole.

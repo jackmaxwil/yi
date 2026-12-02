@@ -444,7 +444,11 @@ pub(crate) fn fire_with_hooks(
         None => Fired::Held("watcher has no linked todo".to_owned()),
     };
     let text = render_wake(job, &inner, &trigger, &watcher, now_ms);
-    Ok(Fired::Watched(Box::new(inner), text, Box::new(watcher)))
+    Ok(Fired::Delivered(
+        Box::new(inner),
+        text,
+        Some(Box::new(watcher)),
+    ))
 }
 
 pub fn render_wake(
