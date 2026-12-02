@@ -816,7 +816,16 @@ def shadow_cases():
 
 def allow_cases():
     """Under recording git runs only inside the scratch clone, on a local remote: a path under the live checkout, a
-    command with no directory, a forge URL and a GIT_DIR are each refused, and the scratch clone itself answers."""
+    command with no directory, a forge URL and a GIT_DIR are each refused. A checkout of its own whose origin is the
+    forge's URL, as the queue job's is, gives the scratch clone that checkout for its remote, and it answers for main."""
+    bad = []
+    with scenario({}):
+        subprocess.run(("git", "-C", str(q.ROOT), "remote", "set-url", "origin", "https://git.example.invalid/apex/yi.git"), check=True)
+        bad += allowed(q.ROOT)
+    return bad
+
+
+def allowed(checkout):
     bad = []
     with recording():
         scratch = q.ROOT
@@ -837,8 +846,8 @@ def allow_cases():
         if gitrun.run(("git", "-C", str(scratch), "rev-parse", "origin/main"), timeout=gitrun.SECS).returncode:
             bad.append("the scratch clone did not answer for its own main")
         url = gitrun.run(("git", "-C", str(scratch), "remote", "get-url", "origin"), timeout=gitrun.SECS, text=True).stdout.strip()
-        if not local(url):
-            bad.append(f"the scratch clone's remote is {url}, not a local path")
+        if url != str(checkout):
+            bad.append(f"the scratch clone's remote is {url}, not the checkout it was cloned from")
     return bad
 
 
