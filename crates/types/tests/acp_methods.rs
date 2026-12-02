@@ -217,6 +217,30 @@ fn every_recorded_turn_record_and_request_keeps_its_body() -> Result<(), Box<dyn
     Ok(())
 }
 
+/// Dies when a record's `leftovers` loses a byte or a field on a round trip, or an older record
+/// without the field stops decoding (recorded from `yi acp` with a child parked on its `bash`).
+#[test]
+fn a_recorded_turn_record_keeps_what_it_left_running() -> Result<(), Box<dyn Error>> {
+    let dir = crate::workspace_root()?.join("crates/types/tests/fixtures/acp/turn");
+    let line = std::fs::read_to_string(dir.join("idle-leftovers-v1.jsonl"))?;
+    let frame: Value = serde_json::from_str(line.trim())?;
+    let turn = &frame["params"]["update"]["_meta"]["yi"]["turn"];
+    let typed: yi_types::acp_update::AcpTurn = serde_json::from_value(turn.clone())?;
+    assert_eq!(serde_json::to_string(&typed)?, serde_json::to_string(turn)?);
+    let left: Vec<_> = typed
+        .leftovers
+        .iter()
+        .map(|row| (row.session_name.as_str(), row.status.as_str()))
+        .collect();
+    assert_eq!(left, [("b", "running")]);
+    let older = std::fs::read_to_string(dir.join("idle-v1.jsonl"))?;
+    let older: Value = serde_json::from_str(older.lines().next().unwrap_or_default())?;
+    let older: yi_types::acp_update::AcpTurn =
+        serde_json::from_value(older["params"]["update"]["_meta"]["yi"]["turn"].clone())?;
+    assert!(older.leftovers.is_empty());
+    Ok(())
+}
+
 fn newer(value: &Value) -> Value {
     let mut value = value.clone();
     if let Some(object) = value.as_object_mut() {

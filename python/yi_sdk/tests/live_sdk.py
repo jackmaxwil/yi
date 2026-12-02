@@ -50,6 +50,21 @@ class UseCases(Live):
         self.assertEqual(first.session, second.session)
         self.assertEqual(first.session, s.id)
 
+    def test_6_a_private_session_is_opened_by_its_stored_name_and_a_shared_or_unknown_one_is_refused(self):
+        first = self.yi.ask("Write the release notes", here=True)
+        with yi.testing.faux(replies=["Notes extended."]) as model:
+            with self.yi.session("Write the release notes", model=model, here=True) as s:
+                b = s.prompt("Add the fixes.")
+        self.assertEqual((b.text, b.session), ("Notes extended.", first.session))
+        with self.assertRaises(yi.Failed) as unknown:
+            self.yi.session("Never written", here=True)
+        second = self.yi.ask("Write the release notes", here=True)
+        with self.assertRaises(yi.Failed) as shared:
+            self.yi.session("Write the release notes", here=True)
+        self.assertEqual(("0 listed sessions are named 'Never written'" in str(unknown.exception),
+                          first.session in str(shared.exception), second.session in str(shared.exception)),
+                         (True, True, True), (str(unknown.exception), str(shared.exception)))
+
     def test_6_a_second_process_resumes_by_id_and_by_last(self):
         a = self.yi.ask("Plan the migration.", here=True)
         with yi.testing.faux(replies=["Step one done."]) as model:
@@ -207,8 +222,8 @@ class UseCases(Live):
 
     def test_a_word_whose_door_is_missing_raises_not_yet_naming_it(self):
         with self.assertRaises(yi.NotYet) as raised:
-            self.yi.ask("Edit only the docs.", scope=["docs/"], here=True)
-        self.assertIn("_meta.yi.scope", str(raised.exception))
+            self.yi.ask("Edit only the docs.", deny_write=["secrets"], here=True)
+        self.assertIn("apex/yi#2552", str(raised.exception))
         for wrong in ({"modle": "typo"}, {"tools": [print]}):
             with self.assertRaises(TypeError):
                 self.yi.ask("x", here=True, **wrong)
@@ -328,6 +343,29 @@ class Review(Live):
             got.append((a.final, a.text))
         self.assertEqual(got, [("stop", "went on with a"), ("asked", "")])
 
+    def test_scope_refuses_a_write_outside_its_glob_in_both_twins_and_nothing_without_it(self):
+        (self.repo / "evals").mkdir()
+        call = {"tool": "write", "args": {"path": "lock.rs", "content": "x"}}
+
+        async def twin(model, words):
+            return [e async for e in await yi.aio.Yi(home=self.home, bin=BIN).run(
+                "Go.", model=model, here=True, approve="yolo", **words) if isinstance(e, yi.ToolEnd)]
+
+        got = {}
+        for given, run in ((True, "sync"), (True, "aio"), (False, "sync")):
+            words = {"scope": "evals/**"} if given else {}
+            with yi.testing.faux(replies=[call, "done"]) as model:
+                if run == "aio":
+                    ends = asyncio.run(twin(model, words))
+                else:
+                    ends = [e for e in self.yi.run("Go.", model=model, here=True, approve="yolo", **words)
+                            if isinstance(e, yi.ToolEnd)]
+            got[given, run] = (ends[0].is_error, "write scope (evals/**)" in str(ends[0].result),
+                               (self.repo / "lock.rs").exists())
+            (self.repo / "lock.rs").unlink(missing_ok=True)
+        self.assertEqual(got, {(True, "sync"): (True, True, False), (True, "aio"): (True, True, False),
+                               (False, "sync"): (False, False, True)})
+
     def test_a_session_directory_and_an_environment_reach_the_child(self):
         with mock.patch.dict(os.environ, {"OUTSIDE": "x"}):
             env = {**{k: v for k, v in os.environ.items() if k != "OUTSIDE"}, "CANARY": "seen"}
@@ -423,6 +461,26 @@ class Children(Live):
         self.assertEqual((first.state, first.timeout_ms, first.clamped), ("settled", 2000, False))
         self.assertEqual((st.state, [k.status for k in kids], stopped.interrupted), ("finished", ["finished"], h.rlm_child_id))
         self.assertEqual(str(gone.exception), 'No RLM child matches "nobody"; the children are: kid')
+
+    def test_a_turns_leftovers_are_the_children_it_left_running_as_list_subagents_says(self):
+        go = self.where / "go"
+        wait = f"i=0; until [ -e {go} ] || [ $i -ge 400 ]; do sleep 0.05; i=$((i+1)); done"
+        script = [{"tool": "bash", "args": {"command": wait}}, "root one", "b is done", "root two", "root three"]
+        with yi.testing.faux(replies=script) as model, \
+                self.yi.session(model=model, here=True, approve="yolo") as s:
+            s.run("wait for go", name="b", role="worker", tools=["bash"])
+            cursor = 0
+            for _ in range(20):
+                moved = s.wait(1, cursor=cursor)
+                if moved.state == "timeout":
+                    break
+                cursor = moved.cursor
+            first = s.prompt("one")
+            running = tuple(row for row in s.list_subagents() if row.status == "running")
+            go.write_text("")
+            s.result("b", timeout=60)
+            second = s.prompt("two")
+        self.assertEqual((len(running), first.leftovers, second.leftovers), (1, running, ()))
 
     def test_a_wait_outside_the_hosts_window_is_clamped_and_says_so(self):
         # A second wait on a settled family is refused, so each bound gets a session of its own.
@@ -872,7 +930,7 @@ class Examples(Live):
         return done.stdout
 
     def test_every_example_file_runs(self):
-        expected = {"ask.py": "faux: \n", "conversation.py": "\n", "resume.py": "True\n",
+        expected = {"ask.py": "faux: \n", "conversation.py": "\n", "resume.py": "True\nTrue\n",
                     "approve.py": "faux: \n",
                     "person.py": "Using postgres.\n", "faux_test.py": "ok\n", "stream.py": "faux: \n",
                     "aio_ask.py": "faux: \nfaux: \nstop\n", "typed.py": "src/auth.rs 41\n0\n",
