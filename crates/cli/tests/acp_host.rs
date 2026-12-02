@@ -1509,7 +1509,7 @@ fn stamped(value: Value) -> Value {
         match value {
             Value::Object(map) => {
                 for (key, field) in map.iter_mut() {
-                    match key.ends_with("At") || key == "created" || key == "updated" {
+                    match key.ends_with("At") || matches!(&**key, "created" | "updated" | "at") {
                         true => *field = json!("*"),
                         false => walk(field),
                     }
