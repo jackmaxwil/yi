@@ -7,10 +7,11 @@ class Table:
     decides, so a row's place is part of its meaning, and a name is unique so turning one row off turns off one."""
 
     def __init__(self, name, rows):
+        rows = tuple(rows)
         names = [row[0] for row in rows]
         if len(set(names)) != len(names):
             raise ValueError(f"table {name}: a row name appears twice in {names}")
-        self.name, self.rows = name, tuple(rows)
+        self.name, self.rows = name, rows
 
     def first(self, facts, off=""):
         """The first row whose test holds over `facts`, the row named `off` skipped; None when none holds."""

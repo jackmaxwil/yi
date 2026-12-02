@@ -419,13 +419,13 @@ def beat(watched, records, have, now):
     return None
 
 
-def beat_do(watched, owed_beat, have):
+def beat_do(watched, owed_beat, have, repo):
     if owed_beat and owed_beat[0] == "alarm":
         if not have:
             print(f"heartbeat: {watched} is dark ({owed_beat[2]})")
-        forge_pr.alarm(forge_pr.repo(), None, beat_title(watched), owed_beat[1], have)
+        forge_pr.alarm(repo, None, beat_title(watched), owed_beat[1], have)
     elif owed_beat:
-        forge_pr.close_alarm(forge_pr.repo(), have["number"], f"heartbeat: {watched} ran green again")
+        forge_pr.close_alarm(repo, have["number"], f"heartbeat: {watched} ran green again")
 
 
 def heartbeat(watched, mode):
@@ -434,12 +434,12 @@ def heartbeat(watched, mode):
     if mode != "on":
         return
     try:
-        now = time.time()
+        now, repo = time.time(), forge_pr.repo()
         records = job_records(watched, now, lambda found: len(finished(found)) >= 3)
-        have = forge_pr.alarm_of(forge_pr.repo(), beat_title(watched))
+        have = forge_pr.alarm_of(repo, beat_title(watched))
         if have is False:
             raise SystemExit("the forge did not list the open issues")
-        beat_do(watched, beat(watched, records, have, now), have)
+        beat_do(watched, beat(watched, records, have, now), have, repo)
     except (Exception, SystemExit) as err:
         print(f"heartbeat: {watched} unread, so nothing is said of it: {err}"[:300])
 

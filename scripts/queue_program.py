@@ -5,7 +5,7 @@
 
 It runs nowhere yet: it sits beside scripts/pr_queue.py, whose tables, facts and act code it reuses, until a week
 in shadow beside the live tick compares the two on the forge (#2546)."""
-import contextlib, dataclasses, functools, io, json, os, pathlib, re, subprocess, sys, tempfile, time
+import contextlib, dataclasses, functools, inspect, io, json, os, pathlib, re, subprocess, sys, tempfile, textwrap, time
 from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -82,6 +82,7 @@ class Snapshot:
     watched: str = "autofix.yml"
     reading: bool = False
     merged: dict = dataclasses.field(default_factory=dict, compare=False)
+    paths: dict = dataclasses.field(default_factory=dict, compare=False)
 
     def get(self, kind, *args, also=()):
         """The answer to read `kind` of `args`; `also` is what the read needs beside its key (the listing, the clock)."""
@@ -103,7 +104,15 @@ def read(now=None, watched="autofix.yml"):
     """The snapshot of the forge and git as a tick finds them: it asks exactly what `reconcile` asks, by running it once."""
     snap = Snapshot(now=time.time() if now is None else now, queue=os.environ.get("MERGE_QUEUE", "off"), report=os.environ.get("STATE_REPORT") == "on",
                     rows=q.rows_mode(), who=frozenset(pr_review.authors()), answers={}, watched=watched, reading=True)
-    reconcile(snap)
+    transport = forge_pr.fgj_api
+
+    def kept(method, path, payload=None, timeout=None):
+        answer = transport(method, path, payload, timeout=timeout)
+        if method == "GET":
+            snap.paths.setdefault(path, answer)
+        return answer
+    with mock.patch.object(forge_pr, "fgj_api", kept):
+        reconcile(snap)
     return dataclasses.replace(snap, reading=False)
 
 
@@ -245,7 +254,8 @@ def reconcile(snap, off=""):
                 # Invariant: one PR's unread fact skips that PR alone, as the live report does.
                 except (Exception, SystemExit) as err:
                     print(f"queue: no state for #{pr['number']}: {err}"[:300])
-    except (SystemExit, forge.Unanswered) as err:
+    # Invariant: any failure before the acts ends the tick but not the heartbeat, as `pr_queue.main`'s finally does.
+    except (Exception, SystemExit) as err:
         acts.append(Act("stop", what=str(err)))
     return acts + beat_acts(snap)
 
@@ -258,34 +268,32 @@ DO = {
     "enqueue": lambda act: q.do(act.pr, "enqueue", act.what),
     "promote": lambda act: q.do(act.pr, "promote", act.what),
     "repoint": lambda act: q.do(act.pr, "repoint", act.what),
-    "beat": lambda act: q.beat_do(*act.what),
+    "beat": lambda act: q.beat_do(*act.what, forge_pr.repo()),
 }
 KINDS = tuple(DO)
 TICK = ("dequeue", "stop", "tick")
 
 
-def perform(acts):
-    """Do the acts as the live tick would: a tick act that fails stops all but the heartbeat, a PR's failure that PR alone."""
-    failed, skipped = None, set()
+def perform(acts, unread=None):
+    """Do the acts as the live tick would: a tick act that fails stops all but the heartbeat, a PR's failure that PR alone.
+    An act that needed a read the snapshot lacks fails the same way and is named in `unread`."""
+    failed, skipped, unread = None, set(), [] if unread is None else unread
     for act in acts:
-        if act.kind == "beat":
-            try:
-                DO["beat"](act)
-            except (Exception, SystemExit) as err:
-                print(f"heartbeat: {act.what[0]} unread, so nothing is said of it: {err}"[:300])
-        elif failed is not None or act.pr and act.pr["number"] in skipped and act.kind not in TICK:
+        number = act.pr and act.pr["number"]
+        if act.kind != "beat" and (failed is not None or number in skipped and act.kind not in TICK):
             continue
-        elif act.kind in TICK:
-            try:
-                DO[act.kind](act)
-            except (Exception, SystemExit) as err:
-                failed = err
-        else:
-            try:
-                DO[act.kind](act)
-            except (Exception, SystemExit) as err:
-                print(f"queue: no state for #{act.pr['number']}: {err}"[:300])
-                skipped.add(act.pr["number"])
+        try:
+            DO[act.kind](act)
+        except (Exception, SystemExit, Unread) as err:
+            if isinstance(err, Unread):
+                unread.append((act.kind, number, str(err)))
+            if act.kind == "beat":
+                print(f"heartbeat: {act.what[0]} unread, so nothing is said of it: {err}"[:300])
+            elif act.kind in TICK:
+                failed = err if not isinstance(err, Unread) else SystemExit(f"unread: {err}")
+            else:
+                print(f"queue: no state for #{number}: {err}"[:300])
+                skipped.add(number)
     if failed is not None:
         raise failed
 
@@ -323,54 +331,71 @@ def push_row(command):
     return tuple(row)
 
 
+def local(url):
+    return "://" not in url and not re.match(r"[\w.-]+@", url)
+
+
 @contextlib.contextmanager
-def recording(answers=None):
-    """The executor's seams for shadow: every forge write and push is a row in the yielded list, answered by `answers` (a
-    stand-in forge) or `stub`, never sent; reads pass to the transport in place; git runs only in a scratch clone."""
-    writes, read, real_run, record = [], forge_pr.fgj_api, gitrun.run, q.record_main
+def recording(reads=None, answers=None):
+    """The executor's seams for shadow. Every forge write, `fgj pr` command and push is a row in the yielded list, answered
+    by `answers` (a stand-in forge) or `stub` and never sent; a read goes to `reads` alone (a stand-in, or the snapshot's
+    paths), else it is Unread; git runs only inside a scratch clone whose one remote is a local path."""
+    writes, real_run, record = [], gitrun.run, q.record_main
+    reads = reads or (lambda method, path, payload=None, timeout=None: (_ for _ in ()).throw(Unread(f"the snapshot holds no read of {path}")))
     with tempfile.TemporaryDirectory(prefix="yi-queue-program-") as tmp:
-        scratch, origin = pathlib.Path(tmp) / "w", q.ROOT
+        box, scratch, origin = pathlib.Path(tmp).resolve(), pathlib.Path(tmp) / "w", q.ROOT
 
         def api(method, path, payload=None, timeout=None):
             if method == "GET":
-                return read(method, path, payload, timeout=timeout)
+                return reads(method, path, payload, timeout)
             writes.append((method, path, payload))
             return answers(method, path, payload, timeout) if answers else stub(method, path, payload)
 
+        def fgj(command, *, timeout, input=None, **options):
+            if command[1:2] != ["api"]:
+                writes.append(("fgj", *command[1:]))
+                return subprocess.CompletedProcess(command, 0, "", "")
+            method, path = command[command.index("-X") + 1], command[command.index("-X") + 2]
+            answer = api(method, path, json.loads(input) if input else None, timeout)
+            return subprocess.CompletedProcess(command, 1 if answer is None else 0, "" if answer is None else json.dumps(answer),
+                                               "HTTP 404" if answer is None else "")
+
         def run(command, **options):
-            where = pathlib.Path(command[command.index("-C") + 1] if "-C" in command else options.get("cwd") or os.getcwd())
-            if where.resolve() == LIVE.resolve():
-                raise RuntimeError(f"the recorder ran git in the live checkout: {' '.join(map(str, command))}")
-            if str(where).startswith(tmp) and not scratch.exists():
-                real_run(("git", "clone", "-q", "--shared", "--no-checkout", str(origin), str(scratch)), timeout=gitrun.SECS)
+            where = pathlib.Path(command[command.index("-C") + 1] if "-C" in command else options.get("cwd") or os.getcwd()).resolve()
+            env = options.get("env") or os.environ
+            if not where.is_relative_to(box) or any(k in env for k in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR")) \
+                    or verb(command) in ("fetch", "push", "ls-remote", "pull", "clone", "remote") and not all(local(str(arg)) for arg in command):
+                raise RuntimeError(f"the recorder runs git only in its scratch clone, on a local remote: {' '.join(map(str, command))}")
+            if not scratch.exists():
                 url = real_run(("git", "-C", str(origin), "remote", "get-url", "origin"), timeout=gitrun.SECS, text=True).stdout.strip()
-                real_run(("git", "-C", str(scratch), "remote", "set-url", "origin", url), timeout=gitrun.SECS)
+                real_run(("git", "clone", "-q", "--shared", "--no-checkout", str(origin), str(scratch)), timeout=gitrun.SECS)
+                real_run(("git", "-C", str(scratch), "remote", "set-url", "origin", url if url and local(url) else str(origin)), timeout=gitrun.SECS)
                 real_run(("git", "-C", str(scratch), "fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main"), timeout=gitrun.SECS)
             if verb(command) == "push":
                 writes.append(push_row(command))
                 return subprocess.CompletedProcess(command, 0, "", "")
             return real_run(command, **options)
-
-        def fgj(command, **options):
-            writes.append(("fgj", *command[1:]))
-            return subprocess.CompletedProcess(command, 0, "", "")
-        with mock.patch.object(forge_pr, "fgj_api", api), mock.patch.object(gitrun, "run", run), mock.patch.object(forge, "fgj", fgj), \
+        with mock.patch.object(forge_pr, "fgj_api", api), mock.patch.object(forge, "api", api), mock.patch.object(forge, "fgj", fgj), \
+                mock.patch.object(gitrun, "run", run), mock.patch.object(tempfile, "tempdir", str(box)), \
                 mock.patch.object(q, "ROOT", scratch), mock.patch.object(forge_pr, "ROOT", scratch), \
                 mock.patch.object(q, "record_main", lambda root=None: record(scratch)):
             yield writes
 
 
-def shadow(answers=None):
-    """One tick decided and recorded, writing nothing: the snapshot, the acts, and the writes the acts would make."""
-    snap = read()
+def shadow():
+    """One tick decided and recorded, writing nothing and asking the forge nothing past the snapshot: the snapshot, the
+    acts, and the rows the acts would write, an act that needed a read the snapshot lacks among them as `unread`."""
+    snap, unread = read(), []
     acts = reconcile(snap)
-    with recording(answers) as writes:
+    held = lambda method, path, payload=None, timeout=None: snap.paths[path] if path in snap.paths else \
+        (_ for _ in ()).throw(Unread(f"the snapshot holds no read of {path}"))
+    with recording(held) as writes:
         try:
-            perform(acts)
+            perform(acts, unread)
         except (Exception, SystemExit) as err:
             writes.append(("stopped", str(err)[:300]))
+        writes += [("unread", *row) for row in unread]
     return snap, acts, writes
-
 
 ROWS = q.ROOT / "scripts/fixtures/queue_rows/recorded.json"
 PARKED = q.ROOT / "scripts/fixtures/pr_state/recorded.json"
@@ -382,11 +407,12 @@ def refused(*a, **k):
 
 
 @contextlib.contextmanager
-def world(env, answer, writes):
-    """The seams both sides share: the stand-in forge, the round authors, and the job's switches."""
+def world(env, answer, writes, holds=True):
+    """The seams both sides share: the stand-in forge, the round authors, and the job's switches; `holds` stands the
+    round-holding check in for a forge with no git behind it."""
     verb = lambda name: lambda ns: writes[-1].append(("verb", name, ns.number)) or 0
-    with mock.patch.object(forge_pr, "fgj_api", answer), mock.patch.object(forge_pr, "repo", lambda: "apex/yi"), \
-            mock.patch.object(pr_review, "holds_for", lambda number, base="main": pr_review.on_head), \
+    stand_in = mock.patch.object(pr_review, "holds_for", lambda number, base="main": pr_review.on_head) if holds else contextlib.nullcontext()
+    with mock.patch.object(forge_pr, "fgj_api", answer), mock.patch.object(forge_pr, "repo", lambda: "apex/yi"), stand_in, \
             mock.patch.object(forge_pr, "cmd_update", verb("cmd_update")), mock.patch.object(forge_pr, "cmd_rerun", verb("cmd_rerun")), \
             mock.patch.object(forge_pr, "required", lambda timeout=None: [*q.LANES, "title"]), \
             mock.patch.dict(os.environ, {"YI_ROUND_AUTHORS": "yi-bot,jack", **env}), contextlib.redirect_stdout(io.StringIO()):
@@ -414,10 +440,14 @@ def old_tick(answer, writes):
             writes[-1].append(("stopped", str(err)[:300]))
 
 
-def new_tick(answer, writes, off="", now=None, watched="autofix.yml"):
+def new_tick(answer, writes, off="", now=None, watched="autofix.yml", answers=None):
     """This program over the same forge: the snapshot, `reconcile`, and the acts recorded with the stand-in's answers."""
-    snap = read(now, watched)
-    with recording(answer) as rows:
+    try:
+        snap = read(now, watched)
+    except (Exception, SystemExit) as err:
+        writes.append([("stopped", f"the snapshot could not be read: {err}"[:300])])
+        return None
+    with recording(answer, answer if answers is None else answers) as rows:
         writes.append(rows)
         try:
             perform(reconcile(snap, off))
@@ -454,22 +484,27 @@ def rows_variants(cases, parked):
         yield f"a refused {refusal}", [{**child, "refuse": (refusal,)}], {}
 
 
-def rows_cases(off=""):
-    """Each rows moment, under each switch the job reads, for two ticks: the live tick and this program write the same bytes."""
+# (QUEUE_ROWS, STATE_REPORT) for a first and a second tick; the last turns the rows off under a `yi/would` the first wrote.
+SWITCHES = ((("shadow", "off"),) * 2, (("on", "off"),) * 2, (("on", "on"),) * 2, (("off", "on"),) * 2, (("shadow", "on"), ("off", "on")))
+
+
+def rows_cases(off="", quick=False):
+    """Each rows moment, under each switch the job reads, for two ticks: the live tick and this program write the same
+    bytes. `quick` runs the two recorded sets under every switch on, which a refute tries before the rest."""
     bad = []
     cases, parked = json.loads(ROWS.read_text()), json.loads(PARKED.read_text())
-    for name, moment, given in rows_variants(cases, parked):
-        for rows, report in (("shadow", "off"), ("on", "off"), ("on", "on"), ("off", "on")):
+    for name, moment, given in list(rows_variants(cases, parked))[:2 if quick else None]:
+        for ticks in SWITCHES[2:3] if quick else SWITCHES:
             sides = []
             for tick in (old_tick, functools.partial(new_tick, off=off)):
                 answer, *_ = q.rows_forge(moment, **given)
                 writes = []
-                with world({"MERGE_QUEUE": "off", "QUEUE_ROWS": rows, "STATE_REPORT": report}, answer, writes):
-                    tick(answer, writes)
-                    tick(answer, writes)
+                for rows, report in ticks:
+                    with world({"MERGE_QUEUE": "off", "QUEUE_ROWS": rows, "STATE_REPORT": report}, answer, writes):
+                        tick(answer, writes)
                 sides.append(writes)
             if sides[0] != sides[1]:
-                bad.append(f"{name} under QUEUE_ROWS {rows}, STATE_REPORT {report}: the live tick wrote {sides[0]}, the program {sides[1]}"[:900])
+                bad.append(f"{name} under (QUEUE_ROWS, STATE_REPORT) {ticks}: the live tick wrote {sides[0]}, the program {sides[1]}"[:900])
     return bad
 
 
@@ -515,10 +550,15 @@ def beat_cases():
     return bad + ([] if any(len(s) > 1 for s in sides) and sides[0][1:] == sides[1][1:] else [f"the alarm worlds read {sides}"])
 
 
+BLOCKING = [{"lens": "reuse", "severity": "high", "claim": "c", "path": "a.py", "line": 1, "quote": "x = 1"}]
+
+
 @contextlib.contextmanager
-def scenario(numbers, shared=False, red=None):
-    """`pr_queue`'s scenario repository behind a stand-in forge: PRs labelled `queue` by the owner, each with a clean
-    round on its head and a green gate, a candidate red while PR `red` is among its members."""
+def scenario(specs, shared=False, red=None, refused_base=False, stall=False):
+    """A real origin and checkout behind a stand-in forge for the tick's own decisions. `specs` maps a PR number to how it
+    stands: `by` who added `queue` (the owner by default), `user` its author, `labels` beside `queue`, `round` (clean,
+    blocked, lost, or older: clean on a head main has since been merged into), `gate` (green or none), and `in_main`;
+    `stall` makes every fetch of main in the checkout time out."""
     with tempfile.TemporaryDirectory(prefix="yi-queue-program-scenario-") as tmp:
         tmp = pathlib.Path(tmp)
         root, origin = tmp / "w", tmp / "origin.git"
@@ -531,40 +571,82 @@ def scenario(numbers, shared=False, red=None):
             (root / "shared.txt").write_text("base\n")
         sh("add", "."), sh("commit", "-qm", "seed"), sh("push", "-q", "origin", "HEAD:main"), sh("fetch", "-q", "origin", "main")
         base = sh("rev-parse", "HEAD").stdout.strip()
-        prs, notes = {}, {}
-        for n in numbers:
+        prs, notes, events = {}, {}, {}
+        for n, spec in specs.items():
             sh("checkout", "-q", "--detach", base)
             (root / ("shared.txt" if shared else f"pr-{n}.txt")).write_text(f"pr {n}\n")
             sh("add", "."), sh("commit", "-qm", f"pr {n}")
-            head = sh("rev-parse", "HEAD").stdout.strip()
+            reviewed = head = sh("rev-parse", "HEAD").stdout.strip()
+            if spec.get("round") == "older" or spec.get("in_main"):
+                sh("fetch", "-q", "origin", "main"), sh("checkout", "-q", "--detach", "origin/main")
+                if spec.get("in_main"):
+                    sh("merge", "-q", "--no-ff", "-m", f"merge {n}", head)
+                else:
+                    (root / f"main-{n}.txt").write_text("main moved\n"), sh("add", "."), sh("commit", "-qm", f"main moves under {n}")
+                sh("push", "-q", "origin", "HEAD:main")
+                if spec.get("round") == "older":
+                    sh("checkout", "-q", "--detach", reviewed), sh("merge", "-q", "--no-ff", "-m", "main into the branch", "origin/main")
+                    head = sh("rev-parse", "HEAD").stdout.strip()
             sh("push", "-q", "origin", f"{head}:refs/pull/{n}/head")
-            prs[n] = {"number": n, "title": f"PR {n}", "body": "", "state": "open", "user": {"login": "jack"}, "labels": [{"name": q.LABEL}],
-                      "base": {"ref": "main"}, "head": {"sha": head, "ref": f"topic-{n}", "repo": {"full_name": "apex/yi"}},
-                      "mergeable": True, "updated_at": "2026-11-01T00:00:00Z"}
+            title = f"PR {n}"
+            prs[n] = {"number": n, "title": title, "body": "", "state": "open", "user": {"login": spec.get("user", "jack")},
+                      "labels": [{"name": name} for name in (q.LABEL, *spec.get("labels", ()))], "base": {"ref": "main"},
+                      "head": {"sha": head, "ref": f"topic-{n}", "repo": {"full_name": "apex/yi"}}, "mergeable": True, "updated_at": "2026-11-01T00:00:00Z"}
+            kind = spec.get("round", "clean")
             notes[n] = [{"id": 100 + n, "user": {"login": pr_review.BOT}, "created_at": "2026-11-01T00:00:00Z",
-                         "body": pr_review.render(1, n, head, base, [], 0, None, pr_review.MODE)}]
+                         "body": pr_review.render(1, n, reviewed, base, BLOCKING if kind == "blocked" else [], 0, None, pr_review.MODE,
+                                                  unanswered=("reuse lens",) if kind == "lost" else ())}]
+            events[n] = [{"type": "label", "label": {"name": q.LABEL}, "user": {"login": spec.get("by", "jack")}, "body": "1",
+                          "created_at": f"2026-11-01T00:00:{n:02d}Z"}]
+        if refused_base:
+            sh("fetch", "-q", "origin", "main"), sh("checkout", "-q", "--detach", "origin/main")
+            sh("commit", "-q", "--allow-empty", "-m", f"a landed candidate\n\nQueue base {prs[min(prs)]['head']['sha']}.")
+            sh("push", "-q", "origin", "HEAD:main", f"HEAD:refs/heads/{q.CANDIDATE}")
         green = [{"context": f"pr / {job} (pull_request)", "status": "success"} for job in (*q.LANES, "title")]
 
+        posted = {}
+
         def statuses(sha):
-            if any(pr["head"]["sha"] == sha for pr in prs.values()):
-                return green
+            return [s for s in gate(sha) if s["context"] not in {p["context"] for p in posted.get(sha, [])}] + posted.get(sha, [])
+
+        def gate(sha):
+            if pr := next((pr for pr in prs.values() if pr["head"]["sha"] == sha), None):
+                return [] if specs[pr["number"]].get("gate") == "none" else green
             body = sh("log", "-1", "--format=%B", sha).stdout
             fork = q.FORK.findall(body)
             subjects = sh("log", "--first-parent", "--format=%s", f"{fork[-1]}..{sha}").stdout if fork else ""
             reds = red is not None and f"(#{red}) from " in subjects
             return green[:-2] + [{**green[-2], "status": "failure" if reds else "success"}, green[-1]]
 
+        issues = []
+
         def answer(method, path, payload=None, timeout=None):
+            # Invariant: the forge answers each read with fresh JSON, so no caller holds an object a later write changes.
+            return json.loads(json.dumps(served(method, path, payload)))
+
+        def served(method, path, payload):
             rest, first = path.split("/", 3)[3], lambda rows: rows if path.endswith("page=1") else []
             if rest.startswith("pulls?state=open"):
                 return first([pr for pr in prs.values() if pr["state"] == "open"])
             if rest.startswith("labels?"):
-                return first([{"name": q.LABEL, "id": 1}, {"name": "autofix", "id": 2}])
+                return first([{"name": q.LABEL, "id": 1}, {"name": "autofix", "id": 2}, {"name": "area:forge-ci", "id": 5}])
             if rest.startswith("commits/"):
                 return {"statuses": statuses(rest.split("/")[1])}
+            if rest.startswith("statuses/") and method == "POST":
+                sha = rest.split("/")[1]
+                posted[sha] = [s for s in posted.get(sha, []) if s["context"] != payload["context"]] + [
+                    {"context": payload["context"], "status": payload["state"], "description": payload["description"]}]
+                return payload
             if rest.startswith("branches/") and method == "DELETE":
                 sh("push", "-q", "origin", "--delete", q.CANDIDATE)
                 return {"message": ""}
+            if rest.startswith("actions/tasks"):
+                return {"workflow_runs": []}
+            if rest.startswith("issues?state=open"):
+                return first(issues)
+            if rest == "issues" and method == "POST":
+                issues.append({**payload, "number": 99, "state": "open", "user": {"login": pr_review.BOT}})
+                return issues[-1]
             n, tail = re.match(r"(?:pulls|issues)/(\d+)(.*)", rest).groups()
             pr, n = prs[int(n)], int(n)
             if tail == "" and method == "GET":
@@ -575,7 +657,9 @@ def scenario(numbers, shared=False, red=None):
                 notes[n].append({"id": 1000 + len(notes[n]), "user": {"login": pr_review.BOT}, "body": payload["body"], "created_at": "2026-11-02T00:00:00Z"})
                 return notes[n][-1]
             if tail.startswith("/timeline?"):
-                return first([{"type": "label", "label": {"name": q.LABEL}, "user": {"login": "jack"}, "body": "1", "created_at": f"2026-11-01T00:00:{n:02d}Z"}])
+                return first(events[n])
+            if tail.startswith("/files?"):
+                return first([{"filename": f"pr-{n}.txt"}])
             if tail == "/labels":
                 pr["labels"].append({"name": {1: q.LABEL, 2: "autofix"}[payload["labels"][0]]})
                 return []
@@ -586,32 +670,70 @@ def scenario(numbers, shared=False, red=None):
             if tail.startswith("/update"):
                 return {"message": ""}
             raise AssertionError(f"the scenario asked {method} {path}")
-        with mock.patch.object(q, "ROOT", root), mock.patch.object(forge_pr, "ROOT", root), \
+        merges, real = functools.partial(pr_review.merges_since, repo=root), gitrun.run
+
+        def stalled(command, **options):
+            if stall and str(root) in command and "fetch" in command and "main" in command:
+                raise subprocess.TimeoutExpired(command, gitrun.SECS)
+            return real(command, **options)
+        with mock.patch.object(gitrun, "run", stalled), mock.patch.object(q, "ROOT", root), mock.patch.object(forge_pr, "ROOT", root), mock.patch.object(pr_review, "merges_since", merges), \
                 mock.patch.object(q, "record_main", lambda root=None: True), mock.patch.object(q, "record_candidate", lambda candidate: (candidate, True)):
-            yield answer, prs
+            yield answer, {"prs": prs, "notes": notes, "base": base}
 
 
-def scenario_cases():
-    """The queue's git scenarios tick by tick: the program, seeing what the live tick would, records the writes it makes."""
+# (name, PR specs, scenario keywords, the job's switches, ticks at most, what happens between ticks)
+SCENARIOS = (
+    ("a green batch of four", {n: {} for n in (1, 2, 3, 4)}, {}, {}, 8, None),
+    ("a batch of four with #4 red", {n: {} for n in (1, 2, 3, 4)}, {"red": 4}, {}, 12, None),
+    ("two PRs on one line", {1: {}, 2: {}}, {"shared": True}, {}, 8, None),
+    ("a lone red PR", {1: {}}, {"red": 1}, {}, 5, None),
+    ("dequeues and the eligibility filters", {1: {}, 2: {"round": "blocked"}, 3: {"labels": ("autofix:failed",)}, 4: {"gate": "none"},
+                                               5: {"round": "older"}, 6: {"round": "lost"}}, {}, {}, 6, None),
+    ("a head already in main", {1: {"in_main": True}}, {}, {}, 3, None),
+    ("a member's round lost after the build", {1: {}, 2: {}}, {}, {}, 5,
+     lambda at, w: at == 0 and w["notes"][1].append({"id": 900, "user": {"login": pr_review.BOT}, "created_at": "2026-11-03T00:00:00Z",
+                                                      "body": pr_review.render(2, 1, w["prs"][1]["head"]["sha"], w["base"], [], 0, None,
+                                                                               pr_review.MODE, unanswered=("reuse lens",))})),
+    ("bot labels under rows on", {1: {"by": pr_review.BOT}, 2: {"by": pr_review.BOT, "user": "someone"}}, {}, {"QUEUE_ROWS": "on"}, 6, None),
+    ("a bot label under rows off", {1: {"by": pr_review.BOT}}, {}, {}, 3, None),
+    ("a shadow queue that announced its landing", {1: {}, 2: {}}, {}, {"MERGE_QUEUE": "shadow"}, 5, None),
+    ("a candidate in main under a refused base", {1: {"round": "blocked"}, 2: {}}, {"refused_base": True},
+     {"QUEUE_ROWS": "shadow", "STATE_REPORT": "on"}, 2, None),
+    ("a fetch of main that times out", {1: {}}, {"stall": True}, {"QUEUE_ROWS": "on"}, 1, None),
+)
+
+
+# Scenarios where both sides rightly write nothing: a named refute is what shows each one sees its filter.
+QUIET = ("a head already in main", "a bot label under rows off")
+
+
+def scenario_cases(only=None, first=False):
+    """The queue's git scenarios tick by tick, the program first: it sees what the live tick would, and its recorded
+    writes must be the live tick's, byte for byte; `first` stops at the first difference."""
     bad = []
-    for name, numbers, shared, red in (("a green batch of four", (1, 2, 3, 4), False, None), ("a batch of four with #4 red", (1, 2, 3, 4), False, 4),
-                                       ("two PRs on one line", (1, 2), True, None)):
-        with scenario(numbers, shared, red) as (answer, prs):
+    for name, specs, given, switches, ticks, between in SCENARIOS:
+        if only and name not in only:
+            continue
+        with scenario(specs, **given) as (answer, w):
             landed = 0
-            for at in range(20):
+            for at in range(ticks):
                 sides = []
-                for tick in (new_tick, old_tick):
+                for tick in (functools.partial(new_tick, answers=lambda *a: stub(*a[:3])), old_tick):
                     writes = []
-                    with world({"MERGE_QUEUE": "on", "QUEUE_ROWS": "off", "STATE_REPORT": "off"}, answer, writes):
-                        tick(answer if tick is old_tick else lambda *a: stub(*a[:3]), writes)
+                    with world({"MERGE_QUEUE": "on", "QUEUE_ROWS": "off", "STATE_REPORT": "off", **switches}, answer, writes, holds=False):
+                        tick(answer, writes)
                     sides.append(writes)
                 if sides[0] != sides[1]:
-                    bad.append(f"{name}, tick {at}: the live tick wrote {sides[1]}, the program {sides[0]}"[:1200])
-                landed += sum(row[0] == "push" and row[-1].endswith(":refs/heads/main") for row in sides[1][0])
+                    bad.append(f"{name}, tick {at}: the live tick wrote {sides[1]}, the program {sides[0]}"[:1500])
+                    if first:
+                        return bad
+                landed += sum(row[0] in ("push", "POST", "DELETE", "stopped") for row in sides[1][0])
+                if between:
+                    between(at, w)
                 if not sides[1][0]:
                     break
-            if not landed:
-                bad.append(f"{name} landed nothing, so it compared no landing")
+            if not landed and name not in QUIET:
+                bad.append(f"{name} wrote nothing, so it compared nothing")
     return bad
 
 
@@ -667,11 +789,158 @@ def unreached_cases():
     return bad
 
 
-def selfcheck():
+def shadow_cases():
+    """`shadow` asks the forge nothing past its snapshot. With `forge.fgj` itself faked (the transport under `forge.api`), the
+    snapshot's reads are answered, an act that needs a fresh read the snapshot lacks is `unread`, and no write and no
+    later read reaches fgj."""
+    answer, *_ = q.rows_forge(json.loads(ROWS.read_text()))
+    reached, done, real_read = [], [], read
+
+    def fgj(command, *, timeout, input=None, **options):
+        method, path = command[command.index("-X") + 1], command[command.index("-X") + 2]
+        if method != "GET" or done:
+            reached.append((method, path))
+            return subprocess.CompletedProcess(command, 1, "", "refused")
+        got = answer(method, path, json.loads(input) if input else None, timeout)
+        return subprocess.CompletedProcess(command, 1 if got is None else 0, "" if got is None else json.dumps(got), "HTTP 404" if got is None else "")
+    env = {"YI_ROUND_AUTHORS": "yi-bot,jack", "MERGE_QUEUE": "off", "QUEUE_ROWS": "on", "STATE_REPORT": "on"}
+    with mock.patch.object(forge, "fgj", fgj), mock.patch.object(forge_pr, "fgj_api", forge.api), mock.patch.object(forge_pr, "repo", lambda: "apex/yi"), \
+            mock.patch.object(pr_review, "holds_for", lambda number, base="main": pr_review.on_head), mock.patch.dict(os.environ, env), \
+            mock.patch.object(sys.modules[__name__], "read", lambda: (real_read(), done.append(1))[0]), contextlib.redirect_stdout(io.StringIO()):
+        _, acts, writes = shadow()
+    kinds = {row[0] for row in writes}
+    if reached or "stopped" in kinds or "POST" not in kinds or not [row for row in writes if row[0] == "unread" and row[1] in ("enqueue", "promote", "repoint")]:
+        return [f"shadow over a faked fgj reached it with {reached} and wrote {writes}"[:900]]
+    return []
+
+
+def allow_cases():
+    """Under recording git runs only inside the scratch clone, on a local remote: a path under the live checkout, a
+    command with no directory, a forge URL and a GIT_DIR are each refused, and the scratch clone itself answers."""
+    bad = []
+    with recording():
+        scratch = q.ROOT
+        for command, env, how in (((str(LIVE / "docs"), "status"), None, "a directory inside the live checkout"),
+                                  ((str(LIVE), "status"), None, "the live checkout"),
+                                  ((str(scratch), "fetch", "-q", "https://git.example.invalid/apex/yi.git", "main"), None, "a forge URL"),
+                                  ((str(scratch), "status"), {**os.environ, "GIT_DIR": str(LIVE / ".git")}, "a GIT_DIR")):
+            try:
+                gitrun.run(("git", "-C", *command), timeout=gitrun.SECS, env=env)
+                bad.append(f"the recorder ran git on {how}")
+            except RuntimeError:
+                pass
+        try:
+            gitrun.run(("git", "status"), timeout=gitrun.SECS)
+            bad.append("the recorder ran git with no directory, in the process's own")
+        except RuntimeError:
+            pass
+        if gitrun.run(("git", "-C", str(scratch), "rev-parse", "origin/main"), timeout=gitrun.SECS).returncode:
+            bad.append("the scratch clone did not answer for its own main")
+        url = gitrun.run(("git", "-C", str(scratch), "remote", "get-url", "origin"), timeout=gitrun.SECS, text=True).stdout.strip()
+        if not local(url):
+            bad.append(f"the scratch clone's remote is {url}, not a local path")
+    return bad
+
+
+def clock_cases():
+    """A known difference, explained: the program decides on the clock it read its snapshot at, the live report on the
+    clock after the tick's own acts, minutes later. Held a day apart, the two differ in `yi/state` rows and nothing else."""
+    cases = json.loads(ROWS.read_text())
+    t = max(pr_review.when(c["pr"]["updated_at"]) for c in cases) + 60
+    sides = []
+    for tick, clock in ((old_tick, t + 86400), (functools.partial(new_tick, now=t), t + 86400)):
+        answer, *_ = q.rows_forge(cases)
+        writes = []
+        with world({"MERGE_QUEUE": "off", "QUEUE_ROWS": "shadow", "STATE_REPORT": "on"}, answer, writes), mock.patch.object(time, "time", lambda: clock):
+            tick(answer, writes)
+        sides.append(writes[0])
+    apart = [row for row in sides[0] + sides[1] if (row in sides[0]) != (row in sides[1])]
+    if not apart or [row for row in apart if (row[2] or {}).get("context") != q.STATE]:
+        return [f"a day between the clocks moved {apart}, not some `yi/state` rows alone"[:900]]
+    return []
+
+
+def mutated(target, old, new):
+    """The patches putting a copy of `target` (a function or `Class.method` here) with `old` replaced by `new` in its place."""
+    owner, name = (globals()[target.split(".")[0]], target.split(".")[1]) if "." in target else (sys.modules[__name__], target)
+    source = textwrap.dedent(inspect.getsource(getattr(owner, name)))
+    if old not in source:
+        raise ValueError(f"the mutant of {target} names text it does not hold: {old!r}")
+    scope = dict(globals())
+    exec(source.replace(old, new, 1), scope)
+    patches = [mock.patch.object(owner, name, scope[name])]
+    patches += [mock.patch.dict(READS, {kind: scope[name]}) for kind, read in READS.items() if read is getattr(owner, name)]
+    return patches
+
+
+# The program's own decisions, each with a planted bug and the case that must see it: (decision, function, text, bug, case).
+MUTANTS = (
+    ("dequeues come before the candidate's action", "tick_acts", 'return acts + [Act("tick", what=(row[2] if row else "none", obs, snap.queue))]',
+     'return [Act("tick", what=(row[2] if row else "none", obs, snap.queue))] + acts', "dequeues and the eligibility filters"),
+    ("a bot's label is consent only where the row would enqueue", "consents", 'if snap.rows != "on":\n            return False',
+     "return True", "bot labels under rows on"),
+    ("a bot's label is no consent under rows off", "consents", 'if snap.rows != "on":', "if False:", "a bot label under rows off"),
+    ("a head already in main is skipped", "tick_acts", 'if problem is None and snap.get("in_main", head):', "if False:", "a head already in main"),
+    ("shadow skips a landing it announced", "tick_acts", 'if problem is None and snap.queue == "shadow" and q.landing_said(said, head):',
+     "if False:", "a shadow queue that announced its landing"),
+    ("a candidate under a refused base stops the tick", "tick_acts", 'if found["base"] is None:', "if False:", "a candidate in main under a refused base"),
+    ("a member whose round no longer holds makes the candidate stale", "tick_acts", "lambda number, pr: owes(snap, pr, notes[number])",
+     "lambda number, pr: []", "a member's round lost after the build"),
+    ("a round holds across main merged in", "owes", "holder(snap, pr))", "pr_review.on_head)", "dequeues and the eligibility filters"),
+    ("rounds owe nothing only outside blocking mode", "owes", 'if pr_review.MODE != "blocking":', "if True:", "dequeues and the eligibility filters"),
+    ("an unread or missing gate is not green", "jobs", "return {forge_pr.UNREAD: \"pending\"} if rows is None else forge_pr.job_states(forge_pr.as_jobs(rows))",
+     'return dict.fromkeys((*q.LANES, "title"), "success")', "dequeues and the eligibility filters"),
+    ("a candidate's retries come from its body", "read_candidate", '"retries": int(retries[-1]) if retries else 0}', '"retries": 0}',
+     "a lone red PR"),
+    ("`yi/state` is written only under STATE_REPORT", "pr_acts", "(q.STATE, snap.report and q.describe(", "(q.STATE, q.describe(", "a green batch of four"),
+    ("`yi/would` is written only under QUEUE_ROWS", "pr_acts", '(q.WOULD, snap.rows != "off" and q.would_text(', "(q.WOULD, q.would_text(",
+     "rows"),
+    ("a row's act is taken only under QUEUE_ROWS on", "pr_acts", 'if act and snap.rows == "on" else', "if act else", "rows"),
+    ("the report runs after a tick", "reconcile", 'if ticking or snap.report or snap.rows != "off":',
+     'if not ticking and (snap.report or snap.rows != "off"):', "bot labels under rows on"),
+    ("any failure before the acts still runs the heartbeat", "reconcile", "except (Exception, SystemExit) as err:\n        acts.append(",
+     "except SystemExit as err:\n        acts.append(", "a fetch of main that times out"),
+    ("a failed tick act stops all but the heartbeat", "perform", "(failed is not None or number in skipped", "(number in skipped",
+     "a candidate in main under a refused base"),
+    ("the heartbeat runs only under QUEUE_ROWS on", "beat_acts", 'if snap.rows != "on":', "if False:", "a green batch of four"),
+)
+
+
+def mutant_case(index):
+    """The differential with one planted bug: the failures its case finds, which must not be none."""
+    name, target, old, new, case = MUTANTS[index]
+    patches = mutated(target, old, new)
+    with contextlib.ExitStack() as stack, mock.patch.object(forge, "fgj", refused):
+        for patch in patches:
+            stack.enter_context(patch)
+        return rows_cases() if case == "rows" else scenario_cases(only=(case,), first=True)
+
+
+def scenarios_alone(name):
     with mock.patch.object(forge, "fgj", refused):
-        bad = decision_cases() + rows_cases() + beat_cases() + scenario_cases() + unreached_cases()
-        bad += [f"rule `{name}` off changes no outcome here" for name in RULES.refute(decision_cases)]
-        bad += [f"state `{name}` off changes no outcome here" for name in STATES.refute(lambda off: decision_cases(off) + rows_cases(off))]
+        try:
+            with forge.watched():
+                return scenario_cases(only=(name,))
+        except SystemExit:
+            return [f"{name} made a forge call with no timeout; its site is printed above"]
+
+
+def selfcheck():
+    import concurrent.futures, queue_program
+    # Invariant: at most three processes, the machine's share for one check; each scenario and mutant is its own git world.
+    # Incident: run as a script, a spawned worker loads this file as __mp_main__ and no planted bug reached its cases.
+    with concurrent.futures.ProcessPoolExecutor(max_workers=3) as pool:
+        scenarios = pool.map(queue_program.scenarios_alone, [name for name, *_ in SCENARIOS])
+        mutants = pool.map(queue_program.mutant_case, range(len(MUTANTS)))
+        with mock.patch.object(forge, "fgj", refused):
+            with forge.watched():
+                bad = decision_cases() + rows_cases() + beat_cases() + unreached_cases() + allow_cases() + clock_cases()
+            bad += shadow_cases()
+            bad += [f"rule `{name}` off changes no outcome here" for name in RULES.refute(decision_cases)]
+            bad += [f"state `{name}` off changes no outcome here"
+                    for name in STATES.refute(lambda off: decision_cases(off) or rows_cases(off, quick=True) or rows_cases(off))]
+        bad += [line for found in scenarios for line in found]
+        bad += [f"{MUTANTS[i][0]}: planted wrong in {MUTANTS[i][1]}, and {MUTANTS[i][4]} did not see it" for i, found in enumerate(mutants) if not found]
     for line in bad:
         print(f"FAIL queue program selfcheck: {line}")
     if bad:
@@ -683,5 +952,4 @@ def selfcheck():
 if __name__ == "__main__":
     if "--selfcheck" not in sys.argv[1:]:
         sys.exit(2)
-    with forge.watched():
-        sys.exit(selfcheck())
+    sys.exit(selfcheck())

@@ -60,6 +60,11 @@ class KitTable(unittest.TestCase):
         check = lambda off: [want for facts, want in cases if (QUEUE.first(facts, off) or (None,) * 3)[2] != want]
         self.assertEqual(QUEUE.refute(check), ["base moved"])
 
+    def test_rows_given_as_a_generator_are_all_kept(self):
+        table = Table("made", (row for row in QUEUE.rows))
+        self.assertEqual([row[0] for row in table.rows], ["landed", "base moved", "nothing to do"])
+        self.assertEqual(table.first(LANDED)[2], "finish")
+
     def test_two_rows_of_one_name_are_refused(self):
         with self.assertRaises(ValueError):
             Table("twice", (("a", bool), ("a", bool)))
