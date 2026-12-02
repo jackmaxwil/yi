@@ -7,7 +7,7 @@ mod shown;
 mod state;
 #[cfg(test)]
 mod tests;
-mod wire;
+pub(crate) mod wire;
 
 use std::rc::Rc;
 

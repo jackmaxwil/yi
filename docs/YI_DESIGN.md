@@ -1418,7 +1418,7 @@ ledger `~/.yi/daemon.ledger.json` is rewritten whole by rename and reloads with 
   Yi paints (text, markdown, syntax, diff, status); chrome keeps its session hue (D436), a
   16-color terminal keeps its colors, and a 256-color one gets the nearest cube colors. The
   console's settings pane and solo `/theme` preview a theme live and save it. `theme.toolColor`, off
-  unless set, colours every tool card's command and result; off, each is one grey tone. The orb is [`yi-orb`](../crates/orb/src/lib.rs) over kitty graphics: the `Yi` mark at rest and one
+  unless set, colours every tool card's result; off, a result is one quiet tone on the plain ground that keeps a verdict word at the start of an output row, a path's hue and a read's dim line numbers. The code a call ran, a shell command or a notebook cell, is highlighted either way. Code is coloured by kind, and the built-in dark truecolor colours are measured to sit apart from each other and from the text; a shell line bolds its commands and gives flags, strings, variables and operators a colour each. The orb is [`yi-orb`](../crates/orb/src/lib.rs) over kitty graphics: the `Yi` mark at rest and one
   exact loop per agent state, left only at its exit points by a least-travel morph.
 - The solo TUI's OSC 2 title is `Yi > <prompt>` while ready, `Yi ! <prompt>` while an approval
   or question waits, and `Yi` plus `◌ ◍ ◉ ◍` every 250 ms while the foreground run is live, which
@@ -1429,7 +1429,10 @@ ledger `~/.yi/daemon.ledger.json` is rewritten whole by rename and reloads with 
   an in-memory screen (steps `key`, `type`, `type-ms`, `wait`, `wait-idle`, `wait-frame`, `quit`);
   it implies `--here` unless `--lanes`, and the drive flags are refused without `--headless`.
 - State: `Cell { User, Assistant, Thought, Tool, Explored, Task, Advisory, Notice, Footer, Rule,
-  Divider }`.
+  Divider }`. An advisory or a notice draws by its kind, read from its source word, its error
+  class or its advisory severity and never from its prose: failed `✕`, refused `⊘`, warning `▲`
+  and needs-you `?` sit on a rail in the kind's colour with the message in the text colour; a
+  note `·` and host words to the model `»` are quiet and carry no rail.
 - Owner: [`app.rs`](../crates/tui/src/app.rs), [`drive.rs`](../crates/tui/src/drive.rs)
 - Settled by: D45, D47, D48, D73, D107, D126, D131, D136, D198, D199, D202, D204, D208, D256, D261
 

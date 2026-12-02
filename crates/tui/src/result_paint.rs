@@ -13,6 +13,8 @@ const BEL: char = '\u{2407}';
 pub struct Painter {
     pristine: Option<Lang>,
     live: Option<Lang>,
+    /// Set on a grey card, and true where its rows are a program's output rather than a file's.
+    quiet: Option<bool>,
 }
 
 impl Painter {
@@ -20,6 +22,14 @@ impl Painter {
         Self {
             live: lang.clone(),
             pristine: lang,
+            quiet: None,
+        }
+    }
+
+    pub(crate) fn card(lang: Option<Lang>, theme: &Theme, output: bool) -> Self {
+        Self {
+            quiet: (!theme.tool_color).then_some(output),
+            ..Self::new(lang.filter(|_| theme.tool_color))
         }
     }
 
@@ -28,6 +38,9 @@ impl Painter {
     }
 
     pub fn row(&mut self, row: &str, theme: &Theme, base: Style) -> Vec<Span<'static>> {
+        if let Some(output) = self.quiet {
+            return quiet(row, theme, base, output);
+        }
         if row.starts_with('\u{2026}') || row.contains(ESC) {
             self.restart();
             return text_spans(row, theme, base);
@@ -43,18 +56,55 @@ impl Painter {
     }
 }
 
-pub(crate) fn toned(lines: Vec<Line<'static>>, theme: &Theme, tone: Style) -> Vec<Line<'static>> {
-    if theme.tool_color {
-        return lines;
-    }
-    let words = |line: Line<'static>| -> String {
-        line.spans
-            .iter()
-            .map(|span| span.content.as_ref())
-            .collect()
+/// Invariant: a verdict is read at a row's first column and ends its word there, so the
+/// "0 failed" of a passing summary and a file named `ok.txt` are not verdicts.
+#[derive(Clone, Copy)]
+enum Verdict {
+    Bad,
+    Warn,
+    Good,
+}
+
+const VERDICTS: [(&str, Verdict); 11] = [
+    ("error", Verdict::Bad),
+    ("Error", Verdict::Bad),
+    ("ERROR", Verdict::Bad),
+    ("FAIL", Verdict::Bad),
+    ("FAILED", Verdict::Bad),
+    ("fatal", Verdict::Bad),
+    ("warning", Verdict::Warn),
+    ("Warning", Verdict::Warn),
+    ("WARN", Verdict::Warn),
+    ("ok", Verdict::Good),
+    ("PASS", Verdict::Good),
+];
+
+fn verdict<'a>(row: &'a str, theme: &Theme) -> Option<(Span<'static>, &'a str)> {
+    VERDICTS.iter().find_map(|(word, kind)| {
+        let rest = row.strip_prefix(word)?;
+        let ends = rest
+            .chars()
+            .next()
+            .is_none_or(|next| ": [(\t".contains(next));
+        let hue = match kind {
+            Verdict::Bad => theme.error,
+            Verdict::Warn => theme.warning,
+            Verdict::Good => theme.success,
+        };
+        let style = Style::default().fg(hue).add_modifier(Modifier::BOLD);
+        ends.then(|| (Span::styled(*word, style), rest))
+    })
+}
+
+fn quiet(row: &str, theme: &Theme, tone: Style, output: bool) -> Vec<Span<'static>> {
+    let row = strip_escapes(row);
+    let lead = output.then(|| verdict(&row, theme)).flatten();
+    let (mut out, rest) = match lead {
+        Some((word, rest)) => (vec![word], rest),
+        None => (Vec::new(), row.as_str()),
     };
-    let grey = |line| Line::from(Span::styled(words(line), tone));
-    lines.into_iter().map(grey).collect()
+    out.extend(crate::markdown::words::marked_words(rest, tone, theme));
+    out
 }
 
 pub fn sniff(rows: &[String]) -> Option<Lang> {
@@ -240,7 +290,7 @@ pub(crate) fn body(
     theme: &Theme,
 ) -> Vec<Line<'static>> {
     let dim = theme.dim_style();
-    let text = Style::default().fg(theme.text);
+    let text = theme.tool_text();
     let searchy = name == "grep";
     let anchored = matches!(name, "read" | "edit");
     let streamed = running && matches!(name, "write" | "ipython");
@@ -252,13 +302,13 @@ pub(crate) fn body(
         _ if theme.tool_color => sniff(preview),
         _ => None,
     };
-    let mut painter = Painter::new(lang.filter(|_| theme.tool_color));
+    let mut painter = Painter::card(lang, theme, !anchored && !searchy);
     let mut next: Option<u64> = None;
     let mut out = Vec::new();
     let mut file: Option<&str> = None;
     let open = |path: &str, out: &mut Vec<Line<'static>>, painter: &mut Painter| {
         out.push(Line::from(text_spans(path, theme, dim)));
-        *painter = Painter::new(highlight::lang_for(path).filter(|_| theme.tool_color));
+        *painter = Painter::card(highlight::lang_for(path), theme, false);
     };
     for raw in preview {
         // Incident: grep marks a hit `:` and the lines around it `-`, so a gutter that drops
@@ -331,7 +381,7 @@ pub(crate) fn body(
         }
         out.push(Line::from(painter.row(raw, theme, text)));
     }
-    toned(out, theme, dim)
+    out
 }
 
 fn bodies(preview: &[String]) -> Vec<String> {

@@ -2499,7 +2499,7 @@ fn a_host_notice_titles_nothing_and_draws_no_prompt_rail() -> TestResult {
         .collect();
     let flag = rows
         .iter()
-        .position(|row| row.contains("⚑ [subagent x (sub-1) finished]"))
+        .position(|row| row.contains("· [subagent x (sub-1) finished]"))
         .ok_or_else(|| format!("no notice row: {rows:?}"))?;
     assert!(
         rows.get(flag + 1)
@@ -2774,7 +2774,7 @@ fn the_recorded_session_titles_nothing_on_a_host_notice() -> TestResult {
         );
         let flag = rows
             .iter()
-            .position(|row| row.contains("⚑ [subagent"))
+            .position(|row| row.contains("· [subagent"))
             .ok_or_else(|| format!("{mode:?}: no notice row: {rows:?}"))?;
         assert!(
             !rows.get(flag).is_some_and(|row| row.contains('┃')),
@@ -3394,7 +3394,7 @@ fn a_new_session_and_a_rewind_drop_the_old_cards() -> TestResult {
     Ok(())
 }
 
-/// Dies with a raw `⚑ [subagent …]` notice for a child whose card the cap dropped: the late
+/// Dies with a raw `· [subagent …]` notice for a child whose card the cap dropped: the late
 /// completion mail was swallowed only while its card still lived.
 #[test]
 fn a_dropped_cards_late_mail_stays_quiet() -> TestResult {

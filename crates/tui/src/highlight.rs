@@ -1,10 +1,10 @@
 use std::sync::OnceLock;
 
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Span;
-use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxSet};
+use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet};
 
-use crate::colors::{Over, Theme};
+use crate::colors::{ColorTier, Over, Theme};
 
 /// A line longer than this is generated, not written, and colouring it costs
 /// more than reading it is worth.
@@ -21,6 +21,9 @@ pub enum Token {
     Function,
     Variable,
     Deleted,
+    Flag,
+    Operator,
+    Command,
 }
 
 #[derive(Clone)]
@@ -31,6 +34,23 @@ pub struct Lang {
     /// stops for the rest of the block rather than painting the wrong words as keywords.
     poisoned: bool,
     infer: bool,
+    shell: bool,
+}
+
+impl Lang {
+    fn new(syntax: &SyntaxReference) -> Self {
+        Self {
+            state: ParseState::new(syntax),
+            stack: ScopeStack::new(),
+            poisoned: false,
+            infer: INFERRED.contains(&syntax.name.as_str()),
+            shell: syntax.scope.build_string().starts_with("source.shell"),
+        }
+    }
+
+    pub fn poisoned(&self) -> bool {
+        self.poisoned
+    }
 }
 
 const INFERRED: [&str; 15] = [
@@ -117,9 +137,15 @@ fn scope_table() -> &'static [(Scope, Token)] {
             ("markup.raw", Token::Str),
             ("string", Token::Str),
             ("constant.character.escape", Token::Str),
+            (
+                "constant.numeric.integer.decimal.file-descriptor",
+                Token::Operator,
+            ),
             ("constant.numeric", Token::Number),
             ("storage.type.numeric", Token::Number),
             ("constant", Token::Keyword),
+            ("keyword.operator", Token::Operator),
+            ("keyword.control.regexp", Token::Operator),
             ("keyword", Token::Keyword),
             ("storage", Token::Keyword),
             ("entity.name.function", Token::Function),
@@ -137,6 +163,8 @@ fn scope_table() -> &'static [(Scope, Token)] {
             ("variable.other.property", Token::Plain),
             ("variable.other.constant.ts", Token::Plain),
             ("variable.other.constant.tsx", Token::Plain),
+            ("variable.parameter.option", Token::Flag),
+            ("meta.group.expansion.command", Token::Plain),
             ("variable", Token::Variable),
             ("entity.other.inherited-class", Token::Type),
             ("entity.name", Token::Type),
@@ -149,8 +177,17 @@ fn scope_table() -> &'static [(Scope, Token)] {
     })
 }
 
+/// A home path's `~` belongs to the word it opens, a command or an argument.
+fn tilde() -> Option<Scope> {
+    static TILDE: OnceLock<Option<Scope>> = OnceLock::new();
+    *TILDE.get_or_init(|| Scope::new("variable.language.tilde").ok())
+}
+
 fn token_for(stack: &ScopeStack) -> Token {
     for scope in stack.as_slice().iter().rev() {
+        if tilde().is_some_and(|tilde| tilde.is_prefix_of(*scope)) {
+            continue;
+        }
         if let Some((_, token)) = scope_table()
             .iter()
             .find(|(prefix, _)| prefix.is_prefix_of(*scope))
@@ -159,6 +196,16 @@ fn token_for(stack: &ScopeStack) -> Token {
         }
     }
     Token::Plain
+}
+
+/// A word operator such as Python's `and` reads as a keyword, and a shell's function is its command.
+fn refined(token: Token, text: Option<&str>, shell: bool) -> Token {
+    let wordy = || text.is_some_and(|text| text.trim_start().starts_with(char::is_alphabetic));
+    match token {
+        Token::Operator if wordy() => Token::Keyword,
+        Token::Function if shell => Token::Command,
+        other => other,
+    }
 }
 
 /// Fence names models write that no grammar answers to by name or extension.
@@ -188,48 +235,46 @@ pub fn lang_for(name: &str) -> Option<Lang> {
     let syntax = set
         .find_syntax_by_token(name)
         .or_else(|| set.find_syntax_by_extension(name))?;
-    Some(Lang {
-        state: ParseState::new(syntax),
-        stack: ScopeStack::new(),
-        poisoned: false,
-        infer: INFERRED.contains(&syntax.name.as_str()),
-    })
+    Some(Lang::new(syntax))
 }
 
 pub fn lang_for_first_line(line: &str) -> Option<Lang> {
     let syntax = syntaxes().find_syntax_by_first_line(line)?;
-    Some(Lang {
-        state: ParseState::new(syntax),
-        stack: ScopeStack::new(),
-        poisoned: false,
-        infer: INFERRED.contains(&syntax.name.as_str()),
-    })
-}
-
-impl Lang {
-    pub fn poisoned(&self) -> bool {
-        self.poisoned
-    }
+    Some(Lang::new(syntax))
 }
 
 impl Theme {
+    /// Invariant: the built-in dark truecolor code colours sit 12 Oklab units apart and 7:1 on
+    /// TokyoNight Moon's ground, measured; a slot a theme file set wins over them.
+    fn code(&self, slot: Over, role: Color, tuned: u32) -> Color {
+        let [_, r, g, b] = tuned.to_be_bytes();
+        let built_in = self.tier == ColorTier::TrueColor && self.dark;
+        let ours = if built_in { Color::Rgb(r, g, b) } else { role };
+        self.from_file(slot).unwrap_or(ours)
+    }
+
     /// Foreground and bold only: a background would fight the diff tint it
     /// renders inside, and terminals render italic and underline least alike.
     pub fn syntax_style(&self, token: Token) -> Style {
+        let (plain, bold) = (
+            Style::default(),
+            Style::default().add_modifier(Modifier::BOLD),
+        );
+        let name = self.code(Over::SyntaxFunction, self.accent, 0x4e_bd_f7);
+        let word = |slot| self.code(slot, self.magenta, 0xee_95_d1);
         match token {
-            Token::Plain => Style::default().fg(self.text),
+            Token::Plain => plain.fg(self.text),
             Token::Comment => self.file_or(Over::SyntaxComment, self.dim_style()),
-            Token::Str => Style::default().fg(self.pick(Over::SyntaxString, self.success)),
-            Token::Number => Style::default().fg(self.pick(Over::SyntaxNumber, self.orange)),
-            Token::Keyword => Style::default()
-                .fg(self.pick(Over::SyntaxKeyword, self.magenta))
-                .add_modifier(Modifier::BOLD),
-            Token::Type => Style::default()
-                .fg(self.pick(Over::SyntaxType, self.teal))
-                .add_modifier(Modifier::BOLD),
-            Token::Function => Style::default().fg(self.pick(Over::SyntaxFunction, self.accent)),
-            Token::Variable => Style::default().fg(self.pick(Over::SyntaxVariable, self.magenta)),
-            Token::Deleted => Style::default().fg(self.error),
+            Token::Str => plain.fg(self.code(Over::SyntaxString, self.success, 0x5e_c3_86)),
+            Token::Number => plain.fg(self.code(Over::SyntaxNumber, self.orange, 0xfb_9d_59)),
+            Token::Keyword => plain.fg(word(Over::SyntaxKeyword)),
+            Token::Type => bold.fg(self.code(Over::SyntaxType, self.teal, 0x68_ee_ba)),
+            Token::Function => plain.fg(name),
+            Token::Variable => plain.fg(word(Over::SyntaxVariable)),
+            Token::Deleted => plain.fg(self.error),
+            Token::Flag => plain.fg(self.code(Over::Warning, self.warning, 0xe7_da_8b)),
+            Token::Operator => plain.fg(self.code(Over::Muted, self.muted, 0x9a_a5_ce)),
+            Token::Command => bold.fg(name),
         }
     }
 }
@@ -253,7 +298,7 @@ pub fn tokens(line: &str, lang: &mut Lang) -> Vec<(usize, usize, Token)> {
     for (offset, op) in ops {
         let end = offset.min(line.len());
         if end > cursor {
-            let token = token_for(&lang.stack);
+            let token = refined(token_for(&lang.stack), line.get(cursor..end), lang.shell);
             if token != Token::Plain {
                 out.push((cursor, end, token));
             }
@@ -265,7 +310,7 @@ pub fn tokens(line: &str, lang: &mut Lang) -> Vec<(usize, usize, Token)> {
         }
     }
     if cursor < line.len() {
-        let token = token_for(&lang.stack);
+        let token = refined(token_for(&lang.stack), line.get(cursor..), lang.shell);
         if token != Token::Plain {
             out.push((cursor, line.len(), token));
         }
@@ -337,6 +382,68 @@ fn merge(runs: Vec<(usize, usize, Token)>) -> Vec<(usize, usize, Token)> {
     out
 }
 
+fn inked(token: Token, theme: &Theme, base: Style) -> Style {
+    let ink = theme.syntax_style(token);
+    let style = ink.fg.map_or(base, |color| base.fg(color));
+    style.patch(Style::default().add_modifier(ink.add_modifier))
+}
+
+/// Invariant: `shown` is `source` with each run of whitespace made one space, so a command drawn
+/// on one row is still read on its own lines: a heredoc ends at its tag, a comment at its line.
+pub fn flat_spans(
+    source: &str,
+    shown: &str,
+    lang: &mut Lang,
+    theme: &Theme,
+    base: Style,
+) -> Vec<Span<'static>> {
+    let mut kinds: Vec<Token> = Vec::new();
+    let mut gap = false;
+    // Incident: each line costs the grammar about 90 us, so a clipped head reads only its rows.
+    let wanted = shown.chars().count();
+    for line in source.lines() {
+        if kinds.len() >= wanted {
+            break;
+        }
+        let runs = tokens(line, lang);
+        let mut run = 0;
+        for (at, ch) in line.char_indices() {
+            if ch.is_whitespace() {
+                gap = !kinds.is_empty();
+                continue;
+            }
+            while runs.get(run).is_some_and(|(_, end, _)| *end <= at) {
+                run += 1;
+            }
+            let hit = runs.get(run).filter(|(start, ..)| *start <= at);
+            let token = hit.map_or(Token::Plain, |(.., token)| *token);
+            if std::mem::take(&mut gap) {
+                let joins = kinds.last() == Some(&token);
+                kinds.push(if joins { token } else { Token::Plain });
+            }
+            kinds.push(token);
+        }
+        gap = !kinds.is_empty();
+    }
+    let mut out: Vec<(String, Token)> = Vec::new();
+    for (ch, token) in shown
+        .chars()
+        .zip(kinds.into_iter().chain(std::iter::repeat(Token::Plain)))
+    {
+        match out.last_mut().filter(|(_, last)| *last == token) {
+            Some((text, _)) => text.push(ch),
+            None => out.push((ch.to_string(), token)),
+        }
+    }
+    let ink = |token| match token {
+        Token::Plain => base,
+        token => inked(token, theme, base),
+    };
+    out.into_iter()
+        .map(|(text, token)| Span::styled(text, ink(token)))
+        .collect()
+}
+
 /// One line as styled spans. `base` carries what the caller already decided about the row —
 /// the diff tint, a dim body — and each token adds only its foreground.
 pub fn spans(line: &str, lang: &mut Lang, theme: &Theme, base: Style) -> Vec<Span<'static>> {
@@ -349,15 +456,7 @@ pub fn spans(line: &str, lang: &mut Lang, theme: &Theme, base: Style) -> Vec<Spa
             out.push(Span::styled(plain.to_owned(), base));
         }
         if let Some(text) = line.get(start..end) {
-            let fg = theme.syntax_style(token);
-            let mut style = base;
-            if let Some(color) = fg.fg {
-                style = style.fg(color);
-            }
-            out.push(Span::styled(
-                text.to_owned(),
-                style.patch(Style::default().add_modifier(fg.add_modifier)),
-            ));
+            out.push(Span::styled(text.to_owned(), inked(token, theme, base)));
         }
         cursor = end;
     }

@@ -148,6 +148,25 @@ pub(crate) fn todo_finished(text: &str) -> Option<String> {
     (done == total && total.parse::<u64>().ok()? > 0).then(|| format!("Todos {total}/{total}"))
 }
 
+/// Incident: a command drawn on one row was coloured from that row, so a heredoc's Python read
+/// as shell; a cell keeps the lines it was called with, as it keeps a notebook cell's code.
+pub(crate) fn card_source(args: &Value) -> Value {
+    serde_json::json!({ "code": args.get("code"), "command": args.get("command") })
+}
+
+/// A result's own record replaces the call's, and the command it ran rides along.
+pub(crate) fn settled(called: &Value, result: Value) -> Value {
+    let command = called.get("command").filter(|command| command.is_string());
+    let mut details = match result {
+        Value::Null => Value::Object(serde_json::Map::new()),
+        result => result,
+    };
+    if let (Some(command), Some(kept)) = (command, details.as_object_mut()) {
+        kept.entry("command").or_insert(command.clone());
+    }
+    details
+}
+
 pub(crate) fn card_head(tool: &str, args: &Value) -> String {
     crate::cell::ToolCell::summary_of(tool, &arg_summary(tool, args, true))
 }

@@ -306,7 +306,7 @@ fn a_thought_renders_code_plain_and_reads_the_same() -> TestResult {
         lines
             .iter()
             .flat_map(|line| &line.spans)
-            .any(|span| span.style.fg == Some(theme.magenta))
+            .any(|span| span.style.fg == theme.syntax_style(yi_tui::highlight::Token::Keyword).fg)
     };
     assert!(
         coloured(&render(source, 58, &theme)),

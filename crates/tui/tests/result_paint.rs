@@ -2,7 +2,6 @@ use std::error::Error;
 
 use ratatui::style::{Color, Modifier, Style};
 use serde_json::{Value, json};
-use yi_tui::card::RAIL;
 use yi_tui::cell::{Cell, ToolCell, ToolStatus, TranscriptMode};
 use yi_tui::colors::{ColorTier, Theme};
 use yi_tui::highlight::Token;
@@ -316,31 +315,50 @@ fn grey_cards_keep_call_text_bright() {
     ];
     let done = (ToolStatus::Done, json!({}));
     let spans = card_in(&grey(), "bash", "ls -la && echo 'hi'", &rows, done.clone());
-    let dim = Some(theme().dim);
+    let (dim, tone) = (Some(theme().dim), grey().tool_text().fg);
     let has = |row: &str, fg| spans.iter().any(|(t, s)| t.contains(row) && s.fg == fg);
-    assert!(rows.into_iter().take(2).all(|r| has(r, dim)), "{spans:?}");
+    assert!(rows.into_iter().take(2).all(|r| has(r, tone)), "{spans:?}");
     assert!(
-        has("E a/b.rs:5", dim) && has("… 24 of 27 rows", dim),
+        has("E ", tone) && pathed(&spans, "a/b.rs:5") && has("… 24 of 27 rows", dim),
         "{spans:?}"
     );
-    let mut call = spans.iter().skip(1).take_while(|(t, _)| t != RAIL);
-    assert!(
-        has("ls -la", Some(grey().text)) && call.all(|(_, s)| s.fg == Some(grey().text)),
-        "{spans:?}"
-    );
+    assert!(carries(&spans, "'hi'", Token::Str), "{spans:?}");
     let read = card_in(&grey(), "read", "src/lib.rs", &["40:    let n = 1;"], done);
     assert!(!carries(&read, "let", Token::Keyword), "{read:?}");
     assert!(
-        read.iter().any(|(t, s)| t.contains("let n") && s.fg == dim),
+        read.iter()
+            .any(|(t, s)| t.contains("let n") && s.fg == tone),
         "{read:?}"
     );
     let ran = json!({ "code": "import os", "stdout": "\u{1b}[31mred\u{1b}[0m a/b.rs:5\n" });
     let cell = card_in(&grey(), "ipython", "x", &[], (ToolStatus::Done, ran));
-    assert!(!carries(&cell, "import", Token::Keyword), "{cell:?}");
     assert!(
-        cell.iter().any(|(t, _)| t.contains("red a/b.rs:5")),
+        cell.iter().any(|(t, s)| t.trim() == "red" && s.fg == tone) && pathed(&cell, "a/b.rs:5"),
         "{cell:?}"
     );
+}
+
+/// The command is the owner's own, a chain with a `sed` script and two redirects.
+#[test]
+fn a_grey_card_still_colours_the_code_it_ran() {
+    let command = "cd ~/.yi/lanes/897d6e9162485667/24 && grep -E \"^FAIL\" -A2 /tmp/infer/fix-g4.log | grep -E \"write|says\" | head; sed -i '' -e 's/tests +23/tests +20/' docs/changes/2026-11-30-console-notice-beside-dropped.md && bash scripts/guardrails/check_guardrails.sh --fast > /tmp/infer/fix-g5.log 2>&1";
+    let done = (ToolStatus::Done, json!({}));
+    let spans = card_in(&grey(), "bash", command, &["FAIL request_budget"], done);
+    assert!(carries(&spans, "\"^FAIL\"", Token::Str), "{spans:?}");
+    assert!(
+        carries(&spans, "'s/tests +23/tests +20/'", Token::Str),
+        "{spans:?}"
+    );
+    let tone = grey().tool_text().fg;
+    assert!(
+        spans
+            .iter()
+            .any(|(t, s)| t.contains("request_budget") && s.fg == tone),
+        "{spans:?}"
+    );
+    let ran = json!({ "code": "import os", "stdout": "ok\n" });
+    let cell = card_in(&grey(), "ipython", "x", &[], (ToolStatus::Done, ran));
+    assert!(carries(&cell, "import", Token::Keyword), "{cell:?}");
 }
 
 #[test]
@@ -423,4 +441,97 @@ fn notebook_output_colours_codes_and_json() {
     );
     assert!(pathed(&spans, "tests/test_a.py:12"), "{spans:?}");
     assert!(carries(&spans, "4", Token::Number), "{spans:?}");
+}
+
+/// A poll loop from the owner's session: a keyword, a variable, a flag, a pipe and a string.
+const POLL: &str = "for i in $(seq 1 55); do st=$(~/go/bin/fgj api --hostname git.example.invalid \"repos/apex/yi/commits/$S/status\" 2>/dev/null | python3 -c 'import json,sys'); case \"$st\" in \"0 \"[1-9]*) break;; esac; sleep 10; done";
+
+#[test]
+fn a_shell_line_bolds_its_commands_and_colours_each_kind_apart() {
+    let spans = card_in(&grey(), "bash", POLL, &[], (ToolStatus::Done, json!({})));
+    let of = |text: &str| {
+        spans
+            .iter()
+            .find(|(t, _)| t.trim() == text)
+            .map(|(_, s)| *s)
+    };
+    let bold = |text| of(text).is_some_and(|s| s.add_modifier.contains(Modifier::BOLD));
+    assert!(bold("sleep") && !bold("|") && !bold("for"), "{spans:?}");
+    let string = spans.iter().find(|(t, _)| t.contains("import json"));
+    let kinds = ["sleep", "--hostname", "st", "|"].map(|text| of(text).and_then(|s| s.fg));
+    let kinds = [kinds.as_slice(), &[string.and_then(|(_, s)| s.fg)]].concat();
+    let apart = (0..kinds.len()).all(|i| kinds[i].is_some() && !kinds[..i].contains(&kinds[i]));
+    assert!(apart && bold("~/go/bin/fgj"), "{kinds:?} {spans:?}");
+}
+
+/// Rows this session's gate printed: a passing summary that says "0 failed", verdicts, a path.
+const GATE: [&str; 6] = [
+    "test result: ok. 170 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.60s",
+    "FAIL crate_size (console 23886/23889, tui 25755/25750)",
+    "ok   commit_style (3 commits)",
+    "warning: unused variable: `count`",
+    "error[E0425]: cannot find value `flash` in this scope",
+    "  --> crates/console/src/render.rs:781:22",
+];
+
+#[test]
+fn a_grey_result_is_readable_and_marks_what_a_reader_acts_on() -> TestResult {
+    let (theme, done) = (grey(), (ToolStatus::Done, json!({})));
+    let spans = card_in(&theme, "bash", "just check", &GATE, done.clone());
+    let fg = |text: &str| {
+        spans
+            .iter()
+            .find(|(t, _)| t.trim() == text)
+            .and_then(|(_, s)| s.fg)
+    };
+    let marks = [fg("FAIL"), fg("error"), fg("warning"), fg("ok")];
+    let want = [theme.error, theme.error, theme.warning, theme.success].map(Some);
+    assert_eq!(marks, want, "{spans:?}");
+    let summary = spans
+        .iter()
+        .find(|(t, _)| t.contains("ok. 170 passed; 0 failed"));
+    let Some(Color::Rgb(r, g, b)) = summary.and_then(|(_, s)| s.fg) else {
+        return Err(format!("the passing summary is split or uncoloured: {spans:?}").into());
+    };
+    let clear = yi_tui::colors::contrast(Color::Rgb(r, g, b), Color::Rgb(0x22, 0x24, 0x36))
+        .ok_or("RGB contrast unavailable")?;
+    assert!(clear >= 7.0, "a result row is {clear:.1}:1 on the ground");
+    assert!(
+        pathed(&spans, "crates/console/src/render.rs:781:22"),
+        "{spans:?}"
+    );
+    assert!(spans.iter().all(|(_, s)| s.bg.is_none()), "{spans:?}");
+    let read = card_in(&theme, "read", "src/lib.rs", &["40:error: String,"], done);
+    let code = read.iter().find(|(t, _)| t.contains("error: String,"));
+    assert_eq!(
+        code.and_then(|(_, s)| s.fg),
+        Some(Color::Rgb(r, g, b)),
+        "{read:?}"
+    );
+    assert!(
+        read.iter()
+            .any(|(t, s)| t.trim() == "40" && s.fg == Some(theme.dim)),
+        "{read:?}"
+    );
+    Ok(())
+}
+
+/// Dies with everything inside `S=$(…)` in the string colour and `~/go/bin/fgj` in two colours.
+#[test]
+fn a_substitution_is_code_and_a_home_path_command_is_one_word() {
+    let done = (ToolStatus::Done, json!({}));
+    let spans = card_in(
+        &grey(),
+        "bash",
+        "S=$(git rev-parse HEAD); ~/go/bin/fgj api",
+        &[],
+        done,
+    );
+    let inside = spans.iter().find(|(t, _)| t.contains("rev-parse HEAD"));
+    assert_eq!(
+        inside.and_then(|(_, s)| s.fg),
+        Some(grey().text),
+        "{spans:?}"
+    );
+    assert!(carries(&spans, "~/go/bin/fgj", Token::Command), "{spans:?}");
 }

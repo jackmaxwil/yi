@@ -3,6 +3,7 @@
 pub mod approval;
 pub mod composer;
 pub mod messages;
+mod notices;
 pub mod pane;
 pub mod states;
 pub mod tools;

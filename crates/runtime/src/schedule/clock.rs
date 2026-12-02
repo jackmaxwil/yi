@@ -533,7 +533,15 @@ impl HeartbeatService {
         self.arm(&waits);
     }
 
-    /// Arms each wait not armed yet; the plan timer hands in every plan's, sub-plans included.
+    /// The plan timer's arming: a cancelled wait whose todo the scanned plans no longer hold
+    /// blocked is completed first, so a later block of that todo on the same address arms anew.
+    pub fn arm_plans(&self, scanned: &[(PlanId, Vec<TodoLabel>)], waits: &[Wait]) {
+        self.release_waits(scanned, false);
+        self.arm(waits);
+    }
+
+    /// Invariant: a cancelled wait of a still-blocked todo stays cancelled, so a cancel never
+    /// frees a standing slot the plan timer's next tick fills again uncounted.
     pub fn arm(&self, waits: &[Wait]) {
         let Ok(session) = self.bound_session_id() else {
             return;
@@ -567,8 +575,8 @@ impl HeartbeatService {
                     && (job.plan.is_none() || job.plan.as_ref() == plan)
                     && (matches!(job.status, JobStatus::Active | JobStatus::Paused)
                         || (job.status == JobStatus::Cancelled
-                            && spec.is_some()
-                            && job.watcher.as_ref().map(|w| &w.spec) == spec))
+                            && job.plan.as_ref() == plan
+                            && (spec.is_none() || job.watcher.as_ref().map(|w| &w.spec) == spec)))
             })
         };
         let now = yi_session::now_ms();
@@ -595,7 +603,7 @@ impl HeartbeatService {
         }
     }
 
-    fn watcher_job(
+    pub(super) fn watcher_job(
         &self,
         session: &str,
         label: &TodoLabel,
@@ -628,7 +636,7 @@ impl HeartbeatService {
         Some(job)
     }
 
-    fn wait_job(
+    pub(super) fn wait_job(
         &self,
         session: &str,
         label: &TodoLabel,

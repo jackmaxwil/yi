@@ -596,7 +596,7 @@ fn a_hidden_custom_message_stays_out_of_the_transcript() -> TestResult {
     let rows = flat(&app.take_commits()).join("\n");
     assert!(!rows.contains("todo_prelude"), "{rows}");
     assert!(!rows.contains("t1 read"), "{rows}");
-    assert!(rows.contains("⚑ reminder Relevant: skill://plan"), "{rows}");
+    assert!(rows.contains("» reminder Relevant: skill://plan"), "{rows}");
     Ok(())
 }
 
@@ -1236,6 +1236,105 @@ fn a_refused_answer_draws_no_row() -> TestResult {
         common::live_rows(&mut app)?
             .iter()
             .all(|row| !row.contains("Answer"))
+    );
+    Ok(())
+}
+
+/// A script from the owner's session cut to its shape: a Python heredoc, a command after its
+/// tag, a comment, and a command on the line under the comment.
+const SCRIPT: &str = "cd ~/x && python3 - <<'EOF'\nimport json\nfor c in json.load(open('/tmp/c.json')):\n    if c[\"user\"] != \"yi-bot\": continue\nEOF\ngrep -n \"Incident\" crates/console/src/render.rs  # the guard\ncargo fmt -p yi-console";
+
+/// Dies with the heredoc's Python read as shell and a comment greying the command under it: the
+/// command was coloured from its one-row form, which no longer says where a line ends.
+#[test]
+fn a_multi_line_command_is_coloured_from_its_own_lines() -> TestResult {
+    use yi_tui::highlight::Token;
+
+    let (mut app, theme) = (app(), theme());
+    started(&mut app, "s1", "bash", SCRIPT);
+    ended(&mut app, "s1", "bash", "ok");
+    let lines = app.reflowed(120);
+    let spans: Vec<_> = lines.iter().flat_map(|line| &line.spans).collect();
+    let fg = |needle: &str| {
+        let found = spans.iter().find(|span| span.content.contains(needle));
+        found.and_then(|span| span.style.fg)
+    };
+    let hue = |token| theme.syntax_style(token).fg;
+    assert_eq!(fg("for c in"), hue(Token::Str), "{spans:#?}");
+    assert_eq!(
+        [fg("grep"), fg("cargo")],
+        [hue(Token::Command); 2],
+        "{spans:#?}"
+    );
+    assert_eq!(fg("# the guard"), hue(Token::Comment), "{spans:#?}");
+    Ok(())
+}
+
+#[test]
+fn running_bash_cards_reuse_their_highlighted_commands() -> TestResult {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Parses(Arc<AtomicUsize>);
+    impl yi_types::trace::TraceSink for Parses {
+        fn write(&self, event: &str) {
+            if event.contains("\"name\":\"tui.highlight_line\"") {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+    let parses = Arc::new(AtomicUsize::new(0));
+    yi_types::trace::install(Box::new(Parses(Arc::clone(&parses))), 1, 0);
+    let mut app = app();
+    started(&mut app, "s1", "bash", "grep -E 'error' report.log");
+    let rows = common::live_rows(&mut app)?;
+    assert!(
+        rows.iter().any(|row| row.contains("grep -E 'error'")),
+        "{rows:?}"
+    );
+    assert_eq!(
+        parses.load(Ordering::Relaxed),
+        1,
+        "spinner redraws reparse the command"
+    );
+    common::live_rows(&mut app)?;
+    assert_eq!(
+        parses.load(Ordering::Relaxed),
+        1,
+        "unchanged commands must stay cached"
+    );
+    started(&mut app, "s2", "bash", "echo 'second'");
+    common::live_rows(&mut app)?;
+    assert_eq!(
+        parses.load(Ordering::Relaxed),
+        2,
+        "each live command parses once"
+    );
+    app.set_theme(Theme::new(ColorTier::TrueColor, false));
+    common::live_rows(&mut app)?;
+    assert_eq!(
+        parses.load(Ordering::Relaxed),
+        4,
+        "both commands repaint in the new theme"
+    );
+    common::live_rows(&mut app)?;
+    assert_eq!(
+        parses.load(Ordering::Relaxed),
+        4,
+        "the new theme is cached too"
+    );
+    ended(&mut app, "s1", "bash", "ok");
+    let before = parses.load(Ordering::Relaxed);
+    started(&mut app, "s1", "bash", "printf 'replacement'");
+    let rows = common::live_rows(&mut app)?;
+    assert!(
+        rows.iter().any(|row| row.contains("printf 'replacement'")),
+        "{rows:?}"
+    );
+    assert_eq!(
+        parses.load(Ordering::Relaxed),
+        before + 1,
+        "a reused call id cannot keep an old command"
     );
     Ok(())
 }

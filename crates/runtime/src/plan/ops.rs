@@ -880,7 +880,7 @@ impl PlanEngine {
         record.record.todo = label;
         record.record.from = from;
         record.record.to = to;
-        record.record.extra = decided.into_extra()?;
+        record.record.extra.extend(decided.into_extra()?);
         if let Some(Value::Object(acceptance)) = &txn.accepted {
             record.record.op = super::acceptance::KIND_ACCEPTED.to_owned();
             if let Value::Object(args) = &mut record.args {

@@ -788,9 +788,9 @@ impl App {
                 let text = error_message
                     .clone()
                     .unwrap_or_else(|| "provider error".to_owned());
-                let repeated = matches!(self.history.last(), Some(Cell::Notice { text: last }) if *last == text);
+                let repeated = matches!(self.history.last(), Some(Cell::Advisory { source, text: last }) if source == "provider" && last == &text);
                 if *stop_reason == StopReason::Error && !repeated {
-                    self.commit_cell(&Cell::Notice { text });
+                    self.commit_cell(&crate::callout::said("provider", text));
                 }
             }
             // `display: false` is the model's alone; the todo prelude leaked as a dozen callouts.
@@ -986,7 +986,7 @@ impl App {
             cell.digest = None;
             cell.preview = Vec::new();
         }
-        cell.details = details;
+        cell.details = crate::transcript::settled(&cell.details, details);
         // The HUD carries the list; a card per step was six cards a turn.
         if cell.name == "todo" && !is_error {
             if let Some(done) = todo_finished(text) {

@@ -1,6 +1,6 @@
 """The Answer's truthiness and require(), callbacks, the binary path, both twins' surface, and the
 generated wire classes."""
-import json, os, pathlib, sys, unittest
+import asyncio, json, os, pathlib, queue, subprocess, sys, tempfile, time, types, unittest
 from unittest import mock
 
 import yi_sdk
@@ -48,6 +48,30 @@ class Callbacks(unittest.TestCase):
         self.assertIn("--confirm", yi_sdk._core.argv("/bin/yi", {"approve": lambda call: True}))
 
 
+# Starts one command in a group of its own, and on stdin's end, as the kill asks, a late one; "quit" then exits.
+CHILD = """import subprocess, sys, time
+sleep = lambda: subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], process_group=0).pid
+note = lambda pid: open(sys.argv[1], "a").write(f"{pid} ")
+note(sleep())
+sys.stdin.read()
+note(sleep())
+if sys.argv[2] == "quit":
+    sys.exit(0)
+time.sleep(60)
+"""
+
+
+def state(pid):
+    """A process's state letter (Z for a zombie, T when stopped), or None once it is gone."""
+    if os.path.isdir("/proc/self"):
+        try:
+            with open(f"/proc/{pid}/stat") as stat:
+                return stat.read().rpartition(")")[2].split()[0]
+        except OSError:
+            return None
+    return subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()[:1] or None
+
+
 class Launch(unittest.TestCase):
     def test_a_session_directory_and_a_deadline_are_launch_flags_a_daemon_session_refuses(self):
         args = yi_sdk._core.argv("/bin/yi", {"session_dir": pathlib.Path("/s"), "deadline_s": 90.5})
@@ -67,18 +91,115 @@ class Launch(unittest.TestCase):
         with self.assertRaises(yi_sdk.NotYet):
             yi_sdk._core.check({"unattended": True}, True)
 
-    def test_the_tree_kill_signals_only_groups_its_listing_still_names(self):
-        own, killed = os.getpgrp(), []
-        listed = {500: (500, "A"), 501: (500, "A"), 600: (600, "B"), 700: (700, "C"), 1: (1, "D"), own: (own, "E")}
-        with mock.patch.object(yi_sdk, "_tree", lambda pid: listed), \
-                mock.patch.object(yi_sdk, "_started", lambda pid: {600: "B", 700: "reused", 1: "D", own: "E"}.get(pid)), \
-                mock.patch.object(yi_sdk.os, "killpg", lambda group, sig: killed.append(group)):
+    def test_the_tree_kill_signals_only_groups_holding_the_childs_processes(self):
+        own, sent = os.getpgrp(), []
+        # pid: (parent, group, session, start); 800 was re-parented to 1 but kept the child's session.
+        table = {500: (9, 500, 500, "A"), 501: (500, 600, 500, "B"), 700: (1, 700, 999, "C"), 800: (1, 800, 500, "D"),
+                 1: (0, 1, 1, "E"), 900: (500, own, 500, "F")}
+        with mock.patch.object(yi_sdk, "_table", lambda secs: table), \
+                mock.patch.object(yi_sdk.os, "killpg", lambda group, sig: sent.append((group, sig))):
             yi_sdk.kill_tree(500, lambda: False, lambda: None)
-        self.assertEqual(sorted(killed), [500, 600], "a reused group, group 1 or this program's own group was signalled")
-        with mock.patch.object(yi_sdk, "_tree", lambda pid: None), \
-                mock.patch.object(yi_sdk.os, "killpg", lambda group, sig: killed.append(group)), self.assertWarns(UserWarning) as said:
+        self.assertEqual(sorted(g for g, sig in sent if sig == yi_sdk.signal.SIGKILL), [500, 600, 800],
+                         "another session's group, group 1 or this program's own group was signalled, or a re-parented one missed")
+        sent.clear()
+        with mock.patch.object(yi_sdk, "_table", lambda secs: None), \
+                mock.patch.object(yi_sdk.os, "killpg", lambda group, sig: sent.append(group)), self.assertWarns(UserWarning) as said:
             yi_sdk.kill_tree(500, lambda: False, lambda: None)
         self.assertIn("ps", str(said.warning))
+        self.assertEqual(sent, [500])
+
+    def test_a_group_started_after_the_first_listing_is_stopped_and_killed(self):
+        child, late = {500: (9, 500, 500, "A")}, {501: (500, 501, 500, "B")}
+        listings, sent = iter([child, child, {**child, **late}, {**child, **late}]), []
+        with mock.patch.object(yi_sdk, "_table", lambda secs: next(listings)), \
+                mock.patch.object(yi_sdk.os, "killpg", lambda group, sig: sent.append((group, sig))):
+            yi_sdk.kill_tree(500, lambda: False, lambda: None)
+        kill = yi_sdk.signal.SIGKILL
+        self.assertEqual(sorted(g for g, sig in sent if sig == kill), [500, 501], "a group born after the first listing escaped")
+        self.assertLess(sent.index((501, yi_sdk.signal.SIGSTOP)), sent.index((500, kill)), "the tree was killed before it was still")
+
+    def test_a_listing_that_fails_partway_leaves_no_group_stopped(self):
+        stop, kill = yi_sdk.signal.SIGSTOP, yi_sdk.signal.SIGKILL
+        tree = {500: (9, 500, 500, "A"), 501: (500, 501, 500, "B")}
+        for failure in (None, KeyboardInterrupt()):
+            calls, sent = iter([tree, tree, failure]), []
+
+            def listing(secs):
+                got = next(calls)
+                if isinstance(got, BaseException):
+                    raise got
+                return got
+            with mock.patch.object(yi_sdk, "_table", listing), mock.patch.object(yi_sdk.os, "killpg", lambda g, sig: sent.append((g, sig))), \
+                    self.assertWarns(UserWarning) if failure is None else self.assertRaises(KeyboardInterrupt):
+                yi_sdk.kill_tree(500, lambda: False, lambda: None)
+            stopped = {g for g, sig in sent if sig == stop}
+            self.assertEqual(stopped, {500, 501}, failure)
+            self.assertTrue(stopped <= {g for g, sig in sent if sig == kill}, f"{failure!r} left a stopped group: {sent}")
+        for raised in (OSError("fork failed"), yi_sdk.subprocess.TimeoutExpired("ps", 5)):
+            with mock.patch.object(yi_sdk.os.path, "isdir", lambda path: False), \
+                    mock.patch.object(yi_sdk.subprocess, "run", mock.Mock(side_effect=raised)):
+                self.assertIsNone(yi_sdk._table(5), raised)
+
+    def test_a_listing_that_never_settles_is_bounded(self):
+        born = iter(range(10**8, 10**9))  # never this program's own group
+        grows = lambda secs: {500: (9, 500, 500, "A"), (n := next(born)): (500, n, 500, "B")}
+        began = time.monotonic()
+        with mock.patch.object(yi_sdk, "_table", grows), mock.patch.object(yi_sdk.os, "killpg", lambda g, sig: None), \
+                self.assertWarns(UserWarning):
+            yi_sdk.kill_tree(500, lambda: False, lambda: None, grace=0, bound=0.3)
+        self.assertLess(time.monotonic() - began, 2)
+
+    def test_a_proc_stat_line_is_read_after_the_last_parenthesis(self):
+        line = "4242 (a) b (c)) S 4000 4100 4000 0 -1 4194304 1 0 0 0 0 0 0 0 20 0 1 0 987654 1 1\n"
+        with mock.patch.object(yi_sdk.os.path, "isdir", lambda path: True), \
+                mock.patch.object(yi_sdk.os, "listdir", lambda path: ["4242", "self"]), \
+                mock.patch("builtins.open", mock.mock_open(read_data=line)):
+            self.assertEqual(yi_sdk._table(5), {4242: (4000, 4100, 4000, "987654")})
+
+    def test_a_kill_that_fails_still_ends_the_sessions_reads(self):
+        pipe = types.SimpleNamespace(proc=mock.Mock(pid=500, **{"poll.return_value": None}), reaper=mock.Mock(), lines=queue.Queue())
+        with mock.patch.object(yi_sdk, "kill_tree", mock.Mock(side_effect=KeyboardInterrupt)), self.assertRaises(KeyboardInterrupt):
+            yi_sdk._end(pipe)
+        self.assertIsNone(pipe.lines.get_nowait())
+        pipe.reaper.assert_called_once()
+
+        async def killed():
+            reader = asyncio.StreamReader()
+            pipe = types.SimpleNamespace(proc=mock.Mock(pid=500, returncode=None), reaper=mock.Mock(), r=reader,
+                                         close=mock.AsyncMock())
+            with mock.patch.object(yi_sdk.aio, "kill_tree", mock.Mock(side_effect=OSError)), self.assertRaises(OSError):
+                await yi_sdk.aio.Session.kill(types.SimpleNamespace(pipe=pipe))
+            return reader.at_eof()
+        self.assertTrue(asyncio.run(killed()), "the async twin's killed session kept waiting on its reads")
+
+    def test_a_real_child_that_exits_in_the_grace_or_is_interrupted_leaves_nothing_behind(self):
+        for how in ("quit", "interrupt"):
+            with tempfile.TemporaryDirectory() as tmp:
+                pids = pathlib.Path(tmp, "pids")
+                proc = subprocess.Popen([sys.executable, "-c", CHILD, str(pids), how], stdin=subprocess.PIPE, start_new_session=True)
+                while len(pids.read_text().split() if pids.exists() else ()) < 1:
+                    time.sleep(0.02)
+                table, calls = yi_sdk._table, []
+
+                def listing(secs):
+                    calls.append(secs)
+                    if how == "interrupt" and len(calls) == 3:
+                        raise KeyboardInterrupt
+                    return table(secs)
+                try:
+                    with mock.patch.object(yi_sdk, "_table", listing):
+                        yi_sdk.kill_tree(proc.pid, lambda: proc.poll() is None, proc.stdin.close, grace=1.0)
+                except KeyboardInterrupt:
+                    self.assertEqual(how, "interrupt")
+                proc.wait(timeout=10)
+                born = [int(p) for p in pids.read_text().split()]
+                for pid in born:
+                    self.addCleanup(lambda pid=pid: state(pid) and os.kill(pid, 9))
+                self.assertEqual(len(born), 2, how)
+                ends = time.monotonic() + 10
+                while any(state(p) not in (None, "Z") for p in born) and time.monotonic() < ends:
+                    time.sleep(0.05)
+                self.assertEqual([(p, state(p)) for p in born if state(p) not in (None, "Z")], [], f"{how} left a process alive")
 
     def test_env_is_the_childs_whole_environment_and_home_still_sets_its_home(self):
         self.assertEqual(yi_sdk.Yi(env={"ONLY": "1"}, home="/h").env(), {"ONLY": "1", "HOME": "/h"})

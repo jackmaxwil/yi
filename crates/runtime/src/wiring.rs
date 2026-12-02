@@ -472,8 +472,8 @@ fn wire_plan_request(
     if wiring.owns_plan() {
         todos.set_carry(crate::todo::mirror::carry(Arc::downgrade(&engine)));
     }
-    let gate = session.heartbeat_service().and_then(|beat| beat.gate());
-    crate::plan::request::register(Arc::clone(&engine), actor.clone(), gate, registry);
+    let beat = session.heartbeat_service();
+    crate::plan::request::register_serving(Arc::clone(&engine), actor.clone(), beat, registry);
     Some((engine, actor, todos))
 }
 
@@ -553,9 +553,9 @@ fn wire_plan_engine(
             });
         if let Some(clock) = session.heartbeat_service() {
             let clock = Arc::downgrade(&clock);
-            timer = timer.with_arm(Arc::new(move |waits| {
+            timer = timer.with_arm(Arc::new(move |scanned, waits| {
                 if let Some(clock) = clock.upgrade() {
-                    clock.arm(waits);
+                    clock.arm_plans(scanned, waits);
                 }
             }));
         }

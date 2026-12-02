@@ -65,7 +65,7 @@ def fields_of(file):
 def upload(dist, url, token, send):
     """POST every built file to `url`, the forge's `/api/packages/<owner>/pypi`; `send` is the one thing a selfcheck replaces.
     A refusal raises (urllib's HTTPError), so a line printed here is a file the forge took."""
-    for file in sorted(dist.iterdir()):
+    for file in sorted([*dist.glob("*.whl"), *dist.glob("*.tar.gz")]):
         send("POST", url, None, raw=form(fields_of(file), file), token=token, timeout=120)
         print(f"sdk_release: {file.name} -> {url}")
 
@@ -100,6 +100,8 @@ def publish(tag, env, build=build, send=forgejo_pr_comment.send):
 def dist_with(root, members, sdist=True):
     """A wheel holding `members`, and an sdist, in `root`: built from names only, the smallest input each check reads."""
     root.mkdir(exist_ok=True)
+    # Incident: `uv build` also writes a .gitignore into its out dir, and an upload of every file there died on it.
+    (root / ".gitignore").write_text("*")
     meta = "Metadata-Version: 2.5\nName: yi-sdk\nVersion: 0.1.0\nSummary: s\n"
     with zipfile.ZipFile(root / "yi_sdk-0.1.0-py3-none-any.whl", "w") as z:
         for name in members:
