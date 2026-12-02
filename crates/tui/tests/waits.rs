@@ -12,8 +12,8 @@ use yi_orb::OrbState;
 use yi_tui::app::{App, TuiOptions};
 use yi_tui::cell::{Cell, ToolCell, ToolStatus, TranscriptMode};
 use yi_tui::colors::{ColorTier, Theme};
-use yi_types::event::{AgentEvent, AssistantMessageEvent, ToolResult, Wait};
-use yi_types::message::{AgentMessage, Attribution, Content, HostSource, UserContent};
+use yi_types::event::{AgentEvent, AssistantMessageEvent, Wait};
+use yi_types::message::{AgentMessage, Attribution, HostSource, UserContent};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -147,29 +147,30 @@ fn a_boot_warning_outlives_the_boot_wait() -> TestResult {
 }
 
 fn called(app: &mut App, id: &str, args: Value) {
+    called_as(app, "bash", id, args);
+}
+
+fn called_as(app: &mut App, tool: &str, id: &str, args: Value) {
     app.reduce_agent(AgentEvent::ToolExecutionStart {
         tool_call_id: id.to_owned(),
-        tool_name: "bash".to_owned(),
+        tool_name: tool.to_owned(),
         args,
     });
 }
 
 fn answered(app: &mut App, id: &str, text: &str, details: Value, is_error: bool) -> Vec<String> {
-    app.reduce_agent(AgentEvent::ToolExecutionEnd {
-        tool_call_id: id.to_owned(),
-        tool_name: "bash".to_owned(),
-        result: ToolResult {
-            content: vec![Content::Text {
-                text: text.to_owned(),
-                text_signature: None,
-            }],
-            details,
-            usage: None,
-            added_tool_names: None,
-            terminate: None,
-        },
-        is_error,
-    });
+    answered_as(app, "bash", id, text, details, is_error)
+}
+
+fn answered_as(
+    app: &mut App,
+    tool: &str,
+    id: &str,
+    text: &str,
+    details: Value,
+    is_error: bool,
+) -> Vec<String> {
+    common::tool_ended(app, (id, tool), text, is_error, details);
     flat_trimmed(&app.take_commits())
 }
 
@@ -451,6 +452,119 @@ fn a_watchers_wake_is_a_card_of_what_it_saw_and_how_it_ended() -> TestResult {
     }
     assert!(
         rows.iter().all(|row| !row.contains("<watcher")),
+        "{rows:#?}"
+    );
+    Ok(())
+}
+
+/// Dies with the `wait` tool drawn as an unknown tool: a line of JSON arguments over the words
+/// written for the model. The records are the shapes `WaitTool` writes for each source.
+#[test]
+fn a_wait_call_is_a_wait_card_whatever_it_waits_on() -> TestResult {
+    let mut app = running();
+    app.set_clock(yi_tui::motion::Clock::Fixed(Instant::now()));
+    became(&mut app);
+    called_as(&mut app, "wait", "w1", json!({ "on": "job" }));
+    let text = "job 26 still running: just check\n    Checking yi-tui v0.2.0\n[End the turn: the job's result starts your next one.]";
+    let details = json!({ "job": 26, "running": true, "ranMs": 72_000, "timeoutSecs": 600, "afterMs": 60_000, "detached": true });
+    let rows = answered_as(&mut app, "wait", "w1", text, details, false);
+    assert!(
+        titled(&rows, "── ◷ just check ─", "─ job 26 · waiting · 1m 12s"),
+        "{rows:#?}"
+    );
+    assert!(
+        rows.iter()
+            .any(|row| row == "    1m 12s  waiting  the turn ended here"),
+        "{rows:#?}"
+    );
+    assert!(
+        rows.iter().all(|row| !row.contains("End the turn")),
+        "{rows:#?}"
+    );
+
+    let on = "exec://python3 scripts/forge_pr.py pr status 2473?every=10s";
+    called_as(&mut app, "wait", "w2", json!({ "on": on, "hold": 300 }));
+    app.advance_clock(Duration::from_secs(12));
+    let shown = screen(&mut app);
+    let live: Vec<String> = shown.lines().map(|row| row.trim_end().to_owned()).collect();
+    assert!(
+        titled(
+            &live,
+            "── ◷ python3 scripts/forge_pr.py pr stat",
+            "  4m 48s left"
+        ),
+        "{shown}"
+    );
+    let record = json!({
+        "watcher": {
+            "spec": { "probe": "python3 scripts/forge_pr.py pr status 2473", "everyMs": 10_000 },
+            "lastOutput": "success  gate (test)", "probeCount": 2, "transientErrors": 0,
+            "triggered": "succeeded", "triggerReason": "probe exited 0",
+            "startedAt": 1_000_000, "limitMs": 3_600_000,
+        },
+        "createdAt": 1_000_000, "firedAt": 1_012_000, "waiting": false,
+    });
+    let text = "[met: probe exited 0 after 12s, 2 probes]\nsuccess  gate (test)";
+    let rows = answered_as(&mut app, "wait", "w2", text, record, false);
+    assert!(
+        titled(
+            &rows,
+            "── ● python3 scripts/forge_pr.py pr status 2473 ─",
+            "─ met · 12s · 2 probes"
+        ),
+        "{rows:#?}"
+    );
+
+    called_as(
+        &mut app,
+        "wait",
+        "w3",
+        json!({ "on": "exec://test -f done?every=30s", "for": "30m" }),
+    );
+    let details = json!({ "watch": "watch-1f", "probe": "test -f done", "everyMs": 30_000, "limitMs": 1_800_000, "detached": true });
+    let text = "[watching every 30s for up to 30m: test -f done]\n[End the turn: you are woken when it is met or its limit passes.]";
+    let rows = answered_as(&mut app, "wait", "w3", text, details, false);
+    assert!(
+        titled(
+            &rows,
+            "── ◷ test -f done ─",
+            "─ watching · every 30s · limit 30m"
+        ),
+        "{rows:#?}"
+    );
+    assert!(
+        rows.iter().all(|row| !row.contains("End the turn")),
+        "{rows:#?}"
+    );
+
+    called_as(&mut app, "wait", "w4", json!({ "on": "clock://in 2m" }));
+    let details =
+        json!({ "wait": "wait-2a", "address": "clock://in 2m", "at": 1_120_000, "detached": true });
+    let rows = answered_as(
+        &mut app,
+        "wait",
+        "w4",
+        "[waiting until 2026-12-01T15:42:00Z: clock://in 2m]",
+        details,
+        false,
+    );
+    assert!(
+        titled(&rows, "── ◷ clock://in 2m ─", "─ waiting"),
+        "{rows:#?}"
+    );
+
+    app.reduce_agent(AgentEvent::MessageEnd {
+        message: AgentMessage::Custom {
+            custom_type: "heartbeat_prompt".to_owned(),
+            content: UserContent::Text("<heartbeat job=\"wait-2a\">clock://in 2m came due at 2026-12-01T15:42:00Z: the wait you set has ended.</heartbeat>".to_owned()),
+            display: true,
+            details: Some(json!({ "jobId": "wait-2a", "rang": "clock://in 2m", "createdAt": 1_000_000, "firedAt": 1_120_000 })),
+            timestamp: 0,
+        },
+    });
+    let rows = flat_trimmed(&app.take_commits());
+    assert!(
+        titled(&rows, "── ● clock://in 2m ─", "─ came due · 2m 0s"),
         "{rows:#?}"
     );
     Ok(())

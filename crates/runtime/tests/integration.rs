@@ -139,6 +139,7 @@ mod todo_e2e;
 mod todo_mirror;
 mod tree_verbs;
 mod undo_to;
+mod wait_tool;
 mod wall_e2e;
 mod warm_checks;
 mod watcher_e2e;

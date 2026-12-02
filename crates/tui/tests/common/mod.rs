@@ -17,6 +17,32 @@ pub mod session {
 }
 pub use crate::tool_cell_support::flat;
 
+/// A tool call's end as the runtime sends it: its text, its record and whether it failed.
+#[allow(dead_code, reason = "the shared harness serves several test binaries")]
+pub fn tool_ended(
+    app: &mut yi_tui::app::App,
+    (id, tool): (&str, &str),
+    text: &str,
+    is_error: bool,
+    details: serde_json::Value,
+) {
+    app.reduce_agent(yi_types::event::AgentEvent::ToolExecutionEnd {
+        tool_call_id: id.to_owned(),
+        tool_name: tool.to_owned(),
+        result: yi_types::event::ToolResult {
+            content: vec![yi_types::message::Content::Text {
+                text: text.to_owned(),
+                text_signature: None,
+            }],
+            details,
+            usage: None,
+            added_tool_names: None,
+            terminate: None,
+        },
+        is_error,
+    });
+}
+
 pub fn flat_trimmed(lines: &[Line<'_>]) -> Vec<String> {
     flat(lines)
         .into_iter()

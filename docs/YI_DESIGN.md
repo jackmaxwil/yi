@@ -420,11 +420,12 @@ A `yi_tools::Tool` adapted to the loop's `AgentTool`; the set is fixed at sessio
 ### 7.1 Table and trait
 | Read | Write | Exec | Ledger |
 |---|---|---|---|
-| `read`, `grep`, `get_context`, `ask_user`, `annotate`, `web_search` | `edit`, `write` | `bash`, `ipython` | `plan`, `todo` |
+| `read`, `grep`, `get_context`, `ask_user`, `annotate`, `web_search` | `edit`, `write` | `bash`, `ipython`, `wait` | `plan`, `todo` |
 
+- `wait` (`on`, `until`, `for`, `hold`) waits on a background job (`job`, `job://N`), a probe (`exec://<command>?every=30s`, met when `until` holds or it exits 0), a path (`file://`) or the clock (`clock://in 2m`, `clock://at <ISO time>`). It ends the turn (`terminate`) and the wait's end starts the next one: a job through its own wake, a probe or a path as a watcher no todo owns, with a limit (`for`, one hour unset) that ends it as `timed_out`, and the clock as a job that wakes and touches no todo. `hold` (5-300 s) keeps the turn open instead, and a session whose process exits when idle (`RuntimeWiring.exits_idle`) always holds. The `job`, `kill` and wait-only arguments of `bash` are unchanged.
 - `builtin_tools_with` builds `read edit write grep bash get_context`; `session_tools` adds exec
   tools from `~/.yi/tools` (`--schema`, JSON on stdin, exit ≠ 0 is an error); wiring pushes
-  `ipython`, `annotate`, `plan`, `todo`, and `ask_user`, and `wire_search` adds `web_search` when
+  `ipython`, `annotate`, `plan`, `todo`, `ask_user` and `wait`, and `wire_search` adds `web_search` when
   its provider is registered and gates its skill catalog entry on the same availability.
   `show` (address, strength `peek`/`tab`/`front`) is pushed only for a session whose client set
   `_meta.yi.shows` on `session/new` or `session/resume`: it sends that client `_yi/show`

@@ -146,7 +146,9 @@ impl HeartbeatService {
         Ok(job)
     }
 
-    fn create_watcher_job(
+    /// `limit`, the longest the watch runs, comes from the `wait` tool's `for`; `rlm.watch` and a
+    /// todo's `watch` set none.
+    pub(crate) fn create_watcher_job(
         &self,
         payload: &serde_json::Map<String, serde_json::Value>,
     ) -> Result<Job, String> {
@@ -208,7 +210,9 @@ impl HeartbeatService {
         });
         job.source = None;
         job.unblocks = unblocks;
-        job.watcher = Some(yi_types::schedule::WatcherJob::new(spec, now));
+        let mut watch = yi_types::schedule::WatcherJob::new(spec, now);
+        watch.limit_ms = duration_of(payload, "limit", "limitMs")?;
+        job.watcher = Some(watch);
         if job.intent.is_empty() {
             job.intent = self.latest_words();
         }

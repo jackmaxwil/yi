@@ -658,9 +658,13 @@ pub(crate) fn waits(hub: &mut Hub) {
             .replace("job=26", "job=27"),
         r#"{"job":27,"backgrounded":true,"timeoutSecs":600,"afterMs":60000}"#,
     );
-    calling(&mut s, "c4", r#"{"wait":240}"#);
+    // The `wait` tool on a job, held: the same step a `bash` wait draws.
+    let held = r#"{"on":"job","hold":240}"#;
+    said(&mut s, &assistant(&call("c4", "wait", held), 0, "0"));
     s.at(ASKED + 171_000)
-        .event(r#"{"type":"tool_execution_start","toolCallId":"c4","toolName":"bash","args":{"wait":240}}"#)
+        .event(&format!(
+            r#"{{"type":"tool_execution_start","toolCallId":"c4","toolName":"wait","args":{held}}}"#
+        ))
         .at(ASKED + 183_000);
 }
 

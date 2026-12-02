@@ -50,6 +50,8 @@ pub struct RuntimeWiring {
     pub wall: Wall,
     /// `bash.autoBackgroundMs`, for a call that passes no `wait`; None backgrounds only one that does.
     pub auto_background: Option<std::time::Duration>,
+    /// The process ends once this session is idle, so a wait that ended the turn would be lost.
+    pub exits_idle: bool,
     /// `--deadline`: the run's wall clock, counted down in the environment block and enforced.
     pub deadline: Option<std::time::Duration>,
     /// `kernel.prewarm` (default true): boot the kernel in the background at
@@ -788,6 +790,7 @@ pub fn attach_runtime(session: &mut AgentSession, mut wiring: RuntimeWiring) -> 
     tools.push(crate::answer::tool(session.answer_handle(), &tools));
     tools.extend(session.shower().map(crate::show::tool));
     crate::ask_user::wire(&wiring, &mut tools);
+    crate::wait::wire(session, &wiring, &mut tools);
     if let Some(broker) = &wiring.broker {
         broker.set_journal(journal_into(session.store_handle()));
     }

@@ -83,11 +83,18 @@ impl Message {
         else {
             return None;
         };
+        Watched::read(details)
+    }
+}
+
+impl Watched {
+    /// A watch that ended, from the record its wake or a held `wait` carries.
+    pub fn read(details: &Value) -> Option<Self> {
         let record: WatcherJob = serde_json::from_value(details.get("watcher")?.clone()).ok()?;
         let (created, fired) = (number(details, "createdAt")?, number(details, "firedAt")?);
         let since = |at: u64| at.saturating_sub(created);
         let kept = u64::try_from(record.changes.len()).unwrap_or(u64::MAX);
-        Some(Watched {
+        Some(Self {
             trigger: record.triggered?,
             probe: one_line(&record.spec.probe),
             reason: record.trigger_reason.unwrap_or_default(),
@@ -112,10 +119,18 @@ impl Transcript {
         self.tools.values().filter(ours).max_by_key(|c| c.started)
     }
 
-    /// `call` as a call about a job; none for a command that ran to its end inside its call.
+    /// `call` as a call about a job: a `bash` call that became one or names no command, or a
+    /// `wait` on one; none for a command that ran to its end inside its call.
     pub fn job_call(&self, call: &ToolCall) -> Option<JobCall> {
         let own = call.args.get("command").and_then(Value::as_str);
-        if call.name != "bash" || (own.is_some() && !became(call)) {
+        let on = call.args.get("on").and_then(Value::as_str);
+        let numbered = on.and_then(|on| on.strip_prefix("job://")?.parse::<u64>().ok());
+        let about = match (call.name.as_str(), on) {
+            ("bash", _) => own.is_none() || became(call),
+            ("wait", Some(on)) => on == "job" || numbered.is_some(),
+            _ => false,
+        };
+        if !about {
             return None;
         }
         let live = matches!(
@@ -124,7 +139,12 @@ impl Transcript {
         );
         let headline = headline(call);
         let standing = Standing::of(&call.args, &call.details, live, headline)?;
-        let named = number(&call.details, "job").or_else(|| number(&call.args, "job"));
+        let named = number(&call.details, "job")
+            .or_else(|| number(&call.args, "job"))
+            .or(numbered);
+        // A `wait` holds for `hold` seconds, which the tool clamps as `bash` clamps its `wait`.
+        let held = serde_json::json!({ "wait": call.args.get("hold") });
+        let asked = job::asked_ms(&call.args).or_else(|| job::asked_ms(&held));
         let starter = self.starter(named, call.started).filter(|_| own.is_none());
         let job = named.or_else(|| number(&starter?.details, "job"));
         let command = own
@@ -134,7 +154,7 @@ impl Transcript {
             standing,
             job,
             command: one_line(command.unwrap_or_default()),
-            asked: job::asked_ms(&call.args),
+            asked,
             times: Times::of(&call.details),
             arrived: false,
         })

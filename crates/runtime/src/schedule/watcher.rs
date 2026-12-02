@@ -365,6 +365,14 @@ pub fn probe_once(
         return Some(finish(watcher, WatcherTrigger::Stalled, reason, bounded));
     }
 
+    // A watch with a limit ends at it: one nobody stops would probe for as long as its store lives.
+    if let (Some(limit), Some(started)) = (watcher.limit_ms, watcher.started_at)
+        && now_ms.saturating_sub(started) >= limit
+    {
+        let reason = format!("not met within {}", format_duration_ms(limit));
+        return Some(finish(watcher, WatcherTrigger::TimedOut, reason, bounded));
+    }
+
     None
 }
 
@@ -441,7 +449,8 @@ pub(crate) fn fire_with_hooks(
     };
     let inner = match &job.unblocks {
         Some(label) => clock::unblock(todos, job, label, WATCHER_ACTOR)?,
-        None => Fired::Held("watcher has no linked todo".to_owned()),
+        // A watch no todo waits on has nothing to hold: it fired, and that ends it.
+        None => Fired::Idle,
     };
     let text = render_wake(job, &inner, &trigger, &watcher, now_ms);
     Ok(Fired::Watched(Box::new(inner), text, Box::new(watcher)))

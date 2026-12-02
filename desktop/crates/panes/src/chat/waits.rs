@@ -190,7 +190,7 @@ pub(crate) fn watched(tokens: &Tokens, key: &str, watch: &Watched) -> El {
     let ink = match watch.trigger {
         WatcherTrigger::Succeeded => tokens.ok,
         WatcherTrigger::Failed => tokens.bad,
-        WatcherTrigger::Stalled => tokens.warn,
+        WatcherTrigger::Stalled | WatcherTrigger::TimedOut => tokens.warn,
         WatcherTrigger::Other(_) => tokens.accent,
     };
     let (_, word) = watch.trigger.shown();

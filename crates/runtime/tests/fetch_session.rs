@@ -947,6 +947,7 @@ async fn the_wired_resolver_reads_names_until_a_history_wall_turns_them_off() ->
                 rlm_dir: root.join("rlm"),
                 family_dir: None,
                 summarizer: None,
+                exits_idle: false,
                 advisor: None,
                 plan_stale_turns: None,
                 plans_dir: Some(root.join("plans")),

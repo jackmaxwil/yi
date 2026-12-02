@@ -16,6 +16,7 @@ const BAR: usize = 44;
 const SHORT_BAR: usize = 20;
 /// The name a watcher's wake card goes by among tool cells; no tool is called this.
 const WATCH: &str = "watch";
+const WAIT: &str = "wait";
 
 /// The card's one coloured tone, by how the job stands.
 fn hue(standing: Standing, theme: &Theme) -> Color {
@@ -27,17 +28,38 @@ fn hue(standing: Standing, theme: &Theme) -> Color {
     }
 }
 
-/// A call that names no command is about a job: it keeps what it asked and, from the card of
-/// the call that became that job, the command, so a wait says what is waited on.
+/// A `bash` call with no command and a `wait` on a job are about a job: the call keeps what it
+/// asked and that job's command, from the card of the call that became it.
 pub(crate) fn called(history: &History, tool: &str, args: &Value) -> Value {
     let mut source = crate::transcript::card_source(args);
     let named = args.get("command").is_some_and(Value::is_string);
-    if let (false, "bash", Some(kept)) = (named, tool, source.as_object_mut()) {
+    let on = args
+        .get("on")
+        .and_then(Value::as_str)
+        .filter(|_| tool == WAIT);
+    let numbered = on.and_then(|on| on.strip_prefix("job://")?.parse::<u64>().ok());
+    let about_job = match on {
+        Some(on) => on == "job" || numbered.is_some(),
+        None => tool == "bash" && !named,
+    };
+    let Some(kept) = source.as_object_mut() else {
+        return source;
+    };
+    kept.extend(on.map(|on| ("on".to_owned(), json!(on))));
+    for (key, as_key) in [
+        ("job", "job"),
+        ("wait", "wait"),
+        ("kill", "kill"),
+        ("hold", "wait"),
+    ] {
+        kept.extend(
+            args.get(key)
+                .map(|asked| (as_key.to_owned(), asked.clone())),
+        );
+    }
+    if about_job {
         kept.insert("jobCall".to_owned(), Value::Bool(true));
-        for key in ["job", "wait", "kill"] {
-            kept.extend(args.get(key).map(|asked| (key.to_owned(), asked.clone())));
-        }
-        let job = args.get("job").and_then(Value::as_u64);
+        let job = numbered.or_else(|| args.get("job").and_then(Value::as_u64));
         if let Some((job, command)) = history.job_started(job) {
             kept.insert("job".to_owned(), json!(job));
             kept.insert("jobCommand".to_owned(), json!(command));
@@ -124,7 +146,8 @@ fn output(cell: &ToolCell, standing: Standing, command: Option<&str>) -> Vec<Str
         }
         (_, Some(first)) => yi_types::job::headline_rows(first, command),
     };
-    rows.skip(skip).cloned().collect()
+    let told = |row: &&String| !row.starts_with("[End the turn: ");
+    rows.skip(skip).filter(told).cloned().collect()
 }
 
 fn count(details: &Value, key: &str) -> Option<u64> {
@@ -139,13 +162,14 @@ pub(crate) fn lines(
     theme: &Theme,
     mode: TranscriptMode,
 ) -> Option<Vec<Line<'static>>> {
-    if cell.name == WATCH {
-        return watch(cell, width, theme, mode);
-    }
     let details = &cell.details;
     let flag = |key: &str| details.get(key).and_then(Value::as_bool) == Some(true);
+    if cell.name == WATCH || (cell.name == WAIT && !flag("jobCall")) {
+        return other(cell, elapsed, width, theme, mode);
+    }
     let (became, live) = (flag("backgrounded"), cell.status == ToolStatus::Running);
-    if cell.name != "bash" || !(became || flag("jobCall") || flag("arrived")) {
+    let ours = matches!(cell.name.as_str(), "bash" | WAIT);
+    if !ours || !(became || flag("jobCall") || flag("arrived")) {
         return None;
     }
     let headline = cell.preview.first().map_or("", String::as_str);
@@ -157,7 +181,12 @@ pub(crate) fn lines(
     let command = known.or(said).unwrap_or("");
     let command = command.split_whitespace().collect::<Vec<_>>().join(" ");
     let job = count(details, "job").map(|job| format!("job {job}"));
-    let (mark, hue, word) = (standing.mark(), hue(standing, theme), standing.word());
+    let (mark, hue) = (standing.mark(), hue(standing, theme));
+    // A wait that ended its turn left the job running on purpose: it waits, it did not run out.
+    let word = match flag("detached") {
+        true => "waiting".to_owned(),
+        false => standing.word(),
+    };
     let (grey, tone) = (theme.quiet_style(), Style::default().fg(hue));
     let strong = tone.add_modifier(Modifier::BOLD);
     let elapsed = match elapsed {
@@ -195,6 +224,7 @@ pub(crate) fn lines(
         _ => ("while", "was open"),
     };
     let open = match asked {
+        _ if flag("detached") => "  the turn ended here".to_owned(),
         Some(asked) => format!("  {how} a wait of {} {end}", round_label(asked)),
         None if flag("arrived") => "  with no wait open".to_owned(),
         None => String::new(),
@@ -244,12 +274,18 @@ fn timeline(at: u64, mut what: Vec<Span<'static>>, grey: Style) -> Line<'static>
 
 /// A watcher's wake that carries its record is that watcher's card, not a callout of markup.
 pub(crate) fn watched(details: Option<&Value>) -> Option<Cell> {
-    let record: WatcherJob = serde_json::from_value(details?.get("watcher")?.clone()).ok()?;
-    let status = match record.triggered? {
-        WatcherTrigger::Failed => ToolStatus::Failed,
+    let record = details?.get("watcher").cloned();
+    let record: Option<WatcherJob> = record.and_then(|record| serde_json::from_value(record).ok());
+    if record.is_none() && details?.get("rang").is_none() {
+        return None;
+    }
+    let status = match record.as_ref().and_then(|record| record.triggered.as_ref()) {
+        Some(WatcherTrigger::Failed) => ToolStatus::Failed,
         _ => ToolStatus::Done,
     };
-    let printed = record.last_output.unwrap_or_default();
+    let printed = record
+        .and_then(|record| record.last_output)
+        .unwrap_or_default();
     Some(Cell::Tool(ToolCell {
         name: WATCH.to_owned(),
         call_id: String::new(),
@@ -263,7 +299,71 @@ pub(crate) fn watched(details: Option<&Value>) -> Option<Cell> {
     }))
 }
 
-/// The card of a watch that ended: a row for each time what it saw changed, then how it ended.
+/// A wait that is no job: a watch's record as its card, and any other as one titled row that
+/// says what is waited on and how it stands.
+fn other(
+    cell: &ToolCell,
+    elapsed: u64,
+    width: usize,
+    theme: &Theme,
+    mode: TranscriptMode,
+) -> Option<Vec<Line<'static>>> {
+    let details = &cell.details;
+    if details
+        .get("watcher")
+        .is_some_and(|record| !record.is_null())
+    {
+        return watch(cell, width, theme, mode);
+    }
+    let text = |key: &str| details.get(key).and_then(Value::as_str);
+    let label = |ms: Option<u64>| ms.map(round_label).unwrap_or_default();
+    let grey = theme.quiet_style();
+    let strong = |hue: Color| Style::default().fg(hue).add_modifier(Modifier::BOLD);
+    let said = |word: &str, more: String| {
+        vec![
+            Span::styled(word.to_owned(), strong(theme.blue5)),
+            Span::styled(more, grey),
+        ]
+    };
+    let on = text("on").unwrap_or_default();
+    let called = on.strip_prefix("exec://").map_or(on, |command| {
+        command
+            .rsplit_once("?every=")
+            .map_or(command, |(head, _)| head)
+    });
+    let (mark, hue, subject, right) = if let Some(address) = text("rang") {
+        let span = count(details, "firedAt")?.saturating_sub(count(details, "createdAt")?);
+        let right = vec![
+            Span::styled("came due", strong(theme.success)),
+            Span::styled(format!(" · {}", elapsed_label(span)), grey),
+        ];
+        ('●', theme.success, address, right)
+    } else if let Some(probe) = text("probe") {
+        let (every, limit) = (count(details, "everyMs"), count(details, "limitMs"));
+        let facts = format!(" · every {} · limit {}", label(every), label(limit));
+        ('◷', theme.blue5, probe, said("watching", facts))
+    } else if let Some(address) = text("address") {
+        ('◷', theme.blue5, address, said("waiting", String::new()))
+    } else if cell.status == ToolStatus::Running {
+        let right = match yi_types::job::asked_ms(details) {
+            Some(hold) => {
+                let mut right = bar(elapsed, hold, &[], SHORT_BAR, theme.blue5, theme);
+                let left = round_label(hold.saturating_sub(elapsed) / 1000 * 1000);
+                right.push(Span::styled(format!("  {left} left"), grey));
+                right
+            }
+            None => said("waiting", String::new()),
+        };
+        ('◷', theme.blue5, called, right)
+    } else {
+        return None;
+    };
+    let head = title(mark, strong(hue), subject, None, right, width, theme);
+    Some(vec![head])
+}
+
+/// The card of a watch: a row for each time what it saw changed, then how it ended, or that it
+/// had not when the hold on it did.
 fn watch(
     cell: &ToolCell,
     width: usize,
@@ -275,13 +375,18 @@ fn watch(
         count(&cell.details, "createdAt")?,
         count(&cell.details, "firedAt")?,
     );
-    let trigger = record.triggered.as_ref()?;
-    let (mark, word) = trigger.shown();
-    let hue = match trigger {
-        WatcherTrigger::Succeeded => theme.success,
-        WatcherTrigger::Failed => theme.error,
-        WatcherTrigger::Stalled => theme.warning,
-        WatcherTrigger::Other(_) => theme.blue5,
+    let (mark, word, hue) = match record.triggered.as_ref() {
+        Some(trigger) => {
+            let hue = match trigger {
+                WatcherTrigger::Succeeded => theme.success,
+                WatcherTrigger::Failed => theme.error,
+                WatcherTrigger::Stalled | WatcherTrigger::TimedOut => theme.warning,
+                WatcherTrigger::Other(_) => theme.blue5,
+            };
+            let (mark, word) = trigger.shown();
+            (mark, word, hue)
+        }
+        None => ('◷', "not met", theme.blue5),
     };
     let (grey, strong) = (
         theme.quiet_style(),
@@ -299,7 +404,10 @@ fn watch(
         let saw = vec![Span::styled(change.saw.clone(), grey)];
         rows.push(timeline(since(change.at), saw, grey));
     }
-    let reason = record.trigger_reason.as_deref().unwrap_or_default();
+    let reason = match &record.trigger_reason {
+        Some(reason) => reason.as_str(),
+        None => "the hold ended, and nothing watches it now",
+    };
     let ended = vec![
         Span::styled(word.to_owned(), strong),
         Span::styled(format!("  {reason}"), grey),
@@ -316,7 +424,11 @@ fn watch(
     ];
     let probe = record.spec.probe.split_whitespace().collect::<Vec<_>>();
     let head = title(mark, strong, &probe.join(" "), None, right, width, theme);
-    Some(framed(head, rows, &cell.preview, cell, width, theme, mode))
+    let printed: Vec<String> = (cell.preview.iter())
+        .filter(|row| !(row.starts_with('[') && row.contains(" probes]")))
+        .cloned()
+        .collect();
+    Some(framed(head, rows, &printed, cell, width, theme, mode))
 }
 
 /// The card around `rows`: its titled rule, the last lines of `shown` the view keeps, with a

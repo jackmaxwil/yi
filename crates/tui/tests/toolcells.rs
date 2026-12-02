@@ -53,21 +53,7 @@ fn ended_with(
     is_error: bool,
     details: serde_json::Value,
 ) {
-    app.reduce_agent(AgentEvent::ToolExecutionEnd {
-        tool_call_id: id.to_owned(),
-        tool_name: tool.to_owned(),
-        result: ToolResult {
-            content: vec![Content::Text {
-                text: text.to_owned(),
-                text_signature: None,
-            }],
-            details,
-            usage: None,
-            added_tool_names: None,
-            terminate: None,
-        },
-        is_error,
-    });
+    common::tool_ended(app, (id, tool), text, is_error, details);
 }
 
 #[test]

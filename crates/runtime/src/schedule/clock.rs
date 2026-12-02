@@ -99,6 +99,8 @@ pub enum Fired {
     Delivered(Box<Fired>, String),
     /// A watcher's trigger: what it did to the list, its wake text, and the record it ended with.
     Watched(Box<Fired>, String, Box<yi_types::schedule::WatcherJob>),
+    /// A bare wait on the clock came due: it wakes the session and touches no todo.
+    Rang,
     /// A channel tick that found nothing past its ack.
     Idle,
     /// The channel's adapter is past its restart intensity; the subscription pauses.
@@ -202,6 +204,8 @@ pub fn fire_with_hooks(
     match (&job.channel, &job.unblocks) {
         (Some(sub), _) => super::channel::fire_with_hooks(todos, job, sub, checker),
         (None, Some(label)) => unblock(todos, job, label, CLOCK_ACTOR),
+        // Invariant: every job that makes a todo names its source; one with none is a bare wait.
+        (None, None) if job.source.is_none() => Ok(Fired::Rang),
         (None, None) => create(todos, job, firing),
     }
 }
@@ -377,7 +381,8 @@ pub fn outcome(fired: &Fired) -> RunOutcome {
         {
             RunOutcome::Idle
         }
-        Fired::Delivered(..) | Fired::Watched(..) => RunOutcome::Ran,
+        Fired::Watched(..) => RunOutcome::Ended,
+        Fired::Delivered(..) | Fired::Rang => RunOutcome::Ran,
         Fired::Held(_) => RunOutcome::Skipped,
         Fired::Idle => RunOutcome::Idle,
         Fired::Stopped(_) => RunOutcome::Paused,
@@ -403,12 +408,20 @@ pub fn wake_message(job: &Job, fired: &Fired, now_ms: u64) -> Option<AgentMessag
         }
         Fired::Unblocked(label) => format!("unblocked todo {label}, which waited on it"),
         Fired::Held(why) => format!("left it blocked: {why}"),
-        Fired::Delivered(..) | Fired::Watched(..) | Fired::Idle | Fired::Stopped(_) => {
-            String::new()
-        }
+        Fired::Delivered(..)
+        | Fired::Watched(..)
+        | Fired::Rang
+        | Fired::Idle
+        | Fired::Stopped(_) => String::new(),
     };
     let text = match (fired, &job.channel) {
         (Fired::Watched(_, text, _), _) => text.clone(),
+        (Fired::Rang, _) => format!(
+            "<heartbeat job=\"{}\">{} came due at {}: the wait you set has ended.</heartbeat>",
+            job.id,
+            address(job),
+            crate::plan::program::iso(now_ms)
+        ),
         (Fired::Delivered(inner, data), Some(sub)) => format!(
             "<channel job=\"{}\" address=\"{}\">messages arrived and {}.</channel>\n{data}",
             job.id,
@@ -435,10 +448,14 @@ pub fn wake_message(job: &Job, fired: &Fired, now_ms: u64) -> Option<AgentMessag
         "runCount": job.run_count,
         "nextRunAt": job.next_run_at,
     });
-    // A watcher's wake is shown, with the record it ended on: a tick's is the model's alone.
+    // A watcher's wake and a bare wait's are shown, with their record: a tick's is the model's alone.
     let watched = match (fired, details.as_object_mut()) {
-        (Fired::Watched(_, _, watcher), Some(kept)) => {
-            kept.insert("watcher".to_owned(), serde_json::json!(watcher));
+        (Fired::Watched(..) | Fired::Rang, Some(kept)) => {
+            let record = match fired {
+                Fired::Watched(_, _, watcher) => ("watcher", serde_json::json!(watcher)),
+                _ => ("rang", address(job).into()),
+            };
+            kept.insert(record.0.to_owned(), record.1);
             kept.insert("createdAt".to_owned(), job.created_at.into());
             kept.insert("firedAt".to_owned(), now_ms.into());
             true
@@ -644,6 +661,30 @@ impl HeartbeatService {
         job.unblocks = Some(label.clone());
         job.watcher = Some(yi_types::schedule::WatcherJob::new(spec.clone(), now));
         Some(job)
+    }
+
+    /// A bare wait on the clock, armed by the `wait` tool: one time, no todo, and a wake.
+    pub(crate) fn wait_until(&self, address: &str) -> Result<Job, String> {
+        let now = yi_session::now_ms();
+        let (schedule, next_run_at) = wait_schedule(address, now)?;
+        if schedule.kind != ScheduleKind::Once {
+            return Err(format!("{address} repeats: a wait takes one time"));
+        }
+        let mut job = new_job(JobSpec {
+            id: format!("wait-{}", crate::subagent::random_suffix()?),
+            session_id: self.bound_session_id()?,
+            cwd: self.cwd.clone(),
+            source: yi_types::schedule::JobSource::Heartbeat,
+            delivery_mode: None,
+            label: Some(address.to_owned()),
+            prompt: format!("wait {address}"),
+            schedule,
+            next_run_at,
+            now_ms: now,
+        });
+        job.source = None;
+        self.store().mutate(|state| state.jobs.push(job.clone()));
+        Ok(job)
     }
 
     fn wait_job(

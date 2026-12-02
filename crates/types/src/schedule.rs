@@ -139,6 +139,9 @@ pub enum WatcherTrigger {
     Succeeded,
     Failed,
     Stalled,
+    /// The watch's own limit passed with none of the others reached.
+    #[serde(rename = "timed_out")]
+    TimedOut,
     #[serde(untagged)]
     Other(String),
 }
@@ -149,6 +152,7 @@ impl WatcherTrigger {
             Self::Succeeded => "succeeded",
             Self::Failed => "failed",
             Self::Stalled => "stalled",
+            Self::TimedOut => "timed_out",
             Self::Other(tag) => tag.as_str(),
         }
     }
@@ -159,6 +163,7 @@ impl WatcherTrigger {
             Self::Succeeded => ('●', "met"),
             Self::Failed => ('✕', "failed"),
             Self::Stalled => ('▲', "stalled"),
+            Self::TimedOut => ('▲', "ran out"),
             Self::Other(tag) => ('◷', tag.as_str()),
         }
     }
@@ -229,6 +234,12 @@ pub struct WatcherJob {
     /// How many changes there have been in all, which `changes` may hold fewer of.
     #[serde(default, skip_serializing_if = "none")]
     pub changed: u64,
+    /// When the watch began and the longest it runs, in milliseconds; a watch armed by a todo
+    /// has no limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_ms: Option<u64>,
     #[serde(default, flatten)]
     pub extra: Map<String, Value>,
 }
@@ -261,6 +272,8 @@ impl WatcherJob {
             trigger_reason: None,
             changes: Vec::new(),
             changed: 0,
+            started_at: Some(now_ms),
+            limit_ms: None,
             extra: Map::new(),
         }
     }

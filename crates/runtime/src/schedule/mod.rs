@@ -239,6 +239,8 @@ pub fn claim_due_in_state(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunOutcome {
     Ran,
+    /// Ran, and is over whatever its schedule says: a watch that fired.
+    Ended,
     Skipped,
     /// Held back by what the session is doing: the tick is still owed and retries soon.
     Deferred,
@@ -298,8 +300,9 @@ pub fn record_dispatch_result_in_state(
             updated = Some(job.clone());
             continue;
         }
-        // A wait unblocks its todo once, whatever its schedule's shape.
-        if job.schedule.kind == ScheduleKind::Once || job.unblocks.is_some() {
+        // A wait unblocks its todo once, whatever its schedule's shape; a watch that fired is over.
+        let over = outcome == RunOutcome::Ended;
+        if job.schedule.kind == ScheduleKind::Once || job.unblocks.is_some() || over {
             job.status = JobStatus::Completed;
         }
         if outcome == RunOutcome::Skipped && error.is_none() {
@@ -645,7 +648,7 @@ impl HeartbeatService {
 
     /// Invariant: [`HeartbeatService::new`] starts unbound, and a job stamped with the empty
     /// id belongs to no lane, matches every other unbound session, and is skipped forever.
-    fn bound_session_id(&self) -> Result<String, String> {
+    pub(crate) fn bound_session_id(&self) -> Result<String, String> {
         let session_id = self.session_id();
         if session_id.is_empty() {
             return Err(
