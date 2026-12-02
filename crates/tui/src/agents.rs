@@ -66,6 +66,24 @@ fn tokens_label(tokens: u64) -> String {
     }
 }
 
+pub(crate) fn fill_track(
+    cells: usize,
+    filled: usize,
+    bead: Option<(usize, char)>,
+    glyphs: (char, char),
+    styles: (Style, Style),
+) -> [Span<'static>; 2] {
+    let (mut lit, mut track) = (String::new(), String::new());
+    for at in 0..cells {
+        match (bead.filter(|(position, _)| *position == at), at < filled) {
+            (Some((_, glyph)), _) => lit.push(glyph),
+            (None, true) => lit.push(glyphs.0),
+            (None, false) => track.push(glyphs.1),
+        }
+    }
+    [Span::styled(lit, styles.0), Span::styled(track, styles.1)]
+}
+
 impl AgentsPopup {
     pub fn new(rows: Vec<AgentRow>, context_window: u64) -> Self {
         Self {
@@ -111,14 +129,16 @@ impl AgentsPopup {
             80..=100 => Style::default().fg(theme.warning),
             _ => Style::default().fg(theme.error),
         };
-        let empty = usize::try_from(BAR_CELLS)
-            .unwrap_or(0)
-            .saturating_sub(filled);
-        vec![
-            Span::styled("▓".repeat(filled), style),
-            Span::styled("░".repeat(empty), theme.dim_style()),
-            Span::styled(format!(" {percent}%"), style),
-        ]
+        let cells = usize::try_from(BAR_CELLS).unwrap_or(0);
+        let mut spans = Vec::from(fill_track(
+            cells,
+            filled,
+            None,
+            ('▓', '░'),
+            (style, theme.dim_style()),
+        ));
+        spans.push(Span::styled(format!(" {percent}%"), style));
+        spans
     }
 }
 

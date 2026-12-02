@@ -93,18 +93,13 @@ fn bar(
         cell(done),
         bead.map(|at| cell(at).min(cells.saturating_sub(1))),
     );
-    let (mut lit, mut track) = (String::new(), String::new());
-    for at in 0..cells {
-        match (Some(at) == bead, at < filled) {
-            (true, _) => lit.push('●'),
-            (false, true) => lit.push('━'),
-            (false, false) => track.push('─'),
-        }
-    }
-    vec![
-        Span::styled(lit, Style::default().fg(hue)),
-        Span::styled(track, theme.dim_style()),
-    ]
+    Vec::from(crate::agents::fill_track(
+        cells,
+        filled,
+        bead.map(|at| (at, '●')),
+        ('━', '─'),
+        (Style::default().fg(hue), theme.dim_style()),
+    ))
 }
 
 /// The job's result rows: its headline, which the title already says, and the paragraph

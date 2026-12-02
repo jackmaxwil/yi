@@ -2111,8 +2111,13 @@ def sdk_cases(binary):
         if got["cli"][0] != got["sdk"][0] or got["sdk"][0] != {"ok": True}:
             bad.append(f"sdk: a question nobody answers read {got['sdk'][0]!r} through yi_sdk and {got['cli'][0]!r} through yi ask")
         got = both("reader", [write("r.txt"), ok])
-        refusal = "Unanswered: yi ask exited 4: error: the run ended on a denied write call "
-        if not all(str(got[p][0]).startswith(refusal) for p in got) or (repo / "r.txt").exists():
+        def refused(path):
+            return any(m.get("role") == "toolResult" and m.get("toolName") == "write" and m.get("isError")
+                       and (m.get("details") or {}).get("errorKind") == "denied"
+                       for f in (tmp / f"reader-{path}").rglob("*.jsonl") for line in f.read_text().splitlines()
+                       if (m := json.loads(line).get("message") or {}))
+        if not all(str(got[p][0]).startswith("Unanswered: yi ask exited 4: ") and refused(p) for p in got) \
+                or (repo / "r.txt").exists():
             bad.append(f"sdk: a reader's write was not refused alike: {str(got['sdk'][0])[:120]!r}, {str(got['cli'][0])[:120]!r}")
         got = both("repair", ["prose"] * 6)
         shape = lambda asked: [[str(t)[:1] + ("r" if str(t).startswith(repair_prompt(schema)) else "") for t in s] for s in asked]
