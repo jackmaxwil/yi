@@ -24,9 +24,14 @@ From the forge's package index (the registry for owner `apex`; the repository is
 asks for a login: your forge user name and a token with `read:package`):
 
 ```sh
-uv pip install --index-url https://USER:TOKEN@git.example.invalid/api/packages/apex/pypi/simple yi-sdk
-pip install --index-url https://USER:TOKEN@git.example.invalid/api/packages/apex/pypi/simple yi-sdk
+uv venv .venv
+security find-certificate -a -c "Buildhost Internal CA" -p > forge-ca.pem   # macOS: the forge's own certificate authority
+SSL_CERT_FILE=forge-ca.pem uv pip install --python .venv --index-url https://USER:TOKEN@git.example.invalid/api/packages/apex/pypi/simple yi-sdk
 ```
+
+`uv pip install` needs an environment to install into, and neither `uv` nor `pip` trusts the forge's certificate until
+`SSL_CERT_FILE` names a file holding its authority (`--native-tls` does not find it); without it the install ends with
+`invalid peer certificate: UnknownIssuer`. `USER` is your forge user name and `TOKEN` a token of yours.
 
 From a checkout: `uv pip install ./python/yi_sdk`, or with no install, `PYTHONPATH=python/yi_sdk/src`.
 Either way the program also needs the `yi` binary (`bin=`, `YI_BIN`, or `PATH`). Check an install with

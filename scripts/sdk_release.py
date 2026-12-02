@@ -2,12 +2,13 @@
 """Build and publish python/yi_sdk to the forge's own Python package index, from a `yi-sdk-v<version>` tag.
 
     sdk_release.py publish <tag>    build, check, upload (needs FORGEJO_URL, FORGEJO_OWNER, SDK_TOKEN)
+    sdk_release.py installs         fetch pyproject's version back from the index and install it in a clean environment
     sdk_release.py --selfcheck
 
 The tag form is not the binary's `v<version>` (release.yml); the package's version is pyproject's alone.
 Incident: none yet; the checks exist so a tag that disagrees with the package, or a wheel that carries
 tests, is refused before anything leaves the runner. Never PyPI: the upload URL is the forge's."""
-import contextlib, email.parser, hashlib, importlib.util, io, pathlib, re, secrets, subprocess, sys, tempfile, urllib.error, zipfile
+import contextlib, email.parser, hashlib, importlib.util, io, pathlib, re, secrets, subprocess, sys, tempfile, urllib.error, urllib.request, zipfile
 
 import forgejo_pr_comment
 
@@ -150,6 +151,49 @@ def dist_with(root, members, sdist=True):
             t.addfile(info, io.BytesIO(meta.encode()))
 
 
+def fetch(url, token):
+    """The bytes at a forge URL, read with the token."""
+    with urllib.request.urlopen(urllib.request.Request(url, headers={"Authorization": f"token {token}"}), timeout=120) as reply:
+        return reply.read()
+
+
+def installed(index, token, version, fetch=fetch, run=subprocess.run):
+    """(the version an install of the published wheel reports, "") or (None, why not). The wheel is fetched by the index's own
+    file route and checked against the digest its page states, since the page's links name the forge's public address,
+    which a runner may not reach or trust."""
+    name = f"yi_sdk-{version}-py3-none-any.whl"
+    listed = re.search(rf"{re.escape(name)}#sha256[-=]([0-9a-f]{{64}})", fetch(f"{index}/simple/yi-sdk", token).decode("utf-8", "replace"))
+    if not listed:
+        return None, f"the index's page for yi-sdk does not list {name}"
+    wheel = fetch(f"{index}/files/yi-sdk/{version}/{name}", token)
+    if hashlib.sha256(wheel).hexdigest() != listed.group(1):
+        return None, f"{name} from the index is not the file its page states: sha256 {hashlib.sha256(wheel).hexdigest()}, stated {listed.group(1)}"
+    with tempfile.TemporaryDirectory() as tmp:
+        (pathlib.Path(tmp) / name).write_bytes(wheel)
+        run(["uv", "venv", "-q", f"{tmp}/venv"], check=True)
+        run(["uv", "pip", "install", "-q", "--python", f"{tmp}/venv", "--no-index", f"{tmp}/{name}"], check=True)
+        said_ = run([f"{tmp}/venv/bin/python", "-c", "import yi_sdk; print(yi_sdk.__version__)"], check=True, capture_output=True, text=True)
+    return said_.stdout.strip(), ""
+
+
+def installs(env, fetch=fetch, run=subprocess.run, want=None):
+    for name in ("FORGEJO_URL", "FORGEJO_OWNER", "SDK_TOKEN"):
+        if not env.get(name):
+            print(f"sdk_release: {name} is not set")
+            return 1
+    base, want = env["FORGEJO_URL"].rstrip("/"), want or version()
+    try:
+        got, why = installed(f"{base}/api/packages/{env['FORGEJO_OWNER']}/pypi", env["SDK_TOKEN"], want, fetch, run)
+    except urllib.error.HTTPError as err:
+        print(f"FAIL sdk_release: the forge refused a read of the index: {said(err, env['SDK_TOKEN'])}\n{shape(env['SDK_TOKEN'], env.get('SDK_SECRET_SET', ''))}")
+        return 1
+    if got != want:
+        print(f"FAIL sdk_release: {why or f'the installed package reports {got!r}, not {want!r}'}")
+        return 1
+    print(f"sdk_release: yi-sdk {want} from the index installs in a clean environment and reports {got}")
+    return 0
+
+
 def selfcheck():
     errs = []
     with tempfile.TemporaryDirectory() as tmp:
@@ -196,6 +240,29 @@ def selfcheck():
             raise urllib.error.HTTPError(url, 401, "Unauthorized", {}, io.BytesIO(words))
         with contextlib.redirect_stdout(io.StringIO()) as out:
             publish(f"yi-sdk-v{version()}", env, clean, unknown)
+        whl = (tmp / "ok" / "yi_sdk-0.1.0-py3-none-any.whl").read_bytes()
+        digest = hashlib.sha256(whl).hexdigest()
+
+        def index(page, body=whl):
+            return lambda url, token: page.encode() if url.endswith("/simple/yi-sdk") else body
+        ran = []
+
+        def ok(cmd, **kw):
+            ran.append(cmd[:3])
+            return subprocess.CompletedProcess(cmd, 0, "0.1.0\n", "")
+        page = f'<a href="https://forge.invalid/api/packages/apex/pypi/files/yi-sdk/0.1.0/yi_sdk-0.1.0-py3-none-any.whl#sha256-{digest}">w</a>'
+        if installed("https://forge.invalid/x", "T", "0.1.0", index(page), ok) != ("0.1.0", "") or len(ran) != 3:
+            errs.append("a wheel the index lists and serves is not installed and asked its version")
+        for why, served in (("does not list", index("<a>yi_sdk-0.0.9-py3-none-any.whl#sha256-" + digest + "</a>")),
+                            ("is not the file its page states", index(page, whl + b"x"))):
+            del ran[:]
+            got = installed("https://forge.invalid/x", "T", "0.1.0", served, ok)
+            if got[0] is not None or why not in got[1] or ran:
+                errs.append(f"an index whose wheel {why} is installed anyway: {got}")
+        with contextlib.redirect_stdout(io.StringIO()) as wrong:
+            stale = installs(env, index(page), lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "9.9.9\n", ""), "0.1.0")
+        if stale != 1 or "reports '9.9.9'" not in wrong.getvalue():
+            errs.append(f"an install that reports another version passes: {wrong.getvalue()!r}")
         with contextlib.redirect_stdout(io.StringIO()) as fell:
             publish(f"yi-sdk-v{version()}", {**env, "SDK_SECRET_SET": "false", "SDK_TOKEN": "a" * 40}, clean, unknown)
         if "the job's own token" not in fell.getvalue() or "40 characters, as a forge token is" not in fell.getvalue() or "1 characters, which no forge token is" not in out.getvalue():
@@ -213,6 +280,9 @@ def main(argv):
     if len(argv) == 2 and argv[0] == "publish":
         import os
         return publish(argv[1], os.environ)
+    if argv == ["installs"]:
+        import os
+        return installs(os.environ)
     print(__doc__.split("\n\n")[0], file=sys.stderr)
     return 2
 
