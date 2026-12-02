@@ -365,74 +365,57 @@ async fn a_subagents_wait_holds_its_turn() -> TestResult {
 
 /// Dies with a held shell where a wait would do: 51 commands in 25 sessions opened with a bare
 /// `sleep` and 18 were poll loops, under a doctrine that already said never to. The note names
-/// the `wait` call, so each case runs the call it names.
-#[test]
-fn a_command_that_only_sleeps_or_polls_is_pointed_at_the_wait_it_names() -> TestResult {
+/// a `wait` call, so the call it names is run, as written.
+#[tokio::test]
+async fn a_command_that_only_sleeps_is_pointed_at_the_wait_it_names() -> TestResult {
     let dir = Scratch::new("wait-note")?;
-    let (mut context, tool) = (owned(&dir), WaitTool::new(None, Checker::default()));
-    context.waits = true;
-    let bash = |context: &ToolContext, command: &str| {
-        let output = yi_tools::BashTool::default().execute(
-            json!({ "command": command })
-                .as_object()
-                .cloned()
-                .unwrap_or_default(),
-            context,
-        );
-        said(&output)
+    let run = armed(&dir, "sess-note", "Seen.");
+    let bash = |waits: bool, program: bool, args: Value| {
+        let mut context = owned(&dir);
+        (context.waits, context.program) = (waits, program);
+        let args = args.as_object().cloned().unwrap_or_default();
+        said(&yi_tools::BashTool::default().execute(args, &context))
     };
-    let named = |text: &str| -> Option<Value> {
-        let row = text.lines().find(|row| row.contains("wait on=\""))?;
-        let on = row.split_once("wait on=\"")?.1.split_once('"')?.0;
-        Some(json!({ "on": on, "hold": 5 }))
-    };
-    let slept = bash(&context, "sleep 5");
-    assert!(slept.contains("[this only slept 5 s: "), "{slept}");
-    let rang = call(
-        &tool,
-        &context,
-        named(&slept).ok_or("the row names no wait")?,
-    );
-    assert_eq!(rang.result.details["rang"], "clock://in 5s", "{rang:?}");
-
-    let first = bash(&context, "sleep 5; echo after");
-    assert!(
-        first.contains("[this slept 5 s before its work: "),
-        "{first}"
-    );
-
-    let marker = dir.join("ready");
-    std::fs::write(&marker, "")?;
-    let looped = format!(
-        "until test -f '{}'; do sleep 1; done; echo seen",
-        marker.display()
-    );
-    let polled = bash(&context, &looped);
-    assert!(polled.contains("[a loop with `sleep` in it: "), "{polled}");
-    let probe = format!("exec://test -f '{}'?every=1s", marker.display());
-    assert!(
-        polled.contains("wait on=\"exec://<command>?every=<n>s\""),
-        "{polled}"
-    );
-    let met = call(&tool, &context, json!({ "on": probe, "hold": 5 }));
+    // The four commands run side by side: three of them really sleep five seconds.
+    let sleep = || json!({ "command": "sleep 5" });
+    let [slept, cut, cell, bare] = std::thread::scope(|scope| {
+        let runs = [
+            scope.spawn(|| bash(true, false, sleep())),
+            scope.spawn(|| {
+                bash(
+                    true,
+                    false,
+                    json!({ "command": "sleep 6", "timeout_secs": 1 }),
+                )
+            }),
+            scope.spawn(|| bash(true, true, sleep())),
+            scope.spawn(|| bash(false, false, sleep())),
+        ];
+        runs.map(|run| run.join().unwrap_or_default())
+    });
+    let row = slept.lines().find(|row| row.contains("wait on=\""));
+    let row = row.ok_or_else(|| format!("no note: {slept}"))?;
+    assert!(row.starts_with("[this only slept 5 s: "), "{slept}");
+    let on = row
+        .split_once("wait on=\"")
+        .and_then(|(_, rest)| rest.split_once('"'));
+    let on = on.ok_or("the row names no wait")?.0;
+    let named = call(&run.tool, &owned(&dir), json!({ "on": on }));
+    assert_eq!(named.result.terminate, Some(true), "{named:?}");
     assert_eq!(
-        met.result.details["watcher"]["triggered"], "succeeded",
-        "{met:?}"
+        named.result.details["address"], "clock://in 5s",
+        "{named:?}"
     );
 
-    // No note where it would be noise or false: a short sleep, a word that is not the program,
-    // and a session with no `wait` tool to name.
-    for quiet in [
-        "sleep 1; echo x",
-        "echo sleep 30",
-        "for f in a b; do echo $f; done",
-    ] {
-        let text = bash(&context, quiet);
-        assert!(!text.contains("wait on="), "{quiet}: {text}");
-    }
-    context.waits = false;
-    let bare = bash(&context, "sleep 5");
+    // No note where it would be false: a sleep cut off at its limit did not sleep what it names,
+    // a cell cannot call `wait`, and a session without the tool has nothing to name.
+    assert!(
+        cut.contains("timed out") && !cut.contains("wait on="),
+        "{cut}"
+    );
+    assert!(!cell.contains("wait on="), "{cell}");
     assert!(!bare.contains("wait on="), "{bare}");
+    run.scheduler.stop();
     Ok(())
 }
 

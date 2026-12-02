@@ -269,7 +269,7 @@ not create: write overwrites. `grep def=true` or `block=true` before a
 read of a large file you need one function of. The same command failing
 twice is a hypothesis, not a retry.
 
-Long commands: pass `wait`; a command still running then becomes a job.
+Long commands: pass `bash` a `wait`; one still running then becomes a job.
 To wait on a job, a condition, a file or a time, call the `wait` tool:
 the turn ends and the wait's end starts your next one. Never sleep, loop
 or poll to wait. A multi-hour job past `bash`'s 600 s ceiling that needs

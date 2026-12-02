@@ -886,7 +886,7 @@ impl Tool for BashTool {
         if let Some(hint) = document_hint(command) {
             sections.push(hint);
         }
-        sections.extend(context.waits.then(|| wait_hint(command)).flatten());
+        sections.extend(wait_hint(command, context, timed_out || capture.cancelled));
         // The raw output, not the reduced text: a refusal line the reducer cut still counts.
         let raw = format!("{}{}", capture.stdout, capture.stderr);
         let refusal = context.sandbox.as_ref().and_then(|sandbox| {
