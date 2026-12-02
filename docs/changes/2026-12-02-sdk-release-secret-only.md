@@ -1,4 +1,5 @@
 ---
+version: 0.1229.0
 issue: Closes #2470
 cut: scripts/sdk_release.py | "false": "the job's own token (the SDK_PACKAGES_TOKEN secret is empty or not passed to this job)" | the release sends the secret alone now: this forge refuses the job's own token for packages, so there is no second token to tell apart
 ---
