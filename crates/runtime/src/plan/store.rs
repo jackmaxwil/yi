@@ -167,7 +167,7 @@ pub(super) fn draft(
             from: None,
             to: None,
             todos,
-            extra: serde_json::Map::new(),
+            extra: super::client::mark(),
         },
         seq: Seq::FIRST,
         request_id,

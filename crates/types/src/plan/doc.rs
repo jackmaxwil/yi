@@ -7,10 +7,10 @@ use std::collections::{HashMap, HashSet};
 pub use super::canonical::Digest;
 pub use super::contract::{Contract, Resolution};
 pub use super::ids::{
-    AgentId, GOAL_TEXT_MAX, GoalText, INLINE_NOTE_MAX_BYTES, INTENT_MAX_BYTES, InlineNote, Intent,
-    LEGACY_PLAN_FORMAT, NOTE_MAX_BYTES, Note, OWNER_AGENT, PLAN_FORMAT, PLAN_ID_MAX, PlanId,
-    ProbeCommand, RetryCount, SLUG_MAX, SPAWN_CAP, Spawns, TODO_LABEL_MAX, TodoAddr, TodoLabel,
-    TouchCount,
+    AgentId, CLIENT_SPAWN_CAP, GOAL_TEXT_MAX, GoalText, INLINE_NOTE_MAX_BYTES, INTENT_MAX_BYTES,
+    InlineNote, Intent, LEGACY_PLAN_FORMAT, NOTE_MAX_BYTES, Note, OWNER_AGENT, PLAN_FORMAT,
+    PLAN_ID_MAX, PlanId, ProbeCommand, RetryCount, SLUG_MAX, SPAWN_CAP, Spawns, TODO_LABEL_MAX,
+    TodoAddr, TodoLabel, TouchCount,
 };
 pub use super::ledger::{AttemptId, Seq};
 

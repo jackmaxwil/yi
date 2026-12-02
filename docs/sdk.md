@@ -391,8 +391,8 @@ Watchers, subscriptions and the goal are the session's own; another session's jo
 unknown to it. Plans are the checkout's: `plan_op("view")` reads the session's latest plan, and
 `plan=` reads any plan on the checkout, another session's included, as a cell's view does.
 `pause` and `resume` reach only a live job: a stopped one is refused for both, and a resume runs
-the command judged when the job was armed. `plan_op` takes `op="view"` alone,
-with no `artifacts` and no `args` but a bool `full`, and anything else raises `NotYet`. A view's
+the command judged when the job was armed. A `plan_op` view takes no `artifacts` and no `args`
+but a bool `full`; the other ops are below, under a plan. A view's
 text shows ready, running and blocked todos, at most 8, and its cut row names the call for the
 rest of that plan, `plan.op(request_id="all", op="view", plan="<id>", args={"full": true})`, where
 a cell is told the `plan` tool's; `plan` in the reply holds every todo either way. A cell never
@@ -409,6 +409,52 @@ A refusal carries the host's own message: `NotYet` for a verb the host does not 
 fit (`-32602`), and `yi.Busy` (a `Failed`) for a wait refused at a cap (`-32000`, naming the cap
 and what frees a slot), so a program can back off and retry. A child's permission ask reaches the
 session's `approve=` like any other, with `call.child` its name (see below).
+
+### A plan (`Session.plan`)
+
+`s.plan(goal)` is the kernel's `yi.Plan.create`: it opens a plan this program may change and
+returns a `Plan` with the kernel's verbs and argument words, each one `plan.op` request: `todo(key,
+label, after=, delegate=, accept=)`, `refresh()`, `supersede(reason)`, `ready()`, `plan[key]`, and
+on a `Todo` `start`, `submit`, `done`, `fail`, `block`, `unblock`, `retry(delegate=)`,
+`decompose`, `result` and `cancel`. `s.attach_plan(id)` joins a plan (with no id, the session's
+open plan, which is how a later program finds one an earlier program opened) and
+`s.resume_plan(id)` reattaches through `repair`. `yi_sdk.contract`, `cmd`, `schema`, `example`,
+`Writer` and `Reader` build a check and a delegate as the kernel spells them; `schema` and
+`example` take the value itself, since a `local://` url is read by a kernel cell.
+
+```python
+with yi.session(approve=lambda call: call.args["command"].startswith("cargo test")) as s:
+    plan = s.plan("ship logrotate-lite")
+    tests = plan.todo("tests", accept=yi.contract(yi.cmd("cargo test -q", critical=True)))
+    tests.start()
+    tests.done()                                   # runs `cargo test -q`, the string judged above
+```
+
+Every command an op sets is judged when the op arrives, before anything is stored, as a `bash`
+call with it is: a contract's `cmd` checker and `example` runner, a delegate's `accept` command, a
+`block`'s `exec://`, probe or watcher commands, at any depth of `todo`, `decompose`, `retry` and
+`supersede`. A rejection raises `Refused` and leaves the plan as it was, and `done` runs the
+checks byte for byte as judged (a check is named by its content's digest); a check that runs after
+the program left runs those bytes, and an ask it raises goes to whoever is attached then. A program
+changes only a plan a program of the same session opened, and a session holds one such plan live
+at a time; any other plan it reads, and the person's or the model's edit of a program's plan makes
+the plan theirs. A `block` whose wait polls (a watcher, an `exec://`, `file://`, `clock://` or
+channel address) counts against the session's 8 standing jobs, the model's own todo waits among
+them (a model holding 8 leaves a program none), and ticks at most once a minute; unblocking,
+dropping or settling the todo frees its slot, and the scheduler's own stop verbs refuse a todo's
+wait. A delegate starts its child through the same spawn `s.run` uses and names its token lease,
+`Writer(..., budget=200_000)` or `Reader(budget=...)`, 1 to 1,250,000; a program's plan starts at
+most 8 children ever, the engine's own retries included and no `supersede` resetting the count; a
+delegated todo past that stays pending. A todo's `intent` and `waived` are the model's words
+and refused from a program: the host cites the person's latest message itself. `accepted_by_user`, `resolve`, `fuse_reset` and a `repair` with
+resolutions are the person's and are refused as they are to a cell; `set`, `split`, `reorder`,
+`add_edge`, `reconcile`, `import` and `program` are not offered. The kernel's scheduler,
+`plan.run`, is not on a session: a program starts and settles its own todos, and the engine starts
+and settles a delegated one when its child ends.
+
+In a kernel cell `s.plan` and every verb above go through the cell's own `plan.op`: the plan is
+the model's, as one `rlm.plan_op` opens, no lease is asked for, and a program outside Yi later
+reads it and changes nothing.
 
 One program runs unchanged outside Yi and as a cell inside it, with the same result, through the
 async twin: the kernel binds `rlm` to its module, and a program binds `rlm` to the session.
@@ -462,8 +508,9 @@ an `RLMSubagent` and a `HostSubagent`; `find_models` gives `RLMModel`s and `Host
 `diff` and `merge` give the kernel a `Reply` and the session a `HostTreeDiff` and `HostTreeMerge`,
 `log` a list and a tuple; and the kernel has no `memory` object, so its cell spells each memory verb
 as `rlm.host_request`; the watch and subscription reads give the kernel dicts and the session
-`Job`s. The kernel's other verbs (`ask`, plan ops past `view`, worktree merges, `fetch`,
-`history`) are not on a session yet.
+`Job`s; the kernel's `Plan` methods are awaited where a session's block, and the session has no
+`plan.run`. The kernel's other verbs (`ask`, worktree merges, `fetch`, `history`) are not on a
+session yet.
 
 ### Your functions as tools (`examples/tools.py`)
 
@@ -743,7 +790,7 @@ A word or verb whose door the wire lacks raises `yi.NotYet` naming the door; not
 
 | Not yet | Raised for | Which stage |
 |---|---|---|
-| `ask`, plan ops past `view`, worktree merges, an adapter subscription on a session | `role=`, `partition=` on a root (a child takes them: `Session.run`) | C: `_yi/host` offers the child, mail, tree and memory verbs, standing work, and tree checks so far |
+| `ask`, worktree merges, an adapter subscription, the plan scheduler (`plan.run`) on a session | `role=`, `partition=` on a root (a child takes them: `Session.run`) | C: `_yi/host` offers the child, mail, tree, memory and plan verbs, standing work, and tree checks |
 | Changing a joined session's mode, model or thinking | `approve="auto"` and the other mode words, `model=`, `thinking=` | not planned: they would change the person's session |
 | System text on a daemon session | `system=` with `connect()` | apex/yi#2469: `yi serve` refuses `--system` and `session/new` takes none |
 | The lane choice on a daemon session | `here=` with `connect()` | the daemon's workers take no `--here`; `lanes.enabled` in its config decides |

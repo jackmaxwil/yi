@@ -98,6 +98,8 @@ fn every_recorded_host_reply_keeps_its_body_and_a_newer_key() -> Result<(), Box<
     assert_eq!(host_replies("host-v6.jsonl")?, 40);
     assert_eq!(host_replies("host-v7.jsonl")?, 46);
     assert_eq!(host_replies("host-v8.jsonl")?, 46);
+    assert_eq!(host_replies("host-v9.jsonl")?, 59);
+    assert_eq!(host_replies("host-v10.jsonl")?, 61);
     Ok(())
 }
 
