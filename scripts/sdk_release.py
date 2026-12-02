@@ -7,7 +7,7 @@
 The tag form is not the binary's `v<version>` (release.yml); the package's version is pyproject's alone.
 Incident: none yet; the checks exist so a tag that disagrees with the package, or a wheel that carries
 tests, is refused before anything leaves the runner. Never PyPI: the upload URL is the forge's."""
-import contextlib, email.parser, hashlib, importlib.util, io, pathlib, re, secrets, subprocess, sys, tempfile, zipfile
+import contextlib, email.parser, hashlib, importlib.util, io, pathlib, re, secrets, subprocess, sys, tempfile, urllib.error, zipfile
 
 import forgejo_pr_comment
 
@@ -70,6 +70,29 @@ def upload(dist, url, token, send):
         print(f"sdk_release: {file.name} -> {url}")
 
 
+def said(err, token):
+    """An HTTP refusal in the forge's own words, cut to a line, with the token scrubbed.
+    Incident: asked about a token it does not know, this forge answers `access token does not exist [sha: <the token>]`."""
+    words = err.read(300).decode("utf-8", "replace").strip() or str(err.reason)
+    return f"HTTP {err.code} {words.replace(token, '***')!r}"
+
+
+def refusal(err, base, token, send):
+    """Why an upload was refused: the forge's words, and for a 401 or 403 whether it knows the token at all.
+    Incident: two tagged runs died on a bare `HTTP Error 401`, which cannot tell a token the forge does not know from one that may not write packages."""
+    lines = [f"FAIL sdk_release: the forge refused the upload: {said(err, token)}"]
+    if err.code in (401, 403):
+        try:
+            send("GET", f"{base}/api/v1/user", None, token=token, timeout=30)
+            who = "the forge knows this token"
+        except urllib.error.HTTPError as asked:
+            words = said(asked, token)
+            who = (f"the forge knows this token ({words})" if asked.code == 403
+                   else f"the forge does not know this token: the secret is wrong or empty ({words})")
+        lines += [f"  {who}", "  a known token needs the package scope with write, and its user must be able to write this owner's packages"]
+    return lines
+
+
 def version():
     """pyproject's version, read by the package's own reader so the two cannot drift."""
     spec = importlib.util.spec_from_file_location("yi_sdk_version", PKG / "src" / "yi_sdk" / "_version.py")
@@ -93,7 +116,12 @@ def publish(tag, env, build=build, send=forgejo_pr_comment.send):
         if bad := problems(tag, dist, version()):
             print("\n".join(f"FAIL sdk_release: {p}" for p in bad))
             return 1
-        upload(dist, f"{env['FORGEJO_URL'].rstrip('/')}/api/packages/{env['FORGEJO_OWNER']}/pypi", env["SDK_TOKEN"], send)
+        base = env["FORGEJO_URL"].rstrip("/")
+        try:
+            upload(dist, f"{base}/api/packages/{env['FORGEJO_OWNER']}/pypi", env["SDK_TOKEN"], send)
+        except urllib.error.HTTPError as err:
+            print("\n".join(refusal(err, base, env["SDK_TOKEN"], send)))
+            return 1
     return 0
 
 
@@ -147,6 +175,22 @@ def selfcheck():
                 done = publish(tag, env, build, record)
             if (done, len(sent)) != want:
                 errs.append(why)
+
+        def refusing(method, url, payload, **said_):
+            words = b"reqPackageAccess" if method == "POST" else b'{"message":"token does not have at least one of required scope(s): [read:user]"}'
+            raise urllib.error.HTTPError(url, 401 if method == "POST" else 403, "Unauthorized", {}, io.BytesIO(words))
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            done = publish(f"yi-sdk-v{version()}", env, clean, refusing)
+        if done != 1 or not all(w in out.getvalue() for w in ("HTTP 401 'reqPackageAccess'", "the forge knows this token (HTTP 403", "read:user")):
+            errs.append(f"a refused upload does not say the forge's own words and that it knows the token: {out.getvalue()!r}")
+
+        def unknown(method, url, payload, **said_):
+            words = b"reqPackageAccess" if method == "POST" else b'{"message":"access token does not exist [sha: T]"}'
+            raise urllib.error.HTTPError(url, 401, "Unauthorized", {}, io.BytesIO(words))
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            publish(f"yi-sdk-v{version()}", env, clean, unknown)
+        if "does not know this token" not in out.getvalue() or "[sha: T]" in out.getvalue() or "[sha: ***]" not in out.getvalue():
+            errs.append(f"a token the forge does not know is not named as one, or is printed: {out.getvalue()!r}")
     return errs
 
 
