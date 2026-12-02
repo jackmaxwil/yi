@@ -8,6 +8,8 @@ cut: crates/runtime/src/prompts/doctrine.md | - pending → running: `start <lab
 cut: crates/runtime/src/prompts/doctrine.md | - running → done: `done <label>`, the moment its check passed, with the | an item is ticked by the call that finishes it with that call as the evidence; the typed `done` is kept only for an item no call proves, and the new rule says so
 cut: none crates/runtime/tests/affordance.rs
 cut: none scripts/guardrails/baselines/tool_surface.json
+shares: #2555 it adds `mod wall_table;` to the runtime test registry `crates/runtime/tests/integration.rs`; this change adds `mod todo_ride;` there, on another line
+shares: #2549 it adds `mod launch_wall;` to the same registry; this change adds `mod todo_ride;`, on another line
 ---
 The todo list now follows the model's work calls instead of being ticked beside them.
 
