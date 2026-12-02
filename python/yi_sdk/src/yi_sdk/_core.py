@@ -200,10 +200,16 @@ class SessionInfo:
     pinned: bool
 
 
+def roster(rows):
+    """`list_subagents()` rows, in the kernel's `status()` words."""
+    return tuple(dataclasses.replace(row, status=ROSTER.get(row.status, row.status)) for row in rows)
+
+
 @dataclasses.dataclass(frozen=True)
 class Answer:
     """`value` is the host-checked answer to a `schema=`, built as that type; `error` says why a
-    turn failed, a schema miss included; `events_dropped` counts events lost mid-run."""
+    turn failed, a schema miss included; `events_dropped` counts events lost mid-run; `leftovers`
+    the session's children still running as the turn's run ended, as `list_subagents()` lists them."""
     text: str
     final: str
     usage: object
@@ -214,6 +220,7 @@ class Answer:
     value: object = None
     error: str | None = None
     events_dropped: int | None = None
+    leftovers: tuple = ()
 
     def __str__(self):
         return self.text
@@ -562,7 +569,8 @@ class TurnState:
             usage = _wire.Usage(input=i, output=o, cache_read=r, cache_write=w, total_tokens=t + self.child_tokens,
                                 cost=_wire.Cost(total=cost), unknown=self.unknown or None)
         self.answer = Answer(self.text, final, usage, cost, self.session, tuple(self.denied), tuple(self.asked),
-                             value, why if final != "stop" else None, record.get("eventsDropped"))
+                             value, why if final != "stop" else None, record.get("eventsDropped"),
+                             roster(decode("Vec<HostSubagent>", record.get("leftovers") or [])))
         return self.answer
 
 
@@ -775,7 +783,7 @@ class Core:
 
     def list_subagents(self):
         rows = yield from self.host("rlm.list_subagents", {}, "Vec<HostSubagent>", "subagents")
-        return tuple(dataclasses.replace(row, status=ROSTER.get(row.status, row.status)) for row in rows)
+        return roster(rows)
 
     def interrupt(self, target):
         payload = {"target": getattr(target, "rlm_child_id", target)}

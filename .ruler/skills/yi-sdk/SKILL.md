@@ -31,7 +31,8 @@ with yi.session() as s:                            # the `with` reaps the child
 ```
 
 An `Answer` is never raised away: every ending (`stop`, `error`, `length`, `cancelled`, `denied`,
-`asked`, ...) is one `final` value. Only opening a session raises (`yi.Failed`).
+`asked`, ...) is one `final` value. Only opening a session raises (`yi.Failed`). `answer.leftovers` lists
+the children and services still running when the turn ended, as `list_subagents()` rows.
 
 ## Typed answers, timeouts, totals
 

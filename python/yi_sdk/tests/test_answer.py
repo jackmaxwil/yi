@@ -29,6 +29,18 @@ class AnswerShape(unittest.TestCase):
             self.assertEqual(raised.exception.answer.final, final)
             self.assertIn(final, str(raised.exception))
 
+    def test_leftovers_are_the_records_running_children_in_list_subagents_rows(self):
+        recorded = HERE.parents[2] / "crates/types/tests/fixtures/acp/turn/idle-leftovers-v1.jsonl"
+        turn = json.loads(recorded.read_text())["params"]["update"]["_meta"]["yi"]["turn"]
+        state = yi_sdk._core.TurnState({}, "s")
+        state.record, state.text = turn, "root one"
+        left = state.end().leftovers
+        self.assertEqual([(type(row).__name__, row.session_name, row.status) for row in left],
+                         [("HostSubagent", "b", "running")])
+        state = yi_sdk._core.TurnState({}, "s")
+        state.record, state.text = {k: v for k, v in turn.items() if k != "leftovers"}, "root one"
+        self.assertEqual(state.end().leftovers, ())
+
     def test_str_is_the_text(self):
         self.assertEqual(str(answer("stop", "héllo")), "héllo")
 

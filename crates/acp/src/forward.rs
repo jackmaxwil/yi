@@ -317,7 +317,8 @@ impl Parent {
                 let usage = usage
                     .flatten()
                     .unwrap_or_else(yi_types::message::Usage::zero);
-                let record = turn.record(usage);
+                let mut record = turn.record(usage);
+                record.leftovers = crate::turn::leftovers(&self.host);
                 for update in &mut updates {
                     crate::update::with_turn(update, &record);
                 }

@@ -100,7 +100,10 @@ print(yi.ask("What does this repository do?"))
 `Answer` is a frozen record: `text`, `final`, `usage`, `cost`,
 `session`, `denied`, `asked`, `value` (the checked answer to `schema=`, else None), `error` (why
 the turn failed, from the run's record or a refused prompt, when it did) and `events_dropped` (None, or how many events
-were lost mid-run: the events the caller saw are incomplete, but the answer and usage are right). `str(answer)` is the text. `bool(answer)` is true only when `final`
+were lost mid-run: the events the caller saw are incomplete, but the answer and usage are right) and `leftovers` (the
+session's children and services still running when the turn's run ended, as `HostSubagent` rows in
+`list_subagents()`'s words, read from the same roster at that instant; empty when none is, and on a
+binary that sends no record). A program can `wait`, `result` or `interrupt` each by its `session_name`. `str(answer)` is the text. `bool(answer)` is true only when `final`
 is `stop`. `final` follows the run's own end: `stop`, `error` (the run failed), `quota` (it failed on a provider's spent quota or credit), `length`, `guard` (Yi's loop guard stopped it), `drained`, `cancelled` (ended by
 `cancel()`); then the SDK's own `denied` (an ask was refused), `asked` (the model asked a question
 nobody answered) and `no_answer` (it stopped with no text); and, when another client shares the
@@ -622,7 +625,8 @@ What only a client outside can do raises `yi.OutsideOnly` (a `yi.Failed`) inside
 is sent, saying why and what to call instead: prompting the session (`prompt`, `start`, a
 `schema=` turn, module `run` and `ask`), since the cell runs inside that session's turn and the
 prompt would wait on itself (start a child instead); `connect()`; `stats()`, `steer()`,
-`cancel()`, `events()` and `pending()`, which are a client's ACP calls; `kill()`, since no
+`cancel()`, `events()` and `pending()`, which are a client's ACP calls (so a cell never gets an
+`Answer` or its `leftovers`: it reads the family with `list_subagents()` or `status()`); `kill()`, since no
 process of the program's holds the session; and the goal verbs (`goal()`, `goal_create()`,
 `goal_update()`), because the kernel's host channel drops a reply's top-level `status`, which is a
 goal's state, so a cell would read a goal with none (apex/yi#2523). `session()` takes no
@@ -817,6 +821,8 @@ release may change them. They need the standard library only, and `import yi_sdk
   call that did not answer is never read as an answer (`Unanswered`, `Unconfirmed`).
 - `ledger`: the one writer and parser of the bots' record rows on a pull request, `<!-- yi-<kind>-meta k=v -->`.
 - `gitrun`: the one bounded way to run git (`run`, `out`).
+- `table`: `Table(name, rows)`, a first-match table of named rules (`first(facts, off="")`) and its refute pass
+  (`refute(check)` names each row whose switching off fails none of the caller's cases).
 
 The bot scripts import the same files as top-level `forge`, `ledger` and `gitrun`; Python loads those apart from
 `yi_sdk.kit.forge` and the rest, so `forge.Unanswered` is not `yi_sdk.kit.forge.Unanswered`. Use one of the two names per process.
@@ -846,7 +852,6 @@ A word or verb whose door the wire lacks raises `yi.NotYet` naming the door; not
 | System text on a daemon session | `system=` with `connect()` | apex/yi#2469: `yi serve` refuses `--system` and `session/new` takes none |
 | The lane choice on a daemon session | `here=` with `connect()` | the daemon's workers take no `--here`; `lanes.enabled` in its config decides |
 | `events()` from a cursor | | `session/resume`'s `replayFrom` replays stored entries, not the event stream, so `events()` tails from now |
-| `Answer.leftovers` (children and services still running) | | no turn-end record lists them (R3) |
 | Per-session allow rules | `allow=` | `yi ask` takes none either: rules come from `permissions.allow` in config |
 | Check loops | `check=` | `yi ask --check` re-prompts around its one prompt; a `yi acp` turn has no such loop and its turn-end record carries no check result |
 | Token limits, isolation, names for a root | `tokens=`, `isolation=`, `name=` | neither `yi ask` nor `yi acp` takes them for a root (a child does: `Session.run`; a goal's `token_budget` is one limit a root has) |

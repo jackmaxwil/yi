@@ -78,14 +78,13 @@ def said(err, token):
     return f"HTTP {err.code} {words.replace(token, '***')!r}"
 
 
-def shape(token, secret):
-    """Which token was sent and what it looks like, never its text: a forge token is 40 hex characters."""
-    whose = {"true": "the SDK_PACKAGES_TOKEN secret", "false": "the job's own token (the SDK_PACKAGES_TOKEN secret is empty or not passed to this job)"}.get(secret, "the token in SDK_TOKEN")
+def shape(token):
+    """What the sent token looks like, never its text: a forge token is 40 hex characters."""
     looks = "as a forge token is" if re.fullmatch(r"[0-9a-f]{40}", token) else "which no forge token is"
-    return f"  sent {whose}: {len(token)} characters, {looks} (40 hex characters)"
+    return f"  sent a token of {len(token)} characters, {looks} (40 hex characters)"
 
 
-def refusal(err, base, token, send, secret=""):
+def refusal(err, base, token, send):
     """Why an upload was refused: the forge's words, and for a 401 or 403 whether it knows the token at all.
     Incident: two tagged runs died on a bare `HTTP Error 401`, which cannot tell a token the forge does not know from one that may not write packages."""
     lines = [f"FAIL sdk_release: the forge refused the upload: {said(err, token)}"]
@@ -97,7 +96,7 @@ def refusal(err, base, token, send, secret=""):
             words = said(asked, token)
             who = (f"the forge knows this token ({words})" if asked.code == 403
                    else f"the forge does not know this token: the secret is wrong or empty ({words})")
-        lines += [f"  {who}", shape(token, secret), "  a known token needs the package scope with write, and its user must be able to write this owner's packages"]
+        lines += [f"  {who}", shape(token), "  a known token needs the package scope with write, and its user must be able to write this owner's packages"]
     return lines
 
 
@@ -116,7 +115,7 @@ def build(out):
 def publish(tag, env, build=build, send=forgejo_pr_comment.send):
     for name in ("FORGEJO_URL", "FORGEJO_OWNER", "SDK_TOKEN"):
         if not env.get(name):
-            print(f"sdk_release: {name} is not set" + (" (the secret sdk-release.yml names, or the job token)" if name == "SDK_TOKEN" else ""))
+            print(f"sdk_release: {name} is not set" + (" (the SDK_PACKAGES_TOKEN secret is empty or not set for this repository)" if name == "SDK_TOKEN" else ""))
             return 1
     with tempfile.TemporaryDirectory() as tmp:
         dist = pathlib.Path(tmp)
@@ -128,7 +127,7 @@ def publish(tag, env, build=build, send=forgejo_pr_comment.send):
         try:
             upload(dist, f"{base}/api/packages/{env['FORGEJO_OWNER']}/pypi", env["SDK_TOKEN"], send)
         except urllib.error.HTTPError as err:
-            print("\n".join(refusal(err, base, env["SDK_TOKEN"], send, env.get("SDK_SECRET_SET", ""))))
+            print("\n".join(refusal(err, base, env["SDK_TOKEN"], send)))
             return 1
     return 0
 
@@ -185,7 +184,7 @@ def installs(env, fetch=fetch, run=subprocess.run, want=None):
     try:
         got, why = installed(f"{base}/api/packages/{env['FORGEJO_OWNER']}/pypi", env["SDK_TOKEN"], want, fetch, run)
     except urllib.error.HTTPError as err:
-        print(f"FAIL sdk_release: the forge refused a read of the index: {said(err, env['SDK_TOKEN'])}\n{shape(env['SDK_TOKEN'], env.get('SDK_SECRET_SET', ''))}")
+        print(f"FAIL sdk_release: the forge refused a read of the index: {said(err, env['SDK_TOKEN'])}\n{shape(env['SDK_TOKEN'])}")
         return 1
     if got != want:
         print(f"FAIL sdk_release: {why or f'the installed package reports {got!r}, not {want!r}'}")
@@ -263,9 +262,13 @@ def selfcheck():
             stale = installs(env, index(page), lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "9.9.9\n", ""), "0.1.0")
         if stale != 1 or "reports '9.9.9'" not in wrong.getvalue():
             errs.append(f"an install that reports another version passes: {wrong.getvalue()!r}")
+        with contextlib.redirect_stdout(io.StringIO()) as unset:
+            none = publish(f"yi-sdk-v{version()}", {**env, "SDK_TOKEN": ""}, clean, record)
+        if none != 1 or "SDK_PACKAGES_TOKEN secret is empty" not in unset.getvalue():
+            errs.append(f"an empty secret is not named: {unset.getvalue()!r}")
         with contextlib.redirect_stdout(io.StringIO()) as fell:
-            publish(f"yi-sdk-v{version()}", {**env, "SDK_SECRET_SET": "false", "SDK_TOKEN": "a" * 40}, clean, unknown)
-        if "the job's own token" not in fell.getvalue() or "40 characters, as a forge token is" not in fell.getvalue() or "1 characters, which no forge token is" not in out.getvalue():
+            publish(f"yi-sdk-v{version()}", {**env, "SDK_TOKEN": "a" * 40}, clean, unknown)
+        if "40 characters, as a forge token is" not in fell.getvalue() or "1 characters, which no forge token is" not in out.getvalue():
             errs.append(f"a refusal does not say which token was sent and its shape: {fell.getvalue()!r}")
         if "does not know this token" not in out.getvalue() or "[sha: T]" in out.getvalue() or "[sha: ***]" not in out.getvalue():
             errs.append(f"a token the forge does not know is not named as one, or is printed: {out.getvalue()!r}")
