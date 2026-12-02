@@ -798,6 +798,8 @@ release may change them. They need the standard library only, and `import yi_sdk
   call that did not answer is never read as an answer (`Unanswered`, `Unconfirmed`).
 - `ledger`: the one writer and parser of the bots' record rows on a pull request, `<!-- yi-<kind>-meta k=v -->`.
 - `gitrun`: the one bounded way to run git (`run`, `out`).
+- `tape`: with `QUEUE_TAPE` naming a file, `forge.fgj` and `gitrun.run` append each call and its answer to it,
+  credentials scrubbed, never raising; `Replay(path)` answers the same calls from it and runs nothing (`Untaped`).
 - `table`: `Table(name, rows)`, a first-match table of named rules (`first(facts, off="")`) and its refute pass
   (`refute(check)` names each row whose switching off fails none of the caller's cases).
 

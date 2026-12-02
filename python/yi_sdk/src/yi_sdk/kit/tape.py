@@ -1,0 +1,146 @@
+"""A tape of one process's forge and git calls, and a replay of it that reaches neither.
+
+Off unless QUEUE_TAPE names a file. Each call `forge.fgj` or `gitrun.run` makes is appended as one JSON line, with
+its answer, credentials scrubbed. Recording is passive: an append that fails or would pass CAP is dropped and counted,
+never raised, and the answer the caller gets is the one the call gave."""
+import atexit
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+VAR = "QUEUE_TAPE"
+# Incident: a tick reads every open PR's comments and the round diffs; 64 MiB holds a tick of 100 open PRs.
+CAP = 64 << 20
+dropped = 0
+stopped = None
+
+HIDDEN = "[scrubbed]"
+NAMED = re.compile("TOKEN|SECRET|PASSWORD|CREDENTIAL|AUTH", re.I)
+PATTERNS = (
+    (re.compile(r"(\w+://)[^/\s@]+@"), rf"\1{HIDDEN}@"),
+    (re.compile(r"(authorization[\"']?\s*[:=]\s*[\"']?)(?:(?:basic|bearer|token)\s+)?[^\s\"',]+", re.I), rf"\1{HIDDEN}"),
+)
+
+
+def scrub(value, env=None):
+    """`value` (a string, or a list of them) with every credential hidden: a URL's user part, an Authorization header or
+    extraheader, and the value of any variable whose name says it is a secret, in this process's environment or the call's."""
+    if isinstance(value, (list, tuple)):
+        return [scrub(item, env) for item in value]
+    if not isinstance(value, str):
+        return value
+    for source in (os.environ, env or {}):
+        for name, secret in source.items():
+            if NAMED.search(name) and len(secret) >= 8:
+                value = value.replace(secret, HIDDEN)
+    for pattern, hidden in PATTERNS:
+        value = pattern.sub(hidden, value)
+    return value
+
+
+def as_text(data):
+    """Bytes as text that encodes back to the same bytes, and whether they were bytes."""
+    return (data.decode("latin-1"), True) if isinstance(data, bytes) else (data, False)
+
+
+def taped(seam, command, given, call, env=None):
+    """`call()`'s outcome, the call and its answer kept on the tape when QUEUE_TAPE is set."""
+    path = os.environ.get(VAR)
+    if not path:
+        return call()
+    try:
+        out = call()
+    except BaseException as err:
+        keep(path, seam, command, given, env, raised=err)
+        raise
+    keep(path, seam, command, given, env, out=out)
+    return out
+
+
+def keep(path, seam, command, given, env, out=None, raised=None):
+    global dropped, stopped
+    try:
+        if stopped == path:
+            dropped += 1
+            return
+        row = {"at": time.time(), "seam": seam, "command": scrub([str(part) for part in command], env), "input": scrub(as_text(given)[0], env)}
+        if raised is not None:
+            row["raised"] = type(raised).__name__
+        else:
+            for name in ("stdout", "stderr"):
+                row[name], row["bytes"] = as_text(getattr(out, name) or "")
+                row[name] = scrub(row[name], env)
+            row["exit"] = out.returncode
+        line = json.dumps(row) + "\n"
+        if not append(path, line, CAP):
+            stopped, dropped = path, dropped + 1
+            append(path, json.dumps({"at": time.time(), "capped": CAP, "said": f"the tape stopped here, at its cap of {CAP} bytes "
+                                     f"(tape.CAP); the calls after this one are not on it"}) + "\n", None)
+    except Exception:
+        if not dropped:
+            atexit.register(lambda: print(f"tape: {dropped} call(s) not recorded on {path}", file=sys.stderr))
+        dropped += 1
+
+
+def append(path, line, cap):
+    """Append `line` unless the file would pass `cap` bytes; whether it was appended."""
+    data = line.encode()
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    try:
+        if cap is not None and os.fstat(fd).st_size + len(data) > cap:
+            return False
+        os.write(fd, data)
+        return True
+    finally:
+        os.close(fd)
+
+
+class Untaped(Exception):
+    """A call the tape holds no answer to. Replay never makes the call instead."""
+
+
+def key(seam, command, given):
+    return json.dumps([seam, [str(part) for part in command], given])
+
+
+class Replay:
+    """The tape's answers to the same calls: the first answer per call, so the state before the run's own writes.
+    `missed` lists every call the tape lacked; `again` every call the run made twice and was answered differently."""
+
+    def __init__(self, path):
+        self.first, self.missed, self.again, self.rows, self.capped = {}, [], set(), [], None
+        with open(path, encoding="utf-8") as tape:
+            for line in tape:
+                row = json.loads(line)
+                if "capped" in row:
+                    self.capped = row
+                    break
+                self.rows.append(row)
+                at = key(row["seam"], row["command"], row["input"])
+                held = self.first.setdefault(at, row)
+                if held is not row and [held.get(k) for k in ("stdout", "exit", "raised")] != [row.get(k) for k in ("stdout", "exit", "raised")]:
+                    self.again.add(at)
+        self.start = self.rows[0]["at"] if self.rows else time.time()
+
+    def fgj(self, command, *, timeout, input=None, **options):
+        return self.answer("fgj", command, input, options)
+
+    def run(self, command, *, timeout, capture=True, **options):
+        return self.answer("git", command, options.get("input"), options)
+
+    def answer(self, seam, command, given, options):
+        at = key(seam, scrub([str(part) for part in command], options.get("env")), scrub(as_text(given)[0], options.get("env")))
+        row = self.first.get(at)
+        if row is None:
+            self.missed.append(at)
+            raise Untaped(f"the tape holds no answer to {' '.join(map(str, command))[:200]}")
+        if "raised" in row:
+            raise subprocess.TimeoutExpired(command, 0) if row["raised"] == "TimeoutExpired" else OSError(f"{row['raised']} on the tape")
+        text = options.get("text") or options.get("errors") or options.get("encoding")
+        out = [row[name].encode("latin-1") if row["bytes"] else row[name] for name in ("stdout", "stderr")]
+        out = [part.decode(errors="replace") if text and isinstance(part, bytes) else part if text else
+               part if isinstance(part, bytes) else part.encode() for part in out]
+        return subprocess.CompletedProcess(command, row["exit"], *out)
