@@ -1,0 +1,315 @@
+use serde_json::{Map, Value};
+
+use super::Wall;
+
+/// How one effect meets one deny kind of a holder's wall; the four words are closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Meet {
+    /// Its named targets are judged against the wall before it runs, by the seam or its handler.
+    Checked,
+    /// Under the sandbox profile, which carries the wall, where one exists outside yolo; else only
+    /// a text check a `$(…)` passes. Confining a launch wall in every mode is #2549's rule.
+    Confined,
+    /// Refused whenever the holder's wall has an entry of this kind; the text is what it reaches.
+    Refused(&'static str),
+    /// It cannot touch this kind on the model's behalf; the text is the reason a reviewer judges.
+    Inert(&'static str),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Row {
+    pub name: &'static str,
+    pub read: Meet,
+    pub write: Meet,
+    pub url: Meet,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Effect {
+    Fork,
+    Container,
+    LaneRemote,
+    McpServer,
+    Browser,
+    Hook,
+    Checkpoint,
+    Egress,
+}
+
+impl Effect {
+    pub const ALL: [Self; 8] = [
+        Self::Fork,
+        Self::Container,
+        Self::LaneRemote,
+        Self::McpServer,
+        Self::Browser,
+        Self::Hook,
+        Self::Checkpoint,
+        Self::Egress,
+    ];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Fork => "effect:fork",
+            Self::Container => "effect:container",
+            Self::LaneRemote => "effect:lane.remote",
+            Self::McpServer => "effect:mcp.server",
+            Self::Browser => "effect:browser",
+            Self::Hook => "effect:hook",
+            Self::Checkpoint => "effect:checkpoint",
+            Self::Egress => "effect:egress",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Table(pub &'static [Row]);
+
+impl Default for Table {
+    fn default() -> Self {
+        Self(ROWS)
+    }
+}
+
+/// The lift for a call a launch-walled holder made.
+pub const LAUNCHED: &str = "This session's wall was set when it was launched, and it holds for the whole run: report what you needed instead.";
+
+/// The lift for a child refused at its spawn, which its spawner reads.
+pub const SPAWNED: &str = "A child's wall is its role's and its deny words plus every wall above this session, and a checkout or container of its own would carry none of it.";
+
+/// Invariant: a search provider reaches only the public web, so only a web `deny_url` entry is
+/// an entry of the url kind for `web_search`; a Yi address such as `history://` is not one.
+fn kinds(wall: &Wall, name: &str) -> [(&'static str, bool); 3] {
+    let web = |url: &&String| url.starts_with("http://") || url.starts_with("https://");
+    let url = match name {
+        "web_search" => wall.deny_url.iter().any(|url| web(&url)),
+        _ => !wall.deny_url.is_empty(),
+    };
+    [
+        ("deny_read", !wall.deny_read.is_empty()),
+        ("deny_write", !wall.deny_write.is_empty()),
+        ("deny_url", url),
+    ]
+}
+
+impl Table {
+    /// Invariant: only a launch wall with an entry is asked anything, so an unwalled holder and
+    /// one a model walled take the path they took before the table; a name with no row refuses.
+    pub fn gate(&self, name: &str, shown: &str, wall: &Wall, lift: &str) -> Option<String> {
+        if !wall.binding || wall.is_empty() {
+            return None;
+        }
+        let Some(row) = self.0.iter().find(|row| row.name == name) else {
+            let kinds = kinds(wall, name).into_iter().filter(|(_, has)| *has);
+            let kinds: Vec<&str> = kinds.map(|(kind, _)| kind).collect();
+            let reach = "anything, since it has no row in the wall table";
+            return Some(refusal(shown, reach, &kinds, lift));
+        };
+        let mut reach = None;
+        let mut named = Vec::new();
+        for (meet, (kind, has)) in [row.read, row.write, row.url]
+            .into_iter()
+            .zip(kinds(wall, name))
+        {
+            if let (Meet::Refused(what), true) = (meet, has) {
+                reach.get_or_insert(what);
+                named.push(kind);
+            }
+        }
+        reach.map(|reach| refusal(shown, reach, &named, lift))
+    }
+
+    pub fn effect(
+        &self,
+        effect: Effect,
+        shown: &str,
+        wall: &Wall,
+        lift: &str,
+    ) -> Result<(), String> {
+        self.gate(effect.name(), shown, wall, lift)
+            .map_or(Ok(()), Err)
+    }
+}
+
+/// Invariant: a browser verb meets `deny_url` as a fetch does, for every wall: it judges each
+/// address named in the call, not a redirect, a script-set location, an iframe or a port alias.
+pub fn navigation(verb: &str, payload: &Map<String, Value>, wall: &Wall) -> Option<String> {
+    fn named<'a>(value: &'a Value, found: &mut Vec<&'a str>) {
+        match value {
+            Value::String(text) => found.push(text),
+            Value::Array(items) => items.iter().for_each(|item| named(item, found)),
+            Value::Object(fields) => fields.values().for_each(|field| named(field, found)),
+            _ => {}
+        }
+    }
+    if !verb.starts_with("browser.") || wall.deny_url.is_empty() {
+        return None;
+    }
+    let mut found = Vec::new();
+    payload.values().for_each(|value| named(value, &mut found));
+    let address = found
+        .into_iter()
+        .find(|text| wall.url_entry(text.trim()).is_some())?;
+    Some(yi_tools::wall_refusal(verb, address.trim(), "deny_url"))
+}
+
+fn refusal(shown: &str, reach: &str, kinds: &[&str], lift: &str) -> String {
+    let has = if kinds.len() == 1 { "has" } else { "have" };
+    format!(
+        "Denied by the wall: `{shown}` would reach past it to {reach}, and the wall's {} {has} entries. {lift}",
+        kinds.join(" and ")
+    )
+}
+
+const fn row(name: &'static str, read: Meet, write: Meet, url: Meet) -> Row {
+    Row {
+        name,
+        read,
+        write,
+        url,
+    }
+}
+
+const fn all(name: &'static str, meet: Meet) -> Row {
+    row(name, meet, meet, meet)
+}
+
+use Meet::{Checked, Confined, Inert, Refused};
+
+const BROWSER: Meet = Refused(
+    "any web page, a local file the page loads and a download directory, through an engine started outside any sandbox",
+);
+const MCP: Meet = Refused(
+    "whatever a server from ~/.yi/mcp.json can, since that server runs on the host with no sandbox profile",
+);
+const USER_PROGRAM: Meet = Refused(
+    "whatever a program from ~/.yi/tools can, since it runs on the host with no sandbox profile",
+);
+const SEARCH: Meet =
+    Refused("the search provider's excerpts of any public web page, a walled one too");
+const HISTORY: Meet = Refused("every stored session's transcript on this machine");
+const MEMORY_READ: Meet = Refused("what every session on this machine saved to Yi's memory store");
+const TREE_READ: Meet = Refused(
+    "any commit's contents through an unchecked path or an `against` as old as git's empty tree, and a parent's free tree by its name",
+);
+const LENT: Meet = Refused("whatever the client that lent it reaches, which Yi cannot see");
+const CONTAINER: Meet =
+    Refused("the network and the whole checkout it mounts, under no sandbox profile");
+const READS: Meet = Inert("reads only; it writes nothing");
+const LOCAL: Meet = Inert("works on files on this machine; it fetches no address");
+const NOTHING: Meet =
+    Inert("it opens no file, writes nothing and fetches no address on the model's behalf");
+const OWN_JOB: Meet = Inert(
+    "reads, stops or releases a job by its number; what the job reaches was met when exec.spawn started it",
+);
+const FAMILY: Meet = Inert(
+    "this session's own children, family mailbox, lease or memo: Yi's stores, naming no file or address",
+);
+const SCHEDULE: Meet = Inert(
+    "lists, cancels or shows this session's own heartbeats and watchers; their commands were met when armed",
+);
+const MEMORY: Meet = Inert(
+    "Yi's memory store under ~/.yi, which holds what sessions chose to save, never a file, transcript or address",
+);
+const ARMED: Meet = Confined;
+const PENDING: Meet = Refused(
+    "an unwalled copy of the checkout or a tree's unchecked contents, until walls map across trees in stage 2 of #2552",
+);
+const PENDING_REMOTE: Meet =
+    Refused("the lane's remote, whose deny_url check lands in stage 3 of #2552");
+
+#[rustfmt::skip]
+pub static ROWS: &[Row] = &[
+    row("read", Checked, READS, Checked),
+    row("grep", Checked, Checked, Checked),
+    row("get_context", Checked, READS, LOCAL),
+    row("write", Checked, Checked, LOCAL),
+    row("edit", Checked, Checked, LOCAL),
+    all("bash", Confined),
+    all("ipython", Confined),
+    all("spec", Confined),
+    all("wait", Confined),
+    all("todo", ARMED),
+    all("plan", ARMED),
+    row("web_search", Inert("asks the search provider; it opens no file on this machine"), NOTHING, SEARCH),
+    all("answer", Inert("writes only its own draft under this session's spill directory; the model names no path")),
+    all("annotate", Inert("records a note about an earlier call in this session's own ledger; it names no path")),
+    all("ask_user", Inert("asks the person and reads back the answer; it reaches no file or address")),
+    all("show", Inert("puts an address on the person's display; the model reads back the display's answer, never the file")),
+    all("lent:*", LENT),
+    all("exec:*", USER_PROGRAM),
+    all("exec.spawn", Confined),
+    all("exec.tail", OWN_JOB),
+    all("exec.poll", OWN_JOB),
+    all("exec.kill", OWN_JOB),
+    all("exec.release", OWN_JOB),
+    all("tool.call", Checked),
+    all("tool.list", Inert("lists the session's tool definitions")),
+    row("fetch", Checked, READS, Checked),
+    row("history.grep", Checked, READS, Checked),
+    row("history.search", HISTORY, Inert("searches only; it writes nothing"), HISTORY),
+    all("browser.open", BROWSER),
+    all("browser.cdp", BROWSER),
+    all("browser.read", BROWSER),
+    all("browser.events", BROWSER),
+    all("browser.list", BROWSER),
+    all("browser.close", BROWSER),
+    all("mcp.connect", MCP),
+    all("rlm.run", Checked),
+    all("rlm.service", Checked),
+    all("rlm.merge_worktree", PENDING),
+    all("tree.fork", PENDING),
+    all("tree.merge", PENDING),
+    all("tree.rewind", PENDING),
+    all("tree.start", PENDING),
+    all("tree.check", Confined),
+    row("tree.head", TREE_READ, PENDING, NOTHING),
+    row("tree.log", TREE_READ, PENDING, NOTHING),
+    row("tree.diff", TREE_READ, PENDING, NOTHING),
+    row("tree.discard", TREE_READ, PENDING, NOTHING),
+    all("rlm_heartbeat.create", ARMED),
+    all("rlm_heartbeat.update", ARMED),
+    all("rlm_watch.create", ARMED),
+    all("rlm_watch.check", ARMED),
+    all("rlm_heartbeat.delete", SCHEDULE),
+    all("rlm_heartbeat.list", SCHEDULE),
+    all("rlm_watch.cancel", SCHEDULE),
+    all("rlm_watch.list", SCHEDULE),
+    all("rlm_watch.show", SCHEDULE),
+    all("goal.create", ARMED),
+    all("goal.update", ARMED),
+    all("goal.get", Inert("reads this session's own goal")),
+    all("plan.op", ARMED),
+    all("agent_message.send", FAMILY),
+    all("agent_message.request", FAMILY),
+    all("agent_message.list_agents", FAMILY),
+    all("rlm.wait", FAMILY),
+    all("rlm.result", FAMILY),
+    all("rlm.status", FAMILY),
+    all("rlm.list_subagents", FAMILY),
+    all("rlm.delete_subagent", FAMILY),
+    all("rlm.discard_worktree", FAMILY),
+    all("rlm.interrupt", FAMILY),
+    all("rlm.revoke", FAMILY),
+    all("rlm.receive", FAMILY),
+    all("rlm.recall", FAMILY),
+    all("rlm.remember", FAMILY),
+    all("rlm.find_models", Inert("lists the model routes this session may spawn on")),
+    all("model.info", Inert("describes this session's own model")),
+    row("memory.read", MEMORY_READ, Inert("reads only; it writes nothing"), MEMORY_READ),
+    row("memory.search", MEMORY_READ, Inert("searches only; it writes nothing"), MEMORY_READ),
+    all("memory.save", MEMORY),
+    all("memory.forget", MEMORY),
+    all("compact.run", Inert("schedules this session's own compaction")),
+    all("compact.status", Inert("reports this session's own context size")),
+    all("program.done", Inert("reports this kernel program's end to its own session")),
+    all("recipe.approve", Inert("asks the person to approve a recipe's planned proofs")),
+    all(Effect::Fork.name(), PENDING),
+    all(Effect::Container.name(), CONTAINER),
+    row(Effect::LaneRemote.name(), Inert("moves only the lane's own refs; it opens no file of the checkout"), Inert("writes only the lane's refs on its remote"), PENDING_REMOTE),
+    all(Effect::McpServer.name(), MCP),
+    all(Effect::Browser.name(), BROWSER),
+    all(Effect::Hook.name(), Inert("the person's own hook command, run on their event; the model names no target")),
+    row(Effect::Checkpoint.name(), Checked, Inert("commits the turn's tree to Yi's checkpoint store, never the project"), NOTHING),
+    row(Effect::Egress.name(), Inert("the proxy forwards network bytes and opens no file"), NOTHING, Checked),
+];

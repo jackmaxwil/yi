@@ -63,6 +63,10 @@ impl Tool for ExecTool {
         self.kind
     }
 
+    fn user_program(&self) -> bool {
+        true
+    }
+
     fn execute(&self, input: Map<String, Value>, context: &ToolContext) -> ToolOutput {
         let args = match serde_json::to_vec(&Value::Object(input)) {
             Ok(args) => args,
