@@ -1,7 +1,7 @@
 # Yi — Architecture Map
 
 ```
-version: 0.1234.0         # the recorder bumps it once per change file in docs/changes/
+version: 0.1235.0         # the recorder bumps it once per change file in docs/changes/
 design:  YI_DESIGN.md   # the law; § refs below point into it
 status:  a Rust coding agent: one `yi` binary and a Python kernel beside it; open work is forge issues
 ```
@@ -355,7 +355,7 @@ A PR never edits a row here: it writes `ledger+`, `ledger~`, `ledger=` or `ledge
 | local inference engines | 17.1 | core | M | M | splash, llama-cpp and mlx plugins, each its own provider on a loopback port, installed, started, stopped and removed by `yi local`, `/local` and the settings Local tab, and started on demand when a session picks one of their models |
 | model catalog refresh | 5 | core | M | S | a session on any built-in catalog provider refreshes that provider and `anthropic` in the background once stale (`catalog.refreshHours`), for the next process to read |
 | plugins and MCP management | 17.4 | core | M | M | Plugins and MCP tabs in the console and desktop settings, one page in the solo TUI, /plugins and /mcp in chat, yi mcp add, remove, enable and disable and yi plugin update, over one runtime core (`mcp_cli::disabled_server_is_refused_by_connect`, T2) |
-| lyber provider | 5 | core | M | M | #2443 Lyber is a built-in provider with no compiled-in model list: with a key in LYBER_API_KEY or from `yi login lyber`, a `lyber/<id>` model is looked up at https://api.lyber.ai/v1/models on first use and in every model list, runs on the chat completions path, and a schema request is sent without response_format because Lyber refuses that field; with no key nothing is asked of Lyber |
+| lyber provider | 5 | core | M | M | #2443 Lyber is a built-in provider with no compiled-in model list: with a key in LYBER_API_KEY or from `yi login lyber`, which takes a pasted key with no profile file, a `lyber/<id>` model is looked up at https://api.lyber.ai/v1/models on first use and in every model list, runs on the chat completions path, and a schema request is sent without response_format because Lyber refuses that field; with no key nothing is asked of Lyber |
 
 ## Decision log
 

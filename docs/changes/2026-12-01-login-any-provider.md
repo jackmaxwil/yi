@@ -1,4 +1,5 @@
 ---
+version: 0.1235.0
 issue: 2538
 raise: crate types +7, tests +19, comments +1
 cut: crates/cli/tests/cli_surfaces.rs | assert!(complaint.contains(".yi/oauth/bogus.json"), "{complaint}"); | an unknown provider id now stores a pasted key instead of naming a profile path; the test asserts that, and that a malformed id is refused
