@@ -10,6 +10,7 @@ raise: crate runtime +503, crate permission +13, tests +584, comments +46
 shares: #2561 both add one `mod` line to the integration test list, each its own module
 shares: #2549 both add one `mod` line to the integration test list, each its own module; #2549's absolute-only lane copy in `args.rs` is what `Wall::across` replaces in stage 4
 cut: none crates/runtime/src/subagent/tree.rs
+cut: none crates/runtime/src/lane/tree.rs
 cut: none crates/runtime/src/wall/table.rs
 cut: none crates/runtime/tests/wall_table.rs
 ---
