@@ -200,7 +200,10 @@ not prompted.
 `scope=` (a glob relative to the tree; a write inside it that no scope names is refused in every
 mode) and the wall, `deny_write=`, `deny_read=` (paths) and `deny_url=` (URL prefixes), each a
 string or a list, are `yi ask`'s `--scope` and `--deny-*` flags on the private session. They only
-narrow; rules that allow come from `permissions.allow` in config.
+narrow; rules that allow come from `permissions.allow` in config. A deny path is a path, never a
+glob, and a URL keeps its scheme. With a wall, shell commands run in the sandbox in every mode
+(yolo too) and reach no network; where there is no sandbox (Linux) they are refused. The words
+are not stored with the session: pass them again on every reopen.
 
 ```python
 yi.ask("Fix the eval harness.", scope="evals/**", deny_write=["secrets"], deny_url="https://")

@@ -24,13 +24,19 @@ fn parse_paths(value: Option<&Value>, cwd: &Path, key: &str) -> Result<Vec<PathB
     };
     let entries = value
         .as_array()
-        .ok_or_else(|| format!("rlm.run {key} must be a list of paths"))?;
+        .ok_or_else(|| format!("{key} must be a list of paths"))?;
     entries
         .iter()
         .map(|entry| {
             let text = entry
                 .as_str()
-                .ok_or_else(|| format!("rlm.run {key} entries must be strings, got {entry}"))?;
+                .ok_or_else(|| format!("{key} entries must be strings, got {entry}"))?;
+            // Incident: a glob or an empty entry was taken as a literal path and walled nothing.
+            if text.is_empty() || text.contains(['*', '?']) {
+                return Err(format!(
+                    "{key} takes paths, not globs or empty entries, got {text:?}: it walls everything under the path given (a glob confining writes is scope=)"
+                ));
+            }
             Ok(yi_permission::resolve_target(text, cwd))
         })
         .collect()
@@ -43,16 +49,34 @@ fn parse_prefixes(value: Option<&Value>) -> Result<Vec<String>, String> {
     };
     let entries = value
         .as_array()
-        .ok_or_else(|| "rlm.run deny_url must be a list of URL prefixes".to_owned())?;
+        .ok_or_else(|| "deny_url must be a list of URL prefixes".to_owned())?;
     entries
         .iter()
         .map(|entry| {
-            entry
+            let text = entry
                 .as_str()
-                .map(str::to_owned)
-                .ok_or_else(|| format!("rlm.run deny_url entries must be strings, got {entry}"))
+                .ok_or_else(|| format!("deny_url entries must be strings, got {entry}"))?;
+            if text.split_once("://").is_none_or(|(scheme, _)| scheme.is_empty()) {
+                return Err(format!(
+                    "deny_url takes URL prefixes with their scheme, like https://example.com, got {text:?}"
+                ));
+            }
+            Ok(folded(text))
         })
         .collect()
+}
+
+/// Invariant: a scheme and a web host match case-blind, so a prefix and an address compare folded.
+fn folded(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_owned();
+    };
+    let scheme = scheme.to_ascii_lowercase();
+    if !matches!(scheme.as_str(), "http" | "https") {
+        return format!("{scheme}://{rest}");
+    }
+    let (host, path) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
+    format!("{scheme}://{}{path}", host.to_ascii_lowercase())
 }
 
 impl Wall {
@@ -108,7 +132,7 @@ impl Wall {
     /// Invariant: a fetch is read-only, so only [`Wall::deny_read`] maps into
     /// URL space — a read-walled path is also a walled `local://` URL.
     pub fn check_url(&self, url: &Url, workspace: &Path) -> Option<String> {
-        let rendered = url.to_string();
+        let rendered = folded(&url.to_string());
         // A `local://` address prints a space as `%20`, so a raw-space prefix walls it too.
         let walled = |prefix: &&String| {
             walls(prefix, &rendered) || walls(&prefix.replace(' ', "%20"), &rendered)

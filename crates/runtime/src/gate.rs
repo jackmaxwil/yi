@@ -148,6 +148,7 @@ pub(crate) fn outside_sandbox_refusal(root: &std::path::Path) -> String {
 
 /// Invariant: a walled kernel boots only under a profile. With no Seatbelt (Linux), it and its
 /// `bash()` jobs would meet no wall, and only bash has a container path (#1001).
+pub(crate) const WALLED_COMMAND_UNCONFINED: &str = "Denied by the wall: this session was walled at launch (--deny-write, --deny-read or --deny-url), and with no sandbox here a command would run unconfined, where no wall holds. Use read, grep, write and edit, which the wall checks at each call.";
 pub(crate) const WALLED_KERNEL_UNCONFINED: &str = "ipython is unavailable to a walled session here: with no Seatbelt sandbox (macOS only), its kernel would run unconfined and no wall would hold in a cell. Use read, grep and bash, which the wall checks at each call.";
 
 /// An allowed compound, part of which must leave the sandbox, with no one to ask.

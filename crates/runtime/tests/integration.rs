@@ -73,6 +73,7 @@ mod kernel_lane;
 mod kernel_sandbox;
 mod kernel_tools;
 mod lanes;
+mod launch_wall;
 mod lease_e2e;
 mod lent_tool;
 mod levers;

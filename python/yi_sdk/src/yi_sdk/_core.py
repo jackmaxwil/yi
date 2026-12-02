@@ -27,7 +27,9 @@ NOT_YET = {
 NARROWING = {"scope": "--scope", "deny_write": "--deny-write", "deny_read": "--deny-read", "deny_url": "--deny-url"}
 WORDS = {"model", "thinking", "cwd", "here", "system", "approve", "on_ask", "tools", "session_dir", "deadline_s",
          "unattended", *NARROWING}
-SESSION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+SESSION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE)
+# How many sessions a refused name lists before its cut row.
+NAMES_SHOWN = 8
 # Words a daemon's session cannot take: its workers launch with only the model, session dir and mode.
 ATTACHED_NOT_YET = {
     "system": "system text per session: `yi serve` refuses `--system` and `session/new` takes none (apex/yi#2469)",
@@ -1045,6 +1047,7 @@ class Core:
 
     def open(self, sid=None, last=False):
         named = sid is not None and not SESSION_ID.fullmatch(str(sid))
+        sid = sid if named or sid is None else str(sid).lower()
         if self.attached and sid is not None:
             if self.cwd:
                 raise ValueError("cwd= names where a new session opens; a session joined by id keeps its own")
@@ -1059,8 +1062,10 @@ class Core:
             found = [row.id for row in rows if row.name == sid]
             if len(found) != 1:
                 listed = [f"{row.id} {row.name!r}" for row in rows if len(found) == 0 or row.id in found]
+                cut = [f"[… {NAMES_SHOWN} of {len(listed)} sessions shown (NAMES_SHOWN, {NAMES_SHOWN}); `yi sessions` "
+                       "in that directory, or `Daemon.sessions()`, lists every one]"] if len(listed) > NAMES_SHOWN else []
                 raise Failed(f"{len(found)} listed sessions are named {sid!r}; open one by id: "
-                             + "; ".join(listed))
+                             + "; ".join(listed[:NAMES_SHOWN] + cut))
             sid = found[0]
         if self.attached:
             yield from self.join(sid)

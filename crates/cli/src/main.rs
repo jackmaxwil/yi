@@ -232,6 +232,7 @@ fn build_session(
         reason: format!("permissions.allow: {reason}"),
         class: yi_types::telemetry::ErrorClass::RefusalConfig,
     })?;
+    let wall = args.wall(&cwd, &work)?;
     let broker = std::sync::Arc::new(
         yi_runtime::PermissionBroker::new(
             args.mode,
@@ -243,6 +244,7 @@ fn build_session(
         .with_sandbox(yi_runtime::workspace_sandbox(&work, &home, None))
         .with_session_store(&default_session_dir(args))
         .with_unattended(unattended)
+        .with_launch_wall(&wall)
         .with_egress(
             (settings.sandbox.clone())
                 .and_then(|sandbox| sandbox.egress)
@@ -275,7 +277,6 @@ fn build_session(
             class: yi_types::telemetry::ErrorClass::RefusalConfig,
         })?;
     }
-    let wall = args.wall(&work)?;
     if prompts_close {
         broker.prompts_close_on_settle();
     }

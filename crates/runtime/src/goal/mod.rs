@@ -158,6 +158,7 @@ impl Checker {
     }
 
     pub(crate) fn guard(&self, command: &str, cwd: &std::path::Path) -> Result<(), String> {
+        (self.broker.as_deref()).map_or(Ok(()), crate::permission::PermissionBroker::confinable)?;
         crate::claude_hooks::guard_shell(self.hooks.as_deref(), command, cwd)
     }
 
@@ -174,7 +175,7 @@ impl Checker {
     /// the sandbox the same command met in bash. Yolo keeps its promise and contains nothing.
     fn profile(&self, cwd: &std::path::Path) -> Option<yi_tools::Sandbox> {
         let broker = self.broker.as_ref()?;
-        if broker.mode() == yi_permission::PermissionMode::Yolo {
+        if broker.mode() == yi_permission::PermissionMode::Yolo && !broker.binds() {
             return None;
         }
         broker.sandbox_for(cwd, &self.wall, &broker.kept_writes())
@@ -1078,6 +1079,44 @@ mod checker_tests {
         .ok_or("a missing check program passed")?;
         assert!(matches!(failure, CheckFailure::Refused(_)), "{failure:?}");
         Ok(())
+    }
+
+    /// Dies when a check under a launch wall runs on the host because the mode is yolo: with a
+    /// sandbox it is wrapped in it, with none it is refused before it runs.
+    #[test]
+    fn a_launch_walled_check_is_confined_under_yolo_or_refused() {
+        let wall = crate::wall::Wall {
+            deny_write: vec![std::path::PathBuf::from("/work/secrets")],
+            ..crate::wall::Wall::default()
+        };
+        let checker = |sandbox: Option<yi_tools::Sandbox>| {
+            let (events, _) = tokio::sync::broadcast::channel(1);
+            let mode = crate::PermissionMode::Yolo;
+            let broker = crate::permission::PermissionBroker::new(
+                mode,
+                "/work".into(),
+                Vec::new(),
+                None,
+                events,
+            )
+            .with_sandbox(sandbox)
+            .with_launch_wall(&wall);
+            Checker::new(None, Some(std::sync::Arc::new(broker)), wall.clone())
+        };
+        let work = std::path::Path::new("/work");
+        let refused = checker(None)
+            .guard("cargo test", work)
+            .err()
+            .unwrap_or_default();
+        assert!(refused.contains("walled at launch"), "{refused}");
+        let profile =
+            yi_tools::Sandbox::for_workspace(work, std::path::Path::new("/nonexistent-home"), None);
+        let shell = checker(Some(profile)).shell("sh", "cargo test", work);
+        assert_ne!(
+            shell.command.get_program(),
+            "sh",
+            "the check ran on the host"
+        );
     }
 
     /// Dies with a container child's check running on the host, which that child's wall forbids.

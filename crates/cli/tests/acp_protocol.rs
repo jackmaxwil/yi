@@ -351,8 +351,8 @@ fn a_headless_acp_session_goes_on_past_a_question_nobody_answers() -> TestResult
     Ok(())
 }
 
-/// Dies when `yi acp` drops a narrowing flag `yi ask` honours: each case's call runs in a session
-/// opened without the flag and is refused in one opened with it; a glob `yi ask` refuses refuses the open.
+/// Dies when `yi acp` drops a narrowing flag `yi ask` honours, or when `--yolo` lets a shell
+/// command past the wall: each call runs without its flag and is refused or contained with it.
 #[test]
 fn an_acp_session_refuses_what_its_scope_and_wall_flags_refuse() -> TestResult {
     let dir = temp_dir("narrowed")?;
@@ -361,6 +361,16 @@ fn an_acp_session_refuses_what_its_scope_and_wall_flags_refuse() -> TestResult {
     }
     std::fs::write(dir.join("secrets/key.txt"), "hush")?;
     std::fs::write(dir.join("notes/a.txt"), "hi")?;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let site = format!("http://{}", listener.local_addr()?);
+    let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = std::sync::Arc::clone(&hits);
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let _reply = stream.write_all(b"HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\nok");
+        }
+    });
     let usage = json!({"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 0,
                        "cost": {"input": 0.0, "output": 0.0, "cacheRead": 0.0, "cacheWrite": 0.0, "total": 0.0}});
     let reply = |content: Value, stop: &str| {
@@ -368,25 +378,47 @@ fn an_acp_session_refuses_what_its_scope_and_wall_flags_refuse() -> TestResult {
         "model": "faux-1", "usage": usage, "content": content, "stopReason": stop, "timestamp": 0})
     };
     let write = |path: &str| ("write", json!({"path": path, "content": "x"}));
+    let bash = |command: &str| ("bash", json!({"command": command}));
+    // A contained command fails on the sandbox's refusal; with no sandbox it is refused unrun.
+    let shell: &[&str] = &["Operation not permitted", "walled at launch"];
+    let curl = format!("curl -s {site}/walled");
     let cases = [
-        ("--scope", "evals/**", write("lock.rs"), "write scope"),
+        (
+            "--scope",
+            "evals/**",
+            write("lock.rs"),
+            &["write scope"][..],
+        ),
         (
             "--deny-write",
             "secrets",
             write("secrets/new.txt"),
-            "deny_write",
+            &["deny_write"],
         ),
         (
             "--deny-read",
             "secrets",
             ("read", json!({"path": "secrets/key.txt"})),
-            "deny_read",
+            &["deny_read"],
         ),
         (
             "--deny-url",
             "local://notes",
             ("read", json!({"path": "local://notes/a.txt"})),
-            "deny_url",
+            &["deny_url"],
+        ),
+        ("--deny-read", "secrets", bash("cat secrets/key.txt"), shell),
+        (
+            "--deny-write",
+            "secrets",
+            bash("cd secrets && echo x > k"),
+            shell,
+        ),
+        (
+            "--deny-url",
+            site.as_str(),
+            bash(&curl),
+            &["never leave it", "walled at launch"],
         ),
     ];
     for (flag, value, (tool, args), said) in cases {
@@ -405,6 +437,7 @@ fn an_acp_session_refuses_what_its_scope_and_wall_flags_refuse() -> TestResult {
                 given,
             ]
             .concat();
+            let before = hits.load(std::sync::atomic::Ordering::SeqCst);
             let mut client = AcpClient::spawn_with(&dir, &model)?;
             let id = new_faux_session(&mut client, &dir)?;
             let frames = prompt_until_idle(&mut client, "3", &id, "go")?;
@@ -413,14 +446,26 @@ fn an_acp_session_refuses_what_its_scope_and_wall_flags_refuse() -> TestResult {
                 .map(|frame| &frame["params"]["update"])
                 .find(|update| update["status"] == "completed" || update["status"] == "failed")
                 .ok_or_else(|| format!("{flag}: no settled call in {frames:?}"))?;
-            let text = ended.to_string();
+            // A shell call's output streams to its terminal, so the refusal is read in every frame.
+            let text = serde_json::to_string(&frames)?;
+            let landed = ["lock.rs", "secrets/new.txt", "secrets/k"]
+                .iter()
+                .any(|left| dir.join(left).exists());
+            let reached = hits.load(std::sync::atomic::Ordering::SeqCst) > before;
             assert_eq!(
-                (ended["status"] == "failed", text.contains(said)),
+                (
+                    ended["status"] == "failed",
+                    said.iter().any(|said| text.contains(said))
+                ),
                 (narrowed, narrowed),
-                "{flag} given: {narrowed}: {text}"
+                "{flag} given: {narrowed}: {ended} {text}"
+            );
+            assert!(
+                !narrowed || !(landed || reached),
+                "{flag} {tool}: {landed} {reached}"
             );
             client.finish()?;
-            for left in ["lock.rs", "secrets/new.txt"] {
+            for left in ["lock.rs", "secrets/new.txt", "secrets/k"] {
                 let _absent = std::fs::remove_file(dir.join(left));
             }
         }

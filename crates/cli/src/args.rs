@@ -82,17 +82,31 @@ impl Args {
             .map(|(_, value)| value.as_str())
     }
 
-    pub(crate) fn wall(&self, work: &std::path::Path) -> Result<yi_runtime::Wall, crate::Refused> {
+    /// Invariant: an absolute path in the person's checkout is walled in a lane's copy too.
+    pub(crate) fn wall(
+        &self,
+        checkout: &std::path::Path,
+        work: &std::path::Path,
+    ) -> Result<yi_runtime::Wall, crate::Refused> {
+        let lane = |given: &str| {
+            let inside = std::path::Path::new(given).strip_prefix(checkout).ok();
+            let copy = inside
+                .filter(|_| work != checkout)
+                .map(|inside| work.join(inside));
+            std::iter::once(given.to_owned()).chain(copy.map(|copy| copy.display().to_string()))
+        };
         let words = [
             ("deny_write", "deny-write"),
             ("deny_read", "deny-read"),
             ("deny_url", "deny-url"),
         ]
         .map(|(key, flag)| {
-            (
-                key.to_owned(),
-                self.narrowed(flag).collect::<Vec<_>>().into(),
-            )
+            let given = self.narrowed(flag);
+            let given: Vec<String> = match key {
+                "deny_url" => given.map(str::to_owned).collect(),
+                _ => given.flat_map(lane).collect(),
+            };
+            (key.to_owned(), given.into())
         });
         yi_runtime::Wall::from_kwargs(&words.into_iter().collect(), work).map_err(|reason| {
             crate::Refused {
@@ -325,4 +339,39 @@ fn parse_size(raw: &str) -> Result<(u16, u16), lexopt::Error> {
                 format!("--size wants COLSxROWS within 20..=1000 by 8..=500, not {raw}").into(),
             )
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    /// Dies when a lane run walls the person's checkout but not the lane copy the agent edits.
+    #[test]
+    fn an_absolute_deny_path_in_the_checkout_walls_the_lanes_copy_too() -> Result<(), String> {
+        let argv = [
+            "yi",
+            "ask",
+            "--deny-write",
+            "/repo/secrets",
+            "--deny-read",
+            "/elsewhere/k",
+        ];
+        let args = super::parse_from(argv.into_iter().chain(["go"])).map_err(|e| e.to_string())?;
+        let wall = args
+            .wall(Path::new("/repo"), Path::new("/lanes/l1"))
+            .map_err(|refused| refused.reason)?;
+        assert_eq!(
+            wall.deny_write,
+            [
+                PathBuf::from("/repo/secrets"),
+                PathBuf::from("/lanes/l1/secrets")
+            ]
+        );
+        assert_eq!(wall.deny_read, [PathBuf::from("/elsewhere/k")]);
+        let here = args
+            .wall(Path::new("/repo"), Path::new("/repo"))
+            .map_err(|r| r.reason)?;
+        assert_eq!(here.deny_write, [PathBuf::from("/repo/secrets")]);
+        Ok(())
+    }
 }

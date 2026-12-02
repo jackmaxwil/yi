@@ -770,18 +770,43 @@ repeatable flag, which `yi ask` takes too and means the same:
 yi.ask("Fix the eval harness.", scope="evals/**", deny_write=["secrets"], deny_read=".env", deny_url="https://")
 ```
 
-`scope=` (`--scope`) is a glob relative to the working tree: every write inside the tree that no
-scope names is refused in every mode, `yolo` included. An absolute glob is refused as `yi ask`
-refuses it, and since `yi acp` builds a session at its first prompt, that turn ends `error` with
-`scope: "/abs/**" is not relative to the working directory` and nothing runs. `deny_write=`, `deny_read=` and `deny_url=`
-(`--deny-write`, `--deny-read`, `--deny-url`) are the wall `rlm.run` gives a child, read the
-same way: a path relative to the working directory or absolute, walling writes (`deny_read`
-walls reads and writes) under it, and a URL prefix walling fetches (`local://notes` walls the
-checkout's `notes/` as a `read` addresses it). A walled call is refused before it runs and the
-model is told which list covers it; the session's children inherit the wall, and its kernel writes
-no family board, as a walled child's does. None of them widens anything, and none is a sandbox
-against a command written to get around it. A daemon session refuses all four with `NotYet`:
+`scope=` (`--scope`) is a glob relative to the working tree: a write inside the tree that no
+scope names is refused in every mode, `yolo` included. Scope is judged on the call itself (a
+`write` or `edit` path, a `grep` apply, a shell command's redirects), not by a sandbox, so a
+program that writes a file its own way (`python -c "open('x', 'w')"`) is not stopped by it. An
+absolute glob is refused as `yi ask` refuses it, and since `yi acp` builds a session at its first
+prompt, that turn ends `error` with `scope: "/abs/**" is not relative to the working directory`
+and nothing runs.
+
+`deny_write=`, `deny_read=` and `deny_url=` (`--deny-write`, `--deny-read`, `--deny-url`) are
+the wall `rlm.run` gives a child, read by the same code: a path relative to the working directory
+or absolute, walling writes (`deny_read` walls reads and writes) under it, and a URL prefix with
+its scheme walling fetches (`local://notes` walls the checkout's `notes/` as a `read` addresses
+it; the scheme and a web host match in any case). A deny path is a path, never a glob: an entry
+with `*` or `?`, an empty entry and a URL with no `scheme://` are refused when the session is
+built, since each would wall nothing. An absolute path inside the checkout also walls the same
+path in the lane's copy, when the session works in a lane. Where each binds:
+
+- `read`, `write`, `edit`, `grep` and fetches are refused before they run, everywhere, and the
+  model is told which list covers the call.
+- With a sandbox (macOS's Seatbelt), every shell command of the session and of its children runs
+  inside it in every mode, `yolo` included, with the wall in its profile, so `cat secrets/key`,
+  `cd secrets && echo x > k` and the like fail there. A command that would have to leave the
+  sandbox (the network, an install) is refused, so a walled session reaches no URL from a shell.
+  A command set to run later or apart (a goal's or a plan's check, `tree.check`, a child's
+  `check=`, a watcher's probe, an `exec://` subscription) is refused when it is set, as it is for
+  a walled child; a check that does run is wrapped in the sandbox, `yolo` included.
+- With no sandbox (Linux today), a walled session's shell commands, checks and armed jobs are
+  refused before they run, saying why, as its kernel already is: only the tools above remain.
+
+The session's children inherit the wall, and its kernel writes no family board, as a walled
+child's does. None of the four widens anything. A daemon session refuses all four with `NotYet`:
 its workers launch with the daemon's own flags, shared by every client.
+
+The four words belong to the process, not to the stored session: Yi journals neither the wall nor
+the scope. A session reopened by id, by name, with `last=True` or by `yi ask --continue` without
+them is not narrowed, and nothing says so, since no process can tell which words an earlier one
+was given. Give them again on every reopen.
 
 ## The bot kit (`yi_sdk.kit`)
 
