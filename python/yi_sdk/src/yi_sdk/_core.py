@@ -12,22 +12,26 @@ ALLOW, ALWAYS, DENY = "allow", "always", "deny"
 MODES = {"auto": "--auto", "ask": "--confirm", "yolo": "--yolo"}
 # Words the design names whose door the wire does not have yet, and which stage opens it.
 NOT_YET = {
-    "check": "check loops: `--check` is `yi ask` only, ACP has no check loop",
-    "allow": "per-session rules: no `_meta.yi.allow` on `session/new` (stage B's R2 is not built)",
-    "scope": "per-session scope: no `_meta.yi.scope` on `session/new` (R2 is not built)",
-    "deny_write": "the wall: no per-session wall words on ACP (R2/R6 are not built)",
-    "deny_read": "the wall: no per-session wall words on ACP (R2/R6 are not built)",
-    "deny_url": "the wall: no per-session wall words on ACP (R2/R6 are not built)",
-    "isolation": "isolation: no worktree or container choice per ACP session",
+    "check": "check loops: `yi ask --check` re-prompts around its one prompt and prints a check line; a `yi acp` turn "
+             "has no such loop and its turn-end record carries no check result",
+    "allow": "per-session allow rules: `yi ask` takes none either; rules come from `permissions.allow` in config",
+    "isolation": "isolation: neither `yi ask` nor `yi acp` takes a worktree or container for a root (`here=` picks "
+                 "this directory over a lane)",
     "role": "roles: a role belongs to a child; start one with `Session.run(prompt, role=...)`",
-    "name": "names: no `_yi/name` setter for a client on ACP",
-    "tokens": "token limits: no per-session token budget on ACP",
+    "name": "names: neither `yi ask` nor `yi acp` names a root; Yi titles it",
+    "tokens": "token limits: neither `yi ask` nor `yi acp` takes a token budget for a root (a goal's is one: "
+              "`Session.goal_create(objective, token_budget=...)`)",
     "partition": "a partition is a child's: `Session.run(prompt, partition=[...])`",
+    **{word: "the wall: a root session's wall does not yet bind every path: apex/yi#2552"
+       for word in ("deny_write", "deny_read", "deny_url")},
 }
-WORDS = {"model", "thinking", "cwd", "here", "system", "approve", "on_ask", "tools", "session_dir", "deadline_s", "unattended"}
-SESSION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
-BY_NAME = ("a session by name: `yi acp` lists a stored session with no name to look up; a client of "
-           "`yi serve` can, by the title the daemon lists")
+# Words that only narrow, each passed as its repeatable `yi ask` flag.
+NARROWING = {"scope": "--scope"}
+WORDS = {"model", "thinking", "cwd", "here", "system", "approve", "on_ask", "tools", "session_dir", "deadline_s",
+         "unattended", *NARROWING}
+SESSION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE)
+# How many sessions a refused name lists before its cut row.
+NAMES_SHOWN = 8
 # Words a daemon's session cannot take: its workers launch with only the model, session dir and mode.
 ATTACHED_NOT_YET = {
     "system": "system text per session: `yi serve` refuses `--system` and `session/new` takes none (apex/yi#2469)",
@@ -35,6 +39,8 @@ ATTACHED_NOT_YET = {
     "session_dir": "the session directory: the daemon's workers store sessions where the daemon does",
     "deadline_s": "deadlines: the daemon's workers take no `--deadline`",
     "unattended": "an unattended session: the daemon's workers take no `--headless`",
+    **{word: f"the daemon's workers launch with its own flags, and `{flag}` there would narrow every client's "
+             "sessions; open a private session for it" for word, flag in NARROWING.items()},
 }
 # A joined session is someone else's: a program prompts it, but never reconfigures it.
 JOINED_NOT_YET = {
@@ -582,6 +588,8 @@ def check(options, attached):
             raise NotYet(f"{word}=: {ATTACHED_NOT_YET[word]}")
     if attached and hasattr(options.get("model"), "flags"):
         raise NotYet("model=: a cassette is a launch flag, and `yi serve` refuses `--faux`; name a model id")
+    for word in NARROWING:
+        many(word, options.get(word))
     secs = options.get("deadline_s")
     if secs is not None and not (isinstance(secs, (int, float)) and 1 <= secs < float("inf")):
         raise ValueError(f"deadline_s= takes a number of seconds, 1 or more; got {secs!r}")
@@ -594,6 +602,14 @@ def check(options, attached):
     if attached and approve == "ask":
         raise ValueError("approve=\"ask\" with no function on a daemon session: every ask of this program's run "
                          "would wait for an answer nobody gives; pass a function")
+
+
+def many(word, value):
+    """One path or glob, or a list of them, as the flag's repeated values."""
+    given = [] if value is None else [value] if isinstance(value, (str, os.PathLike)) else value
+    if not isinstance(given, (list, tuple)) or not all(isinstance(v, (str, os.PathLike)) for v in given):
+        raise TypeError(f"{word}= takes a str or a list of them, not {value!r}")
+    return [os.fspath(v) for v in given]
 
 
 def argv(binary, options):
@@ -615,6 +631,9 @@ def argv(binary, options):
         args += ["--deadline", str(int(options["deadline_s"]))]
     if options.get("unattended"):
         args.append("--headless")
+    for word, flag in NARROWING.items():
+        for value in many(word, options.get(word)):
+            args += [flag, value]
     approve = options.get("approve", "auto")
     args.append(MODES.get(approve, "--confirm") if not callable(approve) else "--confirm")
     return args
@@ -1030,8 +1049,7 @@ class Core:
 
     def open(self, sid=None, last=False):
         named = sid is not None and not SESSION_ID.fullmatch(str(sid))
-        if named and not self.attached:
-            raise NotYet(BY_NAME)
+        sid = sid if named or sid is None else str(sid).lower()
         if self.attached and sid is not None:
             if self.cwd:
                 raise ValueError("cwd= names where a new session opens; a session joined by id keeps its own")
@@ -1046,8 +1064,10 @@ class Core:
             found = [row.id for row in rows if row.name == sid]
             if len(found) != 1:
                 listed = [f"{row.id} {row.name!r}" for row in rows if len(found) == 0 or row.id in found]
-                raise Failed(f"{len(found)} sessions the daemon lists are named {sid!r}; join one by id: "
-                             + "; ".join(listed))
+                cut = [f"[… {NAMES_SHOWN} of {len(listed)} sessions shown (NAMES_SHOWN, {NAMES_SHOWN}); `yi sessions` "
+                       "in that directory, or `Daemon.sessions()`, lists every one]"] if len(listed) > NAMES_SHOWN else []
+                raise Failed(f"{len(found)} listed sessions are named {sid!r}; open one by id: "
+                             + "; ".join(listed[:NAMES_SHOWN] + cut))
             sid = found[0]
         if self.attached:
             yield from self.join(sid)

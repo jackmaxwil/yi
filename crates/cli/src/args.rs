@@ -258,8 +258,10 @@ fn inert_flags(args: &Args) -> Result<(), lexopt::Error> {
             "--no-deltas needs `yi ask --json`".into(),
         ));
     }
-    if !args.scope.is_empty() && args.command != "ask" {
-        return Err(lexopt::Error::Custom("--scope needs `yi ask`".into()));
+    if !args.scope.is_empty() && !matches!(args.command.as_str(), "ask" | "acp") {
+        return Err(lexopt::Error::Custom(
+            "--scope needs `yi ask` or `yi acp`".into(),
+        ));
     }
     // The console, headless too, is a client of a daemon that never sees the cassette, and
     // `yi serve` does not hand it to its workers (#943).

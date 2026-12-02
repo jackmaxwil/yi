@@ -83,6 +83,22 @@ class Launch(unittest.TestCase):
                 yi_sdk._core.check({word: 1}, True)
             self.assertIn(door, str(raised.exception))
 
+    def test_scope_is_a_repeated_launch_flag_a_daemon_session_refuses_and_the_wall_waits(self):
+        yi_sdk._core.check({"scope": ["evals/**", pathlib.Path("docs/*.md")]}, False)
+        args = yi_sdk._core.argv("/bin/yi", {"scope": ["evals/**", pathlib.Path("docs/*.md")]})
+        self.assertEqual([(f, v) for f, v in zip(args, args[1:]) if f == "--scope"],
+                         [("--scope", "evals/**"), ("--scope", "docs/*.md")])
+        for wrong in (3, [b"evals"], {"a": 1}):
+            with self.assertRaises(TypeError, msg=wrong):
+                yi_sdk._core.check({"scope": wrong}, False)
+        with self.assertRaises(yi_sdk.NotYet) as raised:
+            yi_sdk._core.check({"scope": "x"}, True)
+        self.assertIn("scope=: the daemon's workers launch with its own flags, and `--scope`", str(raised.exception))
+        for word in ("deny_write", "deny_read", "deny_url"):
+            with self.assertRaises(yi_sdk.NotYet) as raised:
+                yi_sdk._core.check({word: "secrets"}, False)
+            self.assertIn("apex/yi#2552", str(raised.exception))
+
     def test_a_deadline_under_a_second_is_refused_before_anything_starts(self):
         for secs in (0, 0.5, -3, float("inf"), "60"):
             with self.assertRaises(ValueError, msg=secs):

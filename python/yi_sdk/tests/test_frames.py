@@ -306,9 +306,37 @@ class Verbs(unittest.TestCase):
         self.assertEqual(pipe.answers(), ["reject_once"])
         self.assertEqual(turn.denied[0].reason, "the approve callback raised ZeroDivisionError")
 
-    def test_a_name_is_not_an_id_and_another_protocol_is_refused(self):
-        with self.assertRaises(yi_sdk.NotYet):
-            Replay("plain_turn").run(_core.Core({}).open("release-notes"))
+    def test_a_shared_name_lists_its_sessions_to_a_cut_and_an_upper_case_id_is_an_id(self):
+        rows = [{"sessionId": f"01a00000-0000-7000-8000-{n:012d}", "title": "notes", "cwd": "/r"} for n in range(11)]
+        sent = []
+
+        def drive(gen):
+            value, pending = None, []
+            while True:
+                try:
+                    effect = gen.send(value)
+                except StopIteration as stop:
+                    return stop.value
+                value = None
+                if effect[0] == "send":
+                    frame = json.loads(effect[1])
+                    sent.append(frame)
+                    result = {"initialize": {"protocolVersion": 2}, "session/list": {"sessions": rows},
+                              "session/resume": {}}.get(frame.get("method"), {})
+                    pending.append({"jsonrpc": "2.0", "id": frame["id"], "result": result})
+                    value = True
+                elif effect[0] == "read":
+                    value = pending.pop(0) if pending else None
+
+        with self.assertRaises(yi_sdk.Failed) as shared:
+            drive(_core.Core({"cwd": "/r"}).open("notes"))
+        said = str(shared.exception)
+        self.assertEqual((said.count("'notes'"), "[… 8 of 11 sessions shown (NAMES_SHOWN, 8)" in said), (9, True), said)
+        upper = "01A00000-0000-7000-8000-00000000000A"
+        self.assertEqual(drive(_core.Core({"cwd": "/r"}).open(upper)), upper.lower())
+        self.assertNotIn("session/list", [frame.get("method") for frame in sent[-2:]])
+
+    def test_another_protocol_is_refused(self):
         pipe = Replay("plain_turn")
         pipe.incoming[0] = {**pipe.incoming[0], "result": {**pipe.incoming[0]["result"], "protocolVersion": 3}}
         with self.assertRaises(yi_sdk.Failed) as raised:
