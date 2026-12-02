@@ -3,6 +3,7 @@ issue: Closes #2541
 cut: none README.md
 cut: none docs/KEYS.md
 cut: none docs/sdk.md
+shares: #2363 both add lines to scripts/guardrails/check_guardrails.sh; this one adds two docs_reference runs beside check_intent, a different line, so it merges mechanically
 keep: README.md | curl -fsSL https://raw.githubusercontent.com/jackmaxwil/yi/main/scripts/install.sh \| bash | the owner's install block, restored once already after a land-fix cut it
 keep: README.md | yi                                   # the console; --solo: one chat | the owner's quick start, restored once already after a land-fix cut it
 keep: README.md | flowchart TB | the owner's architecture chart, restored once already after a land-fix cut it
