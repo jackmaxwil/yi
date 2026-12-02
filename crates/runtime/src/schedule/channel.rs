@@ -104,6 +104,18 @@ impl Channel {
         yi_session::lock_file(&path).map_err(|error| io(&path, error))
     }
 
+    /// Takes back a refused create's subscription under the lock; the channel goes too only when
+    /// no job is left subscribed and it holds no entry. The lock file stays: another may hold it.
+    pub(crate) fn withdraw(&self, sub: &str) {
+        let Ok(_held) = self.lock() else { return };
+        let Ok(mut meta) = self.meta() else { return };
+        meta.acks.remove(sub);
+        let _ = match meta.acks.is_empty() && self.last().is_none() {
+            true => std::fs::remove_file(self.path.with_extension("json")).map_err(drop),
+            false => self.write_meta(&meta).map_err(drop),
+        };
+    }
+
     pub fn meta(&self) -> Result<ChannelMeta, String> {
         let path = self.path.with_extension("json");
         let text = std::fs::read_to_string(&path).map_err(|error| io(&path, error))?;

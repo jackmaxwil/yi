@@ -66,6 +66,10 @@ pub struct Goal {
     /// `goal.update(complete)` until its check passes, so the reminder is a gate, not a timer.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub discoveries: Vec<crate::subagent::Discovery>,
+    /// Set when an ACP client's `goal.create` made it; absent, the person's or the model's goal,
+    /// which a client neither settles nor replaces.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_client: bool,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }

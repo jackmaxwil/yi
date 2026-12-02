@@ -6,7 +6,7 @@ covers: tool:ipython
 
 # Recipes
 
-A recipe is a loop the kernel runs for you: it plans, writes in a fork, checks with code and hands back rows. You make one `ipython` call and `print(r.summary)`: the counts, each proven and left row, the patch held in the fork and the call that takes it. A recipe that could not start says so in `r.asked` and changes nothing. Nothing here touches your files or merges anything: you read what came back and merge, or not. A recipe's fork, diff and merge are git's. Called in a folder that is no git repository, it first has the host run `git init` there and commit the folder as it stands, and the summary's second row says it did. A folder over 500 MB, one this user cannot write to, or a machine with no git, gets `r.asked` instead and nothing is started.
+A recipe is a loop the kernel runs for you: it plans, writes in a fork, checks with code and hands back rows. You make one `ipython` call and `print(r.summary)`: the counts, each proven and left row, the patch held in the fork and the call that takes it. "Proven by tests" is what it says: once the work is merged, the drive row still asks you to run the program and show it. A recipe that could not start says so in `r.asked` and changes nothing. Nothing here touches your files or merges anything: you read what came back and merge, or not. A recipe's fork, diff and merge are git's. Called in a folder that is no git repository, it first has the host run `git init` there and commit the folder as it stands, and the summary's second row says it did. A folder over 500 MB, one this user cannot write to, or a machine with no git, gets `r.asked` instead and nothing is started.
 
 A writer works in a copy, which is another directory. Write the task with paths from the folder's root (`src/a.py`); where it names this folder in full (`/app/src/a.py`), the recipe rewrites that to a path from the root in every brief and proof, so the copy is what gets written and judged. The planner is told the root, and each writer gets 24 turns, twice a worker's own.
 
@@ -45,7 +45,7 @@ Start with `do`. `await yi.recipes.do("rotate() drops the last line at size 0")`
 
 `bisect` then read: the commit it names is where to look, and `b.changed` is the list of files to open first. `refute` wants a tree that holds the change: `f = await rlm.tree().fork("change")` copies your uncommitted edits, and a child's tree is `h.tree`. Run it before you call a change tested. A hunk in `unnoticed` is code that can be taken back out with every test still green, so either a test is missing or the hunk is.
 
-`refute` takes one hunk out at a time and skips test files, Markdown and hunks that add a test. `paths=["crates/x/"]` keeps it to what you changed on purpose.
+`refute` takes one hunk out at a time and skips test files, Markdown and hunks that add a test. `paths=["src/x/"]` keeps it to what you changed on purpose.
 
 The three that write are built from the same steps: one tool-less planner answers with edits, each naming what its writer reads and the one command that proves it; each writer is a worker in its own copy of the tree; a copy is merged only when its proof says so; then the project's gate runs and is repaired from its rows. So give them what a planner needs and nothing about how to run: no token count, no time limit, no retry count.
 Each distinct proof proposed by the planner needs a person's approval before it runs, even in yolo mode. The prompt shows the exact command. With no person to approve it, that edit gets no writer and its reason is returned.

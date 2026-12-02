@@ -1,12 +1,12 @@
 """The design's use cases against the real binary on the stand-in model, and every example file run
 as a program. Not picked up by `unittest discover` (no `test` prefix): it needs a built `yi`, so
 crates/cli/tests/python_sdk.rs runs it with YI_BIN pointing at the binary cargo built."""
-import ast, asyncio, contextlib, dataclasses, gc, io, json, os, pathlib, subprocess, sys, threading, time, unittest
+import ast, asyncio, contextlib, dataclasses, gc, io, json, os, pathlib, shutil, subprocess, sys, threading, time, unittest
 from unittest import mock
 
 import yi_sdk as yi
 from record import reply
-from scratch import BIN, Live, children, cmdline
+from scratch import BIN, Live, children, cmdline, place
 import test_kit
 
 EXAMPLES = pathlib.Path(__file__).resolve().parents[1] / "examples"
@@ -392,6 +392,15 @@ rows = await t.log(1)
 print(json.dumps([f.name, str(t), len(f.base), d["summary"], d["would_conflict"], m["summary"], len(rows)]))
 """
 
+# Work that runs or arms a command: a watcher and its check, a subscription, a tree check.
+STANDING = """import json
+w = await rlm.watch("false", every="1h")
+c = await rlm.check_watcher(w["id"])
+h = await rlm.subscribe("clock://every 1h", {"label": "tick"})
+t = await rlm.tree().check("true")
+print(json.dumps([w["watcher"]["spec"]["probe"], c["watcher"]["watcher"]["probeCount"] >= 1, h["job"]["label"], t["state"], t["exit_code"]]))
+"""
+
 
 @dataclasses.dataclass
 class Found:
@@ -545,6 +554,54 @@ class Children(Live):
                         (await s.compact_status()).context_window > 0)
         self.assertEqual(asyncio.run(main()), ((), (), False, True))
 
+    def test_one_standing_work_program_runs_alike_outside_yi_and_as_a_kernel_cell(self):
+        here, there = self.twins(STANDING, ["hi"])
+        self.assertEqual(json.loads(here), ["false", True, "tick", "green", 0])
+        self.assertEqual(there.splitlines()[0], here.rstrip("\n"), there)
+
+    def test_a_commands_ask_reaches_approve_as_a_bash_call_and_a_denial_arms_nothing(self):
+        seen = []
+
+        def approve(call):
+            seen.append((call.tool, call.args["command"], call.child))
+            return yi.DENY if "touch" in call.args["command"] else yi.ALLOW
+
+        touch = lambda name: f"touch '{self.repo / name}'"
+        with self.yi.session(here=True, approve=approve) as s:
+            refused = []
+            for arm in (lambda: s.watch(touch("w"), every="1h"),
+                        lambda: s.watch("false", fail_probe=touch("f"), every="1h"),
+                        lambda: s.subscribe(f"exec://{touch('x')}?every=1h", {"label": "x"}),
+                        lambda: s.tree().check(touch("t")),
+                        lambda: s.goal_create("ship it", token_budget=100, check=touch("g"))):
+                with self.assertRaises(yi.Failed) as denied:
+                    arm()
+                refused.append("Permission denied" in str(denied.exception))
+            left = (s.watchers(), s.subscriptions())
+            with self.assertRaises(yi.NotYet) as unbudgeted:
+                s.goal_create("ship it", token_budget=0)
+            kept = s.watch("false", every="1h")
+            paused = s.pause(s.subscribe("clock://every 1h", {"label": "tick"}).job)
+            resumed = s.resume(paused)
+        self.assertEqual(refused, [True] * 5)
+        self.assertEqual(left, ((), ()))
+        self.assertFalse(any((self.repo / name).exists() for name in "wfxtg"))
+        self.assertIn("names a token_budget of 1 to GOAL_TOKENS_MAX", str(unbudgeted.exception))
+        self.assertEqual(seen, [("bash", touch("w"), None), ("bash", "false", None), ("bash", touch("f"), None),
+                                ("bash", touch("x"), None), ("bash", touch("t"), None), ("bash", touch("g"), None),
+                                ("bash", "false", None)])
+        self.assertEqual((kept.watcher["spec"]["probe"], paused.status, resumed.job.status), ("false", "paused", "active"))
+
+    def test_the_async_twin_arms_and_resumes_too(self):
+        async def main():
+            async with yi.aio.Yi(home=self.home, bin=BIN).session(here=True, approve="yolo") as s:
+                job = (await s.subscribe("clock://every 1h", {"label": "tick"})).job
+                await s.pause(job)
+                goal = await s.goal_create("ship it", token_budget=100)
+                return ((await s.resume(job)).job.status, (await s.watch("false", every="1h")).status,
+                        (await s.tree().check("true")).state, goal.token_budget, (await s.goal_update("blocked")).status)
+        self.assertEqual(asyncio.run(main()), ("active", "active", "green", 100, "blocked"))
+
     def test_a_service_answers_mail_and_ends_on_delete_with_the_kernels_refusals(self):
         with yi.testing.faux(replies=["ready", "thinking about it", "the answer is 42"]) as model:
             with self.yi.session(model=model, here=True) as s:
@@ -690,6 +747,70 @@ class LentTools(Live):
                       str(refused.exception))
 
 
+class SameProgram(Live):
+    """examples/same_program.py, not one byte changed, run as a program outside Yi and sent as a cell
+    to a session's kernel inside it: both on the stand-in model with one cassette, in places of their own."""
+
+    GREETING = "hello from the greeter"
+
+    def stage(self, name):
+        where = place(f"{self.slot()}-{name}")
+        self.addCleanup(shutil.rmtree, where, ignore_errors=True)
+        (where / "repo" / "dirt.txt").write_text("uncommitted\n")
+        cassette = where / "cassette.jsonl"
+        cassette.write_text(json.dumps(reply(self.GREETING)) + "\n")
+        return where, cassette
+
+    def outside(self, program):
+        where, cassette = self.stage("out")
+        (where / "program.py").write_bytes(program)
+        # The binary the program finds on YI_BIN, with the cassette as one more launch flag.
+        wrapper = where / "yi"
+        wrapper.write_text(f'#!/bin/sh\nexec "{BIN}" "$@" --faux "{cassette}"\n')
+        wrapper.chmod(0o755)
+        env = {**os.environ, "HOME": str(where / "home"), "YI_BIN": str(wrapper), "PYTHONPATH": os.pathsep.join(sys.path)}
+        done = subprocess.run([sys.executable, str(where / "program.py")], cwd=where / "repo", env=env,
+                              capture_output=True, text=True, timeout=90)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout
+
+    def inside(self, program):
+        where, cassette = self.stage("in")
+        src = str(pathlib.Path(yi.__file__).parents[1])
+
+        async def run(s, code):
+            sent = await s.pipe.run(s._core.call("_yi/kernel_execute", {"sessionId": s.id, "code": code}))
+            while (ev := await s.pipe.run(s._core.tail())) is not None:
+                if isinstance(ev, yi.ToolEnd) and ev.id == sent["callId"]:
+                    return "".join(c.text or "" for c in ev.result.content or ())
+
+        async def main():
+            model = yi.testing.Faux(())
+            model.path = str(cassette)
+            async with yi.aio.Yi(home=where / "home", bin=BIN).session(model=model, here=True, cwd=where / "repo") as s:
+                s._core.tailing = True
+                # The kernel venv has no yi_sdk; the checkout's is put on the path by a cell of its own.
+                await run(s, f"import sys; sys.path.insert(0, {src!r})")
+                shown = await run(s, program.decode())
+                s._core.tailing = False
+                return shown, [k.session_name for k in await s.list_subagents()]
+
+        return asyncio.run(main())
+
+    def test_one_program_runs_unchanged_outside_yi_and_as_a_cell_inside(self):
+        program = (EXAMPLES / "same_program.py").read_bytes()
+        here = json.loads(self.outside(program))
+        shown, family = self.inside(program)
+        # The kernel may add its once-per-session `rlm` notice after the program's own line.
+        there = json.loads(shown.splitlines()[0]) if shown.strip().startswith("{") else shown
+        # Equal where they must be; the child's id, session directory and the fork's base commit
+        # differ between the two places by construction, so the summary leaves them out.
+        self.assertEqual(there, here, shown)
+        self.assertEqual(here, {"child": self.GREETING, "diff": ["+1 -0 dirt.txt"], "note": self.GREETING})
+        # The cell's child is the cell's own session's, not one in a yi acp the cell started.
+        self.assertEqual(family, ["greeter"])
+
+
 class Examples(Live):
     """Every documented example is run as a program, so none can rot."""
 
@@ -706,7 +827,8 @@ class Examples(Live):
                     "approve.py": "faux: \n",
                     "person.py": "Using postgres.\n", "faux_test.py": "ok\n", "stream.py": "faux: \n",
                     "aio_ask.py": "faux: \nfaux: \nstop\n", "typed.py": "src/auth.rs 41\n0\n",
-                    "children.py": "reader faux: \n", "tools.py": "It shipped.\n"}
+                    "children.py": "reader faux: \n", "tools.py": "It shipped.\n",
+                    "same_program.py": '{"child": "faux: ", "diff": [], "note": "faux:"}\n'}
         # Examples that drive no yi, each run elsewhere: running one here would reach a real forge.
         elsewhere = {"kit_rows.py": test_kit.KitRows}
         self.assertEqual(sorted([*expected, *elsewhere]),

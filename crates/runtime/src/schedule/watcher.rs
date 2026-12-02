@@ -608,6 +608,13 @@ impl HeartbeatService {
             .into_iter()
             .find(|job| job.id == id && job.session_id == owner && job.watcher.is_some())
             .ok_or_else(|| format!("no watcher with id {id:?} in this session"))?;
+        if !matches!(job.status, JobStatus::Active | JobStatus::Paused) {
+            let status = serde_json::to_value(&job.status).unwrap_or_default();
+            return Err(format!(
+                "watcher {id} is {}: a stopped watcher's probe is not run",
+                status.as_str().unwrap_or("stopped")
+            ));
+        }
         let (wake, updated_job) = check_in(&self.store(), job, checker, now_ms);
         if let (Some(todos), Some(label), Some(progress)) = (
             todos,

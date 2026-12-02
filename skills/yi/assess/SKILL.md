@@ -65,7 +65,7 @@ not bear out. Those contradictions are the findings that matter most.
 
 A grep count is not a finding. Before writing any number:
 
-- name the scope (`crates/*/src` is production; `tests/` and `#[cfg(test)]`
+- name the scope (`src/` is production; `tests/` and `#[cfg(test)]`
   modules are not; `vendor/` is someone else's code),
 - read the matches, or at least the first page of them,
 - write the command beside the number in the answer.

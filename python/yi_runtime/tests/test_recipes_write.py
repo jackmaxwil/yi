@@ -340,7 +340,7 @@ class Writes(unittest.IsolatedAsyncioTestCase):
         self.fixing(world)
         done = await fix("a.txt holds the wrong letter", area=["local://a.txt"])
         first, *rest = done.summary.split("\n")
-        self.assertEqual((first, rest[0]), (f"1 proven, 0 left in tree {done.tree.name!r}", "proven: pt"))
+        self.assertEqual((first, rest[0]), (f"1 proven by tests, 0 left in tree {done.tree.name!r}", "proven: pt"))
         self.assertIn("Your files are unchanged", rest[1])
         self.assertIn("`await rlm.tree().merge(r.tree)`", rest[1])
         self.assertIn("+++ b/a.txt\n+fixed", done.summary)
@@ -363,7 +363,7 @@ class Writes(unittest.IsolatedAsyncioTestCase):
         done = await fix("a.txt holds the wrong letter", area=["local://a.txt"])
         self.assertEqual(world.shell, ["probe", "start"])
         first, second, third, *_ = done.summary.split("\n")
-        self.assertEqual((first, third), (f"1 proven, 0 left in tree {done.tree.name!r}", "proven: pt"))
+        self.assertEqual((first, third), (f"1 proven by tests, 0 left in tree {done.tree.name!r}", "proven: pt"))
         self.assertEqual(second, "This folder was not a git repository, so one was started in it with one commit, the folder as found: a recipe's copy, diff and merge are git's.")
         self.fixing(world)
         again = await fix("a.txt holds the wrong letter", area=["local://a.txt"])
@@ -446,7 +446,7 @@ class Writes(unittest.IsolatedAsyncioTestCase):
         self.fixing(world)
         done = await fix("a.txt holds the wrong letter", area=["local://a.txt"])
         first, second, *_ = done.summary.split("\n")
-        self.assertEqual((first, done.summary.count("gate did not run")), (f"1 proven, 0 left in tree {done.tree.name!r}", 1))
+        self.assertEqual((first, done.summary.count("gate did not run")), (f"1 proven by tests, 0 left in tree {done.tree.name!r}", 1))
         self.assertTrue(second.startswith("The project's own gate did not run"))
         world.asked = []
         world.gate_set, world.checks = True, {None: lambda files: ("abstain", "the check ran past its 600 s budget")}
@@ -712,7 +712,7 @@ class Writes(unittest.IsolatedAsyncioTestCase):
 
         with mock.patch.object(tasks, "_route", route):
             done = await do("anything")
-        self.assertEqual(done.summary, "0 proven, 0 left\nasked: the recipe stopped before any change, so do this by hand: schema retry: answer contains no JSON value")
+        self.assertEqual(done.summary, "0 proven by tests, 0 left\nasked: the recipe stopped before any change, so do this by hand: schema retry: answer contains no JSON value")
         self.assertEqual((done.tree, world.ended), (None, []))
 
     async def test_do_with_no_room_on_the_host_asks_instead_of_raising(self) -> None:
@@ -730,7 +730,7 @@ class Writes(unittest.IsolatedAsyncioTestCase):
         world = self.world()
         self.slow_route(0)
         done = await do("anything")
-        self.assertEqual((done.summary, world.ended), ("1 proven, 0 left\nproven: c", []))
+        self.assertEqual((done.summary, world.ended), ("1 proven by tests, 0 left\nproven: c", []))
 
     async def test_do_past_its_cell_hands_back_a_name_goes_on_and_reports_its_end(self) -> None:
         world = self.world()
@@ -739,7 +739,7 @@ class Writes(unittest.IsolatedAsyncioTestCase):
         self.assertIn("you are woken when it ends", handed.summary)
         self.assertEqual((await result(handed.running)).running, handed.running, "asked early, it says it is still working")
         await asyncio.sleep(0.15)
-        self.assertEqual(world.ended, [{"name": handed.running, "summary": "1 proven, 0 left"}])
+        self.assertEqual(world.ended, [{"name": handed.running, "summary": "1 proven by tests, 0 left"}])
         self.assertEqual((await result()).claims, [{"claim": "c"}], "the newest run is the default")
         with self.assertRaisesRegex(KeyError, "no recipe ran as 'nope'"):
             await result("nope")

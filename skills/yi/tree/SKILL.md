@@ -15,7 +15,7 @@ A `Tree` is a set of files you can copy cheaply, committed or not. Reach for one
 | A verdict on a tree | `c = await f.check("cargo test -p x")`, then read `c.state` |
 | The project's own gate on a tree | `c = await f.check()` runs `check.gate` from the config under `check.gateBudgetS` |
 | Where a red check failed | `c.rows`, each a `{path, line, text}` read from the output |
-| Proof that new tests need the change | `b = await f.both("cargo test -p x", ["crates/x/tests/new.rs"])`, then `b.proven` |
+| Proof that new tests need the change | `b = await f.both("pytest tests/test_new.py", ["tests/test_new.py"])`, then `b.proven` |
 | Proof that a name is gone | `a = await f.absent(["old_name"], skip=["docs/changes"])`: green, or `a.rows` |
 | A fork that cleans up after itself | `async with await f.fork() as probe:` discards `probe` at the block's end |
 | To go back | `t = await f.head()` before, `await f.rewind(t)` after |
@@ -32,7 +32,7 @@ Best of N: fork once per attempt, give each to a child, `check` each, merge the 
 
 ## When it goes wrong
 
-- `check()` says no gate is configured. `check.gate` is unset: pass the command, or set the key to the one command that judges this project (`{"check": {"gate": "just check", "gateBudgetS": 1800}}`). The budget is seconds; without it the gate gets the 600 a named check gets.
+- `check()` says no gate is configured. `check.gate` is unset: pass the command, or set the key to the one command that judges this project (`{"check": {"gate": "make check", "gateBudgetS": 1800}}`). The budget is seconds; without it the gate gets the 600 a named check gets.
 - A red check has one row with no `path`. Nothing in the output named a place; `text` is the output's tail.
 
 - `merge` says `merged 1 of 2`. A tree that conflicted moved nothing. Read both sides with `diff(path=...)`, change one, merge again.

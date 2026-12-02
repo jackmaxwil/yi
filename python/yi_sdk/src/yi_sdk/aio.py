@@ -6,16 +6,16 @@
 import asyncio, collections, inspect, json, threading, time, weakref
 
 from . import (ALLOW, ALWAYS, DENY, TAIL, AgentEvent, Answer, Ask, AskOption, Busy, ChildUpdate, Denied, Failed,
-               NotYet, SessionInfo, SessionStats, Text, Tool, ToolCall, ToolEnd, ToolStart, kill_group, kill_tree, refused,
-               socket_path, timed_out, tool, with_tail)
+               NotYet, OutsideOnly, SessionInfo, SessionStats, Text, Tool, ToolCall, ToolEnd, ToolStart, kill_group,
+               kill_tree, refused, socket_path, timed_out, tool, with_tail)
 from . import Memory as _BlockingMemory
-from . import _own
+from . import _inside, _own
 from . import Yi as _BlockingYi
 from ._core import Core, argv
 
 __all__ = ["ALLOW", "ALWAYS", "DENY", "AgentEvent", "Answer", "Ask", "AskOption", "Busy", "ChildUpdate", "Daemon",
-           "Denied", "Failed", "NotYet", "Session", "SessionInfo", "SessionStats", "Text", "Tool", "ToolCall",
-           "ToolEnd", "ToolStart", "Turn", "Yi", "ask", "connect", "run", "session", "tool"]
+           "Denied", "Failed", "NotYet", "OutsideOnly", "Session", "SessionInfo", "SessionStats", "Text", "Tool",
+           "ToolCall", "ToolEnd", "ToolStart", "Turn", "Yi", "ask", "connect", "run", "session", "tool"]
 
 
 def _settle(loop, done, lent, args):
@@ -50,6 +50,7 @@ class Pipe:
 
     @classmethod
     async def connect(cls, path):
+        _inside.outside("client")
         try:
             return cls(*await asyncio.open_unix_connection(path))
         except OSError as error:
@@ -196,6 +197,7 @@ class Daemon:
 
 async def connect(socket=None):
     """`yi_sdk.connect` with `await`: raises [Failed] when nothing listens, and never starts a daemon."""
+    _inside.outside("connect")
     path = socket_path(socket)
     await (await Pipe.connect(path)).close()
     return Daemon(path)
@@ -240,6 +242,9 @@ class Tree:
 
     async def discard(self):
         return await self._ask("discard", "HostTreeDiscard")
+
+    async def check(self, cmd=None, wait_s=None):
+        return await self._session.pipe.run(self._session._core.tree_check(self.name, cmd, wait_s))
 
 
 class Memory(_BlockingMemory):
@@ -363,14 +368,39 @@ class Session:
     async def subscriptions(self):
         return await self.pipe.run(self._core.host("rlm_heartbeat.list", {}, "Vec<Job>", "jobs"))
 
+    async def watch(self, probe, *, every=None, success=None, fail=None, fail_probe=None, progress=None,
+                    stall=None, timeout=None, label=None, delivery_mode=None):
+        options = {"every": every, "success": success, "fail": fail, "fail_probe": fail_probe,
+                   "progress": progress, "stall": stall, "timeout": timeout,
+                   "label": label, "delivery_mode": delivery_mode}
+        return await self.pipe.run(self._core.arm_watch(probe, options))
+
+    async def check_watcher(self, job):
+        return await self.pipe.run(self._core.job("rlm_watch.check", job, "HostWatchCheck", None))
+
+    async def subscribe(self, address, create, *, filter=None, batch=None, window=None, min_interval=None,
+                        retention=None):
+        options = {"filter": filter, "batch": batch, "window": window, "min_interval": min_interval,
+                   "retention": retention}
+        return await self.pipe.run(self._core.subscribe(address, create, options))
+
     async def pause(self, job):
         return await self.pipe.run(self._core.job("rlm_heartbeat.update", job, "Job", "job", status="pause"))
+
+    async def resume(self, job):
+        return await self.pipe.run(self._core.job("rlm_heartbeat.update", job, "HostHeartbeat", None, status="resume"))
 
     async def unsubscribe(self, job):
         return await self.pipe.run(self._core.job("rlm_heartbeat.delete", job, "HostHeartbeatDeleted", None))
 
     async def goal(self):
         return await self.pipe.run(self._core.host("goal.get", {}, "Goal"))
+
+    async def goal_create(self, objective, *, token_budget, check=None, check_timeout_ms=None):
+        return await self.pipe.run(self._core.goal_create(objective, token_budget, check, check_timeout_ms))
+
+    async def goal_update(self, status):
+        return await self.pipe.run(self._core.goal_update(status))
 
     async def plan_op(self, op, args=None, *, plan=None, request_id=None, expected_revision=None):
         return await self.pipe.run(self._core.plan_op(op, args, plan, request_id, expected_revision))
@@ -412,6 +442,19 @@ class Session:
     @property
     def exit_code(self):
         return None if self.pipe.proc is None else self.pipe.proc.returncode
+
+
+class Cell(Session):
+    """A kernel cell's own session inside Yi: nothing to open or close, every verb on the host channel."""
+
+    attached = True
+
+    def __init__(self, ask):
+        super().__init__(self, None, False, {})
+        self._pipe = _inside.Channel(ask)
+
+    async def _open(self):
+        return self
 
 
 class Turn:
@@ -464,13 +507,19 @@ def _client(options):
 
 
 def session(id=None, *, last=False, **options):
-    return _client(options).session(id, last=last, **options)
+    """Outside Yi, a private `yi acp`; in a cell of Yi's kernel, that cell's own session."""
+    if (ask := _inside.channel()) is None:
+        return _client(options).session(id, last=last, **options)
+    _inside.bare(id, last, options)
+    return Cell(ask)
 
 
 async def run(prompt, *, schema=None, **options):
+    _inside.outside("run")
     return await _client(options).run(prompt, schema=schema, **options)
 
 
 async def ask(prompt, *, schema=None, timeout=None, **options):
     """`(await run(prompt)).result()`, the session closed after."""
+    _inside.outside("ask")
     return await _client(options).ask(prompt, schema=schema, timeout=timeout, **options)

@@ -28,7 +28,7 @@ covers: tool:grep
 
 ```
 grep(pattern="fn parse_", type="rust", def=true)
-grep(pattern=["TODO", "FIXME"], path="crates/tools", count=true)
+grep(pattern=["TODO", "FIXME"], path="src/tools", count=true)
 grep(pattern="retry_budget", include="src/**/*.rs", block=true)
 ```
 

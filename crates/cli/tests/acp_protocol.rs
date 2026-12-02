@@ -1792,7 +1792,7 @@ fn a_prompt_queued_mid_turn_is_answered_at_once_and_dropped_by_a_close() -> Test
     client.finish()
 }
 
-fn transcript_has(dir: &std::path::Path, text: &str) -> Result<bool, Box<dyn Error>> {
+pub(crate) fn transcript_has(dir: &std::path::Path, text: &str) -> Result<bool, Box<dyn Error>> {
     for entry in std::fs::read_dir(dir)? {
         let path = entry?.path();
         let found = if path.is_dir() {

@@ -197,6 +197,7 @@ fn todos_the_plan_and_the_goal_are_what_the_server_last_said() -> Check {
         check_timeout_ms: None,
         check_failure: None,
         discoveries: Vec::new(),
+        by_client: false,
         extra: serde_json::Map::new(),
     };
     let frame = json!({"sessionUpdate": "_yi/goal", "goal": serde_json::to_value(&goal)?});
