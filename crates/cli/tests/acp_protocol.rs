@@ -158,6 +158,11 @@ fn updates_of<'a>(frames: &'a [Value], kind: &str) -> Vec<&'a Value> {
         .collect()
 }
 
+fn faux_usage() -> Value {
+    json!({"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 0,
+           "cost": {"input": 0.0, "output": 0.0, "cacheRead": 0.0, "cacheWrite": 0.0, "total": 0.0}})
+}
+
 #[test]
 fn v2_client_drives_a_session_end_to_end() -> TestResult {
     let dir = temp_dir("e2e")?;
@@ -252,8 +257,7 @@ fn a_cassette_session_with_a_routed_model_keeps_every_reply_for_its_turns() -> T
         json!({
             "role": "assistant", "content": [{"type": "text", "text": text}],
             "api": "faux", "provider": "faux", "model": "faux-1",
-            "usage": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 0,
-                      "cost": {"input": 0.0, "output": 0.0, "cacheRead": 0.0, "cacheWrite": 0.0, "total": 0.0}},
+            "usage": faux_usage(),
             "stopReason": "stop", "timestamp": 0
         })
         .to_string()
@@ -307,8 +311,7 @@ fn a_cassette_session_with_a_routed_model_keeps_every_reply_for_its_turns() -> T
 fn a_headless_acp_session_goes_on_past_a_question_nobody_answers() -> TestResult {
     let dir = temp_dir("headless-ask")?;
     let cassette = dir.join("cassette.jsonl");
-    let usage = json!({"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 0,
-                       "cost": {"input": 0.0, "output": 0.0, "cacheRead": 0.0, "cacheWrite": 0.0, "total": 0.0}});
+    let usage = faux_usage();
     let ask = json!({"role": "assistant", "api": "faux", "provider": "faux", "model": "faux-1", "usage": usage,
         "content": [{"type": "toolCall", "id": "q1", "name": "ask_user",
                      "arguments": {"question": "Which?", "options": [{"label": "a"}, {"label": "b"}], "default": "a"}}],
@@ -361,18 +364,9 @@ fn an_acp_session_refuses_what_its_scope_and_wall_flags_refuse() -> TestResult {
     }
     std::fs::write(dir.join("secrets/key.txt"), "hush")?;
     std::fs::write(dir.join("notes/a.txt"), "hi")?;
-    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
-    let site = format!("http://{}", listener.local_addr()?);
-    let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let counted = std::sync::Arc::clone(&hits);
-    std::thread::spawn(move || {
-        for mut stream in listener.incoming().flatten() {
-            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let _reply = stream.write_all(b"HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\nok");
-        }
-    });
-    let usage = json!({"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 0,
-                       "cost": {"input": 0.0, "output": 0.0, "cacheRead": 0.0, "cacheWrite": 0.0, "total": 0.0}});
+    let (port, hits) = crate::gateway::serve(|_| ("text/plain", "ok".to_owned()))?;
+    let site = format!("http://127.0.0.1:{port}");
+    let usage = faux_usage();
     let reply = |content: Value, stop: &str| {
         json!({"role": "assistant", "api": "faux", "provider": "faux",
         "model": "faux-1", "usage": usage, "content": content, "stopReason": stop, "timestamp": 0})
@@ -437,7 +431,7 @@ fn an_acp_session_refuses_what_its_scope_and_wall_flags_refuse() -> TestResult {
                 given,
             ]
             .concat();
-            let before = hits.load(std::sync::atomic::Ordering::SeqCst);
+            let before = hits.lock().map_err(|_| "gateway lock poisoned")?.len();
             let mut client = AcpClient::spawn_with(&dir, &model)?;
             let id = new_faux_session(&mut client, &dir)?;
             let frames = prompt_until_idle(&mut client, "3", &id, "go")?;
@@ -451,7 +445,7 @@ fn an_acp_session_refuses_what_its_scope_and_wall_flags_refuse() -> TestResult {
             let landed = ["lock.rs", "secrets/new.txt", "secrets/k"]
                 .iter()
                 .any(|left| dir.join(left).exists());
-            let reached = hits.load(std::sync::atomic::Ordering::SeqCst) > before;
+            let reached = hits.lock().map_err(|_| "gateway lock poisoned")?.len() > before;
             assert_eq!(
                 (
                     ended["status"] == "failed",

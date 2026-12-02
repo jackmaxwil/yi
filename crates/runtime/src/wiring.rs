@@ -175,6 +175,13 @@ impl RuntimeWiring {
     /// The kernel's and its `bash()` jobs' profile holds the wall and a contained call's walled
     /// roots (#889), since a cell opens files past the tool seam; the board reads again.
     pub(crate) fn session_sandbox(&self) -> Option<yi_tools::Sandbox> {
+        if self
+            .broker
+            .as_ref()
+            .is_some_and(|broker| broker.confinable().is_err())
+        {
+            return None;
+        }
         let private = self.writable_kernel_dir();
         let mut sandbox = crate::workspace_sandbox(&self.cwd, &self.home, private.as_deref())?;
         sandbox.host_owned.extend(self.sessions_dir.clone());

@@ -35,6 +35,7 @@ use yi_types::config::{DEFAULT_MAX_DEPTH, RlmConfig};
 
 use args::{Args, Resume, parse_args};
 use lanes::{SHUTDOWN_GRACE, claim_lane, configured_lanes, end_host, release_lane};
+use plan::{configured_plans_dir, plans_dir};
 use user_config::{
     acp_session_kind, config, configured_auto_background, configured_roles, home, load_config,
     refreshed, reload_config,
@@ -241,7 +242,11 @@ fn build_session(
             asker,
             session.events_sender(),
         )
-        .with_sandbox(yi_runtime::workspace_sandbox(&work, &home, None))
+        .with_sandbox(if cfg!(target_os = "linux") && !wall.is_empty() {
+            None
+        } else {
+            yi_runtime::workspace_sandbox(&work, &home, None)
+        })
         .with_session_store(&default_session_dir(args))
         .with_unattended(unattended)
         .with_launch_wall(&wall)
@@ -385,22 +390,6 @@ fn build_session(
         session.heartbeat_hook(),
     ));
     Ok((session, host))
-}
-
-fn plans_dir(workspace: &std::path::Path) -> std::path::PathBuf {
-    yi_runtime::plan::resolve_plans_dir(configured_plans_dir(workspace), workspace)
-}
-
-/// `plans.dir`, relative to the workspace root unless absolute. Unset leaves
-/// the resolver's own `.yi/plans` default in place.
-fn configured_plans_dir(workspace: &std::path::Path) -> Option<std::path::PathBuf> {
-    let config = config();
-    let path = std::path::PathBuf::from(config.plans.as_ref()?.dir.as_deref()?);
-    Some(if path.is_absolute() {
-        path
-    } else {
-        workspace.join(path)
-    })
 }
 
 /// Invariant: an MCP read runs as a one-shot child of `yi mcp`, so no socket or token lives
