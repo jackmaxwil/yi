@@ -1,4 +1,6 @@
 ---
+version: 0.1216.0
+decisions: D664
 issue: Refs #2515
 decision: a grey tool card's result is one readable tone on the plain ground with three marks left standing, a verdict word at the start of an output row, a path's hue and a read's dim line numbers; no band, no code colour and none the program printed (revises the grey side being one dim tone on a band with no path hue) | the owner, shown result text measuring 2.5:1 on its band and a failed check in the same grey as a passing one: "Can you propose an improved design instead of the grey text for the results?", and of this design "Build both" | reversible by giving `Theme::tool_text` the dim style back, `card` its band and `Painter::card` a painter that flattens every span
 ledger+: TUI | a grey card's result is one readable tone on the plain ground that keeps a verdict word at an output row's start, a path's hue and a read's dim line numbers (`result_paint::a_grey_result_is_readable_and_marks_what_a_reader_acts_on`, T0)
