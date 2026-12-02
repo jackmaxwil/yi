@@ -137,6 +137,8 @@ mod todo_check;
 mod todo_coupling;
 mod todo_drive;
 mod todo_e2e;
+#[path = "../../types/tests/support/todo_hint.rs"]
+mod todo_hint;
 mod todo_mirror;
 mod todo_ride;
 mod tree_verbs;

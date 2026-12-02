@@ -89,17 +89,6 @@ fn landed(outcome: &ToolOutcome, output: &str) -> bool {
         && !printed_failure(output)
 }
 
-fn text_of(outcome: &ToolOutcome) -> String {
-    let mut text = String::new();
-    for part in &outcome.result.content {
-        if let Content::Text { text: chunk, .. } = part {
-            text.push_str(chunk);
-            text.push('\n');
-        }
-    }
-    text
-}
-
 fn proof_of(args: &Map<String, Value>, output: &str) -> String {
     let clipped = |text: &str| -> String { text.chars().take(EVIDENCE_CHARS).collect() };
     let said = ["command", "path", "code"]
@@ -253,8 +242,21 @@ impl Ride {
         outcome: &ToolOutcome,
         output: &str,
     ) -> Option<String> {
-        if !label.done || self.inner.name() == ANSWER {
+        if !label.done {
             return None;
+        }
+        if self.inner.name() == ANSWER {
+            let store = (self.todos)()?;
+            let list = own(&store)?;
+            let at = names::locate(&list, label.needle.as_ref()?).ok()?;
+            let aimed = list.items().nth(at).filter(|todo| is_running(todo))?;
+            return Some(match self.close(&store, aimed) {
+                Some(closed) => closed,
+                None => format!(
+                    "{} still running: no landed call holds its proof",
+                    id_needle(aimed).as_str()
+                ),
+            });
         }
         let store = (self.todos)()?;
         let list = own(&store)?;
@@ -356,7 +358,7 @@ impl AgentTool for Ride {
                 .map_or_else(Vec::new, |label| self.before(label));
             let kept = args.clone();
             let mut outcome = self.inner.execute(tool_call_id, args, signal).await;
-            let output = text_of(&outcome);
+            let output = yi_types::message::join_text(&outcome.result.content, "\n");
             if self.inner.name() != ANSWER && landed(&outcome, &output) {
                 self.hold(Some(proof_of(&kept, &output)));
             }
