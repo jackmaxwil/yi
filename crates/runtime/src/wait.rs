@@ -16,6 +16,7 @@ const DESCRIPTION: &str = "Wait without holding a process or writing a poll loop
 /// stops ends on its own.
 const DEFAULT_LIMIT_MS: u64 = 3_600_000;
 const HOLD_SECS: (u64, u64) = (5, 300);
+const SLICE: Duration = Duration::from_millis(100);
 const SOURCES: &str = "job, job://N, exec://<command>?every=30s, file://<path>, clock://in 2m or clock://at <ISO time>";
 
 /// What a `wait` names, read from `on`.
@@ -27,7 +28,6 @@ enum Source {
 
 fn source(on: &str) -> Result<Source, String> {
     let on = on.trim();
-    let quoted = |path: &str| format!("test -e '{}'", path.replace('\'', "'\\''"));
     match on.split_once("://") {
         None if on == "job" => Ok(Source::Job(None)),
         Some(("job", number)) => match number.parse() {
@@ -40,7 +40,10 @@ fn source(on: &str) -> Result<Source, String> {
                 None => Err("exec:// names no command".to_owned()),
             }
         }
-        Some(("file", path)) if !path.is_empty() => Ok(Source::Probe(quoted(path), None)),
+        Some(("file", path)) if !path.is_empty() => Ok(Source::Probe(
+            format!("test -e {}", yi_tools::quoted(path)),
+            None,
+        )),
         Some(("clock", _)) => Ok(Source::Clock(on.to_owned())),
         _ => Err(format!("wait `on` takes {SOURCES}; got {on:?}")),
     }
@@ -165,7 +168,7 @@ impl WaitTool {
             let trigger = watcher::probe_once(&mut watch, &context.cwd, &self.checker, now);
             let over = began.elapsed().saturating_add(every) > hold || (context.cancelled)();
             if trigger.is_none() && !over {
-                nap(every, context);
+                adapter::sleep_until(every, SLICE, || (context.cancelled)());
                 continue;
             }
             let said = match &trigger {
@@ -218,11 +221,19 @@ impl WaitTool {
                 watcher::format_duration_ms(at.saturating_sub(now))
             ));
         }
-        nap(left, context);
-        let waited = yi_session::now_ms().saturating_sub(now);
+        adapter::sleep_until(left, SLICE, || (context.cancelled)());
+        let fired = yi_session::now_ms();
+        if fired < at {
+            let mut output = text_output(format!(
+                "[not met yet: the hold ended before {address} came due at {iso}]"
+            ));
+            output.result.details = json!({
+                "waiting": true, "address": address, "at": at, "createdAt": now, "firedAt": fired,
+            });
+            return output;
+        }
         let mut output = text_output(format!("[{address} came due at {iso}]"));
-        output.result.details =
-            json!({ "rang": address, "createdAt": now, "firedAt": now.saturating_add(waited) });
+        output.result.details = json!({ "rang": address, "createdAt": now, "firedAt": fired });
         output
     }
 }
@@ -238,14 +249,6 @@ fn ended(output: &mut ToolOutput, said: &str) {
         text_signature: None,
     };
     output.result.content.push(row);
-}
-
-/// Sleeps `span` in slices short enough that an interrupt is not kept waiting.
-fn nap(span: Duration, context: &ToolContext) {
-    let until = Instant::now().checked_add(span);
-    while until.is_some_and(|until| Instant::now() < until) && !(context.cancelled)() {
-        std::thread::sleep(Duration::from_millis(100));
-    }
 }
 
 impl Tool for WaitTool {
@@ -320,4 +323,40 @@ pub fn wire(
 ) {
     let wait = WaitTool::new(session.heartbeat_service(), session.checker(&wiring.cwd));
     tools.push(Arc::new(wait.exits_idle(wiring.exits_idle)));
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use serde_json::{Value, json};
+    use yi_tools::{Tool, ToolContext};
+
+    use super::WaitTool;
+
+    #[test]
+    fn a_held_clock_wait_cut_short_says_it_is_not_met() -> Result<(), Box<dyn std::error::Error>> {
+        let mut context = ToolContext::new(std::env::temp_dir());
+        context.cancelled = Arc::new(|| true);
+        let checker = crate::goal::Checker::new(None, None, crate::wall::Wall::default());
+        let Value::Object(input) = json!({"on": "clock://in 2m", "hold": 300}) else {
+            return Err("input is not an object".into());
+        };
+        let output = WaitTool::new(None, checker).execute(input, &context);
+        let text: String = output
+            .result
+            .content
+            .iter()
+            .filter_map(|row| match row {
+                yi_types::message::Content::Text { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(text.contains("not met yet"), "{text}");
+        assert_eq!(
+            output.result.details.get("waiting"),
+            Some(&Value::Bool(true))
+        );
+        Ok(())
+    }
 }

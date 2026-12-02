@@ -302,17 +302,17 @@ fn supervise(uri: &str, channel: &Channel, cwd: &Path, supervisor: &Arc<Supervis
     }
 }
 
-fn nap(supervisor: &Supervisor, span: Duration) -> bool {
+pub(crate) fn sleep_until(span: Duration, slice: Duration, stop: impl Fn() -> bool) -> bool {
     let until = Instant::now()
         .checked_add(span)
         .unwrap_or_else(Instant::now);
     while Instant::now() < until {
-        if lapsed(supervisor) {
+        if stop() {
             return true;
         }
-        std::thread::sleep(NAP.min(until.saturating_duration_since(Instant::now())));
+        std::thread::sleep(slice.min(until.saturating_duration_since(Instant::now())));
     }
-    lapsed(supervisor)
+    stop()
 }
 
 /// Invariant: a source emits only a changed level (its last is the channel's newest entry), and
@@ -348,7 +348,7 @@ fn poll(
                 span = base;
             }
         }
-        if nap(supervisor, span) {
+        if sleep_until(span, NAP, || lapsed(supervisor)) {
             return Ended::Lapsed;
         }
     }
