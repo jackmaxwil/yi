@@ -258,8 +258,19 @@ impl ChildTree {
         } else {
             None
         };
-        let cloned =
-            copied.is_some_and(|state| cheap_copy(parent, &tree, state, plan.dirt).is_ok());
+        // Invariant: a path the plan denies is never copied, judged where it lands on disk.
+        let top = crate::wall::real(parent);
+        let denied = (plan.denied.iter()).filter_map(|path| {
+            Some(
+                crate::wall::real(path)
+                    .strip_prefix(&top)
+                    .ok()?
+                    .to_path_buf(),
+            )
+        });
+        let denied: Vec<PathBuf> = denied.collect();
+        let cloned = copied
+            .is_some_and(|state| cheap_copy(parent, &tree, state, plan.dirt, &denied).is_ok());
         if !cloned {
             tree.plain_checkout()?;
             if let Some(files) = &pinned {
@@ -488,10 +499,12 @@ fn cheap_copy(
     tree: &ChildTree,
     state: &ParentState,
     dirt: bool,
+    denied: &[PathBuf],
 ) -> Result<(), LaneError> {
     let listed = if dirt { &state.ignored } else { &state.skipped };
     let skipped: HashSet<PathBuf> = (listed.iter())
         .map(|path| PathBuf::from(path.trim_end_matches('/')))
+        .chain(denied.iter().cloned())
         .collect();
     clone_walk(parent, tree.path(), &skipped).map_err(io_error(tree.path()))?;
     let copy_index = || -> std::io::Result<()> {
@@ -516,6 +529,7 @@ fn cheap_copy(
     _tree: &ChildTree,
     _state: &ParentState,
     _dirt: bool,
+    _denied: &[PathBuf],
 ) -> Result<(), LaneError> {
     Err(LaneError::Forge(
         "no cheap copy on this platform".to_owned(),

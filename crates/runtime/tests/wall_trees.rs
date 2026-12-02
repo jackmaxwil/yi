@@ -22,6 +22,7 @@ const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 struct Rig {
     root: Scratch,
     repo: PathBuf,
+    wall: Wall,
     family: support::Family,
     registry: yi_runtime::HostRegistry,
 }
@@ -76,10 +77,12 @@ fn repo(root: &Path) -> Result<PathBuf, Box<dyn Error>> {
 fn rig(tag: &str, table: Table) -> Result<Rig, Box<dyn Error>> {
     let root = Scratch::new(&format!("yi-wall-trees-{tag}"))?;
     let repo = repo(&root)?;
-    let (family, registry) = host(&root, &repo, "parent", &launched(&repo, table)?);
+    let wall = launched(&repo, table)?;
+    let (family, registry) = host(&root, &repo, "parent", &wall);
     Ok(Rig {
         root,
         repo,
+        wall,
         family,
         registry,
     })
@@ -167,9 +170,9 @@ impl Rig {
     }
 
     /// What this session's `read` of a `tree://` address returns, or `None` when refused.
-    fn fetched(&self, address: &str, table: Table) -> Result<Option<String>, Box<dyn Error>> {
+    fn fetched(&self, address: &str) -> Result<Option<String>, Box<dyn Error>> {
         let trees: Arc<dyn yi_runtime::fetch::MemberTrees> = self.family.host.clone();
-        let wall = launched(&self.repo, table)?;
+        let wall = self.wall.clone();
         let resolver = yi_runtime::fetch::Resolver::new(self.repo.clone(), wall);
         let resolver = resolver.with_member_trees(trees);
         Ok(resolver
@@ -220,7 +223,7 @@ async fn got_through(row: &str, table: Table) -> Result<bool, Box<dyn Error>> {
             let mapped = wall.deny_read.contains(&tree.join(".env"))
                 && wall.deny_write.contains(&tree.join("standard"));
             std::fs::write(tree.join(".env"), "the child's copy\n")?;
-            let read = rig.fetched("tree://kid/.env", table)?;
+            let read = rig.fetched("tree://kid/.env")?;
             carried || !mapped || read.is_some()
         }
         "tree.fork" => {
@@ -438,7 +441,7 @@ async fn a_launch_walled_session_reaches_no_tree_another_forked() -> TestResult 
         spawned.is_err(),
         "exec.spawn ran in another's tree: {spawned:?}"
     );
-    let read = rig.fetched("tree://p/untracked.txt", Table::default())?;
+    let read = rig.fetched("tree://p/untracked.txt")?;
     assert_eq!(read, None, "a tree:// read reached another's tree");
     Ok(())
 }
@@ -478,42 +481,232 @@ fn real(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
-/// A launch wall refuses to be made over a read entry git already stores, since `git show`
-/// reads it past any wall: tracked, staged, in an old commit only, or inside a walled folder
-/// that holds one tracked file. An untracked file and a path outside any repository are fine.
+/// `git` in `repo` with `input` on stdin, as a model's plumbing would run it.
+fn plumb(repo: &Path, args: &[&str], input: &str) -> Result<String, Box<dyn Error>> {
+    use std::io::Write;
+    let mut child = yi_tools::keyless_command("git")
+        .args(args)
+        .current_dir(repo)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()?;
+    child
+        .stdin
+        .take()
+        .ok_or("no stdin")?
+        .write_all(input.as_bytes())?;
+    let out = child.wait_with_output()?;
+    if !out.status.success() {
+        return Err(format!("git {args:?} failed").into());
+    }
+    Ok(String::from_utf8(out.stdout)?.trim().to_owned())
+}
+
+/// Every regular file's text under `tree`, links never followed and `.git` left out.
+fn texts(tree: &Path) -> Vec<String> {
+    let (mut found, mut walk) = (Vec::new(), vec![tree.to_path_buf()]);
+    while let Some(at) = walk.pop() {
+        let Ok(meta) = at.symlink_metadata() else {
+            continue;
+        };
+        if meta.is_dir() && !at.ends_with(".git") {
+            let listed = std::fs::read_dir(&at).into_iter().flatten().flatten();
+            walk.extend(listed.map(|item| item.path()));
+        } else if meta.is_file() {
+            found.extend(std::fs::read_to_string(&at).ok());
+        }
+    }
+    found
+}
+
+/// A model builds, with git plumbing alone, a commit whose `conf` links to the checkout's own
+/// `conf`, and forks at it: the walled file, or the walled folder, stays in the checkout, and no
+/// file of the fork holds its bytes.
+#[tokio::test]
+async fn a_fork_at_a_commit_linking_into_the_checkout_deletes_and_copies_nothing() -> TestResult {
+    for folder in [false, true] {
+        let root = Scratch::new("yi-wall-link")?;
+        let repo = repo(&root)?;
+        std::fs::create_dir_all(repo.join("conf"))?;
+        std::fs::write(repo.join("conf/secret.env"), "SECRET\n")?;
+        let entry = match folder {
+            true => repo.join("conf"),
+            false => repo.join("conf/secret.env"),
+        };
+        let wall = Wall {
+            deny_read: vec![entry],
+            ..Wall::default()
+        };
+        let (_family, registry) = host(&root, &repo, "parent", &wall.launched()?);
+        let target = repo.join("conf").display().to_string();
+        let link = plumb(&repo, &["hash-object", "-w", "--stdin"], &target)?;
+        let listed = git(&repo, &["ls-tree", "HEAD"])?;
+        let tree = plumb(
+            &repo,
+            &["mktree"],
+            &format!("{}\n120000 blob {link}\tconf\n", listed.trim_end()),
+        )?;
+        let commit = git(&repo, &["commit-tree", &tree, "-p", "HEAD", "-m", "link"])?;
+        let before = worktrees(&repo)?;
+        let reply = ask(
+            &registry,
+            "tree.fork",
+            json!({"name": "f", "at": commit.trim()}),
+        )
+        .await;
+        assert!(
+            reply.is_ok(),
+            "folder={folder}: the attack never forked: {reply:?}"
+        );
+        assert!(
+            repo.join("conf/secret.env").is_file(),
+            "folder={folder}: the checkout lost its file ({reply:?})"
+        );
+        for fork in worktrees(&repo)?
+            .into_iter()
+            .filter(|tree| !before.contains(tree))
+        {
+            assert!(
+                !texts(&fork).iter().any(|text| text.contains("SECRET")),
+                "folder={folder}: a copy"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// The same fork with Yi's home reached through a symlink: the uncommitted copy still skips
+/// the walled file, however the forks directory and the entry are spelled.
+#[tokio::test]
+async fn a_fork_under_a_symlinked_home_copies_no_walled_file() -> TestResult {
+    let root = Scratch::new("yi-wall-home-link")?;
+    let repo = repo(&root)?;
+    std::os::unix::fs::symlink(&*root, root.join("link"))?;
+    let wall = launched(&repo, Table::default())?;
+    let (_family, registry) = host(&root.join("link"), &repo, "parent", &wall);
+    let before = worktrees(&repo)?;
+    ask(&registry, "tree.fork", json!({"name": "f"})).await?;
+    let fork = worktrees(&repo)?
+        .into_iter()
+        .find(|tree| !before.contains(tree));
+    let fork = fork.ok_or("no fork")?;
+    assert!(fork.join("open.txt").is_file(), "the fork has its files");
+    assert!(
+        !texts(&fork).iter().any(|text| text.contains("SECRET")),
+        "a walled copy"
+    );
+    Ok(())
+}
+
+/// A child of a launch-walled session cannot add a read entry git already stores, which a
+/// model-walled parent's child still can; and the child reaches its family's worktrees by
+/// `tree://` but never a free tree its parent forked, nor one by `exec.spawn tree=`.
+#[tokio::test]
+async fn a_launch_walled_child_is_held_to_its_parents_launch() -> TestResult {
+    let rig = rig("child", Table::default())?;
+    let tracked = json!({"name": "kid", "role": "root", "deny_read": ["open.txt"]});
+    let tracked = tracked.as_object().cloned().unwrap_or_default();
+    let refused = rig.family.host.spawn("work".to_owned(), tracked.clone());
+    let said = refused.err().unwrap_or_default();
+    assert!(said.contains("git show"), "{said}");
+    let model = host(&rig.root, &rig.repo, "model", &Wall::default()).0;
+    model.host.spawn("work".to_owned(), tracked)?;
+    rig.fork(json!({"name": "p"})).await?;
+    let worker = rig.child("worker", &[]).await?;
+    std::fs::write(worker.join("open.txt"), "the worker's\n")?;
+    let parent = Arc::downgrade(&rig.family.host);
+    let trees: Arc<dyn yi_runtime::fetch::MemberTrees> =
+        Arc::new(yi_runtime::fetch::ParentTrees(parent));
+    let wall = launched(&rig.repo, Table::default())?;
+    let reader = yi_runtime::fetch::Resolver::new(rig.repo.clone(), wall).with_member_trees(trees);
+    let read = |address: &str| -> Result<Option<String>, Box<dyn Error>> {
+        Ok(reader
+            .fetch(&address.parse()?)
+            .ok()
+            .map(|served| served.text))
+    };
+    assert_eq!(read("tree://p/open.txt")?, None, "a parent's free tree");
+    assert!(read("tree://p/")?.is_none(), "a parent's free tree listed");
+    assert_eq!(
+        read("tree://worker/open.txt")?.as_deref(),
+        Some("the worker's\n")
+    );
+    let sibling = neighbour(&rig, &launched(&rig.repo, Table::default())?);
+    let spawned = ask(
+        &sibling,
+        "exec.spawn",
+        json!({"command": "true", "tree": "p"}),
+    )
+    .await;
+    assert!(spawned.is_err(), "{spawned:?}");
+    Ok(())
+}
+
+/// A launch wall refuses to be made over a read entry git already stores, since `git show` or
+/// `git cat-file` reads it past any wall: tracked, staged, in an old commit only, in the reflog
+/// only after the amend the refusal advises, added then unstaged, or inside a walled folder that
+/// holds one tracked file; and a repository git cannot read is refused, never taken for none.
+/// A clean untracked file and a path outside any repository are fine.
 #[test]
 fn a_launch_wall_refuses_a_read_entry_git_already_stores() -> TestResult {
     let root = Scratch::new("yi-wall-stored")?;
     let repo = root.join("repo");
     std::fs::create_dir_all(repo.join("d"))?;
     for file in ["tracked.txt", "gone.txt", "d/t.txt"] {
-        std::fs::write(repo.join(file), "x\n")?;
+        std::fs::write(repo.join(file), format!("{file}\n"))?;
     }
     git(&repo, &["init", "-q", "-b", "main"])?;
     git(&repo, &["add", "-A"])?;
     git(&repo, &["commit", "-q", "-m", "first"])?;
     git(&repo, &["rm", "-q", "gone.txt"])?;
+    std::fs::write(repo.join("amended.txt"), "amended.txt\n")?;
+    git(&repo, &["add", "amended.txt"])?;
     git(&repo, &["commit", "-q", "-m", "second"])?;
-    std::fs::write(repo.join("staged.txt"), "x\n")?;
+    git(&repo, &["rm", "-q", "--cached", "amended.txt"])?;
+    git(
+        &repo,
+        &["commit", "-q", "--amend", "-m", "second, untracked"],
+    )?;
+    std::fs::write(repo.join("amended.txt"), "rewritten since\n")?;
+    std::fs::write(repo.join("staged.txt"), "staged\n")?;
     git(&repo, &["add", "staged.txt"])?;
+    std::fs::write(repo.join("unstaged.txt"), "unstaged\n")?;
+    git(&repo, &["add", "unstaged.txt"])?;
+    git(&repo, &["reset", "-q", "unstaged.txt"])?;
     for file in ["untracked.txt", "d/u.txt"] {
-        std::fs::write(repo.join(file), "x\n")?;
+        std::fs::write(repo.join(file), format!("clean {file}\n"))?;
     }
+    let broken = root.join("broken");
+    std::fs::create_dir_all(&broken)?;
+    git(&broken, &["init", "-q", "-b", "main"])?;
+    std::fs::write(broken.join(".git/HEAD"), "not a ref\n")?;
+    std::fs::write(broken.join("u.txt"), "clean\n")?;
     let outside = root.join("elsewhere/k");
     let made = |entry: PathBuf| {
         let wall = Wall {
             deny_read: vec![entry],
             ..Wall::default()
         };
-        wall.launched().map(|wall| wall.binding)
+        wall.launched().map(|wall| wall.binding())
     };
-    for stored in ["tracked.txt", "gone.txt", "staged.txt", "d"] {
-        let refused = made(repo.join(stored)).err().map(|e| e.to_string());
+    let stored = [
+        "tracked.txt",
+        "gone.txt",
+        "amended.txt",
+        "staged.txt",
+        "unstaged.txt",
+        "d",
+    ];
+    let stored = stored.map(|file| repo.join(file));
+    for entry in stored.into_iter().chain([broken.join("u.txt")]) {
+        let refused = made(entry.clone()).err().map(|e| e.to_string());
+        let said = refused.as_deref().unwrap_or_default();
         assert!(
-            refused
-                .as_deref()
-                .is_some_and(|said| said.contains("git show")),
-            "{stored}: {refused:?}"
+            said.contains(&format!("cannot wall {}: ", entry.display()))
+                && said.contains("git show")
+                && said.contains("git reflog expire --expire=now --all"),
+            "{}: {refused:?}",
+            entry.display()
         );
     }
     for fine in [repo.join("untracked.txt"), repo.join("d/u.txt"), outside] {

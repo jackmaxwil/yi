@@ -141,7 +141,7 @@ impl SubagentHost {
     /// meet, a launch wall binding it, with the wall entries its profile adds. `None` refuses.
     pub(crate) fn owned_tree(&self, name: &str) -> Option<(PathBuf, Walled)> {
         let trees = free().lock().unwrap_or_else(PoisonError::into_inner);
-        self.free_tree(&trees, name, self.held_wall().binding)?;
+        self.free_tree(&trees, name, self.held_wall().binding())?;
         let (tree, _, walled) = trees.get(&self.free_key(name))?;
         Some((tree.path().to_path_buf(), walled.clone()))
     }
@@ -149,7 +149,7 @@ impl SubagentHost {
     /// The launch wall's `deny_read` entries as repository paths, which no snapshot stores.
     pub(crate) fn unstored(&self) -> Vec<String> {
         let wall = self.held_wall();
-        if !wall.binding {
+        if !wall.binding() {
             return Vec::new();
         }
         let top = crate::wall::real(&ops::top(&self.options.cwd));
@@ -248,18 +248,6 @@ impl SubagentHost {
             let mapped = wall.clone().across(&roots);
             (mapped.deny_read, mapped.deny_write)
         });
-        // Invariant: an untracked read-walled file came as dirt; the fork keeps no copy of it.
-        let copies = walled.0.iter().filter(|copy| copy.starts_with(tree.path()));
-        for copy in copies.filter(|copy| copy.symlink_metadata().is_ok()) {
-            let gone = match copy.is_dir() && !copy.is_symlink() {
-                true => std::fs::remove_dir_all(copy),
-                false => std::fs::remove_file(copy),
-            };
-            if let Err(error) = gone {
-                let _discarding_is_the_point = discard_free(tree, None);
-                return Err(format!("the fork kept {}: {error}", copy.display()));
-            }
-        }
         free()
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

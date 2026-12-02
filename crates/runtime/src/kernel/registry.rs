@@ -32,7 +32,7 @@ impl HostRegistry {
     /// `exec.spawn tree=` never falls back to the lookup by checkout and name alone.
     #[must_use]
     pub fn with_wall(mut self, wall: crate::wall::Wall) -> Self {
-        if wall.binding {
+        if wall.binding() {
             let _a_host_lookup_set_first_stands = self.trees.set(Arc::new(|_: &str| None));
         }
         self.wall = wall;

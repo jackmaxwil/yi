@@ -133,13 +133,23 @@ pub trait MemberTrees: Send + Sync {
 /// A reader's or worker's way to its parent's family of trees: weak, as [`ParentTranscript`] is.
 pub struct ParentTrees(pub std::sync::Weak<crate::subagent::SubagentHost>);
 
+/// Invariant: under a launch wall a child reaches its family's worktrees and none of the free
+/// trees its parent forked, which the parent's own owner test would let through.
 impl MemberTrees for ParentTrees {
     fn cwd_of(&self, agent: &str) -> Option<PathBuf> {
-        MemberTrees::cwd_of(&*self.0.upgrade()?, agent)
+        let host = self.0.upgrade()?;
+        match host.held_wall().binding() {
+            true => crate::subagent::SubagentHost::cwd_of(&host, agent),
+            false => MemberTrees::cwd_of(&*host, agent),
+        }
     }
 
     fn diff_rows(&self, agent: &str) -> Result<Vec<String>, String> {
         let host = self.0.upgrade().ok_or("the parent session has ended")?;
+        let member = crate::subagent::SubagentHost::cwd_of(&host, agent).is_some();
+        if host.held_wall().binding() && !member {
+            return Err(format!("no tree named \"{agent}\" here"));
+        }
         MemberTrees::diff_rows(&*host, agent)
     }
 }

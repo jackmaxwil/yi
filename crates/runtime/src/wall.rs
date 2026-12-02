@@ -21,10 +21,15 @@ pub struct Wall {
     pub isolated: bool,
     /// Invariant: true only for a wall a person or a program set at launch, which every refusing
     /// row of the table binds; a wall a model gave its child keeps to honest-agent checks.
-    pub binding: bool,
+    pub binding: Launched,
     /// The rows this wall is met by: the real table, or a test's copy with one row switched.
     pub table: table::Table,
 }
+/// Whether a wall was set at launch: true only through [`Wall::launched`] or a launched parent,
+/// since no code outside this crate can build a true one.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Launched(bool);
+
 fn parse_paths(value: Option<&Value>, cwd: &Path, key: &str) -> Result<Vec<PathBuf>, String> {
     let Some(value) = value.filter(|value| !value.is_null()) else {
         return Ok(Vec::new());
@@ -112,16 +117,25 @@ impl Wall {
         !self.is_empty() || self.isolated || self.container.is_some()
     }
 
-    /// Hereditary shrink (plan section 7.6): the child is denied all its parent is denied.
-    #[must_use]
-    pub fn under(mut self, parent: &Self) -> Self {
+    /// Invariant: a child is denied all its parent is (plan section 7.6), and a launch wall's
+    /// child meets [`Wall::launched`]'s check for the read entries it adds.
+    pub fn under(mut self, parent: &Self) -> Result<Self, StoredRead> {
+        let added = self.deny_read.iter().filter(|_| parent.binding.0);
+        if let Some(refused) = added.into_iter().find_map(|entry| stored(entry)) {
+            return Err(refused);
+        }
         self.deny_write.extend(parent.deny_write.iter().cloned());
         self.deny_read.extend(parent.deny_read.iter().cloned());
         self.deny_url.extend(parent.deny_url.iter().cloned());
         self.isolated |= parent.isolated || parent.container.is_some();
-        self.binding |= parent.binding;
+        self.binding.0 |= parent.binding.0;
         self.table = parent.table;
-        self
+        Ok(self)
+    }
+
+    /// Whether a person or a program set this wall at launch, through [`Wall::launched`].
+    pub fn binding(&self) -> bool {
+        self.binding.0
     }
 
     pub fn from_kwargs(kwargs: &Map<String, Value>, cwd: &Path) -> Result<Self, String> {
@@ -178,7 +192,7 @@ impl Wall {
 
     /// A launch wall's refusal names the entry and who set it; any other keeps the old sentence.
     pub(crate) fn refusal(&self, verb: &str, target: &str, kind: &str, entry: &Path) -> String {
-        match self.binding {
+        match self.binding.0 {
             true => format!(
                 "Denied by the wall: `{verb}` would reach {target}, under this session's {kind} entry {}. {}",
                 entry.display(),
@@ -194,7 +208,7 @@ impl Wall {
         if let Some(refused) = self.deny_read.iter().find_map(|entry| stored(entry)) {
             return Err(refused);
         }
-        self.binding = true;
+        self.binding = Launched(true);
         Ok(self)
     }
 
@@ -315,11 +329,14 @@ impl Wall {
 pub(crate) fn real(path: &Path) -> PathBuf {
     let path = yi_permission::lexical_normalize(path);
     let resolved = |head: &Path| {
-        Some(
-            std::fs::canonicalize(head)
-                .ok()?
-                .join(path.strip_prefix(head).ok()?),
-        )
+        let (real, rest) = (
+            std::fs::canonicalize(head).ok()?,
+            path.strip_prefix(head).ok()?,
+        );
+        Some(match rest.as_os_str().is_empty() {
+            true => real,
+            false => real.join(rest),
+        })
     };
     path.ancestors().find_map(resolved).unwrap_or(path)
 }
@@ -327,28 +344,42 @@ pub(crate) fn real(path: &Path) -> PathBuf {
 /// A `deny_read` entry a launch wall cannot hold: git's store has the bytes it walls.
 #[derive(Debug, thiserror::Error)]
 #[error(
-    "deny_read cannot wall {path}: {why}, so git's store already holds its bytes and `git show` reads them past any wall on the path; untrack it and purge it from the history, or wall it with deny_write"
+    "deny_read cannot wall {path}: {why}, so `git show` or `git cat-file` reads its bytes past any wall on the path. Untrack it, then clear git's store of it with `git reflog expire --expire=now --all` and `git gc --prune=now` (its current bytes, the history and the reflog are searched; an older version left dangling is not); or wall it with deny_write"
 )]
 pub struct StoredRead {
     path: String,
-    why: &'static str,
+    why: String,
 }
 
-/// Whether git stores `entry` or a path under it: in the index or in any commit, one bounded
-/// git call each; an entry outside any repository is stored nowhere.
+/// The most files under one walled folder whose bytes a launch is checked against the store for.
+const STORE_FILES_MAX: usize = 4096;
+
+/// Whether git stores `entry` or a path under it: in the index, any commit, the reflog, or as the
+/// bytes it holds now. Outside any repository means no `.git` above it, never a git error.
 fn stored(entry: &Path) -> Option<StoredRead> {
     let entry = real(entry);
+    let refuse = |why: String| {
+        Some(StoredRead {
+            path: entry.display().to_string(),
+            why,
+        })
+    };
     let dir = entry.ancestors().find(|dir| dir.is_dir())?;
-    let top = real(Path::new(
-        crate::lane::git(dir, &["rev-parse", "--show-toplevel"])
-            .ok()?
-            .trim(),
-    ));
-    let rel = entry
-        .strip_prefix(&top)
-        .ok()?
-        .to_string_lossy()
-        .into_owned();
+    if !(dir.ancestors()).any(|at| at.join(".git").symlink_metadata().is_ok()) {
+        return None;
+    }
+    let git = |at: &Path, args: &[&str]| crate::lane::git(at, args).map_err(|e| e.to_string());
+    let top = match git(dir, &["rev-parse", "--show-toplevel"]) {
+        Ok(top) => real(Path::new(top.trim())),
+        Err(said) => return refuse(format!("git could not name its repository ({said})")),
+    };
+    let Ok(rel) = entry.strip_prefix(&top) else {
+        return refuse(format!(
+            "it lies outside the repository git names, {}",
+            top.display()
+        ));
+    };
+    let rel = rel.to_string_lossy();
     let spec = format!(":(literal,top){}", if rel.is_empty() { "." } else { &rel });
     let asks = [
         (
@@ -356,22 +387,51 @@ fn stored(entry: &Path) -> Option<StoredRead> {
             "it is tracked in the index",
         ),
         (
-            vec!["log", "--all", "-1", "--format=%H", "--", spec.as_str()],
-            "a commit holds it",
+            vec![
+                "log",
+                "--all",
+                "--reflog",
+                "-1",
+                "--format=%H",
+                "--",
+                spec.as_str(),
+            ],
+            "a commit or the reflog holds it",
         ),
     ];
-    let path = entry.display().to_string();
-    asks.into_iter()
-        .find_map(|(args, why)| match crate::lane::git(&top, &args) {
-            Ok(found) => (!found.trim().is_empty()).then(|| StoredRead {
-                path: path.clone(),
-                why,
-            }),
-            Err(_) => Some(StoredRead {
-                path: path.clone(),
-                why: "git could not say whether it stores it",
-            }),
-        })
+    for (args, why) in asks {
+        match git(&top, &args) {
+            Ok(found) if found.trim().is_empty() => {}
+            Ok(_) => return refuse(why.to_owned()),
+            Err(said) => return refuse(format!("git could not say whether it stores it ({said})")),
+        }
+    }
+    let mut files = Vec::new();
+    let mut walk = vec![entry.clone()];
+    while let Some(at) = walk.pop() {
+        let Ok(meta) = at.symlink_metadata() else {
+            continue;
+        };
+        if meta.is_dir() {
+            let listed = std::fs::read_dir(&at).into_iter().flatten().flatten();
+            walk.extend(listed.map(|item| item.path()));
+        } else if meta.is_file() {
+            files.push(at);
+        }
+        if files.len().saturating_add(walk.len()) > STORE_FILES_MAX {
+            return refuse(format!(
+                "it holds more than {STORE_FILES_MAX} files, past what a launch checks git's store for"
+            ));
+        }
+    }
+    files.iter().find_map(|file| {
+        let file = file.to_string_lossy();
+        let hash = git(&top, &["hash-object", "--", &file]).ok()?;
+        git(&top, &["cat-file", "-e", hash.trim()]).ok()?;
+        refuse(format!(
+            "git's store holds its bytes, from an add since undone ({file})"
+        ))
+    })
 }
 
 fn under<'a>(targets: &[PathBuf], denied: &[&'a PathBuf]) -> Option<&'a PathBuf> {

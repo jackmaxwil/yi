@@ -96,7 +96,7 @@ impl Table {
     /// Invariant: only a launch wall with an entry is asked anything, so an unwalled holder and
     /// one a model walled take the path they took before the table; a name with no row refuses.
     pub fn gate(&self, name: &str, shown: &str, wall: &Wall, lift: &str) -> Option<String> {
-        if !wall.binding || wall.is_empty() {
+        if !wall.binding() || wall.is_empty() {
             return None;
         }
         let Some(row) = self.0.iter().find(|row| row.name == name) else {
@@ -123,7 +123,7 @@ impl Table {
     /// so a test that switches the row inert switches the handler's check off with it.
     pub fn binds(&self, name: &str, wall: &Wall) -> bool {
         let checked = |row: &&Row| [row.read, row.write, row.url].contains(&Checked);
-        wall.binding
+        wall.binding()
             && !wall.is_empty()
             && self.0.iter().filter(checked).any(|row| row.name == name)
     }

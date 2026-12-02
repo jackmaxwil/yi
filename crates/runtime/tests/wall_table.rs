@@ -485,12 +485,15 @@ async fn a_verb_with_no_row_is_refused_only_under_a_launch_wall() -> TestResult 
         registry.with_wall(wall)
     };
     let project = std::path::Path::new("/work");
+    let launched = launched(project)?;
     let model = Wall {
-        binding: false,
-        ..launched(project)?
+        deny_write: launched.deny_write.clone(),
+        deny_read: launched.deny_read.clone(),
+        deny_url: launched.deny_url.clone(),
+        ..Wall::default()
     };
     assert!(send(&stub(model), "made.up", json!({})).await.is_ok());
-    let said = send(&stub(launched(project)?), "made.up", json!({}))
+    let said = send(&stub(launched), "made.up", json!({}))
         .await
         .err()
         .unwrap_or_default();
