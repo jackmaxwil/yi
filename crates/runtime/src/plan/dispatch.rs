@@ -13,7 +13,7 @@ use super::store::draft;
 use crate::fetch::FetchLog;
 use crate::goal::DeliverFn;
 use crate::subagent::SubagentHost;
-use yi_types::plan::doc::{DocError, PlanId, SPAWN_CAP, TodoState};
+use yi_types::plan::doc::{DocError, PlanId, TodoState};
 use yi_types::plan::ledger::EffectId;
 
 pub struct SessionDelegate {
@@ -105,11 +105,9 @@ impl PlanEngine {
             return Ok(());
         }
         let spent = txn.state.plan(root)?.spawns();
-        if spent >= SPAWN_CAP {
-            return Err(PlanOpError::SpawnCeilingExhausted {
-                spent,
-                cap: SPAWN_CAP,
-            });
+        let cap = super::client::spawn_cap(root, &txn.records);
+        if spent >= cap {
+            return Err(PlanOpError::SpawnCeilingExhausted { spent, cap });
         }
         let attempt = todo.attempt;
         // Invariant: a journal outlives the pid, so the effect id carries the clock too.

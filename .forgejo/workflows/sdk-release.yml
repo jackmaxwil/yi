@@ -29,4 +29,6 @@ jobs:
           FORGEJO_OWNER: ${{ github.repository_owner }}
           SDK_TOKEN: ${{ secrets.SDK_PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
-        run: python3 scripts/sdk_release.py publish "$TAG"
+        # Incident: the runner's bare python3 is 3.10 and the version reader needs tomllib, so the first tagged run died
+        # before it built anything; py.sh is the interpreter ladder the gates use.
+        run: '"$(scripts/py.sh)" scripts/sdk_release.py publish "$TAG"'

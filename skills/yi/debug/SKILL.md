@@ -5,7 +5,7 @@ description: >
   repository gives you, one hypothesis at a time. Use when a test fails,
   a panic or a compiler error appears in a result, a command behaves
   differently from what the code says, or the user reports a bug. Do NOT
-  use to run the suite for a status check (that is the gate skill).
+  use to prove a change works (that is the verify skill).
 trigger: panicked at, error[E, FAILED, thread ', test result: FAILED
 ---
 
@@ -19,15 +19,14 @@ The smallest form that still fails, in this order of preference: one test,
 one command, one script. Until you have a reproduction you have a report.
 
 ```
-cargo nextest run -p <crate> -E 'test(<name>)' --no-capture
-RUST_BACKTRACE=1 cargo nextest run -p <crate> -E 'test(<name>)' --no-capture
-./target/debug/yi ask --model faux/faux-1 "<prompt>" --json     # the loop, offline
-yi tui --headless --keys <script> --frames <dir> --here            # the TUI, frames dumped
+pytest tests/test_x.py -k <name> -x        # or: cargo test <name>, go test -run <name>, npm test -- -t <name>
+RUST_BACKTRACE=1 cargo test <name>          # the stack, where the runtime offers one
+<the failing command, verbatim, from a fresh shell>
 ```
 
-For a TUI failure read the frame dump the run wrote before the diff. For a
-runtime failure read the session file the run wrote (`~/.yi/sessions/…`).
-For a race, the evidence is in the run, not in the code.
+Read what the failing run left before the diff: its log, its output, the
+files it wrote, a screenshot of the screen it drew. For a race, the
+evidence is in the run, not in the code.
 
 ## One hypothesis at a time
 
@@ -51,8 +50,7 @@ the named path leaves the siblings broken.
 
 Write the test that fails for the cause's own reason. Revert the fix, run
 the test, watch it fail, restore the fix, run it again. A test that passes
-on the first try against broken code proved nothing; two shipped this way
-in this repository.
+on the first try against broken code proved nothing.
 
 ## When the gate is red after your change
 
@@ -60,10 +58,10 @@ It was your change. Fix the code, never the baseline, never the test. The
 one exception is a gate that measures wall time (startup) under a
 concurrent build; re-measure idle before believing it, never to explain
 away a number that stays high. A stale-cache theory is tested by
-`touch`ing the crate's `lib.rs` and re-running, not by believing it.
+`touch`ing the changed source file and re-running, not by believing it.
 
 ## Sandbox denials are not bugs
 
 `PermissionDenied` on a socket bind, a network call or a write outside the
-working tree inside auto mode is the sandbox. See the gate skill's list of
-tests that cannot pass inside it.
+working tree inside auto mode is the sandbox. Name the denial; it says
+nothing about the code.

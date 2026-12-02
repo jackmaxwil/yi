@@ -64,8 +64,8 @@ the request did not establish; say it is open.
 Good:
 
 ```
-- Parse folded frontmatter (check: cargo nextest run -p yi-runtime -E 'test(a_folded_description)')
-- Route project skills under $HOME to the yard (check: … -E 'test(a_project_under_home)')
+- Parse folded frontmatter (check: pytest tests/test_frontmatter.py -k folded_description)
+- Route project skills under $HOME to the yard (check: … -k project_under_home)
 - Dedupe identical instruction files (check: … -E 'test(identical_instruction_files)')
 ```
 

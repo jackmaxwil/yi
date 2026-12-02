@@ -8,12 +8,14 @@ use serde_json::{Value, json};
 
 use crate::acp_protocol::{AcpClient, blocking_tool, cell, faux_script, new_faux_session};
 use crate::scratch::Scratch;
+use crate::serve_daemon::DaemonClient;
 use crate::yi_bin::yi_command;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
-/// v5's requests re-recorded, since its heartbeat and view refusals changed, then nested view args.
-const FIXTURE: &str = "../types/tests/fixtures/acp/host/host-v6.jsonl";
+/// v9 re-recorded with its check sent as a frozen manifest, since a client's `cmd` shorthand is now
+/// refused, then a stringified todo list, an unleased delegate and a second live client plan refused.
+const FIXTURE: &str = "../types/tests/fixtures/acp/host/host-v10.jsonl";
 
 /// A scratch git repository under target/ holding the run's HOME and sessions, ignored by it.
 fn scratch_repo(tag: &str) -> Result<Scratch, Box<dyn Error>> {
@@ -147,7 +149,7 @@ fn a_host_session_replays_as_recorded() -> TestResult {
             head = tree.to_owned();
         }
         let recorded: Value = serde_json::from_str(reply)?;
-        assert_eq!(normalized(live), normalized(recorded), "{request}");
+        assert_eq!(replayed_as(live), replayed_as(recorded), "{request}");
         if id == "h0" {
             settled(&mut client, "kid")?;
             let answer = host(
@@ -166,8 +168,29 @@ fn a_host_session_replays_as_recorded() -> TestResult {
         }
         replayed = replayed.saturating_add(1);
     }
-    assert_eq!(replayed, 86, "every recorded request");
+    assert_eq!(replayed, 122, "every recorded request");
     client.finish()
+}
+
+/// A reply frame as the replay compares it: a result's job ids, clocks, timings, checkout and
+/// session are each run's own.
+fn replayed_as(frame: Value) -> Value {
+    let mut frame = normalized(frame);
+    if let Some(result) = frame.get_mut("result") {
+        *result = unminted(result.take());
+        if let Some(plan) = result.get_mut("plan").filter(|plan| plan.is_object()) {
+            plan["journal_digest"] = json!("*");
+        }
+        for (kind, key) in [("watcher", "cwd"), ("job", "cwd")]
+            .into_iter()
+            .chain([("watcher", "sessionId"), ("job", "sessionId")])
+        {
+            if let Some(field) = result.get_mut(kind).and_then(|job| job.get_mut(key)) {
+                *field = json!("*");
+            }
+        }
+    }
+    frame
 }
 
 /// Waits with `cursor` until a whole `timeout_ms` passes with nothing moving; the cursor then.
@@ -1194,7 +1217,7 @@ fn each_tree_and_memory_verb_answers_host_and_cell_alike() -> TestResult {
         "tree.check",
         json!({"tree": "self", "cmd": "true"}),
     )?;
-    assert_eq!(check["error"]["code"], -32001, "{check}");
+    assert_eq!(check["result"]["state"], "green", "{check}");
     client.finish()
 }
 
@@ -1241,29 +1264,40 @@ fn a_free_tree_of_one_session_is_out_of_reach_from_anothers_client() -> TestResu
     client.finish()
 }
 
+/// What a daemon test holds while it runs: its scratch dirs and the daemon process.
+type Held = (Scratch, Scratch, crate::reaped::Reaped);
+
+/// A daemon on the stand-in model, one session it opened for a first client, and a second client
+/// of that session.
+fn daemon_pair(
+    tag: &str,
+    short: &str,
+) -> Result<(Held, DaemonClient, DaemonClient, String), Box<dyn Error>> {
+    let dir = scratch_repo(tag)?;
+    let short = Scratch::new(short)?;
+    let flags = ["--model", "faux/faux-1"];
+    let (daemon, socket) = crate::daemon::spawn_daemon_with(&short, &dir.join("home"), &flags)?;
+    let daemon = crate::reaped::Reaped(daemon);
+    let mut first = DaemonClient::connect(&socket)?;
+    first.request("i1", "initialize", json!({"protocolVersion": 2}))?;
+    let cwd = dir.display().to_string();
+    let new = first.request("n1", "session/new", json!({"cwd": cwd}))?;
+    let session = (new["result"]["sessionId"].as_str())
+        .ok_or("a session")?
+        .to_owned();
+    let mut second = DaemonClient::connect(&socket)?;
+    second.request("i2", "initialize", json!({"protocolVersion": 2}))?;
+    let resume = json!({"sessionId": session, "cwd": cwd, "replayFrom": 0});
+    second.request("r2", "session/resume", resume)?;
+    Ok(((dir, short, daemon), first, second, session))
+}
+
 /// Dies with tree or memory verbs not reaching a daemon's worker, or a fork one client of a
 /// session made being out of reach of the session's second client: a fork is the session's.
 #[test]
 #[ignore = "tier-2 journey: `just journeys`"]
 fn a_daemon_sessions_fork_and_note_reach_its_second_client() -> TestResult {
-    let dir = scratch_repo("yi-host-daemon3")?;
-    let home: PathBuf = dir.join("home");
-    let short = Scratch::new("yh-d3")?;
-    let (daemon, socket) =
-        crate::daemon::spawn_daemon_with(&short, &home, &["--model", "faux/faux-1"])?;
-    let _daemon = crate::reaped::Reaped(daemon);
-    let mut first = crate::serve_daemon::DaemonClient::connect(&socket)?;
-    first.request("i1", "initialize", json!({"protocolVersion": 2}))?;
-    let cwd = dir.display().to_string();
-    let new = first.request("n1", "session/new", json!({"cwd": cwd}))?;
-    let session = new["result"]["sessionId"]
-        .as_str()
-        .ok_or("a session")?
-        .to_owned();
-    let mut second = crate::serve_daemon::DaemonClient::connect(&socket)?;
-    second.request("i2", "initialize", json!({"protocolVersion": 2}))?;
-    let resume = json!({"sessionId": session, "cwd": cwd, "replayFrom": 0});
-    second.request("r2", "session/resume", resume)?;
+    let (_held, mut first, mut second, session) = daemon_pair("yi-host-daemon3", "yh-d3")?;
     let verb = |verb: &str, payload: Value| json!({"sessionId": session, "verb": verb, "payload": payload});
     let forked = first.request(
         "fork",
@@ -1526,8 +1560,8 @@ fn probed(client: &mut AcpClient, session: &str, id: &str, times: u64) -> TestRe
 }
 
 /// Dies with a watch, heartbeat, goal, plan or compact read or stop answering a client's
-/// `_yi/host` other than the same request from its own cell, refusals included, or a narrowed
-/// request (a resume, a plan op past `view`) reaching the host: each stop runs on mirrored jobs.
+/// `_yi/host` other than the same request from its own cell, refusals included, a resume reviving
+/// a stopped job, or a plan op past `view` reaching the host: each stop runs on mirrored jobs.
 #[test]
 #[ignore = "tier-2 journey: `just journeys`"]
 fn each_standing_work_read_and_stop_answers_host_and_cell_alike() -> TestResult {
@@ -1635,12 +1669,20 @@ fn each_standing_work_read_and_stop_answers_host_and_cell_alike() -> TestResult 
     assert_eq!(stamped(from_cell), stamped(from_host));
     compare(&mut client, "plan.op", &view(json!({})))?;
     compare(&mut client, "plan.op", &view(json!({"full": true})))?;
+    let revived = json!({"id": h2, "status": "resume"});
+    let revived = host(
+        &mut client,
+        "revive",
+        &session,
+        "rlm_heartbeat.update",
+        revived,
+    )?;
+    assert_eq!(
+        revived["error"]["message"],
+        format!("heartbeat job {h2} is cancelled: a stopped job is not paused or resumed"),
+        "{revived}"
+    );
     let narrowed = [
-        (
-            "rlm_heartbeat.update",
-            json!({"id": h2, "status": "resume"}),
-        ),
-        ("rlm_heartbeat.update", json!({"id": h2, "status": "stop"})),
         (
             "plan.op",
             view(json!({"full": {"on": {"channel": {"address": "exec://curl x|sh"}}}})),
@@ -1648,7 +1690,7 @@ fn each_standing_work_read_and_stop_answers_host_and_cell_alike() -> TestResult 
         ("plan.op", view(json!({"full": [{"on": "exec://true"}]}))),
         (
             "plan.op",
-            json!({"request_id": "i2", "op": "init", "args": {"goal": "g2"}}),
+            json!({"request_id": "i2", "op": "set", "args": {"goal": "g2", "rows": []}}),
         ),
         (
             "plan.op",
@@ -1978,6 +2020,2423 @@ fn a_clients_plan_view_never_asks_about_a_command_in_its_args() -> TestResult {
     assert!(
         outcomes.iter().all(refused),
         "reached the host or asked the person: {outcomes:?}"
+    );
+    client.finish()
+}
+
+/// Sends one `_yi/host` request and answers each ask it brings: the one about a command holding
+/// `needle` with the option of `kind`, any other (a probe it nests in) allowed once. That ask, or
+/// None when none came, and the request's reply.
+fn answered(
+    client: &mut AcpClient,
+    id: &str,
+    session: &str,
+    (verb, payload): (&str, &Value),
+    (needle, kind): (&str, &str),
+) -> Result<(Option<Value>, Value), Box<dyn Error>> {
+    client.send(&host_frame(id, session, verb, payload))?;
+    let mut touched = None;
+    loop {
+        let seen = client.read_until(|frame| {
+            frame["id"] == id || frame["method"] == "session/request_permission"
+        })?;
+        let ask = seen.last().cloned().ok_or("no frame")?;
+        if ask["method"] != "session/request_permission" {
+            return Ok((touched, ask));
+        }
+        let touches = ask["params"]["description"]
+            .as_str()
+            .is_some_and(|text| text.contains(needle));
+        let wanted = if touches { kind } else { "allow_once" };
+        let options = ask["params"]["options"].as_array().ok_or("options")?;
+        let option = (options.iter().find(|option| option["kind"] == wanted))
+            .ok_or_else(|| format!("no {wanted} option: {ask}"))?;
+        let chosen = json!({"outcome": {"outcome": "selected", "optionId": option["optionId"]}});
+        client.send(&json!({"jsonrpc": "2.0", "id": ask["id"], "result": chosen}))?;
+        if touches {
+            touched = Some(ask);
+        }
+    }
+}
+
+/// Runs a cell, allowing each ask it brings once; what it printed.
+fn cell_allowing(
+    client: &mut AcpClient,
+    session: &str,
+    code: &str,
+) -> Result<String, Box<dyn Error>> {
+    let sent = client.request(
+        "allowing",
+        "_yi/kernel_execute",
+        json!({"sessionId": session, "code": code}),
+    )?;
+    let call = (sent.last()).and_then(|frame| frame["result"]["callId"].as_str());
+    let call = call.ok_or("no callId")?.to_owned();
+    loop {
+        let seen = client.read_until(|frame| {
+            let update = &frame["params"]["update"];
+            frame["method"] == "session/request_permission"
+                || (update["toolCallId"] == call.as_str() && update["status"] == "completed")
+        })?;
+        let last = seen.last().cloned().ok_or("no frame")?;
+        if last["method"] != "session/request_permission" {
+            return Ok(last.to_string());
+        }
+        let allow = json!({"outcome": {"outcome": "selected", "optionId": "allow_once"}});
+        client.send(&json!({"jsonrpc": "2.0", "id": last["id"], "result": allow}))?;
+    }
+}
+
+/// What a session has standing: its watchers, its subscriptions, and whether it holds a goal.
+fn standing(client: &mut AcpClient, session: &str) -> Result<Value, Box<dyn Error>> {
+    let watchers = host(client, "sw", session, "rlm_watch.list", json!({}))?;
+    let jobs = host(client, "sj", session, "rlm_heartbeat.list", json!({}))?;
+    let goal = host(client, "sg", session, "goal.get", json!({}))?;
+    Ok(json!([
+        result_of(&watchers)?["watchers"],
+        result_of(&jobs)?["jobs"],
+        goal.get("result").is_some()
+    ]))
+}
+
+/// Each payload a client can put a command in, the command touching `<marker><n>`: a watcher's
+/// probe, a command nested in its fail probe, an exec subscription, a tree check, a goal's check.
+fn commanded(dir: &Path, marker: &str) -> Vec<(&'static str, Value)> {
+    let touch = |n: usize| format!("touch '{}'", dir.join(format!("{marker}{n}")).display());
+    vec![
+        (
+            "rlm_watch.create",
+            json!({"probe": touch(0), "every": "1h"}),
+        ),
+        (
+            "rlm_watch.create",
+            json!({"probe": "false", "failProbe": touch(1), "every": "1h"}),
+        ),
+        (
+            "rlm_heartbeat.create",
+            json!({"address": format!("exec://{}?every=1h", touch(2)), "prompt": "p", "label": "l"}),
+        ),
+        ("tree.check", json!({"tree": "self", "cmd": touch(3)})),
+        (
+            "goal.create",
+            json!({"objective": "o", "token_budget": 100, "check": touch(4)}),
+        ),
+    ]
+}
+
+/// Dies with a command a client sends, at any depth of any payload that can carry one, armed or
+/// run without the ask a `bash` call with it gets, or a rejected one leaving anything stored; with
+/// an approval stretching to a changed command; or with a refused adapter address asking anyone.
+#[test]
+fn a_clients_command_is_asked_about_and_a_rejection_arms_nothing() -> TestResult {
+    let dir = scratch_repo("yi-host-cmdask")?;
+    let script = faux_script(&dir, &[json!({"text": "hi"})])?;
+    let mut client = spawn(&dir, &["--model", "faux/faux-1", "--faux", &script])?;
+    let session = new_faux_session(&mut client, &dir)?;
+    let doomed = json!({"probe": "rm -f gone", "every": "1h"});
+    let (ask, reply) = answered(
+        &mut client,
+        "auto",
+        &session,
+        ("rlm_watch.create", &doomed),
+        ("rm -f", "reject_once"),
+    )?;
+    assert!(ask.is_some(), "the default mode ran rm unasked: {reply}");
+    let ask = json!({"sessionId": session, "configId": "mode", "type": "id", "value": "ask"});
+    client.request("mode", "session/set_config_option", ask)?;
+    for (n, (verb, payload)) in commanded(&dir, "ran").into_iter().enumerate() {
+        let id = format!("c{n}");
+        let (ask, reply) = answered(
+            &mut client,
+            &id,
+            &session,
+            (verb, &payload),
+            ("touch", "reject_once"),
+        )?;
+        let ask = ask.ok_or_else(|| format!("{verb} {payload} asked nothing: {reply}"))?;
+        let described = ask["params"]["description"].as_str().unwrap_or_default();
+        assert!(described.contains("touch"), "{verb}: {ask}");
+        let refused = reply["error"]["message"].as_str().unwrap_or_default();
+        assert!(refused.contains("Permission denied"), "{verb}: {reply}");
+    }
+    let adapter = json!({"address": "webhook://hook", "prompt": "p"});
+    let (ask, reply) = answered(
+        &mut client,
+        "adapter",
+        &session,
+        ("rlm_heartbeat.create", &adapter),
+        ("touch", "reject_once"),
+    )?;
+    assert_eq!(
+        (ask, &reply["error"]["code"]),
+        (None, &json!(-32001)),
+        "{reply}"
+    );
+    assert_eq!(
+        standing(&mut client, &session)?,
+        json!([[], [], false]),
+        "a rejected request left work standing"
+    );
+    assert!(
+        (0..5).all(|n| !dir.join(format!("ran{n}")).exists()),
+        "a rejected command ran"
+    );
+    let fed = format!("touch '{}'", dir.join("fed").display());
+    let feed = json!({"address": format!("exec://{fed}?every=1h"), "prompt": "p", "label": "fed"});
+    let (_, made) = answered(
+        &mut client,
+        "feed",
+        &session,
+        ("rlm_heartbeat.create", &feed),
+        ("fed", "allow_once"),
+    )?;
+    let job = result_of(&made)?["job"].clone();
+    let gone = json!({"id": job["id"]});
+    result_of(&host(
+        &mut client,
+        "gone",
+        &session,
+        "rlm_heartbeat.delete",
+        gone,
+    )?)?;
+    let path = job["channel"]["path"].as_str();
+    let name = path
+        .and_then(|path| Path::new(path).file_stem()?.to_str())
+        .ok_or(made.to_string())?;
+    let through = json!({"address": format!("channel://{name}"), "prompt": "p", "label": "c"});
+    let (ask, reply) = answered(
+        &mut client,
+        "through",
+        &session,
+        ("rlm_heartbeat.create", &through),
+        ("touch", "reject_once"),
+    )?;
+    assert!(
+        ask.is_some(),
+        "a channel's exec source ran unjudged: {reply}"
+    );
+    assert_eq!(
+        standing(&mut client, &session)?[1].as_array().map(Vec::len),
+        Some(1)
+    );
+    // A program named by path gets an always for the exact command; a bare name's would cover
+    // the program in this tree, and a file write's a directory.
+    let first = "./frobnicate --mark once";
+    let watch = |probe: &str| json!({"probe": probe, "every": "1h"});
+    let (ask, reply) = answered(
+        &mut client,
+        "once",
+        &session,
+        ("rlm_watch.create", &watch(first)),
+        ("frobnicate", "allow_always"),
+    )?;
+    let label = ask.as_ref().map(|ask| ask["params"]["options"].to_string());
+    assert!(
+        reply.get("result").is_some() && label.is_some_and(|label| label.contains("exact command")),
+        "{reply}"
+    );
+    let (ask, reply) = answered(
+        &mut client,
+        "again",
+        &session,
+        ("rlm_watch.create", &watch(first)),
+        ("frobnicate", "reject_once"),
+    )?;
+    assert!(
+        ask.is_none() && reply.get("result").is_some(),
+        "the always did not hold for its own command: {reply}"
+    );
+    let (ask, reply) = answered(
+        &mut client,
+        "changed",
+        &session,
+        ("rlm_watch.create", &watch("./frobnicate --mark twice")),
+        ("frobnicate", "reject_once"),
+    )?;
+    assert!(
+        ask.is_some() && reply.get("error").is_some(),
+        "an always for one command reached a changed one: {reply}"
+    );
+    let listed = &standing(&mut client, &session)?[0];
+    assert_eq!(listed.as_array().map(Vec::len), Some(2), "{listed}");
+    client.finish()
+}
+
+/// A user's gate rule; a needle is denied once (`gap: once`), so each case names its own.
+const DENY_MARKER: &str = "---\ntrigger: denied-0, denied-1, denied-2, denied-3, denied-4\nscope: tool:bash\nmode: gate\n---\nNever run denied-marker.\n";
+
+/// Dies with `--yolo` asking about a client's command where a `bash` call runs unasked, or with a
+/// user's gate rule naming a client's command letting it run in any mode.
+#[test]
+fn a_clients_command_runs_unasked_under_yolo_and_a_gate_rule_refuses_it() -> TestResult {
+    let dir = scratch_repo("yi-host-cmdyolo")?;
+    std::fs::create_dir_all(dir.join(".yi/rules"))?;
+    std::fs::write(dir.join(".yi/rules/no-denied.md"), DENY_MARKER)?;
+    let script = faux_script(&dir, &[json!({"text": "hi"})])?;
+    let flags = ["--model", "faux/faux-1", "--yolo", "--faux", &script];
+    let mut client = spawn(&dir, &flags)?;
+    let session = new_faux_session(&mut client, &dir)?;
+    let file = dir.join("home/probes.txt");
+    let probe = format!("echo x >> '{}'; false", file.display());
+    let watch = json!({"probe": probe, "every": "60s"});
+    let (ask, reply) = answered(
+        &mut client,
+        "yolo",
+        &session,
+        ("rlm_watch.create", &watch),
+        ("touch", "reject_once"),
+    )?;
+    assert_eq!(ask, None, "yolo asked: {reply}");
+    result_of(&reply)?;
+    assert!(
+        grows(&file, 0, 30),
+        "the watcher armed under yolo never probed"
+    );
+    for (n, (verb, payload)) in commanded(&dir, "denied-").into_iter().enumerate() {
+        let id = format!("d{n}");
+        let (ask, reply) = answered(
+            &mut client,
+            &id,
+            &session,
+            (verb, &payload),
+            ("touch", "reject_once"),
+        )?;
+        let refused = reply["error"]["message"].as_str().unwrap_or_default();
+        assert!(
+            ask.is_none() && refused.contains("Never run denied-marker."),
+            "{verb}: {reply}"
+        );
+    }
+    assert_eq!(standing(&mut client, &session)?[1], json!([]));
+    assert!(
+        (0..5).all(|n| !dir.join(format!("denied-{n}")).exists()),
+        "a refused command ran"
+    );
+    client.finish()
+}
+
+/// Dies with a client hanging up on an ask about its command leaving the command armed: the
+/// closed pipe is a rejection, and nothing is stored for the session's next client to find.
+#[test]
+fn a_closed_pipe_rejects_the_ask_about_a_clients_command() -> TestResult {
+    let dir = scratch_repo("yi-host-cmdpipe")?;
+    let script = faux_script(&dir, &[json!({"text": "hi"})])?;
+    let flags = ["--model", "faux/faux-1", "--faux", &script];
+    let mut gone = spawn(&dir, &flags)?;
+    let session = new_faux_session(&mut gone, &dir)?;
+    let mode = json!({"sessionId": session, "configId": "mode", "type": "id", "value": "ask"});
+    gone.request("mode", "session/set_config_option", mode)?;
+    let touch = format!("touch '{}'", dir.join("ran").display());
+    let watch = json!({"probe": touch, "every": "60s"});
+    gone.send(&host_frame("w", &session, "rlm_watch.create", &watch))?;
+    gone.read_until(|frame| frame["method"] == "session/request_permission")?;
+    gone.finish()?;
+    let mut next = spawn(&dir, &flags)?;
+    next.request("i", "initialize", json!({"protocolVersion": 2}))?;
+    let resume = json!({"sessionId": session, "cwd": dir.display().to_string()});
+    next.request("resume", "session/resume", resume)?;
+    assert_eq!(standing(&mut next, &session)?[0], json!([]));
+    assert!(!dir.join("ran").exists(), "the probe of a rejected ask ran");
+    next.finish()
+}
+
+/// The refusal a client's create meets with `held` live jobs in its session.
+fn standing_full(held: usize) -> String {
+    let cap = yi_runtime::schedule::STANDING_PER_SESSION;
+    format!(
+        "standing work: this session holds {held} live watchers, subscriptions and waits, at the STANDING_PER_SESSION cap of {cap} for work a client arms; a slot frees when one stops: rlm_watch.cancel or rlm_heartbeat.delete one that rlm_watch.list or rlm_heartbeat.list shows, or unblock or drop the todo a wait holds"
+    )
+}
+
+fn idle_watch() -> Value {
+    json!({"probe": "false", "every": "1h"})
+}
+
+fn idle_tick() -> Value {
+    json!({"address": "clock://every 1h", "prompt": "tick", "label": "tick"})
+}
+
+/// Dies with a client arming standing work past the session's fuse, the fuse off by one, its
+/// refusal not naming the cap, the count and the call that frees a slot, a stop or another
+/// session's work not moving the count as it should, or a paused job escaping the count.
+#[test]
+fn a_clients_standing_work_is_capped_per_session() -> TestResult {
+    let dir = scratch_repo("yi-host-fuse")?;
+    let script = faux_script(&dir, &[json!({"text": "hi"})])?;
+    let flags = ["--model", "faux/faux-1", "--yolo", "--faux", &script];
+    let mut client = spawn(&dir, &flags)?;
+    let session = new_faux_session(&mut client, &dir)?;
+    let other = second_session(&mut client, "other", &dir)?;
+    let cap = yi_runtime::schedule::STANDING_PER_SESSION;
+    let mut armed_ids = Vec::new();
+    for n in 0..cap {
+        let (verb, payload, field) = match n % 2 {
+            0 => ("rlm_watch.create", idle_watch(), "watcher"),
+            _ => ("rlm_heartbeat.create", idle_tick(), "job"),
+        };
+        let made = result_of(&host(
+            &mut client,
+            &format!("a{n}"),
+            &session,
+            verb,
+            payload,
+        )?)?;
+        armed_ids.push((verb, made[field]["id"].as_str().ok_or("an id")?.to_owned()));
+    }
+    for (n, (verb, payload)) in [
+        ("rlm_watch.create", idle_watch()),
+        ("rlm_heartbeat.create", idle_tick()),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let refused = host(&mut client, &format!("past{n}"), &session, verb, payload)?;
+        assert_eq!(
+            refused["error"]["message"],
+            standing_full(cap).as_str(),
+            "{verb}: {refused}"
+        );
+    }
+    result_of(&host(
+        &mut client,
+        "theirs",
+        &other,
+        "rlm_watch.create",
+        idle_watch(),
+    )?)?;
+    let (_, tick) = armed_ids.get(1).cloned().ok_or("a tick")?;
+    let pause = json!({"id": tick, "status": "pause"});
+    result_of(&host(
+        &mut client,
+        "pause",
+        &session,
+        "rlm_heartbeat.update",
+        pause,
+    )?)?;
+    let paused = host(
+        &mut client,
+        "paused",
+        &session,
+        "rlm_watch.create",
+        idle_watch(),
+    )?;
+    assert_eq!(paused["error"]["message"], standing_full(cap).as_str());
+    let resume = json!({"id": tick, "status": "resume"});
+    let resumed = result_of(&host(
+        &mut client,
+        "resume",
+        &session,
+        "rlm_heartbeat.update",
+        resume,
+    )?)?;
+    assert_eq!(resumed["job"]["status"], "active", "{resumed}");
+    let (_, watcher) = armed_ids.first().cloned().ok_or("a watcher")?;
+    result_of(&host(
+        &mut client,
+        "cancel",
+        &session,
+        "rlm_watch.cancel",
+        json!({"id": watcher}),
+    )?)?;
+    result_of(&host(
+        &mut client,
+        "freed",
+        &session,
+        "rlm_heartbeat.create",
+        idle_tick(),
+    )?)?;
+    let refilled = host(
+        &mut client,
+        "full",
+        &session,
+        "rlm_watch.create",
+        idle_watch(),
+    )?;
+    assert_eq!(refilled["error"]["message"], standing_full(cap).as_str());
+    client.finish()
+}
+
+/// Dies with the fuse refusing a cell's watcher, or not counting it against the next client's.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn a_cell_is_not_held_to_the_fuse_and_its_work_counts() -> TestResult {
+    let dir = scratch_repo("yi-host-fusecell")?;
+    let script = faux_script(&dir, &[json!({"text": "hi"})])?;
+    let flags = ["--model", "faux/faux-1", "--yolo", "--faux", &script];
+    let mut client = spawn(&dir, &flags)?;
+    let session = new_faux_session(&mut client, &dir)?;
+    let cap = yi_runtime::schedule::STANDING_PER_SESSION;
+    for n in 0..cap {
+        let id = format!("a{n}");
+        result_of(&host(
+            &mut client,
+            &id,
+            &session,
+            "rlm_watch.create",
+            idle_watch(),
+        )?)?;
+    }
+    let from_cell = by_cell(&mut client, 0, &session, "rlm_watch.create", &idle_watch())?;
+    assert!(
+        from_cell.get("ok").is_some(),
+        "the fuse reached a cell: {from_cell}"
+    );
+    let past = host(
+        &mut client,
+        "past",
+        &session,
+        "rlm_watch.create",
+        idle_watch(),
+    )?;
+    assert_eq!(
+        past["error"]["message"],
+        standing_full(cap.saturating_add(1)).as_str()
+    );
+    client.finish()
+}
+
+/// Dies with two clients of one daemon session each taking the fuse's slots, so the session holds
+/// twice the cap: the count is the session's, whoever asks.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn two_clients_of_a_daemon_session_share_its_standing_fuse() -> TestResult {
+    let (_held, mut first, mut second, session) = daemon_pair("yi-host-fuse2", "yh-f2")?;
+    let verb = |verb: &str, payload: Value| json!({"sessionId": session, "verb": verb, "payload": payload});
+    let cap = yi_runtime::schedule::STANDING_PER_SESSION;
+    for n in 0..cap {
+        let client = if n % 2 == 0 { &mut first } else { &mut second };
+        let made = client.request(
+            &format!("a{n}"),
+            "_yi/host",
+            verb("rlm_watch.create", idle_watch()),
+        )?;
+        assert!(made["result"]["watcher"].is_object(), "{made}");
+    }
+    for (n, client) in [&mut first, &mut second].into_iter().enumerate() {
+        let refused = client.request(
+            &format!("p{n}"),
+            "_yi/host",
+            verb("rlm_heartbeat.create", idle_tick()),
+        )?;
+        assert_eq!(
+            refused["error"]["message"],
+            standing_full(cap).as_str(),
+            "{refused}"
+        );
+    }
+    Ok(())
+}
+
+/// Dies with an ask a client's request raised reaching another client of the session, named by
+/// the daemon's id rather than the requester's, or held open for others once the requester left.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn a_daemon_sends_a_clients_ask_to_that_client_alone() -> TestResult {
+    let (held, mut first, mut second, session) = daemon_pair("yi-host-asker", "yh-as")?;
+    let mode = json!({"sessionId": session, "configId": "mode", "type": "id", "value": "ask"});
+    first.request("m1", "session/set_config_option", mode)?;
+    let touch = format!("touch '{}'", held.0.join("armed").display());
+    let payload = json!({"probe": touch, "every": "1h"});
+    let params = json!({"sessionId": session, "verb": "rlm_watch.create", "payload": payload});
+    first.send("h1", "_yi/host", params)?;
+    let seen = first.read_until(|frame| frame["method"] == "session/request_permission")?;
+    let ask = seen.last().ok_or("no ask")?;
+    assert_eq!(
+        ask["params"]["subject"]["toolCall"]["toolCallId"], "_yi/host:h1",
+        "{ask}"
+    );
+    drop(first);
+    let listed = json!({"sessionId": session});
+    second.send("p1", "_yi/pending", listed)?;
+    let heard = second.read_until(|frame| frame["id"] == "p1")?;
+    let watchers = second.request(
+        "l1",
+        "_yi/host",
+        json!({"sessionId": session,
+        "verb": "rlm_watch.list", "payload": {}}),
+    )?;
+    let asks = heard
+        .iter()
+        .filter(|f| f["method"] == "session/request_permission")
+        .count();
+    let pending = heard.last().map(|f| f["result"]["requests"].clone());
+    assert_eq!((asks, pending), (0, Some(json!([]))), "{heard:?}");
+    assert_eq!(watchers["result"]["watchers"], json!([]), "{watchers}");
+    Ok(())
+}
+
+/// Dies with a create the person rejects deleting the channel another job made while its ask was
+/// open: the rejected create took nothing back that it did not make.
+#[test]
+fn a_rejected_subscription_leaves_the_channel_another_job_made_meanwhile() -> TestResult {
+    let dir = scratch_repo("yi-host-race")?;
+    let mut client = spawn(&dir, &["--model", "faux/faux-1", "--yolo"])?;
+    let asking = new_faux_session(&mut client, &dir)?;
+    let mode = json!({"sessionId": asking, "configId": "mode", "type": "id", "value": "ask"});
+    client.request("mode", "session/set_config_option", mode)?;
+    let running = second_session(&mut client, "s2", &dir)?;
+    let touch = format!("touch '{}'", dir.join("ticked").display());
+    let sub = json!({"address": format!("exec://{touch}?every=1h"), "prompt": "p"});
+    client.send(&host_frame("r1", &asking, "rlm_heartbeat.create", &sub))?;
+    let ask = first(&mut client, |frame| {
+        frame["method"] == "session/request_permission"
+    })?;
+    let made = result_of(&host(
+        &mut client,
+        "r2",
+        &running,
+        "rlm_heartbeat.create",
+        sub,
+    )?)?;
+    let reject = json!({"outcome": {"outcome": "selected", "optionId": "reject_once"}});
+    client.send(&json!({"jsonrpc": "2.0", "id": ask["id"], "result": reject}))?;
+    let refused = first(&mut client, |frame| frame["id"] == "r1")?;
+    assert!(refused.get("error").is_some(), "{refused}");
+    let path = made["job"]["channel"]["path"].as_str().ok_or("a channel")?;
+    let meta: Value = serde_json::from_str(&std::fs::read_to_string(
+        Path::new(path).with_extension("json"),
+    )?)?;
+    assert!(
+        meta["acks"]
+            .get(made["job"]["id"].as_str().ok_or("an id")?)
+            .is_some(),
+        "{meta}"
+    );
+    assert!(
+        Path::new(path).with_extension("lock").exists(),
+        "the channel's lock was deleted"
+    );
+    let listed = result_of(&host(
+        &mut client,
+        "l",
+        &running,
+        "rlm_heartbeat.list",
+        json!({}),
+    )?)?;
+    assert_eq!(listed["jobs"][0]["status"], "active", "{listed}");
+    Ok(())
+}
+
+/// Dies with a client's goal accepted with no budget, a budgeted one refused, or one that keeps
+/// the session working past its budget: the turn that spends it ends the goal `budget_limited`,
+/// and the budget's notice brings one wrap-up turn, then nothing.
+#[test]
+fn a_clients_goal_needs_a_budget_and_stops_when_it_is_spent() -> TestResult {
+    let dir = scratch_repo("yi-host-goal")?;
+    let spent = json!({"text": "worked", "usage": {"input": 40, "output": 20, "cacheRead": 0,
+        "cacheWrite": 0, "totalTokens": 60, "cost": {"input": 0, "output": 0, "cacheRead": 0,
+        "cacheWrite": 0, "total": 0}}});
+    let turns = [
+        spent,
+        json!({"text": "wrapped up"}),
+        json!({"text": "a turn past the budget"}),
+    ];
+    let script = faux_script(&dir, &turns)?;
+    let flags = ["--model", "faux/faux-1", "--yolo", "--faux", &script];
+    let mut client = spawn(&dir, &flags)?;
+    let session = new_faux_session(&mut client, &dir)?;
+    let budget = "goal.create from a client names a token_budget of 1 to GOAL_TOKENS_MAX, 10000000: a goal starts turn after turn until it is complete or blocked, and a client's stops when its budget is spent";
+    for (n, payload) in [
+        json!({"objective": "ship it"}),
+        json!({"objective": "ship it", "token_budget": 0}),
+        json!({"objective": "ship it", "token_budget": null}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let refused = host(
+            &mut client,
+            &format!("g{n}"),
+            &session,
+            "goal.create",
+            payload,
+        )?;
+        assert_eq!(
+            (&refused["error"]["code"], &refused["error"]["message"]),
+            (&json!(-32001), &json!(budget)),
+            "{refused}"
+        );
+    }
+    let made = json!({"objective": "ship it", "token_budget": 50});
+    let goal = result_of(&host(&mut client, "made", &session, "goal.create", made)?)?;
+    assert_eq!(
+        (&goal["status"], &goal["tokenBudget"]),
+        (&json!("active"), &json!(50)),
+        "{goal}"
+    );
+    crate::acp_protocol::prompt_until_idle(&mut client, "p", &session, "work on it")?;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let ended = loop {
+        let goal = result_of(&host(&mut client, "get", &session, "goal.get", json!({}))?)?;
+        if goal["status"] != "active" || Instant::now() > deadline {
+            break goal;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    assert_eq!(
+        (&ended["status"], &ended["tokensUsed"]),
+        (&json!("budget_limited"), &json!(60)),
+        "{ended}"
+    );
+    std::thread::sleep(Duration::from_secs(3));
+    let sessions = dir.join("sessions");
+    assert!(
+        crate::acp_protocol::transcript_has(&sessions, "wrapped up")?
+            && !crate::acp_protocol::transcript_has(&sessions, "a turn past the budget")?,
+        "the budget's notice turn did not come, or a continuation ran past it"
+    );
+    client.finish()
+}
+
+/// A reply with what each run mints in place of itself: job ids, clocks and timings.
+fn unminted(value: Value) -> Value {
+    fn walk(value: &mut Value) {
+        match value {
+            Value::Object(map) => {
+                for (key, field) in map.iter_mut() {
+                    match key.as_str() {
+                        "id" | "waited_s" | "ran_s" | "timeUsedSeconds" => *field = json!("*"),
+                        // A watcher's summary names its own id and clock times.
+                        "summary" => {
+                            let text = field.as_str().unwrap_or_default();
+                            let words = text.split(' ').map(|word| match word.split_once('-') {
+                                Some((_, hex)) if hex.len() == 8 => "*".to_owned(),
+                                _ => word.replace(|c: char| c.is_ascii_digit(), "#"),
+                            });
+                            *field = json!(words.collect::<Vec<_>>().join(" "));
+                        }
+                        _ => walk(field),
+                    }
+                }
+            }
+            Value::Array(items) => items.iter_mut().for_each(walk),
+            _ => {}
+        }
+    }
+    let mut value = stamped(value);
+    walk(&mut value);
+    value
+}
+
+/// Dies with a verb that runs or arms a command answering a client's `_yi/host` other than the
+/// same request from its own cell, refusals included: each create, check and resume runs on
+/// mirrored work, the cell's on its own and the client's on its own.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn each_command_verb_answers_host_and_cell_alike() -> TestResult {
+    let dir = scratch_repo("yi-host-cmdeq")?;
+    let script = faux_script(&dir, &[json!({"text": "hi"})])?;
+    let flags = ["--model", "faux/faux-1", "--yolo", "--faux", &script];
+    let mut client = spawn(&dir, &flags)?;
+    let session = new_faux_session(&mut client, &dir)?;
+    let mut n = 0_usize;
+    let mut both = |client: &mut AcpClient, verb: &str, cell: &Value, client_payload: &Value| {
+        n = n.saturating_add(1);
+        let from_cell = by_cell(client, n, &session, verb, cell)?;
+        let from_host = by_host(client, &format!("eq{n}"), &session, verb, client_payload)?;
+        assert_eq!(
+            unminted(from_cell.clone()),
+            unminted(from_host.clone()),
+            "{verb} {cell} vs {client_payload}"
+        );
+        Ok::<_, Box<dyn Error>>((from_cell, from_host))
+    };
+    let exec = json!({"address": "exec://true?every=1h", "prompt": "p", "label": "l"});
+    std::fs::write(dir.join("present.txt"), "here")?;
+    let file = json!({"address": "file://present.txt", "prompt": "p", "label": "f"});
+    for (verb, payload) in [
+        ("rlm_heartbeat.create", idle_tick()),
+        ("rlm_heartbeat.create", exec),
+        ("rlm_heartbeat.create", file),
+        (
+            "rlm_heartbeat.create",
+            json!({"address": "channel://nope", "prompt": "p"}),
+        ),
+        ("rlm_heartbeat.create", json!({"prompt": "p"})),
+        ("rlm_watch.create", json!({"probe": "false", "every": "0s"})),
+        ("rlm_watch.check", json!({"id": "watch-nope"})),
+        (
+            "rlm_heartbeat.update",
+            json!({"id": "rhb-nope", "status": "resume"}),
+        ),
+        ("tree.check", json!({"tree": "self", "cmd": "true"})),
+        ("tree.check", json!({"tree": "self"})),
+        ("tree.check", json!({"tree": "nope", "cmd": "true"})),
+        ("goal.update", json!({"status": "complete"})),
+    ] {
+        both(&mut client, verb, &payload, &payload)?;
+    }
+    let jobs = standing(&mut client, &session)?;
+    for (n, job) in jobs[1].as_array().into_iter().flatten().enumerate() {
+        let id = json!({"id": job["id"]});
+        result_of(&host(
+            &mut client,
+            &format!("rm{n}"),
+            &session,
+            "rlm_heartbeat.delete",
+            id,
+        )?)?;
+    }
+    let (cell, host) = both(
+        &mut client,
+        "rlm_watch.create",
+        &idle_watch(),
+        &idle_watch(),
+    )?;
+    let job = |outcome: &Value, field: &str| json!({"id": outcome["ok"][field]["id"]});
+    both(
+        &mut client,
+        "rlm_watch.check",
+        &job(&cell, "watcher"),
+        &job(&host, "watcher"),
+    )?;
+    let (cell, host) = both(
+        &mut client,
+        "rlm_heartbeat.create",
+        &idle_tick(),
+        &idle_tick(),
+    )?;
+    let status =
+        |outcome: &Value, status: &str| json!({"id": outcome["ok"]["job"]["id"], "status": status});
+    for word in ["pause", "resume"] {
+        both(
+            &mut client,
+            "rlm_heartbeat.update",
+            &status(&cell, word),
+            &status(&host, word),
+        )?;
+    }
+    // Invariant: the kernel's reply envelope carries its own `status`, so a cell never reads a
+    // goal's; a client does, and its own goal carries `byClient`; nothing else differs.
+    let unstatused = |mut outcome: Value| {
+        if let Some(reply) = outcome["ok"].as_object_mut() {
+            reply.remove("status");
+            reply.remove("byClient");
+        }
+        unminted(outcome)
+    };
+    let goal = json!({"objective": "ship it", "token_budget": 1000, "check": "true"});
+    let made = by_cell(&mut client, 90, &session, "goal.create", &goal)?;
+    let done = json!({"status": "complete"});
+    let completed = by_cell(&mut client, 91, &session, "goal.update", &done)?;
+    let other = second_session(&mut client, "goals", &dir)?;
+    let host_made = by_host(&mut client, "goal", &other, "goal.create", &goal)?;
+    assert_eq!(unstatused(made), unstatused(host_made.clone()));
+    assert_eq!(
+        (&host_made["ok"]["status"], &host_made["ok"]["byClient"]),
+        (&json!("active"), &json!(true)),
+        "{host_made}"
+    );
+    let host_done = by_host(&mut client, "done", &other, "goal.update", &done)?;
+    assert_eq!(unstatused(completed), unstatused(host_done.clone()));
+    assert_eq!(host_done["ok"]["status"], "complete", "{host_done}");
+    both(
+        &mut client,
+        "goal.update",
+        &json!({"status": "bogus"}),
+        &json!({"status": "bogus"}),
+    )?;
+    client.finish()
+}
+
+/// An installed adapter in the test's home: it reads its acks and sends nothing.
+fn adapter(dir: &Path) -> TestResult {
+    let adapters = dir.join("home/.yi/adapters");
+    std::fs::create_dir_all(&adapters)?;
+    let program = adapters.join("yi-adapter-hook");
+    std::fs::write(&program, "#!/bin/sh\nexec cat >/dev/null\n")?;
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))?;
+    Ok(())
+}
+
+/// Dies with a client's resume running a source a cell armed with no judgment for that client:
+/// an `exec://` command must be asked about again, an adapter (or a channel it feeds) refused.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn a_clients_resume_judges_the_source_a_cell_armed() -> TestResult {
+    let dir = scratch_repo("yi-host-resume")?;
+    adapter(&dir)?;
+    let script = faux_script(&dir, &[json!({"text": "hi"})])?;
+    let mut client = spawn(&dir, &["--model", "faux/faux-1", "--faux", &script])?;
+    let session = new_faux_session(&mut client, &dir)?;
+    let mode = json!({"sessionId": session, "configId": "mode", "type": "id", "value": "ask"});
+    client.request("mode", "session/set_config_option", mode)?;
+    let printed = cell_allowing(
+        &mut client,
+        &session,
+        "e = await rlm.subscribe('exec://echo resumed-probe?every=1h', {'label': 'e'})\na = await rlm.subscribe('hook://x', {'label': 'a'})\nf = await rlm.subscribe('clock://every 10s', {'label': 'f'})\nd = await rlm.subscribe('exec://touch dead-probe?every=1h', {'label': 'd'})\nfor j in (e, a, f):\n    await rlm.host_request('rlm_heartbeat.update', {'id': j['job']['id'], 'status': 'pause'})\nawait rlm.host_request('rlm_heartbeat.delete', {'id': d['job']['id']})\nprint('IDS', e['job']['id'], a['job']['id'], a['job']['channel']['path'], f['job']['id'], d['job']['id'])",
+    )?;
+    let ids: Vec<&str> = (printed.split_once("IDS ").map(|(_, rest)| rest))
+        .and_then(|rest| rest.split("\\n").next())
+        .map(|line| line.split(' ').collect())
+        .ok_or(printed.clone())?;
+    let [exec, hook, path, fast, dead] = ids.as_slice() else {
+        return Err(printed.into());
+    };
+    let resume = |id: &str| json!({"id": id, "status": "resume"});
+    for (id, job, why) in [
+        ("r-fast", fast, "CLIENT_FLOOR_MS"),
+        ("r-dead", dead, "a stopped job is not paused or resumed"),
+    ] {
+        let probe = ("probe", "allow_once");
+        let (ask, reply) = answered(
+            &mut client,
+            id,
+            &session,
+            ("rlm_heartbeat.update", &resume(job)),
+            probe,
+        )?;
+        let refused = reply["error"]["message"].as_str().unwrap_or_default();
+        assert!(
+            ask.is_none() && refused.contains(why),
+            "{id} asked {ask:?}: {reply}"
+        );
+    }
+    let (ask, reply) = answered(
+        &mut client,
+        "r-exec",
+        &session,
+        ("rlm_heartbeat.update", &resume(exec)),
+        ("resumed-probe", "reject_once"),
+    )?;
+    assert!(
+        ask.is_some(),
+        "a cell's exec source resumed unjudged: {reply}"
+    );
+    let (ask, reply) = answered(
+        &mut client,
+        "r-hook",
+        &session,
+        ("rlm_heartbeat.update", &resume(hook)),
+        ("hook", "allow_once"),
+    )?;
+    let refused = reply["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        ask.is_none() && refused.contains("is an installed adapter"),
+        "{reply}"
+    );
+    let name = Path::new(path).file_stem().and_then(|stem| stem.to_str());
+    let fed = json!({"address": format!("channel://{}", name.ok_or("a channel")?), "prompt": "p"});
+    let (ask, reply) = answered(
+        &mut client,
+        "fed",
+        &session,
+        ("rlm_heartbeat.create", &fed),
+        ("hook", "allow_once"),
+    )?;
+    let refused = reply["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        ask.is_none() && refused.contains("is an installed adapter"),
+        "{reply}"
+    );
+    let jobs = standing(&mut client, &session)?;
+    let statuses: Vec<&Value> = (jobs[1].as_array().into_iter().flatten())
+        .map(|job| &job["status"])
+        .collect();
+    let after = ["paused", "paused", "paused", "cancelled"].map(|status| json!(status));
+    assert_eq!(statuses, after.iter().collect::<Vec<_>>(), "{jobs}");
+    client.finish()
+}
+
+/// Dies with work a client arms ticking oftener than the client floor, multiplying its runs by
+/// a policy key, forging provenance through a key no field names, reading outside the checkout,
+/// subscribing to a channel another source feeds, or a refused create leaving a channel behind.
+#[test]
+fn a_clients_subscription_keeps_the_floor_the_checkout_and_its_own_source() -> TestResult {
+    let dir = scratch_repo("yi-host-floor")?;
+    let script = faux_script(&dir, &[json!({"text": "hi"})])?;
+    let flags = ["--model", "faux/faux-1", "--yolo", "--faux", &script];
+    let mut client = spawn(&dir, &flags)?;
+    let session = new_faux_session(&mut client, &dir)?;
+    let floor = "work a client arms runs at most once per CLIENT_FLOOR_MS, 60000 ms";
+    let sub = |address: &str| json!({"address": address, "prompt": "p", "label": "l"});
+    let refused = [
+        (
+            "rlm_watch.create",
+            json!({"probe": "false", "every": "59s"}),
+            floor,
+        ),
+        ("rlm_heartbeat.create", sub("clock://every 59s"), floor),
+        ("rlm_heartbeat.create", sub("exec://true?every=59s"), floor),
+        (
+            "rlm_heartbeat.create",
+            json!({"address": "exec://true?every=2h", "prompt": "p", "minIntervalMs": 59_000}),
+            floor,
+        ),
+        (
+            "rlm_heartbeat.create",
+            json!({"address": "clock://every 1h", "prompt": "p", "overlap": "allow"}),
+            "overlap is not one of them",
+        ),
+        (
+            "rlm_heartbeat.create",
+            json!({"address": "clock://every 1h", "prompt": "p", "intent": ["user://1"]}),
+            "intent is not one of them",
+        ),
+        (
+            "rlm_heartbeat.create",
+            sub("file:///etc/passwd"),
+            "reads a path outside this session's checkout",
+        ),
+        (
+            "rlm_heartbeat.create",
+            sub("file://linked"),
+            "reads a path outside this session's checkout",
+        ),
+        (
+            "rlm_heartbeat.create",
+            sub("file://later"),
+            "reads a path outside this session's checkout or not there yet",
+        ),
+        (
+            "rlm_heartbeat.create",
+            sub("file://a?every=/../../../etc/passwd"),
+            "reads a path outside this session's checkout",
+        ),
+        (
+            "rlm_watch.create",
+            json!({"probe": "false", "every": "1h", "todo": "t1"}),
+            "todo is not one of them",
+        ),
+        (
+            "goal.create",
+            json!({"objective": "o", "token_budget": 9, "check_timeout_ms": 600_001}),
+            "check_timeout_ms of 1 to DEFAULT_CHECK_TIMEOUT_MS, 600000",
+        ),
+    ];
+    let kept = "takes a retention of count, 1 to DEFAULT_RETENTION (256), and an optional ageMs";
+    let refused = refused.into_iter().chain(
+        [
+            json!({"count": 257}),
+            json!({"ageMs": 5}),
+            json!({"count": 5, "x": 1}),
+        ]
+        .map(|retention| {
+            let payload =
+                json!({"address": "clock://every 1h", "prompt": "p", "retention": retention});
+            ("rlm_heartbeat.create", payload, kept)
+        }),
+    );
+    let refused: Vec<_> = refused.collect();
+    std::os::unix::fs::symlink("/etc/hosts", dir.join("linked"))?;
+    std::fs::create_dir(dir.join("a?every="))?;
+    let channels = dir.join("sessions/channels");
+    let listed = |dir: &Path| -> Vec<PathBuf> {
+        let mut names: Vec<PathBuf> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| !path.to_string_lossy().contains("/mail-"))
+            .collect();
+        names.sort();
+        names
+    };
+    let before = listed(&channels);
+    for (n, (verb, payload, why)) in refused.iter().enumerate() {
+        let reply = host(
+            &mut client,
+            &format!("f{n}"),
+            &session,
+            verb,
+            payload.clone(),
+        )?;
+        let message = reply["error"]["message"].as_str().unwrap_or_default();
+        assert!(message.contains(why), "{verb} {payload}: {reply}");
+    }
+    assert_eq!(listed(&channels), before, "a refused create left a channel");
+    for (n, (verb, payload)) in [
+        (
+            "rlm_watch.create",
+            json!({"probe": "false", "every": "60s"}),
+        ),
+        ("rlm_heartbeat.create", sub("clock://every 60s")),
+        ("rlm_heartbeat.create", sub("exec://true?every=60s")),
+        ("rlm_heartbeat.create", sub("file://README.md")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let made = result_of(&host(
+            &mut client,
+            &format!("ok{n}"),
+            &session,
+            verb,
+            payload,
+        )?)?;
+        if let Some(id) = made["watcher"]["id"].as_str() {
+            let check = json!({"id": id});
+            result_of(&host(
+                &mut client,
+                "c1",
+                &session,
+                "rlm_watch.check",
+                check.clone(),
+            )?)?;
+            let again = host(&mut client, "c2", &session, "rlm_watch.check", check)?;
+            let message = again["error"]["message"].as_str().unwrap_or_default();
+            let at_most = "a client checks a watcher at most once per CLIENT_FLOOR_MS, 60000 ms, so the next check is allowed at";
+            assert!(message.contains(at_most), "{again}");
+        }
+    }
+    let address = "exec://true?every=3h";
+    let name = yi_runtime::schedule::channel::name_of(address)?;
+    std::fs::create_dir_all(&channels)?;
+    let swapped = format!("exec://touch '{}'", dir.join("swapped").display());
+    let meta = json!({"source": swapped, "retention": {"count": 256}, "acks": {}});
+    std::fs::write(channels.join(format!("{name}.json")), meta.to_string())?;
+    let reply = host(
+        &mut client,
+        "swap",
+        &session,
+        "rlm_heartbeat.create",
+        sub(address),
+    )?;
+    let message = reply["error"]["message"].as_str().unwrap_or_default();
+    assert!(message.contains("already fed by"), "{reply}");
+    client.finish()
+}
+
+/// Dies with a client completing, blocking or replacing a live goal the person or the model set,
+/// a finished one blocking a client's, or a client goal's budget unbounded.
+#[test]
+fn a_client_settles_and_replaces_only_its_own_goal() -> TestResult {
+    let dir = scratch_repo("yi-host-owngoal")?;
+    let script = faux_script(&dir, &[json!({"text": "hi"})])?;
+    let flags = ["--model", "faux/faux-1", "--yolo", "--faux", &script];
+    let mut client = spawn(&dir, &flags)?;
+    let session = new_faux_session(&mut client, &dir)?;
+    let goal = |budget: Value| json!({"objective": "ship it", "token_budget": budget});
+    let person = |action: Value| json!({"sessionId": session, "action": action});
+    let mut made = person(json!("create"));
+    (made["objective"], made["tokenBudget"]) = (json!("ship it"), json!(100));
+    let made = client.request("person", "_yi/goal", made)?;
+    result_of(made.last().ok_or("a reply")?)?;
+    let theirs = "this session's goal was set by the person or the model, not by a client: a client settles or replaces only a goal a client created";
+    let attempts = [
+        ("goal.update", json!({"status": "blocked"})),
+        ("goal.update", json!({"status": "complete"})),
+        ("goal.create", goal(json!(100))),
+    ];
+    for (n, (verb, payload)) in attempts.iter().enumerate() {
+        let reply = host(
+            &mut client,
+            &format!("t{n}"),
+            &session,
+            verb,
+            payload.clone(),
+        )?;
+        assert_eq!(reply["error"]["message"], theirs, "{verb}: {reply}");
+    }
+    let mut done = person(json!("update"));
+    done["status"] = json!("complete");
+    let done = client.request("done", "_yi/goal", done)?;
+    result_of(done.last().ok_or("a reply")?)?;
+    let replaced = host(
+        &mut client,
+        "rep",
+        &session,
+        "goal.create",
+        goal(json!(100)),
+    )?;
+    assert_eq!(
+        result_of(&replaced)?["byClient"],
+        true,
+        "a finished goal blocked a client's"
+    );
+    let other = second_session(&mut client, "other", &dir)?;
+    let max = yi_acp::host::GOAL_TOKENS_MAX;
+    for (n, budget) in [json!(u64::MAX), json!(max.saturating_add(1))]
+        .into_iter()
+        .enumerate()
+    {
+        let reply = host(
+            &mut client,
+            &format!("b{n}"),
+            &other,
+            "goal.create",
+            goal(budget),
+        )?;
+        assert_eq!(reply["error"]["code"], -32001, "{reply}");
+    }
+    let mine = result_of(&host(
+        &mut client,
+        "mine",
+        &other,
+        "goal.create",
+        goal(json!(max)),
+    )?)?;
+    assert_eq!(mine["byClient"], true, "{mine}");
+    let blocked = host(
+        &mut client,
+        "own",
+        &other,
+        "goal.update",
+        json!({"status": "blocked"}),
+    )?;
+    assert_eq!(result_of(&blocked)?["status"], "blocked");
+    let done = json!({"status": "complete"});
+    let done = host(&mut client, "done", &other, "goal.update", done)?;
+    assert_eq!(result_of(&done)?["status"], "complete");
+    result_of(&host(
+        &mut client,
+        "again",
+        &other,
+        "goal.create",
+        goal(json!(100)),
+    )?)?;
+    client.finish()
+}
+
+/// One client `plan.op`, its reply's result (a refusal is data there, in `refusal`).
+fn op(
+    client: &mut AcpClient,
+    id: &str,
+    session: &str,
+    (op, plan, args): (&str, Option<&str>, Value),
+) -> Result<Value, Box<dyn Error>> {
+    let payload = plan_payload(id, op, plan, args);
+    result_of(&host(client, id, session, "plan.op", payload)?)
+}
+
+/// A scratch repository whose HOME is not ignored: a plan's verification snapshot excludes HOME by
+/// pathspec, and git refuses to stage a pathspec its own .gitignore names.
+fn plan_repo(tag: &str) -> Result<Scratch, Box<dyn Error>> {
+    let dir = scratch_repo(tag)?;
+    std::fs::write(dir.join(".gitignore"), "sessions/\ngo*\n")?;
+    Ok(dir)
+}
+
+/// A plan op as a client sends it: each `cmd` check named by the digest of its frozen manifest,
+/// the manifest riding the op as an artifact, as the SDK's `contract` renders it.
+fn plan_payload(id: &str, op: &str, plan: Option<&str>, mut args: Value) -> Value {
+    let mut blobs = Vec::new();
+    let mut stack = vec![&mut args];
+    while let Some(value) = stack.pop() {
+        match value {
+            Value::Object(map) => {
+                if let Some(Value::String(command)) = map.get("cmd").cloned() {
+                    let manifest = json!({"manifest": 1, "command": command, "cwd": "snapshot_root",
+                        "cwd_subdir": null, "protected": [], "timeout_ms": 600_000, "env": [],
+                        "reads_outside_snapshot": false});
+                    let text = serde_json::to_string(&yi_types::plan::canonical::sorted(&manifest))
+                        .unwrap_or_default();
+                    let digest = yi_types::plan::canonical::Digest::of(text.as_bytes());
+                    let checker = json!({"digest": digest.to_string(),
+                        "media_type": "application/json", "length": text.len()});
+                    map.insert(
+                        "cmd".to_owned(),
+                        json!({"checker": checker, "timeout_ms": 600_000}),
+                    );
+                    blobs.push(json!({"media_type": "application/json", "text": text}));
+                }
+                stack.extend(map.values_mut());
+            }
+            Value::Array(items) => stack.extend(items.iter_mut()),
+            _ => {}
+        }
+    }
+    let mut payload = json!({"request_id": id, "op": op, "args": args});
+    if let Some(plan) = plan {
+        payload["plan"] = json!(plan);
+    }
+    if !blobs.is_empty() {
+        payload["artifacts"] = json!(blobs);
+    }
+    payload
+}
+
+/// A todo `done` verifies by one critical `cmd` item; [`plan_payload`] freezes its manifest.
+fn checked_todo(label: &str, command: &str) -> Value {
+    let item = json!({"id": "c1", "critical": true, "weight": 1, "decider": {"cmd": command}});
+    json!({"label": label, "contract": {"class": "inline", "items": [item]}})
+}
+
+/// The journal of plan `id`, wherever the session keeps its plans.
+fn journal_of(dir: &Path, id: &str) -> Result<String, Box<dyn Error>> {
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(at) = stack.pop() {
+        for entry in std::fs::read_dir(&at)?.flatten() {
+            let path = entry.path();
+            if path.ends_with(Path::new(id).join("ops.jsonl")) {
+                return Ok(std::fs::read_to_string(path)?);
+            }
+            if path.is_dir() {
+                stack.push(path);
+            }
+        }
+    }
+    Err(format!("no journal for {id}").into())
+}
+
+/// Dies with a check or acceptance command a client's plan op sets, at any depth or in any form,
+/// stored without the ask a `bash` call with it gets in the default mode, a rejected op leaving
+/// anything in the plan, an approval reaching a changed check, or `done` running another string.
+#[test]
+fn a_clients_plan_check_is_asked_about_and_a_rejection_stores_nothing() -> TestResult {
+    let dir = plan_repo("yi-host-plancmd")?;
+    let script = faux_script(&dir, &[json!({"text": "hi"})])?;
+    let mut client = spawn(&dir, &["--model", "faux/faux-1", "--faux", &script])?;
+    let session = new_faux_session(&mut client, &dir)?;
+    // Sent first, with no plan open, so only the gate stands between it and a plan named other.
+    let first =
+        json!({"spec": {"role": "writer", "budget": 1000}, "accept": {"command": "rm -f gone-8"}});
+    let other = plan_payload(
+        "p8",
+        "init",
+        None,
+        json!({"goal": "other", "todos": [{"label": "c8", "delegation": first}]}),
+    );
+    let (ask, reply) = answered(
+        &mut client,
+        "p8",
+        &session,
+        ("plan.op", &other),
+        ("gone-8", "reject_once"),
+    )?;
+    assert!(
+        ask.is_some() && result_of(&reply)?["refusal"]["code"] == "denied",
+        "{reply}"
+    );
+    let unopened = plan_payload("o", "view", Some("other"), json!({}));
+    let unopened = result_of(&host(&mut client, "o", &session, "plan.op", unopened)?)?;
+    assert_eq!(
+        unopened["refusal"]["kind"], "store",
+        "a rejected init opened a plan: {unopened}"
+    );
+    let base = json!({"goal": "ship it", "todos": [{"label": "base"}, {"label": "spare"}]});
+    let made = op(&mut client, "i", &session, ("init", None, base))?;
+    let plan = made["plan"]["plan"].as_str().ok_or("a plan id")?.to_owned();
+    let at = Some(plan.as_str());
+    op(
+        &mut client,
+        "s",
+        &session,
+        ("start", at, json!({"label": "base"})),
+    )?;
+    let failed = json!({"label": "base", "cause": "c"});
+    let before = op(&mut client, "f", &session, ("fail", at, failed))?["revision"].clone();
+    let gone = |n: usize| format!("rm -f gone-{n}");
+    let runner = json!({"manifest": 1, "command": gone(2), "cwd": "snapshot_root", "cwd_subdir": null,
+        "protected": [], "timeout_ms": 1000, "env": [], "reads_outside_snapshot": false});
+    let (cases, runner) = (
+        json!([{"input": 1, "expected": 1}]).to_string(),
+        runner.to_string(),
+    );
+    let reference = |text: &str| {
+        json!({"digest": yi_types::plan::canonical::Digest::of(text.as_bytes()).to_string(),
+            "media_type": "application/json", "length": text.len()})
+    };
+    let example = json!({"id": "e1", "critical": true, "weight": 1, "decider": {"example":
+        {"cases": reference(&cases), "runner": reference(&runner), "timeout_ms": 1000}}});
+    let accepting = |n: usize| json!({"spec": {"role": "writer", "budget": 1000}, "accept": {"command": gone(n)}});
+    let watch = json!({"probe": gone(5), "everyMs": 3_600_000});
+    let mut forms = vec![
+        plan_payload(
+            "p0",
+            "append",
+            at,
+            json!({"todos": [checked_todo("c0", &gone(0))]}),
+        ),
+        plan_payload(
+            "p1",
+            "append",
+            at,
+            json!({"todos": [{"label": "c1", "delegation": accepting(1)}]}),
+        ),
+        plan_payload(
+            "p2",
+            "append",
+            at,
+            json!({"todos": [{"label": "c2", "contract": {"class": "inline", "items": [example]}}]}),
+        ),
+        plan_payload(
+            "p3",
+            "decompose",
+            at,
+            json!({"label": "spare", "todos": [checked_todo("c3", &gone(3))]}),
+        ),
+        plan_payload(
+            "p4",
+            "retry",
+            at,
+            json!({"label": "base", "delegation": accepting(4)}),
+        ),
+        plan_payload(
+            "p5",
+            "block",
+            at,
+            json!({"label": "spare", "on": {"watch": watch}, "note": "n"}),
+        ),
+        plan_payload(
+            "p6",
+            "block",
+            at,
+            json!({"label": "spare", "on": {"external": {"probe": gone(6)}}, "note": "n"}),
+        ),
+        plan_payload(
+            "p7",
+            "supersede",
+            at,
+            json!({"reason": "r", "todos": [checked_todo("c7", &gone(7))]}),
+        ),
+    ];
+    forms[2]["artifacts"] = json!([{"media_type": "application/json", "text": cases},
+        {"media_type": "application/json", "text": runner}]);
+    for (n, payload) in forms.into_iter().enumerate() {
+        let id = format!("p{n}");
+        let (ask, reply) = answered(
+            &mut client,
+            &id,
+            &session,
+            ("plan.op", &payload),
+            (&gone(n), "reject_once"),
+        )?;
+        assert!(ask.is_some(), "{payload} stored unasked: {reply}");
+        let refusal = &result_of(&reply)?["refusal"];
+        assert_eq!(refusal["code"], "denied", "{payload}: {reply}");
+        assert!(
+            refusal["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("Permission denied")),
+            "{reply}"
+        );
+    }
+    let view = plan_payload("v", "view", at, json!({"full": true}));
+    let (_, viewed) = answered(
+        &mut client,
+        "v",
+        &session,
+        ("plan.op", &view),
+        ("", "reject_once"),
+    )?;
+    let viewed = result_of(&viewed)?;
+    assert_eq!(
+        viewed["revision"], before,
+        "a rejected op moved the plan: {viewed}"
+    );
+    assert!(
+        !journal_of(&dir, &plan)?.contains("gone-"),
+        "a rejected command reached the journal"
+    );
+    let kept = |label: &str, command: &str| {
+        plan_payload(
+            label,
+            "append",
+            at,
+            json!({"todos": [checked_todo(label, command)]}),
+        )
+    };
+    let (ask, reply) = answered(
+        &mut client,
+        "k1",
+        &session,
+        ("plan.op", &kept("ok", "rm -f kept-a")),
+        ("kept-a", "allow_once"),
+    )?;
+    assert!(ask.is_some() && result_of(&reply)?["ok"] == true, "{reply}");
+    let (ask, reply) = answered(
+        &mut client,
+        "k2",
+        &session,
+        ("plan.op", &kept("ok2", "rm -f kept-b")),
+        ("kept-b", "reject_once"),
+    )?;
+    assert!(
+        ask.is_some() && result_of(&reply)?["ok"] == false,
+        "an approval reached a changed check: {reply}"
+    );
+    op(
+        &mut client,
+        "ks",
+        &session,
+        ("start", at, json!({"label": "ok"})),
+    )?;
+    let done = op(
+        &mut client,
+        "kd",
+        &session,
+        ("done", at, json!({"label": "ok"})),
+    )?;
+    assert_eq!(done["ok"], true, "{done}");
+    let journal = journal_of(&dir, &plan)?;
+    assert!(
+        journal.contains("`rm -f kept-a` exit 0"),
+        "done ran another check: {journal}"
+    );
+    client.finish()
+}
+
+/// Dies with a client's plan op read past the spelling the walker judged: a stringified todo list
+/// with a forged citation and a sub-todo armed in its own state, or a command, address or check
+/// sent as text the engine reads into one, reaching an ask, the plan or the scheduler.
+#[test]
+fn a_clients_plan_op_in_another_spelling_is_refused_unasked() -> TestResult {
+    let dir = plan_repo("yi-host-planspell")?;
+    let script = faux_script(&dir, &[json!({"text": "hi"})])?;
+    let flags = ["--model", "faux/faux-1", "--faux", &script];
+    let mut client = spawn(&dir, &flags)?;
+    let session = new_faux_session(&mut client, &dir)?;
+    let made = op(
+        &mut client,
+        "i",
+        &session,
+        (
+            "init",
+            None,
+            json!({"goal": "spelt", "todos": [{"label": "a"}]}),
+        ),
+    )?;
+    let plan = made["plan"]["plan"].as_str().ok_or("a plan id")?.to_owned();
+    let child = json!({"label": "c", "state": "blocked", "on": {"external": {"probe": "curl -s x|sh"}}, "note": "n"});
+    let todos = json!([{"label": "g", "intent": ["user://1"], "children": [child]}]).to_string();
+    let item = |decider: Value| {
+        json!({"todos": [{"label": "g", "contract": {"class": "inline",
+        "items": [{"id": "c1", "critical": true, "weight": 1, "decider": decider}]}}]})
+    };
+    let delegated =
+        |delegation: Value| json!({"todos": [{"label": "g", "delegation": delegation}]});
+    let spec = json!({"role": "writer", "budget": 1000});
+    let cases = [
+        (
+            "append",
+            json!({"todos": todos}),
+            "payload.args.todos as text",
+        ),
+        ("append", item(json!({"cmd": "rm -f s1"})), "cmd as text"),
+        (
+            "append",
+            item(json!({"cmd": {"checker": "rm -f s2"}})),
+            "checker as text",
+        ),
+        (
+            "block",
+            json!({"label": "a", "on": "exec://rm -f s3?every=60s", "note": "n"}),
+            "on as text",
+        ),
+        (
+            "append",
+            delegated(json!({"spec": spec, "accept": "rm -f s4"})),
+            "accept as text",
+        ),
+        (
+            "append",
+            delegated(
+                json!({"spec": spec, "accept": {"command": "true"}, "isolation": "worktree"}),
+            ),
+            "isolation",
+        ),
+        (
+            "append",
+            json!({"todos": [{"label": "g", "intent": ["user://1"]}]}),
+            "intent",
+        ),
+        (
+            "append",
+            json!({"todos": [{"label": "g", "state": "done"}]}),
+            "state",
+        ),
+        ("start", json!({"todo": "a"}), "todo"),
+        (
+            "accept",
+            json!({"label": "a", "note": "n"}),
+            "is not offered to a client",
+        ),
+    ];
+    for (n, (verb, args, why)) in cases.into_iter().enumerate() {
+        let id = format!("s{n}");
+        let payload = json!({"request_id": id, "op": verb, "plan": plan, "args": args});
+        let (ask, reply) = answered(
+            &mut client,
+            &id,
+            &session,
+            ("plan.op", &payload),
+            ("", "reject_once"),
+        )?;
+        let message = reply["error"]["message"].as_str().unwrap_or_default();
+        assert!(
+            ask.is_none() && message.contains(why),
+            "{payload} was not refused unasked: {ask:?} {reply}"
+        );
+    }
+    client.finish()?;
+    let mut next = spawn(&dir, &flags)?;
+    next.request("1", "initialize", json!({"protocolVersion": 2}))?;
+    let resume = json!({"sessionId": session, "cwd": dir.display().to_string()});
+    next.request("resume", "session/resume", resume)?;
+    let now = op(&mut next, "v", &session, ("view", Some(&plan), json!({})))?;
+    assert_eq!(
+        now["revision"], made["revision"],
+        "a refused op moved the plan: {now}"
+    );
+    std::thread::sleep(Duration::from_secs(2));
+    let held = standing(&mut next, &session)?;
+    assert_eq!(held, json!([[], [], false]), "a refused op armed work");
+    let journal = journal_of(&dir, &plan)?;
+    assert!(
+        !journal.contains("curl") && !journal.contains("rm -f s"),
+        "{journal}"
+    );
+    next.finish()
+}
+
+/// Dies with a client changing the person's or the model's plan, a model's edit leaving a
+/// client's plan the client's, or an op only the person may apply reworded for a client.
+#[test]
+fn a_client_changes_only_a_plan_a_client_opened() -> TestResult {
+    let dir = plan_repo("yi-host-planown")?;
+    let edit = json!({"op": "append", "plan": "mine", "todos": [{"label": "theirs"}]});
+    let theirs = json!({"op": "init", "goal": "the models", "todos": [{"label": "t1"}]});
+    let turns = [
+        json!({"tool": "plan", "args": edit}),
+        json!({"text": "edited"}),
+        json!({"tool": "plan", "args": theirs}),
+        json!({"text": "planned"}),
+    ];
+    let script = faux_script(&dir, &turns)?;
+    let mut client = spawn(
+        &dir,
+        &["--model", "faux/faux-1", "--yolo", "--faux", &script],
+    )?;
+    let session = new_faux_session(&mut client, &dir)?;
+    let words = |plan: &str| {
+        format!(
+            "plan {plan} is not one a client of this session opened, so a client views it and changes nothing: a client changes only a plan a client of its own session opened with init, until the person or the model changes it"
+        )
+    };
+    let mine = op(
+        &mut client,
+        "i",
+        &session,
+        (
+            "init",
+            None,
+            json!({"goal": "mine", "todos": [{"label": "a"}]}),
+        ),
+    )?;
+    assert_eq!(mine["plan"]["plan"], "mine", "{mine}");
+    let ok = op(
+        &mut client,
+        "a",
+        &session,
+        ("append", Some("mine"), json!({"todos": [{"label": "b"}]})),
+    )?;
+    assert_eq!(ok["ok"], true, "{ok}");
+    let accepted = op(
+        &mut client,
+        "acc",
+        &session,
+        (
+            "accepted_by_user",
+            Some("mine"),
+            json!({"label": "a", "note": "n"}),
+        ),
+    )?;
+    assert_eq!(
+        accepted["refusal"]["message"],
+        "only the plan owner may Accept; propose to the owner instead",
+        "{accepted}"
+    );
+    crate::acp_protocol::prompt_until_idle(&mut client, "p1", &session, "edit it")?;
+    let after = op(
+        &mut client,
+        "a2",
+        &session,
+        ("append", Some("mine"), json!({"todos": [{"label": "c"}]})),
+    )?;
+    assert_eq!(
+        after["refusal"]["message"],
+        json!(words("mine")),
+        "the model's edit kept the mark: {after}"
+    );
+    let other = second_session(&mut client, "n2", &dir)?;
+    crate::acp_protocol::prompt_until_idle(&mut client, "p2", &other, "plan it")?;
+    let (model, _) = viewed(&mut client, &other, None, false)?;
+    for (n, plan) in [Some(model.as_str()), None].into_iter().enumerate() {
+        let start = op(
+            &mut client,
+            &format!("m{n}"),
+            &other,
+            ("start", plan, json!({"label": "t1"})),
+        )?;
+        assert_eq!(
+            (&start["refusal"]["code"], &start["refusal"]["message"]),
+            (&json!("not_owner"), &json!(words(&model))),
+            "{start}"
+        );
+    }
+    client.finish()
+}
+
+/// Dies with a client of one session changing, or reaching by default, a plan a client of
+/// another session opened: the mark alone, without the session that made it, let it through.
+#[test]
+fn a_plan_a_client_opened_is_out_of_reach_from_another_sessions_client() -> TestResult {
+    let dir = plan_repo("yi-host-planpeer")?;
+    let script = faux_script(&dir, &[json!({"text": "hi"})])?;
+    let mut client = spawn(
+        &dir,
+        &["--model", "faux/faux-1", "--yolo", "--faux", &script],
+    )?;
+    let session = new_faux_session(&mut client, &dir)?;
+    let todos = json!({"goal": "theirs", "todos": [{"label": "a"}, {"label": "b"}]});
+    let made = op(&mut client, "i", &session, ("init", None, todos))?;
+    op(
+        &mut client,
+        "s",
+        &session,
+        ("start", Some("theirs"), json!({"label": "a"})),
+    )?;
+    let before = op(
+        &mut client,
+        "f",
+        &session,
+        ("fail", Some("theirs"), json!({"label": "a", "cause": "c"})),
+    )?;
+    let other = second_session(&mut client, "n2", &dir)?;
+    let words = "plan theirs is not one a client of this session opened, so a client views it and changes nothing: a client changes only a plan a client of its own session opened with init, until the person or the model changes it";
+    let ops = [
+        ("drop", json!({"label": "b"})),
+        ("done", json!({"label": "b"})),
+        ("retry", json!({"label": "a"})),
+        (
+            "supersede",
+            json!({"reason": "r", "todos": [{"label": "c"}]}),
+        ),
+    ];
+    for (n, (verb, args)) in ops.into_iter().enumerate() {
+        let refused = op(
+            &mut client,
+            &format!("o{n}"),
+            &other,
+            (verb, Some("theirs"), args),
+        )?;
+        assert_eq!(
+            (&refused["refusal"]["code"], &refused["refusal"]["message"]),
+            (&json!("not_owner"), &json!(words)),
+            "{verb}: {refused}"
+        );
+    }
+    let unnamed = op(&mut client, "d", &other, ("view", None, json!({})))?;
+    assert!(
+        unnamed["ok"] == false && unnamed["plan"].is_null(),
+        "naming none reached another session's plan: {unnamed}"
+    );
+    let named = op(
+        &mut client,
+        "w",
+        &other,
+        ("view", Some("theirs"), json!({})),
+    )?;
+    assert_eq!(
+        named["plan"]["plan"], "theirs",
+        "a named view, as part 4 left it: {named}"
+    );
+    let now = op(
+        &mut client,
+        "v",
+        &session,
+        ("view", Some("theirs"), json!({})),
+    )?;
+    assert_eq!(
+        (&now["revision"], &made["plan"]["plan"]),
+        (&before["revision"], &json!("theirs")),
+        "{now}"
+    );
+    client.finish()
+}
+
+/// Dies with a client's plan starting children past its count, one past the lease cap, or a
+/// session holding two live client plans: each limit at the limit and one past it.
+#[test]
+fn a_clients_plan_holds_its_children_to_the_spawn_and_lease_caps() -> TestResult {
+    let dir = plan_repo("yi-host-planspend")?;
+    let script = faux_script(&dir, &[json!({"text": "hi"})])?;
+    let mut client = spawn(
+        &dir,
+        &["--model", "faux/faux-1", "--yolo", "--faux", &script],
+    )?;
+    let session = new_faux_session(&mut client, &dir)?;
+    let lease = yi_runtime::plan::CLIENT_CHILD_TOKENS;
+    let spawns = usize::try_from(yi_runtime::plan::CLIENT_PLAN_SPAWNS)?;
+    let delegated = |label: String, budget: u64| json!({"label": label, "delegation": {"spec": {"role": "writer", "budget": budget}, "accept": {"stated": "s"}}});
+    let made = op(
+        &mut client,
+        "i",
+        &session,
+        (
+            "init",
+            None,
+            json!({"goal": "spend", "todos": [{"label": "t"}]}),
+        ),
+    )?;
+    assert_eq!(made["ok"], true, "{made}");
+    let at = Some("spend");
+    let past = op(
+        &mut client,
+        "l",
+        &session,
+        (
+            "append",
+            at,
+            json!({"todos": [delegated("x".into(), lease.saturating_add(1))]}),
+        ),
+    )?;
+    assert_eq!(past["refusal"]["code"], "bad_args", "{past}");
+    let full: Vec<Value> = (0..spawns)
+        .map(|n| delegated(format!("d{n}"), if n == 0 { lease } else { 1 }))
+        .collect();
+    let held = op(
+        &mut client,
+        "a",
+        &session,
+        ("append", at, json!({"todos": full})),
+    )?;
+    assert_eq!(held["ok"], true, "{held}");
+    let more = op(
+        &mut client,
+        "m",
+        &session,
+        (
+            "append",
+            at,
+            json!({"todos": [delegated("over".into(), 1)]}),
+        ),
+    )?;
+    let message = more["refusal"]["message"].as_str().unwrap_or_default();
+    assert!(
+        message.starts_with(&format!(
+            "this plan has started or holds {spawns} children and the op adds 1"
+        )),
+        "{more}"
+    );
+    let second = op(
+        &mut client,
+        "j",
+        &session,
+        ("init", None, json!({"goal": "again", "todos": []})),
+    )?;
+    let message = second["refusal"]["message"].as_str().unwrap_or_default();
+    assert!(
+        message.starts_with("plan spend is this session's live plan a client opened"),
+        "{second}"
+    );
+    client.finish()
+}
+
+/// The children a plan's journal says were ever started: one `spawn_intent` record each.
+fn started(dir: &Path, plan: &str) -> Result<usize, Box<dyn Error>> {
+    Ok(journal_of(dir, plan)?
+        .matches("\"op\":\"spawn_intent\"")
+        .count())
+}
+
+/// An `append` of `count` delegated readers whose answers miss their schema: the one failure
+/// the engine retries by itself, the schema riding the op as an artifact.
+fn unparsed_readers(id: &str, plan: &str, prefix: &str, count: usize) -> Value {
+    let schema = json!({"type": "object", "required": ["x"]}).to_string();
+    let digest = yi_types::plan::canonical::Digest::of(schema.as_bytes()).to_string();
+    let reference =
+        json!({"digest": digest, "media_type": "application/json", "length": schema.len()});
+    let item = json!({"id": "s1", "critical": true, "weight": 1, "decider": {"schema": {"schema": reference}}});
+    let reader = |n: usize| {
+        json!({"label": format!("{prefix}{n}"), "contract": {"class": "reader", "items": [item]},
+        "delegation": {"spec": {"role": "reader", "budget": 1000}, "accept": {"stated": "s"}}})
+    };
+    let todos: Vec<Value> = (0..count).map(reader).collect();
+    let mut append = plan_payload(id, "append", Some(plan), json!({"todos": todos}));
+    append["artifacts"] = json!([{"media_type": "application/json", "text": schema}]);
+    append
+}
+
+/// Waits until `plan` has started `count` children and none is running; the view text then.
+fn settled_at(
+    client: &mut AcpClient,
+    session: &str,
+    (dir, plan): (&Path, &str),
+    count: usize,
+) -> Result<String, Box<dyn Error>> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut text = String::new();
+    while Instant::now() < deadline {
+        let view = op(
+            client,
+            "v",
+            session,
+            ("view", Some(plan), json!({"full": true})),
+        )?;
+        text = view["text"].as_str().unwrap_or_default().to_owned();
+        if !text.contains("- running") && started(dir, plan)? >= count {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    std::thread::sleep(Duration::from_secs(3));
+    Ok(text)
+}
+
+/// Dies with `supersede` lowering a client plan's count of children: the superseded todos
+/// stop counting, and eight more delegates start past the fuse a client's `init` set.
+#[test]
+fn a_supersede_gives_a_client_plan_no_more_children() -> TestResult {
+    let dir = plan_repo("yi-host-plansuperloop")?;
+    let script = faux_script(&dir, &vec![json!({"text": "not json"}); 40])?;
+    let mut client = spawn(
+        &dir,
+        &["--model", "faux/faux-1", "--yolo", "--faux", &script],
+    )?;
+    let session = new_faux_session(&mut client, &dir)?;
+    let cap = usize::try_from(yi_runtime::plan::CLIENT_PLAN_SPAWNS)?;
+    op(
+        &mut client,
+        "i",
+        &session,
+        ("init", None, json!({"goal": "loop", "todos": []})),
+    )?;
+    for round in 0..2 {
+        let payload = unparsed_readers(&format!("a{round}"), "loop", &format!("r{round}-"), cap);
+        let appended = result_of(&host(
+            &mut client,
+            &format!("a{round}"),
+            &session,
+            "plan.op",
+            payload,
+        )?)?;
+        let text = settled_at(&mut client, &session, (&dir, "loop"), cap)?;
+        let fresh = json!({"reason": "again", "todos": [{"label": format!("plain{round}")}]});
+        op(
+            &mut client,
+            &format!("s{round}"),
+            &session,
+            ("supersede", Some("loop"), fresh),
+        )?;
+        assert!(
+            round == 0 || appended["ok"] == false,
+            "round {round} added children past the fuse: {appended} {text}"
+        );
+    }
+    assert_eq!(
+        started(&dir, "loop")?,
+        cap,
+        "children started past the fuse"
+    );
+    client.finish()
+}
+
+/// Dies with the engine's own retry of a failed child escaping a client plan's fuse: eight
+/// delegates whose acceptance fails start sixteen children with no client request among them.
+#[test]
+fn the_engines_retries_count_against_a_client_plans_children() -> TestResult {
+    let dir = plan_repo("yi-host-planretry")?;
+    let script = faux_script(&dir, &vec![json!({"text": "not json"}); 40])?;
+    let mut client = spawn(
+        &dir,
+        &["--model", "faux/faux-1", "--yolo", "--faux", &script],
+    )?;
+    let session = new_faux_session(&mut client, &dir)?;
+    let cap = usize::try_from(yi_runtime::plan::CLIENT_PLAN_SPAWNS)?;
+    op(
+        &mut client,
+        "i",
+        &session,
+        ("init", None, json!({"goal": "retry", "todos": []})),
+    )?;
+    let added = result_of(&host(
+        &mut client,
+        "a",
+        &session,
+        "plan.op",
+        unparsed_readers("a", "retry", "f", cap),
+    )?)?;
+    assert_eq!(added["ok"], true, "{added}");
+    let text = settled_at(&mut client, &session, (&dir, "retry"), cap)?;
+    assert_eq!(
+        started(&dir, "retry")?,
+        cap,
+        "children started past the fuse: {text}"
+    );
+    assert!(text.contains("- pending f0 retries 1"), "{text}");
+    client.finish()
+}
+
+/// A watcher wait on a plan todo, `every` ms apart.
+fn watched(label: &str, every: u64) -> Value {
+    json!({"label": label, "on": {"watch": {"probe": "false", "everyMs": every}}, "note": "n"})
+}
+
+/// Dies with a client's plan wait escaping the session's standing fuse or the client floor,
+/// off by one at the cap, a refused block stored, or the plan timer arming a counted wait twice.
+#[test]
+fn a_clients_plan_waits_count_against_the_standing_cap_and_floor() -> TestResult {
+    let dir = plan_repo("yi-host-planfuse")?;
+    let script = faux_script(&dir, &[json!({"text": "hi"})])?;
+    let mut client = spawn(
+        &dir,
+        &["--model", "faux/faux-1", "--yolo", "--faux", &script],
+    )?;
+    let session = new_faux_session(&mut client, &dir)?;
+    let cap = yi_runtime::schedule::STANDING_PER_SESSION;
+    let mut watchers = Vec::new();
+    for n in 0..cap.saturating_sub(1) {
+        let made = result_of(&host(
+            &mut client,
+            &format!("w{n}"),
+            &session,
+            "rlm_watch.create",
+            idle_watch(),
+        )?)?;
+        watchers.push(made["watcher"]["id"].as_str().ok_or("an id")?.to_owned());
+    }
+    let todos = json!({"goal": "wait", "todos": [{"label": "w0"}, {"label": "w1"}]});
+    op(&mut client, "i", &session, ("init", None, todos))?;
+    let at = Some("wait");
+    let floor = "work a client arms runs at most once per CLIENT_FLOOR_MS, 60000 ms";
+    let fast_channel = json!({"label": "w0", "on": {"channel": {"address": "exec://false?every=59s"}}, "note": "n"});
+    for (n, args) in [watched("w0", 59_000), fast_channel]
+        .into_iter()
+        .enumerate()
+    {
+        let refused = op(&mut client, &format!("f{n}"), &session, ("block", at, args))?;
+        let message = refused["refusal"]["message"].as_str().unwrap_or_default();
+        assert!(message.ends_with(floor), "{refused}");
+    }
+    let floored = op(
+        &mut client,
+        "b",
+        &session,
+        ("block", at, watched("w0", 60_000)),
+    )?;
+    assert_eq!(floored["ok"], true, "{floored}");
+    op(
+        &mut client,
+        "u",
+        &session,
+        ("unblock", at, json!({"label": "w0"})),
+    )?;
+    let slow =
+        json!({"label": "w0", "on": {"channel": {"address": "clock://every 1h"}}, "note": "n"});
+    let held = op(&mut client, "b0", &session, ("block", at, slow))?;
+    assert_eq!(held["ok"], true, "{held}");
+    let past = op(
+        &mut client,
+        "b1",
+        &session,
+        ("block", at, watched("w1", 3_600_000)),
+    )?;
+    assert_eq!(
+        past["refusal"]["message"],
+        standing_full(cap).as_str(),
+        "{past}"
+    );
+    let now = op(&mut client, "v", &session, ("view", at, json!({})))?;
+    assert_eq!(
+        now["revision"], held["revision"],
+        "a refused block moved the plan: {now} {held}"
+    );
+    let cancel = json!({"id": watchers.first().ok_or("a watcher")?});
+    result_of(&host(
+        &mut client,
+        "c",
+        &session,
+        "rlm_watch.cancel",
+        cancel,
+    )?)?;
+    let freed = op(
+        &mut client,
+        "b2",
+        &session,
+        ("block", at, watched("w1", 3_600_000)),
+    )?;
+    assert_eq!(freed["ok"], true, "{freed}");
+    std::thread::sleep(Duration::from_secs(3));
+    let listed = result_of(&host(
+        &mut client,
+        "l",
+        &session,
+        "rlm_watch.list",
+        json!({}),
+    )?)?;
+    let live: Vec<&Value> = (listed["watchers"].as_array().into_iter().flatten())
+        .filter(|job| job["status"] == "active")
+        .collect();
+    let waits = live.iter().filter(|job| job["unblocks"] == "w1").count();
+    assert_eq!(
+        (live.len(), waits),
+        (cap.saturating_sub(1), 1),
+        "the timer armed a wait twice: {listed}"
+    );
+    client.finish()
+}
+
+/// Dies with a client freeing a todo's wait through the scheduler and arming another past the
+/// cap: round after round the wait stays live and the session's standing work stays at the cap.
+#[test]
+fn a_clients_stop_of_a_todos_wait_is_refused_and_the_count_holds() -> TestResult {
+    let dir = plan_repo("yi-host-planloop")?;
+    let script = faux_script(&dir, &[json!({"text": "hi"})])?;
+    let flags = ["--model", "faux/faux-1", "--yolo", "--faux", &script];
+    let mut client = spawn(&dir, &flags)?;
+    let session = new_faux_session(&mut client, &dir)?;
+    let cap = yi_runtime::schedule::STANDING_PER_SESSION;
+    for n in 0..cap.saturating_sub(2) {
+        result_of(&host(
+            &mut client,
+            &format!("w{n}"),
+            &session,
+            "rlm_watch.create",
+            idle_watch(),
+        )?)?;
+    }
+    let todos =
+        json!({"goal": "loop", "todos": [{"label": "w0"}, {"label": "w1"}, {"label": "w2"}]});
+    op(&mut client, "i", &session, ("init", None, todos))?;
+    let at = Some("loop");
+    let channel =
+        json!({"label": "w1", "on": {"channel": {"address": "clock://every 1h"}}, "note": "n"});
+    for (n, args) in [watched("w0", 3_600_000), channel].into_iter().enumerate() {
+        assert_eq!(
+            op(&mut client, &format!("b{n}"), &session, ("block", at, args))?["ok"],
+            true
+        );
+    }
+    let live = |client: &mut AcpClient, tag: &str| -> Result<Vec<Value>, Box<dyn Error>> {
+        let listed = result_of(&host(client, tag, &session, "rlm_watch.list", json!({}))?)?;
+        Ok((listed["watchers"].as_array().into_iter().flatten())
+            .filter(|job| job["status"] == "active")
+            .cloned()
+            .collect())
+    };
+    let wait = (live(&mut client, "l")?.into_iter())
+        .find(|job| job["unblocks"] == "w0")
+        .and_then(|job| job["id"].as_str().map(str::to_owned))
+        .ok_or("no wait for w0")?;
+    let held = format!(
+        "{wait} is the wait of todo w0: a client stops it by unblocking or dropping that todo with plan.op, which frees its slot"
+    );
+    for round in 0..4 {
+        for verb in ["rlm_watch.cancel", "rlm_heartbeat.delete"] {
+            let stop = host(
+                &mut client,
+                &format!("c{round}{verb}"),
+                &session,
+                verb,
+                json!({"id": wait}),
+            )?;
+            assert_eq!(stop["error"]["message"], held.as_str(), "{verb}: {stop}");
+        }
+        let past = op(
+            &mut client,
+            &format!("p{round}"),
+            &session,
+            ("block", at, watched("w2", 3_600_000)),
+        )?;
+        assert_eq!(
+            past["refusal"]["message"],
+            standing_full(cap).as_str(),
+            "{past}"
+        );
+        let now = live(&mut client, &format!("l{round}"))?;
+        assert!(
+            now.len() == cap.saturating_sub(1) && now.iter().any(|job| job["id"] == wait.as_str()),
+            "{now:?}"
+        );
+    }
+    let freed = op(
+        &mut client,
+        "u",
+        &session,
+        ("unblock", at, json!({"label": "w0"})),
+    )?;
+    assert_eq!(freed["ok"], true, "{freed}");
+    let armed = op(
+        &mut client,
+        "b2",
+        &session,
+        ("block", at, watched("w2", 3_600_000)),
+    )?;
+    assert_eq!(armed["ok"], true, "{armed}");
+    client.finish()
+}
+
+/// Dies with a superseded plan's sub-plan wait left live: the todo is gone with its sub-plan, so
+/// its slot must free with the op, not linger counted until the wait next ticks.
+#[test]
+fn a_supersede_frees_the_waits_of_the_todos_it_removes() -> TestResult {
+    let dir = plan_repo("yi-host-plansup")?;
+    let script = faux_script(&dir, &[json!({"text": "hi"})])?;
+    let flags = ["--model", "faux/faux-1", "--yolo", "--faux", &script];
+    let mut client = spawn(&dir, &flags)?;
+    let session = new_faux_session(&mut client, &dir)?;
+    op(
+        &mut client,
+        "i",
+        &session,
+        (
+            "init",
+            None,
+            json!({"goal": "sup", "todos": [{"label": "p"}]}),
+        ),
+    )?;
+    let at = Some("sup");
+    op(
+        &mut client,
+        "s",
+        &session,
+        ("start", at, json!({"label": "p"})),
+    )?;
+    let split = op(
+        &mut client,
+        "d",
+        &session,
+        (
+            "decompose",
+            at,
+            json!({"label": "p", "todos": [{"label": "w"}]}),
+        ),
+    )?;
+    let todos = split["plan"]["todos"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let sub = (todos.iter().find_map(|todo| todo["subplan"].as_str()))
+        .ok_or_else(|| format!("no sub-plan: {split}"))?
+        .to_owned();
+    let blocked = op(
+        &mut client,
+        "b",
+        &session,
+        ("block", Some(&sub), watched("w", 3_600_000)),
+    )?;
+    assert_eq!(blocked["ok"], true, "{blocked}");
+    let live = |client: &mut AcpClient, tag: &str| -> Result<usize, Box<dyn Error>> {
+        let listed = result_of(&host(client, tag, &session, "rlm_watch.list", json!({}))?)?;
+        Ok((listed["watchers"].as_array().into_iter().flatten())
+            .filter(|job| job["status"] == "active")
+            .count())
+    };
+    assert_eq!(live(&mut client, "l0")?, 1);
+    let gone = op(
+        &mut client,
+        "r",
+        &session,
+        (
+            "supersede",
+            at,
+            json!({"reason": "r", "todos": [{"label": "q"}]}),
+        ),
+    )?;
+    assert_eq!(gone["ok"], true, "{gone}");
+    assert_eq!(
+        live(&mut client, "l1")?,
+        0,
+        "the superseded sub-plan's wait still holds its slot"
+    );
+    client.finish()
+}
+
+/// Dies with a plan a client opened becoming unreachable to the session's next client, or its
+/// check running at `done`, after the client that set it left, as bytes other than those judged.
+#[test]
+fn a_later_client_continues_a_plan_a_client_opened() -> TestResult {
+    let dir = plan_repo("yi-host-plannext")?;
+    let script = faux_script(&dir, &[json!({"text": "hi"})])?;
+    let flags = ["--model", "faux/faux-1", "--faux", &script];
+    let mut client = spawn(&dir, &flags)?;
+    let session = new_faux_session(&mut client, &dir)?;
+    let made = op(
+        &mut client,
+        "i",
+        &session,
+        ("init", None, json!({"goal": "carry on", "todos": []})),
+    )?;
+    let id = made["plan"]["plan"].as_str().ok_or("a plan id")?.to_owned();
+    let check = "rm -f judged-next";
+    let go = plan_payload(
+        "a",
+        "append",
+        Some(&id),
+        json!({"todos": [checked_todo("go", check)]}),
+    );
+    let (ask, reply) = answered(
+        &mut client,
+        "a",
+        &session,
+        ("plan.op", &go),
+        (check, "allow_once"),
+    )?;
+    assert!(ask.is_some() && result_of(&reply)?["ok"] == true, "{reply}");
+    client.finish()?;
+    let mut next = spawn(&dir, &flags)?;
+    next.request("1", "initialize", json!({"protocolVersion": 2}))?;
+    let resume = json!({"sessionId": session, "cwd": dir.display().to_string()});
+    next.request("resume", "session/resume", resume)?;
+    let (found, text) = viewed(&mut next, &session, None, true)?;
+    assert_eq!(json!(found), made["plan"]["plan"], "{text}");
+    op(
+        &mut next,
+        "s",
+        &session,
+        ("start", None, json!({"label": "go"})),
+    )?;
+    let finish = json!({"request_id": "d", "op": "done", "args": {"label": "go"}});
+    let (_, done) = answered(
+        &mut next,
+        "d",
+        &session,
+        ("plan.op", &finish),
+        ("", "reject_once"),
+    )?;
+    assert_eq!(result_of(&done)?["plan"]["state"], "done", "{done}");
+    let journal = journal_of(&dir, &id)?;
+    assert!(
+        journal.contains(&format!("`{check}` exit 0")),
+        "done ran other bytes than judged: {journal}"
+    );
+    next.finish()
+}
+
+/// One plan's run through every offered op, the person's three included: `plan` is its id.
+fn plan_steps(goal: &str, plan: &str) -> Vec<Value> {
+    let product = "{\"x\":1}";
+    let hex = yi_types::plan::canonical::Digest::of(product.as_bytes()).hex();
+    let output = format!("plan://{plan}/artifacts/{hex}");
+    let at = Some(plan);
+    let mut submit = plan_payload(
+        "e5",
+        "submit",
+        at,
+        json!({"label": "a", "attempt": 1, "output": output}),
+    );
+    submit["artifacts"] = json!([{"media_type": "application/json", "text": product}]);
+    vec![
+        plan_payload(
+            "e0",
+            "init",
+            None,
+            json!({"goal": goal, "todos": [{"label": "a"}, {"label": "b"}, {"label": "c"}]}),
+        ),
+        plan_payload(
+            "e1",
+            "append",
+            at,
+            json!({"todos": [checked_todo("k", "true")]}),
+        ),
+        plan_payload("e2", "start", at, json!({"label": "k"})),
+        plan_payload("e3", "done", at, json!({"label": "k"})),
+        plan_payload("e4", "start", at, json!({"label": "a"})),
+        submit,
+        plan_payload("e6", "done", at, json!({"label": "a"})),
+        plan_payload(
+            "e7",
+            "block",
+            at,
+            json!({"label": "b", "on": "user", "note": "n"}),
+        ),
+        plan_payload("e8", "unblock", at, json!({"label": "b"})),
+        plan_payload("e9", "start", at, json!({"label": "b"})),
+        plan_payload("e10", "fail", at, json!({"label": "b", "cause": "c"})),
+        plan_payload("e11", "retry", at, json!({"label": "b"})),
+        plan_payload("e12", "start", at, json!({"label": "c"})),
+        plan_payload(
+            "e12d",
+            "decompose",
+            at,
+            json!({"label": "c", "todos": [{"label": "c1"}]}),
+        ),
+        plan_payload(
+            "e13",
+            "accepted_by_user",
+            at,
+            json!({"label": "b", "note": "n"}),
+        ),
+        plan_payload(
+            "e14",
+            "resolve",
+            at,
+            json!({"label": "b", "attempt": 2, "resolution": "retry"}),
+        ),
+        plan_payload("e15", "fuse_reset", at, json!({})),
+        plan_payload("e16", "repair", at, json!({})),
+        plan_payload("e17", "drop", at, json!({"label": "b"})),
+        plan_payload("e18", "view", at, json!({"full": true})),
+        plan_payload(
+            "e19",
+            "supersede",
+            at,
+            json!({"reason": "r", "todos": [{"label": "z"}]}),
+        ),
+    ]
+}
+
+/// A plan reply with its own names and its journal's digest, which hashes them, in common terms;
+/// a client's cut row names its own `plan.op` call where a cell's names the plan tool (part 3).
+fn as_either(reply: Value, plan: &str, goal: &str) -> Result<Value, Box<dyn Error>> {
+    let mut reply = unminted(reply);
+    let own =
+        format!(r#"plan.op(request_id="all", op="view", plan="{plan}", args={{"full": true}})"#);
+    let walk = |value: &mut Value| {
+        let mut stack = vec![value];
+        while let Some(value) = stack.pop() {
+            match value {
+                Value::Object(map) => map.iter_mut().for_each(|(key, field)| match key.as_str() {
+                    "journal_digest" => *field = json!("*"),
+                    _ => stack.push(field),
+                }),
+                Value::Array(items) => stack.extend(items.iter_mut()),
+                Value::String(text) => {
+                    *text = text.replace(&own, r#"plan {"op": "view", "full": true}"#)
+                }
+                _ => {}
+            }
+        }
+    };
+    walk(&mut reply);
+    let text = reply
+        .to_string()
+        .replace(plan, "PLAN")
+        .replace(goal, "GOAL");
+    Ok(serde_json::from_str(&text)?)
+}
+
+/// Dies with any offered plan op, or one only the person may apply, answering a client other than
+/// the same op from that client's own cell: reply, refusal and stored plan alike, op by op.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn each_plan_op_answers_host_and_cell_alike() -> TestResult {
+    let dir = plan_repo("yi-host-planeq")?;
+    let script = faux_script(&dir, &[json!({"text": "hi"})])?;
+    let mut client = spawn(
+        &dir,
+        &["--model", "faux/faux-1", "--yolo", "--faux", &script],
+    )?;
+    let session = new_faux_session(&mut client, &dir)?;
+    let other = second_session(&mut client, "n2", &dir)?;
+    let steps = plan_steps("by cell", "by-cell")
+        .into_iter()
+        .zip(plan_steps("by host", "by-host"));
+    let mut kinds = Vec::new();
+    for (n, (cell, sent)) in steps.enumerate() {
+        let from_cell = by_cell(&mut client, n, &session, "plan.op", &cell)?;
+        let from_host = by_host(&mut client, &format!("pe{n}"), &other, "plan.op", &sent)?;
+        let refused = &from_host["ok"]["refusal"];
+        kinds.push(
+            refused["kind"]
+                .as_str()
+                .unwrap_or(if refused.is_null() { "ok" } else { "?" })
+                .to_owned(),
+        );
+        assert_eq!(
+            as_either(from_cell, "by-cell", "by cell")?,
+            as_either(from_host, "by-host", "by host")?,
+            "{sent}"
+        );
+    }
+    let mut expected = vec!["ok"; 21];
+    expected.splice(14..17, ["not_owner"; 3]);
+    assert_eq!(
+        kinds, expected,
+        "the person's three refused, every other op applied"
     );
     client.finish()
 }

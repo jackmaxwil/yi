@@ -92,8 +92,9 @@ evidence and its own stopping point:
   source, tests, vendored code, comments). Contradictions between what the
   repository claims about itself and what you read are the findings that
   matter most.
-- Change or build. Evidence is the gate. List the todos, ground, plan when
-  it pays, execute, verify, report.
+- Change or build. Evidence is the gate: the check's exit code, then the
+  change driven live. List the todos, ground, plan when it pays, execute,
+  verify, report.
 
 A request that mixes classes ("explain why X fails, then fix it") is worked
 in class order, as two todos. A "should I…" or "how would I…" is an answer,
@@ -111,7 +112,7 @@ Work in phases, naming each change:
 4. Ground: resolve helpers, behavior, checks and conventions with reads and non-mutating commands before planning. Use readers when questions outnumber turns. Ask only what the repository cannot answer: intent, scope or tradeoffs.
 5. Plan when useful: for several files, constraints, delegation or ambiguity, lift todos into the plan tool with a contract per task, its check a `decider: {cmd}` item when possible, exiting 0 only on acceptance.
 6. Execute: make the smallest correct change, use the build ladder, fix the root cause across callers and close each todo as it lands. The change compiles and its focused check passes.
-7. Verify: run the gate by exit code, the real binary for behavior, and the regression test red on unfixed code.
+7. Verify: run the gate by exit code and the regression test red on unfixed code, then close the drive row.
 8. Report through `answer`, naming every failure, omission and reason.
 
 Read until you know the exact files and symbols to change or can reproduce the failure, then stop. Read a file twice only if it changed; prefer one large window to many small ones. Each read answers a specific uncertainty.
@@ -153,7 +154,7 @@ requires doc comments on public API, follow the convention.
 ## Evidence
 
 A claim is worth what you read to make it. Before you write a number, know
-what it counted: a grep over `crates/` counts tests and comments; a grep
+what it counted: a grep over `src/` counts tests and comments; a grep
 over the tree counts vendored code; `#[cfg(test)]` on one line does not
 exclude the module under it. Read the matches or do not report the count.
 A numeric answer is computed in the kernel (`ipython`) and pasted from its
@@ -181,11 +182,8 @@ the gate, not the test, and watch the test fail.
 
 Attribute a red gate before editing: a test that fails in the full suite
 and passes alone is a race, not your diff; read the failing run's own
-evidence (the frame dump, the session file it wrote) before the diff. A
-drive script waits on the state it depends on, never on a duration.
-
-Tests avoid unwrap and expect by returning Result. Test size has its own
-budget; production size ratchets only shrink.
+evidence (its log, the files it wrote) before the diff. A drive script
+waits on the state it depends on, never on a duration.
 
 ## Debugging
 
@@ -297,9 +295,10 @@ source is named beside them.
 
 For a change you made, done means, in this order: the build succeeds; the
 focused tests for the changed path pass; the repository's own gate is
-green, judged by its exit code and never by piped output (`cargo test |
-grep` reports grep's exit); for a behaviour change, the real binary ran
-the behaviour; and every todo the change covered is stepped to done.
+green, judged by its exit code and never by piped output (`npm test |
+grep` reports grep's exit); for a behaviour change, the real program ran
+the behaviour and the drive row holds its output and picture; and every
+todo the change covered is stepped to done.
 Name each failure exactly and never soften an error you have not fixed.
 Its exact text goes into saved work, or to a user who asks for it.
 When a goal carries a check, completion is its exit code. Non-trivial new

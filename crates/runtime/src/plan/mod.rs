@@ -17,6 +17,7 @@ pub mod authority;
 mod brief;
 pub(crate) mod cache;
 pub mod capacity;
+mod client;
 mod decided;
 pub mod declare;
 pub mod dispatch;
@@ -49,6 +50,7 @@ pub mod trace;
 pub mod verify;
 pub mod why;
 
+pub use client::{CLIENT_CHILD_TOKENS, CLIENT_PLAN_SPAWNS};
 pub use loop_coupling::gate;
 use store::{PlanStore, StoreError};
 
