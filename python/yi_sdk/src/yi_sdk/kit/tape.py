@@ -18,16 +18,24 @@ dropped = 0
 stopped = None
 
 HIDDEN = "[scrubbed]"
-NAMED = re.compile("TOKEN|SECRET|PASSWORD|CREDENTIAL|AUTH", re.I)
+NAMED = re.compile(r"TOKEN|SECRET|PASSWORD|CREDENTIAL|AUTH|KEY|(?:^|_)PAT(?:_|$)", re.I)
+# Incident: an unbounded `[^/\s@]+@` took 18 s on one 150,000-character word; every repeat here is bounded, so a scrub is linear.
 PATTERNS = (
-    (re.compile(r"(\w+://)[^/\s@]+@"), rf"\1{HIDDEN}@"),
-    (re.compile(r"(authorization[\"']?\s*[:=]\s*[\"']?)(?:(?:basic|bearer|token)\s+)?[^\s\"',]+", re.I), rf"\1{HIDDEN}"),
+    (re.compile(r"([A-Za-z][\w+.-]{0,30}://)[^/\s@]{1,512}@"), rf"\1{HIDDEN}@"),
+    (re.compile(r"(authorization[\"']?\s{0,8}[:=]\s{0,8}[\"']?)(?:(?:basic|bearer|token)\s{1,8})?[^\s\"',]{1,4096}", re.I), rf"\1{HIDDEN}"),
+    (re.compile(r"((?<![\w-])[\w-]{0,40}(?:token|secret|auth|key)[\w-]{0,40}:\s{1,8})(?:(?:basic|bearer|token)\s{1,8})?[^\s\"',]{1,4096}", re.I),
+     rf"\1{HIDDEN}"),
+    (re.compile(r"([?&](?:access_token|private_token|token|api_key|key)=)[^&\s\"'#]{1,4096}", re.I), rf"\1{HIDDEN}"),
+    (re.compile(r"(\[sha:\s{0,4})[^\]\s]{1,512}"), rf"\1{HIDDEN}"),
 )
+# Invariant: past this an answer is not scrubbed or kept but cut with a row field saying so, so no caller waits on a scrub.
+FIELD_CAP = 16 << 20
 
 
 def scrub(value, env=None):
-    """`value` (a string, or a list of them) with every credential hidden: a URL's user part, an Authorization header or
-    extraheader, and the value of any variable whose name says it is a secret, in this process's environment or the call's."""
+    """`value` (a string, or a list of them) with every credential hidden: a URL's user part or token query, a header
+    whose name says token, key, secret or auth, the forge's `[sha: …]` echo, and the value of any variable whose name
+    says it is a secret, in this process's environment or the call's."""
     if isinstance(value, (list, tuple)):
         return [scrub(item, env) for item in value]
     if not isinstance(value, str):
@@ -49,7 +57,8 @@ def as_text(data):
 def taped(seam, command, given, call, env=None):
     """`call()`'s outcome, the call and its answer kept on the tape when QUEUE_TAPE is set."""
     path = os.environ.get(VAR)
-    if not path:
+    # Invariant: only a forge job tapes; QUEUE_TAPE left in a person's shell would keep what their own fgj echoes.
+    if not path or os.environ.get("GITHUB_ACTIONS") != "true":
         return call()
     try:
         out = call()
@@ -72,7 +81,10 @@ def keep(path, seam, command, given, env, out=None, raised=None):
         else:
             row["bytes"] = isinstance(out.stdout, bytes) or isinstance(out.stderr, bytes)
             for name in ("stdout", "stderr"):
-                row[name] = scrub(as_text(getattr(out, name) or "")[0], env)
+                text = as_text(getattr(out, name) or "")[0]
+                row[name] = scrub(text, env) if len(text) <= FIELD_CAP else None
+                if row[name] is None:
+                    row[f"{name}_cut"] = f"{len(text)} characters not kept, past tape.FIELD_CAP {FIELD_CAP}; a replay of this call is untaped"
             row["exit"] = out.returncode
         line = json.dumps(row) + "\n"
         if not append(path, line, CAP):
@@ -134,7 +146,7 @@ class Replay:
     def answer(self, seam, command, given, options):
         at = key(seam, scrub([str(part) for part in command], options.get("env")), scrub(as_text(given)[0], options.get("env")))
         row = self.first.get(at)
-        if row is None:
+        if row is None or row.get("stdout_cut") or row.get("stderr_cut"):
             self.missed.append(at)
             raise Untaped(f"the tape holds no answer to {' '.join(map(str, command))[:200]}")
         if "raised" in row:

@@ -72,7 +72,7 @@ def subject(text, heads):
 
 
 def clip(text, size=90):
-    text = SHA.sub(lambda sha: sha.group(0)[:10], " ".join(str(text).split())).replace("|", "\\|")
+    text = SHA.sub(lambda sha: sha.group(0)[:10], " ".join(str(text).split()))
     return text if len(text) <= size else text[:size - 1] + "…"
 
 
@@ -84,14 +84,28 @@ def act(at, payload, brief=False):
     if at[0] == "fgj":
         return clip(" ".join(at[1:3]))
     body = json.loads(payload) if payload else {}
-    what = f"{body.get('context')}" + ("" if brief else f": {body.get('description')}") if "context" in body else \
-        body.get("body") or json.dumps(body)
+    words = ageless(body.get("description") or "") if body.get("context") == q.STATE else body.get("description")
+    what = f"{body.get('context')}" + ("" if brief else f": {words}") if "context" in body else body.get("body") or json.dumps(body)
     return clip(f"{at[0]} {at[1].split('/', 3)[-1]} {what}")
 
 
-def clock(at, *payloads):
-    """Whether the write is a `yi/state` status: the program decides on its snapshot's clock, the live report on a later one."""
-    return at[0] == "POST" and "/statuses/" in at[1] and all(json.loads(p).get("context") == q.STATE for p in payloads if p is not None)
+def ageless(description):
+    """A `yi/state` description without what the clock alone moves: its age in hours and its `parked` flag."""
+    return re.sub(r"\(\d+ h, ", "(", description).removesuffix(" parked")
+
+
+def status_of(at, payload):
+    return json.loads(payload) if at[0] == "POST" and "/statuses/" in at[1] and payload is not None else None
+
+
+def clock(at, ours, theirs, old):
+    """Whether a difference is the clock alone: `yi/state` words equal but for the age, on both sides; or on one side only,
+    equal to what the head already carries (`old`), so only the age or the `parked` flag moved, which the clock decides."""
+    sides = [status_of(at, payload) for payload in (ours, theirs) if payload is not None]
+    if not sides or any(side is None or side.get("context") != q.STATE for side in sides):
+        return False
+    words = {ageless(side.get("description") or "") for side in sides}
+    return len(words) == 1 and (len(sides) == 2 or words == {ageless(old)})
 
 
 def target(command):
@@ -100,17 +114,29 @@ def target(command):
 
 
 def changed(replay, every, heads):
-    """The pull requests whose facts the live tick read twice with different answers, which the program reads once: a
-    call answered differently the second time, or a PR re-read whose head or labels moved from the open listing."""
-    moved = {subject(target(json.loads(at)[1]), heads) for at in replay.again}
-    listed = {pr["number"]: pr for pr in every}
+    """The pull requests the live tick read twice from the forge and got a different answer, with no write of the tick's
+    about that pull request before the second: the same call answered otherwise, or the PR re-read with its head or labels
+    moved from the open listing. A git read never counts, and neither does a change the tick's own write could have made."""
+    listed, seen, wrote, moved = {pr["number"]: pr for pr in every}, {}, set(), set()
     for row in replay.rows:
-        number = re.fullmatch(r"repos/[^/]+/[^/]+/pulls/(\d+)", target(row["command"])) if row["seam"] == "fgj" and row.get("exit") == 0 else None
-        if number and (pr := listed.get(int(number.group(1)))):
+        command = row["command"]
+        if row["seam"] != "fgj":
+            continue
+        who = subject(target(command), heads)
+        if command[1:2] != ["api"] or "-X" in command and command[command.index("-X") + 1] != "GET":
+            wrote.add(who)
+            continue
+        at, answer = tape.key("fgj", command, row["input"]), [row.get(k) for k in ("stdout", "exit", "raised")]
+        if who in wrote:
+            continue
+        if seen.setdefault(at, answer) != answer:
+            moved.add(who)
+        number = re.fullmatch(r"repos/[^/]+/[^/]+/pulls/(\d+)", target(command))
+        if number and row.get("exit") == 0 and (pr := listed.get(int(number.group(1)))):
             again = json.loads(row["stdout"])
             if [again.get("head", {}).get("sha"), sorted(label["name"] for label in again.get("labels") or [])] != \
                     [pr["head"]["sha"], sorted(label["name"] for label in pr.get("labels") or [])]:
-                moved.add(f"#{pr['number']}")
+                moved.add(who)
     return moved - {None}
 
 
@@ -149,8 +175,9 @@ def compare(path):
     for at, ours, theirs in differences(live_writes(replay), program):
         who = subject(at[1], heads) if at[0] not in ("push", "fgj") else f"#{at[-1]}" if at[0] == "fgj" else None
         who = who or (at[1] if at[0] == "push" else at[1].split("/", 3)[-1])
-        verdict = ("unread" if who in lacking or "tick" in lacking else "explained: re-read" if who in moved
-                   else "explained: clock" if clock(at, ours, theirs) else "differed")
+        # Invariant: a re-read explains only the report's own status words, the one write that reads the facts it re-read.
+        verdict = ("unread" if who in lacking or "tick" in lacking else "explained: re-read" if who in moved and status_of(at, ours or theirs)
+                   else "explained: clock" if clock(at, ours, theirs, carried(snap, at)) else "differed")
         brief = verdict.startswith("explained")
         rows.append([who, sha_of(who, every), act(at, ours, brief), act(at, theirs, brief), verdict])
     for who, what in lacking.items():
@@ -158,6 +185,14 @@ def compare(path):
             rows.append([who, sha_of(who, every), "—", clip(f"unread: {what}"), "unread"])
     verdict = max((row[4].split(":")[0] for row in rows), key=ORDER.index, default="matched")
     return verdict, sorted({tuple(row) for row in rows})
+
+
+def carried(snap, at):
+    """The `yi/state` words the head already carried when the tick began, from the snapshot; "" when it holds none."""
+    sha = at[1].rsplit("/", 1)[-1]
+    with contextlib.suppress(Exception, SystemExit, qp.Unread):
+        return q.old_status(snap.get("statuses", sha) or [], q.STATE)
+    return ""
 
 
 def sha_of(who, every):
@@ -198,18 +233,24 @@ def fold(old, result):
     return state
 
 
+def cell(value):
+    """A table cell that cannot close the state comment, break the table or mention anyone: PR text lands here."""
+    text = " ".join(str(value).split()).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    return text.replace("|", "\\|").replace("@", "@\u200b")
+
+
 def render(marker, state):
     tally = state["tally"]
     lines = [marker, "", f"Ticks compared {tally['compared']}: " + ", ".join(f"{name} {tally[name]}" for name in ("matched", "differed", "unread", "explained")) + ".", ""]
     if state["rows"]:
         lines += ["| PR | head | live act | program act | verdict | ticks | last run |", "|---|---|---|---|---|---|---|"]
-        lines += [f"| {' | '.join(map(str, row))} |" for row in state["rows"]]
+        lines += [f"| {' | '.join(map(cell, row))} |" for row in state["rows"]]
     if state["cut"]:
         lines.append(f"[… {len(state['rows'])} of {len(state['rows']) + state['cut']} distinct rows kept, cap {ROW_CAP} (queue_shadow.ROW_CAP); "
                      "the rest are in each run's job log, on its `queue shadow:` lines]")
     lines += ["", "A run whose tick differed kept its tape as `queue-tape.jsonl` in that job's runner temp directory, which the runner "
               "clears with the job: this forge's workflows use no artifact action. The run's own log holds its rows.",
-              f"<!-- queue-shadow {json.dumps(state)} -->"]
+              "<!-- queue-shadow " + json.dumps(state).replace("<", "\\u003c").replace(">", "\\u003e").replace("@", "\\u0040") + " -->"]
     return "\n".join(lines) + "\n"
 
 
@@ -223,6 +264,8 @@ def say(result):
         return
     comments = forge.listed(forge_pr.fgj_api("GET", f"repos/{repo}/issues/{number}/comments", timeout=q.FORGE_SECS),
                             f"the forge did not list #{number}'s comments")
+    # Invariant: only the bot's own comment holds the day, so a person's comment that copies the marker cannot steer it.
+    comments = [c for c in comments if (c.get("user") or {}).get("login") == pr_review.BOT]
     marker = f"Queue program shadow, {result['day']} (UTC)"
     old = next((c["body"] for c in comments if (c.get("body") or "").startswith(marker)), "")
     body = render(marker, fold(re.search(r"<!-- queue-shadow (.*) -->", old), result))
@@ -275,6 +318,8 @@ def refused(method, path, payload=None, timeout=None):
 
 
 ENV = {"MERGE_QUEUE": "on", "QUEUE_ROWS": "on", "STATE_REPORT": "on"}
+# The forge job's own marker, without which the tape records nothing.
+JOB = {"GITHUB_ACTIONS": "true"}
 
 
 @contextlib.contextmanager
@@ -289,7 +334,7 @@ def ticking(stamp, tape_path=None, writer=None):
             if method != "GET":
                 sent.append((method, path, payload))
             return answer(method, path, payload, timeout)
-        with mock.patch.dict(os.environ, {tape.VAR: str(tape_path)} if tape_path else {}):
+        with mock.patch.dict(os.environ, {tape.VAR: str(tape_path), **JOB} if tape_path else {}):
             yield kept, sent
 
 
@@ -334,7 +379,7 @@ def credential_cases():
     """No credential reaches the tape: a token in a remote URL, an extraheader, an Authorization header in a request, a
     secret in a call's environment and one in the process's own, each read back by the call it rode on."""
     bad, secrets = [], ("URLSECRET1x", "EXTRASECRET2", "HEADERSECRET3", "CALLSECRET44", "PROCSECRET55")
-    with tempfile.TemporaryDirectory(prefix="yi-queue-shadow-") as tmp, mock.patch.dict(os.environ, {tape.VAR: f"{tmp}/t.jsonl", "GITEA_TOKEN": secrets[4]}):
+    with tempfile.TemporaryDirectory(prefix="yi-queue-shadow-") as tmp, mock.patch.dict(os.environ, {tape.VAR: f"{tmp}/t.jsonl", "GITEA_TOKEN": secrets[4], **JOB}):
         repo = f"{tmp}/r"
         git = lambda *a, **k: gitrun.run(("git", "-C", repo, *a), timeout=30, text=True, **k)
         gitrun.run(("git", "init", "-q", repo), timeout=30)
@@ -354,17 +399,61 @@ def credential_cases():
     return bad
 
 
+def scrub_cases():
+    """A 1 MB answer of one unbroken word is taped well inside 2 s (the unbounded URL pattern took 5 s on 50,000 characters,
+    and grows with the square); every credential spelling is hidden and nothing near one is; an answer past FIELD_CAP is
+    cut, said, and untaped on replay; and outside a forge job nothing is taped at all."""
+    bad = []
+    with tempfile.TemporaryDirectory(prefix="yi-queue-shadow-") as tmp:
+        line = f"{tmp}/t.jsonl"
+        answer = lambda out: (lambda: subprocess.CompletedProcess(("git", "x"), 0, out, ""))
+        with mock.patch.dict(os.environ, {tape.VAR: line, **JOB}):
+            started = time.monotonic()
+            tape.taped("git", ("git", "show"), None, answer("x" * 1_000_000))
+            if time.monotonic() - started > 2:
+                bad.append(f"a 1 MB word took {time.monotonic() - started:.1f} s to tape")
+        secrets = {"MY_API_KEY": "KEYSECRET11", "GH_PAT": "PATSECRET22", "PAT_FORGE": "PATSECRET33"}
+        said = ("https://h/x?access_token=QSECRET1&a=1", "https://h/x?token=QSECRET2", "https://h/x?a=1&token=QSECRET3",
+                "X-Api-Key: HSECRET4", "Private-Token: HSECRET5", "[sha: ESECRET6]", '{"header": "X-Api-Key: HSECRET7"}', *secrets.values())
+        kept = {"PATH": os.environ.get("PATH", ""), "json": '{"original_author_id": 0, "author": "jack"}', "prose": "the key point"}
+        with mock.patch.dict(os.environ, {**secrets, "PATH": kept["PATH"]}):
+            text = tape.scrub(" ".join(said) + " " + " ".join(kept.values()))
+        if leaked := [secret for secret in ("QSECRET1", "QSECRET2", "QSECRET3", "HSECRET4", "HSECRET5", "ESECRET6", "HSECRET7", *secrets.values()) if secret in text]:
+            bad.append(f"the scrub kept {leaked}: {text[:400]}")
+        if lost := [name for name, value in kept.items() if value not in text]:
+            bad.append(f"the scrub hid {lost}, which hold no credential: {text[-300:]}")
+        cut = f"{tmp}/cut.jsonl"
+        with mock.patch.dict(os.environ, {tape.VAR: cut, **JOB}), mock.patch.object(tape, "FIELD_CAP", 9):
+            tape.taped("git", ("git", "log"), None, answer("y" * 10))
+            tape.taped("git", ("git", "status"), None, answer("y" * 9))
+        row = json.loads(pathlib.Path(cut).read_text().splitlines()[0])
+        replay = tape.Replay(cut)
+        try:
+            replay.run(("git", "log"), timeout=30)
+            bad.append("an answer past FIELD_CAP replayed")
+        except tape.Untaped:
+            pass
+        if row["stdout"] is not None or "past tape.FIELD_CAP 9" not in row.get("stdout_cut", "") or replay.run(("git", "status"), timeout=30, text=True).stdout != "y" * 9:
+            bad.append(f"an answer at FIELD_CAP and one past it were taped as {pathlib.Path(cut).read_text()[:400]}")
+        outside = f"{tmp}/outside.jsonl"
+        with mock.patch.dict(os.environ, {tape.VAR: outside, "GITHUB_ACTIONS": ""}):
+            tape.taped("git", ("git", "show"), None, answer("z"))
+        if os.path.exists(outside):
+            bad.append("QUEUE_TAPE outside a forge job taped a call")
+    return bad
+
+
 def cap_cases():
     """At its cap a tape keeps a row that fits exactly; one byte under, it stops there and its last row says so."""
     bad = []
     with tempfile.TemporaryDirectory(prefix="yi-queue-shadow-") as tmp, mock.patch.object(time, "time", lambda: 1.0):
         probe = f"{tmp}/probe.jsonl"
-        with mock.patch.dict(os.environ, {tape.VAR: probe}):
+        with mock.patch.dict(os.environ, {tape.VAR: probe, **JOB}):
             gitrun.run(("git", "--version"), timeout=30)
         size = len(pathlib.Path(probe).read_bytes())
         for cap, kept in ((2 * size, 2), (2 * size - 1, 1)):
             path = f"{tmp}/{cap}.jsonl"
-            with mock.patch.dict(os.environ, {tape.VAR: path}), mock.patch.object(tape, "CAP", cap), mock.patch.object(tape, "dropped", 0):
+            with mock.patch.dict(os.environ, {tape.VAR: path, **JOB}), mock.patch.object(tape, "CAP", cap), mock.patch.object(tape, "dropped", 0):
                 for _ in range(3):
                     gitrun.run(("git", "--version"), timeout=30)
                 rows = [json.loads(line) for line in pathlib.Path(path).read_text().splitlines()]
@@ -377,7 +466,7 @@ def replay_cases():
     """A replay answers each call with its first answer, marks a call answered differently later, and an untaped call
     raises Untaped without running anything: no git, no fgj."""
     bad = []
-    with tempfile.TemporaryDirectory(prefix="yi-queue-shadow-") as tmp, mock.patch.dict(os.environ, {tape.VAR: f"{tmp}/t.jsonl"}):
+    with tempfile.TemporaryDirectory(prefix="yi-queue-shadow-") as tmp, mock.patch.dict(os.environ, {tape.VAR: f"{tmp}/t.jsonl", **JOB}):
         repo = f"{tmp}/r"
         git = lambda *a: gitrun.run(("git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", *a), timeout=30, text=True)
         gitrun.run(("git", "init", "-q", repo), timeout=30)
@@ -454,7 +543,7 @@ def issue_forge(fail=""):
             return issues[-1]
         if rest == "issues/40/comments":
             if method == "POST":
-                comments.append({"id": 100 + len(comments), "body": payload["body"]})
+                comments.append({"id": 100 + len(comments), "body": payload["body"], "user": {"login": pr_review.BOT}})
             return comments if method == "GET" else comments[-1]
         if rest.startswith("issues/comments/") and method == "PATCH":
             held = next(c for c in comments if c["id"] == int(rest.rsplit("/", 1)[1]))
@@ -469,6 +558,11 @@ def comment_cases():
     cut at the cap and not under it; a refused write does not raise; the tape goes unless its tick differed."""
     bad, row = [], ["#7", "aaaaaaaaaa", "—", "POST statuses/aaaaaaaaaa yi/would: x", "differed"]
     answer, comments, calls = issue_forge()
+    # A person's comment that copies the day's marker and a state block of its own: it must hold nothing.
+    planted = {"id": 99, "user": {"login": "mallory"}, "body": "Queue program shadow, 2026-12-02 (UTC)\n<!-- queue-shadow "
+               + json.dumps({"tally": {"compared": 40, "matched": 40, "explained": 0, "unread": 0, "differed": 0}, "rows": [], "cut": 0}) + " -->"}
+    answer("POST", "repos/apex/yi/issues", {"title": TITLE}, None)
+    comments.append(planted)
     with tempfile.TemporaryDirectory(prefix="yi-queue-shadow-") as tmp, forge_at(answer), mock.patch.object(forge_pr, "repo", lambda: "apex/yi"), \
             contextlib.redirect_stdout(io.StringIO()):
         result, tape_path = pathlib.Path(tmp, "r.json"), pathlib.Path(tmp, "t.jsonl")
@@ -478,6 +572,9 @@ def comment_cases():
             post(result, tape_path)
             if tape_path.exists() != (verdict == "differed"):
                 bad.append(f"a {verdict} tick left the tape {'in place' if tape_path.exists() else 'gone'}")
+        if comments[0] != planted:
+            bad.append(f"a person's comment was edited: {comments[0]}")
+        comments.remove(planted)
         first = comments[0]["body"] if comments else ""
         if len(comments) != 2 or "| #7 | aaaaaaaaaa | — | POST statuses/aaaaaaaaaa yi/would: x | differed | 2 | 9 |" not in first \
                 or "Ticks compared 2: matched 0, differed 2, unread 0, explained 0." not in first or "matched 1," not in comments[1]["body"]:
@@ -491,6 +588,17 @@ def comment_cases():
             body = comments[-1]["body"]
             if (f"[… {ROW_CAP} of {ROW_CAP + 3} distinct rows kept, cap {ROW_CAP}" in body) != cut or body.count("\n| #") != ROW_CAP:
                 bad.append(f"{rows} rows rendered {body.count(chr(10) + '| #')} with the cut line {'missing' if cut else 'present'}")
+    hostile = "x <!-- y --> z | w\n@jack"
+    row = ["#7", "aaaaaaaaaa", f"POST issues/7/comments {hostile}", "—", "differed"]
+    state = fold(None, {"verdict": "differed", "run": "9", "rows": [row]})
+    body = render("Queue program shadow, 2026-12-02 (UTC)", state)
+    back = re.search(r"<!-- queue-shadow (.*) -->", body)
+    if body.count("<!--") != 1 or body.count("-->") != 1 or "@jack" in body or body.count("\n| #7 |") != 1 or not back or json.loads(back.group(1)) != state:
+        bad.append(f"PR text in a cell escaped its cell: {body!r}"[:700])
+    words = "queued, waiting on queue since 11-01 00:00Z ({} h, clock 1 h)"
+    at = ("POST", "repos/o/r/statuses/" + "a" * 40)
+    if len({act(at, json.dumps({"context": q.STATE, "description": words.format(hours)})) for hours in (765, 766)}) != 1:
+        bad.append("a yi/state row named its age, so a difference repeating every tick never folds into one row")
     for fail in ("writes", "everything"):
         answer, comments, _ = issue_forge(fail)
         with tempfile.TemporaryDirectory(prefix="yi-queue-shadow-") as tmp, forge_at(answer), mock.patch.object(forge_pr, "repo", lambda: "apex/yi"), \
@@ -525,13 +633,37 @@ def shadow_cases():
             row["input"] = json.dumps({**json.loads(row["input"]), "description": words})
             return json.dumps(row)
         first_state = next(i for i, line in enumerate(rows) if status(line, q.STATE))
-        again = [json.dumps({**json.loads(next(line for line in rows if number(line, n))), "stdout": "[]"}) for n in (1, 2)]
+        head = json.loads(rows[first_state])["command"][6].rsplit("/", 1)[-1]
+        description = json.loads(json.loads(rows[first_state])["input"])["description"]
+        aged = re.sub(r"\((\d+) h, ", lambda hours: f"({int(hours.group(1)) + 1} h, ", description)
+        blocked = description.replace("queued, waiting on queue", "blocked, waiting on author")
+        reworded = lambda lines: [edited(line, q.STATE, blocked) if status(line, q.STATE) else line for line in lines]
+
+        def reread(lines, early):
+            """Each PR's comments read a second time with another answer: right after the first read, or after everything."""
+            out = []
+            for line in lines:
+                out.append(line)
+                if early and any(number(line, n) for n in (1, 2)) and line not in out[:-1]:
+                    out.append(json.dumps({**json.loads(line), "stdout": "[]"}))
+            return out + ([] if early else [json.dumps({**json.loads(next(l for l in lines if number(l, n))), "stdout": "[]"}) for n in (1, 2)])
+        ancestry = next(line for line in rows if '"--is-ancestor"' in line and head in line)
+        command = json.loads(rows[first_state])["command"]
+        comment_row = json.dumps({**json.loads(rows[first_state]), "command": [*command[:6], command[6].split("/statuses/")[0] + "/issues/1/comments", *command[7:]],
+                                  "input": json.dumps({"body": "hello"}), "stdout": "{}"})
+        moved_main = json.dumps({**json.loads(ancestry), "exit": 1 - json.loads(ancestry)["exit"]})
         variants = (("as recorded", rows, "matched", None),
                     ("no candidate push", [line for line in rows if '"push"' not in line], "differed", "refs/heads/queue/candidate"),
-                    ("a yi/state worded otherwise", [edited(line, q.STATE, "x") if i == first_state else line for i, line in enumerate(rows)],
+                    ("a yi/state an hour older", [edited(line, q.STATE, aged) if i == first_state else line for i, line in enumerate(rows)],
                      "explained", "explained: clock"),
-                    ("each PR re-read and its yi/state worded otherwise", [edited(line, q.STATE, "x") if status(line, q.STATE) else line for line in rows]
-                     + again, "explained", "explained: re-read"),
+                    ("a yi/state blocked on its author", [edited(line, q.STATE, blocked) if i == first_state else line for i, line in enumerate(rows)],
+                     "differed", "differed"),
+                    ("each PR re-read before its writes", reworded(reread(rows, True)), "explained", "explained: re-read"),
+                    ("each PR re-read before its writes, then a comment on #1", reworded(reread(rows, True)) + [comment_row], "differed",
+                     "POST issues/1/comments hello"),
+                    ("each PR re-read after the tick wrote its status", reworded(reread(rows, False)), "differed", "differed"),
+                    ("a head's ancestry re-read by git", reworded(rows[:rows.index(ancestry) + 1] + [moved_main] + rows[rows.index(ancestry) + 1:]),
+                     "differed", "differed"),
                     ("#2's comments untaped", [line for line in rows if not number(line, 2)], "unread", "#2"))
         got = {}
         for at, (name, lines, want, named) in enumerate(variants):
@@ -560,6 +692,62 @@ def shadow_cases():
     return bad
 
 
+def steps(workflow, names):
+    """The `run:` script of each named step of `workflow`, as the runner hands it to bash."""
+    lines, found = workflow.read_text().splitlines(), {}
+    for name in names:
+        at = lines.index(f"      - name: {name}")
+        start = next(i for i in range(at, len(lines)) if lines[i] == "        run: |") + 1
+        end = next((i for i in range(start, len(lines)) if lines[i].strip() and not lines[i].startswith(" " * 10)), len(lines))
+        found[name] = "\n".join(line[10:] for line in lines[start:end]) + "\n"
+    return found
+
+
+def workflow_cases():
+    """queue.yml's own shadow steps, run by bash as the runner runs them: past the tick's budget both skip, saying so, and
+    the tape goes; inside it each runs its script once. The budget, the two limits and their kill grace fit the job's
+    minutes with room left for setup."""
+    bad, workflow = [], ROOT / ".forgejo/workflows/queue.yml"
+    run = steps(workflow, ("shadow", "shadow report"))
+    text = workflow.read_text()
+    budget = int(re.search(r'"\$spent" -gt (\d+)', run["shadow"]).group(1))
+    limits = [int(kill) + int(secs) for kill, secs in re.findall(r"timeout -k (\d+) (\d+) python3", run["shadow"] + run["shadow report"])]
+    job = int(re.search(r"^    timeout-minutes: (\d+)$", text, re.M).group(1)) * 60
+    if len(limits) != 2 or budget + sum(limits) > job - 180:
+        bad.append(f"a tick budget of {budget} s and shadow limits {limits} leave under 180 s of the job's {job} s for setup")
+    with tempfile.TemporaryDirectory(prefix="yi-queue-shadow-") as tmp:
+        bin_dir = pathlib.Path(tmp, "bin")
+        bin_dir.mkdir()
+        (bin_dir / "python3").write_text(f'#!/bin/sh\necho "$@" >> {tmp}/ran\n')
+        (bin_dir / "python3").chmod(0o755)
+        env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "RUNNER_TEMP": tmp}
+        for ago, ran in ((budget + 60, False), (0, True)):
+            pathlib.Path(tmp, "queue-tick-start").write_text(f"{int(time.time()) - ago}\n")
+            pathlib.Path(tmp, "queue-tape.jsonl").write_text("{}\n")
+            pathlib.Path(tmp, "ran").write_text("")
+            said = "".join(subprocess.run(("bash", "-e", "-c", run[name]), env=env, capture_output=True, text=True, timeout=60).stdout
+                           for name in ("shadow", "shadow report"))
+            calls = pathlib.Path(tmp, "ran").read_text().splitlines()
+            if ran != (len(calls) == 2 and calls[0].startswith("scripts/queue_shadow.py compare") and calls[1].startswith("scripts/queue_shadow.py post")) \
+                    or (not ran and ("skipped" not in said or pathlib.Path(tmp, "queue-tape.jsonl").exists())):
+                bad.append(f"a tick that ended {ago} s after it started ran {calls} and said {said!r}")
+    return bad
+
+
+def clock_cases():
+    """The clock explains a `yi/state` difference only in its age or `parked` flag: the same words on both sides, or one
+    side alone with the words the head already carried. Other words, or one side against nothing, differ."""
+    at, words = ("POST", "repos/o/r/statuses/" + "a" * 40), "queued, waiting on queue since 11-01 00:00Z ({} h, clock 1 h)"
+    say = lambda text, context=q.STATE: json.dumps({"context": context, "description": text})
+    cases = ((say(words.format(765)), say(words.format(766)), "", True),
+             (say(words.format(765) + " parked"), None, words.format(700), True),
+             (say(words.format(765)), say(words.format(765).replace("queued, waiting on queue", "blocked, waiting on author")), "", False),
+             (say(words.format(765)), None, "", False),
+             (None, say(words.format(765)), words.replace("queued", "draft").format(1), False),
+             (say(words.format(765), q.WOULD), say(words.format(766), q.WOULD), "", False))
+    return [f"{ours} against {theirs} over {old!r} read clock {not want}" for ours, theirs, old, want in cases if clock(at, ours, theirs, old) != want]
+
+
 def push_cases():
     """In shadow a recorded push moves the scratch clone's tracking ref as the forge's answer would, so the candidate built
     after main's record builds on that record, and nothing reaches the real origin."""
@@ -576,13 +764,34 @@ def push_cases():
         after = gitrun.out(("git", "-C", str(origin), "rev-parse", "main"), timeout=30).strip()
         if moved != made or after != before or writes != [("push", "-q", "origin", "HEAD:main")]:
             bad.append(f"a recorded push left origin/main at {moved[:10]}, not {made[:10]}; the real origin at {after[:10]}, was {before[:10]}; rows {writes}")
+        # Each step of the recorder's own that fails is Unread, so the tick is counted unread, never compared as built.
+        for how, heads, command in (("a head the checkout lacks", {"refs/pull/9/head": "0" * 40}, ("fetch", "-q", "origin", "refs/pull/9/head")),
+                                    ("a push of no commit", {}, ("push", "-q", "origin", "nothing-here:refs/heads/main"))):
+            with qp.recording(heads=heads):
+                try:
+                    q.git(*command)
+                    bad.append(f"{how} went on as if it had happened")
+                except qp.Unread:
+                    pass
+        with qp.recording() as writes:
+            q.git("rev-parse", "HEAD")
+            subprocess.run(("git", "-C", str(origin), "branch", "late", "main"), check=True)
+            q.git("fetch", "-q", "origin")
+            late = q.git("rev-parse", "--verify", "-q", "origin/late", check=False).returncode
+            try:
+                gitrun.run(("git", "-C", str(q.ROOT), f"--git-dir={qp.LIVE}/.git", "status"), timeout=30)
+                bad.append("the recorder ran git with --git-dir= pointing at the live checkout")
+            except RuntimeError:
+                pass
+        if late:
+            bad.append("with no heads to serve, a fetch of origin did nothing")
     return bad
 
 
 def selfcheck():
     os.environ.pop(tape.VAR, None)
     bad = []
-    for case in (tape_cases, credential_cases, cap_cases, replay_cases, rows_cases, comment_cases, push_cases, shadow_cases):
+    for case in (tape_cases, credential_cases, scrub_cases, cap_cases, replay_cases, rows_cases, comment_cases, clock_cases, push_cases, workflow_cases, shadow_cases):
         with contextlib.redirect_stdout(io.StringIO()):
             try:
                 found = case()

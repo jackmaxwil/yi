@@ -361,34 +361,43 @@ def recording(reads=None, answers=None, heads=None):
             return subprocess.CompletedProcess(command, 1 if answer is None else 0, "" if answer is None else json.dumps(answer),
                                                "HTTP 404" if answer is None else "")
 
+        def must(*command):
+            """A git step of the recorder's own: its stdout, or Unread when it failed, so a shadow tick built on a step that
+            did not happen is never compared as if it had."""
+            done = real_run(("git", *command), timeout=gitrun.SECS, text=True, errors="replace")
+            if done.returncode:
+                raise Unread(f"the recorder's own git failed: {' '.join(command)[:200]}: {(done.stderr or '').strip()[:200]}")
+            return done.stdout.strip()
+
         def served(command):
             for ref in [arg for arg in command if arg in heads]:
-                if real_run(("git", "-C", str(scratch), "cat-file", "-e", f"{heads[ref]}^{{commit}}"), timeout=gitrun.SECS).returncode:
-                    raise Unread(f"{ref} at {heads[ref][:10]} is not among the objects the job's checkout holds")
+                must("-C", str(scratch), "cat-file", "-e", f"{heads[ref]}^{{commit}}")
                 if ref == "main":
-                    real_run(("git", "-C", str(scratch), "update-ref", "refs/remotes/origin/main", heads[ref]), timeout=gitrun.SECS)
+                    must("-C", str(scratch), "update-ref", "refs/remotes/origin/main", heads[ref])
             return tuple(arg for arg in command if arg not in heads)
 
         def run(command, **options):
             where = pathlib.Path(command[command.index("-C") + 1] if "-C" in command else options.get("cwd") or os.getcwd()).resolve()
             env = options.get("env") or os.environ
-            if not where.is_relative_to(box) or any(k in env for k in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR")) \
+            # Invariant: no global option but -C and -c reaches git, so `--git-dir=` cannot point it at the live checkout.
+            if not where.is_relative_to(box) or any(k in env for k in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR")) or verb(command).startswith("-") \
                     or verb(command) in ("fetch", "push", "ls-remote", "pull", "clone", "remote") and not all(local(str(arg)) for arg in command):
                 raise RuntimeError(f"the recorder runs git only in its scratch clone, on a local remote: {' '.join(map(str, command))}")
             if not scratch.exists():
                 url = real_run(("git", "-C", str(origin), "remote", "get-url", "origin"), timeout=gitrun.SECS, text=True).stdout.strip()
-                real_run(("git", "clone", "-q", "--shared", "--no-checkout", str(origin), str(scratch)), timeout=gitrun.SECS)
-                real_run(("git", "-C", str(scratch), "remote", "set-url", "origin", url if url and local(url) else str(origin)), timeout=gitrun.SECS)
-                served(("main",)) if "main" in heads else \
-                    real_run(("git", "-C", str(scratch), "fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main"), timeout=gitrun.SECS)
-            if verb(command) == "fetch" and (command := served(command))[-1] == "origin":
-                return subprocess.CompletedProcess(command, 0, "", "")
+                must("clone", "-q", "--shared", "--no-checkout", str(origin), str(scratch))
+                must("-C", str(scratch), "remote", "set-url", "origin", url if url and local(url) else str(origin))
+                served(("main",)) if "main" in heads else must("-C", str(scratch), "fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main")
+            if verb(command) == "fetch" and heads and len(rest := served(command)) < len(command):
+                if rest[-1] == "origin":
+                    return subprocess.CompletedProcess(command, 0, "", "")
+                command = rest
             if verb(command) == "push":
                 writes.append(push_row(command))
                 # Invariant: a push the forge took moves the tracking ref, and the next step builds on it (a record, then the candidate).
                 for src, _, ref in (spec.partition(":") for spec in command[command.index("push") + 1:] if ":" in spec):
-                    sha = real_run(("git", "-C", str(where), "rev-parse", src), timeout=gitrun.SECS, text=True).stdout.strip()
-                    real_run(("git", "-C", str(where), "update-ref", f"refs/remotes/origin/{ref.removeprefix('refs/heads/')}", sha), timeout=gitrun.SECS)
+                    sha = must("-C", str(where), "rev-parse", "--verify", f"{src}^{{commit}}")
+                    must("-C", str(where), "update-ref", f"refs/remotes/origin/{ref.removeprefix('refs/heads/')}", sha)
                 return subprocess.CompletedProcess(command, 0, "", "")
             return real_run(command, **options)
         with mock.patch.object(forge_pr, "fgj_api", api), mock.patch.object(forge, "api", api), mock.patch.object(forge, "fgj", fgj), \
