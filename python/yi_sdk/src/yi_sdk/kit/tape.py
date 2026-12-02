@@ -70,9 +70,9 @@ def keep(path, seam, command, given, env, out=None, raised=None):
         if raised is not None:
             row["raised"] = type(raised).__name__
         else:
+            row["bytes"] = isinstance(out.stdout, bytes) or isinstance(out.stderr, bytes)
             for name in ("stdout", "stderr"):
-                row[name], row["bytes"] = as_text(getattr(out, name) or "")
-                row[name] = scrub(row[name], env)
+                row[name] = scrub(as_text(getattr(out, name) or "")[0], env)
             row["exit"] = out.returncode
         line = json.dumps(row) + "\n"
         if not append(path, line, CAP):

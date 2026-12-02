@@ -382,6 +382,9 @@ def replay_cases():
         git = lambda *a: gitrun.run(("git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", *a), timeout=30, text=True)
         gitrun.run(("git", "init", "-q", repo), timeout=30)
         heads = [git("commit", "-q", "--allow-empty", "-m", "x") and git("rev-parse", "HEAD").stdout for _ in range(2)]
+        pathlib.Path(repo, "f").write_bytes(b"r\xe9sum\xe9\n")
+        git("add", "f"), git("commit", "-qm", "latin-1")
+        raw = gitrun.run(("git", "-C", repo, "cat-file", "-p", "HEAD:f"), timeout=30).stdout
         os.environ.pop(tape.VAR)
         replay = tape.Replay(f"{tmp}/t.jsonl")
 
@@ -389,6 +392,9 @@ def replay_cases():
             raise AssertionError("the replay ran a process")
         with mock.patch.object(subprocess, "Popen", reached), mock.patch.object(subprocess, "run", reached):
             first = replay.run(("git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "rev-parse", "HEAD"), timeout=30, text=True).stdout
+            # Invariant: a call that read bytes gets bytes back, an empty stderr beside them included (a round's diff).
+            if replay.run(("git", "-C", repo, "cat-file", "-p", "HEAD:f"), timeout=30).stdout != raw or raw != b"r\xe9sum\xe9\n":
+                bad.append(f"a call that read {raw!r} as bytes was answered otherwise")
             for call in (lambda: replay.run(("git", "-C", repo, "status"), timeout=30),
                          lambda: forge.api("GET", "repos/o/r/pulls/1", timeout=30, run=replay.fgj)):
                 try:
