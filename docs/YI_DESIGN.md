@@ -679,7 +679,7 @@ A pure `decide` over the call, mode, rules, grants, holds and catastrophic conte
   decided per segment; an unparseable command is its own input.
 - `git_dirs` reads `.git`, `gitdir:` and `commondir` with bounded reads, trusting a pointer only
   to a `HEAD`; catastrophic matching covers every spelling and reads through wrappers.
-- `yi ask --scope GLOB` (repeatable, relative to the working directory) keeps a command rule per glob,
+- `yi ask --scope GLOB` (repeatable, relative to the working directory; `yi acp` takes it for every session it opens) keeps a command rule per glob,
   never journaled, so a child inherits it and `--continue` opens unscoped. A call that writes inside
   the tree must name only paths a glob names, itself or by a directory above it, else it is denied in
   every mode, yolo too, naming scope and path. Judged: `write`, `edit` (`MV` destinations too),

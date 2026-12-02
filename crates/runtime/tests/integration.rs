@@ -142,6 +142,7 @@ mod tree_verbs;
 mod undo_to;
 mod wait_tool;
 mod wall_e2e;
+mod wall_entries;
 mod warm_checks;
 mod watcher_e2e;
 mod web_search;
