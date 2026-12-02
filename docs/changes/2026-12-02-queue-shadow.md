@@ -2,6 +2,7 @@
 issue: Refs #2546
 decision: The queue program runs in shadow after each live tick, in the same job, over a tape of that tick's own forge and git calls and never the forge; its differences go to one issue as one comment a day, edited in place; it stays off until the owner sets the forge variable QUEUE_SHADOW to `on` | the owner said "finish the sdk work", and the design's gate is "One week in shadow beside the old scripts, verdicts compared row by row."; a tape lets both sides read the same bytes with no second read racing the live writes, and one edited comment a day keeps a week on one page where a comment per difference repeats incident #2396 | unset QUEUE_SHADOW; to remove it, drop the tick's tape lines and the two shadow steps from queue.yml, scripts/queue_shadow.py, kit/tape.py and its two seam calls
 cut: none python/yi_sdk/src/yi_sdk/kit/forge.py
+cut: none scripts/queue_program.py
 shares: #2549 both edit docs/sdk.md; this one adds one bullet to the kit list, apart from its hunks, so whichever lands later merges main
 shares: #2542 both edit docs/sdk.md and scripts/guardrails/check_guardrails.sh; this one adds one kit bullet and one selfcheck line, apart from its hunks
 shares: #2363 both edit scripts/guardrails/check_guardrails.sh; this one adds one selfcheck line beside queue_program's, apart from its hunk
