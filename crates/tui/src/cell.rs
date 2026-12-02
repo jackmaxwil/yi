@@ -81,8 +81,10 @@ pub struct ToolCell {
     pub details: Value,
 }
 
+type CachedCommand = (String, String, u64, Style, Vec<Span<'static>>);
+
 #[derive(Default)]
-pub(crate) struct CommandCache(Option<(String, String, u64, Style, Vec<Span<'static>>)>);
+pub(crate) struct CommandCache(Option<CachedCommand>);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskStatus {
@@ -313,11 +315,8 @@ impl ToolCell {
         spinner_phase: usize,
         cache: &mut CommandCache,
     ) -> Vec<Line<'static>> {
-        if self.name == "ipython" {
-            return crate::pycell::lines(self, width, theme, mode, spinner_phase);
-        }
-        if let Some(card) = crate::waitcard::lines(self, self.elapsed_ms, width, theme, mode) {
-            return card;
+        if let Some(own) = crate::waitcard::own(self, width, theme, mode, spinner_phase) {
+            return own;
         }
         let expanded = mode == TranscriptMode::Verbose;
         let failed = matches!(self.status, ToolStatus::Failed | ToolStatus::Denied);
@@ -547,10 +546,11 @@ impl ToolCell {
         };
         let source = self.details.get("command").and_then(Value::as_str);
         let source = source.unwrap_or(command);
+        let palette = theme.palette();
         if let Some((old_source, old_command, old_palette, old_style, spans)) = &cache.0
             && old_source == source
             && old_command == command
-            && *old_palette == theme.palette()
+            && *old_palette == palette
             && *old_style == style
         {
             return spans.clone();
@@ -566,7 +566,7 @@ impl ToolCell {
         cache.0 = Some((
             source.to_owned(),
             command.to_owned(),
-            theme.palette(),
+            palette,
             style,
             spans.clone(),
         ));

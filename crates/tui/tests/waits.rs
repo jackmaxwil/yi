@@ -442,7 +442,7 @@ fn a_watchers_wake_is_a_card_of_what_it_saw_and_how_it_ended() -> TestResult {
         "{rows:#?}"
     );
     for row in [
-        "   … 3 earlier changes",
+        "   … 3 earlier changes (the watch keeps its latest 2)",
         "        1s  pending  gate (lint) · gate (test) · title",
         "    2m 30s  pending  gate (test)",
         "    9m 20s  met  output matched regex:^(?!.*pending)",
@@ -570,6 +570,74 @@ fn a_wait_call_is_a_wait_card_whatever_it_waits_on() -> TestResult {
     Ok(())
 }
 
+/// Dies with a job's script drawn as its output, or the wrong command named: a first line with
+/// a tab is redrawn before it is compared, and a job number starts again in a new process.
+#[test]
+fn a_result_names_the_command_its_own_headline_names() -> TestResult {
+    let mut app = running();
+    let tabbed = "make\tall <<'EOF'\nstep one\nEOF";
+    called(&mut app, "c1", json!({ "command": tabbed, "wait": 60 }));
+    let details = json!({ "job": 1, "backgrounded": true, "timeoutSecs": 600, "afterMs": 60_000 });
+    answered(
+        &mut app,
+        "c1",
+        "[still running after 60s: now job 1, killed 600s after it started]",
+        details,
+        false,
+    );
+    called(&mut app, "c2", json!({ "job": 1 }));
+    let text = format!("job 1 finished (exit 0): {tabbed}\nbuilt");
+    let rows = answered(
+        &mut app,
+        "c2",
+        &text,
+        json!({ "job": 1, "exitCode": 0 }),
+        false,
+    );
+    let title = rows.iter().position(|row| row.starts_with("── "));
+    let body = rows.get(title.ok_or("no title")? + 1..).unwrap_or_default();
+    assert!(body.iter().any(|row| row == "   built"), "{rows:#?}");
+    assert!(
+        body.iter().all(|row| !row.contains("step one")),
+        "{rows:#?}"
+    );
+
+    // A later process numbers its first job 1 again; the old job 1's card is still in view.
+    called(&mut app, "c3", json!({ "job": 1 }));
+    let text = "job 1 finished (exit 0): cargo doc\ndocumented 16 crates";
+    let rows = answered(
+        &mut app,
+        "c3",
+        text,
+        json!({ "job": 1, "exitCode": 0 }),
+        false,
+    );
+    assert!(
+        titled(&rows, "── ● cargo doc ─", "─ job 1 · exit 0"),
+        "{rows:#?}"
+    );
+    assert!(
+        rows.iter().any(|row| row == "   documented 16 crates"),
+        "{rows:#?}"
+    );
+
+    // A command that prints the word is not a killed job.
+    called(&mut app, "c4", json!({ "job": 1 }));
+    let text = "job 1 finished (exit 0): echo ' killed (by hand)'\n killed (by hand)";
+    let rows = answered(
+        &mut app,
+        "c4",
+        text,
+        json!({ "job": 1, "exitCode": 0 }),
+        false,
+    );
+    assert!(
+        titled(&rows, "── ● echo ' killed (by hand)' ─", "─ job 1 · exit 0"),
+        "{rows:#?}"
+    );
+    Ok(())
+}
+
 /// A card is drawn at whatever width the pane has: one too narrow for its title keeps to it.
 #[test]
 fn a_wait_card_keeps_to_a_width_too_narrow_for_its_title() {
@@ -586,6 +654,23 @@ fn a_wait_card_keeps_to_a_width_too_narrow_for_its_title() {
         details: json!({ "command": "just check", "job": 26, "backgrounded": true, "timeoutSecs": 600, "afterMs": 900_000 }),
     });
     let theme = Theme::new(ColorTier::TrueColor, true);
+    // A command in double-width characters is cut by cells, not by characters.
+    let Cell::Tool(mut wide) = cell.clone() else {
+        return;
+    };
+    wide.details["command"] = json!("编译 全部 检查 构建 测试 发布");
+    for width in [9, 24, 40] {
+        let rows = common::flat(&Cell::Tool(wide.clone()).lines(
+            width,
+            &theme,
+            TranscriptMode::Verbose,
+            0,
+        ));
+        assert!(
+            rows.iter().all(|row| row.width() <= width),
+            "{width}: {rows:#?}"
+        );
+    }
     for width in [0, 1, 9, 24] {
         let rows = common::flat(&cell.lines(width, &theme, TranscriptMode::Verbose, 0));
         let marked = rows.iter().any(|row| row.contains('◷'));

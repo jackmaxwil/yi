@@ -203,7 +203,18 @@ pub(crate) fn watched(tokens: &Tokens, key: &str, watch: &Watched) -> El {
         clock(watch.elapsed),
         watch.probes
     );
-    let earlier = (watch.earlier > 0).then(|| format!("… {} earlier changes", watch.earlier));
+    let earlier = (watch.earlier > 0).then(|| {
+        let noun = if watch.earlier == 1 {
+            "change"
+        } else {
+            "changes"
+        };
+        let kept = watch.changes.len();
+        format!(
+            "… {} earlier {noun} (the watch keeps its latest {kept})",
+            watch.earlier
+        )
+    });
     let earlier = earlier.map(|said| text(said).font(META).color(colour(tokens.faint)));
     let changes = watch.changes.iter().map(|(at, saw)| {
         let said = format!("{} {}", clock(*at), line(saw, 200));

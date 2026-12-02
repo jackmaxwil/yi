@@ -453,7 +453,11 @@ pub(crate) fn fire_with_hooks(
         None => Fired::Idle,
     };
     let text = render_wake(job, &inner, &trigger, &watcher, now_ms);
-    Ok(Fired::Watched(Box::new(inner), text, Box::new(watcher)))
+    Ok(Fired::Delivered(
+        Box::new(inner),
+        text,
+        Some(Box::new(watcher)),
+    ))
 }
 
 pub fn render_wake(
