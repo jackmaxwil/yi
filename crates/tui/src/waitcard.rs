@@ -106,19 +106,43 @@ fn bar(
 /// written to the model about a job it now has, are not output.
 fn output(cell: &ToolCell, standing: Standing, command: Option<&str>) -> Vec<String> {
     let rows = cell.preview.iter();
-    let skip = match (standing, cell.preview.first()) {
-        (Standing::Waiting, _) | (_, None) => return Vec::new(),
-        (Standing::Background, _) => {
+    match standing {
+        Standing::Waiting => Vec::new(),
+        Standing::Background => {
             let told = |row: &&String| !row.starts_with("[still running after ");
-            return rows.filter(told).cloned().collect();
+            rows.filter(told).cloned().collect()
         }
-        (_, Some(first)) => yi_types::job::headline_rows(first, command),
-    };
-    rows.skip(skip).cloned().collect()
+        // The headline carries the whole command, one row for each of its lines.
+        _ => {
+            let headline = command.map_or(1, |command| command.split('\n').count());
+            rows.skip(headline).cloned().collect()
+        }
+    }
 }
 
 fn count(details: &Value, key: &str) -> Option<u64> {
     details.get(key).and_then(Value::as_u64)
+}
+
+/// The rows of a cell that draws itself in place of the tool card: a notebook cell, or a call
+/// about a job.
+pub(crate) fn own(
+    cell: &ToolCell,
+    width: usize,
+    theme: &Theme,
+    mode: TranscriptMode,
+    spinner_phase: usize,
+) -> Option<Vec<Line<'static>>> {
+    match cell.name.as_str() {
+        "ipython" => Some(crate::pycell::lines(
+            cell,
+            width,
+            theme,
+            mode,
+            spinner_phase,
+        )),
+        _ => lines(cell, cell.elapsed_ms, width, theme, mode),
+    }
 }
 
 /// A job call's card, or nothing for any other call: `elapsed` is the call's own time so far.
@@ -141,6 +165,14 @@ pub(crate) fn lines(
         .into_iter()
         .find_map(|key| details.get(key).and_then(Value::as_str));
     let said = yi_types::job::said(headline).filter(|_| !became && !live);
+    // Incident: job numbers start again in a new process, so the card found by number may be
+    // an older job's; a result's own headline decides, read as the preview redraws it.
+    let first = |command: &str| crate::transcript::show_controls(command.lines().next()?).into();
+    let ours = |command: &&str| {
+        let first: Option<String> = first(command);
+        said.is_none() || first.is_some_and(|first| headline.ends_with(&first))
+    };
+    let known = known.filter(ours);
     let command = known.or(said).unwrap_or("");
     let command = command.split_whitespace().collect::<Vec<_>>().join(" ");
     let job = count(details, "job").map(|job| format!("job {job}"));

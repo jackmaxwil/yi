@@ -81,8 +81,10 @@ pub struct ToolCell {
     pub details: Value,
 }
 
+type CachedCommand = (String, String, u64, Style, Vec<Span<'static>>);
+
 #[derive(Default)]
-pub(crate) struct CommandCache(Option<(String, String, u64, Style, Vec<Span<'static>>)>);
+pub(crate) struct CommandCache(Option<CachedCommand>);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskStatus {
@@ -296,7 +298,13 @@ impl ToolCell {
         mode: TranscriptMode,
         spinner_phase: usize,
     ) -> Vec<Line<'static>> {
-        self.lines_cached(width, theme, mode, spinner_phase, &mut Default::default())
+        self.lines_cached(
+            width,
+            theme,
+            mode,
+            spinner_phase,
+            &mut CommandCache::default(),
+        )
     }
 
     pub(crate) fn lines_cached(
@@ -307,11 +315,8 @@ impl ToolCell {
         spinner_phase: usize,
         cache: &mut CommandCache,
     ) -> Vec<Line<'static>> {
-        if self.name == "ipython" {
-            return crate::pycell::lines(self, width, theme, mode, spinner_phase);
-        }
-        if let Some(card) = crate::waitcard::lines(self, self.elapsed_ms, width, theme, mode) {
-            return card;
+        if let Some(own) = crate::waitcard::own(self, width, theme, mode, spinner_phase) {
+            return own;
         }
         let expanded = mode == TranscriptMode::Verbose;
         let failed = matches!(self.status, ToolStatus::Failed | ToolStatus::Denied);
