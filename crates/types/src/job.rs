@@ -63,7 +63,11 @@ impl Standing {
 /// the wait that ran, not the number the model wrote.
 pub fn asked_ms(asked: &Value) -> Option<u64> {
     let secs = asked.get("wait")?.as_u64()?;
-    Some(secs.clamp(5, 300).saturating_mul(1000))
+    Some(clamp_secs(secs).saturating_mul(1000))
+}
+
+pub fn clamp_secs(seconds: u64) -> u64 {
+    seconds.clamp(5, 300)
 }
 
 /// A job's result that reached the session on its own, `<async_result job="7">…`: the job, its
@@ -79,6 +83,10 @@ pub fn arrival(text: &str) -> Option<(u64, i64, &str)> {
         None => return None,
     };
     Some((job, code, body))
+}
+
+pub fn arrival_text(job: u64, headline: &str, body: &str) -> String {
+    format!("{ARRIVAL}{job}\">{headline}\n{body}</async_result>")
 }
 
 /// The command a result's headline names, `job 7 finished (exit 0): cmd`; its first line only.
