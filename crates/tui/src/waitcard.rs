@@ -178,7 +178,10 @@ pub(crate) fn lines(
     if cell.name == WATCH || (cell.name == WAIT && !flag("jobCall")) {
         return other(cell, elapsed, width, theme, mode);
     }
-    let (became, live) = (flag("backgrounded"), cell.status == ToolStatus::Running);
+    let (became, live) = (
+        details.get("backgrounded").and_then(|v| v.as_bool()) == Some(true),
+        cell.status == ToolStatus::Running,
+    );
     let ours = matches!(cell.name.as_str(), "bash" | WAIT);
     if !ours || !(became || flag("jobCall") || flag("arrived")) {
         return None;
@@ -188,7 +191,9 @@ pub(crate) fn lines(
     let known = ["command", "jobCommand"]
         .into_iter()
         .find_map(|key| details.get(key).and_then(Value::as_str));
-    let said = yi_types::job::said(headline).filter(|_| !became && !live);
+    let said = (!live && !became)
+        .then(|| yi_types::job::said(headline))
+        .flatten();
     // Incident: job numbers start again in a new process, so the card found by number may be
     // an older job's; a result's own headline decides, read as the preview redraws it.
     let ours = |command: &&str| {

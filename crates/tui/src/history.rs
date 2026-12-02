@@ -303,7 +303,9 @@ impl History {
             .iter()
             .enumerate()
             .filter_map(|(at, cell)| match cell {
-                Cell::Tool(tool) if tool.details.get("backgrounded")?.as_bool()? => {
+                Cell::Tool(tool)
+                    if tool.details.get("backgrounded").and_then(|v| v.as_bool()) == Some(true) =>
+                {
                     let started = tool.details.get("job")?.as_u64()?;
                     Some((started, at, tool.details.get("command")?.as_str()?))
                 }

@@ -39,10 +39,6 @@ fn number(from: &Value, key: &str) -> Option<u64> {
     from.get(key)?.as_u64()
 }
 
-fn became(call: &ToolCall) -> bool {
-    call.details.get("backgrounded").and_then(Value::as_bool) == Some(true)
-}
-
 fn headline(call: &ToolCall) -> &str {
     let said = call.output.iter().find_map(|block| match block {
         Content::Text { text, .. } => text.lines().next(),
@@ -112,7 +108,9 @@ impl Watched {
 impl Transcript {
     /// The call that became `job`: the newest one begun by `by` when no job is named.
     fn starter(&self, job: Option<u64>, by: Option<Millis>) -> Option<&ToolCall> {
-        let timed = |call: &&ToolCall| became(call) && (by.is_none() || call.started.is_some());
+        let timed = |call: &&ToolCall| {
+            call.details.get("backgrounded").and_then(|v| v.as_bool()) == Some(true) && (by.is_none() || call.started.is_some())
+        };
         let starts = self.tools.values().filter(timed);
         let starts =
             starts.filter_map(|call| Some((number(&call.details, "job")?, call.started, call)));
@@ -126,7 +124,7 @@ impl Transcript {
         let on = call.args.get("on").and_then(Value::as_str);
         let numbered = on.and_then(|on| on.strip_prefix("job://")?.parse::<u64>().ok());
         let about = match (call.name.as_str(), on) {
-            ("bash", _) => own.is_none() || became(call),
+            ("bash", _) => own.is_none() || call.details.get("backgrounded").and_then(|v| v.as_bool()) == Some(true),
             ("wait", Some(on)) => on == "job" || numbered.is_some(),
             _ => false,
         };
@@ -147,9 +145,7 @@ impl Transcript {
         let asked = job::asked_ms(&call.args).or_else(|| job::asked_ms(&held));
         let starter = self.starter(named, call.started).filter(|_| own.is_none());
         let job = named.or_else(|| number(&starter?.details, "job"));
-        let said = (!live && !became(call))
-            .then(|| job::said(headline))
-            .flatten();
+        let said = (!live && !(call.details.get("backgrounded").and_then(|v| v.as_bool()) == Some(true))).then(|| job::said(headline)).flatten();
         let command = own
             .or_else(|| starter?.args.get("command")?.as_str())
             .filter(|command| job::command_matches(said, || command.lines().next()))
@@ -217,7 +213,7 @@ impl Transcript {
         let mut jobs: Vec<Job> = self
             .tools
             .values()
-            .filter(|call| became(call))
+            .filter(|call| call.details.get("backgrounded").and_then(|v| v.as_bool()) == Some(true))
             .filter_map(|call| {
                 let (job, started) = (number(&call.details, "job")?, call.started?);
                 if over
