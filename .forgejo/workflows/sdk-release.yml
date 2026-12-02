@@ -28,6 +28,7 @@ jobs:
           FORGEJO_URL: ${{ github.server_url }}
           FORGEJO_OWNER: ${{ github.repository_owner }}
           SDK_TOKEN: ${{ secrets.SDK_PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
+          SDK_SECRET_SET: ${{ secrets.SDK_PACKAGES_TOKEN != '' }}
           TAG: ${{ github.ref_name }}
         # Incident: the runner's bare python3 is 3.10 and the version reader needs tomllib, so the first tagged run died
         # before it built anything; py.sh is the interpreter ladder the gates use.
