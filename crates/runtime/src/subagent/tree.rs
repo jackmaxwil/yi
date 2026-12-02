@@ -46,9 +46,9 @@ fn gates() -> &'static Mutex<HashMap<PathBuf, (String, Duration)>> {
     GATES.get_or_init(Mutex::default)
 }
 
-/// `f.bash`: a free tree this session forked and the wall entries its profile adds, for the
-/// kernel's `exec.spawn`. `None` is a refusal.
-pub(crate) fn free_tree_path(session_cwd: &Path, name: &str) -> Option<(PathBuf, Walled)> {
+/// `f.bash` from a registry no host gave a lookup, which no launch wall holds (see
+/// [`crate::kernel::HostRegistry::with_wall`]): any free tree on the checkout by name.
+pub(crate) fn any_free_tree(session_cwd: &Path, name: &str) -> Option<(PathBuf, Walled)> {
     let trees = free().lock().unwrap_or_else(PoisonError::into_inner);
     let key = (session_cwd.to_path_buf(), name.to_owned());
     (trees.get(&key)).map(|(tree, _, walled)| (tree.path().to_path_buf(), walled.clone()))
@@ -137,6 +137,35 @@ impl SubagentHost {
         (!(client || strict) || own).then_some(tree)
     }
 
+    /// `f.bash` and `tree://`: a free tree by name through the same owner test the tree verbs
+    /// meet, a launch wall binding it, with the wall entries its profile adds. `None` refuses.
+    pub(crate) fn owned_tree(&self, name: &str) -> Option<(PathBuf, Walled)> {
+        let trees = free().lock().unwrap_or_else(PoisonError::into_inner);
+        self.free_tree(&trees, name, self.held_wall().binding)?;
+        let (tree, _, walled) = trees.get(&self.free_key(name))?;
+        Some((tree.path().to_path_buf(), walled.clone()))
+    }
+
+    /// The launch wall's `deny_read` entries as repository paths, which no snapshot stores.
+    pub(crate) fn unstored(&self) -> Vec<String> {
+        let wall = self.held_wall();
+        if !wall.binding {
+            return Vec::new();
+        }
+        let top = crate::wall::real(&ops::top(&self.options.cwd));
+        let rel = |entry: &PathBuf| {
+            let entry = crate::wall::real(entry);
+            Some(
+                entry
+                    .strip_prefix(&top)
+                    .ok()?
+                    .to_string_lossy()
+                    .into_owned(),
+            )
+        };
+        wall.deny_read.iter().filter_map(rel).collect()
+    }
+
     fn take_free(&self, name: &str, strict: bool) -> Option<ChildTree> {
         let mut trees = free().lock().unwrap_or_else(PoisonError::into_inner);
         self.free_tree(&trees, name, strict)?;
@@ -219,6 +248,18 @@ impl SubagentHost {
             let mapped = wall.clone().across(&roots);
             (mapped.deny_read, mapped.deny_write)
         });
+        // Invariant: an untracked read-walled file came as dirt; the fork keeps no copy of it.
+        let copies = walled.0.iter().filter(|copy| copy.starts_with(tree.path()));
+        for copy in copies.filter(|copy| copy.symlink_metadata().is_ok()) {
+            let gone = match copy.is_dir() && !copy.is_symlink() {
+                true => std::fs::remove_dir_all(copy),
+                false => std::fs::remove_file(copy),
+            };
+            if let Err(error) = gone {
+                let _discarding_is_the_point = discard_free(tree, None);
+                return Err(format!("the fork kept {}: {error}", copy.display()));
+            }
+        }
         free()
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -233,11 +274,8 @@ impl SubagentHost {
         if let Some(wall) = strict {
             let inside = |denied: &&PathBuf| yi_tools::walled(std::slice::from_ref(folder), denied);
             if let Some(hit) = wall.deny_read.iter().find(inside) {
-                return Err(yi_tools::wall_refusal(
-                    "tree.start",
-                    &hit.display().to_string(),
-                    "deny_read",
-                ));
+                let shown = hit.display().to_string();
+                return Err(wall.refusal("tree.start", &shown, "deny_read", hit));
             }
             if let Some(refused) = wall.check_name("tree.start", folder, ".git", true) {
                 return Err(refused);
@@ -295,8 +333,8 @@ impl SubagentHost {
         let strict = self.strict("tree.diff");
         let path = self.tree_path(name, strict.is_some())?;
         let base = self.tree_base(name, &path)?;
-        let rows = ops::diff_rows(&path, &base).map_err(|error| error.to_string())?;
-        let (mut rows, cut) = self.unwalled_rows(rows, strict.as_ref());
+        let rows = warm::leaving_out(self.unstored(), || ops::diff_rows(&path, &base));
+        let (mut rows, cut) = self.unwalled_rows(rows.map_err(|e| e.to_string())?, strict.as_ref());
         rows.extend(cut);
         Ok(rows)
     }
@@ -341,13 +379,10 @@ impl SubagentHost {
         let offset = payload.get("offset").and_then(Value::as_u64);
         let offset = usize::try_from(offset.unwrap_or(0)).unwrap_or(usize::MAX);
         if let Some(file) = payload.get("path").and_then(Value::as_str) {
-            let top = ops::top(&self.options.cwd);
-            if let Some(refused) =
-                strict.and_then(|wall| wall.check_name("tree.diff", &top, file, false))
-            {
-                return Err(refused);
-            }
-            let patch = ops::patch(&path, &against, file).map_err(|error| error.to_string())?;
+            let patch = match strict {
+                Some(wall) => self.walled_patch(wall, &path, &against, file)?,
+                None => ops::patch(&path, &against, file).map_err(|error| error.to_string())?,
+            };
             let (shown, cut) = cut_patch(patch, offset, name, file);
             reply.insert("patch".to_owned(), json!(shown));
             if let Some(cut) = cut {
@@ -400,6 +435,39 @@ impl SubagentHost {
             )),
         );
         Ok(reply)
+    }
+
+    /// Incident: a pathspec (`.`, `secret*`, `:(top)…`) named a walled file the check joined as
+    /// a plain path. The patch is built from git's own names under the path, the walled dropped.
+    fn walled_patch(
+        &self,
+        wall: &Wall,
+        tree: &Path,
+        against: &Sha,
+        file: &str,
+    ) -> Result<String, String> {
+        if !ops::inside(file) {
+            return Err(format!("{file} is not a path inside the tree"));
+        }
+        let now = warm::snapshot(tree, None).map_err(|error| error.to_string())?;
+        let names = ops::changed(tree, against.as_str(), now.as_str(), &[file.to_owned()]);
+        let names = names.map_err(|error| error.to_string())?;
+        let top = ops::top(&self.options.cwd);
+        let (kept, walled): (Vec<String>, Vec<String>) = names
+            .into_iter()
+            .partition(|name| wall.check_name("tree.diff", &top, name, false).is_none());
+        if let (true, Some(first)) = (kept.is_empty(), walled.first()) {
+            return Err(wall
+                .check_name("tree.diff", &top, first, false)
+                .unwrap_or_default());
+        }
+        let patch = ops::patch_of(tree, against.as_str(), now.as_str(), &kept);
+        let mut patch = patch.map_err(|error| error.to_string())?;
+        if !walled.is_empty() {
+            let (shown, total) = (kept.len(), kept.len().saturating_add(walled.len()));
+            patch.push_str(&format!("[{shown} of {total} changed files under {file} shown: this session's deny_read, set when it was launched, covers the rest, and no call shows them this run]\n"));
+        }
+        Ok(patch)
     }
 
     fn tree_check(&self, payload: &Map<String, Value>, _: Strict) -> Reply {
@@ -471,19 +539,20 @@ impl SubagentHost {
         let ours = self.tree_path(text(payload, "tree")?, strict.is_some())?;
         let others = strings(payload, "others")?;
         let (mut merged, mut conflicts, mut folded) = (Vec::new(), Vec::new(), Vec::new());
+        let mut judged = Vec::new();
         for other in &others {
             let path = self.tree_path(other, strict.is_some())?;
             let base = self.tree_base(other, &path)?;
+            let now = warm::snapshot(&path, None).map_err(|error| error.to_string())?;
             if let Some(wall) = strict {
-                let now = warm::snapshot(&path, None).map_err(|error| error.to_string())?;
-                let names = ops::changed(&path, base.as_str(), now.as_str());
-                self.refuse_writes(
-                    wall,
-                    "tree.merge",
-                    &names.map_err(|error| error.to_string())?,
-                )?;
+                let names = ops::changed(&path, base.as_str(), now.as_str(), &[]);
+                let names = names.map_err(|error| error.to_string())?;
+                self.refuse_writes(wall, "tree.merge", &names)?;
             }
-            let fold = ops::fold(&ours, &path, &base).map_err(|error| error.to_string())?;
+            judged.push((base, now));
+        }
+        for (other, (base, now)) in others.iter().zip(judged) {
+            let fold = ops::fold(&ours, &now, &base).map_err(|error| error.to_string())?;
             if fold.merged {
                 merged.push(other.clone());
             }
@@ -551,16 +620,16 @@ impl SubagentHost {
         let to = text(payload, "to")?;
         let to = Sha::parse(to).ok_or_else(|| format!("to must be a tree id, got {to}"))?;
         let paths = strings(payload, "paths")?;
+        let now = warm::snapshot(&path, None).map_err(|error| error.to_string())?;
         if let Some(wall) = strict {
-            let now = warm::snapshot(&path, None).map_err(|error| error.to_string())?;
-            let names = ops::changed(&path, to.as_str(), now.as_str())
-                .map_err(|error| error.to_string())?;
-            let chosen = names
-                .into_iter()
-                .filter(|name| paths.is_empty() || paths.contains(name));
-            self.refuse_writes(wall, "tree.rewind", &chosen.collect::<Vec<_>>())?;
+            let names = ops::changed(&path, to.as_str(), now.as_str(), &paths);
+            self.refuse_writes(
+                wall,
+                "tree.rewind",
+                &names.map_err(|error| error.to_string())?,
+            )?;
         }
-        ops::rewind(&path, &to, &paths).map_err(|error| error.to_string())?;
+        ops::rewind(&path, &to, &now, &paths).map_err(|error| error.to_string())?;
         Ok(Map::new())
     }
 
@@ -619,12 +688,14 @@ impl SubagentHost {
             let host = Arc::clone(self);
             registry.register(method, move |payload| {
                 let host = Arc::clone(&host);
-                let strict = host.strict(method);
+                let (strict, unstored) = (host.strict(method), host.unstored());
                 Box::pin(off_executor(method, move || {
-                    verb(&host, &payload, strict.as_ref())
+                    warm::leaving_out(unstored, || verb(&host, &payload, strict.as_ref()))
                 }))
             });
         }
+        let host = Arc::clone(self);
+        registry.set_trees(Arc::new(move |name: &str| host.owned_tree(name)));
     }
 }
 
@@ -706,7 +777,7 @@ fn cut_patch(patch: String, offset: usize, name: &str, file: &str) -> (String, O
 
 impl crate::fetch::MemberTrees for SubagentHost {
     fn cwd_of(&self, agent: &str) -> Option<PathBuf> {
-        let free = || free_tree_path(&self.options.cwd, agent).map(|(path, _)| path);
+        let free = || self.owned_tree(agent).map(|(path, _)| path);
         SubagentHost::cwd_of(self, agent).or_else(free)
     }
 

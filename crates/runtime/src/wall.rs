@@ -168,9 +168,34 @@ impl Wall {
             (&self.deny_read, "deny_read"),
             (&self.deny_write, "deny_write"),
         ];
-        let mut hit = lists.into_iter().take(1 + usize::from(write));
-        let (_, kind) = hit.find(|(list, _)| yi_tools::walled(list, &path))?;
-        Some(yi_tools::wall_refusal(verb, name, kind))
+        let mut lists = lists.into_iter().take(1 + usize::from(write));
+        let (list, kind) = lists.find(|(list, _)| yi_tools::walled(list, &path))?;
+        let entry = list
+            .iter()
+            .find(|entry| yi_tools::walled(std::slice::from_ref(entry), &path));
+        Some(self.refusal(verb, name, kind, entry.map_or(&path, |entry| entry)))
+    }
+
+    /// A launch wall's refusal names the entry and who set it; any other keeps the old sentence.
+    pub(crate) fn refusal(&self, verb: &str, target: &str, kind: &str, entry: &Path) -> String {
+        match self.binding {
+            true => format!(
+                "Denied by the wall: `{verb}` would reach {target}, under this session's {kind} entry {}. {}",
+                entry.display(),
+                table::LAUNCHED
+            ),
+            false => yi_tools::wall_refusal(verb, target, kind),
+        }
+    }
+
+    /// The one way a wall becomes a launch wall. Refused when a `deny_read` entry is or holds a
+    /// path git already stores, since `git show` reads its bytes past any wall on the path.
+    pub fn launched(mut self) -> Result<Self, StoredRead> {
+        if let Some(refused) = self.deny_read.iter().find_map(|entry| stored(entry)) {
+            return Err(refused);
+        }
+        self.binding = true;
+        Ok(self)
     }
 
     /// Invariant: a fetch is read-only, so only [`Wall::deny_read`] maps into
@@ -248,7 +273,7 @@ impl Wall {
             } else {
                 "deny_write"
             };
-            yi_tools::wall_refusal(tool_name, &hit.display().to_string(), list)
+            self.refusal(tool_name, &hit.display().to_string(), list, hit)
         };
         let mut targets = crate::permission::extract_targets(tool_name, args, cwd);
         let rewrite = tool_name == "grep" && !matches!(kind, ToolKind::Read);
@@ -287,7 +312,7 @@ impl Wall {
 
 /// The path as the disk spells it: its deepest existing ancestor resolved, the rest kept, so an
 /// entry not yet created still maps from `/tmp` to the `/private/tmp` git reports.
-fn real(path: &Path) -> PathBuf {
+pub(crate) fn real(path: &Path) -> PathBuf {
     let path = yi_permission::lexical_normalize(path);
     let resolved = |head: &Path| {
         Some(
@@ -297,6 +322,56 @@ fn real(path: &Path) -> PathBuf {
         )
     };
     path.ancestors().find_map(resolved).unwrap_or(path)
+}
+
+/// A `deny_read` entry a launch wall cannot hold: git's store has the bytes it walls.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "deny_read cannot wall {path}: {why}, so git's store already holds its bytes and `git show` reads them past any wall on the path; untrack it and purge it from the history, or wall it with deny_write"
+)]
+pub struct StoredRead {
+    path: String,
+    why: &'static str,
+}
+
+/// Whether git stores `entry` or a path under it: in the index or in any commit, one bounded
+/// git call each; an entry outside any repository is stored nowhere.
+fn stored(entry: &Path) -> Option<StoredRead> {
+    let entry = real(entry);
+    let dir = entry.ancestors().find(|dir| dir.is_dir())?;
+    let top = real(Path::new(
+        crate::lane::git(dir, &["rev-parse", "--show-toplevel"])
+            .ok()?
+            .trim(),
+    ));
+    let rel = entry
+        .strip_prefix(&top)
+        .ok()?
+        .to_string_lossy()
+        .into_owned();
+    let spec = format!(":(literal,top){}", if rel.is_empty() { "." } else { &rel });
+    let asks = [
+        (
+            vec!["ls-files", "-z", "--", spec.as_str()],
+            "it is tracked in the index",
+        ),
+        (
+            vec!["log", "--all", "-1", "--format=%H", "--", spec.as_str()],
+            "a commit holds it",
+        ),
+    ];
+    let path = entry.display().to_string();
+    asks.into_iter()
+        .find_map(|(args, why)| match crate::lane::git(&top, &args) {
+            Ok(found) => (!found.trim().is_empty()).then(|| StoredRead {
+                path: path.clone(),
+                why,
+            }),
+            Err(_) => Some(StoredRead {
+                path: path.clone(),
+                why: "git could not say whether it stores it",
+            }),
+        })
 }
 
 fn under<'a>(targets: &[PathBuf], denied: &[&'a PathBuf]) -> Option<&'a PathBuf> {

@@ -995,7 +995,7 @@ mod tests {
     /// A session whose wall lock was poisoned by a panic still reports its wall; a default in its
     /// place would have dropped every refusal the wall makes.
     #[test]
-    fn a_poisoned_wall_lock_keeps_the_wall() {
+    fn a_poisoned_wall_lock_keeps_the_wall() -> Result<(), crate::wall::StoredRead> {
         let provider = std::sync::Arc::new(crate::ProviderStream::new(None));
         let config = crate::SessionConfig {
             system_prompt: String::new(),
@@ -1006,9 +1006,9 @@ mod tests {
         let session = super::AgentSession::new(config, provider);
         let wall = crate::wall::Wall {
             deny_url: vec!["https://walled.example".to_owned()],
-            binding: true,
             ..crate::wall::Wall::default()
-        };
+        }
+        .launched()?;
         session.set_wall(wall.clone());
         let poisoned = std::thread::scope(|scope| {
             let held = scope.spawn(|| {
@@ -1019,6 +1019,7 @@ mod tests {
         });
         assert!(poisoned && session.wall.is_poisoned());
         assert_eq!(session.wall(), wall);
+        Ok(())
     }
 
     #[tokio::test]

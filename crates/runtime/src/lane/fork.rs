@@ -263,7 +263,8 @@ impl ChildTree {
         if !cloned {
             tree.plain_checkout()?;
             if let Some(files) = &pinned {
-                super::tree::rewind(tree.path(), files, &[])?;
+                let now = super::warm::snapshot(tree.path(), None)?;
+                super::tree::rewind(tree.path(), files, &now, &[])?;
             }
         }
         let ignored = state

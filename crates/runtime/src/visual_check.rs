@@ -298,13 +298,14 @@ mod tests {
     /// The refute of the visual check's row at its own site: a launch wall leaves a run
     /// unhooked, and the same wall with that row switched inert hooks it.
     #[test]
-    fn a_launch_walled_run_gets_no_visual_check_unless_its_row_is_inert() {
+    fn a_launch_walled_run_gets_no_visual_check_unless_its_row_is_inert()
+    -> Result<(), crate::wall::StoredRead> {
         use crate::wall::table::{Meet, Row, Table};
         let wall = crate::wall::Wall {
             deny_url: vec!["https://walled.example".to_owned()],
-            binding: true,
             ..crate::wall::Wall::default()
-        };
+        }
+        .launched()?;
         let engine = || Some((PathBuf::from("/shim"), PathBuf::from("/moli")));
         let mut config = yi_loop::LoopConfig::new(yi_ai::faux::faux_model());
         hook(&mut config, &wall, engine());
@@ -330,6 +331,7 @@ mod tests {
             config.intercept_stop.is_some(),
             "the inert row still kept the check off"
         );
+        Ok(())
     }
 
     /// Dies with a broken visual never sent back, sent back on every stop of a run (a loop the

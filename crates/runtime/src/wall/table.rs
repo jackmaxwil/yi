@@ -199,8 +199,9 @@ const SEARCH: Meet =
 const HISTORY: Meet = Refused("every stored session's transcript on this machine");
 const MEMORY_READ: Meet = Refused("what every session on this machine saved to Yi's memory store");
 const NAMES_ONLY: Meet = Inert("answers with file names and counts, never a file's contents");
-const SNAPSHOT: Meet =
-    Inert("writes only a snapshot object to git's store, never a file of any tree");
+const SNAPSHOT: Meet = Inert(
+    "writes only a snapshot to git's store, which under a launch wall leaves out every path deny_read names",
+);
 const FORKS_DIR: Meet =
     Inert("makes a new tree under Yi's forks directory; the model names no path");
 const LENT: Meet = Refused("whatever the client that lent it reaches, which Yi cannot see");
