@@ -464,8 +464,9 @@ class AcpTurn:
     answer: object = None
     answer_error: object = None
     events_dropped: object = None
+    leftovers: object = None
     extra: object = None
-    WIRE = {'message_ids': ('messageIds', 'Vec<String>'), 'end': ('end', 'RunEnd'), 'kind': ('kind', 'FinalKind'), 'class_': ('class', 'Option<String>'), 'message': ('message', 'Option<String>'), 'usage': ('usage', 'Usage'), 'answer': ('answer', 'Option<Value>'), 'answer_error': ('answerError', 'Option<String>'), 'events_dropped': ('eventsDropped', 'Option<u64>'), 'extra': ('extra', 'Map<String, Value>')}
+    WIRE = {'message_ids': ('messageIds', 'Vec<String>'), 'end': ('end', 'RunEnd'), 'kind': ('kind', 'FinalKind'), 'class_': ('class', 'Option<String>'), 'message': ('message', 'Option<String>'), 'usage': ('usage', 'Usage'), 'answer': ('answer', 'Option<Value>'), 'answer_error': ('answerError', 'Option<String>'), 'events_dropped': ('eventsDropped', 'Option<u64>'), 'leftovers': ('leftovers', 'Vec<HostSubagent>'), 'extra': ('extra', 'Map<String, Value>')}
     __getitem__ = _key
 
 

@@ -462,6 +462,26 @@ class Children(Live):
         self.assertEqual((st.state, [k.status for k in kids], stopped.interrupted), ("finished", ["finished"], h.rlm_child_id))
         self.assertEqual(str(gone.exception), 'No RLM child matches "nobody"; the children are: kid')
 
+    def test_a_turns_leftovers_are_the_children_it_left_running_as_list_subagents_says(self):
+        go = self.where / "go"
+        wait = f"i=0; until [ -e {go} ] || [ $i -ge 400 ]; do sleep 0.05; i=$((i+1)); done"
+        script = [{"tool": "bash", "args": {"command": wait}}, "root one", "b is done", "root two", "root three"]
+        with yi.testing.faux(replies=script) as model, \
+                self.yi.session(model=model, here=True, approve="yolo") as s:
+            s.run("wait for go", name="b", role="worker", tools=["bash"])
+            cursor = 0
+            for _ in range(20):
+                moved = s.wait(1, cursor=cursor)
+                if moved.state == "timeout":
+                    break
+                cursor = moved.cursor
+            first = s.prompt("one")
+            running = tuple(row for row in s.list_subagents() if row.status == "running")
+            go.write_text("")
+            s.result("b", timeout=60)
+            second = s.prompt("two")
+        self.assertEqual((len(running), first.leftovers, second.leftovers), (1, running, ()))
+
     def test_a_wait_outside_the_hosts_window_is_clamped_and_says_so(self):
         # A second wait on a settled family is refused, so each bound gets a session of its own.
         with self.yi.session(here=True) as s:

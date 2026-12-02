@@ -323,6 +323,72 @@ fn parked_child(tag: &str) -> Result<Parked, Box<dyn Error>> {
     Ok((dir, client, session, go, long))
 }
 
+/// Dies when a turn's record forgets a child it left running, lists one that has ended, or says
+/// other than `rlm.list_subagents` says of the family at that instant.
+#[test]
+fn a_turn_record_lists_what_it_left_running_as_the_roster_does() -> TestResult {
+    let dir = scratch_repo("yi-host-leftovers")?;
+    let (go, wait) = blocking_tool(&dir);
+    let turns = [
+        json!({"tool": "bash", "args": {"command": wait}}),
+        json!({"text": "root one"}),
+        json!({"text": "b is done"}),
+        json!({"text": "root two"}),
+    ];
+    let script = faux_script(&dir, &turns)?;
+    let flags = ["--model", "faux/faux-1", "--yolo", "--faux", &script];
+    let mut client = spawn(&dir, &flags)?;
+    client.request("1", "initialize", json!({"protocolVersion": 2}))?;
+    let opened = json!({"cwd": dir.display().to_string(), "_meta": {"yi": {"turns": true}}});
+    let opened = client.request("2", "session/new", opened)?;
+    let session = (opened.last())
+        .and_then(|frame| frame["result"]["sessionId"].as_str())
+        .ok_or("no session")?
+        .to_owned();
+    let worker = json!({"prompt": "wait for go", "kwargs": {"name": "b", "role": "worker", "tools": ["bash"]}});
+    result_of(&host(&mut client, "run", &session, "rlm.run", worker)?)?;
+    still(&mut client, &session, "still")?;
+    let record = |frames: &[Value]| -> Result<Value, Box<dyn Error>> {
+        let idle = (frames.iter().rev())
+            .find(|frame| frame["params"]["update"]["state"] == "idle")
+            .ok_or("no idle update")?;
+        Ok(idle["params"]["update"]["_meta"]["yi"]["turn"].clone())
+    };
+    let first = record(&crate::acp_protocol::prompt_until_idle(
+        &mut client,
+        "p1",
+        &session,
+        "one",
+    )?)?;
+    let roster = result_of(&host(
+        &mut client,
+        "list",
+        &session,
+        "rlm.list_subagents",
+        json!({}),
+    )?)?;
+    let running: Vec<Value> = (roster["subagents"].as_array().ok_or("no roster")?.iter())
+        .filter(|row| row["status"] == "running")
+        .cloned()
+        .collect();
+    assert_eq!(running.len(), 1, "{roster}");
+    assert_eq!(first["leftovers"], Value::Array(running), "{first}");
+    std::fs::write(&go, "")?;
+    settled(&mut client, "b")?;
+    let second = record(&crate::acp_protocol::prompt_until_idle(
+        &mut client,
+        "p2",
+        &session,
+        "two",
+    )?)?;
+    assert_eq!(
+        (second["kind"].as_str(), second.get("leftovers")),
+        (Some("stop"), None),
+        "{second}"
+    );
+    client.finish()
+}
+
 fn wait_frame(id: &str, session: &str, payload: &Value) -> Value {
     let params = json!({"sessionId": session, "verb": "rlm.wait", "payload": payload});
     json!({"jsonrpc": "2.0", "id": id, "method": "_yi/host", "params": params})
