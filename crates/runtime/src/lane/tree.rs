@@ -25,6 +25,32 @@ pub fn diff_rows(tree: &Path, against: &Sha) -> Result<Vec<String>, LaneError> {
         .collect())
 }
 
+/// The repository's top above `path`, where git's paths start; `path` itself outside one.
+pub fn top(path: &Path) -> std::path::PathBuf {
+    let top = git(path, &["rev-parse", "--show-toplevel"]).ok();
+    top.map_or_else(|| path.to_path_buf(), |top| top.trim_end().into())
+}
+
+/// The repository paths that differ from `from` to `to`, rename sides both named.
+pub fn changed(tree: &Path, from: &str, to: &str) -> Result<Vec<String>, LaneError> {
+    let args = ["diff", "--name-only", "--no-renames", "-z", from, to];
+    let names = git(tree, &args)?;
+    Ok((names.split('\0').filter(|name| !name.is_empty()))
+        .map(str::to_owned)
+        .collect())
+}
+
+/// Whether `against` is the tree's cut or a commit made on top of it, as a snapshot is.
+pub fn since(tree: &Path, base: &Sha, against: &Sha) -> bool {
+    let args = [
+        "merge-base",
+        "--is-ancestor",
+        base.as_str(),
+        against.as_str(),
+    ];
+    git(tree, &args).is_ok()
+}
+
 /// A repository for a plain folder, in one commit of the folder as found. Invariant: the host's git
 /// makes it, since no contained shell may create the `.git` the host's next git reads config from.
 pub fn start(folder: &Path) -> Result<(), LaneError> {

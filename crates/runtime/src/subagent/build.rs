@@ -67,6 +67,7 @@ impl SubagentHost {
         child_id: &str,
         kwargs: &Map<String, Value>,
         contained_in_image: bool,
+        (.., wall, _): &mut Cast,
     ) -> Result<(crate::lane::fork::ChildTree, Vec<String>), String> {
         let pool = crate::lane::Pool::open(
             &self.options.home,
@@ -74,18 +75,40 @@ impl SubagentHost {
             self.options.lane_slots,
         )
         .map_err(|error| error.to_string())?;
-        if let Some(name) = kwargs.get("tree").and_then(Value::as_str) {
-            return self.take_free_tree(name).map(|tree| (tree, Vec::new()));
-        }
-        let denied = yi_permission::credential_stores(&self.options.home);
-        let plan = crate::lane::fork::Carry {
-            extra: parse_carry(kwargs)?,
-            denied,
-            first_use: !contained_in_image,
-            ..crate::lane::fork::Carry::default()
+        let (tree, rows) = match kwargs.get("tree").and_then(Value::as_str) {
+            Some(name) => (self.take_free_tree(name)?, Vec::new()),
+            None => {
+                let plan = crate::lane::fork::Carry {
+                    extra: parse_carry(kwargs)?,
+                    denied: self.uncarried(Effect::Fork.name(), wall),
+                    first_use: !contained_in_image,
+                    ..crate::lane::fork::Carry::default()
+                };
+                crate::lane::fork::ChildTree::fork(&pool, &self.options.cwd, child_id, &plan)
+                    .map_err(|error| error.to_string())?
+            }
         };
-        crate::lane::fork::ChildTree::fork(&pool, &self.options.cwd, child_id, &plan)
-            .map_err(|error| error.to_string())
+        *wall = self.wall_into(std::mem::take(wall), tree.path());
+        Ok((tree, rows))
+    }
+
+    /// What no fork copies: the credential stores, and under a launch wall its `deny_read`.
+    pub(super) fn uncarried(&self, row: &str, wall: &crate::wall::Wall) -> Vec<PathBuf> {
+        let mut denied = yi_permission::credential_stores(&self.options.home);
+        if wall.table.binds(row, wall) {
+            denied.extend(wall.deny_read.iter().cloned());
+        }
+        denied
+    }
+
+    /// A launch wall carried into `tree`: every entry under this host's repository also names
+    /// its copy there, so the child's seam and profile wall it; any other wall is left as given.
+    pub(super) fn wall_into(&self, wall: crate::wall::Wall, tree: &Path) -> crate::wall::Wall {
+        if !wall.table.binds(Effect::Fork.name(), &wall) {
+            return wall;
+        }
+        let top = crate::lane::tree::top(&self.options.cwd);
+        wall.across(&[top, tree.to_path_buf()])
     }
 
     /// Invariant: the roster lock is never held across a build, so `states` and `list` answer

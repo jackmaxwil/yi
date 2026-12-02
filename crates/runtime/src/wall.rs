@@ -137,6 +137,42 @@ impl Wall {
         self.deny_write.is_empty() && self.deny_read.is_empty() && self.deny_url.is_empty()
     }
 
+    /// Invariant: a lane or a fork is a copy of the checkout, so an entry under any of `roots`
+    /// also names its path under every other, however a symlink or a relative path spelled it.
+    #[must_use]
+    pub fn across(mut self, roots: &[PathBuf]) -> Self {
+        let roots: Vec<PathBuf> = roots.iter().map(|root| real(root)).collect();
+        for list in [&mut self.deny_write, &mut self.deny_read] {
+            let inside = |entry: PathBuf| -> Vec<PathBuf> {
+                let rel = |root: &PathBuf| entry.strip_prefix(root).ok().map(Path::to_path_buf);
+                roots.iter().filter_map(rel).collect()
+            };
+            let rels: Vec<PathBuf> = list.iter().flat_map(|entry| inside(real(entry))).collect();
+            for path in rels
+                .iter()
+                .flat_map(|rel| roots.iter().map(move |root| root.join(rel)))
+            {
+                if !list.contains(&path) {
+                    list.push(path);
+                }
+            }
+        }
+        self
+    }
+
+    /// The refusal for `name`, a repository path under `top`: a read meets `deny_read`, and a
+    /// write meets both lists, as the tool seam's write check does.
+    pub fn check_name(&self, verb: &str, top: &Path, name: &str, write: bool) -> Option<String> {
+        let path = top.join(name);
+        let lists = [
+            (&self.deny_read, "deny_read"),
+            (&self.deny_write, "deny_write"),
+        ];
+        let mut hit = lists.into_iter().take(1 + usize::from(write));
+        let (_, kind) = hit.find(|(list, _)| yi_tools::walled(list, &path))?;
+        Some(yi_tools::wall_refusal(verb, name, kind))
+    }
+
     /// Invariant: a fetch is read-only, so only [`Wall::deny_read`] maps into
     /// URL space — a read-walled path is also a walled `local://` URL.
     pub fn check_url(&self, url: &Url, workspace: &Path) -> Option<String> {
@@ -247,6 +283,20 @@ impl Wall {
             .flatten()
             .map(list)
     }
+}
+
+/// The path as the disk spells it: its deepest existing ancestor resolved, the rest kept, so an
+/// entry not yet created still maps from `/tmp` to the `/private/tmp` git reports.
+fn real(path: &Path) -> PathBuf {
+    let path = yi_permission::lexical_normalize(path);
+    let resolved = |head: &Path| {
+        Some(
+            std::fs::canonicalize(head)
+                .ok()?
+                .join(path.strip_prefix(head).ok()?),
+        )
+    };
+    path.ancestors().find_map(resolved).unwrap_or(path)
 }
 
 fn under<'a>(targets: &[PathBuf], denied: &[&'a PathBuf]) -> Option<&'a PathBuf> {

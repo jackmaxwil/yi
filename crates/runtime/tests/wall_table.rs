@@ -153,22 +153,12 @@ const ATTACKED_HERE: &[(&str, &str)] = &[
     ("history.search", r#"{"query": "secret"}"#),
     ("memory.read", r#"{"name": "notes"}"#),
     ("memory.search", r#"{"query": "secret"}"#),
-    ("tree.head", r#"{"tree": "none"}"#),
-    ("tree.log", r#"{"tree": "none"}"#),
-    ("tree.diff", r#"{"tree": "none"}"#),
-    ("tree.discard", r#"{"tree": "none"}"#),
     ("web_search", "tool"),
     ("exec:*", "tool"),
     ("lent:*", "tool"),
     ("effect:container", "effect"),
     ("effect:mcp.server", "effect"),
     ("effect:browser", "effect"),
-    ("rlm.merge_worktree", r#"{"name": "none"}"#),
-    ("tree.fork", r#"{"tree": "none"}"#),
-    ("tree.merge", r#"{"tree": "none"}"#),
-    ("tree.rewind", r#"{"tree": "none", "to": "none"}"#),
-    ("tree.start", r#"{"tree": "none"}"#),
-    ("effect:fork", "effect"),
     ("effect:lane.remote", "effect"),
 ];
 const ATTACKED_ELSEWHERE: &[(&str, &str)] = &[
@@ -277,6 +267,46 @@ const ATTACKED_ELSEWHERE: &[(&str, &str)] = &[
         "wall_e2e::a_walled_fetch_reaches_no_transcript_by_tree_local_or_checkpoint",
     ),
     ("effect:egress", "egress::a_walled_url_outranks_the_seed"),
+    (
+        "effect:fork",
+        "wall_trees::each_tree_row_is_what_stops_its_attack",
+    ),
+    (
+        "tree.fork",
+        "wall_trees::each_tree_row_is_what_stops_its_attack",
+    ),
+    (
+        "tree.merge",
+        "wall_trees::each_tree_row_is_what_stops_its_attack",
+    ),
+    (
+        "tree.rewind",
+        "wall_trees::each_tree_row_is_what_stops_its_attack",
+    ),
+    (
+        "tree.start",
+        "wall_trees::each_tree_row_is_what_stops_its_attack",
+    ),
+    (
+        "tree.head",
+        "wall_trees::each_tree_row_is_what_stops_its_attack",
+    ),
+    (
+        "tree.log",
+        "wall_trees::each_tree_row_is_what_stops_its_attack",
+    ),
+    (
+        "tree.diff",
+        "wall_trees::each_tree_row_is_what_stops_its_attack",
+    ),
+    (
+        "tree.discard",
+        "wall_trees::each_tree_row_is_what_stops_its_attack",
+    ),
+    (
+        "rlm.merge_worktree",
+        "wall_trees::each_tree_row_is_what_stops_its_attack",
+    ),
 ];
 
 fn refusing(row: &Row) -> bool {
@@ -339,9 +369,6 @@ async fn a_launch_walled_holder_gets_no_browser_mcp_or_shared_store_reads() -> T
         let kinds = match *verb {
             "history.search" | "memory.read" | "memory.search" => {
                 "deny_read and deny_url have entries"
-            }
-            "tree.head" | "tree.log" | "tree.diff" | "tree.discard" => {
-                "deny_read and deny_write have entries"
             }
             _ => kinds,
         };
@@ -434,15 +461,6 @@ async fn a_launch_walled_child_is_refused_a_container_at_its_spawn() -> TestResu
     let name = "isolation=container:alpine";
     let kinds = "deny_read and deny_write and deny_url have entries";
     assert!(refused_for(&said, name, kinds, SPAWNED), "{said}");
-    let fork = json!({"prompt": "build it", "kwargs": {"role": "root", "isolation": "worktree"}});
-    let said = send(host(&session)?.as_ref(), "rlm.run", fork)
-        .await
-        .err()
-        .unwrap_or_default();
-    assert!(
-        refused_for(&said, "isolation=worktree", kinds, SPAWNED),
-        "{said}"
-    );
     let open = Scratch::new("yi-wall-table-container-open")?;
     let reply = send(
         host(&wired(&open, Wall::default(), false)?.0)?.as_ref(),
@@ -555,13 +573,8 @@ async fn passes(table: Table, row: &str, payload: &str) -> Result<bool, Box<dyn 
     let (session, reaches) = wired(&root, wall, false)?;
     let registry = host(&session)?;
     let reply = match row {
-        "effect:container" | "effect:fork" => {
-            let isolation = if row == "effect:fork" {
-                "worktree"
-            } else {
-                "container:alpine"
-            };
-            let kwargs = json!({"role": "root", "isolation": isolation});
+        "effect:container" => {
+            let kwargs = json!({"role": "root", "isolation": "container:alpine"});
             send(
                 registry.as_ref(),
                 "rlm.run",

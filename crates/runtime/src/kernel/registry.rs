@@ -69,13 +69,15 @@ impl HostRegistry {
                             &command, &cwd, &cancelled, sandbox, spawn,
                         );
                     };
-                    let at =
-                        crate::subagent::tree::free_tree_path(&cwd, &name).ok_or_else(|| {
+                    let (at, (read, write)) = crate::subagent::tree::free_tree_path(&cwd, &name)
+                        .ok_or_else(|| {
                             format!("no free tree named \"{name}\": a child runs its own bash")
                         })?;
                     // No proxy or lane of its own: a fork's `bash` reaches loopback and no further.
                     let sandbox = sandbox.map(|mut sandbox| {
                         sandbox.writable.push(at.clone());
+                        sandbox.deny_read.extend(read);
+                        sandbox.deny_write.extend(write);
                         sandbox
                     });
                     yi_tools::jobs::spawn_job(&command, &at, &cancelled, sandbox.as_ref(), None)

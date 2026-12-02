@@ -313,7 +313,7 @@ fn include_one(
         return Err("not a regular file".to_owned());
     }
     let real = parent.join(rel);
-    if denied.iter().any(|store| real.starts_with(store)) {
+    if yi_permission::beneath(denied, &real) {
         return Err("a wall or a credential store denies it".to_owned());
     }
     *bytes = bytes.saturating_add(u64::try_from(stat.st_size).unwrap_or(u64::MAX));

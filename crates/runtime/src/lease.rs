@@ -97,6 +97,13 @@ impl SubagentHost {
         Ok(crate::wall::Wall::from_kwargs(kwargs, &self.options.cwd)?.under(&grant.wall))
     }
 
+    /// Invariant: a poisoned grant still yields the wall it guards; a default would remove it.
+    pub(crate) fn held_wall(&self) -> crate::wall::Wall {
+        let grant = self.grant.lock();
+        let grant = grant.unwrap_or_else(std::sync::PoisonError::into_inner);
+        grant.wall.clone()
+    }
+
     /// The wall and tokens this host was itself granted; a root holds neither.
     pub fn set_grant(&self, wall: crate::wall::Wall, tokens: Option<u64>) {
         if let Ok(mut grant) = self.grant.lock() {

@@ -13,6 +13,7 @@ use crate::lane::fork::{Carry, ChildTree};
 use crate::lane::warm::{self, Asked, Verdict};
 use crate::lane::{Pool, Sha, tree as ops};
 use crate::lease::off_executor;
+use crate::wall::Wall;
 
 const ROWS_SHOWN: usize = 8;
 const LOG_DEFAULT: u64 = 20;
@@ -24,8 +25,14 @@ const CHECK_WAIT_MAX: Duration = Duration::from_secs(590);
 const SELF: &str = "self";
 const NO_GATE: &str = "no gate is configured: `t.check()` with no command runs check.gate from the config, and it is unset; set it to this project's check command, or pass t.check(cmd)";
 
-/// A free tree and the session that forked it, by checkout and name.
-type Free = HashMap<(PathBuf, String), (ChildTree, Option<String>)>;
+type Reply = Result<Map<String, Value>, String>;
+type Strict<'a> = Option<&'a Wall>;
+
+/// A launch wall's `deny_read` and `deny_write` entries mapped into one free tree.
+pub(crate) type Walled = (Vec<PathBuf>, Vec<PathBuf>);
+
+/// A free tree, the session that forked it and its wall's copy, by checkout and name.
+type Free = HashMap<(PathBuf, String), (ChildTree, Option<String>, Walled)>;
 
 /// Trees no child holds yet, by owning session's checkout and name.
 fn free() -> &'static Mutex<Free> {
@@ -39,11 +46,12 @@ fn gates() -> &'static Mutex<HashMap<PathBuf, (String, Duration)>> {
     GATES.get_or_init(Mutex::default)
 }
 
-/// `f.bash`: a free tree this session forked, for the kernel's `exec.spawn`. `None` is a refusal.
-pub(crate) fn free_tree_path(session_cwd: &Path, name: &str) -> Option<PathBuf> {
+/// `f.bash`: a free tree this session forked and the wall entries its profile adds, for the
+/// kernel's `exec.spawn`. `None` is a refusal.
+pub(crate) fn free_tree_path(session_cwd: &Path, name: &str) -> Option<(PathBuf, Walled)> {
     let trees = free().lock().unwrap_or_else(PoisonError::into_inner);
     let key = (session_cwd.to_path_buf(), name.to_owned());
-    trees.get(&key).map(|(tree, _)| tree.path().to_path_buf())
+    (trees.get(&key)).map(|(tree, _, walled)| (tree.path().to_path_buf(), walled.clone()))
 }
 
 fn checked_name(name: &str) -> Result<&str, String> {
@@ -114,27 +122,34 @@ impl SubagentHost {
         Some(yi_session::lock_session(&store).metadata().id.clone())
     }
 
-    /// Invariant: a client's `_yi/host` reaches only its own session's free trees, though a cell
-    /// still reaches every session's on the checkout, since `exec.spawn` looks one up by name alone.
-    fn free_tree<'a>(&self, trees: &'a Free, name: &str) -> Option<&'a ChildTree> {
-        let (tree, owner) = trees.get(&self.free_key(name))?;
+    /// The held wall when it is a launch wall whose row for `verb` claims a check.
+    pub(crate) fn strict(&self, verb: &str) -> Option<crate::wall::Wall> {
+        let wall = self.held_wall();
+        wall.table.binds(verb, &wall).then_some(wall)
+    }
+
+    /// Invariant: a client's `_yi/host`, and any holder of a launch wall, reaches only its own
+    /// session's free trees; a cell under any other wall reaches every one on the checkout.
+    fn free_tree<'a>(&self, trees: &'a Free, name: &str, strict: bool) -> Option<&'a ChildTree> {
+        let (tree, owner, _) = trees.get(&self.free_key(name))?;
         let client = crate::kernel::client::from_client();
-        (!client || *owner == self.session_id()).then_some(tree)
+        let own = *owner == self.session_id() && (owner.is_some() || !strict);
+        (!(client || strict) || own).then_some(tree)
     }
 
-    fn take_free(&self, name: &str) -> Option<ChildTree> {
+    fn take_free(&self, name: &str, strict: bool) -> Option<ChildTree> {
         let mut trees = free().lock().unwrap_or_else(PoisonError::into_inner);
-        self.free_tree(&trees, name)?;
-        trees.remove(&self.free_key(name)).map(|(tree, _)| tree)
+        self.free_tree(&trees, name, strict)?;
+        trees.remove(&self.free_key(name)).map(|(tree, ..)| tree)
     }
 
-    fn tree_path(&self, name: &str) -> Result<PathBuf, String> {
+    fn tree_path(&self, name: &str, strict: bool) -> Result<PathBuf, String> {
         if name == SELF {
             return Ok(self.options.cwd.clone());
         }
         checked_name(name)?;
         let trees = free().lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(tree) = self.free_tree(&trees, name) {
+        if let Some(tree) = self.free_tree(&trees, name, strict) {
             return Ok(tree.path().to_path_buf());
         }
         drop(trees);
@@ -145,7 +160,7 @@ impl SubagentHost {
     /// Where `name` was cut: a free tree's base, a child's from its branch, the session's `HEAD`.
     fn tree_base(&self, name: &str, path: &Path) -> Result<Sha, String> {
         let trees = free().lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(tree) = self.free_tree(&trees, name) {
+        if let Some(tree) = self.free_tree(&trees, name, false) {
             return Ok(tree.base().clone());
         }
         drop(trees);
@@ -164,9 +179,9 @@ impl SubagentHost {
     }
 
     /// `t.fork`: dirt and all, since a fork of a tree is that tree; `at` cuts at a tree id instead.
-    fn tree_fork(&self, payload: &Map<String, Value>) -> Result<Map<String, Value>, String> {
+    fn tree_fork(&self, payload: &Map<String, Value>, strict: Strict) -> Reply {
         let from = payload.get("from").and_then(Value::as_str).unwrap_or(SELF);
-        let source = self.tree_path(from)?;
+        let source = self.tree_path(from, strict.is_some())?;
         let name = match payload.get("name").and_then(Value::as_str) {
             Some(name) => checked_name(name)?.to_owned(),
             None => format!("t{}", super::random_suffix()?),
@@ -186,7 +201,7 @@ impl SubagentHost {
         let id = format!("fork-{}", super::random_suffix()?);
         let plan = Carry {
             extra: strings(payload, "carry")?,
-            denied: yi_permission::credential_stores(&self.options.home),
+            denied: self.uncarried("tree.fork", &self.held_wall()),
             first_use: true,
             dirt: at.is_none(),
             at,
@@ -199,29 +214,50 @@ impl SubagentHost {
         reply.insert("name".to_owned(), json!(name));
         reply.insert("base".to_owned(), json!(tree.base().as_str()));
         reply.insert("next".to_owned(), json!(rows.join("\n")));
+        let walled = strict.map_or_else(Walled::default, |wall| {
+            let roots = [ops::top(&self.options.cwd), tree.path().to_path_buf()];
+            let mapped = wall.clone().across(&roots);
+            (mapped.deny_read, mapped.deny_write)
+        });
         free()
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(self.free_key(&name), (tree, self.session_id()));
+            .insert(self.free_key(&name), (tree, self.session_id(), walled));
         Ok(reply)
     }
 
-    fn tree_start(&self, _: &Map<String, Value>) -> Result<Map<String, Value>, String> {
-        ops::start(&self.options.cwd).map_err(|error| error.to_string())?;
+    /// Under a launch wall a start refuses a folder holding a read-walled path, whose bytes its
+    /// commit would put in a store any shell reads, or a `.git` a write-walled path covers.
+    fn tree_start(&self, _: &Map<String, Value>, strict: Strict) -> Reply {
+        let folder = &self.options.cwd;
+        if let Some(wall) = strict {
+            let inside = |denied: &&PathBuf| yi_tools::walled(std::slice::from_ref(folder), denied);
+            if let Some(hit) = wall.deny_read.iter().find(inside) {
+                return Err(yi_tools::wall_refusal(
+                    "tree.start",
+                    &hit.display().to_string(),
+                    "deny_read",
+                ));
+            }
+            if let Some(refused) = wall.check_name("tree.start", folder, ".git", true) {
+                return Err(refused);
+            }
+        }
+        ops::start(folder).map_err(|error| error.to_string())?;
         Ok(Map::new())
     }
 
-    fn tree_head(&self, payload: &Map<String, Value>) -> Result<Map<String, Value>, String> {
-        let path = self.tree_path(text(payload, "tree")?)?;
+    fn tree_head(&self, payload: &Map<String, Value>, strict: Strict) -> Reply {
+        let path = self.tree_path(text(payload, "tree")?, strict.is_some())?;
         let tree = warm::snapshot(&path, None).map_err(|error| error.to_string())?;
         let mut reply = Map::new();
         reply.insert("tree".to_owned(), json!(tree.as_str()));
         Ok(reply)
     }
 
-    fn tree_log(&self, payload: &Map<String, Value>) -> Result<Map<String, Value>, String> {
+    fn tree_log(&self, payload: &Map<String, Value>, strict: Strict) -> Reply {
         let name = text(payload, "tree")?;
-        let path = self.tree_path(name)?;
+        let path = self.tree_path(name, strict.is_some())?;
         let limit = payload
             .get("limit")
             .and_then(Value::as_u64)
@@ -256,24 +292,61 @@ impl SubagentHost {
 
     /// The file rows a `tree://<name>/` serves whole, one per line.
     pub(crate) fn tree_rows(&self, name: &str) -> Result<Vec<String>, String> {
-        let path = self.tree_path(name)?;
+        let strict = self.strict("tree.diff");
+        let path = self.tree_path(name, strict.is_some())?;
         let base = self.tree_base(name, &path)?;
-        ops::diff_rows(&path, &base).map_err(|error| error.to_string())
+        let rows = ops::diff_rows(&path, &base).map_err(|error| error.to_string())?;
+        let (mut rows, cut) = self.unwalled_rows(rows, strict.as_ref());
+        rows.extend(cut);
+        Ok(rows)
     }
 
-    fn tree_diff(&self, payload: &Map<String, Value>) -> Result<Map<String, Value>, String> {
+    /// The `+added -removed path` rows a launch wall's `deny_read` leaves, and the row naming the
+    /// cut, judged at this session's repository as every tree is a copy of it.
+    fn unwalled_rows(&self, rows: Vec<String>, strict: Strict) -> (Vec<String>, Option<String>) {
+        let Some(wall) = strict else {
+            return (rows, None);
+        };
+        let (top, total) = (ops::top(&self.options.cwd), rows.len());
+        let shown = |row: &String| {
+            let name = row.splitn(3, ' ').nth(2).unwrap_or_default();
+            wall.check_name("tree.diff", &top, name, false).is_none()
+        };
+        let kept: Vec<String> = rows.into_iter().filter(shown).collect();
+        let cut = (kept.len() < total).then(|| format!(
+            "[{} of {total} changed files shown: this session's deny_read, set when it was launched, covers the rest, and no call shows them this run]",
+            kept.len()
+        ));
+        (kept, cut)
+    }
+
+    fn tree_diff(&self, payload: &Map<String, Value>, strict: Strict) -> Reply {
         let name = text(payload, "tree")?;
-        let path = self.tree_path(name)?;
+        let path = self.tree_path(name, strict.is_some())?;
+        let base = self.tree_base(name, &path)?;
         let against = match payload.get("against").and_then(Value::as_str) {
             Some(at) => {
                 Sha::parse(at).ok_or_else(|| format!("against must be a tree id, got {at}"))?
             }
-            None => self.tree_base(name, &path)?,
+            None => base.clone(),
         };
+        // Incident: git's empty tree or an old commit as `against` returned whole files as a patch.
+        if strict.is_some() && !ops::since(&path, &base, &against) {
+            return Err(format!(
+                "against must be this tree's cut {} or a tree id taken since, as t.head() gives, under a wall set at launch",
+                base.short()
+            ));
+        }
         let mut reply = Map::new();
         let offset = payload.get("offset").and_then(Value::as_u64);
         let offset = usize::try_from(offset.unwrap_or(0)).unwrap_or(usize::MAX);
         if let Some(file) = payload.get("path").and_then(Value::as_str) {
+            let top = ops::top(&self.options.cwd);
+            if let Some(refused) =
+                strict.and_then(|wall| wall.check_name("tree.diff", &top, file, false))
+            {
+                return Err(refused);
+            }
             let patch = ops::patch(&path, &against, file).map_err(|error| error.to_string())?;
             let (shown, cut) = cut_patch(patch, offset, name, file);
             reply.insert("patch".to_owned(), json!(shown));
@@ -283,6 +356,7 @@ impl SubagentHost {
             return Ok(reply);
         }
         let rows = ops::diff_rows(&path, &against).map_err(|error| error.to_string())?;
+        let (rows, walled) = self.unwalled_rows(rows, strict);
         let total = rows.len();
         let rows: Vec<String> = rows.into_iter().skip(offset).collect();
         let bytes: usize = rows
@@ -307,6 +381,7 @@ impl SubagentHost {
                 &next,
             ));
         }
+        shown.extend(walled);
         reply.insert("files".to_owned(), json!(shown));
         reply.insert(
             "summary".to_owned(),
@@ -327,9 +402,9 @@ impl SubagentHost {
         Ok(reply)
     }
 
-    fn tree_check(&self, payload: &Map<String, Value>) -> Result<Map<String, Value>, String> {
+    fn tree_check(&self, payload: &Map<String, Value>, _: Strict) -> Reply {
         let name = text(payload, "tree")?;
-        let path = self.tree_path(name)?;
+        let path = self.tree_path(name, false)?;
         let default = Duration::from_millis(crate::goal::DEFAULT_CHECK_TIMEOUT_MS);
         let gate = (gates().lock().unwrap_or_else(PoisonError::into_inner))
             .get(&self.options.cwd)
@@ -392,13 +467,22 @@ impl SubagentHost {
         Ok(reply)
     }
 
-    fn tree_merge(&self, payload: &Map<String, Value>) -> Result<Map<String, Value>, String> {
-        let ours = self.tree_path(text(payload, "tree")?)?;
+    fn tree_merge(&self, payload: &Map<String, Value>, strict: Strict) -> Reply {
+        let ours = self.tree_path(text(payload, "tree")?, strict.is_some())?;
         let others = strings(payload, "others")?;
         let (mut merged, mut conflicts, mut folded) = (Vec::new(), Vec::new(), Vec::new());
         for other in &others {
-            let path = self.tree_path(other)?;
+            let path = self.tree_path(other, strict.is_some())?;
             let base = self.tree_base(other, &path)?;
+            if let Some(wall) = strict {
+                let now = warm::snapshot(&path, None).map_err(|error| error.to_string())?;
+                let names = ops::changed(&path, base.as_str(), now.as_str());
+                self.refuse_writes(
+                    wall,
+                    "tree.merge",
+                    &names.map_err(|error| error.to_string())?,
+                )?;
+            }
             let fold = ops::fold(&ours, &path, &base).map_err(|error| error.to_string())?;
             if fold.merged {
                 merged.push(other.clone());
@@ -462,19 +546,43 @@ impl SubagentHost {
         notes
     }
 
-    fn tree_rewind(&self, payload: &Map<String, Value>) -> Result<Map<String, Value>, String> {
-        let path = self.tree_path(text(payload, "tree")?)?;
+    fn tree_rewind(&self, payload: &Map<String, Value>, strict: Strict) -> Reply {
+        let path = self.tree_path(text(payload, "tree")?, strict.is_some())?;
         let to = text(payload, "to")?;
         let to = Sha::parse(to).ok_or_else(|| format!("to must be a tree id, got {to}"))?;
-        ops::rewind(&path, &to, &strings(payload, "paths")?).map_err(|error| error.to_string())?;
+        let paths = strings(payload, "paths")?;
+        if let Some(wall) = strict {
+            let now = warm::snapshot(&path, None).map_err(|error| error.to_string())?;
+            let names = ops::changed(&path, to.as_str(), now.as_str())
+                .map_err(|error| error.to_string())?;
+            let chosen = names
+                .into_iter()
+                .filter(|name| paths.is_empty() || paths.contains(name));
+            self.refuse_writes(wall, "tree.rewind", &chosen.collect::<Vec<_>>())?;
+        }
+        ops::rewind(&path, &to, &paths).map_err(|error| error.to_string())?;
         Ok(Map::new())
     }
 
+    /// The first of `names`, repository paths a verb would write into a tree, that `wall` walls.
+    pub(crate) fn refuse_writes(
+        &self,
+        wall: &Wall,
+        verb: &str,
+        names: &[String],
+    ) -> Result<(), String> {
+        let top = ops::top(&self.options.cwd);
+        let mut refused = names
+            .iter()
+            .filter_map(|name| wall.check_name(verb, &top, name, true));
+        refused.next().map_or(Ok(()), Err)
+    }
+
     /// A free tree's only. A child's is handed back through `merge_worktree` or `discard_worktree`.
-    fn tree_discard(&self, payload: &Map<String, Value>) -> Result<Map<String, Value>, String> {
+    fn tree_discard(&self, payload: &Map<String, Value>, strict: Strict) -> Reply {
         let name = text(payload, "tree")?;
         checked_name(name)?;
-        let tree = self.take_free(name).ok_or_else(|| {
+        let tree = self.take_free(name, strict.is_some()).ok_or_else(|| {
             format!(
                 "no free tree named \"{name}\": a child's goes back through rlm.discard_worktree"
             )
@@ -490,12 +598,12 @@ impl SubagentHost {
     /// `tree="name"` on `rlm.run`: the child takes that tree. A plain fork is `t.fork()`.
     pub(super) fn take_free_tree(&self, name: &str) -> Result<ChildTree, String> {
         checked_name(name)?;
-        self.take_free(name)
+        self.take_free(name, self.strict("tree.fork").is_some())
             .ok_or_else(|| format!("no free tree named \"{name}\""))
     }
 
     pub(super) fn register_tree(self: &Arc<Self>, registry: &mut crate::kernel::HostRegistry) {
-        type Verb = fn(&SubagentHost, &Map<String, Value>) -> Result<Map<String, Value>, String>;
+        type Verb = fn(&SubagentHost, &Map<String, Value>, Strict) -> Reply;
         let verbs: [(&'static str, Verb); 9] = [
             ("tree.fork", Self::tree_fork),
             ("tree.start", Self::tree_start),
@@ -511,7 +619,10 @@ impl SubagentHost {
             let host = Arc::clone(self);
             registry.register(method, move |payload| {
                 let host = Arc::clone(&host);
-                Box::pin(off_executor(method, move || verb(&host, &payload)))
+                let strict = host.strict(method);
+                Box::pin(off_executor(method, move || {
+                    verb(&host, &payload, strict.as_ref())
+                }))
             });
         }
     }
@@ -534,12 +645,12 @@ pub fn discard_session_forks(session: &str) -> Vec<String> {
     let owned: Vec<ChildTree> = {
         let mut trees = free().lock().unwrap_or_else(PoisonError::into_inner);
         let keys: Vec<_> = (trees.iter())
-            .filter(|(_, (_, owner))| owner.as_deref() == Some(session))
+            .filter(|(_, (_, owner, _))| owner.as_deref() == Some(session))
             .map(|(key, _)| key.clone())
             .collect();
         keys.iter()
             .filter_map(|key| trees.remove(key))
-            .map(|(tree, _)| tree)
+            .map(|(tree, ..)| tree)
             .collect()
     };
     (owned.into_iter())
@@ -595,7 +706,8 @@ fn cut_patch(patch: String, offset: usize, name: &str, file: &str) -> (String, O
 
 impl crate::fetch::MemberTrees for SubagentHost {
     fn cwd_of(&self, agent: &str) -> Option<PathBuf> {
-        SubagentHost::cwd_of(self, agent).or_else(|| free_tree_path(&self.options.cwd, agent))
+        let free = || free_tree_path(&self.options.cwd, agent).map(|(path, _)| path);
+        SubagentHost::cwd_of(self, agent).or_else(free)
     }
 
     fn diff_rows(&self, agent: &str) -> Result<Vec<String>, String> {
