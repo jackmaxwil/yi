@@ -175,13 +175,6 @@ impl RuntimeWiring {
     /// The kernel's and its `bash()` jobs' profile holds the wall and a contained call's walled
     /// roots (#889), since a cell opens files past the tool seam; the board reads again.
     pub(crate) fn session_sandbox(&self) -> Option<yi_tools::Sandbox> {
-        if self
-            .broker
-            .as_ref()
-            .is_some_and(|broker| broker.confinable().is_err())
-        {
-            return None;
-        }
         let private = self.writable_kernel_dir();
         let mut sandbox = crate::workspace_sandbox(&self.cwd, &self.home, private.as_deref())?;
         sandbox.host_owned.extend(self.sessions_dir.clone());
@@ -997,6 +990,71 @@ fn register_recipe_approval(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Dies when a launch wall with no sandbox for shell commands strips the kernel's profile:
+    /// its cells would then read what the wall denies.
+    #[test]
+    fn a_launch_walled_kernel_keeps_the_walls_denials_with_no_shell_sandbox()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("yi-launch-kernel-{}", std::process::id()));
+        std::fs::create_dir_all(&root)?;
+        let probe = root.join("contain");
+        std::fs::write(&probe, "#!/bin/sh\nexit 0\n")?;
+        std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o755))?;
+        crate::set_sandbox_wrapper(probe);
+        if !yi_tools::Sandbox::available() {
+            return Ok(());
+        }
+        let secrets = root.join("cwd/secrets");
+        let wall = Wall {
+            deny_read: vec![secrets.clone()],
+            ..Wall::default()
+        };
+        let (mode, events) = (
+            crate::PermissionMode::Yolo,
+            tokio::sync::broadcast::channel(8).0,
+        );
+        let broker = PermissionBroker::new(mode, root.join("cwd"), Vec::new(), None, events)
+            .with_sandbox(None)
+            .with_launch_wall(&wall);
+        let wiring = RuntimeWiring {
+            provider: Arc::new(crate::provider::ProviderStream::new(None)),
+            system_prompt: String::new(),
+            tool_execution: yi_loop::ExecutionMode::Sequential,
+            cwd: root.join("cwd"),
+            home: root.join("home"),
+            lane_slots: 1,
+            broker: Some(Arc::new(broker)),
+            tools: Arc::new(Vec::new),
+            depth: 0,
+            max_depth: 1,
+            rlm_dir: root.join("rlm"),
+            family_dir: None,
+            summarizer: None,
+            advisor: None,
+            plan_stale_turns: None,
+            plans_dir: None,
+            parent_link: None,
+            wall,
+            auto_background: None,
+            exits_idle: false,
+            deadline: None,
+            kernel_prewarm: false,
+            mcp_read: None,
+            sessions_dir: None,
+            kernels: crate::fetch::KernelServiceMap::new(),
+        };
+        let profile = wiring
+            .session_sandbox()
+            .ok_or("the kernel lost its profile")?;
+        assert!(
+            profile.deny_read.contains(&secrets),
+            "{:?}",
+            profile.deny_read
+        );
+        Ok(())
+    }
 
     #[tokio::test]
     async fn planned_proofs_require_a_person_even_in_yolo() -> Result<(), Box<dyn std::error::Error>>
