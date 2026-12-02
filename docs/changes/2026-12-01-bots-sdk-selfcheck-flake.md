@@ -2,6 +2,7 @@
 issue: Closes #2528
 cut: none python/yi_sdk/src/yi_sdk/__init__.py
 cut: none scripts/pr_review.py
+cut: none python/yi_sdk/tests/test_answer.py
 shares: #2524 both edit python/yi_sdk/src/yi_sdk/__init__.py: this branch changes kill_tree, _end and Pipe.close, #2524 adds plan methods to Session and imports at the top; separate regions, whichever lands second merges main
 ---
 `pr_review.py --selfcheck`, which the commit hook and the guardrails lane run, no longer fails under a long TMPDIR, hangs on a loaded machine, or fails when two worktrees run it at once.
