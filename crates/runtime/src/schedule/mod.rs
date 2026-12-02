@@ -160,6 +160,7 @@ pub fn should_defer(job: &Job, activity: &SessionActivity) -> bool {
         && job.unblocks.is_none()
         && job.channel.is_none()
         && job.watcher.is_none()
+        && job.source.is_some()
     {
         return false;
     }

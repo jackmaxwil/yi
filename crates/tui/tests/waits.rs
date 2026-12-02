@@ -553,6 +553,22 @@ fn a_wait_call_is_a_wait_card_whatever_it_waits_on() -> TestResult {
         "{rows:#?}"
     );
 
+    // A hold that ended before its time armed nothing: the card does not say it still waits.
+    called_as(
+        &mut app,
+        "wait",
+        "w5",
+        json!({ "on": "clock://in 2m", "hold": 5 }),
+    );
+    let details = json!({ "waiting": true, "address": "clock://in 2m", "at": 1_120_000, "createdAt": 1_000_000, "firedAt": 1_003_000 });
+    let text =
+        "[not met yet: the hold ended before clock://in 2m came due at 2026-12-01T15:42:00Z]";
+    let rows = answered_as(&mut app, "wait", "w5", text, details, false);
+    assert!(
+        titled(&rows, "── ◷ clock://in 2m ─", "─ not met"),
+        "{rows:#?}"
+    );
+
     app.reduce_agent(AgentEvent::MessageEnd {
         message: AgentMessage::Custom {
             custom_type: "heartbeat_prompt".to_owned(),

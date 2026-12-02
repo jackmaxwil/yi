@@ -75,7 +75,7 @@ fn a_wait_on_a_job_ends_the_turn_and_a_hold_keeps_it_open() -> TestResult {
     assert!(said(&held).contains("done"), "{held:?}");
 
     // A run that exits when idle holds: nothing could wake it.
-    let (context, tool) = (owned(&dir), tool.exits_idle(true));
+    let (context, tool) = (owned(&dir), tool.holds(true));
     job(&context, "sleep 1; echo over")?;
     let held = call(&tool, &context, json!({ "on": "job" }));
     assert_eq!(held.result.terminate, None, "{held:?}");
@@ -219,6 +219,17 @@ fn a_held_probe_returns_when_it_is_met_at_its_limit_or_when_the_hold_ends() -> T
         "{:?}",
         began.elapsed()
     );
+
+    // A cadence longer than the hold still probes when the hold ends, not once and never again.
+    let began = Instant::now();
+    let slow = json!({ "on": "exec://false?every=60s", "hold": 5 });
+    let slow = call(&tool, &context, slow);
+    assert_eq!(slow.result.details["watcher"]["probeCount"], 2, "{slow:?}");
+    let took = began.elapsed();
+    assert!(
+        took >= Duration::from_secs(5) && took < Duration::from_secs(8),
+        "{took:?}"
+    );
     Ok(())
 }
 
@@ -237,13 +248,118 @@ fn a_watch_ends_at_its_limit_and_not_before() -> TestResult {
         stall_ms: None,
         extra: serde_json::Map::new(),
     };
-    let mut watch = WatcherJob::new(spec, 1_000);
-    watch.limit_ms = Some(60_000);
+    let mut watch = WatcherJob::new(spec.clone(), 1_000).limited(Some(60_000), 1_000);
     let checker = Checker::default();
     assert_eq!(probe_once(&mut watch, &dir, &checker, 60_999), None);
     let ended = probe_once(&mut watch, &dir, &checker, 61_000);
     assert_eq!(ended, Some(WatcherTrigger::TimedOut));
     assert_eq!(watch.trigger_reason.as_deref(), Some("not met within 1m"));
+
+    // A host that stays down is retried, not watched for ever: the limit ends that watch too.
+    let probe = "echo 'ssh: connect to host build port 22: Connection refused' >&2; exit 255";
+    let mut down = WatcherJob::new(
+        WatcherSpec {
+            probe: probe.to_owned(),
+            ..spec.clone()
+        },
+        1_000,
+    )
+    .limited(Some(60_000), 1_000);
+    assert_eq!(probe_once(&mut down, &dir, &checker, 60_999), None);
+    assert_eq!(down.transient_errors, 1, "{down:?}");
+    let ended = probe_once(&mut down, &dir, &checker, 61_000);
+    assert_eq!(ended, Some(WatcherTrigger::TimedOut), "{down:?}");
+    assert!(
+        down.last_output
+            .as_deref()
+            .is_some_and(|out| out.contains("Connection refused")),
+        "{down:?}"
+    );
+
+    // So is one whose probe cannot be started at all.
+    let mut gone = WatcherJob::new(spec, 1_000).limited(Some(60_000), 1_000);
+    let nowhere = dir.join("removed");
+    let ended = probe_once(&mut gone, &nowhere, &checker, 61_000);
+    assert_eq!(ended, Some(WatcherTrigger::TimedOut), "{gone:?}");
+    assert!(
+        gone.last_error
+            .as_deref()
+            .is_some_and(|why| why.starts_with("probe did not run")),
+        "{gone:?}"
+    );
+    Ok(())
+}
+
+/// Dies with a probe the session's rules refuse run anyway by a wait: `wait` would be a way to
+/// run what `bash` may not, held or ended.
+#[test]
+fn a_probe_the_gate_refuses_is_never_run_and_never_armed() -> TestResult {
+    let dir = Scratch::new("wait-gate")?;
+    let store = Arc::new(JobStore::open(dir.join("scheduled-jobs.json")));
+    let cwd = dir.to_string_lossy().into_owned();
+    let asked: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+    let seen = Arc::clone(&asked);
+    let gate = move |command: &str| {
+        seen.lock().ok()?.push(command.to_owned());
+        Some(format!("refused by rule: {command}"))
+    };
+    let service = HeartbeatService::new(Arc::clone(&store), cwd).with_gate(Arc::new(gate));
+    service.bind_session("sess-gate".to_owned());
+    let tool = WaitTool::new(Some(Arc::new(service)), Checker::default());
+    let context = ToolContext::new(dir.to_path_buf());
+    let marker = dir.join("ran");
+    let exec = format!("exec://touch '{}'?every=1s", marker.display());
+    let file = format!("file://{}", marker.display());
+    for (on, hold) in [
+        (&exec, Some(5)),
+        (&exec, None),
+        (&file, Some(5)),
+        (&file, None),
+    ] {
+        let mut args = json!({ "on": on });
+        if let Some(hold) = hold {
+            args["hold"] = json!(hold);
+        }
+        let refused = call(&tool, &context, args);
+        assert!(
+            refused.is_error && said(&refused).contains("refused by rule"),
+            "{on} hold={hold:?}: {refused:?}"
+        );
+        assert_eq!(refused.result.terminate, None, "{refused:?}");
+    }
+    assert!(!marker.exists(), "a refused probe ran");
+    assert!(
+        store.snapshot().jobs.is_empty(),
+        "a refused probe was armed"
+    );
+    let asked = asked.lock().map_err(|_| "the gate's record is poisoned")?;
+    assert_eq!(asked.len(), 4, "{asked:?}");
+    Ok(())
+}
+
+/// Dies with a subagent's wait ending its turn: its run is over at once, so its parent is told
+/// it finished before what it waits on has happened.
+#[tokio::test]
+async fn a_subagents_wait_holds_its_turn() -> TestResult {
+    let dir = Scratch::new("wait-child")?;
+    let run = armed(&dir, "sess-child", "Seen.");
+    let provider = Arc::new(ProviderStream::new(None));
+    let below = yi_runtime::RuntimeWiring {
+        depth: 1,
+        ..crate::wiring::root_wiring(provider, &dir)
+    };
+    let mut tools = Vec::new();
+    yi_runtime::wait::wire(&run.session, &below, &mut tools);
+    let tool = tools.first().ok_or("no wait tool was wired")?;
+    let context = owned(&dir);
+    job(&context, "sleep 1; echo over")?;
+    let Value::Object(args) = json!({ "on": "job" }) else {
+        return Err("not an object".into());
+    };
+    let held = tool.execute(args, &context);
+    assert_eq!(held.result.terminate, None, "{held:?}");
+    assert!(said(&held).contains("over"), "{held:?}");
+    run.scheduler.stop();
     Ok(())
 }
 
@@ -382,6 +498,19 @@ async fn a_wait_on_the_clock_holds_for_a_short_time_and_ends_the_turn_for_a_long
         json!({ "on": "clock://in 10m", "hold": 5 }),
     );
     assert!(far.is_error && said(&far).contains("omit hold"), "{far:?}");
+    // The remedy it names is run: the same address with no hold ends the turn.
+    let omitted = call(&run.tool, &context, json!({ "on": "clock://in 10m" }));
+    assert_eq!(omitted.result.terminate, Some(true), "{omitted:?}");
+    // Where nothing wakes the run, omitting hold changes nothing, so it is not what is said.
+    let held = WaitTool::new(None, Checker::default()).holds(true);
+    let stuck = call(&held, &context, json!({ "on": "clock://in 10m" }));
+    assert!(
+        stuck.is_error && !said(&stuck).contains("omit hold"),
+        "{stuck:?}"
+    );
+    assert!(said(&stuck).contains("for 300s at most"), "{stuck:?}");
+    let near = call(&held, &context, json!({ "on": "clock://in 1s" }));
+    assert_eq!(near.result.details["rang"], "clock://in 1s", "{near:?}");
     let repeats = call(&run.tool, &context, json!({ "on": "clock://every 5m" }));
     assert!(
         repeats.is_error && said(&repeats).contains("a wait takes one time"),
@@ -431,6 +560,8 @@ async fn a_wait_on_the_clock_holds_for_a_short_time_and_ends_the_turn_for_a_long
     let jobs = run.store.snapshot().jobs;
     let job = jobs.first().ok_or("the wait armed nothing")?;
     assert_eq!(ended.result.details["wait"], job.id.as_str(), "{ended:?}");
+    let stop = format!("rlm.unsubscribe({:?}) stops it", job.id.as_str());
+    assert!(said(&ended).contains(&stop), "{ended:?}");
     assert_eq!((job.schedule.kind, job.source), (ScheduleKind::Once, None));
     let fired = clock::fire_with_hooks(&run.todos, job, &Firing::at(0), None)?;
     assert_eq!(fired, clock::Fired::Rang);

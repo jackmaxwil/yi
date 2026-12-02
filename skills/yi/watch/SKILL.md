@@ -33,7 +33,7 @@ One call, alone and last in the turn. The turn ends there; nothing holds a proce
 - `file://<path>` is met when the path exists.
 - `for` is the longest a probe or a path is watched, one hour unless set. Past it the wake says `timed_out`.
 - `clock://in 90s`, `in 2m`, `in 3h`, or `clock://at <ISO time>`.
-- `hold` (5-300 s) keeps the turn open for the answer instead of ending it. Use it only when the next step in this same turn needs the result. A one-shot `yi ask` always holds.
+- `hold` (5-300 s) keeps the turn open for the answer instead of ending it. Use it only when the next step in this same turn needs the result. A one-shot `yi ask` and a subagent always hold.
 
 Use a watcher on a todo, below, when the wait should unblock a todo row, needs a `fail_probe`, a `progress` line or a `stall` limit, or runs for hours.
 
@@ -43,7 +43,7 @@ detach the job -> arm a watcher on a todo (or `yi.watch.create`) -> end the turn
 
 ## When to reach for a watcher
 
-- **Under 600 s**: use `bash` with `wait=30` and `timeout_secs=600`.
+- **Under 300 s, and you need the answer in this turn**: `wait` with `hold`.
 - **Over 600 s, or remote over SSH**: detach the job (`nohup`, `tmux`, or remote `ssh host "nohup ..."`), write a PID file and a completion marker (e.g. `.scored` or `.done`), and arm a durable watcher. Never sleep, loop, poll in a turn, or tell the user to type "resume".
 
 ## Arming from a tool call (`todo` `block`)

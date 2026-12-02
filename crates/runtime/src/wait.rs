@@ -10,13 +10,12 @@ use yi_types::schedule::{WatcherJob, WatcherSpec};
 
 use crate::schedule::{HeartbeatService, adapter, clock, watcher};
 
-const DESCRIPTION: &str = "Wait without holding a process or writing a poll loop. `on` is `job` or `job://N`, a background job of this session; `exec://<command>?every=30s`, a probe, met when `until` holds (unset: when it exits 0); `file://<path>`, met when it exists; `clock://in 2m` or `clock://at <ISO time>`. The turn ends with this call and the wait's end starts your next turn, so call it alone and last; `hold` keeps the turn open instead, and a run that exits when idle always holds.";
+const DESCRIPTION: &str = "Wait without holding a process or a poll loop. `on` is `job` or `job://N`, this session's background job; `exec://<command>?every=30s`, a probe, met when `until` holds (unset: when it exits 0); `file://<path>`, met when it exists; `clock://in 2m` or `clock://at <ISO time>`. The turn ends with this call and the wait's end starts your next turn, so call it alone and last; `hold` keeps the turn open instead; a subagent or a run that exits when idle always holds.";
 
 /// The longest a probe or a file is watched when `for` names none: a fuse, so a watch nobody
 /// stops ends on its own.
 const DEFAULT_LIMIT_MS: u64 = 3_600_000;
 const HOLD_SECS: (u64, u64) = (5, 300);
-const SLICE: Duration = Duration::from_millis(100);
 const SOURCES: &str = "job, job://N, exec://<command>?every=30s, file://<path>, clock://in 2m or clock://at <ISO time>";
 
 /// What a `wait` names, read from `on`.
@@ -52,7 +51,7 @@ fn source(on: &str) -> Result<Source, String> {
 pub struct WaitTool {
     heartbeats: Option<Arc<HeartbeatService>>,
     checker: crate::goal::Checker,
-    exits_idle: bool,
+    holds: bool,
 }
 
 impl WaitTool {
@@ -60,14 +59,14 @@ impl WaitTool {
         Self {
             heartbeats,
             checker,
-            exits_idle: false,
+            holds: false,
         }
     }
 
-    /// Invariant: nothing wakes a process that exits when its session goes idle, so there a
-    /// wait holds the turn; ended, it would be lost with the run.
-    pub fn exits_idle(mut self, exits_idle: bool) -> Self {
-        self.exits_idle = exits_idle;
+    /// Invariant: nothing wakes a process that exits when its session goes idle, and a child
+    /// whose turn ends is reported finished, so there a wait holds the turn.
+    pub fn holds(mut self, holds: bool) -> Self {
+        self.holds = holds;
         self
     }
 
@@ -140,10 +139,11 @@ impl WaitTool {
             return match armed {
                 Ok(job) => {
                     let mut output = text_output(format!(
-                        "[watching every {} for up to {}: {}]",
+                        "[watching every {} for up to {}: {}; rlm.cancel_watcher({:?}) stops it]",
                         watcher::format_duration_ms(every),
                         watcher::format_duration_ms(limit),
-                        spec.probe
+                        spec.probe,
+                        job.id
                     ));
                     output.result.details = json!({
                         "watch": job.id, "probe": spec.probe, "everyMs": every, "limitMs": limit,
@@ -161,14 +161,15 @@ impl WaitTool {
         }
         let (began, created) = (Instant::now(), yi_session::now_ms());
         let (hold, every) = (Duration::from_secs(hold), Duration::from_millis(every));
-        let mut watch = WatcherJob::new(spec, created);
-        watch.limit_ms = Some(limit);
+        let mut watch = WatcherJob::new(spec, created).limited(Some(limit), created);
         loop {
             let now = yi_session::now_ms();
             let trigger = watcher::probe_once(&mut watch, &context.cwd, &self.checker, now);
-            let over = began.elapsed().saturating_add(every) > hold || (context.cancelled)();
-            if trigger.is_none() && !over {
-                adapter::sleep_until(every, SLICE, || (context.cancelled)());
+            // Incident: a cadence longer than the hold probed once and said the hold had ended
+            // after 0 s; the last probe is the one at the hold's end.
+            let left = hold.saturating_sub(began.elapsed());
+            if trigger.is_none() && !left.is_zero() && !(context.cancelled)() {
+                yi_ai::request::sleep_in_slices(every.min(left), || (context.cancelled)());
                 continue;
             }
             let said = match &trigger {
@@ -206,7 +207,10 @@ impl WaitTool {
                 .and_then(|service| service.wait_until(address))
             {
                 Ok(job) => {
-                    let mut output = text_output(format!("[waiting until {iso}: {address}]"));
+                    let mut output = text_output(format!(
+                        "[waiting until {iso}: {address}; rlm.unsubscribe({:?}) stops it]",
+                        job.id
+                    ));
                     output.result.details = json!({ "wait": job.id, "address": address, "at": at });
                     ended(&mut output, "End the turn: that time starts your next one.");
                     output
@@ -216,12 +220,19 @@ impl WaitTool {
         };
         let left = Duration::from_millis(at.saturating_sub(now));
         if left > Duration::from_secs(hold) {
+            let away = watcher::format_duration_ms(at.saturating_sub(now));
+            let remedy = match self.holds {
+                true => format!(
+                    "nothing wakes this run, so a wait holds its turn, for {}s at most",
+                    HOLD_SECS.1
+                ),
+                false => "omit hold, and the turn ends until then".to_owned(),
+            };
             return error_output(format!(
-                "{address} is {} away, past hold={hold}: omit hold, and the turn ends until then",
-                watcher::format_duration_ms(at.saturating_sub(now))
+                "{address} is {away} away, past hold={hold}: {remedy}"
             ));
         }
-        adapter::sleep_until(left, SLICE, || (context.cancelled)());
+        yi_ai::request::sleep_in_slices(left, || (context.cancelled)());
         let fired = yi_session::now_ms();
         if fired < at {
             let mut output = text_output(format!(
@@ -298,7 +309,7 @@ impl Tool for WaitTool {
         };
         let asked = input.get("hold").and_then(Value::as_u64);
         let hold = asked
-            .or(self.exits_idle.then_some(HOLD_SECS.1))
+            .or(self.holds.then_some(HOLD_SECS.1))
             .map(|secs| secs.clamp(HOLD_SECS.0, HOLD_SECS.1));
         let limit = match text("for").map(watcher::parse_duration_ms) {
             Some(Err(refused)) => return error_output(format!("for: {refused}")),
@@ -322,7 +333,7 @@ pub fn wire(
     tools: &mut Vec<Arc<dyn Tool>>,
 ) {
     let wait = WaitTool::new(session.heartbeat_service(), session.checker(&wiring.cwd));
-    tools.push(Arc::new(wait.exits_idle(wiring.exits_idle)));
+    tools.push(Arc::new(wait.holds(wiring.exits_idle || wiring.depth > 0)));
 }
 
 #[cfg(test)]

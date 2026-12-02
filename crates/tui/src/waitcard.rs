@@ -375,7 +375,12 @@ fn other(
         let facts = format!(" · every {} · limit {}", label(every), label(limit));
         ('◷', theme.blue5, probe, said("watching", facts))
     } else if let Some(address) = text("address") {
-        ('◷', theme.blue5, address, said("waiting", String::new()))
+        // A hold that ended before its time armed nothing: nothing waits any more.
+        let word = match details.get("waiting") == Some(&Value::Bool(true)) {
+            true => "not met",
+            false => "waiting",
+        };
+        ('◷', theme.blue5, address, said(word, String::new()))
     } else if cell.status == ToolStatus::Running {
         let right = match yi_types::job::asked_ms(details) {
             Some(hold) => {
