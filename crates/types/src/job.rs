@@ -26,7 +26,7 @@ impl Standing {
             _ if live => Self::Waiting,
             _ if flag(details, "running") => Self::Running,
             Some(_) if flag(asked, "kill") => Self::Stopped,
-            Some(_) if ending(headline).is_some_and(|how| how.starts_with("killed (")) => {
+            Some(_) if ending(headline).is_some_and(|(_, how)| how.starts_with("killed (")) => {
                 Self::Killed
             }
             Some(code) => Self::Exited(code),
@@ -78,7 +78,10 @@ pub fn arrival(text: &str) -> Option<(u64, i64, &str)> {
     let (job, body) = text.strip_prefix(ARRIVAL)?.split_once("\">")?;
     let job: u64 = job.parse().ok()?;
     let body = body.strip_suffix("</async_result>").unwrap_or(body);
-    let ending = body.strip_prefix(&format!("job {job} "))?;
+    let (number, ending) = ending(body)?;
+    if number != job {
+        return None;
+    }
     let code = match ending.strip_prefix("finished (exit ") {
         Some(rest) => rest.split_once(')')?.0.parse().ok()?,
         None if ending.starts_with("killed (") => -1,
@@ -93,17 +96,22 @@ pub fn arrival_text(job: u64, headline: &str, body: &str) -> String {
 
 /// How a headline says its job ended, `finished (exit 0): cmd` of `job 7 finished (exit 0): cmd`:
 /// read from its own place, since the command after it may hold the same words.
-fn ending(headline: &str) -> Option<&str> {
-    let numbered = headline.strip_prefix("job ")?;
-    numbered
-        .trim_start_matches(|c: char| c.is_ascii_digit())
-        .strip_prefix(' ')
+fn ending(headline: &str) -> Option<(u64, &str)> {
+    let (number, ending) = headline.strip_prefix("job ")?.split_once(' ')?;
+    Some((number.parse().ok()?, ending))
 }
 
 /// The command a result's headline names, `job 7 finished (exit 0): cmd`; its first line only.
 pub fn said(headline: &str) -> Option<&str> {
     let (job, command) = headline.split_once(": ")?;
     job.starts_with("job ").then_some(command)
+}
+
+pub fn command_matches<T: AsRef<str>>(
+    said: Option<&str>,
+    first: impl FnOnce() -> Option<T>,
+) -> bool {
+    said.is_none_or(|said| first().is_some_and(|first| said == first.as_ref()))
 }
 
 /// How many of a result's first lines are its headline: one, or as many as the command has

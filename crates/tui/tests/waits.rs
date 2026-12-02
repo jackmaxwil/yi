@@ -404,6 +404,27 @@ fn a_result_names_the_command_its_own_headline_names() -> TestResult {
         titled(&rows, "── ● echo ' killed (by hand)' ─", "─ job 1 · exit 0"),
         "{rows:#?}"
     );
+    let mut app = running();
+    called(&mut app, "s1", json!({ "command": "make", "wait": 60 }));
+    answered(
+        &mut app,
+        "s1",
+        "backgrounded",
+        json!({ "job": 1, "backgrounded": true }),
+        false,
+    );
+    called(&mut app, "s2", json!({ "job": 1 }));
+    let rows = answered(
+        &mut app,
+        "s2",
+        "job 1 finished (exit 0): gmake\nbuilt",
+        json!({ "job": 1, "exitCode": 0 }),
+        false,
+    );
+    assert!(
+        titled(&rows, "── ● gmake ─", "─ job 1 · exit 0"),
+        "{rows:#?}"
+    );
     Ok(())
 }
 

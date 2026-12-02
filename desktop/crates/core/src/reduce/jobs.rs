@@ -78,9 +78,13 @@ impl Transcript {
         let named = number(&call.details, "job").or_else(|| number(&call.args, "job"));
         let starter = self.starter(named, call.started).filter(|_| own.is_none());
         let job = named.or_else(|| number(&starter?.details, "job"));
+        let said = (!live && !became(call))
+            .then(|| job::said(headline))
+            .flatten();
         let command = own
             .or_else(|| starter?.args.get("command")?.as_str())
-            .or_else(|| job::said(headline));
+            .filter(|command| job::command_matches(said, || command.lines().next()))
+            .or(said);
         let ms = |key: &str| number(&call.details, key);
         Some(JobCall {
             standing,
@@ -106,9 +110,12 @@ impl Transcript {
         };
         let text = body.plain_text();
         let (job, code, said) = job::arrival(&text)?;
-        let starter = self.starter(Some(job), None);
-        let command = starter.and_then(|call| call.args.get("command")?.as_str());
+        let starter = self.starter(Some(job), Some(message.at));
         let first = said.lines().next().unwrap_or_default();
+        let named = job::said(first);
+        let command = starter
+            .and_then(|call| call.args.get("command")?.as_str())
+            .filter(|command| job::command_matches(named, || command.lines().next()));
         let printed: Vec<&str> = said
             .lines()
             .skip(job::headline_rows(first, command))
@@ -119,7 +126,7 @@ impl Transcript {
         let call = JobCall {
             standing,
             job: Some(job),
-            command: one_line(command.or_else(|| job::said(first)).unwrap_or_default()),
+            command: one_line(command.or(named).unwrap_or_default()),
             asked: None,
             became: None,
             arrived: true,

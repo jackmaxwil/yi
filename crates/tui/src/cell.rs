@@ -298,13 +298,8 @@ impl ToolCell {
         mode: TranscriptMode,
         spinner_phase: usize,
     ) -> Vec<Line<'static>> {
-        self.lines_cached(
-            width,
-            theme,
-            mode,
-            spinner_phase,
-            &mut CommandCache::default(),
-        )
+        let mut cache = CommandCache::default();
+        self.lines_cached(width, theme, mode, spinner_phase, &mut cache)
     }
 
     pub(crate) fn lines_cached(
@@ -315,7 +310,10 @@ impl ToolCell {
         spinner_phase: usize,
         cache: &mut CommandCache,
     ) -> Vec<Line<'static>> {
-        if let Some(own) = crate::waitcard::own(self, width, theme, mode, spinner_phase) {
+        if self.name == "ipython" {
+            return crate::pycell::lines(self, width, theme, mode, spinner_phase);
+        }
+        if let Some(own) = crate::waitcard::lines(self, self.elapsed_ms, width, theme, mode) {
             return own;
         }
         let expanded = mode == TranscriptMode::Verbose;
