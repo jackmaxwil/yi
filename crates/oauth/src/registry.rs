@@ -60,6 +60,8 @@ pub struct CodeLogin {
 
 /// Providers whose login is a pasted key: no endpoints, no identity, nothing to supply.
 pub const API_KEY_IDS: [&str; 5] = ["anthropic", "openai", "openrouter", "google", "lyber"];
+/// OAuth-only providers Yi ships no client id for: a pasted key is no login for them.
+pub const PROFILE_ONLY_IDS: [&str; 1] = ["kimi"];
 pub const CURSOR_ID: &str = "cursor";
 pub const CODEX_ID: &str = "openai-codex";
 
@@ -95,21 +97,8 @@ pub fn profile_root() -> PathBuf {
     home().join(".yi").join(PROFILE_DIR)
 }
 
-fn safe(provider: &str) -> String {
-    provider
-        .chars()
-        .map(|ch| {
-            if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
-                ch
-            } else {
-                '_'
-            }
-        })
-        .collect()
-}
-
 pub fn profile_path(provider: &str) -> PathBuf {
-    profile_root().join(format!("{}.json", safe(provider)))
+    profile_root().join(format!("{}.json", crate::store::safe(provider)))
 }
 
 /// Header and query maps are JSON objects so a generator can write them by name;

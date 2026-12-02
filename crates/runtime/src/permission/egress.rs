@@ -72,7 +72,12 @@ impl PermissionBroker {
                     why: error.to_string(),
                 }
             })?;
-            let lane = crate::lane::remote::GitLane::for_tree(&cwd);
+            let (remote, lift) = (
+                crate::wall::table::Effect::LaneRemote,
+                crate::wall::table::LAUNCHED,
+            );
+            let lane = crate::lane::remote::GitLane::for_tree(&cwd)
+                .filter(|_| (wall.table.effect(remote, "the lane remote", &wall, lift)).is_ok());
             let refreshed = lane
                 .iter()
                 .flat_map(|lane| lane.refresh(command))

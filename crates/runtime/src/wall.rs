@@ -4,6 +4,8 @@ use serde_json::{Map, Value};
 use yi_tools::ToolKind;
 use yi_types::url::{Scheme, Url};
 
+pub mod table;
+
 /// Design §11 overlay, plan §3.4: a reduction of the child's capability set, never an
 /// extension, so an implementer child cannot edit the standard it is measured against.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -17,6 +19,11 @@ pub struct Wall {
     /// Invariant: set, this child holds a checkout or a wall of its own, so its kernel writes
     /// no family board: what it puts there, the root's kernel would unpickle.
     pub isolated: bool,
+    /// Invariant: true only for a wall a person or a program set at launch, which every refusing
+    /// row of the table binds; a wall a model gave its child keeps to honest-agent checks.
+    pub binding: bool,
+    /// The rows this wall is met by: the real table, or a test's copy with one row switched.
+    pub table: table::Table,
 }
 fn parse_paths(value: Option<&Value>, cwd: &Path, key: &str) -> Result<Vec<PathBuf>, String> {
     let Some(value) = value.filter(|value| !value.is_null()) else {
@@ -112,6 +119,8 @@ impl Wall {
         self.deny_read.extend(parent.deny_read.iter().cloned());
         self.deny_url.extend(parent.deny_url.iter().cloned());
         self.isolated |= parent.isolated || parent.container.is_some();
+        self.binding |= parent.binding;
+        self.table = parent.table;
         self
     }
 
@@ -120,8 +129,7 @@ impl Wall {
             deny_write: parse_paths(kwargs.get("deny_write"), cwd, "deny_write")?,
             deny_read: parse_paths(kwargs.get("deny_read"), cwd, "deny_read")?,
             deny_url: parse_prefixes(kwargs.get("deny_url"))?,
-            container: None,
-            isolated: false,
+            ..Self::default()
         })
     }
 
@@ -132,12 +140,8 @@ impl Wall {
     /// Invariant: a fetch is read-only, so only [`Wall::deny_read`] maps into
     /// URL space — a read-walled path is also a walled `local://` URL.
     pub fn check_url(&self, url: &Url, workspace: &Path) -> Option<String> {
-        let rendered = folded(&url.to_string());
-        // A `local://` address prints a space as `%20`, so a raw-space prefix walls it too.
-        let walled = |prefix: &&String| {
-            walls(prefix, &rendered) || walls(&prefix.replace(' ', "%20"), &rendered)
-        };
-        if let Some(hit) = self.deny_url.iter().find(walled) {
+        let rendered = url.to_string();
+        if let Some(hit) = self.url_entry(&rendered) {
             return Some(yi_tools::wall_refusal("fetch", hit, "deny_url"));
         }
         let raw = match url.scheme() {
@@ -145,11 +149,14 @@ impl Wall {
             Scheme::Checkpoint => {
                 Path::new(url.path().split_once('/').map_or("", |(_, path)| path))
             }
+            Scheme::Mcp => {
+                let (effect, lift) = (table::Effect::McpServer, table::LAUNCHED);
+                return self.table.effect(effect, &rendered, self, lift).err();
+            }
             Scheme::Kernel
             | Scheme::Plan
             | Scheme::Agent
             | Scheme::History
-            | Scheme::Mcp
             | Scheme::User
             | Scheme::External(_) => return None,
         };
@@ -159,6 +166,16 @@ impl Wall {
             workspace.join(raw)
         };
         self.check_read_path(&target)
+    }
+
+    /// The `deny_url` entry that walls `address`, matched as a fetch's address is.
+    pub fn url_entry(&self, address: &str) -> Option<&String> {
+        let rendered = folded(address);
+        // A `local://` address prints a space as `%20`, so a raw-space prefix walls it too.
+        let walled = |prefix: &&String| {
+            walls(prefix, &rendered) || walls(&prefix.replace(' ', "%20"), &rendered)
+        };
+        self.deny_url.iter().find(walled)
     }
 
     /// Invariant: the wall covers the path a read lands on, so a link out of one tree into a
@@ -239,12 +256,12 @@ fn under<'a>(targets: &[PathBuf], denied: &[&'a PathBuf]) -> Option<&'a PathBuf>
 }
 
 /// Incident: a raw prefix walled every address beginning with it, so `plan://secret` refused
-/// `plan://secretary`. The match ends at the entry, a path separator, or a fragment.
+/// `plan://secretary`. The match ends at the entry, a path separator, a query or a fragment.
 fn walls(prefix: &str, rendered: &str) -> bool {
     let Some(rest) = rendered.strip_prefix(prefix) else {
         return false;
     };
-    rest.is_empty() || prefix.ends_with('/') || rest.starts_with('/') || rest.starts_with('#')
+    rest.is_empty() || prefix.ends_with('/') || rest.starts_with(['/', '#', '?'])
 }
 
 /// A tunnel is opened for a bare host name, so a wall entry that spells a port closes that host.

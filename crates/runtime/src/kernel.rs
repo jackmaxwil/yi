@@ -1,14 +1,11 @@
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use serde_json::{Map, Value};
 use yi_kernel::client::{
-    AbortFlag, ExecuteError, ExecuteOptions, HostFuture, HostHandlers, KernelManager, KernelOptions,
+    AbortFlag, ExecuteError, ExecuteOptions, HostHandlers, KernelManager, KernelOptions,
 };
 use yi_tools::{CancelFlag, KernelCellOutcome, ToolOutput};
 
-use crate::args::Args;
 pub use crate::kernel_bootstrap::{
     BootFn, RLM_BOOTSTRAP_CODE, compaction_notice, restore_notice_text, rlm_bootstrap_code,
 };
@@ -20,177 +17,9 @@ pub use crate::kernel_variables::{VariableName, VariableReadError};
 use crate::wiring::make_board;
 
 pub(crate) mod client;
+mod registry;
 
-pub type HostHandlerFn = dyn Fn(Map<String, Value>) -> HostFuture + Send + Sync;
-
-#[derive(Default)]
-pub struct HostRegistry {
-    handlers: HashMap<String, Arc<HostHandlerFn>>,
-    handles: Arc<Mutex<Vec<yi_tools::JobId>>>,
-}
-
-impl HostRegistry {
-    pub fn register(
-        &mut self,
-        request_type: &str,
-        handler: impl Fn(Map<String, Value>) -> HostFuture + Send + Sync + 'static,
-    ) {
-        self.handlers
-            .insert(request_type.to_owned(), Arc::new(handler));
-    }
-
-    /// The kernel's `bash()`: five `exec.*` requests over [`yi_tools::jobs`], each job handle-owned
-    /// until `exec.release`, its profile built as it spawns so a grant kept since reaches it.
-    pub fn register_exec(
-        &mut self,
-        (cwd, spawn): (PathBuf, Option<yi_tools::SpawnFn>),
-        sandbox: impl Fn() -> Option<yi_tools::Sandbox> + Send + Sync + 'static,
-    ) {
-        let spawned = Arc::clone(&self.handles);
-        self.register("exec.spawn", move |payload| {
-            let cwd = cwd.clone();
-            let sandbox = sandbox();
-            let spawn = spawn.clone();
-            let spawned = Arc::clone(&spawned);
-            Box::pin(async move {
-                let command = payload
-                    .str_of("command")
-                    .filter(|command| !command.trim().is_empty())
-                    .ok_or_else(|| {
-                        "exec.spawn requires a non-empty \"command\" argument".to_owned()
-                    })?;
-                let cancelled: CancelFlag = Arc::new(|| false);
-                // A fork's first command carries its units and syncs its toolchain, which blocks.
-                let command = command.to_owned();
-                let tree = payload.str_of("tree").map(str::to_owned);
-                let id = tokio::task::spawn_blocking(move || {
-                    let Some(name) = tree else {
-                        let (sandbox, spawn) = (sandbox.as_ref(), spawn.as_ref());
-                        return yi_tools::jobs::spawn_job(
-                            &command, &cwd, &cancelled, sandbox, spawn,
-                        );
-                    };
-                    let at =
-                        crate::subagent::tree::free_tree_path(&cwd, &name).ok_or_else(|| {
-                            format!("no free tree named \"{name}\": a child runs its own bash")
-                        })?;
-                    // No proxy or lane of its own: a fork's `bash` reaches loopback and no further.
-                    let sandbox = sandbox.map(|mut sandbox| {
-                        sandbox.writable.push(at.clone());
-                        sandbox
-                    });
-                    yi_tools::jobs::spawn_job(&command, &at, &cancelled, sandbox.as_ref(), None)
-                })
-                .await
-                .map_err(|error| error.to_string())??;
-                lock(&spawned).push(id);
-                let mut reply = Map::new();
-                reply.insert("job_id".to_owned(), Value::from(id.0));
-                Ok(reply)
-            })
-        });
-        self.register("exec.tail", |payload| {
-            Box::pin(async move {
-                let id = job_id_of(&payload, "exec.tail")?;
-                let cursor = payload.u64_of("cursor").unwrap_or(0);
-                let chunk = yi_tools::jobs::registry()
-                    .output_since(id, cursor)
-                    .map_err(|error| error.to_string())?;
-                let mut reply = Map::new();
-                reply.insert("text".to_owned(), Value::String(chunk.text));
-                reply.insert("next".to_owned(), Value::from(chunk.next));
-                reply.insert("dropped".to_owned(), Value::from(chunk.dropped));
-                Ok(reply)
-            })
-        });
-        self.register("exec.poll", |payload| {
-            Box::pin(async move {
-                let id = job_id_of(&payload, "exec.poll")?;
-                let report = yi_tools::jobs::registry()
-                    .report(id)
-                    .ok_or_else(|| format!("no such job: {id}"))?;
-                Ok(job_report_reply(&report))
-            })
-        });
-        self.register("exec.kill", |payload| {
-            Box::pin(async move {
-                let id = job_id_of(&payload, "exec.kill")?;
-                let outcome = yi_tools::jobs::registry()
-                    .kill(id)
-                    .map_err(|error| error.to_string())?;
-                let mut reply = Map::new();
-                let named = match outcome {
-                    yi_tools::jobs::KillOutcome::Signalled => "signalled",
-                    yi_tools::jobs::KillOutcome::AlreadySettled(_) => "already_settled",
-                };
-                reply.insert("outcome".to_owned(), Value::String(named.to_owned()));
-                Ok(reply)
-            })
-        });
-        let released = Arc::clone(&self.handles);
-        self.register("exec.release", move |payload| {
-            let released = Arc::clone(&released);
-            Box::pin(async move {
-                let id = job_id_of(&payload, "exec.release")?;
-                let report = yi_tools::jobs::registry()
-                    .release(id)
-                    .map_err(|error| error.to_string())?;
-                lock(&released).retain(|held| *held != id);
-                Ok(job_report_reply(&report))
-            })
-        });
-    }
-}
-
-fn job_id_of(payload: &Map<String, Value>, request: &str) -> Result<yi_tools::JobId, String> {
-    payload
-        .u64_of("job_id")
-        .map(yi_tools::JobId)
-        .ok_or_else(|| format!("{request} requires an integer \"job_id\" argument"))
-}
-
-fn job_report_reply(report: &yi_tools::JobReport) -> Map<String, Value> {
-    use yi_tools::jobs::{JobState, Outcome};
-    let (running, exit_code, killed) = match report.state {
-        JobState::Running => (true, None, false),
-        JobState::Settled(Outcome::Exited { code }) => (false, code, false),
-        JobState::Settled(Outcome::Killed) => (false, None, true),
-    };
-    let mut reply = Map::new();
-    reply.insert("job_id".to_owned(), Value::from(report.id.0));
-    reply.insert("command".to_owned(), Value::String(report.command.clone()));
-    reply.insert("running".to_owned(), Value::Bool(running));
-    reply.insert(
-        "exit_code".to_owned(),
-        exit_code.map_or(Value::Null, Value::from),
-    );
-    reply.insert("killed".to_owned(), Value::Bool(killed));
-    reply.insert("output".to_owned(), Value::String(report.output.clone()));
-    reply
-}
-
-fn lock(handles: &Mutex<Vec<yi_tools::JobId>>) -> std::sync::MutexGuard<'_, Vec<yi_tools::JobId>> {
-    handles
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-impl HostHandlers for HostRegistry {
-    fn dispatch(&self, request_type: &str, payload: Map<String, Value>) -> Option<HostFuture> {
-        let handler = self.handlers.get(request_type)?;
-        Some(handler(payload))
-    }
-
-    /// Incident: only `exec.release` retired a handle job, so a disposed or crashed kernel
-    /// left its children and their registry entries for the host's lifetime.
-    fn retire(&self) {
-        let registry = yi_tools::jobs::registry();
-        for id in lock(&self.handles).drain(..) {
-            let _a_settled_job_is_already_retired = registry.kill(id);
-            let _releasing_an_unknown_job_is_the_same_absence = registry.release(id);
-        }
-    }
-}
+pub use registry::{HostHandlerFn, HostRegistry};
 
 pub type RestoreNoticeFn = dyn Fn(&yi_types::kernel::KernelRestoreResult) + Send + Sync;
 
@@ -273,6 +102,7 @@ pub struct KernelService {
     /// Who a contained kernel's network answers to, and its one lease for the service's life, so
     /// `kernel_wrap` still compares equal.
     holder: Option<(Arc<crate::permission::PermissionBroker>, crate::wall::Wall)>,
+    registry: Option<Arc<HostRegistry>>,
     lease: std::sync::OnceLock<crate::egress::Lease>,
     manager: tokio::sync::Mutex<Option<Arc<KernelManager>>>,
     last_error: Mutex<Option<String>>,
@@ -302,6 +132,17 @@ impl KernelService {
         self
     }
 
+    /// The registry the wiring built for this kernel's cells: tests hold the wall table to it.
+    pub fn host(&self) -> Option<Arc<HostRegistry>> {
+        self.registry.clone()
+    }
+
+    #[must_use]
+    pub(crate) fn with_registry(mut self, registry: Arc<HostRegistry>) -> Self {
+        self.registry = Some(registry);
+        self
+    }
+
     pub fn new(options: KernelServiceOptions) -> Self {
         static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -309,6 +150,7 @@ impl KernelService {
         Self {
             connection_dir: root.join(format!("{}-{n}", std::process::id())),
             holder: None,
+            registry: None,
             lease: std::sync::OnceLock::new(),
             options,
             manager: tokio::sync::Mutex::new(None),
@@ -1015,6 +857,8 @@ mod tests {
         assert_eq!(super::snapshot_path(base, Some("")), bare);
     }
 
+    use serde_json::{Map, Value};
+
     use super::*;
     use std::error::Error;
 
@@ -1338,6 +1182,62 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
         Err("job under test never settled".to_owned())
+    }
+
+    /// Incident: job ids are handed out in order and every child runs in its parent's process,
+    /// so one session's kernel polled, tailed, killed and released another's jobs by number.
+    #[tokio::test]
+    async fn a_kernel_reaches_no_other_sessions_job() -> TestResult {
+        let (owner, other) = (exec_registry(), exec_registry());
+        let spawn = serde_json::json!({"command": "printf mine; sleep 30"});
+        let job = exec(&owner, "exec.spawn", spawn).await?;
+        let job = job
+            .get("job_id")
+            .and_then(Value::as_u64)
+            .ok_or("no job_id")?;
+        let unknown = job.saturating_add(1_000_000);
+        for verb in ["exec.poll", "exec.tail", "exec.kill", "exec.release"] {
+            let ask = |id: u64| serde_json::json!({"job_id": id, "cursor": 0});
+            let foreign = exec(&other, verb, ask(job)).await.err().unwrap_or_default();
+            let missing = exec(&other, verb, ask(unknown))
+                .await
+                .err()
+                .unwrap_or_default();
+            assert!(
+                !foreign.is_empty(),
+                "{verb} answered for another session's job"
+            );
+            let same = foreign.replace(&job.to_string(), "N")
+                == missing.replace(&unknown.to_string(), "N");
+            assert!(
+                same,
+                "{verb}: {foreign} is not how an unknown id answers: {missing}"
+            );
+        }
+        let mut seen = String::new();
+        for _attempt in 0u16..500 {
+            let chunk = exec(&owner, "exec.tail", serde_json::json!({"job_id": job})).await?;
+            seen = chunk
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            if seen.contains("mine") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let report = exec(&owner, "exec.poll", serde_json::json!({"job_id": job})).await?;
+        assert_eq!(
+            report.get("running"),
+            Some(&Value::Bool(true)),
+            "{report:?}"
+        );
+        assert_eq!(seen, "mine");
+        exec(&owner, "exec.kill", serde_json::json!({"job_id": job})).await?;
+        settled(&owner, &Value::from(job)).await?;
+        exec(&owner, "exec.release", serde_json::json!({"job_id": job})).await?;
+        Ok(())
     }
 
     #[tokio::test]

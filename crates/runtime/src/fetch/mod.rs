@@ -943,6 +943,7 @@ mod tests {
             deny_url: vec!["plan://forbidden".to_owned()],
             container: None,
             isolated: false,
+            ..Default::default()
         };
         let resolver = Resolver::new(workspace.to_path_buf(), wall);
         let path_walled: Url = "local://secret/key.txt".parse()?;
@@ -1023,6 +1024,7 @@ mod tests {
             deny_url: Vec::new(),
             container: None,
             isolated: false,
+            ..Default::default()
         };
         let resolver = Resolver::new(workspace.to_path_buf(), wall);
         let escape: Url = "local://escape.txt".parse()?;

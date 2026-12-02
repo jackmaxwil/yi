@@ -43,7 +43,7 @@ fn home() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-fn safe(provider: &str) -> String {
+pub(crate) fn safe(provider: &str) -> String {
     provider
         .chars()
         .map(|ch| {
