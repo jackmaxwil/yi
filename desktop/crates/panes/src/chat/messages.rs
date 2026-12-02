@@ -8,6 +8,7 @@ use rune_kit::{Markdown, MarkdownStyle};
 use yd_core::address::uri::Address;
 use yd_core::ids::{Millis, PaneId};
 use yd_core::kind::Kind;
+use yd_core::reduce::said::{Level, Notice};
 use yd_core::reduce::threads::Thread;
 use yd_core::reduce::turns::{Message, Transcript, Turn};
 use yd_core::tokens::Tokens;
@@ -17,7 +18,7 @@ use yd_ui::theme::scale::RADIUS_CARET;
 
 use crate::chat::pane::chat_mut;
 use crate::chat::pane::child::spawned;
-use crate::chat::tools;
+use crate::chat::{notices, tools};
 use yd_ui::win::Win;
 
 /// Characters one message may draw; the rest is named in a notice where it is cut.
@@ -177,6 +178,7 @@ impl Frame<'_> {
             )));
         }
         self.range(open, first..all.len(), skip, &mut out);
+        self.noted(open.map_or(Millis(0), |turn| turn.started), &mut out);
         out
     }
 
@@ -190,16 +192,52 @@ impl Frame<'_> {
         // Record 3.4.3: tool rows sit one under the next, 20 apart, whichever message of the
         // turn called them; only what is said between them takes the conversation's gap.
         let mut steps = Vec::new();
+        let mut told: Vec<(String, Notice)> = Vec::new();
+        let close = |told: &mut Vec<(String, Notice)>, at: usize, out: &mut Vec<El>| {
+            if !told.is_empty() {
+                out.extend(notices::fold(self, at.saturating_sub(told.len()), told));
+                told.clear();
+            }
+        };
         for (index, (message, said)) in messages.iter().zip(&read).enumerate().skip(skip) {
+            let at = range.start.saturating_add(index);
+            if let Some(notice) = message.notice() {
+                flush(&mut steps, out);
+                let key = format!("{}.notice.{at}", self.key);
+                if notice.level == Level::Model {
+                    told.push((key, notice));
+                } else {
+                    close(&mut told, at, out);
+                    out.push(notices::one(self, &key, &notice));
+                }
+                continue;
+            }
             let Some(said) = said else { continue };
-            let at = Place {
-                at: range.start.saturating_add(index),
-                turn,
-                files,
-            };
+            close(&mut told, at, out);
+            let at = Place { at, turn, files };
             self.message(message, said, at, &mut steps, out);
         }
         flush(&mut steps, out);
+        close(&mut told, range.end, out);
+    }
+
+    /// What the server said of this thread since `since` that is for the reader: a refused
+    /// start, a failure. Its notes, not its messages, so they follow the turn they came in.
+    fn noted(&self, since: Millis, out: &mut Vec<El>) {
+        if !std::ptr::eq(self.transcript, &self.thread.transcript) {
+            return;
+        }
+        let notes = self.thread.notes.iter().enumerate();
+        for (n, note) in notes.filter(|(_, note)| note.at >= since) {
+            let notice = Notice::read(None, &note.text);
+            if let Some(notice) = notice.filter(|notice| notice.level.yours()) {
+                out.push(notices::one(
+                    self,
+                    &format!("{}.note.{n}", self.key),
+                    &notice,
+                ));
+            }
+        }
     }
 
     fn notice(&self, words: &str) -> El {

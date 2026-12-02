@@ -57,6 +57,7 @@ const GROUPS: &[(&str, &[Line])] = &[
                 "errors, gaps, lines removed",
             ),
             ("Warning", Set::Colour("warn"), "slow, retried, soft limits"),
+            ("Refused", Set::Colour("refused"), "a guard said no"),
             ("Model", Set::Colour("model"), "the model's own spans"),
             ("Context", Set::Colour("context"), "what is attached"),
             ("Idle", Set::Colour("dot.idle"), "waiting, nothing to do"),

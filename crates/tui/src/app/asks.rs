@@ -40,37 +40,13 @@ impl App {
     }
 }
 
-/// A compaction note reads as the host line it always was; any other shown custom message is a
-/// callout sourced by its type or its mail envelope.
+/// A shown custom message is a callout sourced by its type or its mail envelope.
 pub(crate) fn custom_cell(
     custom_type: &str,
     content: &yi_types::message::UserContent,
     details: Option<&Value>,
 ) -> Cell {
     let text = crate::transcript::user_text(content);
-    if custom_type == yi_runtime::compaction::COMPACTION_NOTICE {
-        return Cell::Notice { text };
-    }
-    Cell::Advisory {
-        source: mail_source(custom_type, details),
-        text,
-    }
-}
-
-pub(crate) fn mail_source(custom_type: &str, details: Option<&Value>) -> String {
-    let field = |key: &str| details.and_then(|details| details.get(key)?.as_str());
-    match (custom_type, field("from"), field("to")) {
-        ("agent_message" | "human_answer", Some(from), Some(to)) => {
-            let kind = field("kind")
-                .filter(|kind| *kind != "inform")
-                .unwrap_or("mail");
-            let from = if field("answeredBy") == Some("human") {
-                "you"
-            } else {
-                from
-            };
-            format!("{kind} {from} → {to}")
-        }
-        _ => custom_type.to_owned(),
-    }
+    let source = yi_types::notice::source(custom_type, details);
+    Cell::Advisory { source, text }
 }

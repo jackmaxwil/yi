@@ -1,6 +1,7 @@
 //! A message in the plain terms a pane draws, read from its typed form.
 
-use yi_types::message::{AgentMessage, Content, StopReason, UserContent};
+use yi_types::message::{AgentMessage, Attribution, Content, HostSource, StopReason, UserContent};
+pub use yi_types::notice::Level;
 
 use crate::reduce::turns::{Body, Message};
 
@@ -26,7 +27,62 @@ pub struct Said {
     pub stopped: bool,
 }
 
+/// A notice as a pane draws it: its kind, the source that said it, a tag and its lines.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    pub level: Level,
+    /// The source's word, `spend` or `mail alice → bob`; empty when the notice names none.
+    pub source: String,
+    pub tag: Option<String>,
+    pub lines: Vec<String>,
+}
+
+impl Notice {
+    /// Reads `text` as Yi's other surfaces do; none when no line of it is left to show.
+    pub fn read(source: Option<&str>, text: &str) -> Option<Self> {
+        let (level, tag) = Level::of(source, text);
+        let lines = yi_types::notice::rows(source, text);
+        let shown = source.map(|_| level.shown(source).to_owned());
+        (!lines.is_empty()).then(|| Self {
+            level,
+            source: shown.unwrap_or_default(),
+            tag: tag.map(str::to_owned),
+            lines,
+        })
+    }
+}
+
 impl Message {
+    /// The message as a notice: words the host wrote, or a custom message made to be shown.
+    pub fn notice(&self) -> Option<Notice> {
+        let Body::Message(body) = &self.body else {
+            return None;
+        };
+        match body.as_ref() {
+            AgentMessage::User {
+                attribution: Attribution::Host(host),
+                ..
+            } => {
+                let source = match host {
+                    HostSource::Mail => Some("mail"),
+                    HostSource::Deadline => Some("deadline"),
+                    _ => None,
+                };
+                Notice::read(source, &body.plain_text())
+            }
+            AgentMessage::Custom {
+                custom_type,
+                display: true,
+                details,
+                ..
+            } => {
+                let source = yi_types::notice::source(custom_type, details.as_ref());
+                Notice::read(Some(&source), &body.plain_text())
+            }
+            _ => None,
+        }
+    }
+
     /// What the message says; none for a kind no pane shows, a tool's result among them.
     pub fn said(&self) -> Option<Said> {
         let Body::Message(body) = &self.body else {
@@ -73,12 +129,23 @@ fn plain(content: &[Content]) -> Vec<Block> {
 mod tests {
     use std::error::Error;
 
-    use super::Block;
+    use super::{Block, Level, Notice};
     use crate::model::Model;
     use crate::wire::replay::play;
 
     /// A real turn off the wire: a prompt, eight tool calls and the word that ends it.
     const TOOLS: &str = include_str!("../../../../fixtures/wire/tools-turn.jsonl");
+
+    /// A start that failed carries its error class as its last word, as a refused one does.
+    #[test]
+    fn a_notice_reads_its_kind_from_its_error_class_and_never_from_its_prose() {
+        let read = |text| Notice::read(None, text).map(|notice| (notice.level, notice.tag));
+        let failed = read("the session could not start: connect timed out [transport:timeout]");
+        assert_eq!(failed, Some((Level::Failed, Some("timeout".to_owned()))));
+        let plain = read("the build failed and was refused; resumed on the new build");
+        assert_eq!(plain, Some((Level::Note, None)));
+        assert_eq!(read(" \n"), None);
+    }
 
     #[test]
     fn a_recorded_turn_reads_as_a_prompt_its_calls_and_its_answer() -> Result<(), Box<dyn Error>> {

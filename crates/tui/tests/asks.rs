@@ -203,15 +203,15 @@ fn a_replayed_notice_and_mail_name_their_source() -> TestResult {
     let find = |needle: &str| lines.iter().find(|line| line.contains(needle)).cloned();
     let notice = find("[subagent writer").ok_or(format!("no notice: {lines:#?}"))?;
     assert!(
-        notice.contains('⚑'),
-        "a host notice is a flagged callout: {notice:?}"
+        notice.trim_start().starts_with('·'),
+        "a host notice is a marked callout: {notice:?}"
     );
     let asked = find("Which file name?").ok_or(format!("no mail: {lines:#?}"))?;
     assert!(asked.contains("request writer → parent"), "{asked:?}");
     for typed in ["write a greeting", "hello from august"] {
         let prompt = find(typed).ok_or(format!("no prompt: {lines:#?}"))?;
         assert!(
-            !prompt.contains('⚑'),
+            !prompt.contains(['·', '»', '▌']),
             "the human's words stay theirs: {prompt:?}"
         );
     }
