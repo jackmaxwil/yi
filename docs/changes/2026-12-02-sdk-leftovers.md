@@ -1,4 +1,6 @@
 ---
+version: 0.1231.0
+decisions: D672
 issue: Closes #2545
 shares: #2547 both add tests to crates/cli/tests/acp_host.rs, each a new function of its own; whichever lands later merges main
 shares: #2542 both change docs/sdk.md: that pull request rewrites its Install section, this one the Answer paragraph and the not-built table; whichever lands later merges main
