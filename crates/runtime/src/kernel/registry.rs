@@ -14,9 +14,21 @@ pub type HostHandlerFn = dyn Fn(Map<String, Value>) -> HostFuture + Send + Sync;
 pub struct HostRegistry {
     handlers: HashMap<String, Arc<HostHandlerFn>>,
     handles: Arc<Mutex<Vec<yi_tools::JobId>>>,
+    wall: crate::wall::Wall,
 }
 
 impl HostRegistry {
+    /// Every request type this registry answers, which the wall table is held complete against.
+    pub fn verbs(&self) -> Vec<String> {
+        self.handlers.keys().cloned().collect()
+    }
+
+    #[must_use]
+    pub fn with_wall(mut self, wall: crate::wall::Wall) -> Self {
+        self.wall = wall;
+        self
+    }
+
     pub fn register(
         &mut self,
         request_type: &str,
@@ -180,6 +192,12 @@ fn lock(handles: &Mutex<Vec<yi_tools::JobId>>) -> std::sync::MutexGuard<'_, Vec<
 impl HostHandlers for HostRegistry {
     fn dispatch(&self, request_type: &str, payload: Map<String, Value>) -> Option<HostFuture> {
         let handler = self.handlers.get(request_type)?;
+        let (wall, lift) = (&self.wall, crate::wall::table::LAUNCHED);
+        let denied = (wall.table.gate(request_type, request_type, wall, lift))
+            .or_else(|| crate::wall::table::navigation(request_type, &payload, wall));
+        if let Some(denied) = denied {
+            return Some(Box::pin(async move { Err(denied) }));
+        }
         Some(handler(payload))
     }
 

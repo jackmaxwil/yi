@@ -102,6 +102,7 @@ pub struct KernelService {
     /// Who a contained kernel's network answers to, and its one lease for the service's life, so
     /// `kernel_wrap` still compares equal.
     holder: Option<(Arc<crate::permission::PermissionBroker>, crate::wall::Wall)>,
+    registry: Option<Arc<HostRegistry>>,
     lease: std::sync::OnceLock<crate::egress::Lease>,
     manager: tokio::sync::Mutex<Option<Arc<KernelManager>>>,
     last_error: Mutex<Option<String>>,
@@ -131,6 +132,17 @@ impl KernelService {
         self
     }
 
+    /// The registry the wiring built for this kernel's cells: tests hold the wall table to it.
+    pub fn host(&self) -> Option<Arc<HostRegistry>> {
+        self.registry.clone()
+    }
+
+    #[must_use]
+    pub(crate) fn with_registry(mut self, registry: Arc<HostRegistry>) -> Self {
+        self.registry = Some(registry);
+        self
+    }
+
     pub fn new(options: KernelServiceOptions) -> Self {
         static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -138,6 +150,7 @@ impl KernelService {
         Self {
             connection_dir: root.join(format!("{}-{n}", std::process::id())),
             holder: None,
+            registry: None,
             lease: std::sync::OnceLock::new(),
             options,
             manager: tokio::sync::Mutex::new(None),

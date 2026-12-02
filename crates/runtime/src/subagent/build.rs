@@ -9,6 +9,7 @@ use crate::family::{MemberState, read_exit};
 use crate::mailbox::ParentLink;
 use crate::plan::ops::{ENGINE_AGENT, OWNER_AGENT};
 use crate::provider::select_model;
+use crate::wall::table::Effect;
 use yi_types::model::{Effort, Model};
 
 pub(super) fn default_session_name(prompt: &str, child_id: &str) -> String {
@@ -215,6 +216,17 @@ impl SubagentHost {
             .read_timeout_secs
             .get_or_insert(yi_types::model::CHILD_READ_TIMEOUT_SECS);
         let mut wall = self.wall_for(kwargs)?;
+        let spawned = match isolation {
+            super::Isolation::None => None,
+            super::Isolation::Worktree => Some((Effect::Fork, "isolation=worktree".to_owned())),
+            super::Isolation::Container(image) => {
+                Some((Effect::Container, format!("isolation=container:{image}")))
+            }
+        };
+        if let Some((effect, shown)) = spawned {
+            wall.table
+                .effect(effect, &shown, &wall, crate::wall::table::SPAWNED)?;
+        }
         wall.isolated |= *isolation != super::Isolation::None;
         let reader = super::reader::parse(kwargs)?;
         Ok((model, thinking.unwrap_or(parent_effort), wall, reader))

@@ -604,8 +604,9 @@ fn wire_kernel(
 ) -> Arc<crate::kernel::KernelService> {
     let restore_notice = session.notice_hook(HostSource::Restore);
     let waits = session.wait_hook();
+    let registry = Arc::new(registry);
     let options = wiring.kernel_options(
-        Arc::new(registry),
+        Arc::clone(&registry) as _,
         Arc::new(move |restore| restore_notice(&crate::kernel::restore_notice_text(restore))),
         session.store_id_hook(),
         Arc::new(move |step: Option<&str>| {
@@ -615,6 +616,7 @@ fn wire_kernel(
         }),
     );
     let service = crate::kernel::KernelService::new(options).with_holder(wiring);
+    let service = service.with_registry(registry);
     Arc::new(service.with_own_paths(wiring.own_paths(session)))
 }
 
@@ -650,7 +652,7 @@ fn attach_kernel(
     crate::kernel_tools::register(&mut registry, tools_now, Arc::clone(&calls), root);
     crate::browser_host::register(&mut registry, wiring.home.clone());
     crate::wake::register_program(session, &mut registry);
-    let service = wire_kernel(session, wiring, registry);
+    let service = wire_kernel(session, wiring, registry.with_wall(wiring.wall.clone()));
     service.attach_events(session.events_sender());
     session.set_kernel_service(Arc::clone(&service));
     wiring.kernels.insert(

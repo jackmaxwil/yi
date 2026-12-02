@@ -235,9 +235,23 @@ pub(crate) fn engine(home: &Path) -> Option<(PathBuf, PathBuf)> {
 
 /// Chained after the stop gate: a final reply whose html or svg fence threw or drew nothing in
 /// the page engine earns one follow-up per run; with no installed Moli nothing is checked.
-pub(crate) fn wire(config: &mut yi_loop::LoopConfig) {
+pub(crate) fn wire(config: &mut yi_loop::LoopConfig, wall: &crate::wall::Wall) {
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-    let Some((shim, program)) = home.and_then(|home| engine(&home)) else {
+    hook(config, wall, home.and_then(|home| engine(&home)));
+}
+
+fn hook(
+    config: &mut yi_loop::LoopConfig,
+    wall: &crate::wall::Wall,
+    found: Option<(PathBuf, PathBuf)>,
+) {
+    let (effect, lift) = (
+        crate::wall::table::Effect::Browser,
+        crate::wall::table::LAUNCHED,
+    );
+    let Some((shim, program)) =
+        found.filter(|_| (wall.table.effect(effect, "the visual check", wall, lift)).is_ok())
+    else {
         return;
     };
     chain(config, move |reply| check(&shim, &program, reply));
@@ -280,6 +294,43 @@ mod tests {
     use super::*;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    /// The refute of the visual check's row at its own site: a launch wall leaves a run
+    /// unhooked, and the same wall with that row switched inert hooks it.
+    #[test]
+    fn a_launch_walled_run_gets_no_visual_check_unless_its_row_is_inert() {
+        use crate::wall::table::{Meet, Row, Table};
+        let wall = crate::wall::Wall {
+            deny_url: vec!["https://walled.example".to_owned()],
+            binding: true,
+            ..crate::wall::Wall::default()
+        };
+        let engine = || Some((PathBuf::from("/shim"), PathBuf::from("/moli")));
+        let mut config = yi_loop::LoopConfig::new(yi_ai::faux::faux_model());
+        hook(&mut config, &wall, engine());
+        assert!(
+            config.intercept_stop.is_none(),
+            "a launch-walled run was hooked"
+        );
+        let inert = Meet::Inert("refute");
+        let switched: Vec<Row> = (Table::default().0.iter())
+            .map(|row| match row.name == "effect:browser" {
+                true => Row {
+                    name: row.name,
+                    read: inert,
+                    write: inert,
+                    url: inert,
+                },
+                false => *row,
+            })
+            .collect();
+        let table = Table(Box::leak(switched.into_boxed_slice()));
+        hook(&mut config, &crate::wall::Wall { table, ..wall }, engine());
+        assert!(
+            config.intercept_stop.is_some(),
+            "the inert row still kept the check off"
+        );
+    }
 
     /// Dies with a broken visual never sent back, sent back on every stop of a run (a loop the
     /// model cannot leave), or put ahead of the stop gate it is chained behind.
