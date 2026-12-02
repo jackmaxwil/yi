@@ -50,6 +50,30 @@ pub fn flat_trimmed(lines: &[Line<'_>]) -> Vec<String> {
         .collect()
 }
 
+pub fn isolated(test: &str) -> Result<bool, Box<dyn std::error::Error>> {
+    const CHILD: &str = "TUI_ISOLATED_TEST";
+    if std::env::var(CHILD).is_ok_and(|name| name == test) {
+        return Ok(false);
+    }
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the catalog and trace sink need a fresh process for this test"
+    )]
+    let output = std::process::Command::new(std::env::current_exe()?)
+        .args(["--exact", test, "--nocapture"])
+        .env(CHILD, test)
+        .output()?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    if !output.status.success() || !stdout.contains("test result: ok. 1 passed;") {
+        return Err(format!(
+            "isolated {test} failed: {stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        )
+        .into());
+    }
+    Ok(true)
+}
+
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone)]

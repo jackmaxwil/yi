@@ -9,7 +9,7 @@ use yi_tui::app::{App, TuiOptions};
 use yi_tui::cell::TranscriptMode;
 use yi_tui::colors::{ColorTier, Theme};
 use yi_tui::keymap::default_keymap;
-use yi_types::event::{AgentEvent, AssistantMessageEvent, ToolResult};
+use yi_types::event::{AgentEvent, AssistantMessageEvent};
 use yi_types::message::{AgentMessage, Content, StopReason, Usage};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -278,18 +278,13 @@ fn two_text_blocks_are_two_paragraphs() {
 }
 
 fn todo_step(app: &mut App) {
-    app.reduce_agent(AgentEvent::ToolExecutionEnd {
-        tool_call_id: "t1".to_owned(),
-        tool_name: "todo".to_owned(),
-        result: ToolResult {
-            content: vec![text("Todos 0/3\n1. parse")],
-            details: json!(null),
-            usage: None,
-            added_tool_names: None,
-            terminate: None,
-        },
-        is_error: false,
-    });
+    common::tool_ended(
+        app,
+        ("t1", "todo"),
+        "Todos 0/3\n1. parse",
+        false,
+        json!(null),
+    );
 }
 
 #[test]
@@ -309,18 +304,7 @@ fn two_messages_never_merge_in_the_rebuild() {
 #[test]
 fn prose_then_a_tool_card_is_spaced_the_same_in_the_rebuild() {
     let mut app = app(40);
-    app.reduce_agent(AgentEvent::ToolExecutionEnd {
-        tool_call_id: "t0".to_owned(),
-        tool_name: "todo".to_owned(),
-        result: ToolResult {
-            content: vec![text("Todos 3/3")],
-            details: json!(null),
-            usage: None,
-            added_tool_names: None,
-            terminate: None,
-        },
-        is_error: false,
-    });
+    common::tool_ended(&mut app, ("t0", "todo"), "Todos 3/3", false, json!(null));
     let mut scroll = flat(&app.take_commits());
     scroll.extend(stream(
         &mut app,
@@ -331,18 +315,7 @@ fn prose_then_a_tool_card_is_spaced_the_same_in_the_rebuild() {
         tool_name: "bash".to_owned(),
         args: json!({"command": "cargo test"}),
     });
-    app.reduce_agent(AgentEvent::ToolExecutionEnd {
-        tool_call_id: "t1".to_owned(),
-        tool_name: "bash".to_owned(),
-        result: ToolResult {
-            content: vec![text("ok\nok\nok")],
-            details: json!(null),
-            usage: None,
-            added_tool_names: None,
-            terminate: None,
-        },
-        is_error: false,
-    });
+    common::tool_ended(&mut app, ("t1", "bash"), "ok\nok\nok", false, json!(null));
     scroll.extend(flat(&app.take_commits()));
     let rows = agree(&app, scroll);
     let prose = rows
@@ -1226,18 +1199,13 @@ fn cycling_out_of_verbose_mid_thought_leaves_scrollback_as_the_rebuild() -> Test
             tool_name: "bash".to_owned(),
             args: json!({ "command": "seq 3" }),
         });
-        app.reduce_agent(AgentEvent::ToolExecutionEnd {
-            tool_call_id: "b0".to_owned(),
-            tool_name: "bash".to_owned(),
-            result: ToolResult {
-                content: vec![text("1\n2\n3")],
-                details: json!({ "exitCode": 0 }),
-                usage: None,
-                added_tool_names: None,
-                terminate: None,
-            },
-            is_error: false,
-        });
+        common::tool_ended(
+            &mut app,
+            ("b0", "bash"),
+            "1\n2\n3",
+            false,
+            json!({ "exitCode": 0 }),
+        );
         app.reduce_agent(AgentEvent::AgentEnd {
             messages: Vec::new(),
             reason: None,
@@ -1271,18 +1239,13 @@ fn a_taller_screen_rebuilds_settled_cards_at_their_new_budget() -> TestResult {
         tool_name: "bash".to_owned(),
         args: json!({ "command": "seq 40" }),
     });
-    app.reduce_agent(AgentEvent::ToolExecutionEnd {
-        tool_call_id: "b0".to_owned(),
-        tool_name: "bash".to_owned(),
-        result: ToolResult {
-            content: vec![text(&result.join("\n"))],
-            details: json!({ "exitCode": 0 }),
-            usage: None,
-            added_tool_names: None,
-            terminate: None,
-        },
-        is_error: false,
-    });
+    common::tool_ended(
+        &mut app,
+        ("b0", "bash"),
+        &result.join("\n"),
+        false,
+        json!({ "exitCode": 0 }),
+    );
     yi_tui::render::draw(&mut app, &mut terminal, None);
     let count = |screen: &common::VT100Backend, n: usize| {
         let needle = format!("… {n} more lines");
@@ -1389,18 +1352,13 @@ fn answer_ran(app: &mut App, accepted: bool) {
     } else {
         "Refused: say more."
     };
-    app.reduce_agent(AgentEvent::ToolExecutionEnd {
-        tool_call_id: "call_answer".to_owned(),
-        tool_name: "answer".to_owned(),
-        result: ToolResult {
-            content: vec![text(said)],
-            details: serde_json::Value::Null,
-            usage: None,
-            added_tool_names: None,
-            terminate: None,
-        },
-        is_error: !accepted,
-    });
+    common::tool_ended(
+        app,
+        ("call_answer", "answer"),
+        said,
+        !accepted,
+        serde_json::Value::Null,
+    );
 }
 
 fn history_rows(app: &App, needle: &str) -> usize {
@@ -1590,18 +1548,13 @@ fn a_tiny_screen_keeps_its_live_area_inside_its_rows() -> TestResult {
             tool_name: "bash".to_owned(),
             args: json!({ "command": "seq 40" }),
         });
-        app.reduce_agent(AgentEvent::ToolExecutionEnd {
-            tool_call_id: "b0".to_owned(),
-            tool_name: "bash".to_owned(),
-            result: ToolResult {
-                content: vec![text(&result.join("\n"))],
-                details: json!({ "exitCode": 1 }),
-                usage: None,
-                added_tool_names: None,
-                terminate: None,
-            },
-            is_error: true,
-        });
+        common::tool_ended(
+            &mut app,
+            ("b0", "bash"),
+            &result.join("\n"),
+            true,
+            json!({ "exitCode": 1 }),
+        );
         app.reduce_agent(AgentEvent::MessageUpdate {
             assistant_message_event: AssistantMessageEvent::Start {
                 partial: assistant(vec![thinking(&thought)], StopReason::Stop),

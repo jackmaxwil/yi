@@ -1261,6 +1261,10 @@ fn running_bash_cards_reuse_their_highlighted_commands() -> TestResult {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    if common::isolated("toolcells::running_bash_cards_reuse_their_highlighted_commands")? {
+        return Ok(());
+    }
+
     struct Parses(Arc<AtomicUsize>);
     impl yi_types::trace::TraceSink for Parses {
         fn write(&self, event: &str) {

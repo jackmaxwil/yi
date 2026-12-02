@@ -138,9 +138,17 @@ fn output(cell: &ToolCell, standing: Standing, command: Option<&str>) -> Vec<Str
             let told = |row: &&String| !row.starts_with("[still running after ");
             return rows.filter(told).cloned().collect();
         }
-        // The headline carries the whole command, one row for each of its lines; the caller
-        // has matched `command` to it as the preview redraws it, tabs and all.
-        _ => command.map_or(1, |command| command.split('\n').count()),
+        _ => {
+            let first = cell.preview.first().map_or("", String::as_str);
+            let shown = command.map(|command| {
+                command
+                    .split('\n')
+                    .map(crate::transcript::show_controls)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            });
+            yi_types::job::headline_rows(first, shown.as_deref())
+        }
     };
     let told = |row: &&String| !row.starts_with("[End the turn: ");
     rows.skip(skip).filter(told).cloned().collect()
@@ -157,27 +165,6 @@ fn count(details: &Value, key: &str) -> Option<u64> {
     details.get(key).and_then(Value::as_u64)
 }
 
-/// The rows of a cell that draws itself in place of the tool card: a notebook cell, or a call
-/// about a job.
-pub(crate) fn own(
-    cell: &ToolCell,
-    width: usize,
-    theme: &Theme,
-    mode: TranscriptMode,
-    spinner_phase: usize,
-) -> Option<Vec<Line<'static>>> {
-    match cell.name.as_str() {
-        "ipython" => Some(crate::pycell::lines(
-            cell,
-            width,
-            theme,
-            mode,
-            spinner_phase,
-        )),
-        _ => lines(cell, cell.elapsed_ms, width, theme, mode),
-    }
-}
-
 /// A job call's card, or nothing for any other call: `elapsed` is the call's own time so far.
 pub(crate) fn lines(
     cell: &ToolCell,
@@ -191,7 +178,10 @@ pub(crate) fn lines(
     if cell.name == WATCH || (cell.name == WAIT && !flag("jobCall")) {
         return other(cell, elapsed, width, theme, mode);
     }
-    let (became, live) = (flag("backgrounded"), cell.status == ToolStatus::Running);
+    let (became, live) = (
+        yi_types::job::became(details),
+        cell.status == ToolStatus::Running,
+    );
     let ours = matches!(cell.name.as_str(), "bash" | WAIT);
     if !ours || !(became || flag("jobCall") || flag("arrived")) {
         return None;
@@ -201,13 +191,13 @@ pub(crate) fn lines(
     let known = ["command", "jobCommand"]
         .into_iter()
         .find_map(|key| details.get(key).and_then(Value::as_str));
-    let said = yi_types::job::said(headline).filter(|_| !became && !live);
+    let said = yi_types::job::said_for_call(headline, live, became);
     // Incident: job numbers start again in a new process, so the card found by number may be
     // an older job's; a result's own headline decides, read as the preview redraws it.
-    let first = |command: &str| crate::transcript::show_controls(command.lines().next()?).into();
     let ours = |command: &&str| {
-        let first: Option<String> = first(command);
-        said.is_none() || first.is_some_and(|first| headline.ends_with(&first))
+        yi_types::job::command_matches(said, || {
+            command.lines().next().map(crate::transcript::show_controls)
+        })
     };
     let known = known.filter(ours);
     let command = known.or(said).unwrap_or("");

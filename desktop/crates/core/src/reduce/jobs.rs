@@ -39,10 +39,6 @@ fn number(from: &Value, key: &str) -> Option<u64> {
     from.get(key)?.as_u64()
 }
 
-fn became(call: &ToolCall) -> bool {
-    call.details.get("backgrounded").and_then(Value::as_bool) == Some(true)
-}
-
 fn headline(call: &ToolCall) -> &str {
     let said = call.output.iter().find_map(|block| match block {
         Content::Text { text, .. } => text.lines().next(),
@@ -112,11 +108,13 @@ impl Watched {
 impl Transcript {
     /// The call that became `job`: the newest one begun by `by` when no job is named.
     fn starter(&self, job: Option<u64>, by: Option<Millis>) -> Option<&ToolCall> {
-        let ours = |call: &&ToolCall| {
-            let named = job.is_none_or(|job| number(&call.details, "job") == Some(job));
-            became(call) && named && by.is_none_or(|by| call.started.is_some_and(|at| at <= by))
+        let timed = |call: &&ToolCall| {
+            job::became(&call.details) && (by.is_none() || call.started.is_some())
         };
-        self.tools.values().filter(ours).max_by_key(|c| c.started)
+        let starts = self.tools.values().filter(timed);
+        let starts =
+            starts.filter_map(|call| Some((number(&call.details, "job")?, call.started, call)));
+        job::starter(starts, job, by.map(Some)).map(|(_, call)| call)
     }
 
     /// `call` as a call about a job: a `bash` call that became one or names no command, or a
@@ -126,7 +124,7 @@ impl Transcript {
         let on = call.args.get("on").and_then(Value::as_str);
         let numbered = on.and_then(|on| on.strip_prefix("job://")?.parse::<u64>().ok());
         let about = match (call.name.as_str(), on) {
-            ("bash", _) => own.is_none() || became(call),
+            ("bash", _) => own.is_none() || job::became(&call.details),
             ("wait", Some(on)) => on == "job" || numbered.is_some(),
             _ => false,
         };
@@ -147,9 +145,11 @@ impl Transcript {
         let asked = job::asked_ms(&call.args).or_else(|| job::asked_ms(&held));
         let starter = self.starter(named, call.started).filter(|_| own.is_none());
         let job = named.or_else(|| number(&starter?.details, "job"));
+        let said = job::said_for_call(headline, live, job::became(&call.details));
         let command = own
             .or_else(|| starter?.args.get("command")?.as_str())
-            .or_else(|| job::said(headline));
+            .filter(|command| job::command_matches(said, || command.lines().next()))
+            .or(said);
         Some(JobCall {
             standing,
             job,
@@ -174,9 +174,12 @@ impl Transcript {
         };
         let text = body.plain_text();
         let (job, code, times, said) = job::arrival(&text)?;
-        let starter = self.starter(Some(job), None);
-        let command = starter.and_then(|call| call.args.get("command")?.as_str());
+        let starter = self.starter(Some(job), Some(message.at));
         let first = said.lines().next().unwrap_or_default();
+        let named = job::said(first);
+        let command = starter
+            .and_then(|call| call.args.get("command")?.as_str())
+            .filter(|command| job::command_matches(named, || command.lines().next()));
         let printed: Vec<&str> = said
             .lines()
             .skip(job::headline_rows(first, command))
@@ -187,7 +190,7 @@ impl Transcript {
         let call = JobCall {
             standing,
             job: Some(job),
-            command: one_line(command.or_else(|| job::said(first)).unwrap_or_default()),
+            command: one_line(command.or(named).unwrap_or_default()),
             asked: None,
             times,
             arrived: true,
@@ -210,7 +213,7 @@ impl Transcript {
         let mut jobs: Vec<Job> = self
             .tools
             .values()
-            .filter(|call| became(call))
+            .filter(|call| job::became(&call.details))
             .filter_map(|call| {
                 let (job, started) = (number(&call.details, "job")?, call.started?);
                 if over
