@@ -600,6 +600,59 @@ fn no_button_of_the_card_or_the_composer_is_cut_in_a_narrow_pane() -> Result<(),
     Ok(())
 }
 
+/// Dies with a refusal, a spend alert and an advisor's hold absent from the chat, a finished
+/// child drawn as the user's own words, and every notice `INFO` in the logs.
+#[test]
+fn a_notice_is_a_row_of_its_kind_and_words_to_the_model_fold() -> Result<(), Box<dyn Error>> {
+    let mut rt = draw(scenes::notices, (760.0, 900.0))?;
+    let tree = rt.elements();
+    let row = |kind: &str| {
+        let rows = tree.iter().filter(|e| !e.exiting);
+        let mut labels = rows.filter_map(|e| e.label.as_deref());
+        labels
+            .find(|label| label.starts_with(kind))
+            .map(str::to_owned)
+    };
+    let refused = row("Refused").ok_or_else(|| texts(&tree))?;
+    assert!(refused.contains("the session could not start") && refused.contains("lane"));
+    assert!(!refused.contains("[refusal:"), "{refused}");
+    let warned = row("Warning").ok_or_else(|| texts(&tree))?;
+    assert!(warned.contains("spend this session $57.13"), "{warned}");
+    let held = row("Needs you").ok_or_else(|| texts(&tree))?;
+    assert!(
+        held.contains("pending bash call is irreversible."),
+        "{held}"
+    );
+    let note = row("Note").ok_or_else(|| texts(&tree))?;
+    assert!(
+        note.contains("[subagent scout (01a2f3c9) finished]"),
+        "{note}"
+    );
+    assert!(has(&tree, "3 messages to the model"), "{}", texts(&tree));
+    assert!(!has(&tree, "Relevant: skill://plan"), "folded until opened");
+    let fold = tree.iter().find(|e| {
+        e.label
+            .as_deref()
+            .is_some_and(|l| l.starts_with("Open 3 messages"))
+    });
+    let [x, y, _, _] = fold.ok_or("no fold")?.rect;
+    rt.pointer_down(x + 4.0, y + 4.0);
+    rt.pointer_up(x + 4.0, y + 4.0);
+    rt.frame(0.016);
+    assert!(has(&rt.elements(), "Relevant: skill://plan"), "opened");
+    let hub = rt.state.hub.try_borrow()?;
+    let thread = hub.model.wire.threads.values().next();
+    let logged = crate::logs::pane::wire::lines(&hub.model, thread);
+    let level = |needle: &str| {
+        let said =
+            |row: &&yd_core::row::Row| row.words("message").is_some_and(|m| m.contains(needle));
+        logged.iter().find(said).and_then(|row| row.words("level"))
+    };
+    let levels = ["could not start", "$57.13", "scout", "skill://plan"].map(level);
+    assert_eq!(levels, ["ERROR", "WARN", "INFO", "DEBUG"].map(Some));
+    Ok(())
+}
+
 #[test]
 fn a_stopped_turn_says_so_and_its_command_says_why_it_ended() -> Result<(), Box<dyn Error>> {
     let rt = draw(scenes::stopped, (336.0, 750.0))?;

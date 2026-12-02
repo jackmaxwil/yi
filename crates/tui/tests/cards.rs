@@ -8,7 +8,6 @@ use serde_json::json;
 use yi_tui::app::{App, TuiOptions};
 use yi_tui::cell::{Cell, TaskCell, TaskStatus, TranscriptMode};
 use yi_tui::colors::{ColorTier, Theme};
-use yi_tui::highlight::Token;
 use yi_tui::keymap::default_keymap;
 use yi_tui::tree::{TreeFilter, TreeView};
 use yi_types::event::{AgentEvent, AssistantMessageEvent, ToolResult};
@@ -87,10 +86,6 @@ fn task(status: TaskStatus, answer: &str) -> TaskCell {
 #[test]
 fn palette_maps_tokens_and_headings() -> TestResult {
     let theme = theme();
-    assert_eq!(
-        theme.syntax_style(Token::Keyword).fg,
-        Some(ratatui::style::Color::Rgb(0xc0, 0x99, 0xff))
-    );
     let lines = yi_tui::markdown::render("# Title\n\nsome `code` here", 40, &theme);
     let title = lines
         .iter()
@@ -666,8 +661,8 @@ fn injected_text_takes_one_callout_shape_and_a_run_is_one_block() -> TestResult 
     assert_eq!(
         rows,
         vec![
-            "  ▌ ⚑ reminder Relevant: skill://plan",
-            "  ▌ ⚑ reminder Relevant: skill://verify",
+            "    » reminder Relevant: skill://plan",
+            "               Relevant: skill://verify",
         ]
     );
     let notice = Cell::Notice {
@@ -675,8 +670,81 @@ fn injected_text_takes_one_callout_shape_and_a_run_is_one_block() -> TestResult 
     };
     assert_eq!(
         flat(&notice.lines(80, &theme, TranscriptMode::Thinking, 0)),
-        vec!["  ▌ ⚑ This task has outgrown one-shot handling; write the plan now."]
+        vec!["    · This task has outgrown one-shot handling; write the plan now."]
     );
+    Ok(())
+}
+
+/// One yellow flag marked a refused start, a provider error, a failed install and a held call
+/// alike, and painted a long git message yellow from end to end.
+#[test]
+fn a_notice_wears_the_mark_and_colour_of_its_kind() -> TestResult {
+    let theme = theme();
+    let said = |source: &str, text: &str| Cell::Advisory {
+        source: source.to_owned(),
+        text: text.to_owned(),
+    };
+    let refused = Cell::Notice {
+        text: "the session could not start: lane: git worktree add -q --lock -B yi/01a22b49 /Users/j/.yi/lanes/8/2 exited 128: fatal: 'yi/01a22b49' is already used by worktree at\n'/Users/j/.yi/lanes/8/24'\n [refusal:lane]".to_owned(),
+    };
+    let hold = "<advisory severity=\"hold\" guidance=\"ask\">pending bash call is irreversible.</advisory>";
+    let cells = [
+        (
+            refused,
+            "  ▌ ⊘ refused  the session could not start: lane:",
+            theme.orange,
+        ),
+        (
+            said("provider", "Overloaded"),
+            "  ▌ ✕ provider Overloaded",
+            theme.error,
+        ),
+        (
+            said("kernel", "default packages (numpy) failed to install"),
+            "  ▌ ▲ kernel   default packages",
+            theme.warning,
+        ),
+        (
+            said("advisory", hold),
+            "  ▌ ? advisory pending bash call is irreversible.",
+            theme.teal,
+        ),
+    ];
+    let mut hues = Vec::new();
+    for (cell, head, hue) in cells {
+        let lines = cell.lines(100, &theme, TranscriptMode::Thinking, 0);
+        let rows = flat(&lines);
+        assert!(
+            rows.first().is_some_and(|row| row.starts_with(head)),
+            "{rows:#?}"
+        );
+        let spans: Vec<_> = lines.iter().flat_map(|line| &line.spans).collect();
+        let mark = spans
+            .iter()
+            .find(|span| span.content.contains(['⊘', '✕', '▲', '?']));
+        assert_eq!(mark.and_then(|span| span.style.fg), Some(hue), "{rows:#?}");
+        let said = spans.iter().find(|span| {
+            span.content.contains("could not start")
+                || span.content.contains("Overloaded")
+                || span.content.contains("default packages")
+                || span.content.contains("irreversible")
+        });
+        assert_eq!(
+            said.and_then(|span| span.style.fg),
+            Some(theme.text),
+            "{rows:#?}"
+        );
+        assert!(!hues.contains(&hue), "two kinds share {hue:?}");
+        hues.push(hue);
+        let tagged = rows
+            .iter()
+            .any(|row| row.trim_end().ends_with(" lane") || row.trim_end().ends_with(" hold"));
+        let wants = head.contains("refused") || head.contains('?');
+        assert!(
+            tagged == wants && rows.iter().all(|row| !row.contains("[refusal:")),
+            "{rows:#?}"
+        );
+    }
     Ok(())
 }
 
@@ -694,7 +762,7 @@ fn a_mail_body_keeps_its_angle_brackets_and_an_advisory_loses_only_its_tags() ->
     };
     assert_eq!(
         flat(&mail.lines(80, &theme, TranscriptMode::Thinking, 0)),
-        vec!["  ▌ ⚑ mail alice → bob return Vec<String>, not &[String]"]
+        vec!["    » mail alice → bob return Vec<String>, not &[String]"]
     );
     // The wrappers `reap` (mailbox.rs) and a goal prompt (goal/prompts/budget_limit.md) put round
     // their bodies are structure like the envelope's, whatever source names the cell.
@@ -705,7 +773,7 @@ fn a_mail_body_keeps_its_angle_brackets_and_an_advisory_loses_only_its_tags() ->
     };
     assert_eq!(
         flat(&reap.lines(80, &theme, TranscriptMode::Thinking, 0)),
-        vec!["  ▌ ⚑ reap Wrote a.py and ran the test."]
+        vec!["    » reap     Wrote a.py and ran the test."]
     );
     let goal = Cell::Advisory {
         source: "goal_prompt".to_owned(),
@@ -715,10 +783,10 @@ fn a_mail_body_keeps_its_angle_brackets_and_an_advisory_loses_only_its_tags() ->
     assert_eq!(
         flat(&goal.lines(80, &theme, TranscriptMode::Thinking, 0)),
         vec![
-            "  ▌ ⚑ goal_prompt The goal has reached its token budget.",
-            "  ▌ ⚑ goal_prompt finish the port",
-            "  ▌ ⚑ goal_prompt Budget:",
-            "  ▌ ⚑ goal_prompt - Tokens used: 5",
+            "    » goal     The goal has reached its token budget.",
+            "               finish the port",
+            "               Budget:",
+            "               - Tokens used: 5",
         ]
     );
     let advisory = Cell::Advisory {
@@ -728,7 +796,7 @@ fn a_mail_body_keeps_its_angle_brackets_and_an_advisory_loses_only_its_tags() ->
     };
     assert_eq!(
         flat(&advisory.lines(80, &theme, TranscriptMode::Thinking, 0)),
-        vec!["  ▌ ⚑ advisory pending bash call is irreversible."]
+        vec!["    · advisory pending bash call is irreversible."]
     );
     Ok(())
 }

@@ -501,6 +501,76 @@ pub(crate) fn stopped(hub: &mut Hub) {
         .line(&idle());
 }
 
+/// A turn that meets each kind of notice once: three host words to the model, a spend alert, an
+/// advisor's hold, a finished child and a start the lane pool refused, as the server sends them.
+pub(crate) fn notices(hub: &mut Hub) {
+    let mut s = Script {
+        model: &mut hub.model,
+        seq: 0,
+    };
+    let custom = |kind: &str, text: &str, details: &str| {
+        let content = quote(text);
+        format!(
+            r#"{{"role":"custom","customType":"{kind}","content":{content},"display":true{details},"timestamp":0}}"#
+        )
+    };
+    let child = quote(
+        "[subagent scout (01a2f3c9) finished]\nLast answer: the parser is fixed and its three tests pass.",
+    );
+    let said = [
+        user(&quote("Ship the notice kinds")),
+        custom("reminder", "Relevant: skill://plan (matched \"plan\")", ""),
+        custom(
+            "agent_message",
+            "<agent_message from=\"alice\">\nthe lane is merged; rebase before you push\n</agent_message>",
+            r#","details":{"from":"alice","to":"bob","kind":"inform"}"#,
+        ),
+        custom("goal_prompt", "The goal has reached its token budget.", ""),
+        custom(
+            "spend_alert",
+            "[spend] this session $57.13, past the alert at $50.00; the next alert is at $75.00.",
+            "",
+        ),
+        custom(
+            "advisory",
+            "<advisory severity=\"hold\" guidance=\"ask\">pending bash call is irreversible.</advisory>",
+            "",
+        ),
+        format!(
+            r#"{{"role":"user","content":{child},"timestamp":0,"attribution":{{"host":"lifecycle"}}}}"#
+        ),
+    ];
+    s.at(ASKED)
+        .line(&recv(
+            r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":2,"info":{"name":"yi","version":"0.1041.0"}}}"#,
+        ))
+        .line(r#"{"dir":"send","frame":{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"~/atlas-api","mcpServers":[]}}}"#)
+        .line(&recv(&format!(
+            r#"{{"jsonrpc":"2.0","id":2,"result":{{"sessionId":"{THREAD}","configOptions":[]}}}}"#
+        )))
+        .event(r#"{"type":"agent_start"}"#);
+    for message in &said {
+        s.event(&format!(
+            r#"{{"type":"message_start","message":{message}}}"#
+        ))
+        .event(&format!(r#"{{"type":"message_end","message":{message}}}"#));
+    }
+    let refused = quote(
+        "the session could not start: lane: git worktree add -q --lock -B yi/01a22b49 exited 128: fatal: 'yi/01a22b49' is already used by worktree at '~/.yi/lanes/8/24'\n [refusal:lane]",
+    );
+    s.at(ASKED + 4_000).line(&update(&format!(
+        r#""sessionUpdate":"_yi/notice","text":{refused}"#
+    )));
+}
+
+/// [`notices`] with the words to the model opened.
+pub(crate) fn notices_open(hub: &mut Hub) {
+    notices(hub);
+    if let Some(chat) = hub.panes.get_mut::<Chat>(Some(SCENE_PANE)) {
+        chat.steps = vec![CallId::new("notes.1")];
+    }
+}
+
 /// The line Yi ends a stopped turn with: the thread is idle.
 #[cfg(test)]
 pub(crate) fn idle() -> String {

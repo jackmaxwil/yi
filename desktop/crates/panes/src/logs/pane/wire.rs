@@ -3,6 +3,7 @@
 
 use yd_core::ids::Millis;
 use yd_core::model::Model;
+use yd_core::reduce::said::Level;
 use yd_core::reduce::threads::Thread;
 use yd_core::reduce::turns::ToolState;
 use yd_core::row::Row;
@@ -47,6 +48,16 @@ fn row(kind: &str, n: usize, at: Millis, level: &str, source: &str, said: &str) 
     row.text("message", message)
 }
 
+/// A notice's kind as the pane's levels name it.
+fn level(level: Level) -> &'static str {
+    match level {
+        Level::Failed | Level::Refused => "ERROR",
+        Level::Warning | Level::NeedsYou => "WARN",
+        Level::Note => "INFO",
+        Level::Model => "DEBUG",
+    }
+}
+
 /// The model's lines for the thread a window shows.
 pub fn lines(model: &Model, thread: Option<&Thread>) -> Vec<Row> {
     let failures = model.wire.failures.iter().enumerate();
@@ -59,9 +70,25 @@ pub fn lines(model: &Model, thread: Option<&Thread>) -> Vec<Row> {
     let name = thread.title.as_deref().unwrap_or(thread.id.as_str());
     let with_thread = |row: Row| row.text("thread", line(name, 60));
     let notes = thread.notes.iter().enumerate();
-    rows.extend(
-        notes.map(|(n, note)| with_thread(row("note", n, note.at, "INFO", "yi", &note.text))),
-    );
+    rows.extend(notes.map(|(n, note)| {
+        let level = level(Level::of(None, &note.text).0);
+        with_thread(row("note", n, note.at, level, "yi", &note.text))
+    }));
+    let said = thread.transcript.messages.iter().enumerate();
+    rows.extend(said.filter_map(|(n, message)| {
+        let notice = message.notice()?;
+        let source = notice.source.split(' ').next().filter(|s| !s.is_empty());
+        let text = notice.lines.join(" ");
+        let level = level(notice.level);
+        Some(with_thread(row(
+            "said",
+            n,
+            message.at,
+            level,
+            source.unwrap_or("yi"),
+            &text,
+        )))
+    }));
     let mut calls: Vec<_> = thread
         .transcript
         .tools

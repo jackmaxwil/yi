@@ -133,7 +133,9 @@ fn a_boot_warning_outlives_the_boot_wait() -> TestResult {
     app.reduce_agent(AgentEvent::Wait { wait: None });
     let rows: Vec<String> = flat_trimmed(&app.take_commits());
     assert!(
-        rows.iter().any(|row| row == &format!("  ▌ ⚑ {warning}")),
+        rows.iter()
+            .any(|row| row
+                == "  ▌ ▲ kernel   default packages (numpy) failed to install: pip exited 1"),
         "{rows:#?}"
     );
     assert!(rows.iter().all(|row| !row.contains("✓ ready")), "{rows:#?}");

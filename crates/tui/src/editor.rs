@@ -40,9 +40,7 @@ pub fn process_pending_editor<B: ratatui::backend::Backend>(
         Ok(path)
     });
     let Ok(path) = written else {
-        app.commit_cell(&Cell::Notice {
-            text: "editor: could not write the draft file".to_owned(),
-        });
+        app.commit_cell(&failed("could not write the draft file".to_owned()));
         return;
     };
     // Mode toggles go to stdout, as the startup guard's `Drop` and the panic hook do: raw
@@ -60,23 +58,23 @@ pub fn process_pending_editor<B: ratatui::backend::Backend>(
     match status {
         Ok(status) if status.success() => match std::fs::read_to_string(&path) {
             Ok(text) => app.composer.set_text(text.trim_end_matches('\n')),
-            Err(error) => app.commit_cell(&Cell::Notice {
-                text: format!("editor: could not read the draft back: {error}"),
-            }),
+            Err(error) => {
+                app.commit_cell(&failed(format!("could not read the draft back: {error}")));
+            }
         },
         Ok(_) => app.commit_cell(&Cell::Notice {
             text: format!("editor: {editor} exited without saving"),
         }),
-        Err(error) => app.commit_cell(&Cell::Notice {
-            text: format!("editor: could not run {editor}: {error}"),
-        }),
+        Err(error) => app.commit_cell(&failed(format!("could not run {editor}: {error}"))),
     }
     let _ = std::fs::remove_file(&path);
     if let Err(error) = reentered {
-        app.commit_cell(&Cell::Notice {
-            text: format!("editor: could not re-enter raw mode: {error}"),
-        });
+        app.commit_cell(&failed(format!("could not re-enter raw mode: {error}")));
     }
     let _ = terminal.clear();
     app.scheduler.request();
+}
+
+fn failed(text: String) -> Cell {
+    crate::callout::said("editor", text)
 }

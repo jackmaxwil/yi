@@ -6,6 +6,7 @@ pub mod app;
 pub mod approval;
 pub mod assist;
 pub mod budget;
+pub mod callout;
 pub mod capture;
 pub mod card;
 pub mod cell;

@@ -180,11 +180,22 @@ impl Theme {
         hasher.finish()
     }
 
+    /// Invariant: the quiet tone is 7.2:1 on TokyoNight Moon's ground, measured; the dim a grey
+    /// card's result had was 2.5:1 on the band it sat on.
+    pub fn quiet_style(&self) -> Style {
+        let ours = self.tier == ColorTier::TrueColor && self.dark;
+        if ours && self.from_file(Over::Muted).is_none() {
+            Style::default().fg(Color::Rgb(0xa9, 0xb1, 0xd6))
+        } else {
+            self.muted_style()
+        }
+    }
+
     pub fn tool_text(&self) -> Style {
         if self.tool_color {
             Style::default().fg(self.text)
         } else {
-            self.dim_style()
+            self.quiet_style()
         }
     }
 
@@ -328,18 +339,19 @@ pub(crate) fn rgb_of(color: Color) -> Option<(u8, u8, u8)> {
     }
 }
 
+pub fn srgb_linear(c: u8) -> f64 {
+    let c = f64::from(c) / 255.0;
+    if c <= 0.039_28 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
 /// WCAG's contrast ratio between two colours, when the terminal does not choose either.
-pub(crate) fn contrast(one: Color, two: Color) -> Option<f64> {
+pub fn contrast(one: Color, two: Color) -> Option<f64> {
     let luminance = |(r, g, b): (u8, u8, u8)| {
-        let linear = |c: u8| {
-            let c = f64::from(c) / 255.0;
-            if c <= 0.039_28 {
-                c / 12.92
-            } else {
-                ((c + 0.055) / 1.055).powf(2.4)
-            }
-        };
-        0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+        0.2126 * srgb_linear(r) + 0.7152 * srgb_linear(g) + 0.0722 * srgb_linear(b)
     };
     let (one, two) = (luminance(rgb_of(one)?), luminance(rgb_of(two)?));
     Some((one.max(two) + 0.05) / (one.min(two) + 0.05))
