@@ -25,6 +25,7 @@ pub struct ToolAdapter {
     wall: crate::wall::Wall,
     ext: Option<crate::session::ExtHook>,
     job_owner: Option<yi_tools::jobs::JobOwner>,
+    waits: bool,
     rejections: std::sync::Mutex<std::collections::BTreeMap<String, u32>>,
     hooks: Option<crate::claude_hooks::Attached>,
 }
@@ -322,6 +323,7 @@ impl ToolAdapter {
             wall: crate::wall::Wall::default(),
             ext: None,
             job_owner: None,
+            waits: false,
             rejections: std::sync::Mutex::new(std::collections::BTreeMap::new()),
             hooks: None,
         }
@@ -364,6 +366,12 @@ impl ToolAdapter {
     /// D13: default off — self-detaching is a surprise unless asked for.
     pub fn with_auto_background(mut self, limit: Option<std::time::Duration>) -> Self {
         self.auto_background = limit;
+        self
+    }
+
+    /// The session holds a `wait` tool, which a shell result may then name.
+    pub fn with_waits(mut self, waits: bool) -> Self {
+        self.waits = waits;
         self
     }
 
@@ -511,6 +519,7 @@ impl ToolAdapter {
             container: self.wall.container.clone(),
             call_id: tool_call_id.to_owned(),
             job_owner: self.job_owner,
+            waits: self.waits,
             program,
             fuse: yi_tools::Fuse::PROGRAM,
             hold_opens: None,

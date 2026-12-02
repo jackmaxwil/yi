@@ -55,6 +55,8 @@ pub struct ToolContext {
     /// own right can name the cell that is waiting. Empty when no id exists.
     pub call_id: String,
     pub job_owner: Option<crate::jobs::JobOwner>,
+    /// The session holds a `wait` tool, so a result may name it.
+    pub waits: bool,
     /// Invariant: set for a call a kernel program made; a tool then fills [`ToolOutput::value`]
     /// and collects past the caps of the model's view, since the program reads the value.
     pub program: bool,
@@ -116,6 +118,7 @@ impl ToolContext {
             container: None,
             call_id: String::new(),
             job_owner: None,
+            waits: false,
             program: false,
             fuse: Fuse::PROGRAM,
             hold_opens: None,

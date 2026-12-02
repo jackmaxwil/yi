@@ -272,13 +272,11 @@ read of a large file you need one function of. The same command failing
 twice is a hypothesis, not a retry.
 
 Long commands: pass `wait`; a command still running then becomes a job.
-To wait on it, end the turn: its exit starts your next one. `bash job=N
-wait=S` waits now instead. `timeout_secs` still bounds it. Never sleep,
-loop or poll to wait. For detached multi-hour local or remote jobs past
-`bash`'s 600 s ceiling, arm a durable watcher with `todo` `block`
-(`watch: {probe, every, success, fail, fail_probe, progress, stall}`) so
-Yi polls with zero tokens and wakes you with evidence; never ask the
-user to check back and type "resume".
+To wait on a job, a condition, a file or a time, call the `wait` tool:
+the turn ends and the wait's end starts your next one. Never sleep, loop
+or poll to wait. A multi-hour job past `bash`'s 600 s ceiling that needs
+a `fail_probe`, `progress` or `stall` gets a durable watcher, `todo`
+`block` `watch`; never ask the user to check back and type "resume".
 
 ## Git, lanes, and the tree
 

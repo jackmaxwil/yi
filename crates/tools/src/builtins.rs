@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value, json};
 
 use crate::jobs::MAX_TIMEOUT_SECS;
-use crate::steer::shell_read_hint;
+use crate::steer::{shell_read_hint, wait_hint};
 use crate::tool::{
     DETAIL_CAP, Tool, ToolContext, ToolKind, ToolOutput, error_output, require_str, resolve_path,
     text_output,
@@ -886,6 +886,7 @@ impl Tool for BashTool {
         if let Some(hint) = document_hint(command) {
             sections.push(hint);
         }
+        sections.extend(context.waits.then(|| wait_hint(command)).flatten());
         // The raw output, not the reduced text: a refusal line the reducer cut still counts.
         let raw = format!("{}{}", capture.stdout, capture.stderr);
         let refusal = context.sandbox.as_ref().and_then(|sandbox| {

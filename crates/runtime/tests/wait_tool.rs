@@ -247,6 +247,79 @@ fn a_watch_ends_at_its_limit_and_not_before() -> TestResult {
     Ok(())
 }
 
+/// Dies with a held shell where a wait would do: 51 commands in 25 sessions opened with a bare
+/// `sleep` and 18 were poll loops, under a doctrine that already said never to. The note names
+/// the `wait` call, so each case runs the call it names.
+#[test]
+fn a_command_that_only_sleeps_or_polls_is_pointed_at_the_wait_it_names() -> TestResult {
+    let dir = Scratch::new("wait-note")?;
+    let (mut context, tool) = (owned(&dir), WaitTool::new(None, Checker::default()));
+    context.waits = true;
+    let bash = |context: &ToolContext, command: &str| {
+        let output = yi_tools::BashTool::default().execute(
+            json!({ "command": command })
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+            context,
+        );
+        said(&output)
+    };
+    let named = |text: &str| -> Option<Value> {
+        let row = text.lines().find(|row| row.contains("wait on=\""))?;
+        let on = row.split_once("wait on=\"")?.1.split_once('"')?.0;
+        Some(json!({ "on": on, "hold": 5 }))
+    };
+    let slept = bash(&context, "sleep 5");
+    assert!(slept.contains("[this only slept 5 s: "), "{slept}");
+    let rang = call(
+        &tool,
+        &context,
+        named(&slept).ok_or("the row names no wait")?,
+    );
+    assert_eq!(rang.result.details["rang"], "clock://in 5s", "{rang:?}");
+
+    let first = bash(&context, "sleep 5; echo after");
+    assert!(
+        first.contains("[this slept 5 s before its work: "),
+        "{first}"
+    );
+
+    let marker = dir.join("ready");
+    std::fs::write(&marker, "")?;
+    let looped = format!(
+        "until test -f '{}'; do sleep 1; done; echo seen",
+        marker.display()
+    );
+    let polled = bash(&context, &looped);
+    assert!(polled.contains("[a loop with `sleep` in it: "), "{polled}");
+    let probe = format!("exec://test -f '{}'?every=1s", marker.display());
+    assert!(
+        polled.contains("wait on=\"exec://<command>?every=<n>s\""),
+        "{polled}"
+    );
+    let met = call(&tool, &context, json!({ "on": probe, "hold": 5 }));
+    assert_eq!(
+        met.result.details["watcher"]["triggered"], "succeeded",
+        "{met:?}"
+    );
+
+    // No note where it would be noise or false: a short sleep, a word that is not the program,
+    // and a session with no `wait` tool to name.
+    for quiet in [
+        "sleep 1; echo x",
+        "echo sleep 30",
+        "for f in a b; do echo $f; done",
+    ] {
+        let text = bash(&context, quiet);
+        assert!(!text.contains("wait on="), "{quiet}: {text}");
+    }
+    context.waits = false;
+    let bare = bash(&context, "sleep 5");
+    assert!(!bare.contains("wait on="), "{bare}");
+    Ok(())
+}
+
 struct Armed {
     session: AgentSession,
     store: Arc<JobStore>,
