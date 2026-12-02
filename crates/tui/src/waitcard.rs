@@ -112,9 +112,9 @@ fn output(cell: &ToolCell, standing: Standing, command: Option<&str>) -> Vec<Str
             let told = |row: &&String| !row.starts_with("[still running after ");
             rows.filter(told).cloned().collect()
         }
-        // The headline carries the whole command, one row for each of its lines.
         _ => {
-            let headline = command.map_or(1, |command| command.split('\n').count());
+            let first = cell.preview.first().map_or("", String::as_str);
+            let headline = yi_types::job::headline_rows(first, command);
             rows.skip(headline).cloned().collect()
         }
     }
