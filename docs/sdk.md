@@ -187,9 +187,9 @@ number of runs: `answer.usage` is their sum, `answer.text` the last reply.
 
 `answer.check` is a `yi.CheckRelease`, the `check` line `yi ask --check --json` prints: `kind`
 (`green`, `cap`, `deadline`, `ended`, `spawn`, `timeout`), `commands`, `reds` (red runs),
-`reprompts`, `evidence` (the first line of the last failure), `cap` (3) and `cut` (when the failure
-had more lines: a `[…]` row naming the rerun that shows them; the model read the whole output, up to
-the shell tool's own cut). A check not green turns a clean stop into `final == "check_red"`, so
+`reprompts`, `evidence` (the last failure's header and output, its first `EVIDENCE_LINES`, 20, lines),
+`cap` (3) and `cut` (when the failure had more lines: a `[…]` row naming the rerun that shows them; the
+model read the whole output, up to the shell tool's own cut). A check not green turns a clean stop into `final == "check_red"`, so
 `bool(answer)` is true only for a clean stop with every check green. The model is told, in each
 re-prompt, which re-prompt it is of the three.
 
@@ -200,8 +200,8 @@ gives them: on the host, with no hook, outside the permission gate. In a session
 with a wall (`deny_*=`) they run in the sandbox with the wall in its profile, as `bash` does, under
 `approve="yolo"` too, so a check cannot read or write a walled path or reach a walled host; with no
 sandbox to hold it the prompt is refused (`yi.Failed`, naming the missing sandbox). `cancel()` stops
-the loop and kills the running check's whole process group; the answer's `check.kind` is then
-`ended`. A daemon session raises `yi.NotYet` for `check=`: its worker would run the command with
+the loop and kills the running check's whole process group; the answer's `final` is then
+`cancelled` and its `check.kind` `ended`, with `reds` and `reprompts` saying how far it got. A daemon session raises `yi.NotYet` for `check=`: its worker would run the command with
 the daemon's authority, outside its permission gate, so `yi serve` refuses `_meta.yi.check` from
 any client. A checked prompt sent while the session is running or checking another raises `yi.Failed`.
 

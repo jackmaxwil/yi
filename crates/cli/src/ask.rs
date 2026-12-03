@@ -78,7 +78,7 @@ pub(super) fn run(args: &Args) -> i32 {
     });
     let ends = deadline.and_then(|at| at.checked_sub(reserve));
     let chase = (!args.check.is_empty())
-        .then(|| yi_runtime::goal::chase::Chase::new(&session, args.check.clone(), dir, ends));
+        .then(|| yi_runtime::goal::chase::Chase::new(&session, args.check.clone(), dir));
     if let Some(refusal) = chase
         .as_ref()
         .and_then(yi_runtime::goal::chase::Chase::refusal)

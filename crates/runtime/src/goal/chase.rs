@@ -11,7 +11,8 @@ use super::{CheckFailure, Checker, DEFAULT_CHECK_TIMEOUT_MS};
 
 /// The re-prompts one loop may spend before the check's red is final.
 pub const REPROMPTS: u32 = 3;
-const EVIDENCE_LINES: usize = 1;
+const CANCELLED: &str = "cancelled";
+const EVIDENCE_LINES: usize = 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Release {
@@ -65,8 +66,13 @@ impl Released {
         }
     }
 
+    pub fn cancelled(&self) -> bool {
+        self.release == Release::Ended && self.ended == CANCELLED
+    }
+
     pub fn record(&self) -> CheckLine {
         let total = self.evidence.lines().count();
+        let kept: Vec<&str> = self.evidence.lines().take(EVIDENCE_LINES).collect();
         let rerun = self.rerun.as_deref().filter(|_| total > EVIDENCE_LINES);
         let cut = rerun.map(|rerun| {
             let next = format!("run `{rerun}`");
@@ -81,6 +87,7 @@ impl Released {
             )
         });
         CheckLine {
+            evidence: kept.join("\n"),
             cap: Some(REPROMPTS),
             cut,
             ..self.line()
@@ -108,12 +115,7 @@ pub struct Chase {
 impl Chase {
     /// Invariant: a launch-walled session's checks run under its wall in its sandbox; any other's
     /// run on the host with no hook, the authority `yi ask --check` always gave them.
-    pub fn new(
-        session: &crate::AgentSession,
-        commands: Vec<String>,
-        dir: PathBuf,
-        ends: Option<Instant>,
-    ) -> Self {
+    pub fn new(session: &crate::AgentSession, commands: Vec<String>, dir: PathBuf) -> Self {
         let wall = session.wall();
         let checker = match wall.binding() && !wall.is_empty() {
             true => Checker::new(None, session.permission_broker(), wall),
@@ -123,7 +125,7 @@ impl Chase {
             commands,
             dir,
             checker,
-            ends,
+            ends: reserved_end(session),
             stop: session.abort_flag(),
             reds: 0,
             reprompts: 0,
@@ -161,7 +163,7 @@ impl Chase {
         };
         if (self.stop)() {
             self.evidence = "the check was stopped by a cancel".to_owned();
-            return Step::Release(self.released(Release::Ended, "cancelled".to_owned()));
+            return Step::Release(self.released(Release::Ended, CANCELLED.to_owned()));
         }
         self.reds = self.reds.saturating_add(1);
         let release = match &failed {
@@ -257,6 +259,14 @@ pub(super) fn run_check_typed_under(
     }
 }
 
+/// The session's deadline less the shutdown reserve `yi ask` keeps: the grace, or a sixteenth.
+fn reserved_end(session: &crate::AgentSession) -> Option<Instant> {
+    let deadline = session.deadline()?;
+    let reserve = crate::lease::SHUTDOWN_GRACE.min(deadline.total / 16);
+    let ends = deadline.started.checked_add(deadline.total)?;
+    ends.checked_sub(reserve)
+}
+
 /// The check's own cap, cut to the time left before the run's end.
 fn budget_ms(ends: Option<Instant>) -> u64 {
     let left = match ends {
@@ -311,6 +321,74 @@ mod tests {
         let sandbox = yi_tools::Sandbox::for_workspace(work, home, None);
         assert_eq!(checker(Some(sandbox), launched).unconfined(work), None);
         assert_eq!(checker(None, wall).unconfined(work), None, "a model's wall");
+        Ok(())
+    }
+
+    fn red(lines: usize) -> super::Released {
+        let output: Vec<String> = (1..=lines)
+            .map(|n| format!("error {n}: expected ✓"))
+            .collect();
+        super::Released {
+            release: super::Release::Cap,
+            commands: vec!["cargo test".to_owned()],
+            reds: 4,
+            reprompts: 3,
+            evidence: format!("goal check `cargo test` exited 101:\n{}", output.join("\n")),
+            ended: String::new(),
+            rerun: Some("cd '/w' && cargo test".to_owned()),
+        }
+    }
+
+    /// Dies with a client told only the header (`goal check … exited 101:`), or with a cut that
+    /// keeps no row: the record keeps the failure's first lines, and names the rest past its cap.
+    #[test]
+    fn a_records_evidence_keeps_the_failures_lines_to_its_cap_and_names_the_cut() {
+        let at = red(super::EVIDENCE_LINES - 1).record();
+        assert_eq!(at.evidence.lines().count(), super::EVIDENCE_LINES);
+        assert!(
+            at.evidence.contains("error 19: expected ✓"),
+            "{}",
+            at.evidence
+        );
+        assert_eq!(at.cut, None);
+        let past = red(super::EVIDENCE_LINES).record();
+        assert_eq!(past.evidence.lines().count(), super::EVIDENCE_LINES);
+        assert_eq!(
+            past.cut.as_deref(),
+            Some(
+                "[… 20 of 21 evidence lines (EVIDENCE_LINES 20); the rest: run `cd '/w' && cargo test`]"
+            )
+        );
+        assert_eq!(
+            red(3).line().evidence,
+            "goal check `cargo test` exited 101:",
+            "yi ask's own line"
+        );
+    }
+
+    /// Dies with an ACP check given the whole time to the deadline: `yi ask` keeps a shutdown
+    /// reserve, the grace or a sixteenth of the deadline, and the one loop keeps the same.
+    #[test]
+    fn a_checks_time_ends_where_the_shutdown_reserve_begins()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let session = crate::plan::rig::faux_session(&[]);
+        session.set_deadline(Duration::from_secs(160));
+        let left = super::reserved_end(&session)
+            .ok_or("no end")?
+            .saturating_duration_since(Instant::now());
+        assert!(
+            left <= Duration::from_secs(150) && left > Duration::from_secs(149),
+            "{left:?}"
+        );
+        let long = crate::plan::rig::faux_session(&[]);
+        long.set_deadline(Duration::from_secs(3_600));
+        let left = super::reserved_end(&long)
+            .ok_or("no end")?
+            .saturating_duration_since(Instant::now());
+        assert!(
+            left <= Duration::from_secs(3_585) && left > Duration::from_secs(3_584),
+            "{left:?}"
+        );
         Ok(())
     }
 

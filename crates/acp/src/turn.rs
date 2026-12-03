@@ -219,16 +219,24 @@ impl crate::AcpState {
         };
         crate::update::queued(&handle.prompts).push(pending);
         let prompt = yi_types::message::AgentMessage::user_input_with_images(&text, images);
+        // Invariant: open before the run can end, so the forwarder holds even the first end.
         let events = checked.as_ref().map(|_| handle.session.subscribe());
+        let opened = checked.is_some();
+        if opened {
+            handle.checks.open.store(true, Ordering::SeqCst);
+        }
         let submitted = if alone {
             handle.session.submit_alone(prompt)
         } else {
             handle.session.submit_message(prompt)
         };
-        if let (Some(chase), Some(events), Ok(_)) = (checked, events, &submitted) {
-            handle.checks.open.store(true, Ordering::SeqCst);
-            let session = Arc::clone(&handle.session);
-            crate::check::spawn(session, events, chase, &handle.checks);
+        match (checked, events, &submitted) {
+            (Some(chase), Some(events), Ok(_)) => {
+                let session = Arc::clone(&handle.session);
+                crate::check::spawn(session, events, (chase, text.clone()), &handle.checks);
+            }
+            _ if opened => handle.checks.open.store(false, Ordering::SeqCst),
+            _ => {}
         }
         match submitted {
             Ok(Some(place)) => {
@@ -258,7 +266,7 @@ impl crate::AcpState {
         }
         let session = &handle.session;
         let dir = (session.lane().and_then(|lane| lane.path())).unwrap_or_else(|| self.cwd.clone());
-        let chase = Chase::new(session, checks, dir, handle.host.deadline());
+        let chase = Chase::new(session, checks, dir);
         match chase.refusal() {
             Some(refusal) => Err((INVALID_PARAMS, format!("_meta.yi.check: {refusal}"))),
             None => Ok(chase),

@@ -241,6 +241,38 @@ fn a_recorded_turn_record_keeps_what_it_left_running() -> Result<(), Box<dyn Err
     Ok(())
 }
 
+/// Dies with one malformed `check` resetting the whole `_meta.yi`: a null dropped the prompt's
+/// schema and a session's turns (hand-written frames beside the recorded requests-v1).
+#[test]
+fn a_malformed_check_leaves_every_other_meta_word_standing() -> Result<(), Box<dyn Error>> {
+    let dir = crate::workspace_root()?.join("crates/types/tests/fixtures/acp/turn");
+    let mut kept = Vec::new();
+    for line in std::fs::read_to_string(dir.join("requests-check-v1.jsonl"))?.lines() {
+        let frame: Value = serde_json::from_str(line)?;
+        let asked: yi_types::acp_method::AcpSessionParams =
+            yi_types::acp_method::parse_params(&frame["params"]);
+        let yi = asked.meta.yi;
+        kept.push((
+            yi.turns || yi.schema.is_some(),
+            yi.shows || yi.schema.is_some(),
+            yi.check,
+        ));
+    }
+    let none = || (true, true, Vec::<String>::new());
+    let last = (true, true, vec!["cargo test".to_owned()]);
+    assert_eq!(kept, [none(), none(), none(), none(), last]);
+    let new: Value = serde_json::from_str(
+        std::fs::read_to_string(dir.join("requests-check-v1.jsonl"))?
+            .lines()
+            .next()
+            .unwrap_or_default(),
+    )?;
+    let asked: yi_types::acp_method::AcpSessionParams =
+        yi_types::acp_method::parse_params(&new["params"]);
+    assert!(!asked.meta.yi.replay_updates, "{asked:?}");
+    Ok(())
+}
+
 /// Dies when a checked prompt's record loses a byte or how its loop ended, or an older record
 /// stops decoding (recorded from `yi acp`: one loop green after a re-prompt, one at its cap).
 #[test]

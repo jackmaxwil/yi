@@ -64,8 +64,8 @@ print(a.final, a.check.kind, a.check.reprompts)    # "check_red" when the stop w
 `check=` reruns each command after the run until it exits 0, re-prompting the same session with the
 red one's output, at most 3 times (`a.check.cap`). `a.check` is the `check` line `yi ask --check
 --json` prints (`green`, `cap`, `deadline`, `ended`, `spawn`, `timeout`); `a.check.cut` names the
-rerun when only the first line of the failure is kept. A command that cannot start raises
-`yi.Failed` before any model call; `cancel()` kills the running check. The commands are yours, run as
+rerun when the failure ran past the 20 lines `a.check.evidence` keeps. A command that cannot start raises
+`yi.Failed` before any model call; `cancel()` kills the running check and the answer reads `cancelled`. The commands are yours, run as
 `yi ask --check` runs them: on the host, or in the sandbox when the session was launched walled.
 
 ## Approvals and questions

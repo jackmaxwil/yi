@@ -13,8 +13,9 @@ use yi_runtime::session_store::{
 };
 use yi_runtime::{AgentSession, SubagentHost};
 use yi_types::acp_update::{AcpPlanProgress, AcpTurn};
+use yi_types::ask_close::FinalKind;
 use yi_types::entry::Entry;
-use yi_types::event::AgentEvent;
+use yi_types::event::{AgentEvent, RunEnd};
 use yi_types::message::AgentMessage;
 use yi_types::subagent::ChildId;
 
@@ -94,15 +95,7 @@ pub(crate) struct Parent {
     ledger: crate::turn::Ledger,
     pub(crate) checks: crate::check::Checks,
     released: tokio::sync::mpsc::UnboundedReceiver<crate::check::Released>,
-    held: Held,
-}
-
-#[derive(Default)]
-struct Held {
-    ends: u32,
-    idle: Option<acp::SessionUpdate>,
-    span: Option<(LogMark, LogMark)>,
-    release: Option<crate::check::Released>,
+    held: crate::check::Hold,
 }
 
 impl Parent {
@@ -145,7 +138,7 @@ impl Parent {
             ledger,
             checks,
             released,
-            held: Held::default(),
+            held: crate::check::Hold::default(),
         }
     }
 
@@ -329,7 +322,7 @@ impl Parent {
             let span =
                 (self.session.store()).map(|store| self.ledger.next(&lock_session(&store), lost));
             if self.checks.open.load(Ordering::SeqCst) {
-                self.hold(&mut updates, span);
+                self.held.end(&mut updates, span);
             } else {
                 let turn = std::mem::take(&mut self.turn);
                 if turn.wanted(self.turns.load(Ordering::Relaxed)) {
@@ -395,44 +388,20 @@ impl Parent {
         record
     }
 
-    fn hold(&mut self, updates: &mut Vec<acp::SessionUpdate>, span: Option<(LogMark, LogMark)>) {
-        let held = &mut self.held;
-        held.ends = held.ends.saturating_add(1);
-        held.span = match (held.span, span) {
-            (Some((from, _)), Some((_, to))) => Some((from, to)),
-            (kept, None) => kept,
-            (None, now) => now,
-        };
-        let idle = |update: &acp::SessionUpdate| {
-            matches!(
-                update,
-                acp::SessionUpdate::StateUpdate(acp::StateUpdate::Idle(_))
-            )
-        };
-        if let Some(at) = updates.iter().position(idle) {
-            held.idle = Some(updates.remove(at));
-        }
-        if let Some(release) = held.release.take() {
-            self.release(release);
-        }
-    }
-
-    /// Invariant: the record waits until the forwarder has read every run end the loop counted,
-    /// so a release that outran the last end's event still records that run.
-    fn release(&mut self, (runs, line): crate::check::Released) {
-        if self.held.ends < runs {
-            self.held.release = Some((runs, line));
-            return;
-        }
-        let held = std::mem::take(&mut self.held);
+    /// Invariant: the loop releases after its last run went idle, so that run's end was sent
+    /// before the release, and the biased select below reads it first.
+    fn release(&mut self, (line, cancelled): crate::check::Released) {
+        let (mut idle, span) = std::mem::take(&mut self.held).release(cancelled);
         self.checks.open.store(false, Ordering::SeqCst);
         let mut turn = std::mem::take(&mut self.turn);
         turn.check = Some(line);
-        let record = self.record(turn, held.span);
-        let mut idle = (held.idle).unwrap_or_else(|| {
-            acp::SessionUpdate::StateUpdate(acp::StateUpdate::Idle(acp::IdleStateUpdate::new()))
-        });
-        crate::update::with_turn(&mut idle, &record);
+        if turn.wanted(self.turns.load(Ordering::Relaxed)) {
+            let mut record = self.record(turn, span);
+            if cancelled {
+                (record.end, record.kind) = (RunEnd::Aborted, FinalKind::NoAnswer);
+            }
+            crate::update::with_turn(&mut idle, &record);
+        }
         self.forward.emit(idle);
     }
 }

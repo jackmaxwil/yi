@@ -106,7 +106,8 @@ pub enum CheckKind {
     Other(String),
 }
 
-/// The `check` line: `evidence` is the first line of the last failure, empty when green.
+/// The `check` line: `evidence` is the first line of the last failure (in an ACP record, its
+/// first lines up to the record's `cut`), the last red's evidence when green.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CheckLine {
     pub kind: CheckKind,

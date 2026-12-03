@@ -378,7 +378,11 @@ pub struct AcpRequestYiMeta {
     pub schema: Option<Value>,
     /// A prompt's check commands, the launcher's and never the model's: each reruns after the
     /// prompt's run until it exits 0, the run re-prompted with the red one's evidence.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "strings",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub check: Vec<String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,

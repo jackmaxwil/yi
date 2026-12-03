@@ -18,6 +18,7 @@ type TestResult = Result<(), Box<dyn Error>>;
 enum Turn<'a> {
     Say(&'a str),
     Run(&'a str),
+    Fail,
 }
 
 struct Rig {
@@ -40,6 +41,10 @@ fn rig(tag: &str, turns: &[Turn<'_>]) -> Result<Rig, Box<dyn Error>> {
                 lines.push(serde_json::to_string(&asked)?);
                 lines.push(serde_json::to_string(&said("ran it"))?);
             }
+            Turn::Fail => {
+                let failed = faux_assistant_message(Vec::new(), StopReason::Error);
+                lines.push(serde_json::to_string(&failed)?);
+            }
         }
     }
     let cassette = dir.join("cassette.jsonl");
@@ -54,14 +59,28 @@ impl Rig {
     }
 
     fn open(&self, flags: &[&str]) -> Result<(AcpClient, String), Box<dyn Error>> {
+        self.open_with(flags, json!({"yi": {"turns": true}}))
+    }
+
+    /// A session opened with `meta` as its `_meta`, as a client's `session/new` sends it.
+    fn open_with(
+        &self,
+        flags: &[&str],
+        meta: Value,
+    ) -> Result<(AcpClient, String), Box<dyn Error>> {
         let model = [
             &["--model", "faux/faux-1", "--faux", &self.cassette, "--yolo"][..],
             flags,
         ];
         let home = self.dir.join("home");
         let mut client = AcpClient::spawn_in(yi_command(&home), &self.dir, &model.concat())?;
-        let new = crate::acp_protocol::new_faux_session(&mut client, &self.dir)?;
-        Ok((client, new))
+        client.request("1", "initialize", json!({"protocolVersion": 2}))?;
+        let cwd = self.dir.display().to_string();
+        let new = client.request("2", "session/new", json!({"cwd": cwd, "_meta": meta}))?;
+        let id = new
+            .last()
+            .and_then(|frame| frame["result"]["sessionId"].as_str());
+        Ok((client, id.ok_or("no sessionId")?.to_owned()))
     }
 }
 
@@ -214,6 +233,19 @@ fn a_cancel_mid_check_ends_the_turn_and_leaves_no_process() -> TestResult {
     client.finish()?;
     let turn = record(&frames);
     assert_eq!(turn["check"]["kind"], "ended", "{turn}");
+    assert_eq!(
+        (turn["end"].clone(), turn["kind"].clone()),
+        (json!("aborted"), json!("no_answer")),
+        "{turn}"
+    );
+    let stop = frames
+        .last()
+        .map(|frame| frame["params"]["update"]["stopReason"].clone());
+    assert_eq!(
+        stop,
+        Some(json!("cancelled")),
+        "a cancelled plain turn's stop reason"
+    );
     let text = std::fs::read_to_string(&pids)?;
     for pid in text.lines() {
         let gone = Instant::now();
@@ -296,5 +328,120 @@ fn a_launch_walled_sessions_check_reaches_nothing_its_wall_names() -> TestResult
             "walled {walled}: {frames:?}"
         );
     }
+    Ok(())
+}
+
+/// Dies with a run the loop did not start read as its re-prompt's end: another prompt that
+/// fails while the check runs ended the loop `ended`, and a steer joins the re-prompt's run.
+#[test]
+fn a_run_the_loop_did_not_start_is_never_read_as_its_reprompts_end() -> TestResult {
+    let says = [Turn::Say("a"), Turn::Fail, Turn::Say("b"), Turn::Say("c")];
+    let rig = rig("foreign", &says)?;
+    let (log, started, go) = (rig.path("runs.log"), rig.path("started"), rig.path("go"));
+    let check = format!(
+        "echo run >> {log}; [ $(wc -l < {log}) -ge 2 ] && exit 0; touch {started}; \
+         while [ ! -e {go} ]; do sleep 0.05; done; exit 1",
+        log = log.display(),
+        started = started.display(),
+        go = go.display()
+    );
+    let (mut client, session) = rig.open(&[])?;
+    send_checked(&mut client, &session, &[&check])?;
+    let begun = Instant::now();
+    while !started.exists() {
+        assert!(
+            begun.elapsed() < Duration::from_secs(60),
+            "the check never started"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let other = json!({"sessionId": session, "prompt": [{"type": "text", "text": "meanwhile"}]});
+    client
+        .send(&json!({"jsonrpc": "2.0", "id": "o", "method": "session/prompt", "params": other}))?;
+    let ended = |frame: &Value| frame["params"]["update"]["event"]["type"] == "agent_end";
+    client.read_until(ended)?;
+    client.send(&json!({"jsonrpc": "2.0", "id": "s", "method": "_yi/steer",
+                        "params": {"sessionId": session, "text": "and this"}}))?;
+    std::fs::write(&go, "")?;
+    let frames = client.read_until(idle)?;
+    client.finish()?;
+    let turn = record(&frames);
+    assert_eq!(turn["check"]["kind"], "green", "{turn}");
+    assert_eq!(turn["check"]["reprompts"], 1, "{turn}");
+    Ok(())
+}
+
+/// Dies with one malformed `check` resetting the whole `_meta.yi`: a null dropped the prompt's
+/// schema, so no answer came back. Null and an empty list run unchecked; a wrong type is refused.
+#[test]
+fn a_malformed_check_loses_no_other_meta_word() -> TestResult {
+    let says = [Turn::Say(r#"{"n": 3}"#), Turn::Say(r#"{"n": 3}"#)];
+    let rig = rig("lenient", &says)?;
+    let schema = json!({"type": "object", "required": ["n"]});
+    let (mut client, session) = rig.open_with(&[], json!({"yi": {"turns": true, "check": 5}}))?;
+    for (at, check) in [Value::Null, json!([])].into_iter().enumerate() {
+        let params = json!({"sessionId": session, "prompt": [{"type": "text", "text": "go"}],
+                            "_meta": {"yi": {"schema": schema, "check": check}}});
+        client.send(&json!({"jsonrpc": "2.0", "id": format!("p{at}"), "method": "session/prompt", "params": params}))?;
+        let frames = client.read_until(idle)?;
+        let turn = record(&frames);
+        assert_eq!(
+            (turn["answer"].clone(), turn.get("check")),
+            (json!({"n": 3}), None),
+            "{check}: {turn}"
+        );
+    }
+    let params = json!({"sessionId": session, "prompt": [{"type": "text", "text": "go"}],
+                        "_meta": {"yi": {"schema": schema, "check": "cargo test"}}});
+    let refused = client.request("w", "session/prompt", params)?;
+    client.finish()?;
+    let said = refused
+        .last()
+        .map(|frame| frame["error"]["message"].to_string());
+    assert!(
+        said.unwrap_or_default()
+            .contains("takes a list of commands"),
+        "{refused:?}"
+    );
+    Ok(())
+}
+
+/// Dies with a record sent to a client that never asked for one: a checked prompt's idle then
+/// carried `_meta.yi.turn` all the same.
+#[test]
+fn a_client_that_asked_for_no_records_gets_none_for_a_checked_prompt() -> TestResult {
+    let rig = rig("unasked", &[Turn::Say("done")])?;
+    let (mut client, session) = rig.open_with(&[], json!({}))?;
+    let frames = checked(&mut client, &session, &["true"])?;
+    client.finish()?;
+    let idles = frames.iter().filter(|frame| idle(frame)).count();
+    assert_eq!((idles, record(&frames)), (1, Value::Null), "{frames:?}");
+    Ok(())
+}
+
+/// Dies with a caller told only the failure's header: the record's evidence carries what the
+/// command printed, and the model read the whole of it.
+#[test]
+fn a_red_checks_record_says_what_failed() -> TestResult {
+    let says = [
+        Turn::Say("a"),
+        Turn::Say("b"),
+        Turn::Say("c"),
+        Turn::Say("d"),
+    ];
+    let rig = rig("evidence", &says)?;
+    let (mut client, session) = rig.open(&[])?;
+    let frames = checked(
+        &mut client,
+        &session,
+        &["printf 'error[E%s]: mismatched types\\n' 0308; false"],
+    )?;
+    client.finish()?;
+    let turn = record(&frames);
+    let evidence = turn["check"]["evidence"].as_str().unwrap_or_default();
+    assert!(
+        evidence.contains("error[E0308]: mismatched types"),
+        "{turn}"
+    );
     Ok(())
 }
