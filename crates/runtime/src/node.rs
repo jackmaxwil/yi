@@ -235,8 +235,17 @@ pub async fn admit_under(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Image(String);
 
+/// Docker refuses a repository name past 255 characters, so a longer image is never one.
+pub const IMAGE_MAX_CHARS: usize = 255;
+
 impl Image {
     pub fn new(name: &str) -> Result<Self, String> {
+        let chars = name.chars().count();
+        if chars > IMAGE_MAX_CHARS {
+            return Err(format!(
+                "isolation \"container:…\" names an image of {chars} characters, past IMAGE_MAX_CHARS = {IMAGE_MAX_CHARS}"
+            ));
+        }
         let valid = !name.is_empty()
             && !name.starts_with('-')
             && (name.chars()).all(|c| {

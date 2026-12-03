@@ -1114,3 +1114,18 @@ fn a_child_wall_takes_its_parents_container_unless_it_has_its_own() -> TestResul
     );
     Ok(())
 }
+
+/// Dies with no bound on an image: one of 256 characters reached docker; 255 is still one.
+#[test]
+fn an_image_is_refused_one_past_its_cap() -> TestResult {
+    let at = "a".repeat(node::IMAGE_MAX_CHARS);
+    assert_eq!(node::Image::new(&at)?.as_str(), at);
+    let past = node::Image::new(&format!("{at}a"))
+        .err()
+        .unwrap_or_default();
+    assert!(
+        past.contains("256 characters, past IMAGE_MAX_CHARS = 255"),
+        "{past}"
+    );
+    Ok(())
+}
