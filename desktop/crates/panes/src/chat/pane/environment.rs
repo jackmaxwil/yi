@@ -12,6 +12,7 @@ use yd_core::msg::{Msg, step};
 use yd_core::pane::PaneKind;
 use yd_core::reduce::step::commands::SLASH;
 use yd_core::reduce::threads::Thread;
+use yd_core::reduce::todos::LIST_ROWS;
 use yd_core::reduce::turns::ToolState;
 use yd_core::row::{Dot, Row};
 use yd_core::settings::schema::{Choice, Control, Setting, SettingValue, Store};
@@ -637,6 +638,18 @@ fn background(pane: &PaneCx<'_>, key: &str, thread: &Thread) -> Vec<El> {
     if let Some((done, all)) = thread.work.todo_count() {
         let said = format!("Todos {done} of {all} done");
         out.push(muted(tokens, &said).key(format!("{key}.environment.todos")));
+        let rows = thread.work.rows();
+        for (at, (mark, label)) in rows.iter().enumerate().take(LIST_ROWS) {
+            let said = format!("{mark} {}", line(label, 80));
+            out.push(muted(tokens, &said).key(format!("{key}.environment.todo.{at}")));
+        }
+        if rows.len() > LIST_ROWS {
+            let said = format!(
+                "[…] {LIST_ROWS} of {} todos listed (first {LIST_ROWS}); the thread's own list holds the rest",
+                rows.len()
+            );
+            out.push(muted(tokens, &said).key(format!("{key}.environment.todos-cut")));
+        }
     }
     out
 }

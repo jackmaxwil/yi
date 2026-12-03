@@ -11,6 +11,7 @@ use yi_types::message::Content;
 use yi_types::model::ToolDef;
 use yi_types::plan::doc::{Todo, TodoLabel, TodoState};
 use yi_types::todo::TodoList;
+use yi_types::todo_row::Placed;
 
 use yi_types::message::AgentMessage;
 
@@ -100,6 +101,21 @@ fn proof_of(args: &Map<String, Value>, output: &str) -> String {
         .rfind(|line| !line.trim().is_empty())
         .unwrap_or("ok");
     format!("`{}`: {}", clipped(subject), clipped(last.trim()))
+}
+
+/// The item and where it stands, which a reader of the row needs to draw the step without
+/// the list.
+fn placed(list: &TodoList, todo: &Todo) -> Placed {
+    let at = list
+        .items()
+        .position(|item| item.id == todo.id)
+        .unwrap_or(0);
+    Placed {
+        id: id_needle(todo).as_str().to_owned(),
+        label: todo.label.as_str().to_owned(),
+        at: at.saturating_add(1),
+        of: list.items().count(),
+    }
 }
 
 fn named(todo: &Todo) -> String {
@@ -196,14 +212,32 @@ impl Ride {
         }
     }
 
-    fn close(&self, store: &TodoStore, todo: &Todo) -> Option<String> {
-        let proof = self.held(todo)?;
+    /// What was closed, and the line of output it was closed on; `said` stands in where no
+    /// call landed under the item, which is the answer closing the item it is.
+    fn close(
+        &self,
+        store: &TodoStore,
+        todo: &Todo,
+        said: Option<String>,
+    ) -> Option<(String, String)> {
+        let proof = self.held(todo).or(said)?;
+        let shown = proof
+            .split_once("`: ")
+            .map_or(proof.as_str(), |(_, line)| line);
+        let shown = format!("proof: {shown}");
         tick(store, todo, proof).ok()?;
         self.hold(None);
-        Some(format!("{} done", id_needle(todo).as_str()))
+        Some((format!("{} done", id_needle(todo).as_str()), shown))
     }
 
-    fn before(&self, label: &Label) -> Vec<String> {
+    fn before(&self, label: &Label, args: &Map<String, Value>) -> Vec<String> {
+        let on_answer = label.done && self.inner.name() == ANSWER;
+        let summary = args.get("summary").and_then(Value::as_str);
+        let summary = summary.and_then(|text| text.lines().next());
+        let said = || {
+            let clipped: String = summary?.chars().take(EVIDENCE_CHARS).collect();
+            on_answer.then(|| format!("`answer`: {clipped}"))
+        };
         let Some(store) = (self.todos)() else {
             return Vec::new();
         };
@@ -212,22 +246,36 @@ impl Ride {
         };
         let ran = list.items().position(is_running);
         let Some(needle) = &label.needle else {
-            let on_answer = label.done && self.inner.name() == ANSWER;
-            let closed =
-                (list.running().filter(|_| on_answer)).and_then(|todo| self.close(&store, todo));
-            return closed.into_iter().collect();
+            let closed = (list.running().filter(|_| on_answer))
+                .and_then(|todo| self.close(&store, todo, said()));
+            return closed
+                .map(|(closed, proof)| vec![closed, proof])
+                .unwrap_or_default();
         };
         let Some((at, aimed)) = names::found(&list, needle) else {
             return vec![format!("no todo {needle:?}; open: {}", open_names(&list))];
         };
-        if is_running(aimed) {
+        // Incident: a small model ticked an item, named it again on its answer, and the label
+        // started it afresh: the answer was held on a list it had just finished, three times.
+        if aimed.state.is_terminal() {
             return Vec::new();
+        }
+        if is_running(aimed) {
+            // Incident: an answer naming its own item done was held for that item being open.
+            let closed = on_answer
+                .then(|| self.close(&store, aimed, said()))
+                .flatten();
+            return closed
+                .map(|(closed, proof)| vec![closed, proof])
+                .unwrap_or_default();
         }
         let mut said = Vec::new();
         let earlier = ran
             .filter(|ran| *ran < at)
             .and_then(|ran| list.items().nth(ran));
-        said.extend(earlier.and_then(|todo| self.close(&store, todo)));
+        let closed = earlier.and_then(|todo| self.close(&store, todo, None));
+        let (closed, proof) = closed.unzip();
+        said.extend(closed);
         let started = own(&store).is_some_and(|now| now.items().nth(at).is_some_and(is_running));
         if !started {
             let start = Op::Start {
@@ -239,7 +287,8 @@ impl Ride {
                 return said;
             }
         }
-        said.push(format!("now running: {}", named(aimed)));
+        said.push(format!("now running: {}", placed(&list, aimed)));
+        said.extend(proof);
         said
     }
 
@@ -258,8 +307,8 @@ impl Ride {
             let list = own(&store)?;
             let aimed =
                 aimed(&list, Some(label.needle.as_deref()?)).filter(|todo| is_running(todo))?;
-            return Some(match self.close(&store, aimed) {
-                Some(closed) => closed,
+            return Some(match self.close(&store, aimed, None) {
+                Some((closed, proof)) => format!("{closed} · {proof}"),
                 None => format!(
                     "{} still running: no landed call holds its proof",
                     id_needle(aimed).as_str()
@@ -282,7 +331,7 @@ impl Ride {
         Some(match tick(&store, aimed, proof_of(args, output)) {
             Ok(list) => {
                 self.hold(None);
-                let next = list.running().map(named);
+                let next = list.running().map(|next| placed(&list, next));
                 let then = next.map_or_else(
                     || "nothing left running".to_owned(),
                     |next| format!("next: {next}"),
@@ -356,10 +405,10 @@ impl AgentTool for Ride {
     ) -> ToolFuture<'a> {
         let label = (args.remove(FIELD).as_ref().and_then(Value::as_str)).map(parse);
         Box::pin(async move {
+            let kept = args.clone();
             let mut said = label
                 .as_ref()
-                .map_or_else(Vec::new, |label| self.before(label));
-            let kept = args.clone();
+                .map_or_else(Vec::new, |label| self.before(label, &kept));
             let mut outcome = self.inner.execute(tool_call_id, args, signal).await;
             let output = yi_types::message::join_text(&outcome.result.content, "\n");
             if self.inner.name() != ANSWER && landed(&outcome, &output) {
@@ -377,10 +426,12 @@ impl AgentTool for Ride {
                     .as_ref()
                     .and_then(|label| self.after(label, &kept, &outcome, &output)),
             );
+            // Invariant: the proof is the row's last part, since a line of output may hold any text.
+            said.sort_by_key(|part| part.starts_with("proof: "));
             if !said.is_empty() {
                 crate::affordance::append(
                     &mut outcome.result,
-                    &format!("[todo: {}]", said.join(" · ")),
+                    &format!("{}{}]", yi_types::todo_row::OPEN, said.join(" · ")),
                 );
             }
             outcome

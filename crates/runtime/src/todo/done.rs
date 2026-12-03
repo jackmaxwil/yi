@@ -83,13 +83,22 @@ pub fn is_drive(item: &Todo) -> bool {
 }
 
 /// Invariant: one drive row per prompt; a `set` that drops it brings it back on the next edit.
-pub fn insert_drive(todos: &TodoStore, landed: bool, inserted: &mut bool) -> Option<String> {
+pub fn insert_drive(
+    todos: &TodoStore,
+    landed: bool,
+    inserted: &mut bool,
+    unmoved: &mut dyn FnMut() -> bool,
+) -> Option<String> {
     let list = todos.list();
     if !landed || list.progress().total == 0 || super::mirror::plan_of(&list).is_some() {
         return None;
     }
     let rows: Vec<&Todo> = list.items().filter(|item| is_drive(item)).collect();
     if rows.iter().any(|item| !item.state.is_terminal()) || (*inserted && !rows.is_empty()) {
+        return None;
+    }
+    // Asked last: the answer may wait on a capture, and every cheaper reason not to add comes first.
+    if unmoved() {
         return None;
     }
     let label = match rows.len() {

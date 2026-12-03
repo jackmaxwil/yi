@@ -1761,9 +1761,13 @@ fn a_flushed_thought_leaves_no_empty_count_row_in_the_live_region() -> TestResul
     });
     yi_tui::render::draw(&mut app, &mut terminal, None);
     let contents = terminal.backend().contents();
+    let counted = contents
+        .lines()
+        .map(str::trim_end)
+        .any(|row| row.trim_start().starts_with("∴ ") && row.ends_with(" 5 chars"));
     assert!(
-        contents.contains("thought ·") && contents.contains("· 5 chars"),
-        "the flushed thought's count row committed:\n{contents}"
+        counted,
+        "the flushed thought's count committed:\n{contents}"
     );
     assert!(
         !contents.contains("thinking ·"),
@@ -2618,7 +2622,11 @@ fn the_recorded_session_orders_every_thought_above_its_prose() -> TestResult {
                 .get(turn..answer)
                 .unwrap_or_default()
                 .iter()
-                .filter(|row| row.contains(thought.as_str()) || row.contains("thought ·"))
+                .filter(|row| {
+                    // Folded, a thought is a `∴` note: its own row, a call's or the answer's.
+                    let folded = row.contains("∴ ");
+                    row.contains(thought.as_str()) || folded
+                })
                 .count();
             assert_eq!(
                 labels,
@@ -2786,16 +2794,28 @@ fn the_recorded_session_titles_nothing_on_a_host_notice() -> TestResult {
             prompts.len(),
             "{mode:?}: only what the user typed is a user cell: {rows:?}"
         );
+        // A turn closes on its receipt rule, and the next opens with one blank above its prompt.
+        let receipts = rows.iter().filter(|row| is_receipt(row)).count();
+        let opened = (rows.windows(2))
+            .filter(|pair| pair[0].is_empty() && pair[1].starts_with('┃'))
+            .count();
         assert_eq!(
-            rows.iter()
-                .filter(|row| row.trim_start().starts_with('─'))
-                .count(),
-            prompts.len().saturating_sub(1),
-            "{mode:?}: a divider opens a turn only for the user's own input, so the notice \
-             left the turn count alone: {rows:?}"
+            (receipts, opened),
+            (prompts.len(), prompts.len().saturating_sub(1)),
+            "{mode:?}: a turn opens only for the user's own input, so the notice left the \
+             turn count alone: {rows:?}"
         );
     }
     Ok(())
+}
+
+/// The rule a turn closes on: `──── ran 1 · 43ms · 3K in / 620 out ──`. A thought's `∴`
+/// note, a step's `✓` close and the answer's titled rule are other rules.
+fn is_receipt(row: &str) -> bool {
+    let note =
+        (row.strip_prefix('─')).and_then(|row| row.trim_start_matches('─').strip_prefix(' '));
+    let note = note.and_then(|note| note.trim_end().strip_suffix(" ──"));
+    note.is_some_and(|note| !(note.contains('─') || note.starts_with(['∴', '✓'])))
 }
 
 /// A user row is the bar plus text; the tint's blank rows carry the bar alone.

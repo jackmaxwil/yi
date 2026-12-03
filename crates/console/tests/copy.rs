@@ -3,19 +3,20 @@ use ratatui::layout::{Position, Rect};
 use ratatui::style::Color;
 use yi_console::select::{Selection, copy, paint, source_span, words};
 
-/// A drag over the drawn frame copied the rails, the bar, the gutter and the padding with
-/// the words; the words are what a reader pastes.
+/// A drag over the drawn frame copied the card's rail, a step's rule, the bar, the gutter and
+/// the padding with the words; the words are what a reader pastes.
 #[test]
 fn a_drag_copies_the_words_and_none_of_the_chrome() {
     let rows = [
-        "│ $ cargo test        ",
-        "│   running 3 tests   ",
+        "$ cargo test          ",
+        "│ running 3 tests     ",
+        "──── ✓ 1 Test · 2s ──",
         "┃   fix the parser    ",
         "• The answer.         ",
         "  And the rest.       ",
         "  ▌ ⚑ reminder note   ",
     ];
-    let area = Rect::new(0, 0, 22, 6);
+    let area = Rect::new(0, 0, 22, 7);
     let mut buffer = Buffer::empty(area);
     for (y, row) in rows.iter().enumerate() {
         buffer.set_string(
@@ -27,12 +28,12 @@ fn a_drag_copies_the_words_and_none_of_the_chrome() {
     }
     let selection = Selection {
         anchor: (0, 0),
-        head: (21, 5),
+        head: (21, 6),
     };
     let rows = paint(&mut buffer, area, selection, Color::Blue);
     assert_eq!(
         copy(&rows, |_| (None, None)),
-        "$ cargo test\n  running 3 tests\nfix the parser\nThe answer.\n  And the rest.\n  ⚑ reminder note"
+        "$ cargo test\nrunning 3 tests\n✓ 1 Test · 2s\nfix the parser\nThe answer.\n  And the rest.\n  ⚑ reminder note"
     );
     assert_eq!(
         words(&["    let a = 1;".to_owned(), "        let b = 2;".to_owned()]),
@@ -177,12 +178,12 @@ fn a_drag_copies_the_place_it_covered_or_its_words() {
 #[test]
 fn a_cell_without_source_copies_its_words_without_chrome() {
     let rows = vec![
-        (0, "  │ $ git status".to_owned()),
+        (0, "  $ git status".to_owned()),
         (1, "  │".to_owned()),
-        (2, "  │   ?? probe/".to_owned()),
+        (2, "  │ ?? probe/".to_owned()),
     ];
     assert_eq!(
         copy(&rows, |_| (Some(3), None)),
-        "$ git status\n\n  ?? probe/"
+        "$ git status\n\n?? probe/"
     );
 }

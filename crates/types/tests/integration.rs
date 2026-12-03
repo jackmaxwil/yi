@@ -27,6 +27,7 @@ mod stream_apply;
 mod text_newtypes;
 mod todo;
 mod todo_record;
+mod todo_row;
 mod url;
 mod wire_roundtrip;
 
