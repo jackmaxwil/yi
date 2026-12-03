@@ -52,7 +52,7 @@ impl PermissionBroker {
             let _first_wiring_wins = child.egress.config.set(egress.clone());
         }
         // `sandbox.hostRecipes` is the person's own config, so a child meets the same recipes too;
-        // host_recipe's `confines_walled` arm is the one place a wall stops them.
+        // host_recipe's `kept_inside` arm is the one place a wall stops them.
         if let Some(recipes) = self.host_recipes.get() {
             let _first_wiring_wins = child.host_recipes.set(recipes.clone());
         }
@@ -138,16 +138,28 @@ impl PermissionBroker {
         self.sandbox.is_some() && self.mode() != crate::PermissionMode::Yolo
     }
 
-    /// A walled holder's call that would leave the sandbox is refused before anyone is asked: one
-    /// that needs the host, a retry of a pathless refusal, or one in a protected dir.
+    /// Invariant: a holder with a wall or a write scope never runs a call outside a sandbox that
+    /// exists, whatever a rule or an approval says: outside, neither holds (#2583).
+    pub(super) fn kept_inside(&self) -> bool {
+        let scoped = || (self.lock_rules().state().rules.iter()).any(yi_permission::is_write_scope);
+        (self.walled || self.launched || scoped()) && self.contains()
+    }
+
+    /// Refused unasked, what no contained run serves a held holder: a walled child's host need, a
+    /// credential store or a desktop or browser driver, a pathless refusal's retry, a protected dir.
     pub(super) fn walled_retry(
         &self,
         command: Option<&str>,
         refusal: Option<&yi_tools::SandboxRefusal>,
     ) -> Option<String> {
-        let confined = command.filter(|_| self.confines_walled());
-        if let Some((why, _)) = confined.and_then(|text| super::leaves_sandbox(text, &self.context))
-        {
+        let confined = command.filter(|_| self.kept_inside());
+        let host = match self.confines_walled() {
+            true => confined
+                .and_then(|text| super::leaves_sandbox(text, &self.context))
+                .map(|(why, _)| why),
+            false => confined.and_then(|text| self.host_only(text)),
+        };
+        if let Some(why) = host {
             return Some(crate::gate::walled_host_refusal(why));
         }
         if let (Some(_), Some(yi_tools::SandboxRefusal::Scopes(_))) = (confined, refusal) {
@@ -156,13 +168,25 @@ impl PermissionBroker {
             ));
         }
         let (true, Some(sandbox), Some(yi_tools::SandboxRefusal::Path(path))) =
-            (self.walled, &self.sandbox, refusal)
+            (self.walled || self.kept_inside(), &self.sandbox, refusal)
         else {
             return None;
         };
         let dir = path.parent().unwrap_or(path);
         let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
         protected(Some(sandbox), &dir).then(|| crate::gate::walled_refusal(path))
+    }
+
+    /// What no contained run can serve: a credential store the profile denies, or a program that
+    /// drives this machine's desktop or browser. Anything else a held holder runs contained.
+    fn host_only(&self, command: &str) -> Option<&'static str> {
+        let drives = (yi_permission::command_segments(command).iter())
+            .filter_map(|argv| yi_permission::host_need(argv))
+            .find(|why| matches!(*why, "desktop control" | "browser control"));
+        drives.or_else(|| {
+            yi_permission::command_reads_credentials(command, &self.context)
+                .map(|_| "credential stores")
+        })
     }
 
     /// Makes `dir` writable to every contained run, as an "always" on a widened retry would, but
