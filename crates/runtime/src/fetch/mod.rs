@@ -133,13 +133,23 @@ pub trait MemberTrees: Send + Sync {
 /// A reader's or worker's way to its parent's family of trees: weak, as [`ParentTranscript`] is.
 pub struct ParentTrees(pub std::sync::Weak<crate::subagent::SubagentHost>);
 
+/// Invariant: under a launch wall a child reaches its family's worktrees and none of the free
+/// trees its parent forked, which the parent's own owner test would let through.
 impl MemberTrees for ParentTrees {
     fn cwd_of(&self, agent: &str) -> Option<PathBuf> {
-        MemberTrees::cwd_of(&*self.0.upgrade()?, agent)
+        let host = self.0.upgrade()?;
+        match host.held_wall().binding() {
+            true => crate::subagent::SubagentHost::cwd_of(&host, agent),
+            false => MemberTrees::cwd_of(&*host, agent),
+        }
     }
 
     fn diff_rows(&self, agent: &str) -> Result<Vec<String>, String> {
         let host = self.0.upgrade().ok_or("the parent session has ended")?;
+        let member = crate::subagent::SubagentHost::cwd_of(&host, agent).is_some();
+        if host.held_wall().binding() && !member {
+            return Err(format!("no tree named \"{agent}\" here"));
+        }
         MemberTrees::diff_rows(&*host, agent)
     }
 }
@@ -410,6 +420,12 @@ fn unsupported(url: &Url, missing: &'static str) -> FetchError {
     }
 }
 
+const FAMILY: &str = "family";
+const TREE: &str = "tree";
+const DOCS: &str = "yi";
+/// The schemes the resolver serves beyond [`Scheme`]'s own: Yi's stores, which name no host.
+pub(crate) const OWN_SCHEMES: [&str; 3] = [FAMILY, TREE, DOCS];
+
 /// Invariant: read-only, always — there is no write path through a URL; every
 /// effect stays a tool call under permission.
 pub struct Resolver {
@@ -627,7 +643,7 @@ impl Resolver {
             }
             Scheme::Kernel => self.resolve_kernel(url, page),
             Scheme::History => self.resolve_history(url, page),
-            Scheme::External(scheme) if scheme == "tree" && url.path().ends_with('/') => {
+            Scheme::External(scheme) if scheme == TREE && url.path().ends_with('/') => {
                 self.resolve_tree_rows(url, page)
             }
             _ if page.is_some() => Err(FetchError::BadAddress {
@@ -639,9 +655,9 @@ impl Resolver {
             Scheme::Checkpoint => whole(self.resolve_checkpoint(url)),
             Scheme::Mcp => whole(self.resolve_mcp(url)),
             Scheme::User => whole(self.resolve_user(url)),
-            Scheme::External(scheme) if scheme == "family" => whole(self.resolve_family(url)),
-            Scheme::External(scheme) if scheme == "tree" => whole(self.resolve_tree(url)),
-            Scheme::External(scheme) if scheme == "yi" => whole(self.resolve_docs(url)),
+            Scheme::External(scheme) if scheme == FAMILY => whole(self.resolve_family(url)),
+            Scheme::External(scheme) if scheme == TREE => whole(self.resolve_tree(url)),
+            Scheme::External(scheme) if scheme == DOCS => whole(self.resolve_docs(url)),
             Scheme::External(scheme) => Err(FetchError::External {
                 url: url.to_string(),
                 scheme: scheme.clone(),
@@ -722,9 +738,7 @@ impl Resolver {
     /// serves a host file judges by this, so no spelling or link reaches a transcript.
     pub(super) fn wall(&self) -> Wall {
         let stores = self.session_stores.iter().filter(|_| !self.wall.is_empty());
-        let mut wall = self.wall.clone();
-        wall.deny_read.extend(stores.cloned());
-        wall
+        self.wall.clone().reading_none_of(stores.cloned())
     }
 
     pub(super) fn plans_dir(&self) -> &std::path::Path {
@@ -943,6 +957,7 @@ mod tests {
             deny_url: vec!["plan://forbidden".to_owned()],
             container: None,
             isolated: false,
+            ..Default::default()
         };
         let resolver = Resolver::new(workspace.to_path_buf(), wall);
         let path_walled: Url = "local://secret/key.txt".parse()?;
@@ -1023,6 +1038,7 @@ mod tests {
             deny_url: Vec::new(),
             container: None,
             isolated: false,
+            ..Default::default()
         };
         let resolver = Resolver::new(workspace.to_path_buf(), wall);
         let escape: Url = "local://escape.txt".parse()?;

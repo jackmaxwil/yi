@@ -92,6 +92,49 @@ impl Lane {
     }
 }
 
+std::thread_local! {
+    static UNSTORED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Runs `work` with every snapshot taken on this thread leaving out `names`, repository paths
+/// that mean the same in every copy, so a launch wall's untracked reads never reach git's store.
+pub fn leaving_out<T>(names: Vec<String>, work: impl FnOnce() -> T) -> T {
+    let held = UNSTORED.with(|cell| cell.replace(names));
+    let done = work();
+    UNSTORED.with(|cell| cell.replace(held));
+    done
+}
+
+/// Incident: `add` then `rm --cached` still wrote the walled file's blob to the store. Only the
+/// tracked and unignored files under the left-out names are named; `add -A` skips the ignored.
+fn unstored_files(
+    run: &dyn Fn(&[&str]) -> Result<String, LaneError>,
+) -> Result<Vec<String>, LaneError> {
+    let names: Vec<String> = UNSTORED.with(|cell| cell.borrow().clone());
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut args = vec![
+        "ls-files",
+        "-z",
+        "--full-name",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+        "--",
+    ];
+    let specs: Vec<String> = names
+        .iter()
+        .map(|name| format!(":(top,literal){name}"))
+        .collect();
+    args.extend(specs.iter().map(String::as_str));
+    let files = run(&args)?;
+    let files = files.split('\0').filter(|file| !file.is_empty());
+    Ok(files
+        .map(|file| format!(":(exclude,top,literal){file}"))
+        .collect())
+}
+
 /// `tree`'s files as a commit nobody's branch holds: the index is a copy, so the child's staging is
 /// untouched, and ignored files stay out as they do from a person's own `git add`.
 pub fn snapshot(tree: &Path, deadline: Option<Instant>) -> Result<Sha, LaneError> {
@@ -115,7 +158,13 @@ pub fn snapshot(tree: &Path, deadline: Option<Instant>) -> Result<Sha, LaneError
     let result = copied
         .map_err(|error| LaneError::Forge(error.to_string()))
         .and_then(|_| {
-            run(&["add", "-A"])?;
+            let mut add = vec!["add", "-A"];
+            let left_out = unstored_files(&run)?;
+            if !left_out.is_empty() {
+                add.extend(["--", ":/"]);
+                add.extend(left_out.iter().map(String::as_str));
+            }
+            run(&add)?;
             let written = run(&["write-tree"])?;
             let commit = ["commit-tree", written.trim(), "-p", "HEAD", "-m", "check"];
             run(&[&identity(tree)[..], &commit[..]].concat())

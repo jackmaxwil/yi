@@ -167,6 +167,12 @@ pub trait Tool: Send + Sync {
         false
     }
 
+    /// Invariant: true for a program from the user's tools directory, which runs on the host
+    /// with no sandbox profile, so a walled holder meets it by origin rather than by name.
+    fn user_program(&self) -> bool {
+        false
+    }
+
     /// Shell commands this call arms to run later on the host, outside any sandbox (a todo
     /// blocked on `exec://`); the gate judges each as the bash call it amounts to.
     fn arms(&self, _input: &Map<String, Value>) -> Vec<String> {

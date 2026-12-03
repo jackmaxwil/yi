@@ -214,6 +214,11 @@ impl SubagentHost {
         let parent = self.options.cwd.clone();
         let files = changed_files(&parent, &settled.candidate, deadline)
             .map_err(|error| error.to_string())?;
+        if let Some(wall) = self.strict("rlm.merge_worktree") {
+            let names = files.as_array().into_iter().flatten();
+            let names = names.filter_map(|file| file["path"].as_str().map(str::to_owned));
+            self.refuse_writes(&wall, "rlm.merge_worktree", &names.collect::<Vec<_>>())?;
+        }
         reply.insert("files".to_owned(), files);
         let budget = Duration::from_millis(crate::goal::DEFAULT_CHECK_TIMEOUT_MS);
         let red = check

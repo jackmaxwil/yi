@@ -94,7 +94,16 @@ impl SubagentHost {
         kwargs: &Map<String, Value>,
     ) -> Result<crate::wall::Wall, String> {
         let grant = self.grant.lock().map_err(|_| "lease state poisoned")?;
-        Ok(crate::wall::Wall::from_kwargs(kwargs, &self.options.cwd)?.under(&grant.wall))
+        let wall = crate::wall::Wall::from_kwargs(kwargs, &self.options.cwd)?;
+        wall.under(&grant.wall)
+            .map_err(|refused| refused.to_string())
+    }
+
+    /// Invariant: a poisoned grant still yields the wall it guards; a default would remove it.
+    pub(crate) fn held_wall(&self) -> crate::wall::Wall {
+        let grant = self.grant.lock();
+        let grant = grant.unwrap_or_else(std::sync::PoisonError::into_inner);
+        grant.wall.clone()
     }
 
     /// The wall and tokens this host was itself granted; a root holds neither.

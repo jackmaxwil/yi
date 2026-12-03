@@ -76,7 +76,7 @@ class KitImport(unittest.TestCase):
         kit = pathlib.Path(forge.__file__).parent
         for name in ("forge", "gitrun", "ledger"):
             module = types.ModuleType(name)
-            module.__file__ = f"/opt/app/yi_sdk/kit/{name}.py"
+            module.__file__, module.__package__ = f"/opt/app/yi_sdk/kit/{name}.py", "yi_sdk.kit"
             exec(compile((kit / f"{name}.py").read_text(), module.__file__, "exec"), module.__dict__)
             needs = {"forge": "graph", "ledger": "recorded"}.get(name)
             if needs:

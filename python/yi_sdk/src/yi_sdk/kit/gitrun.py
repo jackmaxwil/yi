@@ -10,6 +10,11 @@ import signal
 import subprocess
 import sys
 
+try:
+    from . import tape
+except ImportError:
+    import tape
+
 # The bots' and the gates' one limit on a git call; a person's hooked commit and push name their own.
 SECS = 300
 
@@ -33,14 +38,17 @@ def run(command, *, timeout, capture=True, **options):
         # Invariant: no terminal and no stdin, so a credential prompt fails at once; its own session, so a timeout kills its hooks too.
         options = {**options, "env": {**(options.get("env") or os.environ), "GIT_TERMINAL_PROMPT": "0"}, "start_new_session": True}
     stdin = subprocess.PIPE if data is not None else subprocess.DEVNULL if alone else None
-    with subprocess.Popen(command, stdin=stdin, stdout=piped, stderr=piped, **options) as child:
-        try:
-            stdout, stderr = child.communicate(data, timeout=timeout)
-        except subprocess.TimeoutExpired:
-            os.killpg(child.pid, signal.SIGKILL) if alone else child.kill()
-            child.wait()
-            raise
-    return subprocess.CompletedProcess(command, child.returncode, stdout, stderr)
+
+    def call():
+        with subprocess.Popen(command, stdin=stdin, stdout=piped, stderr=piped, **options) as child:
+            try:
+                stdout, stderr = child.communicate(data, timeout=timeout)
+            except subprocess.TimeoutExpired:
+                os.killpg(child.pid, signal.SIGKILL) if alone else child.kill()
+                child.wait()
+                raise
+        return subprocess.CompletedProcess(command, child.returncode, stdout, stderr)
+    return tape.taped("git", command, data, call, options.get("env"))
 
 
 def out(command, *, timeout, **options):

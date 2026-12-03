@@ -19,6 +19,7 @@ fn sandbox(writable: Vec<PathBuf>) -> yi_tools::Sandbox {
         sealed: Vec::new(),
         host_owned: Vec::new(),
         spared: Vec::new(),
+        loopback: None,
     }
 }
 

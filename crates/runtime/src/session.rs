@@ -174,6 +174,7 @@ struct RunParts {
     compactor: Option<Arc<crate::compaction::Compactor>>,
     on_compacted: Option<Arc<dyn Fn() + Send + Sync>>,
     tool_cwd: Option<std::path::PathBuf>,
+    wall: crate::wall::Wall,
 }
 
 pub struct AgentSession {
@@ -472,11 +473,11 @@ impl AgentSession {
         }
     }
 
+    /// Invariant: a poisoned lock still yields the wall it guards; a default would remove it.
     pub fn wall(&self) -> crate::wall::Wall {
-        self.wall
-            .lock()
-            .map(|wall| wall.clone())
-            .unwrap_or_default()
+        let held = self.wall.lock();
+        held.unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     pub fn rules_engine(&self) -> Option<Arc<crate::rules::RuleEngine>> {
@@ -817,6 +818,7 @@ impl AgentSession {
             compactor: self.compactor.clone(),
             on_compacted: self.on_compacted.lock().ok().and_then(|slot| slot.clone()),
             tool_cwd: self.tool_cwd.lock().ok().and_then(|slot| slot.clone()),
+            wall: self.wall(),
         }
     }
 
@@ -989,6 +991,36 @@ pub async fn next_event(
 mod tests {
     use std::ops::ControlFlow;
     use std::time::Duration;
+
+    /// A session whose wall lock was poisoned by a panic still reports its wall; a default in its
+    /// place would have dropped every refusal the wall makes.
+    #[test]
+    fn a_poisoned_wall_lock_keeps_the_wall() -> Result<(), crate::wall::Unlaunchable> {
+        let provider = std::sync::Arc::new(crate::ProviderStream::new(None));
+        let config = crate::SessionConfig {
+            system_prompt: String::new(),
+            model: yi_ai::faux::faux_model(),
+            thinking_level: None,
+            tool_execution: yi_loop::ExecutionMode::Sequential,
+        };
+        let session = super::AgentSession::new(config, provider);
+        let wall = crate::wall::Wall {
+            deny_url: vec!["https://walled.example".to_owned()],
+            ..crate::wall::Wall::default()
+        }
+        .launched()?;
+        session.set_wall(wall.clone());
+        let poisoned = std::thread::scope(|scope| {
+            let held = scope.spawn(|| {
+                let _guard = session.wall.lock();
+                std::panic::resume_unwind(Box::new("a broken session"));
+            });
+            held.join().is_err()
+        });
+        assert!(poisoned && session.wall.is_poisoned());
+        assert_eq!(session.wall(), wall);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn a_wake_fired_while_polling_is_not_lost() -> Result<(), tokio::time::error::Elapsed> {

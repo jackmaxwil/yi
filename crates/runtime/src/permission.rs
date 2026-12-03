@@ -148,6 +148,16 @@ pub(crate) fn extract_targets(
     targets
 }
 
+/// Invariant: a launch wall that names a loopback address leaves a contained process one
+/// loopback port, the proxy's; with no proxy it is port 0, on which nothing ever listens.
+pub(crate) fn narrow_loopback(profile: &mut yi_tools::Sandbox, wall: &crate::wall::Wall) {
+    let egress = crate::wall::table::Effect::Egress.name();
+    if wall.table.binds(egress, wall) && wall.names_loopback() {
+        let port = crate::egress::Proxy::shared().map_or(0, |proxy| proxy.port());
+        profile.loopback = Some(port);
+    }
+}
+
 impl PermissionBroker {
     pub fn new(
         mode: PermissionMode,
@@ -388,6 +398,7 @@ impl PermissionBroker {
         profile.deny_write.extend_from_slice(&wall.deny_write);
         profile.deny_write.extend(claude_dir(Some(self)));
         profile.deny_read.extend_from_slice(&wall.deny_read);
+        narrow_loopback(&mut profile, wall);
         Some(profile)
     }
 
