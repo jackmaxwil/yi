@@ -827,8 +827,9 @@ class Core:
         self.replies, self.forget, self.serial, self.children, self.info = {}, set(), 0, {}, {}
         # The `_yi/host` requests in flight: an ask about a command one carries names its id.
         self.hosting = set()
-        # The code of each cell this program sent with `_yi/kernel_execute`: its ask carries it.
-        self.cells = set()
+        # The token of each cell this program sent with `_yi/kernel_execute`, which its ask carries,
+        # by request id until the reply names the cell, then by call id until the cell ends.
+        self.cells, self.cell_calls = {}, {}
         cwd = options.get("cwd") or (None if attached else os.getcwd())
         self.cwd = cwd and os.path.abspath(os.fspath(cwd))
         # Every run on the session, any client's: `events()` and `pending()` read it.
@@ -841,7 +842,8 @@ class Core:
         if forget:
             self.forget.add(rid)
         if method == "_yi/kernel_execute":
-            self.cells.add(params.get("code"))
+            params = {**params, "token": params.get("token") or uuid.uuid4().hex}
+            self.cells[rid] = params["token"]
         frame = {"jsonrpc": "2.0", "method": method, "params": params, "id": rid}
         self.dead = self.dead or not (yield ("send", json.dumps(frame)))
         return rid
@@ -1046,7 +1048,8 @@ class Core:
     def hosted(self, params):
         """The ask one of this program's `_yi/host` requests in flight brought, as a `bash` call, or
         one of its `_yi/kernel_execute` cells brought, as an `ipython` call; else None. Yi names the
-        request as `_yi/host:<id>` and puts the command in the patch, or puts the cell's code there."""
+        request as `_yi/host:<id>` and puts the command in the patch; a cell's ask carries the token
+        this program sent it with as `_meta.yi.cell` and its code in the patch."""
         subject = (params.get("subject") or {}).get("toolCall") or {}
         diff = next((c for c in subject.get("content") or () if c.get("type") == "diff"), {})
         patch = (diff.get("patch") or {}).get("text")
@@ -1055,8 +1058,9 @@ class Core:
         said = (params.get("title", ""), params.get("description", ""), rules, None, patch)
         if patch is not None and asker.startswith("_yi/host:") and asker[len("_yi/host:"):] in self.hosting:
             return ToolCall("bash", {"command": patch}, "", *said)
-        if patch is not None and asker.startswith("user-") and patch in self.cells:
-            return ToolCall("ipython", {"code": patch}, asker, *said)
+        cell = ((params.get("_meta") or {}).get("yi") or {}).get("cell")
+        if cell is not None and cell in (*self.cells.values(), *self.cell_calls.values()):
+            return ToolCall("ipython", {"code": patch or ""}, asker, *said)
         return None
 
     def plan_op(self, op, args, plan, request_id, expected_revision, artifacts=None):
@@ -1096,6 +1100,9 @@ class Core:
                 else:
                     turn.replied(frame.get("result") or {})
             else:
+                call, token = (frame.get("result") or {}).get("callId"), self.cells.pop(rid, None)
+                if call is not None and token is not None:
+                    self.cell_calls[call] = token
                 self.replies[rid] = frame
         elif method == "session/request_permission" and rid is not None:
             yield from self.permission(rid, frame.get("params") or {})
@@ -1106,6 +1113,8 @@ class Core:
                                        "error": {"code": -32601, "message": f"{method}: not served by yi-sdk"}}))
         elif method == "session/update" and (frame.get("params") or {}).get("sessionId") == self.sid:
             update = frame["params"].get("update") or {}
+            if update.get("sessionUpdate") == "tool_call_update" and update.get("status") in ("completed", "failed", "cancelled"):
+                self.cell_calls.pop(update.get("toolCallId"), None)
             for turn in turns:
                 turn.feed(update)
             for feed in self.feeds:

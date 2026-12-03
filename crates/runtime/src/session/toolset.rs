@@ -44,7 +44,7 @@ impl AgentSession {
     }
 
     /// A cell an ACP client sends: the session's own gate judges it as the model's `ipython`
-    /// call, then it runs as a client's cell, stopped by its own flag.
+    /// call, then it runs as a client's cell, stopped by its own flag or the session's.
     pub async fn client_cell(
         &self,
         call_id: &str,
@@ -52,10 +52,9 @@ impl AgentSession {
         cancelled: yi_tools::CancelFlag,
     ) -> yi_loop::ToolOutcome {
         let tool = (self.kernel_service()).map(crate::kernel::client::cell_tool);
-        let Some(gated) = tool.and_then(|tool| {
-            self.gated(vec![tool], (None, false), Some(cancelled))
-                .next()
-        }) else {
+        let flag = Some(Arc::clone(&cancelled));
+        let Some(gated) = tool.and_then(|tool| self.gated(vec![tool], (None, false), flag).next())
+        else {
             let result = yi_loop::tool::error_tool_result("no kernel is attached");
             return yi_loop::ToolOutcome {
                 result,
@@ -64,7 +63,16 @@ impl AgentSession {
         };
         let args = serde_json::Map::from_iter([("code".to_owned(), code.into())]);
         let signal = yi_loop::interrupt::InterruptSignal::default();
-        gated.execute(call_id, args, &signal).await
+        let outcome = gated.execute(call_id, args, &signal).await;
+        if !cancelled() {
+            return outcome;
+        }
+        let aborted = yi_types::event::ToolErrorKind::Aborted;
+        let why = "Operation aborted: the client cancelled the cell";
+        yi_loop::ToolOutcome {
+            result: yi_loop::tool::error_tool_result_kind(why, aborted),
+            is_error: true,
+        }
     }
 
     fn gated(
@@ -86,8 +94,10 @@ impl AgentSession {
                 // The deadline cancels like Esc, a last word early: bash dies, the cell stops.
                 Arc::new(move || shared.signal.is_fired() || shared.last_word_due())
             });
+            let adapter =
+                crate::tools::ToolAdapter::new(tool, cwd.clone(), cancelled, permission.clone());
             Arc::new(
-                crate::tools::ToolAdapter::new(tool, cwd.clone(), cancelled, permission.clone())
+                adapter
                     .with_auto_background(auto_background)
                     .with_waits(waits)
                     .with_rules(rules.clone())

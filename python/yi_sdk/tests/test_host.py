@@ -206,17 +206,26 @@ class HostReplies(unittest.TestCase):
         self.assertIsNone(self.core.hosted(ask("touch x", "call-1")), "a turn's own call")
 
     def test_only_an_ask_about_a_cell_this_program_sent_reaches_approve(self):
-        ask = lambda code, call_id: {"title": "ipython requires permission",
-                                     "description": "tool invocation is not read-only: ipython",
-                                     "subject": {"toolCall": {"toolCallId": call_id, "content": [
-                                         {"type": "diff", "changes": [], "patch": {"format": "git_patch", "text": code}}]}}}
-        self.assertIsNone(self.core.hosted(ask("print(1)", "user-1")), "no cell was sent")
-        answered(self.core, self.core.call("_yi/kernel_execute", {"sessionId": "s1", "code": "print(1)"}),
-                 {"result": {"callId": "user-1"}})
-        call = self.core.hosted(ask("print(1)", "user-1"))
-        self.assertEqual((call.tool, call.args, call.id), ("ipython", {"code": "print(1)"}, "user-1"))
-        self.assertIsNone(self.core.hosted(ask("print(2)", "user-2")), "another client's cell")
-        self.assertIsNone(self.core.hosted(ask("print(1)", "call-1")), "the model's own cell")
+        ask = lambda code, call_id, cell: {"title": "ipython requires permission",
+                                           "description": "tool invocation is not read-only: ipython",
+                                           "subject": {"toolCall": {"toolCallId": call_id, "content": [
+                                               {"type": "diff", "changes": [], "patch": {"format": "git_patch", "text": code}}]}},
+                                           **({"_meta": {"yi": {"cell": cell}}} if cell else {})}
+        _, sent = answered(self.core, self.core.call("_yi/kernel_execute", {"sessionId": "s1", "code": "print(1)"}),
+                           {"result": {"callId": "user-1"}})
+        token = sent[0]["params"]["token"]
+        self.assertIsNone(self.core.hosted(ask("print(1)", "user-2", None)), "another client's cell, same code")
+        self.assertIsNone(self.core.hosted(ask("print(1)", "user-2", "theirs")), "another client's token")
+        call = self.core.hosted(ask("print(1) # a hook's rewrite", "user-1", token))
+        self.assertEqual((call.tool, call.args, call.id), ("ipython", {"code": "print(1) # a hook's rewrite"}, "user-1"))
+        ended = {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s1", "update": {
+            "sessionUpdate": "tool_call_update", "toolCallId": "user-1", "status": "completed"}}}
+        pumped = self.core.pump()
+        next(pumped)
+        with self.assertRaises(StopIteration):
+            pumped.send(ended)
+        self.assertEqual((self.core.cells, self.core.cell_calls), ({}, {}), "an ended cell is still held")
+        self.assertIsNone(self.core.hosted(ask("print(1)", "user-1", token)), "an ended cell's token")
 
     def test_a_tree_is_refused_by_a_session_that_did_not_make_it(self):
         mine, theirs = object.__new__(yi_sdk.Session), object.__new__(yi_sdk.Session)

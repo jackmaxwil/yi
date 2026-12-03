@@ -1061,9 +1061,13 @@ it: it runs in the walled kernel's sandbox, which on Linux leaves the network op
 
 A cell the program sends with `_yi/kernel_execute` is judged exactly as the model's own `ipython` call
 is: the same mode, allow and gate rules, launch wall and scope, and the same ask, which comes to this
-program's `approve=` as a `session/request_permission` about an `ipython` call (apex/yi#2518). A
-rejected cell runs nothing and settles as failed with `Permission denied: …`. The host requests it
-makes run as the model's cell's would, except `yi.tools` calls, which only the model's cell makes.
+program's `approve=` as a `session/request_permission` about an `ipython` call (apex/yi#2518). The
+request's `token` comes back on that ask as `_meta.yi.cell`, and yi-sdk answers only the asks
+carrying a token it sent. A rejected cell runs nothing and settles as failed with `Permission
+denied: …`; `session/cancel` takes back a cell's open ask and ends it as cancelled. The host requests
+it makes run as the model's cell's would, except `yi.tools` calls, which only the model's cell makes.
+A cell can leave code in the kernel, a hook, a thread or a patched function, that later acts with
+the model's authority, so send cells only to a session you would let the model run code in.
 
 ### Rules, a name and a token limit for the root
 

@@ -112,6 +112,26 @@ pub fn submit_request(
     }))
 }
 
+/// An ACP client's `_yi/plan` submit: every command it carries meets the gate a client's
+/// `plan.op` meets, before anything is stored or run (#2518).
+pub fn submit_for_client(
+    service: &super::PlanService,
+    payload: &Map<String, Value>,
+    beat: Option<&crate::schedule::HeartbeatService>,
+) -> Result<Value, String> {
+    let (engine, actor) = service
+        .engine()
+        .ok_or_else(|| "no plan engine is attached".to_owned())?;
+    let args = submission_of(payload)?.args;
+    let request = request(&actor, &args).map_err(|error| error.to_string())?;
+    let gate = beat.and_then(crate::schedule::HeartbeatService::gate);
+    let commands = super::request::armed(&args);
+    crate::kernel::client::as_client(Some("_yi/plan".to_owned()), || {
+        super::client::judged(&engine, &request, (&[], &[]), gate.as_deref(), commands)
+    })?;
+    submit_request(service, payload, None)
+}
+
 /// A submission by a principal that may apply the op runs as that principal; one the owner may
 /// not apply is confirmed by the human, or refused when no prompt can reach one.
 pub fn submit(

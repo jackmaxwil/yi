@@ -3164,8 +3164,8 @@ fn a_clients_subscription_keeps_the_floor_the_checkout_and_its_own_source() -> T
     client.finish()
 }
 
-/// Dies with a client completing, blocking or replacing a live goal the person or the model set,
-/// a finished one blocking a client's, or a client goal's budget unbounded.
+/// Dies with a finished goal blocking a client's, or a client goal's budget unbounded. A goal set
+/// over `_yi/goal` is a client's too; the model's out of a client's reach is in goal_e2e.
 #[test]
 fn a_client_settles_and_replaces_only_its_own_goal() -> TestResult {
     let dir = scratch_repo("yi-host-owngoal")?;
@@ -3178,23 +3178,11 @@ fn a_client_settles_and_replaces_only_its_own_goal() -> TestResult {
     let mut made = person(json!("create"));
     (made["objective"], made["tokenBudget"]) = (json!("ship it"), json!(100));
     let made = client.request("person", "_yi/goal", made)?;
-    result_of(made.last().ok_or("a reply")?)?;
-    let theirs = "this session's goal was set by the person or the model, not by a client: a client settles or replaces only a goal a client created";
-    let attempts = [
-        ("goal.update", json!({"status": "blocked"})),
-        ("goal.update", json!({"status": "complete"})),
-        ("goal.create", goal(json!(100))),
-    ];
-    for (n, (verb, payload)) in attempts.iter().enumerate() {
-        let reply = host(
-            &mut client,
-            &format!("t{n}"),
-            &session,
-            verb,
-            payload.clone(),
-        )?;
-        assert_eq!(reply["error"]["message"], theirs, "{verb}: {reply}");
-    }
+    let made = result_of(made.last().ok_or("a reply")?)?;
+    assert_eq!(
+        made["goal"]["byClient"], true,
+        "a `_yi/goal` goal is not a client's: {made}"
+    );
     let mut done = person(json!("update"));
     done["status"] = json!("complete");
     let done = client.request("done", "_yi/goal", done)?;
@@ -4515,7 +4503,7 @@ fn cell_answered(
     session: &str,
     (code, kind): (&str, &str),
 ) -> Result<(Vec<Value>, Value), Box<dyn Error>> {
-    let params = json!({"sessionId": session, "code": code});
+    let params = json!({"sessionId": session, "code": code, "token": format!("token-{id}")});
     let sent = client.request(id, "_yi/kernel_execute", params)?;
     let call = (sent.last()).and_then(|frame| frame["result"]["callId"].as_str());
     let call = call
@@ -4585,10 +4573,17 @@ fn a_clients_cell_is_asked_as_the_models_and_a_rejection_runs_nothing() -> TestR
                 ask["params"]["title"].clone(),
                 call["toolCallId"].clone(),
                 shown.clone(),
+                ask["params"]["_meta"]["yi"]["cell"].clone(),
             )
         });
         let call = settled["params"]["update"]["toolCallId"].clone();
-        let expected = (json!("ipython requires permission"), call, json!(code));
+        let token = json!(format!("token-k{n}"));
+        let expected = (
+            json!("ipython requires permission"),
+            call,
+            json!(code),
+            token,
+        );
         assert_eq!(asked, Some(expected), "cell {n} ran unasked: {settled}");
         let update = &settled["params"]["update"];
         let shown = update["content"].to_string();
@@ -4730,5 +4725,137 @@ fn a_hook_a_clients_cell_left_meets_the_ask_the_models_call_gets() -> TestResult
         "the hook's command ran as the model's call unasked"
     );
     assert!(!marker.exists(), "a rejected hook command ran");
+    client.finish()
+}
+
+/// Sends a `_yi/goal` request in ask mode and answers each ask it brings with `kind`: the asks
+/// and the reply.
+fn goal_answered(
+    client: &mut AcpClient,
+    id: &str,
+    params: Value,
+    kind: &str,
+) -> Result<(Vec<Value>, Value), Box<dyn Error>> {
+    client.send(&json!({"jsonrpc": "2.0", "id": id, "method": "_yi/goal", "params": params}))?;
+    let mut asks = Vec::new();
+    loop {
+        let seen = client.read_until(|frame| {
+            frame["id"] == id || frame["method"] == "session/request_permission"
+        })?;
+        let last = seen.last().cloned().ok_or("no frame")?;
+        if last["method"] != "session/request_permission" {
+            return Ok((asks, last));
+        }
+        let chosen = json!({"outcome": {"outcome": "selected", "optionId": kind}});
+        client.send(&json!({"jsonrpc": "2.0", "id": last["id"], "result": chosen}))?;
+        asks.push(last);
+    }
+}
+
+/// Dies with a goal a client sets over `_yi/goal` arming or running its check unasked: the
+/// check is asked about at create and again at `complete`, and a rejection runs nothing.
+#[test]
+fn a_clients_goal_over_yi_goal_asks_before_its_check_runs() -> TestResult {
+    let dir = scratch_repo("yi-goal-ask")?;
+    let script = faux_script(&dir, &[json!({"text": "hi"})])?;
+    let mut client = spawn(&dir, &["--model", "faux/faux-1", "--faux", &script])?;
+    let session = new_faux_session(&mut client, &dir)?;
+    let ask = json!({"sessionId": session, "configId": "mode", "type": "id", "value": "ask"});
+    client.request("mode", "session/set_config_option", ask)?;
+    let marker = dir.join("goal-checked");
+    let check = format!("touch '{}'", marker.display());
+    let create =
+        json!({"sessionId": session, "action": "create", "objective": "o", "check": check});
+    let (asked, refused) = goal_answered(&mut client, "g0", create.clone(), "reject_once")?;
+    assert_eq!(asked.len(), 1, "the check was armed unasked: {refused}");
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("refused")),
+        "{refused}"
+    );
+    let (_, made) = goal_answered(&mut client, "g1", create, "allow_once")?;
+    assert_eq!(made["result"]["goal"]["status"], "active", "{made}");
+    let complete = json!({"sessionId": session, "action": "update", "status": "complete"});
+    let (asked, refused) = goal_answered(&mut client, "g2", complete, "reject_once")?;
+    assert_eq!(
+        asked.len(),
+        1,
+        "the check ran at complete unasked: {refused}"
+    );
+    assert!(refused.get("error").is_some(), "{refused}");
+    assert!(!marker.exists(), "a rejected check ran");
+    client.finish()
+}
+
+/// Dies with a plan a client submits over `_yi/plan` storing a command unasked: a delegation's
+/// accept check, which runs on the host when the child submits.
+#[test]
+fn a_clients_plan_submit_asks_before_it_arms_a_command() -> TestResult {
+    let dir = scratch_repo("yi-plan-ask")?;
+    let script = faux_script(&dir, &[json!({"text": "hi"})])?;
+    let mut client = spawn(&dir, &["--model", "faux/faux-1", "--faux", &script])?;
+    let session = new_faux_session(&mut client, &dir)?;
+    let ask = json!({"sessionId": session, "configId": "mode", "type": "id", "value": "ask"});
+    client.request("mode", "session/set_config_option", ask)?;
+    let accept = format!("touch '{}'", dir.join("planned").display());
+    let spec = json!({"role": "writer", "budget": 1000});
+    let delegation = json!({"spec": spec, "accept": {"command": accept}});
+    let args =
+        json!({"op": "init", "goal": "g", "todos": [{"label": "x", "delegation": delegation}]});
+    let submit = json!({"sessionId": session, "action": "submit", "args": args});
+    client.send(&json!({"jsonrpc": "2.0", "id": "p", "method": "_yi/plan", "params": submit}))?;
+    let seen = client.read_until(|frame| {
+        frame["id"] == "p" || frame["method"] == "session/request_permission"
+    })?;
+    let ask = seen.last().cloned().ok_or("no frame")?;
+    assert_eq!(
+        ask["method"], "session/request_permission",
+        "the plan armed a command unasked: {ask}"
+    );
+    let reject = json!({"outcome": {"outcome": "selected", "optionId": "reject_once"}});
+    client.send(&json!({"jsonrpc": "2.0", "id": ask["id"], "result": reject}))?;
+    let reply = client.read_until(|frame| frame["id"] == "p")?;
+    let reply = reply.last().ok_or("no reply")?;
+    assert!(
+        reply.get("error").is_some(),
+        "a rejected plan was stored: {reply}"
+    );
+    client.finish()
+}
+
+/// Dies with a cancelled cell's ask left open with the client, or the cell ending as anything
+/// but cancelled. No kernel boots: the cell never passes its ask.
+#[test]
+fn a_cancel_takes_back_a_cells_open_ask_and_ends_it_cancelled() -> TestResult {
+    let dir = scratch_repo("yi-cell-cancel")?;
+    let script = faux_script(&dir, &[json!({"text": "hi"})])?;
+    let mut client = spawn(&dir, &["--model", "faux/faux-1", "--faux", &script])?;
+    let session = new_faux_session(&mut client, &dir)?;
+    let ask = json!({"sessionId": session, "configId": "mode", "type": "id", "value": "ask"});
+    client.request("mode", "session/set_config_option", ask)?;
+    let params = json!({"sessionId": session, "code": "print(1)"});
+    let sent = client.request("k", "_yi/kernel_execute", params)?;
+    let call = (sent.last()).and_then(|frame| frame["result"]["callId"].as_str());
+    let call = call.ok_or("no callId")?.to_owned();
+    let asked = first(&mut client, |frame: &Value| {
+        frame["method"] == "session/request_permission"
+    })?;
+    client.request("c", "session/cancel", json!({"sessionId": session}))?;
+    let closed = first(&mut client, |frame: &Value| {
+        frame["method"] == "_yi/permission_closed" && frame["params"]["requestId"] == asked["id"]
+    })?;
+    let settled = first(&mut client, |frame: &Value| {
+        let update = &frame["params"]["update"];
+        update["toolCallId"] == call.as_str()
+            && update["sessionUpdate"] == "tool_call_update"
+            && update["status"] != "in_progress"
+    })?;
+    let update = &settled["params"]["update"];
+    assert!(
+        update["status"] == "cancelled"
+            && update["content"].to_string().contains("cancelled the cell"),
+        "{settled} after {closed}"
+    );
     client.finish()
 }
