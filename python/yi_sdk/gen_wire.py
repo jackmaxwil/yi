@@ -29,7 +29,7 @@ ROOTS = ("event::AgentEvent", "event::AssistantMessageEvent", "event::ToolResult
          "host_verb::HostMemoryHit", "mail::Envelope", "schedule::Job", "goal::Goal",
          "host_verb::HostWatchCancelled", "host_verb::HostHeartbeatDeleted", "host_verb::HostPlanReply",
          "host_verb::HostCompactStatus", "host_verb::HostWatchCheck", "host_verb::HostTreeCheck",
-         "host_verb::HostHeartbeat")
+         "host_verb::HostHeartbeat", "entry::Entry")
 PAIRS = {"(": ")", "<": ">", "{": "}", "[": "]"}
 
 

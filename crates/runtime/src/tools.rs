@@ -748,6 +748,7 @@ impl ToolAdapter {
                                 );
                             context.spawn =
                                 Some(reporter.spawn_hook(wall.clone(), context.cwd.clone()));
+                            outside = reporter.outside_notice(tool.name(), &args, &outcome);
                             contained = context.sandbox.as_ref().map(|_| reporter);
                         } else if wall.container.is_none() {
                             outside = reporter.outside_notice(tool.name(), &args, &outcome);

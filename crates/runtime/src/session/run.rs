@@ -25,6 +25,7 @@ pub(super) struct Queued {
     wakes: bool,
     news: Option<StillNews>,
     intake: Intake,
+    tag: Option<String>,
 }
 
 /// How an entry came in: a schema prompt shares a run with no other session prompt.
@@ -45,6 +46,7 @@ impl Queued {
             wakes,
             news,
             intake: Intake::Note,
+            tag: None,
         }
     }
 
@@ -112,18 +114,45 @@ impl super::AgentSession {
     }
 
     pub fn submit_message(&self, prompt: AgentMessage) -> Result<Option<usize>, SessionError> {
-        self.submit_queued(prompt, false)
+        self.submit_queued(prompt, false, None)
     }
 
     /// As [`Self::submit_message`], for a prompt whose run takes in no other prompt.
     pub fn submit_alone(&self, prompt: AgentMessage) -> Result<Option<usize>, SessionError> {
-        self.submit_queued(prompt, true)
+        self.submit_queued(prompt, true, None)
+    }
+
+    /// As [`Self::submit_alone`], tagged so [`Self::unqueue`] can take it back before it starts.
+    pub fn submit_queued_alone(
+        &self,
+        prompt: AgentMessage,
+        tag: String,
+    ) -> Result<Option<usize>, SessionError> {
+        self.submit_queued(prompt, true, Some(tag))
+    }
+
+    /// Takes back the tagged prompts not yet started, the one tagged `tag` or every one; their
+    /// tags, in queue order.
+    pub fn unqueue(&self, tag: Option<&str>) -> Vec<String> {
+        let Ok(mut queue) = self.shared.follow_up.lock() else {
+            return Vec::new();
+        };
+        let mut taken = Vec::new();
+        queue.retain(|held| match held.tag.as_deref() {
+            Some(held_tag) if tag.is_none_or(|tag| tag == held_tag) => {
+                taken.push(held_tag.to_owned());
+                false
+            }
+            _ => true,
+        });
+        taken
     }
 
     fn submit_queued(
         &self,
         prompt: AgentMessage,
         alone: bool,
+        tag: Option<String>,
     ) -> Result<Option<usize>, SessionError> {
         if self.status() == Status::Idle {
             super::start_ext(&self.shared, &super::prompt::prompt_text(&prompt));
@@ -131,6 +160,7 @@ impl super::AgentSession {
         let intake = if alone { Intake::Alone } else { Intake::Prompt };
         let queued = Queued {
             intake,
+            tag,
             ..Queued::new(prompt, false, None)
         };
         submit(self.parts(), queued)

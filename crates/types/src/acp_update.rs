@@ -200,6 +200,7 @@ pub struct AcpReplay<'a> {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub child_id: Option<ChildId>,
     pub context_window: u64,
+    /// A `replayAfter` resume's frames keep only the active branch's entries of their range.
     #[serde(serialize_with = "or_null")]
     pub entries: Cow<'a, [Entry]>,
     pub from: u64,

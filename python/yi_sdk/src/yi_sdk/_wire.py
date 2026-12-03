@@ -907,4 +907,94 @@ class HostHeartbeat:
     __getitem__ = _key
 
 
-SHAPES = {'AgentEvent': AgentEvent, 'AssistantMessageEvent': AssistantMessageEvent, 'ToolResult': ToolResult, 'Wait': Wait, 'RunEnd': RunEnd, 'AgentMessage': AgentMessage, 'Content': Content, 'Usage': Usage, 'Cost': Cost, 'StopReason': StopReason, 'ChildUpdate': ChildUpdate, 'ChildStatus': ChildStatus, 'AcpTurn': AcpTurn, 'CheckLine': CheckLine, 'SessionStats': SessionStats, 'HostSpawnReply': HostSpawnReply, 'HostWaitReply': HostWaitReply, 'HostResultReply': HostResultReply, 'HostMember': HostMember, 'HostSubagent': HostSubagent, 'HostInterruptReply': HostInterruptReply, 'HostDeleteReply': HostDeleteReply, 'HostReceipt': HostReceipt, 'HostRevokeReply': HostRevokeReply, 'HostModel': HostModel, 'HostReceipts': HostReceipts, 'HostRequestReply': HostRequestReply, 'HostAgent': HostAgent, 'HostReceiveReply': HostReceiveReply, 'HostTreeFork': HostTreeFork, 'HostTreeDiff': HostTreeDiff, 'HostTreeMerge': HostTreeMerge, 'HostTreeDiscard': HostTreeDiscard, 'HostMemorySaved': HostMemorySaved, 'HostMemoryNote': HostMemoryNote, 'HostMemoryForgot': HostMemoryForgot, 'HostMemoryHits': HostMemoryHits, 'HostMemoryHit': HostMemoryHit, 'Envelope': Envelope, 'Job': Job, 'Goal': Goal, 'HostWatchCancelled': HostWatchCancelled, 'HostHeartbeatDeleted': HostHeartbeatDeleted, 'HostPlanReply': HostPlanReply, 'HostCompactStatus': HostCompactStatus, 'HostWatchCheck': HostWatchCheck, 'HostTreeCheck': HostTreeCheck, 'HostHeartbeat': HostHeartbeat}
+class Entry:
+    TAG = 'type'
+
+    @dataclass(frozen=True)
+    class Message:
+        id: object = None
+        message: object = None
+        terminate: object = None
+        parent_id: object = None
+        seq: object = None
+        timestamp: object = None
+        WIRE = {'id': ('id', 'String'), 'message': ('message', 'AgentMessage'), 'terminate': ('terminate', 'Option<bool>'), 'parent_id': ('parentId', 'Option<String>'), 'seq': ('seq', 'u64'), 'timestamp': ('timestamp', 'u64')}
+        __getitem__ = _key
+
+    @dataclass(frozen=True)
+    class ModelChange:
+        id: object = None
+        provider: object = None
+        model_id: object = None
+        parent_id: object = None
+        seq: object = None
+        timestamp: object = None
+        WIRE = {'id': ('id', 'String'), 'provider': ('provider', 'String'), 'model_id': ('modelId', 'String'), 'parent_id': ('parentId', 'Option<String>'), 'seq': ('seq', 'u64'), 'timestamp': ('timestamp', 'u64')}
+        __getitem__ = _key
+
+    @dataclass(frozen=True)
+    class ThinkingLevelChange:
+        id: object = None
+        thinking_level: object = None
+        parent_id: object = None
+        seq: object = None
+        timestamp: object = None
+        WIRE = {'id': ('id', 'String'), 'thinking_level': ('thinkingLevel', 'String'), 'parent_id': ('parentId', 'Option<String>'), 'seq': ('seq', 'u64'), 'timestamp': ('timestamp', 'u64')}
+        __getitem__ = _key
+
+    @dataclass(frozen=True)
+    class ActiveToolsChange:
+        id: object = None
+        active_tool_names: object = None
+        parent_id: object = None
+        seq: object = None
+        timestamp: object = None
+        WIRE = {'id': ('id', 'String'), 'active_tool_names': ('activeToolNames', 'Vec<String>'), 'parent_id': ('parentId', 'Option<String>'), 'seq': ('seq', 'u64'), 'timestamp': ('timestamp', 'u64')}
+        __getitem__ = _key
+
+    @dataclass(frozen=True)
+    class Compaction:
+        id: object = None
+        summary: object = None
+        retained_tail: object = None
+        tokens_before: object = None
+        details: object = None
+        usage: object = None
+        parent_id: object = None
+        seq: object = None
+        timestamp: object = None
+        WIRE = {'id': ('id', 'String'), 'summary': ('summary', 'String'), 'retained_tail': ('retainedTail', 'Vec<AgentMessage>'), 'tokens_before': ('tokensBefore', 'u64'), 'details': ('details', 'Option<Value>'), 'usage': ('usage', 'Option<Usage>'), 'parent_id': ('parentId', 'Option<String>'), 'seq': ('seq', 'u64'), 'timestamp': ('timestamp', 'u64')}
+        __getitem__ = _key
+
+    @dataclass(frozen=True)
+    class BranchSummary:
+        id: object = None
+        from_id: object = None
+        summary: object = None
+        details: object = None
+        usage: object = None
+        parent_id: object = None
+        seq: object = None
+        timestamp: object = None
+        WIRE = {'id': ('id', 'String'), 'from_id': ('fromId', 'String'), 'summary': ('summary', 'String'), 'details': ('details', 'Option<Value>'), 'usage': ('usage', 'Option<Usage>'), 'parent_id': ('parentId', 'Option<String>'), 'seq': ('seq', 'u64'), 'timestamp': ('timestamp', 'u64')}
+        __getitem__ = _key
+
+    @dataclass(frozen=True)
+    class Custom:
+        id: object = None
+        custom_type: object = None
+        data: object = None
+        parent_id: object = None
+        seq: object = None
+        timestamp: object = None
+        WIRE = {'id': ('id', 'String'), 'custom_type': ('customType', 'String'), 'data': ('data', 'Option<Value>'), 'parent_id': ('parentId', 'Option<String>'), 'seq': ('seq', 'u64'), 'timestamp': ('timestamp', 'u64')}
+        __getitem__ = _key
+
+    @dataclass(frozen=True)
+    class Other:
+        raw: object = None
+
+    VARIANTS = {'message': Message, 'model_change': ModelChange, 'thinking_level_change': ThinkingLevelChange, 'active_tools_change': ActiveToolsChange, 'compaction': Compaction, 'branch_summary': BranchSummary, 'custom': Custom}
+
+
+SHAPES = {'AgentEvent': AgentEvent, 'AssistantMessageEvent': AssistantMessageEvent, 'ToolResult': ToolResult, 'Wait': Wait, 'RunEnd': RunEnd, 'AgentMessage': AgentMessage, 'Content': Content, 'Usage': Usage, 'Cost': Cost, 'StopReason': StopReason, 'ChildUpdate': ChildUpdate, 'ChildStatus': ChildStatus, 'AcpTurn': AcpTurn, 'CheckLine': CheckLine, 'SessionStats': SessionStats, 'HostSpawnReply': HostSpawnReply, 'HostWaitReply': HostWaitReply, 'HostResultReply': HostResultReply, 'HostMember': HostMember, 'HostSubagent': HostSubagent, 'HostInterruptReply': HostInterruptReply, 'HostDeleteReply': HostDeleteReply, 'HostReceipt': HostReceipt, 'HostRevokeReply': HostRevokeReply, 'HostModel': HostModel, 'HostReceipts': HostReceipts, 'HostRequestReply': HostRequestReply, 'HostAgent': HostAgent, 'HostReceiveReply': HostReceiveReply, 'HostTreeFork': HostTreeFork, 'HostTreeDiff': HostTreeDiff, 'HostTreeMerge': HostTreeMerge, 'HostTreeDiscard': HostTreeDiscard, 'HostMemorySaved': HostMemorySaved, 'HostMemoryNote': HostMemoryNote, 'HostMemoryForgot': HostMemoryForgot, 'HostMemoryHits': HostMemoryHits, 'HostMemoryHit': HostMemoryHit, 'Envelope': Envelope, 'Job': Job, 'Goal': Goal, 'HostWatchCancelled': HostWatchCancelled, 'HostHeartbeatDeleted': HostHeartbeatDeleted, 'HostPlanReply': HostPlanReply, 'HostCompactStatus': HostCompactStatus, 'HostWatchCheck': HostWatchCheck, 'HostTreeCheck': HostTreeCheck, 'HostHeartbeat': HostHeartbeat, 'Entry': Entry}

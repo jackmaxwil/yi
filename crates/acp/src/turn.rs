@@ -41,6 +41,9 @@ impl Opened {
     }
 }
 
+/// How many prompts may wait for a session before `_yi/queue` refuses one.
+pub(crate) const QUEUE_CAP: usize = 8;
+
 type Parts = (String, Vec<(String, String)>, Option<Arc<Schema>>);
 
 /// A prompt's text and images, and its `_meta.yi.schema`, whose instruction rides that text.
@@ -179,10 +182,12 @@ pub(crate) fn leftovers(host: &yi_runtime::SubagentHost) -> Vec<yi_types::host_v
 
 impl crate::AcpState {
     /// Answered by the forwarder once the prompt is inserted; only a refusal answers here.
+    /// `queue` is `_yi/queue`: the prompt takes a run of its own after every one ahead of it.
     pub(crate) fn prompt(
         &mut self,
         request: Value,
         params: &Value,
+        queue: bool,
     ) -> Option<Result<Value, (i64, String)>> {
         if let Some(id) = params.get("sessionId").and_then(Value::as_str) {
             let id = id.to_owned();
@@ -195,6 +200,17 @@ impl crate::AcpState {
             Err(refused) => return Some(Err(refused)),
         };
         (handle.last_active).store(now_ms(), Ordering::Relaxed);
+        let waiting = crate::update::queued(&handle.prompts).len();
+        if queue && waiting >= QUEUE_CAP {
+            return Some(Err((
+                crate::swap::BUSY,
+                format!(
+                    "[…] nothing queued: {waiting} prompts already wait and QUEUE_CAP is \
+                     {QUEUE_CAP}; a slot frees when the next one's run starts (its user message), not when \
+                     the run ahead answers; a cancel or `_yi/unqueue` drops them"
+                ),
+            )));
+        }
         let (text, images, schema) = match prompt_parts(params) {
             Ok(parts) => parts,
             Err(error) => return Some(Err((INVALID_PARAMS, format!("_meta.yi.schema: {error}")))),
@@ -210,12 +226,13 @@ impl crate::AcpState {
                 Err(refused) => return Some(Err(refused)),
             },
         };
-        let alone = schema.is_some() || checked.is_some();
+        let alone = queue || schema.is_some() || checked.is_some();
         let pending = PendingPrompt {
             text: text.clone(),
             message_id: message_id.clone(),
             request: Some(request),
             schema,
+            queued: queue,
         };
         crate::update::queued(&handle.prompts).push(pending);
         let prompt = yi_types::message::AgentMessage::user_input_with_images(&text, images);
@@ -225,7 +242,11 @@ impl crate::AcpState {
         if opened {
             handle.checks.open.store(true, Ordering::SeqCst);
         }
-        let submitted = if alone {
+        let submitted = if queue {
+            handle
+                .session
+                .submit_queued_alone(prompt, message_id.clone())
+        } else if alone {
             handle.session.submit_alone(prompt)
         } else {
             handle.session.submit_message(prompt)
@@ -271,6 +292,60 @@ impl crate::AcpState {
             Some(refusal) => Err((INVALID_PARAMS, format!("_meta.yi.check: {refusal}"))),
             None => Ok(chase),
         }
+    }
+}
+
+impl crate::AcpState {
+    /// Drops the `_yi/queue` prompts not yet started, `one` by message id or every one, each
+    /// told by name as a close tells it; a cancel of the run ahead drops them all.
+    pub(crate) fn unqueue(
+        &self,
+        params: &Value,
+        one: Option<&str>,
+    ) -> Result<Value, (i64, String)> {
+        let (handle, session_id) = self.session(params)?;
+        if let Some(id) = one {
+            let waiting = crate::update::queued(&handle.prompts);
+            match waiting.iter().find(|prompt| prompt.message_id == id) {
+                None => {
+                    let why = format!("{id} is not waiting: it started, ended or was never sent");
+                    return Err((INVALID_PARAMS, why));
+                }
+                Some(prompt) if !prompt.queued => {
+                    let why = format!(
+                        "{id} waits, but was sent with session/prompt, not _yi/queue: a cancel \
+                         leaves it queued, and session/close drops it"
+                    );
+                    return Err((INVALID_PARAMS, why));
+                }
+                Some(_) => {}
+            }
+        }
+        let ids = handle.session.unqueue(one);
+        if let (Some(id), true) = (one, ids.is_empty()) {
+            let why = format!("{id} is not waiting: its run started");
+            return Err((INVALID_PARAMS, why));
+        }
+        let dropped: Vec<PendingPrompt> = {
+            let mut pending = crate::update::queued(&handle.prompts);
+            let (gone, kept) = std::mem::take(&mut *pending)
+                .into_iter()
+                .partition(|prompt| prompt.queued && ids.contains(&prompt.message_id));
+            *pending = kept;
+            gone
+        };
+        let why = match one {
+            Some(_) => "the client cancelled this queued prompt before it started",
+            None => "the run ahead was cancelled, which drops every prompt queued behind it",
+        };
+        crate::resident::tell(
+            &self.sink,
+            &session_id,
+            dropped,
+            crate::REQUEST_CANCELLED,
+            why,
+        );
+        Ok(crate::method::empty())
     }
 }
 
@@ -423,6 +498,7 @@ mod tests {
             message_id: "msg_p1".to_owned(),
             request: None,
             schema: Some(Arc::new(schema)),
+            queued: false,
         };
         let mut turn = super::Turn::default();
         turn.observe(&AgentEvent::AgentStart);
