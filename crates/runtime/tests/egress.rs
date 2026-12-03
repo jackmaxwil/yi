@@ -311,6 +311,43 @@ fn a_walled_url_outranks_the_seed() -> TestResult {
     Ok(())
 }
 
+/// Dies with an entry spelled with a trailing dot: the tunnel's name has none, so a wall naming
+/// `crates.io.` closed nothing, in auto mode or yolo, and the seed let it through.
+#[test]
+fn a_walled_host_is_refused_however_the_wall_or_the_client_spells_it() -> TestResult {
+    let dialed = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&dialed);
+    let echo = stand_in()?;
+    let dial: Dialer = Arc::new(move |domain: &Domain, port: u16| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        echo(domain, port)
+    });
+    let proxy = Proxy::start(dial, limits())?;
+    for entry in ["https://crates.io./", "https://User@CRATES.IO.:443/api"] {
+        let walled = Wall {
+            deny_url: vec![entry.to_owned()],
+            ..Wall::default()
+        };
+        for mode in [PermissionMode::Auto, PermissionMode::Yolo] {
+            let lease = proxy.lease(broker(mode, None)?, walled.clone())?;
+            for name in ["crates.io", "CRATES.IO.", "crates.io."] {
+                assert!(through(&lease, name)?.0.contains("403"), "{entry} {name}");
+            }
+            let (token, port) = proxy_of(&lease)?;
+            let auth = basic(&format!("yi:{token}"));
+            let plain = format!(
+                "GET http://crates.io/ HTTP/1.1\r\nHost: crates.io\r\nProxy-Authorization: Basic {auth}\r\n\r\n"
+            );
+            assert!(
+                connect(port, &plain)?.0.contains("501"),
+                "{entry}: plain http"
+            );
+        }
+    }
+    assert_eq!(dialed.load(Ordering::SeqCst), 0, "a walled host was dialed");
+    Ok(())
+}
+
 /// A person spells a deny entry with the port they see in a URL; the tunnel's host has no port,
 /// so an entry that keeps one closes nothing unless it is cut back to the host it names.
 #[test]
@@ -635,6 +672,12 @@ fn an_address_is_no_host_name_in_any_spelling() {
         "0x7f.1",
         "0x7f000001",
         "[::1]",
+        "::1",
+        "[::ffff:127.0.0.1]",
+        "0177.0.0.1",
+        "0X7F.1",
+        "127.1",
+        "user@crates.io",
         "1.2.3.4.",
         "a b",
         "",

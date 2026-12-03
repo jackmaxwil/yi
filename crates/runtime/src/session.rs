@@ -995,7 +995,7 @@ mod tests {
     /// A session whose wall lock was poisoned by a panic still reports its wall; a default in its
     /// place would have dropped every refusal the wall makes.
     #[test]
-    fn a_poisoned_wall_lock_keeps_the_wall() -> Result<(), crate::wall::StoredRead> {
+    fn a_poisoned_wall_lock_keeps_the_wall() -> Result<(), crate::wall::Unlaunchable> {
         let provider = std::sync::Arc::new(crate::ProviderStream::new(None));
         let config = crate::SessionConfig {
             system_prompt: String::new(),

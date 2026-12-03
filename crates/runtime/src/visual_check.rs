@@ -299,7 +299,7 @@ mod tests {
     /// unhooked, and the same wall with that row switched inert hooks it.
     #[test]
     fn a_launch_walled_run_gets_no_visual_check_unless_its_row_is_inert()
-    -> Result<(), crate::wall::StoredRead> {
+    -> Result<(), crate::wall::Unlaunchable> {
         use crate::wall::table::{Meet, Row, Table};
         let wall = crate::wall::Wall {
             deny_url: vec!["https://walled.example".to_owned()],

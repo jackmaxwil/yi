@@ -143,6 +143,7 @@ mod undo_to;
 mod wait_tool;
 mod wall_e2e;
 mod wall_entries;
+mod wall_network;
 mod wall_table;
 mod wall_trees;
 mod warm_checks;

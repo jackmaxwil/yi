@@ -250,7 +250,9 @@ impl KernelService {
             .spared
             .extend(self.own_paths.iter().flat_map(|own| own(state)));
         let family = self.options.family_dir.as_deref().map(make_board);
-        let lane = (self.holder.as_ref()).and_then(|_| self.git_lane());
+        let holder = self.holder.as_ref();
+        let lane = holder
+            .and_then(|(_, wall)| crate::lane::remote::GitLane::kept(self.git_lane(), wall).0);
         let assign = crate::lane::remote::GitLane::assign_for(lane.as_deref(), &self.options.cwd);
         Some(
             kernel_profile(&sandbox, family.as_deref())
@@ -1067,6 +1069,7 @@ mod tests {
             sealed: Vec::new(),
             host_owned: Vec::new(),
             spared: Vec::new(),
+            loopback: None,
         };
         let (_, prefix) = service
             .kernel_wrap(Some(&sandbox), None)

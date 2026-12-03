@@ -17,6 +17,7 @@ fn plain(writable: Vec<PathBuf>) -> Sandbox {
         sealed: Vec::new(),
         host_owned: Vec::new(),
         spared: Vec::new(),
+        loopback: None,
     }
 }
 

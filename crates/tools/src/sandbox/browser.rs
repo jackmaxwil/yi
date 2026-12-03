@@ -25,6 +25,7 @@ impl Sandbox {
             sealed: Vec::new(),
             host_owned: vec![home.join(".yi/sessions")],
             spared: Vec::new(),
+            loopback: None,
         }
     }
 

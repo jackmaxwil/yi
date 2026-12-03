@@ -95,12 +95,24 @@ impl Wall {
     /// Whether a tunnel to `host` could reach what `deny_url` walls. A tunnel shows no path, so an
     /// entry naming a path on the host closes the host, and a bare `https://` closes every host.
     pub fn denies_host(&self, host: &str) -> bool {
-        self.deny_url.iter().any(|prefix| {
-            let named = yi_types::url::url_authority(prefix).unwrap_or(prefix);
-            bare_host(named).eq_ignore_ascii_case(host)
-                || walls(prefix, &format!("https://{host}"))
-                || walls(prefix, &format!("http://{host}"))
+        (self.deny_url.iter().filter_map(|url| network_host(url)))
+            .any(|named| named.is_empty() || named.eq_ignore_ascii_case(host))
+    }
+
+    /// Whether a network entry may name this machine: `localhost`, a `.localhost` or
+    /// `.localdomain` name, or any address, which loopback reaches with no proxy between.
+    pub fn names_loopback(&self) -> bool {
+        let local = |name: &str| {
+            name == "localhost" || name.ends_with(".localhost") || name.ends_with(".localdomain")
+        };
+        (self.deny_url.iter().filter_map(|url| network_host(url))).any(|host| {
+            (yi_types::egress::Domain::parse(host).ok()).is_none_or(|name| local(name.as_str()))
         })
+    }
+
+    /// Whether `deny_url` has an entry whose scheme reaches a host on the network.
+    pub fn walls_network(&self) -> bool {
+        self.deny_url.iter().any(|url| network_host(url).is_some())
     }
 
     /// Invariant: the resolver's refusal and the spawn brief both ask the wall whether it
@@ -119,10 +131,9 @@ impl Wall {
 
     /// Invariant: a child is denied all its parent is (plan section 7.6), and a launch wall's
     /// child meets [`Wall::launched`]'s check for the read entries it adds.
-    pub fn under(mut self, parent: &Self) -> Result<Self, StoredRead> {
-        let added = self.deny_read.iter().filter(|_| parent.binding());
-        if let Some(refused) = added.into_iter().find_map(|entry| stored(entry)) {
-            return Err(refused);
+    pub fn under(mut self, parent: &Self) -> Result<Self, Unlaunchable> {
+        if parent.binding() {
+            self.unlaunchable()?;
         }
         let mut judged = self.deny_read.clone();
         judged.extend(
@@ -237,10 +248,8 @@ impl Wall {
 
     /// The one way a wall becomes a launch wall. Refused when a `deny_read` entry is or holds a
     /// path git already stores, since `git show` reads its bytes past any wall on the path.
-    pub fn launched(mut self) -> Result<Self, StoredRead> {
-        if let Some(refused) = self.deny_read.iter().find_map(|entry| stored(entry)) {
-            return Err(refused);
-        }
+    pub fn launched(mut self) -> Result<Self, Unlaunchable> {
+        self.unlaunchable()?;
         self.binding = Launched(Some(std::sync::Arc::new(self.deny_read.clone())));
         Ok(self)
     }
@@ -382,6 +391,55 @@ pub(crate) fn real(path: &Path) -> PathBuf {
 pub struct StoredRead {
     path: String,
     why: String,
+}
+
+/// Why a wall cannot be set at launch: an entry the check behind it could not hold.
+#[derive(Debug, thiserror::Error)]
+pub enum Unlaunchable {
+    #[error(transparent)]
+    Stored(#[from] StoredRead),
+    #[error(
+        "deny_url cannot wall {0}: its host is not plain ASCII letters, digits, hyphens and dots, and the proxy compares the name a client sends, which is never spelled that way; write the name's xn-- (punycode) form, with no percent escapes"
+    )]
+    Host(String),
+}
+
+impl Wall {
+    fn unlaunchable(&self) -> Result<(), Unlaunchable> {
+        if let Some(refused) = self.deny_read.iter().find_map(|entry| stored(entry)) {
+            return Err(refused.into());
+        }
+        let plain = |host: &str| {
+            let address = host.strip_prefix('[').and_then(|v6| v6.strip_suffix(']'));
+            let address = address.is_some_and(|v6| {
+                v6.bytes()
+                    .all(|b| b.is_ascii_hexdigit() || b".:".contains(&b))
+            });
+            address
+                || host
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-.".contains(&b))
+        };
+        match (self.deny_url.iter()).find(|url| network_host(url).is_some_and(|host| !plain(host)))
+        {
+            Some(entry) => Err(Unlaunchable::Host(entry.clone())),
+            None => Ok(()),
+        }
+    }
+}
+
+/// The host an entry reaches on the network, its userinfo, port and trailing dot dropped; `None`
+/// for Yi's own schemes, which name a store, and an empty host only for a bare web scheme.
+fn network_host(url: &str) -> Option<&str> {
+    let (scheme, _) = url.split_once("://")?;
+    let own = (format!("{scheme}://x").parse::<Url>()).is_ok_and(|url| match url.scheme() {
+        Scheme::External(name) => crate::fetch::OWN_SCHEMES.contains(&name.as_str()),
+        _ => true,
+    });
+    let host = bare_host(yi_types::url::url_authority(url).filter(|_| !own)?);
+    let web = ["http", "https", "ws", "wss"];
+    let web = web.iter().any(|web| scheme.eq_ignore_ascii_case(web));
+    Some(host.strip_suffix('.').unwrap_or(host)).filter(|host| web || !host.is_empty())
 }
 
 /// The most files under one walled folder whose bytes a launch is checked against the store for.
