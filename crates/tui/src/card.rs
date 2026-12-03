@@ -1,13 +1,13 @@
-//! The call card: a rail in the outcome's colour, the head, chips right-aligned to the
-//! measure, and body rows on a tinted ground.
+//! The call card: the head with its chips flush right on the first row, and the body rows
+//! under it beside a rail.
 
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr;
 
 use crate::cell::ToolStatus;
 use crate::colors::Theme;
-use crate::wrap::wrap_line;
+use crate::wrap::{flatten_spans, rebuild, take_cells, wrap_line};
 
 pub const RAIL: &str = "│ ";
 const INSET: &str = "  ";
@@ -76,35 +76,8 @@ pub(crate) fn call_style(theme: &Theme, status: ToolStatus) -> Style {
     }
 }
 
-pub fn rail_style(theme: &Theme, status: ToolStatus) -> Style {
-    let colour = match status {
-        ToolStatus::Running => theme.accent,
-        ToolStatus::Awaiting => theme.warning,
-        ToolStatus::Done => theme.success,
-        ToolStatus::Failed | ToolStatus::Denied => theme.error,
-    };
-    Style::default().fg(colour)
-}
-
-/// One hue per family of tool, so a column of calls reads by colour before by name.
-pub fn tool_hue(theme: &Theme, name: &str) -> Color {
-    match name {
-        "bash" => theme.orange,
-        "read" | "get_context" | "grep" | "web_search" => theme.cyan,
-        "edit" | "write" => theme.magenta,
-        "ipython" => theme.teal,
-        "todo" | "plan" | "annotate" => theme.purple,
-        "answer" | "ask_user" => theme.blue5,
-        _ => theme.warning,
-    }
-}
-
-/// The columns a body row may use once the rail and the inset have theirs.
 pub fn body_width(width: usize) -> usize {
-    width
-        .saturating_sub(RAIL.width())
-        .saturating_sub(INSET.len())
-        .max(1)
+    width.saturating_sub(RAIL.width()).max(1)
 }
 
 fn line_width(line: &Line<'_>) -> usize {
@@ -132,53 +105,66 @@ fn chip_spans(chips: &[Chip], theme: &Theme) -> (Vec<Span<'static>>, usize) {
     (spans, used)
 }
 
-/// Chips ride the head's row when they fit after it, else their own row, always flush right.
+/// The head keeps `head_rows` rows and counts the rest; its chips sit flush right on its first
+/// row, which every head row leaves room for. The rail runs beside the body, never the head.
 pub fn card(
     head: Line<'static>,
     chips: &[Chip],
     body: Vec<Line<'static>>,
     width: usize,
     theme: &Theme,
-    status: ToolStatus,
+    (status, head_rows): (ToolStatus, usize),
 ) -> Vec<Line<'static>> {
-    let inner = width.saturating_sub(RAIL.width()).max(1);
-    let mut rows = wrap_line(&head, inner, INSET);
+    let inner = width.max(1);
     let (chip_row, chip_width) = chip_spans(chips, theme);
-    if chip_width > 0 {
-        let head_width = rows.last().map_or(0, line_width);
-        let fits = rows.len() == 1 && head_width + GAP + chip_width <= inner;
-        if fits && let Some(last) = rows.last_mut() {
-            last.spans
-                .push(Span::raw(" ".repeat(inner - head_width - chip_width)));
-            last.spans.extend(chip_row);
-        } else {
-            let mut spans = vec![Span::raw(" ".repeat(inner.saturating_sub(chip_width)))];
-            spans.extend(chip_row);
-            rows.push(Line::from(spans));
+    let reserve = match chip_width {
+        0 => 0,
+        chips => chips.saturating_add(GAP),
+    };
+    let measure = inner.saturating_sub(reserve).max(1);
+    let mut rows = wrap_line(&head, measure, INSET);
+    let folded = rows.len().saturating_sub(head_rows.max(1));
+    if folded > 0 {
+        rows.truncate(head_rows.max(1));
+        let note = format!(" … +{}", crate::cell::count_label(folded, "row"));
+        if let Some(last) = rows.pop() {
+            let cells = flatten_spans(&last.spans);
+            let room = measure.saturating_sub(note.width());
+            let mut kept = rebuild(take_cells(&cells, room), None);
+            kept.spans.push(Span::styled(note, theme.muted_style()));
+            rows.push(kept);
         }
     }
+    if chip_width > 0
+        && let Some(first) = rows.first_mut()
+    {
+        let used = line_width(first);
+        first.spans.push(Span::raw(
+            " ".repeat(inner.saturating_sub(used.saturating_add(chip_width))),
+        ));
+        first.spans.extend(chip_row);
+    }
+    let rail = match status {
+        ToolStatus::Failed | ToolStatus::Denied => Style::default().fg(theme.error),
+        _ => theme.dim_style(),
+    };
     for row in body {
         let ground = if theme.tool_color {
             theme.user_style()
         } else {
             Style::default()
         };
-        let used = line_width(&row) + INSET.len();
-        let mut spans = vec![Span::styled(INSET, ground)];
+        let used = line_width(&row) + RAIL.width();
+        let mut spans = vec![Span::styled(RAIL, ground.patch(rail))];
         spans.extend(
             row.spans
                 .into_iter()
                 .map(|span| Span::styled(span.content, ground.patch(row.style).patch(span.style))),
         );
-        spans.push(Span::styled(" ".repeat(inner.saturating_sub(used)), ground));
+        if theme.tool_color {
+            spans.push(Span::styled(" ".repeat(inner.saturating_sub(used)), ground));
+        }
         rows.push(Line::from(spans));
     }
-    let rail = rail_style(theme, status);
-    rows.into_iter()
-        .map(|row| {
-            let mut spans = vec![Span::styled(RAIL, rail)];
-            spans.extend(row.spans);
-            Line::from(spans)
-        })
-        .collect()
+    rows
 }

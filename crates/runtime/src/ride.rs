@@ -11,6 +11,7 @@ use yi_types::message::Content;
 use yi_types::model::ToolDef;
 use yi_types::plan::doc::{Todo, TodoState};
 use yi_types::todo::TodoList;
+use yi_types::todo_row::Placed;
 
 use yi_types::message::AgentMessage;
 
@@ -113,6 +114,21 @@ fn proof_of(args: &Map<String, Value>, output: &str) -> String {
     format!("`{}`: {}", clipped(subject), clipped(last.trim()))
 }
 
+/// The item and where it stands, which a reader of the row needs to draw the step without
+/// the list.
+fn placed(list: &TodoList, todo: &Todo) -> Placed {
+    let at = list
+        .items()
+        .position(|item| item.id == todo.id)
+        .unwrap_or(0);
+    Placed {
+        id: id_needle(todo).as_str().to_owned(),
+        label: todo.label.as_str().to_owned(),
+        at: at.saturating_add(1),
+        of: list.items().count(),
+    }
+}
+
 fn named(todo: &Todo) -> String {
     format!("{} {:?}", id_needle(todo).as_str(), todo.label.as_str())
 }
@@ -196,11 +212,16 @@ impl Ride {
         }
     }
 
-    fn close(&self, store: &TodoStore, todo: &Todo) -> Option<String> {
+    /// What was closed, and the line of output it was closed on.
+    fn close(&self, store: &TodoStore, todo: &Todo) -> Option<(String, String)> {
         let proof = self.held()?;
+        let shown = proof
+            .split_once("`: ")
+            .map_or(proof.as_str(), |(_, line)| line);
+        let shown = format!("proof: {shown}");
         tick(store, todo, proof).ok()?;
         self.hold(None);
-        Some(format!("{} done", id_needle(todo).as_str()))
+        Some((format!("{} done", id_needle(todo).as_str()), shown))
     }
 
     fn before(&self, label: &Label) -> Vec<String> {
@@ -215,7 +236,9 @@ impl Ride {
             let on_answer = label.done && self.inner.name() == ANSWER;
             let closed =
                 (list.running().filter(|_| on_answer)).and_then(|todo| self.close(&store, todo));
-            return closed.into_iter().collect();
+            return closed
+                .map(|(closed, proof)| vec![closed, proof])
+                .unwrap_or_default();
         };
         let Ok(at) = names::locate(&list, needle) else {
             return vec![format!("no todo {needle:?}; open: {}", open_names(&list))];
@@ -230,7 +253,9 @@ impl Ride {
         let earlier = ran
             .filter(|ran| *ran < at)
             .and_then(|ran| list.items().nth(ran));
-        said.extend(earlier.and_then(|todo| self.close(&store, todo)));
+        let closed = earlier.and_then(|todo| self.close(&store, todo));
+        let (closed, proof) = closed.unzip();
+        said.extend(closed);
         let started = own(&store).is_some_and(|now| now.items().nth(at).is_some_and(is_running));
         if !started {
             let start = Op::Start {
@@ -242,7 +267,8 @@ impl Ride {
                 return said;
             }
         }
-        said.push(format!("now running: {}", named(aimed)));
+        said.push(format!("now running: {}", placed(&list, aimed)));
+        said.extend(proof);
         said
     }
 
@@ -277,7 +303,7 @@ impl Ride {
         Some(match tick(&store, aimed, proof_of(args, output)) {
             Ok(list) => {
                 self.hold(None);
-                let next = list.running().map(named);
+                let next = list.running().map(|next| placed(&list, next));
                 let then = next.map_or_else(
                     || "nothing left running".to_owned(),
                     |next| format!("next: {next}"),
@@ -365,10 +391,12 @@ impl AgentTool for Ride {
                     .as_ref()
                     .and_then(|label| self.after(label, &kept, &outcome, &output)),
             );
+            // Invariant: the proof is the row's last part, since a line of output may hold any text.
+            said.sort_by_key(|part| part.starts_with("proof: "));
             if !said.is_empty() {
                 crate::affordance::append(
                     &mut outcome.result,
-                    &format!("[todo: {}]", said.join(" · ")),
+                    &format!("{}{}]", yi_types::todo_row::OPEN, said.join(" · ")),
                 );
             }
             outcome

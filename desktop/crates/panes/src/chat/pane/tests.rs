@@ -804,3 +804,104 @@ fn a_job_is_named_at_every_call_about_it_and_listed_while_it_runs() -> Result<()
     }
     Ok(())
 }
+
+/// The recording is a real turn `yi serve` played from a script: three todos, each bash call
+/// naming its own, the first closed by the call after it and the next two by their own.
+#[test]
+fn a_finished_plan_step_folds_to_one_line_and_opens_on_a_press() -> Result<(), Box<dyn Error>> {
+    let mut rt = draw(scenes::planned, (560.0, 900.0))?;
+    let tree = rt.elements();
+    let first = inside(&tree, "chat-0.plan.1.t1")?;
+    assert!(
+        first.contains("1 of 3 · Write the note · 1 step") && first.contains("wrote note.txt"),
+        "the fold names the step, its calls and the line it was closed on: {first:?}"
+    );
+    let second = inside(&tree, "chat-0.plan.1.t2")?;
+    assert!(
+        second.contains("2 of 4 · Commit the note · 2 steps"),
+        "both of the second step's calls are counted under it: {second:?}"
+    );
+    assert!(
+        !has(&tree, "echo wrote note.txt"),
+        "folded, a finished step hides its rows"
+    );
+    assert!(
+        !tree
+            .iter()
+            .any(|e| e.key.as_deref() == Some("chat-0.plan.1.t4")),
+        "a step with no call draws no line of its own"
+    );
+    press(&mut rt, "chat-0.plan.1.t1")?;
+    assert!(
+        has(&rt.elements(), "echo wrote note.txt"),
+        "a press opens the step's rows"
+    );
+    assert!(
+        !has(&rt.elements(), "git status --short"),
+        "and only that step's"
+    );
+    Ok(())
+}
+
+#[test]
+fn the_step_in_hand_stays_open_over_its_rows() -> Result<(), Box<dyn Error>> {
+    let rt = draw(scenes::planning, (560.0, 900.0))?;
+    let tree = rt.elements();
+    let head = inside(&tree, "chat-0.plan.1.t2")?;
+    assert!(
+        head.contains("2 of 4") && head.contains("Commit the note"),
+        "the step in hand is named: {head:?}"
+    );
+    assert!(
+        !head.contains("step"),
+        "it is not a fold, so it counts nothing yet: {head:?}"
+    );
+    assert!(has(&tree, "git add note.txt"), "its call is drawn under it");
+    let place = |key: &str| {
+        let hit = tree.iter().find(|e| e.key.as_deref() == Some(key));
+        hit.map(|e| e.rect[1]).ok_or(format!("no {key}"))
+    };
+    assert!(
+        place("chat-0.plan.1.t1")? < place("chat-0.plan.1.t2")?
+            && place("chat-0.plan.1.t2")? < place("chat-0.step.p3")?,
+        "the finished step, then the one in hand, then its call"
+    );
+    Ok(())
+}
+
+#[test]
+fn the_plan_row_above_the_composer_says_the_item_in_hand_and_goes_with_the_list()
+-> Result<(), Box<dyn Error>> {
+    let rt = draw(scenes::planning, (560.0, 900.0))?;
+    let row = inside(&rt.elements(), "chat-0.plan-row")?;
+    assert!(
+        row.contains("Plan 2 of 4") && row.contains("Commit the note"),
+        "it says where the list stands and what is in hand: {row:?}"
+    );
+    assert!(
+        row.contains("next  Report what landed"),
+        "and what is next: {row:?}"
+    );
+    let wide = draw(scenes::planning, (1100.0, 900.0))?;
+    let side: Vec<String> = (0..4)
+        .filter_map(|at| {
+            let key = format!("chat-0.environment.todo.{at}");
+            inside(&wide.elements(), &key).ok()
+        })
+        .collect();
+    assert_eq!(
+        side.first().zip(side.get(1)),
+        Some((
+            &"✓ Write the note".to_owned(),
+            &"▶ Commit the note".to_owned()
+        )),
+        "the side column lists the items with their marks: {side:?}"
+    );
+    assert_eq!(side.len(), 4, "every item of the list is there: {side:?}");
+    let none = draw(scenes::mockup, (560.0, 900.0))?;
+    assert!(
+        inside(&none.elements(), "chat-0.plan-row").is_err(),
+        "a thread with no list has no row"
+    );
+    Ok(())
+}

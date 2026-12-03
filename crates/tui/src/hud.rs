@@ -49,7 +49,6 @@ pub struct GoalView {
 }
 
 pub const TODO_FULL_FOR: Duration = Duration::from_secs(10);
-const TODO_COMPACT: usize = 4;
 
 /// When the list's labels last changed: stepping an item keeps the clock, an append restarts it.
 #[derive(Debug, Clone, Default)]
@@ -82,10 +81,8 @@ impl TodoClock {
     }
 }
 
-/// When folded, the step before the current one and two after, or three after if none is done.
 pub fn todo_rows(
     list: Option<&TodoList>,
-    full: bool,
     live: bool,
     claims: &[yi_types::todo::Claim],
     theme: &Theme,
@@ -109,29 +106,10 @@ pub fn todo_rows(
     if claims.len() > observed {
         title.push_str(&format!(" · {} claimed", claims.len() - observed));
     }
-    let current = list
-        .items()
-        .position(|item| matches!(item.state, TodoState::Running { .. }))
-        .or_else(|| {
-            list.items().position(|item| {
-                matches!(item.state, TodoState::Pending | TodoState::Blocked { .. })
-            })
-        })
-        .unwrap_or(0);
-    let start = if progress.done == 0 {
-        current
-    } else {
-        current.saturating_sub(1)
-    };
-    let shown = if full {
-        0..usize::MAX
-    } else {
-        start..start.saturating_add(TODO_COMPACT)
-    };
     let mut rows = Vec::new();
     let mut number = 0usize;
     for phase in &list.phases {
-        let headed = full && (list.phases.len() > 1 || phase.name.as_str() != DEFAULT_PHASE);
+        let headed = list.phases.len() > 1 || phase.name.as_str() != DEFAULT_PHASE;
         if headed {
             rows.push(Line::from(Span::styled(
                 phase.name.as_str().to_owned(),
@@ -143,19 +121,17 @@ pub fn todo_rows(
             for (row, indent) in std::iter::once((item, top))
                 .chain(item.children.iter().map(|child| (child, nested)))
             {
-                if shown.contains(&number) {
-                    let mut line = todo_row(row, number.saturating_add(1), indent, live, theme);
-                    let claimed = claims
-                        .iter()
-                        .any(|claim| claim.observed.is_none() && claim.label == row.label.as_str());
-                    if claimed {
-                        line.spans
-                            .push(Span::styled("  claimed", theme.muted_style()));
-                    }
-                    rows.push(line);
-                    rows.extend(options(row, indent, theme));
-                }
                 number = number.saturating_add(1);
+                let mut line = todo_row(row, number, indent, live, theme);
+                let claimed = claims
+                    .iter()
+                    .any(|claim| claim.observed.is_none() && claim.label == row.label.as_str());
+                if claimed {
+                    line.spans
+                        .push(Span::styled("  claimed", theme.muted_style()));
+                }
+                rows.push(line);
+                rows.extend(options(row, indent, theme));
             }
         }
     }
@@ -256,16 +232,15 @@ pub fn render(input: &HudInput, theme: &Theme) -> Vec<Line<'static>> {
         }
         (header, None) => header,
     };
-    let header = match (
-        header,
-        todo_rows(
-            input.todos.as_ref(),
-            input.todo_full,
-            input.live,
-            &input.claims,
-            theme,
-        ),
-    ) {
+    // Invariant: a question to the user keeps the list up, since its options are rows of it.
+    let asks = |list: &TodoList| {
+        list.items()
+            .any(|item| !options(item, "", theme).is_empty())
+    };
+    let pinned = (input.todos.as_ref()).filter(|list| !input.todo_full && !asks(list));
+    let pinned = pinned.and_then(|list| crate::section::pinned(list, theme));
+    let listed = input.todos.as_ref().filter(|_| pinned.is_none());
+    let header = match (header, todo_rows(listed, input.live, &input.claims, theme)) {
         (header, None) => header,
         (None, Some((title, rows))) => {
             content.extend(rows);
@@ -307,17 +282,30 @@ pub fn render(input: &HudInput, theme: &Theme) -> Vec<Line<'static>> {
         }
     }
 
-    if content.is_empty() && header.is_none() {
+    if content.is_empty() && header.is_none() && pinned.is_none() {
         return Vec::new();
     }
 
     let mut out = Vec::new();
-    out.push(Line::from(Span::styled(
-        format!(" {}", header.unwrap_or_default()),
-        Style::default()
-            .fg(theme.accent)
-            .add_modifier(Modifier::BOLD),
-    )));
+    let lead = |row: Line<'static>| {
+        let mut spans = vec![Span::raw(" ")];
+        spans.extend(row.spans);
+        Line::from(spans)
+    };
+    match (header, pinned) {
+        (None, Some(row)) => out.push(lead(row)),
+        (header, pinned) => {
+            out.push(Line::from(Span::styled(
+                format!(" {}", header.unwrap_or_default()),
+                Style::default()
+                    .fg(theme.accent)
+                    .add_modifier(Modifier::BOLD),
+            )));
+            out.extend(
+                pinned.map(|row| lead(Line::from([vec![Span::raw("  ")], row.spans].concat()))),
+            );
+        }
+    }
     for line in content {
         let mut spans = vec![Span::raw("   ")];
         spans.extend(line.spans);

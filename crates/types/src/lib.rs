@@ -87,6 +87,7 @@ pub mod status_mark;
 pub mod subagent;
 pub mod telemetry;
 pub mod todo;
+pub mod todo_row;
 pub mod tool_value;
 pub mod trace;
 pub mod url;

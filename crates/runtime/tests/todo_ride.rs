@@ -166,8 +166,21 @@ async fn naming_a_later_todo_closes_the_one_before_on_its_last_successful_call()
         .returns("[main 1a2b3c] note", json!({"exitCode": 0}), false)?;
     let moved = run(&bench, "git commit -m note", Some("t2")).await;
     assert!(
-        moved.ends_with("[todo: t1 done · now running: t2 \"Commit the note\"]"),
+        moved.ends_with(
+            "[todo: t1 done · now running: t2 \"Commit the note\" (2 of 3) · proof: wrote note.txt]"
+        ),
         "{moved}"
+    );
+    let read = yi_types::todo_row::Moved::read(moved.lines().next_back().unwrap_or_default());
+    assert_eq!(
+        (read.closed.as_deref(), read.proof.as_deref()),
+        (Some("t1"), Some("wrote note.txt")),
+        "a client reads the row back as what moved"
+    );
+    assert_eq!(
+        read.open
+            .map(|open| (open.id, open.label, open.at, open.of)),
+        Some(("t2".to_owned(), "Commit the note".to_owned(), 2, 3))
     );
     let (first, evidence) = state(&bench.todos, "t1")?;
     assert_eq!(first, TodoStateName::Done);
@@ -219,7 +232,7 @@ async fn a_call_marked_done_ticks_only_when_it_lands() -> TestResult {
         .returns("Ran 5 tests\n\nOK", json!({"exitCode": 0}), false)?;
     let landed = run(&bench, "python3 -m unittest", Some("t1 done")).await;
     assert!(
-        landed.ends_with("[todo: t1 done by this call · next: t2 \"Commit the note\"]"),
+        landed.ends_with("[todo: t1 done by this call · next: t2 \"Commit the note\" (2 of 3)]"),
         "{landed}"
     );
     assert_eq!(

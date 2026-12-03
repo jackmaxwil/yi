@@ -5,7 +5,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::callout::callout;
 use crate::colors::{ColorTier, Theme, name_accent};
-use crate::diffview::{self, DiffBudget};
+use crate::diffview;
 use crate::markdown;
 use crate::wrap::{capped, clipped, wrap_line};
 use yi_types::status_mark::StatusMark;
@@ -126,6 +126,7 @@ pub enum Cell {
     Notice { text: String },
     Footer { text: String },
     Rule { text: String, accent_name: String },
+    Section(crate::section::Mark),
     Divider,
 }
 
@@ -391,9 +392,9 @@ impl ToolCell {
                     == digest.trim()
             })
         };
-        // call failed cannot act on it, whatever mode the cell rendered under.
+        let repeated = digest.as_deref().is_some_and(repeats_digest);
         if let Some(digest) = digest
-            && (failed || !repeats_digest(&digest))
+            && !repeated
         {
             let detail = if failed {
                 Style::default().fg(theme.error)
@@ -409,11 +410,7 @@ impl ToolCell {
             ));
         }
         if let Some(patch) = self.patch() {
-            let budget = if expanded {
-                DiffBudget::FULL
-            } else {
-                DiffBudget::NORMAL
-            };
+            let budget = crate::section::diff_budget(expanded, &self.name, budget);
             body.extend(diffview::render(patch, inner, theme, budget));
             for row in &self.preview {
                 let style = if row.contains("syntax: error") {
@@ -437,8 +434,15 @@ impl ToolCell {
             };
             let shown = !preview.is_empty();
             let mut left = budget;
-            for line in preview {
-                let rows = capped(&line, inner, "     ", theme, left.max(ELIDED_ROWS));
+            for (at, line) in preview.into_iter().enumerate() {
+                // Invariant: a failed call's reason shows whole, where the preview opens on it too.
+                let whole = failed && repeated && at == 0;
+                let cap = if whole {
+                    revealed
+                } else {
+                    left.max(ELIDED_ROWS)
+                };
+                let rows = capped(&line, inner, "     ", theme, cap);
                 left = left.saturating_sub(rows.len());
                 body.extend(rows);
             }
@@ -449,7 +453,8 @@ impl ToolCell {
                 )));
             }
         }
-        crate::card::card(Line::from(spans), &chips, body, width, theme, self.status)
+        let fold = (self.status, crate::section::head_rows(expanded));
+        crate::card::card(Line::from(spans), &chips, body, width, theme, fold)
     }
 
     /// The counts of the outcome as chips, and the digest that is prose rather than a count,
@@ -523,13 +528,12 @@ impl ToolCell {
         cache: &mut CommandCache,
     ) -> Vec<Span<'static>> {
         let Some(command) = summary.strip_prefix("$ ") else {
-            let name = Style::default()
-                .fg(crate::card::tool_hue(theme, &self.name))
-                .add_modifier(Modifier::BOLD);
+            let name = Style::default().fg(theme.text).add_modifier(Modifier::BOLD);
             let label = label(&self.name);
             return match summary.split_once(label.as_str()) {
                 Some((glyph, rest)) => {
-                    let mut spans = vec![Span::styled(format!("{glyph}{label}"), name)];
+                    let mark = Span::styled(glyph.to_owned(), theme.muted_style());
+                    let mut spans = vec![mark, Span::styled(label.clone(), name)];
                     // Incident: the label's trailing space hid every path from the split.
                     if let Some(subject) = rest.strip_prefix(' ') {
                         spans.push(Span::raw(" "));
@@ -553,7 +557,7 @@ impl ToolCell {
         {
             return spans.clone();
         }
-        let mut spans = vec![Span::styled("$ ".to_owned(), theme.dim_style())];
+        let mut spans = vec![Span::styled("$ ".to_owned(), theme.muted_style())];
         if let Some(mut lang) = crate::highlight::lang_for("bash") {
             spans.extend(crate::highlight::flat_spans(
                 source, command, &mut lang, theme, style,
@@ -967,7 +971,7 @@ impl Cell {
                 Cell::Advisory { text, .. } => ("advisory", text.len()),
                 Cell::Notice { text } => ("notice", text.len()),
                 Cell::Footer { text } => ("footer", text.len()),
-                Cell::Rule { .. } | Cell::Divider => ("rule", 0),
+                Cell::Rule { .. } | Cell::Divider | Cell::Section(_) => ("rule", 0),
             };
             span.set("kind", kind);
             span.set("bytes", bytes);
@@ -1010,22 +1014,10 @@ impl Cell {
                 let line = Line::from(Span::styled(format!("  ↳ {text}"), theme.dim_style()));
                 wrap_line(&line, width, "    ")
             }
-            Cell::Divider => {
-                let fill: String = std::iter::repeat_n('─', width.saturating_sub(4)).collect();
-                vec![
-                    Line::default(),
-                    Line::from(Span::styled(format!("  {fill}"), theme.dim_style())),
-                ]
-            }
+            Cell::Section(mark) => mark.lines(width, theme),
+            Cell::Divider => crate::section::divider(width, theme),
             Cell::Rule { text, accent_name } => {
-                let accent = name_accent(accent_name);
-                let label = format!("── {text} ");
-                let fill_width = width.saturating_sub(label.chars().count()).min(40);
-                let fill: String = std::iter::repeat_n('─', fill_width).collect();
-                vec![Line::from(Span::styled(
-                    format!("{label}{fill}"),
-                    Style::default().fg(accent),
-                ))]
+                vec![crate::section::named(text, name_accent(accent_name), width)]
             }
         }
     }

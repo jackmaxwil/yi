@@ -9,11 +9,7 @@ pub(super) fn code_hue(theme: &Theme, code: &str) -> Color {
         return color;
     }
     let path_like = (code.contains('/') && !code.contains(' ')) || is_path(code);
-    if path_like {
-        crate::card::tool_hue(theme, "read")
-    } else {
-        theme.orange
-    }
+    if path_like { theme.cyan } else { theme.orange }
 }
 
 fn is_path(word: &str) -> bool {
@@ -72,7 +68,7 @@ pub(crate) fn marked_words(text: &str, style: Style, theme: &Theme) -> Vec<Span<
         let hue = if core.starts_with("https://") || core.starts_with("http://") {
             Some(theme.blue5)
         } else if is_path(core) {
-            Some(crate::card::tool_hue(theme, "read"))
+            Some(theme.cyan)
         } else {
             None
         };

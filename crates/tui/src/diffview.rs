@@ -129,15 +129,20 @@ fn hunk_count(files: &[FileDiff]) -> usize {
     files.iter().map(|file| file.hunks.len()).sum()
 }
 
-/// Whole hunks are kept or dropped, never half-formed; the tail goes first and the footer
-/// names what went. The first hunk always stays, so an over-budget change shows its opening.
+/// Later hunks are kept or dropped whole and the tail goes first; the first hunk always stays,
+/// cut to the budget when it alone is past it. The footer names what went.
 fn budgeted(files: Vec<FileDiff>, budget: DiffBudget) -> Budgeted {
     let (total_hunks, total_rows) = (hunk_count(&files), row_count(&files));
     let (mut hunks, mut rows) = (0_usize, 0_usize);
     let mut kept: Vec<FileDiff> = Vec::new();
     for file in files {
         let mut room = Vec::new();
-        for hunk in file.hunks {
+        for mut hunk in file.hunks {
+            // Incident: a written file is one hunk, so a 55-line write drew 83 rows where any
+            // other result stops at its budget; the first hunk now stops there too.
+            if hunks == 0 {
+                hunk.rows.truncate(budget.rows.max(1));
+            }
             let next = rows.saturating_add(hunk.rows.len());
             if hunks >= budget.hunks || (next > budget.rows && hunks > 0) {
                 break;
@@ -445,16 +450,16 @@ pub fn render(patch: &str, width: usize, theme: &Theme, budget: DiffBudget) -> V
         }
     }
     if cut.dropped_rows > 0 {
-        out.push(Line::from(Span::styled(
-            format!(
-                "{INDENT}… {} more hunk{}, {} more line{} · ctrl+o",
-                cut.dropped_hunks,
-                if cut.dropped_hunks == 1 { "" } else { "s" },
-                cut.dropped_rows,
-                if cut.dropped_rows == 1 { "" } else { "s" },
+        let plural = |count: usize| if count == 1 { "" } else { "s" };
+        let lines = format!("{} more line{}", cut.dropped_rows, plural(cut.dropped_rows));
+        let said = match cut.dropped_hunks {
+            0 => format!("{INDENT}… {lines} · ctrl+o"),
+            hunks => format!(
+                "{INDENT}… {hunks} more hunk{}, {lines} · ctrl+o",
+                plural(hunks)
             ),
-            theme.dim_style(),
-        )));
+        };
+        out.push(Line::from(Span::styled(said, theme.dim_style())));
     }
     out
 }

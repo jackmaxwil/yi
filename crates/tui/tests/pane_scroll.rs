@@ -694,6 +694,34 @@ fn composer_bottom_uses_the_panes_bottom_at_a_nonzero_offset() -> TestResult {
     Ok(())
 }
 
+/// Dies when a folded thought's row hangs under the call above it: the gap goes over the row,
+/// none under it, so it reads as the lead of the call it led to, in scrollback and in the pane.
+#[test]
+fn a_thoughts_row_leads_the_call_under_it() -> TestResult {
+    let mut app = app();
+    app.commit_cell(&tool("a", 2));
+    let message = yi_runtime::faux::faux_assistant_message(
+        vec![yi_runtime::faux::faux_thinking("Count the rows first.")],
+        StopReason::ToolUse,
+    );
+    app.reduce_agent(AgentEvent::MessageEnd { message });
+    app.commit_cell(&tool("b", 2));
+    let scroll = common::flat(&app.take_commits());
+    let (pane, _) = paint(&mut app, &mut 0);
+    for rows in [scroll, pane] {
+        let at = (rows
+            .iter()
+            .position(|row| row.trim() == "∴ thought · 21 chars"))
+        .ok_or_else(|| format!("no thought row: {rows:#?}"))?;
+        let row = |at: usize| rows.get(at).map_or("", |row| row.trim());
+        assert_eq!(row(at.saturating_sub(1)), "", "a gap above: {rows:#?}");
+        assert!(row(at.saturating_sub(2)).contains("out a 1"), "{rows:#?}");
+        assert!(!row(at + 1).is_empty(), "no gap under: {rows:#?}");
+        assert!(row(at + 2).contains("out b 0"), "{rows:#?}");
+    }
+    Ok(())
+}
+
 /// Dies when a press cannot open one card: its result stays behind `… N more lines` until the
 /// whole transcript is switched to verbose, or once open it cannot be folded back.
 #[test]

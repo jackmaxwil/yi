@@ -187,10 +187,11 @@ pub fn paint(
     rows
 }
 
-/// The words under a drag, not the frame: Yi's own chrome (the card rail, the callout rail,
+/// The words under a drag, not the frame: Yi's own chrome (a rule, the card rail, the callout rail,
 /// the user bar, the assistant gutter) drops off each row, then the rows shed a shared indent.
 pub fn words(rows: &[String]) -> String {
-    let stripped: Vec<String> = rows.iter().map(|row| strip_chrome(row)).collect();
+    let said = rows.iter().filter_map(|row| unruled(row));
+    let stripped: Vec<String> = said.map(|row| strip_chrome(&row)).collect();
     let indent = stripped
         .iter()
         .filter(|row| !row.trim().is_empty())
@@ -334,6 +335,17 @@ pub fn copy<'s, K: Copy>(
     }
     flush(&mut group, current.and_then(|(_, source)| source));
     blocks.join("\n\n")
+}
+
+/// A rule is chrome: a bare one drops out of the copy, and one that carries words leaves them.
+fn unruled(row: &str) -> Option<std::borrow::Cow<'_, str>> {
+    const RULES: [char; 2] = ['─', '━'];
+    if !row.trim_start().starts_with(RULES) {
+        return Some(row.into());
+    }
+    let said = row.replace(RULES, " ");
+    let said = said.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!said.is_empty()).then(|| said.into())
 }
 
 fn strip_chrome(row: &str) -> String {

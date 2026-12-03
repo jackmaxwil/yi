@@ -102,8 +102,14 @@ fn kept_rows(rows: &[Line<'_>]) -> usize {
 }
 
 /// A blank row separates two blocks of more than one row; one rule for scrollback and rebuild.
-pub(crate) fn separated(rows_above: usize, blank_above: bool, next: &[Line<'_>]) -> bool {
-    rows_above > 1 && next.len() > 1 && !blank_above && !next.first().is_some_and(is_blank)
+pub(crate) fn separated(rows_above: usize, above: (bool, bool), next: &[Line<'_>]) -> bool {
+    let parted = |first: &Line<'_>| is_blank(first) || crate::section::is_rule(first);
+    let block = next.len() > 1 || crate::section::is_thought(next);
+    rows_above > 1 && block && above == (false, false) && !next.first().is_some_and(parted)
+}
+
+pub(crate) fn edge(last: &Line<'_>) -> (bool, bool) {
+    (is_blank(last), crate::section::is_rule(last))
 }
 
 /// Incident: a rebuild dropped every separator row scrollback had, so a resize moved rows.
@@ -119,7 +125,7 @@ fn join(
     let mut above: Option<&Vec<Line<'static>>> = None;
     for (owner, rows) in (first..).zip(cells).filter(|(_, rows)| !rows.is_empty()) {
         if let Some(above) = above
-            && separated(above.len(), above.last().is_some_and(is_blank), rows)
+            && separated(above.len(), above.last().map_or((false, false), edge), rows)
         {
             out.push((owner, &blank));
         }
@@ -365,10 +371,11 @@ impl History {
         width: usize,
         theme: &Theme,
         mode: TranscriptMode,
-    ) -> (usize, bool) {
+    ) -> (usize, bool, bool) {
         self.rendered(width, theme, mode, (1, usize::MAX), |_, cells| {
             let rows = cells.last().map_or(&[][..], Vec::as_slice);
-            (rows.len(), rows.last().is_some_and(is_blank))
+            let (blank, rule) = rows.last().map_or((false, false), edge);
+            (rows.len(), blank, rule)
         })
     }
 
