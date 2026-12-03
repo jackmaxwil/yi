@@ -1,0 +1,4 @@
+[
+  {"denyWrite": ["/repo/docs"], "denyRead": ["/repo/.env", "/lanes/l1/.env"], "denyUrl": []},
+  {"denyWrite": [], "denyRead": [], "denyUrl": ["https://walled.example"], "by": "a later field"}
+]

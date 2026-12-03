@@ -22,11 +22,9 @@ NOT_YET = {
     "tokens": "token limits: neither `yi ask` nor `yi acp` takes a token budget for a root (a goal's is one: "
               "`Session.goal_create(objective, token_budget=...)`)",
     "partition": "a partition is a child's: `Session.run(prompt, partition=[...])`",
-    **{word: "the wall: a root session's wall does not yet bind every path: apex/yi#2552"
-       for word in ("deny_write", "deny_read", "deny_url")},
 }
 # Words that only narrow, each passed as its repeatable `yi ask` flag.
-NARROWING = {"scope": "--scope"}
+NARROWING = {"scope": "--scope", "deny_write": "--deny-write", "deny_read": "--deny-read", "deny_url": "--deny-url"}
 WORDS = {"model", "thinking", "cwd", "here", "system", "approve", "on_ask", "tools", "session_dir", "deadline_s",
          "unattended", *NARROWING}
 SESSION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE)
@@ -70,6 +68,15 @@ class Failed(Exception):
     def __init__(self, message, answer=None):
         super().__init__(message)
         self.answer = answer
+
+
+class WallRefused(Failed):
+    """The wall the `deny_*` words ask for cannot be launched (git already holds a read-walled file, a
+    host no client sends), or a session launched walled is reopened with less; nothing ran."""
+
+
+# What `yi acp` says when it refuses a launch wall or a reopen that would wall less.
+WALL_REFUSALS = ("the launch wall:", "was launched with a wall")
 
 
 class Busy(Failed):

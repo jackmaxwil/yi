@@ -198,21 +198,25 @@ not prompted.
 
 ## Narrowing a session
 
-`scope=` (a glob relative to the tree, or a list) is `yi ask`'s `--scope` on the private session: a
-write inside the tree that no scope names is refused in every mode. It is judged on each call's
-paths and redirects, not by a sandbox, and it is not stored with the session: pass it again on
-every reopen. Rules that allow come from `permissions.allow` in config.
+`scope=` (a glob relative to the tree; a write inside it that no scope names is refused in every
+mode) and the launch wall, `deny_write=`, `deny_read=` (paths) and `deny_url=` (URL prefixes), each a
+string or a list, are `yi ask`'s `--scope` and `--deny-*` flags on the private session. They only
+narrow. A wall git cannot hold (a `deny_read` file git already tracks or stores, a non-ASCII host)
+raises `yi.WallRefused` before any model call. With a wall, shell commands run only in the sandbox:
+with none, or under `approve="yolo"`, the session runs no shell, and on Linux a web `deny_url`
+costs the shell too. A reopen that walls less than the session was launched with raises
+`yi.WallRefused`; pass the same words again. Another name for a walled host is not stopped.
 
 ```python
-yi.ask("Fix the eval harness.", scope="evals/**")
+yi.ask("Fix the eval harness.", scope="evals/**", deny_write=["secrets"], deny_url="https://")
 ```
 
 ## NotYet
 
 A word whose door the wire lacks raises `yi.NotYet` naming the issue; nothing is faked. Today:
-`role=` and `partition=` on a root (a child takes them), `allow=`, `check=`, `deny_write=`, `deny_read=`,
-`deny_url=` (apex/yi#2552), `tokens=`, `isolation=`, `name=`; `system=`, `here=`, `session_dir=`, `deadline_s=`,
-`unattended=` and `scope=` on any daemon session; and
+`role=` and `partition=` on a root (a child takes them), `allow=`, `check=`,
+`tokens=`, `isolation=`, `name=`; `system=`, `here=`, `session_dir=`, `deadline_s=`, `unattended=`, `scope=` and
+`deny_write=`/`deny_read=`/`deny_url=` on any daemon session; and
 on a joined one a mode word for `approve=`, `model=` and `thinking=`. The table in `docs/sdk.md` is current; read it before reaching
 past the five stable names. An older `yi` that does not speak ACP 2 fails at open with `yi.Failed`.
 

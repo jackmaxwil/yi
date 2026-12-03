@@ -506,6 +506,28 @@ fn permission_records_round_trip_with_an_unknown_answerer_and_field()
     Ok(())
 }
 
+/// A session's launch wall as journaled: every entry, and a field a later build adds, survive,
+/// so a reopen compares the wall the session was really launched with.
+#[test]
+fn launch_wall_records_round_trip_with_an_unknown_field() -> Result<(), Box<dyn std::error::Error>>
+{
+    use yi_types::permission::LaunchWallRecord;
+    let stored: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/launch-wall-record-v1.json"))?;
+    let records: Vec<LaunchWallRecord> = serde_json::from_value(stored.clone())?;
+    let reads: Vec<usize> = records
+        .iter()
+        .map(|record| record.deny_read.len())
+        .collect();
+    assert_eq!(reads, [2, 0]);
+    assert_eq!(
+        records.get(1).map(|record| record.deny_url.clone()),
+        Some(vec!["https://walled.example".to_owned()])
+    );
+    assert_eq!(serde_json::to_value(&records)?, stored);
+    Ok(())
+}
+
 /// A stream reader reads a lost-event gap by its type: the line's bytes are the contract.
 #[test]
 fn an_event_gap_line_round_trips_byte_for_byte() -> Result<(), Box<dyn std::error::Error>> {

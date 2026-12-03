@@ -9,7 +9,7 @@ use yi_loop::tool::ToolFuture;
 use yi_loop::{AgentTool, ToolOutcome};
 use yi_types::message::Content;
 use yi_types::model::ToolDef;
-use yi_types::plan::doc::{Todo, TodoState};
+use yi_types::plan::doc::{Todo, TodoLabel, TodoState};
 use yi_types::todo::TodoList;
 use yi_types::todo_row::Placed;
 
@@ -27,7 +27,7 @@ const ANSWER: &str = "answer";
 const EVIDENCE_CHARS: usize = 160;
 
 pub type Todos = Arc<dyn Fn() -> Option<Arc<TodoStore>> + Send + Sync>;
-pub type Proof = Arc<Mutex<Option<String>>>;
+pub type Proof = Arc<Mutex<Option<(TodoLabel, String)>>>;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Label {
@@ -88,17 +88,6 @@ fn landed(outcome: &ToolOutcome, output: &str) -> bool {
         && !flag("cancelled")
         && !flag("backgrounded")
         && !printed_failure(output)
-}
-
-fn text_of(outcome: &ToolOutcome) -> String {
-    let mut text = String::new();
-    for part in &outcome.result.content {
-        if let Content::Text { text: chunk, .. } = part {
-            text.push_str(chunk);
-            text.push('\n');
-        }
-    }
-    text
 }
 
 fn proof_of(args: &Map<String, Value>, output: &str) -> String {
@@ -173,6 +162,13 @@ fn own(store: &TodoStore) -> Option<TodoList> {
     mirror::plan_of(&list).is_none().then_some(list)
 }
 
+fn aimed<'a>(list: &'a TodoList, needle: Option<&str>) -> Option<&'a Todo> {
+    match needle {
+        Some(needle) => names::found(list, needle).map(|(_, todo)| todo),
+        None => list.running(),
+    }
+}
+
 fn tick(store: &TodoStore, todo: &Todo, evidence: String) -> Result<TodoList, String> {
     let done = Op::Done {
         target: Target::Label(id_needle(todo)),
@@ -202,11 +198,15 @@ impl Ride {
         })
     }
 
-    fn held(&self) -> Option<String> {
-        self.proof.lock().ok().and_then(|slot| slot.clone())
+    fn held(&self, todo: &Todo) -> Option<String> {
+        self.proof.lock().ok().and_then(|slot| {
+            slot.as_ref()
+                .filter(|(id, _)| *id == id_needle(todo))
+                .map(|(_, proof)| proof.clone())
+        })
     }
 
-    fn hold(&self, proof: Option<String>) {
+    fn hold(&self, proof: Option<(TodoLabel, String)>) {
         if let Ok(mut slot) = self.proof.lock() {
             *slot = proof;
         }
@@ -214,7 +214,7 @@ impl Ride {
 
     /// What was closed, and the line of output it was closed on.
     fn close(&self, store: &TodoStore, todo: &Todo) -> Option<(String, String)> {
-        let proof = self.held()?;
+        let proof = self.held(todo)?;
         let shown = proof
             .split_once("`: ")
             .map_or(proof.as_str(), |(_, line)| line);
@@ -240,11 +240,8 @@ impl Ride {
                 .map(|(closed, proof)| vec![closed, proof])
                 .unwrap_or_default();
         };
-        let Ok(at) = names::locate(&list, needle) else {
+        let Some((at, aimed)) = names::found(&list, needle) else {
             return vec![format!("no todo {needle:?}; open: {}", open_names(&list))];
-        };
-        let Some(aimed) = list.items().nth(at) else {
-            return Vec::new();
         };
         if is_running(aimed) {
             return Vec::new();
@@ -279,17 +276,25 @@ impl Ride {
         outcome: &ToolOutcome,
         output: &str,
     ) -> Option<String> {
-        if !label.done || self.inner.name() == ANSWER {
+        if !label.done {
             return None;
+        }
+        if self.inner.name() == ANSWER {
+            let store = (self.todos)()?;
+            let list = own(&store)?;
+            let aimed =
+                aimed(&list, Some(label.needle.as_deref()?)).filter(|todo| is_running(todo))?;
+            return Some(match self.close(&store, aimed) {
+                Some((closed, proof)) => format!("{closed} · {proof}"),
+                None => format!(
+                    "{} still running: no landed call holds its proof",
+                    id_needle(aimed).as_str()
+                ),
+            });
         }
         let store = (self.todos)()?;
         let list = own(&store)?;
-        let aimed = match &label.needle {
-            Some(needle) => names::locate(&list, needle)
-                .ok()
-                .and_then(|at| list.items().nth(at)),
-            None => list.running(),
-        };
+        let aimed = aimed(&list, label.needle.as_deref());
         let Some(aimed) = aimed else {
             return Some("nothing ticked: no item is running".to_owned());
         };
@@ -382,9 +387,16 @@ impl AgentTool for Ride {
                 .map_or_else(Vec::new, |label| self.before(label));
             let kept = args.clone();
             let mut outcome = self.inner.execute(tool_call_id, args, signal).await;
-            let output = text_of(&outcome);
+            let output = yi_types::message::join_text(&outcome.result.content, "\n");
             if self.inner.name() != ANSWER && landed(&outcome, &output) {
-                self.hold(Some(proof_of(&kept, &output)));
+                let target = label.as_ref().and_then(|label| {
+                    let store = (self.todos)()?;
+                    let list = own(&store)?;
+                    aimed(&list, label.needle.as_deref())
+                        .filter(|todo| is_running(todo))
+                        .map(id_needle)
+                });
+                self.hold(target.map(|id| (id, proof_of(&kept, &output))));
             }
             said.extend(
                 label

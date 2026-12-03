@@ -8,7 +8,7 @@ use serde_json::{Map, Value, json};
 use yi_ai::faux::{faux_assistant_message, faux_text, faux_tool_call};
 use yi_loop::interrupt::InterruptSignal;
 use yi_loop::tool::ToolFuture;
-use yi_loop::{AgentTool, ExecutionMode, ToolOutcome};
+use yi_loop::{AgentTool, ToolOutcome};
 use yi_runtime::ride::{Label, Proof, Ride, parse};
 use yi_runtime::todo::coupling::landed;
 use yi_runtime::todo::{Op, TodoStore};
@@ -333,6 +333,73 @@ async fn the_tool_never_sees_the_label_and_the_answer_closes_the_last_item() -> 
     Ok(())
 }
 
+#[tokio::test]
+async fn an_answer_that_names_its_todo_with_done_closes_it() -> TestResult {
+    let bench = rig("ride-answer-needle", "bash")?;
+    run(&bench, "true", Some("t3")).await;
+    let fake = Fake::new("answer");
+    let handle = {
+        let todos = Arc::clone(&bench.todos);
+        Arc::new(move || Some(Arc::clone(&todos)))
+    };
+    let answer = Ride::wrap(fake, handle, Arc::clone(&bench.proof));
+    answer
+        .execute(
+            "call",
+            args("", Some("t3 done")),
+            &InterruptSignal::default(),
+        )
+        .await;
+    assert_eq!(
+        state(&bench.todos, "t3")?,
+        (TodoStateName::Done, Some("`true`: ok".to_owned()))
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_answer_cannot_use_another_todos_proof() -> TestResult {
+    let bench = rig("ride-answer-other-proof", "bash")?;
+    bench
+        .fake
+        .returns("third item", json!({"exitCode": 0}), false)?;
+    run(&bench, "work on third", Some("t3")).await;
+    let handle = {
+        let todos = Arc::clone(&bench.todos);
+        Arc::new(move || Some(Arc::clone(&todos)))
+    };
+    let answer = Ride::wrap(Fake::new("answer"), handle, Arc::clone(&bench.proof));
+    answer
+        .execute(
+            "call",
+            args("", Some("t2 done")),
+            &InterruptSignal::default(),
+        )
+        .await;
+    assert_eq!(state(&bench.todos, "t2")?, (TodoStateName::Running, None));
+    assert_eq!(state(&bench.todos, "t3")?, (TodoStateName::Pending, None));
+
+    bench
+        .fake
+        .returns("second item", json!({"exitCode": 0}), false)?;
+    run(&bench, "work on second", Some("t2")).await;
+    answer
+        .execute(
+            "call",
+            args("", Some("t2 done")),
+            &InterruptSignal::default(),
+        )
+        .await;
+    assert_eq!(
+        state(&bench.todos, "t2")?,
+        (
+            TodoStateName::Done,
+            Some("`work on second`: second item".to_owned())
+        )
+    );
+    Ok(())
+}
+
 #[test]
 fn a_call_that_names_its_todo_counts_as_moving_the_list() {
     let message = faux_assistant_message(
@@ -350,7 +417,6 @@ fn a_call_that_names_its_todo_counts_as_moving_the_list() {
         timestamp: 0,
     };
     assert_eq!(landed(&message, &[result]), (0, true));
-    let _ = ExecutionMode::Sequential;
 }
 
 #[test]

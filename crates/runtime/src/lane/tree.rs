@@ -11,7 +11,14 @@ use super::{LaneError, Sha};
 /// `+added -deleted path`, as `git diff --numstat` counts them, from `against` to the tree's files.
 pub fn diff_rows(tree: &Path, against: &Sha) -> Result<Vec<String>, LaneError> {
     let now = snapshot(tree, None)?;
-    let numstat = git(tree, &["diff", "--numstat", against.as_str(), now.as_str()])?;
+    let args = [
+        "diff",
+        "--numstat",
+        "--no-renames",
+        against.as_str(),
+        now.as_str(),
+    ];
+    let numstat = git(tree, &args)?;
     Ok((numstat.lines())
         .filter_map(|row| {
             let mut parts = row.splitn(3, '\t');
@@ -25,6 +32,48 @@ pub fn diff_rows(tree: &Path, against: &Sha) -> Result<Vec<String>, LaneError> {
         .collect())
 }
 
+/// The repository's top above `path`, where git's paths start; `path` itself outside one.
+pub fn top(path: &Path) -> std::path::PathBuf {
+    let top = git(path, &["rev-parse", "--show-toplevel"]).ok();
+    top.map_or_else(|| path.to_path_buf(), |top| top.trim_end().into())
+}
+
+/// The repository paths that differ from `from` to `to` under `paths`, each a literal path from
+/// `tree` as git reads it there (none is every path), rename sides both named.
+pub fn changed(
+    tree: &Path,
+    from: &str,
+    to: &str,
+    paths: &[String],
+) -> Result<Vec<String>, LaneError> {
+    let mut args = vec![
+        "--literal-pathspecs",
+        "diff",
+        "--name-only",
+        "--no-renames",
+        "-z",
+        from,
+        to,
+        "--",
+    ];
+    args.extend(paths.iter().map(String::as_str));
+    let names = git(tree, &args)?;
+    Ok((names.split('\0').filter(|name| !name.is_empty()))
+        .map(str::to_owned)
+        .collect())
+}
+
+/// Whether `against` is the tree's cut or a commit made on top of it, as a snapshot is.
+pub fn since(tree: &Path, base: &Sha, against: &Sha) -> bool {
+    let args = [
+        "merge-base",
+        "--is-ancestor",
+        base.as_str(),
+        against.as_str(),
+    ];
+    git(tree, &args).is_ok()
+}
+
 /// A repository for a plain folder, in one commit of the folder as found. Invariant: the host's git
 /// makes it, since no contained shell may create the `.git` the host's next git reads config from.
 pub fn start(folder: &Path) -> Result<(), LaneError> {
@@ -35,6 +84,23 @@ pub fn start(folder: &Path) -> Result<(), LaneError> {
     git(folder, &["add", "-A"])?;
     let commit = ["commit", "-q", "--allow-empty", "-m", "The folder as found"];
     git(folder, &[&identity(folder)[..], &commit[..]].concat()).map(drop)
+}
+
+/// The patch of exactly `names`, repository paths, from `from` to `to`, read at `tree`'s top.
+pub fn patch_of(tree: &Path, from: &str, to: &str, names: &[String]) -> Result<String, LaneError> {
+    if names.is_empty() {
+        return Ok(String::new());
+    }
+    let mut args = vec![
+        "--literal-pathspecs",
+        "diff",
+        "--no-renames",
+        from,
+        to,
+        "--",
+    ];
+    args.extend(names.iter().map(String::as_str));
+    git(&top(tree), &args)
 }
 
 /// One file's patch from `against`, whole; the caller cuts it.
@@ -78,13 +144,12 @@ pub fn would_conflict(tree: &Path, parent: &Path, base: &Sha) -> Option<Vec<Stri
 
 /// The tree's files become `to`'s, and the branch and index stay where they were. Incident: a file
 /// new since `to` is in no index, so `read-tree` left it, and a rewind read as clean with it there.
-pub fn rewind(tree: &Path, to: &Sha, paths: &[String]) -> Result<(), LaneError> {
+pub fn rewind(tree: &Path, to: &Sha, now: &Sha, paths: &[String]) -> Result<(), LaneError> {
     if let Some(escapes) = paths.iter().find(|path| !inside(path)) {
         return Err(LaneError::Forge(format!(
             "{escapes} is not a path inside the tree"
         )));
     }
-    let now = snapshot(tree, None)?;
     let added = git(
         tree,
         &[
@@ -119,13 +184,19 @@ pub fn rewind(tree: &Path, to: &Sha, paths: &[String]) -> Result<(), LaneError> 
         return Ok(());
     }
     let source = format!("--source={}", to.as_str());
-    let mut args = vec!["restore", source.as_str(), "--worktree", "--"];
+    let mut args = vec![
+        "--literal-pathspecs",
+        "restore",
+        source.as_str(),
+        "--worktree",
+        "--",
+    ];
     args.extend(kept);
     git(tree, &args).map(drop)
 }
 
 /// A kernel names these: relative, with no way up.
-fn inside(path: &str) -> bool {
+pub fn inside(path: &str) -> bool {
     use std::path::Component;
     !path.is_empty()
         && Path::new(path)
@@ -143,7 +214,7 @@ pub struct Fold {
 /// `other`'s files merged into `ours`, in the store, over the two snapshots: no commit, and on a
 /// conflict nothing moves. `other_base` is what `other` was cut from, so a sibling's shared history
 /// counts once. Attributes are ours, as a checkout of ours would read them.
-pub fn fold(ours: &Path, other: &Path, other_base: &Sha) -> Result<Fold, LaneError> {
+pub fn fold(ours: &Path, theirs: &Sha, other_base: &Sha) -> Result<Fold, LaneError> {
     let version = git(ours, &["--version"])?;
     if !folds(&version) {
         return Err(LaneError::Forge(format!(
@@ -151,7 +222,7 @@ pub fn fold(ours: &Path, other: &Path, other_base: &Sha) -> Result<Fold, LaneErr
             version.trim()
         )));
     }
-    let (mine, theirs) = (snapshot(ours, None)?, snapshot(other, None)?);
+    let mine = snapshot(ours, None)?;
     let source = format!("--attr-source={}", mine.as_str());
     let merge_base = format!("--merge-base={}", other_base.as_str());
     let args = [

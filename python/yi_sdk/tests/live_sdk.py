@@ -222,8 +222,8 @@ class UseCases(Live):
 
     def test_a_word_whose_door_is_missing_raises_not_yet_naming_it(self):
         with self.assertRaises(yi.NotYet) as raised:
-            self.yi.ask("Edit only the docs.", deny_write=["secrets"], here=True)
-        self.assertIn("apex/yi#2552", str(raised.exception))
+            self.yi.ask("Edit only the docs.", allow=["bash cargo *"], here=True)
+        self.assertIn("permissions.allow", str(raised.exception))
         for wrong in ({"modle": "typo"}, {"tools": [print]}):
             with self.assertRaises(TypeError):
                 self.yi.ask("x", here=True, **wrong)
@@ -343,28 +343,63 @@ class Review(Live):
             got.append((a.final, a.text))
         self.assertEqual(got, [("stop", "went on with a"), ("asked", "")])
 
-    def test_scope_refuses_a_write_outside_its_glob_in_both_twins_and_nothing_without_it(self):
-        (self.repo / "evals").mkdir()
-        call = {"tool": "write", "args": {"path": "lock.rs", "content": "x"}}
+    def test_scope_and_the_wall_refuse_the_call_they_name_in_both_twins_and_nothing_without_them(self):
+        for kept in ("secrets/key.txt", "notes/a.txt", "evals/.keep"):
+            (self.repo / kept).parent.mkdir(exist_ok=True)
+            (self.repo / kept).write_text("hush\n")
+        cases = {"scope": ("evals/**", {"tool": "write", "args": {"path": "lock.rs", "content": "x"}}),
+                 "deny_write": (["secrets"], {"tool": "write", "args": {"path": "secrets/new.txt", "content": "x"}}),
+                 "deny_read": ("secrets", {"tool": "read", "args": {"path": "secrets/key.txt"}}),
+                 "deny_url": (["local://notes"], {"tool": "read", "args": {"path": "local://notes/a.txt"}})}
 
         async def twin(model, words):
             return [e async for e in await yi.aio.Yi(home=self.home, bin=BIN).run(
                 "Go.", model=model, here=True, approve="yolo", **words) if isinstance(e, yi.ToolEnd)]
 
         got = {}
-        for given, run in ((True, "sync"), (True, "aio"), (False, "sync")):
-            words = {"scope": "evals/**"} if given else {}
-            with yi.testing.faux(replies=[call, "done"]) as model:
-                if run == "aio":
-                    ends = asyncio.run(twin(model, words))
-                else:
-                    ends = [e for e in self.yi.run("Go.", model=model, here=True, approve="yolo", **words)
-                            if isinstance(e, yi.ToolEnd)]
-            got[given, run] = (ends[0].is_error, "write scope (evals/**)" in str(ends[0].result),
-                               (self.repo / "lock.rs").exists())
-            (self.repo / "lock.rs").unlink(missing_ok=True)
-        self.assertEqual(got, {(True, "sync"): (True, True, False), (True, "aio"): (True, True, False),
-                               (False, "sync"): (False, False, True)})
+        for word, (value, call) in cases.items():
+            for given, run in ((True, "sync"), (True, "aio"), (False, "sync")):
+                words = {word: value} if given else {}
+                with yi.testing.faux(replies=[call, "done"]) as model:
+                    if run == "aio":
+                        ends = asyncio.run(twin(model, words))
+                    else:
+                        ends = [e for e in self.yi.run("Go.", model=model, here=True, approve="yolo", **words)
+                                if isinstance(e, yi.ToolEnd)]
+                said = "write scope (" if word == "scope" else word
+                got[word, given, run] = (ends[0].is_error, said in str(ends[0].result) and "hush" not in str(ends[0].result))
+                for left in ("lock.rs", "secrets/new.txt"):
+                    (self.repo / left).unlink(missing_ok=True)
+        self.assertEqual(got, {(w, g, r): (g, g) for w in cases for g, r in ((True, "sync"), (True, "aio"), (False, "sync"))})
+
+    def test_a_wall_yi_acp_refuses_leaves_no_yi_acp_process_behind_in_either_twin(self):
+        started = []
+
+        class Spy(subprocess.Popen):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                started.append(self)
+
+        def left(proc):
+            """Running, or exited and never reaped: either is a process the SDK left behind."""
+            try:
+                os.waitpid(proc.pid, os.WNOHANG)
+                return True
+            except ChildProcessError:
+                return False
+
+        async def twin():
+            await yi.aio.Yi(home=self.home, bin=BIN).ask("Go.", model="faux/faux-1", here=True,
+                                                          deny_url="https://bücher.example/")
+
+        for run in (lambda: self.yi.ask("Go.", model="faux/faux-1", here=True, deny_url="https://bücher.example/"),
+                    lambda: asyncio.run(twin())):
+            started.clear()
+            with mock.patch.object(subprocess, "Popen", Spy), self.assertRaises(yi.WallRefused):
+                run()
+            acp = [proc for proc in started if "acp" in proc.args]
+            self.assertTrue(acp, "no yi acp was started, so nothing was checked")
+            self.assertEqual([proc.pid for proc in acp if left(proc)], [])
 
     def test_a_session_directory_and_an_environment_reach_the_child(self):
         with mock.patch.dict(os.environ, {"OUTSIDE": "x"}):

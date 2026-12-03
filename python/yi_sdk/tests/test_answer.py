@@ -95,21 +95,32 @@ class Launch(unittest.TestCase):
                 yi_sdk._core.check({word: 1}, True)
             self.assertIn(door, str(raised.exception))
 
-    def test_scope_is_a_repeated_launch_flag_a_daemon_session_refuses_and_the_wall_waits(self):
-        yi_sdk._core.check({"scope": ["evals/**", pathlib.Path("docs/*.md")]}, False)
-        args = yi_sdk._core.argv("/bin/yi", {"scope": ["evals/**", pathlib.Path("docs/*.md")]})
-        self.assertEqual([(f, v) for f, v in zip(args, args[1:]) if f == "--scope"],
-                         [("--scope", "evals/**"), ("--scope", "docs/*.md")])
-        for wrong in (3, [b"evals"], {"a": 1}):
+    def test_scope_and_the_wall_are_repeated_launch_flags_a_daemon_session_refuses(self):
+        words = {"scope": "evals/**", "deny_write": ["secrets", pathlib.Path("keys")], "deny_read": (),
+                 "deny_url": ["https://x.test/a", "local://notes"]}
+        yi_sdk._core.check(words, False)
+        args = yi_sdk._core.argv("/bin/yi", words)
+        flags = [(f, v) for f, v in zip(args, args[1:]) if f in ("--scope", "--deny-write", "--deny-read", "--deny-url")]
+        self.assertEqual(flags, [("--scope", "evals/**"), ("--deny-write", "secrets"), ("--deny-write", "keys"),
+                                 ("--deny-url", "https://x.test/a"), ("--deny-url", "local://notes")])
+        for wrong in (3, [b"secrets"], {"a": 1}):
             with self.assertRaises(TypeError, msg=wrong):
-                yi_sdk._core.check({"scope": wrong}, False)
-        with self.assertRaises(yi_sdk.NotYet) as raised:
-            yi_sdk._core.check({"scope": "x"}, True)
-        self.assertIn("scope=: the daemon's workers launch with its own flags, and `--scope`", str(raised.exception))
-        for word in ("deny_write", "deny_read", "deny_url"):
+                yi_sdk._core.check({"deny_read": wrong}, False)
+        for word, flag in yi_sdk._core.NARROWING.items():
             with self.assertRaises(yi_sdk.NotYet) as raised:
-                yi_sdk._core.check({word: "secrets"}, False)
-            self.assertIn("apex/yi#2552", str(raised.exception))
+                yi_sdk._core.check({word: "x"}, True)
+            self.assertIn(f"{word}=: the daemon's workers launch with its own flags, and `{flag}`", str(raised.exception))
+
+    def test_a_wall_yi_acp_refuses_raises_wall_refused_and_any_other_failure_stays_failed(self):
+        # Dies with a launch refusal read as a generic failure: a program cannot tell "git already holds the file"
+        # from a crash. The lines are the ones `yi acp` writes (crates/cli/tests/launch_wall.rs pins them).
+        for said in ("error: the launch wall: deny_read cannot wall /r/README.md: it is tracked in the index [refusal:config]\n",
+                     "session/resume: this session was launched with a wall, and this reopen walls less of it: /r/.env\n"):
+            raised = yi_sdk.with_tail(yi_sdk.Failed("initialize: yi acp closed its stream"), [said])
+            self.assertIsInstance(raised, yi_sdk.WallRefused, said)
+            self.assertIn(said.strip(), str(raised))
+        other = yi_sdk.with_tail(yi_sdk.Failed("initialize: yi acp closed its stream"), ["error: no model configured\n"])
+        self.assertIs(type(other), yi_sdk.Failed)
 
     def test_a_deadline_under_a_second_is_refused_before_anything_starts(self):
         for secs in (0, 0.5, -3, float("inf"), "60"):

@@ -660,7 +660,23 @@ impl ToolAdapter {
                 yi_tools::ToolKind::Write => yi_tools::ToolKind::Write,
                 _ => tool.kind(),
             };
-            if let Some(denial) = wall.check(tool.name(), kind, &args, &context.cwd) {
+            let row = match (tool.lent(), tool.user_program()) {
+                (true, _) => "lent:*",
+                (false, true) => "exec:*",
+                (false, false) => tool.name(),
+            };
+            let lift = crate::wall::table::LAUNCHED;
+            let contained = permission
+                .as_deref()
+                .is_some_and(PermissionBroker::contains);
+            let network = yi_tools::Sandbox::confines_network();
+            if let Some(denial) = (wall.table.gate(row, tool.name(), &wall, lift))
+                .or_else(|| {
+                    wall.table
+                        .unconfined(row, (&wall, contained, network), lift)
+                })
+                .or_else(|| wall.check(tool.name(), kind, &args, &context.cwd))
+            {
                 return refuse(yi_loop::tool::error_tool_result_kind(
                     &denial,
                     yi_types::event::ToolErrorKind::Denied,

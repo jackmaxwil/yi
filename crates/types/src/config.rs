@@ -153,6 +153,15 @@ pub enum RewriteLength {
     Long,
 }
 
+/// Invariant: config and `yi login` accept the same ids; `/` splits `provider/id`.
+pub fn is_provider_id(id: &str) -> bool {
+    !id.is_empty() && !id.contains('/')
+}
+
+pub fn not_a_provider_id(id: &str) -> String {
+    format!("`{id}` is not a provider id (empty, or holds `/`)")
+}
+
 /// Ids a custom provider may not take beside the catalog's: the classifier's bearer, the script.
 const RESERVED_PROVIDERS: [&str; 2] = ["laya", "faux"];
 
@@ -174,10 +183,8 @@ impl TryFrom<std::collections::BTreeMap<String, CustomProvider>> for Providers {
                 "providers: `{taken}` is a built-in provider id; name the custom one otherwise"
             ));
         }
-        if let Some(bad) = map.keys().find(|id| id.is_empty() || id.contains('/')) {
-            return Err(format!(
-                "providers: `{bad}` is not a provider id (empty, or holds `/`)"
-            ));
+        if let Some(bad) = map.keys().find(|id| !is_provider_id(id)) {
+            return Err(format!("providers: {}", not_a_provider_id(bad)));
         }
         for (id, provider) in &map {
             let url = &provider.base_url;

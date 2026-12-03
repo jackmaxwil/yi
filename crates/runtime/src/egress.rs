@@ -357,6 +357,11 @@ pub struct Proxy {
 static SHARED: Mutex<Option<Arc<Proxy>>> = Mutex::new(None);
 
 impl Proxy {
+    #[must_use]
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
     /// # Errors
     /// [`Error::Bind`] when it cannot listen, which refuses the spawn; the next one retries.
     pub fn shared() -> Result<Arc<Self>, Error> {
