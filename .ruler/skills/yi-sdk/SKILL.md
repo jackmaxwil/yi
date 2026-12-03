@@ -54,6 +54,22 @@ with yi.session() as s:
     print(a.usage.total_tokens, a.events_dropped, s.stats().total_tokens)
 ```
 
+## Queue and catch up
+
+```python
+with yi.session() as s:
+    turn = s.start("Refactor the parser")
+    docs = turn.queue("Then update the docs")      # its own run after this one; s.steer(...) joins this one
+    print(turn.result().text, docs.result().text)  # yi.Busy once 8 wait; a cancel or close drops the queue
+    for stored in s.events(since=0):               # yi.Stored(id, entry): the store, then each new entry
+        cursor = stored.id                         # pass to events(since=cursor) after a reconnect
+        break
+```
+
+`docs.cancel()` before its run starts drops that one alone. `since=` follows the active branch at
+entry granularity (deltas are live only); `yi.EntriesCut` carries `cursor` when a live
+commit's ancestry was capped, and `events(since=cut.cursor)` gets the rest. Not on a daemon session.
+
 ## Approvals and questions
 
 Fail closed: with no `approve`, every permission request is refused and listed in `answer.denied`.
@@ -222,7 +238,7 @@ refused at launch (`yi.Failed`, exit 2). The wall and scope hold in the lane, ea
 A word whose door the wire lacks raises `yi.NotYet` naming the issue; nothing is faked. Today:
 `role=` and `partition=` on a root (a child takes them), `allow=`, `check=`,
 `tokens=`, `isolation="container:<image>"` (a child takes it), `name=`; `system=`, `here=`, `isolation=`, `session_dir=`, `deadline_s=`, `unattended=`, `scope=` and
-`deny_write=`/`deny_read=`/`deny_url=` on any daemon session; and
+`deny_write=`/`deny_read=`/`deny_url=` and `events(since=)` on any daemon session; and
 on a joined one a mode word for `approve=`, `model=` and `thinking=`. The table in `docs/sdk.md` is current; read it before reaching
 past the five stable names. An older `yi` that does not speak ACP 2 fails at open with `yi.Failed`.
 
