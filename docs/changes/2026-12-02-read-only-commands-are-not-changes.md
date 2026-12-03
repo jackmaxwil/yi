@@ -5,6 +5,7 @@ ledger+: todo tool + loop coupling | neither the first-list nudge nor the drive 
 growth: +109 measured as runtime +109, on top of the +648 of the transcript change this branch is stacked on. It is the probe in `checkpoint.rs` (the newest per-call tree, the wait for a capture to settle, the turn-start lookup), the two places that ask it, and the seventeen lines a file split costs: `todo/coupling.rs` was thirteen lines under its ceiling, so what a turn landed moved to `todo/coupling/landed.rs`. Weighed for deletion: the work nudge, which no turn seems to reach now that calls name their todo; it is left for its own change, since deleting a nudge is a decision of its own
 raise: crate runtime +109, tests +100, comments +12
 cut: none crates/runtime/src/todo/coupling.rs
+cut: none crates/cli/tests/ask_drive.rs
 ---
 Yi no longer tells the model that work landed when its commands changed no file.
 
