@@ -547,6 +547,9 @@ pub struct AcpSetDefaultParams {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AcpSettingsResult {
     pub rows: Vec<crate::settings::SettingRow>,
+    /// Every `provider/id` the model search offers; empty on a save, which changes no list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }

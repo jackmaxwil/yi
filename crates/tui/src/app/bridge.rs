@@ -89,6 +89,9 @@ pub(crate) fn spawn_runtime_bridge(
     if session.suggester().is_some() {
         let _ = ui_tx.send(UiEvent::Reply(Reply::Suggester));
     }
+    if let Some(notice) = yi_types::settings::unset_roles_notice(&session.unset_roles()) {
+        let _ = ui_tx.send(UiEvent::Reply(Reply::Notice(notice)));
+    }
 
     let ask_tx = ui_tx.clone();
     std::thread::spawn(move || {

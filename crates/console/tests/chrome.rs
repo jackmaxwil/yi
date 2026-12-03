@@ -266,7 +266,7 @@ fn a_press_on_a_settings_row_works_the_control_it_names() -> TestResult {
 fn a_wheel_over_a_settings_pane_brings_a_row_past_the_fold_into_reach() -> TestResult {
     let (mut app, pane) = console()?;
     let rows = yi_types::settings::rows();
-    let tab = (1..=yi_types::settings::TABS.len())
+    let tab = (2..=yi_types::settings::TABS.len())
         .max_by_key(|tab| rows.iter().filter(|row| row.tab == tab_name(*tab)).count())
         .ok_or("no config tab")?;
     let page: Vec<_> = rows

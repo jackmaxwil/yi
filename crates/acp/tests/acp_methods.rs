@@ -438,7 +438,7 @@ fn every_recorded_daemon_reply_is_what_the_daemon_writes() -> TestResult {
         Ok(result!(AcpPinResult, reply).map(|(r, _)| method::pin(r.pinned_ms)))
     })?;
     check("daemon/settings-v1.jsonl", &|_, reply| {
-        Ok(result!(AcpSettingsResult, reply).map(|(r, _)| method::settings(r.rows)))
+        Ok(result!(AcpSettingsResult, reply).map(|(r, _)| method::settings(r.rows, r.models)))
     })?;
     for (request, _) in pairs("daemon/set-default-v1.jsonl")? {
         let params = &request["params"];

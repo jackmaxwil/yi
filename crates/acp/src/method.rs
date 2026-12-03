@@ -171,9 +171,10 @@ pub fn pin(pinned_ms: Option<u64>) -> Value {
     })
 }
 
-pub fn settings(rows: Vec<SettingRow>) -> Value {
+pub fn settings(rows: Vec<SettingRow>, models: Vec<String>) -> Value {
     reply!(&AcpSettingsResult {
         rows,
+        models,
         extra: Map::new()
     })
 }
