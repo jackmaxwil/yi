@@ -124,6 +124,18 @@ class Attach(Served):
         self.assertEqual((a.final, a.text, a.value), ("stop", "ran", None))
         self.assertEqual((b.final, b.value, b.text), ("stop", {"n": 1}, '{"n": 1}'))
 
+    def test_a_queued_prompt_on_a_daemon_session_answers_its_own_run_and_a_cursor_is_not_yet(self):
+        with self.client().session(cwd=self.repo, approve="yolo") as program:
+            first = program.start("run until [ -f go ]; do sleep 0.05; done")
+            next(e for e in first if isinstance(e, yi.ToolStart))
+            queued = first.queue("say after")
+            waiting = queued._state.queued
+            (self.repo / "go").write_text("")
+            a, b = first.result(timeout=30), queued.result(timeout=30)
+            with self.assertRaises(yi.NotYet):
+                next(program.events(since=0))
+        self.assertEqual((waiting, a.text, b.text, b.final), (True, "ran", "after", "stop"))
+
     def test_the_persons_ask_is_never_judged_and_the_programs_own_ask_is(self):
         calls = []
         with self.client().session(cwd=self.repo, approve=lambda c: calls.append(c) or yi.DENY) as program:

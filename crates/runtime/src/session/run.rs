@@ -284,7 +284,11 @@ fn owed(shared: &Shared, follow_ups: bool, ended_clean: bool) -> Option<AgentMes
     }
     let mut follow = shared.follow_up.lock().ok()?;
     follow.retain(Queued::current);
-    let next = (follow_ups && !follow.is_empty()).then(|| follow.remove(0))?;
+    // Invariant: a prompt queued for its own run is owed after the run ahead, cancelled or not.
+    let alone_next = follow
+        .first()
+        .is_some_and(|next| next.intake == Intake::Alone);
+    let next = ((follow_ups || alone_next) && !follow.is_empty()).then(|| follow.remove(0))?;
     (shared.alone).store(
         next.intake == Intake::Alone,
         std::sync::atomic::Ordering::SeqCst,

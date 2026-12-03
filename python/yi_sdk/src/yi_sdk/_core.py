@@ -80,7 +80,18 @@ WALL_REFUSALS = ("the launch wall:", "was launched with a wall")
 
 
 class Busy(Failed):
-    """A child verb refused at a wait cap (`-32000`); the message names the cap and what frees a slot."""
+    """A verb refused at a wait cap (`-32000`): a child verb's, or `queue()` past `QUEUE_CAP` (8)
+    waiting prompts; the message names the cap and what frees a slot."""
+
+
+class EntriesCut(Failed):
+    """`events(since=)` met a live commit whose ancestry the replay frame capped: `kept` of `total`
+    entries came, so it stops at `cursor`, the last entry it yielded; `events(since=cursor)` again
+    replays the rest uncapped."""
+
+    def __init__(self, notice, kept, total, cursor):
+        super().__init__(notice)
+        self.kept, self.total, self.cursor = kept, total, cursor
 
 
 HOST_ERRORS = {-32000: Busy, -32001: NotYet, -32002: Failed}
@@ -165,6 +176,64 @@ class Ask:
     options: tuple
     default: str | None
     id: str
+
+
+@dataclasses.dataclass(frozen=True)
+class Stored:
+    """One stored entry from `events(since=)`: `id` is the cursor that resumes after it, `entry`
+    the generated `Entry` (an unread shape stays `Entry.Other`)."""
+    id: str
+    entry: object
+
+
+KEPT = re.compile(r"kept (\d+) of (\d+)")
+
+
+class Entries:
+    """`events(since=)`'s feed: the resume's replay, then each live commit, every entry once. A
+    commit read while the replay is still arriving waits for it, so nothing lands out of order."""
+
+    def __init__(self, since):
+        self.replaying, self.replay, self.held, self.seen, self.out = True, [], [], set(), []
+        self.cursor = None if since == 0 else str(since)
+
+    def take(self, update):
+        kind = update.get("sessionUpdate")
+        if update.get("childId") or kind not in ("_yi/replay", "_yi/committed"):
+            return
+        if kind == "_yi/replay":
+            if self.replaying:
+                self.replay.extend(update.get("entries") or ())
+            return
+        rows = [*(update.get("ancestors") or ()), update.get("entry")]
+        notice = update.get("ancestors_notice")
+        cut = [("cut", notice, len(rows) - 1)] if notice else []
+        if self.replaying:
+            self.held.extend(cut + rows)
+        else:
+            self.add(cut + rows)
+
+    def settle(self):
+        self.replaying = False
+        self.add(self.replay + self.held)
+        self.replay = self.held = None
+
+    def add(self, rows):
+        for row in rows:
+            if isinstance(row, tuple):
+                self.out.append(row)
+            elif isinstance(row, dict) and row.get("id") is not None and row["id"] not in self.seen:
+                self.seen.add(row["id"])
+                self.out.append(Stored(row["id"], decode("Entry", row)))
+
+    def next(self):
+        item = self.out.pop(0)
+        if isinstance(item, tuple):
+            _, notice, kept = item
+            total = KEPT.search(notice)
+            raise EntriesCut(notice, kept, int(total[2]) if total else None, self.cursor)
+        self.cursor = item.id
+        return item
 
 
 @dataclasses.dataclass(frozen=True)
@@ -698,6 +767,8 @@ class Core:
         check(options, attached)
         self.options, self.attached, self.sid, self.turn = options, attached, None, None
         self.dead, self.closing, self.tailing, self.created = False, False, False, False
+        # `queue()`'s turns in the order sent, each its own run after the ones ahead; `events(since=)`'s feed.
+        self.queued, self.feed = [], None
         self.replies, self.forget, self.serial, self.children, self.info = {}, set(), 0, {}, {}
         # The `_yi/host` requests in flight: an ask about a command one carries names its id.
         self.hosting = set()
@@ -950,11 +1021,13 @@ class Core:
             return
         if not isinstance(frame, dict):
             return
-        method, rid, turn = frame.get("method"), frame.get("id"), self.turn
+        method, rid = frame.get("method"), frame.get("id")
+        turns = [t for t in (self.turn, *self.queued) if t is not None]
+        turn = next((t for t in turns if rid is not None and rid == t.prompt_id), None)
         if method is None and rid is not None:
             if rid in self.forget:
                 self.forget.discard(rid)
-            elif turn and rid == turn.prompt_id:
+            elif turn:
                 if "error" in frame:
                     turn.done, turn.stop = True, "_yi/error"
                     turn.error = (frame.get("error") or {}).get("message") or turn.error
@@ -971,8 +1044,10 @@ class Core:
                                        "error": {"code": -32601, "message": f"{method}: not served by yi-sdk"}}))
         elif method == "session/update" and (frame.get("params") or {}).get("sessionId") == self.sid:
             update = frame["params"].get("update") or {}
-            if turn:
+            for turn in turns:
                 turn.feed(update)
+            if self.feed:
+                self.feed.take(update)
             self.watch.take(update)
             self.watch.done = False
             if not self.tailing:
@@ -987,7 +1062,7 @@ class Core:
         if hosted is not None:
             yield from self.host_ask(rid, hosted)
             return
-        turn = self.turn if self.attached else self.turn or TurnState(self.options, self.sid, self.children)
+        turn = self.running() if self.attached else self.running() or TurnState(self.options, self.sid, self.children)
         # Incident: Yi writes a prompt's reply after submitting its run, so the run's ask can come first;
         # an unqueued prompt's run is the one asking, so read on until its first update.
         while (turn is not None and turn.prompt_id is not None and not turn.mine and not turn.done and not self.dead
@@ -1132,14 +1207,63 @@ class Core:
         rows = (yield from self.call("_yi/pending", {"sessionId": self.sid})).get("requests") or []
         return tuple(self.watch.call_of(row, consume=False)[0] for row in rows)
 
+    def running(self):
+        """The turn whose run is in flight or next: the first not yet ended, in the order sent."""
+        turns = [t for t in (self.turn, *self.queued) if t is not None]
+        return next((t for t in turns if not t.done), self.turn)
+
     def start(self, text, schema=None):
         sent = None if schema is None else json_schema(schema)
-        if self.turn and self.turn.answer is None:
-            yield from self.finish(self.turn)
+        for ahead in (self.turn, *self.queued):
+            if ahead and ahead.answer is None:
+                yield from self.finish(ahead)
+        self.queued = []
         turn = self.turn = TurnState(self.options, self.sid, self.children, schema)
         turn.shared_ends, turn.sent_schema, turn.binary = self.attached, sent, self.info.get("version")
         turn.prompt_id = yield from self.prompt(text, sent)
         return turn
+
+    def queue(self, text):
+        """A prompt held for its own run after every one ahead (`_yi/queue`); a refusal, past
+        `QUEUE_CAP` waiting prompts, raises here, before any handle exists."""
+        turn = TurnState(self.options, self.sid, self.children)
+        turn.shared_ends, turn.binary = self.attached, self.info.get("version")
+        self.queued = [t for t in self.queued if t.answer is None] + [turn]
+        params = {"sessionId": self.sid, "prompt": [{"type": "text", "text": text}]}
+        turn.prompt_id = yield from self.send("_yi/queue", params)
+        while not turn.replied_to and not turn.done and not self.dead:
+            yield from self.pump()
+        if turn.stop == "_yi/error" or (self.dead and not turn.replied_to):
+            self.queued.remove(turn)
+            raise (Busy if turn.error and "QUEUE_CAP" in turn.error else Failed)(f"_yi/queue: {turn.error or DROPPED}")
+        return turn
+
+    def entries(self, since):
+        """`events(since=)`: a resume replays the entries after `since` (0: from the first) into a
+        feed every later commit joins; an id the session does not hold is refused by name."""
+        if self.attached:
+            raise NotYet("events(since=) on a daemon session: the daemon fans a resume's replay out to every "
+                         "client attached to the session, so one program's catch-up would replay the transcript "
+                         "into each person's view; open a private session for it")
+        meta = (self.meta().get("_meta") or {}).get("yi") or {}
+        yi = {**meta, "replayUpdates": False, **({} if since == 0 else {"replayAfter": str(since)})}
+        self.feed = Entries(since)
+        try:
+            yield from self.call("session/resume", {"sessionId": self.sid, "cwd": self.cwd, "replayFrom": 0,
+                                                    "_meta": {"yi": yi}})
+        except Failed:
+            self.feed = None
+            raise
+        self.feed.settle()
+        return self.feed
+
+    def stored(self, feed):
+        """The feed's next entry, or None once the stream closed."""
+        while not feed.out:
+            if self.dead:
+                return None
+            yield from self.pump()
+        return feed.next()
 
     def prompt(self, text, schema=None):
         params = {"sessionId": self.sid, "prompt": [{"type": "text", "text": text}]}
@@ -1206,7 +1330,7 @@ class Core:
         run, so a turn whose prompt still waits behind another run sends nothing."""
         if turn is None and self.attached and not self.created:
             return
-        turn = turn or self.turn
+        turn = turn or self.running()
         while turn is not None and not turn.replied_to and turn.answer is None and not self.dead:
             yield from self.pump()
         if turn is None or turn.answer is not None:
@@ -1228,7 +1352,9 @@ class Core:
         self.closing = True
         if self.attached:
             return
-        if self.turn and self.turn.answer is None and not self.dead:
+        held = [t for t in self.queued if t.answer is None]
+        # Invariant: a cancel would start the next queued run, so with a queue the close stops them all.
+        if self.turn and self.turn.answer is None and not self.dead and not held:
             yield from self.cancel()
             yield from self.finish(self.turn)
         if self.sid and not self.dead:
@@ -1236,3 +1362,6 @@ class Core:
                 yield from self.call("session/close", {"sessionId": self.sid})
             except Failed:
                 pass
+        for turn in (self.turn, *held):
+            if turn and turn.answer is None:
+                turn.end(None if turn.done else "cancelled" if turn.mine else "dropped")

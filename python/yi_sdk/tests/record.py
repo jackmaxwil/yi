@@ -389,6 +389,62 @@ def self_started(where, log):
     c.close(sid)
 
 
+HOLD = reply(tool="bash", args={"command": "until [ -f go ]; do sleep 0.05; done"}, call="h1")
+
+
+def kind(f):
+    return ((f.get("params") or {}).get("update") or {}).get("sessionUpdate")
+
+
+def opened(c, where):
+    c.call("initialize", {"protocolVersion": 2})
+    params = {"cwd": str(where / "repo"), "mcpServers": [], "_meta": {"yi": {"turns": True}}}
+    return c.call("session/new", params)["result"]["sessionId"]
+
+
+def held(c, sid):
+    """Prompts a turn whose `bash` waits for the file `go`, read up to that tool's start."""
+    c.ask(sid, "Wait for go.")
+    c.until(lambda f: kind(f) == "_yi/event" and f["params"]["update"]["event"].get("type") == "tool_execution_start")
+
+
+def ended(c, message_id):
+    record = lambda f: ((f.get("params") or {}).get("update") or {}).get("_meta", {}).get("yi", {}).get("turn") or {}
+    c.until(lambda f: message_id in record(f).get("messageIds", ()))
+
+
+def queued(where, log):
+    c = Client(where, log, flags=["--yolo"], cassette=[HOLD, reply("first done"), reply("second done"),
+                                                       reply("third done")])
+    sid = opened(c, where)
+    held(c, sid)
+    ids = []
+    for text in ("Then this.", "And this."):
+        ids.append(c.call("_yi/queue", {"sessionId": sid, "prompt": [{"type": "text", "text": text}]})["result"]["messageId"])
+    (where / "repo" / "go").write_text("")
+    ended(c, ids[-1])
+    c.close(sid)
+
+
+def since(where, log):
+    c = Client(where, log, flags=["--yolo"], cassette=[reply("one done"), HOLD, reply("two done")])
+    sid = opened(c, where)
+    c.turn(sid, "One.")
+    cursor = [e["frame"] for e in log if e["dir"] == "in" and kind(e["frame"]) == "_yi/committed"][-1]
+    cursor = cursor["params"]["update"]["entry"]["id"]
+    held(c, sid)
+    log.append({"dir": "note", "frame": "mid-turn, the program resumes from the first turn's last committed entry"})
+    meta = lambda after: {"_meta": {"yi": {"turns": True, "replayUpdates": False, "replayAfter": after}}}
+    c.call("session/resume", {"sessionId": sid, "cwd": str(where / "repo"), "replayFrom": 0, **meta(cursor)})
+    (where / "repo" / "go").write_text("")
+    c.until(lambda f: (((f.get("params") or {}).get("update") or {}).get("_meta", {}).get("yi", {}).get("turn")))
+    log.append({"dir": "note", "frame": "an unknown cursor, then a full replay from 0 as the store's own order"})
+    c.call("session/resume", {"sessionId": sid, "cwd": str(where / "repo"), "replayFrom": 0, **meta("no-such-entry")})
+    c.call("session/resume", {"sessionId": sid, "cwd": str(where / "repo"), "replayFrom": 0,
+                              "_meta": {"yi": {"turns": True, "replayUpdates": False}}})
+    c.close(sid)
+
+
 SAY = {
     "plain_turn": "one prompt on a new session, the stand-in's default reply",
     "two_turns": "two prompts on one session, a two-reply cassette",
@@ -412,6 +468,10 @@ SAY = {
                       "the program prompts behind it, then the person cancels the run ahead",
     "attach_shared": "the program creates a yolo session and a person joins; the program runs `run sleep 2` and "
                      "the person prompts during its tool",
+    "queued": "--yolo; a turn whose bash waits on a file, two `_yi/queue` prompts sent during it, then the file "
+              "written and the last queued run's record read",
+    "since": "--yolo; one turn, then a turn whose bash waits on a file; mid-turn a resume with replayAfter the first "
+             "turn's last committed entry, the file written, then an unknown cursor and a full replay",
     "self_started": "a background child wakes the root on its own; the program prompts during that run (queuePlace 1)",
 }
 
@@ -421,7 +481,8 @@ if __name__ == "__main__":
                  "ask_user": asked, "child": child, "usage": usage, "guard": guard, "bash_ask": bash_ask,
                  "self_started": self_started, "attach_ask": attach_ask, "attach_held": attach_held,
                  "attach_created_turn": attach_created_turn, "attach_dropped": attach_dropped,
-                 "attach_shared": attach_shared, "attach_own_ask": attach_own_ask}
+                 "attach_shared": attach_shared, "attach_own_ask": attach_own_ask,
+                 "queued": queued, "since": since}
     for name in sys.argv[1:] or scenarios:
         record(name, scenarios[name])
         print("recorded", name)

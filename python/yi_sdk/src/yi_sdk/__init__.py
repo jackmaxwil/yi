@@ -6,17 +6,17 @@
 """
 import collections, json, os, queue, shutil, signal, socket as sockets, subprocess, threading, time, warnings, weakref
 
-from ._core import (ALLOW, ALWAYS, DENY, WALL_REFUSALS, Answer, Ask, AskOption, Busy, ChildUpdate, Core, Denied, Failed,
-                    NotYet, SessionInfo, Text, Tool, ToolCall, ToolEnd, ToolStart, WallRefused, argv, tool)
+from ._core import (ALLOW, ALWAYS, DENY, WALL_REFUSALS, Answer, Ask, AskOption, Busy, ChildUpdate, Core, Denied, EntriesCut,
+                    Failed, NotYet, SessionInfo, Stored, Text, Tool, ToolCall, ToolEnd, ToolStart, WallRefused, argv, tool)
 from . import _inside
 from ._inside import OutsideOnly
 from ._version import VERSION as __version__
-from ._wire import AgentEvent, SessionStats
+from ._wire import AgentEvent, Entry, SessionStats
 from . import plan as _plan
 from .plan import Plan, PlanError, Reader, Refused, SpecDrift, Stale, Todo, Writer, cmd, contract, example, schema
 
 __all__ = ["ALLOW", "ALWAYS", "DENY", "AgentEvent", "Answer", "Ask", "AskOption", "Busy", "ChildUpdate", "Daemon",
-           "Denied", "Failed", "NotYet", "OutsideOnly", "Session", "SessionInfo", "SessionStats", "Text", "Tool",
+           "Denied", "EntriesCut", "Entry", "Failed", "NotYet", "OutsideOnly", "Session", "SessionInfo", "SessionStats", "Stored", "Text", "Tool",
            "ToolCall", "ToolEnd", "ToolStart", "Turn", "WallRefused", "Yi", "ask", "connect", "run", "session", "tool", "Plan",
            "PlanError", "Reader", "Refused", "SpecDrift", "Stale", "Todo", "Writer", "cmd", "contract", "example",
            "schema"]
@@ -490,6 +490,11 @@ class Session:
     def prompt(self, text, *, schema=None, timeout=None):
         return self.start(text, schema=schema).result(timeout=timeout)
 
+    def queue(self, text):
+        """Hold `text` for a run of its own after every run ahead of it, in the order queued; a
+        Turn whose answer is that run's. Raises [Busy] when `QUEUE_CAP` (8) prompts already wait."""
+        return Turn(self, self._pipe.run(self._core.queue(text)))
+
     def stats(self):
         """The session's totals (`_yi/stats`): every run's record plus the late settled charges."""
         return self._pipe.run(self._core.stats())
@@ -657,9 +662,18 @@ class Session:
         """Cancel this session's turn; on a joined session, the run in flight, whoever started it."""
         self._pipe.run(self._core.cancel())
 
-    def events(self):
+    def events(self, since=None):
         """Every event of every run on this session from now on, any client's; it ends only when the
-        stream does, so leave it with `break`."""
+        stream does, so leave it with `break`. With `since` (an entry id, or 0 for the first), each
+        stored entry after it as a [Stored], then each one as it commits: no deltas, every entry once."""
+        if since is not None:
+            feed = self._pipe.run(self._core.entries(since))
+            try:
+                while (item := self._pipe.run(self._core.stored(feed))) is not None:
+                    yield item
+            finally:
+                self._core.feed = None
+            return
         self._core.tailing = True
         try:
             while (item := self._pipe.run(self._core.tail())) is not None:
@@ -725,6 +739,10 @@ class Turn:
     @property
     def text(self):
         return (event.delta for event in self if isinstance(event, Text))
+
+    def queue(self, text):
+        """[Session.queue]: `text` runs after this turn, and after anything queued before it."""
+        return self._session.queue(text)
 
     def steer(self, text):
         """Raises [Failed], sending nothing, once this turn has ended or while its prompt waits behind another run."""

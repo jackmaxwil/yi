@@ -40,6 +40,9 @@ impl Opened {
     }
 }
 
+/// How many prompts may wait for a session before `_yi/queue` refuses one.
+pub(crate) const QUEUE_CAP: usize = 8;
+
 type Parts = (String, Vec<(String, String)>, Option<Arc<Schema>>);
 
 /// A prompt's text and images, and its `_meta.yi.schema`, whose instruction rides that text.
@@ -176,10 +179,12 @@ pub(crate) fn leftovers(host: &yi_runtime::SubagentHost) -> Vec<yi_types::host_v
 
 impl crate::AcpState {
     /// Answered by the forwarder once the prompt is inserted; only a refusal answers here.
+    /// `queue` is `_yi/queue`: the prompt takes a run of its own after every one ahead of it.
     pub(crate) fn prompt(
         &mut self,
         request: Value,
         params: &Value,
+        queue: bool,
     ) -> Option<Result<Value, (i64, String)>> {
         if let Some(id) = params.get("sessionId").and_then(Value::as_str) {
             let id = id.to_owned();
@@ -192,11 +197,21 @@ impl crate::AcpState {
             Err(refused) => return Some(Err(refused)),
         };
         (handle.last_active).store(now_ms(), Ordering::Relaxed);
+        let waiting = crate::update::queued(&handle.prompts).len();
+        if queue && waiting >= QUEUE_CAP {
+            return Some(Err((
+                crate::swap::BUSY,
+                format!(
+                    "[…] nothing queued: {waiting} prompts already wait and QUEUE_CAP is \
+                     {QUEUE_CAP}; queue again once one starts, or close the session to drop them"
+                ),
+            )));
+        }
         let (text, images, schema) = match prompt_parts(params) {
             Ok(parts) => parts,
             Err(error) => return Some(Err((INVALID_PARAMS, format!("_meta.yi.schema: {error}")))),
         };
-        let alone = schema.is_some();
+        let alone = queue || schema.is_some();
         let pending = PendingPrompt {
             text: text.clone(),
             message_id: message_id.clone(),

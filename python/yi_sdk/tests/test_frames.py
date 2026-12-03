@@ -553,5 +553,107 @@ class Created(unittest.TestCase):
         self.assertIn(f"`yi serve --socket {path}`", str(raised.exception))
 
 
+
+def said(stored):
+    message = getattr(stored.entry, "message", None)
+    return "".join(getattr(c, "text", "") or "" for c in getattr(message, "content", None) or ())
+
+
+class Queue(unittest.TestCase):
+    def test_two_queued_prompts_each_answer_their_own_run_after_the_one_ahead(self):
+        pipe, core = Replay("queued"), _core.Core({"cwd": "/scratch/queued/repo"})
+        pipe.run(core.open())
+        turn = pipe.run(core.start("Wait for go."))
+        queued = [pipe.run(core.queue(text)) for text in ("Then this.", "And this.")]
+        answers = [pipe.run(core.finish(t)) for t in (turn, *queued)]
+        pipe.run(core.close())
+        self.assertEqual([q.queued for q in queued], [True, True])
+        self.assertEqual([(a.text, a.final) for a in answers],
+                         [("first done", "stop"), ("second done", "stop"), ("third done", "stop")])
+
+    def test_a_refused_queue_raises_busy_and_leaves_no_turn(self):
+        core = _core.Core({})
+        core.sid = "s"
+        refused = [{"jsonrpc": "2.0", "id": "sdk1", "error": {"code": -32000, "message": (
+            "[…] nothing queued: 8 prompts already wait and QUEUE_CAP is 8; queue again once one starts, "
+            "or close the session to drop them")}}]
+        with self.assertRaises(yi_sdk.Busy) as raised:
+            drive(core.queue("ninth"), refused)
+        self.assertIn("QUEUE_CAP is 8", str(raised.exception))
+        self.assertEqual(core.queued, [])
+
+
+def drive(gen, frames):
+    value = None
+    while True:
+        try:
+            effect = gen.send(value)
+        except StopIteration as stop:
+            return stop.value
+        value = frames.pop(0) if effect[0] == "read" and frames else True if effect[0] != "read" else None
+
+
+class Since(unittest.TestCase):
+    def requested(self):
+        sent = [e["frame"] for e in frames("since") if e["dir"] == "out" and e["frame"].get("method") == "session/resume"]
+        return [r["params"]["_meta"]["yi"].get("replayAfter") for r in sent]
+
+    def test_a_cursor_resume_mid_turn_yields_each_stored_entry_once_in_the_stores_order(self):
+        cursor, unknown, _ = self.requested()
+        pipe, core = Replay("since"), _core.Core({"cwd": "/scratch/since/repo"})
+        pipe.run(core.open())
+        pipe.run(core.finish(pipe.run(core.start("One."))))
+        turn = pipe.run(core.start("Wait for go."))
+        feed, seen = pipe.run(core.entries(cursor)), []
+        while not seen or said(seen[-1]) != "two done":
+            seen.append(pipe.run(core.stored(feed)))
+        self.assertEqual(pipe.run(core.finish(turn)).text, "two done")
+        with self.assertRaises(yi_sdk.Failed) as refused:
+            pipe.run(core.entries(unknown))
+        self.assertIn(f"holds no entry {unknown}", str(refused.exception))
+        store = [stored.id for stored in pipe.run(core.entries(0)).out]
+        ids = [stored.id for stored in seen]
+        self.assertEqual(ids, store[store.index(cursor) + 1:][:len(ids)])
+        self.assertIsInstance(seen[-1].entry, _wire.Entry.Message)
+
+    def entries(self):
+        last = [u for u in updates("since") if u.get("sessionUpdate") == "_yi/replay"][-1]
+        return last["entries"]
+
+    def test_a_commit_read_during_the_replay_lands_after_it_once(self):
+        a, b, c, d = self.entries()[:4]
+        feed = _core.Entries(a["id"])
+        # Invariant: the replay's snapshot holds b and c; d committed after it, its frame ahead of the replay's.
+        feed.take({"sessionUpdate": "_yi/committed", "entry": d})
+        feed.take({"sessionUpdate": "_yi/replay", "entries": [b, c]})
+        feed.take({"sessionUpdate": "_yi/committed", "entry": c, "ancestors": [b]})
+        feed.settle()
+        feed.take({"sessionUpdate": "_yi/committed", "entry": d})
+        self.assertEqual([feed.next().id for _ in range(len(feed.out))], [b["id"], c["id"], d["id"]])
+
+    def test_a_capped_commit_raises_with_kept_total_and_the_cursor_to_resume_from(self):
+        a, b, c = self.entries()[:3]
+        notice = ("[…] kept 1 of 513 committed ancestors (replay frame caps 512 entries and 8 MiB); "
+                  "session/resume with replayFrom: 0 returns the complete branch")
+        feed = _core.Entries(0)
+        feed.take({"sessionUpdate": "_yi/replay", "entries": [a]})
+        feed.settle()
+        feed.take({"sessionUpdate": "_yi/committed", "entry": c, "ancestors": [b], "ancestors_notice": notice})
+        self.assertEqual(feed.next().id, a["id"])
+        with self.assertRaises(yi_sdk.EntriesCut) as cut:
+            feed.next()
+        self.assertEqual((cut.exception.kept, cut.exception.total, cut.exception.cursor), (1, 513, a["id"]))
+        self.assertIn("replay frame caps 512 entries", str(cut.exception))
+        uncut = _core.Entries(0)
+        uncut.settle()
+        uncut.take({"sessionUpdate": "_yi/committed", "entry": c, "ancestors": [b]})
+        self.assertEqual([uncut.next().id, uncut.next().id], [b["id"], c["id"]])
+
+    def test_a_daemon_session_refuses_a_cursor_by_its_reason(self):
+        core = _core.Core({}, attached=True)
+        with self.assertRaises(yi_sdk.NotYet) as raised:
+            drive(core.entries("x"), [])
+        self.assertIn("every client attached", str(raised.exception))
+
 if __name__ == "__main__":
     unittest.main()

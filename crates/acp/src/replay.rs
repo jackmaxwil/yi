@@ -36,6 +36,21 @@ pub fn frames(entries: &[Entry]) -> Vec<&[Entry]> {
     frames
 }
 
+/// The `replayFrom` offset of the entry after `entry_id`, or a refusal naming the id.
+pub(crate) fn offset_after(store: &SharedSession, entry_id: &str) -> Result<u64, (i64, String)> {
+    let entries = lock_session(store)
+        .find_entries(&EntryQuery {
+            order: EntryOrder::OldestFirst,
+            ..EntryQuery::default()
+        })
+        .map_err(|error| (INTERNAL_ERROR, error.to_string()))?;
+    let at = (entries.iter().position(|entry| entry.id() == entry_id)).ok_or_else(|| {
+        let why = format!("replayAfter: this session holds no entry {entry_id}");
+        (crate::INVALID_PARAMS, why)
+    })?;
+    Ok(u64::try_from(at.saturating_add(1)).unwrap_or(u64::MAX))
+}
+
 /// The model reads text, resource links and images it accepts; every other block gets a row
 /// saying it was cut. Images come back as `(mime_type, base64 data)`.
 pub(crate) fn prompt_parts(params: &Value) -> (String, Vec<(String, String)>) {

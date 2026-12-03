@@ -527,14 +527,17 @@ impl AcpState {
                         .open_later(&id)
                         .map_err(|error| (INVALID_PARAMS, error))?,
                 };
+                let asked: AcpSessionParams = method::parse(params);
+                let after = (asked.meta.yi.replay_after.as_deref())
+                    .map(|entry| crate::replay::offset_after(&store, entry))
+                    .transpose()?;
                 self.lend_resumed(&id, lent)?;
                 self.emit_servers_notice(&id, params);
                 let mut meta = self.session_meta(&id);
                 // v2 clients send `{"type": "start"}`; a bare number is the
                 // entry-offset extension. Anything non-null replays.
-                let asked: AcpSessionParams = method::parse(params);
-                if !asked.replay_from.is_null() {
-                    let from = asked.replay_from.as_u64().unwrap_or(0);
+                if !asked.replay_from.is_null() || after.is_some() {
+                    let from = after.unwrap_or_else(|| asked.replay_from.as_u64().unwrap_or(0));
                     let window = self.context_window(&id);
                     let replayed = if asked.meta.yi.replay_updates {
                         Some(self.replay(&id, &store, from, window)?)
@@ -946,7 +949,8 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
                     // The worker keeps serving after a prepared answer: the supervisor retires it by
                     // closing stdin, so a refusal it already sent stays true.
                     let outcome = match method.as_str() {
-                        "session/prompt" => state.prompt(id.clone(), &params),
+                        "session/prompt" => state.prompt(id.clone(), &params, false),
+                        "_yi/queue" => state.prompt(id.clone(), &params, true),
                         "_yi/prepare_replace" => Some(Ok(state.prepare_replace().await)),
                         "_yi/restore" => Some(Ok(state.restore(&params))),
                         "_yi/rewrite" => state.rewrite(id.clone(), &params),

@@ -372,6 +372,10 @@ pub struct AcpRequestYiMeta {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub turns: bool,
+    /// On `session/resume`: replay the entries after this entry id, a cursor that outlives the
+    /// offsets `replayFrom` counts; an id the session does not hold refuses the resume.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replay_after: Option<String>,
     /// A prompt's JSON schema: its instruction rides that prompt's own message, the prompt runs
     /// alone, and that run's record, for this prompt's client only, names its checked answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -390,6 +394,7 @@ impl Default for AcpRequestYiMeta {
             shows: false,
             replay_updates: true,
             turns: false,
+            replay_after: None,
             schema: None,
             extra: Map::new(),
         }

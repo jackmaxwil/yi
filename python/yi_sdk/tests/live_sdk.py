@@ -240,6 +240,116 @@ class UseCases(Live):
         self.assertEqual((a.final, bool(a), a.usage.total_tokens, stats.total_tokens), ("cancelled", False, 100, 100))
 
 
+HOLD = {"tool": "bash", "args": {"command": "until [ -f go ]; do sleep 0.05; done"}}
+
+
+class Queued(Live):
+    """`queue()`: each queued prompt is a run of its own after the ones ahead, its handle that run's."""
+
+    def held(self, s, *after):
+        """A turn whose run waits on the file `go`, read up to the wait's tool start."""
+        turn = s.start("Wait for go.")
+        next(e for e in turn if isinstance(e, yi.ToolStart))
+        return turn, [s.queue(text) for text in after]
+
+    def test_queued_prompts_run_after_the_running_turn_in_order_each_answering_its_own(self):
+        with yi.testing.faux(replies=[HOLD, "first done", "second done", "third done"]) as model:
+            with self.yi.session(model=model, here=True, approve="yolo") as s:
+                turn, (second, third) = self.held(s, "Then this.", "And this.")
+                waiting = (second._state.queued, third._state.queued)
+                (self.repo / "go").write_text("")
+                answers = [t.result(timeout=30) for t in (turn, second, third)]
+        self.assertEqual(waiting, (True, True), "a queued prompt started before the run ahead ended")
+        self.assertEqual([(a.text, a.final) for a in answers],
+                         [("first done", "stop"), ("second done", "stop"), ("third done", "stop")])
+
+    def test_a_cancel_of_the_running_turn_leaves_the_queue_to_run(self):
+        with yi.testing.faux(replies=[HOLD, "never said", "after the cancel"]) as model:
+            with self.yi.session(model=model, here=True, approve="yolo") as s:
+                turn, (queued,) = self.held(s, "Then this.")
+                turn.cancel()
+                answers = (turn.result(timeout=30), queued.result(timeout=30))
+        self.assertEqual([(a.final, a.text) for a in answers], [("cancelled", ""), ("stop", "never said")])
+
+    def test_a_close_drops_what_is_queued_and_says_so(self):
+        with yi.testing.faux(replies=[HOLD, "never said"]) as model:
+            s = self.yi.session(model=model, here=True, approve="yolo")
+            turn, queued = self.held(s, "Never runs.", "Nor this.")
+            s.close()
+        self.assertEqual([t.result(timeout=5).final for t in (turn, *queued)], ["cancelled", "dropped", "dropped"])
+        stored = "".join(p.read_text() for p in (self.home / ".yi").rglob("*.jsonl"))
+        self.assertNotIn("Never runs.", stored, "a prompt the close dropped reached the transcript")
+
+    def test_the_queue_holds_eight_and_refuses_the_ninth_by_its_cap(self):
+        texts = [f"q{n}" for n in range(1, 10)]
+        with yi.testing.faux(replies=[HOLD, "held", *texts]) as model:
+            with self.yi.session(model=model, here=True, approve="yolo") as s:
+                turn, queued = self.held(s, *texts[:8])
+                with self.assertRaises(yi.Busy) as refused:
+                    s.queue(texts[8])
+                (self.repo / "go").write_text("")
+                answers = [t.result(timeout=30).text for t in (turn, *queued)]
+        self.assertIn("8 prompts already wait and QUEUE_CAP is 8", str(refused.exception))
+        self.assertEqual(answers, ["held", *texts[:8]])
+
+    def test_aio_queue_answers_the_queued_run(self):
+        async def go(model):
+            async with yi.aio.Yi(home=self.home, bin=BIN).session(model=model, here=True, approve="yolo") as s:
+                turn = await s.start("Wait for go.")
+                async for e in turn:
+                    if isinstance(e, yi.ToolStart):
+                        break
+                queued = await turn.queue("Then this.")
+                (self.repo / "go").write_text("")
+                return (await turn.result(timeout=30)).text, (await queued.result(timeout=30)).text
+        with yi.testing.faux(replies=[HOLD, "first done", "second done"]) as model:
+            self.assertEqual(asyncio.run(go(model)), ("first done", "second done"))
+
+
+def stored_ids(home):
+    """Every entry id the session file holds, in the file's order: the store's own record."""
+    files = [p for p in (home / ".yi").rglob("*.jsonl") if "sessions" in p.parts]
+    rows = [json.loads(line) for p in files for line in p.read_text().splitlines() if line.strip()]
+    return [r["id"] for r in rows if isinstance(r, dict) and r.get("type") and "id" in r]
+
+
+class Cursor(Live):
+    """`events(since=)`: the stored entries after a cursor, then the live tail, each entry once."""
+
+    def until(self, feed, text):
+        """The entries `feed` yields up to the stored reply that says `text`."""
+        seen = []
+        for entry in feed:
+            seen.append(entry)
+            message = getattr(entry.entry, "message", None)
+            if "".join(getattr(c, "text", "") or "" for c in getattr(message, "content", None) or ()) == text:
+                return seen
+
+    def test_a_cursor_mid_turn_replays_then_tails_with_no_gap_and_no_duplicate(self):
+        with yi.testing.faux(replies=["one done", HOLD, "two done"]) as model:
+            with self.yi.session(model=model, here=True, approve="yolo") as s:
+                s.prompt("One.")
+                start = self.until(s.events(since=0), "one done")
+                turn = s.start("Wait for go.")
+                next(e for e in turn if isinstance(e, yi.ToolStart))
+                feed = s.events(since=start[-1].id)
+                first = next(feed)
+                (self.repo / "go").write_text("")
+                rest = self.until(feed, "two done")
+                turn.result(timeout=30)
+                ids = stored_ids(self.home)
+        self.assertEqual([e.id for e in start], ids[:len(start)], "since=0 is not the store from its first entry")
+        seen = [first.id, *(e.id for e in rest)]
+        self.assertEqual(seen, ids[len(start):len(start) + len(seen)], "the seam lost, doubled or reordered an entry")
+
+    def test_an_unknown_cursor_is_refused_by_name(self):
+        with self.yi.session(here=True) as s:
+            s.prompt("One.")
+            with self.assertRaises(yi.Failed) as refused:
+                next(s.events(since="0000-not-an-entry"))
+        self.assertIn("holds no entry 0000-not-an-entry", str(refused.exception))
+
+
 class Cassette:
     """A recorded-shape cassette (paced entries or bare replies) passed as `model=`."""
 
@@ -970,7 +1080,8 @@ class Examples(Live):
                     "person.py": "Using postgres.\n", "faux_test.py": "ok\n", "stream.py": "faux: \n",
                     "aio_ask.py": "faux: \nfaux: \nstop\n", "typed.py": "src/auth.rs 41\n0\n",
                     "children.py": "reader faux: \n", "tools.py": "It shipped.\n",
-                    "same_program.py": '{"child": "faux: ", "diff": [], "note": "faux:"}\n'}
+                    "same_program.py": '{"child": "faux: ", "diff": [], "note": "faux:"}\n',
+                    "queue_after.py": "Parser refactored. Docs updated.\n", "catch_up.py": "True Custom\n"}
         # Examples that drive no yi, each run elsewhere: running one here would reach a real forge.
         elsewhere = {"kit_rows.py": test_kit.KitRows}
         self.assertEqual(sorted([*expected, *elsewhere]),
