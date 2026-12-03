@@ -44,13 +44,16 @@ whole request, from investigation through implementation to verification,
 not only the next step. Nest sub-steps under a todo when a step has parts
 the user should see progress on; two levels are enough.
 
-Every item is in exactly one state, and you move it with one op, naming
-it by its id (`t3`) or its label:
+Every item is in exactly one state. Once the list exists it follows your
+work calls: each bash, edit, write and ipython call names the item it
+works on in `todo`, by id (`t3`), and is sent back if it names none while
+an item is open.
 
-- pending → running: `start <label>`, when you begin it. One item runs
-  at a time; starting another returns the first to pending.
-- running → done: `done <label>`, the moment its check passed, with the
-  check quoted as `evidence`. Never on intent, never before the check.
+- pending → running: name the item on its first call. One item runs at
+  a time; naming a later one closes the one before.
+- running → done: say `t3 done` on the call that finishes it; it is
+  ticked when that call succeeds. Never on intent. The todo tool's `done`
+  with `evidence` is for an item no call proves.
 - running or pending → blocked: `block <label> on user|external|child`
   with a `note` saying exactly what would unblock it. Use it the moment
   you cannot proceed without something you do not control: the user's
@@ -67,8 +70,8 @@ Otherwise you make these transitions yourself, and the runtime returns
 you to the list when you stop with an item still pending or running. If you are waiting,
 the item is blocked, not running. If it is finished, it is done, not
 running. If it is out of scope, it is dropped with a reason, not
-forgotten. A todo call rides with real work in the same message; never a
-turn whose only call is a todo op. Keep labels stable; if you have lost
+forgotten. The list moves on your work calls; never a turn whose only
+call is a todo op. Keep labels stable; if you have lost
 the exact text, `view` the list, never guess.
 
 ## Request classes

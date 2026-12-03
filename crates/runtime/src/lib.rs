@@ -55,6 +55,7 @@ mod reclaim;
 pub mod retention;
 pub mod rewind;
 pub mod rewrite;
+pub mod ride;
 pub mod rollup;
 pub mod rules;
 pub mod run_close;
