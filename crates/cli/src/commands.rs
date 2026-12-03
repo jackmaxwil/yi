@@ -87,6 +87,9 @@ const FLAGS: &[Flag] = &[
     Flag { name: "deny-write", value: Some("path"), summary: "with ask or acp: wall off writes under path; repeatable" },
     Flag { name: "deny-read", value: Some("path"), summary: "with ask or acp: wall off reads and writes under path; a file git holds is refused at launch; repeatable" },
     Flag { name: "deny-url", value: Some("prefix"), summary: "with ask or acp: wall off fetches of this URL prefix; repeatable" },
+    Flag { name: "allow", value: Some("rule"), summary: "with ask or acp: pre-approve the calls this permissions.allow rule names; repeatable" },
+    Flag { name: "name", value: Some("title"), summary: "with ask or acp: store a new session under this title" },
+    Flag { name: "tokens", value: Some("n"), summary: "with ask or acp: run no tool call or model request past n fresh tokens" },
     Flag { name: "session-dir", value: Some("dir"), summary: "session storage root" },
     Flag { name: "cwd", value: Some("dir"), summary: "working directory" },
     Flag { name: "here", value: None, summary: "work in this directory and claim no lane" },
@@ -241,7 +244,7 @@ mod tests {
             let sample = match *name {
                 "thinking" => "high",
                 "size" => "80x24",
-                "deadline" | "top" => "5",
+                "deadline" | "top" | "tokens" => "5",
                 "since" => "7d",
                 "role" => "advisor",
                 "by" => "model",

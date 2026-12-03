@@ -13,6 +13,7 @@ use yi_types::acp_method::{AcpRequestYiMeta, AcpSessionParams};
 use yi_types::acp_update::AcpTurn;
 use yi_types::event::AgentEvent;
 use yi_types::message::{AgentMessage, Usage};
+use yi_types::plan::doc::TokenBudget;
 
 use crate::INVALID_PARAMS;
 use crate::daemon::now_ms;
@@ -141,10 +142,10 @@ impl Turn {
         turns || self.schema.is_some()
     }
 
-    pub(crate) fn record(self, usage: Usage) -> AcpTurn {
+    pub(crate) fn record(self, usage: Usage, spent: Option<TokenBudget>) -> AcpTurn {
         let checked = (self.schema.as_deref())
             .map(|schema| yi_runtime::schema::answer(schema, &self.close.said));
-        let mut line = self.close.final_line(false);
+        let mut line = yi_runtime::run_close::leased(self.close.final_line(false), spent);
         if matches!(checked, Some(Err(_))) {
             line = schema_failed(line);
         }
@@ -526,7 +527,7 @@ mod tests {
             messages: vec![ask("p1"), reply("{\"n\": 1}", 0)],
             reason: Some(RunEnd::Stop),
         });
-        let record = turn.record(Usage::zero());
+        let record = turn.record(Usage::zero(), None);
         assert_eq!(record.message_ids, ["msg_p1"]);
         assert_eq!(record.answer, Some(serde_json::json!({"n": 1})));
         assert_eq!(record.events_dropped, Some(7));

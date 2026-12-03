@@ -96,14 +96,18 @@ fn a_thought_folds_to_a_dim_count_and_carries_no_glyph() -> TestResult {
         markdown: "one line".to_owned(),
         took: Some(24_000),
     };
-    let lines = cell.lines(80, &theme, TranscriptMode::Normal, 0);
-    let row = lines.first().ok_or("no row")?;
-    assert!(row.spans[0].style.add_modifier.contains(Modifier::ITALIC));
-    assert_eq!(flat(&lines).join("\n"), "  thought · 24s · 8 chars");
-    assert_eq!(
-        flat(&cell.lines(80, &theme, TranscriptMode::Thinking, 0)).join("\n"),
-        "  thought · 24s · 8 chars · ctrl+o"
-    );
+    for mode in [TranscriptMode::Normal, TranscriptMode::Thinking] {
+        let lines = cell.lines(80, &theme, mode, 0);
+        assert_eq!(lines.len(), 1, "{mode:?}: one row");
+        let italic = (lines.iter().flat_map(|line| &line.spans))
+            .any(|span| span.style.add_modifier.contains(Modifier::ITALIC));
+        assert!(!italic, "{mode:?}: no italic prose row");
+        let row = flat(&lines).join("\n");
+        assert_eq!(
+            row, "  ∴ thought · 24s · 8 chars",
+            "{mode:?}: the measure and no rule"
+        );
+    }
     let open = flat(&cell.lines(80, &theme, TranscriptMode::Verbose, 0)).join("\n");
     assert!(!open.contains('∴'), "{open}");
     assert!(open.contains("one line"), "{open}");
@@ -538,11 +542,11 @@ fn a_turn_ends_with_a_dim_footer() -> TestResult {
         reason: None,
     });
     let rows = flat(&app.take_commits());
-    let footer = rows
-        .iter()
-        .find(|r| r.starts_with("  ↳ ran 1 · "))
-        .ok_or_else(|| format!("no footer: {rows:?}"))?;
+    let last = rows.last().ok_or("no rows")?;
+    let footer = receipt(last).ok_or_else(|| format!("no receipt rule last: {rows:?}"))?;
+    assert!(footer.starts_with("ran 1 · "), "{footer}");
     assert!(footer.contains("3K in / 620 out · 64% cached"), "{footer}");
+    assert!(last.starts_with('─'), "the receipt is a rule: {last}");
     Ok(())
 }
 
@@ -844,10 +848,10 @@ fn a_turn_receipt_names_its_kinds_of_work_and_the_model_time() -> TestResult {
     let rows = flat(&app.take_commits());
     let footer = rows
         .iter()
-        .find(|r| r.starts_with("  ↳ "))
+        .find_map(|r| receipt(r))
         .ok_or_else(|| format!("no footer: {rows:?}"))?;
     assert!(
-        footer.starts_with("  ↳ read 1 · edited 1 · searched 1 · ran 1 · "),
+        footer.starts_with("read 1 · edited 1 · searched 1 · ran 1 · "),
         "{footer}"
     );
     assert!(footer.contains(" (model "), "{footer}");
@@ -893,10 +897,19 @@ impl yi_tui::port::SessionPort for ClaimsPort {
     }
 }
 
+/// The text a receipt rule carries at its right end: `──── ran 1 · 43ms ──`. A thought's `∴`
+/// note, a step's `✓` close and the answer's titled rule are other rules.
+fn receipt(row: &str) -> Option<&str> {
+    let note = row.trim_start_matches('─').strip_prefix(' ')?;
+    let note = note.strip_suffix(" ──")?;
+    let other = note.contains('─') || note.starts_with('∴') || note.starts_with('✓');
+    (!other).then_some(note)
+}
+
 fn footer_of(app: &mut App) -> Result<String, String> {
     flat(&app.take_commits())
-        .into_iter()
-        .find(|row| row.starts_with("  ↳ "))
+        .iter()
+        .find_map(|row| receipt(row).map(str::to_owned))
         .ok_or_else(|| "no footer".to_owned())
 }
 
@@ -945,7 +958,7 @@ fn a_receipt_counts_only_the_todos_its_turn_closed_and_no_list_calls() -> TestRe
         reason: None,
     });
     let second = footer_of(&mut app)?;
-    assert!(second.starts_with("  ↳ ran 1 · "), "{second}");
+    assert!(second.starts_with("ran 1 · "), "{second}");
     assert!(!second.contains("claimed"), "{second}");
     app.reduce_agent(AgentEvent::AgentStart);
     listed(&mut app, "c4");
@@ -1197,5 +1210,24 @@ fn a_running_card_at_its_cap_draws_its_newest_rows_and_leaves_its_sibling_alone(
     );
     assert_eq!(reader(&before), reader(&after));
     assert_eq!(reader(&after).len(), 1, "{after:#?}");
+    Ok(())
+}
+
+/// Dies with a receipt that stops reading as the turn's closing rule: a note as wide as the
+/// row left no rule ahead of it, so the row began with a space and was drawn as plain text.
+#[test]
+fn a_receipt_wider_than_the_row_is_still_a_rule() -> TestResult {
+    let wide = "read 1 · edited 1 · searched 1 · ran 1 · 293ms (model 25ms) · 0 in / 0 out";
+    let cell = Cell::Section(yi_tui::section::Mark::Receipt(wide.to_owned()));
+    for width in [40, wide.chars().count(), wide.chars().count() + 5] {
+        let rows = flat(&cell.lines(width, &theme(), TranscriptMode::Normal, 0));
+        let [row] = rows.as_slice() else {
+            return Err(format!("one row at {width}: {rows:?}").into());
+        };
+        assert!(
+            row.starts_with("─ ") && row.contains(wide),
+            "at {width}: {row:?}"
+        );
+    }
     Ok(())
 }

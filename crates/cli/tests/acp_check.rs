@@ -28,6 +28,8 @@ struct Rig {
 fn rig(tag: &str, turns: &[Turn<'_>]) -> Result<Rig, Box<dyn Error>> {
     let dir = Scratch::new(&format!("yi-acp-check-{tag}"))?;
     dir.home()?;
+    // Invariant: the session's tree sits beside HOME, never around it, as a sandbox expects.
+    std::fs::create_dir_all(dir.join("repo"))?;
     let mut lines = Vec::new();
     for (at, turn) in turns.iter().enumerate() {
         let said = |text: &str| faux_assistant_message(vec![faux_text(text)], StopReason::Stop);
@@ -50,7 +52,7 @@ fn rig(tag: &str, turns: &[Turn<'_>]) -> Result<Rig, Box<dyn Error>> {
 
 impl Rig {
     fn path(&self, name: &str) -> PathBuf {
-        self.dir.join(name)
+        self.dir.join("repo").join(name)
     }
 
     fn open(&self, flags: &[&str]) -> Result<(AcpClient, String), Box<dyn Error>> {
@@ -68,9 +70,9 @@ impl Rig {
             flags,
         ];
         let home = self.dir.join("home");
-        let mut client = AcpClient::spawn_in(yi_command(&home), &self.dir, &model.concat())?;
+        let mut client = AcpClient::spawn_in(yi_command(&home), &self.path(""), &model.concat())?;
         client.request("1", "initialize", json!({"protocolVersion": 2}))?;
-        let cwd = self.dir.display().to_string();
+        let cwd = self.path("").display().to_string();
         let new = client.request("2", "session/new", json!({"cwd": cwd, "_meta": meta}))?;
         let id = new
             .last()
@@ -503,6 +505,37 @@ fn a_checked_prompt_behind_a_queued_one_is_refused_and_the_queue_runs_as_its_own
     Ok(())
 }
 
+/// Dies with a re-prompt run that spends past a `--tokens` root's limit: the first answer is
+/// kept past it, the re-prompt makes no model call, and the record says `lease_spent`.
+#[test]
+fn a_checked_prompt_past_its_token_limit_ends_the_loop_lease_spent() -> TestResult {
+    let rig = rig("tokens", &[Turn::Say("a")])?;
+    let mut answer = serde_json::to_value(faux_assistant_message(
+        vec![faux_text("done")],
+        StopReason::Stop,
+    ))?;
+    answer["usage"]["input"] = 50.into();
+    answer["usage"]["output"] = 50.into();
+    answer["usage"]["totalTokens"] = 100.into();
+    std::fs::write(&rig.cassette, serde_json::to_string(&answer)?)?;
+    let (mut client, session) = rig.open(&["--tokens", "99"])?;
+    let frames = checked(&mut client, &session, &["false"])?;
+    client.finish()?;
+    let turn = record(&frames);
+    let check = &turn["check"];
+    assert_eq!(
+        (
+            turn["kind"].clone(),
+            check["kind"].clone(),
+            check["reds"].clone(),
+            check["reprompts"].clone()
+        ),
+        (json!("lease_spent"), json!("ended"), json!(1), json!(1)),
+        "{turn}"
+    );
+    Ok(())
+}
+
 /// Dies with a session evicted mid-check: idle while its check ran, it was dropped past the
 /// worker's resident limit and its client read a cancel it never sent.
 #[test]
@@ -512,7 +545,7 @@ fn a_session_checking_a_prompt_is_never_the_one_evicted() -> TestResult {
     let (mut client, session) = rig.open(&[])?;
     send_checked(&mut client, &session, &[&check])?;
     wait_for(&started)?;
-    let cwd = rig.dir.display().to_string();
+    let cwd = rig.path("").display().to_string();
     for n in 0..9 {
         client.request(&format!("new-{n}"), "session/new", json!({"cwd": cwd}))?;
     }

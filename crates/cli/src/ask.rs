@@ -49,6 +49,10 @@ pub(super) fn run(args: &Args) -> i32 {
             return early_final(args.json, code, &class, "the async runtime did not start");
         }
     };
+    if let Err(refused) = args.name_free() {
+        let (class, reason) = (refused.class.clone(), refused.reason.clone());
+        return early_final(args.json, exit_refused(refused), &class, &reason);
+    }
     // Session wiring spawns runtime tasks, so the runtime context must exist before it.
     let target = session_target(args);
     let kept = match args.kept(target.exists.then_some(target.id.as_str())) {
@@ -308,7 +312,13 @@ pub(super) async fn stream(screen: &Screen<'_>) -> Outcome {
     );
     let held = || host.holds_owner();
     let working = || host.holds_owner() || session.status() != Status::Idle;
-    let (code, line) = follow(session.subscribe(), [&held, &working], modes, schema, ends).await;
+    let (mut code, mut line) =
+        follow(session.subscribe(), [&held, &working], modes, schema, ends).await;
+    if let Some(spent) = session.lease_spent() {
+        line = yi_runtime::run_close::leased(line, Some(spent));
+        eprintln!("error: {}", line.message.as_deref().unwrap_or_default());
+        code = EXIT_QUOTA;
+    }
     // Incident: nothing drove the runtime after the deadline, so a looping cell outlived it.
     if session.status() != Status::Idle {
         session.abort();

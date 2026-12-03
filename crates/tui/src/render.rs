@@ -880,7 +880,11 @@ fn run_reflow<B>(
     // The mark went with the screen; the next tick has to place it again.
     app.mark_orb_stale();
     // Invariant: the next append measures its separator from what scrollback now ends with.
-    (app.last_commit_rows, app.last_commit_blank) = app.history.last_rows(width, theme, app.mode());
+    (
+        app.last_commit_rows,
+        app.last_commit_blank,
+        app.last_commit_rule,
+    ) = app.history.last_rows(width, theme, app.mode());
     let _ = crate::term::commit_lines(terminal, lines);
     terminal.invalidate_viewport();
 }

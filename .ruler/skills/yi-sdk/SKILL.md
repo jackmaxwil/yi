@@ -243,6 +243,25 @@ words need not be repeated; a reopen's `scope=` may only narrow, and a wider one
 yi.ask("Fix the eval harness.", scope="evals/**", deny_write=["secrets"], deny_url="https://")
 ```
 
+## Rules, a name and a token limit for the root
+
+`allow=` (a rule or a list, each a `permissions.allow` entry: `TOOL PATTERN`, the glob matched
+against the call as Yi shows it, so a write is `write write docs/**` and a command
+`bash git status*`) lets what it names run unasked, as an approval would: it never gets past a
+deny rule, `scope=`, the wall or a protected path, and with a wall or a scope an allowed command runs
+inside the sandbox; with neither, where an approved one would (outside for the network or a
+credential store). `name=` stores a new session under that title, which
+`yi.session(name)` finds from any later process (a reopen takes no `name=`). `tokens=` caps the
+root's fresh tokens: a reply that passes the limit keeps a finished answer (`stop`) but runs none
+of its tool calls (`lease_spent`), and no model request past the limit is sent, so every later
+prompt of that session ends `lease_spent`. A name another stored session already lists under is refused. A rule or name Yi refuses
+raises `yi.Failed` with Yi's reason before any model call. `testing.faux` replies take a
+`"tokens"` key to test a limit offline.
+
+```python
+yi.ask("Tidy the docs.", allow=["write write docs/**", "bash git status*"], name="Docs tidy", tokens=200_000)
+```
+
 Where a root works: by default a lane (a git worktree of its own) when `lanes.enabled` allows and the
 directory is a repository, else here; `here=True` (or `isolation="none"`) is this directory, and
 `isolation="worktree"` is a lane even with lanes off in config or a faux model. Both at once are
@@ -251,9 +270,9 @@ refused at launch (`yi.Failed`, exit 2). The wall and scope hold in the lane, ea
 ## NotYet
 
 A word whose door the wire lacks raises `yi.NotYet` naming the issue; nothing is faked. Today:
-`role=` and `partition=` on a root (a child takes them), `allow=`,
-`tokens=`, `isolation="container:<image>"` (a child takes it), `name=`; `system=`, `here=`, `isolation=`, `session_dir=`, `deadline_s=`, `unattended=`, `scope=`,
-`deny_write=`/`deny_read=`/`deny_url=`, `events(since=)` and a prompt's `check=` on any daemon session; and
+`role=` and `partition=` on a root (a child takes them), `isolation="container:<image>"`
+(a child takes it); `system=`, `here=`, `isolation=`, `session_dir=`, `deadline_s=`, `unattended=`,
+`allow=`, `name=`, `tokens=`, `scope=`, `deny_write=`/`deny_read=`/`deny_url=`, `events(since=)` and a prompt's `check=` on any daemon session; and
 on a joined one a mode word for `approve=`, `model=` and `thinking=`. The table in `docs/sdk.md` is current; read it before reaching
 past the five stable names. An older `yi` that does not speak ACP 2 fails at open with `yi.Failed`.
 

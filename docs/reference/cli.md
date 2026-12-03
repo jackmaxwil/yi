@@ -58,6 +58,9 @@ Rendered from `crates/cli/src/commands.rs` by `python3 scripts/guardrails/check_
 | `--deny-write <path>` | with ask or acp: wall off writes under path; repeatable |
 | `--deny-read <path>` | with ask or acp: wall off reads and writes under path; a file git holds is refused at launch; repeatable |
 | `--deny-url <prefix>` | with ask or acp: wall off fetches of this URL prefix; repeatable |
+| `--allow <rule>` | with ask or acp: pre-approve the calls this permissions.allow rule names; repeatable |
+| `--name <title>` | with ask or acp: store a new session under this title |
+| `--tokens <n>` | with ask or acp: run no tool call or model request past n fresh tokens |
 | `--session-dir <dir>` | session storage root |
 | `--cwd <dir>` | working directory |
 | `--here` | work in this directory and claim no lane |

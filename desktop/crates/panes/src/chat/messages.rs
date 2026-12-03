@@ -18,7 +18,7 @@ use yd_ui::theme::scale::RADIUS_CARET;
 
 use crate::chat::pane::chat_mut;
 use crate::chat::pane::child::spawned;
-use crate::chat::{notices, tools, waits};
+use crate::chat::{notices, plan, tools, waits};
 use yd_ui::win::Win;
 
 /// Characters one message may draw; the rest is named in a notice where it is cut.
@@ -124,6 +124,8 @@ pub struct Frame<'a> {
     pub folder: &'a str,
     /// Steps the reader opened.
     pub steps: &'a [yd_core::reduce::turns::CallId],
+    /// Finished plan steps the reader opened, by their row's key.
+    pub plans: &'a [String],
     /// Prompts the thread has not taken yet.
     pub queued: &'a [&'a str],
     pub tokens: &'a Tokens,
@@ -192,6 +194,7 @@ impl Frame<'_> {
         // Record 3.4.3: tool rows sit one under the next, 20 apart, whichever message of the
         // turn called them; only what is said between them takes the conversation's gap.
         let mut steps = Vec::new();
+        let mut plan = plan::Track::new(turn.map_or(0, |turn| turn.number));
         let mut told: Vec<(String, Notice)> = Vec::new();
         let close = |told: &mut Vec<(String, Notice)>, at: usize, out: &mut Vec<El>| {
             if !told.is_empty() {
@@ -229,8 +232,9 @@ impl Frame<'_> {
             let Some(said) = said else { continue };
             close(&mut told, at, out);
             let at = Place { at, turn, files };
-            self.message(message, said, at, &mut steps, out);
+            self.message(message, said, at, (&mut steps, &mut plan), out);
         }
+        plan.end(self, &mut steps, out);
         flush(&mut steps, out);
         close(&mut told, range.end, out);
     }
@@ -337,7 +341,7 @@ impl Frame<'_> {
         message: &Message,
         said: &Said,
         place: Place,
-        steps: &mut Vec<El>,
+        (steps, plan): (&mut Vec<El>, &mut plan::Track),
         out: &mut Vec<El>,
     ) {
         let key = format!("{}.message.{}", self.key, place.at);
@@ -387,9 +391,15 @@ impl Frame<'_> {
                     );
                 }
                 Block::Call(id) => {
-                    let call = self.transcript.tools.get(id.as_str());
-                    steps.extend(call.map(|call| tools::step(self, call)));
-                    steps.extend(spawned(self.key, self.tokens, self.thread, id));
+                    if let Some(call) = self.transcript.tools.get(id.as_str()) {
+                        plan.call(self, call, steps, out);
+                    }
+                    let children = spawned(self.key, self.tokens, self.thread, id);
+                    let children: Vec<El> = children.into_iter().collect();
+                    if !children.is_empty() {
+                        plan.hold();
+                    }
+                    steps.extend(children);
                     steps.extend(crate::ipython::pane::link(
                         self.key,
                         self.tokens,
@@ -673,7 +683,7 @@ struct Place {
 }
 
 /// Puts the tool rows gathered so far into `out` as one block with no gap between them.
-fn flush(steps: &mut Vec<El>, out: &mut Vec<El>) {
+pub(crate) fn flush(steps: &mut Vec<El>, out: &mut Vec<El>) {
     if !steps.is_empty() {
         out.push(col().w_full().children(std::mem::take(steps)));
     }

@@ -69,6 +69,7 @@ pub struct App {
     pub(crate) plan_progress: Option<crate::hud::PlanProgress>,
     pub(crate) todos: Option<yi_types::todo::TodoList>,
     pub(crate) todo_clock: crate::hud::TodoClock,
+    pub(crate) steps: crate::section::Steps,
     pub(crate) pending_commit: Vec<Line<'static>>,
     pub(crate) pending_open_tree: bool,
     pub(crate) pending_open_plan_tree: bool,
@@ -127,6 +128,7 @@ pub struct App {
     pub(crate) explored: Vec<ToolCell>,
     pub(crate) last_commit_rows: usize,
     pub(crate) last_commit_blank: bool,
+    pub(crate) last_commit_rule: bool,
     pub(crate) tool_started: HashMap<String, Instant>,
     pub(crate) tasks: HashMap<String, TaskState>,
     pub(crate) task_order: Vec<String>,
@@ -212,7 +214,9 @@ mod clock;
 mod pane;
 pub(crate) use crate::transcript::AnswerTrack;
 pub(crate) use pane::PaneRows;
+mod commit;
 mod options;
+mod steps;
 mod stream;
 mod working;
 
@@ -236,6 +240,7 @@ impl App {
             plan_progress: None,
             todos: None,
             todo_clock: crate::hud::TodoClock::default(),
+            steps: crate::section::Steps::default(),
             pending_commit: Vec::new(),
             pending_open_tree: false,
             pending_open_plan_tree: false,
@@ -281,6 +286,7 @@ impl App {
             explored: Vec::new(),
             last_commit_rows: 0,
             last_commit_blank: false,
+            last_commit_rule: false,
             tool_started: HashMap::new(),
             tasks: HashMap::new(),
             task_order: Vec::new(),
@@ -488,19 +494,6 @@ impl App {
         std::mem::take(&mut self.pending_repaint)
     }
 
-    pub fn commit_cell(&mut self, cell: &Cell) {
-        if let Cell::Tool(tool) = cell {
-            self.command_cache.remove(&tool.call_id);
-            if tool.status == ToolStatus::Done && crate::cell::explore_verb(&tool.name).is_some() {
-                self.explored.push(tool.clone());
-                self.scheduler.request();
-                return;
-            }
-        }
-        self.flush_explored();
-        self.write_cell(cell);
-    }
-
     /// The call id is the only handle a permission event carries.
     fn set_awaiting(&mut self, tool_call_id: &str, status: ToolStatus) {
         if let Some(cell) = self
@@ -511,51 +504,6 @@ impl App {
             cell.status = status;
             self.scheduler.request();
         }
-    }
-
-    /// A run of read-only calls closes when anything else is said.
-    pub(crate) fn flush_explored(&mut self) {
-        if self.explored.is_empty() {
-            return;
-        }
-        let rows = std::mem::take(&mut self.explored);
-        let cell = crate::cell::explored_cell(rows);
-        self.write_cell(&cell);
-    }
-
-    fn write_cell(&mut self, cell: &Cell) {
-        if matches!(cell, Cell::User { .. }) {
-            self.pending_prompt_mark = true;
-        }
-        // Incident: a console replay rendered every cell for scrollback the pane drops (1.3 s).
-        if !self.pane {
-            if let Cell::Assistant { markdown } = cell {
-                self.commit_visuals(markdown);
-            }
-            let spinner = self.spinner_phase();
-            let width = self.content_width();
-            let rendering = yi_types::trace::span("tui.cell_lines");
-            let mut lines = cell.lines(width, &self.theme, self.mode, spinner);
-            drop(rendering);
-            let blank = crate::history::is_blank;
-            // A blank separates blocks, never a run of one-line calls, measured
-            // from what the previous cell rendered — all an append path knows.
-            if crate::history::separated(self.last_commit_rows, self.last_commit_blank, &lines) {
-                self.pending_commit.push(Line::default());
-            }
-            if lines.first().is_some_and(blank) && self.last_commit_blank {
-                lines.remove(0);
-            }
-            self.last_commit_rows = lines.len();
-            self.last_commit_blank = lines.last().is_some_and(blank);
-            self.pending_commit.extend(lines);
-        }
-        self.retain(cell.clone());
-        // Only a streamed message's own slices merge; the next one opens its cell afresh.
-        self.history.seal();
-        self.live_drawn = false;
-        self.live_thought_spaced = true;
-        self.scheduler.request();
     }
 
     pub(crate) fn retain(&mut self, cell: Cell) {
@@ -594,6 +542,7 @@ impl App {
         match event {
             AgentEvent::AgentStart => self.start_turn(),
             AgentEvent::AgentEnd { reason, .. } => {
+                self.release_thought();
                 if matches!(reason, Some(yi_types::event::RunEnd::Stop)) {
                     self.composer.suggest.arm(self.clock.now());
                 }

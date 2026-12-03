@@ -47,6 +47,7 @@ pub mod result_paint;
 pub mod reveal;
 mod rewrite;
 pub mod rows;
+pub mod section;
 pub mod status;
 mod suggest;
 pub mod table;

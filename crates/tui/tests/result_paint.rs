@@ -70,7 +70,7 @@ fn carries(spans: &[(String, Style)], text: &str, token: Token) -> bool {
 }
 
 fn pathed(spans: &[(String, Style)], text: &str) -> bool {
-    let want = yi_tui::card::tool_hue(&theme(), "read");
+    let want = theme().cyan;
     spans
         .iter()
         .any(|(content, style)| content == text && style.fg == Some(want))
@@ -97,7 +97,7 @@ fn painter_marks_a_path_and_its_line_in_prose() {
 fn painter_leaves_versions_and_slashed_words_unmarked() {
     let row = "see https://example.com/search?q=docs/guide.rs&n=2, api.example.com:443, v1.2.3, and/or 3/4 or e.g. this";
     let spans = text_spans(row, &theme(), Style::default());
-    let want = yi_tui::card::tool_hue(&theme(), "read");
+    let want = theme().cyan;
     assert!(
         !spans.iter().any(|span| span.style.fg == Some(want)),
         "{spans:?}"
@@ -319,7 +319,7 @@ fn grey_cards_keep_call_text_bright() {
     let has = |row: &str, fg| spans.iter().any(|(t, s)| t.contains(row) && s.fg == fg);
     assert!(rows.into_iter().take(2).all(|r| has(r, tone)), "{spans:?}");
     assert!(
-        has("E ", tone) && pathed(&spans, "a/b.rs:5") && has("… 24 of 27 rows", dim),
+        has("E ", tone) && pathed(&spans, "a/b.rs:5") && has("… 24 of 26 rows", dim),
         "{spans:?}"
     );
     assert!(carries(&spans, "'hi'", Token::Str), "{spans:?}");

@@ -37,7 +37,7 @@ use yi_runtime::{AgentSession, Asker, Shower, SubagentHost, pickable_models, sel
 use yi_types::acp::AcpMeta;
 use yi_types::acp_method::{
     AcpChildAnswerParams, AcpChildParams, AcpGoalParams, AcpHeartbeatParams, AcpPlanParams,
-    AcpRewindParams, AcpSessionParams, AcpSlashParams, AcpSteerParams, AcpTrackedParams,
+    AcpRewindParams, AcpSessionParams, AcpSlashParams, AcpTrackedParams,
 };
 use yi_types::event::AgentEvent;
 use yi_types::subagent::ChildId;
@@ -75,6 +75,7 @@ pub struct AcpOptions {
     pub cwd: PathBuf,
     pub build: SessionBuilder,
     pub agent_version: String,
+    pub name: Option<String>,
     /// Asked once per new session, so a default saved since the worker started is the one shown.
     pub defaults: Arc<dyn Fn() -> Option<SessionDefaults> + Send + Sync>,
 }
@@ -151,6 +152,7 @@ struct AcpState {
     sink: LineSink,
     pending: PendingAsks,
     agent_version: String,
+    name: Option<String>,
     initialized: bool,
     cwd: PathBuf,
     prompt_serial: u64,
@@ -478,12 +480,14 @@ impl AcpState {
             "initialize" => self.initialize(params),
             "session/new" => {
                 let lent = client_tools::declared(params)?;
+                self.name_free()?;
                 let creating = yi_types::trace::span("acp.repo_create");
                 let store = self
                     .repo
                     .create(CreateOptions::default())
                     .map_err(|error| (INTERNAL_ERROR, error.to_string()))?;
                 drop(creating);
+                self.named(Some(&store))?;
                 self.note_shows(&lock_session(&store).metadata().id.clone(), params);
                 let Some(defaults) = (self.defaults)() else {
                     let session_id = self
@@ -508,8 +512,7 @@ impl AcpState {
             "session/cancel" => {
                 self.unqueue(params, None)?;
                 let (handle, id) = self.session(params)?;
-                handle.checks.halt(None);
-                handle.session.abort();
+                handle.checks.cancel(&handle.session);
                 self.host_requests.cancel(&id, &self.sink);
                 Ok(json!({}))
             }
@@ -618,15 +621,7 @@ impl AcpState {
     fn handle_control(&mut self, method: &str, params: &Value) -> Result<Value, (i64, String)> {
         let (handle, session_id) = self.session(params)?;
         match method {
-            "_yi/steer" => {
-                handle.checks.steer(&handle.session)?;
-                let (_, images) = crate::replay::prompt_parts(params);
-                let steer: AcpSteerParams = method::parse(params);
-                let prompt =
-                    yi_types::message::AgentMessage::user_input_with_images(&steer.text, images);
-                handle.session.steer_message(prompt);
-                Ok(method::empty())
-            }
+            "_yi/steer" => crate::check::steer(handle, params),
             "_yi/rewind" => {
                 let asked: AcpRewindParams = method::parse(params);
                 let (rewound, restored) = if asked.files {
@@ -888,6 +883,7 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
         sink: Arc::clone(&sink),
         pending: Arc::clone(&pending),
         agent_version: options.agent_version,
+        name: options.name,
         initialized: false,
         cwd: options.cwd,
         prompt_serial: 0,

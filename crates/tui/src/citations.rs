@@ -31,9 +31,7 @@ pub(crate) fn lines(
     let head = Line::from(vec![
         Span::styled(
             "✱ Explored",
-            Style::default()
-                .fg(crate::card::tool_hue(theme, "read"))
-                .add_modifier(Modifier::BOLD),
+            Style::default().fg(theme.text).add_modifier(Modifier::BOLD),
         ),
         Span::styled(format!(" ×{}", rows.len()), theme.muted_style()),
     ]);
@@ -62,7 +60,7 @@ pub(crate) fn lines(
             theme.dim_style(),
         )));
     }
-    crate::card::card(head, &[], out, width, theme, ToolStatus::Done)
+    crate::card::card(head, &[], out, width, theme, (ToolStatus::Done, usize::MAX))
 }
 
 fn citation_row(rows: &[ToolCell], width: usize, theme: &Theme) -> Line<'static> {
