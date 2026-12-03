@@ -182,6 +182,7 @@ fn confined_to(project: &Path) -> Sandbox {
         host_owned: Vec::new(),
         spared: Vec::new(),
         walled: Vec::new(),
+        scope: None,
         loopback: None,
     }
 }

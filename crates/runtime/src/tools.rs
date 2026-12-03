@@ -718,7 +718,12 @@ impl ToolAdapter {
                 // A hook's allow never widens what the sandbox lets an in-process write reach.
                 let ran = outcome.as_ref().is_ok_and(|outcome| outcome.allowed);
                 let profile = (reporter.sandbox_for(&context.cwd, &wall, &reporter.kept_writes()))
-                    .filter(|_| ran && allowed_by_hook && tool.name() != "bash");
+                    .filter(|_| ran && allowed_by_hook && tool.name() != "bash")
+                    // The gate judged this write against the scope's globs, finer than its folders.
+                    .map(|profile| yi_tools::Sandbox {
+                        scope: None,
+                        ..profile
+                    });
                 let escapes = (profile.as_ref()).and_then(|profile| {
                     let written = (tool.kind_for(&args) == yi_tools::ToolKind::Write).then(|| {
                         crate::permission::extract_targets(tool.name(), &args, &context.cwd)

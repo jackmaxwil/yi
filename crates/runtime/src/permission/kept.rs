@@ -141,8 +141,24 @@ impl PermissionBroker {
     /// Invariant: a holder with a wall or a write scope never runs a call outside a sandbox that
     /// exists, whatever a rule or an approval says: outside, neither holds (#2583).
     pub(super) fn kept_inside(&self) -> bool {
-        let scoped = || (self.lock_rules().state().rules.iter()).any(yi_permission::is_write_scope);
-        (self.walled || self.launched || scoped()) && self.contains()
+        (self.walled || self.launched || self.holds_scope()) && self.contains()
+    }
+
+    pub(crate) fn holds_scope(&self) -> bool {
+        !self.scope_globs().is_empty()
+    }
+
+    fn scope_globs(&self) -> Vec<String> {
+        (self.lock_rules().state().rules.iter())
+            .filter_map(yi_permission::scope_glob)
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// `profile` held to this holder's write scope, its globs rooted at `tree`, the folder the
+    /// holder works in: a contained command writes there only what the scope names (#2587).
+    pub(crate) fn scoped(&self, profile: yi_tools::Sandbox, tree: &Path) -> yi_tools::Sandbox {
+        profile.scoped(tree, &self.scope_globs())
     }
 
     /// Refused unasked, what no contained run serves a held holder: a walled child's host need, a
@@ -172,6 +188,9 @@ impl PermissionBroker {
         else {
             return None;
         };
+        if self.scoped(sandbox.clone(), &self.cwd).scope_refuses(path) {
+            return Some(crate::gate::scope_refusal(path));
+        }
         let dir = path.parent().unwrap_or(path);
         let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
         protected(Some(sandbox), &dir).then(|| crate::gate::walled_refusal(path))
@@ -440,6 +459,7 @@ mod tests {
             host_owned: Vec::new(),
             spared: Vec::new(),
             walled: Vec::new(),
+            scope: None,
             loopback: None,
         };
         assert!(

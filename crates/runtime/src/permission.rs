@@ -394,7 +394,7 @@ impl PermissionBroker {
         widen: &[PathBuf],
     ) -> Option<yi_tools::Sandbox> {
         let base = self.sandbox.as_ref()?;
-        let mut profile = match std::env::var_os("HOME").filter(|_| cwd != self.cwd) {
+        let profile = match std::env::var_os("HOME").filter(|_| cwd != self.cwd) {
             Some(home) => yi_tools::Sandbox {
                 deny_read: base.deny_read.clone(),
                 host_owned: base.host_owned.clone(),
@@ -403,6 +403,7 @@ impl PermissionBroker {
             },
             None => base.clone(),
         };
+        let mut profile = self.scoped(profile, cwd);
         profile.writable.extend_from_slice(widen);
         profile.deny_write.extend_from_slice(&wall.deny_write);
         profile.walled.extend_from_slice(&wall.deny_write);

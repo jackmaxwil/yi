@@ -148,6 +148,7 @@ fn a_value_error_is_no_network_refusal() {
         host_owned: Vec::new(),
         spared: Vec::new(),
         walled: Vec::new(),
+        scope: None,
         loopback: None,
     };
     let refused = |code, output: &str, command: &str| {
@@ -181,6 +182,7 @@ fn a_denial_is_only_claimed_when_the_output_says_so() {
         host_owned: Vec::new(),
         spared: Vec::new(),
         walled: Vec::new(),
+        scope: None,
         loopback: None,
     };
     let hint = |code, output: &str, command: &str| {
@@ -232,6 +234,7 @@ fn home_project() -> Result<(Sandbox, PathBuf), Box<dyn Error>> {
         host_owned: Vec::new(),
         spared: Vec::new(),
         walled: Vec::new(),
+        scope: None,
         loopback: None,
     };
     Ok((sandbox, home))
@@ -483,6 +486,7 @@ fn a_contained_command_writes_only_where_the_policy_says() -> TestResult {
         host_owned: Vec::new(),
         spared: Vec::new(),
         walled: Vec::new(),
+        scope: None,
         loopback: None,
     };
 
@@ -690,6 +694,7 @@ fn a_contained_command_reads_the_tree_but_not_the_keys() -> TestResult {
         host_owned: Vec::new(),
         spared: Vec::new(),
         walled: Vec::new(),
+        scope: None,
         loopback: None,
     };
 
@@ -733,6 +738,7 @@ fn a_spared_writable_root_takes_writes_and_a_spared_path_only_reads() -> TestRes
         host_owned: Vec::new(),
         spared: vec![spelled, spill],
         walled: Vec::new(),
+        scope: None,
         loopback: None,
     };
     let script = "cat store/state/f store/spill/f store/f store/state/secret/f; \

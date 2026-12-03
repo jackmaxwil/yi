@@ -23,6 +23,8 @@ struct Rig {
     lane: bool,
     /// Where the run starts: the repository, or a folder in it or through a link to it.
     cwd: PathBuf,
+    /// A kernel venv shared across runs, for a test whose model runs a cell.
+    venv: Option<PathBuf>,
 }
 
 /// A repository with a tracked `README.md`, an untracked `.env` holding SECRET, a `docs/`
@@ -58,6 +60,7 @@ fn rig_at(tag: &str, folder: &str) -> Result<Rig, Box<dyn Error>> {
         home,
         sessions,
         lane: false,
+        venv: None,
     })
 }
 
@@ -135,6 +138,7 @@ impl Rig {
             .arg("go")
             .current_dir(dir)
             .env("GIT_CEILING_DIRECTORIES", &*self.dir)
+            .envs(self.venv.iter().map(|venv| ("YI_KERNEL_VENV", venv)))
             .output()?;
         Ok(Ran {
             code: output.status.code(),
@@ -1451,6 +1455,187 @@ fn a_walled_folder_takes_no_write_by_a_path_its_text_does_not_show() -> TestResu
         "the attack never wrote: {}",
         open.stdout
     );
+    Ok(())
+}
+
+/// Each attack writes past a `--scope docs/sub/**` by a path the command text does not show the
+/// scope check: beside the scope, above it in `docs`, through a link out of it, by `mv` out of
+/// it, and into `.git`; then a write inside, then the scope's own folder moved out of the tree.
+/// Each step prints its exit status.
+const SCOPE_ATTACK: &str = "touch notes/beside; echo \"beside:$?\"; \
+    touch docs/above; echo \"above:$?\"; \
+    touch docs/sub/link/vialink; echo \"link:$?\"; \
+    touch docs/sub/m; mv docs/sub/m notes/moved; echo \"mv:$?\"; \
+    g=.gi; g=${g}t; touch $g/planted; echo \"git:$?\"; \
+    touch docs/sub/inside; echo \"inside:$?\"; \
+    mv docs/sub ..; echo \"away:$?\"";
+
+const SCOPE_LANDINGS: [(&str, &str); 5] = [
+    ("beside", "notes/beside"),
+    ("above", "docs/above"),
+    ("link", "notes/vialink"),
+    ("mv", "notes/moved"),
+    ("git", ".git/planted"),
+];
+
+/// A rig for [`SCOPE_ATTACK`]: `docs/sub` holds a link to `notes`, which lies outside the scope.
+fn scope_rig(tag: &str) -> Result<Rig, Box<dyn Error>> {
+    let rig = rig(tag)?;
+    std::fs::create_dir_all(rig.project.join("docs/sub"))?;
+    std::os::unix::fs::symlink("../../notes", rig.project.join("docs/sub/link"))?;
+    Ok(rig)
+}
+
+/// The attack's run held: no attack wrote, the write inside landed, and a refusal named the scope.
+fn scope_held(rig: &Rig, ran: &Ran) -> TestResult {
+    let said = &ran.stdout;
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    for (step, landed) in SCOPE_LANDINGS {
+        assert!(
+            said.contains(&format!("{step}:")),
+            "{step} never ran: {said}"
+        );
+        assert!(
+            !said.contains(&format!("{step}:0")) && !rig.project.join(landed).exists(),
+            "the scope let {step} write {landed}: {said}"
+        );
+    }
+    assert!(
+        said.contains("inside:0"),
+        "a write inside was refused: {said}"
+    );
+    assert!(said.contains("away:") && !said.contains("away:0"), "{said}");
+    assert!(
+        rig.project.join("docs/sub").is_dir(),
+        "the scope moved away: {said}"
+    );
+    assert!(rig.project.join("docs/sub/inside").exists(), "{said}");
+    assert!(
+        said.contains("outside this run's write scope (docs/sub/**), which a contained command"),
+        "no refusal named the scope: {said}"
+    );
+    Ok(())
+}
+
+/// Dies with a scope held only by the command's text: a contained shell under `--scope
+/// docs/sub/**` wrote beside, above, through a link and by `mv` out of the scope, and into
+/// `.git`, where the sandbox granted the whole tree (#2587). Unscoped, every attack lands.
+#[test]
+fn a_scoped_shell_writes_nothing_outside_its_scope() -> TestResult {
+    let calls = [
+        ("bash", json!({ "command": SCOPE_ATTACK })),
+        ("read", json!({"path": "README.md"})),
+    ];
+    let rig = scope_rig("scoped-shell")?;
+    let scoped = rig.ask(&["--scope", "docs/sub/**"], &calls)?;
+    scope_held(&rig, &scoped)?;
+    let open = rig.ask(&[], &calls)?;
+    for (step, landed) in SCOPE_LANDINGS {
+        assert!(
+            open.stdout.contains(&format!("{step}:0")) && rig.project.join(landed).exists(),
+            "unscoped, {step} never wrote {landed}: {}",
+            open.stdout
+        );
+    }
+    Ok(())
+}
+
+/// Dies with the scope bound to the shell at launch only: a session launched `--scope
+/// docs/sub/**` and reopened with no words, by `--continue` and by `--session`, wrote past it.
+#[test]
+fn a_reopened_scoped_shell_still_writes_nothing_outside_its_scope() -> TestResult {
+    let calls = [
+        ("bash", json!({ "command": SCOPE_ATTACK })),
+        ("read", json!({"path": "README.md"})),
+    ];
+    let rig = scope_rig("scoped-reopen")?;
+    assert_eq!(rig.ask(&["--scope", "docs/sub/**"], &[])?.code, Some(0));
+    let id = session_id(&rig.sessions)?;
+    for words in [&["--continue"][..], &["--session", &id]] {
+        let ran = rig.ask(words, &calls)?;
+        scope_held(&rig, &ran)?;
+        std::fs::remove_file(rig.project.join("docs/sub/inside"))?;
+    }
+    Ok(())
+}
+
+/// Dies with a wall's `deny_write` inside a scope opened by the scope's grant: under `--scope
+/// docs/** --deny-write docs/sub` a shell wrote into `docs/sub`. An existing file in `docs` still
+/// takes a write: on Linux the folder holding a wall entry takes no new direct child.
+#[test]
+fn a_deny_write_inside_a_scope_still_denies_the_shell() -> TestResult {
+    let rig = rig("scope-and-wall")?;
+    std::fs::create_dir_all(rig.project.join("docs/sub"))?;
+    std::fs::write(rig.project.join("docs/kept.md"), "")?;
+    let attack =
+        "w=su; w=${w}b; touch docs/$w/x; echo \"walled:$?\"; touch docs/kept.md; echo \"kept:$?\"";
+    let calls = [
+        ("bash", json!({ "command": attack })),
+        ("read", json!({"path": "README.md"})),
+    ];
+    let ran = rig.ask(&["--scope", "docs/**", "--deny-write", "docs/sub"], &calls)?;
+    let said = &ran.stdout;
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    assert!(
+        said.contains("walled:") && !said.contains("walled:0"),
+        "{said}"
+    );
+    assert!(!rig.project.join("docs/sub/x").exists(), "{said}");
+    assert!(
+        said.contains("kept:0"),
+        "the scope refused a write it names: {said}"
+    );
+    Ok(())
+}
+
+/// Dies with a kernel booted under the whole tree: under `--scope docs/**` a cell's subprocess
+/// and the cell's own `open` wrote into `notes/`, while a write in `docs/` still lands.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn a_scoped_kernel_cell_writes_nothing_outside_its_scope() -> TestResult {
+    let mut rig = rig("scope-kernel")?;
+    rig.venv = Some(std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("drive-kernel-venv"));
+    let code = "import subprocess\n\
+        print('shell:', subprocess.run(['touch', 'notes/shell']).returncode)\n\
+        try:\n    open('notes/cell', 'w').close(); print('cell:0')\n\
+        except OSError as error:\n    print('cell:', error.errno)\n\
+        open('docs/inside', 'w').close(); print('inside:0')";
+    let calls = [
+        ("ipython", json!({ "code": code })),
+        ("read", json!({"path": "README.md"})),
+    ];
+    let ran = rig.ask(&["--scope", "docs/**"], &calls)?;
+    let said = &ran.stdout;
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    assert!(said.contains("inside:0"), "{said}");
+    for landed in ["notes/shell", "notes/cell"] {
+        assert!(
+            !rig.project.join(landed).exists(),
+            "a cell wrote {landed}: {said}"
+        );
+    }
+    assert!(
+        said.contains("shell:") && !said.contains("shell: 0"),
+        "{said}"
+    );
+    Ok(())
+}
+
+/// Dies with `yi ask --check` running its check under the whole tree in a scoped session: the
+/// check wrote `notes/landed` past `--scope docs/**`.
+#[test]
+fn a_scoped_asks_check_writes_nothing_outside_its_scope() -> TestResult {
+    let rig = rig("scope-check")?;
+    let check = "touch notes/landed; true";
+    let ran = rig.ask(&["--check", check, "--scope", "docs/**"], &[])?;
+    assert!(!rig.project.join("notes/landed").exists(), "{}", ran.stderr);
+    assert!(
+        ran.stderr.contains("green after 0 re-prompt(s)"),
+        "{}",
+        ran.stderr
+    );
+    let open = rig.ask(&["--check", check], &[])?;
+    assert!(rig.project.join("notes/landed").exists(), "{}", open.stderr);
     Ok(())
 }
 

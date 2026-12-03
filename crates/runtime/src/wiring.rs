@@ -197,7 +197,10 @@ impl RuntimeWiring {
             sandbox.deny_write.push(self.family_dir());
         }
         crate::permission::narrow_loopback(&mut sandbox, &self.wall);
-        Some(sandbox)
+        Some(match self.broker.as_deref() {
+            Some(broker) => broker.scoped(sandbox, &self.cwd),
+            None => sandbox,
+        })
     }
 
     /// A walled session's family spills, own transcript and kernel state, named as a kernel boots
