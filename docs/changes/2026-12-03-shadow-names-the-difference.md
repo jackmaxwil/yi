@@ -1,4 +1,6 @@
 ---
+version: 0.1256.0
+decisions: D724, D725
 issue: Refs #2546
 cut: none scripts/queue_shadow.py
 decision: The queue shadow compares a pushed candidate's `Queue base` line by the base's tree, not its sha | each side records main itself seconds apart, so one base has two shas and two build ticks read `differed` with one tree | compare by sha again in `queue_program.push_row`
