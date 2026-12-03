@@ -124,6 +124,10 @@ impl Theme {
         }
     }
 
+    pub fn preserve_card_colours(&mut self, other: &Self) {
+        (self.call_color, self.result_color) = (other.call_color, other.result_color);
+    }
+
     pub fn dim_style(&self) -> Style {
         match self.tier {
             ColorTier::Ansi16 => Style::default().add_modifier(Modifier::DIM),

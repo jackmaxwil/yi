@@ -4,6 +4,27 @@ use ratatui::text::{Line, Span};
 use crate::colors::Theme;
 use crate::highlight::{self, Lang};
 
+type CachedCommand = (String, String, u64, Style, Vec<Span<'static>>);
+
+#[derive(Default)]
+pub(crate) struct CommandCache {
+    pub(crate) summary: Option<CachedCommand>,
+    printed: Option<(String, Option<Lang>)>,
+}
+
+impl CommandCache {
+    pub(crate) fn printed(&mut self, name: &str, subject: &str, theme: &Theme) -> Option<&Lang> {
+        if name != "bash" || !theme.result_color {
+            return None;
+        }
+        let command = subject.strip_prefix("$ ").unwrap_or(subject);
+        if self.printed.as_ref().is_none_or(|(old, _)| old != command) {
+            self.printed = Some((command.to_owned(), printed(command)));
+        }
+        self.printed.as_ref().and_then(|(_, lang)| lang.as_ref())
+    }
+}
+
 /// `show_controls` stores ESC as its control picture, so colour codes stay inert until decoded.
 const ESC: char = '\u{241b}';
 const BEL: char = '\u{2407}';
@@ -38,6 +59,14 @@ impl Painter {
 
     pub fn restart(&mut self) {
         self.live.clone_from(&self.pristine);
+    }
+
+    fn plain(&self, row: &str, theme: &Theme, base: Style) -> Vec<Span<'static>> {
+        if self.grey {
+            grey(row, base)
+        } else {
+            text_spans(row, theme, base)
+        }
     }
 
     pub fn row(&mut self, row: &str, theme: &Theme, base: Style) -> Vec<Span<'static>> {
@@ -111,11 +140,6 @@ fn grey(row: &str, tone: Style) -> Vec<Span<'static>> {
     vec![Span::styled(strip_escapes(row), tone)]
 }
 
-/// Programs whose output is the text of the files they are given.
-const PRINTERS: [&str; 10] = [
-    "cat", "sed", "head", "tail", "nl", "bat", "grep", "egrep", "fgrep", "rg",
-];
-
 fn file_lang(word: &str) -> Option<Lang> {
     let name = word.rsplit('/').next().unwrap_or(word);
     highlight::lang_for(word).filter(|_| name.contains('.'))
@@ -123,7 +147,7 @@ fn file_lang(word: &str) -> Option<Lang> {
 
 /// ponytail: one language per command, the one most of its printed files are written in; a
 /// chain that prints two paints the fewer in the other's grammar. Per-stage output needs a marker.
-fn printed(command: &str) -> Option<Lang> {
+pub(crate) fn printed(command: &str) -> Option<Lang> {
     let mut tally: Vec<(&str, usize)> = Vec::new();
     let chain = command.replace("&&", ";").replace("||", ";");
     for stage in chain.split([';', '\n']) {
@@ -132,10 +156,24 @@ fn printed(command: &str) -> Option<Lang> {
         // Incident: `sed -i` rewrites its file and prints nothing; read as a printer it painted
         // a gate's `FAIL` row in the grammar of the Markdown file the chain had edited.
         let rewrites = program == "sed" && words.clone().any(|word| word.starts_with("-i"));
-        if !PRINTERS.contains(&program) || rewrites {
+        if !(yi_types::VIEW_VERBS.contains(&program)
+            || ["nl", "bat", "egrep", "fgrep"].contains(&program))
+            || rewrites
+        {
             continue;
         }
+        let explicit_pattern = words.clone().any(|word| {
+            (word.starts_with("-e") || word.starts_with("-f")) && word.len() > 2
+                || word.starts_with("--regexp=")
+                || word.starts_with("--file=")
+        });
+        let mut skip_pattern =
+            matches!(program, "grep" | "egrep" | "fgrep" | "rg") && !explicit_pattern;
         for word in words.filter(|word| !word.starts_with(['-', '<', '>'])) {
+            if skip_pattern {
+                skip_pattern = false;
+                continue;
+            }
             let word = word.trim_matches(['"', '\'']);
             let kind = word.rsplit('.').next().unwrap_or(word);
             match tally.iter_mut().find(|(seen, _)| *seen == kind) {
@@ -360,6 +398,7 @@ pub(crate) fn body(
     preview: &[String],
     running: bool,
     theme: &Theme,
+    printed: Option<&Lang>,
 ) -> Vec<Line<'static>> {
     let dim = theme.dim_style();
     let text = theme.tool_text();
@@ -367,19 +406,12 @@ pub(crate) fn body(
     let anchored = matches!(name, "read" | "edit");
     let streamed = running && matches!(name, "write" | "ipython");
     let shell = name == "bash" && theme.result_color;
-    let printed = shell
-        .then(|| printed(subject.strip_prefix("$ ").unwrap_or(subject)))
-        .flatten();
-    let words = |row: &str, style: Style| match theme.result_color {
-        true => text_spans(row, theme, style),
-        false => grey(row, style),
-    };
     let lang = match name {
         "ipython" if streamed => highlight::lang_for("py"),
         _ if anchored || streamed => highlight::lang_for(subject)
             .filter(|_| !subject.is_empty())
             .or_else(|| sniff(&bodies(preview))),
-        _ if theme.result_color => printed.clone().or_else(|| sniff(preview)),
+        _ if theme.result_color => printed.cloned().or_else(|| sniff(preview)),
         _ => None,
     };
     let mut painter = Painter::card(lang, theme, !anchored && !searchy);
@@ -387,7 +419,7 @@ pub(crate) fn body(
     let mut out = Vec::new();
     let mut file: Option<&str> = None;
     let open = |path: &str, out: &mut Vec<Line<'static>>, painter: &mut Painter| {
-        out.push(Line::from(words(path, dim)));
+        out.push(Line::from(painter.plain(path, theme, dim)));
         *painter = Painter::card(highlight::lang_for(path), theme, false);
     };
     for raw in preview {
@@ -423,7 +455,7 @@ pub(crate) fn body(
             out.push(Line::from(spans));
             continue;
         }
-        let hit = shell.then(|| shell_hit(raw, printed.as_ref())).flatten();
+        let hit = shell.then(|| shell_hit(raw, printed)).flatten();
         if let Some((at, pathed, mut lang)) = hit
             && let Some((head, row)) = raw.split_at_checked(at)
         {
@@ -474,7 +506,7 @@ pub(crate) fn body(
         }
         if searchy || (shell && noted(raw)) {
             painter.restart();
-            out.push(Line::from(words(raw, dim)));
+            out.push(Line::from(painter.plain(raw, theme, dim)));
             continue;
         }
         out.push(Line::from(painter.row(raw, theme, text)));

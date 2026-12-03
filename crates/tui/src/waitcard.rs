@@ -494,7 +494,7 @@ fn framed(
         TranscriptMode::Verbose => crate::cell::REVEAL_ROWS,
         _ => crate::cell::ELIDED_ROWS,
     };
-    for row in crate::result_paint::body("bash", "", tail, false, theme) {
+    for row in crate::result_paint::body("bash", "", tail, false, theme, None) {
         rows.extend(crate::wrap::capped(&row, inner, "", theme, fold));
     }
     let mut out = vec![head];

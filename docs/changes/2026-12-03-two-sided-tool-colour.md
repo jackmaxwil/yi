@@ -8,7 +8,7 @@ cut: crates/tui/src/result_paint.rs | fn quiet(row: &str, theme: &Theme, tone: S
 cut: none crates/tui/tests/result_paint.rs
 cut: none crates/tui/tests/theme_list.rs
 cut: none skills/yi/theme/SKILL.md
-raise: crate tui +116, crate cli +1, crate console +2, crate types +4, tests +183, comments +14
+raise: crate cli +1, crate console +19, crate tui +158, crate types +11, tests +260, comments +15
 ---
 A tool card has two sides, the call and its result, and now a switch for each. `theme.callColor` colours the code a call ran, a shell command or a notebook cell. `theme.resultColor` colours what came back. Both are on unless set to false. A side that is on is coloured throughout; a side that is off is one tone with nothing in it coloured. The console's settings pane has a row for each, "Tool call colour" and "Tool result colour".
 

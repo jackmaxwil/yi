@@ -469,7 +469,7 @@ impl App {
 
     /// Every open chat and cached pane row repaints: their caches are keyed on the palette.
     fn install_theme(&mut self, mut theme: Theme) {
-        (theme.call_color, theme.result_color) = (self.theme.call_color, self.theme.result_color);
+        theme.preserve_card_colours(&self.theme);
         self.theme = theme;
         for pane in self.state.panes.values_mut() {
             if let PaneContent::Session {
@@ -558,6 +558,23 @@ mod tests {
         let row = crate::settings::Target::Row(cursor.ok_or("no theme.dark row")?);
         app.settings_press(&outbound, pane, row);
         Ok((app, chat, pane, outbound))
+    }
+
+    #[test]
+    fn preview_preserves_both_card_colour_switches() -> Result<(), Box<dyn std::error::Error>> {
+        let (mut app, _chat, _pane, outbound) = listing()?;
+        app.theme.call_color = false;
+        app.theme.result_color = false;
+        let original = app.theme.accent;
+        app.settings_key(
+            &outbound,
+            KeyEvent::from(ratatui::crossterm::event::KeyCode::Down),
+        );
+        assert_ne!(app.theme.accent, original);
+        assert!(!app.theme.call_color);
+        assert!(!app.theme.result_color);
+        outbound.shutdown();
+        Ok(())
     }
 
     #[test]

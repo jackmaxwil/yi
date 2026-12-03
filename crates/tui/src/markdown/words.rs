@@ -22,10 +22,7 @@ fn is_path(word: &str) -> bool {
         || (word.starts_with('/') && word.get(1..).is_some_and(|rest| rest.contains('/')));
     let mut bare = word;
     for _ in 0..2 {
-        if let Some((head, number)) = bare.rsplit_once(':')
-            && !number.is_empty()
-            && number.bytes().all(|b| b.is_ascii_digit())
-        {
+        if let Some((head, _)) = yi_types::split_path_line(bare) {
             bare = head;
         }
     }
@@ -45,10 +42,7 @@ fn is_path(word: &str) -> bool {
 /// Incident: grep puts no space between a hit's location and a matched line with no indent,
 /// so `src/lib.rs:35:use` was one word and no path. The location is read off the word's head.
 fn located(word: &str) -> Option<&str> {
-    let numbered = |head: &&str| {
-        let line = head.rsplit_once(':').map_or("", |(_, line)| line);
-        !line.is_empty() && line.bytes().all(|b| b.is_ascii_digit()) && is_path(head)
-    };
+    let numbered = |head: &&str| yi_types::split_path_line(head).is_some() && is_path(head);
     let mut heads = word
         .rmatch_indices(':')
         .filter_map(|(at, _)| word.get(..at));

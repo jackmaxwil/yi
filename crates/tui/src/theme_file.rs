@@ -253,7 +253,7 @@ impl App {
         theme.run = self.theme.run;
         theme.visuals = self.theme.visuals;
         theme.rows = self.theme.rows;
-        (theme.call_color, theme.result_color) = (self.theme.call_color, self.theme.result_color);
+        theme.preserve_card_colours(&self.theme);
         self.theme = theme;
         self.scheduler.request();
     }

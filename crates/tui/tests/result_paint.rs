@@ -187,6 +187,20 @@ fn a_shell_result_colours_the_code_its_command_printed() {
     }
 }
 
+#[test]
+fn grep_pattern_is_not_a_printed_file() {
+    for program in ["grep", "egrep", "fgrep", "rg"] {
+        for args in ["-n \"README.md\"", "--regexp=README.md", "-eREADME.md"] {
+            let command = format!("{program} {args} src/lib.rs");
+            let spans = done("bash", &command, &["35:use std::io;"]);
+            assert!(
+                carries(&spans, "use", Token::Keyword),
+                "{command}: {spans:?}"
+            );
+        }
+    }
+}
+
 /// Dies with search hits in a shell result left plain: a hit names its own file, so each row
 /// is coloured by that file's language whatever else the command printed.
 #[test]
