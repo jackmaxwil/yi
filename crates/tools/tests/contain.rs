@@ -165,6 +165,9 @@ fn a_grant_walk_past_its_limit_says_so_and_one_at_it_does_not() -> TestResult {
         sandbox.walled = vec![root.join("walled")];
         let notice = sandbox.write_walk_notice();
         assert_eq!(notice.is_some(), cut, "{files} files: {notice:?}");
+        // The row a kernel cell's refusal and a check's carry, where the sandbox only grants.
+        assert_eq!(yi_tools::walk_row(&sandbox, true), notice, "{files} files");
+        assert_eq!(yi_tools::walk_row(&sandbox, false), None, "{files} files");
         if let Some(notice) = notice {
             assert!(notice.starts_with("[… granted "), "{notice}");
             assert!(notice.contains("grant.walk_max 4096"), "{notice}");

@@ -946,8 +946,9 @@ Where it binds:
   inside. A shell call's grants are taken when it starts; the kernel and its `bash()` jobs keep
   the grants taken when the kernel booted, so a top-level folder made later stays unwritable to
   `ipython` for the rest of the session. Past 4,096 entries walked, the rest is not granted, and a
-  refused shell write says so. A `deny_write` entry inside `.git` is refused at launch there: git
-  could create none of its working files, and git's hooks and config are already protected.
+  refused write in a shell, a cell or a check says so. A `deny_write` entry inside `.git` is
+  refused at launch there: git could create none of its working files, and git's hooks and config
+  are already protected.
 - A URL entry naming this machine (`localhost`, an address) leaves a contained command one loopback
   port, the egress proxy's; the proxy refuses a walled host by name and every address.
 - Forks, worktree children and their merges carry the wall to their copies; the lane's push and

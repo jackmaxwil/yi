@@ -214,8 +214,8 @@ impl Checker {
     ) -> Option<String> {
         let sandbox = self.profile(cwd)?;
         let output = format!("{}{}", capture.stdout, capture.stderr);
-        yi_tools::sandbox_refusal(&sandbox, cwd, capture.exit_code, &output, script)
-            .map(|refusal| yi_tools::denial_hint(&refusal))
+        let refusal = yi_tools::sandbox_refusal(&sandbox, cwd, capture.exit_code, &output, script)?;
+        Some(yi_tools::refusal_rows(Some(&refusal), Some(&sandbox)).join("\n"))
     }
 }
 
