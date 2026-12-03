@@ -428,15 +428,18 @@ impl Wall {
     }
 }
 
-/// The host a network URL names, its userinfo, port and trailing dot dropped; `None` for a
-/// scheme that reaches no host on the network, such as `history://`.
+/// The host an entry reaches on the network, its userinfo, port and trailing dot dropped; `None`
+/// for Yi's own schemes, which name a store, and an empty host only for a bare web scheme.
 fn network_host(url: &str) -> Option<&str> {
     let (scheme, _) = url.split_once("://")?;
-    let network = ["http", "https", "ws", "wss"]
-        .iter()
-        .any(|web| scheme.eq_ignore_ascii_case(web));
-    let host = bare_host(yi_types::url::url_authority(url).filter(|_| network)?);
-    Some(host.strip_suffix('.').unwrap_or(host))
+    let own = (format!("{scheme}://x").parse::<Url>()).is_ok_and(|url| match url.scheme() {
+        Scheme::External(name) => crate::fetch::OWN_SCHEMES.contains(&name.as_str()),
+        _ => true,
+    });
+    let host = bare_host(yi_types::url::url_authority(url).filter(|_| !own)?);
+    let web = ["http", "https", "ws", "wss"];
+    let web = web.iter().any(|web| scheme.eq_ignore_ascii_case(web));
+    Some(host.strip_suffix('.').unwrap_or(host)).filter(|host| web || !host.is_empty())
 }
 
 /// The most files under one walled folder whose bytes a launch is checked against the store for.

@@ -291,3 +291,67 @@ fn every_scheme_that_carries_a_host_is_a_network_entry_and_no_other_is() -> Test
     }
     Ok(())
 }
+
+/// `Wall::denies_host` as main had it, before this change, compared every entry's host.
+fn main_denies_host(wall: &Wall, host: &str) -> bool {
+    let bare = |authority: &str| match authority.rsplit_once(':') {
+        Some((name, port)) if port.bytes().all(|b| b.is_ascii_digit()) => name.to_owned(),
+        _ => authority.to_owned(),
+    };
+    let walls = |prefix: &str, rendered: &str| {
+        rendered.strip_prefix(prefix).is_some_and(|rest| {
+            rest.is_empty() || prefix.ends_with('/') || rest.starts_with(['/', '#', '?'])
+        })
+    };
+    wall.deny_url.iter().any(|prefix| {
+        let named = yi_types::url::url_authority(prefix).unwrap_or(prefix);
+        bare(named).eq_ignore_ascii_case(host)
+            || walls(prefix, &format!("https://{host}"))
+            || walls(prefix, &format!("http://{host}"))
+    })
+}
+
+/// Dies with only web schemes read as network entries: `ssh://git.corp` walled nothing at the
+/// proxy and kept a lane to `git@git.corp:…`, for a model's wall as for a launch wall.
+#[test]
+fn a_host_in_any_scheme_but_yis_own_is_denied_as_main_denied_it() -> TestResult {
+    let entries = [
+        "http://a.example/x",
+        "https://A.example:8443/",
+        "ws://a.example",
+        "ssh://git@git.corp:22/x",
+        "ftp://files.corp/",
+        "https://",
+        "history://",
+    ];
+    for entry in entries {
+        let wall = walled(&[entry], Table::default());
+        for host in ["a.example", "git.corp", "files.corp", "other.example"] {
+            let said = wall.denies_host(host);
+            assert_eq!(said, main_denies_host(&wall, host), "{entry} {host}");
+            assert_eq!(
+                wall.clone().launched()?.denies_host(host),
+                said,
+                "{entry} {host}"
+            );
+        }
+    }
+    let ssh = walled(&["ssh://git.corp"], Table::default()).launched()?;
+    assert!(ssh.denies_host("git.corp") && !ssh.names_loopback());
+    let history = walled(&["history://x", "tree://x/", "yi://x"], Table::default());
+    assert!(!history.denies_host("x") && !history.walls_network());
+    let repo = crate::git_lane::Repo::new("ssh-origin")?;
+    crate::git_lane::git(
+        &repo.project,
+        &["remote", "set-url", "origin", "git@git.corp:x/y.git"],
+    )?;
+    let lane =
+        yi_runtime::lane::remote::GitLane::open(&repo.project, std::time::Duration::from_secs(5));
+    let lane = lane.map(std::sync::Arc::new).ok_or("no lane")?;
+    let (kept, host) = yi_runtime::lane::remote::GitLane::kept(Some(lane), &ssh);
+    assert!(
+        kept.is_none() && host.as_deref() == Some("git.corp"),
+        "{host:?}"
+    );
+    Ok(())
+}
