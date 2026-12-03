@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 
+use agent_client_protocol_schema::v2 as acp;
 use serde_json::Value;
 use yi_runtime::session_store::{
     BranchBounds, EntryOrder, EntryQuery, SharedSession, lock_session,
@@ -127,6 +128,27 @@ fn image_block(mime_type: &Option<&str>, data: &Option<&str>) -> Result<(String,
 }
 
 impl AcpState {
+    /// A replay frame, tagged during a resume with the id of the request that asked for it: its
+    /// `_meta` leads `update`, so a relay reads the tag without parsing the entries after it.
+    fn replayed(&self, session_id: &str, update: acp::SessionUpdate) -> Value {
+        let mut frame = update_notification(session_id, update);
+        let Some(to) = &self.replay_to else {
+            return frame;
+        };
+        let update = frame.pointer_mut("/params/update").map(Value::take);
+        let mut meta = yi_types::acp::AcpMeta::default();
+        meta.yi.replay_to = Some(to.clone());
+        let params = serde_json::json!({
+            "sessionId": session_id,
+            "_meta": crate::meta_map(&meta),
+            "update": update.unwrap_or_default(),
+        });
+        if let Some(slot) = frame.get_mut("params") {
+            *slot = params;
+        }
+        frame
+    }
+
     /// A session request's `mcpServers` are not attached; the session's first notice says so.
     pub(crate) fn emit_servers_notice(&self, session_id: &str, params: &Value) {
         let asked = params
@@ -231,7 +253,7 @@ impl AcpState {
                 child,
                 stats,
             };
-            (self.sink)(&update_notification(session_id, replay_update(&frame)));
+            (self.sink)(&self.replayed(session_id, replay_update(&frame)));
         }
         Ok(total)
     }
@@ -259,7 +281,7 @@ impl AcpState {
         let mut frames = 0_u64;
         for updated in replay_updates(tail, &mut ids) {
             frames = frames.saturating_add(1);
-            (self.sink)(&update_notification(session_id, updated));
+            (self.sink)(&self.replayed(session_id, updated));
         }
         span.set("entries", tail.len());
         span.set("frames", frames);
