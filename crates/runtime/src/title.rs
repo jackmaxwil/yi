@@ -98,6 +98,28 @@ pub fn clean(text: &str) -> Option<String> {
     clean_within(text, TITLE_CAP)
 }
 
+/// A launch name is kept as given or refused: a name the title rule would rewrite could never be
+/// found again by the words it was given as.
+pub fn launch_name(given: &str) -> Result<String, String> {
+    let parts: Vec<&str> = given.split('-').collect();
+    let id_shaped = parts.iter().map(|part| part.len()).eq([8, 4, 4, 4, 12])
+        && parts
+            .iter()
+            .all(|part| part.chars().all(|ch| ch.is_ascii_hexdigit()));
+    if id_shaped {
+        return Err(format!(
+            "--name {given:?} is shaped like a session id, which a reopen reads as an id"
+        ));
+    }
+    clean(given).filter(|title| title == given).ok_or_else(|| {
+        format!(
+            "--name {given:?} is not a title as Yi keeps one: one line of words, single-spaced, \
+             at most {TITLE_CAP} characters, no hidden characters, no quotes or marks around it, \
+             no trailing period"
+        )
+    })
+}
+
 fn clean_within(text: &str, max: usize) -> Option<String> {
     let line =
         first_line(text, &['#', '*', ' '], &['"', '\'', '`', '*', ' '])?.trim_end_matches('.');
@@ -107,7 +129,9 @@ fn clean_within(text: &str, max: usize) -> Option<String> {
         if word.is_empty() {
             continue;
         }
-        if title.chars().count() + word.chars().count() + 1 > max {
+        let space = usize::from(!title.is_empty());
+        let width = title.chars().count().saturating_add(space);
+        if width.saturating_add(word.chars().count()) > max {
             break;
         }
         if !title.is_empty() {
@@ -210,5 +234,28 @@ mod tests {
         assert_eq!(clean("..."), None);
         assert_eq!(clean("\"\" "), None);
         assert_eq!(clean("#"), None);
+    }
+
+    /// Dies with the first word charged a space: one 48-character word was refused while the
+    /// refusal said 48 were allowed. Checked at 48 and 49, one word and several, non-ASCII too.
+    #[test]
+    fn a_launch_name_is_kept_up_to_its_cap_and_refused_one_past_it() {
+        let word = |n: usize| "é".repeat(n);
+        let words = |n: usize| format!("{} {}", word(20), word(n - 21));
+        for (name, kept) in [
+            (word(48), true),
+            (word(49), false),
+            (words(48), true),
+            (words(49), false),
+        ] {
+            assert_eq!(
+                super::launch_name(&name).is_ok(),
+                kept,
+                "{} chars",
+                name.chars().count()
+            );
+        }
+        let said = super::launch_name(&word(49)).err().unwrap_or_default();
+        assert!(said.contains("at most 48 characters"), "{said}");
     }
 }

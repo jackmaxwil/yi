@@ -34,10 +34,12 @@ pub enum Effect {
     Hook,
     Checkpoint,
     Egress,
+    /// A launcher's check command: `yi ask --check`, a prompt's `_meta.yi.check`.
+    Check,
 }
 
 impl Effect {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Fork,
         Self::Container,
         Self::LaneRemote,
@@ -46,6 +48,7 @@ impl Effect {
         Self::Hook,
         Self::Checkpoint,
         Self::Egress,
+        Self::Check,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -58,6 +61,7 @@ impl Effect {
             Self::Hook => "effect:hook",
             Self::Checkpoint => "effect:checkpoint",
             Self::Egress => "effect:egress",
+            Self::Check => "effect:check",
         }
     }
 }
@@ -360,4 +364,5 @@ pub static ROWS: &[Row] = &[
     all(Effect::Hook.name(), Inert("the person's own hook command, run on their event; the model names no target")),
     row(Effect::Checkpoint.name(), Checked, Inert("commits the turn's tree to Yi's checkpoint store, never the project"), NOTHING),
     row(Effect::Egress.name(), Inert("the proxy forwards network bytes and opens no file"), NOTHING, Checked),
+    all(Effect::Check.name(), Confined),
 ];

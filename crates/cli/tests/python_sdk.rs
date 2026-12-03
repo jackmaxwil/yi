@@ -59,6 +59,12 @@ fn the_sdk_use_cases_and_every_example_run_on_the_built_binary() -> TestResult {
 
 #[test]
 #[ignore = "tier-2 journey: `just journeys`"]
+fn the_sdk_check_word_reruns_a_prompts_check_until_green_on_the_built_binary() -> TestResult {
+    live("live_check")
+}
+
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
 fn the_sdk_joins_a_daemon_session_beside_another_client() -> TestResult {
     live("live_daemon")
 }

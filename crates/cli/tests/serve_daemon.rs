@@ -1521,6 +1521,37 @@ fn the_daemon_carries_a_sessions_turn_record_to_that_session_alone() -> TestResu
     Ok(())
 }
 
+/// Dies with a daemon client's check run by the worker: it would run on the host with the
+/// daemon's authority and outside its permission gate, so the prompt is refused and runs nothing.
+#[test]
+fn a_daemon_session_refuses_a_checked_prompt_and_runs_nothing() -> TestResult {
+    let dir = Scratch::new("yi-serve-check")?;
+    let (home, root) = (dir.join("home"), dir.join("repo"));
+    std::fs::create_dir_all(&root)?;
+    let (port, _seen) = crate::gateway::chat_gateway()?;
+    crate::gateway::use_gateway(&home, port)?;
+    let (daemon, socket) = spawn_daemon_with(&dir, &home, &["--model", "localgw/m1"])?;
+    let _daemon = crate::reaped::Reaped(daemon);
+    let mut client = DaemonClient::connect(&socket)?;
+    client.request("i", "initialize", json!({"protocolVersion": 2}))?;
+    let session = new_session(&mut client, "n", &root)?;
+    let ran = root.join("ran.txt");
+    let check = format!("touch {}", ran.display());
+    let prompt = json!({"sessionId": session, "prompt": [{"type": "text", "text": "go"}],
+                        "_meta": {"yi": {"check": [check]}}});
+    let refused = client.request("p", "session/prompt", prompt)?;
+    let said = refused["error"]["message"].to_string();
+    assert!(
+        said.contains("a daemon session runs no client's check"),
+        "{refused}"
+    );
+    let plain = json!({"sessionId": session, "prompt": [{"type": "text", "text": "go"}]});
+    client.send("q", "session/prompt", plain)?;
+    client.read_until(|frame| frame["params"]["update"]["state"] == "idle")?;
+    assert!(!ran.exists(), "the refused check ran");
+    Ok(())
+}
+
 /// Dies with a client that never asked for a turn record reading a byte other than what a run
 /// nobody asked about writes, or with its plain resume switching the record off for the client
 /// that asked: two real clients on one session through one daemon.

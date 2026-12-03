@@ -131,11 +131,19 @@ pub(crate) fn walled_refusal(path: &std::path::Path) -> String {
     ))
 }
 
-/// A walled session's call that would leave a sandbox that exists (#1001).
+/// A walled or scoped session's call that would leave a sandbox that exists (#1001, #2583).
 pub(crate) fn walled_host_refusal(why: &str) -> String {
-    wall_denial(&format!(
-        "this command would run outside the sandbox ({why}), and a walled session's commands never leave it"
-    ))
+    format!(
+        "Denied by the wall: this command would run outside the sandbox ({why}). This session has a wall or a write scope, so its commands never leave the sandbox, whatever an allow rule or an approval says. Do the work inside the sandbox, or report what you could not do."
+    )
+}
+
+/// Invariant: a rule or an approval never takes a walled or scoped session's call out of the
+/// sandbox; it runs there, the wall's network entries held by the egress proxy (#2583).
+pub(crate) fn held_inside(why: &str) -> String {
+    format!(
+        "it runs inside the sandbox though it needs {why}, since this session has a wall or a write scope and no rule or approval runs its commands outside; whatever the sandbox and the wall refuse stays refused"
+    )
 }
 
 /// A walled session's command that runs outside the sandbox, naming a walled root (#1001).

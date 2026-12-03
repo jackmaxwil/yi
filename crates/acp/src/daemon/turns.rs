@@ -45,6 +45,20 @@ impl super::Supervisor {
     }
 }
 
+/// Invariant: a check runs on the host outside the permission gate, with the authority of
+/// whoever launched the worker, so only a private `yi acp`'s own launcher may name one.
+const CHECK_REFUSED: &str = "_meta.yi.check: a daemon session runs no client's check, which would run with the daemon's authority and outside its permission gate; open a private session (`yi acp`) for a checked prompt";
+
+impl super::Supervisor {
+    pub(super) fn refusal(&self, root: &str, frame: &Value) -> Option<(i64, String)> {
+        let check = frame.pointer("/params/_meta/yi/check");
+        if frame["method"] == "session/prompt" && check.is_some_and(|check| !check.is_null()) {
+            return Some((-32602, CHECK_REFUSED.to_owned()));
+        }
+        (self.swap_refusal(root)).map(|refused| (crate::swap::BUSY, refused))
+    }
+}
+
 /// A client's `turns` from its own `session/new` or `session/resume`, once the worker took it.
 pub(super) fn opt_in(entry: &mut SessionEntry, client: Option<ClientId>, turns: Option<bool>) {
     match (client, turns) {

@@ -365,9 +365,9 @@ impl Supervisor {
         id: Option<Value>,
         mut frame: Value,
     ) {
-        if let Some(refused) = self.swap_refusal(root) {
+        if let Some((code, refused)) = self.refusal(root, &frame) {
             if let Some(original) = id {
-                self.send_client(client, error_frame(original, crate::swap::BUSY, &refused));
+                self.send_client(client, error_frame(original, code, &refused));
             }
             return;
         }

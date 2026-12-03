@@ -37,6 +37,7 @@ mod workspace;
 #[path = "support/yi_bin.rs"]
 mod yi_bin;
 
+mod acp_check;
 mod acp_client_tools;
 mod acp_host;
 mod acp_protocol;
@@ -57,6 +58,7 @@ mod plan_cli;
 mod plan_ops;
 mod python_sdk;
 mod rewrite_drive;
+mod root_words;
 mod rpc_protocol;
 mod serve_daemon;
 mod tool_import;

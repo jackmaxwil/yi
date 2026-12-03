@@ -17,6 +17,7 @@ fn plain(writable: Vec<PathBuf>) -> Sandbox {
         sealed: Vec::new(),
         host_owned: Vec::new(),
         spared: Vec::new(),
+        walled: Vec::new(),
         loopback: None,
     }
 }
@@ -43,6 +44,134 @@ fn a_store_inside_a_root_is_left_out_by_granting_what_sits_beside_it() -> TestRe
                 !grants.contains(&covering),
                 "{covering:?} reaches the store: {grants:?}"
             );
+        }
+    }
+    Ok(())
+}
+
+/// Whether a write grant reaches `path`: Landlock grants a whole hierarchy under each rule.
+fn covers(grants: &[PathBuf], path: &Path) -> bool {
+    grants.iter().any(|grant| path.starts_with(grant))
+}
+
+/// Dies with Linux's write grants leaving a wall's `deny_write` entry under the grant on its
+/// parent, so a path the command text never shows wrote into a walled folder (#2591).
+#[test]
+fn a_walls_deny_write_entries_get_no_write_grant() -> TestResult {
+    let root = Scratch::new("yi-contain-walled")?;
+    let tree = root.join("tree");
+    for dir in ["docs/deep", "notes", "a/b/c", "src", "secret"] {
+        std::fs::create_dir_all(tree.join(dir))?;
+    }
+    for file in [
+        "docs/deep/x",
+        "notes/a.txt",
+        "notes/b.txt",
+        "a/b/c/y",
+        "a/z",
+        "src/lib.rs",
+    ] {
+        std::fs::write(tree.join(file), "x")?;
+    }
+    std::os::unix::fs::symlink(tree.join("secret"), tree.join("to-secret"))?;
+    let outside = root.join("elsewhere");
+    std::fs::create_dir_all(&outside)?;
+    let walls: [(&str, Vec<PathBuf>); 6] = [
+        ("folder", vec![tree.join("docs")]),
+        ("file", vec![tree.join("notes/a.txt")]),
+        ("not yet", vec![tree.join("later")]),
+        ("nested", vec![tree.join("a/b"), tree.join("a/b/c")]),
+        ("through a link", vec![tree.join("to-secret")]),
+        ("outside the tree", vec![outside.clone()]),
+    ];
+    for (case, walled) in walls {
+        let mut sandbox = plain(vec![tree.clone(), outside.clone()]);
+        sandbox.deny_write.clone_from(&walled);
+        sandbox.walled.clone_from(&walled);
+        let grants = sandbox.write_grants(None);
+        for entry in &walled {
+            let real = std::fs::canonicalize(entry).unwrap_or_else(|_| entry.clone());
+            for at in [
+                entry.clone(),
+                entry.join("new"),
+                real.clone(),
+                real.join("new"),
+            ] {
+                assert!(
+                    !covers(&grants, &at),
+                    "{case}: {at:?} is writable: {grants:?}"
+                );
+            }
+        }
+        for open in ["src/lib.rs", "notes/b.txt", "a/z", "docs/deep/x"] {
+            let at = tree.join(open);
+            let walled_here = walled.iter().any(|entry| at.starts_with(entry));
+            assert_eq!(
+                covers(&grants, &at),
+                !walled_here,
+                "{case}: {at:?}: {grants:?}"
+            );
+        }
+    }
+    let mut whole = plain(vec![tree.clone()]);
+    whole.walled = vec![tree.clone()];
+    let grants = whole.write_grants(None);
+    assert!(
+        !covers(&grants, &tree.join("src/lib.rs")),
+        "the tree's root: {grants:?}"
+    );
+    Ok(())
+}
+
+/// Dies with a profile that has no wall granted differently once walls are ungranted: git's own
+/// `deny_write` files stay granted, sealed and put back, and the grant list is unchanged.
+#[test]
+fn with_no_wall_the_write_grants_are_unchanged() -> TestResult {
+    let root = Scratch::new("yi-contain-unwalled")?;
+    let tree = root.join("tree");
+    std::fs::create_dir_all(tree.join(".git/hooks"))?;
+    std::fs::create_dir_all(tree.join("src"))?;
+    let mut sandbox = plain(vec![tree.clone()]);
+    sandbox.deny_write = vec![tree.join(".git/hooks"), tree.join(".git/config")];
+    let grants = sandbox.write_grants(None);
+    let mut expected: Vec<PathBuf> = [
+        "/dev/null",
+        "/dev/zero",
+        "/dev/urandom",
+        "/dev/tty",
+        "/dev/ptmx",
+        "/dev/pts",
+    ]
+    .iter()
+    .map(PathBuf::from)
+    .collect();
+    expected.push(tree.clone());
+    expected.sort();
+    assert_eq!(grants, expected);
+    Ok(())
+}
+
+/// Dies with the grant walk's limit cutting silently: past 4,096 entries walked, what the folder
+/// holding a deny entry still held went ungranted, and a refused write said nothing of why.
+#[test]
+fn a_grant_walk_past_its_limit_says_so_and_one_at_it_does_not() -> TestResult {
+    for (files, cut) in [(4_094, false), (4_095, true)] {
+        let root = Scratch::new(&format!("yi-contain-walk-{files}"))?;
+        std::fs::create_dir_all(root.join("walled"))?;
+        for index in 0..files {
+            std::fs::write(root.join(format!("f{index}")), "")?;
+        }
+        let mut sandbox = plain(vec![root.to_path_buf()]);
+        sandbox.walled = vec![root.join("walled")];
+        let notice = sandbox.write_walk_notice();
+        assert_eq!(notice.is_some(), cut, "{files} files: {notice:?}");
+        // The row a kernel cell's refusal and a check's carry, where the sandbox only grants.
+        assert_eq!(yi_tools::walk_row(&sandbox, true), notice, "{files} files");
+        assert_eq!(yi_tools::walk_row(&sandbox, false), None, "{files} files");
+        if let Some(notice) = notice {
+            assert!(notice.starts_with("[… granted "), "{notice}");
+            assert!(notice.contains("grant.walk_max 4096"), "{notice}");
+            assert!(notice.contains("wall a narrower path"), "{notice}");
         }
     }
     Ok(())

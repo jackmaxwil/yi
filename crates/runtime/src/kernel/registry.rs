@@ -94,6 +94,7 @@ impl HostRegistry {
                     let sandbox = sandbox.map(|mut sandbox| {
                         sandbox.writable.push(at.clone());
                         sandbox.deny_read.extend(read);
+                        sandbox.walled.extend(write.iter().cloned());
                         sandbox.deny_write.extend(write);
                         sandbox
                     });

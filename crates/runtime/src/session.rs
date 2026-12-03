@@ -97,10 +97,13 @@ struct Shared {
     rules: Mutex<Option<Arc<crate::rules::RuleEngine>>>,
     deadline: OnceLock<Deadline>,
     turn_cap: Mutex<Option<u32>>,
+    lease: Mutex<(Option<u64>, crate::subagent::Billing, bool)>,
     shape: OnceLock<RequestShape>,
     turn_time: Mutex<(Option<std::time::Instant>, Option<Duration>)>,
     cancelled: std::sync::atomic::AtomicBool,
     held: std::sync::atomic::AtomicBool,
+    /// A checked loop is open: nothing but its own tagged prompt starts a run.
+    paused: std::sync::atomic::AtomicBool,
     /// The running run took a prompt that runs on its own.
     alone: std::sync::atomic::AtomicBool,
     runs: std::sync::atomic::AtomicU64,
@@ -256,10 +259,12 @@ impl AgentSession {
                 waits: Mutex::new(None),
                 deadline: OnceLock::new(),
                 turn_cap: Mutex::new(None),
+                lease: Mutex::default(),
                 shape: OnceLock::new(),
                 turn_time: Mutex::new((None, None)),
                 cancelled: false.into(),
                 held: false.into(),
+                paused: false.into(),
                 alone: false.into(),
                 runs: 0.into(),
                 job_owner: yi_tools::jobs::JobOwner::mint(),
@@ -322,26 +327,6 @@ impl AgentSession {
         let shared = Arc::clone(&self.shared);
         let fallback = self.config.system_prompt.clone();
         Arc::new(move || assembled_prompt(&shared, &fallback, Host::system_prompt))
-    }
-
-    pub(crate) fn set_deadline(&self, total: Duration) {
-        self.shared.deadline.get_or_init(|| Deadline::new(total));
-    }
-
-    pub fn set_turn_cap(&self, turns: u32) {
-        self.restore_turn_cap(Some(turns));
-    }
-
-    pub(crate) fn turn_cap(&self) -> Option<u32> {
-        self.shared.turn_cap.lock().ok().and_then(|cap| *cap)
-    }
-
-    pub(crate) fn restore_turn_cap(&self, turns: Option<u32>) {
-        *self
-            .shared
-            .turn_cap
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = turns;
     }
 
     pub fn set_request_shape(&self, shape: RequestShape) {
@@ -641,7 +626,10 @@ impl AgentSession {
                 &yi_session::BranchBounds::default(),
             )?
         };
-        let launch = crate::wall::journal(&self.wall(), &entries)?;
+        let launch = {
+            let whole = yi_session::lock_session(&store);
+            crate::wall::journal(&self.wall(), whole.entries())?
+        };
         let loaded = yi_context::project(&entries);
         let count = loaded.len();
         *self

@@ -28,7 +28,7 @@ mod runs;
 pub(crate) mod service;
 pub(crate) mod split;
 pub(crate) mod trail;
-pub(crate) use record::{AMBIGUOUS, INTERRUPTED, Step, preview};
+pub(crate) use record::{AMBIGUOUS, Billing, INTERRUPTED, Step, preview};
 pub use record::{ChildFeed, PARENT_CLOSED, PARENT_NAME};
 pub(crate) use runs::schema_answer;
 pub(crate) use service::Standing;
