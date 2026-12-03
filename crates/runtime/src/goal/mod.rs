@@ -194,12 +194,13 @@ impl Checker {
     pub(crate) fn shell(&self, shell: &str, script: &str, cwd: &std::path::Path) -> CheckShell {
         // Invariant: a container child's commands never run on the host, a check included.
         // Invariant: a tree its container does not mount (a warm copy) gets a one-shot container.
-        let placed = (self.wall.container.as_deref()).map(|container| {
-            match (&self.wall.image, crate::node::mounts(container, cwd)) {
-                (Some(image), false) => crate::node::run_once(image, cwd, script),
+        let once = (self.wall.container.as_deref())
+            .is_some_and(|container| !crate::node::mounts(container, cwd));
+        let placed =
+            (self.wall.container.as_deref()).map(|container| match (&self.wall.image, once) {
+                (Some(image), true) => crate::node::run_once(image, cwd, script),
                 _ => yi_tools::jobs::in_container(container, cwd, script),
-            }
-        });
+            });
         let (run, sweep) = placed.map_or((None, None), |(run, sweep)| (Some(run), Some(sweep)));
         let profile = run.is_none().then(|| self.profile(cwd)).flatten();
         let lease = (profile.as_ref().and(self.broker.as_ref()))
@@ -216,6 +217,7 @@ impl Checker {
             command,
             lease,
             sweep,
+            removes: once,
         }
     }
 
@@ -1208,6 +1210,7 @@ mod sweep_tests {
             command,
             lease: None,
             sweep: Some(format!("touch '{}'", marker.display())),
+            removes: false,
         };
         let cancelled: yi_tools::CancelFlag = Arc::new(|| true);
         let capture = captured(shell, None, &cancelled)?;
@@ -1230,6 +1233,7 @@ mod sweep_tests {
             command,
             lease: None,
             sweep: Some("exit 23".to_owned()),
+            removes: false,
         };
         let cancelled: yi_tools::CancelFlag = Arc::new(|| true);
         let capture = captured(shell, None, &cancelled)?;

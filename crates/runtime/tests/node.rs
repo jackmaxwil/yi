@@ -882,7 +882,7 @@ async fn a_parent_cell_waiting_on_its_childs_kernel_completes_on_one_slot() -> T
 
 /// A docker that answers a probe, `run` and `rm`, logs each argv beside itself, and runs an
 /// `exec`'s command here in its `-w` folder with its `-e` variables.
-const LOGGING_DOCKER: &str = r#"#!/bin/sh
+pub(crate) const LOGGING_DOCKER: &str = r#"#!/bin/sh
 echo "$*" >> "$(dirname "$0")/calls"
 case "$1" in
 exec)
@@ -925,13 +925,8 @@ const MARK: &str = "echo \"${yi_call:-HOST}\" >> \"$NODE_CONTAINED_BIN/ran\"";
 /// plain fork, and a kernel cell's `exec.spawn` started its job here.
 #[test]
 fn a_contained_sessions_children_and_cells_run_every_command_in_a_container() -> TestResult {
-    use std::os::unix::fs::PermissionsExt;
     let bin = Scratch::new("yi-node-contained-docker")?;
-    std::fs::write(bin.join("docker"), LOGGING_DOCKER)?;
-    std::fs::set_permissions(bin.join("docker"), std::fs::Permissions::from_mode(0o755))?;
-    let path = std::env::join_paths(std::iter::once(bin.to_path_buf()).chain(
-        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
-    ))?;
+    let path = logging_docker(&bin)?;
     // Invariant: the fake reaches the child process alone, never a sibling test's thread.
     let child = support::rerun_test(
         "node::contained_family_child",
@@ -940,20 +935,22 @@ fn a_contained_sessions_children_and_cells_run_every_command_in_a_container() ->
     let calls = std::fs::read_to_string(bin.join("calls")).unwrap_or_default();
     assert!(child.status.success(), "docker saw:\n{calls}");
     let ran = std::fs::read_to_string(bin.join("ran")).unwrap_or_default();
-    assert_eq!(ran.lines().count(), 4, "{ran}");
+    assert_eq!(ran.lines().count(), 5, "{ran}");
     // A child's result check runs in its own image, in a one-shot container over the warm copy.
-    let once = (calls.lines()).find(|call| call.starts_with("run --rm --name yi-check-"));
-    let once = once.ok_or_else(|| format!("the check ran in no container of its own:\n{calls}"))?;
-    assert!(once.contains("-- busybox:1.36 -c "), "{once}");
-    let words: Vec<&str> = once.split(' ').collect();
-    let at = words
-        .iter()
-        .position(|word| *word == "-w")
-        .and_then(|w| words.get(w + 1));
-    let at = at.ok_or("no -w")?;
+    // A child's result check runs in its own image, a merge check in the parent's, each in a
+    // one-shot container over its warm copy, which is removed after the check, a red one too.
+    let checks = one_shot_checks(&calls)?;
     assert!(
-        once.contains(&format!("-v {at}:{at} ")),
-        "its folder is not mounted: {once}"
+        checks
+            .first()
+            .is_some_and(|c| c.contains("-- busybox:1.36 -c ")),
+        "{checks:?}"
+    );
+    assert!(
+        checks
+            .get(1)
+            .is_some_and(|c| c.contains("-- alpine:3.20 -c ")),
+        "{checks:?}"
     );
     assert!(
         !ran.contains("HOST"),
@@ -969,6 +966,44 @@ fn a_contained_sessions_children_and_cells_run_every_command_in_a_container() ->
         );
     }
     Ok(())
+}
+
+/// A bin folder holding [`LOGGING_DOCKER`], and a PATH with it first for one child process.
+pub(crate) fn logging_docker(bin: &Path) -> Result<std::ffi::OsString, Box<dyn Error>> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(bin.join("docker"), LOGGING_DOCKER)?;
+    std::fs::set_permissions(bin.join("docker"), std::fs::Permissions::from_mode(0o755))?;
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let rest = std::env::split_paths(&path);
+    Ok(std::env::join_paths(
+        std::iter::once(bin.to_path_buf()).chain(rest),
+    )?)
+}
+
+/// Each one-shot check's `docker run`, after checking it mounts its folder and was removed.
+pub(crate) fn one_shot_checks(calls: &str) -> Result<Vec<String>, Box<dyn Error>> {
+    let runs: Vec<&str> = (calls.lines())
+        .filter(|c| c.starts_with("run --rm --name yi-check-"))
+        .collect();
+    if runs.is_empty() {
+        return Err(format!("no check ran in a one-shot container:\n{calls}").into());
+    }
+    for run in &runs {
+        let words: Vec<&str> = run.split(' ').collect();
+        let at = (words.iter().position(|word| *word == "-w")).and_then(|w| words.get(w + 1));
+        let at = at.ok_or("no -w")?;
+        assert!(
+            run.contains(&format!("-v {at}:{at} ")),
+            "its folder is not mounted: {run}"
+        );
+        let name = words.get(3).ok_or("no name")?;
+        let removed = format!("rm -f {name}");
+        assert!(
+            calls.lines().any(|c| c == removed),
+            "{name} was never removed:\n{calls}"
+        );
+    }
+    Ok(runs.into_iter().map(str::to_owned).collect())
 }
 
 /// The family the contained test runs, in a process whose PATH starts at the fake docker.
@@ -988,6 +1023,11 @@ async fn contained_family_child() -> TestResult {
         ..yi_runtime::Wall::default()
     };
     family.host.set_grant(contained.clone(), None);
+    family.host.set_checker(yi_runtime::goal::Checker::new(
+        None,
+        None,
+        contained.clone(),
+    ));
     for (name, isolation) in [
         ("plain", "none"),
         ("forked", "worktree"),
@@ -1074,6 +1114,18 @@ async fn contained_family_child() -> TestResult {
         family.state_of("checked")
     );
     family.host.result("checked", None)?;
+    let words = [("name", "merged"), ("isolation", "worktree")];
+    family.host.spawn("go".to_owned(), kwargs(&words))?;
+    assert!(
+        family.reaches("merged", "finished").await,
+        "{:?}",
+        family.state_of("merged")
+    );
+    let merged = family.host.merge_worktree("merged", Some("exit 3"))?;
+    assert_eq!(
+        merged["merged"], false,
+        "a red merge check landed: {merged:?}"
+    );
     let words = [("name", "flagged"), ("isolation", "container:--privileged")];
     let refused = family
         .host
