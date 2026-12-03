@@ -146,14 +146,9 @@ fn own(store: &TodoStore) -> Option<TodoList> {
     mirror::plan_of(&list).is_none().then_some(list)
 }
 
-fn found<'a>(list: &'a TodoList, needle: &str) -> Option<(usize, &'a Todo)> {
-    let at = names::locate(list, needle).ok()?;
-    Some((at, list.items().nth(at)?))
-}
-
 fn aimed<'a>(list: &'a TodoList, needle: Option<&str>) -> Option<&'a Todo> {
     match needle {
-        Some(needle) => found(list, needle).map(|(_, todo)| todo),
+        Some(needle) => names::found(list, needle).map(|(_, todo)| todo),
         None => list.running(),
     }
 }
@@ -222,7 +217,7 @@ impl Ride {
                 (list.running().filter(|_| on_answer)).and_then(|todo| self.close(&store, todo));
             return closed.into_iter().collect();
         };
-        let Some((at, aimed)) = found(&list, needle) else {
+        let Some((at, aimed)) = names::found(&list, needle) else {
             return vec![format!("no todo {needle:?}; open: {}", open_names(&list))];
         };
         if is_running(aimed) {
