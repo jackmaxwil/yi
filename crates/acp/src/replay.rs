@@ -1,7 +1,11 @@
 //! Resume replay in frames a reader can hold, and rows naming request parts the agent ignores.
 
+use std::collections::HashSet;
+
 use serde_json::Value;
-use yi_runtime::session_store::{EntryOrder, EntryQuery, SharedSession, lock_session};
+use yi_runtime::session_store::{
+    BranchBounds, EntryOrder, EntryQuery, SharedSession, lock_session,
+};
 use yi_types::entry::Entry;
 use yi_types::subagent::ChildId;
 
@@ -34,6 +38,35 @@ pub fn frames(entries: &[Entry]) -> Vec<&[Entry]> {
         frames.push(entries.get(start..).unwrap_or_default());
     }
     frames
+}
+
+/// The store offset after `entry_id` and the ids of the active branch's entries past it, the
+/// branch the live commits carry; an id off that branch is refused by name.
+pub(crate) fn branch_after(
+    store: &SharedSession,
+    entry_id: &str,
+) -> Result<(u64, HashSet<String>), (i64, String)> {
+    let query = EntryQuery {
+        order: EntryOrder::OldestFirst,
+        ..EntryQuery::default()
+    };
+    let session = lock_session(store);
+    let branch = (session.find_entries_on_branch("main", &query, &BranchBounds::default()))
+        .map_err(|error| (INTERNAL_ERROR, error.to_string()))?;
+    let at = (branch.iter().position(|entry| entry.id() == entry_id)).ok_or_else(|| {
+        let why = format!("replayAfter: this session's active branch holds no entry {entry_id}");
+        (crate::INVALID_PARAMS, why)
+    })?;
+    let all =
+        (session.find_entries(&query)).map_err(|error| (INTERNAL_ERROR, error.to_string()))?;
+    let from = all
+        .iter()
+        .position(|entry| entry.id() == entry_id)
+        .map_or(0, |at| at.saturating_add(1));
+    let keep = (branch.iter().skip(at.saturating_add(1)))
+        .map(|entry| entry.id().to_owned())
+        .collect();
+    Ok((u64::try_from(from).unwrap_or(u64::MAX), keep))
 }
 
 /// The model reads text, resource links and images it accepts; every other block gets a row
@@ -135,6 +168,20 @@ impl AcpState {
         context_window: u64,
         child: Option<&ChildId>,
     ) -> Result<u64, (i64, String)> {
+        self.emit_replay_kept(session_id, store, from, None, context_window, child)
+    }
+
+    /// [`AcpState::emit_replay_from`], each frame's entries narrowed to `keep` when given: the
+    /// offsets stay the store's, so `replayedTo` is still the next resume's `replayFrom`.
+    pub(crate) fn emit_replay_kept(
+        &self,
+        session_id: &str,
+        store: &SharedSession,
+        from: u64,
+        keep: Option<&HashSet<String>>,
+        context_window: u64,
+        child: Option<&ChildId>,
+    ) -> Result<u64, (i64, String)> {
         let mut span = yi_types::trace::span("acp.emit_replay");
         let (entries, leaf, goal, stats) = {
             let session = lock_session(store);
@@ -160,6 +207,17 @@ impl AcpState {
             let chunk_from = sent;
             sent = sent.saturating_add(u64::try_from(chunk.len()).unwrap_or(u64::MAX));
             let last = chunks.peek().is_none();
+            let kept: Vec<Entry>;
+            let chunk = match keep {
+                Some(keep) => {
+                    kept = (chunk.iter())
+                        .filter(|entry| keep.contains(entry.id()))
+                        .cloned()
+                        .collect();
+                    kept.as_slice()
+                }
+                None => chunk,
+            };
             let frame = ReplayFrame {
                 entries: chunk,
                 from: chunk_from,

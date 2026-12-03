@@ -26,9 +26,16 @@ pub(crate) struct Args {
     pub(crate) scope: Vec<String>,
     /// `--deny-write`, `--deny-read`, `--deny-url`: the root's launch wall, flag and value.
     pub(crate) deny: Vec<(String, String)>,
+    pub(crate) allow: Vec<String>,
+    pub(crate) name: Option<String>,
+    pub(crate) tokens: Option<u64>,
+    /// What a reopen keeps from the session's journal.
+    pub(crate) reopen: Reopen,
     pub(crate) session_dir: Option<String>,
     pub(crate) cwd: Option<String>,
     pub(crate) here: bool,
+    /// `--isolation worktree`: a lane is claimed whatever `lanes.enabled` says, or the run refused.
+    pub(crate) worktree: bool,
     pub(crate) fix: bool,
     /// `worker replace --binary`: the built binary the root serves from now on.
     pub(crate) binary: Option<String>,
@@ -72,10 +79,11 @@ impl Args {
             reason: format!("the launch wall: {reason}"),
             class: yi_types::telemetry::ErrorClass::RefusalConfig,
         };
-        if self.deny.is_empty() {
-            return Ok(yi_runtime::Wall::default());
+        let scope = self.repo_scope(checkout);
+        if self.deny.is_empty() && self.reopen.deny.is_empty() {
+            self.reopen.note.iter().for_each(|note| eprintln!("{note}"));
+            return Ok(yi_runtime::Wall::default().journaling(scope));
         }
-        let mut words = serde_json::Map::new();
         for (flag, value) in &self.deny {
             let key = flag.replace('-', "_");
             if !matches!(key.as_str(), "deny_write" | "deny_read" | "deny_url") {
@@ -83,21 +91,224 @@ impl Args {
                     "--{flag} is none of --deny-write, --deny-read, --deny-url"
                 )));
             }
-            if key != "deny_url" && value.contains(',') && !work.join(value).exists() {
+            if key != "deny_url" && value.contains(',') && !checkout.join(value).exists() {
                 return Err(refused(format!(
                     "--{flag} {value}: no such path, and a comma does not separate entries; \
                      repeat --{flag} once per entry"
                 )));
             }
-            let list = words.entry(key).or_insert_with(|| serde_json::json!([]));
+        }
+        let wall = yi_runtime::Wall::from_kwargs(&self.deny_words(), checkout).map_err(refused)?;
+        // Invariant: copies line up by their place in the repository, never by the working
+        // folder, and each copy is judged, since a lane's index holds its own bytes.
+        let roots = [top(checkout), top(work)];
+        let wall = wall.launched_across(&roots);
+        let wall = wall.map_err(|why| refused(why.to_string()))?;
+        self.reopen.note.iter().for_each(|note| eprintln!("{note}"));
+        Ok(wall.journaling(scope))
+    }
+
+    /// The scope relative to the repository's top: as a reopen keeps it, else as typed in
+    /// `checkout`, which may be a folder inside the repository.
+    pub(crate) fn repo_scope(&self, checkout: &std::path::Path) -> Vec<String> {
+        // Incident: `place` asks git twice, which every unscoped `yi ask` paid at startup.
+        if let Some(held) = &self.reopen.scope {
+            return held.clone();
+        }
+        let place = if self.scope.is_empty() {
+            String::new()
+        } else {
+            place(checkout)
+        };
+        let typed = self.scope.iter().map(|glob| {
+            let glob = glob.trim_start_matches("./");
+            match place.is_empty() {
+                true => glob.to_owned(),
+                false => format!("{place}/{glob}"),
+            }
+        });
+        typed.collect()
+    }
+
+    /// Grants the scope to the broker of a session working in `work`, each glob relative to
+    /// `work`; a glob outside it is refused by name.
+    pub(crate) fn grant_scope(
+        &self,
+        broker: &yi_runtime::PermissionBroker,
+        checkout: &std::path::Path,
+        work: &std::path::Path,
+    ) -> Result<(), crate::Refused> {
+        let refused = |reason: String| crate::Refused {
+            code: 2,
+            reason: format!("scope: {reason}"),
+            class: yi_types::telemetry::ErrorClass::RefusalConfig,
+        };
+        // Incident: from a folder, `/abs/**` was re-based to `sub//abs/**` and journaled.
+        let climbs = |glob: &&String| glob.split(['/', ',', '{', '}']).any(|part| part == "..");
+        if let Some(glob) = (self.scope.iter()).find(|glob| glob.starts_with('/') || climbs(glob)) {
+            return Err(refused(format!(
+                "{glob:?} is not relative to the working directory, or climbs out of it with `..`"
+            )));
+        }
+        let scope = self.repo_scope(checkout);
+        let place = if scope.is_empty() {
+            String::new()
+        } else {
+            place(work)
+        };
+        for glob in scope {
+            let stem = glob.strip_suffix("/**").unwrap_or(&glob);
+            let covers = glob == "**" || place == stem || place.starts_with(&format!("{stem}/"));
+            let under = match place.is_empty() {
+                true => Some(glob.as_str()),
+                false if covers => Some("**"),
+                false => glob.strip_prefix(&format!("{place}/")),
+            };
+            let under = under.ok_or_else(|| {
+                format!("{glob} lies outside {place}, the folder this run works in; open it from the repository's top")
+            });
+            broker
+                .grant_scope(under.map_err(refused)?)
+                .map_err(refused)?;
+        }
+        Ok(())
+    }
+
+    /// Invariant: `yi ask` and `yi acp` reopen session `id` with the narrowing it journaled: its
+    /// deny entries join the flags, judged again by [`Args::wall`], and its scope only narrows.
+    pub(crate) fn kept(&self, id: Option<&str>) -> Result<Self, crate::Refused> {
+        use yi_runtime::session_store::{SessionRepo, lock_session};
+        use yi_runtime::wall::{flags, kept_scope, launch_record, unheld};
+        let mut args = self.clone();
+        let Some(Ok(store)) = id.map(|id| crate::session_repo(self).open(id)) else {
+            return Ok(args);
+        };
+        let refused = |why: String| crate::Refused {
+            code: 2,
+            reason: format!("the launch wall: {why}"),
+            class: yi_types::telemetry::ErrorClass::RefusalConfig,
+        };
+        let Some(record) = launch_record(lock_session(&store).entries()).map_err(refused)? else {
+            return Ok(args);
+        };
+        let cwd = crate::effective_cwd(self);
+        let given = yi_runtime::Wall::from_kwargs(&self.deny_words(), &cwd).unwrap_or_default();
+        let typed = self.repo_scope(&cwd);
+        let unheld = unheld(&record, &given.across(&[top(&cwd)]), &typed);
+        args.reopen.scope = Some(kept_scope(&record.scope, &typed).map_err(refused)?);
+        args.reopen.note = (!unheld.is_empty()).then(|| {
+            let kept = flags(&unheld);
+            format!(
+                "note: this reopen keeps the session's narrowing its words did not name: {kept}"
+            )
+        });
+        let walls = unheld.into_iter().filter(|(flag, _)| *flag != "scope");
+        args.reopen.deny = walls
+            .map(|(flag, value)| (flag.to_owned(), value))
+            .collect();
+        Ok(args)
+    }
+
+    /// The deny flags as `rlm.run`'s keyword map, unjudged.
+    pub(crate) fn deny_words(&self) -> serde_json::Map<String, serde_json::Value> {
+        let mut words = serde_json::Map::new();
+        for (flag, value) in self.deny.iter().chain(&self.reopen.deny) {
+            let list =
+                (words.entry(flag.replace('-', "_"))).or_insert_with(|| serde_json::json!([]));
             if let Some(list) = list.as_array_mut() {
                 list.push(value.clone().into());
             }
         }
-        let wall = yi_runtime::Wall::from_kwargs(&words, work).map_err(refused)?;
-        let wall = wall.launched().map_err(|why| refused(why.to_string()))?;
-        Ok(wall.across(&[checkout.to_path_buf(), work.to_path_buf()]))
+        words
     }
+}
+
+impl Args {
+    pub(crate) fn allow_rules(
+        &self,
+        configured: &[String],
+    ) -> Result<Vec<yi_runtime::ConfigRule>, crate::Refused> {
+        let rule = |source: &str, entry: &String| {
+            let (tool, pattern) = (entry.split_once(' '))
+                .ok_or_else(|| format!("{source}: {entry:?} is not `TOOL PATTERN`"))?;
+            // Invariant: a config file keeps what it always accepted; the flag takes no blank edge.
+            let blank = |part: &str| part.is_empty() || part.trim() != part;
+            if source == "--allow" && (blank(tool) || blank(pattern)) {
+                let said =
+                    "has a blank tool or pattern, or spaces around one, so it would match nothing";
+                return Err(format!("{source}: {entry:?} {said}"));
+            }
+            yi_runtime::ConfigRule::new(tool, pattern, yi_runtime::ConfigRuleAction::Allow)
+                .map_err(|reason| format!("{source}: {reason}"))
+        };
+        (configured
+            .iter()
+            .map(|entry| rule("permissions.allow", entry)))
+        .chain(self.allow.iter().map(|entry| rule("--allow", entry)))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|reason| crate::Refused {
+            code: 2,
+            reason,
+            class: yi_types::telemetry::ErrorClass::RefusalConfig,
+        })
+    }
+
+    /// Incident: a second session given a stored session's name made the name find neither.
+    pub(crate) fn name_free(&self) -> Result<Option<String>, crate::Refused> {
+        use yi_runtime::session_store::SessionRepo;
+        let name = self.launch_name()?;
+        let listed = name
+            .as_ref()
+            .map(|_| crate::session_repo(self).list().unwrap_or_default());
+        let held =
+            (listed.into_iter().flatten()).find(|row| row.name.is_some() && row.name == name);
+        match held {
+            Some(row) => Err(crate::Refused {
+                code: 2,
+                reason: format!(
+                    "--name {:?} is already session {}'s; reopen it by that name, or give another",
+                    row.name.unwrap_or_default(),
+                    row.id
+                ),
+                class: yi_types::telemetry::ErrorClass::RefusalConfig,
+            }),
+            None => Ok(name),
+        }
+    }
+
+    pub(crate) fn launch_name(&self) -> Result<Option<String>, crate::Refused> {
+        (self.name.as_deref())
+            .map(yi_runtime::title::launch_name)
+            .transpose()
+            .map_err(|reason| crate::Refused {
+                code: 2,
+                reason,
+                class: yi_types::telemetry::ErrorClass::RefusalConfig,
+            })
+    }
+}
+
+fn top(dir: &std::path::Path) -> std::path::PathBuf {
+    yi_runtime::lane::tree::top(dir)
+}
+
+/// Where `dir` sits inside its repository, `/`-separated; empty at the top or outside one.
+fn place(dir: &std::path::Path) -> String {
+    let real = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let top = std::fs::canonicalize(top(dir)).unwrap_or_else(|_| top(dir));
+    let inside = real.strip_prefix(&top).map(std::path::Path::to_path_buf);
+    inside.unwrap_or_default().to_string_lossy().into_owned()
+}
+
+/// What a reopen keeps from the session's journal.
+#[derive(Clone, Default)]
+pub(crate) struct Reopen {
+    /// Deny entries, one entry each, never read as a comma list.
+    pub(crate) deny: Vec<(String, String)>,
+    /// What the reopen kept that its words did not name, said once the wall is judged.
+    pub(crate) note: Option<String>,
+    /// The scope, relative to the repository's top as the journal holds it.
+    pub(crate) scope: Option<Vec<String>>,
 }
 
 /// Which session file `yi ask` writes to (§17.1 `--continue` / `--session`).
@@ -137,19 +348,14 @@ pub(super) fn parse_from(
     let mut no_tools = false;
     let mut mode = None;
     let (mut allow_write, mut scope, mut deny) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut allow, mut name, mut tokens) = (Vec::new(), None, None);
     let (mut session_dir, mut cwd, mut here, mut fix) = (None, None, false, false);
-    let (mut binary, mut if_running) = (None, false);
+    let (mut binary, mut if_running, mut isolation) = (None, false, None);
     let mut socket = None;
     let (mut headless, mut lanes, mut solo) = (false, false, false);
-    let mut keys = None;
-    let mut control = None;
-    let mut frames = None;
-    let mut faux = None;
-    let mut record = None;
-    let mut snap = None;
-    let mut size = None;
-    let mut eval = false;
-    let mut deadline = None;
+    let (mut keys, mut control, mut frames, mut faux) = (None, None, None, None);
+    let (mut record, mut snap, mut size) = (None, None, None);
+    let (mut eval, mut deadline) = (false, None);
     let mut continue_leaf = false;
     let mut session = None;
     let mut schema = None;
@@ -177,12 +383,16 @@ pub(super) fn parse_from(
             Long("yolo") => mode = Some(yi_runtime::PermissionMode::Yolo),
             Long("auto") => mode = Some(yi_runtime::PermissionMode::Auto),
             Long("confirm") => mode = Some(yi_runtime::PermissionMode::Ask),
+            Long("allow") => allow.push(parser.value()?.string()?),
+            Long("name") => name = Some(parser.value()?.string()?),
+            Long("tokens") => tokens = Some(parse_tokens(&parser.value()?.string()?)?),
             Long("allow-write") => allow_write.push(parser.value()?.string()?),
             Long("scope") => scope.push(parser.value()?.string()?),
             Long(f) if f.starts_with("deny-") => deny.push((f.into(), parser.value()?.string()?)),
             Long("session-dir") => session_dir = Some(parser.value()?.string()?),
             Long("cwd") => cwd = Some(parser.value()?.string()?),
             Long("here") => here = true,
+            Long("isolation") => isolation = Some(parser.value()?.string()?),
             Long("fix") => fix = true,
             Long("binary") => binary = Some(parser.value()?.string()?),
             Long("if-running") => if_running = true,
@@ -222,9 +432,7 @@ pub(super) fn parse_from(
     }
     yi_browser::install_from_env(yi_runtime::rollup::now_ms().saturating_mul(1_000));
     yi_types::trace::init(debug::process_label(&command));
-    // A drive is a harness: it claims no lane unless the scenario is about lanes.
-    // A cassette run is a harness too: a claim would fetch origin (#943).
-    let here = here || ((headless || faux.is_some()) && !lanes);
+    let (here, worktree) = where_to_work(isolation, here, lanes, headless || faux.is_some())?;
     let args = Args {
         command,
         help,
@@ -242,9 +450,14 @@ pub(super) fn parse_from(
         allow_write,
         scope,
         deny,
+        allow,
+        name,
+        tokens,
+        reopen: Reopen::default(),
         session_dir,
         cwd,
         here,
+        worktree,
         fix,
         binary,
         if_running,
@@ -271,6 +484,40 @@ pub(super) fn parse_from(
     Ok(args)
 }
 
+/// `--isolation`, a child's `rlm.run` word given to a root, as `(here, worktree)`.
+fn where_to_work(
+    word: Option<String>,
+    here: bool,
+    lanes: bool,
+    harness: bool,
+) -> Result<(bool, bool), lexopt::Error> {
+    let refused = |why: &str| {
+        let word = word.as_deref().unwrap_or_default();
+        Err(lexopt::Error::Custom(
+            format!("--isolation {word}: {why}").into(),
+        ))
+    };
+    match word.as_deref() {
+        // A drive is a harness: it claims no lane unless the scenario is about lanes.
+        // A cassette run is a harness too: a claim would fetch origin (#943).
+        None => Ok((here || (harness && !lanes), false)),
+        Some("worktree") if here => {
+            refused("--here works in this directory and claims no lane; give one")
+        }
+        Some("worktree") => Ok((false, true)),
+        Some("none") if lanes => {
+            refused("--lanes claims a lane, and none works in this directory; give one")
+        }
+        Some("none") => Ok((true, false)),
+        Some(word) if word.starts_with("container:") => refused(
+            "a root's tools do not run in a container yet: only bash moves into one, and a child \
+             the root starts without isolation would run its bash on the host; a child takes it \
+             (rlm.run isolation=)",
+        ),
+        Some(_) => refused("takes none, worktree or container:<image>"),
+    }
+}
+
 fn inert_flags(args: &Args) -> Result<(), lexopt::Error> {
     if !args.check.is_empty() && args.command != "ask" {
         return Err(lexopt::Error::Custom(
@@ -294,14 +541,36 @@ fn inert_flags(args: &Args) -> Result<(), lexopt::Error> {
             format!("{flag} needs --headless").into(),
         ));
     }
+    if args.name.is_some() && args.resume != Resume::Fresh {
+        return Err(lexopt::Error::Custom(
+            "--name names a new session; it does not rename one --continue or --session reopens"
+                .into(),
+        ));
+    }
     let not_a_prompt = args.command.is_empty() || crate::commands::find(&args.command).is_some();
     if args.no_deltas && (!args.json || (not_a_prompt && args.command != "ask")) {
         return Err(lexopt::Error::Custom(
             "--no-deltas needs `yi ask --json`".into(),
         ));
     }
-    let narrowed =
-        (args.scope.iter().map(|_| "scope")).chain(args.deny.iter().map(|(flag, _)| flag.as_str()));
+    let root_words = [
+        ("allow", !args.allow.is_empty()),
+        ("name", args.name.is_some()),
+        ("tokens", args.tokens.is_some()),
+    ];
+    let narrowed = (args.scope.iter().map(|_| "scope"))
+        .chain(args.deny.iter().map(|(flag, _)| flag.as_str()))
+        .chain(
+            root_words
+                .into_iter()
+                .filter_map(|(flag, given)| given.then_some(flag)),
+        )
+        .chain(
+            args.flags
+                .iter()
+                .map(String::as_str)
+                .filter(|flag| *flag == "isolation"),
+        );
     if let Some(key) = narrowed.into_iter().next()
         && !matches!(args.command.as_str(), "ask" | "acp")
     {
@@ -322,6 +591,17 @@ fn inert_flags(args: &Args) -> Result<(), lexopt::Error> {
         return Err(lexopt::Error::Custom("--no-tools needs `yi ask`".into()));
     }
     Ok(())
+}
+
+fn parse_tokens(raw: &str) -> Result<u64, lexopt::Error> {
+    raw.parse()
+        .ok()
+        .filter(|tokens| *tokens >= 1)
+        .ok_or_else(|| {
+            lexopt::Error::Custom(
+                format!("--tokens takes a whole number of tokens, 1 or more, not {raw}").into(),
+            )
+        })
 }
 
 fn parse_effort(raw: &str) -> Result<Effort, lexopt::Error> {

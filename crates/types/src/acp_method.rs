@@ -102,6 +102,18 @@ pub struct AcpRewindResult {
     pub extra: Map<String, Value>,
 }
 
+/// `_yi/unqueue` params: the `_yi/queue` prompt, by the message id its reply named, to drop.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpUnqueueParams {
+    #[serde(default, deserialize_with = "text")]
+    pub session_id: String,
+    #[serde(default, deserialize_with = "text")]
+    pub message_id: String,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
 /// `_yi/child_replay` and `_yi/child_abort` params.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -372,6 +384,10 @@ pub struct AcpRequestYiMeta {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub turns: bool,
+    /// On `session/resume`: `_yi/replay` frames of the active branch after this entry id, a
+    /// cursor offsets cannot be; an id off that branch refuses the resume.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replay_after: Option<String>,
     /// A prompt's JSON schema: its instruction rides that prompt's own message, the prompt runs
     /// alone, and that run's record, for this prompt's client only, names its checked answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -390,6 +406,7 @@ impl Default for AcpRequestYiMeta {
             shows: false,
             replay_updates: true,
             turns: false,
+            replay_after: None,
             schema: None,
             extra: Map::new(),
         }

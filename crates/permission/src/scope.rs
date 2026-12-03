@@ -31,6 +31,10 @@ pub fn write_scope(pattern: &str) -> Result<Grant, String> {
     })
 }
 
+pub fn is_write_scope(rule: &yi_types::permission::SessionPermissionRule) -> bool {
+    tagged(rule, SCOPE).is_some()
+}
+
 /// Why this call may not run: it writes a path inside the working tree that no scope names.
 /// A path is named when it, or a directory above it, matches. Outside the tree is the sandbox's.
 pub(crate) fn outside(

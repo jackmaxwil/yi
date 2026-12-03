@@ -88,6 +88,20 @@ pub fn schema_failed(line: FinalLine) -> FinalLine {
     error_final(&class, "answer does not match --schema")
 }
 
+/// A root stopped at its launch token limit ends `lease_spent`, whatever its aborted run reads as.
+pub fn leased(line: FinalLine, spent: Option<yi_types::plan::doc::TokenBudget>) -> FinalLine {
+    let Some(cap) = spent else {
+        return line;
+    };
+    FinalLine {
+        message: Some(format!(
+            "it spent its {} token limit (--tokens): no tool call or model request past it runs",
+            cap.0
+        )),
+        ..FinalLine::new(FinalKind::LeaseSpent)
+    }
+}
+
 pub fn error_final(class: &ErrorClass, message: &str) -> FinalLine {
     FinalLine {
         class: Some(class.to_string()),

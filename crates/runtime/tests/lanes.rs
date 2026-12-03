@@ -3162,6 +3162,34 @@ fn the_repository_root_is_found_once_per_directory() -> TestResult {
     Ok(())
 }
 
+/// Dies with the lane refusal moving the key memory and history are kept under: a submodule's
+/// repository is the folder above its git directory, as before lanes refused it.
+#[test]
+fn a_submodule_keeps_the_repository_key_its_memory_and_history_use() -> TestResult {
+    let rig = Rig::new("submodule-key")?;
+    let top = rig.root.join("super");
+    init_repo(&top)?;
+    let url = rig.repo.display().to_string();
+    let add = [
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "-q",
+        &url,
+        "mod",
+    ];
+    git(&top, &add)?;
+    let key = yi_runtime::lane::canonical_repo(&top.join("mod"));
+    assert_eq!(key, Some(top.join(".git/modules").canonicalize()?));
+    let refused = Pool::open(&rig.home, &top.join("mod"), 1).err();
+    assert!(
+        matches!(refused, Some(LaneError::NoWorkTree(_))),
+        "{refused:?}"
+    );
+    Ok(())
+}
+
 /// Incident: a cached session lookup miss hid a worktree created later in the same process
 /// until restart.
 #[test]

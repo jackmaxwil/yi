@@ -584,6 +584,7 @@ fn wire_plan_engine(
                 cwd: wiring.cwd.clone(),
                 spills: board_spills(&wiring.family_dir()),
             }),
+            moved: Some(crate::checkpoint::tree_probe(session, &wiring.cwd)),
         },
     );
 }

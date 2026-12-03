@@ -1,4 +1,5 @@
-//! `--deadline` as one clock: the environment line, the tool cancel and the stop all read it.
+//! The root's limits: `--deadline` as one clock the environment line, the tool cancel and the
+//! stop all read, the turn cap, and `--tokens`, a child's token lease ruled for the root.
 
 use std::time::{Duration, Instant};
 
@@ -78,7 +79,73 @@ impl super::Shared {
     }
 }
 
+impl super::Shared {
+    /// Invariant: a crossing reply's tool calls never run, but a finished answer is kept; the
+    /// next request, in this run or a later one, is never sent.
+    pub(super) fn lease_event(&self, event: &yi_types::event::AgentEvent) {
+        use yi_types::event::AgentEvent;
+        use yi_types::message::{AgentMessage, Content};
+        match event {
+            AgentEvent::MessageEnd {
+                message: AgentMessage::Assistant { usage, content, .. },
+            } => {
+                let crossed = self.lease.lock().is_ok_and(|mut lease| {
+                    let cap = lease.0;
+                    lease.1.charge(usage.fresh(), cap)
+                });
+                let calls = (content.iter()).any(|block| matches!(block, Content::ToolCall { .. }));
+                if crossed && calls {
+                    self.hold_spent_lease();
+                }
+            }
+            AgentEvent::TurnStart => self.hold_spent_lease(),
+            _ => {}
+        }
+    }
+
+    pub(super) fn hold_spent_lease(&self) {
+        if let Ok(mut lease) = self.lease.lock()
+            && lease.1.crossed
+        {
+            lease.2 = true;
+            self.signal.fire();
+        }
+    }
+}
+
 impl super::AgentSession {
+    pub(crate) fn set_deadline(&self, total: Duration) {
+        self.shared.deadline.get_or_init(|| Deadline::new(total));
+    }
+
+    pub fn set_turn_cap(&self, turns: u32) {
+        self.restore_turn_cap(Some(turns));
+    }
+
+    pub(crate) fn turn_cap(&self) -> Option<u32> {
+        self.shared.turn_cap.lock().ok().and_then(|cap| *cap)
+    }
+
+    pub(crate) fn restore_turn_cap(&self, turns: Option<u32>) {
+        *self
+            .shared
+            .turn_cap
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = turns;
+    }
+
+    pub fn set_token_lease(&self, tokens: yi_types::plan::doc::TokenBudget) {
+        if let Ok(mut lease) = self.shared.lease.lock() {
+            lease.0 = Some(tokens.0);
+        }
+    }
+
+    pub fn lease_spent(&self) -> Option<yi_types::plan::doc::TokenBudget> {
+        let lease = self.shared.lease.lock().ok()?;
+        let spent = lease.0.filter(|_| lease.2);
+        spent.map(yi_types::plan::doc::TokenBudget)
+    }
+
     /// A `cancel` from the parent: the turn in flight settles and no request follows it.
     pub(crate) fn cancel(&self) {
         let flag = &self.shared.cancelled;

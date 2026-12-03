@@ -235,11 +235,9 @@ impl Ride {
 
     fn before(&self, label: &Label, args: &Map<String, Value>) -> Vec<String> {
         let on_answer = label.done && self.inner.name() == ANSWER;
-        let summary = args.get("summary").and_then(Value::as_str);
-        let summary = summary.and_then(|text| text.lines().next());
         let said = || {
-            let text = clipped(summary?);
-            on_answer.then(|| format!("`answer`: {text}"))
+            let text = args.get("summary")?.as_str()?.lines().next()?;
+            on_answer.then(|| format!("`answer`: {}", clipped(text)))
         };
         let Some(store) = (self.todos)() else {
             return Vec::new();
@@ -349,11 +347,8 @@ impl Ride {
 impl AgentTool for Ride {
     fn definition(&self) -> ToolDef {
         let mut def = self.inner.definition();
-        let properties = def
-            .parameters
-            .get_mut("properties")
-            .and_then(Value::as_object_mut);
-        if let (None, Some(properties)) = (&def.freeform, properties) {
+        let properties = def.parameters.get_mut("properties");
+        if let (None, Some(Value::Object(properties))) = (&def.freeform, properties) {
             properties.insert(
                 FIELD.to_owned(),
                 json!({"type": "string", "description": FIELD_HELP}),

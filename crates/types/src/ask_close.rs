@@ -42,6 +42,8 @@ pub enum FinalKind {
     Timeout,
     Deadline,
     NoAnswer,
+    /// The root spent its launch token limit: no tool call or model request past it runs.
+    LeaseSpent,
     #[serde(untagged)]
     Other(String),
 }

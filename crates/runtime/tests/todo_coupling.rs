@@ -1,4 +1,5 @@
 use std::error::Error;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::faux_model::faux_model;
@@ -173,6 +174,75 @@ fn the_nudge_fires_once_per_crossing_and_twice_per_cycle() -> TestResult {
 }
 
 #[test]
+fn work_nudge_checks_tree_only_when_due() -> TestResult {
+    let r = rig("work-nudge-probe")?;
+    open_list(&r.todos)?;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let changed = Arc::new(AtomicBool::new(false));
+    let probe = {
+        let calls = Arc::clone(&calls);
+        let changed = Arc::clone(&changed);
+        Arc::new(move || {
+            calls.fetch_add(1, Ordering::Relaxed);
+            Some(changed.load(Ordering::Relaxed))
+        })
+    };
+    let hooks = coupling(
+        &r.session,
+        Arc::clone(&r.todos),
+        Options {
+            moved: Some(probe),
+            deadline: None,
+            eager: Eager::Prelude,
+            children_running: Arc::new(|| false),
+            inner: None,
+            drive: None,
+        },
+    );
+    let message = faux_assistant_message(
+        vec![faux_tool_call("c1", "edit", Map::new())],
+        StopReason::ToolUse,
+    );
+    let results = vec![result("c1", "edit", false)];
+    let turn = snap(&message, &results);
+    for _ in 1..gate::NUDGE_WORK {
+        (hooks.on_turn)(&turn);
+    }
+    assert_eq!(calls.load(Ordering::Relaxed), 0, "not due, no probe");
+    assert_eq!(r.session.pending_count(), 0);
+    (hooks.on_turn)(&turn);
+    assert_eq!(calls.load(Ordering::Relaxed), 1, "due, probe once");
+    assert_eq!(
+        r.session.pending_count(),
+        0,
+        "unchanged tree suppresses nudge"
+    );
+    changed.store(true, Ordering::Relaxed);
+    (hooks.on_turn)(&turn);
+    assert_eq!(
+        calls.load(Ordering::Relaxed),
+        2,
+        "retry the suppressed slot"
+    );
+    assert_eq!(r.session.pending_count(), 1, "changed tree earns nudge");
+    for _ in 0..gate::NUDGE_WORK {
+        (hooks.on_turn)(&turn);
+    }
+    assert_eq!(calls.load(Ordering::Relaxed), 3);
+    assert_eq!(
+        r.session.pending_count(),
+        2,
+        "second nudge fires at threshold"
+    );
+    for _ in 0..gate::NUDGE_WORK.saturating_mul(2) {
+        (hooks.on_turn)(&turn);
+    }
+    assert_eq!(calls.load(Ordering::Relaxed), 3, "cap reached, no probe");
+    assert_eq!(r.session.pending_count(), 2, "nudge cap stays in force");
+    Ok(())
+}
+
+#[test]
 fn posture_reads_states_never_sentences() -> TestResult {
     let r = rig("posture")?;
     open_list(&r.todos)?;
@@ -296,6 +366,7 @@ fn a_stop_with_open_todos_is_re_driven_up_the_ladder_then_let_go() -> TestResult
         &r.session,
         Arc::clone(&r.todos),
         Options {
+            moved: None,
             deadline: None,
             eager: Eager::Prelude,
             children_running: Arc::new(|| false),
@@ -375,6 +446,7 @@ fn an_answer_does_not_run_a_rows_check() -> TestResult {
         &r.session,
         Arc::clone(&r.todos),
         Options {
+            moved: None,
             deadline: None,
             eager: Eager::Prelude,
             children_running: Arc::new(|| false),
@@ -397,6 +469,7 @@ fn only_a_state_suppresses_the_interception() -> TestResult {
         &r.session,
         Arc::clone(&r.todos),
         Options {
+            moved: None,
             deadline: None,
             eager: Eager::Prelude,
             children_running: Arc::new(|| false),
@@ -452,6 +525,7 @@ fn a_turn_that_ends_on_ask_user_is_not_an_empty_stop() -> TestResult {
         &r.session,
         Arc::clone(&r.todos),
         Options {
+            moved: None,
             deadline: None,
             eager: Eager::Prelude,
             children_running: Arc::new(|| false),
@@ -477,6 +551,7 @@ fn terminal_stops_are_never_re_driven_and_empty_stops_are_capped() -> TestResult
         &r.session,
         Arc::clone(&r.todos),
         Options {
+            moved: None,
             deadline: None,
             eager: Eager::Prelude,
             children_running: Arc::new(|| false),
@@ -523,6 +598,7 @@ fn a_multi_step_prompt_gets_the_prelude_and_force_is_opt_in() -> TestResult {
         &r.session,
         Arc::clone(&r.todos),
         Options {
+            moved: None,
             deadline: None,
             eager: Eager::Prelude,
             children_running: Arc::new(|| false),
@@ -544,6 +620,7 @@ fn a_multi_step_prompt_gets_the_prelude_and_force_is_opt_in() -> TestResult {
         &r.session,
         Arc::clone(&r.todos),
         Options {
+            moved: None,
             deadline: None,
             eager: Eager::Force,
             children_running: Arc::new(|| false),
@@ -563,6 +640,7 @@ fn prelude_hooks(r: &Rig) -> yi_runtime::session::TurnCoupling {
         &r.session,
         Arc::clone(&r.todos),
         Options {
+            moved: None,
             deadline: None,
             eager: Eager::Prelude,
             children_running: Arc::new(|| false),
@@ -1020,6 +1098,7 @@ fn the_cycle_counter_survives_a_resume() -> TestResult {
         &r.session,
         Arc::clone(&r.todos),
         Options {
+            moved: None,
             deadline: None,
             eager: Eager::Prelude,
             children_running: Arc::new(|| false),
@@ -1038,6 +1117,7 @@ fn the_cycle_counter_survives_a_resume() -> TestResult {
         &r.session,
         Arc::clone(&r.todos),
         Options {
+            moved: None,
             deadline: None,
             eager: Eager::Prelude,
             children_running: Arc::new(|| false),
@@ -1194,6 +1274,7 @@ fn spec_hooks(r: &Rig, deadline: Option<std::time::Duration>) -> yi_runtime::ses
         &r.session,
         Arc::clone(&r.todos),
         Options {
+            moved: None,
             deadline,
             eager: Eager::Prelude,
             children_running: Arc::new(|| false),

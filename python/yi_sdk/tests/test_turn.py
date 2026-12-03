@@ -76,6 +76,13 @@ class Endings(unittest.TestCase):
         turn.feed(idle(record("m1", end="error", kind="quota", message="the provider's quota is spent")))
         self.assertEqual((turn.end().final, turn.answer.error), ("quota", "the provider's quota is spent"))
 
+    def test_a_root_stopped_at_its_token_limit_ends_lease_spent_not_cancelled(self):
+        # The record `yi acp --tokens` writes: the abort at the limit must not read as the caller's cancel.
+        said = "it spent its 99 token limit (--tokens): no tool call or model request past it runs"
+        turn = mine()
+        turn.feed(idle(record("m1", end="aborted", kind="lease_spent", message=said)))
+        self.assertEqual((turn.end().final, turn.answer.error, bool(turn.answer)), ("lease_spent", said, False))
+
     def test_a_schema_turn_that_ends_with_no_record_is_an_error(self):
         turn = mine(schema=list)
         turn.binary = "0.1100.0"
