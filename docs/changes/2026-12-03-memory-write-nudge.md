@@ -1,6 +1,6 @@
 ---
 issue: Closes #2619
-raise: tests +64, crate runtime +102
+raise: tests +84, crate runtime +80
 ledger+: host-written memory (one file per fact, hook index) | `# Memory` is a trusted slot from session start, and the first prompt spends at least three body caps on up to six strong matches
 cut: crates/runtime/src/memory/ext.rs | hold; the same name updates, and await memory.forget("name") deletes a wrong one. | the save instructions moved from the untrusted memory block to the trusted session-start doctrine
 cut: docs/memory.md | renders and writes every file. The only part that reaches a prompt is one untrusted yard block | the trusted write doctrine now reaches the prompt too
