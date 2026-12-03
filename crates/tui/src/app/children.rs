@@ -15,8 +15,9 @@ pub struct TaskState {
     pub(crate) started: std::time::Instant,
     pub(crate) finished: Option<std::time::Instant>,
     pub(crate) born_under: Option<String>,
+    /// The todo the spawning call named, so the table can say which step its children work for.
+    pub(crate) step: Option<String>,
     pub(crate) session: Option<yi_runtime::ChildFeed>,
-    pub(crate) rows: crate::cell::AnswerRows,
 }
 
 #[derive(Default)]
@@ -60,59 +61,26 @@ fn last_tool_of(session: &ChildFeed) -> Option<String> {
 
 pub(crate) struct ChildRow {
     id: String,
-    start: Cell,
-    ends: Vec<Cell>,
+    /// How the run ended, as its record said; none while it runs.
+    end: Option<TaskCell>,
     born_under: Option<String>,
     deferred: bool,
-    start_committed: bool,
     replayed: bool,
     end_committed: bool,
     end_pushed: bool,
 }
 
 impl ChildRow {
-    fn new(
-        id: &ChildId,
-        name: &str,
-        role: Option<&str>,
-        task: Option<&str>,
-        born_under: Option<String>,
-    ) -> Self {
-        let name = crate::colors::leaf_name(name);
-        let mut text = format!("subagent {name} ({})", id.as_str());
-        if let Some(role) = role {
-            text.push_str(&format!(" · {role}"));
-        }
-        if let Some(task) = task {
-            text.push_str(&format!(" · {task}"));
-        }
+    fn new(id: &ChildId, born_under: Option<String>) -> Self {
         Self {
             id: id.as_str().to_owned(),
-            start: Cell::Rule {
-                text,
-                accent_name: id.as_str().to_owned(),
-            },
-            ends: Vec::new(),
-            born_under: born_under.clone(),
+            end: None,
             deferred: born_under.is_some(),
-            start_committed: false,
+            born_under,
             replayed: false,
             end_committed: false,
             end_pushed: false,
         }
-    }
-
-    fn take_ready(&mut self) -> Vec<Cell> {
-        let mut cells = Vec::new();
-        if !self.start_committed {
-            self.start_committed = true;
-            cells.push(self.start.clone());
-        }
-        if !self.ends.is_empty() {
-            self.end_committed = true;
-            cells.append(&mut self.ends);
-        }
-        cells
     }
 }
 
@@ -160,36 +128,41 @@ impl<'a> ChildEnd<'a> {
     }
 }
 
-fn end_rule(end: ChildEnd<'_>) -> Cell {
+/// Invariant: a table row in scrollback is read from the record alone, never from this
+/// client's clock or feed, so a replayed session draws the bytes the live one drew.
+fn ended(end: ChildEnd<'_>) -> TaskCell {
     let parent_closed = !end.completed && end.error == Some(yi_runtime::PARENT_CLOSED);
-    let outcome = if parent_closed {
-        yi_runtime::PARENT_CLOSED
-    } else if end.exit.is_none() {
-        if end.completed { "done" } else { "failed" }
-    } else {
-        yi_runtime::family::read_exit(end.exit).row
+    let outcome = match yi_runtime::family::read_exit(end.exit).row {
+        _ if parent_closed => Some("closed"),
+        "cancelled" => Some("stopped"),
+        row @ ("reaped" | "revoked") => Some(row),
+        _ => None,
     };
-    let name = crate::colors::leaf_name(end.name);
-    let mut text = format!("subagent {name} ({}) · {outcome}", end.id.as_str());
-    if let Some(ms) = end.elapsed_ms {
-        text.push_str(&format!(" · {}", crate::cell::elapsed_label(ms)));
-    }
-    text.push_str(&format!(" · {} tokens", end.tokens));
-    if let Some(cost) = end.cost.and_then(serde_json::Number::as_f64) {
-        text.push_str(&format!(" · {}", yi_types::message::fmt_cost(cost, false)));
-    }
-    text.push_str(&format!(" · start {}", end.id.as_str()));
-    let detail = if end.completed {
-        end.answer_preview
-    } else {
-        end.error.filter(|_| !parent_closed)
-    };
-    if let Some(line) = detail.and_then(|text| text.lines().next()) {
-        text.push_str(&format!(" · {line}"));
-    }
-    Cell::Rule {
-        text,
-        accent_name: end.id.as_str().to_owned(),
+    let said = end.answer_preview.filter(|_| end.completed);
+    let error = end.error.filter(|_| !end.completed && !parent_closed);
+    let said = said.map(|preview| {
+        let cut = preview.rsplit_once(yi_runtime::mailbox::CUT_ROW);
+        cut.map_or(preview, |(head, _)| head).to_owned()
+    });
+    TaskCell {
+        child_id: end.id.as_str().to_owned(),
+        description: end.name.to_owned(),
+        status: if end.completed {
+            TaskStatus::Done
+        } else {
+            TaskStatus::Failed
+        },
+        last_tool: None,
+        toolcalls: 0,
+        tokens: end.tokens,
+        elapsed_ms: end.elapsed_ms.unwrap_or(0),
+        error: error.map(str::to_owned),
+        spawn: None,
+        answer: said,
+        activity: yi_types::subagent::ChildActivity::Waiting,
+        flag: None,
+        outcome,
+        cost: end.cost.and_then(serde_json::Number::as_f64),
     }
 }
 
@@ -223,7 +196,7 @@ impl App {
             let Some(state) = self.tasks.get_mut(child.update.id.as_str()) else {
                 continue;
             };
-            // Invariant: only a real call is stored, or the previous-step row names an activity.
+            // Invariant: only a real call is stored; a child with none shows its activity.
             if state.cell.last_tool.is_none() {
                 state.cell.last_tool = (child.update.tool_use_count > 0)
                     .then(|| last_tool_of(&child.session))
@@ -294,6 +267,7 @@ impl App {
         if !self.tasks.contains_key(&id) {
             // Invariant: a feed comes only with the roster's record, where no cell means none ran.
             let (spawn, born_under) = self.spawned_under(spawned_by, session.is_some());
+            let step = self.step_named(born_under.as_deref());
             self.task_order.push(id.clone());
             self.tasks.insert(
                 id.clone(),
@@ -304,22 +278,22 @@ impl App {
                         description: update.name.clone(),
                         status: TaskStatus::Running,
                         last_tool: None,
-                        prev_tool: None,
                         toolcalls: 0,
                         tokens: 0,
                         elapsed_ms: 0,
                         error: None,
                         spawn,
                         answer: None,
-                        answer_dropped: 0,
                         activity: update.activity.clone(),
                         flag: None,
+                        outcome: None,
+                        cost: None,
                     },
                     started: self.clock.now(),
                     finished: None,
                     born_under: born_under.clone(),
+                    step,
                     session,
-                    rows: crate::cell::AnswerRows::default(),
                 },
             );
             self.scheduler.request();
@@ -331,16 +305,9 @@ impl App {
                 .get(&id)
                 .and_then(|state| state.born_under.clone());
             self.projection.order.push(key.clone());
-            self.projection.rows.insert(
-                key,
-                ChildRow::new(
-                    &update.id,
-                    &update.name,
-                    update.role.as_deref(),
-                    update.task.as_deref(),
-                    born_under,
-                ),
-            );
+            self.projection
+                .rows
+                .insert(key, ChildRow::new(&update.id, born_under));
         }
         self.reduce_child_update(update);
     }
@@ -376,11 +343,11 @@ impl App {
                     state.finished = None;
                     state.started = self.clock.now();
                     state.cell.answer = None;
-                    state.cell.answer_dropped = 0;
                 }
                 if let Some(row) = self.projection.rows.get_mut(&row_key) {
                     row.end_committed = false;
                     row.end_pushed = false;
+                    row.end = None;
                 }
             }
             state.cell.flag = update.flag.clone();
@@ -390,8 +357,7 @@ impl App {
             state.cell.toolcalls = toolcalls;
             state.cell.tokens = update.token_count;
             state.cell.elapsed_ms = elapsed_ms(state.started, self.clock.now());
-            // The record's preview outranks a folded stream that lost events to a gap, unless the
-            // card cut that stream's head itself: a tail never holds the head the preview is.
+            // The record's preview outranks a folded stream that lost events to a gap.
             if let Some(preview) = &update.answer_preview {
                 let folded = state.cell.answer.as_deref().unwrap_or_default();
                 let folded = folded.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -399,7 +365,7 @@ impl App {
                 let head = preview
                     .rsplit_once(yi_runtime::mailbox::CUT_ROW)
                     .map_or(preview.as_str(), |cut| cut.0);
-                if state.cell.answer_dropped == 0 && !folded.contains(head) {
+                if !folded.contains(head) {
                     state.cell.answer = Some(preview.clone());
                 }
             }
@@ -417,7 +383,7 @@ impl App {
                         _ => None,
                     });
                 if let Some(text) = answer.filter(|t| !t.trim().is_empty()) {
-                    state.cell.keep_answer(text);
+                    state.cell.keep_answer(&text);
                 }
             }
             self.scheduler.request();
@@ -427,7 +393,7 @@ impl App {
             && !row.end_pushed
         {
             row.end_pushed = true;
-            row.ends.push(end_rule(ChildEnd::live(update)));
+            row.end = Some(ended(ChildEnd::live(update)));
         }
         self.commit_finished_tasks();
     }
@@ -441,16 +407,9 @@ impl App {
                     .insert(line.id.as_str().to_owned(), key.clone());
                 if !self.projection.rows.contains_key(&key) {
                     self.projection.order.push(key.clone());
-                    self.projection.rows.insert(
-                        key,
-                        ChildRow::new(
-                            &line.id,
-                            &line.name,
-                            line.role.as_deref(),
-                            line.task.as_deref(),
-                            line.spawned_by.clone(),
-                        ),
-                    );
+                    self.projection
+                        .rows
+                        .insert(key, ChildRow::new(&line.id, line.spawned_by.clone()));
                 }
             }
             ChildTrail::Ended(line) => {
@@ -461,7 +420,8 @@ impl App {
                     if row.replayed {
                         return;
                     }
-                    row.ends.push(end_rule(ChildEnd::replay(line)));
+                    row.end = Some(ended(ChildEnd::replay(line)));
+                    row.end_committed = false;
                 }
             }
             ChildTrail::Other => {}
@@ -479,34 +439,47 @@ impl App {
                 row.deferred = false;
             }
         }
-        for at in 0..self.projection.order.len() {
-            let Some(key) = self.projection.order.get(at) else {
-                continue;
-            };
-            let ready = self.projection.rows.get(key).is_some_and(|row| {
-                !row.deferred
-                    && !row.born_under.as_deref().is_some_and(|call| {
-                        self.live_tools
-                            .iter()
-                            .any(|tool| tool.call_id == call && tool.status != ToolStatus::Done)
-                    })
-                    && (!row.start_committed || !row.ends.is_empty())
-            });
-            if !ready {
-                continue;
+        let waits = |row: &ChildRow| {
+            let call = row.born_under.as_deref();
+            let running = |tool: &crate::cell::ToolCell| tool.status != ToolStatus::Done;
+            row.deferred
+                || call.is_some_and(|call| {
+                    let mut live = self.live_tools.iter().filter(|tool| running(tool));
+                    live.any(|tool| tool.call_id == call)
+                })
+        };
+        // Invariant: a family lands as one table, once every open child has ended and the
+        // cell it was born under has settled; one still running holds the rest in the live table.
+        let open = |row: &&ChildRow| !row.end_committed;
+        let lands = |row: &ChildRow| row.end.is_some() && !waits(row);
+        // Incident: finished cards once piled up without bound, so past the cap the ended land.
+        let family = self.projection.order.iter();
+        let family = family.filter_map(|key| self.projection.rows.get(key));
+        let (mut held, mut whole) = (0_usize, true);
+        for row in family.filter(open) {
+            held = held.saturating_add(usize::from(lands(row)));
+            whole &= lands(row);
+        }
+        if held > 0 && (whole || held > crate::agents::FINISHED_CARDS) {
+            let landing: Vec<String> = (self.projection.order.iter())
+                .filter(|key| {
+                    self.projection
+                        .rows
+                        .get(*key)
+                        .is_some_and(|row| open(&row) && lands(row))
+                })
+                .cloned()
+                .collect();
+            let mut cells = Vec::new();
+            for key in &landing {
+                let Some(row) = self.projection.rows.get_mut(key) else {
+                    continue;
+                };
+                row.end_committed = true;
+                self.committed_tasks.insert(row.id.clone());
+                cells.extend(row.end.take());
             }
-            let Some((cells, id)) = self.projection.rows.get_mut(key).map(|row| {
-                let cells = row.take_ready();
-                (cells, row.end_committed.then(|| row.id.clone()))
-            }) else {
-                continue;
-            };
-            if let Some(id) = id {
-                self.committed_tasks.insert(id);
-            }
-            for cell in cells {
-                self.commit_cell(&cell);
-            }
+            self.commit_cell(&Cell::Agents(cells));
         }
         while self.committed_tasks.len() > crate::agents::FINISHED_CARDS {
             let focused = self.focused.as_ref();
@@ -524,9 +497,12 @@ impl App {
     }
 
     pub(crate) fn release_child_rows(&mut self) {
+        // Invariant: a child the replayed trail never ended holds no table back; if it still
+        // runs, the roster brings it back and its row is re-armed.
         for row in self.projection.rows.values_mut() {
             row.deferred = false;
             row.replayed = true;
+            row.end_committed |= row.end.is_none();
         }
         self.commit_finished_tasks();
     }

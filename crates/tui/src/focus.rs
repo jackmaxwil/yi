@@ -19,7 +19,10 @@ pub(crate) fn focus_move(app: &mut App, direction: FocusMove) {
         .and_then(|id| order.iter().position(|x| x == id));
     let target = match (direction, current) {
         (FocusMove::Parent, _) => None,
-        (FocusMove::Child, None) => order.first().cloned(),
+        (FocusMove::Child, None) => {
+            let live = order.iter().find(|id| !app.committed_tasks.contains(*id));
+            live.or(order.first()).cloned()
+        }
         (FocusMove::Child, Some(_)) => return,
         (FocusMove::Next, Some(i)) => order.get(i + 1).cloned().or_else(|| order.first().cloned()),
         (FocusMove::Prev, Some(i)) => {

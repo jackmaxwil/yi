@@ -50,6 +50,19 @@ pub fn flat_trimmed(lines: &[Line<'_>]) -> Vec<String> {
         .collect()
 }
 
+/// The rows that name a child in an agents table, each as its words: mark, name, state, what
+/// it said, time. A frame's bars are dropped, so a lone row and a framed one read alike.
+#[allow(dead_code, reason = "the shared harness serves several test binaries")]
+pub fn agent_rows(rows: &[String]) -> Vec<Vec<String>> {
+    const MARKS: [&str; 6] = ["●", "✕", "◐", "○", "?", "!"];
+    let words = |row: &String| -> Vec<String> {
+        let parts = row.split(|c: char| c.is_whitespace() || c == '│');
+        parts.filter(|w| !w.is_empty()).map(str::to_owned).collect()
+    };
+    let named = |words: &Vec<String>| words.first().is_some_and(|m| MARKS.contains(&m.as_str()));
+    rows.iter().map(words).filter(named).collect()
+}
+
 pub fn isolated(test: &str) -> Result<bool, Box<dyn std::error::Error>> {
     const CHILD: &str = "TUI_ISOLATED_TEST";
     if std::env::var(CHILD).is_ok_and(|name| name == test) {
@@ -302,6 +315,17 @@ impl VT100Backend {
                     .collect::<String>()
             })
             .unwrap_or_default()
+    }
+    /// Whether the cell is drawn in reverse video, as a picked mark is.
+    #[allow(dead_code, reason = "the shared harness serves several test binaries")]
+    pub fn inverse(&self, row: u16, col: u16) -> bool {
+        let parser = self.parser.0.lock().ok();
+        parser.is_some_and(|parser| {
+            parser
+                .screen()
+                .cell(row, col)
+                .is_some_and(vt100::Cell::inverse)
+        })
     }
     pub fn bgcolor(&self, row: u16, col: u16) -> Option<vt100::Color> {
         self.parser
@@ -617,16 +641,28 @@ pub fn rows_sized(
     width: u16,
     height: u16,
 ) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    screen(app, None, (width, height)).map(|(rows, _)| rows)
+}
+
+type Screen = (Vec<String>, yi_tui::terminal::Terminal<VT100Backend>);
+
+/// The settled frame of a `size` screen as its rows, and the terminal that drew it for the
+/// styles a row's text does not carry. `port` is the session the frame reads its list from.
+pub fn screen(
+    app: &mut yi_tui::app::App,
+    port: Option<&dyn yi_tui::port::SessionPort>,
+    (width, height): (u16, u16),
+) -> Result<Screen, Box<dyn std::error::Error>> {
     let mut terminal = yi_tui::terminal::Terminal::new(VT100Backend::new(width, height), 4)?;
     let mut rows = vec![String::new(); usize::from(height)];
     for _ in 0..SETTLE_DRAWS {
-        yi_tui::render::draw(app, &mut terminal, None);
+        yi_tui::render::draw(app, &mut terminal, port);
         let backend = terminal.backend();
         let now: Vec<String> = (0..height)
             .map(|row| backend.row_text(row).trim_end().to_owned())
             .collect();
         if now == rows {
-            return Ok(rows);
+            return Ok((rows, terminal));
         }
         rows = now;
     }
@@ -635,5 +671,71 @@ pub fn rows_sized(
             format!("the paced queue never drained in {SETTLE_DRAWS} draws: {rows:#?}").into(),
         );
     }
-    Ok(rows)
+    Ok((rows, terminal))
+}
+
+/// A session that holds a todo list and its claims and nothing else.
+#[derive(Default)]
+pub struct ListPort {
+    pub todos: Option<yi_types::todo::TodoList>,
+    pub claims: Option<Vec<yi_types::todo::Claim>>,
+}
+
+impl yi_tui::port::SessionPort for ListPort {
+    fn history(&mut self) -> yi_tui::port::Answer {
+        yi_tui::port::Answer::Later
+    }
+    fn entries(&mut self) -> yi_tui::port::Answer {
+        yi_tui::port::Answer::Later
+    }
+    fn rewind(&mut self, _: &str) -> yi_tui::port::Answer {
+        yi_tui::port::Answer::Later
+    }
+    fn new_session(&mut self, _: &str, _: &str) -> yi_tui::port::Answer {
+        yi_tui::port::Answer::Later
+    }
+    fn undo(&mut self, _: &str) -> yi_tui::port::Answer {
+        yi_tui::port::Answer::Later
+    }
+    fn slash(&mut self, _: &str, _: &str, _: &str) -> yi_tui::port::Answer {
+        yi_tui::port::Answer::Later
+    }
+    fn select(
+        &mut self,
+        _: yi_types::model::Model,
+        _: yi_types::model::Effort,
+    ) -> yi_tui::port::Answer {
+        yi_tui::port::Answer::Later
+    }
+    fn plan(&mut self) -> yi_tui::port::Answer {
+        yi_tui::port::Answer::Later
+    }
+    fn goal(&self) -> Option<yi_tui::hud::GoalView> {
+        None
+    }
+    fn todo_list(&self) -> Option<yi_types::todo::TodoList> {
+        self.todos.clone()
+    }
+    fn claims(&self, _: bool) -> Option<Vec<yi_types::todo::Claim>> {
+        self.claims.clone()
+    }
+}
+
+/// The longest assistant text a scrubbed real session holds, as a child's report would read.
+pub fn recorded_answer() -> Result<String, Box<dyn std::error::Error>> {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/sessions/01a0d6e4.jsonl"
+    );
+    let mut best = String::new();
+    for line in std::fs::read_to_string(path)?.lines() {
+        let entry: serde_json::Value = serde_json::from_str(line)?;
+        for block in entry["message"]["content"].as_array().into_iter().flatten() {
+            let text = block["text"].as_str().unwrap_or_default();
+            if entry["message"]["role"] == "assistant" && text.len() > best.len() {
+                best = text.to_owned();
+            }
+        }
+    }
+    Ok(best)
 }

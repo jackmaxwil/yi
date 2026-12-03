@@ -34,6 +34,7 @@ pub(crate) enum Bottom {
     Approval(ApprovalView, Sender<AskChoice>),
     Question(crate::question::QuestionView),
     Agents(crate::agents::AgentsPopup),
+    Pick(crate::pick::AgentPick),
     Manage(Box<crate::manage::ManagePage>),
     Quota(Box<crate::quota::QuotaPage>),
     Model(Box<crate::model::ModelPopup>),
@@ -145,6 +146,8 @@ pub struct App {
     pub(crate) ctrl_c_at: Option<Instant>,
     pub(crate) focused: Option<String>,
     pub(crate) reply_bound: Option<asks::ReplyTarget>,
+    /// The asking child picked in agent mode: the next draft answers it without opening it.
+    pub(crate) reply_pick: Option<String>,
     pub(crate) hud_hidden: bool,
     seen_turn: bool,
     /// Incident: a submitted prompt reaches the runtime thread over a channel, so the UI can
@@ -301,6 +304,7 @@ impl App {
             ctrl_c_at: None,
             focused: None,
             reply_bound: None,
+            reply_pick: None,
             asked: Vec::new(),
             hud_hidden: false,
             seen_turn: false,
@@ -697,7 +701,7 @@ impl App {
             && let Some(state) = self.tasks.get_mut(child_id)
         {
             let summary = arg_summary(tool_name, args, false);
-            state.cell.step(if summary.is_empty() {
+            state.cell.last_tool = Some(if summary.is_empty() {
                 tool_name.clone()
             } else {
                 format!("{tool_name} {summary}")

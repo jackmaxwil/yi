@@ -42,6 +42,7 @@ pub mod acp;
 pub mod acp_method;
 pub mod acp_update;
 pub mod advisor;
+pub mod agent_row;
 pub mod ask_close;
 pub mod backoff;
 pub mod cdp;

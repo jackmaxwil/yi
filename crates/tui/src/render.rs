@@ -221,21 +221,28 @@ fn live_lines(app: &mut App, spinner: usize, theme: &crate::colors::Theme) -> Ve
         };
         live_lines.extend(rows);
     }
-    for id in &app.task_order {
-        if let Some(state) = app.tasks.get(id)
-            && !app.committed_tasks.contains(id)
-        {
-            let elapsed = match state.finished {
-                None => elapsed_ms(state.started, app.clock.now()),
-                Some(_) => state.cell.elapsed_ms,
-            };
-            let (mode, rows) = (app.mode, &state.rows);
-            let rows = state
-                .cell
-                .lines_at(elapsed, content_width, theme, mode, spinner, rows);
-            join_live(&mut live_lines, !app.pane && app.last_commit_blank, rows);
-        }
+    // Invariant: the cursor is synced to the table drawn this frame, and a table with no child
+    // left ends the mode rather than leave a key line over nothing.
+    if let Some(Bottom::Pick(mut pick)) = app.bottom.take_if(|b| matches!(b, Bottom::Pick(_))) {
+        app.sync_pick(&mut pick);
+        app.bottom = (!pick.spent()).then_some(Bottom::Pick(pick));
     }
+    let children = app.roster();
+    let chain = app.todos.as_ref();
+    let chain = chain.and_then(|list| crate::chain::line(list, content_width, theme));
+    let mut over = crate::roster::Over {
+        pick: None,
+        chain: chain.filter(|_| children.len() > 1),
+        step: app.shared_step(),
+    };
+    if let Some(Bottom::Pick(pick)) = &app.bottom {
+        over.pick = Some(crate::roster::Pick {
+            at: pick.at(),
+            filter: pick.filter(),
+        });
+    }
+    let rows = crate::roster::lines_with(&children, content_width, theme, &over);
+    join_live(&mut live_lines, !app.pane && app.last_commit_blank, rows);
     live_lines
 }
 
@@ -353,6 +360,7 @@ pub fn layout_chat(
             Some(Bottom::Approval(view, _)) => Some(view.lines(width, &theme)),
             Some(Bottom::Question(view)) => Some(view.lines(width, &theme)),
             Some(Bottom::Agents(popup)) => Some(popup.lines(width, &theme)),
+            Some(Bottom::Pick(pick)) => Some(pick.lines(width, &theme)),
             Some(Bottom::Manage(page)) => Some(page.lines(width, &theme)),
             Some(Bottom::Quota(page)) => Some(page.lines(width, &theme)),
             Some(Bottom::Model(popup)) => Some(popup.lines(width, &theme)),
