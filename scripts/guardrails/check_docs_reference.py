@@ -172,14 +172,14 @@ def selfcheck():
         changed = render(lambda k, key=key, old=old, new=new: tree_read(k).replace(old, new) if k == key else tree_read(k))
         if not problems(changed, pages.get):
             errs.append(f"a changed {SOURCES[key]} left every page fresh")
-    if not problems({"cli.md": None}, pages.get):
+    broken = render(lambda k: tree_read(k).replace("Verb {", "Gone {") if k == "commands" else tree_read(k))
+    if not any("cli.md" in e and "no longer parses" in e for e in problems(broken, pages.get)):
         errs.append("a table that no longer parses was not named")
     return errs
 
 
 def main():
     if "--selfcheck" in sys.argv:
-        errs = selfcheck()
         return fail(selfcheck(), "docs_reference selfcheck")
     pages = render(tree_read)
     if "--write" in sys.argv:
