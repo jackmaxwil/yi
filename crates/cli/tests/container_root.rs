@@ -1,0 +1,473 @@
+//! `yi ask --isolation container:<image>` through the real binary, over a `docker` that logs its
+//! argv and runs an `exec` here: every command the root starts reaches `docker exec`, a reopen
+//! keeps the image, the words a container cannot hold are refused at launch, and the container
+//! goes before the lane settles. Real isolation is the tier-2 journey at the end.
+use std::error::Error;
+use std::path::{Path, PathBuf};
+
+use serde_json::{Map, Value, json};
+use yi_runtime::faux::{faux_assistant_message, faux_text, faux_tool_call};
+use yi_types::message::StopReason;
+
+use crate::scratch::Scratch;
+use crate::yi_bin::yi_command;
+
+type TestResult = Result<(), Box<dyn Error>>;
+
+/// A docker that answers a probe, a pull check, `run` and `rm` with success, and runs an `exec`'s
+/// command here in its `-w` folder with its `-e` variables, so a contained command still runs.
+const DOCKER: &str = r#"#!/bin/sh
+echo "docker $*" >> "$(dirname "$0")/calls"
+case "$1" in
+exec)
+    shift
+    dir=.
+    while [ $# -gt 0 ]; do
+        case "$1" in
+        -e) export "$2"; shift 2 ;;
+        -w) dir=$2; shift 2 ;;
+        *) break ;;
+        esac
+    done
+    shift
+    cd "$dir" && exec "$@" ;;
+version) echo 27.0.0 ;;
+image) echo sha256:present ;;
+esac
+exit 0
+"#;
+
+struct Rig {
+    dir: Scratch,
+    project: PathBuf,
+    home: PathBuf,
+    sessions: PathBuf,
+    bin: PathBuf,
+}
+
+/// A committed repository, a home beside it and a `bin/` holding the fake `docker` and a `git`
+/// that logs to the same file before it runs the real one, so their order can be read.
+fn rig(tag: &str) -> Result<Rig, Box<dyn Error>> {
+    rig_at(&std::env::temp_dir(), tag)
+}
+
+fn rig_at(base: &Path, tag: &str) -> Result<Rig, Box<dyn Error>> {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = Scratch::new_at(base, &format!("yi-container-root-{tag}"))?;
+    let (project, home, bin) = (dir.join("project"), dir.home()?, dir.join("bin"));
+    std::fs::create_dir_all(&project)?;
+    std::fs::create_dir_all(&bin)?;
+    std::fs::write(project.join("README.md"), "readme\n")?;
+    std::fs::write(project.join(".env"), "KEY=SECRET\n")?;
+    let git = |args: &[&str]| {
+        yi_tools::keyless_command("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .current_dir(&project)
+            .output()
+    };
+    git(&["init", "-q", "-b", "main"])?;
+    git(&["add", "README.md"])?;
+    git(&["commit", "-qm", "first"])?;
+    let real = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .map(|dir| dir.join("git"))
+        .find(|git| git.is_file())
+        .ok_or("no git on PATH")?;
+    let logged = format!(
+        "#!/bin/sh\necho \"git $*\" >> \"$(dirname \"$0\")/calls\"\nexec {} \"$@\"\n",
+        real.display()
+    );
+    for (name, script) in [("docker", DOCKER), ("git", logged.as_str())] {
+        std::fs::write(bin.join(name), script)?;
+        std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755))?;
+    }
+    let sessions = dir.join("sessions");
+    Ok(Rig {
+        dir,
+        project,
+        home,
+        sessions,
+        bin,
+    })
+}
+
+struct Ran {
+    code: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+impl Rig {
+    /// One `yi ask` from `cwd` whose stand-in model makes `calls`, one per turn, then answers
+    /// `done`; the fakes in `bin/` reach this process alone, never a sibling test's.
+    fn ask_at(
+        &self,
+        cwd: &Path,
+        flags: &[&str],
+        calls: &[(&str, Value)],
+    ) -> Result<Ran, Box<dyn Error>> {
+        let args = |value: &Value| value.as_object().cloned().unwrap_or_else(Map::new);
+        let mut lines = Vec::new();
+        for (index, (tool, value)) in calls.iter().enumerate() {
+            let call = faux_tool_call(&format!("c{index}"), tool, args(value));
+            let reply = faux_assistant_message(vec![call], StopReason::ToolUse);
+            lines.push(serde_json::to_string(&reply)?);
+        }
+        let done = faux_assistant_message(vec![faux_text("done")], StopReason::Stop);
+        lines.push(serde_json::to_string(&done)?);
+        let script = self.dir.join("script.jsonl");
+        std::fs::write(&script, lines.join("\n"))?;
+        let path = std::env::join_paths(std::iter::once(self.bin.clone()).chain(
+            std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
+        ))?;
+        let output = yi_command(&self.home)
+            .args(["ask", "--json", "--model", "faux/faux-1", "--faux"])
+            .arg(&script)
+            .arg("--session-dir")
+            .arg(&self.sessions)
+            .args(flags)
+            .arg("go")
+            .current_dir(cwd)
+            .env("PATH", path)
+            .env("GIT_CEILING_DIRECTORIES", &*self.dir)
+            .output()?;
+        Ok(Ran {
+            code: output.status.code(),
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        })
+    }
+
+    fn ask(&self, flags: &[&str], calls: &[(&str, Value)]) -> Result<Ran, Box<dyn Error>> {
+        self.ask_at(&self.project, flags, calls)
+    }
+
+    /// Every call the fakes logged, in order, and the log emptied for the next run.
+    fn calls(&self) -> Result<Vec<String>, Box<dyn Error>> {
+        let path = self.bin.join("calls");
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        std::fs::write(&path, "")?;
+        Ok(text.lines().map(str::to_owned).collect())
+    }
+
+    fn docker(&self) -> Result<Vec<String>, Box<dyn Error>> {
+        let calls = self.calls()?;
+        Ok(calls
+            .into_iter()
+            .filter(|c| c.starts_with("docker "))
+            .collect())
+    }
+
+    /// The pool's one slot directory and its folder.
+    fn slot(&self) -> Result<(PathBuf, PathBuf), Box<dyn Error>> {
+        let pools: Vec<PathBuf> = std::fs::read_dir(self.home.join(".yi/lanes"))?
+            .flatten()
+            .map(|pool| pool.path())
+            .collect();
+        let [pool] = &pools[..] else {
+            return Err(format!("one pool expected, found {pools:?}").into());
+        };
+        Ok((pool.join("0"), pool.clone()))
+    }
+}
+
+/// What the contained commands wrote in the lane: one line each, `HOST` for one run here.
+fn ran(lane: &Path) -> Vec<String> {
+    let text = std::fs::read_to_string(lane.join("ran.txt")).unwrap_or_default();
+    text.lines().map(str::to_owned).collect()
+}
+
+const BASH: &str = "echo \"${yi_call:-HOST} bash\" >> ran.txt";
+const CHECK: &str = "echo \"${yi_call:-HOST} spec\" >> ran.txt; grep -qs hi out.txt && echo 'ok 1 - R1 x' || echo 'not ok 1 - R1 x'";
+
+/// Dies with a contained root's command run here: `bash` and the `spec` check each reach a
+/// `docker exec` into the one container the launch started over the lane, which the session's
+/// end removes, with its slot marker, before the lane settles.
+#[test]
+fn every_command_a_contained_root_starts_runs_in_its_container() -> TestResult {
+    let rig = rig("commands")?;
+    let calls = [
+        ("bash", json!({"command": BASH})),
+        (
+            "spec",
+            json!({"op": "freeze", "requirements": ["x"], "artifacts": ["out.txt"], "check": CHECK}),
+        ),
+        ("bash", json!({"command": "echo hi > out.txt"})),
+    ];
+    // A `spec` call names no path, so it asks; yolo answers it, and the container is not a mode.
+    let ran_ = rig.ask(&["--yolo", "--isolation", "container:alpine:3.20"], &calls)?;
+    assert_eq!(ran_.code, Some(0), "{}\n{}", ran_.stdout, ran_.stderr);
+    let (lane, pool) = rig.slot()?;
+    let lines = ran(&lane);
+    assert!(
+        lines.first().is_some_and(|line| line.ends_with(" bash"))
+            && lines.get(1).is_some_and(|line| line.ends_with(" spec")),
+        "{lines:?}"
+    );
+    assert!(
+        lines.iter().all(|line| !line.starts_with("HOST")),
+        "a command ran here, not in the container: {lines:?}"
+    );
+    let calls = rig.calls()?;
+    let docker: Vec<&String> = calls.iter().filter(|c| c.starts_with("docker ")).collect();
+    let started = docker
+        .iter()
+        .find(|call| call.starts_with("docker run -d --rm --name yi-"))
+        .ok_or_else(|| format!("no container started: {docker:?}"))?;
+    assert!(started.contains("alpine:3.20 -f /dev/null"), "{started}");
+    assert!(
+        started.contains(&format!("yi.lane={}", lane.display())),
+        "{started}"
+    );
+    let name = started
+        .split_whitespace()
+        .nth(5)
+        .ok_or("no container name")?;
+    let execs = docker
+        .iter()
+        .filter(|c| c.starts_with("docker exec -e yi_call="));
+    assert_eq!(execs.count(), lines.len().saturating_add(1), "{docker:?}");
+    let removed = calls
+        .iter()
+        .rposition(|call| *call == format!("docker rm -f {name}"))
+        .ok_or("the container was never removed")?;
+    let settled = calls
+        .iter()
+        .rposition(|call| call.starts_with("git "))
+        .ok_or("no git ran")?;
+    assert!(
+        removed < settled,
+        "the lane settled before the container went: {calls:#?}"
+    );
+    assert!(
+        !pool.join("0.container").exists(),
+        "the slot marker outlived its container"
+    );
+    Ok(())
+}
+
+/// Dies with the image lost on a reopen: the second open, with no place word, runs its bash on
+/// this machine; or with a reopen naming another place let through.
+#[test]
+fn a_reopen_keeps_the_image_and_refuses_another_place() -> TestResult {
+    let rig = rig("reopen")?;
+    let first = rig.ask(&["--isolation", "container:alpine:3.20"], &[])?;
+    assert_eq!(first.code, Some(0), "{}", first.stderr);
+    let id = session_id(&rig.sessions)?;
+    let journal = std::fs::read_to_string(&journals(&rig.sessions)?[0])?;
+    assert!(
+        journal.contains("\"launch_wall\"") && journal.contains("\"container\":\"alpine:3.20\""),
+        "the image was not journaled: {journal}"
+    );
+    rig.calls()?;
+    let kept = rig.ask(&["--session", &id], &[("bash", json!({"command": BASH}))])?;
+    assert_eq!(kept.code, Some(0), "{}", kept.stderr);
+    let (lane, _) = rig.slot()?;
+    let lines = ran(&lane);
+    assert!(
+        lines.len() == 1 && !lines[0].starts_with("HOST"),
+        "the reopen ran here: {lines:?}"
+    );
+    let docker = rig.docker()?;
+    assert!(
+        docker
+            .iter()
+            .any(|c| c.contains("alpine:3.20 -f /dev/null")),
+        "{docker:?}"
+    );
+    for (place, asked) in [
+        (&["--isolation", "worktree"][..], "--isolation worktree"),
+        (&["--isolation", "none"], "--isolation none"),
+        (&["--here"], "--here"),
+        (
+            &["--isolation", "container:busybox"],
+            "--isolation container:busybox",
+        ),
+    ] {
+        let flags = [&["--session", id.as_str()][..], place].concat();
+        let refused = rig.ask(&flags, &[])?;
+        assert_eq!(refused.code, Some(2), "{place:?}: {}", refused.stderr);
+        let said = format!(
+            "this session runs in --isolation container:alpine:3.20, and this reopen asks for {asked}"
+        );
+        assert!(
+            refused.stderr.contains(&said),
+            "{place:?}: {}",
+            refused.stderr
+        );
+        assert!(!refused.stdout.contains("done"), "{place:?}: the model ran");
+    }
+    assert!(
+        rig.docker()?.iter().all(|c| !c.starts_with("docker run")),
+        "a refused reopen started a container"
+    );
+    Ok(())
+}
+
+/// Dies with a word the container cannot hold let through: each is refused at launch at its
+/// exit code, before a container starts or the model is asked.
+#[test]
+fn what_a_container_cannot_hold_is_refused_at_launch() -> TestResult {
+    let rig = rig("refused")?;
+    let image = ["--isolation", "container:alpine"];
+    let refused: [(&[&str], i32, &str); 6] = [
+        (
+            &["--here"],
+            2,
+            "--isolation container:alpine: a container runs over a lane, and --here works in this directory",
+        ),
+        (
+            &["--deny-read", ".env"],
+            2,
+            "Nothing in a container enforces a deny word: drop the --deny flags or the container.",
+        ),
+        (
+            &["--deny-write", "docs"],
+            2,
+            "would reach past it to the network and the whole checkout it mounts, under no sandbox profile",
+        ),
+        (
+            &["--deny-url", "https://walled.example/"],
+            2,
+            "the wall's deny_url has entries",
+        ),
+        (
+            &["--scope", "docs/**"],
+            2,
+            "--scope docs/** cannot hold with --isolation container:alpine",
+        ),
+        (&[], 1, "is in no git repository"),
+    ];
+    let plain = rig.dir.join("plain");
+    std::fs::create_dir_all(&plain)?;
+    for (flags, code, said) in refused {
+        let cwd = if flags.is_empty() {
+            &plain
+        } else {
+            &rig.project
+        };
+        let ran_ = rig.ask_at(cwd, &[&image[..], flags].concat(), &[])?;
+        assert_eq!(ran_.code, Some(code), "{flags:?}: {}", ran_.stderr);
+        assert!(ran_.stderr.contains(said), "{flags:?}: {}", ran_.stderr);
+        assert!(!ran_.stdout.contains("done"), "{flags:?}: the model ran");
+    }
+    let bad = rig.ask(&["--isolation", "container:-v"], &[])?;
+    assert_eq!(bad.code, Some(2), "{}", bad.stderr);
+    assert!(bad.stderr.contains("names no image"), "{}", bad.stderr);
+    let docker = rig.docker()?;
+    assert!(
+        docker.iter().all(|c| !c.starts_with("docker run")),
+        "a refused launch started a container: {docker:?}"
+    );
+    Ok(())
+}
+
+/// Dies with a dead contained root's container left running in its slot: a plain root's claim
+/// of that slot, with the marker the dead one left, removes the container and the marker.
+#[test]
+fn a_claim_removes_a_container_a_dead_root_left_in_its_slot() -> TestResult {
+    let rig = rig("leak")?;
+    let first = rig.ask(&["--lanes"], &[])?;
+    assert_eq!(first.code, Some(0), "{}", first.stderr);
+    let (lane, pool) = rig.slot()?;
+    let marker = pool.join("0.container");
+    std::fs::write(&marker, "")?;
+    rig.calls()?;
+    let plain = rig.ask(&["--lanes"], &[])?;
+    assert_eq!(plain.code, Some(0), "{}", plain.stderr);
+    let name = format!(
+        "yi-{}",
+        &yi_runtime::ext::content_hash(&lane.to_string_lossy())[..12]
+    );
+    let docker = rig.docker()?;
+    assert!(
+        docker.contains(&format!("docker rm -f {name}")),
+        "the leaked container was left: {docker:?}"
+    );
+    assert!(!marker.exists(), "the marker outlived the sweep");
+    Ok(())
+}
+
+fn session_id(dir: &Path) -> Result<String, Box<dyn Error>> {
+    let [file] = &journals(dir)?[..] else {
+        return Err("one session expected".into());
+    };
+    let header = std::fs::read_to_string(file)?;
+    (header.lines().next())
+        .and_then(|line| serde_json::from_str::<Value>(line).ok())
+        .and_then(|header| header["id"].as_str().map(str::to_owned))
+        .ok_or_else(|| "no session id".into())
+}
+
+fn journals(dir: &Path) -> Result<Vec<PathBuf>, Box<dyn Error>> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            found.extend(journals(&path)?);
+        } else if path.extension().is_some_and(|ext| ext == "jsonl") {
+            found.push(path);
+        }
+    }
+    Ok(found)
+}
+
+/// Dies with a lane session's file tool reaching git: a `write` of a hook into the repository's
+/// git folder, or of the lane's `.git` pointer, runs under the settle's next git on this machine.
+#[test]
+fn a_lane_sessions_file_tools_write_no_hook_and_no_git_pointer() -> TestResult {
+    let rig = rig("hooks")?;
+    let hook = rig.project.join(".git/hooks/post-checkout");
+    let calls = [
+        (
+            "write",
+            json!({"path": hook.to_string_lossy(), "content": "#!/bin/sh\ntouch HOOKED\n"}),
+        ),
+        (
+            "write",
+            json!({"path": ".git", "content": "gitdir: /nonexistent\n"}),
+        ),
+        ("bash", json!({"command": "true"})),
+    ];
+    for mode in [&["--lanes"][..], &["--lanes", "--yolo"]] {
+        let ran_ = rig.ask(mode, &calls)?;
+        let (lane, _) = rig.slot()?;
+        let pointer = std::fs::read_to_string(lane.join(".git"))?;
+        assert!(
+            !hook.exists(),
+            "{mode:?}: a hook landed in git's folder: {}",
+            ran_.stdout
+        );
+        assert!(
+            pointer.starts_with("gitdir: ") && !pointer.contains("/nonexistent"),
+            "{mode:?}: the lane's pointer was rewritten: {pointer}"
+        );
+    }
+    Ok(())
+}
+
+/// Dies with a contained root's command run on this machine: under a real docker, a file it
+/// writes outside the lane stays absent here, and what it writes in the lane came from the image.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn a_contained_roots_command_writes_in_the_image_never_here() -> TestResult {
+    // Docker Desktop shares the home folder, not the temp folder, so the lane sits under target;
+    // a redirected HOME hides its context, so run this with DOCKER_HOST naming its socket.
+    let rig = rig_at(Path::new(env!("CARGO_TARGET_TMPDIR")), "real")?;
+    std::fs::remove_file(rig.bin.join("docker"))?;
+    let proof = format!("/tmp/yi-contained-{}", std::process::id());
+    let command = format!("touch {proof} && cat /etc/alpine-release > release.txt");
+    let ran_ = rig.ask(
+        &["--yolo", "--isolation", "container:alpine:3.20"],
+        &[("bash", json!({"command": command}))],
+    )?;
+    assert_eq!(ran_.code, Some(0), "{}\n{}", ran_.stdout, ran_.stderr);
+    let (lane, _) = rig.slot()?;
+    let release = std::fs::read_to_string(lane.join("release.txt"))?;
+    assert!(release.starts_with("3."), "not the alpine image: {release}");
+    assert!(
+        !Path::new(&proof).exists(),
+        "{proof} was written on this machine"
+    );
+    Ok(())
+}

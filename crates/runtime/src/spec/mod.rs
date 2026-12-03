@@ -22,6 +22,9 @@ pub fn wire(
         wiring.family_dir.clone(),
         wiring.session_sandbox(),
     );
+    if let Some(name) = &wiring.wall.container {
+        let _one_wall_per_store = store.container.set(name.clone());
+    }
     session.set_spec(Arc::clone(&store));
     tools.push(Arc::new(tool::SpecTool::new(store)));
 }
@@ -102,6 +105,8 @@ pub struct SpecStore {
     family_cache: crate::file_cache::Slot<Spec>,
     /// What a model-written check runs under: the same profile `bash` gets.
     sandbox: Option<yi_tools::Sandbox>,
+    /// The session's container, which every check runs in when set.
+    pub(crate) container: std::sync::OnceLock<String>,
 }
 
 impl SpecStore {
@@ -124,6 +129,7 @@ impl SpecStore {
             family,
             family_cache: crate::file_cache::Slot::default(),
             sandbox,
+            container: std::sync::OnceLock::new(),
         });
         this.rehydrate();
         this
@@ -299,6 +305,7 @@ impl SpecStore {
             CHECK_TIMEOUT_MAX,
             RunKind::Baseline,
             self.sandbox.as_ref(),
+            self.container.get().map(String::as_str),
         );
         self.record_run(&baseline);
         let mut facts = Vec::new();
@@ -379,6 +386,7 @@ impl SpecStore {
             frozen.timeout,
             kind,
             self.sandbox.as_ref(),
+            self.container.get().map(String::as_str),
         );
         self.record_run(&run);
         {

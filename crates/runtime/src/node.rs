@@ -251,6 +251,19 @@ pub fn image_of(tag: &str) -> Option<Result<&str, String>> {
 #[derive(Debug)]
 pub struct Container {
     name: String,
+    marker: Option<std::path::PathBuf>,
+}
+
+fn name_for(lane: &Path) -> String {
+    let hash = crate::ext::content_hash(&lane.to_string_lossy());
+    format!("yi-{}", hash.chars().take(12).collect::<String>())
+}
+
+/// Removes the container a dead host left over `lane`, then its `marker`; a docker that does
+/// not answer runs no container, so the marker goes either way.
+pub fn remove_leaked(lane: &Path, marker: &Path) {
+    let _none_left_is_fine = run("docker", &["rm", "-f", &name_for(lane)], PROBE);
+    let _gone_already_is_fine = std::fs::remove_file(marker);
 }
 
 /// Refused before a lane is claimed: a node whose card lacks `container` places nothing.
@@ -268,9 +281,7 @@ pub fn placeable(home: &Path, image: &str) -> Result<(), String> {
 
 impl Container {
     pub fn up(image: &str, lane: &Path, notice: &dyn Fn(&str)) -> Result<Self, String> {
-        let lane_text = lane.to_string_lossy().into_owned();
-        let hash = crate::ext::content_hash(&lane_text);
-        let name = format!("yi-{}", hash.chars().take(12).collect::<String>());
+        let (lane_text, name) = (lane.to_string_lossy().into_owned(), name_for(lane));
         // Incident: Docker Desktop's sleeping VM answers an inspect from a cache that 404s a present
         // image, so this remove of a dead host's container runs first: the engine must answer it.
         let _none_left_is_fine = run("docker", &["rm", "-f", &name], PROBE);
@@ -316,7 +327,15 @@ impl Container {
         args.extend(["--entrypoint", "tail", image, "-f", "/dev/null"].map(str::to_owned));
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         run("docker", &args, START)?;
-        Ok(Self { name })
+        Ok(Self { name, marker: None })
+    }
+
+    /// Invariant: a root's slot is reused, unlike a child's fork, so its container leaves
+    /// `marker` while it lives and the next claim of the slot removes one a dead host left.
+    pub fn marked(mut self, marker: std::path::PathBuf) -> Result<Self, String> {
+        std::fs::write(&marker, "").map_err(|error| format!("{}: {error}", marker.display()))?;
+        self.marker = Some(marker);
+        Ok(self)
     }
 
     pub fn name(&self) -> &str {
@@ -327,5 +346,8 @@ impl Container {
 impl Drop for Container {
     fn drop(&mut self) {
         let _gone_already_is_fine = run("docker", &["rm", "-f", &self.name], PROBE);
+        if let Some(marker) = &self.marker {
+            let _swept_already_is_fine = std::fs::remove_file(marker);
+        }
     }
 }

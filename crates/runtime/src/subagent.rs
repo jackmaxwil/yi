@@ -463,7 +463,7 @@ impl SubagentHost {
         }
         let requested_name = optional_string(&kwargs, "name")?;
         let fork = parse_fork(&kwargs)?;
-        let isolation = parse_isolation(&kwargs)?;
+        let isolation = build::under_image(parse_isolation(&kwargs)?, self.held_wall().image);
         let check = optional_string(&kwargs, "check")?;
         let context = crate::mailbox::context_block(&kwargs)?;
         let ask = crate::lease::Ask::from_kwargs(&kwargs)?;
@@ -530,7 +530,7 @@ impl SubagentHost {
             }
             _ => None,
         };
-        cast.2.container = container.as_ref().map(|held| held.name().to_owned());
+        cast.2.container = (container.as_ref().map(|up| up.name().to_owned())).or(cast.2.container);
         let (child, family) =
             self.build(cast, &session_name, spawn_dir.path(), cwd, &lease, None)?;
         let (trail, rows) =

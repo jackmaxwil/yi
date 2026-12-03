@@ -12,7 +12,7 @@ use yi_types::lane::{JobState, Landing, LandingJob, PrNumber};
 use yi_types::message::AgentMessage;
 use yi_types::schedule::DeliveryMode;
 
-use super::{ClaimBase, Holder, Lane, LaneError, Pool, SlotView, TreeState, git};
+use super::{ClaimBase, Holder, Lane, LaneError, Pool, SlotIndex, SlotView, TreeState, git};
 
 /// Invariant: a job name is forge-chosen text, bounded before a prompt or a latch key.
 const JOB_NAME_MAX: usize = 64;
@@ -309,6 +309,9 @@ fn merge_pr(forge: Forge, url: &str, lane: &Lane, pr: PrNumber) -> Result<String
 pub type SteerFn = dyn Fn(AgentMessage, DeliveryMode) + Send + Sync;
 
 pub struct LaneHandle {
+    /// Invariant: declared first, so a contained root's container is removed before the lane
+    /// settles, on a drop as on [`LaneHandle::release`], and nothing writes the tree then.
+    container: Mutex<Option<crate::node::Container>>,
     lane: Mutex<Option<Lane>>,
     /// The pool the cwd's repository has, lane or not, so `/lanes` reads from the trunk too.
     pool: Option<Pool>,
@@ -332,6 +335,7 @@ impl LaneHandle {
     ) -> Arc<Self> {
         let pool = pool.or_else(|| lane.as_ref().map(|lane| lane.pool().clone()));
         Arc::new(Self {
+            container: Mutex::new(None),
             lane: Mutex::new(lane),
             pool,
             landing: Mutex::new(Landing::Unlanded),
@@ -341,6 +345,11 @@ impl LaneHandle {
             latched: Mutex::new(BTreeSet::new()),
             polling: AtomicBool::new(false),
         })
+    }
+
+    pub fn hold_container(&self, container: Option<crate::node::Container>) {
+        let held = self.container.lock();
+        *held.unwrap_or_else(std::sync::PoisonError::into_inner) = container;
     }
 
     fn take_poller(&self) -> bool {
@@ -655,6 +664,11 @@ impl LaneHandle {
 
     /// Incident: `process::exit` skips destructors, so the CLI calls this first.
     pub fn release(&self) -> Result<Option<String>, LaneError> {
+        let held = self.container.lock();
+        drop(
+            held.unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take(),
+        );
         let lane = self
             .lane
             .lock()
@@ -835,7 +849,23 @@ pub fn lane_line(view: &SlotView, ledger: Option<&DaemonLedger>) -> String {
 }
 
 /// A failed toolchain sync starts the session unsynced, and the notice says so.
+/// Where a contained root's slot holds the marker [`crate::node::Container::marked`] writes.
+pub fn container_marker(lane: &Lane) -> std::path::PathBuf {
+    lane.pool().dir.join(format!("{}.container", lane.slot()))
+}
+
 pub fn claim_root(pool: &Pool, session: &str) -> Result<(Lane, Option<String>), LaneError> {
+    for slot in (0..pool.slots).map(SlotIndex) {
+        let marker = pool.dir.join(format!("{slot}.container"));
+        // Invariant: under the slot's flock and before any slot is handed out, so no leaked
+        // container writes a claimed tree and no live root's container is taken for one.
+        if !marker.exists() {
+            continue;
+        }
+        if let Ok((_held, None)) = pool.probe(slot) {
+            crate::node::remove_leaked(&pool.slot_path(slot), &marker);
+        }
+    }
     let lane = pool.claim(session, ClaimBase::Main)?;
     let notice = lane.sync().err().map(|error| {
         let text = error.to_string();

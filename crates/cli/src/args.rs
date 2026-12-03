@@ -1,5 +1,6 @@
 use crate::user_config::{config, configured_mode, configured_model};
 use crate::{debug, stats};
+use yi_runtime::wall::table::Effect;
 use yi_types::model::{Effort, UnknownEffort};
 
 #[derive(Clone)]
@@ -36,6 +37,8 @@ pub(crate) struct Args {
     pub(crate) here: bool,
     /// `--isolation worktree`: a lane is claimed whatever `lanes.enabled` says, or the run refused.
     pub(crate) worktree: bool,
+    /// `--isolation container:<image>`: a lane whose every command runs in a container of it.
+    pub(crate) container: Option<String>,
     pub(crate) fix: bool,
     /// `worker replace --binary`: the built binary the root serves from now on.
     pub(crate) binary: Option<String>,
@@ -80,6 +83,12 @@ impl Args {
             class: yi_types::telemetry::ErrorClass::RefusalConfig,
         };
         let scope = self.repo_scope(checkout);
+        if let (Some(image), false) = (&self.container, scope.is_empty()) {
+            return Err(refused(format!(
+                "--scope {} cannot hold with --isolation container:{image}: a command in the container writes anywhere in its lane, and nothing there reads a scope; drop one",
+                scope.join(", ")
+            )));
+        }
         if self.deny.is_empty() && self.reopen.deny.is_empty() {
             self.reopen.note.iter().for_each(|note| eprintln!("{note}"));
             return Ok(yi_runtime::Wall::default().journaling(scope));
@@ -104,6 +113,13 @@ impl Args {
         let roots = [top(checkout), top(work)];
         let wall = wall.launched_across(&roots);
         let wall = wall.map_err(|why| refused(why.to_string()))?;
+        if let Some(image) = &self.container {
+            let (shown, effect) = (format!("--isolation container:{image}"), Effect::Container);
+            let lift = "Nothing in a container enforces a deny word: drop the --deny flags or the container.";
+            wall.table
+                .effect(effect, &shown, &wall, lift)
+                .map_err(refused)?;
+        }
         self.reopen.note.iter().for_each(|note| eprintln!("{note}"));
         Ok(wall.journaling(scope))
     }
@@ -191,8 +207,12 @@ impl Args {
         let Some(record) = launch_record(lock_session(&store).entries()).map_err(refused)? else {
             return Ok(args);
         };
+        if let Some(image) = &record.container {
+            args.keep_container(image).map_err(refused)?;
+        }
         let cwd = crate::effective_cwd(self);
-        let given = yi_runtime::Wall::from_kwargs(&self.deny_words(), &cwd).unwrap_or_default();
+        let mut given = yi_runtime::Wall::from_kwargs(&self.deny_words(), &cwd).unwrap_or_default();
+        given.image.clone_from(&self.container);
         let typed = self.repo_scope(&cwd);
         let unheld = unheld(&record, &given.across(&[top(&cwd)]), &typed);
         args.reopen.scope = Some(kept_scope(&record.scope, &typed).map_err(refused)?);
@@ -202,11 +222,36 @@ impl Args {
                 "note: this reopen keeps the session's narrowing its words did not name: {kept}"
             )
         });
-        let walls = unheld.into_iter().filter(|(flag, _)| *flag != "scope");
+        let walls =
+            (unheld.into_iter()).filter(|(flag, _)| !matches!(*flag, "scope" | "isolation"));
         args.reopen.deny = walls
             .map(|(flag, value)| (flag.to_owned(), value))
             .collect();
         Ok(args)
+    }
+
+    /// Invariant: a session journaled in a container reopens in a container of that image; a
+    /// reopen naming another place is refused, since the place is part of what was launched.
+    fn keep_container(&mut self, image: &str) -> Result<(), String> {
+        let asked = match (
+            &self.container,
+            self.flags.iter().any(|flag| flag == "here"),
+        ) {
+            (Some(given), _) if given == image => return Ok(()),
+            (Some(other), _) => format!("--isolation container:{other}"),
+            (None, true) => "--here".to_owned(),
+            (None, false) if self.worktree => "--isolation worktree".to_owned(),
+            (None, false) if self.flags.iter().any(|flag| flag == "isolation") => {
+                "--isolation none".to_owned()
+            }
+            (None, false) => {
+                (self.container, self.worktree, self.here) = (Some(image.to_owned()), true, false);
+                return Ok(());
+            }
+        };
+        Err(format!(
+            "this session runs in --isolation container:{image}, and this reopen asks for {asked}; a session keeps its place for its life: reopen it with --isolation container:{image} or with no place"
+        ))
     }
 
     /// The deny flags as `rlm.run`'s keyword map, unjudged.
@@ -350,14 +395,12 @@ pub(super) fn parse_from(
     let (mut allow_write, mut scope, mut deny) = (Vec::new(), Vec::new(), Vec::new());
     let (mut allow, mut name, mut tokens) = (Vec::new(), None, None);
     let (mut session_dir, mut cwd, mut here, mut fix) = (None, None, false, false);
-    let (mut binary, mut if_running, mut isolation) = (None, false, None);
-    let mut socket = None;
+    let (mut binary, mut if_running, mut isolation, mut socket) = (None, false, None, None);
     let (mut headless, mut lanes, mut solo) = (false, false, false);
     let (mut keys, mut control, mut frames, mut faux) = (None, None, None, None);
     let (mut record, mut snap, mut size) = (None, None, None);
     let (mut eval, mut deadline) = (false, None);
-    let mut continue_leaf = false;
-    let mut session = None;
+    let (mut continue_leaf, mut session) = (false, None);
     let mut schema = None;
     let mut check = Vec::new();
     let mut stats_flags = stats::Flags::default();
@@ -432,7 +475,8 @@ pub(super) fn parse_from(
     }
     yi_browser::install_from_env(yi_runtime::rollup::now_ms().saturating_mul(1_000));
     yi_types::trace::init(debug::process_label(&command));
-    let (here, worktree) = where_to_work(isolation, here, lanes, headless || faux.is_some())?;
+    let (here, worktree, container) =
+        where_to_work(isolation, here, lanes, headless || faux.is_some())?;
     let args = Args {
         command,
         help,
@@ -458,6 +502,7 @@ pub(super) fn parse_from(
         cwd,
         here,
         worktree,
+        container,
         fix,
         binary,
         if_running,
@@ -484,13 +529,13 @@ pub(super) fn parse_from(
     Ok(args)
 }
 
-/// `--isolation`, a child's `rlm.run` word given to a root, as `(here, worktree)`.
+/// `--isolation`, a child's `rlm.run` word given to a root, as `(here, worktree, image)`.
 fn where_to_work(
     word: Option<String>,
     here: bool,
     lanes: bool,
     harness: bool,
-) -> Result<(bool, bool), lexopt::Error> {
+) -> Result<(bool, bool, Option<String>), lexopt::Error> {
     let refused = |why: &str| {
         let word = word.as_deref().unwrap_or_default();
         Err(lexopt::Error::Custom(
@@ -500,21 +545,23 @@ fn where_to_work(
     match word.as_deref() {
         // A drive is a harness: it claims no lane unless the scenario is about lanes.
         // A cassette run is a harness too: a claim would fetch origin (#943).
-        None => Ok((here || (harness && !lanes), false)),
+        None => Ok((here || (harness && !lanes), false, None)),
         Some("worktree") if here => {
             refused("--here works in this directory and claims no lane; give one")
         }
-        Some("worktree") => Ok((false, true)),
+        Some("worktree") => Ok((false, true, None)),
         Some("none") if lanes => {
             refused("--lanes claims a lane, and none works in this directory; give one")
         }
-        Some("none") => Ok((true, false)),
-        Some(word) if word.starts_with("container:") => refused(
-            "a root's tools do not run in a container yet: only bash moves into one, and a child \
-             the root starts without isolation would run its bash on the host; a child takes it \
-             (rlm.run isolation=)",
-        ),
-        Some(_) => refused("takes none, worktree or container:<image>"),
+        Some("none") => Ok((true, false, None)),
+        Some(tag) => match yi_runtime::node::image_of(tag) {
+            None => refused("takes none, worktree or container:<image>"),
+            Some(Err(why)) => refused(&why),
+            Some(Ok(_)) if here => refused(
+                "a container runs over a lane, and --here works in this directory; give one",
+            ),
+            Some(Ok(image)) => Ok((false, true, Some(image.to_owned()))),
+        },
     }
 }
 

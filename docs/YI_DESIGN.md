@@ -17,7 +17,7 @@ D-rows in [ARCHITECTURE.md](ARCHITECTURE.md) that settle it.
 | MCP | A one-shot CLI (`yi mcp`), compiled into every build, refused unless `mcp.enabled` is true; the agent reaches it through `bash` and the kernel, never a registered tool (§7.6) | D36, D71 |
 | Python | A Jupyter kernel over ZeroMQ, its package embedded in the binary, its toolchain a pinned, verified uv (§9) | D156, D238 |
 | Permission | Modes and rules, a per-segment command classifier, a catastrophic denylist, Seatbelt containment on macOS (§8) | D81, D205 |
-| Worktrees and node | Resource admission: a root session claims a git worktree slot unless `--here`, `lanes.enabled: false` or no repository (§14); one machine is a node card, `~/.yi/node.json`, and with `node.slots` set every live kernel on it takes one of that many slots or shares its family's, unset none waits (§9); a child may run its bash in a local container (§11) | D119, D203, D285, D286 |
+| Worktrees and node | Resource admission: a root session claims a git worktree slot unless `--here`, `lanes.enabled: false` or no repository (§14); one machine is a node card, `~/.yi/node.json`, and with `node.slots` set every live kernel on it takes one of that many slots or shares its family's, unset none waits (§9); a root or a child may run its commands in a local container (§11, §14) | D119, D203, D285, D286 |
 | ACP | v2 only; a lower `protocolVersion` gets a version-mismatch error; the wire is hand-rolled and held to a vendored upstream schema tag (§17.2) | D1, D40, D328 |
 | Workspace | `yi serve` owns sessions; `yi console` is an ACP client over its socket; bare `yi` on a terminal opens the console, `--solo` the TUI (§17) | D95, D118 |
 
@@ -39,7 +39,7 @@ encoding in the console (a terminal pane's PTY is the console's own, §17.4) · 
 Tape pane, a session's ledger over wall time (left when the terminal pane entered) · a keys overlay beside the settings page (the keys are its tab) · a scheduled job that puts its own text in front of the model or runs saved code
 (a tick creates a todo, §15.2) · a polling probe ladder (an `External` probe is an `exec`
 channel wait, D287) · channel consumer groups and a channel home on another machine · placement on another machine, a VM or a
-cloud, and a kernel or agent loop inside a container (a container child's kernel stays on the
+cloud, and a kernel or agent loop inside a container (a contained session's kernel stays on the
 host, D286) · a local model server Yi starts or installs (the Laya classifier sidecar left when
 the classifier moved to Jev through OpenRouter) · a model that reviews an auto-mode ask before the
 user (`models.autoReview`, left for `desktop/`, #2257: the classifier settles what it can and the user
@@ -961,7 +961,10 @@ A detached `AgentSession` admitted by `SubagentHost` under a lease, a wall and a
   call's processes in the container are killed before its job settles. It is removed when the child's record
   drops (reap, repossession, a failed spawn) and by name at the next spawn on that lane. A node
   whose card lacks `container` refuses before a lane is claimed; a missing image is pulled once
-  with a notice.
+  with a notice. `Wall::under` hands a container and its image to every descendant: a `none`
+  child shares it, a `worktree` child becomes a container child of the same image, and a kernel
+  cell's `exec.spawn` (`bash()`) and a `spec` check run in it. The kernel, and the Python a cell
+  runs itself, stay on the host under the session's sandbox.
 - Admission refuses at lever `family.cap` (16, an eval run's levers raise it to 128) live sessions,
   at depth `rlm.maxDepth` (1, clamped 1..=3), at `family.max_children` (8, up to
   128) workers, and on a taken name (D346).
@@ -1156,7 +1159,11 @@ A lane is a git worktree slot, leased from a per-repository pool and handed back
 - A root session claims one unless `--here`, `lanes.enabled: false`, a cwd outside a repository,
   or `--headless` without `--lanes`. `--isolation worktree` (yi-sdk's `isolation="worktree"`)
   claims one whatever `lanes.enabled` says, refuses a cwd outside a repository, and with `--here`
-  is refused at launch; `--isolation none` is `--here`; `container:` stays a child's.
+  is refused at launch; `--isolation none` is `--here`. `--isolation container:<image>` is a
+  worktree claim plus one container of the image over the lane, journaled in the launch record so
+  a reopen keeps it and refuses another place; with `--here`, a deny word or `--scope` it is
+  refused at launch. The container goes before the lane settles, and `<n>.container` beside the
+  slot lets the next claim remove one a dead root left.
 - The pool is `~/.yi/lanes/<hash>/<n>`, keyed by the common git dir; `pool.lock` serializes
   claims; a slot is live iff a process holds its `.held` flock.
 - A claim resets the slot to `origin/main` (else `main`, `HEAD`, or a given commit), checks out

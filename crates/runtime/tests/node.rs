@@ -879,3 +879,172 @@ async fn a_parent_cell_waiting_on_its_childs_kernel_completes_on_one_slot() -> T
     );
     Ok(())
 }
+
+/// A docker that answers a probe, `run` and `rm`, logs each argv beside itself, and runs an
+/// `exec`'s command here in its `-w` folder with its `-e` variables.
+const LOGGING_DOCKER: &str = r#"#!/bin/sh
+echo "$*" >> "$(dirname "$0")/calls"
+case "$1" in
+exec)
+    shift
+    dir=.
+    while [ $# -gt 0 ]; do
+        case "$1" in
+        -e) export "$2"; shift 2 ;;
+        -w) dir=$2; shift 2 ;;
+        *) break ;;
+        esac
+    done
+    shift
+    cd "$dir" && exec "$@" ;;
+image) echo sha256:present ;;
+esac
+exit 0
+"#;
+
+const CONTAINED_BIN: &str = "NODE_CONTAINED_BIN";
+
+/// What every command the contained family starts appends: `HOST` when it ran outside `docker exec`.
+const MARK: &str = "echo \"${yi_call:-HOST}\" >> \"$NODE_CONTAINED_BIN/ran\"";
+
+/// Dies with a contained session's child running its commands here: a child started with no
+/// isolation took no container (its bash ran on the host), one asked for a worktree ran in a
+/// plain fork, and a kernel cell's `exec.spawn` started its job here.
+#[test]
+fn a_contained_sessions_children_and_cells_run_every_command_in_a_container() -> TestResult {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = Scratch::new("yi-node-contained-docker")?;
+    std::fs::write(bin.join("docker"), LOGGING_DOCKER)?;
+    std::fs::set_permissions(bin.join("docker"), std::fs::Permissions::from_mode(0o755))?;
+    let path = std::env::join_paths(std::iter::once(bin.to_path_buf()).chain(
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
+    ))?;
+    // Invariant: the fake reaches the child process alone, never a sibling test's thread.
+    let child = support::rerun_test(
+        "node::contained_family_child",
+        &[(CONTAINED_BIN, bin.as_os_str()), ("PATH", path.as_os_str())],
+    )?;
+    let calls = std::fs::read_to_string(bin.join("calls")).unwrap_or_default();
+    assert!(child.status.success(), "docker saw:\n{calls}");
+    let ran = std::fs::read_to_string(bin.join("ran")).unwrap_or_default();
+    assert_eq!(ran.lines().count(), 4, "{ran}");
+    assert!(
+        !ran.contains("HOST"),
+        "a command ran here:\n{ran}\ndocker saw:\n{calls}"
+    );
+    for started in ["alpine:3.20 -f /dev/null", "busybox:1.36 -f /dev/null"] {
+        assert!(
+            calls.contains(started),
+            "no container of {started}:\n{calls}"
+        );
+    }
+    Ok(())
+}
+
+/// The family the contained test runs, in a process whose PATH starts at the fake docker.
+#[tokio::test]
+async fn contained_family_child() -> TestResult {
+    let Some(bin) = std::env::var_os(CONTAINED_BIN) else {
+        return Ok(());
+    };
+    let repo = git_repo("yi-node-contained")?;
+    let root = Scratch::new("yi-node-contained-root")?;
+    write_card(&root.join("home"), 8, &["worktree", "container"])?;
+    let store = support::memory_store("node-contained");
+    let family = support::family(root.to_path_buf(), repo.to_path_buf(), store, Some(MARK));
+    let contained = yi_runtime::Wall {
+        container: Some("yi-root".to_owned()),
+        image: Some("alpine:3.20".to_owned()),
+        ..yi_runtime::Wall::default()
+    };
+    family.host.set_grant(contained.clone(), None);
+    for (name, isolation) in [
+        ("plain", "none"),
+        ("forked", "worktree"),
+        ("other", "container:busybox:1.36"),
+    ] {
+        let words = [("name", name), ("isolation", isolation)];
+        family.host.spawn("go".to_owned(), kwargs(&words))?;
+        assert!(
+            family.reaches(name, "finished").await,
+            "{name}: {:?}",
+            family.state_of(name)
+        );
+    }
+    let walls: Vec<(Option<String>, Option<String>)> = (family.built.lock())
+        .map_err(|_| "poisoned")?
+        .iter()
+        .map(|built| (built.wall.container.clone(), built.wall.image.clone()))
+        .collect();
+    let [plain, forked, other] = &walls[..] else {
+        return Err(format!("three children expected: {walls:?}").into());
+    };
+    assert_eq!(
+        plain,
+        &(Some("yi-root".to_owned()), Some("alpine:3.20".to_owned()))
+    );
+    assert!(
+        forked.0.as_deref().is_some_and(|name| name != "yi-root"),
+        "{forked:?}"
+    );
+    assert_eq!(forked.1.as_deref(), Some("alpine:3.20"));
+    assert_eq!(other.1.as_deref(), Some("busybox:1.36"));
+    let mut registry = yi_runtime::HostRegistry::default();
+    registry.register_exec((repo.to_path_buf(), None), || None);
+    let registry = registry.with_wall(contained);
+    let spawn = |payload: Value| {
+        let payload = payload.as_object().cloned().unwrap_or_default();
+        registry.dispatch("exec.spawn", payload)
+    };
+    use yi_kernel::client::HostHandlers;
+    let tree = spawn(serde_json::json!({"command": "true", "tree": "t"}));
+    let refused = tree.ok_or("no exec.spawn")?.await.err().unwrap_or_default();
+    assert!(
+        refused.contains("outside this session's container"),
+        "{refused}"
+    );
+    let job = spawn(serde_json::json!({"command": MARK}))
+        .ok_or("no exec.spawn")?
+        .await?;
+    let id = job
+        .get("job_id")
+        .and_then(Value::as_u64)
+        .ok_or("no job_id")?;
+    for _ in 0u16..500 {
+        if yi_tools::jobs::registry()
+            .report(yi_tools::JobId(id))
+            .is_some_and(|r| r.finished)
+        {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let ran = std::fs::read_to_string(Path::new(&bin).join("ran")).unwrap_or_default();
+    assert_eq!(ran.lines().count(), 4, "the cell's job never ran: {ran}");
+    Ok(())
+}
+
+/// Dies with `Wall::under` dropping the parent's container: a child with none of its own ran its
+/// commands on this machine; one with its own keeps it.
+#[test]
+fn a_child_wall_takes_its_parents_container_unless_it_has_its_own() -> TestResult {
+    let parent = yi_runtime::Wall {
+        container: Some("yi-parent".to_owned()),
+        image: Some("alpine".to_owned()),
+        ..yi_runtime::Wall::default()
+    };
+    let child = yi_runtime::Wall::default().under(&parent)?;
+    assert_eq!(child.container.as_deref(), Some("yi-parent"));
+    assert_eq!(child.image.as_deref(), Some("alpine"));
+    let own = yi_runtime::Wall {
+        container: Some("yi-own".to_owned()),
+        image: Some("busybox".to_owned()),
+        ..yi_runtime::Wall::default()
+    };
+    let own = own.under(&parent)?;
+    assert_eq!(
+        (own.container.as_deref(), own.image.as_deref()),
+        (Some("yi-own"), Some("busybox"))
+    );
+    Ok(())
+}

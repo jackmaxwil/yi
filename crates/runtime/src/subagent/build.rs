@@ -251,6 +251,9 @@ impl SubagentHost {
                 .effect(effect, &shown, &wall, crate::wall::table::SPAWNED)?;
         }
         wall.isolated |= *isolation != super::Isolation::None;
+        if let super::Isolation::Container(image) = isolation {
+            wall.image = Some(image.clone());
+        }
         let reader = super::reader::parse(kwargs)?;
         Ok((model, thinking.unwrap_or(parent_effort), wall, reader))
     }
@@ -439,6 +442,14 @@ pub enum Isolation {
     None,
     Worktree,
     Container(String),
+}
+
+/// Invariant: a fork lies outside a contained parent's mount, so it gets the same image.
+pub(super) fn under_image(isolation: Isolation, image: Option<String>) -> Isolation {
+    match (isolation, image) {
+        (Isolation::Worktree, Some(image)) => Isolation::Container(image),
+        (isolation, _) => isolation,
+    }
 }
 
 pub(super) fn parse_isolation(kwargs: &Map<String, Value>) -> Result<Isolation, String> {

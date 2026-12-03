@@ -188,15 +188,13 @@ class Launch(unittest.TestCase):
                 next(yi_sdk._core.Core({"name": "Renamed"}).open(sid, last))
             self.assertIn("name= names a new session", str(raised.exception))
 
-    def test_isolation_is_a_launch_flag_a_container_or_a_daemon_session_refuses(self):
-        # Dies with the word dropped, or with a container root launched as a lane: its bash would leave the lane.
-        for word in ("worktree", "none"):
+    def test_isolation_is_a_launch_flag_a_daemon_session_refuses(self):
+        # Dies with the word dropped, or with a container root refused before yi sees it.
+        for word in ("worktree", "none", "container:alpine"):
+            yi_sdk._core.check({"isolation": word}, False)
             args = yi_sdk._core.argv("/bin/yi", {"isolation": word})
             self.assertEqual(args[args.index("--isolation") + 1], word)
         self.assertNotIn("--isolation", yi_sdk._core.argv("/bin/yi", {"here": True}))
-        with self.assertRaises(yi_sdk.NotYet) as contained:
-            yi_sdk._core.check({"isolation": "container:alpine"}, False)
-        self.assertIn("a child the root starts without isolation would run its bash on the host", str(contained.exception))
         with self.assertRaises(TypeError):
             yi_sdk._core.check({"isolation": True}, False)
         with self.assertRaises(ValueError) as unknown:

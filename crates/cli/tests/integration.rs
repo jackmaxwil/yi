@@ -46,6 +46,7 @@ mod ask_drive;
 mod browser;
 mod cli_surfaces;
 mod console_drive;
+mod container_root;
 mod custom_providers;
 mod install_script;
 mod journeys;
