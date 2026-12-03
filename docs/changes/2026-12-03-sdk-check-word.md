@@ -2,6 +2,11 @@
 issue: Refs #2450
 growth: +405 the ACP door (yi-acp +234: the strict `_meta.yi.check` read, the loop's task and the forwarder's hold of one record over the loop's runs, the daemon's refusal), the shared loop and its typed runner in yi-runtime (+313 with its no-sandbox test; `effect:check`, the stop flag), the record's three additive fields in yi-types (+15); paid down by yi-cli -157, whose copy of the loop is gone, and the SDK's `check=` with `CheckRelease`; weighed for deletion: a second loop in yi-acp (refused by the brief), a new protocol method or event for the release (an mpsc to the forwarder does it), `cap`/`cut` on `yi ask`'s own line (kept off so its bytes stay as they were)
 raise: crate acp +234, crate runtime +313, crate types +15, tests +445, comments +17
+shares: #2582 the other SDK words (`allow=`, `name=`, `tokens=`) edit the same SDK core, docs table, skill, ACP prompt path and turn record, in other lines; whichever lands second merges main
+shares: #2585 both change the SDK core, its twins, the generated wire module and the ACP prompt path, in other lines; whichever lands second merges main and regenerates `_wire.py`
+shares: #2580 reopen narrowing edits `yi ask`, the launch-wall tests, the SDK core and docs, in other lines; whichever lands second merges main
+shares: #2584 both add to crates/cli/tests/launch_wall.rs and docs/sdk.md, each in its own place; whichever lands second merges main
+shares: #2542 both change docs/sdk.md in different sections; whichever lands second merges main
 cut: none crates/acp/src/forward.rs
 cut: none crates/cli/src/ask_check.rs
 cut: none crates/runtime/src/goal/mod.rs
