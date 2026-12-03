@@ -150,8 +150,6 @@ impl Store {
             std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
         }
         self.check_owner(provider)?;
-        let mut extra = credential.extra.clone();
-        extra.remove("provider");
         let file = CredentialFile {
             version: CREDENTIAL_SCHEMA,
             kind: match credential.kind {
@@ -165,7 +163,7 @@ impl Store {
             org: credential.org.clone(),
             project: credential.project.clone(),
             provider: Some(provider.to_owned()),
-            extra,
+            extra: credential.extra.clone(),
         };
         // Atomic + 0600 like the profile generator: the token never sits on disk
         // with wider permissions, and a crash leaves the old file, not a half one.
@@ -189,10 +187,6 @@ impl Store {
             "key" => Kind::Key,
             _ => return None,
         };
-        let mut extra = file.extra;
-        if let Some(provider) = file.provider {
-            extra.insert("provider".to_owned(), provider.into());
-        }
         Some(Credential {
             kind,
             access: file.access,
@@ -201,7 +195,7 @@ impl Store {
             account: file.account,
             org: file.org,
             project: file.project,
-            extra,
+            extra: file.extra,
         })
     }
 
@@ -353,13 +347,10 @@ mod tests {
         let reread = store.load("p").unwrap();
         assert_eq!(reread.access, "two");
         assert_eq!(reread.extra["device"].as_str(), Some("laptop"));
-        assert_eq!(
-            reread
-                .extra
-                .get("provider")
-                .and_then(|value| value.as_str()),
-            Some("p")
-        );
+        assert!(reread.extra.get("provider").is_none());
+        let file: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(store.path("p")).unwrap()).unwrap();
+        assert_eq!(file["provider"].as_str(), Some("p"));
         let _ = std::fs::remove_dir_all(root);
     }
 
