@@ -545,6 +545,20 @@ fn launch_wall_records_keep_their_scope() -> Result<(), Box<dyn std::error::Erro
     Ok(())
 }
 
+/// Two records as real builds wrote them, scrubbed to `/repo`: this build's, with a scope, then
+/// one from a build before scope was journaled, with none. Both read back and re-emit as written.
+#[test]
+fn launch_wall_records_from_two_builds_round_trip() -> Result<(), Box<dyn std::error::Error>> {
+    use yi_types::permission::LaunchWallRecord;
+    let stored: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/launch-wall-record-v3.json"))?;
+    let records: Vec<LaunchWallRecord> = serde_json::from_value(stored.clone())?;
+    let scopes: Vec<usize> = records.iter().map(|record| record.scope.len()).collect();
+    assert_eq!(scopes, [1, 0]);
+    assert_eq!(serde_json::to_value(&records)?, stored);
+    Ok(())
+}
+
 /// A stream reader reads a lost-event gap by its type: the line's bytes are the contract.
 #[test]
 fn an_event_gap_line_round_trips_byte_for_byte() -> Result<(), Box<dyn std::error::Error>> {

@@ -642,7 +642,10 @@ impl AgentSession {
             )?
         };
         let scope = (self.permission_broker()).map_or_else(Vec::new, |broker| broker.scope());
-        let launch = crate::wall::journal(&self.wall(), &scope, &entries)?;
+        let launch = {
+            let whole = yi_session::lock_session(&store);
+            crate::wall::journal(&self.wall(), &scope, whole.entries())?
+        };
         let loaded = yi_context::project(&entries);
         let count = loaded.len();
         *self

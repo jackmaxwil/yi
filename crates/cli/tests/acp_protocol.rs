@@ -4081,10 +4081,58 @@ fn an_acp_resume_keeps_the_wall_and_scope_its_session_was_launched_with() -> Tes
             "flags {flags:?}: {frames}"
         );
         assert!(
-            !frames.contains("was launched with a wall"),
+            !frames.contains("holds a launch narrowing"),
             "flags {flags:?}: {frames}"
         );
     }
+    Ok(())
+}
+
+/// Dies with a fork shedding a narrowing made after the entry it forks at: the session narrowed
+/// `notes/**` to `notes/sub/**` on a reopen, and a fork at the first answer wrote in `notes/`.
+#[test]
+fn a_fork_keeps_the_narrowing_in_force_when_it_is_made() -> TestResult {
+    let dir = temp_dir("fork-narrowed")?;
+    std::fs::create_dir_all(dir.join("notes/sub"))?;
+    let (quiet, writes) = (dir.join("quiet.jsonl"), dir.join("writes.jsonl"));
+    std::fs::write(&quiet, crate::tui_drive::cassette_lines(&[], "done"))?;
+    let calls = [
+        ("write", json!({"path": "notes/sub/c.txt", "content": "x"})),
+        ("write", json!({"path": "notes/b.txt", "content": "x"})),
+    ];
+    std::fs::write(&writes, crate::tui_drive::cassette_lines(&calls, "done"))?;
+    let (quiet, writes) = (quiet.display().to_string(), writes.display().to_string());
+    let faux = ["--model", "faux/faux-1", "--faux", &quiet];
+    let wide = [&faux[..], &["--scope", "notes/**"]].concat();
+    let mut first = AcpClient::spawn_with(&dir, &wide)?;
+    let id = new_faux_session(&mut first, &dir)?;
+    let turn = prompt_until_idle(&mut first, "3", &id, "go")?;
+    let answer = (committed(&turn)?.last())
+        .map(|entry| entry.id().to_owned())
+        .ok_or("no answer")?;
+    first.finish()?;
+    let cwd = dir.display().to_string();
+    let narrow = [&faux[..], &["--scope", "notes/sub/**"]].concat();
+    let mut second = AcpClient::spawn_with(&dir, &narrow)?;
+    second.request("1", "initialize", json!({"protocolVersion": 2}))?;
+    second.request("2", "session/resume", json!({"sessionId": id, "cwd": cwd}))?;
+    prompt_until_idle(&mut second, "3", &id, "narrow")?;
+    second.finish()?;
+    let mut third = AcpClient::spawn_with(&dir, &["--model", "faux/faux-1", "--faux", &writes])?;
+    third.request("1", "initialize", json!({"protocolVersion": 2}))?;
+    third.request("2", "session/resume", json!({"sessionId": id, "cwd": cwd}))?;
+    let at = json!({"sessionId": id, "entryId": answer, "position": "at"});
+    let forked = third.request("3", "_yi/fork", at)?;
+    let fork = (forked.last())
+        .and_then(|frame| frame["result"]["sessionId"].as_str())
+        .ok_or("no fork")?
+        .to_owned();
+    let frames = serde_json::to_string(&prompt_until_idle(&mut third, "4", &fork, "go")?)?;
+    third.finish()?;
+    let wrote = dir.join("notes/sub/c.txt").exists();
+    assert!(wrote, "the fork never wrote: {frames}");
+    let shed = dir.join("notes/b.txt").exists();
+    assert!(!shed, "the fork shed the narrowing: {frames}");
     Ok(())
 }
 

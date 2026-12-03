@@ -393,45 +393,111 @@ pub struct StoredRead {
     why: String,
 }
 
-/// The narrowing a session last journaled at launch or reopen, if it was narrowed.
+/// Invariant: a session's narrowing is every launch record folded, never the last: deny
+/// entries are their union and the scope the narrowest set, so an older build's record sheds none.
 pub fn launch_record<'a>(
     entries: impl IntoIterator<Item = &'a yi_types::entry::Entry>,
-) -> Option<yi_types::permission::LaunchWallRecord> {
-    use yi_types::entry::CustomRecord;
+) -> Result<Option<yi_types::permission::LaunchWallRecord>, String> {
+    use yi_types::entry::{CustomRecord, Entry};
     use yi_types::permission::LaunchWallRecord;
-    let records = entries.into_iter().filter_map(|entry| match entry {
-        yi_types::entry::Entry::Custom {
+    let mut held: Option<LaunchWallRecord> = None;
+    for entry in entries {
+        let Entry::Custom {
+            id,
             custom_type,
-            data: Some(data),
+            data,
             ..
-        } if custom_type == LaunchWallRecord::TYPE => {
-            serde_json::from_value::<LaunchWallRecord>(data.clone()).ok()
+        } = entry
+        else {
+            continue;
+        };
+        if custom_type != LaunchWallRecord::TYPE {
+            continue;
         }
-        _ => None,
-    });
-    records.last()
+        let read = serde_json::from_value::<LaunchWallRecord>(data.clone().unwrap_or_default());
+        let next = read.map_err(|why| {
+            format!("this session holds a launch narrowing record that does not read (entry {id}: {why}), so it is refused rather than reopened without it")
+        })?;
+        held = Some(match held {
+            None => next,
+            Some(held) => fold(held, next),
+        });
+    }
+    Ok(held)
+}
+
+fn fold(
+    mut held: yi_types::permission::LaunchWallRecord,
+    next: yi_types::permission::LaunchWallRecord,
+) -> yi_types::permission::LaunchWallRecord {
+    for (list, more) in [
+        (&mut held.deny_write, next.deny_write),
+        (&mut held.deny_read, next.deny_read),
+        (&mut held.deny_url, next.deny_url),
+    ] {
+        for entry in more {
+            if !list.contains(&entry) {
+                list.push(entry);
+            }
+        }
+    }
+    if let Ok(scope) = kept_scope(&held.scope, &next.scope) {
+        held.scope = scope;
+    }
+    held.extra.extend(next.extra);
+    held
+}
+
+/// Invariant: a fork carries the narrowing in force in its source, whatever entry it forks at,
+/// so no fork reopens wider than the session it came from.
+pub fn fork_narrowed<R: yi_session::SessionRepo + ?Sized>(
+    repo: &mut R,
+    source: &str,
+    scope: &yi_session::ForkScope,
+    options: yi_session::CreateOptions,
+) -> Result<yi_session::SharedSession, yi_session::SessionError> {
+    let opened = repo.open(source)?;
+    let held = launch_record(yi_session::lock_session(&opened).entries());
+    let held = held.map_err(yi_session::SessionError::Refused)?;
+    let fork = repo.fork(source, scope, options)?;
+    if let Some(held) = held {
+        yi_session::lock_session(&fork).append_custom_record(&held)?;
+    }
+    Ok(fork)
 }
 
 /// Invariant: a launch scope only narrows. A reopen's glob is kept when it is a journaled glob
 /// or names paths under one (`D` and `D/**` cover `D/...`); `Err` names the globs that widen.
 pub fn kept_scope(journaled: &[String], given: &[String]) -> Result<Vec<String>, String> {
+    let bare = |glob: &String| {
+        let mut glob = glob.as_str();
+        while let Some(rest) = glob.strip_prefix("./") {
+            glob = rest;
+        }
+        glob.to_owned()
+    };
+    let (journaled, given): (Vec<String>, Vec<String>) = (
+        journaled.iter().map(bare).collect(),
+        given.iter().map(bare).collect(),
+    );
     if journaled.is_empty() || given.is_empty() {
         return Ok([journaled, given].concat());
     }
+    // Incident: `notes/{a,..}` passed a `/`-only `..` check and locked the session to it.
+    let climbs = |glob: &String| glob.split(['/', ',', '{', '}']).any(|part| part == "..");
     let inside = |glob: &&String| {
         let under = |held: &String| {
             let stem = held.strip_suffix("/**").unwrap_or(held);
-            let rest = glob.strip_prefix(stem).unwrap_or_default();
-            rest.starts_with('/') && !glob.split('/').any(|part| part == "..")
+            glob.strip_prefix(stem).unwrap_or_default().starts_with('/')
         };
-        journaled.contains(glob) || journaled.iter().any(under)
+        journaled.contains(glob) || (!climbs(glob) && journaled.iter().any(under))
     };
     let wider: Vec<String> = given.iter().filter(|glob| !inside(glob)).cloned().collect();
     if wider.is_empty() {
-        return Ok(given.to_vec());
+        return Ok(given);
     }
     Err(format!(
-        "this session was launched with --scope {}, and this reopen's --scope widens it: {}. A session's narrowing holds for its life; start a new session to work wider",
+        "this session's narrowing holds --scope {}, and this reopen's --scope widens it: {}. A session's narrowing holds for its life; start a new session to work wider",
         journaled.join(", "),
         wider.join(", ")
     ))
@@ -472,24 +538,32 @@ pub fn flags(entries: &[(&str, String)]) -> String {
 
 /// Invariant: a session launched narrowed is never reopened wider: each journaled entry walled
 /// again and each scope glob kept or narrowed, or refused naming them. `Some` is to append.
-pub(crate) fn journal(
+pub(crate) fn journal<'a>(
     wall: &Wall,
     scope: &[String],
-    entries: &[yi_types::entry::Entry],
+    entries: impl IntoIterator<Item = &'a yi_types::entry::Entry>,
 ) -> Result<Option<yi_types::permission::LaunchWallRecord>, yi_session::SessionError> {
     use yi_types::permission::LaunchWallRecord;
-    // Invariant: a lane's copy names that run's lane, which a reopen need not claim again.
-    let lane = |path: &Path| {
-        path.components()
-            .collect::<Vec<_>>()
-            .windows(2)
-            .any(|pair| {
-                pair.first().is_some_and(|c| c.as_os_str() == ".yi")
-                    && pair.get(1).is_some_and(|c| c.as_os_str() == "lanes")
-            })
+    let refused = |why: String| yi_session::SessionError::Refused(why);
+    let held = launch_record(entries).map_err(refused)?;
+    // Invariant: a lane's copy is dropped only beside its checkout twin, so a session launched
+    // inside a lane folder journals its own entries.
+    let twin = |path: &Path| -> Option<PathBuf> {
+        let parts: Vec<_> = path.components().collect();
+        let at = parts.windows(2).position(|pair| {
+            pair.first().is_some_and(|c| c.as_os_str() == ".yi")
+                && pair.get(1).is_some_and(|c| c.as_os_str() == "lanes")
+        })?;
+        let (head, rest) = (parts.get(..at)?, parts.get(at.saturating_add(3)..)?);
+        Some(
+            head.iter()
+                .collect::<PathBuf>()
+                .join(rest.iter().collect::<PathBuf>()),
+        )
     };
     let shown = |paths: &[PathBuf]| -> Vec<String> {
-        (paths.iter().filter(|path| !lane(path)))
+        let copy = |path: &&PathBuf| twin(path).is_some_and(|twin| paths.contains(&twin));
+        (paths.iter().filter(|path| !copy(path)))
             .map(|path| path.display().to_string())
             .collect()
     };
@@ -498,23 +572,23 @@ pub(crate) fn journal(
         deny_read: shown(&wall.deny_read),
         deny_url: wall.deny_url.clone(),
         scope: scope.to_vec(),
-        ..LaunchWallRecord::default()
+        extra: held
+            .as_ref()
+            .map(|held| held.extra.clone())
+            .unwrap_or_default(),
     });
-    let Some(last) = launch_record(entries) else {
+    let Some(held) = held else {
         return Ok(now);
     };
-    let refused = |why: String| Err(yi_session::SessionError::Refused(why));
-    if let Err(why) = kept_scope(&last.scope, scope) {
-        return refused(why);
-    }
-    let missing = unheld(&last, wall, scope);
+    kept_scope(&held.scope, scope).map_err(refused)?;
+    let missing = unheld(&held, wall, scope);
     if !missing.is_empty() {
-        return refused(format!(
-            "this session was launched with a wall, and this reopen walls less of it: {}. Reopen it with `yi ask` or `yi acp` (the SDK), which keep it; this mode cannot hold it",
+        return Err(refused(format!(
+            "this session holds a launch narrowing, and this reopen holds less of it: {}. Reopen it with `yi ask` or `yi acp` (the SDK), which keep it; this mode cannot hold it",
             flags(&missing)
-        ));
+        )));
     }
-    Ok(now.filter(|now| *now != last))
+    Ok(now.filter(|now| *now != held))
 }
 
 /// Why a wall cannot be set at launch: an entry the check behind it could not hold.
