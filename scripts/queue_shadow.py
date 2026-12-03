@@ -765,6 +765,16 @@ def push_cases():
         after = gitrun.out(("git", "-C", str(origin), "rev-parse", "main"), timeout=30).strip()
         if moved != made or after != before or writes != [("push", "-q", "origin", "HEAD:main")]:
             bad.append(f"a recorded push left origin/main at {moved[:10]}, not {made[:10]}; the real origin at {after[:10]}, was {before[:10]}; rows {writes}")
+        # A landing's record is a commit each side builds for itself: one tree and message, two times, two shas.
+        def built(when, message="a record"):
+            return subprocess.run(("git", "-C", str(q.ROOT), "-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", "-m", message, "HEAD^{tree}"),
+                                  env={**os.environ, "GIT_AUTHOR_DATE": when, "GIT_COMMITTER_DATE": when}, capture_output=True, text=True, check=True).stdout.strip()
+        one, two, other = built("2026-12-03T06:40:00Z"), built("2026-12-03T06:40:09Z"), built("2026-12-03T06:40:00Z", "another record")
+        row = lambda sha, ref: qp.push_row(("git", "-C", str(q.ROOT), "push", "-q", "origin", f"{sha}:{ref}"))
+        if one == two or row(one, "refs/heads/main") != row(two, "refs/heads/main"):
+            bad.append(f"one record built twice, seconds apart, read as two pushes to main: {row(one, 'refs/heads/main')} and {row(two, 'refs/heads/main')}")
+        if row(one, "refs/heads/main") == row(other, "refs/heads/main") or row(one, "refs/pull/7/head") == row(two, "refs/pull/7/head"):
+            bad.append("a push to main with another message, or two shas pushed to a ref no side builds, read as one push")
         # Each step of the recorder's own that fails is Unread, so the tick is counted unread, never compared as built.
         for how, heads, command in (("a head the checkout lacks", {"refs/pull/9/head": "0" * 40}, ("fetch", "-q", "origin", "refs/pull/9/head")),
                                     ("a push of no commit", {}, ("push", "-q", "origin", "nothing-here:refs/heads/main"))):
