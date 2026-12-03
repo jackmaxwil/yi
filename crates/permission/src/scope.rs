@@ -31,11 +31,6 @@ pub fn write_scope(pattern: &str) -> Result<Grant, String> {
     })
 }
 
-/// The glob a [`write_scope`] rule keeps.
-pub fn scope_glob(rule: &yi_types::permission::SessionPermissionRule) -> Option<&str> {
-    tagged(rule, SCOPE)
-}
-
 /// Why this call may not run: it writes a path inside the working tree that no scope names.
 /// A path is named when it, or a directory above it, matches. Outside the tree is the sandbox's.
 pub(crate) fn outside(

@@ -26,10 +26,8 @@ pub(crate) struct Args {
     pub(crate) scope: Vec<String>,
     /// `--deny-write`, `--deny-read`, `--deny-url`: the root's launch wall, flag and value.
     pub(crate) deny: Vec<(String, String)>,
-    /// The deny entries a reopen keeps from the session's journal: one entry each, never a list.
-    pub(crate) kept: Vec<(String, String)>,
-    /// What a reopen kept that its words did not name, said once the wall is judged.
-    pub(crate) kept_note: Option<String>,
+    /// What a reopen keeps from the session's journal.
+    pub(crate) reopen: Reopen,
     pub(crate) session_dir: Option<String>,
     pub(crate) cwd: Option<String>,
     pub(crate) here: bool,
@@ -76,9 +74,10 @@ impl Args {
             reason: format!("the launch wall: {reason}"),
             class: yi_types::telemetry::ErrorClass::RefusalConfig,
         };
-        if self.deny.is_empty() && self.kept.is_empty() {
-            self.kept_note.iter().for_each(|note| eprintln!("{note}"));
-            return Ok(yi_runtime::Wall::default());
+        let scope = self.repo_scope(checkout);
+        if self.deny.is_empty() && self.reopen.deny.is_empty() {
+            self.reopen.note.iter().for_each(|note| eprintln!("{note}"));
+            return Ok(yi_runtime::Wall::default().journaling(scope));
         }
         for (flag, value) in &self.deny {
             let key = flag.replace('-', "_");
@@ -87,7 +86,7 @@ impl Args {
                     "--{flag} is none of --deny-write, --deny-read, --deny-url"
                 )));
             }
-            if key != "deny_url" && value.contains(',') && !work.join(value).exists() {
+            if key != "deny_url" && value.contains(',') && !checkout.join(value).exists() {
                 return Err(refused(format!(
                     "--{flag} {value}: no such path, and a comma does not separate entries; \
                      repeat --{flag} once per entry"
@@ -95,9 +94,56 @@ impl Args {
             }
         }
         let wall = yi_runtime::Wall::from_kwargs(&self.deny_words(), checkout).map_err(refused)?;
-        let wall = wall.launched().map_err(|why| refused(why.to_string()))?;
-        self.kept_note.iter().for_each(|note| eprintln!("{note}"));
-        Ok(wall.across(&[checkout.to_path_buf(), work.to_path_buf()]))
+        // Invariant: copies line up by their place in the repository, never by the working
+        // folder, and each copy is judged, since a lane's index holds its own bytes.
+        let roots = [top(checkout), top(work)];
+        let wall = wall.launched_across(&roots);
+        let wall = wall.map_err(|why| refused(why.to_string()))?;
+        self.reopen.note.iter().for_each(|note| eprintln!("{note}"));
+        Ok(wall.journaling(scope))
+    }
+
+    /// The scope relative to the repository's top: as a reopen keeps it, else as typed in
+    /// `checkout`, which may be a folder inside the repository.
+    pub(crate) fn repo_scope(&self, checkout: &std::path::Path) -> Vec<String> {
+        let place = place(checkout);
+        let typed = self.scope.iter().map(|glob| {
+            let glob = glob.trim_start_matches("./");
+            match place.is_empty() {
+                true => glob.to_owned(),
+                false => format!("{place}/{glob}"),
+            }
+        });
+        (self.reopen.scope.clone()).unwrap_or_else(|| typed.collect())
+    }
+
+    /// Grants the scope to the broker of a session working in `work`, each glob relative to
+    /// `work`; a glob outside it is refused by name.
+    pub(crate) fn grant_scope(
+        &self,
+        broker: &yi_runtime::PermissionBroker,
+        checkout: &std::path::Path,
+        work: &std::path::Path,
+    ) -> Result<(), crate::Refused> {
+        let refused = |reason: String| crate::Refused {
+            code: 2,
+            reason: format!("scope: {reason}"),
+            class: yi_types::telemetry::ErrorClass::RefusalConfig,
+        };
+        let place = place(work);
+        for glob in self.repo_scope(checkout) {
+            let under = match place.is_empty() {
+                true => Some(glob.as_str()),
+                false => glob.strip_prefix(&format!("{place}/")),
+            };
+            let under = under.ok_or_else(|| {
+                format!("{glob} lies outside {place}, the folder this run works in; open it from the repository's top")
+            });
+            broker
+                .grant_scope(under.map_err(refused)?)
+                .map_err(refused)?;
+        }
+        Ok(())
     }
 
     /// Invariant: `yi ask` and `yi acp` reopen session `id` with the narrowing it journaled: its
@@ -119,16 +165,17 @@ impl Args {
         };
         let cwd = crate::effective_cwd(self);
         let given = yi_runtime::Wall::from_kwargs(&self.deny_words(), &cwd).unwrap_or_default();
-        let unheld = unheld(&record, &given.across(&[cwd]), &self.scope);
-        args.scope = kept_scope(&record.scope, &self.scope).map_err(refused)?;
-        args.kept_note = (!unheld.is_empty()).then(|| {
+        let typed = self.repo_scope(&cwd);
+        let unheld = unheld(&record, &given.across(&[top(&cwd)]), &typed);
+        args.reopen.scope = Some(kept_scope(&record.scope, &typed).map_err(refused)?);
+        args.reopen.note = (!unheld.is_empty()).then(|| {
             let kept = flags(&unheld);
             format!(
                 "note: this reopen keeps the session's narrowing its words did not name: {kept}"
             )
         });
         let walls = unheld.into_iter().filter(|(flag, _)| *flag != "scope");
-        args.kept = walls
+        args.reopen.deny = walls
             .map(|(flag, value)| (flag.to_owned(), value))
             .collect();
         Ok(args)
@@ -137,7 +184,7 @@ impl Args {
     /// The deny flags as `rlm.run`'s keyword map, unjudged.
     pub(crate) fn deny_words(&self) -> serde_json::Map<String, serde_json::Value> {
         let mut words = serde_json::Map::new();
-        for (flag, value) in self.deny.iter().chain(&self.kept) {
+        for (flag, value) in self.deny.iter().chain(&self.reopen.deny) {
             let list =
                 (words.entry(flag.replace('-', "_"))).or_insert_with(|| serde_json::json!([]));
             if let Some(list) = list.as_array_mut() {
@@ -146,6 +193,29 @@ impl Args {
         }
         words
     }
+}
+
+fn top(dir: &std::path::Path) -> std::path::PathBuf {
+    yi_runtime::lane::tree::top(dir)
+}
+
+/// Where `dir` sits inside its repository, `/`-separated; empty at the top or outside one.
+fn place(dir: &std::path::Path) -> String {
+    let real = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let top = std::fs::canonicalize(top(dir)).unwrap_or_else(|_| top(dir));
+    let inside = real.strip_prefix(&top).map(std::path::Path::to_path_buf);
+    inside.unwrap_or_default().to_string_lossy().into_owned()
+}
+
+/// What a reopen keeps from the session's journal.
+#[derive(Clone, Default)]
+pub(crate) struct Reopen {
+    /// Deny entries, one entry each, never read as a comma list.
+    pub(crate) deny: Vec<(String, String)>,
+    /// What the reopen kept that its words did not name, said once the wall is judged.
+    pub(crate) note: Option<String>,
+    /// The scope, relative to the repository's top as the journal holds it.
+    pub(crate) scope: Option<Vec<String>>,
 }
 
 /// Which session file `yi ask` writes to (§17.1 `--continue` / `--session`).
@@ -290,8 +360,7 @@ pub(super) fn parse_from(
         allow_write,
         scope,
         deny,
-        kept: Vec::new(),
-        kept_note: None,
+        reopen: Reopen::default(),
         session_dir,
         cwd,
         here,

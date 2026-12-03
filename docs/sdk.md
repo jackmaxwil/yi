@@ -823,8 +823,11 @@ Where it binds:
 The session journals its wall and its scope, and a reopen (by id, by name, `last=True`,
 `yi ask --continue`) keeps them: the words need not be given again. What a session holds is every
 record it ever journaled, folded: the union of the deny entries and the narrowest scope any of them
-set, entries as the launch gave them (resolved against the checkout; a lane's copy is derived
-again at each open, never recorded). A reopen walls
+set, entries as the launch gave them (resolved against the folder the launch ran in; a lane's copy
+is derived again at each open, by the entry's place in the repository, never recorded) and the
+scope relative to the repository's top. Every copy is judged at each open, the lane's too, so a
+`deny_read` file a lane's index holds refuses the launch as the checkout's would. A reopen in a
+folder the held scope lies outside is refused, naming the glob. A reopen walls
 the held entries and any new ones, and once the wall is judged says on stderr what it kept that its
 words did not name. The kept entries are judged again as at launch, so a `deny_read` file git has
 come to hold since refuses the reopen with `yi.WallRefused`. So do a record that does not read,

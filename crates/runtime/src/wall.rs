@@ -33,9 +33,9 @@ pub struct Launched(
     Option<std::sync::Arc<Given>>,
 );
 
-/// The write and read entries as the launch gave them, before [`Wall::across`] mapped them onto
-/// a lane: what a session journals, so no derived copy is ever written.
-type Given = (Vec<PathBuf>, Vec<PathBuf>);
+/// What a session journals: the write and read entries as the launch gave them, before
+/// [`Wall::across`] mapped any copy, and the scope relative to the repository's top.
+type Given = (Vec<PathBuf>, Vec<PathBuf>, Vec<String>);
 
 fn parse_paths(value: Option<&Value>, cwd: &Path, key: &str) -> Result<Vec<PathBuf>, String> {
     let Some(value) = value.filter(|value| !value.is_null()) else {
@@ -256,12 +256,28 @@ impl Wall {
 
     /// The one way a wall becomes a launch wall. Refused when a `deny_read` entry is or holds a
     /// path git already stores, since `git show` reads its bytes past any wall on the path.
-    pub fn launched(mut self) -> Result<Self, Unlaunchable> {
-        self.unlaunchable()?;
-        let given = (self.deny_write.clone(), self.deny_read.clone());
-        let judged = Some(std::sync::Arc::new(self.deny_read.clone()));
-        self.binding = Launched(judged, Some(std::sync::Arc::new(given)));
-        Ok(self)
+    pub fn launched(self) -> Result<Self, Unlaunchable> {
+        self.launched_across(&[])
+    }
+
+    /// [`Wall::launched`] for a session working across `roots`: every copy [`Wall::across`]
+    /// maps an entry to is judged, while the entries as given are what the session journals.
+    pub fn launched_across(self, roots: &[PathBuf]) -> Result<Self, Unlaunchable> {
+        let given = (self.deny_write.clone(), self.deny_read.clone(), Vec::new());
+        let mut wall = self.across(roots);
+        wall.unlaunchable()?;
+        let judged = Some(std::sync::Arc::new(wall.deny_read.clone()));
+        wall.binding = Launched(judged, Some(std::sync::Arc::new(given)));
+        Ok(wall)
+    }
+
+    /// The write scope this session journals, relative to the repository's top.
+    #[must_use]
+    pub fn journaling(mut self, scope: Vec<String>) -> Self {
+        let held = self.binding.1.as_deref().cloned();
+        let (write, read, _) = held.unwrap_or_default();
+        self.binding.1 = Some(std::sync::Arc::new((write, read, scope)));
+        self
     }
 
     /// Invariant: a fetch is read-only, so only [`Wall::deny_read`] maps into
@@ -565,7 +581,6 @@ pub fn flags(entries: &[(&str, String)]) -> String {
 /// again and each scope glob kept or narrowed, or refused naming them. `Some` is to append.
 pub(crate) fn journal<'a>(
     wall: &Wall,
-    scope: &[String],
     entries: impl IntoIterator<Item = &'a yi_types::entry::Entry>,
 ) -> Result<Option<yi_types::permission::LaunchWallRecord>, yi_session::SessionError> {
     use yi_types::permission::LaunchWallRecord;
@@ -578,7 +593,10 @@ pub(crate) fn journal<'a>(
             .collect()
     };
     let given = wall.binding.1.as_deref();
-    let (write, read) = given.map_or((&wall.deny_write, &wall.deny_read), |(w, r)| (w, r));
+    let launch = |(w, r, s): &Given| (w.clone(), r.clone(), s.clone());
+    let unjournaled = || (wall.deny_write.clone(), wall.deny_read.clone(), Vec::new());
+    let (write, read, scope) = given.map_or_else(unjournaled, launch);
+    let (write, read, scope) = (&write, &read, &scope[..]);
     let now = (wall.binding() || !scope.is_empty()).then(|| LaunchWallRecord {
         deny_write: shown(write),
         deny_read: shown(read),

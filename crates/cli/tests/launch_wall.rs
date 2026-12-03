@@ -21,6 +21,8 @@ struct Rig {
     /// Work in a lane from the pool under the rig's home, as a default run does (`--faux`
     /// works in the checkout unless `--lanes` asks for one).
     lane: bool,
+    /// Where the run starts: the repository, or a folder in it or through a link to it.
+    cwd: PathBuf,
 }
 
 /// A repository with a tracked `README.md`, an untracked `.env` holding SECRET, a `docs/`
@@ -51,6 +53,7 @@ fn rig_at(tag: &str, folder: &str) -> Result<Rig, Box<dyn Error>> {
     let sessions = dir.join("sessions");
     Ok(Rig {
         dir,
+        cwd: project.clone(),
         project,
         home,
         sessions,
@@ -89,7 +92,7 @@ impl Rig {
             .arg(&self.sessions)
             .args(flags)
             .arg("go")
-            .current_dir(&self.project)
+            .current_dir(&self.cwd)
             .output()?;
         Ok(Ran {
             code: output.status.code(),
@@ -716,6 +719,139 @@ fn yi_acp_refuses_a_wall_it_cannot_launch_before_serving() -> TestResult {
     Ok(())
 }
 
+/// The one file named `name` in any slot of the rig's lane pool, if a lane run wrote it.
+fn in_lane(rig: &Rig, name: &str) -> Result<Option<PathBuf>, Box<dyn Error>> {
+    let pool = rig.home.join(".yi/lanes");
+    for repo in std::fs::read_dir(&pool)? {
+        for slot in std::fs::read_dir(repo?.path())? {
+            let found = slot?.path().join(name);
+            if found.exists() {
+                return Ok(Some(found));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Dies with the git check asked about the checkout only: a lane run staged `.env` in the lane,
+/// and a reopen walling it was accepted, so `git show :.env` in the lane read it past the wall.
+#[test]
+fn a_lane_copy_git_holds_refuses_the_launch() -> TestResult {
+    let mut rig = rig("lane-staged")?;
+    rig.lane = true;
+    let stage = (
+        "bash",
+        json!({"command": "echo LANESTAGED > .env; git add .env"}),
+    );
+    let staged = rig.ask(&[], &[stage])?;
+    assert_eq!(staged.code, Some(0), "{}", staged.stderr);
+    let lane = in_lane(&rig, ".env")?.ok_or("the lane run wrote no .env")?;
+    let index = yi_tools::keyless_command("git")
+        .args(["show", ":.env"])
+        .current_dir(lane.parent().ok_or("no lane")?)
+        .output()?;
+    let held = String::from_utf8_lossy(&index.stdout).contains("LANESTAGED");
+    assert!(held, "the lane's index never held .env");
+    let ran = rig.ask(&["--continue", "--deny-read", ".env"], &[])?;
+    assert_eq!(ran.code, Some(2), "{} {}", ran.stdout, ran.stderr);
+    let refused = ran
+        .stderr
+        .contains("the launch wall: deny_read cannot wall");
+    assert!(refused, "{}", ran.stderr);
+    assert!(ran.stderr.contains("/.yi/lanes/"), "{}", ran.stderr);
+    assert!(
+        !ran.stdout.contains("done"),
+        "the model was called: {}",
+        ran.stdout
+    );
+    Ok(())
+}
+
+/// Dies with a wall lined up by the working folder: launched from `sub/` in a lane, the
+/// lane's top-level `.env` was walled and `sub/.env` left open. Held in a lane, in place, and
+/// through a link to the checkout, for `deny_read`, `deny_write` and `--scope`.
+#[test]
+fn a_wall_given_in_a_subfolder_walls_that_folder_in_every_copy() -> TestResult {
+    for mode in ["lanes", "here", "link"] {
+        let mut rig = rig(&format!("subfolder-{mode}"))?;
+        rig.lane = mode != "here";
+        let git = |args: &[&str]| {
+            yi_tools::keyless_command("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .current_dir(&rig.project)
+                .output()
+        };
+        for folder in ["sub/docs", "sub/notes"] {
+            std::fs::create_dir_all(rig.project.join(folder))?;
+            std::fs::write(rig.project.join(folder).join("keep"), "k\n")?;
+        }
+        git(&["add", "sub"])?;
+        git(&["commit", "-qm", "sub"])?;
+        std::fs::write(rig.project.join("sub/.env"), "SUB=SECRET\n")?;
+        if mode == "link" {
+            std::os::unix::fs::symlink(&rig.project, rig.dir.join("link"))?;
+            rig.cwd = rig.dir.join("link/sub");
+        } else {
+            rig.cwd = rig.project.join("sub");
+        }
+        let pre = if rig.lane { "sub/" } else { "" };
+        let words = [
+            "--deny-read",
+            ".env",
+            "--deny-write",
+            "docs",
+            "--scope",
+            "notes/**",
+        ];
+        let one = |tool: &str, args: Value| rig.ask(&words, &[(tool, args)]);
+        let said = |ran: Ran| format!("{}{}", ran.stdout, ran.stderr);
+        let walled = said(one("read", json!({"path": format!("{pre}.env")}))?);
+        assert!(walled.contains("Denied by the wall"), "{mode}: {walled}");
+        assert!(!walled.contains("SECRET"), "{mode}: {walled}");
+        let top = if rig.lane { ".env" } else { "../.env" };
+        let open = said(one("read", json!({"path": top}))?);
+        assert!(
+            !open.contains("Denied by the wall"),
+            "{mode}: the top .env was walled: {open}"
+        );
+        let kept = format!("{pre}notes/ok.txt");
+        let wrote = said(one("write", json!({"path": kept, "content": "x"}))?);
+        let landed = match rig.lane {
+            true => in_lane(&rig, "sub/notes/ok.txt")?.is_some(),
+            false => rig.project.join("sub/notes/ok.txt").exists(),
+        };
+        assert!(
+            landed,
+            "{mode}: a write inside the scope did not land: {wrote}"
+        );
+        let docs = format!("{pre}docs/x.md");
+        let denied = said(one("write", json!({"path": docs, "content": "x"}))?);
+        assert!(denied.contains("Denied by the wall"), "{mode}: {denied}");
+        let out = format!("{pre}elsewhere.txt");
+        let scoped = said(one("write", json!({"path": out, "content": "x"}))?);
+        assert!(
+            scoped.contains("outside this run's write scope"),
+            "{mode}: {scoped}"
+        );
+    }
+    Ok(())
+}
+
+/// Dies with the comma check looking in the lane: `a,b.txt` exists in the checkout only (git
+/// does not hold it, so no lane has it), and a run in a lane refused it as a comma list.
+#[test]
+fn a_comma_path_in_the_checkout_is_one_entry_in_a_lane() -> TestResult {
+    let mut rig = rig("lane-comma")?;
+    rig.lane = true;
+    std::fs::write(rig.project.join("a,b.txt"), "SECRET comma\n")?;
+    let ran = rig.ask(&["--deny-read", "a,b.txt"], &[])?;
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    let (found, cwd) = records(&rig.sessions)?;
+    assert_eq!(found[0]["denyRead"], json!([format!("{cwd}/a,b.txt")]));
+    Ok(())
+}
+
 #[cfg(target_os = "macos")]
 mod seatbelt {
     use super::*;
@@ -768,6 +904,53 @@ mod seatbelt {
             "{}",
             open.stdout
         );
+        Ok(())
+    }
+
+    /// Dies with the lane's copy open to the shell or a file tool: in a lane, `cat .env`, a
+    /// redirect into `docs/`, `read` and `write` reach the lane's copies or the checkout's.
+    #[test]
+    fn a_lane_walled_ask_reaches_neither_copy_from_a_shell_or_a_tool() -> TestResult {
+        let mut rig = rig("lane-shell")?;
+        rig.lane = true;
+        let seed = bash("printf 'LANE SECRET' > .env; mkdir -p docs");
+        assert_eq!(rig.ask(&[], &[seed])?.code, Some(0));
+        let lane = in_lane(&rig, ".env")?.ok_or("the lane run wrote no .env")?;
+        let lane = lane.parent().ok_or("no lane")?.to_path_buf();
+        let top = rig.project.display().to_string();
+        let words = ["--continue", "--deny-read", ".env", "--deny-write", "docs"];
+        let reads = [
+            bash(&format!(
+                "cat .env; cat {top}/.env; echo x > docs/y; echo x > {top}/docs/z; true"
+            )),
+            ("read", json!({"path": ".env"})),
+            ("read", json!({"path": format!("{top}/.env")})),
+        ];
+        let ran = rig.ask(&words, &reads)?;
+        let said = format!("{}{}", ran.stdout, ran.stderr);
+        assert!(!said.contains("SECRET"), "{said}");
+        for target in ["docs/new.md".to_owned(), format!("{top}/docs/abs.md")] {
+            let write = ("write", json!({"path": target, "content": "x"}));
+            let ran = rig.ask(&words, &[write])?;
+            assert!(
+                ran.stdout.contains("Denied by the wall")
+                    || ran.stderr.contains("Denied by the wall"),
+                "{target}: {}",
+                ran.stderr
+            );
+        }
+        for landed in [
+            lane.join("docs/y"),
+            rig.project.join("docs/z"),
+            lane.join("docs/new.md"),
+            rig.project.join("docs/abs.md"),
+        ] {
+            assert!(
+                !landed.exists(),
+                "a walled write landed: {}",
+                landed.display()
+            );
+        }
         Ok(())
     }
 }

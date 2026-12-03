@@ -110,13 +110,6 @@ impl PermissionBroker {
             .collect()
     }
 
-    /// The write scope [`PermissionBroker::grant_scope`] set, as its globs.
-    pub fn scope(&self) -> Vec<String> {
-        (self.lock_rules().state().rules.iter())
-            .filter_map(|rule| yi_permission::scope_glob(rule).map(str::to_owned))
-            .collect()
-    }
-
     pub(super) fn lock_rules(&self) -> std::sync::MutexGuard<'_, SessionRules> {
         self.session_rules
             .lock()
