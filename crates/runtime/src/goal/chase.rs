@@ -263,7 +263,15 @@ pub async fn run_end(
             && !session.holds(tag)
             && session.status() == crate::Status::Idle
             && events.is_empty();
-        if dropped || halt.load(Ordering::SeqCst) {
+        if dropped {
+            return None;
+        }
+        // Incident: a cancel mid-run released the turn before the run stopped, so its client
+        // read a second idle. Halted, the run is stopped and seen idle before the loop goes on.
+        if halt.load(Ordering::SeqCst) {
+            session.unqueue(Some(tag));
+            session.abort();
+            session.wait_idle().await;
             return None;
         }
         let next = tokio::time::timeout(Duration::from_millis(500), crate::next_event(events));
@@ -439,29 +447,20 @@ mod tests {
         );
     }
 
-    /// Dies with a cancel lost between a red check and the re-prompt it decided: the session's
-    /// abort resets when the next run starts, so the loop checked and re-prompted again.
+    /// Dies with a cancelled loop read as a run that just ended: a halted wait hands back no
+    /// run end, and without the halt read first the release said `ended` on `closed`.
     #[tokio::test]
-    async fn a_halted_loop_starts_no_check_and_no_reprompt()
+    async fn a_halted_loop_releases_cancelled_whatever_its_run_handed_back()
     -> Result<(), Box<dyn std::error::Error>> {
-        let dir = std::env::temp_dir().join(format!("yi-chase-halt-{}", std::process::id()));
-        std::fs::create_dir_all(&dir)?;
         let session = crate::plan::rig::faux_session(&[]);
-        let marker = dir.join("ran");
-        let check = format!("touch {}; false", marker.display());
-        let mut chase = super::Chase::new(&session, vec![check], dir.clone());
-        let first = matches!(chase.after(None).await, super::Step::Reprompt(_));
-        std::fs::remove_file(&marker)?;
+        let mut chase = super::Chase::new(&session, vec!["false".to_owned()], std::env::temp_dir());
         chase
             .halt()
             .store(true, std::sync::atomic::Ordering::SeqCst);
-        let released = match chase.after(None).await {
-            super::Step::Release(released) => released,
-            super::Step::Reprompt(_) => return Err("re-prompted after the cancel".into()),
+        let super::Step::Release(released) = chase.after(Some("closed".to_owned())).await else {
+            return Err("re-prompted after the cancel".into());
         };
-        let ran = marker.exists();
-        std::fs::remove_dir_all(&dir)?;
-        assert_eq!((first, released.cancelled(), ran), (true, true, false));
+        assert_eq!((released.cancelled(), released.reds), (true, 0));
         Ok(())
     }
 

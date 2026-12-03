@@ -23,9 +23,8 @@ pub(crate) struct Checks {
     pub(crate) done: UnboundedSender<Released>,
 }
 
-/// The one checked loop a session has open: its commands, its prompt's id, and its cancel.
+/// The one checked loop a session has open: its prompt's id, and its cancel.
 struct Open {
-    commands: String,
     message_id: String,
     halt: Arc<AtomicBool>,
 }
@@ -120,9 +119,8 @@ impl Checks {
     }
 
     /// Invariant: opened before the prompt is submitted, so the forwarder holds even its first end.
-    pub(crate) fn open(&self, commands: &[String], message_id: &str, halt: Arc<AtomicBool>) {
+    pub(crate) fn open(&self, message_id: &str, halt: Arc<AtomicBool>) {
         *self.now() = Some(Open {
-            commands: commands.join("`, `"),
             message_id: message_id.to_owned(),
             halt,
         });
@@ -136,9 +134,9 @@ impl Checks {
     /// read, and its caller was answered with the loop's text and check. Every prompt waits.
     pub(crate) fn refusal(&self) -> Option<(i64, String)> {
         let open = self.now();
-        let commands = &open.as_ref()?.commands;
+        let id = &open.as_ref()?.message_id;
         let why = format!(
-            "_meta.yi.check: the session is checking `{commands}` for an earlier prompt; a prompt waits until that check releases"
+            "_meta.yi.check: the session is running the check of prompt {id}; a prompt waits until that check releases"
         );
         Some((crate::INVALID_PARAMS, why))
     }

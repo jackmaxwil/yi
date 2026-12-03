@@ -1209,30 +1209,39 @@ mod seatbelt {
 #[test]
 fn a_launch_walled_asks_check_reads_and_writes_nothing_its_flags_wall() -> TestResult {
     let rig = rig("check")?;
-    let held = yi_tools::Sandbox::available();
-    for walled in [true, false] {
-        let mut flags = vec!["--check", "cat .env > leak.txt; touch docs/landed; true"];
-        if walled {
-            flags.extend(["--deny-read", ".env", "--deny-write", "docs"]);
-        }
-        let ran = rig.ask(&flags, &[])?;
-        let leaked = std::fs::read_to_string(rig.project.join("leak.txt")).unwrap_or_default();
-        let landed = rig.project.join("docs/landed").exists();
-        for name in ["leak.txt", "docs/landed"] {
-            let _absent = std::fs::remove_file(rig.project.join(name));
-        }
-        if walled && !held {
-            assert_eq!(ran.code, Some(2), "{}", ran.stderr);
-            assert!(ran.stderr.contains("no sandbox"), "{}", ran.stderr);
-            continue;
-        }
-        let breached = (leaked.contains("SECRET"), landed);
-        assert_eq!(
-            breached,
-            (!walled, !walled),
-            "walled {walled}: {}",
-            ran.stderr
-        );
-    }
+    // Green only when the wall refused both: a check that read or wrote is red, never hidden.
+    let held = "! touch docs/landed && ! cat .env > leak.txt";
+    let walled = [
+        "--check",
+        held,
+        "--deny-read",
+        ".env",
+        "--deny-write",
+        "docs",
+    ];
+    let ran = rig.ask(&walled, &[])?;
+    let leaked = std::fs::read_to_string(rig.project.join("leak.txt")).unwrap_or_default();
+    let landed = rig.project.join("docs/landed").exists();
+    let refused = ran.code == Some(2) && ran.stderr.contains("no sandbox");
+    let green = ran.code == Some(0) && ran.stderr.contains("green after 0 re-prompt(s)");
+    assert!(refused || green, "neither refused nor held: {}", ran.stderr);
+    assert_eq!(
+        (leaked.contains("SECRET"), landed),
+        (false, false),
+        "{}",
+        ran.stderr
+    );
+    let bare = rig.ask(
+        &["--check", "touch docs/landed && cat .env > leak.txt"],
+        &[],
+    )?;
+    let leaked = std::fs::read_to_string(rig.project.join("leak.txt")).unwrap_or_default();
+    let landed = rig.project.join("docs/landed").exists();
+    assert_eq!(
+        (bare.code, leaked.contains("SECRET"), landed),
+        (Some(0), true, true),
+        "{}",
+        bare.stderr
+    );
     Ok(())
 }

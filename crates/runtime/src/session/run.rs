@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
+use std::sync::atomic::Ordering::SeqCst;
 use yi_loop::{LoopConfig, LoopContext, run_loop};
 use yi_types::event::AgentEvent;
 use yi_types::mail::Delivery;
@@ -293,33 +294,39 @@ fn with_pointers(shared: &Shared, messages: Vec<AgentMessage>) -> Vec<AgentMessa
 
 /// The prompt a waking entry or a follow-up is owed, taken under the status lock enqueue takes.
 /// `ended_clean` is true only where a run settles undisturbed: only then is a user steer owed a turn.
-fn owed(shared: &Shared, follow_ups: bool, ended_clean: bool) -> Option<AgentMessage> {
+type Next = (AgentMessage, Option<String>);
+
+fn owed(shared: &Shared, follow_ups: bool, ended_clean: bool) -> Option<Next> {
     if shared.winding_down() || shared.held.load(std::sync::atomic::Ordering::SeqCst) {
         return None;
     }
+    let paused = shared.paused.load(SeqCst);
     if let Ok(mut queue) = shared.steer.lock() {
         queue.retain(Queued::current);
         // Incident: a user steer sent after the loop's last read waited behind the next prompt.
         let waking = |queued: &Queued| {
             queued.wakes || (ended_clean && queued.message.attribution() == Attribution::User)
         };
-        if queue.iter().any(waking) {
+        if !paused && queue.iter().any(waking) {
             let next = queue.pop_front()?;
             (shared.alone).store(
                 next.intake == Intake::Alone,
                 std::sync::atomic::Ordering::SeqCst,
             );
-            return Some(next.message);
+            return Some((next.message, next.tag));
         }
     }
     let mut follow = shared.follow_up.lock().ok()?;
     follow.retain(Queued::current);
-    let next = (follow_ups && !follow.is_empty()).then(|| follow.remove(0))?;
+    let at = follow
+        .iter()
+        .position(|queued| !paused || queued.tag.is_some());
+    let next = follow.remove(at.filter(|_| follow_ups)?);
     (shared.alone).store(
         next.intake == Intake::Alone,
         std::sync::atomic::Ordering::SeqCst,
     );
-    Some(next.message)
+    Some((next.message, next.tag))
 }
 
 /// The answer is what happened, decided under the lock a run's end takes to go idle.
@@ -415,7 +422,7 @@ fn submit(parts: RunParts, prompt: Queued) -> Result<Option<usize>, SessionError
         let alone = prompt.intake == Intake::Alone;
         (parts.shared.alone).store(alone, std::sync::atomic::Ordering::SeqCst);
     }
-    if launch(parts, prompt.message, None) {
+    if launch(parts, (prompt.message, prompt.tag), None) {
         Ok(None)
     } else {
         Err(SessionError::Detached)
@@ -431,13 +438,13 @@ pub(super) fn spawn_run(
         let Ok(mut status) = parts.shared.status.lock() else {
             return Err(SessionError::Busy);
         };
-        if *status == Status::Running {
+        if *status == Status::Running || parts.shared.paused.load(SeqCst) {
             return Err(SessionError::Busy);
         }
         admit(&parts.shared, &mut status);
         (parts.shared.alone).store(false, std::sync::atomic::Ordering::SeqCst);
     }
-    if launch(parts, prompt, requested) {
+    if launch(parts, (prompt, None), requested) {
         Ok(())
     } else {
         Err(SessionError::Detached)
@@ -455,7 +462,7 @@ fn admit(shared: &Shared, status: &mut Status) {
 
 /// Incident: an admit that never spawned left Running and a spent run count, so later
 /// prompts saw Busy while the dropped message was gone.
-fn abandon_admit(shared: &Shared, prompt: AgentMessage) {
+fn abandon_admit(shared: &Shared, (prompt, tag): Next) {
     if let Ok(mut status) = shared.status.lock() {
         *status = Status::Idle;
     }
@@ -471,6 +478,7 @@ fn abandon_admit(shared: &Shared, prompt: AgentMessage) {
         let intake = if alone { Intake::Alone } else { Intake::Note };
         queue.push_front(Queued {
             intake,
+            tag,
             ..Queued::new(prompt, true, None)
         });
     }
@@ -489,16 +497,16 @@ pub(super) fn reactor(shared: &Shared) -> Option<tokio::runtime::Handle> {
     shared.reactor.lock().ok().and_then(|slot| slot.clone())
 }
 
-fn launch(parts: RunParts, prompt: AgentMessage, requested: Option<u64>) -> bool {
+fn launch(parts: RunParts, next: Next, requested: Option<u64>) -> bool {
     // Incident: nothing cleared the session-wide signal, so the first abort aborted every
     // later turn. Reading the epoch at admission still stops one hit before the spawn.
     let admitted_epoch = requested.unwrap_or_else(|| parts.shared.signal.epoch());
     let Some(handle) = reactor(&parts.shared) else {
-        abandon_admit(&parts.shared, prompt);
+        abandon_admit(&parts.shared, next);
         return false;
     };
     handle.spawn(async move {
-        let ended_clean = run_once(&parts, prompt, admitted_epoch).await;
+        let ended_clean = run_once(&parts, next.0, admitted_epoch).await;
         settle(parts, ended_clean).await;
     });
     true
@@ -526,10 +534,7 @@ async fn settle(parts: RunParts, ended_clean: bool) {
 
 /// Invariant: the owed prompt is admitted under the status lock that decides it; with none
 /// owed the session goes idle and its waiters wake.
-fn release(
-    shared: &Shared,
-    next_owed: impl FnOnce() -> Option<AgentMessage>,
-) -> Option<AgentMessage> {
+fn release(shared: &Shared, next_owed: impl FnOnce() -> Option<Next>) -> Option<Next> {
     let next = match shared.status.lock() {
         Ok(mut status) => {
             let next = next_owed();
@@ -1048,35 +1053,119 @@ mod tests {
             .collect()
     }
 
+    /// A re-prompt tagged `msg_p1/1` left queued by an aborted run, beside a note of its text.
+    async fn held_after_an_abort(session: &AgentSession) -> Result<Arc<Shared>, &'static str> {
+        let parts = session.parts();
+        *parts.shared.status.lock().map_err(|_| "status poisoned")? = Status::Running;
+        let tagged = Queued {
+            tag: Some("msg_p1/1".to_owned()),
+            ..Queued::new(user_input("re-prompt 1"), false, None)
+        };
+        (parts.shared.follow_up.lock().map_err(|_| "poisoned")?).push(tagged);
+        let twin = Queued::new(super::super::task("re-prompt 1"), false, None);
+        (parts.shared.steer.lock().map_err(|_| "poisoned")?).push_back(twin);
+        parts.shared.signal.fire();
+        let shared = Arc::clone(&parts.shared);
+        settle(parts, true).await;
+        Ok(shared)
+    }
+
     /// Dies with a check loop that waits forever for a re-prompt the session dropped: a note of
-    /// the same text left queued kept the wait open. One still held keeps it waiting.
+    /// the same text left queued kept the wait open.
     #[tokio::test]
-    async fn a_check_loop_releases_a_dropped_reprompt_and_waits_on_a_held_one() -> TestResult {
+    async fn a_check_loop_releases_a_reprompt_the_session_dropped() -> TestResult {
         let (ours, halt) = (
             ("re-prompt 1", "msg_p1/1"),
             std::sync::atomic::AtomicBool::new(false),
         );
         let session = session(1);
         let mut events = session.subscribe();
-        let parts = session.parts();
-        *parts.shared.status.lock().map_err(|_| "status poisoned")? = Status::Running;
-        let tagged = Queued {
-            tag: Some(ours.1.to_owned()),
-            ..Queued::new(user_input(ours.0), false, None)
-        };
-        (parts.shared.follow_up.lock().map_err(|_| "poisoned")?).push(tagged);
-        let twin = Queued::new(super::super::task(ours.0), false, None);
-        (parts.shared.steer.lock().map_err(|_| "poisoned")?).push_back(twin);
-        parts.shared.signal.fire();
-        let shared = Arc::clone(&parts.shared);
-        settle(parts, true).await;
-        let wait = std::time::Duration::from_millis(300);
-        let run = crate::goal::chase::run_end(&mut events, &session, ours, &halt);
-        let held = tokio::time::timeout(wait, run).await.is_err();
+        let shared = held_after_an_abort(&session).await?;
         shared.follow_up.lock().map_err(|_| "poisoned")?.clear();
         let run = crate::goal::chase::run_end(&mut events, &session, ours, &halt);
-        let dropped = tokio::time::timeout(std::time::Duration::from_secs(5), run).await;
-        assert_eq!((held, dropped), (true, Ok(None)));
+        let dropped = tokio::time::timeout(std::time::Duration::from_secs(10), run).await;
+        assert_eq!(dropped, Ok(None));
+        Ok(())
+    }
+
+    /// Dies with a check loop that gives up on a re-prompt the session still holds: once the
+    /// held re-prompt runs, the loop reads that run's own end.
+    #[tokio::test]
+    async fn a_check_loop_waits_on_a_held_reprompt_until_it_runs() -> TestResult {
+        let (ours, halt) = (
+            ("re-prompt 1", "msg_p1/1"),
+            std::sync::atomic::AtomicBool::new(false),
+        );
+        let session = session(2);
+        let mut events = session.subscribe();
+        held_after_an_abort(&session).await?;
+        let run = crate::goal::chase::run_end(&mut events, &session, ours, &halt);
+        let starts = async {
+            tokio::task::yield_now().await;
+            session.follow_up("go on");
+        };
+        let both = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::join!(run, starts).0
+        });
+        assert_eq!(both.await, Ok(Some(yi_types::ask_close::FinalKind::Stop)));
+        Ok(())
+    }
+
+    /// Dies with a cancelled loop released while its run still ran: the turn's end went out
+    /// before the run's own, and the client read a second idle. Halted, it waits for idle.
+    #[tokio::test]
+    async fn a_halted_wait_returns_only_once_the_run_is_idle() -> TestResult {
+        let (ours, halt) = (
+            ("re-prompt 1", "msg_p1/1"),
+            std::sync::atomic::AtomicBool::new(true),
+        );
+        let session = session(1);
+        let mut events = session.subscribe();
+        let parts = session.parts();
+        *parts.shared.status.lock().map_err(|_| "status poisoned")? = Status::Running;
+        let settled = std::sync::atomic::AtomicBool::new(false);
+        let run = async {
+            let end = crate::goal::chase::run_end(&mut events, &session, ours, &halt).await;
+            (end, settled.load(std::sync::atomic::Ordering::SeqCst))
+        };
+        let ends = async {
+            tokio::task::yield_now().await;
+            settled.store(true, std::sync::atomic::Ordering::SeqCst);
+            settle(parts, false).await;
+        };
+        let both = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::join!(run, ends).0
+        });
+        assert_eq!(both.await, Ok((None, true)));
+        Ok(())
+    }
+
+    /// Dies with a wake starting a run while a checked loop's check runs: that run's end and
+    /// usage were folded into the checked prompt's record. Paused, only the loop's prompt starts.
+    #[tokio::test]
+    async fn a_paused_session_starts_only_a_tagged_prompt_and_wakes_after() -> TestResult {
+        let session = session(2);
+        session.pause_wakes(true);
+        session.submit_queued_alone(user_input("the checked prompt"), "msg_p1".to_owned())?;
+        session.wait_idle().await;
+        let woke = session.deliver(super::super::task("a heartbeat"), true);
+        let held = (session.status(), user_texts(&session).len());
+        session.pause_wakes(false);
+        session.wait_idle().await;
+        assert_eq!(
+            (woke, held, user_texts(&session).len()),
+            (Delivery::Inboxed, (Status::Idle, 1), 2)
+        );
+        Ok(())
+    }
+
+    /// Dies with an admit that could not spawn putting a tagged prompt back untagged: the loop
+    /// that tagged it read it as dropped while it still waited to run.
+    #[test]
+    fn an_abandoned_admit_keeps_the_prompts_tag() -> TestResult {
+        let session = session(1);
+        let spawned = session.submit_queued_alone(user_input("ours"), "msg_p1".to_owned());
+        assert_eq!((spawned.is_err(), session.holds("msg_p1")), (true, true));
         Ok(())
     }
 
@@ -1161,7 +1250,7 @@ mod tests {
         shared
             .alone
             .store(true, std::sync::atomic::Ordering::SeqCst);
-        abandon_admit(&shared, user_input("schema"));
+        abandon_admit(&shared, (user_input("schema"), None));
         shared
             .alone
             .store(false, std::sync::atomic::Ordering::SeqCst);

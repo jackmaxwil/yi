@@ -236,6 +236,16 @@ impl AgentSession {
         self.shared.signal.fire();
     }
 
+    /// While on, a wake, a mail, a follow-up or a direct prompt waits instead of starting a run;
+    /// off, the first one owed starts. A checked loop holds it so no run but its own folds in.
+    pub fn pause_wakes(&self, on: bool) {
+        let parts = self.parts();
+        let was = (parts.shared.paused).swap(on, std::sync::atomic::Ordering::SeqCst);
+        if was && !on {
+            run::kick(&parts);
+        }
+    }
+
     /// Whether the prompt submitted tagged `tag` still waits in either queue for a run to take it.
     pub fn holds(&self, tag: &str) -> bool {
         let held = |queued: &Queued| queued.tag.as_deref() == Some(tag);

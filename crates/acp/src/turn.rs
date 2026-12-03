@@ -241,7 +241,7 @@ impl crate::AcpState {
         let prompt = yi_types::message::AgentMessage::user_input_with_images(&text, images);
         let events = checked.as_ref().map(|_| handle.session.subscribe());
         if let Some(chase) = &checked {
-            (handle.checks).open(chase.commands(), &message_id, chase.halt());
+            (handle.checks).open(&message_id, chase.halt());
         }
         let opened = checked.is_some();
         let submitted = if queue || opened {
@@ -259,7 +259,10 @@ impl crate::AcpState {
                 let started = (chase, text.clone(), message_id.clone());
                 crate::check::spawn(session, events, started, &handle.checks);
             }
-            _ if opened => handle.checks.close(),
+            _ if opened => {
+                handle.checks.close();
+                handle.session.pause_wakes(false);
+            }
             _ => {}
         }
         match submitted {
@@ -285,10 +288,12 @@ impl crate::AcpState {
         checks: Vec<String>,
         queue: bool,
     ) -> Result<Chase, (i64, String)> {
-        // Invariant: a checked prompt runs alone on an idle session with nothing waiting, so no
-        // other prompt's run is held as its own or folded into its record.
+        // Invariant: alone on an idle session with nothing waiting, paused before that test so no
+        // wake starts a run after it; no other run is held as the loop's or folded into its record.
+        handle.session.pause_wakes(true);
         let waiting = !crate::update::queued(&handle.prompts).is_empty();
         if queue || waiting || handle.session.status() != yi_runtime::Status::Idle {
+            handle.session.pause_wakes(false);
             let busy = "_meta.yi.check: the session is running or has prompts waiting; a checked prompt is sent with session/prompt once it is idle";
             return Err((INVALID_PARAMS, busy.to_owned()));
         }
@@ -296,7 +301,10 @@ impl crate::AcpState {
         let dir = (session.lane().and_then(|lane| lane.path())).unwrap_or_else(|| self.cwd.clone());
         let chase = Chase::new(session, checks, dir);
         match chase.refusal() {
-            Some(refusal) => Err((INVALID_PARAMS, format!("_meta.yi.check: {refusal}"))),
+            Some(refusal) => {
+                handle.session.pause_wakes(false);
+                Err((INVALID_PARAMS, format!("_meta.yi.check: {refusal}")))
+            }
             None => Ok(chase),
         }
     }

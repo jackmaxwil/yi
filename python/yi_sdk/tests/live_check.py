@@ -48,3 +48,16 @@ class Checks(Live):
             while subprocess.run(["kill", "-0", pid], capture_output=True).returncode == 0:
                 self.assertLess(time.monotonic(), ends, f"pid {pid} outlived the cancel")
                 time.sleep(0.05)
+
+    def test_a_cancel_during_the_checked_run_leaves_the_session_ready(self):
+        started = self.repo / "started"
+        bash = {"tool": "bash", "args": {"command": f"touch {started}; sleep 5"}}
+        with yi.testing.faux(replies=[bash, "after"]) as model, \
+                self.yi.session(model=model, here=True, approve="yolo") as s:
+            turn = s.start("Make it pass.", check="true")
+            while not started.exists():
+                time.sleep(0.05)
+            turn.cancel()
+            a = turn.result(timeout=60)
+            b = s.prompt("next", timeout=60)
+        self.assertEqual((a.final, a.check.kind, b.final, b.text), ("cancelled", "ended", "stop", "after"))

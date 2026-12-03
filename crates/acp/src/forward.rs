@@ -400,6 +400,7 @@ impl Parent {
             crate::update::with_turn(&mut idle, &record);
         }
         self.forward.emit(idle);
+        self.session.pause_wakes(false);
     }
 }
 
@@ -526,7 +527,7 @@ mod lag_tests {
             let (done, _released) = tokio::sync::mpsc::unbounded_channel();
             let checks = crate::check::Checks::new(done);
             let halt = Arc::new(AtomicBool::new(false));
-            checks.open(&["cargo test".to_owned()], open, Arc::clone(&halt));
+            checks.open(open, Arc::clone(&halt));
             let prompt = PendingPrompt {
                 text: "go".to_owned(),
                 message_id: pending.to_owned(),

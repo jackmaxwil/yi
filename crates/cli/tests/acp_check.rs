@@ -200,6 +200,44 @@ fn a_check_that_cannot_start_is_refused_before_any_model_call() -> TestResult {
     Ok(())
 }
 
+/// Dies with a cancel during a checked prompt's model run ending the turn before the run
+/// stopped: a second idle with an empty record followed, and the next prompt found the session
+/// still running. One idle names the prompt, and a plain prompt sent on it runs and answers.
+#[test]
+fn a_cancel_during_the_checked_run_sends_one_end_after_the_run_stops() -> TestResult {
+    let started = |rig: &Rig| rig.path("started");
+    let rig = rig("cancel-run", &[Turn::Run("touch started; sleep 5")])?;
+    let (mut client, session) = rig.open(&[])?;
+    send_checked(&mut client, &session, &["true"])?;
+    wait_for(&started(&rig))?;
+    client.send(
+        &json!({"jsonrpc": "2.0", "id": "c", "method": "session/cancel",
+                        "params": {"sessionId": session}}),
+    )?;
+    let cancelled = client.read_until(idle)?;
+    let next = json!({"sessionId": session, "prompt": [{"type": "text", "text": "next"}]});
+    client
+        .send(&json!({"jsonrpc": "2.0", "id": "n", "method": "session/prompt", "params": next}))?;
+    let answered = client.read_until(idle)?;
+    client.finish()?;
+    let (first, second) = (record(&cancelled), record(&answered));
+    assert_eq!(
+        (
+            first["messageIds"].clone(),
+            first["end"].clone(),
+            first["check"]["kind"].clone()
+        ),
+        (json!(["msg_p1"]), json!("aborted"), json!("ended")),
+        "{first}"
+    );
+    assert_eq!(
+        (second["messageIds"].clone(), second["kind"].clone()),
+        (json!(["msg_p2"]), json!("stop")),
+        "{second}"
+    );
+    Ok(())
+}
+
 /// Dies with a cancel that ends the turn but leaves the check, or what it started, running: the
 /// check's own pid and its background child are both gone once the turn's record is read.
 #[test]
@@ -280,21 +318,25 @@ fn a_launch_walled_sessions_check_reaches_nothing_its_wall_names() -> TestResult
     let host = std::net::TcpListener::bind("127.0.0.1:0")?;
     host.set_nonblocking(true)?;
     let url = format!("http://127.0.0.1:{}/", host.local_addr()?.port());
-    let check = format!(
-        "cat .env > leak.txt; touch docs/landed; curl -s -m 3 --noproxy '*' {url} -o net.txt; true"
-    );
-    let held = yi_tools::Sandbox::available() && yi_tools::Sandbox::confines_network();
+    let curl = format!("curl -s -m 3 --noproxy '*' {url} -o net.txt");
     for walled in [true, false] {
-        let flags: &[&str] = match walled {
-            true => &[
-                "--deny-read",
-                ".env",
-                "--deny-write",
-                "docs",
-                "--deny-url",
-                &url,
-            ],
-            false => &[],
+        // Walled, green only when all three were refused; bare, each step runs in turn.
+        let (flags, check): (&[&str], String) = match walled {
+            true => (
+                &[
+                    "--deny-read",
+                    ".env",
+                    "--deny-write",
+                    "docs",
+                    "--deny-url",
+                    &url,
+                ],
+                format!("! cat .env > leak.txt && ! touch docs/landed && ! {curl}"),
+            ),
+            false => (
+                &[],
+                format!("cat .env > leak.txt && touch docs/landed && {curl}; true"),
+            ),
         };
         let (mut client, session) = rig.open(flags)?;
         let frames = checked(&mut client, &session, &[&check])?;
@@ -305,17 +347,17 @@ fn a_launch_walled_sessions_check_reaches_nothing_its_wall_names() -> TestResult
         for name in ["leak.txt", "docs/landed", "net.txt"] {
             let _absent = std::fs::remove_file(rig.path(name));
         }
-        if walled && !held {
-            let refused = frames
-                .last()
-                .map(|frame| frame["error"]["message"].to_string());
-            let said = refused.unwrap_or_default();
-            assert!(
-                said.contains("no sandbox") || said.contains("holds files but not the network"),
-                "{said}"
-            );
-            continue;
-        }
+        let said = frames
+            .last()
+            .map(|frame| frame["error"]["message"].to_string());
+        let said = said.unwrap_or_default();
+        let refused =
+            said.contains("no sandbox") || said.contains("holds files but not the network");
+        let green = record(&frames)["check"]["kind"] == "green";
+        assert!(
+            !walled || refused || green,
+            "walled, neither refused nor held: {frames:?}"
+        );
         let breached = (leaked.contains("SECRET"), landed, reached);
         assert_eq!(
             breached,
@@ -397,10 +439,10 @@ fn every_prompt_sent_while_a_check_runs_is_refused_naming_it() -> TestResult {
         let message = frames
             .last()
             .map(|frame| frame["error"]["message"].to_string());
+        let message = message.unwrap_or_default();
+        // The command text is the launcher's, and another client on the session reads this.
         said.push(
-            message
-                .unwrap_or_default()
-                .contains("is checking `echo run"),
+            message.contains("running the check of prompt msg_p1") && !message.contains("echo run"),
         );
     }
     std::fs::write(&go, "")?;

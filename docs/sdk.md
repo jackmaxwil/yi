@@ -218,7 +218,12 @@ any client. A checked prompt sent while the session is running, or while prompts
 `yi.Failed`, so its runs never share the session with a queued one. While a checked prompt's loop is
 open the session takes no other prompt: a plain, `schema=` or checked prompt, a `queue()`, and a
 steer with no run of the loop's in flight, raise `yi.Failed` naming the running check, since a run
-started beside the check would change the tree it reads. Send it once the checked turn ends.
+started beside the check would change the tree it reads; the refusal names the running check's
+prompt id, never its commands. Send it once the checked turn ends. What the session starts on its
+own (a heartbeat, a scheduled wake, mail, a child's answer) waits while the loop is open, a note
+already queued may join the loop's own run, and anything held starts once the checked turn ends,
+so the turn's record holds only the loop's runs. A `cancel()` during the loop's model run stops
+that run first: the cancelled answer arrives after the run has ended, and the next prompt runs.
 
 ### Queue the next prompt (`examples/queue_after.py`)
 
