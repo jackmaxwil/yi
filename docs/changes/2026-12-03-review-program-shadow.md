@@ -1,6 +1,9 @@
 ---
 issue: Refs #2546
 cut: none scripts/queue_shadow.py
+shares: #2595 it pins the `uses:` lines of box.yml and review.yml; this adds a path to box.yml's list and steps after review.yml's last
+shares: #2605 it edits the request budget line of check_guardrails.sh; this adds the review program's selfcheck beside the queue's
+shares: #2363 it edits check_guardrails.sh elsewhere; this adds one selfcheck line beside the queue's
 decision: The review bot's shadow compares decisions and lens launches, not round text: a round, a void and a round finished in place are one attempt row per pull request and head, each lens launch is a row naming its pull request, head, lens and tier, and what only a round's model answers decide (refuter launches, the undraft after a round, the round's words) is left out | the program cannot produce a model's answers without paying for them, and a second paid call is what the shadow must never make | compare the round's verdict once a tape of model answers exists
 decision: A model launch is a third tape seam (`tape.launch`), written from `pr_review.ask` before either ask path starts and naming only the pull request, head, what is read, model, thinking, path and whether it writes; in the shadow every seam a launch passes raises (`review_program.no_launch`) | the live tick's launches are the decision the shadow checks, and their prompts and answers are content the tape must not hold | drop the `tape.launch` line in `ask`
 decision: The review shadow runs per call, one tape each (`review-tape-1`, `-2`, `-sweep`), its report a `Review program shadow` day comment beside the queue's on the one differences issue | the job's second `just pr review` decides from what the first wrote, so one tape would serve it the state before both | one tape per job, decided once
