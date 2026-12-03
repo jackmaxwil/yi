@@ -140,6 +140,10 @@ pub enum LaneError {
     ForeignHead { head: String },
     #[error("{0} is not inside a git repository")]
     NotARepo(PathBuf),
+    #[error("{} is not the `.git` folder of a work tree around it (a bare repository, a submodule, or a `.git` kept elsewhere or linked), so no lane can be claimed for it: work here (--here, or --isolation none)", .0.display())]
+    NoWorkTree(PathBuf),
+    #[error("{} has no commit yet, and a lane starts from one: commit once, or work here (--here)", .0.display())]
+    NoCommit(PathBuf),
     #[error("{path}: HEAD unreadable: {reason}")]
     Head { path: PathBuf, reason: &'static str },
     #[error("lane {slot}'s warmer (pid {pid}) did not exit within {waited_ms} ms")]
@@ -360,29 +364,49 @@ fn remember_repo(dir: &Path, repo: &Path) {
 
 /// Invariant: a lane is itself a worktree, so lanes and memory key off the common git dir.
 pub fn canonical_repo(cwd: &Path) -> Option<PathBuf> {
+    match located(cwd) {
+        Ok(repo) => Some(repo),
+        Err(LaneError::NoWorkTree(git_dir)) => keyed(&git_dir),
+        Err(_) => None,
+    }
+}
+
+/// The folder above the common git dir: the key memory and history have always used.
+fn keyed(git_dir: &Path) -> Option<PathBuf> {
+    git_dir.parent()?.canonicalize().ok()
+}
+
+fn located(cwd: &Path) -> Result<PathBuf, LaneError> {
     let hit = FOUND.lock().ok().and_then(|found| {
         found
             .iter()
             .find(|(dir, _)| dir == cwd)
             .map(|(_, repo)| repo.clone())
     });
-    if hit.is_some() {
-        return hit;
+    if let Some(repo) = hit {
+        return Ok(repo);
     }
     let _span = yi_types::trace::span("lane.canonical_repo");
+    let not_a_repo = || LaneError::NotARepo(cwd.to_path_buf());
     let common = git(
         cwd,
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
     )
-    .ok()?;
-    let repo = PathBuf::from(common.trim()).parent()?.canonicalize().ok()?;
+    .map_err(|_| not_a_repo())?;
+    let common = PathBuf::from(common.trim());
+    let repo = keyed(&common).ok_or_else(not_a_repo)?;
+    // Incident: a bare repository nested in another took the outer one's folder as its root, and
+    // its lane was added to the outer repository's `.git`.
+    if repo.join(".git").canonicalize().ok() != common.canonicalize().ok() {
+        return Err(LaneError::NoWorkTree(common));
+    }
     remember_repo(cwd, &repo);
-    Some(repo)
+    Ok(repo)
 }
 
 impl Pool {
     pub fn open(home: &Path, cwd: &Path, slots: u8) -> Result<Self, LaneError> {
-        let repo = canonical_repo(cwd).ok_or_else(|| LaneError::NotARepo(cwd.to_path_buf()))?;
+        let repo = located(cwd)?;
         let hash = crate::ext::content_hash(&repo.to_string_lossy());
         let short: String = hash.chars().take(16).collect();
         // Invariant: opening the pool writes nothing; a `--here` start or a listing
@@ -615,7 +639,7 @@ impl Pool {
                 return Ok(sha.as_str().to_owned());
             }
         }
-        self.resolve_commit("HEAD")
+        (self.resolve_commit("HEAD")).map_err(|_| LaneError::NoCommit(self.repo.clone()))
     }
 
     /// How many lanes this pool holds, so a caller can size its own share of them.

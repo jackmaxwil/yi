@@ -1154,7 +1154,9 @@ A worktree todo needs a contract; it is Done only via acceptance or as `Accepted
 A lane is a git worktree slot, leased from a per-repository pool and handed back by move.
 
 - A root session claims one unless `--here`, `lanes.enabled: false`, a cwd outside a repository,
-  or `--headless` without `--lanes`.
+  or `--headless` without `--lanes`. `--isolation worktree` (yi-sdk's `isolation="worktree"`)
+  claims one whatever `lanes.enabled` says, refuses a cwd outside a repository, and with `--here`
+  is refused at launch; `--isolation none` is `--here`; `container:` stays a child's.
 - The pool is `~/.yi/lanes/<hash>/<n>`, keyed by the common git dir; `pool.lock` serializes
   claims; a slot is live iff a process holds its `.held` flock.
 - A claim resets the slot to `origin/main` (else `main`, `HEAD`, or a given commit), checks out
