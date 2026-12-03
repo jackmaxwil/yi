@@ -35,6 +35,9 @@ pub struct Sandbox {
     /// Paths reads reach again under a broader denied one, never a denial inside them: a walled
     /// session's family spills and own transcript, its kernel's dir and board, roots taking writes.
     pub spared: Vec<PathBuf>,
+    /// The `deny_write` entries a wall set, as against git's own files: Linux leaves these out of
+    /// its write grants, where git's are sealed and put back (#2591).
+    pub walled: Vec<PathBuf>,
     /// The one loopback port a contained process may connect to, the egress proxy's, where a
     /// launch wall names a loopback address; `None` leaves every loopback port open.
     pub loopback: Option<u16>,
@@ -94,6 +97,7 @@ impl Sandbox {
             sealed,
             host_owned: vec![home.join(".yi/sessions")],
             spared: Vec::new(),
+            walled: Vec::new(),
             loopback: None,
         }
     }

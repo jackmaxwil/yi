@@ -937,7 +937,11 @@ Where it binds:
   machine's desktop or browser is refused. With no sandbox, or with
   `approve="yolo"` (which runs commands outside it), the session runs no shell at all, and the
   model is told why. On Linux the sandbox holds files but not the network, so a session with a
-  web `deny_url` entry runs no shell there either.
+  web `deny_url` entry runs no shell there either. Linux's sandbox can only grant, never deny a
+  path inside a granted folder, so a folder holding a `deny_read` or `deny_write` entry is granted
+  one existing entry at a time: a contained command there cannot create a new file or folder
+  directly in it (with `--deny-write docs`, nothing new at the top of the tree), though it still
+  writes inside the entries that existed when the command started.
 - A URL entry naming this machine (`localhost`, an address) leaves a contained command one loopback
   port, the egress proxy's; the proxy refuses a walled host by name and every address.
 - Forks, worktree children and their merges carry the wall to their copies; the lane's push and

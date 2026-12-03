@@ -100,13 +100,15 @@ fn env_roots() -> Vec<PathBuf> {
         .collect()
 }
 
+/// Each path and where its links lead, so a denial reached through a link is denied too.
+fn with_links(paths: &[PathBuf]) -> Vec<PathBuf> {
+    let resolved = paths.iter().map(|path| yi_permission::resolve_links(path));
+    paths.iter().cloned().chain(resolved).collect()
+}
+
 impl Sandbox {
     fn denied_reads(&self) -> Vec<PathBuf> {
-        let resolved = self
-            .deny_read
-            .iter()
-            .map(|path| yi_permission::resolve_links(path));
-        self.deny_read.iter().cloned().chain(resolved).collect()
+        with_links(&self.deny_read)
     }
 
     /// What `__contain` lets a process read. Reads open on macOS bar the stores are named here: a
@@ -143,7 +145,7 @@ impl Sandbox {
     /// keeps its branch and sibling `yi/*` refs, and `refs/stash` and `packed-refs.lock` refuse.
     #[must_use]
     pub fn write_grants(&self, own: Option<&Path>) -> Vec<PathBuf> {
-        let denied = self.denied_reads();
+        let denied = [self.denied_reads(), with_links(&self.walled)].concat();
         let mut out: Vec<PathBuf> = WRITE_DEVICES.iter().map(PathBuf::from).collect();
         for root in &self.writable {
             let parent = root
@@ -163,7 +165,10 @@ impl Sandbox {
 
     /// Records what the host must find unchanged before its next git.
     pub fn seal_git_files(&self) {
+        // A wall's entries are refused at the write instead, so sealing them would only cost a
+        // save that, past its limit, stops every host git.
         let files: Vec<PathBuf> = (self.deny_write.iter())
+            .filter(|path| !self.walled.contains(path))
             .map(|path| match path.ends_with("refs/remotes/origin") {
                 true => path.join("HEAD"),
                 false => path.clone(),
