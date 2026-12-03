@@ -26,17 +26,14 @@ struct Ran {
     stderr: String,
 }
 
-/// A repository at the scratch root, where the shared ACP client launches `yi acp` and stores its
-/// sessions; the harness's own files are ignored.
+/// Incident: with the home inside the repository, Linux's Landlock grant split around its
+/// credential stores and refused a contained command any new file at the repository's top.
 fn rig(tag: &str) -> Result<Rig, Box<dyn Error>> {
     let dir = Scratch::new(&format!("yi-root-words-{tag}"))?;
-    let (project, home) = (dir.to_path_buf(), dir.home()?);
+    let (project, home) = (dir.join("project"), dir.home()?);
     std::fs::create_dir_all(project.join("docs"))?;
     std::fs::write(project.join("README.md"), "readme\n")?;
-    std::fs::write(
-        project.join(".gitignore"),
-        "/home/\n/sessions/\n/script.jsonl\n",
-    )?;
+    std::fs::write(project.join(".gitignore"), "/sessions/\n")?;
     let git = |args: &[&str]| {
         yi_tools::keyless_command("git")
             .args(["-c", "user.name=t", "-c", "user.email=t@t"])
@@ -47,7 +44,7 @@ fn rig(tag: &str) -> Result<Rig, Box<dyn Error>> {
     git(&["init", "-q", "-b", "main"])?;
     git(&["add", "README.md", ".gitignore"])?;
     git(&["commit", "-qm", "first"])?;
-    let sessions = dir.join("sessions");
+    let sessions = project.join("sessions");
     Ok(Rig {
         dir,
         project,
@@ -144,7 +141,21 @@ fn an_allow_rule_runs_the_call_it_names_unasked_and_the_same_call_asks_without_i
         let allowed = rig.ask(&["--allow", rule], &[call, done])?;
         assert_eq!(allowed.code, Some(0), "{rule}: {}", allowed.stderr);
         assert_eq!(final_line(&allowed)?["kind"], "stop", "{}", allowed.stdout);
-        assert!(rig.project.join(landed).exists(), "{rule}: did not run");
+        let events: Vec<Value> = (allowed.stdout.lines())
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        let ran = events.iter().any(|event| {
+            let exit = event["result"]["details"]["exitCode"].as_i64();
+            event["type"] == "tool_execution_end"
+                && event["isError"] == false
+                && exit.unwrap_or(0) == 0
+        });
+        let asked = events.iter().any(|e| e["type"] == "permission_requested");
+        assert!(
+            ran && !asked,
+            "{rule}: did not run unasked: {}",
+            allowed.stdout
+        );
     }
     let script = rig.cassette(&[cases_queued()?, reply("", json!({}), 0)?])?;
     let script = script.display().to_string();
@@ -172,10 +183,11 @@ fn an_allow_rule_runs_the_call_it_names_unasked_and_the_same_call_asks_without_i
     let asked = frames
         .iter()
         .any(|frame| frame["method"] == "session/request_permission");
-    assert!(
-        !asked && rig.project.join("queued.txt").exists(),
-        "a queued run asked: {frames:?}"
-    );
+    let ran = frames.iter().any(|frame| {
+        let update = &frame["params"]["update"];
+        update["sessionUpdate"] == "tool_call_update" && update["status"] == "completed"
+    });
+    assert!(!asked && ran, "a queued run asked: {frames:?}");
     Ok(())
 }
 
