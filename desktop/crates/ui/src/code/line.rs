@@ -5,7 +5,7 @@ use std::ops::Range;
 
 pub(crate) mod ink;
 
-/// Why a stretch of the drawn text is not in the source. Neither kind is copied or hit.
+/// Why a stretch of the drawn text is not in the source. No kind is copied or hit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Put {
     /// An inline hint: a label with a space each side, in the hint's smaller face.
@@ -13,7 +13,13 @@ pub enum Put {
     /// The spaces that carry a tab to its four-column stop. The tab itself is drawn as a space:
     /// a face decides how wide a tab is (the system mono face runs it to a stop of its own).
     TabStop,
+    /// The line cap's notice, after the last character drawn.
+    Cut,
 }
+
+/// Characters of one line drawn. Incident: a 50,000-character line took 23 ms to shape, so a
+/// minified file of 40 of them opened in 214 ms.
+pub const MAX_LINE_CHARS: usize = 2_000;
 
 /// The width of one character cell in the code's face and in the hint's, in points.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -29,23 +35,32 @@ pub struct Shown {
     puts: Vec<(Range<usize>, Put)>,
     /// Every drawn character is one ASCII cell, so places are sums, not measurements.
     cells: bool,
+    /// Source bytes drawn: the whole line unless the line cap cut it.
+    kept: usize,
 }
 
 impl Shown {
     /// `source` (one line, no line end) with each of `hints` put in before the source byte it
     /// names. Hints come in byte order; one inside a character or past the line is left out.
     pub fn new(source: &str, hints: &[(u32, impl AsRef<str>)]) -> Shown {
+        let kept = source
+            .char_indices()
+            .nth(MAX_LINE_CHARS)
+            .map_or(source.len(), |(at, _)| at);
         let mut out = Shown {
-            text: String::with_capacity(source.len()),
+            text: String::with_capacity(kept),
             puts: Vec::new(),
             cells: true,
+            kept,
         };
         let mut hints = hints.iter().peekable();
         let mut col = 0usize;
         for (at, ch) in source
+            .get(..kept)
+            .unwrap_or(source)
             .char_indices()
             .map(|(i, c)| (i, Some(c)))
-            .chain([(source.len(), None)])
+            .chain([(kept, None)])
         {
             while let Some((h, label)) =
                 hints.next_if(|(h, _)| usize::try_from(*h).is_ok_and(|h| h <= at))
@@ -69,6 +84,15 @@ impl Shown {
                 out.puts.push((start..out.text.len(), Put::TabStop));
             }
             col = col.saturating_add(1);
+        }
+        if let Some(rest) = source.get(kept..).filter(|rest| !rest.is_empty()) {
+            let start = out.text.len();
+            let more = rest.chars().count();
+            out.text.push_str(&format!(
+                " […] {more} more characters (the line cap, {MAX_LINE_CHARS})"
+            ));
+            out.cells = false;
+            out.puts.push((start..out.text.len(), Put::Cut));
         }
         out.puts.retain(|(r, _)| !r.is_empty());
         out
@@ -99,6 +123,7 @@ impl Shown {
     /// The drawn bytes of source bytes `cols`, which must hold whole characters: from where its
     /// first character is drawn to the end of its last, so nothing put in after it is taken.
     pub fn drawn(&self, source: &str, cols: Range<usize>) -> Option<Range<usize>> {
+        let cols = cols.start..cols.end.min(self.kept);
         let last = source.get(cols.clone())?.char_indices().next_back()?;
         let end = self
             .to_drawn(cols.start.saturating_add(last.0))
@@ -220,7 +245,7 @@ fn cells(n: usize) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{Advance, Put, Shown, word_at};
+    use super::{Advance, MAX_LINE_CHARS, Put, Shown, word_at};
 
     type Check = Result<(), Box<dyn std::error::Error>>;
 
@@ -324,6 +349,30 @@ mod tests {
         let shown = Shown::new("é = 1", &[(1, ": a"), (5, ": b"), (40, ": c")]);
         assert_eq!(shown.text(), "é =  : b 1");
         assert_eq!(Shown::new("ab", &[(2, ": end")]).text(), "ab : end ");
+        Ok(())
+    }
+
+    #[test]
+    fn a_line_past_the_cap_is_cut_on_a_character_and_says_how_much_is_left() -> Check {
+        let whole = "é".repeat(MAX_LINE_CHARS);
+        let shown = Shown::new(&whole, NONE);
+        assert_eq!(shown.text(), whole);
+        assert!(shown.puts().is_empty(), "a line at the cap is drawn whole");
+        let longer = format!("{whole}ab");
+        let shown = Shown::new(&longer, NONE);
+        let notice = " […] 2 more characters (the line cap, 2000)";
+        assert_eq!(shown.text(), format!("{whole}{notice}"));
+        let end = whole.len();
+        assert_eq!(shown.puts(), [(end..end + notice.len(), Put::Cut)]);
+        // A selection ending in the notice copies up to the cut; the notice is never hit.
+        assert_eq!(shown.source_before(shown.text().len()), end);
+        assert_eq!(shown.to_source(end + 3), None);
+        // A coloured run past the cut is not drawn; one across it stops at it.
+        assert_eq!(shown.drawn(&longer, end..longer.len()), None);
+        assert_eq!(
+            shown.drawn(&longer, end - 2..longer.len()),
+            Some(end - 2..end)
+        );
         Ok(())
     }
 }

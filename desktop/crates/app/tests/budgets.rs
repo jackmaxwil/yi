@@ -9,7 +9,7 @@ use std::time::Instant;
 use rune::{Key, KeyEvent, Mods, Runtime};
 use support::scene::{WINDOW, runtime, timed};
 use yd_core::command::table::{FLIP_CHAT, Route, Run};
-use yd_core::feed::{ASSETS, FeedEvent};
+use yd_core::feed::{ASSETS, FILES, FeedEvent};
 use yd_core::ids::Millis;
 use yd_core::msg::{Msg, step};
 use yd_core::row::{Row, rows_from_json};
@@ -207,5 +207,85 @@ fn an_idle_window_draws_nothing() -> Check {
     report("idle_busy_frames", busy);
     let (_, working) = quiet("shell/everything")?;
     report("busy_frames_with_agents_working", working);
+    Ok(())
+}
+
+/// The scene's IPython cells, each with `lines` lines of Python as its code.
+fn long_cells(lines: usize) -> Result<Runtime<Win>, Box<dyn Error>> {
+    let mut rt = window("ipython/cells")?;
+    let code: String = (0..lines)
+        .map(|i| format!("value_{i} = compute({i}, 'text', [1, 2, 3])  # note {i}\n"))
+        .collect();
+    rt.update(move |win: &mut Win, _| {
+        let Ok(mut hub) = win.hub.try_borrow_mut() else {
+            return;
+        };
+        let calls = hub.model.wire.threads.values_mut();
+        let calls = calls.flat_map(|thread| thread.transcript.tools.values_mut());
+        for call in calls.filter(|call| call.name == "ipython") {
+            if let Some(args) = call.args.as_object_mut() {
+                args.insert("code".into(), code.clone().into());
+            }
+        }
+    });
+    for _ in 0..30 {
+        rt.frame(FRAME);
+    }
+    Ok(rt)
+}
+
+#[test]
+fn a_notebook_of_long_cells_runs_its_view_again() -> Check {
+    let mut rt = long_cells(2_000)?;
+    let mut frames = Vec::new();
+    for _ in 0..20 {
+        rt.update(|_, _| {});
+        frames.push(timed(&mut rt, FRAME));
+    }
+    frames.sort_by(f64::total_cmp);
+    report(
+        "notebook_long_cells_rerun_ms",
+        frames[frames.len() * 95 / 100],
+    );
+    Ok(())
+}
+
+#[test]
+fn opening_a_file_of_long_lines() -> Check {
+    let mut rt = window("code/mockup")?;
+    let line = format!("{{\"k\": \"{}\"}}\n", "abcdefgh, ".repeat(5_000));
+    let read = Row::new("file:src/middleware/rate_limit.rs")
+        .text("path", "src/middleware/rate_limit.rs")
+        .text("text", line.repeat(40))
+        .text("lines", "40");
+    rt.update(move |win: &mut Win, _| dispatch(win, Msg::Feed(FILES, FeedEvent::Upsert(read))));
+    report("code_long_lines_open_ms", timed(&mut rt, FRAME));
+    Ok(())
+}
+
+#[test]
+fn colouring_the_most_a_view_colours_itself() -> Check {
+    use yd_ui::code::colour::{Colours, INLINE_MAX};
+    use yd_ui::code::doc::{Doc, Lang};
+    let mut text = String::new();
+    let mut n = 0_u32;
+    while text.len() < INLINE_MAX {
+        text.push_str(&format!(
+            "pub fn f{n}(x: u32) -> u32 {{ x.saturating_add({n}) }}\n"
+        ));
+        n = n.saturating_add(1);
+    }
+    let doc = Doc::new(text, Lang::RUST, 0);
+    let mut took: Vec<f64> = (0..5)
+        .map(|_| {
+            let start = Instant::now();
+            let colours = Colours::of(&doc);
+            let ms = start.elapsed().as_secs_f64() * 1000.0;
+            assert!(colours.pieces() > 0);
+            ms
+        })
+        .collect();
+    took.sort_by(f64::total_cmp);
+    report("colour_on_ui_thread_ms", took[took.len() / 2]);
     Ok(())
 }

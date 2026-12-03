@@ -70,6 +70,27 @@
    "measured": 8.115,
    "basis": "worst of three plus a quarter",
    "what": "p95 frame while a 3,100-character Markdown answer streams into that turn, fourteen characters a frame (64 ms before)"
+  },
+  "notebook_long_cells_rerun_ms": {
+   "unit": "ms",
+   "budget": 8.3,
+   "measured": 21.14,
+   "basis": "docs/rune-notes.md: a frame is 8.3 ms",
+   "what": "p95 of 20 view reruns of scene ipython/cells, every cell's code 2,000 lines of Python"
+  },
+  "code_long_lines_open_ms": {
+   "unit": "ms",
+   "budget": 16.6,
+   "measured": 213.6,
+   "basis": "two frames of 8.3 ms (docs/rune-notes.md)",
+   "what": "first frame of scene code/mockup after its file becomes 40 lines of 50,000 characters"
+  },
+  "colour_on_ui_thread_ms": {
+   "unit": "ms",
+   "budget": 4.2,
+   "measured": 18.6,
+   "basis": "half a frame of 8.3 ms, the aim the INLINE_MAX comment states",
+   "what": "median of five Colours::of on a Rust text of INLINE_MAX bytes, the most coloured on the UI thread"
   }
  }
 }

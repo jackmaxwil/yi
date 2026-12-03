@@ -30,3 +30,18 @@ pub(super) fn running(hub: &mut Hub) {
 pub(super) fn picture(hub: &mut Hub) {
     shown(hub, PICTURE);
 }
+
+/// Every cell of the turn, the last one's code 2,000 lines long: past the input cap.
+pub(super) fn long_cell(hub: &mut Hub) {
+    shown(hub, usize::MAX);
+    let code: String = (1..=2_000)
+        .map(|n| format!("value_{n} = compute({n}, 'text', [1, 2, 3])  # note {n}\n"))
+        .collect();
+    let calls = hub.model.wire.threads.values_mut();
+    let calls = calls.flat_map(|thread| thread.transcript.tools.values_mut());
+    let calls = calls.filter(|call| call.name == "ipython");
+    let last = calls.max_by(|a, b| a.id.as_str().cmp(b.id.as_str()));
+    if let Some(args) = last.and_then(|call| call.args.as_object_mut()) {
+        args.insert("code".into(), code.into());
+    }
+}
