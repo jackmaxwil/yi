@@ -835,3 +835,8 @@ TUI child cards | `roster::past_eight_children_the_calm_ones_become_dots_and_the
 TUI child cards | `child_rows::a_child_that_ends_first_waits_for_its_sibling_and_both_land_in_one_table` (T0)
 TUI child cards | `pick::enter_on_a_child_that_asks_binds_the_composer_to_its_question` (T0)
 TUI child cards | `chain::a_recorded_plan_reads_as_its_phases_in_order_with_the_running_one_lit` (T0)
+TUI | `plan_rows::a_recorded_plan_draws_the_same_rows_live_and_resumed` (T0)
+TUI | `plan_rows::two_refusals_of_one_move_on_one_step_are_one_block` (T0)
+TUI | `plan_panel::eight_groups_keep_their_shape_in_six_rows` (T0)
+TUI | `plan_panel::a_list_mirroring_a_plan_counts_only_the_plans_rows` (T0)
+plan ledger: op stream, `yi plan`, `yi why` | `plan_rows::a_refused_done_carries_each_check_and_a_drifted_contract_says_its_checks_changed` (T0)

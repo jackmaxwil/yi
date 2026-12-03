@@ -159,6 +159,9 @@ fn live_lines(app: &mut App, spinner: usize, theme: &crate::colors::Theme) -> Ve
     let content_width = app.content_width();
     let mut live_lines: Vec<Line<'static>> = Vec::new();
     // Invariant: a held run of reads ended before any live thought began, so it renders first.
+    if let Some(held) = app.plan_rows.held() {
+        live_lines.extend(held.lines(content_width, theme, app.mode, spinner));
+    }
     if !app.explored.is_empty() {
         let live = crate::cell::explored_cell(app.explored.clone());
         live_lines.extend(live.lines(content_width, theme, app.mode, spinner));

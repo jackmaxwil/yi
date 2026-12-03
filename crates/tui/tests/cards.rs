@@ -651,7 +651,7 @@ fn a_receipt_counts_only_the_todos_its_turn_closed_and_no_list_calls() -> TestRe
         reason: None,
     });
     let first = footer_of(&mut app)?;
-    assert!(first.contains(" · done 0 observed, 1 claimed"), "{first}");
+    assert!(first.contains(" · 0 checked, 1 unchecked"), "{first}");
     let listed = |app: &mut App, id: &str| {
         app.reduce_agent(AgentEvent::ToolExecutionStart {
             tool_call_id: id.to_owned(),
@@ -680,7 +680,7 @@ fn a_receipt_counts_only_the_todos_its_turn_closed_and_no_list_calls() -> TestRe
     });
     let second = footer_of(&mut app)?;
     assert!(second.starts_with("ran 1 · "), "{second}");
-    assert!(!second.contains("claimed"), "{second}");
+    assert!(!second.contains("checked"), "{second}");
     app.reduce_agent(AgentEvent::AgentStart);
     listed(&mut app, "c4");
     app.reduce_agent(AgentEvent::AgentEnd {

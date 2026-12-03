@@ -91,6 +91,7 @@ pub mod notice;
 pub mod oauth;
 pub mod permission;
 pub mod plan;
+pub mod plan_row;
 pub mod reclaim;
 pub mod record;
 pub mod schedule;
