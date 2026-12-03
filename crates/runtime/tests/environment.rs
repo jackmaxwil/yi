@@ -638,3 +638,43 @@ fn a_configured_program_in_the_tree_is_refused_and_one_outside_runs() -> TestRes
     );
     Ok(())
 }
+
+/// The block a wired root sends each request, as `attach_runtime` builds its hook from `wall`.
+fn wired_block(root: &std::path::Path, wall: yi_runtime::Wall) -> Option<String> {
+    let provider = Arc::new(ProviderStream::new(None));
+    let config = SessionConfig {
+        system_prompt: "sys".to_owned(),
+        model: faux_model(128_000),
+        thinking_level: None,
+        tool_execution: ExecutionMode::Sequential,
+    };
+    let mut session = AgentSession::new(config, Arc::clone(&provider));
+    let wiring = crate::recursion_e2e::root_wiring(root, provider, wall, (0, 1));
+    let host = yi_runtime::attach_runtime(&mut session, wiring.clone());
+    yi_runtime::environment::hook(&session, &wiring, host)()
+}
+
+/// Dies with the model never told where its commands run: a contained session's block names the
+/// image and what stays on this machine; an uncontained one's says nothing of a container.
+#[tokio::test]
+async fn a_contained_sessions_block_says_where_its_commands_run() -> TestResult {
+    let root = Scratch::new("yi-env-contained")?;
+    let contained = yi_runtime::Wall {
+        container: Some("yi-root".to_owned()),
+        image: Some(yi_runtime::node::Image::new("alpine:3.20")?),
+        ..yi_runtime::Wall::default()
+    };
+    let block = wired_block(&root, contained).ok_or("no block")?;
+    let line = block
+        .lines()
+        .find(|line| line.starts_with("container: "))
+        .ok_or(block.clone())?;
+    assert!(line.contains("inside a container of alpine:3.20"), "{line}");
+    assert!(
+        line.contains("lent tools and MCP run on this machine"),
+        "{line}"
+    );
+    let plain = wired_block(&root, yi_runtime::Wall::default()).ok_or("no block")?;
+    assert!(!plain.contains("container"), "{plain}");
+    Ok(())
+}
