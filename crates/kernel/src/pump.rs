@@ -6,10 +6,12 @@ use tokio::sync::mpsc;
 use yi_types::kernel::{ConnectionInfo, JupyterMessage};
 use zeromq::{Socket, SocketRecv, SocketSend};
 
-use crate::client::{ExecuteError, Inner, Lifecycle, frames_of, trim_tail, zmq_message};
+use crate::client::{ExecuteError, Inner, Lifecycle, frames_of, zmq_message};
 use crate::framing::{decode, encode};
 use crate::reduce::{Reduction, StreamChunk, parent_msg_id, reduce};
 use crate::{HOST_COMM_TARGET, IOPUB_PROBE_RESEND_MS, READY_TIMEOUT_MS};
+
+const STDERR_DRAIN: Duration = Duration::from_millis(500);
 
 pub(crate) struct ChildTasks {
     pub(crate) kill_tx: mpsc::UnboundedSender<()>,
@@ -22,10 +24,12 @@ pub(crate) fn spawn_child_tasks(
     mut child: tokio::process::Child,
 ) -> ChildTasks {
     let stderr = child.stderr.take();
+    let (drained_tx, mut drained_rx) = tokio::sync::oneshot::channel::<()>();
     let stderr_task = {
         let inner = Arc::clone(inner);
         tokio::spawn(async move {
             use tokio::io::AsyncReadExt;
+            let _dropped_at_eof = drained_tx;
             let Some(mut stderr) = stderr else { return };
             let mut buffer = [0_u8; 4_096];
             while let Ok(read) = stderr.read(&mut buffer).await {
@@ -33,8 +37,7 @@ pub(crate) fn spawn_child_tasks(
                     break;
                 }
                 if let Ok(mut tail) = inner.kernel_stderr.lock() {
-                    tail.push_str(&String::from_utf8_lossy(&buffer[..read]));
-                    trim_tail(&mut tail);
+                    tail.push(&String::from_utf8_lossy(&buffer[..read]));
                 }
             }
         })
@@ -48,16 +51,28 @@ pub(crate) fn spawn_child_tasks(
             loop {
                 tokio::select! {
                     status = child.wait() => {
+                        // Invariant: an exited kernel reads shut down before anyone hears of it, and
+                        // its cell is taken so no other failure can answer it while stderr drains.
+                        let unexpected = inner.state() != Lifecycle::Shutdown;
+                        inner.set_state(Lifecycle::Shutdown);
+                        let cell = unexpected.then(|| inner.take_active()).flatten();
                         if let Ok(mut exited) = inner.exited.lock() {
                             *exited = true;
                         }
                         inner.exit_notify.notify_waiters();
-                        if inner.state() != Lifecycle::Shutdown {
+                        if unexpected {
+                            // A grandchild holding the pipe never reaches EOF, hence the bound.
+                            let _ = tokio::time::timeout(STDERR_DRAIN, &mut drained_rx).await;
                             let detail = status
                                 .map(|status| status.to_string())
                                 .unwrap_or_else(|error| error.to_string());
                             inner.diagnostic(&format!("unexpected exit {detail}"));
-                            inner.set_state(Lifecycle::Shutdown);
+                            if let Some(cell) = cell {
+                                let _ = cell.send(Err(ExecuteError::Failed(format!(
+                                    "Kernel exited unexpectedly. stderr tail:\n{}",
+                                    inner.stderr_tail()
+                                ))));
+                            }
                             inner.cleanup_resources();
                         }
                         break;
@@ -420,3 +435,7 @@ async fn dispatch_host_request(
         )),
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/pump.rs"]
+mod tests;

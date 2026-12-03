@@ -22,7 +22,7 @@ use crate::{
     SNAPSHOT_DISPOSE_TIMEOUT_MS,
 };
 
-const STDERR_TAIL_CAP: usize = 16_384;
+const FAULTHANDLER_EXEC_LINE: &str = "--IPKernelApp.exec_lines=[\"__import__('faulthandler').enable(getattr(__import__('sys').stderr, '_original_stdstream_copy', 2), all_threads=False)\"]";
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum ExecuteError {
@@ -167,7 +167,7 @@ pub(crate) struct Inner {
     pub(crate) pending_control: Mutex<HashMap<String, (String, oneshot::Sender<()>)>>,
     pub(crate) comm_targets: Mutex<HashMap<String, String>>,
     pub(crate) handled_host_comm_ids: Mutex<HashSet<String>>,
-    pub(crate) kernel_stderr: Mutex<String>,
+    pub(crate) kernel_stderr: Mutex<crate::stderr::Stderr>,
     pub(crate) in_flight_host: Mutex<Vec<(String, tokio::task::JoinHandle<()>)>>,
     pub(crate) snapshot: Option<KernelSnapshotConfig>,
     pub(crate) snapshot_timer: Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -248,6 +248,9 @@ fn spawn_kernel_process(
         .args([
             "--HistoryManager.enabled=False",
             "--InteractiveShell.cache_size=0",
+            // Incident: a kernel killed by SIGSEGV left no Python line in its stderr. ipykernel
+            // points fd 2 at a pipe its own thread drains, so the dump goes to the saved copy.
+            FAULTHANDLER_EXEC_LINE,
         ])
         // ipykernel's parent poller exits the kernel if this pid dies
         // (covers SIGKILL of the owner).
@@ -319,30 +322,16 @@ impl Inner {
 
     pub(crate) fn diagnostic(&self, message: &str) {
         if let Ok(mut stderr) = self.kernel_stderr.lock() {
-            stderr.push_str("[kernel] ");
-            stderr.push_str(message);
-            if !message.ends_with('\n') {
-                stderr.push('\n');
-            }
-            trim_tail(&mut stderr);
+            let end = if message.ends_with('\n') { "" } else { "\n" };
+            stderr.push(&format!("[kernel] {message}{end}"));
         }
     }
 
     pub(crate) fn stderr_tail(&self) -> String {
-        let tail = self
-            .kernel_stderr
+        self.kernel_stderr
             .lock()
-            .map(|stderr| {
-                let chars: Vec<char> = stderr.chars().collect();
-                let start = chars.len().saturating_sub(1_024);
-                chars[start..].iter().collect::<String>()
-            })
-            .unwrap_or_default();
-        if tail.is_empty() {
-            "(empty)".to_owned()
-        } else {
-            tail
-        }
+            .map(|stderr| stderr.shown())
+            .unwrap_or_default()
     }
 
     pub(crate) fn build(
@@ -434,14 +423,15 @@ impl Inner {
         }
     }
 
+    pub(crate) fn take_active(
+        &self,
+    ) -> Option<oneshot::Sender<Result<ExecuteResult, ExecuteError>>> {
+        let mut active = self.active.lock().ok()?;
+        active.take()?.result_tx.take()
+    }
+
     pub(crate) fn reject_active(&self, error: ExecuteError) {
-        let mut sender = None;
-        if let Ok(mut active) = self.active.lock()
-            && let Some(mut current) = active.take()
-        {
-            sender = current.result_tx.take();
-        }
-        if let Some(tx) = sender {
+        if let Some(tx) = self.take_active() {
             let _ = tx.send(Err(error));
         }
         self.idle_notify.notify_waiters();
@@ -489,17 +479,6 @@ impl Drop for Inner {
     }
 }
 
-pub(crate) fn trim_tail(text: &mut String) {
-    if text.len() > STDERR_TAIL_CAP {
-        let boundary = text
-            .char_indices()
-            .map(|(index, _)| index)
-            .find(|index| *index >= text.len() - STDERR_TAIL_CAP)
-            .unwrap_or(0);
-        text.drain(..boundary);
-    }
-}
-
 impl KernelManager {
     pub fn new(options: KernelOptions) -> Result<Self, String> {
         Ok(Self {
@@ -528,7 +507,7 @@ impl KernelManager {
                 pending_control: Mutex::new(HashMap::new()),
                 comm_targets: Mutex::new(HashMap::new()),
                 handled_host_comm_ids: Mutex::new(HashSet::new()),
-                kernel_stderr: Mutex::new(String::new()),
+                kernel_stderr: Mutex::default(),
                 in_flight_host: Mutex::new(Vec::new()),
                 snapshot: options.snapshot,
                 snapshot_timer: Mutex::new(None),
