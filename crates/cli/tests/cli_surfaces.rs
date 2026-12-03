@@ -71,10 +71,10 @@ fn login_logout_round_trip() -> TestResult {
     assert_eq!(stored["kind"], "key");
     assert_eq!(stored["access"], "sk-newgw");
 
-    // A dotted id config.json accepts logs in too; its token file name rewrites the dot.
+    // A dotted id config.json accepts logs in too, in a token file of its own.
     let dotted = login(&["login", "gw.local"], "sk-dotted\n")?;
     assert_eq!(dotted.status.code(), Some(0), "{:?}", dotted);
-    assert!(home.join(".yi/providers/tokens/gw_local.json").exists());
+    assert!(home.join(".yi/providers/tokens/gw.local.json").exists());
 
     // The documented path: the key comes from stdin, never argv.
     let saved = login(&["login", "openai"], "sk-test-pasted\n")?;

@@ -11,6 +11,7 @@ const EXPIRY_SLACK: Duration = Duration::from_secs(30);
 /// on the expired token it came in with.
 const LOCK_POLL: Duration = Duration::from_millis(80);
 const LOCK_WAIT: Duration = Duration::from_secs(50);
+const OWNER: &str = "provider";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -56,6 +57,11 @@ pub(crate) fn safe(provider: &str) -> String {
         .collect()
 }
 
+fn owner(path: &std::path::Path) -> Option<String> {
+    let value: Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+    value.get(OWNER)?.as_str().map(str::to_owned)
+}
+
 #[expect(
     clippy::disallowed_methods,
     reason = "token expiry timestamps are this module's job"
@@ -91,10 +97,22 @@ impl Store {
         Self::open(Self::default_root())
     }
 
+    fn file(&self, name: &str) -> PathBuf {
+        self.root.join("tokens").join(format!("{name}.json"))
+    }
+
     fn path(&self, provider: &str) -> PathBuf {
-        self.root
-            .join("tokens")
-            .join(format!("{}.json", safe(provider)))
+        self.file(&provider.replace('/', "%2F"))
+    }
+
+    /// Incident: `gw.local` and `gw_local` once shared a file. A key still under the folded
+    /// name is read only if it records no owner, so one saved since is never borrowed.
+    fn folded(&self, provider: &str) -> Option<PathBuf> {
+        let path = self.file(&safe(provider));
+        if path == self.path(provider) {
+            return None;
+        }
+        (path.exists() && owner(&path).is_none()).then_some(path)
     }
 
     /// Every stored provider id, read from the token directory itself so a provider
@@ -105,11 +123,9 @@ impl Store {
             .flatten()
             .flatten()
             .filter_map(|entry| {
-                entry
-                    .file_name()
-                    .to_str()
-                    .and_then(|name| name.strip_suffix(".json"))
-                    .map(str::to_owned)
+                let name = entry.file_name();
+                let stem = name.to_str()?.strip_suffix(".json")?;
+                Some(owner(&entry.path()).unwrap_or_else(|| stem.to_owned()))
             })
             .collect();
         found.sort();
@@ -121,6 +137,8 @@ impl Store {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
         }
+        let mut extra = credential.extra.clone();
+        extra.insert(OWNER.to_owned(), provider.into());
         let file = CredentialFile {
             version: CREDENTIAL_SCHEMA,
             kind: match credential.kind {
@@ -133,7 +151,7 @@ impl Store {
             account: credential.account.clone(),
             org: credential.org.clone(),
             project: credential.project.clone(),
-            extra: credential.extra.clone(),
+            extra,
         };
         // Atomic + 0600 like the profile generator: the token never sits on disk
         // with wider permissions, and a crash leaves the old file, not a half one.
@@ -151,8 +169,12 @@ impl Store {
     }
 
     pub fn load(&self, provider: &str) -> Option<Credential> {
+        let mut path = self.path(provider);
+        if !path.exists() {
+            path = self.folded(provider)?;
+        }
         let file: CredentialFile =
-            serde_json::from_str(&std::fs::read_to_string(self.path(provider)).ok()?).ok()?;
+            serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
         let kind = match file.kind.as_str() {
             "oauth" => Kind::Oauth,
             "key" => Kind::Key,
@@ -171,9 +193,10 @@ impl Store {
     }
 
     pub fn delete(&self, provider: &str) -> Result<()> {
-        let path = self.path(provider);
-        if path.exists() {
-            std::fs::remove_file(&path).map_err(|error| error.to_string())?;
+        for path in [Some(self.path(provider)), self.folded(provider)] {
+            if let Some(path) = path.filter(|path| path.exists()) {
+                std::fs::remove_file(&path).map_err(|error| error.to_string())?;
+            }
         }
         Ok(())
     }
@@ -321,6 +344,42 @@ mod tests {
     }
 
     #[test]
+    fn ids_that_differ_in_punctuation_keep_their_own_keys() {
+        let root = std::env::temp_dir().join(format!("yi-oauth-twins-{}", std::process::id()));
+        let store = Store::open(root.clone());
+        store.save("gw_local", &credential("under")).unwrap();
+        assert!(
+            store.load("gw.local").is_none(),
+            "no borrowing a key saved for another id"
+        );
+        store.save("gw.local", &credential("dot")).unwrap();
+        store.save("a:b", &credential("colon")).unwrap();
+        assert_eq!(store.load("gw_local").unwrap().access, "under");
+        assert_eq!(store.load("gw.local").unwrap().access, "dot");
+        assert_eq!(store.list(), ["a:b", "gw.local", "gw_local"]);
+        store.delete("gw.local").unwrap();
+        assert_eq!(store.load("gw_local").unwrap().access, "under");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_key_filed_under_the_folded_name_still_loads_and_logs_out() {
+        let root = std::env::temp_dir().join(format!("yi-oauth-folded-{}", std::process::id()));
+        let store = Store::open(root.clone());
+        let old = root.join("tokens/my_gw.json");
+        std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+        std::fs::write(
+            &old,
+            r#"{"version":1,"kind":"key","access":"sk-old","expires_ms":0}"#,
+        )
+        .unwrap();
+        assert_eq!(store.load("my.gw").unwrap().access, "sk-old");
+        store.delete("my.gw").unwrap();
+        assert!(store.load("my.gw").is_none() && !old.exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn list_reads_the_token_directory_and_the_lock_name_is_sanitized() {
         let root = std::env::temp_dir().join(format!("yi-oauth-list-{}", std::process::id()));
         let store = Store::open(root.clone());
@@ -328,7 +387,7 @@ mod tests {
         store.save("weird/name", &credential("b")).unwrap();
         assert_eq!(
             store.list(),
-            vec!["openai".to_owned(), "weird_name".to_owned()]
+            vec!["openai".to_owned(), "weird/name".to_owned()]
         );
         store
             .with_refresh_lock("weird/name", || {
