@@ -46,6 +46,7 @@ import forge_pr  # noqa: E402
 import forgejo_pr_comment  # noqa: E402
 import gitrun  # noqa: E402
 import ledger  # noqa: E402
+import tape  # noqa: E402
 import forge_tracking  # noqa: E402
 from check_commit_style import subject_errors  # noqa: E402
 from check_pr_metadata import CITE, DRAFT, section, template_problems  # noqa: E402
@@ -872,6 +873,10 @@ def sdk_call(binary, schema, cwd, write, model, thinking, env, sessions, flags):
     return run
 
 
+# What a round's caller is asking for, set per worker thread, so a model launch goes on the tape named by its PR and lens.
+LAUNCH = threading.local()
+
+
 def ask(prompt, schema, cwd, *, write=False, deadline=900, model=None, thinking=None, env=None, sessions=None, meter=None,
         until=None, flags=(), attempts=None):
     """One `yi ask` answering `schema`; raises forge.Unanswered, and appends each attempt's (exit, error) to `attempts`. A reader runs under --confirm
@@ -890,6 +895,7 @@ def ask(prompt, schema, cwd, *, write=False, deadline=900, model=None, thinking=
         command += ["--model", model]
     if thinking:
         command += ["--thinking", thinking]
+    tape.launch({**getattr(LAUNCH, "row", {}), "model": model or "", "thinking": thinking or "", "path": ask_path(), "write": write})
     # Measured: 2 of the first 10 replayed rounds lost a lens to two malformed answers in a row,
     # and a forge round lost one to a host that closed mid-answer (exit 1, 503 provider_overloaded).
     # A lens reads PR text; the forge token it never needs stays out of its reach.
@@ -960,6 +966,11 @@ def ask(prompt, schema, cwd, *, write=False, deadline=900, model=None, thinking=
     raise forge.Unanswered(f"yi ask exited {out.returncode}: {out.stderr.strip()[-600:]}")
 
 
+def chosen_lenses(probes, diff, full_read, narrow=lambda fit: fit):
+    """The lenses a round over `diff` asks: every probe whose paths it touches, narrowed to those a retry still owes."""
+    return list(narrow({name: p for name, p in probes.items() if applies(p, added_at(diff), full_read)}).values())
+
+
 def read_round(pr, diff, base, sha, tree, answer, probes, full_read=True, own=None, carry=(), fix_note="", memory=(), narrow=lambda fit: fit,
                intent=None):
     body = pr.get("body") or ""
@@ -971,12 +982,13 @@ def read_round(pr, diff, base, sha, tree, answer, probes, full_read=True, own=No
     whole diff, a list): a finding that undoes a recorded cut or keep is dropped and its reason appended."""
     added = added_at(diff)
     own = added if own is None else own
-    chosen = list(narrow({name: p for name, p in probes.items() if applies(p, added, full_read)}).values())
+    chosen = chosen_lenses(probes, diff, full_read, narrow)
     unanswered = []
     records, whole, refused = intent or ((), "", [])
     against = 0
 
     def tried(what, *call):
+        LAUNCH.row = {"pr": pr.get("number"), "head": sha, "what": what if what.endswith(" lens") else "refuter"}
         try:
             return answer(*call)
         except forge.Unanswered as err:
@@ -1142,6 +1154,22 @@ def lost_only(probes, attempts, head, holds=on_head):
     return {name: p for name, p in probes.items() if p["id"] in (owed(attempts, head, holds) or ())} or probes
 
 
+def round_range(pr, rounds):
+    """(merge base, the base this round reads from, the diff it reads) for the PR's head, all from the checkout's git."""
+    git, sha = functools.partial(forge_pr.git, timeout=forge_pr.GIT_SECS), pr["head"]["sha"]
+    git("fetch", "-q", "origin", pr["base"]["ref"])
+    merge_base = git("merge-base", f"origin/{pr['base']['ref']}", sha, check=True)
+
+    def is_ancestor(rev):
+        # A round's head a force-push dropped is in no history git holds, so exit 128 reads as "no".
+        try:
+            return forge_pr.ancestor(rev, sha)
+        except gitrun.Failed:
+            return False
+    base = delta_base(rounds, merge_base, is_ancestor, sha)
+    return (merge_base, *review_diff(git, merge_base, base, sha)[::-1])
+
+
 def read_pr(repo, number, allowed):
     """One round's reading of a PR, posted nowhere: the number it would take, its range and
     its findings. Raises forge.Unanswered when a lens or refuter stays silent."""
@@ -1153,16 +1181,7 @@ def read_pr(repo, number, allowed):
     inherit = [f for f in retry["findings"] if f.get("severity") in REPORTED and f.get("lens") not in INTAKE] if retry else []
     with checked_out(sha, f"refs/pull/{number}/head") as tree:
         git = functools.partial(forge_pr.git, timeout=forge_pr.GIT_SECS)
-        git("fetch", "-q", "origin", pr["base"]["ref"])
-        merge_base = git("merge-base", f"origin/{pr['base']['ref']}", sha, check=True)
-        def is_ancestor(rev):
-            # A round's head a force-push dropped is in no history git holds, so exit 128 reads as "no".
-            try:
-                return forge_pr.ancestor(rev, sha)
-            except gitrun.Failed:
-                return False
-        base = delta_base(rounds, merge_base, is_ancestor, sha)
-        diff, base = review_diff(git, merge_base, base, sha)
+        merge_base, base, diff = round_range(pr, rounds)
         whole = git("diff", f"{merge_base}..{sha}")
         own = added_at(whole)
         mine = set(own)

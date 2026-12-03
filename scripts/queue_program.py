@@ -83,6 +83,8 @@ class Snapshot:
     reading: bool = False
     merged: dict = dataclasses.field(default_factory=dict, compare=False)
     paths: dict = dataclasses.field(default_factory=dict, compare=False)
+    # Invariant: another bot's program (scripts/review_program.py) holds its own closed set of reads in the same snapshot.
+    reads: dict = dataclasses.field(default=None, compare=False)
 
     def get(self, kind, *args, also=()):
         """The answer to read `kind` of `args`; `also` is what the read needs beside its key (the listing, the clock)."""
@@ -91,7 +93,7 @@ class Snapshot:
             if not self.reading:
                 raise Unread(f"the snapshot holds no {kind} {args}")
             try:
-                self.answers[key] = ("ok", READS[kind](*args, *also))
+                self.answers[key] = ("ok", (self.reads or READS)[kind](*args, *also))
             except (Exception, SystemExit) as err:
                 self.answers[key] = ("raised", err)
         held, answer = self.answers[key]
