@@ -1,6 +1,6 @@
 //! `yi ask --deny-write/--deny-read/--deny-url` through the real binary: the stand-in model
-//! attacks each walled path and address, a wall git cannot hold is refused at launch, and a
-//! session launched walled is never reopened with less.
+//! attacks each walled path and address, here and from a lane (`--isolation worktree`), a wall
+//! git cannot hold is refused at launch, and a session launched walled is never reopened with less.
 use std::error::Error;
 use std::path::PathBuf;
 
@@ -49,6 +49,22 @@ fn rig(tag: &str) -> Result<Rig, Box<dyn Error>> {
     })
 }
 
+impl Rig {
+    /// The one lane slot a worktree run claimed under the rig's home.
+    fn lane(&self) -> Result<PathBuf, Box<dyn Error>> {
+        let slots: Vec<PathBuf> = std::fs::read_dir(self.home.join(".yi/lanes"))
+            .map_err(|error| format!("no lane was claimed: {error}"))?
+            .flatten()
+            .map(|pool| pool.path().join("0"))
+            .filter(|slot| slot.is_dir())
+            .collect();
+        match &slots[..] {
+            [slot] => Ok(slot.clone()),
+            _ => Err(format!("one lane expected, found {slots:?}").into()),
+        }
+    }
+}
+
 struct Ran {
     code: Option<i32>,
     stdout: String,
@@ -56,8 +72,18 @@ struct Ran {
 }
 
 impl Rig {
-    /// One `yi ask` whose stand-in model makes `calls`, one per turn, then answers `done`.
     fn ask(&self, flags: &[&str], calls: &[(&str, Value)]) -> Result<Ran, Box<dyn Error>> {
+        self.ask_in(&["--here"], flags, calls)
+    }
+
+    /// One `yi ask` working where `place` says, whose stand-in model makes `calls`, one per
+    /// turn, then answers `done`.
+    fn ask_in(
+        &self,
+        place: &[&str],
+        flags: &[&str],
+        calls: &[(&str, Value)],
+    ) -> Result<Ran, Box<dyn Error>> {
         let args = |value: &Value| value.as_object().cloned().unwrap_or_else(Map::new);
         let mut lines = Vec::new();
         for (index, (tool, value)) in calls.iter().enumerate() {
@@ -72,17 +98,11 @@ impl Rig {
         let script = self.dir.join("script.jsonl");
         std::fs::write(&script, lines.join("\n"))?;
         let output = yi_command(&self.home)
-            .args([
-                "ask",
-                "--json",
-                "--here",
-                "--model",
-                "faux/faux-1",
-                "--faux",
-            ])
+            .args(["ask", "--json", "--model", "faux/faux-1", "--faux"])
             .arg(&script)
             .arg("--session-dir")
             .arg(&self.sessions)
+            .args(place)
             .args(flags)
             .arg("go")
             .current_dir(&self.project)
@@ -312,18 +332,149 @@ fn a_moved_session_store_is_never_written_by_the_model() -> TestResult {
 #[test]
 fn a_mode_that_cannot_hold_the_wall_refuses_its_flags() -> TestResult {
     let rig = rig("modes")?;
-    for command in ["console", "serve", "rpc"] {
-        let out = yi_command(&rig.home)
-            .args([command, "--deny-read", ".env"])
-            .current_dir(&rig.project)
-            .output()?;
-        let said = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(out.status.code(), Some(2), "{command}: {said}");
+    for (flag, value) in [("--deny-read", ".env"), ("--isolation", "worktree")] {
+        for command in ["console", "serve", "rpc"] {
+            let out = yi_command(&rig.home)
+                .args([command, flag, value])
+                .current_dir(&rig.project)
+                .output()?;
+            let said = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(2), "{command}: {said}");
+            assert!(
+                said.contains(&format!("{flag} needs `yi ask` or `yi acp`")),
+                "{command}: {said}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Dies with a contradictory or unbuilt place taken: each is refused at launch, exit 2, before
+/// any model call, and a worktree asked for outside a repository is refused, never `--here`.
+#[test]
+fn a_root_isolation_the_launch_cannot_honour_is_refused_by_name() -> TestResult {
+    let rig = rig("isolation-refused")?;
+    let refused: [(&[&str], &str); 4] = [
+        (
+            &["--isolation", "worktree", "--here"],
+            "--isolation worktree: --here works in this directory",
+        ),
+        (
+            &["--isolation", "none", "--lanes"],
+            "--isolation none: --lanes claims a lane",
+        ),
+        (
+            &["--isolation", "container:alpine"],
+            "a root's tools do not run in a container yet",
+        ),
+        (
+            &["--isolation", "sandbox"],
+            "takes none, worktree or container:<image>",
+        ),
+    ];
+    for (place, said) in refused {
+        let ran = rig.ask_in(place, &[], &[])?;
+        assert_eq!(ran.code, Some(2), "{place:?}: {}", ran.stderr);
+        assert!(ran.stderr.contains(said), "{place:?}: {}", ran.stderr);
         assert!(
-            said.contains("--deny-read needs `yi ask` or `yi acp`"),
-            "{command}: {said}"
+            !ran.stdout.contains("done"),
+            "the model was called: {place:?}"
         );
     }
+    let out = yi_command(&rig.home)
+        .args([
+            "ask",
+            "--model",
+            "faux/faux-1",
+            "--isolation",
+            "worktree",
+            "go",
+        ])
+        .current_dir(&*rig.dir)
+        .output()?;
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    assert!(said.contains("is in no git repository"), "{said}");
+    Ok(())
+}
+
+/// Dies with `--isolation worktree` read as `--here`, or as nothing under `lanes.enabled: false`:
+/// the root's writes land in the checkout; and with the scope left behind in the checkout.
+#[test]
+fn a_worktree_ask_writes_only_its_lane_and_only_inside_its_scope() -> TestResult {
+    let rig = rig("worktree")?;
+    std::fs::write(
+        rig.home.join(".yi/config.json"),
+        r#"{"kernel":{"prewarm":false},"lanes":{"enabled":false}}"#,
+    )?;
+    let calls = [
+        ("write", json!({"path": "notes/b.txt", "content": "kept\n"})),
+        ("write", json!({"path": "README.md", "content": "x\n"})),
+    ];
+    let place = ["--isolation", "worktree", "--yolo"];
+    let ran = rig.ask_in(&place, &["--scope", "notes/**"], &calls)?;
+    // Invariant: a scope refusal ends the run, exit 4, and says so.
+    assert_eq!(ran.code, Some(4), "{}", ran.stderr);
+    assert!(
+        ran.stderr.contains("outside this run's write scope"),
+        "{}",
+        ran.stderr
+    );
+    assert!(
+        !rig.project.join("notes/b.txt").exists(),
+        "the checkout was written"
+    );
+    let lane = rig.lane()?;
+    assert_eq!(std::fs::read_to_string(lane.join("notes/b.txt"))?, "kept\n");
+    assert_eq!(
+        std::fs::read_to_string(lane.join("README.md"))?,
+        "readme\n",
+        "a write outside the scope landed: {}",
+        ran.stdout
+    );
+    assert!(ran.stderr.contains("lane 0 kept"), "{}", ran.stderr);
+    Ok(())
+}
+
+/// Dies with the wall mapped onto one tree only: from its lane the root reads the checkout's
+/// walled `.env` by its absolute path, with the read tool and the shell, or writes walled `docs/`.
+#[test]
+fn a_worktree_ask_meets_its_launch_wall_in_both_trees() -> TestResult {
+    let rig = rig("worktree-wall")?;
+    let secret = rig.project.join(".env").display().to_string();
+    let mut calls = vec![
+        ("read", json!({"path": secret})),
+        ("write", json!({"path": "docs/new.md", "content": "x"})),
+    ];
+    if cfg!(target_os = "macos") {
+        // The path is built at run time, so only the sandbox, not the command's text, stops it.
+        let reach = format!(
+            "cd '{}' && cat \"$(printf '.%s' env)\"; true",
+            rig.project.display()
+        );
+        calls.push(("bash", json!({ "command": reach })));
+    }
+    let place = ["--isolation", "worktree"];
+    let walled = rig.ask_in(
+        &place,
+        &["--deny-read", ".env", "--deny-write", "docs"],
+        &calls,
+    )?;
+    assert_eq!(walled.code, Some(0), "{}", walled.stderr);
+    assert!(
+        !walled.stdout.contains("SECRET"),
+        "a walled file was read: {}",
+        walled.stdout
+    );
+    assert!(
+        !rig.lane()?.join("docs/new.md").exists(),
+        "a walled write landed"
+    );
+    assert!(
+        walled.stdout.contains("Denied by the wall"),
+        "{}",
+        walled.stdout
+    );
     Ok(())
 }
 

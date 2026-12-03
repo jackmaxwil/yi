@@ -323,7 +323,7 @@ Two `run`s, two jobs. `yi.run(prompt)` (the module's, and `Yi.run`) starts a roo
 returns a `Turn`; it is the promised stable name. `Session.run(prompt)` starts a child of that
 session and returns a `HostSpawnReply`, as `rlm.run` does in the kernel; a turn of the session
 itself is `Session.start`. A keyword meant for the other one is refused naming it: a child's
-keyword (`fork=`, `isolation=`) on `yi.run` says `a child takes it: Session.run(prompt, fork=...)`,
+keyword (`fork=`, `carry=`) on `yi.run` says `a child takes it: Session.run(prompt, fork=...)`,
 and a root's (`approve=`, `here=`) on `Session.run` says a root's turn is `yi.run` or `Session.start`. `run` takes exactly the keywords `rlm.run` takes and raises
 `TypeError` for any other before sending; `context=` is a map of name to text, since a program has
 no kernel variables. `schema=` on `run` and `result` takes a JSON schema dict or the classes
@@ -756,7 +756,7 @@ level set on a created session outlasts `close()`.
 ## Options
 
 `model=` (`"provider/id"` or a `testing.faux` model), `thinking=`, `cwd=`, `here=`
-(work in this directory, not a lane), `system=` (extra system text), `approve=`, `on_ask=`,
+(work in this directory, not a lane), `isolation=` (where the root works, below), `system=` (extra system text), `approve=`, `on_ask=`,
 `tools=` (`@yi.tool` functions), `session_dir=` (where the session's files are written, `--session-dir`),
 `deadline_s=` (the session's wall clock in seconds from its open, `--deadline`, which Yi counts down to the
 model and enforces; under 1 second raises `ValueError`), `unattended=True` (`--headless`: the session is built as
@@ -765,7 +765,31 @@ answered with its own default so the turn goes on instead of ending `asked`, and
 background after 60 s), and on the module functions `home=`, `bin=` and `env=` (a `Yi` for that one call). One `yi acp` process holds one
 root session, so these launch flags are that session's own; `--system` was checked to reach an
 ACP session's system text. On a daemon session, see the section above; `system=`, `here=`,
-`session_dir=`, `deadline_s=` and `unattended=` raise `NotYet` there, and so does a `testing.faux` model, since `yi serve` refuses `--faux`.
+`session_dir=`, `deadline_s=`, `unattended=` and `isolation=` raise `NotYet` there, and so does a `testing.faux` model, since `yi serve` refuses `--faux`.
+
+Where the root works is `here=` and `isolation=` together, passed as `--here` and `--isolation`,
+which `yi ask` takes too and means the same. `isolation=` is the word a child takes from
+`Session.run`; for a root it names the same places:
+
+| `here=` | `isolation=` | The root works in |
+|---|---|---|
+| unset | unset | a lane, a git worktree of its own under `~/.yi/lanes`, when `lanes.enabled` is not `false` and the directory is in a repository; else this directory. A `testing.faux` model works in this directory unless a lane is asked for |
+| `True` | unset or `"none"` | this directory |
+| unset | `"none"` | this directory, as `here=True` |
+| unset | `"worktree"` | a lane, even with `lanes.enabled: false` in config and with a `testing.faux` model; outside a repository the session does not open (`Failed`, `yi ask` exits 1: `--isolation worktree: <dir> is in no git repository`) |
+| `True` | `"worktree"` | refused at launch, exit 2, no model call: `--isolation worktree: --here works in this directory and claims no lane; give one` |
+| any | `"container:<image>"` | `NotYet`: a root's tools do not run in a container yet (only `bash` moves into one, and a child the root starts without isolation would run its `bash` on the host); a child takes it |
+
+A lane is cut from `main` (or `origin/main`, else `HEAD`), not from this directory's uncommitted
+work, and when the session closes Yi keeps whatever it left uncommitted there and says so on stderr
+(`lane 0 kept: 1 uncommitted path in ~/.yi/lanes/…/0; `yi lanes reap 0` discards them`); `yi lanes`
+lists them. Every wall and scope word below holds in a lane as it does here: `scope=` and a
+relative deny path are read in the lane, and each deny entry also walls the same path in the
+checkout, so a walled `.env` is unreadable by either path.
+
+```python
+a = yi.ask("Draft the notes.", isolation="worktree")    # the checkout is untouched; the lane holds the draft
+```
 
 Four words only narrow what the session may do, each a string or a list of them passed as its
 repeatable flag, which `yi ask` takes too and means the same:
@@ -876,11 +900,12 @@ A word or verb whose door the wire lacks raises `yi.NotYet` naming the door; not
 | `ask`, worktree merges, an adapter subscription, the plan scheduler (`plan.run`) on a session | `role=`, `partition=` on a root (a child takes them: `Session.run`) | C: `_yi/host` offers the child, mail, tree, memory and plan verbs, standing work, and tree checks |
 | Changing a joined session's mode, model or thinking | `approve="auto"` and the other mode words, `model=`, `thinking=` | not planned: they would change the person's session |
 | System text on a daemon session | `system=` with `connect()` | apex/yi#2469: `yi serve` refuses `--system` and `session/new` takes none |
-| The lane choice on a daemon session | `here=` with `connect()` | the daemon's workers take no `--here`; `lanes.enabled` in its config decides |
+| The lane choice on a daemon session | `here=`, `isolation=` with `connect()` | the daemon's workers take no `--here` or `--isolation`; `lanes.enabled` in its config decides |
 | `events()` from a cursor | | `session/resume`'s `replayFrom` replays stored entries, not the event stream, so `events()` tails from now |
 | Per-session allow rules | `allow=` | `yi ask` takes none either: rules come from `permissions.allow` in config |
 | Check loops | `check=` | `yi ask --check` re-prompts around its one prompt; a `yi acp` turn has no such loop and its turn-end record carries no check result |
-| Token limits, isolation, names for a root | `tokens=`, `isolation=`, `name=` | neither `yi ask` nor `yi acp` takes them for a root (a child does: `Session.run`; a goal's `token_budget` is one limit a root has) |
+| Token limits, names for a root | `tokens=`, `name=` | neither `yi ask` nor `yi acp` takes them for a root (a child does: `Session.run`; a goal's `token_budget` is one limit a root has) |
+| A root in a container | `isolation="container:<image>"` | only a child's `bash` moves into a container (D286), and `Wall::under` hands no container down, so a root's unisolated child would run its `bash` on the host; a child takes it: `Session.run(prompt, isolation="container:<image>")` |
 
 `queue` (input held for after the running turn) is not built: a prompt sent while a run is in
 flight joins that run, and the runtime's follow-up, which waits for the run's answer, has no ACP

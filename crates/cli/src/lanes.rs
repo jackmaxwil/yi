@@ -31,8 +31,8 @@ pub(crate) type Claimed = (
     Option<yi_runtime::lane::Pool>,
 );
 
-/// D119: a root session claims a lane unless `--here`, `lanes.enabled: false` or no
-/// repository; a full pool at an interactive start asks, outside the pool lock (D144).
+/// D119: a root session claims a lane unless `--here`, `lanes.enabled: false` (which
+/// `--isolation worktree` outranks) or no repository; a full pool interactively asks (D144).
 pub(crate) fn claim_lane(
     args: &Args,
     home: &std::path::Path,
@@ -41,10 +41,16 @@ pub(crate) fn claim_lane(
     use yi_runtime::lane::{LaneError, Pool, land::claim_root};
     let pool = match Pool::open(home, &effective_cwd(args), lane_slots()) {
         Ok(pool) => pool,
+        Err(LaneError::NotARepo(dir)) if args.worktree => {
+            return Err(format!(
+                "--isolation worktree: {} is in no git repository, so there is no worktree to claim",
+                dir.display()
+            ));
+        }
         Err(LaneError::NotARepo(_)) => return Ok((None, None)),
         Err(error) => return Err(error.to_string()),
     };
-    if args.here || configured_lanes().enabled == Some(false) {
+    if args.here || (!args.worktree && configured_lanes().enabled == Some(false)) {
         return Ok((None, Some(pool)));
     }
     let session = session
