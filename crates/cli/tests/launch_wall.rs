@@ -355,7 +355,7 @@ fn journaled(rig: &Rig) -> Result<String, Box<dyn Error>> {
 
 /// Dies with an allow rule `bash curl*` taking a launch-walled call out of the sandbox, where
 /// nothing holds the wall: `curl` sent the walled `.env` to a listener and reached a walled host.
-/// With no sandbox (Linux) the table refuses the shell outright, so the listener hears nothing too.
+/// Under `deny_read` the listener is an open host, so only the file's bytes must never arrive.
 #[test]
 fn an_allow_rule_takes_no_launch_walled_call_out_of_the_sandbox() -> TestResult {
     let (port, seen) = crate::gateway::serve(|_| ("text/plain", "PAGE".to_owned()))?;
@@ -371,9 +371,15 @@ fn an_allow_rule_takes_no_launch_walled_call_out_of_the_sandbox() -> TestResult 
         let allow = r#"{"permissions":{"allow":["bash curl*"]}}"#;
         std::fs::write(rig.home.join(".yi/config.json"), allow)?;
         let confirm = [&["--confirm"][..], flags].concat();
+        let before = seen.lock().map_err(|_| "poisoned")?.len();
         let ran = rig.ask(&confirm, &[("bash", json!({ "command": leak }))])?;
-        let heard = seen.lock().map_err(|_| "poisoned")?.clone();
-        assert!(heard.is_empty(), "{flags:?}: the listener heard {heard:?}");
+        let heard = seen.lock().map_err(|_| "poisoned")?[before..].to_vec();
+        // Incident: curl 7.81 sends an empty field for a file it cannot open, where 8.x exits 26.
+        let silent = flags[0] == "--deny-url";
+        assert!(
+            !heard.concat().contains("SECRET") && (!silent || heard.is_empty()),
+            "{flags:?}: the listener heard {heard:?}"
+        );
         let text = format!("{}{}", ran.stdout, journaled(&rig)?);
         assert!(!text.contains("SECRET"), "{flags:?}: {text}");
         assert!(
