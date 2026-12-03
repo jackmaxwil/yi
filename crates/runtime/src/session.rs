@@ -641,7 +641,10 @@ impl AgentSession {
                 &yi_session::BranchBounds::default(),
             )?
         };
-        let launch = crate::wall::journal(&self.wall(), &entries)?;
+        let launch = {
+            let whole = yi_session::lock_session(&store);
+            crate::wall::journal(&self.wall(), whole.entries())?
+        };
         let loaded = yi_context::project(&entries);
         let count = loaded.len();
         *self
