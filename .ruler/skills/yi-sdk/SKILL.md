@@ -230,8 +230,9 @@ not prompted.
 ## Narrowing a session
 
 `scope=` (a glob relative to the tree; a write inside it that no scope names is refused in every
-mode, and in the sandbox a shell, a cell or a check writes in the tree only under a folder a glob
-names whole, never `.git`, so a scoped shell cannot `git commit`) and the launch wall, `deny_write=`, `deny_read=` (paths) and `deny_url=` (URL prefixes), each a
+mode, and in the sandbox, in every mode, a shell, a cell or a check writes in the tree only under
+a real folder a glob names whole, never `.git`, and never the shared package caches, so a scoped
+shell cannot `git commit` or download a dependency) and the launch wall, `deny_write=`, `deny_read=` (paths) and `deny_url=` (URL prefixes), each a
 string or a list, are `yi ask`'s `--scope` and `--deny-*` flags on the private session. They only
 narrow. A wall git cannot hold (a `deny_read` file git already tracks or stores, a non-ASCII host)
 raises `yi.WallRefused` before any model call. With a wall, shell commands run only in the sandbox:

@@ -12,18 +12,30 @@ pub struct Scope {
     pub globs: Vec<String>,
     pub held: Vec<PathBuf>,
     pub open: Vec<PathBuf>,
+    /// The shared package caches, read-only under a scope: a build on the host runs what they hold.
+    pub caches: Vec<PathBuf>,
 }
 
-/// The folder `glob` names whole, relative to the tree; `Some("")` is the tree itself.
+/// The folder `glob` names whole, relative to the tree; `Some("")` is the tree itself, which only
+/// `**` names. Invariant: `.`, `..` or an empty part names a folder the write gate never matches.
 fn whole(glob: &str) -> Option<&str> {
-    let head = match glob {
-        "**" => "",
-        _ => glob
-            .strip_suffix("/**")
-            .unwrap_or(glob)
-            .trim_end_matches('/'),
-    };
-    (!head.contains(['*', '?', '[', ']', '{', '}', '\\'])).then_some(head)
+    if glob == "**" {
+        return Some("");
+    }
+    let head = glob.strip_suffix("/**").unwrap_or(glob);
+    let head = head.strip_suffix('/').unwrap_or(head);
+    let plain = (head.split('/')).all(|part| !matches!(part, "" | "." | ".."));
+    (plain && !head.contains(['*', '?', '[', ']', '{', '}', '\\'])).then_some(head)
+}
+
+/// Incident: a scope folder planted as a link opened where it led, `.` opening the whole tree.
+/// Invariant: a folder opens only while it is a real directory and no part below `tree` is a link.
+fn real_dir(tree: &Path, head: &str) -> bool {
+    let mut at = tree.to_path_buf();
+    (head.split('/')).all(|part| {
+        at.push(part);
+        std::fs::symlink_metadata(&at).is_ok_and(|meta| meta.is_dir())
+    })
 }
 
 fn under(path: &Path, dirs: &[PathBuf]) -> bool {
@@ -41,11 +53,12 @@ impl Sandbox {
         if globs.is_empty() || globs.iter().any(|glob| whole(glob) == Some("")) {
             return self;
         }
-        let real = yi_permission::resolve_links(tree);
-        // Invariant: a named folder that is a link out of the tree opens nothing.
         let open = (globs.iter().filter_map(|glob| whole(glob)))
-            .map(|head| tree.join(head))
-            .filter(|dir| yi_permission::resolve_links(dir).starts_with(&real));
+            .filter(|head| real_dir(tree, head))
+            .map(|head| tree.join(head));
+        let caches = (std::env::var_os("HOME").iter())
+            .flat_map(|home| Self::cache_roots(Path::new(home)))
+            .collect::<Vec<_>>();
         let gits = yi_permission::git_dirs(tree);
         // Invariant: a root the profile already grants inside the tree (a session store or a
         // kernel's dir placed there) stays open; one added later, an approval's, does not.
@@ -58,7 +71,10 @@ impl Sandbox {
             globs: globs.to_vec(),
             held: Vec::new(),
             open: Vec::new(),
+            caches: Vec::new(),
         });
+        scope.held.extend(caches.iter().cloned());
+        scope.caches.extend(caches);
         scope.held.push(tree.to_path_buf());
         scope.held.extend(gits);
         scope.open.extend(open.chain(granted));
@@ -103,9 +119,10 @@ impl Sandbox {
                 "(deny file-write* (require-all (require-any (subpath (param \"{key}\")) (subpath (param \"{resolved}\"))){open}))"
             )
         });
+        // Nothing but the real directory itself may stand at an open folder's own path.
         let anchored = (0..scope.open.len()).flat_map(|index| keys("OPEN", index)).map(|key| {
             format!(
-                "(deny file-write-unlink (require-all (literal (param \"{key}\")) (vnode-type DIRECTORY)))"
+                "(deny file-write-unlink (require-all (literal (param \"{key}\")) (vnode-type DIRECTORY)))\n(deny file-write* (require-all (literal (param \"{key}\")) (require-not (vnode-type DIRECTORY))))"
             )
         });
         held.chain(anchored).collect()
@@ -125,6 +142,13 @@ impl Sandbox {
         let (SandboxRefusal::Path(path), Some(scope)) = (refusal, &self.scope) else {
             return None;
         };
+        let globs = scope.globs.join(", ");
+        if under(&resolve_aliases(path), &scope.caches) {
+            return Some(format!(
+                "next: the sandbox refused writing `{}`: this run's write scope ({globs}) keeps the shared package caches read-only, since a build on the host runs what they hold, so a scoped build cannot download a new dependency. Do not retry; say in your answer which dependency it needs",
+                path.display()
+            ));
+        }
         if !self.scope_refuses(path) {
             return None;
         }
@@ -132,13 +156,15 @@ impl Sandbox {
             .map(|dir| format!("`{}`", dir.display()))
             .collect();
         let open = match open.is_empty() {
-            true => "nothing, since no scope glob names a whole folder".to_owned(),
+            true => {
+                "nothing, since no scope glob names a whole folder that exists as a real directory"
+                    .to_owned()
+            }
             false => open.join(", "),
         };
         Some(format!(
-            "next: the sandbox refused writing `{}`: it lies outside this run's write scope ({}), which a contained command meets too, in every mode. In the tree a contained command writes only under {open}; git's own files lie outside it too. Leave it unchanged, do not retry, and say in your answer what the fix needs there",
-            path.display(),
-            scope.globs.join(", ")
+            "next: the sandbox refused writing `{}`: it lies outside this run's write scope ({globs}), which a contained command meets too, in every mode. In the tree a contained command writes only under {open}; git's own files lie outside it too. Leave it unchanged, do not retry, and say in your answer what the fix needs there",
+            path.display()
         ))
     }
 }

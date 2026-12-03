@@ -175,7 +175,8 @@ impl Checker {
     /// the sandbox the same command met in bash. Yolo contains nothing, but under a launch wall.
     fn profile(&self, cwd: &std::path::Path) -> Option<yi_tools::Sandbox> {
         let broker = self.broker.as_ref()?;
-        if broker.mode() == yi_permission::PermissionMode::Yolo && !self.wall.binding() {
+        let held = self.wall.binding() || broker.holds_scope();
+        if broker.mode() == yi_permission::PermissionMode::Yolo && !held {
             return None;
         }
         broker.sandbox_for(cwd, &self.wall, &broker.kept_writes())
@@ -214,7 +215,10 @@ impl Checker {
         );
         let effect = crate::wall::table::Effect::Check.name();
         let lift = crate::wall::table::LAUNCHED;
-        (self.wall.table).unconfined(effect, (&self.wall, contained, network), lift)
+        let scoped = (self.broker.as_ref()).is_some_and(|broker| broker.holds_scope());
+        (self.wall.table)
+            .unconfined(effect, (&self.wall, contained, network), lift)
+            .or_else(|| (self.wall.table.scope_unconfined(effect, contained)).filter(|_| scoped))
     }
 
     /// What the sandbox stopped in this run, in the words a contained bash failure gets.
