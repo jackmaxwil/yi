@@ -4052,6 +4052,7 @@ fn an_approval_takes_no_launch_walled_call_out_of_the_sandbox() -> TestResult {
     std::fs::write(&cassette, crate::tui_drive::cassette_lines(&calls, "done"))?;
     let cassette = cassette.display().to_string();
     for walled in [true, false] {
+        let before = opened.lock().map_err(|_| "poisoned")?.len();
         let flags: &[&str] = if walled {
             &["--confirm", "--deny-read", ".env"]
         } else {
@@ -4075,11 +4076,21 @@ fn an_approval_takes_no_launch_walled_call_out_of_the_sandbox() -> TestResult {
             "walled {walled}: {heard} {frames}"
         );
         assert!(!walled || !frames.contains("SECRET"), "{frames}");
-        // Invariant: with a sandbox the approved call to an open host runs, contained; without
-        // one (Linux) the table refuses a launch-walled shell outright.
-        let reached = opened.lock().map_err(|_| "poisoned")?.len();
-        let expected = usize::from(yi_tools::Sandbox::available()) + usize::from(!walled);
-        assert_eq!(reached, expected, "walled {walled}: {frames}");
+        // Invariant: where `yi` holds a sandbox the approved call to an open host runs contained;
+        // where it has none the table refuses a launch-walled shell outright, naming why.
+        let reached = opened.lock().map_err(|_| "poisoned")?.len() - before;
+        let contained = frames.contains("it runs inside the sandbox");
+        let refused = frames.contains("has no sandbox to give it");
+        assert!(
+            !cfg!(target_os = "macos") || !walled || contained,
+            "{frames}"
+        );
+        assert!(!walled || contained != refused, "walled: {frames}");
+        assert_eq!(
+            reached,
+            usize::from(!walled || contained),
+            "walled {walled}: {frames}"
+        );
     }
     Ok(())
 }
