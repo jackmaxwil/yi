@@ -4297,3 +4297,431 @@ fn an_acp_session_never_writes_a_linked_session_dir_by_its_real_path() -> TestRe
     );
     Ok(())
 }
+
+fn turns_session(client: &mut AcpClient, dir: &std::path::Path) -> Result<String, Box<dyn Error>> {
+    client.request("init", "initialize", json!({"protocolVersion": 2}))?;
+    let params = json!({"cwd": dir.display().to_string(), "_meta": {"yi": {"turns": true}}});
+    let new = client.request("new", "session/new", params)?;
+    let id = new
+        .last()
+        .and_then(|frame| frame["result"]["sessionId"].as_str());
+    id.map(str::to_owned)
+        .ok_or_else(|| "missing sessionId".into())
+}
+
+/// The `messageIds` of each run's end record among `frames`, in the order the runs ended.
+fn ended_ids(frames: &[Value]) -> Vec<Value> {
+    (records(frames).into_iter())
+        .filter(Value::is_object)
+        .map(|turn| turn["messageIds"].clone())
+        .collect()
+}
+
+/// A prompt whose run waits on `go`, read until that wait runs; its message id.
+fn held_turn(client: &mut AcpClient, session_id: &str) -> Result<Value, Box<dyn Error>> {
+    prompt(
+        client,
+        "ahead",
+        session_id,
+        json!([{"type": "text", "text": "wait"}]),
+    )?;
+    let frames = until_a_tool_runs(client)?;
+    let reply = frames.iter().find(|frame| frame["id"] == "ahead");
+    let reply = reply.map_or(Value::Null, |frame| frame["result"]["messageId"].clone());
+    Ok(reply)
+}
+
+fn queue(client: &mut AcpClient, id: &str, session_id: &str) -> Result<Value, Box<dyn Error>> {
+    let text = json!([{"type": "text", "text": format!("queued {id}")}]);
+    let frames = client.request(
+        id,
+        "_yi/queue",
+        json!({"sessionId": session_id, "prompt": text}),
+    )?;
+    frames
+        .last()
+        .cloned()
+        .ok_or_else(|| "no reply to _yi/queue".into())
+}
+
+fn hold_script(
+    dir: &std::path::Path,
+    texts: &[&str],
+) -> Result<(String, std::path::PathBuf), Box<dyn Error>> {
+    let (go, wait) = blocking_tool(dir);
+    let mut turns = vec![json!({"tool": "bash", "args": {"command": wait}})];
+    turns.extend(texts.iter().map(|text| json!({"text": text})));
+    Ok((faux_script(dir, &turns)?, go))
+}
+
+/// Dies with a queued prompt joining the run ahead (one record naming both ids) or running out
+/// of order: each `_yi/queue` prompt is answered with its place at once and ends its own run.
+#[test]
+fn queued_prompts_each_take_their_own_run_after_the_one_ahead_in_order() -> TestResult {
+    let dir = temp_dir("queue-order")?;
+    let (script, go) = hold_script(&dir, &["first", "second", "third"])?;
+    let mut client = AcpClient::spawn_with(
+        &dir,
+        &["--model", "faux/faux-1", "--yolo", "--faux", &script],
+    )?;
+    let session_id = turns_session(&mut client, &dir)?;
+    let ahead = held_turn(&mut client, &session_id)?;
+    let (one, two) = (
+        queue(&mut client, "q1", &session_id)?,
+        queue(&mut client, "q2", &session_id)?,
+    );
+    assert_eq!(
+        (&one["result"]["queuePlace"], &two["result"]["queuePlace"]),
+        (&json!(1), &json!(2))
+    );
+    std::fs::write(&go, "")?;
+    let last = two["result"]["messageId"].clone();
+    let frames = read_allowing(&mut client, |frame| {
+        ended_ids(std::slice::from_ref(frame))
+            .iter()
+            .any(|ids| ids.as_array().is_some_and(|ids| ids.contains(&last)))
+    })?;
+    let expected = [
+        json!([ahead]),
+        json!([one["result"]["messageId"]]),
+        json!([last]),
+    ];
+    assert_eq!(
+        ended_ids(&frames),
+        expected,
+        "each prompt ends a run of its own, in the order queued"
+    );
+    client.finish()
+}
+
+/// Dies with a queue that grows without bound or refuses before its cap: eight prompts wait,
+/// the ninth is refused busy by a message naming the cap, and the eight are still dropped by name.
+#[test]
+fn the_queue_holds_eight_waiting_prompts_and_refuses_the_ninth_by_its_cap() -> TestResult {
+    let dir = temp_dir("queue-cap")?;
+    let (script, _go) = hold_script(&dir, &[])?;
+    let mut client = AcpClient::spawn_with(
+        &dir,
+        &["--model", "faux/faux-1", "--yolo", "--faux", &script],
+    )?;
+    let session_id = turns_session(&mut client, &dir)?;
+    held_turn(&mut client, &session_id)?;
+    for place in 1..=8_u64 {
+        let reply = queue(&mut client, &format!("q{place}"), &session_id)?;
+        assert_eq!(reply["result"]["queuePlace"], json!(place), "{reply}");
+    }
+    let refused = queue(&mut client, "q9", &session_id)?;
+    assert_eq!(refused["error"]["code"], json!(-32000), "{refused}");
+    let why = refused["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        why.contains("8 prompts already wait and QUEUE_CAP is 8"),
+        "{why}"
+    );
+    client.send(&json!({"jsonrpc": "2.0", "id": "close", "method": "session/close", "params": {"sessionId": session_id}}))?;
+    let frames = client.read_until(|frame| frame["id"] == "close")?;
+    assert_eq!(
+        updates_of(&frames, "_yi/prompt_dropped").len(),
+        8,
+        "a close drops every waiting prompt, told"
+    );
+    client.finish()
+}
+
+/// Dies with a cancel that leaves the queue to spend: the cancel ends the run ahead aborted,
+/// drops both queued prompts by name, and the next prompt is the next run.
+#[test]
+fn a_cancel_of_the_run_ahead_drops_every_queued_prompt_by_name() -> TestResult {
+    let dir = temp_dir("queue-cancel")?;
+    let (script, _go) = hold_script(&dir, &["fix"])?;
+    let mut client = AcpClient::spawn_with(
+        &dir,
+        &["--model", "faux/faux-1", "--yolo", "--faux", &script],
+    )?;
+    let session_id = turns_session(&mut client, &dir)?;
+    held_turn(&mut client, &session_id)?;
+    let one = queue(&mut client, "q1", &session_id)?["result"]["messageId"].clone();
+    let two = queue(&mut client, "q2", &session_id)?["result"]["messageId"].clone();
+    client.send(
+        &json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": session_id}}),
+    )?;
+    read_allowing(&mut client, is_idle)?;
+    prompt(
+        &mut client,
+        "fix",
+        &session_id,
+        json!([{"type": "text", "text": "do X instead"}]),
+    )?;
+    read_allowing(&mut client, |frame| {
+        frame["params"]["update"]["_meta"]["yi"]["turn"]["end"] == "stop"
+    })?;
+    let log = client.log.clone();
+    let dropped: Vec<&Value> = (updates_of(&log, "_yi/prompt_dropped").into_iter())
+        .map(|frame| &frame["params"]["update"]["messageId"])
+        .collect();
+    assert_eq!(
+        dropped,
+        [&one, &two],
+        "the cancel names each queued prompt it dropped"
+    );
+    let ends: Vec<Value> = (records(&log).into_iter())
+        .filter(Value::is_object)
+        .map(|turn| turn["end"].clone())
+        .collect();
+    assert_eq!(
+        ends,
+        [json!("aborted"), json!("stop")],
+        "no queued run started"
+    );
+    assert!(
+        !transcript_has(&dir.join("sessions"), "queued q1")?,
+        "a dropped prompt ran"
+    );
+    client.finish()
+}
+
+/// Dies with an unqueue that drops the wrong prompt or the rest of the queue: the client drops
+/// the first queued prompt by its id, and the second still runs after the run ahead.
+#[test]
+fn an_unqueue_drops_one_queued_prompt_and_the_next_still_runs() -> TestResult {
+    let dir = temp_dir("queue-unqueue")?;
+    let (script, go) = hold_script(&dir, &["ahead", "second"])?;
+    let mut client = AcpClient::spawn_with(
+        &dir,
+        &["--model", "faux/faux-1", "--yolo", "--faux", &script],
+    )?;
+    let session_id = turns_session(&mut client, &dir)?;
+    let ahead = held_turn(&mut client, &session_id)?;
+    let one = queue(&mut client, "q1", &session_id)?["result"]["messageId"].clone();
+    let two = queue(&mut client, "q2", &session_id)?["result"]["messageId"].clone();
+    let frames = client.request(
+        "drop",
+        "_yi/unqueue",
+        json!({"sessionId": session_id, "messageId": one}),
+    )?;
+    let dropped: Vec<&Value> = (updates_of(&frames, "_yi/prompt_dropped").into_iter())
+        .map(|frame| &frame["params"]["update"]["messageId"])
+        .collect();
+    assert_eq!(dropped, [&one]);
+    let again = client.request(
+        "again",
+        "_yi/unqueue",
+        json!({"sessionId": session_id, "messageId": one}),
+    )?;
+    let why = again
+        .last()
+        .map_or(Value::Null, |frame| frame["error"]["message"].clone());
+    assert!(
+        why.as_str()
+            .is_some_and(|why| why.contains("is not waiting")),
+        "{why}"
+    );
+    std::fs::write(&go, "")?;
+    let frames = read_allowing(&mut client, |frame| {
+        ended_ids(std::slice::from_ref(frame)).contains(&json!([two]))
+    })?;
+    assert_eq!(ended_ids(&frames), [json!([ahead]), json!([two])]);
+    client.finish()
+}
+
+/// Dies with a cursor read as an offset or a typo replaying the whole session: `replayAfter`
+/// replays exactly the entries after the one it names, and an id the session lacks is refused.
+#[test]
+fn a_resume_after_an_entry_replays_what_follows_it_and_refuses_an_unknown_one() -> TestResult {
+    let dir = temp_dir("replay-after")?;
+    let script = faux_script(&dir, &[json!({"text": "one"}), json!({"text": "two"})])?;
+    let mut client = AcpClient::spawn_with(&dir, &["--model", "faux/faux-1", "--faux", &script])?;
+    let session_id = turns_session(&mut client, &dir)?;
+    for (id, text) in [("p1", "one?"), ("p2", "two?")] {
+        prompt(
+            &mut client,
+            id,
+            &session_id,
+            json!([{"type": "text", "text": text}]),
+        )?;
+        read_allowing(&mut client, is_idle)?;
+    }
+    let mut replayed = |id: &str,
+                        after: Value|
+     -> Result<(Vec<Value>, Vec<Value>), Box<dyn Error>> {
+        let meta = json!({"yi": {"replayUpdates": false, "replayAfter": after}});
+        let params = json!({"sessionId": session_id, "cwd": dir.display().to_string(), "replayFrom": 0, "_meta": meta});
+        let frames = client.request(id, "session/resume", params)?;
+        let entries = (updates_of(&frames, "_yi/replay").iter())
+            .flat_map(|frame| {
+                frame["params"]["update"]["entries"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+            })
+            .map(|entry| entry["id"].clone())
+            .collect();
+        Ok((entries, frames))
+    };
+    let (all, full) = replayed("all", Value::Null)?;
+    let cursor = all
+        .get(2)
+        .cloned()
+        .ok_or("fewer than three stored entries")?;
+    let (after, frames) = replayed("after", cursor.clone())?;
+    assert_eq!(
+        after.as_slice(),
+        all.get(3..).unwrap_or_default(),
+        "after {cursor}"
+    );
+    let replayed_to = |frames: &[Value]| {
+        let reply = frames.last();
+        reply.map_or(Value::Null, |frame| {
+            frame["result"]["_meta"]["yi"]["replayedTo"].clone()
+        })
+    };
+    assert_eq!(
+        replayed_to(&frames),
+        replayed_to(&full),
+        "a cursor resume's replayedTo is the store offset the next replayFrom takes"
+    );
+    let first = (updates_of(&frames, "_yi/replay").first()).map_or(Value::Null, |frame| {
+        frame["params"]["update"]["from"].clone()
+    });
+    assert_eq!(
+        first,
+        json!(3),
+        "a cursor frame's from is the store offset of its first entry"
+    );
+    let (none, refused) = replayed("unknown", json!("no-such-entry"))?;
+    assert!(none.is_empty(), "a refused cursor replayed {none:?}");
+    let refused = refused.last().cloned().unwrap_or(Value::Null);
+    assert_eq!(
+        refused["error"]["message"],
+        "replayAfter: this session's active branch holds no entry no-such-entry"
+    );
+    client.finish()
+}
+
+/// Dies with a cursor replay that walks the store instead of the branch: after a rewind, the
+/// entries after a cursor are the active branch's, never the abandoned turn's reply.
+#[test]
+fn a_resume_after_an_entry_replays_the_active_branch_only() -> TestResult {
+    let dir = temp_dir("replay-branch")?;
+    let texts = [
+        json!({"text": "one"}),
+        json!({"text": "abandoned"}),
+        json!({"text": "three"}),
+    ];
+    let script = faux_script(&dir, &texts)?;
+    let mut client = AcpClient::spawn_with(&dir, &["--model", "faux/faux-1", "--faux", &script])?;
+    let session_id = turns_session(&mut client, &dir)?;
+    for (id, text) in [("p1", "one?"), ("p2", "two?")] {
+        prompt(
+            &mut client,
+            id,
+            &session_id,
+            json!([{"type": "text", "text": text}]),
+        )?;
+        read_allowing(&mut client, is_idle)?;
+    }
+    let entries = committed(&client.log)?;
+    let said = |entry: &yi_types::entry::Entry, text: &str| {
+        serde_json::to_string(entry).is_ok_and(|json| json.contains(text))
+    };
+    let cursor = entries
+        .first()
+        .map(|entry| entry.id().to_owned())
+        .ok_or("no entry")?;
+    let second = (entries.iter())
+        .find(|entry| said(entry, "two?"))
+        .map(|entry| entry.id().to_owned())
+        .ok_or("no second prompt entry")?;
+    client.request(
+        "rewind",
+        "_yi/rewind",
+        json!({"sessionId": session_id, "entryId": second}),
+    )?;
+    prompt(
+        &mut client,
+        "p3",
+        &session_id,
+        json!([{"type": "text", "text": "three?"}]),
+    )?;
+    read_allowing(&mut client, is_idle)?;
+    let meta = json!({"yi": {"replayUpdates": false, "replayAfter": cursor}});
+    let params = json!({"sessionId": session_id, "cwd": dir.display().to_string(), "replayFrom": 0, "_meta": meta});
+    let frames = client.request("after", "session/resume", params)?;
+    let replayed: Vec<String> = (updates_of(&frames, "_yi/replay").iter())
+        .flat_map(|frame| {
+            frame["params"]["update"]["entries"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .map(|entry| entry.to_string())
+        .collect();
+    assert!(
+        replayed.iter().any(|entry| entry.contains("three")),
+        "{replayed:?}"
+    );
+    assert!(
+        !replayed.iter().any(|entry| entry.contains("abandoned")),
+        "{replayed:?}"
+    );
+    let meta = json!({"yi": {"replayUpdates": false, "replayAfter": second}});
+    let params = json!({"sessionId": session_id, "cwd": dir.display().to_string(), "replayFrom": 0, "_meta": meta});
+    let refused = client.request("off", "session/resume", params)?;
+    let why = refused
+        .last()
+        .map_or(Value::Null, |frame| frame["error"]["message"].clone());
+    assert_eq!(
+        why,
+        format!("replayAfter: this session's active branch holds no entry {second}")
+    );
+    client.finish()
+}
+
+/// Dies with a drop matched by text: a plain prompt typed ahead with the queued prompt's words
+/// is neither unqueued (it was not sent with `_yi/queue`, and the refusal says so) nor dropped
+/// by the cancel, which names the queued prompt alone.
+#[test]
+fn a_cancel_drops_the_queued_prompt_and_never_a_plain_one_with_its_words() -> TestResult {
+    let dir = temp_dir("queue-same-text")?;
+    let (script, _go) = hold_script(&dir, &["after"])?;
+    let mut client = AcpClient::spawn_with(
+        &dir,
+        &["--model", "faux/faux-1", "--yolo", "--faux", &script],
+    )?;
+    let session_id = turns_session(&mut client, &dir)?;
+    held_turn(&mut client, &session_id)?;
+    let plain = client.request(
+        "plain",
+        "session/prompt",
+        json!({"sessionId": session_id, "prompt": [{"type": "text", "text": "queued q1"}]}),
+    )?;
+    let plain = plain
+        .last()
+        .map_or(Value::Null, |frame| frame["result"]["messageId"].clone());
+    let queued = queue(&mut client, "q1", &session_id)?["result"]["messageId"].clone();
+    let refused = client.request(
+        "unqueue-plain",
+        "_yi/unqueue",
+        json!({"sessionId": session_id, "messageId": plain}),
+    )?;
+    let why = refused
+        .last()
+        .map_or(Value::Null, |frame| frame["error"]["message"].clone());
+    assert!(
+        why.as_str()
+            .is_some_and(|why| why.contains("waits, but was sent with session/prompt")),
+        "{why}"
+    );
+    client.send(
+        &json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": session_id}}),
+    )?;
+    read_allowing(&mut client, is_idle)?;
+    let dropped: Vec<Value> = (updates_of(&client.log, "_yi/prompt_dropped").into_iter())
+        .map(|frame| frame["params"]["update"]["messageId"].clone())
+        .collect();
+    assert_eq!(
+        dropped,
+        [queued],
+        "the cancel dropped the plain prompt {plain} instead"
+    );
+    client.finish()
+}

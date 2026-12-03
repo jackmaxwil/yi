@@ -109,6 +109,14 @@ impl Rig {
     }
 }
 
+fn cases_queued() -> Result<Value, Box<dyn Error>> {
+    reply(
+        "bash",
+        json!({"command": "git status --short > queued.txt"}),
+        0,
+    )
+}
+
 fn final_line(ran: &Ran) -> Result<Value, Box<dyn Error>> {
     let last = ran.stdout.lines().last().ok_or("no final line")?;
     Ok(serde_json::from_str(last)?)
@@ -138,6 +146,36 @@ fn an_allow_rule_runs_the_call_it_names_unasked_and_the_same_call_asks_without_i
         assert_eq!(final_line(&allowed)?["kind"], "stop", "{}", allowed.stdout);
         assert!(rig.project.join(landed).exists(), "{rule}: did not run");
     }
+    let script = rig.cassette(&[cases_queued()?, reply("", json!({}), 0)?])?;
+    let script = script.display().to_string();
+    let flags = [
+        "--model",
+        "faux/faux-1",
+        "--faux",
+        &script,
+        "--confirm",
+        "--here",
+    ];
+    let flags = [&flags[..], &["--allow", "bash git status*"]].concat();
+    let mut client = AcpClient::spawn_in(yi_command(&rig.home), &rig.project, &flags)?;
+    client.request("1", "initialize", json!({"protocolVersion": 2}))?;
+    let cwd = rig.project.display().to_string();
+    let new = client.request("2", "session/new", json!({"cwd": cwd, "mcpServers": []}))?;
+    let id = new.last().ok_or("no reply")?["result"]["sessionId"].clone();
+    let prompt = json!({"sessionId": id, "prompt": [{"type": "text", "text": "queued"}]});
+    client.request("3", "_yi/queue", prompt)?;
+    let frames = client.read_until(|frame| {
+        frame["method"] == "session/request_permission"
+            || frame["params"]["update"]["state"] == "idle"
+    })?;
+    client.finish()?;
+    let asked = frames
+        .iter()
+        .any(|frame| frame["method"] == "session/request_permission");
+    assert!(
+        !asked && rig.project.join("queued.txt").exists(),
+        "a queued run asked: {frames:?}"
+    );
     Ok(())
 }
 
@@ -459,8 +497,8 @@ fn a_token_limit_stops_the_calls_past_it_and_keeps_a_finished_answer() -> TestRe
     Ok(())
 }
 
-/// Over ACP a finished answer past the limit is kept (`stop`), and a later prompt's record says
-/// `lease_spent` with no reply at all. Dies with a later run re-armed, which spends past the limit.
+/// Over ACP a finished answer past the limit is kept (`stop`), and a later prompt's record, or a
+/// queued one's, says `lease_spent` with no reply at all. Dies with a later run re-armed, which spends past the limit.
 #[test]
 fn an_acp_root_past_its_limit_answers_later_prompts_with_no_model_call() -> TestResult {
     let rig = rig("acp-tokens")?;
@@ -490,9 +528,14 @@ fn an_acp_root_past_its_limit_answers_later_prompts_with_no_model_call() -> Test
     )?;
     let id = new.last().ok_or("no reply")?["result"]["sessionId"].clone();
     let mut kinds = Vec::new();
-    for (at, text) in ["first", "second"].into_iter().enumerate() {
+    let sent = [
+        ("first", "session/prompt"),
+        ("second", "session/prompt"),
+        ("third", "_yi/queue"),
+    ];
+    for (at, (text, method)) in sent.into_iter().enumerate() {
         let prompt = json!({"sessionId": id, "prompt": [{"type": "text", "text": text}]});
-        client.request(&format!("p{at}"), "session/prompt", prompt)?;
+        client.request(&format!("p{at}"), method, prompt)?;
         let idle = client.read_until(|frame| {
             frame["params"]["update"]["_meta"]["yi"]["turn"]["kind"].is_string()
         })?;
@@ -503,7 +546,11 @@ fn an_acp_root_past_its_limit_answers_later_prompts_with_no_model_call() -> Test
     client.finish()?;
     assert_eq!(
         kinds,
-        [(json!("stop"), json!(50)), (json!("lease_spent"), json!(0))]
+        [
+            (json!("stop"), json!(50)),
+            (json!("lease_spent"), json!(0)),
+            (json!("lease_spent"), json!(0))
+        ]
     );
     assert!(
         !rig.project.join("note.txt").exists(),
