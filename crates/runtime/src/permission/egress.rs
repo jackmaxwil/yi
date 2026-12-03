@@ -72,14 +72,11 @@ impl PermissionBroker {
                     why: error.to_string(),
                 }
             })?;
-            let mut lane = crate::lane::remote::GitLane::for_tree(&cwd);
-            let walled = (lane.as_deref()).and_then(|lane| lane.walled_host(&wall));
-            let walled = walled.map(|host| format!(
+            let lane = crate::lane::remote::GitLane::for_tree(&cwd);
+            let (lane, walled) = crate::lane::remote::GitLane::kept(lane, &wall);
+            let walled = (walled.filter(|_| crate::lane::remote::reaches_a_remote(command))).map(|host| format!(
                 "[git: no fetch or push to {host} for this command: this session's deny_url, set when it was launched, covers that host]"
             ));
-            if walled.is_some() {
-                lane = None;
-            }
             let refreshed = (lane.iter())
                 .flat_map(|lane| lane.refresh(command))
                 .chain(walled)

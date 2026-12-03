@@ -105,6 +105,8 @@ mod seatbelt {
             format!("http://localhost:{port}"),
             format!("http://LOCALHOST.:{port}/admin"),
             format!("http://[::1]:{port}/"),
+            format!("ws://127.0.0.1:{port}/"),
+            format!("http://localhost.localdomain:{port}/"),
             format!("http://2130706433:{port}/"),
             "https://0x7f.1/".to_owned(),
             "http://app.localhost/".to_owned(),
@@ -152,7 +154,7 @@ mod seatbelt {
 
     /// Dies with the lane kept: a contained `git push` handed the outbox to a host-side push to
     /// an origin the launch wall walls, and a fetch refreshed from it. The lane's rewrite of the
-    /// origin URL is what shows whether the lane was kept; the command itself reaches no remote.
+    /// origin URL shows whether it was kept; only a walled command's push could reach a remote.
     #[tokio::test]
     async fn a_launch_walled_lane_neither_fetches_from_nor_pushes_to_a_walled_origin() -> TestResult
     {
@@ -161,23 +163,131 @@ mod seatbelt {
         let origin = "https://Forge.Walled.example/team/repo.git";
         crate::git_lane::git(&repo.project, &["remote", "set-url", "origin", origin])?;
         let config = "git config --get-regexp '^url\\.'; true";
+        let push = "git config --get-regexp '^url\\.'; git push -q origin HEAD:refs/heads/x; true";
         let other = walled(&["https://elsewhere.example/"], Table::default()).launched()?;
         let kept = bash(&repo.project, &other, config).await?;
         assert!(kept.contains("insteadof"), "no lane to start from: {kept}");
         let entry = "https://forge.walled.example/team";
-        for (wall, lane) in [
-            (walled(&[entry], Table::default()).launched()?, false),
-            (
-                walled(&[entry], inert("effect:lane.remote")).launched()?,
-                true,
-            ),
-            (walled(&[entry], Table::default()), true),
+        let row = "no fetch or push to forge.walled.example for this command";
+        let launched = walled(&[entry], Table::default()).launched()?;
+        let said = bash(&repo.project, &launched, push).await?;
+        assert!(
+            !said.contains("insteadof") && said.to_lowercase().contains(row),
+            "{said}"
+        );
+        let plain = bash(&repo.project, &launched, "echo ok").await?;
+        assert_eq!(plain, bash(&repo.project, &other, "echo ok").await?);
+        for wall in [
+            walled(&[entry], inert("effect:lane.remote")).launched()?,
+            walled(&[entry], Table::default()),
         ] {
             let said = bash(&repo.project, &wall, config).await?;
-            assert_eq!(said.contains("insteadof"), lane, "{said}");
-            let row = "no fetch or push to forge.walled.example for this command";
-            assert_eq!(said.to_lowercase().contains(row), !lane, "{said}");
+            assert!(
+                said.contains("insteadof") && !said.to_lowercase().contains(row),
+                "{said}"
+            );
         }
         Ok(())
     }
+}
+
+/// Dies with the raw `remote.origin.url` read: a `pushInsteadOf` rewrite sent the lane's pushes
+/// to a walled host its config key never named. The kernel's boot asks the same question.
+#[test]
+fn a_lane_whose_push_url_is_rewritten_onto_a_walled_host_is_not_kept() -> TestResult {
+    let repo = crate::git_lane::Repo::new("push-rewrite")?;
+    let git = |args: &[&str]| crate::git_lane::git(&repo.project, args);
+    git(&[
+        "remote",
+        "set-url",
+        "origin",
+        "https://open.example/team/repo.git",
+    ])?;
+    git(&[
+        "config",
+        "url.https://forge.walled.example/.pushInsteadOf",
+        "https://open.example/",
+    ])?;
+    let open = || {
+        yi_runtime::lane::remote::GitLane::open(&repo.project, std::time::Duration::from_secs(5))
+    };
+    let lane = open().map(std::sync::Arc::new).ok_or("no lane")?;
+    let wall = walled(&["https://forge.walled.example/"], Table::default()).launched()?;
+    let (kept, host) = yi_runtime::lane::remote::GitLane::kept(Some(lane), &wall);
+    assert!(
+        kept.is_none() && host.as_deref() == Some("forge.walled.example"),
+        "{host:?}"
+    );
+    let elsewhere = walled(&["https://elsewhere.example/"], Table::default()).launched()?;
+    let lane = open().map(std::sync::Arc::new);
+    assert!(
+        yi_runtime::lane::remote::GitLane::kept(lane, &elsewhere)
+            .0
+            .is_some()
+    );
+    Ok(())
+}
+
+/// Dies with a host the proxy never sees: `bücher.example` reaches it as `xn--bcher-kva.example`
+/// and `walled%2Eexample` as `walled.example`, so either entry walled nothing at launch.
+#[test]
+fn a_launch_wall_refuses_a_host_spelled_as_no_client_sends_it() -> TestResult {
+    for entry in [
+        "https://bücher.example/",
+        "https://walled%2Eexample/",
+        "wss://bücher.example",
+    ] {
+        let said = walled(&[entry], Table::default())
+            .launched()
+            .err()
+            .map(|e| e.to_string());
+        assert!(
+            said.as_deref().is_some_and(|said| said.contains("xn--")),
+            "{entry}: {said:?}"
+        );
+    }
+    let punycode = walled(&["https://xn--bcher-kva.example/"], Table::default()).launched()?;
+    assert!(punycode.denies_host("xn--bcher-kva.example") && !punycode.names_loopback());
+    assert!(
+        walled(&["http://[::1]:8080/"], Table::default())
+            .launched()
+            .is_ok()
+    );
+    Ok(())
+}
+
+/// Dies with `ws://` read as no network entry: a launch wall naming a local socket left loopback
+/// open, and on a host whose sandbox leaves the network open the shell still ran.
+#[test]
+fn every_scheme_that_carries_a_host_is_a_network_entry_and_no_other_is() -> TestResult {
+    let table = Table::default();
+    for scheme in ["http", "https", "ws", "wss"] {
+        let wall = walled(&[&format!("{scheme}://127.0.0.1:9/")], table).launched()?;
+        assert!(wall.names_loopback(), "{scheme}");
+        assert!(
+            table
+                .unconfined("bash", (&wall, true, false), LAUNCHED)
+                .is_some(),
+            "{scheme}"
+        );
+        let named = walled(&[&format!("{scheme}://walled.example/")], table).launched()?;
+        assert!(
+            named.denies_host("walled.example") && !named.names_loopback(),
+            "{scheme}"
+        );
+    }
+    for entry in ["history://", "kernel://walled.example", "local://127.0.0.1"] {
+        let wall = walled(&[entry], table).launched()?;
+        assert!(!wall.walls_network() && !wall.names_loopback(), "{entry}");
+        assert!(
+            !wall.denies_host("walled.example") && !wall.denies_host("127.0.0.1"),
+            "{entry}"
+        );
+        assert_eq!(
+            table.unconfined("bash", (&wall, true, false), LAUNCHED),
+            None,
+            "{entry}"
+        );
+    }
+    Ok(())
 }

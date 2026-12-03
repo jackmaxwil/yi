@@ -144,7 +144,7 @@ impl Table {
         (wall, contained, network): (&Wall, bool, bool),
         lift: &str,
     ) -> Option<String> {
-        let web = wall.deny_url.iter().any(|url| url.starts_with("http"));
+        let web = wall.walls_network();
         if (contained && (network || !web)) || !wall.binding() || wall.is_empty() {
             return None;
         }
