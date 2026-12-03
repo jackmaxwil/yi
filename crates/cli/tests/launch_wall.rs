@@ -853,18 +853,18 @@ fn a_worktree_ask_writes_only_its_lane_and_only_inside_its_scope() -> TestResult
         rig.home.join(".yi/config.json"),
         r#"{"kernel":{"prewarm":false},"lanes":{"enabled":false}}"#,
     )?;
+    // Invariant: the last call is allowed, since a headless run whose last call was refused exits 4.
     let calls = [
-        ("write", json!({"path": "notes/b.txt", "content": "kept\n"})),
         ("write", json!({"path": "README.md", "content": "x\n"})),
+        ("write", json!({"path": "notes/b.txt", "content": "kept\n"})),
     ];
     let place = ["--isolation", "worktree", "--yolo"];
     let ran = rig.ask_in(&place, &["--scope", "notes/**"], &calls)?;
-    // Invariant: a scope refusal ends the run, exit 4, and says so.
-    assert_eq!(ran.code, Some(4), "{}", ran.stderr);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
     assert!(
-        ran.stderr.contains("outside this run's write scope"),
+        ran.stdout.contains("outside this run's write scope"),
         "{}",
-        ran.stderr
+        ran.stdout
     );
     assert!(
         !rig.project.join("notes/b.txt").exists(),
@@ -1000,8 +1000,8 @@ fn a_worktree_ask_from_a_subfolder_walls_and_scopes_it_in_both_trees() -> TestRe
     rig.cwd = rig.project.join("sub");
     let place = ["--isolation", "worktree"];
     let seed = (
-        "bash",
-        json!({"command": "printf 'LANE SECRET' > sub/.env"}),
+        "write",
+        json!({"path": "sub/.env", "content": "LANE SECRET"}),
     );
     let seeded = rig.ask_in(&place, &[], &[seed])?;
     assert_eq!(seeded.code, Some(0), "{}", seeded.stderr);
@@ -1022,19 +1022,19 @@ fn a_worktree_ask_from_a_subfolder_walls_and_scopes_it_in_both_trees() -> TestRe
         }
     }
     calls.push(("read", json!({"path": "sub/.env"})));
+    // Invariant: the last call is allowed, since a headless run whose last call was refused exits 4.
+    calls.push(("write", json!({"path": "notes/out.txt", "content": "x\n"})));
     calls.push((
         "write",
         json!({"path": "sub/notes/ok.txt", "content": "ok\n"}),
     ));
-    calls.push(("write", json!({"path": "notes/out.txt", "content": "x\n"})));
     let words = ["--continue", "--deny-read", ".env", "--scope", "notes/**"];
     let ran = rig.ask_in(&place, &words, &calls)?;
-    // Invariant: the last write lies outside the scope, and a scope refusal ends the run, exit 4.
-    assert_eq!(ran.code, Some(4), "{}", ran.stderr);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
     assert!(
-        ran.stderr.contains("outside this run's write scope"),
+        ran.stdout.contains("outside this run's write scope"),
         "{}",
-        ran.stderr
+        ran.stdout
     );
     assert!(
         !ran.stdout.contains("SECRET"),
@@ -1074,6 +1074,8 @@ fn a_worktree_ask_meets_its_launch_wall_in_both_trees() -> TestResult {
         );
         calls.push(("bash", json!({ "command": reach })));
     }
+    // Invariant: the last call is allowed, since a headless run whose last call was refused exits 4.
+    calls.push(("write", json!({"path": "note.txt", "content": "x"})));
     let place = ["--isolation", "worktree"];
     let walled = rig.ask_in(
         &place,
@@ -1094,6 +1096,11 @@ fn a_worktree_ask_meets_its_launch_wall_in_both_trees() -> TestResult {
         walled.stdout.contains("Denied by the wall"),
         "{}",
         walled.stdout
+    );
+    assert_eq!(std::fs::read_to_string(rig.slot()?.join("note.txt"))?, "x");
+    assert!(
+        !rig.project.join("note.txt").exists(),
+        "the checkout was written"
     );
     Ok(())
 }
