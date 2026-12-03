@@ -471,7 +471,9 @@ async fn a_fork_holds_no_copy_of_a_read_walled_file() -> TestResult {
         println!("skipped the bash leg: this host has no sandbox, so a launch wall refuses bash");
         return Ok(());
     }
-    let cat = json!({"command": format!("cat {copy}")});
+    // The wall names the fork's copy too, so the shell reaches it past a `cd`, as a path the
+    // command text does not show, and finds nothing there.
+    let cat = json!({"command": format!("cd {} && cat untracked.txt", tree.display())});
     let said = call(&rig.root, &rig.repo, &wall, true, "bash", cat).await?;
     assert!(said.contains("No such file"), "bash: {said}");
     Ok(())

@@ -405,10 +405,8 @@ impl PermissionBroker {
         };
         let mut profile = self.scoped(profile, cwd);
         profile.writable.extend_from_slice(widen);
-        profile.deny_write.extend_from_slice(&wall.deny_write);
-        profile.walled.extend_from_slice(&wall.deny_write);
+        wall.clone().everywhere(None).fence(&mut profile);
         profile.deny_write.extend(claude_dir(Some(self)));
-        profile.deny_read.extend_from_slice(&wall.deny_read);
         narrow_loopback(&mut profile, wall);
         Some(profile)
     }

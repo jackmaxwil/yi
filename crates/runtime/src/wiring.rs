@@ -178,12 +178,11 @@ impl RuntimeWiring {
         let private = self.writable_kernel_dir();
         let mut sandbox = crate::workspace_sandbox(&self.cwd, &self.home, private.as_deref())?;
         sandbox.host_owned.extend(self.sessions_dir.clone());
-        sandbox.deny_write.extend_from_slice(&self.wall.deny_write);
-        sandbox.walled.extend_from_slice(&self.wall.deny_write);
+        let pool = || crate::lane::slot_folders(&self.home, &self.cwd, self.lane_slots);
+        self.wall.fence_at(&mut sandbox, pool);
         sandbox
             .deny_write
             .extend(crate::permission::claude_dir(self.broker.as_deref()));
-        sandbox.deny_read.extend_from_slice(&self.wall.deny_read);
         if !self.wall.is_empty() {
             let roots = crate::tools::walled_roots(&self.wall, self.broker.as_deref());
             sandbox.deny_read.extend(roots);
@@ -632,9 +631,10 @@ fn job_profile(
 ) -> impl Fn() -> Option<yi_tools::Sandbox> + Send + Sync + 'static {
     let (profile, broker) = (wiring.exec_sandbox(), wiring.broker.clone());
     let (own, state) = (wiring.own_paths(session), wiring.writable_kernel_dir());
-    let cwd = wiring.cwd.clone();
+    let (cwd, wall) = (wiring.cwd.clone(), wiring.wall.clone());
     move || {
         let mut profile = crate::permission::job_sandbox(broker.as_deref(), profile.clone()?, &cwd);
+        wall.clone().everywhere(None).fence(&mut profile);
         profile
             .spared
             .extend(own.iter().flat_map(|own| own(state.as_deref())));

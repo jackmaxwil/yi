@@ -156,9 +156,17 @@ impl PermissionBroker {
     }
 
     /// `profile` held to this holder's write scope, its globs rooted at `tree`, the folder the
-    /// holder works in: a contained command writes there only what the scope names (#2587).
+    /// holder works in, and at its place in every other copy of the repository (#2587, #2589).
     pub(crate) fn scoped(&self, profile: yi_tools::Sandbox, tree: &Path) -> yi_tools::Sandbox {
-        profile.scoped(tree, &self.scope_globs())
+        let globs = self.scope_globs();
+        let held = profile.scoped(tree, &globs);
+        let copies = match globs.is_empty() {
+            true => Vec::new(),
+            false => yi_permission::same_place(tree),
+        };
+        copies
+            .iter()
+            .fold(held, |held, copy| held.scoped(copy, &globs))
     }
 
     /// Refused unasked, what no contained run serves a held holder: a walled child's host need, a

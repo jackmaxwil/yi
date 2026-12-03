@@ -1028,9 +1028,9 @@ The session journals its wall and its scope, and a reopen (by id, by name, `last
 record it ever journaled, folded: the union of the deny entries and the narrowest scope any of them
 set, entries as the launch gave them (resolved against the folder the launch ran in; a lane's copy
 is derived again at each open, by the entry's place in the repository, never recorded) and the
-scope relative to the repository's top. At each open the checkout's copy and this run's own
-lane's copy are judged and walled, so a `deny_read` file that lane's index holds refuses the launch
-as the checkout's would. A reopen in a folder the held scope lies outside is refused, naming the
+scope relative to the repository's top. At each open every working copy of the repository is
+judged and walled (the checkout, each lane slot, each fork tree and any other worktree git lists),
+so a `deny_read` file any copy's index holds refuses the launch as the checkout's would. A reopen in a folder the held scope lies outside is refused, naming the
 glob; one the held scope covers (a held `**` reopened in `sub/`) is granted that whole folder. A
 scope given from a folder is refused, as from the top, when it is absolute or climbs out with `..`. A reopen walls
 the held entries and any new ones, and once the wall is judged says on stderr what it kept that its
@@ -1053,10 +1053,17 @@ Limit: a Yi from before this change ignores the scope. Its own reopen of a scope
 unscoped, and the record it writes carries no scope; the scope comes back only on the next open
 by a build that has this change, which folds the earlier record back in.
 
-Limit: only the checkout and this run's own lane are walled. Another lane slot of the same
-repository is neither judged nor walled, so a file there, staged or not, is readable from a walled
-run by its path, by `git -C <slot>`, and by the read tool; a reopen that takes a different slot
-meets the same (apex/yi#2589).
+An entry is walled at its place in every working copy of the repository, read off the disk each
+time a call is gated or a contained command's profile is built, so a lane slot claimed or a child's
+fork tree made after launch is walled for the tools and the shell, for both words, on a reopen and
+in a fork, and a scope holds the same way at the session folder's place in each copy (apex/yi#2589).
+Limit: the kernel's own profile is built once, when it boots. It walls every slot the lane pool can
+hold, made or not, and each worktree that exists then; a worktree made later outside the pool is
+walled for its `bash()` jobs, which build their profile as each starts, but not for a cell's own
+file opens. Limit: a copy is judged against git's store only when a session opens, so a `deny_read`
+file staged in another slot after that is refused at the next open, not before. Limit (Linux): a
+folder holding a walled copy is granted child by child, so where the sandbox may write a copy, a new
+direct child of that folder is refused until the next command's profile is built.
 
 The session directory is the host's: no write tool or contained command writes under it, whether
 it is `~/.yi/sessions` or a `session_dir=` (`--session-dir`), named relative, absolute or through a link, by any of those spellings or its real path; a hard link made beforehand is not covered. A session

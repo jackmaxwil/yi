@@ -166,6 +166,7 @@ pub(crate) fn host_gate(
         let spared: Vec<PathBuf> = own.iter().flat_map(|own| own(None)).collect();
         let rules = rules();
         let rules = rules.as_deref().map(|rules| (rules, scan));
+        let wall = wall.clone().everywhere(None);
         host_wall(command, rules, &wall, (&roots, &spared), &cwd).or_else(|| {
             let asking = crate::kernel::client::asking_id();
             refuse_armed(command, contained, broker.as_deref(), &asking)
@@ -480,7 +481,8 @@ impl ToolAdapter {
     ) -> yi_loop::ProgramFuture<'a> {
         let tool = Arc::clone(&self.tool);
         let args = unsent_empties(&tool.schema(), args);
-        let walled_roots = walled_roots(&self.wall, self.permission.as_deref());
+        let wall = self.wall.clone().everywhere(None);
+        let walled_roots = walled_roots(&wall, self.permission.as_deref());
         let spills = self.spills.clone();
         let store = (self.transcript.as_ref()).and_then(|store| store());
         let (selector, ledger, spills_dir) =
@@ -505,7 +507,7 @@ impl ToolAdapter {
         };
         let hooks = self.hooks.clone();
         let spared: Vec<PathBuf> = (spills.iter().chain(&transcript))
-            .filter(|dir| !walled_roots.is_empty() && unwalled(&self.wall, dir))
+            .filter(|dir| !walled_roots.is_empty() && unwalled(&wall, dir))
             .cloned()
             .collect();
         let mut context = ToolContext {
@@ -516,9 +518,9 @@ impl ToolAdapter {
             transcript,
             auto_background: self.auto_background,
             sandbox: None,
-            deny_read: [self.wall.deny_read.as_slice(), &walled_roots].concat(),
-            deny_write: self.wall.deny_write.clone(),
-            container: self.wall.container.clone(),
+            deny_read: [wall.deny_read.as_slice(), &walled_roots].concat(),
+            deny_write: wall.deny_write.clone(),
+            container: wall.container.clone(),
             call_id: tool_call_id.to_owned(),
             job_owner: self.job_owner,
             waits: self.waits,
@@ -528,7 +530,6 @@ impl ToolAdapter {
         };
         let permission = self.permission.clone();
         let rules = self.rules.clone();
-        let wall = self.wall.clone();
         let ext = self.ext.clone();
         let call_id = tool_call_id.to_owned();
         Box::pin(async move {

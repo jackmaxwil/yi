@@ -56,6 +56,8 @@ pub(crate) fn outside(
     // A scope that cannot compile names nothing, so an empty set refuses every write.
     let set = builder.build().unwrap_or_else(|_| GlobSet::empty());
     let root = resolve_links(&lexical_normalize(context.working_dir.as_deref()?));
+    // Invariant: the scope names files of the repository, so it holds in every copy of it.
+    let roots = [vec![root.clone()], crate::copies::same_place(&root)].concat();
     let redirected: Vec<_> = (call.command.into_iter())
         .flat_map(crate::safety::redirect_targets)
         .collect();
@@ -74,7 +76,7 @@ pub(crate) fn outside(
         .chain(redirected);
     for path in written {
         let real = resolve_links(&path);
-        let Ok(relative) = real.strip_prefix(&root) else {
+        let Some(relative) = roots.iter().find_map(|root| real.strip_prefix(root).ok()) else {
             continue;
         };
         let named = (relative.ancestors()).any(|dir| {

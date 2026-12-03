@@ -404,6 +404,16 @@ fn located(cwd: &Path) -> Result<PathBuf, LaneError> {
     Ok(repo)
 }
 
+/// The repository `cwd` is in and every slot folder its lane pool may hold, made or not, so a
+/// profile built now walls a slot claimed later.
+pub(crate) fn slot_folders(home: &Path, cwd: &Path, slots: u8) -> Option<(PathBuf, Vec<PathBuf>)> {
+    let pool = Pool::open(home, cwd, slots).ok()?;
+    let folders = (0..pool.slots)
+        .map(|slot| pool.slot_path(SlotIndex(slot)))
+        .collect();
+    Some((pool.repo.clone(), folders))
+}
+
 impl Pool {
     pub fn open(home: &Path, cwd: &Path, slots: u8) -> Result<Self, LaneError> {
         let repo = located(cwd)?;

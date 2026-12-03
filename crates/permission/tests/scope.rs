@@ -368,3 +368,60 @@ fn a_heredoc_body_names_no_redirect_but_the_lines_around_it_do() -> TestResult {
     assert!(reason.contains("crates/after.txt"), "{reason}");
     Ok(())
 }
+
+/// Dies with a scope held only in the session's own copy: on the forge's layout (the home in the
+/// temp folder), a write into a lane slot of the same repository, outside `evals/**`, passed.
+#[test]
+fn a_scope_holds_at_its_place_in_every_copy_of_the_repository() -> TestResult {
+    let scoped = tree(&["evals/**"])?;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the fixture is a real repository"
+    )]
+    let git = |args: &[&str]| {
+        std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .current_dir(&scoped.root)
+            .output()
+    };
+    std::fs::write(scoped.root.join("evals/keep"), "k\n")?;
+    git(&["init", "-q", "-b", "main"])?;
+    git(&["add", "evals"])?;
+    git(&["commit", "-qm", "first"])?;
+    let slot = scoped.root.join("../home/.yi/lanes/p/0");
+    git(&[
+        "worktree",
+        "add",
+        "-q",
+        "--detach",
+        &slot.display().to_string(),
+    ])?;
+    let slot = slot.canonicalize()?;
+    let write = |path: PathBuf| {
+        let call = ToolCall {
+            tool_name: "write",
+            reads_only: false,
+            irreversible: true,
+            in_workspace: false,
+            rule_kind: RuleKind::StructuredTool,
+            canonical: "canonical",
+            display: "write",
+            targets: &[path],
+            command: None,
+        };
+        decide(
+            &call,
+            PermissionMode::Yolo,
+            &[],
+            &scoped.rules,
+            &[],
+            &scoped.context,
+        )
+    };
+    let outside = write(slot.join("crates/runtime/src/lock.rs"));
+    let reason = refusal(&outside).ok_or("a write outside the scope in a slot passed")?;
+    assert!(reason.contains("crates/runtime/src/lock.rs"), "{reason}");
+    assert!(refusal(&write(slot.join("evals/probe.py"))).is_none());
+    Ok(())
+}

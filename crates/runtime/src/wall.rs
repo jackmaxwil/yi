@@ -264,11 +264,62 @@ impl Wall {
     /// maps an entry to is judged, while the entries as given are what the session journals.
     pub fn launched_across(self, roots: &[PathBuf]) -> Result<Self, Unlaunchable> {
         let given = (self.deny_write.clone(), self.deny_read.clone(), Vec::new());
-        let mut wall = self.across(roots);
+        let mut wall = self.across(roots).in_every_copy(None);
         wall.unlaunchable()?;
         let judged = Some(std::sync::Arc::new(wall.deny_read.clone()));
         wall.binding = Launched(judged, Some(std::sync::Arc::new(given)));
         Ok(wall)
+    }
+
+    /// This launch wall held in every working copy of each repository its entries lie in, read
+    /// off the disk now, so a lane slot or fork tree made since launch is walled (#2589).
+    #[must_use]
+    pub(crate) fn everywhere(self, pool: Option<&(PathBuf, Vec<PathBuf>)>) -> Self {
+        match self.binding() {
+            true => self.in_every_copy(pool),
+            false => self,
+        }
+    }
+
+    /// Each entry mapped into its repository's main checkout and linked worktrees, and into a
+    /// lane pool's slot folders, made or not, where `pool` names that repository's checkout.
+    fn in_every_copy(mut self, pool: Option<&(PathBuf, Vec<PathBuf>)>) -> Self {
+        let mut repos: Vec<(PathBuf, Vec<PathBuf>)> = Vec::new();
+        for entry in self.deny_write.iter().chain(&self.deny_read) {
+            let Some((main, copies)) = copies_of(entry) else {
+                continue;
+            };
+            if repos.iter().all(|(known, _)| *known != main) {
+                let slots = pool.filter(|(repo, _)| real(repo) == main);
+                let slots = slots
+                    .into_iter()
+                    .flat_map(|(_, slots)| slots.iter().cloned());
+                repos.push((main, copies.into_iter().chain(slots).collect()));
+            }
+        }
+        for (_, copies) in repos {
+            self = self.across(&copies);
+        }
+        self
+    }
+
+    /// [`Wall::fence`] after [`Wall::everywhere`], asking `pool` for the lane slots only when
+    /// this is a launch wall, so an unwalled start runs no git for it.
+    pub(crate) fn fence_at(
+        &self,
+        profile: &mut yi_tools::Sandbox,
+        pool: impl FnOnce() -> Option<(PathBuf, Vec<PathBuf>)>,
+    ) {
+        let pool = self.binding().then(pool).flatten();
+        self.clone().everywhere(pool.as_ref()).fence(profile);
+    }
+
+    /// Adds this wall's entries to a contained command's profile: a write entry is denied and
+    /// refused at the write, a read entry denied to reads.
+    pub(crate) fn fence(&self, profile: &mut yi_tools::Sandbox) {
+        profile.deny_write.extend_from_slice(&self.deny_write);
+        profile.walled.extend_from_slice(&self.deny_write);
+        profile.deny_read.extend_from_slice(&self.deny_read);
     }
 
     /// The write scope this session journals, relative to the repository's top.
@@ -407,6 +458,13 @@ pub(crate) fn real(path: &Path) -> PathBuf {
         })
     };
     path.ancestors().find_map(resolved).unwrap_or(path)
+}
+
+/// The main checkout of the repository `entry` lies in, the key its copies are grouped by, and
+/// every working copy of it.
+fn copies_of(entry: &Path) -> Option<(PathBuf, Vec<PathBuf>)> {
+    let (common, copies) = yi_permission::worktrees(&real(entry))?;
+    Some((real(common.parent()?), copies))
 }
 
 /// A `deny_read` entry a launch wall cannot hold: git's store has the bytes it walls.
@@ -857,5 +915,82 @@ fn bare_host(authority: &str) -> &str {
     match authority.rsplit_once(':') {
         Some((host, port)) if port.bytes().all(|byte| byte.is_ascii_digit()) => host,
         _ => authority,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Wall;
+    use std::path::{Path, PathBuf};
+
+    fn git(at: &Path, args: &[&str]) -> Result<String, Box<dyn std::error::Error>> {
+        let who = ["-c", "user.name=t", "-c", "user.email=t@t"];
+        Ok(crate::lane::git(at, &[&who[..], args].concat())?)
+    }
+
+    fn covers(grants: &[PathBuf], path: &Path) -> bool {
+        grants.iter().any(|grant| path.starts_with(grant))
+    }
+
+    /// Dies with a launch wall's copies read once at launch, on the forge's layout (the home and
+    /// the repository inside the temp folder): a fork tree added since, and a lane slot not yet
+    /// made, went unwalled for the tools and for the profile a contained command runs under.
+    #[test]
+    fn a_launch_wall_names_every_copy_as_the_disk_stands() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let made = std::env::temp_dir().join(format!("yi-wall-every-{}", std::process::id()));
+        let repo = made.join("run/project");
+        std::fs::create_dir_all(&repo)?;
+        let (repo, home) = (repo.canonicalize()?, made.canonicalize()?.join("run/home"));
+        git(&repo, &["init", "-q", "-b", "main"])?;
+        std::fs::write(repo.join("deploy.yml"), "kept\n")?;
+        git(&repo, &["add", "deploy.yml"])?;
+        git(&repo, &["commit", "-qm", "deploy"])?;
+        let (lanes, kid) = (home.join(".yi/lanes/pool"), home.join(".yi/forks/kid"));
+        let add = |tree: &Path, branch: &str| {
+            let at = tree.display().to_string();
+            git(&repo, &["worktree", "add", "-q", "-b", branch, &at])
+        };
+        add(&lanes.join("0"), "t/0")?;
+        let given = serde_json::json!({"deny_read": ["secrets.env"], "deny_write": ["deploy.yml"]});
+        let given = given.as_object().cloned().unwrap_or_default();
+        let wall = Wall::from_kwargs(&given, &repo)?.launched()?;
+        let launched = wall.deny_write.contains(&lanes.join("0/deploy.yml"));
+        add(&kid, "t/kid")?;
+        let pool = (repo.clone(), vec![lanes.join("0"), lanes.join("1")]);
+        let now = wall.clone().everywhere(Some(&pool));
+        let unbound = Wall::from_kwargs(&given, &repo)?;
+        let still = unbound.clone().everywhere(Some(&pool)) == unbound;
+        let mut profile = yi_tools::Sandbox::for_workspace(&repo, &home, None);
+        profile.writable.push(made.canonicalize()?);
+        now.fence(&mut profile);
+        let (writes, reads) = (profile.write_grants(None), profile.read_grants(None));
+        std::fs::remove_dir_all(&made)?;
+        assert!(
+            launched,
+            "the launch missed a slot it could see: {:?}",
+            wall.deny_write
+        );
+        for tree in [&kid, &lanes.join("1")] {
+            assert!(
+                now.deny_read.contains(&tree.join("secrets.env")),
+                "{:?}",
+                now.deny_read
+            );
+            assert!(
+                now.deny_write.contains(&tree.join("deploy.yml")),
+                "{:?}",
+                now.deny_write
+            );
+        }
+        assert!(!wall.deny_write.contains(&kid.join("deploy.yml")));
+        assert!(still, "a wall no launch set was mapped");
+        assert!(!covers(&writes, &kid.join("deploy.yml")), "{writes:?}");
+        assert!(!covers(&reads, &kid.join("secrets.env")), "{reads:?}");
+        // Invariant: on Linux a folder holding a walled copy is granted child by child, so
+        // the existing file stays writable and a new direct child of the fork tree does not.
+        assert!(covers(&writes, &kid.join(".git")), "{writes:?}");
+        assert!(!covers(&writes, &kid.join("new.txt")), "{writes:?}");
+        Ok(())
     }
 }
