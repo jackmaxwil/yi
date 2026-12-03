@@ -48,6 +48,13 @@ impl DaemonClient {
         Ok(())
     }
 
+    /// One line as written, for a frame `json!` cannot build: a key named twice.
+    pub(crate) fn send_line(&mut self, line: &str) -> Result<(), Box<dyn Error>> {
+        self.stream.write_all(line.as_bytes())?;
+        self.stream.write_all(b"\n")?;
+        Ok(())
+    }
+
     pub(crate) fn read_until(
         &mut self,
         stop: impl Fn(&Value) -> bool,
@@ -136,7 +143,7 @@ fn any_heartbeat_dispatched(sessions: &Path) -> Result<bool, Box<dyn Error>> {
     Ok(ledger_dirs(sessions)?.iter().any(|dir| dispatched(dir)))
 }
 
-fn wait_until(
+pub(crate) fn wait_until(
     deadline: Instant,
     mut check: impl FnMut() -> Result<bool, Box<dyn Error>>,
 ) -> TestResult {
@@ -774,7 +781,7 @@ fn a_returning_client_sees_one_unseen_and_the_branch_verbatim() -> TestResult {
     })()
 }
 
-fn listed_row(
+pub(crate) fn listed_row(
     client: &mut DaemonClient,
     session_id: &str,
 ) -> Result<Option<Value>, Box<dyn Error>> {
@@ -1127,7 +1134,7 @@ fn the_daemon_delivers_the_workdir_the_worker_named_at_attach() -> TestResult {
     clippy::disallowed_methods,
     reason = "a worker is a grandchild the test can only see through its pid"
 )]
-fn kill(args: &[&str]) -> Result<bool, Box<dyn Error>> {
+pub(crate) fn kill(args: &[&str]) -> Result<bool, Box<dyn Error>> {
     Ok(Command::new("sh")
         .args(["-c", r#"kill "$@""#, "kill"])
         .args(args)

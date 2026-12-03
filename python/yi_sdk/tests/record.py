@@ -257,6 +257,24 @@ def attach_own_ask(where, log):
         program.until(lambda f: update(f).get("state") == "idle")
 
 
+def attach_since(where, log):
+    with serve(where) as path:
+        program = Client(where, log, socket_path=path)
+        program.call("initialize", {"protocolVersion": 2})
+        launch = {"scope": ["notes/**"], "denyRead": ["secret.txt"]}
+        new = {"cwd": str(where / "repo"), "mcpServers": [], "_meta": {"yi": {"turns": True, "launch": launch}}}
+        sid = program.call("session/new", new)["result"]["sessionId"]
+        person = Client(where, [], socket_path=path)
+        person.call("initialize", {"protocolVersion": 2})
+        person.call("session/resume", {"sessionId": sid})
+        program.turn(sid, "say one")
+        cursor = [e["frame"] for e in log if e["dir"] == "in" and kind(e["frame"]) == "_yi/committed"][-1]
+        program.turn(sid, "say two")
+        log.append({"dir": "note", "frame": "the program resumes after the first turn's last committed entry"})
+        meta = {"turns": True, "replayUpdates": False, "replayAfter": cursor["params"]["update"]["entry"]["id"]}
+        program.call("session/resume", {"sessionId": sid, "replayFrom": 0, "_meta": {"yi": meta}})
+
+
 def save(name, log):
     FIXTURES.mkdir(exist_ok=True)
     text = "".join(json.dumps(e) + "\n" for e in log)
@@ -490,6 +508,8 @@ SAY = {
              "turn's last committed entry, the file written, then an unknown cursor and a full replay",
     "capped": "--yolo; a turn whose bash waits on a file, 512 model changes sent during it, then the file written; "
               "only the answer's `_yi/committed` frame, whose ancestry the replay frame cap cut, is kept",
+    "attach_since": "the program creates a session with launch words (scope, deny_read) and a person joins; the "
+                    "program runs `say one` and `say two`, then resumes after the first turn's last committed entry",
     "self_started": "a background child wakes the root on its own; the program prompts during that run (queuePlace 1)",
 }
 
@@ -500,7 +520,7 @@ if __name__ == "__main__":
                  "self_started": self_started, "attach_ask": attach_ask, "attach_held": attach_held,
                  "attach_created_turn": attach_created_turn, "attach_dropped": attach_dropped,
                  "attach_shared": attach_shared, "attach_own_ask": attach_own_ask,
-                 "queued": queued, "since": since, "capped": capped}
+                 "queued": queued, "since": since, "capped": capped, "attach_since": attach_since}
     for name in sys.argv[1:] or scenarios:
         record(name, scenarios[name])
         print("recorded", name)
