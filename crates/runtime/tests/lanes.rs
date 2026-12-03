@@ -257,6 +257,40 @@ fn a_resumed_session_reclaims_its_slot_with_its_work_and_an_orphan_blocks_others
     Ok(())
 }
 
+#[test]
+fn a_retired_session_frees_its_lane_for_the_same_session_to_resume() -> TestResult {
+    use yi_runtime::{AgentSession, ProviderStream, SessionConfig};
+    let rig = Rig::new("retire")?;
+    let pool = rig.pool(2)?;
+    let lane = pool.claim("s-evict", ClaimBase::Main)?;
+    let slot = lane.slot();
+    let session = AgentSession::new(
+        SessionConfig {
+            system_prompt: "sys".to_owned(),
+            model: crate::faux_model::faux_model(128_000),
+            thinking_level: None,
+            tool_execution: yi_loop::ExecutionMode::Sequential,
+        },
+        std::sync::Arc::new(ProviderStream::new(None)),
+    );
+    session.set_lane(LaneHandle::new(
+        Some(lane),
+        Some(pool.clone()),
+        None,
+        session.events_sender(),
+        std::sync::Arc::new(|_, _| {}),
+    ));
+    let lane_of = session.lane_handle();
+    session.set_environment(std::sync::Arc::new(move || {
+        lane_of().map(|_| String::new())
+    }));
+    session.retire();
+    drop(session);
+    let back = pool.claim("s-evict", ClaimBase::Main)?;
+    assert_eq!(back.slot(), slot);
+    Ok(())
+}
+
 /// Probe repos deleted and recreated at the same path left slots whose `.git` named a gitdir
 /// that was gone, and every later claim in the project died on `not a git repository`.
 #[test]
