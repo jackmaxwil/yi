@@ -10,6 +10,10 @@ decision: `Session.events(since=cursor)` (and the aio twin) yields `yi.Stored(id
 decision: `events(since=)` on a daemon session raises `NotYet`; `queue` works there through the same method | the daemon fans every worker notification out to every attached client, so one program's catch-up replay would land in each person's view; `_yi/queue` routes to the worker like any session method | route a resume's replay to its asking client alone
 ledger+: yi-sdk Python package | `Session.queue(text)` / `Turn.queue(text)` hold a prompt for a run of its own after the runs ahead (`_yi/queue`), in order, eight at most (`yi.Busy` past it), a cancel ahead leaving it to run and a close dropping it; `Session.events(since=cursor)` replays the stored entries after an entry id and tails new ones as `yi.Stored`, each once, raising `yi.EntriesCut` at a capped commit (`acp_protocol::queued_prompts_each_take_their_own_run_after_the_one_ahead_in_order`, `acp_protocol::the_queue_holds_eight_waiting_prompts_and_refuses_the_ninth_by_its_cap`, `acp_protocol::a_cancel_of_the_run_ahead_starts_the_queued_prompt`, `acp_protocol::a_resume_after_an_entry_replays_what_follows_it_and_refuses_an_unknown_one`, `live_sdk.Queued`, `live_sdk.Cursor`, `live_daemon.Attach.test_a_queued_prompt_on_a_daemon_session_answers_its_own_run_and_a_cursor_is_not_yet`, T2)
 raise: crate acp +34, crate runtime +4, crate types +5, tests +212, comments +4
+shares: #2582 both edit the SDK's Not-built-yet table and NOT_YET neighbours in docs/sdk.md and _core.py, the skill, live_sdk.py, and the ACP prompt path (turn.rs, lib.rs) and session/run.rs in different functions; whichever lands second merges main
+shares: #2580 both edit docs/sdk.md, the skill, _core.py's open path and acp_protocol.rs tests; whichever lands second merges main
+shares: #2584 both append tests to acp_protocol.rs and edit docs/sdk.md; whichever lands second merges main
+shares: #2542 both edit docs/sdk.md; whichever lands second merges main
 cut: none docs/sdk.md
 cut: none python/yi_sdk/src/yi_sdk/__init__.py
 cut: none python/yi_sdk/src/yi_sdk/_core.py
