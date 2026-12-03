@@ -659,7 +659,8 @@ class Session:
         self._pipe.run(self._core.steer(text))
 
     def cancel(self):
-        """Cancel this session's turn; on a joined session, the run in flight, whoever started it."""
+        """Cancel this session's turn, dropping every prompt queued behind it; on a joined session,
+        the run in flight, whoever started it."""
         self._pipe.run(self._core.cancel())
 
     def events(self, since=None):
@@ -672,7 +673,7 @@ class Session:
                 while (item := self._pipe.run(self._core.stored(feed))) is not None:
                     yield item
             finally:
-                self._core.feed = None
+                self._core.unfeed(feed)
             return
         self._core.tailing = True
         try:
@@ -749,7 +750,9 @@ class Turn:
         self._session._pipe.run(self._session._core.steer(text, self._state))
 
     def cancel(self):
-        """Raises [Failed], sending nothing, once this turn has ended or while its prompt waits behind another run."""
+        """Cancels this turn's run, and Yi drops every prompt queued behind it; a turn from `queue()`
+        not yet started is dropped alone (it ends `dropped`). Raises [Failed], sending nothing, once
+        this turn has ended, or while a prompt sent with `start()` waits behind another run."""
         self._session._pipe.run(self._session._core.cancel(self._state))
 
     def result(self, *, timeout=None):

@@ -503,6 +503,7 @@ impl AcpState {
                 Ok(json!(result))
             }
             "session/cancel" => {
+                self.unqueue(params, None)?;
                 let (handle, id) = self.session(params)?;
                 handle.session.abort();
                 self.host_requests.cancel(&id, &self.sink);
@@ -529,15 +530,19 @@ impl AcpState {
                 };
                 let asked: AcpSessionParams = method::parse(params);
                 let after = (asked.meta.yi.replay_after.as_deref())
-                    .map(|entry| crate::replay::offset_after(&store, entry))
+                    .map(|entry| crate::replay::branch_after(&store, entry))
                     .transpose()?;
                 self.lend_resumed(&id, lent)?;
                 self.emit_servers_notice(&id, params);
                 let mut meta = self.session_meta(&id);
                 // v2 clients send `{"type": "start"}`; a bare number is the
                 // entry-offset extension. Anything non-null replays.
-                if !asked.replay_from.is_null() || after.is_some() {
-                    let from = after.unwrap_or_else(|| asked.replay_from.as_u64().unwrap_or(0));
+                if let Some(after) = after {
+                    let window = self.context_window(&id);
+                    let sent = self.emit_replay_of(&id, &store, &after, 0, window, None)?;
+                    meta.yi.replayed_to = Some(sent);
+                } else if !asked.replay_from.is_null() {
+                    let from = asked.replay_from.as_u64().unwrap_or(0);
                     let window = self.context_window(&id);
                     let replayed = if asked.meta.yi.replay_updates {
                         Some(self.replay(&id, &store, from, window)?)
@@ -590,6 +595,10 @@ impl AcpState {
                 Ok(json!({}))
             }
             "session/set_config_option" => self.set_config_option(params),
+            "_yi/unqueue" => {
+                let asked: yi_types::acp_method::AcpUnqueueParams = method::parse(params);
+                self.unqueue(params, Some(&asked.message_id))
+            }
             "_yi/fork" => self.fork(params),
             "_yi/steer" | "_yi/rewind" | "_yi/plan" | "_yi/todo" | "_yi/stats"
             | "_yi/child_replay" | "_yi/child_abort" | "_yi/child_answer" => {

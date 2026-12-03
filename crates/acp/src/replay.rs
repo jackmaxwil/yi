@@ -1,7 +1,9 @@
 //! Resume replay in frames a reader can hold, and rows naming request parts the agent ignores.
 
 use serde_json::Value;
-use yi_runtime::session_store::{EntryOrder, EntryQuery, SharedSession, lock_session};
+use yi_runtime::session_store::{
+    BranchBounds, EntryOrder, EntryQuery, SharedSession, lock_session,
+};
 use yi_types::entry::Entry;
 use yi_types::subagent::ChildId;
 
@@ -36,19 +38,24 @@ pub fn frames(entries: &[Entry]) -> Vec<&[Entry]> {
     frames
 }
 
-/// The `replayFrom` offset of the entry after `entry_id`, or a refusal naming the id.
-pub(crate) fn offset_after(store: &SharedSession, entry_id: &str) -> Result<u64, (i64, String)> {
-    let entries = lock_session(store)
-        .find_entries(&EntryQuery {
-            order: EntryOrder::OldestFirst,
-            ..EntryQuery::default()
-        })
+/// The active branch's entries after `entry_id`, oldest first, as the live commits carry it:
+/// a rewound or forked-away branch is never replayed. An id off that branch is refused by name.
+pub(crate) fn branch_after(
+    store: &SharedSession,
+    entry_id: &str,
+) -> Result<Vec<Entry>, (i64, String)> {
+    let query = EntryQuery {
+        order: EntryOrder::OldestFirst,
+        ..EntryQuery::default()
+    };
+    let mut branch = lock_session(store)
+        .find_entries_on_branch("main", &query, &BranchBounds::default())
         .map_err(|error| (INTERNAL_ERROR, error.to_string()))?;
-    let at = (entries.iter().position(|entry| entry.id() == entry_id)).ok_or_else(|| {
-        let why = format!("replayAfter: this session holds no entry {entry_id}");
+    let at = (branch.iter().position(|entry| entry.id() == entry_id)).ok_or_else(|| {
+        let why = format!("replayAfter: this session's active branch holds no entry {entry_id}");
         (crate::INVALID_PARAMS, why)
     })?;
-    Ok(u64::try_from(at.saturating_add(1)).unwrap_or(u64::MAX))
+    Ok(branch.split_off(at.saturating_add(1)))
 }
 
 /// The model reads text, resource links and images it accepts; every other block gets a row
@@ -150,17 +157,30 @@ impl AcpState {
         context_window: u64,
         child: Option<&ChildId>,
     ) -> Result<u64, (i64, String)> {
+        let entries = lock_session(store)
+            .find_entries(&EntryQuery {
+                order: EntryOrder::OldestFirst,
+                ..EntryQuery::default()
+            })
+            .map_err(|error| (INTERNAL_ERROR, error.to_string()))?;
+        self.emit_replay_of(session_id, store, &entries, from, context_window, child)
+    }
+
+    /// [`AcpState::emit_replay_from`] over `entries` as given.
+    pub(crate) fn emit_replay_of(
+        &self,
+        session_id: &str,
+        store: &SharedSession,
+        entries: &[Entry],
+        from: u64,
+        context_window: u64,
+        child: Option<&ChildId>,
+    ) -> Result<u64, (i64, String)> {
         let mut span = yi_types::trace::span("acp.emit_replay");
-        let (entries, leaf, goal, stats) = {
+        let (leaf, goal, stats) = {
             let session = lock_session(store);
-            let entries = session
-                .find_entries(&EntryQuery {
-                    order: EntryOrder::OldestFirst,
-                    ..EntryQuery::default()
-                })
-                .map_err(|error| (INTERNAL_ERROR, error.to_string()))?;
             let leaf = session.leaf_id("main").ok().flatten();
-            (entries, leaf, session.goal(), session.stats())
+            (leaf, session.goal(), session.stats())
         };
         let stats = child.is_none().then_some(&stats);
         let todos = yi_runtime::todo::latest_record(store).map(|record| record.list);

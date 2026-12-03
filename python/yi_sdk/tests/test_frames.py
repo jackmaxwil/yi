@@ -575,8 +575,8 @@ class Queue(unittest.TestCase):
         core = _core.Core({})
         core.sid = "s"
         refused = [{"jsonrpc": "2.0", "id": "sdk1", "error": {"code": -32000, "message": (
-            "[…] nothing queued: 8 prompts already wait and QUEUE_CAP is 8; queue again once one starts, "
-            "or close the session to drop them")}}]
+            "[…] nothing queued: 8 prompts already wait and QUEUE_CAP is 8; a slot frees when the next one's run "
+            "starts (its user message), not when the run ahead answers; a cancel or `_yi/unqueue` drops them")}}]
         with self.assertRaises(yi_sdk.Busy) as raised:
             drive(core.queue("ninth"), refused)
         self.assertIn("QUEUE_CAP is 8", str(raised.exception))
@@ -648,6 +648,18 @@ class Since(unittest.TestCase):
         uncut.settle()
         uncut.take({"sessionUpdate": "_yi/committed", "entry": c, "ancestors": [b]})
         self.assertEqual([uncut.next().id, uncut.next().id], [b["id"], c["id"]])
+
+    def test_a_yi_that_ignores_the_cursor_is_named_too_old_not_replayed_from_the_start(self):
+        a, b = self.entries()[:2]
+        core = _core.Core({})
+        core.sid, core.info = "s", {"version": "0.1240.0"}
+        full = [{"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s", "update": {
+                    "sessionUpdate": "_yi/replay", "entries": [a, b], "from": 0, "replayedTo": 2}}},
+                {"jsonrpc": "2.0", "id": "sdk1", "result": {}}]
+        with self.assertRaises(yi_sdk.Failed) as old:
+            drive(core.entries(a["id"]), full)
+        self.assertIn("this yi (0.1240.0) replayed from the first entry", str(old.exception))
+        self.assertEqual(core.feeds, [])
 
     def test_a_daemon_session_refuses_a_cursor_by_its_reason(self):
         core = _core.Core({}, attached=True)

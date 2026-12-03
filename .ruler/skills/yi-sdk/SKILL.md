@@ -60,13 +60,14 @@ with yi.session() as s:
 with yi.session() as s:
     turn = s.start("Refactor the parser")
     docs = turn.queue("Then update the docs")      # its own run after this one; s.steer(...) joins this one
-    print(turn.result().text, docs.result().text)  # yi.Busy once 8 already wait; close() ends queued ones "dropped"
+    print(turn.result().text, docs.result().text)  # yi.Busy once 8 wait; a cancel or close drops the queue
     for stored in s.events(since=0):               # yi.Stored(id, entry): the store, then each new entry
         cursor = stored.id                         # pass to events(since=cursor) after a reconnect
         break
 ```
 
-`since=` is entry granularity (deltas are live only); `yi.EntriesCut` carries `cursor` when a live
+`docs.cancel()` before its run starts drops that one alone. `since=` follows the active branch at
+entry granularity (deltas are live only); `yi.EntriesCut` carries `cursor` when a live
 commit's ancestry was capped, and `events(since=cut.cursor)` gets the rest. Not on a daemon session.
 
 ## Approvals and questions

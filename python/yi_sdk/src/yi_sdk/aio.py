@@ -439,7 +439,7 @@ class Session:
                 while (item := await self.pipe.run(self._core.stored(feed))) is not None:
                     yield item
             finally:
-                self._core.feed = None
+                self._core.unfeed(feed)
             return
         self._core.tailing = True
         try:

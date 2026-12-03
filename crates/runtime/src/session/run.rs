@@ -25,6 +25,7 @@ pub(super) struct Queued {
     wakes: bool,
     news: Option<StillNews>,
     intake: Intake,
+    queue: bool,
 }
 
 /// How an entry came in: a schema prompt shares a run with no other session prompt.
@@ -45,6 +46,7 @@ impl Queued {
             wakes,
             news,
             intake: Intake::Note,
+            queue: false,
         }
     }
 
@@ -112,18 +114,44 @@ impl super::AgentSession {
     }
 
     pub fn submit_message(&self, prompt: AgentMessage) -> Result<Option<usize>, SessionError> {
-        self.submit_queued(prompt, false)
+        self.submit_queued(prompt, false, false)
     }
 
     /// As [`Self::submit_message`], for a prompt whose run takes in no other prompt.
     pub fn submit_alone(&self, prompt: AgentMessage) -> Result<Option<usize>, SessionError> {
-        self.submit_queued(prompt, true)
+        self.submit_queued(prompt, true, false)
+    }
+
+    /// As [`Self::submit_alone`], for a prompt [`Self::unqueue`] can take back before it starts.
+    pub fn submit_queued_alone(&self, prompt: AgentMessage) -> Result<Option<usize>, SessionError> {
+        self.submit_queued(prompt, true, true)
+    }
+
+    /// Takes back the queued prompts not yet started: the first whose text is `text`, or every
+    /// one; their texts, in queue order.
+    pub fn unqueue(&self, text: Option<&str>) -> Vec<String> {
+        let Ok(mut queue) = self.shared.follow_up.lock() else {
+            return Vec::new();
+        };
+        let mut taken = Vec::new();
+        queue.retain(|held| {
+            let said = super::prompt::prompt_text(&held.message);
+            let hit = held.queue
+                && (text.is_none() || taken.is_empty())
+                && text.is_none_or(|text| said == text);
+            if hit {
+                taken.push(said);
+            }
+            !hit
+        });
+        taken
     }
 
     fn submit_queued(
         &self,
         prompt: AgentMessage,
         alone: bool,
+        queue: bool,
     ) -> Result<Option<usize>, SessionError> {
         if self.status() == Status::Idle {
             super::start_ext(&self.shared, &super::prompt::prompt_text(&prompt));
@@ -131,6 +159,7 @@ impl super::AgentSession {
         let intake = if alone { Intake::Alone } else { Intake::Prompt };
         let queued = Queued {
             intake,
+            queue,
             ..Queued::new(prompt, false, None)
         };
         submit(self.parts(), queued)
@@ -284,11 +313,7 @@ fn owed(shared: &Shared, follow_ups: bool, ended_clean: bool) -> Option<AgentMes
     }
     let mut follow = shared.follow_up.lock().ok()?;
     follow.retain(Queued::current);
-    // Invariant: a prompt queued for its own run is owed after the run ahead, cancelled or not.
-    let alone_next = follow
-        .first()
-        .is_some_and(|next| next.intake == Intake::Alone);
-    let next = ((follow_ups || alone_next) && !follow.is_empty()).then(|| follow.remove(0))?;
+    let next = (follow_ups && !follow.is_empty()).then(|| follow.remove(0))?;
     (shared.alone).store(
         next.intake == Intake::Alone,
         std::sync::atomic::Ordering::SeqCst,

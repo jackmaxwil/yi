@@ -124,7 +124,7 @@ class Attach(Served):
         self.assertEqual((a.final, a.text, a.value), ("stop", "ran", None))
         self.assertEqual((b.final, b.value, b.text), ("stop", {"n": 1}, '{"n": 1}'))
 
-    def test_a_queued_prompt_on_a_daemon_session_answers_its_own_run_and_a_cursor_is_not_yet(self):
+    def test_a_daemon_queue_answers_its_own_run_a_persons_cancel_drops_it_and_a_cursor_is_not_yet(self):
         with self.client().session(cwd=self.repo, approve="yolo") as program:
             first = program.start("run until [ -f go ]; do sleep 0.05; done")
             next(e for e in first if isinstance(e, yi.ToolStart))
@@ -134,7 +134,16 @@ class Attach(Served):
             a, b = first.result(timeout=30), queued.result(timeout=30)
             with self.assertRaises(yi.NotYet):
                 next(program.events(since=0))
+            (self.repo / "go").unlink()
+            held = program.start("run until [ -f go ]; do sleep 0.05; done")
+            next(e for e in held if isinstance(e, yi.ToolStart))
+            queued = [held.queue("say never"), held.queue("say nor this")]
+            person = self.joins(program.id)
+            person.send({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": program.id}})
+            cancelled = [t.result(timeout=30).final for t in (held, *queued)]
+            (self.repo / "go").write_text("")
         self.assertEqual((waiting, a.text, b.text, b.final), (True, "ran", "after", "stop"))
+        self.assertEqual(cancelled, ["cancelled", "dropped", "dropped"], "a person's cancel drops the program's queue")
 
     def test_the_persons_ask_is_never_judged_and_the_programs_own_ask_is(self):
         calls = []

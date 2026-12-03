@@ -109,8 +109,10 @@ binary that sends no record). A program can `wait`, `result` or `interrupt` each
 is `stop`. `final` follows the run's own end: `stop`, `error` (the run failed), `quota` (it failed on a provider's spent quota or credit), `length`, `guard` (Yi's loop guard stopped it), `drained`, `cancelled` (ended by
 `cancel()`); then the SDK's own `denied` (an ask was refused), `asked` (the model asked a question
 nobody answered) and `no_answer` (it stopped with no text); and, when another client shares the
-session, `dropped` (the session closed before the prompt ran, `_yi/prompt_dropped`; a prompt
-waiting behind a cancelled run stays queued and runs with the session's next run) and,
+session or the program queues, `dropped` (the prompt never ran: the session closed first, or, for
+a prompt from `queue()`, the run ahead was cancelled or the turn's own `cancel()` dropped it; Yi
+says so per prompt, `_yi/prompt_dropped`; a prompt sent with `start()` waiting behind a cancelled
+run is not dropped: it stays queued and runs with the session's next run) and,
 only on a binary that sends no record, `shared` (another client's prompt arrived inside this
 turn's run: the answer holds the text up to that point). Every ending makes one Answer and
 nothing is raised after it; a `timeout=` that runs out is not an ending, and raises `TimeoutError`.
@@ -183,12 +185,18 @@ with yi.session() as s:
 of its own once every run ahead of it has ended, so its `Turn` is iterated and waited on as one
 from `start()`, and its answer, usage and record are that run's alone. Several queued prompts run
 in the order queued. An idle session runs a queued prompt at once. `queue` refuses with `yi.Busy`,
-queuing nothing, once `QUEUE_CAP` (8) prompts already wait for the session; the message names the
-cap and what frees a slot. `cancel()` acts on the running turn only: the queue then runs, next
-first. A queued turn's own `cancel()` and `steer()` raise `Failed`, sending nothing, until its run
-starts. `close()` stops the running turn and drops every prompt still queued: the running turn
-ends `cancelled`, each dropped one `dropped` (Yi says so per prompt, `_yi/prompt_dropped`), and
-none reaches the transcript. The queue lives in the `yi` process and is not stored: when a private
+queuing nothing, once `QUEUE_CAP` (8) prompts already wait for the session. A slot frees when the
+next queued prompt's run starts (its first event), not when the run ahead's `result()` returns:
+the two are a moment apart. A cancel of the running turn (`Session.cancel()`, `Turn.cancel()` on a
+started turn, a person's Esc on a daemon session) also drops every prompt queued with `queue()`:
+each queued handle ends `dropped`, Yi names each (`_yi/prompt_dropped`), no queued run starts, and
+the next prompt sent is the next run. So a program that cancels because something went wrong spends
+nothing more before its fix. A queued turn's own `cancel()`, before its run starts, drops that one
+prompt (`_yi/unqueue`) and leaves the rest in order; its `steer()` raises `Failed`, sending nothing,
+until its run starts, and from then on steers that run, as does an ask its run raises go to its
+own handle and to `approve`. A queued run meets the session's own narrowing (`scope=`,
+`deny_*=`) as any run does. `close()` cancels in the same way, then closes: the running turn ends
+`cancelled`, each queued one `dropped`, and none reaches the transcript. The queue lives in the `yi` process and is not stored: when a private
 session's process dies, every waiting handle ends `error`, never silently (on a daemon session a
 worker's death is the silent case the daemon section names, and `timeout=` is the way out). A
 `start()` waits for every turn ahead of it, queued ones included, before it prompts. On a daemon
@@ -210,8 +218,13 @@ a model change, a compaction, …; one the SDK cannot read is `yi.Entry.Other` w
 and `id` is the cursor that resumes right after it. `since=0` starts at the session's first entry.
 It replays the stored entries after the cursor (`session/resume` with `_meta.yi.replayAfter`), then
 yields each new entry as it commits, so a program that reconnects, or starts listening while a turn
-runs, gets every entry once, in the store's order, with no gap at the seam. A cursor the session
-does not hold is refused by name (`Failed`: `replayAfter: this session holds no entry …`).
+runs, gets every entry once, in order, with no gap at the seam. Both halves follow the session's
+active branch: after a rewind or a fork, the entries of the branch left behind are never yielded,
+and a cursor on that branch, or one the session does not hold, is refused by name (`Failed`:
+`replayAfter: this session's active branch holds no entry …`). Several `events(since=)` iterators
+may be open at once on one session; each yields the whole stream. A `yi` too old to know
+`replayAfter` would replay from the first entry: the SDK sees the cursor's own entry come back and
+raises `Failed` naming that binary as too old, rather than yielding it.
 
 The store keeps entries, not the event stream: text deltas and tool progress are live only, so
 `since=` is at entry granularity, and an entry's stored form (the whole message, the tool's result)
@@ -735,8 +748,9 @@ one turn at a time: a second `start()` waits for the first's answer.
 | `Session.events()` | events | every event of every run on the session from the call on, any client's; it ends only when the stream does, so leave it with `break` |
 | `Session.pending()` | tuple of `ToolCall` | this session's asks no client has answered (`_yi/pending`); `tool` and `args` are filled when this client saw the call start. A private session answers each ask as it comes, so it has none |
 
-Another client may join any session and prompt it. A prompt waiting behind a run that is then
-cancelled stays queued until something starts the session's next run, which may be never: `result()`
+Another client may join any session and prompt it. A prompt sent with `start()` waiting behind a
+run that is then cancelled stays queued until something starts the session's next run, which may be
+never (one sent with `queue()` is dropped by the cancel and ends `dropped`): `result()`
 waits for it, and `result(timeout=...)` says so in its `TimeoutError` (a binary that sends no record
 reads the cancel as `dropped`). The wire also says nothing to a waiting turn when the daemon's worker
 for the session dies, or when another client closes the session while its run is in flight (a prompt

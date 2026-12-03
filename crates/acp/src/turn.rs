@@ -203,7 +203,8 @@ impl crate::AcpState {
                 crate::swap::BUSY,
                 format!(
                     "[…] nothing queued: {waiting} prompts already wait and QUEUE_CAP is \
-                     {QUEUE_CAP}; queue again once one starts, or close the session to drop them"
+                     {QUEUE_CAP}; a slot frees when the next one's run starts (its user message), not when \
+                     the run ahead answers; a cancel or `_yi/unqueue` drops them"
                 ),
             )));
         }
@@ -220,7 +221,9 @@ impl crate::AcpState {
         };
         crate::update::queued(&handle.prompts).push(pending);
         let prompt = yi_types::message::AgentMessage::user_input_with_images(&text, images);
-        let submitted = if alone {
+        let submitted = if queue {
+            handle.session.submit_queued_alone(prompt)
+        } else if alone {
             handle.session.submit_alone(prompt)
         } else {
             handle.session.submit_message(prompt)
@@ -240,6 +243,60 @@ impl crate::AcpState {
             }
             _ => None,
         }
+    }
+}
+
+impl crate::AcpState {
+    /// Drops the `_yi/queue` prompts not yet started, `one` by message id or every one, each
+    /// told by name as a close tells it; a cancel of the run ahead drops them all.
+    pub(crate) fn unqueue(
+        &self,
+        params: &Value,
+        one: Option<&str>,
+    ) -> Result<Value, (i64, String)> {
+        let (handle, session_id) = self.session(params)?;
+        let missing = |id: &str| {
+            (
+                INVALID_PARAMS,
+                format!("{id} is not waiting in the queue: it started, ended or was never queued"),
+            )
+        };
+        let text = match one {
+            Some(id) => Some(
+                (crate::update::queued(&handle.prompts).iter())
+                    .find(|prompt| prompt.message_id == id)
+                    .map(|prompt| prompt.text.clone())
+                    .ok_or_else(|| missing(id))?,
+            ),
+            None => None,
+        };
+        let texts = handle.session.unqueue(text.as_deref());
+        if let (Some(id), true) = (one, texts.is_empty()) {
+            return Err(missing(id));
+        }
+        let dropped: Vec<PendingPrompt> = {
+            let mut pending = crate::update::queued(&handle.prompts);
+            (texts.iter())
+                .filter_map(|text| {
+                    let at = pending.iter().position(|prompt| {
+                        &prompt.text == text && one.is_none_or(|id| prompt.message_id == id)
+                    })?;
+                    Some(pending.remove(at))
+                })
+                .collect()
+        };
+        let why = match one {
+            Some(_) => "the client cancelled this queued prompt before it started",
+            None => "the run ahead was cancelled, which drops every prompt queued behind it",
+        };
+        crate::resident::tell(
+            &self.sink,
+            &session_id,
+            dropped,
+            crate::REQUEST_CANCELLED,
+            why,
+        );
+        Ok(crate::method::empty())
     }
 }
 
