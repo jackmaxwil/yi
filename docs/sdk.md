@@ -782,7 +782,14 @@ yi.ask("Fix the eval harness.", scope="evals/**", deny_write=["secrets"], deny_r
 `scope=` (`--scope`) is a glob relative to the working tree: a write inside the tree that no
 scope names is refused in every mode, `yolo` included. Scope is judged on the call itself (a
 `write` or `edit` path, a `grep` apply, a shell command's redirects), not by a sandbox, so a
-program that writes a file its own way (`python -c "open('x', 'w')"`) is not stopped by it. An
+program that writes a file its own way (`python -c "open('x', 'w')"`, `curl -o docs/x`) is not
+stopped by it. Where a sandbox exists, outside `yolo`, a scoped session's shell commands all run
+inside it, whatever an allow rule or an approval says: the sandbox holds writes outside the tree (its
+temporary and cache folders aside) and to git's hooks and config, not the scope inside the tree;
+one needing a credential store is refused. A scope alone does not hold what runs on the host: a
+client's lent tool, a program from `~/.yi/tools`, an MCP server and the browser run as without one;
+only a wall's entries refuse them.
+With no sandbox (Linux without one, or `yolo`) a scope is only the call's text. An
 absolute glob is refused as `yi ask` refuses it, and since `yi acp` builds a session at its first
 prompt, that turn ends `error` with `scope: "/abs/**" is not relative to the working directory`
 and nothing runs.
@@ -811,7 +818,10 @@ Where it binds:
 
 - `read`, `write`, `edit`, `grep` and fetches are refused before they run, naming the entry.
 - Shell commands (`bash`, `ipython`, checks, `exec` jobs) run only inside the sandbox, with the
-  wall in its profile, so `cat .env` or `echo x > docs/y` fail there. With no sandbox, or with
+  wall in its profile, so `cat .env` or `echo x > docs/y` fail there. A `permissions.allow` rule
+  or an approval never takes one out: a command that needs the network still runs inside, through
+  the egress proxy that refuses a walled host, and one needing a credential store or driving this
+  machine's desktop or browser is refused. With no sandbox, or with
   `approve="yolo"` (which runs commands outside it), the session runs no shell at all, and the
   model is told why. On Linux the sandbox holds files but not the network, so a session with a
   web `deny_url` entry runs no shell there either.
