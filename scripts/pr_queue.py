@@ -499,6 +499,7 @@ def use_driver(cwd):
     shown = git("show", "origin/main:scripts/merge_baseline.py", check=False)
     if shown.returncode:
         print("queue: origin/main holds no scripts/merge_baseline.py, so baselines merge as text")
+        git("config", "--unset-all", "merge.baseline.driver", cwd=cwd, check=False)
         return
     home = pathlib.Path(tempfile.mkdtemp(prefix="yi-queue-driver-"))
     atexit.register(shutil.rmtree, home, True)
@@ -1128,6 +1129,13 @@ def driver_cases():
         merged = sh("show", f"refs/remotes/origin/{CANDIDATE}:{lock}").stdout if sh("fetch", "-q", "origin", CANDIDATE).returncode == 0 else ""
         if marker.exists() or said or json.loads(merged or "{}") != {"a": 2, "b": 2}:
             bad.append(f"a batch whose first member rewrote the driver ran it: marker {marker.exists()}, comments {said}, baseline {merged!r}")
+        bare = tmp / "bare"
+        subprocess.run(("git", "init", "-q", str(bare)), check=True)
+        git("config", "merge.baseline.driver", "gone %O %A %B", cwd=bare)
+        with mock.patch.object(sys.modules[__name__], "ROOT", bare), contextlib.redirect_stdout(io.StringIO()):
+            use_driver(bare)
+        if git("config", "--get", "merge.baseline.driver", cwd=bare, check=False).stdout.strip():
+            bad.append("a main that holds no driver left an earlier job's driver configured")
     return bad
 
 
