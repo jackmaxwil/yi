@@ -1,4 +1,5 @@
 ---
+version: 0.1242.0
 issue: 2538
 raise: crate oauth +23, tests +26
 cut: none crates/oauth/src/store.rs
