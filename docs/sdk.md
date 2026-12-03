@@ -20,17 +20,22 @@ program against the built binary on the stand-in model.
 
 ## Install
 
-From the forge's package index (the registry for owner `apex`; the repository is private, so the index
-asks for a login: your forge user name and a token with `read:package`):
+From a checkout of this repository, which is the way in from the public mirror:
+
+```sh
+uv pip install ./python/yi_sdk          # or: pip install ./python/yi_sdk
+PYTHONPATH=python/yi_sdk/src python3 your_program.py   # or no install at all
+```
+
+The program also needs the `yi` binary (`bin=`, `YI_BIN`, or `PATH`). Check an install with
+`python -c "import yi_sdk; print(yi_sdk.__version__)"`.
+
+Inside the private forge, the package index for owner `apex` serves released versions; it asks
+for your forge user name and a token with `read:package`:
 
 ```sh
 uv pip install --index-url https://USER:TOKEN@git.example.invalid/api/packages/apex/pypi/simple yi-sdk
-pip install --index-url https://USER:TOKEN@git.example.invalid/api/packages/apex/pypi/simple yi-sdk
 ```
-
-From a checkout: `uv pip install ./python/yi_sdk`, or with no install, `PYTHONPATH=python/yi_sdk/src`.
-Either way the program also needs the `yi` binary (`bin=`, `YI_BIN`, or `PATH`). Check an install with
-`python -c "import yi_sdk; print(yi_sdk.__version__)"`.
 
 A release is a tag `yi-sdk-v<version>`, which the `sdk-release` workflow builds and uploads; the tag must say
 the version in `python/yi_sdk/pyproject.toml`, the one place the version is written (`yi_sdk.__version__`
