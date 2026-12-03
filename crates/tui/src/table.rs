@@ -11,8 +11,7 @@ use crate::wrap::wrap_line;
 
 const TABLE_CELL_PADDING: usize = 1;
 const TABLE_BODY_SEPARATOR_CHAR: char = '─';
-// An outer box with inner rules and real junctions. A borderless table that
-// rules every body row spends most of the ink for none of the meaning.
+// An outer box with inner rules between every row and real junctions.
 const BOX_H: char = '─';
 const BOX_V: &str = "│";
 const BOX_TOP: [char; 3] = ['┌', '┬', '┐'];
@@ -488,7 +487,10 @@ pub fn render(
                 separator_style,
             ));
             out.push(rule(&widths, BOX_MID, separator_style));
-            for row in &rows {
+            for (index, row) in rows.iter().enumerate() {
+                if index > 0 {
+                    out.push(rule(&widths, BOX_MID, separator_style));
+                }
                 out.extend(render_row(
                     row,
                     &widths,
