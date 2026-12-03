@@ -28,7 +28,14 @@ pub struct Wall {
 /// A wall set at launch, with the read entries its store check judged: only [`Wall::launched`]
 /// or a launched parent makes one, since no code outside this crate can build it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Launched(Option<std::sync::Arc<Vec<PathBuf>>>);
+pub struct Launched(
+    Option<std::sync::Arc<Vec<PathBuf>>>,
+    Option<std::sync::Arc<Given>>,
+);
+
+/// The write and read entries as the launch gave them, before [`Wall::across`] mapped them onto
+/// a lane: what a session journals, so no derived copy is ever written.
+type Given = (Vec<PathBuf>, Vec<PathBuf>);
 
 fn parse_paths(value: Option<&Value>, cwd: &Path, key: &str) -> Result<Vec<PathBuf>, String> {
     let Some(value) = value.filter(|value| !value.is_null()) else {
@@ -148,7 +155,7 @@ impl Wall {
         self.deny_url.extend(parent.deny_url.iter().cloned());
         self.isolated |= parent.isolated || parent.container.is_some();
         if parent.binding() {
-            self.binding = Launched(Some(std::sync::Arc::new(judged)));
+            self.binding = Launched(Some(std::sync::Arc::new(judged)), None);
         }
         self.table = parent.table;
         Ok(self)
@@ -160,7 +167,7 @@ impl Wall {
         let added: Vec<PathBuf> = stores.into_iter().collect();
         if let Some(judged) = &self.binding.0 {
             let judged = judged.iter().chain(&added).cloned().collect();
-            self.binding = Launched(Some(std::sync::Arc::new(judged)));
+            self.binding = Launched(Some(std::sync::Arc::new(judged)), self.binding.1.clone());
         }
         self.deny_read.extend(added);
         self
@@ -213,7 +220,8 @@ impl Wall {
             }
         }
         if whole {
-            self.binding = Launched(Some(std::sync::Arc::new(self.deny_read.clone())));
+            let given = self.binding.1.clone();
+            self.binding = Launched(Some(std::sync::Arc::new(self.deny_read.clone())), given);
         }
         self
     }
@@ -250,7 +258,9 @@ impl Wall {
     /// path git already stores, since `git show` reads its bytes past any wall on the path.
     pub fn launched(mut self) -> Result<Self, Unlaunchable> {
         self.unlaunchable()?;
-        self.binding = Launched(Some(std::sync::Arc::new(self.deny_read.clone())));
+        let given = (self.deny_write.clone(), self.deny_read.clone());
+        let judged = Some(std::sync::Arc::new(self.deny_read.clone()));
+        self.binding = Launched(judged, Some(std::sync::Arc::new(given)));
         Ok(self)
     }
 
@@ -400,7 +410,7 @@ pub fn launch_record<'a>(
 ) -> Result<Option<yi_types::permission::LaunchWallRecord>, String> {
     use yi_types::entry::{CustomRecord, Entry};
     use yi_types::permission::LaunchWallRecord;
-    let mut held: Option<LaunchWallRecord> = None;
+    let mut held: Option<(LaunchWallRecord, String)> = None;
     for entry in entries {
         let Entry::Custom {
             id,
@@ -418,18 +428,29 @@ pub fn launch_record<'a>(
         let next = read.map_err(|why| {
             format!("this session holds a launch narrowing record that does not read (entry {id}: {why}), so it is refused rather than reopened without it")
         })?;
+        if let Some(field) = next.extra.keys().next() {
+            return Err(format!(
+                "this session holds a launch narrowing record with a field this build does not know (`{field}`, entry {id}): a newer Yi set a narrowing this build cannot hold, so it is refused rather than reopened without it"
+            ));
+        }
         held = Some(match held {
-            None => next,
-            Some(held) => fold(held, next),
+            None => (next, id.clone()),
+            Some((held, from)) => {
+                let narrows = !next.scope.is_empty();
+                let folded = fold(held, next).map_err(|scope| {
+                    format!("this session holds launch narrowing records whose scopes do not nest (entry {from}, then entry {id}: {scope}), so it is refused rather than reopened under either")
+                })?;
+                (folded, if narrows { id.clone() } else { from })
+            }
         });
     }
-    Ok(held)
+    Ok(held.map(|(held, _)| held))
 }
 
 fn fold(
     mut held: yi_types::permission::LaunchWallRecord,
     next: yi_types::permission::LaunchWallRecord,
-) -> yi_types::permission::LaunchWallRecord {
+) -> Result<yi_types::permission::LaunchWallRecord, String> {
     for (list, more) in [
         (&mut held.deny_write, next.deny_write),
         (&mut held.deny_read, next.deny_read),
@@ -441,11 +462,15 @@ fn fold(
             }
         }
     }
-    if let Ok(scope) = kept_scope(&held.scope, &next.scope) {
-        held.scope = scope;
-    }
+    held.scope = kept_scope(&held.scope, &next.scope).map_err(|_| {
+        format!(
+            "{} is not inside {}",
+            next.scope.join(", "),
+            held.scope.join(", ")
+        )
+    })?;
     held.extra.extend(next.extra);
-    held
+    Ok(held)
 }
 
 /// Invariant: a fork carries the narrowing in force in its source, whatever entry it forks at,
@@ -546,30 +571,17 @@ pub(crate) fn journal<'a>(
     use yi_types::permission::LaunchWallRecord;
     let refused = |why: String| yi_session::SessionError::Refused(why);
     let held = launch_record(entries).map_err(refused)?;
-    // Invariant: a lane's copy is dropped only beside its checkout twin, so a session launched
-    // inside a lane folder journals its own entries.
-    let twin = |path: &Path| -> Option<PathBuf> {
-        let parts: Vec<_> = path.components().collect();
-        let at = parts.windows(2).position(|pair| {
-            pair.first().is_some_and(|c| c.as_os_str() == ".yi")
-                && pair.get(1).is_some_and(|c| c.as_os_str() == "lanes")
-        })?;
-        let (head, rest) = (parts.get(..at)?, parts.get(at.saturating_add(3)..)?);
-        Some(
-            head.iter()
-                .collect::<PathBuf>()
-                .join(rest.iter().collect::<PathBuf>()),
-        )
-    };
     let shown = |paths: &[PathBuf]| -> Vec<String> {
-        let copy = |path: &&PathBuf| twin(path).is_some_and(|twin| paths.contains(&twin));
-        (paths.iter().filter(|path| !copy(path)))
+        paths
+            .iter()
             .map(|path| path.display().to_string())
             .collect()
     };
+    let given = wall.binding.1.as_deref();
+    let (write, read) = given.map_or((&wall.deny_write, &wall.deny_read), |(w, r)| (w, r));
     let now = (wall.binding() || !scope.is_empty()).then(|| LaunchWallRecord {
-        deny_write: shown(&wall.deny_write),
-        deny_read: shown(&wall.deny_read),
+        deny_write: shown(write),
+        deny_read: shown(read),
         deny_url: wall.deny_url.clone(),
         scope: scope.to_vec(),
         extra: held

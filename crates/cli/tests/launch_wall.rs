@@ -18,6 +18,9 @@ struct Rig {
     project: PathBuf,
     home: PathBuf,
     sessions: PathBuf,
+    /// Work in a lane from the pool under the rig's home, as a default run does (`--faux`
+    /// works in the checkout unless `--lanes` asks for one).
+    lane: bool,
 }
 
 /// A repository with a tracked `README.md`, an untracked `.env` holding SECRET, a `docs/`
@@ -51,6 +54,7 @@ fn rig_at(tag: &str, folder: &str) -> Result<Rig, Box<dyn Error>> {
         project,
         home,
         sessions,
+        lane: false,
     })
 }
 
@@ -77,14 +81,9 @@ impl Rig {
         let script = self.dir.join("script.jsonl");
         std::fs::write(&script, lines.join("\n"))?;
         let output = yi_command(&self.home)
-            .args([
-                "ask",
-                "--json",
-                "--here",
-                "--model",
-                "faux/faux-1",
-                "--faux",
-            ])
+            .args(["ask", "--json"])
+            .arg(if self.lane { "--lanes" } else { "--here" })
+            .args(["--model", "faux/faux-1", "--faux"])
             .arg(&script)
             .arg("--session-dir")
             .arg(&self.sessions)
@@ -460,6 +459,115 @@ fn a_kept_entry_with_a_comma_is_one_entry() -> TestResult {
     let ran = rig.ask(&["--continue"], &[])?;
     assert_eq!(ran.code, Some(0), "{}", ran.stderr);
     assert!(ran.stderr.contains("a,b.txt"), "{}", ran.stderr);
+    Ok(())
+}
+
+/// The launch records in the one session file under `dir`, and its header's `cwd`.
+fn records(dir: &std::path::Path) -> Result<(Vec<Value>, String), Box<dyn Error>> {
+    let [file] = &journals(dir)?[..] else {
+        return Err("one session expected".into());
+    };
+    let text = std::fs::read_to_string(file)?;
+    let header: Value = serde_json::from_str(text.lines().next().ok_or("empty")?)?;
+    let cwd = header["cwd"].as_str().ok_or("no cwd")?.to_owned();
+    let mut found = Vec::new();
+    for line in text.lines().filter(|line| line.contains("\"launch_wall\"")) {
+        found.push(serde_json::from_str::<Value>(line)?["data"].clone());
+    }
+    Ok((found, cwd))
+}
+
+/// Dies with a lane's copy journaled: a default run works in `~/.yi/lanes/<hash>/<slot>`, its
+/// record named the lane's `secret` beside the checkout's, and a reopen repeating the words
+/// said it kept the lane path and wrote a second record. Held with the lane on and off.
+#[test]
+fn a_reopen_repeating_the_words_keeps_one_record_of_the_launch_entries() -> TestResult {
+    for lane in [true, false] {
+        let mut rig = rig(if lane { "lane-copy" } else { "here-copy" })?;
+        rig.lane = lane;
+        std::fs::write(rig.project.join("secret"), "SECRET\n")?;
+        let words = ["--scope", "notes/**", "--deny-read", "secret"];
+        for round in 0..3 {
+            let reopen: &[&str] = if round == 0 { &[] } else { &["--continue"] };
+            let ran = rig.ask(&[reopen, &words].concat(), &[])?;
+            assert_eq!(
+                ran.code,
+                Some(0),
+                "lane {lane} round {round}: {}",
+                ran.stderr
+            );
+            let noted = ran.stderr.contains("note:");
+            assert!(!noted, "lane {lane} round {round}: {}", ran.stderr);
+        }
+        // Invariant: the lane path ran, or the test proves nothing about a lane's copy.
+        let pool = std::fs::read_dir(rig.home.join(".yi/lanes")).map(|dirs| dirs.count());
+        assert_eq!(pool.unwrap_or(0) > 0, lane, "lane {lane}: the lane pool");
+        let (found, cwd) = records(&rig.sessions)?;
+        let launched = json!({"denyWrite": [], "denyRead": [format!("{cwd}/secret")],
+            "denyUrl": [], "scope": ["notes/**"]});
+        assert_eq!(found, [launched], "lane {lane}");
+    }
+    Ok(())
+}
+
+/// Dies with a forged scope folded away quietly: a `src/**` record after the `notes/**` one
+/// nests in neither, and the reopen ran under the earlier one instead of refusing both.
+#[test]
+fn launch_records_whose_scopes_do_not_nest_refuse_the_reopen() -> TestResult {
+    let rig = rig("not-nested")?;
+    assert_eq!(rig.ask(&["--scope", "notes/**"], &[])?.code, Some(0));
+    let narrowed = rig.ask(&["--continue", "--scope", "notes/sub/**"], &[])?;
+    assert_eq!(narrowed.code, Some(0), "{}", narrowed.stderr);
+    let [file] = &journals(&rig.sessions)?[..] else {
+        return Err("one session expected".into());
+    };
+    let text = std::fs::read_to_string(file)?;
+    let lines: Vec<&str> = (text.lines())
+        .filter(|line| line.contains("\"launch_wall\""))
+        .collect();
+    let [first, second] = lines[..] else {
+        return Err(format!("two records expected: {text}").into());
+    };
+    let mut forged: Value = serde_json::from_str(second)?;
+    forged["data"]["scope"] = json!(["src/**"]);
+    std::fs::write(file, text.replace(second, &serde_json::to_string(&forged)?))?;
+    let ran = rig.ask(&["--continue"], &[])?;
+    assert_eq!(ran.code, Some(2), "{} {}", ran.stdout, ran.stderr);
+    assert!(ran.stderr.contains("do not nest"), "{}", ran.stderr);
+    for line in [first, second] {
+        let id = serde_json::from_str::<Value>(line)?["id"]
+            .as_str()
+            .map(str::to_owned);
+        let id = id.ok_or("no id")?;
+        assert!(ran.stderr.contains(&id), "{id}: {}", ran.stderr);
+    }
+    Ok(())
+}
+
+/// Dies with a newer build's narrowing run open: a record carrying `denyExec`, a field this
+/// build does not know, read fine and nothing enforced it. The fixture is a recorded session
+/// with that one field added by hand, since no build writes it yet.
+#[test]
+fn a_narrowing_this_build_cannot_hold_refuses_the_reopen() -> TestResult {
+    let rig = rig("newer-field")?;
+    assert_eq!(rig.ask(&[], &[])?.code, Some(0));
+    let (_, cwd) = records(&rig.sessions)?;
+    let [own] = &journals(&rig.sessions)?[..] else {
+        return Err("one session expected".into());
+    };
+    let id = "01a23add-7944-793a-a569-1d379d3dd48f";
+    let recorded = include_str!("fixtures/launch-wall/newer-build-field.jsonl");
+    let folder = own.parent().ok_or("no folder")?;
+    let file = folder.join(format!("1796283922851_{id}.jsonl"));
+    std::fs::write(file, recorded.replace("@PROJECT@", &cwd))?;
+    let ran = rig.ask(&["--session", id], &[])?;
+    assert_eq!(ran.code, Some(2), "{} {}", ran.stdout, ran.stderr);
+    assert!(ran.stderr.contains("`denyExec`"), "{}", ran.stderr);
+    assert!(
+        ran.stderr.contains("a newer Yi set a narrowing"),
+        "{}",
+        ran.stderr
+    );
     Ok(())
 }
 

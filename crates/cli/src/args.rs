@@ -94,7 +94,7 @@ impl Args {
                 )));
             }
         }
-        let wall = yi_runtime::Wall::from_kwargs(&self.deny_words(), work).map_err(refused)?;
+        let wall = yi_runtime::Wall::from_kwargs(&self.deny_words(), checkout).map_err(refused)?;
         let wall = wall.launched().map_err(|why| refused(why.to_string()))?;
         self.kept_note.iter().for_each(|note| eprintln!("{note}"));
         Ok(wall.across(&[checkout.to_path_buf(), work.to_path_buf()]))
