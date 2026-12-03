@@ -684,5 +684,7 @@ edited by hand.
 - [D711](adr/d711.md) - `yi ask` and `yi acp` take `--isolation worktree` and `--isolation none`,...
 - [D712](adr/d712.md) - `isolation="container
 - [D713](adr/d713.md) - a lane is claimed only from a repository whose git directory is the `.git`...
+- [D714](adr/d714.md) - a count of commands is not a changed file
+- [D715](adr/d715.md) - the plan is drawn in the transcript and its steps part it
 
 D36-D51, D72, D73 and D74 have no ADR yet; ARCHITECTURE.md is the record for those rows.
