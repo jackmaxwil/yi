@@ -818,7 +818,8 @@ fn a_lane_is_never_claimed_from_a_bare_or_an_empty_repository() -> TestResult {
         let ran = rig.ask_at(&bare, place, &[], &[])?;
         assert_eq!(ran.code, Some(1), "{place:?}: {}", ran.stderr);
         assert!(
-            ran.stderr.contains("no work tree beside it"),
+            ran.stderr
+                .contains("is not the `.git` folder of a work tree"),
             "{place:?}: {}",
             ran.stderr
         );
@@ -878,6 +879,111 @@ fn a_worktree_ask_writes_only_its_lane_and_only_inside_its_scope() -> TestResult
         ran.stdout
     );
     assert!(ran.stderr.contains("lane 0 kept"), "{}", ran.stderr);
+    Ok(())
+}
+
+/// Dies with a submodule, a `--separate-git-dir` checkout or a linked `.git` read as the folder
+/// above its git directory: a lane claimed in the superproject, or a plain run that stops.
+#[test]
+fn a_repository_whose_git_folder_is_elsewhere_works_here_and_refuses_a_lane() -> TestResult {
+    let rig = rig("git-elsewhere")?;
+    let commit = |dir: &std::path::Path| -> Result<(), Box<dyn Error>> {
+        std::fs::write(dir.join("a.txt"), "a\n")?;
+        git_in(dir, &["add", "a.txt"])?;
+        git_in(dir, &["commit", "-qm", "a"])
+    };
+    let (lib, top) = (rig.dir.join("lib"), rig.dir.join("super"));
+    for dir in [&lib, &top] {
+        std::fs::create_dir_all(dir)?;
+        git_in(dir, &["init", "-q", "-b", "main"])?;
+        commit(dir)?;
+    }
+    let lib_url = lib.display().to_string();
+    git_in(
+        &top,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            &lib_url,
+            "mod",
+        ],
+    )?;
+    let split = rig.dir.join("split");
+    let split_git = rig.dir.join("split.git").display().to_string();
+    git_in(
+        &rig.dir,
+        &[
+            "init",
+            "-q",
+            "-b",
+            "main",
+            "--separate-git-dir",
+            &split_git,
+            "split",
+        ],
+    )?;
+    commit(&split)?;
+    let linked = rig.dir.join("linked");
+    std::fs::create_dir_all(&linked)?;
+    git_in(&linked, &["init", "-q", "-b", "main"])?;
+    commit(&linked)?;
+    std::fs::rename(linked.join(".git"), rig.dir.join("linked.git"))?;
+    std::os::unix::fs::symlink(rig.dir.join("linked.git"), linked.join(".git"))?;
+    let yi = |dir: &std::path::Path, args: &[&str]| {
+        yi_command(&rig.home)
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_CEILING_DIRECTORIES", &*rig.dir)
+            .output()
+    };
+    for dir in [top.join("mod"), split, linked] {
+        let plain = yi(&dir, &["ask", "--model", "faux/faux-1", "hi"])?;
+        let said = String::from_utf8_lossy(&plain.stderr);
+        assert_eq!(plain.status.code(), Some(0), "{dir:?}: {said}");
+        assert!(
+            said.contains("note: working in this directory: no lane can be claimed"),
+            "{said}"
+        );
+        for place in [&["--isolation", "worktree"][..], &["--lanes"]] {
+            let ran = rig.ask_at(&dir, place, &[], &[])?;
+            assert_eq!(ran.code, Some(1), "{dir:?} {place:?}: {}", ran.stderr);
+            assert!(
+                ran.stderr
+                    .contains("work here (--here, or --isolation none)"),
+                "{}",
+                ran.stderr
+            );
+        }
+        let lanes = yi(&dir, &["lanes"])?;
+        assert_eq!(
+            lanes.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&lanes.stderr)
+        );
+        assert!(String::from_utf8_lossy(&lanes.stdout).starts_with("no lanes: "));
+        let doctor = String::from_utf8_lossy(&yi(&dir, &["doctor"])?.stdout).into_owned();
+        let row = doctor
+            .lines()
+            .find(|line| line.contains(" lanes "))
+            .unwrap_or_default();
+        assert!(
+            row.starts_with("ok") && row.contains("no lanes: "),
+            "{doctor}"
+        );
+    }
+    for git_dir in [
+        top.join(".git"),
+        top.join(".git/modules/mod"),
+        rig.dir.join("split.git"),
+    ] {
+        let added = std::fs::read_dir(git_dir.join("worktrees")).map_or(0, Iterator::count);
+        assert_eq!(added, 0, "a lane was added under {git_dir:?}");
+    }
+    assert!(!rig.home.join(".yi/lanes").exists(), "a lane pool was made");
     Ok(())
 }
 

@@ -778,10 +778,10 @@ which `yi ask` takes too and means the same. `isolation=` is the word a child ta
 
 | `here=` | `isolation=` | The root works in |
 |---|---|---|
-| unset | unset | a lane, a git worktree of its own under `~/.yi/lanes`, when `lanes.enabled` is not `false` and the directory is in a repository; else this directory. A `testing.faux` model works in this directory unless a lane is asked for |
+| unset | unset | a lane, a git worktree of its own under `~/.yi/lanes`, when `lanes.enabled` is not `false` and the directory is in a repository; else this directory. A `testing.faux` model works in this directory unless a lane is asked for. In a repository whose git folder is not the `.git` of a work tree around it (a submodule, a `--separate-git-dir` or linked `.git`, a bare repository) no lane can be claimed, so the session works in this directory and `yi` says so in one `note:` line on stderr |
 | `True` | unset or `"none"` | this directory |
 | unset | `"none"` | this directory, as `here=True` |
-| unset | `"worktree"` | a lane, even with `lanes.enabled: false` in config and with a `testing.faux` model; outside a repository the session does not open (`Failed`, `yi ask` exits 1: `--isolation worktree: <dir> is in no git repository`), nor in a repository with no commit yet (`<dir> has no commit yet, and a lane starts from one`) or one with no work tree beside its git directory, such as a bare repository (`… no lane is claimed from it`; without `isolation=` that one refuses too, unless `here=True` or `lanes.enabled: false` claims nothing) |
+| unset | `"worktree"` | a lane, even with `lanes.enabled: false` in config and with a `testing.faux` model; outside a repository the session does not open (`Failed`, `yi ask` exits 1: `--isolation worktree: <dir> is in no git repository`), nor in a repository with no commit yet (`<dir> has no commit yet, and a lane starts from one`) or one whose git folder is not the `.git` of a work tree around it (`… so no lane can be claimed for it: work here (--here, or --isolation none)`) |
 | `True` | `"worktree"` | refused at launch, exit 2, no model call: `--isolation worktree: --here works in this directory and claims no lane; give one` |
 | any | `"container:<image>"` | `NotYet`: a root's tools do not run in a container yet (only `bash` moves into one, and a child the root starts without isolation would run its `bash` on the host); a child takes it |
 

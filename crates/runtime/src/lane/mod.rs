@@ -140,7 +140,7 @@ pub enum LaneError {
     ForeignHead { head: String },
     #[error("{0} is not inside a git repository")]
     NotARepo(PathBuf),
-    #[error("{} is a git directory with no work tree beside it (a bare repository, or a `.git` kept elsewhere), so no lane is claimed from it", .0.display())]
+    #[error("{} is not the `.git` folder of a work tree around it (a bare repository, a submodule, or a `.git` kept elsewhere or linked), so no lane can be claimed for it: work here (--here, or --isolation none)", .0.display())]
     NoWorkTree(PathBuf),
     #[error("{} has no commit yet, and a lane starts from one: commit once, or work here (--here)", .0.display())]
     NoCommit(PathBuf),
@@ -364,7 +364,16 @@ fn remember_repo(dir: &Path, repo: &Path) {
 
 /// Invariant: a lane is itself a worktree, so lanes and memory key off the common git dir.
 pub fn canonical_repo(cwd: &Path) -> Option<PathBuf> {
-    located(cwd).ok()
+    match located(cwd) {
+        Ok(repo) => Some(repo),
+        Err(LaneError::NoWorkTree(git_dir)) => keyed(&git_dir),
+        Err(_) => None,
+    }
+}
+
+/// The folder above the common git dir: the key memory and history have always used.
+fn keyed(git_dir: &Path) -> Option<PathBuf> {
+    git_dir.parent()?.canonicalize().ok()
 }
 
 fn located(cwd: &Path) -> Result<PathBuf, LaneError> {
@@ -384,13 +393,11 @@ fn located(cwd: &Path) -> Result<PathBuf, LaneError> {
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
     )
     .map_err(|_| not_a_repo())?;
-    let common = PathBuf::from(common.trim())
-        .canonicalize()
-        .map_err(|_| not_a_repo())?;
-    let repo = common.parent().ok_or_else(not_a_repo)?.to_path_buf();
+    let common = PathBuf::from(common.trim());
+    let repo = keyed(&common).ok_or_else(not_a_repo)?;
     // Incident: a bare repository nested in another took the outer one's folder as its root, and
     // its lane was added to the outer repository's `.git`.
-    if repo.join(".git").canonicalize().ok().as_ref() != Some(&common) {
+    if repo.join(".git").canonicalize().ok() != common.canonicalize().ok() {
         return Err(LaneError::NoWorkTree(common));
     }
     remember_repo(cwd, &repo);

@@ -329,6 +329,11 @@ fn lanes_consistent(site: &Site) -> Finding {
     let pool = match Pool::open(&site.home, &site.cwd, slots) {
         Ok(pool) => pool,
         Err(LaneError::NotARepo(_)) => return ok("not a repository"),
+        Err(LaneError::NoWorkTree(_)) => {
+            return ok(
+                "no lanes: the git directory is not the `.git` folder of a work tree around it",
+            );
+        }
         Err(error) => return fail(error.to_string()),
     };
     let views = match pool.list() {
