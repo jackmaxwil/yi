@@ -792,8 +792,7 @@ only a wall's entries refuse them.
 With no sandbox (Linux without one, or `yolo`) a scope is only the call's text. An
 absolute glob is refused as `yi ask` refuses it, and since `yi acp` builds a session at its first
 prompt, that turn ends `error` with `scope: "/abs/**" is not relative to the working directory`
-and nothing runs. Yi does not journal the scope (apex/yi#2551): a reopen without it is not narrowed,
-and nothing says so, so give it again on every reopen.
+and nothing runs.
 
 `deny_write=`, `deny_read=` and `deny_url=` (`--deny-write`, `--deny-read`, `--deny-url`) wall
 the session at launch: a path relative to the working directory or absolute (`deny_read` walls
@@ -831,10 +830,40 @@ Where it binds:
 - Forks, worktree children and their merges carry the wall to their copies; the lane's push and
   fetch skip an origin the wall covers; the browser, MCP and container children are refused.
 
-The session journals its wall, and a reopen (by id, by name, `last=True`, `yi ask --continue`, a
-daemon) that walls less of it is refused with `yi.WallRefused`, naming the entries: give the same
-words again. A reopen that walls more is let through and journals the larger wall, so every later
-reopen must repeat the larger set.
+The session journals its wall and its scope, and a reopen (by id, by name, `last=True`,
+`yi ask --continue`) keeps them: the words need not be given again. What a session holds is every
+record it ever journaled, folded: the union of the deny entries and the narrowest scope any of them
+set, entries as the launch gave them (resolved against the folder the launch ran in; a lane's copy
+is derived again at each open, by the entry's place in the repository, never recorded) and the
+scope relative to the repository's top. At each open the checkout's copy and this run's own
+lane's copy are judged and walled, so a `deny_read` file that lane's index holds refuses the launch
+as the checkout's would. A reopen in a folder the held scope lies outside is refused, naming the
+glob; one the held scope covers (a held `**` reopened in `sub/`) is granted that whole folder. A
+scope given from a folder is refused, as from the top, when it is absolute or climbs out with `..`. A reopen walls
+the held entries and any new ones, and once the wall is judged says on stderr what it kept that its
+words did not name. The kept entries are judged again as at launch, so a `deny_read` file git has
+come to hold since refuses the reopen with `yi.WallRefused`. So do a record that does not read,
+records whose scopes do not nest, and a record with a field this build does not know (a newer Yi
+set a narrowing this build cannot hold); each names its record. A reopen's `scope=` may only narrow: a glob the session holds, or one under it
+(`notes/sub/**` under `notes/**`, a leading `./` ignored), is kept and journaled for the next
+reopen; any other raises `yi.WallRefused`, naming it. The check is cautious and refuses some globs
+that are in fact inside: one with a `..` part anywhere (braces included), one under a held glob
+that is not a folder or `folder/**` (`src/*.rs` holds only itself and paths beneath its matches),
+and any glob when the held one is `**`. A fork carries the narrowing in force when it is made,
+whatever entry it forks at, and a rewind keeps it. There is no word that widens a session's
+narrowing: it holds for the session's life, so to work wider start a new session. A mode that
+cannot hold the narrowing (`yi rpc`, the TUI) refuses to reopen the session, naming what it would
+drop; a daemon's workers are `yi acp` processes, so a session reopened through a daemon keeps it,
+and the note saying what was kept goes to the worker's log, not to the client.
+
+Limit: a Yi from before this change ignores the scope. Its own reopen of a scoped session runs
+unscoped, and the record it writes carries no scope; the scope comes back only on the next open
+by a build that has this change, which folds the earlier record back in.
+
+Limit: only the checkout and this run's own lane are walled. Another lane slot of the same
+repository is neither judged nor walled, so a file there, staged or not, is readable from a walled
+run by its path, by `git -C <slot>`, and by the read tool; a reopen that takes a different slot
+meets the same (apex/yi#2589).
 
 The session directory is the host's: no write tool or contained command writes under it, whether
 it is `~/.yi/sessions` or a `session_dir=` (`--session-dir`), named relative, absolute or through a link, by any of those spellings or its real path; a hard link made beforehand is not covered. A session

@@ -270,13 +270,7 @@ fn build_session(
                 class: yi_types::telemetry::ErrorClass::RefusalConfig,
             })?;
     }
-    for glob in &args.scope {
-        broker.grant_scope(glob).map_err(|reason| Refused {
-            code: 2,
-            reason: format!("scope: {reason}"),
-            class: yi_types::telemetry::ErrorClass::RefusalConfig,
-        })?;
-    }
+    args.grant_scope(&broker, &cwd, &work)?;
     if prompts_close {
         broker.prompts_close_on_settle();
     }
@@ -950,8 +944,9 @@ fn run_acp(args: &Args) -> i32 {
         std::sync::Arc::new(move |asker, shower, session| {
             let _guard = runtime_handle.enter();
             let kind = acp_session_kind(build_args.headless);
-            build_session(&build_args, asker, shower, session, false, kind)
-                .map_err(|refused| format!("{} [{}]", refused.reason, refused.class))
+            let shown = |refused: Refused| format!("{} [{}]", refused.reason, refused.class);
+            let args = build_args.kept(session).map_err(shown)?;
+            build_session(&args, asker, shower, session, false, kind).map_err(shown)
         })
     };
     let options = yi_acp::AcpOptions {
