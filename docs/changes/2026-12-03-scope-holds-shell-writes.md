@@ -13,6 +13,7 @@ raise: crate permission +1, crate runtime +94, crate tools +230, tests +615, com
 cut: none docs/sdk.md
 cut: none crates/tools/src/sandbox.rs
 cut: none crates/cli/tests/acp_protocol.rs
+cut: none crates/runtime/src/lane/fork.rs
 ---
 A session given a write scope (`yi ask --scope 'docs/**'`, yi-sdk's `scope="docs/**"`) now has that scope held by the sandbox, not only by reading each call's words. Before, a shell command whose words did not name the path (`curl -o notes/x`, `python -c "open('notes/x', 'w')"`, a path built at run time) could write anywhere in the working tree.
 
