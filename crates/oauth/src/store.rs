@@ -102,7 +102,7 @@ impl Store {
     }
 
     fn path(&self, provider: &str) -> PathBuf {
-        self.file(&provider.replace('/', "%2F"))
+        self.file(&provider.replace('%', "%25").replace('/', "%2F"))
     }
 
     /// Incident: `gw.local` and `gw_local` once shared a file. A key still under the folded
@@ -359,6 +359,18 @@ mod tests {
         assert_eq!(store.list(), ["a:b", "gw.local", "gw_local"]);
         store.delete("gw.local").unwrap();
         assert_eq!(store.load("gw_local").unwrap().access, "under");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn slash_and_percent_ids_keep_their_own_keys() {
+        let root = std::env::temp_dir().join(format!("yi-oauth-slash-{}", std::process::id()));
+        let store = Store::open(root.clone());
+        store.save("a/b", &credential("slash")).unwrap();
+        assert!(store.load("a%2Fb").is_none(), "a%2Fb must not read a/b");
+        store.save("a%2Fb", &credential("percent")).unwrap();
+        assert_eq!(store.load("a/b").unwrap().access, "slash");
+        assert_eq!(store.load("a%2Fb").unwrap().access, "percent");
         let _ = std::fs::remove_dir_all(root);
     }
 
