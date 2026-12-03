@@ -988,6 +988,9 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
         }
         for handle in state.sessions.values() {
             handle.session.abort();
+            if let Some(lane) = handle.session.lane() {
+                lane.teardown();
+            }
         }
         0
     })

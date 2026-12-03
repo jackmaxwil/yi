@@ -309,8 +309,7 @@ fn merge_pr(forge: Forge, url: &str, lane: &Lane, pr: PrNumber) -> Result<String
 pub type SteerFn = dyn Fn(AgentMessage, DeliveryMode) + Send + Sync;
 
 pub struct LaneHandle {
-    /// Invariant: declared first, so a contained root's container is removed before the lane
-    /// settles, on a drop as on [`LaneHandle::release`], and nothing writes the tree then.
+    /// A contained root's container, which [`LaneHandle::teardown`] removes before the lane settles.
     container: Mutex<Option<crate::node::Container>>,
     lane: Mutex<Option<Lane>>,
     /// The pool the cwd's repository has, lane or not, so `/lanes` reads from the trunk too.
@@ -345,6 +344,22 @@ impl LaneHandle {
             latched: Mutex::new(BTreeSet::new()),
             polling: AtomicBool::new(false),
         })
+    }
+
+    fn remove_container(&self) {
+        let held = self.container.lock();
+        drop(
+            held.unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take(),
+        );
+    }
+
+    /// Invariant: the container goes, then the lane is handed back as a drop hands it back, so
+    /// nothing in the container writes the tree while the host's git settles it.
+    pub fn teardown(&self) {
+        self.remove_container();
+        let lane = self.lane.lock().map(|mut lane| lane.take());
+        drop(lane.unwrap_or_else(|poisoned| poisoned.into_inner().take()));
     }
 
     pub fn hold_container(&self, container: Option<crate::node::Container>) {
@@ -664,11 +679,7 @@ impl LaneHandle {
 
     /// Incident: `process::exit` skips destructors, so the CLI calls this first.
     pub fn release(&self) -> Result<Option<String>, LaneError> {
-        let held = self.container.lock();
-        drop(
-            held.unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take(),
-        );
+        self.remove_container();
         let lane = self
             .lane
             .lock()
@@ -693,6 +704,12 @@ impl LaneHandle {
             Some(lane) => lane.bind_session(session),
             None => Ok(()),
         }
+    }
+}
+
+impl Drop for LaneHandle {
+    fn drop(&mut self) {
+        self.teardown();
     }
 }
 

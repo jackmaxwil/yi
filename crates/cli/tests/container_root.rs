@@ -257,67 +257,62 @@ fn every_command_a_contained_root_starts_runs_in_its_container() -> TestResult {
     Ok(())
 }
 
-/// Dies with a launcher's check run here: `yi ask --check` and a prompt's `_meta.yi.check` over
-/// `yi acp` each reach a `docker exec` in the root's container, and nothing runs on this machine.
+const CHECK_RUN: &str = "echo \"${yi_call:-HOST} check\" >> ran.txt";
+
+/// The calls that ran [`CHECK_RUN`] as a `docker exec` into a container.
+fn check_execs(calls: &[String]) -> usize {
+    let shown = format!("sh -c {CHECK_RUN}");
+    let placed =
+        |call: &&String| call.starts_with("docker exec -e yi_call=") && call.ends_with(&shown);
+    calls.iter().filter(placed).count()
+}
+
+/// Dies with `yi ask --check` run here: in a contained root it reaches a `docker exec` in the
+/// root's container, and nothing runs on this machine.
 #[test]
-fn a_contained_roots_launcher_check_runs_in_its_container() -> TestResult {
-    let rig = rig("check")?;
-    let check = "echo \"${yi_call:-HOST} check\" >> ran.txt";
-    let ran_ = rig.ask(
-        &["--isolation", "container:alpine:3.20", "--check", check],
-        &[],
-    )?;
+fn a_contained_roots_ask_check_runs_in_its_container() -> TestResult {
+    let rig = rig("ask-check")?;
+    let flags = ["--isolation", "container:alpine:3.20", "--check", CHECK_RUN];
+    let ran_ = rig.ask(&flags, &[])?;
     assert_eq!(ran_.code, Some(0), "{}\n{}", ran_.stdout, ran_.stderr);
-    let (lane, _) = rig.slot()?;
-    let asked = ran(&lane);
+    let lines = ran(&rig.slot()?.0);
     assert!(
-        !asked.is_empty() && asked.iter().all(|l| !l.starts_with("HOST")),
-        "{asked:?}"
+        !lines.is_empty() && lines.iter().all(|l| !l.starts_with("HOST")),
+        "{lines:?}"
     );
-    std::fs::remove_file(lane.join("ran.txt"))?;
-    let execs = |calls: Vec<String>| {
-        let shown = format!("sh -c {check}");
-        calls
-            .iter()
-            .filter(|c| c.starts_with("docker exec -e yi_call=") && c.ends_with(&shown))
-            .count()
-    };
     assert!(
-        execs(rig.calls()?) >= 1,
+        check_execs(&rig.calls()?) >= 1,
         "the check was never a docker exec"
     );
+    Ok(())
+}
+
+/// A contained `yi acp` over the rig, its one session opened and answering `done`.
+fn acp(rig: &Rig) -> Result<(crate::acp_protocol::AcpClient, String), Box<dyn Error>> {
     let done = faux_assistant_message(vec![faux_text("done")], StopReason::Stop);
     let cassette = rig.dir.join("acp.jsonl");
     std::fs::write(&cassette, serde_json::to_string(&done)?)?;
-    let model = [
-        "--model",
-        "faux/faux-1",
-        "--faux",
-        &cassette.display().to_string(),
-        "--yolo",
-    ];
-    let image = ["--isolation", "container:alpine:3.20"];
-    let mut client = crate::acp_protocol::AcpClient::spawn_in(
-        rig.yi()?,
-        &rig.project,
-        &[&model[..], &image].concat(),
-    )?;
+    let cassette = cassette.display().to_string();
+    let flags = ["--model", "faux/faux-1", "--faux", &cassette, "--yolo"];
+    let flags = [&flags[..], &["--isolation", "container:alpine:3.20"]].concat();
+    let mut client = crate::acp_protocol::AcpClient::spawn_in(rig.yi()?, &rig.project, &flags)?;
     client.request("1", "initialize", json!({"protocolVersion": 2}))?;
-    let cwd = rig.project.display().to_string();
-    let new = client.request(
-        "2",
-        "session/new",
-        json!({"cwd": cwd, "_meta": {"yi": {"turns": true}}}),
-    )?;
-    let session = new
-        .last()
-        .and_then(|f| f["result"]["sessionId"].as_str())
-        .ok_or("no session")?
-        .to_owned();
+    let new = json!({"cwd": rig.project.display().to_string(), "_meta": {"yi": {"turns": true}}});
+    let new = client.request("2", "session/new", new)?;
+    let session = new.last().and_then(|f| f["result"]["sessionId"].as_str());
+    Ok((client, session.ok_or("no session")?.to_owned()))
+}
+
+/// Dies with a prompt's `_meta.yi.check` run here: over `yi acp` it reaches a `docker exec` in the
+/// root's container, and nothing runs on this machine.
+#[test]
+fn a_contained_roots_acp_check_runs_in_its_container() -> TestResult {
+    let rig = rig("acp-check")?;
+    let (mut client, session) = acp(&rig)?;
     client.send(&json!({
         "jsonrpc": "2.0", "id": "p", "method": "session/prompt",
         "params": {"sessionId": session, "prompt": [{"type": "text", "text": "go"}],
-                   "_meta": {"yi": {"check": [check]}}},
+                   "_meta": {"yi": {"check": [CHECK_RUN]}}},
     }))?;
     let frames = client.read_until(|f| {
         (f["id"] == "p" && f.get("error").is_some()) || f["params"]["update"]["state"] == "idle"
@@ -325,18 +320,65 @@ fn a_contained_roots_launcher_check_runs_in_its_container() -> TestResult {
     client.finish()?;
     let turn = frames
         .last()
-        .map(|f| f["params"]["update"]["_meta"]["yi"]["turn"].clone())
-        .unwrap_or_default();
-    assert_eq!(turn["check"]["kind"], "green", "{frames:?}");
-    let checked = ran(&lane);
+        .map(|f| f["params"]["update"]["_meta"]["yi"]["turn"].clone());
+    assert_eq!(
+        turn.unwrap_or_default()["check"]["kind"],
+        "green",
+        "{frames:?}"
+    );
+    let lines = ran(&rig.slot()?.0);
     assert!(
-        !checked.is_empty() && checked.iter().all(|l| !l.starts_with("HOST")),
-        "{checked:?}"
+        !lines.is_empty() && lines.iter().all(|l| !l.starts_with("HOST")),
+        "{lines:?}"
     );
     assert!(
-        execs(rig.calls()?) >= 1,
+        check_execs(&rig.calls()?) >= 1,
         "the ACP check was never a docker exec"
     );
+    Ok(())
+}
+
+/// Dies with a `yi acp` session's lane settled under a live container: on `session/close` and on
+/// the client hanging up, docker removes the container before the hand-back's git runs.
+#[test]
+fn an_acp_session_removes_its_container_before_its_lane_settles() -> TestResult {
+    for close in [true, false] {
+        let rig = rig(if close { "acp-close" } else { "acp-hangup" })?;
+        let (mut client, session) = acp(&rig)?;
+        // Invariant: a session is built after `session/new` answers; wait on its container.
+        let mut name = None;
+        for _ in 0..200 {
+            let log = std::fs::read_to_string(rig.bin.join("calls")).unwrap_or_default();
+            let up = log
+                .lines()
+                .find(|c| c.starts_with("docker run -d --rm --name yi-"));
+            name = up
+                .and_then(|up| up.split_whitespace().nth(5))
+                .map(str::to_owned);
+            if name.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let name = name.ok_or("no container started")?;
+        if close {
+            client.request("3", "session/close", json!({"sessionId": session}))?;
+        }
+        client.finish()?;
+        let calls = rig.calls()?;
+        let removed = calls
+            .iter()
+            .rposition(|c| *c == format!("docker rm -f {name}"));
+        let removed = removed.ok_or_else(|| format!("close {close}: never removed: {calls:#?}"))?;
+        let settled = calls
+            .iter()
+            .rposition(|c| c.starts_with("git "))
+            .ok_or("no git ran")?;
+        assert!(
+            removed < settled,
+            "close {close}: settled first: {calls:#?}"
+        );
+    }
     Ok(())
 }
 
