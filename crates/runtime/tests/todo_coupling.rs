@@ -1,4 +1,5 @@
 use std::error::Error;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::faux_model::faux_model;
@@ -169,6 +170,75 @@ fn the_nudge_fires_once_per_crossing_and_twice_per_cycle() -> TestResult {
         !cycle.work(gate::NUDGE_WORK * 3),
         "the second crossing was the last"
     );
+    Ok(())
+}
+
+#[test]
+fn work_nudge_checks_tree_only_when_due() -> TestResult {
+    let r = rig("work-nudge-probe")?;
+    open_list(&r.todos)?;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let changed = Arc::new(AtomicBool::new(false));
+    let probe = {
+        let calls = Arc::clone(&calls);
+        let changed = Arc::clone(&changed);
+        Arc::new(move || {
+            calls.fetch_add(1, Ordering::Relaxed);
+            Some(changed.load(Ordering::Relaxed))
+        })
+    };
+    let hooks = coupling(
+        &r.session,
+        Arc::clone(&r.todos),
+        Options {
+            moved: Some(probe),
+            deadline: None,
+            eager: Eager::Prelude,
+            children_running: Arc::new(|| false),
+            inner: None,
+            drive: None,
+        },
+    );
+    let message = faux_assistant_message(
+        vec![faux_tool_call("c1", "edit", Map::new())],
+        StopReason::ToolUse,
+    );
+    let results = vec![result("c1", "edit", false)];
+    let turn = snap(&message, &results);
+    for _ in 1..gate::NUDGE_WORK {
+        (hooks.on_turn)(&turn);
+    }
+    assert_eq!(calls.load(Ordering::Relaxed), 0, "not due, no probe");
+    assert_eq!(r.session.pending_count(), 0);
+    (hooks.on_turn)(&turn);
+    assert_eq!(calls.load(Ordering::Relaxed), 1, "due, probe once");
+    assert_eq!(
+        r.session.pending_count(),
+        0,
+        "unchanged tree suppresses nudge"
+    );
+    changed.store(true, Ordering::Relaxed);
+    (hooks.on_turn)(&turn);
+    assert_eq!(
+        calls.load(Ordering::Relaxed),
+        2,
+        "retry the suppressed slot"
+    );
+    assert_eq!(r.session.pending_count(), 1, "changed tree earns nudge");
+    for _ in 0..gate::NUDGE_WORK {
+        (hooks.on_turn)(&turn);
+    }
+    assert_eq!(calls.load(Ordering::Relaxed), 3);
+    assert_eq!(
+        r.session.pending_count(),
+        2,
+        "second nudge fires at threshold"
+    );
+    for _ in 0..gate::NUDGE_WORK.saturating_mul(2) {
+        (hooks.on_turn)(&turn);
+    }
+    assert_eq!(calls.load(Ordering::Relaxed), 3, "cap reached, no probe");
+    assert_eq!(r.session.pending_count(), 2, "nudge cap stays in force");
     Ok(())
 }
 

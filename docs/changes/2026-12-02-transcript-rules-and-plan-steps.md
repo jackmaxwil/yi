@@ -20,7 +20,7 @@ cut: none crates/tui/tests/toolcells.rs
 cut: none crates/tui/tests/tui_e2e.rs
 cut: none crates/tui/tests/tui_unit.rs
 cut: none desktop/crates/panes/src/chat/messages.rs
-raise: crate console +12, crate runtime +154, crate tui +462, crate types +118, tests +843, comments +43
+raise: crate console +12, crate runtime +159, crate tui +462, crate types +118, tests +913, comments +43
 ---
 The plan is now drawn in the transcript, and its steps part it with lines.
 

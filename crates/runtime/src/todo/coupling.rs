@@ -65,10 +65,15 @@ impl Cycle {
         *self = Self::default();
     }
 
-    pub fn work(&mut self, landed: u32) -> bool {
+    fn work_due(&self, landed: u32) -> bool {
         let levers = crate::levers::get();
+        self.work.saturating_add(landed) >= levers.todo_nudge_work
+            && self.nudges < levers.todo_nudge_cap
+    }
+
+    pub fn work(&mut self, landed: u32) -> bool {
         self.work = self.work.saturating_add(landed);
-        if self.work >= levers.todo_nudge_work && self.nudges < levers.todo_nudge_cap {
+        if self.work_due(0) {
             self.nudges = self.nudges.saturating_add(1);
             self.work = 0;
             return true;
