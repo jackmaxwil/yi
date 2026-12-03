@@ -52,7 +52,7 @@ _yi() {
         '--allow-write[let the sandbox write dir too; repeatable]:dir:_files -/'
         '--scope[with ask or acp: confine writes in the tree to this glob; repeatable]:glob:'
         '--deny-write[with ask or acp: wall off writes under path; repeatable]:path:_files'
-        '--deny-read[with ask or acp: wall off reads and writes under path; repeatable]:path:_files'
+        '--deny-read[with ask or acp: wall off reads and writes under path; a file git holds is refused at launch; repeatable]:path:_files'
         '--deny-url[with ask or acp: wall off fetches of this URL prefix; repeatable]:prefix:'
         '--session-dir[session storage root]:dir:_files -/'
         '--cwd[working directory]:dir:_files -/'

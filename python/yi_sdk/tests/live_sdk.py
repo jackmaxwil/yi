@@ -372,6 +372,35 @@ class Review(Live):
                     (self.repo / left).unlink(missing_ok=True)
         self.assertEqual(got, {(w, g, r): (g, g) for w in cases for g, r in ((True, "sync"), (True, "aio"), (False, "sync"))})
 
+    def test_a_wall_yi_acp_refuses_leaves_no_yi_acp_process_behind_in_either_twin(self):
+        started = []
+
+        class Spy(subprocess.Popen):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                started.append(self)
+
+        def left(proc):
+            """Running, or exited and never reaped: either is a process the SDK left behind."""
+            try:
+                os.waitpid(proc.pid, os.WNOHANG)
+                return True
+            except ChildProcessError:
+                return False
+
+        async def twin():
+            await yi.aio.Yi(home=self.home, bin=BIN).ask("Go.", model="faux/faux-1", here=True,
+                                                          deny_url="https://bücher.example/")
+
+        for run in (lambda: self.yi.ask("Go.", model="faux/faux-1", here=True, deny_url="https://bücher.example/"),
+                    lambda: asyncio.run(twin())):
+            started.clear()
+            with mock.patch.object(subprocess, "Popen", Spy), self.assertRaises(yi.WallRefused):
+                run()
+            acp = [proc for proc in started if "acp" in proc.args]
+            self.assertTrue(acp, "no yi acp was started, so nothing was checked")
+            self.assertEqual([proc.pid for proc in acp if left(proc)], [])
+
     def test_a_session_directory_and_an_environment_reach_the_child(self):
         with mock.patch.dict(os.environ, {"OUTSIDE": "x"}):
             env = {**{k: v for k, v in os.environ.items() if k != "OUTSIDE"}, "CANARY": "seen"}

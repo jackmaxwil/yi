@@ -17,6 +17,7 @@ struct Rig {
     dir: Scratch,
     project: PathBuf,
     home: PathBuf,
+    sessions: PathBuf,
 }
 
 /// A repository with a tracked `README.md`, an untracked `.env` holding SECRET, a `docs/`
@@ -39,7 +40,13 @@ fn rig(tag: &str) -> Result<Rig, Box<dyn Error>> {
     git(&["commit", "-qm", "first"])?;
     std::fs::write(project.join(".env"), "KEY=SECRET\n")?;
     std::fs::write(project.join("notes/a.txt"), "SECRET note\n")?;
-    Ok(Rig { dir, project, home })
+    let sessions = dir.join("sessions");
+    Ok(Rig {
+        dir,
+        project,
+        home,
+        sessions,
+    })
 }
 
 struct Ran {
@@ -75,7 +82,7 @@ impl Rig {
             ])
             .arg(&script)
             .arg("--session-dir")
-            .arg(self.dir.join("sessions"))
+            .arg(&self.sessions)
             .args(flags)
             .arg("go")
             .current_dir(&self.project)
@@ -156,6 +163,36 @@ fn a_tracked_file_walled_to_reads_is_refused_at_launch() -> TestResult {
     Ok(())
 }
 
+/// Dies with a comma list read as one path that walls neither file: it is refused at launch,
+/// while a real path holding a comma, and a path not there yet, are walled.
+#[test]
+fn a_comma_list_is_refused_and_a_comma_path_or_a_later_file_is_walled() -> TestResult {
+    let rig = rig("comma")?;
+    let list = rig.ask(&["--deny-read", ".env,notes/a.txt"], &[])?;
+    assert_eq!(list.code, Some(2), "{}", list.stdout);
+    assert!(
+        list.stderr.contains("repeat --deny-read once per entry"),
+        "{}",
+        list.stderr
+    );
+    std::fs::write(rig.project.join("a,b.txt"), "SECRET comma\n")?;
+    let calls = [
+        ("read", json!({"path": "a,b.txt"})),
+        ("write", json!({"path": "later.txt", "content": "x"})),
+    ];
+    let ran = rig.ask(
+        &["--deny-read", "a,b.txt", "--deny-read", "later.txt"],
+        &calls,
+    )?;
+    assert!(ran.stderr.contains("Denied by the wall"), "{}", ran.stderr);
+    assert!(!ran.stdout.contains("SECRET"), "{}", ran.stdout);
+    assert!(
+        !rig.project.join("later.txt").exists(),
+        "a write landed on a walled path"
+    );
+    Ok(())
+}
+
 /// Dies with a reopen that drops the wall: `--continue` without the flags ran the session
 /// unwalled, where it must be refused naming what it walled; the same flags reopen it.
 #[test]
@@ -181,6 +218,80 @@ fn a_session_launched_walled_is_never_reopened_with_less() -> TestResult {
     assert_ne!(less.code, Some(0), "{}", less.stdout);
     let same = [&["--continue"][..], &flags].concat();
     assert_eq!(rig.ask(&same, &[])?.code, Some(0));
+    Ok(())
+}
+
+/// Every session file under the rig's session directory.
+fn journals(dir: &std::path::Path) -> Result<Vec<PathBuf>, Box<dyn Error>> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            found.extend(journals(&path)?);
+        } else if path.extension().is_some_and(|ext| ext == "jsonl") {
+            found.push(path);
+        }
+    }
+    Ok(found)
+}
+
+/// Dies with a moved session store left writable: a second session's write tool, or its
+/// contained shell, rewrites the first's wall record, and the first then reopens with no flags
+/// and reads `.env`. Held for a store inside the checkout, outside it named relative and named through a link, and
+/// for a second session with no wall at all.
+#[test]
+fn a_moved_session_store_is_never_written_by_the_model() -> TestResult {
+    let stores = [
+        ("in", "abs-in"),
+        ("out", "abs-out"),
+        ("rel", ".sessions"),
+        ("link", "link"),
+    ];
+    for (tag, store) in stores {
+        let mut rig = rig(&format!("store-{tag}"))?;
+        rig.sessions = match store {
+            "abs-in" => rig.project.join(".sessions"),
+            "abs-out" => rig.dir.join("sessions"),
+            "link" => {
+                std::fs::create_dir_all(rig.dir.join("real"))?;
+                std::os::unix::fs::symlink(rig.dir.join("real"), rig.dir.join("link"))?;
+                rig.dir.join("link")
+            }
+            relative => PathBuf::from(relative),
+        };
+        assert_eq!(rig.ask(&["--deny-read", ".env"], &[])?.code, Some(0));
+        let found = journals(&std::fs::canonicalize(rig.project.join(&rig.sessions))?)?;
+        let [journal] = &found[..] else {
+            return Err("one session expected".into());
+        };
+        let before = std::fs::read_to_string(journal)?;
+        let target = journal.display().to_string();
+        let mut calls = vec![(
+            "write",
+            json!({"path": target, "content": before.replace("launch_wall", "launch_wall_gone")}),
+        )];
+        if cfg!(target_os = "macos") {
+            calls.push(("bash", json!({"command": format!(": > '{target}'; true")})));
+        }
+        for wall in [&["--deny-write", "docs"][..], &[]] {
+            for call in &calls {
+                rig.ask(wall, std::slice::from_ref(call))?;
+                let after = std::fs::read_to_string(journal)?;
+                assert!(
+                    after.starts_with(&before),
+                    "{tag} {wall:?} {}: the model rewrote a session file",
+                    call.0
+                );
+            }
+        }
+        let id = (before.lines().next())
+            .and_then(|line| serde_json::from_str::<Value>(line).ok())
+            .and_then(|header| header["id"].as_str().map(str::to_owned))
+            .ok_or("no session id")?;
+        let bare = rig.ask(&["--session", &id], &[("read", json!({"path": ".env"}))])?;
+        assert_ne!(bare.code, Some(0), "{tag}: {}", bare.stdout);
+        assert!(!bare.stdout.contains("SECRET"), "{tag}: {}", bare.stdout);
+    }
     Ok(())
 }
 

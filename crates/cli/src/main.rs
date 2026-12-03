@@ -567,9 +567,8 @@ fn session_provider(session: &AgentSession) -> &std::sync::Arc<ProviderStream> {
 }
 
 fn default_session_dir(args: &Args) -> std::path::PathBuf {
-    args.session_dir
-        .as_ref()
-        .map_or_else(|| home().join(".yi/sessions"), std::path::PathBuf::from)
+    let dir = (args.session_dir.as_ref()).map_or_else(|| home().join(".yi/sessions"), Into::into);
+    effective_cwd(args).join(dir)
 }
 
 fn session_repo(args: &Args) -> yi_runtime::session_store::JsonlRepo {

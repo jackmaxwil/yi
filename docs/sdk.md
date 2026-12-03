@@ -789,7 +789,9 @@ reads and writes under it, `deny_write` writes), and a URL prefix with its schem
 (`https://walled.example`, or a Yi address such as `local://notes`). They are read by the same code
 as the wall `rlm.run` gives a child, and they bind harder: every tool, host verb and child the
 session starts meets the wall table, which refuses what cannot be checked. A deny path is a path,
-never a glob, and an entry that would wall nothing is refused.
+never a glob. A path that does not exist yet is accepted and walled once it exists; one entry
+per flag (`--deny-read a --deny-read b`), so a comma list that names no path is refused. A value
+that starts with `-` takes the `=` form: `--deny-read=-notes`.
 
 The wall is checked before the session starts, and a wall it cannot hold is refused then, with no
 model call: `Session` and `ask` raise `yi.WallRefused` (a `Failed`) carrying `yi acp`'s reason, and
@@ -816,7 +818,14 @@ Where it binds:
 
 The session journals its wall, and a reopen (by id, by name, `last=True`, `yi ask --continue`, a
 daemon) that walls less of it is refused with `yi.WallRefused`, naming the entries: give the same
-words again. A daemon session refuses all four words with `NotYet`: its workers launch with the
+words again. A reopen that walls more is let through and journals the larger wall, so every later
+reopen must repeat the larger set.
+
+The session directory is the host's: no write tool or contained command writes under it, whether
+it is `~/.yi/sessions` or a `session_dir=` (`--session-dir`), named relative or absolute. A session
+launched with another session directory does not know this one, so keep a walled session's
+directory out of reach of sessions launched elsewhere: the default store is protected in every
+session. A daemon session refuses all four words with `NotYet`: its workers launch with the
 daemon's own flags.
 
 What a launch wall does not stop: another name for a walled host (a second domain, a CNAME,

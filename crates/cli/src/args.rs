@@ -83,6 +83,12 @@ impl Args {
                     "--{flag} is none of --deny-write, --deny-read, --deny-url"
                 )));
             }
+            if key != "deny_url" && value.contains(',') && !work.join(value).exists() {
+                return Err(refused(format!(
+                    "--{flag} {value}: no such path, and a comma does not separate entries; \
+                     repeat --{flag} once per entry"
+                )));
+            }
             let list = words.entry(key).or_insert_with(|| serde_json::json!([]));
             if let Some(list) = list.as_array_mut() {
                 list.push(value.clone().into());

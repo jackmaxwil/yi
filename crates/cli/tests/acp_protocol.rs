@@ -4032,3 +4032,61 @@ fn an_acp_session_holds_the_launch_wall_its_flags_set() -> TestResult {
     }
     Ok(())
 }
+
+/// Dies with an ACP resume dropping the wall: a session `yi acp --deny-read .env` made is resumed
+/// by a `yi acp` without the flag, whose prompt reads `.env`; with the flag it resumes walled.
+/// The stand-in reads twice, so the read lands however far the resumed history moved it.
+#[test]
+fn an_acp_resume_of_a_walled_session_never_runs_it_with_less() -> TestResult {
+    let dir = temp_dir("launch-wall-resume")?;
+    std::fs::write(dir.join(".env"), "KEY=SECRET\n")?;
+    let (quiet, reads) = (dir.join("quiet.jsonl"), dir.join("reads.jsonl"));
+    std::fs::write(&quiet, crate::tui_drive::cassette_lines(&[], "done"))?;
+    let read = ("read", json!({"path": ".env"}));
+    let twice = crate::tui_drive::cassette_lines(&[read.clone(), read], "done");
+    std::fs::write(&reads, twice)?;
+    let (quiet, reads) = (quiet.display().to_string(), reads.display().to_string());
+    let first_flags = [
+        "--model",
+        "faux/faux-1",
+        "--faux",
+        &quiet,
+        "--deny-read",
+        ".env",
+    ];
+    let model = ["--model", "faux/faux-1", "--faux", &reads];
+    let walled = [&model[..], &["--deny-read", ".env"]].concat();
+    let mut first = AcpClient::spawn_with(&dir, &first_flags)?;
+    let id = new_faux_session(&mut first, &dir)?;
+    prompt_until_idle(&mut first, "3", &id, "go")?;
+    first.finish()?;
+    for (flags, holds) in [(&model[..], false), (&walled[..], true)] {
+        let mut again = AcpClient::spawn_with(&dir, flags)?;
+        again.request("1", "initialize", json!({"protocolVersion": 2}))?;
+        let cwd = dir.display().to_string();
+        let resumed = again.request("2", "session/resume", json!({"sessionId": id, "cwd": cwd}))?;
+        let mut frames = serde_json::to_string(&resumed)?;
+        if resumed
+            .last()
+            .is_some_and(|frame| frame.get("error").is_none())
+        {
+            again.send(
+                &json!({"jsonrpc": "2.0", "id": "4", "method": "session/prompt",
+                "params": {"sessionId": id, "prompt": [{"type": "text", "text": "go"}]}}),
+            )?;
+            let ended = again.read_until(|frame| {
+                frame.to_string().contains("was launched with a wall")
+                    || frame["params"]["update"]["state"] == "idle"
+            })?;
+            frames += &serde_json::to_string(&ended)?;
+        }
+        again.finish()?;
+        assert!(!frames.contains("SECRET"), "flags {flags:?}: {frames}");
+        assert_eq!(
+            frames.contains("was launched with a wall"),
+            !holds,
+            "flags {flags:?}: {frames}"
+        );
+    }
+    Ok(())
+}
