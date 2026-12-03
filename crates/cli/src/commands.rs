@@ -85,7 +85,7 @@ const FLAGS: &[Flag] = &[
     Flag { name: "allow-write", value: Some("dir"), summary: "let the sandbox write dir too; repeatable" },
     Flag { name: "scope", value: Some("glob"), summary: "with ask or acp: confine writes in the tree to this glob; repeatable" },
     Flag { name: "deny-write", value: Some("path"), summary: "with ask or acp: wall off writes under path; repeatable" },
-    Flag { name: "deny-read", value: Some("path"), summary: "with ask or acp: wall off reads and writes under path; repeatable" },
+    Flag { name: "deny-read", value: Some("path"), summary: "with ask or acp: wall off reads and writes under path; a file git holds is refused at launch; repeatable" },
     Flag { name: "deny-url", value: Some("prefix"), summary: "with ask or acp: wall off fetches of this URL prefix; repeatable" },
     Flag { name: "session-dir", value: Some("dir"), summary: "session storage root" },
     Flag { name: "cwd", value: Some("dir"), summary: "working directory" },

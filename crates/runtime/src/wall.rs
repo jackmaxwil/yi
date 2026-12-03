@@ -393,6 +393,69 @@ pub struct StoredRead {
     why: String,
 }
 
+/// Invariant: a session launched walled is never reopened with less: its journaled entries must
+/// each be walled again, or the reopen is refused naming them. `Some` is the record to append.
+pub(crate) fn journal(
+    wall: &Wall,
+    entries: &[yi_types::entry::Entry],
+) -> Result<Option<yi_types::permission::LaunchWallRecord>, yi_session::SessionError> {
+    use yi_types::entry::CustomRecord;
+    use yi_types::permission::LaunchWallRecord;
+    let last = entries.iter().rev().find_map(|entry| match entry {
+        yi_types::entry::Entry::Custom {
+            custom_type,
+            data: Some(data),
+            ..
+        } if custom_type == LaunchWallRecord::TYPE => {
+            serde_json::from_value::<LaunchWallRecord>(data.clone()).ok()
+        }
+        _ => None,
+    });
+    // Invariant: a lane's copy names that run's lane, which a reopen need not claim again.
+    let lane = |path: &Path| {
+        path.components()
+            .collect::<Vec<_>>()
+            .windows(2)
+            .any(|pair| {
+                pair.first().is_some_and(|c| c.as_os_str() == ".yi")
+                    && pair.get(1).is_some_and(|c| c.as_os_str() == "lanes")
+            })
+    };
+    let shown = |paths: &[PathBuf]| -> Vec<String> {
+        (paths.iter().filter(|path| !lane(path)))
+            .map(|path| path.display().to_string())
+            .collect()
+    };
+    let now = wall.binding().then(|| LaunchWallRecord {
+        deny_write: shown(&wall.deny_write),
+        deny_read: shown(&wall.deny_read),
+        deny_url: wall.deny_url.clone(),
+        ..LaunchWallRecord::default()
+    });
+    let Some(last) = last else {
+        return Ok(now);
+    };
+    let paths = |given: &[String], held: &[PathBuf]| -> Vec<String> {
+        let open = |entry: &&String| !yi_tools::walled(held, Path::new(entry.as_str()));
+        given.iter().filter(open).cloned().collect()
+    };
+    let mut missing = paths(&last.deny_write, &wall.deny_write);
+    missing.extend(paths(&last.deny_read, &wall.deny_read));
+    missing.extend(
+        last.deny_url
+            .iter()
+            .filter(|url| wall.url_entry(url).is_none())
+            .cloned(),
+    );
+    if !missing.is_empty() {
+        return Err(yi_session::SessionError::Refused(format!(
+            "this session was launched with a wall, and this reopen walls less of it: {}. Reopen it with the same --deny-write, --deny-read and --deny-url (the SDK's deny_* words); a reopen never runs it with less",
+            missing.join(", ")
+        )));
+    }
+    Ok(now.filter(|now| *now != last))
+}
+
 /// Why a wall cannot be set at launch: an entry the check behind it could not hold.
 #[derive(Debug, thiserror::Error)]
 pub enum Unlaunchable {

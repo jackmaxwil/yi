@@ -199,12 +199,13 @@ not prompted.
 ## Narrowing a session
 
 `scope=` (a glob relative to the tree; a write inside it that no scope names is refused in every
-mode) and the wall, `deny_write=`, `deny_read=` (paths) and `deny_url=` (URL prefixes), each a
+mode) and the launch wall, `deny_write=`, `deny_read=` (paths) and `deny_url=` (URL prefixes), each a
 string or a list, are `yi ask`'s `--scope` and `--deny-*` flags on the private session. They only
-narrow; rules that allow come from `permissions.allow` in config. A deny path is a path, never a
-glob, and a URL keeps its scheme. With a wall, shell commands run in the sandbox in every mode
-(yolo too) and reach no network; where there is no sandbox (Linux) they are refused. The words
-are not stored with the session: pass them again on every reopen.
+narrow. A wall git cannot hold (a `deny_read` file git already tracks or stores, a non-ASCII host)
+raises `yi.WallRefused` before any model call. With a wall, shell commands run only in the sandbox:
+with none, or under `approve="yolo"`, the session runs no shell, and on Linux a web `deny_url`
+costs the shell too. A reopen that walls less than the session was launched with raises
+`yi.WallRefused`; pass the same words again. Another name for a walled host is not stopped.
 
 ```python
 yi.ask("Fix the eval harness.", scope="evals/**", deny_write=["secrets"], deny_url="https://")

@@ -366,8 +366,8 @@ class Review(Live):
                     else:
                         ends = [e for e in self.yi.run("Go.", model=model, here=True, approve="yolo", **words)
                                 if isinstance(e, yi.ToolEnd)]
-                said = "write scope (" if word == "scope" else f"{word} covers"
-                got[word, given, run] = (ends[0].is_error, said in str(ends[0].result))
+                said = "write scope (" if word == "scope" else word
+                got[word, given, run] = (ends[0].is_error, said in str(ends[0].result) and "hush" not in str(ends[0].result))
                 for left in ("lock.rs", "secrets/new.txt"):
                     (self.repo / left).unlink(missing_ok=True)
         self.assertEqual(got, {(w, g, r): (g, g) for w in cases for g, r in ((True, "sync"), (True, "aio"), (False, "sync"))})

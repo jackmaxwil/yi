@@ -641,6 +641,7 @@ impl AgentSession {
                 &yi_session::BranchBounds::default(),
             )?
         };
+        let launch = crate::wall::journal(&self.wall(), &entries)?;
         let loaded = yi_context::project(&entries);
         let count = loaded.len();
         *self
@@ -669,6 +670,9 @@ impl AgentSession {
                 _ => None,
             });
             broker.replay(kept.collect(), &self.wall());
+        }
+        if let Some(record) = launch {
+            yi_session::lock_session(&store).append_custom_record(&record)?;
         }
         let id = yi_session::lock_session(&store).metadata().id.clone();
         if let Ok(mut slot) = self.shared.store.lock() {

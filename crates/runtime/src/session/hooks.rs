@@ -751,6 +751,40 @@ mod tests {
         )))
     }
 
+    fn wiring(
+        provider: &Arc<crate::provider::ProviderStream>,
+        root: &std::path::Path,
+        parent_link: Option<crate::ParentLink>,
+    ) -> crate::RuntimeWiring {
+        crate::RuntimeWiring {
+            provider: Arc::clone(provider),
+            system_prompt: String::new(),
+            tool_execution: yi_loop::ExecutionMode::Sequential,
+            cwd: root.join("cwd"),
+            home: root.join("home"),
+            lane_slots: 1,
+            broker: None,
+            tools: Arc::new(Vec::new),
+            depth: u8::from(parent_link.is_some()),
+            max_depth: 1,
+            rlm_dir: root.join("rlm"),
+            family_dir: None,
+            summarizer: None,
+            advisor: None,
+            plan_stale_turns: None,
+            plans_dir: Some(root.join("plans")),
+            parent_link,
+            wall: crate::wall::Wall::default(),
+            auto_background: None,
+            exits_idle: false,
+            deadline: None,
+            kernel_prewarm: false,
+            mcp_read: None,
+            sessions_dir: None,
+            kernels: crate::fetch::KernelServiceMap::new(),
+        }
+    }
+
     /// Dies with the hook unwired: a child's cut turn settled after it ended reached neither its
     /// own ledger nor the parent's bill.
     #[test]
@@ -817,10 +851,7 @@ mod tests {
         let mut root = super::AgentSession::new(settle_test_config(), Arc::clone(&root_stream));
         let ledger = store("root");
         root.attach_store(Arc::clone(&ledger))?;
-        let host = crate::attach_runtime(
-            &mut root,
-            crate::wiring::tests::wiring(&root_stream, &dir, None),
-        );
+        let host = crate::attach_runtime(&mut root, wiring(&root_stream, &dir, None));
         let lease = yi_types::lease::Lease {
             holder: String::new(),
             parent: String::new(),

@@ -8,8 +8,6 @@ mod acp_schema;
 mod config_option;
 #[path = "support/daemon.rs"]
 mod daemon;
-#[path = "support/faux.rs"]
-mod faux;
 #[path = "support/gateway.rs"]
 mod gateway;
 #[path = "../../types/tests/support/loopback.rs"]
@@ -51,6 +49,7 @@ mod custom_providers;
 mod install_script;
 mod journeys;
 mod kimi_login;
+mod launch_wall;
 mod mcp_cli;
 mod mcp_oauth;
 mod monkey;

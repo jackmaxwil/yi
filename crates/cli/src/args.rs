@@ -23,7 +23,9 @@ pub(crate) struct Args {
     pub(crate) mode: yi_runtime::PermissionMode,
     pub(crate) mode_pinned: bool,
     pub(crate) allow_write: Vec<String>,
-    pub(crate) narrowing: Vec<(String, String)>,
+    pub(crate) scope: Vec<String>,
+    /// `--deny-write`, `--deny-read`, `--deny-url`: the root's launch wall, flag and value.
+    pub(crate) deny: Vec<(String, String)>,
     pub(crate) session_dir: Option<String>,
     pub(crate) cwd: Option<String>,
     pub(crate) here: bool,
@@ -57,6 +59,41 @@ pub(crate) struct Args {
     pub(crate) prompt: String,
 }
 
+impl Args {
+    /// The root's launch wall: the flags read as `rlm.run` reads a child's, judged by
+    /// [`yi_runtime::Wall::launched`], and mapped across the checkout and the lane it works in.
+    pub(crate) fn wall(
+        &self,
+        checkout: &std::path::Path,
+        work: &std::path::Path,
+    ) -> Result<yi_runtime::Wall, crate::Refused> {
+        let refused = |reason: String| crate::Refused {
+            code: 2,
+            reason: format!("the launch wall: {reason}"),
+            class: yi_types::telemetry::ErrorClass::RefusalConfig,
+        };
+        if self.deny.is_empty() {
+            return Ok(yi_runtime::Wall::default());
+        }
+        let mut words = serde_json::Map::new();
+        for (flag, value) in &self.deny {
+            let key = flag.replace('-', "_");
+            if !matches!(key.as_str(), "deny_write" | "deny_read" | "deny_url") {
+                return Err(refused(format!(
+                    "--{flag} is none of --deny-write, --deny-read, --deny-url"
+                )));
+            }
+            let list = words.entry(key).or_insert_with(|| serde_json::json!([]));
+            if let Some(list) = list.as_array_mut() {
+                list.push(value.clone().into());
+            }
+        }
+        let wall = yi_runtime::Wall::from_kwargs(&words, work).map_err(refused)?;
+        let wall = wall.launched().map_err(|why| refused(why.to_string()))?;
+        Ok(wall.across(&[checkout.to_path_buf(), work.to_path_buf()]))
+    }
+}
+
 /// Which session file `yi ask` writes to (§17.1 `--continue` / `--session`).
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum Resume {
@@ -72,49 +109,6 @@ impl Resume {
             (None, true) => Self::Leaf,
             (None, false) => Self::Fresh,
         }
-    }
-}
-
-impl Args {
-    pub(crate) fn narrowed<'a>(&'a self, flag: &'a str) -> impl Iterator<Item = &'a str> {
-        (self.narrowing.iter())
-            .filter(move |(given, _)| given == flag)
-            .map(|(_, value)| value.as_str())
-    }
-
-    /// Invariant: an absolute path in the person's checkout is walled in a lane's copy too.
-    pub(crate) fn wall(
-        &self,
-        checkout: &std::path::Path,
-        work: &std::path::Path,
-    ) -> Result<yi_runtime::Wall, crate::Refused> {
-        let lane = |given: &str| {
-            let inside = std::path::Path::new(given).strip_prefix(checkout).ok();
-            let copy = inside
-                .filter(|_| work != checkout)
-                .map(|inside| work.join(inside));
-            std::iter::once(given.to_owned()).chain(copy.map(|copy| copy.display().to_string()))
-        };
-        let words = [
-            ("deny_write", "deny-write"),
-            ("deny_read", "deny-read"),
-            ("deny_url", "deny-url"),
-        ]
-        .map(|(key, flag)| {
-            let given = self.narrowed(flag);
-            let given: Vec<String> = match key {
-                "deny_url" => given.map(str::to_owned).collect(),
-                _ => given.flat_map(lane).collect(),
-            };
-            (key.to_owned(), given.into())
-        });
-        yi_runtime::Wall::from_kwargs(&words.into_iter().collect(), work).map_err(|reason| {
-            crate::Refused {
-                code: 2,
-                reason,
-                class: yi_types::telemetry::ErrorClass::RefusalConfig,
-            }
-        })
     }
 }
 
@@ -136,13 +130,11 @@ pub(super) fn parse_from(
     let mut no_deltas = false;
     let mut no_tools = false;
     let mut mode = None;
-    let (mut allow_write, mut narrowing) = (Vec::new(), Vec::new());
+    let (mut allow_write, mut scope, mut deny) = (Vec::new(), Vec::new(), Vec::new());
     let (mut session_dir, mut cwd, mut here, mut fix) = (None, None, false, false);
     let (mut binary, mut if_running) = (None, false);
     let mut socket = None;
-    let mut headless = false;
-    let mut lanes = false;
-    let mut solo = false;
+    let (mut headless, mut lanes, mut solo) = (false, false, false);
     let mut keys = None;
     let mut control = None;
     let mut frames = None;
@@ -180,9 +172,8 @@ pub(super) fn parse_from(
             Long("auto") => mode = Some(yi_runtime::PermissionMode::Auto),
             Long("confirm") => mode = Some(yi_runtime::PermissionMode::Ask),
             Long("allow-write") => allow_write.push(parser.value()?.string()?),
-            Long(flag @ ("scope" | "deny-write" | "deny-read" | "deny-url")) => {
-                narrowing.push((flag.to_owned(), parser.value()?.string()?))
-            }
+            Long("scope") => scope.push(parser.value()?.string()?),
+            Long(f) if f.starts_with("deny-") => deny.push((f.into(), parser.value()?.string()?)),
             Long("session-dir") => session_dir = Some(parser.value()?.string()?),
             Long("cwd") => cwd = Some(parser.value()?.string()?),
             Long("here") => here = true,
@@ -243,7 +234,8 @@ pub(super) fn parse_from(
         mode: mode.unwrap_or_else(configured_mode),
         mode_pinned: mode.is_some(),
         allow_write,
-        narrowing,
+        scope,
+        deny,
         session_dir,
         cwd,
         here,
@@ -302,11 +294,13 @@ fn inert_flags(args: &Args) -> Result<(), lexopt::Error> {
             "--no-deltas needs `yi ask --json`".into(),
         ));
     }
-    if let Some((flag, _)) = args.narrowing.first()
+    let narrowed =
+        (args.scope.iter().map(|_| "scope")).chain(args.deny.iter().map(|(flag, _)| flag.as_str()));
+    if let Some(key) = narrowed.into_iter().next()
         && !matches!(args.command.as_str(), "ask" | "acp")
     {
         return Err(lexopt::Error::Custom(
-            format!("--{flag} needs `yi ask` or `yi acp`").into(),
+            format!("--{} needs `yi ask` or `yi acp`", key.replace('_', "-")).into(),
         ));
     }
     // The console, headless too, is a client of a daemon that never sees the cassette, and
@@ -339,39 +333,4 @@ fn parse_size(raw: &str) -> Result<(u16, u16), lexopt::Error> {
                 format!("--size wants COLSxROWS within 20..=1000 by 8..=500, not {raw}").into(),
             )
         })
-}
-
-#[cfg(test)]
-mod tests {
-    use std::path::{Path, PathBuf};
-
-    /// Dies when a lane run walls the person's checkout but not the lane copy the agent edits.
-    #[test]
-    fn an_absolute_deny_path_in_the_checkout_walls_the_lanes_copy_too() -> Result<(), String> {
-        let argv = [
-            "yi",
-            "ask",
-            "--deny-write",
-            "/repo/secrets",
-            "--deny-read",
-            "/elsewhere/k",
-        ];
-        let args = super::parse_from(argv.into_iter().chain(["go"])).map_err(|e| e.to_string())?;
-        let wall = args
-            .wall(Path::new("/repo"), Path::new("/lanes/l1"))
-            .map_err(|refused| refused.reason)?;
-        assert_eq!(
-            wall.deny_write,
-            [
-                PathBuf::from("/repo/secrets"),
-                PathBuf::from("/lanes/l1/secrets")
-            ]
-        );
-        assert_eq!(wall.deny_read, [PathBuf::from("/elsewhere/k")]);
-        let here = args
-            .wall(Path::new("/repo"), Path::new("/repo"))
-            .map_err(|r| r.reason)?;
-        assert_eq!(here.deny_write, [PathBuf::from("/repo/secrets")]);
-        Ok(())
-    }
 }

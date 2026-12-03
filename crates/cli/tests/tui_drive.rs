@@ -2,7 +2,6 @@ use std::error::Error;
 use std::path::Path;
 use std::process::Command;
 
-use crate::faux::faux_usage;
 use crate::scratch::Scratch;
 use crate::session_files::{frame_entries, frames_text, session_files};
 use crate::yi_bin::yi_command;
@@ -982,7 +981,8 @@ pub(crate) fn cassette_lines(calls: &[(&str, serde_json::Value)], reply: &str) -
         serde_json::json!({
             "role": "assistant", "content": content,
             "api": "faux", "provider": "faux", "model": "faux-1",
-            "usage": faux_usage(),
+            "usage": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 0,
+                      "cost": {"input": 0.0, "output": 0.0, "cacheRead": 0.0, "cacheWrite": 0.0, "total": 0.0}},
             "stopReason": stop, "timestamp": 0
         })
         .to_string()

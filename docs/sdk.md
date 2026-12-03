@@ -780,37 +780,52 @@ scope names is refused in every mode, `yolo` included. Scope is judged on the ca
 program that writes a file its own way (`python -c "open('x', 'w')"`) is not stopped by it. An
 absolute glob is refused as `yi ask` refuses it, and since `yi acp` builds a session at its first
 prompt, that turn ends `error` with `scope: "/abs/**" is not relative to the working directory`
-and nothing runs.
+and nothing runs. Yi does not journal the scope (apex/yi#2551): a reopen without it is not narrowed,
+and nothing says so, so give it again on every reopen.
 
-`deny_write=`, `deny_read=` and `deny_url=` (`--deny-write`, `--deny-read`, `--deny-url`) are
-the wall `rlm.run` gives a child, read by the same code: a path relative to the working directory
-or absolute, walling writes (`deny_read` walls reads and writes) under it, and a URL prefix with
-its scheme walling fetches (`local://notes` walls the checkout's `notes/` as a `read` addresses
-it; the scheme and a web host match in any case). A deny path is a path, never a glob: an entry
-with `*` or `?`, an empty entry and a URL with no `scheme://` are refused when the session is
-built, since each would wall nothing. An absolute path inside the checkout also walls the same
-path in the lane's copy, when the session works in a lane. Where each binds:
+`deny_write=`, `deny_read=` and `deny_url=` (`--deny-write`, `--deny-read`, `--deny-url`) wall
+the session at launch: a path relative to the working directory or absolute (`deny_read` walls
+reads and writes under it, `deny_write` writes), and a URL prefix with its scheme
+(`https://walled.example`, or a Yi address such as `local://notes`). They are read by the same code
+as the wall `rlm.run` gives a child, and they bind harder: every tool, host verb and child the
+session starts meets the wall table, which refuses what cannot be checked. A deny path is a path,
+never a glob, and an entry that would wall nothing is refused.
 
-- `read`, `write`, `edit`, `grep` and fetches are refused before they run, everywhere, and the
-  model is told which list covers the call.
-- With a sandbox (macOS's Seatbelt), every shell command of the session and of its children runs
-  inside it in every mode, `yolo` included, with the wall in its profile, so `cat secrets/key`,
-  `cd secrets && echo x > k` and the like fail there. A command that would have to leave the
-  sandbox (the network, an install) is refused, so a walled session reaches no URL from a shell.
-  A command set to run later or apart (a goal's or a plan's check, `tree.check`, a child's
-  `check=`, a watcher's probe, an `exec://` subscription) is refused when it is set, as it is for
-  a walled child; a check that does run is wrapped in the sandbox, `yolo` included.
-- With no sandbox (Linux today), a walled session's shell commands, checks and armed jobs are
-  refused before they run, saying why, as its kernel already is: only the tools above remain.
+The wall is checked before the session starts, and a wall it cannot hold is refused then, with no
+model call: `Session` and `ask` raise `yi.WallRefused` (a `Failed`) carrying `yi acp`'s reason, and
+`yi ask` exits 2 with it on stderr. It is refused when:
 
-The session's children inherit the wall, and its kernel writes no family board, as a walled
-child's does. None of the four widens anything. A daemon session refuses all four with `NotYet`:
-its workers launch with the daemon's own flags, shared by every client.
+- a `deny_read` entry is a file git already holds (tracked, in any commit, stash or reflog, or bytes
+  git's store has): `git show` would read it past any wall. Untrack it and clear the store, as the
+  message says, or wall it with `deny_write`;
+- a `deny_read` folder holds more than 4,096 files, or git cannot answer about it;
+- a URL entry's host is not plain ASCII (`bücher.example`, `walled%2Eexample`): write the `xn--` form.
 
-The four words belong to the process, not to the stored session: Yi journals neither the wall nor
-the scope. A session reopened by id, by name, with `last=True` or by `yi ask --continue` without
-them is not narrowed, and nothing says so, since no process can tell which words an earlier one
-was given. Give them again on every reopen.
+Where it binds:
+
+- `read`, `write`, `edit`, `grep` and fetches are refused before they run, naming the entry.
+- Shell commands (`bash`, `ipython`, checks, `exec` jobs) run only inside the sandbox, with the
+  wall in its profile, so `cat .env` or `echo x > docs/y` fail there. With no sandbox, or with
+  `approve="yolo"` (which runs commands outside it), the session runs no shell at all, and the
+  model is told why. On Linux the sandbox holds files but not the network, so a session with a
+  web `deny_url` entry runs no shell there either.
+- A URL entry naming this machine (`localhost`, an address) leaves a contained command one loopback
+  port, the egress proxy's; the proxy refuses a walled host by name and every address.
+- Forks, worktree children and their merges carry the wall to their copies; the lane's push and
+  fetch skip an origin the wall covers; the browser, MCP and container children are refused.
+
+The session journals its wall, and a reopen (by id, by name, `last=True`, `yi ask --continue`, a
+daemon) that walls less of it is refused with `yi.WallRefused`, naming the entries: give the same
+words again. A daemon session refuses all four words with `NotYet`: its workers launch with the
+daemon's own flags.
+
+What a launch wall does not stop: another name for a walled host (a second domain, a CNAME,
+wildcard DNS, a name resolving to its address), since the proxy compares names; a walled site's
+content fetched through an allowed one (a mirror, a cache, an archive); a local service named by
+this machine's own host name; an ssh config alias for a walled origin; the person's own `/land`,
+the trunk fetch a lane makes as the session starts, and hook commands, which are the person's; and a
+cell the program itself runs with `_yi/kernel_execute`, which is the program's own code and is not judged
+(apex/yi#2518): it runs in the walled kernel's sandbox, which on Linux leaves the network open.
 
 ## The bot kit (`yi_sdk.kit`)
 

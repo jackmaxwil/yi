@@ -158,7 +158,6 @@ impl Checker {
     }
 
     pub(crate) fn guard(&self, command: &str, cwd: &std::path::Path) -> Result<(), String> {
-        (self.broker.as_deref()).map_or(Ok(()), crate::permission::PermissionBroker::confinable)?;
         crate::claude_hooks::guard_shell(self.hooks.as_deref(), command, cwd)
     }
 
@@ -172,10 +171,10 @@ impl Checker {
     }
 
     /// Incident: a check ran on the host, so `cargo test` as one ran a child's `build.rs` outside
-    /// the sandbox the same command met in bash. Yolo keeps its promise and contains nothing.
+    /// the sandbox the same command met in bash. Yolo contains nothing, but under a launch wall.
     fn profile(&self, cwd: &std::path::Path) -> Option<yi_tools::Sandbox> {
         let broker = self.broker.as_ref()?;
-        if broker.yolo_passes() {
+        if broker.mode() == yi_permission::PermissionMode::Yolo && !self.wall.binding() {
             return None;
         }
         broker.sandbox_for(cwd, &self.wall, &broker.kept_writes())
@@ -1081,17 +1080,21 @@ mod checker_tests {
         Ok(())
     }
 
-    /// Dies when a check under a launch wall runs on the host because the mode is yolo: with a
-    /// sandbox it is wrapped in it, with none it is refused before it runs.
+    /// Dies with a launch-walled session's check run on the host under yolo, where bash in the
+    /// same mode is refused: the table lets the check be armed, so the checker must contain it.
     #[test]
-    fn a_launch_walled_check_is_confined_under_yolo_or_refused() {
-        let wall = crate::wall::Wall {
+    fn a_launch_walled_check_stays_in_the_sandbox_under_yolo()
+    -> Result<(), crate::wall::Unlaunchable> {
+        let launch = crate::wall::Wall {
             deny_write: vec![std::path::PathBuf::from("/work/secrets")],
             ..crate::wall::Wall::default()
         };
-        let checker = |sandbox: Option<yi_tools::Sandbox>| {
+        let checker = |wall: crate::wall::Wall| {
             let (events, _) = tokio::sync::broadcast::channel(1);
             let mode = crate::PermissionMode::Yolo;
+            let home = std::path::Path::new("/nonexistent-home");
+            let sandbox =
+                yi_tools::Sandbox::for_workspace(std::path::Path::new("/work"), home, None);
             let broker = crate::permission::PermissionBroker::new(
                 mode,
                 "/work".into(),
@@ -1099,24 +1102,23 @@ mod checker_tests {
                 None,
                 events,
             )
-            .with_sandbox(sandbox)
-            .with_launch_wall(&wall);
-            Checker::new(None, Some(std::sync::Arc::new(broker)), wall.clone())
+            .with_sandbox(Some(sandbox));
+            Checker::new(None, Some(std::sync::Arc::new(broker)), wall)
         };
         let work = std::path::Path::new("/work");
-        let refused = checker(None)
-            .guard("cargo test", work)
-            .err()
-            .unwrap_or_default();
-        assert!(refused.contains("walled at launch"), "{refused}");
-        let profile =
-            yi_tools::Sandbox::for_workspace(work, std::path::Path::new("/nonexistent-home"), None);
-        let shell = checker(Some(profile)).shell("sh", "cargo test", work);
+        let launched = checker(launch.clone().launched()?).shell("sh", "cargo test", work);
         assert_ne!(
-            shell.command.get_program(),
+            launched.command.get_program(),
             "sh",
             "the check ran on the host"
         );
+        let model = checker(launch).shell("sh", "cargo test", work);
+        assert_eq!(
+            model.command.get_program(),
+            "sh",
+            "a model's wall keeps yolo's pass"
+        );
+        Ok(())
     }
 
     /// Dies with a container child's check running on the host, which that child's wall forbids.

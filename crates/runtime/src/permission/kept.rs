@@ -33,7 +33,6 @@ impl PermissionBroker {
                 self.prompts_close_on_settle.load(Ordering::Relaxed),
             ),
             walled: self.walled || !wall.is_empty(),
-            binding: self.binding,
             claude_hooks: self.claude_hooks.clone(),
             ..Self::new(
                 self.mode(),
@@ -131,19 +130,7 @@ impl PermissionBroker {
     /// Invariant: where Seatbelt exists, a walled holder's call never runs unconfined, unless the
     /// user chose yolo: outside, its text would be its only wall, and text is bypassable (#1001).
     pub(crate) fn confines_walled(&self) -> bool {
-        self.walled && self.sandbox.is_some() && !self.yolo_passes()
-    }
-
-    pub(crate) fn yolo_passes(&self) -> bool {
-        self.mode() == crate::PermissionMode::Yolo && !self.binding
-    }
-
-    /// A launch-walled holder with no sandbox: its commands run nowhere a wall holds.
-    pub(crate) fn confinable(&self) -> Result<(), String> {
-        if self.binding && self.sandbox.is_none() {
-            return Err(crate::gate::WALLED_COMMAND_UNCONFINED.to_owned());
-        }
-        Ok(())
+        self.walled && self.sandbox.is_some() && self.mode() != crate::PermissionMode::Yolo
     }
 
     /// Whether a call this broker runs is confined: a profile exists and the user chose no yolo.
@@ -158,9 +145,6 @@ impl PermissionBroker {
         command: Option<&str>,
         refusal: Option<&yi_tools::SandboxRefusal>,
     ) -> Option<String> {
-        if let (Some(_), Err(refused)) = (command, self.confinable()) {
-            return Some(refused);
-        }
         let confined = command.filter(|_| self.confines_walled());
         if let Some((why, _)) = confined.and_then(|text| super::leaves_sandbox(text, &self.context))
         {

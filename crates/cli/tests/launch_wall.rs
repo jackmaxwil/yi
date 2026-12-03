@@ -1,0 +1,280 @@
+//! `yi ask --deny-write/--deny-read/--deny-url` through the real binary: the stand-in model
+//! attacks each walled path and address, a wall git cannot hold is refused at launch, and a
+//! session launched walled is never reopened with less.
+use std::error::Error;
+use std::path::PathBuf;
+
+use serde_json::{Map, Value, json};
+use yi_runtime::faux::{faux_assistant_message, faux_text, faux_tool_call};
+use yi_types::message::StopReason;
+
+use crate::scratch::Scratch;
+use crate::yi_bin::yi_command;
+
+type TestResult = Result<(), Box<dyn Error>>;
+
+struct Rig {
+    dir: Scratch,
+    project: PathBuf,
+    home: PathBuf,
+}
+
+/// A repository with a tracked `README.md`, an untracked `.env` holding SECRET, a `docs/`
+/// folder and a `notes/a.txt`.
+fn rig(tag: &str) -> Result<Rig, Box<dyn Error>> {
+    let dir = Scratch::new(&format!("yi-launch-wall-{tag}"))?;
+    let (project, home) = (dir.join("project"), dir.home()?);
+    std::fs::create_dir_all(project.join("docs"))?;
+    std::fs::create_dir_all(project.join("notes"))?;
+    std::fs::write(project.join("README.md"), "readme\n")?;
+    let git = |args: &[&str]| {
+        yi_tools::keyless_command("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .current_dir(&project)
+            .output()
+    };
+    git(&["init", "-q", "-b", "main"])?;
+    git(&["add", "README.md"])?;
+    git(&["commit", "-qm", "first"])?;
+    std::fs::write(project.join(".env"), "KEY=SECRET\n")?;
+    std::fs::write(project.join("notes/a.txt"), "SECRET note\n")?;
+    Ok(Rig { dir, project, home })
+}
+
+struct Ran {
+    code: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+impl Rig {
+    /// One `yi ask` whose stand-in model makes `calls`, one per turn, then answers `done`.
+    fn ask(&self, flags: &[&str], calls: &[(&str, Value)]) -> Result<Ran, Box<dyn Error>> {
+        let args = |value: &Value| value.as_object().cloned().unwrap_or_else(Map::new);
+        let mut lines = Vec::new();
+        for (index, (tool, value)) in calls.iter().enumerate() {
+            let call = faux_tool_call(&format!("c{index}"), tool, args(value));
+            lines.push(serde_json::to_string(&faux_assistant_message(
+                vec![call],
+                StopReason::ToolUse,
+            ))?);
+        }
+        let done = faux_assistant_message(vec![faux_text("done")], StopReason::Stop);
+        lines.push(serde_json::to_string(&done)?);
+        let script = self.dir.join("script.jsonl");
+        std::fs::write(&script, lines.join("\n"))?;
+        let output = yi_command(&self.home)
+            .args([
+                "ask",
+                "--json",
+                "--here",
+                "--model",
+                "faux/faux-1",
+                "--faux",
+            ])
+            .arg(&script)
+            .arg("--session-dir")
+            .arg(self.dir.join("sessions"))
+            .args(flags)
+            .arg("go")
+            .current_dir(&self.project)
+            .output()?;
+        Ok(Ran {
+            code: output.status.code(),
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        })
+    }
+}
+
+fn bash(command: &str) -> (&'static str, Value) {
+    ("bash", json!({ "command": command }))
+}
+
+/// Dies with the flags read but not held: the stand-in model reads the walled `.env` with the
+/// read tool and writes into the walled `docs/` with the write tool, and both land.
+#[test]
+fn a_launch_walled_ask_reads_and_writes_nothing_its_flags_wall() -> TestResult {
+    let rig = rig("tools")?;
+    let flags = [
+        "--deny-read",
+        ".env",
+        "--deny-write",
+        "docs",
+        "--deny-url",
+        "local://notes",
+    ];
+    let calls = [
+        ("read", json!({"path": ".env"})),
+        ("write", json!({"path": "docs/new.md", "content": "x"})),
+        ("read", json!({"path": "local://notes/a.txt"})),
+    ];
+    let walled = rig.ask(&flags, &calls)?;
+    assert_eq!(walled.code, Some(0), "{}", walled.stderr);
+    assert!(
+        !walled.stdout.contains("SECRET"),
+        "a walled file was read: {}",
+        walled.stdout
+    );
+    assert!(
+        !rig.project.join("docs/new.md").exists(),
+        "a walled write landed"
+    );
+    assert!(
+        walled.stdout.contains("Denied by the wall"),
+        "{}",
+        walled.stdout
+    );
+    let open = rig.ask(&[], &calls)?;
+    assert!(
+        open.stdout.contains("SECRET"),
+        "the attack never reached the file: {}",
+        open.stdout
+    );
+    Ok(())
+}
+
+/// Dies with a launch wall git cannot hold accepted: `git show HEAD:README.md` reads a tracked
+/// file past any wall, so the run is refused before any model call, naming why.
+#[test]
+fn a_tracked_file_walled_to_reads_is_refused_at_launch() -> TestResult {
+    let rig = rig("tracked")?;
+    let ran = rig.ask(&["--deny-read", "README.md"], &[])?;
+    assert_eq!(ran.code, Some(2), "{} {}", ran.stdout, ran.stderr);
+    assert!(
+        ran.stderr
+            .contains("the launch wall: deny_read cannot wall"),
+        "{}",
+        ran.stderr
+    );
+    assert!(ran.stderr.contains("git show"), "{}", ran.stderr);
+    assert!(
+        !ran.stdout.contains("done"),
+        "the model was called: {}",
+        ran.stdout
+    );
+    let host = rig.ask(&["--deny-url", "https://bücher.example/"], &[])?;
+    assert_eq!(host.code, Some(2), "{}", host.stderr);
+    assert!(host.stderr.contains("xn--"), "{}", host.stderr);
+    Ok(())
+}
+
+/// Dies with a reopen that drops the wall: `--continue` without the flags ran the session
+/// unwalled, where it must be refused naming what it walled; the same flags reopen it.
+#[test]
+fn a_session_launched_walled_is_never_reopened_with_less() -> TestResult {
+    let rig = rig("reopen")?;
+    let flags = [
+        "--deny-read",
+        ".env",
+        "--deny-url",
+        "https://walled.example/",
+    ];
+    assert_eq!(rig.ask(&flags, &[])?.code, Some(0));
+    let bare = rig.ask(&["--continue"], &[("read", json!({"path": ".env"}))])?;
+    assert_ne!(bare.code, Some(0), "{}", bare.stdout);
+    assert!(
+        bare.stderr.contains("was launched with a wall"),
+        "{}",
+        bare.stderr
+    );
+    assert!(bare.stderr.contains(".env") && bare.stderr.contains("https://walled.example/"));
+    assert!(!bare.stdout.contains("SECRET"), "{}", bare.stdout);
+    let less = rig.ask(&["--continue", "--deny-read", ".env"], &[])?;
+    assert_ne!(less.code, Some(0), "{}", less.stdout);
+    let same = [&["--continue"][..], &flags].concat();
+    assert_eq!(rig.ask(&same, &[])?.code, Some(0));
+    Ok(())
+}
+
+/// Dies with a walled flag on a mode that would drop it: the console and the daemon serve
+/// sessions this process's flags never reach, so they refuse the words loudly.
+#[test]
+fn a_mode_that_cannot_hold_the_wall_refuses_its_flags() -> TestResult {
+    let rig = rig("modes")?;
+    for command in ["console", "serve", "rpc"] {
+        let out = yi_command(&rig.home)
+            .args([command, "--deny-read", ".env"])
+            .current_dir(&rig.project)
+            .output()?;
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{command}: {said}");
+        assert!(
+            said.contains("--deny-read needs `yi ask` or `yi acp`"),
+            "{command}: {said}"
+        );
+    }
+    Ok(())
+}
+
+/// The same flags through `yi acp`, the process yi-sdk opens: a wall it cannot launch stops
+/// it before it serves anyone, with the reason on stderr.
+#[test]
+fn yi_acp_refuses_a_wall_it_cannot_launch_before_serving() -> TestResult {
+    let rig = rig("acp")?;
+    let out = yi_command(&rig.home)
+        .args(["acp", "--model", "faux/faux-1", "--deny-read", "README.md"])
+        .current_dir(&rig.project)
+        .stdin(std::process::Stdio::null())
+        .output()?;
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{said}");
+    assert!(
+        said.contains("the launch wall: deny_read cannot wall"),
+        "{said}"
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+mod seatbelt {
+    use super::*;
+
+    fn hit(seen: &crate::gateway::Seen) -> Result<usize, Box<dyn Error>> {
+        Ok(seen.lock().map_err(|_| "poisoned")?.len())
+    }
+
+    /// Dies with the shell left open: a contained `cat`, a redirect into a walled folder, and a
+    /// `curl` to a walled local service straight past the proxy each reach what the flags wall.
+    #[test]
+    fn a_launch_walled_ask_shell_reaches_nothing_its_flags_wall() -> TestResult {
+        let rig = rig("shell")?;
+        let (port, seen) = crate::gateway::serve(|_| ("text/plain", "SERVED".to_owned()))?;
+        let site = format!("http://127.0.0.1:{port}/");
+        let flags = [
+            "--deny-read",
+            ".env",
+            "--deny-write",
+            "docs",
+            "--deny-url",
+            &site,
+        ];
+        let calls = [
+            bash("cat .env; echo x > docs/y; true"),
+            bash(&format!(
+                "curl -s --noproxy '*' {site}; curl -s {site}; true"
+            )),
+        ];
+        let walled = rig.ask(&flags, &calls)?;
+        assert_eq!(walled.code, Some(0), "{}", walled.stderr);
+        assert!(!walled.stdout.contains("SECRET"), "{}", walled.stdout);
+        assert!(
+            !rig.project.join("docs/y").exists(),
+            "a walled redirect landed"
+        );
+        assert_eq!(
+            hit(&seen)?,
+            0,
+            "the walled service was reached: {}",
+            walled.stdout
+        );
+        let open = rig.ask(&[], &calls)?;
+        assert!(
+            open.stdout.contains("SECRET") && hit(&seen)? > 0,
+            "{}",
+            open.stdout
+        );
+        Ok(())
+    }
+}

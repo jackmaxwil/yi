@@ -11,21 +11,6 @@ use yi_runtime::plan::snapshot::shadow_tree;
 use yi_runtime::plan::store::PlanStore;
 use yi_types::plan::doc::{Plan, PlanId, PlanState};
 use yi_types::plan::ledger::PlanOpRecord;
-pub(super) fn plans_dir(workspace: &std::path::Path) -> PathBuf {
-    yi_runtime::plan::resolve_plans_dir(configured_plans_dir(workspace), workspace)
-}
-
-/// `plans.dir`, relative to the workspace root unless absolute. Unset leaves
-/// the resolver's own `.yi/plans` default in place.
-pub(super) fn configured_plans_dir(workspace: &std::path::Path) -> Option<PathBuf> {
-    let config = crate::config();
-    let path = PathBuf::from(config.plans.as_ref()?.dir.as_deref()?);
-    Some(if path.is_absolute() {
-        path
-    } else {
-        workspace.join(path)
-    })
-}
 
 pub struct Options {
     pub cwd: PathBuf,

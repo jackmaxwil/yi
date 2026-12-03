@@ -56,9 +56,6 @@ pub struct PermissionBroker {
     prompts_close_on_settle: std::sync::atomic::AtomicBool,
     /// A walled holder's retry never leaves the sandbox for a protected dir.
     walled: bool,
-    /// Invariant: the person walled this family at launch, so a command stays confined in every
-    /// mode and is refused where no sandbox exists; a wall a model gives a child keeps yolo's pass.
-    binding: bool,
     /// Nobody is attached to answer a question, so a root's `ask_user` cannot end the run.
     unattended: bool,
     /// Loaded once from the root's tree and shared down: a lane child reads the root's project.
@@ -186,7 +183,6 @@ impl PermissionBroker {
             agent: std::sync::OnceLock::new(),
             prompts_close_on_settle: std::sync::atomic::AtomicBool::new(false),
             walled: false,
-            binding: false,
             unattended: false,
             claude_hooks: std::sync::OnceLock::new(),
             egress: egress::Named::default(),
@@ -239,13 +235,6 @@ impl PermissionBroker {
             tool_call_id: tool_call_id.to_owned(),
             allowed,
         });
-    }
-
-    #[must_use]
-    pub fn with_launch_wall(mut self, wall: &crate::wall::Wall) -> Self {
-        self.binding = !wall.is_empty();
-        self.walled |= self.binding;
-        self
     }
 
     /// The sandbox that makes containment real. Without one, a contained
@@ -313,7 +302,7 @@ impl PermissionBroker {
         let Some(command) = command.filter(|_| self.sandbox.is_some()) else {
             return Ok(outside(reason));
         };
-        if self.yolo_passes() {
+        if self.mode() == PermissionMode::Yolo {
             return Ok(outside(reason));
         }
         match leaves_sandbox(command, &self.context) {

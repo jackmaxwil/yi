@@ -28,6 +28,8 @@ NARROWING = {"scope": "--scope", "deny_write": "--deny-write", "deny_read": "--d
 WORDS = {"model", "thinking", "cwd", "here", "system", "approve", "on_ask", "tools", "session_dir", "deadline_s",
          "unattended", *NARROWING}
 SESSION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE)
+# How many sessions a refused name lists before its cut row.
+NAMES_SHOWN = 8
 # Words a daemon's session cannot take: its workers launch with only the model, session dir and mode.
 ATTACHED_NOT_YET = {
     "system": "system text per session: `yi serve` refuses `--system` and `session/new` takes none (apex/yi#2469)",
@@ -66,6 +68,15 @@ class Failed(Exception):
     def __init__(self, message, answer=None):
         super().__init__(message)
         self.answer = answer
+
+
+class WallRefused(Failed):
+    """The wall the `deny_*` words ask for cannot be launched (git already holds a read-walled file, a
+    host no client sends), or a session launched walled is reopened with less; nothing ran."""
+
+
+# What `yi acp` says when it refuses a launch wall or a reopen that would wall less.
+WALL_REFUSALS = ("the launch wall:", "was launched with a wall")
 
 
 class Busy(Failed):
@@ -1068,8 +1079,10 @@ class Core:
             found = [row.id for row in rows if row.name == sid]
             if len(found) != 1:
                 listed = [f"{row.id} {row.name!r}" for row in rows if len(found) == 0 or row.id in found]
+                cut = [f"[… {NAMES_SHOWN} of {len(listed)} sessions shown (NAMES_SHOWN, {NAMES_SHOWN}); `yi sessions` "
+                       "in that directory, or `Daemon.sessions()`, lists every one]"] if len(listed) > NAMES_SHOWN else []
                 raise Failed(f"{len(found)} listed sessions are named {sid!r}; open one by id: "
-                             + "; ".join(listed))
+                             + "; ".join(listed[:NAMES_SHOWN] + cut))
             sid = found[0]
         if self.attached:
             yield from self.join(sid)

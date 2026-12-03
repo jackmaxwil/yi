@@ -111,6 +111,17 @@ class Launch(unittest.TestCase):
                 yi_sdk._core.check({word: "x"}, True)
             self.assertIn(f"{word}=: the daemon's workers launch with its own flags, and `{flag}`", str(raised.exception))
 
+    def test_a_wall_yi_acp_refuses_raises_wall_refused_and_any_other_failure_stays_failed(self):
+        # Dies with a launch refusal read as a generic failure: a program cannot tell "git already holds the file"
+        # from a crash. The lines are the ones `yi acp` writes (crates/cli/tests/launch_wall.rs pins them).
+        for said in ("error: the launch wall: deny_read cannot wall /r/README.md: it is tracked in the index [refusal:config]\n",
+                     "session/resume: this session was launched with a wall, and this reopen walls less of it: /r/.env\n"):
+            raised = yi_sdk.with_tail(yi_sdk.Failed("initialize: yi acp closed its stream"), [said])
+            self.assertIsInstance(raised, yi_sdk.WallRefused, said)
+            self.assertIn(said.strip(), str(raised))
+        other = yi_sdk.with_tail(yi_sdk.Failed("initialize: yi acp closed its stream"), ["error: no model configured\n"])
+        self.assertIs(type(other), yi_sdk.Failed)
+
     def test_a_deadline_under_a_second_is_refused_before_anything_starts(self):
         for secs in (0, 0.5, -3, float("inf"), "60"):
             with self.assertRaises(ValueError, msg=secs):

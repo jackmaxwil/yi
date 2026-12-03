@@ -10,7 +10,6 @@ use crate::scratch::Scratch;
 use crate::yi_bin::yi_command;
 
 use crate::acp_schema::Schema;
-use crate::faux::faux_usage;
 use crate::session_files::{first_session_text, session_files};
 #[path = "../../runtime/tests/support/faux_model.rs"]
 mod faux_model;
@@ -253,7 +252,8 @@ fn a_cassette_session_with_a_routed_model_keeps_every_reply_for_its_turns() -> T
         json!({
             "role": "assistant", "content": [{"type": "text", "text": text}],
             "api": "faux", "provider": "faux", "model": "faux-1",
-            "usage": faux_usage(),
+            "usage": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 0,
+                      "cost": {"input": 0.0, "output": 0.0, "cacheRead": 0.0, "cacheWrite": 0.0, "total": 0.0}},
             "stopReason": "stop", "timestamp": 0
         })
         .to_string()
@@ -307,7 +307,8 @@ fn a_cassette_session_with_a_routed_model_keeps_every_reply_for_its_turns() -> T
 fn a_headless_acp_session_goes_on_past_a_question_nobody_answers() -> TestResult {
     let dir = temp_dir("headless-ask")?;
     let cassette = dir.join("cassette.jsonl");
-    let usage = faux_usage();
+    let usage = json!({"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 0,
+                       "cost": {"input": 0.0, "output": 0.0, "cacheRead": 0.0, "cacheWrite": 0.0, "total": 0.0}});
     let ask = json!({"role": "assistant", "api": "faux", "provider": "faux", "model": "faux-1", "usage": usage,
         "content": [{"type": "toolCall", "id": "q1", "name": "ask_user",
                      "arguments": {"question": "Which?", "options": [{"label": "a"}, {"label": "b"}], "default": "a"}}],
@@ -350,115 +351,59 @@ fn a_headless_acp_session_goes_on_past_a_question_nobody_answers() -> TestResult
     Ok(())
 }
 
-/// Dies when `yi acp` drops a narrowing flag `yi ask` honours, or when `--yolo` lets a shell
-/// command past the wall: each call runs without its flag and is refused or contained with it.
+/// Dies when `yi acp` drops `--scope`, which `yi ask` honours: a write outside the glob runs in a
+/// session opened without the flag and is refused in one opened with it, `--yolo` or not; a glob
+/// `yi ask` refuses is refused at the session's first prompt.
 #[test]
-fn an_acp_session_refuses_what_its_scope_and_wall_flags_refuse() -> TestResult {
-    let dir = temp_dir("narrowed")?;
-    for sub in ["secrets", "notes", "evals"] {
-        std::fs::create_dir_all(dir.join(sub))?;
-    }
-    std::fs::write(dir.join("secrets/key.txt"), "hush")?;
-    std::fs::write(dir.join("notes/a.txt"), "hi")?;
-    let (port, hits) = crate::gateway::serve(|_| ("text/plain", "ok".to_owned()))?;
-    let site = format!("http://127.0.0.1:{port}");
-    let usage = faux_usage();
+fn an_acp_session_refuses_a_write_outside_its_scope() -> TestResult {
+    let dir = temp_dir("scoped")?;
+    std::fs::create_dir_all(dir.join("evals"))?;
+    let usage = json!({"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 0,
+                       "cost": {"input": 0.0, "output": 0.0, "cacheRead": 0.0, "cacheWrite": 0.0, "total": 0.0}});
     let reply = |content: Value, stop: &str| {
         json!({"role": "assistant", "api": "faux", "provider": "faux",
         "model": "faux-1", "usage": usage, "content": content, "stopReason": stop, "timestamp": 0})
     };
-    let write = |path: &str| ("write", json!({"path": path, "content": "x"}));
-    let bash = |command: &str| ("bash", json!({"command": command}));
-    // A contained command fails on the sandbox's refusal; with no sandbox it is refused unrun.
-    let shell: &[&str] = &["Operation not permitted", "walled at launch"];
-    let curl = format!("curl -s {site}/walled");
-    let cases = [
-        (
-            "--scope",
-            "evals/**",
-            write("lock.rs"),
-            &["write scope"][..],
-        ),
-        (
-            "--deny-write",
-            "secrets",
-            write("secrets/new.txt"),
-            &["deny_write"],
-        ),
-        (
-            "--deny-read",
-            "secrets",
-            ("read", json!({"path": "secrets/key.txt"})),
-            &["deny_read"],
-        ),
-        (
-            "--deny-url",
-            "local://notes",
-            ("read", json!({"path": "local://notes/a.txt"})),
-            &["deny_url"],
-        ),
-        ("--deny-read", "secrets", bash("cat secrets/key.txt"), shell),
-        (
-            "--deny-write",
-            "secrets",
-            bash("cd secrets && echo x > k"),
-            shell,
-        ),
-        (
-            "--deny-url",
-            site.as_str(),
-            bash(&curl),
-            &["never leave it", "walled at launch"],
-        ),
-    ];
-    for (flag, value, (tool, args), said) in cases {
-        let call = json!([{"type": "toolCall", "id": "c1", "name": tool, "arguments": args}]);
-        let done = json!([{"type": "text", "text": "done"}]);
-        let cassette = dir.join("cassette.jsonl");
-        std::fs::write(
-            &cassette,
-            format!("{}\n{}\n", reply(call, "toolUse"), reply(done, "stop")),
-        )?;
-        let cassette = cassette.display().to_string();
-        for narrowed in [true, false] {
-            let given: &[&str] = if narrowed { &[flag, value] } else { &[] };
-            let model = [
-                &["--model", "faux/faux-1", "--faux", &cassette, "--yolo"][..],
-                given,
-            ]
-            .concat();
-            let before = hits.lock().map_err(|_| "gateway lock poisoned")?.len();
-            let mut client = AcpClient::spawn_with(&dir, &model)?;
-            let id = new_faux_session(&mut client, &dir)?;
-            let frames = prompt_until_idle(&mut client, "3", &id, "go")?;
-            let ended = updates_of(&frames, "tool_call_update")
-                .into_iter()
-                .map(|frame| &frame["params"]["update"])
-                .find(|update| update["status"] == "completed" || update["status"] == "failed")
-                .ok_or_else(|| format!("{flag}: no settled call in {frames:?}"))?;
-            // A shell call's output streams to its terminal, so the refusal is read in every frame.
-            let text = serde_json::to_string(&frames)?;
-            let landed = ["lock.rs", "secrets/new.txt", "secrets/k"]
-                .iter()
-                .any(|left| dir.join(left).exists());
-            let reached = hits.lock().map_err(|_| "gateway lock poisoned")?.len() > before;
-            assert_eq!(
-                (
-                    ended["status"] == "failed",
-                    said.iter().any(|said| text.contains(said))
-                ),
-                (narrowed, narrowed),
-                "{flag} given: {narrowed}: {ended} {text}"
-            );
-            assert!(
-                !narrowed || !(landed || reached),
-                "{flag} {tool}: {landed} {reached}"
-            );
-            client.finish()?;
-            for left in ["lock.rs", "secrets/new.txt", "secrets/k"] {
-                let _absent = std::fs::remove_file(dir.join(left));
-            }
-        }
+    let call = json!([{"type": "toolCall", "id": "c1", "name": "write",
+                       "arguments": {"path": "lock.rs", "content": "x"}}]);
+    let done = json!([{"type": "text", "text": "done"}]);
+    let cassette = dir.join("cassette.jsonl");
+    std::fs::write(
+        &cassette,
+        format!("{}\n{}\n", reply(call, "toolUse"), reply(done, "stop")),
+    )?;
+    let cassette = cassette.display().to_string();
+    for scoped in [true, false] {
+        let given: &[&str] = if scoped {
+            &["--scope", "evals/**"]
+        } else {
+            &[]
+        };
+        let model = [
+            &["--model", "faux/faux-1", "--faux", &cassette, "--yolo"][..],
+            given,
+        ]
+        .concat();
+        let mut client = AcpClient::spawn_with(&dir, &model)?;
+        let id = new_faux_session(&mut client, &dir)?;
+        let frames = prompt_until_idle(&mut client, "3", &id, "go")?;
+        let ended = updates_of(&frames, "tool_call_update")
+            .into_iter()
+            .map(|frame| &frame["params"]["update"])
+            .find(|update| update["status"] == "completed" || update["status"] == "failed")
+            .ok_or_else(|| format!("no settled call in {frames:?}"))?;
+        let text = ended.to_string();
+        assert_eq!(
+            (
+                ended["status"] == "failed",
+                text.contains("write scope (evals/**)"),
+                dir.join("lock.rs").exists()
+            ),
+            (scoped, scoped, !scoped),
+            "scoped: {scoped}: {text}"
+        );
+        client.finish()?;
+        let _absent = std::fs::remove_file(dir.join("lock.rs"));
     }
     let mut client =
         AcpClient::spawn_with(&dir, &["--model", "faux/faux-1", "--scope", "/abs/**"])?;
@@ -4050,4 +3995,40 @@ fn a_host_wake_during_a_schema_run_joins_it_and_the_answer_follows_it() -> TestR
     let report = serde_json::to_string(&frames)?;
     assert!(report.contains("JOBDONE"), "the run read the job's report");
     client.finish()
+}
+
+/// Dies with `yi acp` reading the deny flags and building its sessions unwalled: the process
+/// yi-sdk opens lets the stand-in model read the walled `.env` and write into walled `docs/`.
+#[test]
+fn an_acp_session_holds_the_launch_wall_its_flags_set() -> TestResult {
+    let dir = temp_dir("launch-wall")?;
+    std::fs::create_dir_all(dir.join("docs"))?;
+    std::fs::write(dir.join(".env"), "KEY=SECRET\n")?;
+    let calls = [
+        ("read", json!({"path": ".env"})),
+        ("write", json!({"path": "docs/new.md", "content": "x"})),
+    ];
+    let cassette = dir.join("cassette.jsonl");
+    std::fs::write(&cassette, crate::tui_drive::cassette_lines(&calls, "done"))?;
+    let cassette = cassette.display().to_string();
+    for walled in [true, false] {
+        let flags: &[&str] = if walled {
+            &["--deny-read", ".env", "--deny-write", "docs"]
+        } else {
+            &[]
+        };
+        let model = [&["--model", "faux/faux-1", "--faux", &cassette][..], flags].concat();
+        let mut client = AcpClient::spawn_with(&dir, &model)?;
+        let id = new_faux_session(&mut client, &dir)?;
+        let frames = serde_json::to_string(&prompt_until_idle(&mut client, "3", &id, "go")?)?;
+        client.finish()?;
+        let wrote = dir.join("docs/new.md").exists();
+        let _absent = std::fs::remove_file(dir.join("docs/new.md"));
+        assert_eq!(
+            (frames.contains("SECRET"), wrote),
+            (!walled, !walled),
+            "walled {walled}: {frames}"
+        );
+    }
+    Ok(())
 }
