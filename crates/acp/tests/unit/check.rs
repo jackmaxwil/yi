@@ -40,21 +40,6 @@ fn a_loop_that_ends_unreleased_still_releases_or_unpauses() {
     );
 }
 
-/// Dies with a prompt told the check still runs while a cancelled run that outlived its
-/// grace holds the session: the refusal says the run has not stopped.
-#[test]
-fn a_run_that_outlived_its_cancel_is_named_in_the_refusal() {
-    let (done, _released) = tokio::sync::mpsc::unbounded_channel();
-    let checks = super::Checks::new(done);
-    checks.open("msg_p1", Arc::default());
-    checks.outlived();
-    let said = checks.refusal().map(|(_, why)| why).unwrap_or_default();
-    assert!(
-        said.contains("cancelled run of prompt msg_p1 has not stopped"),
-        "{said}"
-    );
-}
-
 /// Dies with a release that waits for a run end the forwarder never read: after a gap
 /// dropped it, the turn hung and the session stayed checking. The release sends an idle.
 #[test]

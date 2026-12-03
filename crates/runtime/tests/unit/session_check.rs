@@ -91,44 +91,6 @@ async fn a_halted_wait_returns_only_once_the_run_is_idle() -> TestResult {
     Ok(())
 }
 
-/// Dies with a cancelled run that ignores its abort holding the loop forever: no idle and
-/// no record went out. Past the shutdown grace the loop releases saying the run outlived it.
-#[tokio::test(start_paused = true)]
-async fn a_halted_wait_on_a_run_that_never_stops_releases_after_the_grace() -> TestResult {
-    let (ours, halt) = (
-        ("re-prompt 1", "msg_p1/1"),
-        std::sync::atomic::AtomicBool::new(true),
-    );
-    let session = session(1);
-    let mut events = session.subscribe();
-    *session
-        .parts()
-        .shared
-        .status
-        .lock()
-        .map_err(|_| "status poisoned")? = Status::Running;
-    let end = crate::goal::chase::run_end(&mut events, &session, ours, &halt).await;
-    let unstopped = crate::goal::chase::UNSTOPPED.to_owned();
-    let mut chase = crate::goal::chase::Chase::new(&session, vec!["true".to_owned()], ".".into());
-    chase
-        .halt()
-        .store(true, std::sync::atomic::Ordering::SeqCst);
-    let crate::goal::chase::Step::Release(released) = chase.after(Some(unstopped.clone())).await
-    else {
-        return Err("re-prompted".into());
-    };
-    let record = released.record();
-    assert_eq!(
-        (end, record.kind, record.evidence.contains("SHUTDOWN_GRACE")),
-        (
-            Some(yi_types::ask_close::FinalKind::Other(unstopped.clone())),
-            yi_types::ask_close::CheckKind::Other(unstopped),
-            true
-        )
-    );
-    Ok(())
-}
-
 /// Dies with a wake starting a run while a checked loop's check runs: that run's end and
 /// usage were folded into the checked prompt's record. Paused, only the loop's prompt starts.
 #[tokio::test]

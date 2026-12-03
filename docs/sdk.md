@@ -225,9 +225,7 @@ own (a heartbeat, a scheduled wake, mail, a child's answer) waits while the loop
 already queued may join the loop's own run, and anything held starts once the checked turn ends,
 so the turn's record holds only the loop's runs. A `cancel()` during the loop's model run stops
 that run first: the cancelled answer arrives after the run has ended, and the next prompt runs. A
-run that does not stop within `SHUTDOWN_GRACE` (15 s) of the cancel ends the turn anyway, with
-`check.kind == "unstopped"` and evidence saying so; the session then refuses prompts by name until
-that run ends. On a session opened with `tokens=`,
+cancel, checked or not, takes as long as the run takes to stop. On a session opened with `tokens=`,
 each re-prompt's run counts against the limit like any run: once a run crosses it, the next
 re-prompt makes no model call, the loop ends, and `final` is `lease_spent` (not `check_red`),
 since raising the limit is what lets the check go on; `check` still says how far it got. `allow=`

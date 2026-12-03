@@ -63,12 +63,9 @@ fn release_code(release: Release, run_code: i32) -> i32 {
     match release {
         Release::Green => run_code,
         Release::Ended if run_code != 0 => run_code,
-        Release::Cap
-        | Release::Deadline
-        | Release::Ended
-        | Release::Spawn
-        | Release::Timeout
-        | Release::Unstopped => EXIT_RED,
+        Release::Cap | Release::Deadline | Release::Ended | Release::Spawn | Release::Timeout => {
+            EXIT_RED
+        }
     }
 }
 
@@ -92,7 +89,6 @@ fn report(released: &Released, json: bool) {
         ),
         Release::Spawn => format!("[check `{named}` released red: it could not spawn; {first}]"),
         Release::Timeout => format!("[check `{named}` released red: it timed out; {first}]"),
-        Release::Unstopped => format!("[check `{named}` released red: {first}]"),
     };
     eprintln!("{row}");
     if json {

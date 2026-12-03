@@ -27,8 +27,6 @@ pub(crate) struct Checks {
 struct Open {
     message_id: String,
     halt: Arc<AtomicBool>,
-    /// Released, but its cancelled run outlived the shutdown grace and still runs.
-    unstopped: bool,
 }
 
 /// Invariant: read off the raw frame, since the lenient `_meta` parse reads a malformed list as
@@ -170,7 +168,6 @@ impl Checks {
         *self.now() = Some(Open {
             message_id: message_id.to_owned(),
             halt,
-            unstopped: false,
         });
     }
 
@@ -181,31 +178,15 @@ impl Checks {
         *self.now() = None;
     }
 
-    /// The loop released on a run that did not stop: prompts stay refused until it ends.
-    pub(crate) fn outlived(&self) {
-        if let Some(open) = self.now().as_mut() {
-            open.unstopped = true;
-        }
-    }
-
-    pub(crate) fn unstopped(&self) -> bool {
-        self.now().as_ref().is_some_and(|open| open.unstopped)
-    }
-
     /// Incident: a prompt sent while a check ran started a run that changed the tree the check
     /// read, and its caller was answered with the loop's text and check. Every prompt waits.
     pub(crate) fn refusal(&self) -> Option<(i64, String)> {
         let open = self.now();
         let open = open.as_ref()?;
         let id = &open.message_id;
-        let why = match open.unstopped {
-            true => format!(
-                "_meta.yi.check: the cancelled run of prompt {id} has not stopped; a prompt waits until it ends"
-            ),
-            false => format!(
-                "_meta.yi.check: the session is running the check of prompt {id}; a prompt waits until that check releases"
-            ),
-        };
+        let why = format!(
+            "_meta.yi.check: the session is running the check of prompt {id}; a prompt waits until that check releases"
+        );
         Some((crate::INVALID_PARAMS, why))
     }
 
