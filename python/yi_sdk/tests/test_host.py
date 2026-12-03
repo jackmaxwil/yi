@@ -227,6 +227,21 @@ class HostReplies(unittest.TestCase):
         self.assertEqual((self.core.cells, self.core.cell_calls), ({}, {}), "an ended cell is still held")
         self.assertIsNone(self.core.hosted(ask("print(1)", "user-1", token)), "an ended cell's token")
 
+    def test_a_closed_or_dropped_session_forgets_its_cells_tokens(self):
+        for end in ("close", "drop"):
+            core = _core.Core({"cwd": "/scratch"})
+            core.sid, core.attached = "s1", end == "close"
+            answered(core, core.call("_yi/kernel_execute", {"sessionId": "s1", "code": "1"}), {"result": {"callId": "user-1"}})
+            core.send("_yi/kernel_execute", {"sessionId": "s1", "code": "2"}).send(None)
+            if end == "close":
+                list(core.close())
+            else:
+                pumped = core.pump()
+                next(pumped)
+                with self.assertRaises(StopIteration):
+                    pumped.send(None)
+            self.assertEqual((core.cells, core.cell_calls), ({}, {}), f"a {end} kept a dead cell's token")
+
     def test_a_tree_is_refused_by_a_session_that_did_not_make_it(self):
         mine, theirs = object.__new__(yi_sdk.Session), object.__new__(yi_sdk.Session)
         for module in (yi_sdk, yi_sdk.aio):

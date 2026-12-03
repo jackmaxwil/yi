@@ -1064,8 +1064,9 @@ is: the same mode, allow and gate rules, launch wall and scope, and the same ask
 program's `approve=` as a `session/request_permission` about an `ipython` call (apex/yi#2518). The
 request's `token` comes back on that ask as `_meta.yi.cell`, and yi-sdk answers only the asks
 carrying a token it sent. A rejected cell runs nothing and settles as failed with `Permission
-denied: …`; `session/cancel` takes back a cell's open ask and ends it as cancelled. The host requests
-it makes run as the model's cell's would, except `yi.tools` calls, which only the model's cell makes.
+denied: …`; `session/cancel` takes back a cell's open ask and ends it as cancelled. A cancel is per
+session, not per cell or per client: on a daemon it stops every client's cells and the model's run. The host requests
+a cell makes run as the model's cell's would, except `yi.tools` calls, which only the model's cell makes.
 A cell can leave code in the kernel, a hook, a thread or a patched function, that later acts with
 the model's authority, so send cells only to a session you would let the model run code in.
 

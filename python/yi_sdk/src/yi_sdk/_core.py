@@ -1084,6 +1084,8 @@ class Core:
         frame = yield ("read",)
         if frame is None:
             self.dead = True
+            self.cells.clear()
+            self.cell_calls.clear()
             return
         if not isinstance(frame, dict):
             return
@@ -1449,6 +1451,8 @@ class Core:
     def close(self):
         """Attached, closing only detaches: the session, its worker and any run go on."""
         self.closing = True
+        self.cells.clear()
+        self.cell_calls.clear()
         if self.attached:
             return
         held = [t for t in (self.turn, *self.queued) if t and t.answer is None]

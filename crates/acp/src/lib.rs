@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::string_slice)]
 
+mod asked;
 mod attach;
 pub mod cells;
 mod check;
@@ -36,8 +37,8 @@ use yi_runtime::session_store::{
 use yi_runtime::{AgentSession, Asker, Shower, SubagentHost, pickable_models, select_model};
 use yi_types::acp::AcpMeta;
 use yi_types::acp_method::{
-    AcpChildAnswerParams, AcpChildParams, AcpGoalParams, AcpHeartbeatParams, AcpPlanParams,
-    AcpRewindParams, AcpSessionParams, AcpSlashParams, AcpTrackedParams,
+    AcpChildAnswerParams, AcpChildParams, AcpHeartbeatParams, AcpRewindParams, AcpSessionParams,
+    AcpSlashParams, AcpTrackedParams,
 };
 use yi_types::subagent::ChildId;
 
@@ -351,11 +352,6 @@ impl AcpState {
         (self.sink)(&update_notification(session_id, update));
     }
 
-    fn emit_goal(&self, session_id: &str, goal: &Value) {
-        let update = crate::update::goal_update(goal.clone());
-        (self.sink)(&update_notification(session_id, update));
-    }
-
     fn set_config_option(&mut self, params: &Value) -> Result<Value, (i64, String)> {
         let (handle, id) = self.session(params)?;
         let config_id = params.get("configId").and_then(Value::as_str).unwrap_or("");
@@ -616,10 +612,6 @@ impl AcpState {
                     .session
                     .plan_service()
                     .ok_or((INTERNAL_ERROR, "no plan service is attached".to_owned()))?;
-                if method::parse::<AcpPlanParams>(params).action == "submit" {
-                    let beat = handle.session.heartbeat_service();
-                    return submit_plan(&service, params, beat.as_deref());
-                }
                 let plan = service
                     .read_plan()
                     .map_err(|error| (INVALID_PARAMS, error.to_string()))?;
@@ -736,25 +728,6 @@ impl AcpState {
                     Err(error) => Err((INVALID_PARAMS, error)),
                 }
             }
-            "_yi/goal" => {
-                let (session, session_id) = found?;
-                let service = session
-                    .goal_service()
-                    .ok_or((INTERNAL_ERROR, "no goal service is attached".to_owned()))?;
-                // Blocks dispatch up to the check timeout — same class as
-                // the ACP permission bridge's synchronous wait.
-                let outcome =
-                    service.act_for_client(params.as_object().unwrap_or(&serde_json::Map::new()));
-                match outcome {
-                    Ok(goal) => {
-                        if method::parse::<AcpGoalParams>(params).action != "get" {
-                            self.emit_goal(&session_id, &goal);
-                        }
-                        Ok(method::goal(goal))
-                    }
-                    Err(error) => Err((INVALID_PARAMS, error)),
-                }
-            }
             other => Err((METHOD_NOT_FOUND, format!("unknown method {other}"))),
         }
     }
@@ -785,18 +758,6 @@ impl AcpState {
 
 /// Invariant: the daemon fans this worker's asks out to every attached client, so a submit
 /// carries no principal and is never confirmed here: an administrative op is `NoConfirmer`.
-fn submit_plan(
-    service: &yi_runtime::plan::PlanService,
-    params: &Value,
-    beat: Option<&yi_runtime::schedule::HeartbeatService>,
-) -> Result<Value, (i64, String)> {
-    let payload = params
-        .as_object()
-        .ok_or((INVALID_PARAMS, "params must be an object".to_owned()))?;
-    yi_runtime::plan::authority::submit_for_client(service, payload, beat)
-        .map_err(|error| (INVALID_PARAMS, error))
-}
-
 pub(crate) fn meta_map(meta: &AcpMeta) -> acp::Meta {
     match serde_json::to_value(meta) {
         Ok(Value::Object(map)) => map,
@@ -924,6 +885,7 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
                         "_yi/suggest" => state.suggest(id.clone(), &params),
                         "_yi/slash" => state.slash(id.clone(), &params),
                         "_yi/host" => state.host(id.clone(), &params),
+                        "_yi/goal" | "_yi/plan" => state.asked(id.clone(), &method, &params),
                         _ => Some(state.handle(&method, &params)),
                     };
                     if let Some(outcome) = outcome {

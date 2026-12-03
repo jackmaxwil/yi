@@ -576,7 +576,7 @@ fn a_submit_over_the_worker_cannot_confirm_an_administrative_op() -> TestResult 
     assert!(
         refused["error"]["message"]
             .as_str()
-            .is_some_and(|message| message.contains("confirmation")),
+            .is_some_and(|message| message.contains("only the plan owner")),
         "{refused}"
     );
     let mut recorded = String::new();

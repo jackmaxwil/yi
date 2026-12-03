@@ -6,7 +6,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::acp_protocol::{AcpClient, blocking_tool, cell, faux_script, new_faux_session};
+use crate::acp_protocol::{
+    AcpClient, blocking_tool, cell, faux_script, new_faux_session, prompt_until_idle,
+};
 use crate::scratch::Scratch;
 use crate::serve_daemon::DaemonClient;
 use crate::yi_bin::yi_command;
@@ -4857,5 +4859,154 @@ fn a_cancel_takes_back_a_cells_open_ask_and_ends_it_cancelled() -> TestResult {
             && update["content"].to_string().contains("cancelled the cell"),
         "{settled} after {closed}"
     );
+    client.finish()
+}
+
+/// Dies with a `_yi/goal` ask holding the worker's dispatch: while it is open another session on
+/// the same worker is not answered, or a cancel does not take the ask back.
+#[test]
+fn a_goal_ask_holds_no_other_session_and_a_cancel_takes_it_back() -> TestResult {
+    let dir = scratch_repo("yi-goal-offloop")?;
+    let script = faux_script(&dir, &[json!({"text": "hi"})])?;
+    let mut client = spawn(&dir, &["--model", "faux/faux-1", "--faux", &script])?;
+    let session = new_faux_session(&mut client, &dir)?;
+    let other = second_session(&mut client, "n2", &dir)?;
+    let ask = json!({"sessionId": session, "configId": "mode", "type": "id", "value": "ask"});
+    client.request("mode", "session/set_config_option", ask)?;
+    let check = format!("touch '{}'", dir.join("goal-ran").display());
+    let create =
+        json!({"sessionId": session, "action": "create", "objective": "o", "check": check});
+    client.send(&json!({"jsonrpc": "2.0", "id": "g", "method": "_yi/goal", "params": create}))?;
+    let asked = first(&mut client, |frame: &Value| {
+        frame["method"] == "session/request_permission"
+    })?;
+    let stats = client.request("s", "_yi/stats", json!({"sessionId": other}))?;
+    let stats = stats.last().ok_or("no stats reply")?;
+    assert!(
+        stats.get("result").is_some(),
+        "the other session waited on the ask: {stats}"
+    );
+    client.request("c", "session/cancel", json!({"sessionId": session}))?;
+    first(&mut client, |frame: &Value| {
+        frame["method"] == "_yi/permission_closed" && frame["params"]["requestId"] == asked["id"]
+    })?;
+    let reply = first(&mut client, |frame: &Value| frame["id"] == "g")?;
+    assert!(
+        reply.get("error").is_some(),
+        "a withdrawn ask's goal was made: {reply}"
+    );
+    assert!(!dir.join("goal-ran").exists(), "the withdrawn check ran");
+    client.finish()
+}
+
+/// Dies with `_yi/plan`'s submit skipping a check a client's `plan.op` makes: a plan the model
+/// opened changed, a ninth child started, or a wait armed under the client floor.
+#[test]
+fn a_clients_plan_submit_meets_every_check_its_plan_op_does() -> TestResult {
+    let dir = plan_repo("yi-plan-submit-checks")?;
+    let theirs = json!({"op": "init", "goal": "theirs", "todos": [{"label": "m"}]});
+    let turns = [
+        json!({"tool": "plan", "args": theirs, "id": "c1"}),
+        json!({"text": "done"}),
+    ];
+    let script = faux_script(&dir, &turns)?;
+    let flags = ["--model", "faux/faux-1", "--yolo", "--faux", &script];
+    let mut client = spawn(&dir, &flags)?;
+    let session = new_faux_session(&mut client, &dir)?;
+    prompt_until_idle(&mut client, "p", &session, "open a plan")?;
+    let submit = |client: &mut AcpClient, id: &str, args: Value| -> Result<Value, Box<dyn Error>> {
+        let params = json!({"sessionId": session, "action": "submit", "args": args});
+        let reply = client.request(id, "_yi/plan", params)?;
+        Ok(reply.last().cloned().ok_or("no reply")?)
+    };
+    let message = |reply: &Value| {
+        reply["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let owned = submit(
+        &mut client,
+        "o",
+        json!({"op": "append", "plan": "theirs", "todos": [{"label": "x"}]}),
+    )?;
+    assert!(
+        message(&owned).contains("is not one a client of this session opened"),
+        "{owned}"
+    );
+    let stated =
+        json!({"spec": {"role": "writer", "budget": 1000}, "accept": {"stated": "it reads well"}});
+    let nine: Vec<Value> = (0..9)
+        .map(|n| json!({"label": format!("c{n}"), "delegation": stated}))
+        .collect();
+    let bounded = submit(
+        &mut client,
+        "b",
+        json!({"op": "init", "goal": "nine", "todos": nine}),
+    )?;
+    assert!(
+        message(&bounded).contains("past CLIENT_PLAN_SPAWNS"),
+        "{bounded}"
+    );
+    client.finish()?;
+    let dir = plan_repo("yi-plan-submit-wait")?;
+    let script = faux_script(&dir, &[json!({"text": "hi"})])?;
+    let flags = ["--model", "faux/faux-1", "--yolo", "--faux", &script];
+    let mut client = spawn(&dir, &flags)?;
+    let session = new_faux_session(&mut client, &dir)?;
+    let submit = |client: &mut AcpClient, id: &str, args: Value| -> Result<Value, Box<dyn Error>> {
+        let params = json!({"sessionId": session, "action": "submit", "args": args});
+        let reply = client.request(id, "_yi/plan", params)?;
+        Ok(reply.last().cloned().ok_or("no reply")?)
+    };
+    let mine = json!({"op": "init", "goal": "wait", "todos": [{"label": "w0"}]});
+    result_of(&submit(&mut client, "i", mine)?)?;
+    let mut fast = watched("w0", 59_000);
+    (fast["op"], fast["plan"]) = (json!("block"), json!("wait"));
+    let floored = submit(&mut client, "f", fast)?;
+    assert!(message(&floored).contains("CLIENT_FLOOR_MS"), "{floored}");
+    client.finish()
+}
+
+/// Dies with `_yi/host` or `_yi/goal` settling or replacing a goal a kernel cell set: both run as
+/// a client's request, and a cell's goal is the model's. Boots the kernel.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn a_clients_request_settles_no_goal_a_cell_set() -> TestResult {
+    let dir = scratch_repo("yi-host-cellgoal")?;
+    let script = faux_script(&dir, &[json!({"text": "hi"})])?;
+    let flags = ["--model", "faux/faux-1", "--yolo", "--faux", &script];
+    let mut client = spawn(&dir, &flags)?;
+    let session = new_faux_session(&mut client, &dir)?;
+    let made =
+        "await rlm.host_request('goal.create', {'objective': 'ship it', 'token_budget': 100})";
+    let settled = cell(&mut client, 0, &session, made)?;
+    assert_eq!(
+        settled["params"]["update"]["status"], "completed",
+        "{settled}"
+    );
+    let theirs = "this session's goal was set by the person or the model, not by a client: a client settles or replaces only a goal a client created";
+    let attempts = [
+        ("goal.update", json!({"status": "blocked"})),
+        ("goal.update", json!({"status": "complete"})),
+        (
+            "goal.create",
+            json!({"objective": "mine", "token_budget": 100}),
+        ),
+    ];
+    for (n, (verb, payload)) in attempts.iter().enumerate() {
+        let reply = host(
+            &mut client,
+            &format!("t{n}"),
+            &session,
+            verb,
+            payload.clone(),
+        )?;
+        assert_eq!(reply["error"]["message"], theirs, "{verb}: {reply}");
+    }
+    let done = json!({"sessionId": session, "action": "update", "status": "complete"});
+    let reply = client.request("g", "_yi/goal", done)?;
+    let reply = reply.last().ok_or("no reply")?;
+    assert_eq!(reply["error"]["message"], theirs, "_yi/goal: {reply}");
     client.finish()
 }
