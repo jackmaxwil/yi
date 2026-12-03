@@ -259,10 +259,7 @@ impl crate::AcpState {
                 let started = (chase, text.clone(), message_id.clone());
                 crate::check::spawn(session, events, started, &handle.checks);
             }
-            _ if opened => {
-                handle.checks.close();
-                handle.session.pause_wakes(false);
-            }
+            _ if opened => handle.checks.finish(|| handle.session.pause_wakes(false)),
             _ => {}
         }
         match submitted {

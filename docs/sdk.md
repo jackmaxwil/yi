@@ -223,7 +223,10 @@ prompt id, never its commands. Send it once the checked turn ends. What the sess
 own (a heartbeat, a scheduled wake, mail, a child's answer) waits while the loop is open, a note
 already queued may join the loop's own run, and anything held starts once the checked turn ends,
 so the turn's record holds only the loop's runs. A `cancel()` during the loop's model run stops
-that run first: the cancelled answer arrives after the run has ended, and the next prompt runs.
+that run first: the cancelled answer arrives after the run has ended, and the next prompt runs. A
+run that does not stop within `SHUTDOWN_GRACE` (15 s) of the cancel ends the turn anyway, with
+`check.kind == "unstopped"` and evidence saying so; the session then refuses prompts by name until
+that run ends.
 
 ### Queue the next prompt (`examples/queue_after.py`)
 

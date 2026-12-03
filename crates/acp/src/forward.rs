@@ -13,7 +13,7 @@ use yi_runtime::session_store::{
 };
 use yi_runtime::{AgentSession, SubagentHost};
 use yi_types::acp_update::{AcpPlanProgress, AcpTurn};
-use yi_types::ask_close::FinalKind;
+use yi_types::ask_close::{CheckKind, FinalKind};
 use yi_types::entry::Entry;
 use yi_types::event::{AgentEvent, RunEnd};
 use yi_types::message::AgentMessage;
@@ -318,7 +318,13 @@ impl Parent {
             let lost = self.turn.lost_events();
             let span =
                 (self.session.store()).map(|store| self.ledger.next(&lock_session(&store), lost));
-            if self.checks.is_open() {
+            if self.checks.unstopped() {
+                // The loop's turn already ended; the run that outlived it ends with no second idle.
+                updates.retain(|update| !crate::check::idle(update));
+                self.turn = crate::turn::Turn::default();
+                let session = Arc::clone(&self.session);
+                self.checks.finish(move || session.pause_wakes(false));
+            } else if self.checks.is_open() {
                 self.held.end(&mut updates, span);
             } else {
                 let turn = std::mem::take(&mut self.turn);
@@ -389,7 +395,8 @@ impl Parent {
     /// before the release, and the biased select below reads it first.
     fn release(&mut self, (line, cancelled): crate::check::Released) {
         let (mut idle, span) = std::mem::take(&mut self.held).release(cancelled);
-        self.checks.close();
+        let unstopped =
+            line.kind == CheckKind::Other(yi_runtime::goal::chase::UNSTOPPED.to_owned());
         let mut turn = std::mem::take(&mut self.turn);
         turn.check = Some(line);
         if turn.wanted(self.turns.load(Ordering::Relaxed)) {
@@ -399,8 +406,14 @@ impl Parent {
             }
             crate::update::with_turn(&mut idle, &record);
         }
+        match unstopped {
+            true => self.checks.outlived(),
+            false => {
+                let session = Arc::clone(&self.session);
+                self.checks.finish(move || session.pause_wakes(false));
+            }
+        }
         self.forward.emit(idle);
-        self.session.pause_wakes(false);
     }
 }
 

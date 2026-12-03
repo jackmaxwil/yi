@@ -15,6 +15,8 @@ use super::{CheckFailure, Checker, DEFAULT_CHECK_TIMEOUT_MS};
 /// The re-prompts one loop may spend before the check's red is final.
 pub const REPROMPTS: u32 = 3;
 const CANCELLED: &str = "cancelled";
+/// The check kind of a loop whose cancelled run outlived [`crate::lease::SHUTDOWN_GRACE`].
+pub const UNSTOPPED: &str = "unstopped";
 const EVIDENCE_LINES: usize = 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,10 +30,12 @@ pub enum Release {
     Ended,
     Spawn,
     Timeout,
+    /// Cancelled, but its run did not go idle within the shutdown grace.
+    Unstopped,
 }
 
 impl Release {
-    pub const fn kind(self) -> CheckKind {
+    pub fn kind(self) -> CheckKind {
         match self {
             Self::Green => CheckKind::Green,
             Self::Cap => CheckKind::Cap,
@@ -39,6 +43,7 @@ impl Release {
             Self::Ended => CheckKind::Ended,
             Self::Spawn => CheckKind::Spawn,
             Self::Timeout => CheckKind::Timeout,
+            Self::Unstopped => CheckKind::Other(UNSTOPPED.to_owned()),
         }
     }
 }
@@ -165,7 +170,10 @@ impl Chase {
 
     pub async fn after(&mut self, ended: Option<String>) -> Step {
         if self.halt.load(Ordering::SeqCst) {
-            return Step::Release(self.stopped());
+            return Step::Release(match ended.as_deref() == Some(UNSTOPPED) {
+                true => self.unstopped(),
+                false => self.stopped(),
+            });
         }
         if let Some(ended) = ended {
             return Step::Release(self.released(Release::Ended, ended));
@@ -199,6 +207,14 @@ impl Chase {
         }
         self.reprompts = self.reprompts.saturating_add(1);
         Step::Reprompt(Box::new(crate::session::user_input(&self.reprompt())))
+    }
+
+    fn unstopped(&mut self) -> Released {
+        let grace = crate::lease::SHUTDOWN_GRACE.as_secs();
+        self.evidence = format!(
+            "the cancelled run did not stop within {grace} s (SHUTDOWN_GRACE); it may still be running, and the session takes no prompt until it ends"
+        );
+        self.released(Release::Unstopped, UNSTOPPED.to_owned())
     }
 
     fn stopped(&mut self) -> Released {
@@ -271,8 +287,9 @@ pub async fn run_end(
         if halt.load(Ordering::SeqCst) {
             session.unqueue(Some(tag));
             session.abort();
-            session.wait_idle().await;
-            return None;
+            let grace = crate::lease::SHUTDOWN_GRACE;
+            let idle = tokio::time::timeout(grace, session.wait_idle()).await;
+            return idle.map_or_else(|_| Some(FinalKind::Other(UNSTOPPED.to_owned())), |()| None);
         }
         let next = tokio::time::timeout(Duration::from_millis(500), crate::next_event(events));
         match next.await {

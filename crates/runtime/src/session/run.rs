@@ -297,35 +297,34 @@ fn with_pointers(shared: &Shared, messages: Vec<AgentMessage>) -> Vec<AgentMessa
 type Next = (AgentMessage, Option<String>);
 
 fn owed(shared: &Shared, follow_ups: bool, ended_clean: bool) -> Option<Next> {
-    if shared.winding_down() || shared.held.load(std::sync::atomic::Ordering::SeqCst) {
+    if shared.winding_down() || shared.held.load(SeqCst) {
         return None;
     }
-    let paused = shared.paused.load(SeqCst);
-    if let Ok(mut queue) = shared.steer.lock() {
-        queue.retain(Queued::current);
-        // Incident: a user steer sent after the loop's last read waited behind the next prompt.
-        let waking = |queued: &Queued| {
-            queued.wakes || (ended_clean && queued.message.attribution() == Attribution::User)
-        };
-        if !paused && queue.iter().any(waking) {
-            let next = queue.pop_front()?;
-            (shared.alone).store(
-                next.intake == Intake::Alone,
-                std::sync::atomic::Ordering::SeqCst,
-            );
-            return Some((next.message, next.tag));
+    // Invariant: paused, only a tagged prompt starts, the checked loop's own, from either queue.
+    let (paused, tagged) = (shared.paused.load(SeqCst), |queued: &Queued| {
+        queued.tag.is_some()
+    });
+    let next = 'pick: {
+        if let Ok(mut queue) = shared.steer.lock() {
+            queue.retain(Queued::current);
+            // Incident: a user steer sent after the loop's last read waited behind the next prompt.
+            let waking = |queued: &Queued| {
+                queued.wakes || (ended_clean && queued.message.attribution() == Attribution::User)
+            };
+            let at = match paused {
+                true => queue.iter().position(tagged),
+                false => queue.iter().any(waking).then_some(0),
+            };
+            if let Some(next) = at.and_then(|at| queue.remove(at)) {
+                break 'pick next;
+            }
         }
-    }
-    let mut follow = shared.follow_up.lock().ok()?;
-    follow.retain(Queued::current);
-    let at = follow
-        .iter()
-        .position(|queued| !paused || queued.tag.is_some());
-    let next = follow.remove(at.filter(|_| follow_ups)?);
-    (shared.alone).store(
-        next.intake == Intake::Alone,
-        std::sync::atomic::Ordering::SeqCst,
-    );
+        let mut follow = shared.follow_up.lock().ok()?;
+        follow.retain(Queued::current);
+        let at = follow.iter().position(|queued| !paused || tagged(queued));
+        follow.remove(at.filter(|_| follow_ups)?)
+    };
+    (shared.alone).store(next.intake == Intake::Alone, SeqCst);
     Some((next.message, next.tag))
 }
 
@@ -1140,6 +1139,46 @@ mod tests {
         Ok(())
     }
 
+    /// Dies with a cancelled run that ignores its abort holding the loop forever: no idle and
+    /// no record went out. Past the shutdown grace the loop releases saying the run outlived it.
+    #[tokio::test(start_paused = true)]
+    async fn a_halted_wait_on_a_run_that_never_stops_releases_after_the_grace() -> TestResult {
+        let (ours, halt) = (
+            ("re-prompt 1", "msg_p1/1"),
+            std::sync::atomic::AtomicBool::new(true),
+        );
+        let session = session(1);
+        let mut events = session.subscribe();
+        *session
+            .parts()
+            .shared
+            .status
+            .lock()
+            .map_err(|_| "status poisoned")? = Status::Running;
+        let end = crate::goal::chase::run_end(&mut events, &session, ours, &halt).await;
+        let unstopped = crate::goal::chase::UNSTOPPED.to_owned();
+        let mut chase =
+            crate::goal::chase::Chase::new(&session, vec!["true".to_owned()], ".".into());
+        chase
+            .halt()
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let crate::goal::chase::Step::Release(released) =
+            chase.after(Some(unstopped.clone())).await
+        else {
+            return Err("re-prompted".into());
+        };
+        let record = released.record();
+        assert_eq!(
+            (end, record.kind, record.evidence.contains("SHUTDOWN_GRACE")),
+            (
+                Some(yi_types::ask_close::FinalKind::Other(unstopped.clone())),
+                yi_types::ask_close::CheckKind::Other(unstopped),
+                true
+            )
+        );
+        Ok(())
+    }
+
     /// Dies with a wake starting a run while a checked loop's check runs: that run's end and
     /// usage were folded into the checked prompt's record. Paused, only the loop's prompt starts.
     #[tokio::test]
@@ -1159,13 +1198,23 @@ mod tests {
         Ok(())
     }
 
-    /// Dies with an admit that could not spawn putting a tagged prompt back untagged: the loop
-    /// that tagged it read it as dropped while it still waited to run.
+    /// Dies with an admit that could not spawn putting a tagged prompt back where a paused
+    /// session never starts it: the loop that tagged it waited on it until a cancel.
     #[test]
     fn an_abandoned_admit_keeps_the_prompts_tag() -> TestResult {
         let session = session(1);
         let spawned = session.submit_queued_alone(user_input("ours"), "msg_p1".to_owned());
-        assert_eq!((spawned.is_err(), session.holds("msg_p1")), (true, true));
+        let held = (spawned.is_err(), session.holds("msg_p1"));
+        let reactor = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let ran = reactor.block_on(async {
+            session.pause_wakes(true);
+            kick(&session.parts());
+            session.wait_idle().await;
+            user_texts(&session)
+        });
+        assert_eq!((held, ran), ((true, true), vec!["ours".to_owned()]));
         Ok(())
     }
 
