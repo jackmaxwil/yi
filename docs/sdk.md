@@ -200,7 +200,9 @@ number of runs: `answer.usage` is their sum, `answer.text` the last reply.
 `cap` (3) and `cut` (when the failure had more lines: a `[…]` row naming the rerun that shows them; the
 model read the whole output, up to the shell tool's own cut). A check not green turns a clean stop into `final == "check_red"`, so
 `bool(answer)` is true only for a clean stop with every check green. The model is told, in each
-re-prompt, which re-prompt it is of the three.
+re-prompt, which re-prompt it is of the three, with the check's output fenced as data, not
+instructions. A `yi` too old for `check=` answers with no check result; the SDK ends that turn
+`error`, naming the binary, so `require()` raises `yi.Failed` and it never reads as green.
 
 A check that cannot start (`jsut check`: the first word of a segment is not on the PATH, or the
 shell cannot parse it) raises `yi.Failed` from `ask`, `run`, `start` or `prompt` before any model
