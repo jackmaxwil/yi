@@ -10,6 +10,7 @@ use yd_ui::win::{Hub, Win};
 
 use super::{DEF, scenes};
 
+mod agents;
 mod composer;
 
 fn root(win: &Win, cx: &mut rune::Cx<Win>) -> rune::El {

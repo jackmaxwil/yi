@@ -144,6 +144,8 @@ pub struct Frame<'a> {
     pub page: Option<&'a yd_ui::screen::surface::Screen>,
     /// The newest html or svg fence: its message, kind and body.
     pub live: Option<(usize, &'static str, String)>,
+    /// The field an asking child's row answers from.
+    pub asked: crate::chat::pane::agents::Asked<'a>,
 }
 
 impl Frame<'_> {
@@ -180,6 +182,7 @@ impl Frame<'_> {
             )));
         }
         self.range(open, first..all.len(), skip, &mut out);
+        out.extend(spawned(self, None));
         self.noted(open.map_or(Millis(0), |turn| turn.started), &mut out);
         out
     }
@@ -394,7 +397,7 @@ impl Frame<'_> {
                     if let Some(call) = self.transcript.tools.get(id.as_str()) {
                         plan.call(self, call, steps, out);
                     }
-                    let children = spawned(self.key, self.tokens, self.thread, id);
+                    let children = spawned(self, Some(id.as_str()));
                     let children: Vec<El> = children.into_iter().collect();
                     if !children.is_empty() {
                         plan.hold();

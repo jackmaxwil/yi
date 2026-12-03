@@ -11,6 +11,8 @@ use yd_ui::pane::SCENE_PANE;
 
 use super::Chat;
 
+pub(crate) mod agents;
+
 /// The mockup's thread, by its address slug (record 3.9).
 const THREAD: &str = "rate-limit-uploads";
 /// 17:57:58 UTC on the mockup's day: the user's prompt of turn 2 (record 3.8).

@@ -1,5 +1,6 @@
 //! Chat pane: the conversation, the approval card and the composer.
 
+pub mod agents;
 pub mod child;
 pub mod environment;
 mod finder;
@@ -111,6 +112,26 @@ pub const DEF: PaneDef = PaneDef {
             name: "chat/environment",
             stage: Stage::Pane(PaneKind::Chat),
             setup: environment::scene,
+        },
+        Scene {
+            name: "chat/agents-one",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::agents::one,
+        },
+        Scene {
+            name: "chat/agents-five",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::agents::five,
+        },
+        Scene {
+            name: "chat/agents-fifty",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::agents::fifty,
+        },
+        Scene {
+            name: "chat/agents-swarm",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::agents::swarm_128,
         },
         Scene {
             name: "chat/empty",
@@ -258,6 +279,7 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
             names: RefCell::default(),
             page,
             live,
+            asked: agents::Asked::of(pane),
         }
         .conversation(),
         (Some(_), None) => vec![child::missing(&key, tokens, agent)],

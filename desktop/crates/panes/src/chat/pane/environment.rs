@@ -26,12 +26,12 @@ use yd_ui::kit::label::section;
 use yd_ui::kit::meter::meter_colour;
 use yd_ui::kit::status::dot;
 use yd_ui::line_icon;
-use yd_ui::list::state::Lists;
 use yd_ui::pane::{PaneCx, SCENE_PANE};
 use yd_ui::theme::look::{LABEL, META, colour, white};
-use yd_ui::theme::scale::METER_TRACK;
+use yd_ui::theme::scale::{METER_TRACK, SEMIBOLD};
 use yd_ui::win::{Hub, Win, dispatch};
 
+use super::agents::{Tally, slug, tone};
 use crate::chat::composer::current;
 use crate::chat::messages::{count, line};
 use crate::chat::tools::open;
@@ -40,6 +40,11 @@ use crate::settings::pane::file;
 
 /// Wide enough for a 56 point label and a branch or a model name, the record's dense rows.
 pub const COLUMN: f32 = 240.0;
+/// A count of children that need the reader.
+const LOUD: rune::TextStyle = rune::TextStyle {
+    weight: SEMIBOLD,
+    ..LABEL
+};
 /// Files an Outputs section lists before its `[…]` row.
 pub const MAX_OUTPUTS: usize = 8;
 
@@ -549,10 +554,6 @@ fn outputs(pane: &PaneCx<'_>, key: &str, thread: &Thread) -> Vec<El> {
 
 fn background(pane: &PaneCx<'_>, key: &str, thread: &Thread) -> Vec<El> {
     let tokens = pane.tokens();
-    let running = thread
-        .agents
-        .iter()
-        .filter(|agent| agent.update.status.as_str() == "running");
     let now = pane.model().now;
     let jobs = thread.transcript.jobs(now).into_iter().map(|job| {
         let ran = crate::chat::waits::clock(now.0.saturating_sub(job.started.0));
@@ -586,40 +587,23 @@ fn background(pane: &PaneCx<'_>, key: &str, thread: &Thread) -> Vec<El> {
             )
     });
     let mut out: Vec<El> = jobs.collect();
-    out.extend(running.map(|agent| {
-        let id = agent.id.clone();
-        let task = agent.update.task.as_deref().unwrap_or_default();
+    // Children by where they stand, loud ones in their colour; any opens the Agents pane.
+    out.extend(Tally::of(&thread.agents).said().map(|(standing, said)| {
+        let (ink, font) = match standing.loud() {
+            true => (tone(tokens, standing), LOUD),
+            false => (tokens.fg, LABEL),
+        };
         row()
-            .key(format!("{key}.environment.child.{}", id.as_str()))
-            .label(format!("Open {}", agent.update.name))
+            .key(format!("{key}.environment.agents.{}", slug(standing)))
+            .label(format!("{said}: open Agents"))
             .w_full()
             .h(tokens.row)
             .px(tokens.gutter)
-            .gap(6.0)
             .center_y()
             .cursor(Cursor::Pointer)
-            .child(dot(tokens, Dot::Work))
-            .child(
-                text(line(&agent.update.name, 40))
-                    .font(LABEL)
-                    .color(colour(tokens.fg)),
-            )
-            .child(
-                text(line(task, 80))
-                    .font(META)
-                    .color(colour(tokens.faint))
-                    .truncate()
-                    .min_w(0.0),
-            )
-            .on_background_press_tx(move |win: &mut Win, tx: &mut Tx| {
-                let Some(agents) = show_pane(win, tx, PaneKind::Agents) else {
-                    return;
-                };
-                if let Ok(mut hub) = win.hub.try_borrow_mut()
-                    && let Some(lists) = hub.panes.get_mut::<Lists>(Some(agents))
-                {
-                    lists.list_mut("").set_open(Some(RowId::new(id.as_str())));
-                }
+            .child(text(said).font(font).color(colour(ink)))
+            .on_background_press_tx(|win: &mut Win, tx: &mut Tx| {
+                show_pane(win, tx, PaneKind::Agents);
             })
     }));
     if let Some(plan) = &thread.work.plan {
