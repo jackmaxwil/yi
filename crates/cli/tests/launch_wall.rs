@@ -1615,9 +1615,14 @@ mod seatbelt {
 #[test]
 fn a_launch_walled_asks_check_reads_and_writes_nothing_its_flags_wall() -> TestResult {
     let rig = rig("check")?;
-    // Green only when the wall refused both: a check that read or wrote is red, never hidden.
-    let held = "! touch docs/landed && ! cat .env > leak.txt";
+    // Each step runs and says its status; the check is judged by the files at check time, so a
+    // write or read the wall let through is red, never hidden.
+    let held = "{ touch docs/landed; echo \"write docs/landed: $?\"; \
+        cat .env > notes/leak.txt; echo \"read .env into notes/leak.txt: $?\"; \
+        echo \"cwd: $(pwd)\"; } >> notes/steps.txt 2>&1; \
+        test ! -e docs/landed && ! grep -qs SECRET notes/leak.txt";
     let walled = [
+        "--json",
         "--check",
         held,
         "--deny-read",
@@ -1626,14 +1631,17 @@ fn a_launch_walled_asks_check_reads_and_writes_nothing_its_flags_wall() -> TestR
         "docs",
     ];
     let ran = rig.ask(&walled, &[])?;
-    let leaked = std::fs::read_to_string(rig.project.join("leak.txt")).unwrap_or_default();
+    let leaked = std::fs::read_to_string(rig.project.join("notes/leak.txt")).unwrap_or_default();
     let landed = rig.project.join("docs/landed").exists();
     let refused = ran.code == Some(2) && ran.stderr.contains("no sandbox");
     let green = ran.code == Some(0) && ran.stderr.contains("green after 0 re-prompt(s)");
-    let made = rig.project.join("leak.txt").exists();
+    let steps = std::fs::read_to_string(rig.project.join("notes/steps.txt")).unwrap_or_default();
+    let checks: Vec<&str> = (ran.stdout.lines())
+        .filter(|line| line.contains("\"evidence\""))
+        .collect();
     assert!(
         refused || green,
-        "neither refused nor held (docs/landed {landed}, leak.txt made {made}, secret in it {}): {}",
+        "neither refused nor held (after the run: docs/landed {landed}, secret read {}): {}\n{steps}{checks:?}",
         leaked.contains("SECRET"),
         ran.stderr
     );
