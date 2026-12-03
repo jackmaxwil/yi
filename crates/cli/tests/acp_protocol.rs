@@ -2504,7 +2504,7 @@ fn a_committed_answer_forks_into_a_session_that_ends_at_it() -> TestResult {
     Ok(())
 }
 
-fn attached(client: &mut AcpClient, id: &str) -> Result<Vec<String>, Box<dyn Error>> {
+pub(crate) fn attached(client: &mut AcpClient, id: &str) -> Result<Vec<String>, Box<dyn Error>> {
     let listed = client.request(id, "session/list", json!({}))?;
     let sessions = listed
         .last()

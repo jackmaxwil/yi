@@ -195,6 +195,9 @@ impl crate::AcpState {
             Err(refused) => return Some(Err(refused)),
         };
         (handle.last_active).store(now_ms(), Ordering::Relaxed);
+        if let Some(refused) = handle.checks.refusal() {
+            return Some(Err(refused));
+        }
         let (text, images, schema) = match prompt_parts(params) {
             Ok(parts) => parts,
             Err(error) => return Some(Err((INVALID_PARAMS, format!("_meta.yi.schema: {error}")))),
@@ -219,12 +222,11 @@ impl crate::AcpState {
         };
         crate::update::queued(&handle.prompts).push(pending);
         let prompt = yi_types::message::AgentMessage::user_input_with_images(&text, images);
-        // Invariant: open before the run can end, so the forwarder holds even the first end.
         let events = checked.as_ref().map(|_| handle.session.subscribe());
-        let opened = checked.is_some();
-        if opened {
-            handle.checks.open.store(true, Ordering::SeqCst);
+        if let Some(chase) = &checked {
+            (handle.checks).open(chase.commands(), &message_id, chase.halt());
         }
+        let opened = checked.is_some();
         let submitted = if alone {
             handle.session.submit_alone(prompt)
         } else {
@@ -235,7 +237,7 @@ impl crate::AcpState {
                 let session = Arc::clone(&handle.session);
                 crate::check::spawn(session, events, (chase, text.clone()), &handle.checks);
             }
-            _ if opened => handle.checks.open.store(false, Ordering::SeqCst),
+            _ if opened => handle.checks.close(),
             _ => {}
         }
         match submitted {
@@ -260,8 +262,8 @@ impl crate::AcpState {
         handle: &crate::SessionHandle,
         checks: Vec<String>,
     ) -> Result<Chase, (i64, String)> {
-        if handle.checks.busy(&handle.session) {
-            let busy = "_meta.yi.check: the session is running or checking another prompt; a checked prompt waits for idle";
+        if handle.session.status() != yi_runtime::Status::Idle {
+            let busy = "_meta.yi.check: the session is running another prompt; a checked prompt waits for idle";
             return Err((INVALID_PARAMS, busy.to_owned()));
         }
         let session = &handle.session;

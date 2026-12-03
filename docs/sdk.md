@@ -208,7 +208,10 @@ sandbox to hold it the prompt is refused (`yi.Failed`, naming the missing sandbo
 the loop and kills the running check's whole process group; the answer's `final` is then
 `cancelled` and its `check.kind` `ended`, with `reds` and `reprompts` saying how far it got. A daemon session raises `yi.NotYet` for `check=`: its worker would run the command with
 the daemon's authority, outside its permission gate, so `yi serve` refuses `_meta.yi.check` from
-any client. A checked prompt sent while the session is running or checking another raises `yi.Failed`.
+any client. A checked prompt sent while the session is running raises `yi.Failed`. While a checked
+prompt's loop is open the session takes no other prompt: a plain, `schema=` or checked prompt, and a
+steer with no run of the loop's in flight, raise `yi.Failed` naming the running check, since a run
+started beside the check would change the tree it reads. Send it once the checked turn ends.
 
 ### Watch it work (`examples/stream.py`)
 

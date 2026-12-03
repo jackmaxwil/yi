@@ -1,9 +1,9 @@
 //! A prompt's `_meta.yi.check`: the runtime's check loop around the runs it prompts, and the one
 //! record the forwarder holds back until the loop releases (#2450).
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use agent_client_protocol_schema::v2 as acp;
 use serde_json::Value;
@@ -17,13 +17,22 @@ use yi_types::ask_close::{CheckLine, FinalKind};
 use yi_types::event::AgentEvent;
 use yi_types::message::AgentMessage;
 
+const NEVER_RUNS: Duration = Duration::from_secs(5);
+
 /// The loop's line for the record, and whether a cancel ended it.
 pub(crate) type Released = (CheckLine, bool);
 
 #[derive(Clone)]
 pub(crate) struct Checks {
-    pub(crate) open: Arc<AtomicBool>,
+    open: Arc<Mutex<Option<Open>>>,
     pub(crate) done: UnboundedSender<Released>,
+}
+
+/// The one checked loop a session has open: its commands, its prompt's id, and its cancel.
+struct Open {
+    commands: String,
+    message_id: String,
+    halt: Arc<AtomicBool>,
 }
 
 /// Invariant: read off the raw frame, since the lenient `_meta` parse reads a malformed list as
@@ -51,7 +60,7 @@ pub(crate) fn spawn(
     (mut chase, prompt): (Chase, String),
     checks: &Checks,
 ) {
-    let done = checks.done.clone();
+    let (done, halt) = (checks.done.clone(), chase.halt());
     tokio::spawn(async move {
         let mut ended = end_of(run_end(&mut events, &session, &prompt).await);
         let released = loop {
@@ -59,10 +68,19 @@ pub(crate) fn spawn(
                 Step::Release(released) => break released,
                 Step::Reprompt(reprompt) => *reprompt,
             };
+            if halt.load(Ordering::SeqCst) {
+                continue;
+            }
             let ours = reprompt.plain_text();
+            // Incident: events piled up while the check ran could lag the reader past the start
+            // of this run, judging it before it began; read from here on.
+            events = events.resubscribe();
             if session.submit_alone(reprompt).is_err() {
                 ended = Some("stop".to_owned());
                 continue;
+            }
+            if halt.load(Ordering::SeqCst) {
+                session.abort();
             }
             ended = end_of(run_end(&mut events, &session, &ours).await);
         };
@@ -78,15 +96,19 @@ async fn run_end(
     session: &AgentSession,
     ours: &str,
 ) -> Option<FinalKind> {
-    let (mut close, mut took) = (RunClose::default(), false);
+    let (mut close, mut took, mut idle_since) = (RunClose::default(), false, None);
     loop {
+        // Invariant: a queued run starts the moment the session goes idle, so idle with ours
+        // untaken for this long means it was dropped, whatever else sits in the queue.
+        match !took && session.status() == yi_runtime::Status::Idle {
+            true if idle_since.get_or_insert_with(Instant::now).elapsed() >= NEVER_RUNS => {
+                return None;
+            }
+            true => {}
+            false => idle_since = None,
+        }
         let next = tokio::time::timeout(Duration::from_millis(500), yi_runtime::next_event(events));
         match next.await {
-            Err(_quiet) if !took && session.status() == yi_runtime::Status::Idle => {
-                if session.pending_count() == 0 {
-                    return None;
-                }
-            }
             Err(_quiet) => {}
             Ok(Some(Ok(event))) => {
                 if matches!(event, AgentEvent::AgentStart) {
@@ -132,10 +154,52 @@ fn end_of(kind: Option<FinalKind>) -> Option<String> {
 }
 
 impl Checks {
-    /// A checked prompt needs the session to itself: one already open, or a run in flight, would
-    /// have its run end read as this prompt's.
-    pub(crate) fn busy(&self, session: &AgentSession) -> bool {
-        self.open.load(Ordering::SeqCst) || session.status() != yi_runtime::Status::Idle
+    pub(crate) fn new(done: UnboundedSender<Released>) -> Self {
+        Self {
+            open: Arc::default(),
+            done,
+        }
+    }
+
+    fn now(&self) -> MutexGuard<'_, Option<Open>> {
+        self.open.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn is_open(&self) -> bool {
+        self.now().is_some()
+    }
+
+    /// Invariant: opened before the prompt is submitted, so the forwarder holds even its first end.
+    pub(crate) fn open(&self, commands: &[String], message_id: &str, halt: Arc<AtomicBool>) {
+        *self.now() = Some(Open {
+            commands: commands.join("`, `"),
+            message_id: message_id.to_owned(),
+            halt,
+        });
+    }
+
+    pub(crate) fn close(&self) {
+        *self.now() = None;
+    }
+
+    /// Incident: a prompt sent while a check ran started a run that changed the tree the check
+    /// read, and its caller was answered with the loop's text and check. Every prompt waits.
+    pub(crate) fn refusal(&self) -> Option<(i64, String)> {
+        let open = self.now();
+        let commands = &open.as_ref()?.commands;
+        let why = format!(
+            "_meta.yi.check: the session is checking `{commands}` for an earlier prompt; a prompt waits until that check releases"
+        );
+        Some((crate::INVALID_PARAMS, why))
+    }
+
+    /// A cancel, or a refusal of the checked prompt itself, stops its loop for good.
+    pub(crate) fn halt(&self, message_id: Option<&str>) {
+        if let Some(open) = self.now().as_ref()
+            && message_id.is_none_or(|id| id == open.message_id)
+        {
+            open.halt.store(true, Ordering::SeqCst);
+        }
     }
 }
 

@@ -18,7 +18,6 @@ type TestResult = Result<(), Box<dyn Error>>;
 enum Turn<'a> {
     Say(&'a str),
     Run(&'a str),
-    Fail,
 }
 
 struct Rig {
@@ -40,10 +39,6 @@ fn rig(tag: &str, turns: &[Turn<'_>]) -> Result<Rig, Box<dyn Error>> {
                 let asked = faux_assistant_message(vec![call], StopReason::ToolUse);
                 lines.push(serde_json::to_string(&asked)?);
                 lines.push(serde_json::to_string(&said("ran it"))?);
-            }
-            Turn::Fail => {
-                let failed = faux_assistant_message(Vec::new(), StopReason::Error);
-                lines.push(serde_json::to_string(&failed)?);
             }
         }
     }
@@ -331,12 +326,8 @@ fn a_launch_walled_sessions_check_reaches_nothing_its_wall_names() -> TestResult
     Ok(())
 }
 
-/// Dies with a run the loop did not start read as its re-prompt's end: another prompt that
-/// fails while the check runs ended the loop `ended`, and a steer joins the re-prompt's run.
-#[test]
-fn a_run_the_loop_did_not_start_is_never_read_as_its_reprompts_end() -> TestResult {
-    let says = [Turn::Say("a"), Turn::Fail, Turn::Say("b"), Turn::Say("c")];
-    let rig = rig("foreign", &says)?;
+/// A checked prompt whose first check blocks until `go` exists, then is red once and green after.
+fn blocked(rig: &Rig) -> Result<(String, PathBuf, PathBuf), Box<dyn Error>> {
     let (log, started, go) = (rig.path("runs.log"), rig.path("started"), rig.path("go"));
     let check = format!(
         "echo run >> {log}; [ $(wc -l < {log}) -ge 2 ] && exit 0; touch {started}; \
@@ -345,29 +336,104 @@ fn a_run_the_loop_did_not_start_is_never_read_as_its_reprompts_end() -> TestResu
         started = started.display(),
         go = go.display()
     );
-    let (mut client, session) = rig.open(&[])?;
-    send_checked(&mut client, &session, &[&check])?;
+    Ok((check, started, go))
+}
+
+fn wait_for(path: &Path) -> TestResult {
     let begun = Instant::now();
-    while !started.exists() {
+    while !path.exists() {
         assert!(
             begun.elapsed() < Duration::from_secs(60),
             "the check never started"
         );
         std::thread::sleep(Duration::from_millis(50));
     }
-    let other = json!({"sessionId": session, "prompt": [{"type": "text", "text": "meanwhile"}]});
-    client
-        .send(&json!({"jsonrpc": "2.0", "id": "o", "method": "session/prompt", "params": other}))?;
-    let ended = |frame: &Value| frame["params"]["update"]["event"]["type"] == "agent_end";
-    client.read_until(ended)?;
-    client.send(&json!({"jsonrpc": "2.0", "id": "s", "method": "_yi/steer",
-                        "params": {"sessionId": session, "text": "and this"}}))?;
+    Ok(())
+}
+
+/// Dies with a prompt answered by a loop it did not start: a plain prompt sent while the check
+/// ran started a run beside it and was answered with the loop's text and check. Every prompt and
+/// an idle steer are refused naming the check, and the loop ends green as if none had come.
+#[test]
+fn every_prompt_sent_while_a_check_runs_is_refused_naming_it() -> TestResult {
+    let rig = rig("refused", &[Turn::Say("a"), Turn::Say("b")])?;
+    let (check, started, go) = blocked(&rig)?;
+    let (mut client, session) = rig.open(&[])?;
+    send_checked(&mut client, &session, &[&check])?;
+    wait_for(&started)?;
+    let text = |text: &str| json!([{"type": "text", "text": text}]);
+    let schema = json!({"yi": {"schema": {"type": "object"}}});
+    let asks = [
+        (
+            "o",
+            "session/prompt",
+            json!({"sessionId": session, "prompt": text("meanwhile")}),
+        ),
+        (
+            "j",
+            "session/prompt",
+            json!({"sessionId": session, "prompt": text("give n"), "_meta": schema}),
+        ),
+        (
+            "c",
+            "session/prompt",
+            json!({"sessionId": session, "prompt": text("go"),
+                                       "_meta": {"yi": {"check": ["true"]}}}),
+        ),
+        (
+            "s",
+            "_yi/steer",
+            json!({"sessionId": session, "text": "and this"}),
+        ),
+    ];
+    let mut said = Vec::new();
+    for (id, method, params) in asks {
+        let frames = client.request(id, method, params)?;
+        let message = frames
+            .last()
+            .map(|frame| frame["error"]["message"].to_string());
+        said.push(
+            message
+                .unwrap_or_default()
+                .contains("is checking `echo run"),
+        );
+    }
     std::fs::write(&go, "")?;
+    assert_eq!(said, [true; 4], "a prompt or steer got past the open check");
     let frames = client.read_until(idle)?;
     client.finish()?;
     let turn = record(&frames);
     assert_eq!(turn["check"]["kind"], "green", "{turn}");
-    assert_eq!(turn["check"]["reprompts"], 1, "{turn}");
+    assert_eq!(
+        (
+            turn["check"]["reprompts"].clone(),
+            turn["messageIds"].clone()
+        ),
+        (json!(1), json!(["msg_p1"])),
+        "{turn}"
+    );
+    Ok(())
+}
+
+/// Dies with a session evicted mid-check: idle while its check ran, it was dropped past the
+/// worker's resident limit and its client read a cancel it never sent.
+#[test]
+fn a_session_checking_a_prompt_is_never_the_one_evicted() -> TestResult {
+    let rig = rig("pinned", &[Turn::Say("a"), Turn::Say("b")])?;
+    let (check, started, go) = blocked(&rig)?;
+    let (mut client, session) = rig.open(&[])?;
+    send_checked(&mut client, &session, &[&check])?;
+    wait_for(&started)?;
+    let cwd = rig.dir.display().to_string();
+    for n in 0..9 {
+        client.request(&format!("new-{n}"), "session/new", json!({"cwd": cwd}))?;
+    }
+    let loaded = crate::acp_protocol::attached(&mut client, "list")?;
+    std::fs::write(&go, "")?;
+    assert!(loaded.contains(&session), "evicted mid-check: {loaded:?}");
+    let frames = client.read_until(idle)?;
+    client.finish()?;
+    assert_eq!(record(&frames)["check"]["kind"], "green");
     Ok(())
 }
 

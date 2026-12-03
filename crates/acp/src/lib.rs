@@ -507,6 +507,7 @@ impl AcpState {
             }
             "session/cancel" => {
                 let (handle, id) = self.session(params)?;
+                handle.checks.halt(None);
                 handle.session.abort();
                 self.host_requests.cancel(&id, &self.sink);
                 Ok(json!({}))
@@ -605,6 +606,12 @@ impl AcpState {
         let (handle, session_id) = self.session(params)?;
         match method {
             "_yi/steer" => {
+                // A steer with no run in flight would start one beside the open check.
+                if handle.session.status() == yi_runtime::Status::Idle
+                    && let Some(refused) = handle.checks.refusal()
+                {
+                    return Err(refused);
+                }
                 let (_, images) = crate::replay::prompt_parts(params);
                 let steer: AcpSteerParams = method::parse(params);
                 let prompt =

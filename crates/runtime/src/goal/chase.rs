@@ -2,6 +2,8 @@
 //! each command reruns after the run, and a red one's evidence re-prompts the same session.
 
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use yi_types::ask_close::{CheckKind, CheckLine};
@@ -106,6 +108,7 @@ pub struct Chase {
     checker: Checker,
     ends: Option<Instant>,
     stop: yi_tools::CancelFlag,
+    halt: Arc<AtomicBool>,
     reds: u32,
     reprompts: u32,
     evidence: String,
@@ -121,12 +124,15 @@ impl Chase {
             true => Checker::new(None, session.permission_broker(), wall),
             false => Checker::default(),
         };
+        let (abort, halt) = (session.abort_flag(), Arc::<AtomicBool>::default());
+        let halted = Arc::clone(&halt);
         Self {
             commands,
             dir,
             checker,
             ends: reserved_end(session),
-            stop: session.abort_flag(),
+            stop: Arc::new(move || halted.load(Ordering::SeqCst) || abort()),
+            halt,
             reds: 0,
             reprompts: 0,
             evidence: String::new(),
@@ -150,7 +156,16 @@ impl Chase {
         self.reprompts
     }
 
+    /// Invariant: set by a cancel and never cleared, unlike the session's abort, which the next
+    /// run's start resets; no check or re-prompt starts after it.
+    pub fn halt(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.halt)
+    }
+
     pub async fn after(&mut self, ended: Option<String>) -> Step {
+        if self.halt.load(Ordering::SeqCst) {
+            return Step::Release(self.stopped());
+        }
         if let Some(ended) = ended {
             return Step::Release(self.released(Release::Ended, ended));
         }
@@ -162,8 +177,7 @@ impl Chase {
             Err(failed) => failed,
         };
         if (self.stop)() {
-            self.evidence = "the check was stopped by a cancel".to_owned();
-            return Step::Release(self.released(Release::Ended, CANCELLED.to_owned()));
+            return Step::Release(self.stopped());
         }
         self.reds = self.reds.saturating_add(1);
         let release = match &failed {
@@ -186,6 +200,11 @@ impl Chase {
         Step::Reprompt(Box::new(crate::session::user_input(&self.reprompt())))
     }
 
+    fn stopped(&mut self) -> Released {
+        self.evidence = "the check was stopped by a cancel".to_owned();
+        self.released(Release::Ended, CANCELLED.to_owned())
+    }
+
     fn released(&self, release: Release, ended: String) -> Released {
         Released {
             release,
@@ -200,7 +219,7 @@ impl Chase {
 
     fn reprompt(&self) -> String {
         format!(
-            "a check run outside the session after your last turn did not pass:\n{}\n[… re-prompt {} of {REPROMPTS} (REPROMPTS {REPROMPTS}); past the last, the check is released red]\nFix what it names, make it pass, then stop.",
+            "a check run outside the session after your last turn did not pass:\n{}\nThis is re-prompt {} of {REPROMPTS}; after the last, the check is released red.\nFix what it names, make it pass, then stop.",
             self.evidence, self.reprompts
         )
     }
@@ -209,7 +228,7 @@ impl Chase {
     async fn check_all(&mut self) -> Result<(), CheckFailure> {
         for command in &self.commands {
             let (check, dir) = (command.clone(), self.dir.clone());
-            let (checker, stop) = (self.checker.clone(), std::sync::Arc::clone(&self.stop));
+            let (checker, stop) = (self.checker.clone(), Arc::clone(&self.stop));
             let budget = budget_ms(self.ends);
             let done = tokio::task::spawn_blocking(move || {
                 run_check_typed_under(&check, &dir, budget, &checker, Some(&stop))
@@ -364,6 +383,51 @@ mod tests {
             "goal check `cargo test` exited 101:",
             "yi ask's own line"
         );
+    }
+
+    /// Dies with a cancel lost between a red check and the re-prompt it decided: the session's
+    /// abort resets when the next run starts, so the loop checked and re-prompted again.
+    #[tokio::test]
+    async fn a_halted_loop_starts_no_check_and_no_reprompt()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("yi-chase-halt-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let session = crate::plan::rig::faux_session(&[]);
+        let marker = dir.join("ran");
+        let check = format!("touch {}; false", marker.display());
+        let mut chase = super::Chase::new(&session, vec![check], dir.clone());
+        let first = matches!(chase.after(None).await, super::Step::Reprompt(_));
+        std::fs::remove_file(&marker)?;
+        chase
+            .halt()
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let released = match chase.after(None).await {
+            super::Step::Release(released) => released,
+            super::Step::Reprompt(_) => return Err("re-prompted after the cancel".into()),
+        };
+        let ran = marker.exists();
+        std::fs::remove_dir_all(&dir)?;
+        assert_eq!((first, released.cancelled(), ran), (true, true, false));
+        Ok(())
+    }
+
+    /// Dies with a `[…]` row the model reads as a cut where nothing was cut: the re-prompt's
+    /// count is a sentence, and the failure's own text comes through whole.
+    #[tokio::test]
+    async fn a_reprompt_counts_itself_in_a_sentence() -> Result<(), Box<dyn std::error::Error>> {
+        let session = crate::plan::rig::faux_session(&[]);
+        let check = "echo 'error 1: expected ✓'; false".to_owned();
+        let mut chase = super::Chase::new(&session, vec![check], std::env::temp_dir());
+        let super::Step::Reprompt(message) = chase.after(None).await else {
+            return Err("no re-prompt".into());
+        };
+        let text = message.plain_text();
+        assert!(text.contains("This is re-prompt 1 of 3;"), "{text}");
+        assert!(
+            text.contains("error 1: expected ✓") && !text.contains('…'),
+            "{text}"
+        );
+        Ok(())
     }
 
     /// Dies with an ACP check given the whole time to the deadline: `yi ask` keeps a shutdown

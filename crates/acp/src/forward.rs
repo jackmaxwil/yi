@@ -113,10 +113,7 @@ impl Parent {
         let last_committed_id = store.find_on_branch("main", |entry| Some(entry.id().to_owned()));
         let ledger = crate::turn::Ledger::new(&store);
         let (done, released) = tokio::sync::mpsc::unbounded_channel();
-        let checks = crate::check::Checks {
-            open: Arc::default(),
-            done,
-        };
+        let checks = crate::check::Checks::new(done);
         Self {
             forward,
             session,
@@ -321,7 +318,7 @@ impl Parent {
             let lost = self.turn.lost_events();
             let span =
                 (self.session.store()).map(|store| self.ledger.next(&lock_session(&store), lost));
-            if self.checks.open.load(Ordering::SeqCst) {
+            if self.checks.is_open() {
                 self.held.end(&mut updates, span);
             } else {
                 let turn = std::mem::take(&mut self.turn);
@@ -392,7 +389,7 @@ impl Parent {
     /// before the release, and the biased select below reads it first.
     fn release(&mut self, (line, cancelled): crate::check::Released) {
         let (mut idle, span) = std::mem::take(&mut self.held).release(cancelled);
-        self.checks.open.store(false, Ordering::SeqCst);
+        self.checks.close();
         let mut turn = std::mem::take(&mut self.turn);
         turn.check = Some(line);
         if turn.wanted(self.turns.load(Ordering::Relaxed)) {
@@ -415,10 +412,23 @@ pub(crate) async fn forward_parent(
             biased;
             next = yi_runtime::next_event(&mut events) => match next {
                 Some(Ok(event)) => parent.reduce(&event),
-                Some(Err(gap)) => lag(&parent.forward, &mut parent.turn, &parent.ids, gap.dropped),
+                Some(Err(gap)) => {
+                    halt_refused(&parent.checks, &parent.ids);
+                    lag(&parent.forward, &mut parent.turn, &parent.ids, gap.dropped);
+                }
                 None => break,
             },
             Some(released) = parent.released.recv() => parent.release(released),
+        }
+    }
+}
+
+/// A lag refuses every prompt whose insertion it may have dropped; a checked one's loop stops
+/// with it, or it would go on re-prompting for a caller already told it failed.
+fn halt_refused(checks: &crate::check::Checks, ids: &IdMap) {
+    for prompt in crate::update::queued(ids.waiting()).iter() {
+        if prompt.request.is_some() {
+            checks.halt(Some(&prompt.message_id));
         }
     }
 }
@@ -498,5 +508,38 @@ mod committed_tests {
         assert!(notice.contains("session/resume"), "{notice}");
         assert!(notice.contains("replayFrom: 0"), "{notice}");
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod lag_tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use crate::update::{IdMap, PendingPrompt};
+
+    /// Dies with a lag that refuses a checked prompt while its loop goes on re-prompting: the
+    /// caller was told the prompt failed and model calls kept being spent.
+    #[test]
+    fn a_lag_that_refuses_the_checked_prompt_stops_its_loop_and_no_other() {
+        let halted = |pending: &str, open: &str| {
+            let (done, _released) = tokio::sync::mpsc::unbounded_channel();
+            let checks = crate::check::Checks::new(done);
+            let halt = Arc::new(AtomicBool::new(false));
+            checks.open(&["cargo test".to_owned()], open, Arc::clone(&halt));
+            let prompt = PendingPrompt {
+                text: "go".to_owned(),
+                message_id: pending.to_owned(),
+                request: Some(serde_json::json!(7)),
+                schema: None,
+            };
+            let ids = IdMap::with_prompts(0, Arc::new(Mutex::new(vec![prompt])));
+            super::halt_refused(&checks, &ids);
+            halt.load(Ordering::SeqCst)
+        };
+        assert_eq!(
+            (halted("msg_p1", "msg_p1"), halted("msg_p2", "msg_p1")),
+            (true, false)
+        );
     }
 }
