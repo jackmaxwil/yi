@@ -60,6 +60,7 @@ _yi() {
         '--session-dir[session storage root]:dir:_files -/'
         '--cwd[working directory]:dir:_files -/'
         '--here[work in this directory and claim no lane]'
+        '--isolation[with ask or acp: worktree claims a lane even with lanes off; none is --here]:kind:'
         '--fix[let doctor or gc change what it reports]'
         '--binary[with worker replace: the built yi to serve from now on]:path:_files'
         '--if-running[with worker replace: no daemon is a success]'

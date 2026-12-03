@@ -691,6 +691,43 @@ class Review(Live):
             kept, later = s.prompt("Go."), s.prompt("And again.")
         self.assertEqual((kept.final, kept.text, bool(kept), later.final, later.text, bool(later)),
                          ("stop", "done", True, "lease_spent", "", False))
+    def test_isolation_worktree_works_in_a_lane_under_the_wall_and_scope_in_both_twins(self):
+        # Dies with the word dropped (the config says `lanes.enabled: false`, so the write lands in the checkout),
+        # or with the wall held in one tree only: the checkout's walled file is read from the lane by its path.
+        (self.repo / "secret.txt").write_text("hush\n")
+        calls = [WRITE, {"tool": "read", "args": {"path": str(self.repo / "secret.txt")}},
+                 {"tool": "write", "args": {"path": "README.md", "content": "x\n"}}]
+        words = {"isolation": "worktree", "approve": "yolo", "deny_read": "secret.txt", "scope": "note.txt"}
+
+        async def twin(model):
+            return [e async for e in await yi.aio.Yi(home=self.home, bin=BIN).run("Go.", model=model, **words)
+                    if isinstance(e, yi.ToolEnd)]
+
+        got = []
+        for run in ("sync", "aio"):
+            with yi.testing.faux(replies=[*calls, "done"]) as model:
+                ends = asyncio.run(twin(model)) if run == "aio" else [
+                    e for e in self.yi.run("Go.", model=model, **words) if isinstance(e, yi.ToolEnd)]
+            got.append([(e.is_error, "hush" in str(e.result)) for e in ends])
+        lanes = sorted((self.home / ".yi" / "lanes").glob("*/*/note.txt"))
+        self.assertEqual(got, [[(False, False), (True, False), (True, False)]] * 2)
+        self.assertEqual((len(lanes), (self.repo / "note.txt").exists()), (2, False))
+        self.assertEqual([(lane.parent / "README.md").read_text() for lane in lanes], [(self.repo / "README.md").read_text()] * 2)
+
+    def test_here_with_isolation_worktree_or_an_unknown_place_is_refused_at_launch_in_both_twins(self):
+        async def twin():
+            await yi.aio.Yi(home=self.home, bin=BIN).ask("Go.", model="faux/faux-1", here=True, isolation="worktree")
+
+        for run in (lambda: self.yi.ask("Go.", model="faux/faux-1", here=True, isolation="worktree"),
+                    lambda: asyncio.run(twin())):
+            with self.assertRaises(yi.Failed) as raised:
+                run()
+            self.assertIn("--isolation worktree: --here works in this directory", str(raised.exception))
+        with mock.patch.object(subprocess, "Popen", side_effect=AssertionError("a process was started")):
+            for run in (lambda: self.yi.ask("Go.", isolation="bogus"),
+                        lambda: asyncio.run(yi.aio.Yi(home=self.home, bin=BIN).ask("Go.", isolation="bogus"))):
+                with self.assertRaises(ValueError):
+                    run()
 
     def test_a_wall_yi_acp_refuses_leaves_no_yi_acp_process_behind_in_either_twin(self):
         started = []
@@ -1292,6 +1329,7 @@ class Examples(Live):
                     "children.py": "reader faux: \n", "tools.py": "It shipped.\n",
                     "allow.py": "stop denied\n", "named.py": "True\n",
                     "tokens.py": "lease_spent\nit spent its 1000 token limit (--tokens): no tool call or model request past it runs\n",
+                    "isolation.py": "Wrote it. False\nrefused: True\n",
                     "same_program.py": '{"child": "faux: ", "diff": [], "note": "faux:"}\n',
                     "queue_after.py": "Parser refactored. Docs updated.\n", "catch_up.py": "True Custom\n"}
         # Examples that drive no yi, each run elsewhere: running one here would reach a real forge.

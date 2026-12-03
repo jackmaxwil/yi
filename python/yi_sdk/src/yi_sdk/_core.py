@@ -14,15 +14,16 @@ MODES = {"auto": "--auto", "ask": "--confirm", "yolo": "--yolo"}
 NOT_YET = {
     "check": "check loops: `yi ask --check` re-prompts around its one prompt and prints a check line; a `yi acp` turn "
              "has no such loop and its turn-end record carries no check result",
-    "isolation": "isolation: neither `yi ask` nor `yi acp` takes a worktree or container for a root (`here=` picks "
-                 "this directory over a lane)",
     "role": "roles: a role belongs to a child; start one with `Session.run(prompt, role=...)`",
     "partition": "a partition is a child's: `Session.run(prompt, partition=[...])`",
 }
 # Words that only narrow, each passed as its repeatable `yi ask` flag.
 NARROWING = {"scope": "--scope", "deny_write": "--deny-write", "deny_read": "--deny-read", "deny_url": "--deny-url"}
-WORDS = {"model", "thinking", "cwd", "here", "system", "approve", "on_ask", "tools", "session_dir", "deadline_s",
-         "unattended", "allow", "name", "tokens", *NARROWING}
+WORDS = {"model", "thinking", "cwd", "here", "isolation", "system", "approve", "on_ask", "tools", "session_dir",
+         "deadline_s", "unattended", "allow", "name", "tokens", *NARROWING}
+CONTAINED_ROOT = ("isolation=\"container:...\": a root's tools do not run in a container yet: only bash moves into "
+                  "one, and a child the root starts without isolation would run its bash on the host; a child takes "
+                  "it: Session.run(prompt, isolation=\"container:<image>\")")
 SESSION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE)
 # How many sessions a refused name lists before its cut row.
 NAMES_SHOWN = 8
@@ -30,6 +31,7 @@ NAMES_SHOWN = 8
 ATTACHED_NOT_YET = {
     "system": "system text per session: `yi serve` refuses `--system` and `session/new` takes none (apex/yi#2469)",
     "here": "the lane choice: the daemon's workers take no `--here`; `lanes.enabled` in its config decides",
+    "isolation": "the lane choice: the daemon's workers take no `--isolation`; `lanes.enabled` in its config decides",
     "session_dir": "the session directory: the daemon's workers store sessions where the daemon does",
     "deadline_s": "deadlines: the daemon's workers take no `--deadline`",
     "unattended": "an unattended session: the daemon's workers take no `--headless`",
@@ -683,6 +685,13 @@ def check(options, attached):
             raise TypeError(f"unknown option {word}={kid}")
         if attached and word in ATTACHED_NOT_YET and value:
             raise NotYet(f"{word}=: {ATTACHED_NOT_YET[word]}")
+    isolation = options.get("isolation")
+    if isolation is not None and not isinstance(isolation, str):
+        raise TypeError(f"isolation= takes \"none\", \"worktree\" or \"container:<image>\", not {isolation!r}")
+    if isinstance(isolation, str) and isolation.startswith("container:"):
+        raise NotYet(CONTAINED_ROOT)
+    if isolation not in (None, "none", "worktree"):
+        raise ValueError(f"isolation= takes \"none\", \"worktree\" or \"container:<image>\", not {isolation!r}")
     if attached and hasattr(options.get("model"), "flags"):
         raise NotYet("model=: a cassette is a launch flag, and `yi serve` refuses `--faux`; name a model id")
     for word in (*NARROWING, "allow"):
@@ -724,6 +733,8 @@ def argv(binary, options):
         args += ["--thinking", str(options["thinking"])]
     if options.get("here"):
         args.append("--here")
+    if options.get("isolation") is not None:
+        args += ["--isolation", options["isolation"]]
     if options.get("cwd") is not None:
         args += ["--cwd", os.fspath(options["cwd"])]
     if options.get("system"):

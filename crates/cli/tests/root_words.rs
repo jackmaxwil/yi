@@ -455,6 +455,30 @@ fn a_named_root_is_found_by_its_name_from_a_second_process() -> TestResult {
         listed(&rig)?.contains("Ledger pass"),
         "the ACP session's name was not stored"
     );
+    let lane = [
+        "ask",
+        "--model",
+        "faux/faux-1",
+        "--isolation",
+        "worktree",
+        "--name",
+        "Lane notes",
+    ];
+    let (first, second) = (
+        rig.yi(&[&lane[..], &["go"]].concat())?,
+        rig.yi(&[&lane[..], &["go"]].concat())?,
+    );
+    assert_eq!(
+        (
+            first.code,
+            second.code,
+            listed(&rig)?.matches("  Lane notes").count()
+        ),
+        (Some(0), Some(2), 1),
+        "a lane's named session: {} {}",
+        first.stderr,
+        second.stderr
+    );
     Ok(())
 }
 

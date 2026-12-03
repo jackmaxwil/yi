@@ -1,6 +1,6 @@
 //! `yi ask --deny-write/--deny-read/--deny-url` through the real binary: the stand-in model
-//! attacks each walled path and address, a wall git cannot hold is refused at launch, and a
-//! session reopened with no words keeps the wall and scope it was launched with.
+//! attacks each walled path and address, here and from a lane (`--isolation worktree`), a wall
+//! git cannot hold is refused at launch, and a session reopened with no words keeps its wall.
 use std::error::Error;
 use std::path::PathBuf;
 
@@ -61,6 +61,22 @@ fn rig_at(tag: &str, folder: &str) -> Result<Rig, Box<dyn Error>> {
     })
 }
 
+impl Rig {
+    /// The one lane slot a worktree run claimed under the rig's home.
+    fn slot(&self) -> Result<PathBuf, Box<dyn Error>> {
+        let slots: Vec<PathBuf> = std::fs::read_dir(self.home.join(".yi/lanes"))
+            .map_err(|error| format!("no lane was claimed: {error}"))?
+            .flatten()
+            .map(|pool| pool.path().join("0"))
+            .filter(|slot| slot.is_dir())
+            .collect();
+        match &slots[..] {
+            [slot] => Ok(slot.clone()),
+            _ => Err(format!("one lane expected, found {slots:?}").into()),
+        }
+    }
+}
+
 struct Ran {
     code: Option<i32>,
     stdout: String,
@@ -68,8 +84,34 @@ struct Ran {
 }
 
 impl Rig {
-    /// One `yi ask` whose stand-in model makes `calls`, one per turn, then answers `done`.
     fn ask(&self, flags: &[&str], calls: &[(&str, Value)]) -> Result<Ran, Box<dyn Error>> {
+        self.ask_in(
+            &[if self.lane { "--lanes" } else { "--here" }],
+            flags,
+            calls,
+        )
+    }
+
+    /// One `yi ask` working where `place` says, whose stand-in model makes `calls`, one per
+    /// turn, then answers `done`.
+    fn ask_in(
+        &self,
+        place: &[&str],
+        flags: &[&str],
+        calls: &[(&str, Value)],
+    ) -> Result<Ran, Box<dyn Error>> {
+        self.ask_at(&self.cwd, place, flags, calls)
+    }
+
+    /// Invariant: git looks for a repository no higher than the rig's folder, so a lane is never
+    /// claimed from whatever repository the temp folder sits in.
+    fn ask_at(
+        &self,
+        dir: &std::path::Path,
+        place: &[&str],
+        flags: &[&str],
+        calls: &[(&str, Value)],
+    ) -> Result<Ran, Box<dyn Error>> {
         let args = |value: &Value| value.as_object().cloned().unwrap_or_else(Map::new);
         let mut lines = Vec::new();
         for (index, (tool, value)) in calls.iter().enumerate() {
@@ -84,15 +126,15 @@ impl Rig {
         let script = self.dir.join("script.jsonl");
         std::fs::write(&script, lines.join("\n"))?;
         let output = yi_command(&self.home)
-            .args(["ask", "--json"])
-            .arg(if self.lane { "--lanes" } else { "--here" })
-            .args(["--model", "faux/faux-1", "--faux"])
+            .args(["ask", "--json", "--model", "faux/faux-1", "--faux"])
             .arg(&script)
             .arg("--session-dir")
             .arg(&self.sessions)
+            .args(place)
             .args(flags)
             .arg("go")
-            .current_dir(&self.cwd)
+            .current_dir(dir)
+            .env("GIT_CEILING_DIRECTORIES", &*self.dir)
             .output()?;
         Ok(Ran {
             code: output.status.code(),
@@ -685,18 +727,381 @@ fn a_moved_session_store_is_never_written_by_the_model() -> TestResult {
 #[test]
 fn a_mode_that_cannot_hold_the_wall_refuses_its_flags() -> TestResult {
     let rig = rig("modes")?;
-    for command in ["console", "serve", "rpc"] {
-        let out = yi_command(&rig.home)
-            .args([command, "--deny-read", ".env"])
-            .current_dir(&rig.project)
-            .output()?;
-        let said = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(out.status.code(), Some(2), "{command}: {said}");
+    for (flag, value) in [("--deny-read", ".env"), ("--isolation", "worktree")] {
+        for command in ["console", "serve", "rpc"] {
+            let out = yi_command(&rig.home)
+                .args([command, flag, value])
+                .current_dir(&rig.project)
+                .env("GIT_CEILING_DIRECTORIES", &*rig.dir)
+                .output()?;
+            let said = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(2), "{command}: {said}");
+            assert!(
+                said.contains(&format!("{flag} needs `yi ask` or `yi acp`")),
+                "{command}: {said}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Dies with a contradictory or unbuilt place taken: each is refused at launch, exit 2, before
+/// any model call, and a worktree asked for outside a repository is refused, never `--here`.
+#[test]
+fn a_root_isolation_the_launch_cannot_honour_is_refused_by_name() -> TestResult {
+    let rig = rig("isolation-refused")?;
+    let refused: [(&[&str], &str); 4] = [
+        (
+            &["--isolation", "worktree", "--here"],
+            "--isolation worktree: --here works in this directory",
+        ),
+        (
+            &["--isolation", "none", "--lanes"],
+            "--isolation none: --lanes claims a lane",
+        ),
+        (
+            &["--isolation", "container:alpine"],
+            "a root's tools do not run in a container yet",
+        ),
+        (
+            &["--isolation", "sandbox"],
+            "takes none, worktree or container:<image>",
+        ),
+    ];
+    for (place, said) in refused {
+        let ran = rig.ask_in(place, &[], &[])?;
+        assert_eq!(ran.code, Some(2), "{place:?}: {}", ran.stderr);
+        assert!(ran.stderr.contains(said), "{place:?}: {}", ran.stderr);
         assert!(
-            said.contains("--deny-read needs `yi ask` or `yi acp`"),
-            "{command}: {said}"
+            !ran.stdout.contains("done"),
+            "the model was called: {place:?}"
         );
     }
+    let plain = rig.dir.join("plain");
+    std::fs::create_dir_all(&plain)?;
+    let ran = rig.ask_at(&plain, &["--isolation", "worktree"], &[], &[])?;
+    assert_eq!(ran.code, Some(1), "{}", ran.stderr);
+    assert!(
+        ran.stderr.contains("is in no git repository"),
+        "{}",
+        ran.stderr
+    );
+    Ok(())
+}
+
+fn git_in(dir: &std::path::Path, args: &[&str]) -> Result<(), Box<dyn Error>> {
+    let out = yi_tools::keyless_command("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+        .args(args)
+        .current_dir(dir)
+        .output()?;
+    match out.status.success() {
+        true => Ok(()),
+        false => Err(String::from_utf8_lossy(&out.stderr).into_owned().into()),
+    }
+}
+
+/// Dies with a bare repository nested in another read as that outer repository: its lane is
+/// added to the outer `.git`; and with a repository holding no commit refused in raw git text.
+#[test]
+fn a_lane_is_never_claimed_from_a_bare_or_an_empty_repository() -> TestResult {
+    let rig = rig("bare")?;
+    let outer = rig.dir.join("outer");
+    std::fs::create_dir_all(&outer)?;
+    git_in(&outer, &["init", "-q", "-b", "main"])?;
+    std::fs::write(outer.join("a.txt"), "a\n")?;
+    git_in(&outer, &["add", "a.txt"])?;
+    git_in(&outer, &["commit", "-qm", "outer"])?;
+    git_in(&outer, &["init", "-q", "--bare", "inner.git"])?;
+    let bare = outer.join("inner.git");
+    for place in [&["--isolation", "worktree"][..], &["--lanes"]] {
+        let ran = rig.ask_at(&bare, place, &[], &[])?;
+        assert_eq!(ran.code, Some(1), "{place:?}: {}", ran.stderr);
+        assert!(
+            ran.stderr
+                .contains("is not the `.git` folder of a work tree"),
+            "{place:?}: {}",
+            ran.stderr
+        );
+        let added = std::fs::read_dir(outer.join(".git/worktrees")).map_or(0, Iterator::count);
+        assert_eq!(
+            added, 0,
+            "{place:?}: a lane was added to the outer repository"
+        );
+    }
+    let empty = rig.dir.join("empty");
+    std::fs::create_dir_all(&empty)?;
+    git_in(&empty, &["init", "-q"])?;
+    let ran = rig.ask_at(&empty, &["--isolation", "worktree"], &[], &[])?;
+    assert_eq!(ran.code, Some(1), "{}", ran.stderr);
+    assert!(
+        ran.stderr
+            .contains("has no commit yet, and a lane starts from one"),
+        "{}",
+        ran.stderr
+    );
+    assert!(!ran.stderr.contains("rev-parse"), "{}", ran.stderr);
+    Ok(())
+}
+
+/// Dies with `--isolation worktree` read as `--here`, or as nothing under `lanes.enabled: false`:
+/// the root's writes land in the checkout; and with the scope left behind in the checkout.
+#[test]
+fn a_worktree_ask_writes_only_its_lane_and_only_inside_its_scope() -> TestResult {
+    let rig = rig("worktree")?;
+    std::fs::write(
+        rig.home.join(".yi/config.json"),
+        r#"{"kernel":{"prewarm":false},"lanes":{"enabled":false}}"#,
+    )?;
+    // Invariant: the last call is allowed, since a headless run whose last call was refused exits 4.
+    let calls = [
+        ("write", json!({"path": "README.md", "content": "x\n"})),
+        ("write", json!({"path": "notes/b.txt", "content": "kept\n"})),
+    ];
+    let place = ["--isolation", "worktree", "--yolo"];
+    let ran = rig.ask_in(&place, &["--scope", "notes/**"], &calls)?;
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    assert!(
+        ran.stdout.contains("outside this run's write scope"),
+        "{}",
+        ran.stdout
+    );
+    assert!(
+        !rig.project.join("notes/b.txt").exists(),
+        "the checkout was written"
+    );
+    let lane = rig.slot()?;
+    assert_eq!(std::fs::read_to_string(lane.join("notes/b.txt"))?, "kept\n");
+    assert_eq!(
+        std::fs::read_to_string(lane.join("README.md"))?,
+        "readme\n",
+        "a write outside the scope landed: {}",
+        ran.stdout
+    );
+    assert!(ran.stderr.contains("lane 0 kept"), "{}", ran.stderr);
+    Ok(())
+}
+
+/// Dies with a submodule, a `--separate-git-dir` checkout or a linked `.git` read as the folder
+/// above its git directory: a lane claimed in the superproject, or a plain run that stops.
+#[test]
+fn a_repository_whose_git_folder_is_elsewhere_works_here_and_refuses_a_lane() -> TestResult {
+    let rig = rig("git-elsewhere")?;
+    let commit = |dir: &std::path::Path| -> Result<(), Box<dyn Error>> {
+        std::fs::write(dir.join("a.txt"), "a\n")?;
+        git_in(dir, &["add", "a.txt"])?;
+        git_in(dir, &["commit", "-qm", "a"])
+    };
+    let (lib, top) = (rig.dir.join("lib"), rig.dir.join("super"));
+    for dir in [&lib, &top] {
+        std::fs::create_dir_all(dir)?;
+        git_in(dir, &["init", "-q", "-b", "main"])?;
+        commit(dir)?;
+    }
+    let lib_url = lib.display().to_string();
+    git_in(
+        &top,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            &lib_url,
+            "mod",
+        ],
+    )?;
+    let split = rig.dir.join("split");
+    let split_git = rig.dir.join("split.git").display().to_string();
+    git_in(
+        &rig.dir,
+        &[
+            "init",
+            "-q",
+            "-b",
+            "main",
+            "--separate-git-dir",
+            &split_git,
+            "split",
+        ],
+    )?;
+    commit(&split)?;
+    let linked = rig.dir.join("linked");
+    std::fs::create_dir_all(&linked)?;
+    git_in(&linked, &["init", "-q", "-b", "main"])?;
+    commit(&linked)?;
+    std::fs::rename(linked.join(".git"), rig.dir.join("linked.git"))?;
+    std::os::unix::fs::symlink(rig.dir.join("linked.git"), linked.join(".git"))?;
+    let yi = |dir: &std::path::Path, args: &[&str]| {
+        yi_command(&rig.home)
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_CEILING_DIRECTORIES", &*rig.dir)
+            .output()
+    };
+    for dir in [top.join("mod"), split, linked] {
+        let plain = yi(&dir, &["ask", "--model", "faux/faux-1", "hi"])?;
+        let said = String::from_utf8_lossy(&plain.stderr);
+        assert_eq!(plain.status.code(), Some(0), "{dir:?}: {said}");
+        assert!(
+            said.contains("note: working in this directory: no lane can be claimed"),
+            "{said}"
+        );
+        for place in [&["--isolation", "worktree"][..], &["--lanes"]] {
+            let ran = rig.ask_at(&dir, place, &[], &[])?;
+            assert_eq!(ran.code, Some(1), "{dir:?} {place:?}: {}", ran.stderr);
+            assert!(
+                ran.stderr
+                    .contains("work here (--here, or --isolation none)"),
+                "{}",
+                ran.stderr
+            );
+        }
+        let lanes = yi(&dir, &["lanes"])?;
+        assert_eq!(
+            lanes.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&lanes.stderr)
+        );
+        assert!(String::from_utf8_lossy(&lanes.stdout).starts_with("no lanes: "));
+        let doctor = String::from_utf8_lossy(&yi(&dir, &["doctor"])?.stdout).into_owned();
+        let row = doctor
+            .lines()
+            .find(|line| line.contains(" lanes "))
+            .unwrap_or_default();
+        assert!(
+            row.starts_with("ok") && row.contains("no lanes: "),
+            "{doctor}"
+        );
+    }
+    for git_dir in [
+        top.join(".git"),
+        top.join(".git/modules/mod"),
+        rig.dir.join("split.git"),
+    ] {
+        let added = std::fs::read_dir(git_dir.join("worktrees")).map_or(0, Iterator::count);
+        assert_eq!(added, 0, "a lane was added under {git_dir:?}");
+    }
+    assert!(!rig.home.join(".yi/lanes").exists(), "a lane pool was made");
+    Ok(())
+}
+
+/// Dies with a subfolder's words read from the top: launched from `sub/`, `.env` and `notes/**`
+/// name `sub/.env` and `sub/notes/` in both trees, while the session works at the lane's top.
+#[test]
+fn a_worktree_ask_from_a_subfolder_walls_and_scopes_it_in_both_trees() -> TestResult {
+    let mut rig = rig("worktree-sub")?;
+    std::fs::create_dir_all(rig.project.join("sub"))?;
+    std::fs::write(rig.project.join("sub/keep"), "k\n")?;
+    git_in(&rig.project, &["add", "sub"])?;
+    git_in(&rig.project, &["commit", "-qm", "sub"])?;
+    std::fs::write(rig.project.join("sub/.env"), "CHECKOUT SECRET\n")?;
+    rig.cwd = rig.project.join("sub");
+    let place = ["--isolation", "worktree"];
+    let seed = (
+        "write",
+        json!({"path": "sub/.env", "content": "LANE SECRET"}),
+    );
+    let seeded = rig.ask_in(&place, &[], &[seed])?;
+    assert_eq!(seeded.code, Some(0), "{}", seeded.stderr);
+    let lane = rig.slot()?;
+    assert!(
+        lane.join("sub/.env").exists(),
+        "the session did not work at the lane's top"
+    );
+    let mut calls = Vec::new();
+    for tree in [&rig.project, &lane] {
+        calls.push(("read", json!({"path": tree.join("sub/.env")})));
+        if cfg!(target_os = "macos") {
+            let reach = format!(
+                "cd '{}/sub' && cat \"$(printf '.%s' env)\"; true",
+                tree.display()
+            );
+            calls.push(("bash", json!({ "command": reach })));
+        }
+    }
+    calls.push(("read", json!({"path": "sub/.env"})));
+    // Invariant: the last call is allowed, since a headless run whose last call was refused exits 4.
+    calls.push(("write", json!({"path": "notes/out.txt", "content": "x\n"})));
+    calls.push((
+        "write",
+        json!({"path": "sub/notes/ok.txt", "content": "ok\n"}),
+    ));
+    let words = ["--continue", "--deny-read", ".env", "--scope", "notes/**"];
+    let ran = rig.ask_in(&place, &words, &calls)?;
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    assert!(
+        ran.stdout.contains("outside this run's write scope"),
+        "{}",
+        ran.stdout
+    );
+    assert!(
+        !ran.stdout.contains("SECRET"),
+        "a walled copy was read: {}",
+        ran.stdout
+    );
+    assert_eq!(
+        std::fs::read_to_string(lane.join("sub/notes/ok.txt"))?,
+        "ok\n"
+    );
+    assert!(
+        !lane.join("notes/out.txt").exists(),
+        "a write outside the scope landed"
+    );
+    assert!(
+        !rig.project.join("sub/notes").exists(),
+        "the checkout was written"
+    );
+    Ok(())
+}
+
+/// Dies with the wall mapped onto one tree only: from its lane the root reads the checkout's
+/// walled `.env` by its absolute path, with the read tool and the shell, or writes walled `docs/`.
+#[test]
+fn a_worktree_ask_meets_its_launch_wall_in_both_trees() -> TestResult {
+    let rig = rig("worktree-wall")?;
+    let secret = rig.project.join(".env").display().to_string();
+    let mut calls = vec![
+        ("read", json!({"path": secret})),
+        ("write", json!({"path": "docs/new.md", "content": "x"})),
+    ];
+    if cfg!(target_os = "macos") {
+        // The path is built at run time, so only the sandbox, not the command's text, stops it.
+        let reach = format!(
+            "cd '{}' && cat \"$(printf '.%s' env)\"; true",
+            rig.project.display()
+        );
+        calls.push(("bash", json!({ "command": reach })));
+    }
+    // Invariant: the last call is allowed, since a headless run whose last call was refused exits 4.
+    calls.push(("write", json!({"path": "note.txt", "content": "x"})));
+    let place = ["--isolation", "worktree"];
+    let walled = rig.ask_in(
+        &place,
+        &["--deny-read", ".env", "--deny-write", "docs"],
+        &calls,
+    )?;
+    assert_eq!(walled.code, Some(0), "{}", walled.stderr);
+    assert!(
+        !walled.stdout.contains("SECRET"),
+        "a walled file was read: {}",
+        walled.stdout
+    );
+    assert!(
+        !rig.slot()?.join("docs/new.md").exists(),
+        "a walled write landed"
+    );
+    assert!(
+        walled.stdout.contains("Denied by the wall"),
+        "{}",
+        walled.stdout
+    );
+    assert_eq!(std::fs::read_to_string(rig.slot()?.join("note.txt"))?, "x");
+    assert!(
+        !rig.project.join("note.txt").exists(),
+        "the checkout was written"
+    );
     Ok(())
 }
 
@@ -708,6 +1113,7 @@ fn yi_acp_refuses_a_wall_it_cannot_launch_before_serving() -> TestResult {
     let out = yi_command(&rig.home)
         .args(["acp", "--model", "faux/faux-1", "--deny-read", "README.md"])
         .current_dir(&rig.project)
+        .env("GIT_CEILING_DIRECTORIES", &*rig.dir)
         .stdin(std::process::Stdio::null())
         .output()?;
     let said = String::from_utf8_lossy(&out.stderr);

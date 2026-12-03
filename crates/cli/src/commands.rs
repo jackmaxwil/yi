@@ -93,6 +93,7 @@ const FLAGS: &[Flag] = &[
     Flag { name: "session-dir", value: Some("dir"), summary: "session storage root" },
     Flag { name: "cwd", value: Some("dir"), summary: "working directory" },
     Flag { name: "here", value: None, summary: "work in this directory and claim no lane" },
+    Flag { name: "isolation", value: Some("kind"), summary: "with ask or acp: worktree claims a lane even with lanes off; none is --here" },
     Flag { name: "binary", value: Some("path"), summary: "with worker replace: the built yi to serve from now on" },
     Flag { name: "if-running", value: None, summary: "with worker replace: no daemon is a success" },
     Flag { name: "fix", value: None, summary: "let doctor or gc change what it reports" },
