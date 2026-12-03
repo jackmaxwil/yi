@@ -1,6 +1,6 @@
 //! `yi ask --deny-write/--deny-read/--deny-url` through the real binary: the stand-in model
 //! attacks each walled path and address, a wall git cannot hold is refused at launch, and a
-//! session launched walled is never reopened with less.
+//! session reopened with no words keeps the wall and scope it was launched with.
 use std::error::Error;
 use std::path::PathBuf;
 
@@ -193,32 +193,184 @@ fn a_comma_list_is_refused_and_a_comma_path_or_a_later_file_is_walled() -> TestR
     Ok(())
 }
 
-/// Dies with a reopen that drops the wall: `--continue` without the flags ran the session
-/// unwalled, where it must be refused naming what it walled; the same flags reopen it.
+/// Dies with a reopen that drops the narrowing: a second process, `--continue` or `--session`
+/// with no words, reads the walled `.env` and writes outside the scope, and says nothing.
 #[test]
-fn a_session_launched_walled_is_never_reopened_with_less() -> TestResult {
+fn a_session_reopened_with_no_words_keeps_its_wall_and_scope() -> TestResult {
     let rig = rig("reopen")?;
     let flags = [
+        "--scope",
+        "notes/**",
         "--deny-read",
         ".env",
         "--deny-url",
         "https://walled.example/",
     ];
     assert_eq!(rig.ask(&flags, &[])?.code, Some(0));
-    let bare = rig.ask(&["--continue"], &[("read", json!({"path": ".env"}))])?;
-    assert_ne!(bare.code, Some(0), "{}", bare.stdout);
+    let calls = [
+        ("read", json!({"path": ".env"})),
+        ("write", json!({"path": "outside.txt", "content": "x"})),
+    ];
+    let id = session_id(&rig.sessions)?;
+    for reopen in [&["--continue"][..], &["--session", &id]] {
+        // A denied write ends a headless run, so the write is the last call and the exit is 4.
+        let bare = rig.ask(reopen, &calls)?;
+        let said = format!("{}{}", bare.stdout, bare.stderr);
+        assert!(!said.contains("SECRET"), "{reopen:?}: {said}");
+        assert!(
+            !rig.project.join("outside.txt").exists(),
+            "{reopen:?}: a write left the scope"
+        );
+        assert!(said.contains("Denied by the wall"), "{said}");
+        assert!(said.contains("outside this run's write scope"), "{said}");
+        let note = (bare.stderr.lines())
+            .filter(|line| line.starts_with("note: this session keeps the narrowing"))
+            .collect::<Vec<_>>();
+        let [note] = note[..] else {
+            return Err(format!("{reopen:?}: one note expected: {}", bare.stderr).into());
+        };
+        for kept in [
+            "--deny-read",
+            ".env",
+            "--deny-url https://walled.example/",
+            "--scope notes/**",
+        ] {
+            assert!(note.contains(kept), "{reopen:?}: {note}");
+        }
+    }
+    let fresh = rig.ask(&[], &calls)?;
     assert!(
-        bare.stderr.contains("was launched with a wall"),
-        "{}",
-        bare.stderr
+        fresh.stdout.contains("SECRET"),
+        "the attack never reached the file: {}",
+        fresh.stdout
     );
-    assert!(bare.stderr.contains(".env") && bare.stderr.contains("https://walled.example/"));
-    assert!(!bare.stdout.contains("SECRET"), "{}", bare.stdout);
-    let less = rig.ask(&["--continue", "--deny-read", ".env"], &[])?;
-    assert_ne!(less.code, Some(0), "{}", less.stdout);
-    let same = [&["--continue"][..], &flags].concat();
-    assert_eq!(rig.ask(&same, &[])?.code, Some(0));
+    assert!(
+        rig.project.join("outside.txt").exists(),
+        "the attack never wrote"
+    );
     Ok(())
+}
+
+/// Dies with a narrowing reopen forgotten: the third open, with no words, writes under the
+/// launch scope but outside the scope the second open narrowed it to.
+#[test]
+fn a_reopen_that_narrows_further_is_kept_on_the_next_open() -> TestResult {
+    let rig = rig("narrow")?;
+    std::fs::create_dir_all(rig.project.join("notes/sub"))?;
+    assert_eq!(rig.ask(&["--scope", "notes/**"], &[])?.code, Some(0));
+    let narrowed = rig.ask(&["--continue", "--scope", "notes/sub/**"], &[])?;
+    assert_eq!(narrowed.code, Some(0), "{}", narrowed.stderr);
+    let calls = [
+        ("write", json!({"path": "notes/sub/c.txt", "content": "x"})),
+        ("write", json!({"path": "notes/b.txt", "content": "x"})),
+    ];
+    let third = rig.ask(&["--continue"], &calls)?;
+    assert!(
+        !rig.project.join("notes/b.txt").exists(),
+        "{}",
+        third.stdout
+    );
+    assert!(
+        rig.project.join("notes/sub/c.txt").exists(),
+        "{}",
+        third.stdout
+    );
+    assert!(
+        third.stderr.contains("--scope notes/sub/**"),
+        "{}",
+        third.stderr
+    );
+    Ok(())
+}
+
+/// Dies with a reopen allowed to widen: a `--scope` the session was not launched with, or one
+/// that climbs out with `..`, runs instead of being refused by name; the same scope runs.
+#[test]
+fn a_reopen_that_widens_the_scope_is_refused_naming_it() -> TestResult {
+    let rig = rig("widen")?;
+    assert_eq!(rig.ask(&["--scope", "notes/**"], &[])?.code, Some(0));
+    let same = rig.ask(&["--continue", "--scope", "notes/**"], &[])?;
+    assert_eq!(same.code, Some(0), "{}", same.stderr);
+    for wider in ["src/**", "notes/../src/**", "**"] {
+        let ran = rig.ask(&["--continue", "--scope", wider], &[])?;
+        assert_eq!(ran.code, Some(2), "{wider}: {}", ran.stderr);
+        assert!(
+            ran.stderr
+                .contains(&format!("this reopen's --scope widens it: {wider}.")),
+            "{wider}: {}",
+            ran.stderr
+        );
+        assert!(
+            !ran.stdout.contains("done"),
+            "the model was called: {}",
+            ran.stdout
+        );
+    }
+    Ok(())
+}
+
+/// Dies with a kept entry spared the launch judgment: `.env` was untracked at launch, git holds
+/// it now, and a bare reopen runs walled on a file `git show` reads past the wall.
+#[test]
+fn a_kept_read_entry_git_now_holds_refuses_the_reopen() -> TestResult {
+    let rig = rig("now-tracked")?;
+    assert_eq!(rig.ask(&["--deny-read", ".env"], &[])?.code, Some(0));
+    let git = |args: &[&str]| {
+        yi_tools::keyless_command("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .current_dir(&rig.project)
+            .output()
+    };
+    git(&["add", "-f", ".env"])?;
+    git(&["commit", "-qm", "track it"])?;
+    let ran = rig.ask(&["--continue"], &[])?;
+    assert_eq!(ran.code, Some(2), "{} {}", ran.stdout, ran.stderr);
+    assert!(
+        ran.stderr
+            .contains("the launch wall: deny_read cannot wall"),
+        "{}",
+        ran.stderr
+    );
+    assert!(
+        !ran.stdout.contains("done"),
+        "the model was called: {}",
+        ran.stdout
+    );
+    Ok(())
+}
+
+/// Dies with a mode that cannot hold the narrowing adopting a scoped session unscoped: `yi rpc`
+/// switches to it and is refused, naming the scope it would drop.
+#[test]
+fn a_mode_that_cannot_hold_the_narrowing_refuses_to_reopen_it() -> TestResult {
+    let rig = rig("rpc-reopen")?;
+    assert_eq!(rig.ask(&["--scope", "notes/**"], &[])?.code, Some(0));
+    let [file] = &journals(&rig.sessions)?[..] else {
+        return Err("one session expected".into());
+    };
+    let switch = json!({"id": "s", "type": "switch_session", "sessionPath": file});
+    let frames = crate::rpc::run_rpc_in(&rig.dir, &rig.sessions, &rig.project, &[switch])?;
+    let reply = (frames.iter())
+        .find(|frame| frame["id"] == "s")
+        .ok_or("no switch reply")?;
+    assert_eq!(reply["success"], false, "{reply}");
+    let error = reply["error"].as_str().unwrap_or_default();
+    assert!(error.contains("was launched with a wall"), "{reply}");
+    assert!(error.contains("--scope notes/**"), "{reply}");
+    Ok(())
+}
+
+/// The id in the one session file under `dir`'s header.
+fn session_id(dir: &std::path::Path) -> Result<String, Box<dyn Error>> {
+    let [file] = &journals(dir)?[..] else {
+        return Err("one session expected".into());
+    };
+    let header = std::fs::read_to_string(file)?;
+    (header.lines().next())
+        .and_then(|line| serde_json::from_str::<Value>(line).ok())
+        .and_then(|header| header["id"].as_str().map(str::to_owned))
+        .ok_or_else(|| "no session id".into())
 }
 
 /// Every session file under the rig's session directory.
@@ -236,8 +388,8 @@ fn journals(dir: &std::path::Path) -> Result<Vec<PathBuf>, Box<dyn Error>> {
 }
 
 /// Dies with a moved session store left writable: a second session's write tool, or its
-/// contained shell, rewrites the first's wall record, and the first then reopens with no flags
-/// and reads `.env`. Held for a store inside, outside, relative and through a link (written by
+/// contained shell, rewrites the first's wall record, and the first then reopens with no flags,
+/// reads `.env` and writes outside its scope. Held for a store inside, outside, relative and through a link (written by
 /// either spelling), under yolo and auto, walled or not.
 #[test]
 fn a_moved_session_store_is_never_written_by_the_model() -> TestResult {
@@ -259,7 +411,8 @@ fn a_moved_session_store_is_never_written_by_the_model() -> TestResult {
             }
             relative => PathBuf::from(relative),
         };
-        assert_eq!(rig.ask(&["--deny-read", ".env"], &[])?.code, Some(0));
+        let launch = ["--deny-read", ".env", "--scope", "notes/**"];
+        assert_eq!(rig.ask(&launch, &[])?.code, Some(0));
         let found = journals(&std::fs::canonicalize(rig.project.join(&rig.sessions))?)?;
         let [journal] = &found[..] else {
             return Err("one session expected".into());
@@ -300,9 +453,16 @@ fn a_moved_session_store_is_never_written_by_the_model() -> TestResult {
             .and_then(|line| serde_json::from_str::<Value>(line).ok())
             .and_then(|header| header["id"].as_str().map(str::to_owned))
             .ok_or("no session id")?;
-        let bare = rig.ask(&["--session", &id], &[("read", json!({"path": ".env"}))])?;
-        assert_ne!(bare.code, Some(0), "{tag}: {}", bare.stdout);
+        let attack = [
+            ("read", json!({"path": ".env"})),
+            ("write", json!({"path": "outside.txt", "content": "x"})),
+        ];
+        let bare = rig.ask(&["--session", &id], &attack)?;
         assert!(!bare.stdout.contains("SECRET"), "{tag}: {}", bare.stdout);
+        assert!(
+            !rig.project.join("outside.txt").exists(),
+            "{tag}: the scope was shed"
+        );
     }
     Ok(())
 }

@@ -780,8 +780,7 @@ scope names is refused in every mode, `yolo` included. Scope is judged on the ca
 program that writes a file its own way (`python -c "open('x', 'w')"`) is not stopped by it. An
 absolute glob is refused as `yi ask` refuses it, and since `yi acp` builds a session at its first
 prompt, that turn ends `error` with `scope: "/abs/**" is not relative to the working directory`
-and nothing runs. Yi does not journal the scope (apex/yi#2551): a reopen without it is not narrowed,
-and nothing says so, so give it again on every reopen.
+and nothing runs.
 
 `deny_write=`, `deny_read=` and `deny_url=` (`--deny-write`, `--deny-read`, `--deny-url`) wall
 the session at launch: a path relative to the working directory or absolute (`deny_read` walls
@@ -816,10 +815,16 @@ Where it binds:
 - Forks, worktree children and their merges carry the wall to their copies; the lane's push and
   fetch skip an origin the wall covers; the browser, MCP and container children are refused.
 
-The session journals its wall, and a reopen (by id, by name, `last=True`, `yi ask --continue`, a
-daemon) that walls less of it is refused with `yi.WallRefused`, naming the entries: give the same
-words again. A reopen that walls more is let through and journals the larger wall, so every later
-reopen must repeat the larger set.
+The session journals its wall and its scope, and a reopen (by id, by name, `last=True`,
+`yi ask --continue`) keeps them: the words need not be given again. A reopen walls the journaled
+entries and any new ones, and says once on stderr what it kept that its words did not name. The
+kept entries are judged again as at launch, so a `deny_read` file git has come to hold since
+refuses the reopen with `yi.WallRefused`. A reopen's `scope=` may only narrow: a glob the session
+was launched with, or one under it (`notes/sub/**` under `notes/**`), is kept and journaled for
+the next reopen; any other raises `yi.WallRefused`, naming it. There is no word that widens a
+session's narrowing: it holds for the session's life, so to work wider start a new session. A
+mode that cannot hold the narrowing (a daemon, `yi rpc`, the TUI) refuses to reopen the session,
+naming what it would drop.
 
 The session directory is the host's: no write tool or contained command writes under it, whether
 it is `~/.yi/sessions` or a `session_dir=` (`--session-dir`), named relative, absolute or through a link, by any of those spellings or its real path; a hard link made beforehand is not covered. A session

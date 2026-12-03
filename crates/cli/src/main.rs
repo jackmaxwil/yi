@@ -949,8 +949,9 @@ fn run_acp(args: &Args) -> i32 {
         std::sync::Arc::new(move |asker, shower, session| {
             let _guard = runtime_handle.enter();
             let kind = acp_session_kind(build_args.headless);
-            build_session(&build_args, asker, shower, session, false, kind)
-                .map_err(|refused| format!("{} [{}]", refused.reason, refused.class))
+            let shown = |refused: Refused| format!("{} [{}]", refused.reason, refused.class);
+            let args = build_args.kept(session).map_err(shown)?;
+            build_session(&args, asker, shower, session, false, kind).map_err(shown)
         })
     };
     let options = yi_acp::AcpOptions {

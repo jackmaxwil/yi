@@ -204,8 +204,9 @@ string or a list, are `yi ask`'s `--scope` and `--deny-*` flags on the private s
 narrow. A wall git cannot hold (a `deny_read` file git already tracks or stores, a non-ASCII host)
 raises `yi.WallRefused` before any model call. With a wall, shell commands run only in the sandbox:
 with none, or under `approve="yolo"`, the session runs no shell, and on Linux a web `deny_url`
-costs the shell too. A reopen that walls less than the session was launched with raises
-`yi.WallRefused`; pass the same words again. Another name for a walled host is not stopped.
+costs the shell too. A reopen keeps the wall and scope the session was launched with, so the
+words need not be repeated; a reopen's `scope=` may only narrow, and a wider one raises
+`yi.WallRefused`. Another name for a walled host is not stopped.
 
 ```python
 yi.ask("Fix the eval harness.", scope="evals/**", deny_write=["secrets"], deny_url="https://")

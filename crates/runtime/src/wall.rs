@@ -393,15 +393,13 @@ pub struct StoredRead {
     why: String,
 }
 
-/// Invariant: a session launched walled is never reopened with less: its journaled entries must
-/// each be walled again, or the reopen is refused naming them. `Some` is the record to append.
-pub(crate) fn journal(
-    wall: &Wall,
-    entries: &[yi_types::entry::Entry],
-) -> Result<Option<yi_types::permission::LaunchWallRecord>, yi_session::SessionError> {
+/// The narrowing a session last journaled at launch or reopen, if it was narrowed.
+pub fn launch_record<'a>(
+    entries: impl IntoIterator<Item = &'a yi_types::entry::Entry>,
+) -> Option<yi_types::permission::LaunchWallRecord> {
     use yi_types::entry::CustomRecord;
     use yi_types::permission::LaunchWallRecord;
-    let last = entries.iter().rev().find_map(|entry| match entry {
+    let records = entries.into_iter().filter_map(|entry| match entry {
         yi_types::entry::Entry::Custom {
             custom_type,
             data: Some(data),
@@ -411,6 +409,75 @@ pub(crate) fn journal(
         }
         _ => None,
     });
+    records.last()
+}
+
+/// Invariant: a launch scope only narrows. A reopen's glob is kept when it is a journaled glob
+/// or names paths under one (`D` and `D/**` cover `D/...`); `Err` names the globs that widen.
+pub fn kept_scope(journaled: &[String], given: &[String]) -> Result<Vec<String>, String> {
+    if journaled.is_empty() || given.is_empty() {
+        return Ok([journaled, given].concat());
+    }
+    let inside = |glob: &&String| {
+        let under = |held: &String| {
+            let stem = held.strip_suffix("/**").unwrap_or(held);
+            let rest = glob.strip_prefix(stem).unwrap_or_default();
+            rest.starts_with('/') && !glob.split('/').any(|part| part == "..")
+        };
+        journaled.contains(glob) || journaled.iter().any(under)
+    };
+    let wider: Vec<String> = given.iter().filter(|glob| !inside(glob)).cloned().collect();
+    if wider.is_empty() {
+        return Ok(given.to_vec());
+    }
+    Err(format!(
+        "this session was launched with --scope {}, and this reopen's --scope widens it: {}. A session's narrowing holds for its life; start a new session to work wider",
+        journaled.join(", "),
+        wider.join(", ")
+    ))
+}
+
+/// Each journaled entry `wall` and `scope` leave unheld, as the flag and value that hold it.
+pub fn unheld(
+    record: &yi_types::permission::LaunchWallRecord,
+    wall: &Wall,
+    scope: &[String],
+) -> Vec<(&'static str, String)> {
+    let paths = |flag: &'static str, given: &[String], held: &[PathBuf]| -> Vec<_> {
+        let open = |entry: &&String| !yi_tools::walled(held, Path::new(entry.as_str()));
+        (given.iter().filter(open))
+            .map(|entry| (flag, entry.clone()))
+            .collect()
+    };
+    let mut missing = paths("deny-write", &record.deny_write, &wall.deny_write);
+    missing.extend(paths("deny-read", &record.deny_read, &wall.deny_read));
+    let urls = record
+        .deny_url
+        .iter()
+        .filter(|url| wall.url_entry(url).is_none());
+    missing.extend(urls.map(|url| ("deny-url", url.clone())));
+    if scope.is_empty() {
+        missing.extend(record.scope.iter().map(|glob| ("scope", glob.clone())));
+    }
+    missing
+}
+
+/// `--deny-read /p, --scope g`: the flags that would hold `entries`.
+pub fn flags(entries: &[(&str, String)]) -> String {
+    let shown: Vec<String> = (entries.iter())
+        .map(|(flag, value)| format!("--{flag} {value}"))
+        .collect();
+    shown.join(", ")
+}
+
+/// Invariant: a session launched narrowed is never reopened wider: each journaled entry walled
+/// again and each scope glob kept or narrowed, or refused naming them. `Some` is to append.
+pub(crate) fn journal(
+    wall: &Wall,
+    scope: &[String],
+    entries: &[yi_types::entry::Entry],
+) -> Result<Option<yi_types::permission::LaunchWallRecord>, yi_session::SessionError> {
+    use yi_types::permission::LaunchWallRecord;
     // Invariant: a lane's copy names that run's lane, which a reopen need not claim again.
     let lane = |path: &Path| {
         path.components()
@@ -426,32 +493,26 @@ pub(crate) fn journal(
             .map(|path| path.display().to_string())
             .collect()
     };
-    let now = wall.binding().then(|| LaunchWallRecord {
+    let now = (wall.binding() || !scope.is_empty()).then(|| LaunchWallRecord {
         deny_write: shown(&wall.deny_write),
         deny_read: shown(&wall.deny_read),
         deny_url: wall.deny_url.clone(),
+        scope: scope.to_vec(),
         ..LaunchWallRecord::default()
     });
-    let Some(last) = last else {
+    let Some(last) = launch_record(entries) else {
         return Ok(now);
     };
-    let paths = |given: &[String], held: &[PathBuf]| -> Vec<String> {
-        let open = |entry: &&String| !yi_tools::walled(held, Path::new(entry.as_str()));
-        given.iter().filter(open).cloned().collect()
-    };
-    let mut missing = paths(&last.deny_write, &wall.deny_write);
-    missing.extend(paths(&last.deny_read, &wall.deny_read));
-    missing.extend(
-        last.deny_url
-            .iter()
-            .filter(|url| wall.url_entry(url).is_none())
-            .cloned(),
-    );
+    let refused = |why: String| Err(yi_session::SessionError::Refused(why));
+    if let Err(why) = kept_scope(&last.scope, scope) {
+        return refused(why);
+    }
+    let missing = unheld(&last, wall, scope);
     if !missing.is_empty() {
-        return Err(yi_session::SessionError::Refused(format!(
-            "this session was launched with a wall, and this reopen walls less of it: {}. Reopen it with the same --deny-write, --deny-read and --deny-url (the SDK's deny_* words); a reopen never runs it with less",
-            missing.join(", ")
-        )));
+        return refused(format!(
+            "this session was launched with a wall, and this reopen walls less of it: {}. Reopen it with `yi ask` or `yi acp` (the SDK), which keep it; this mode cannot hold it",
+            flags(&missing)
+        ));
     }
     Ok(now.filter(|now| *now != last))
 }

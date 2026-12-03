@@ -75,7 +75,6 @@ impl Args {
         if self.deny.is_empty() {
             return Ok(yi_runtime::Wall::default());
         }
-        let mut words = serde_json::Map::new();
         for (flag, value) in &self.deny {
             let key = flag.replace('-', "_");
             if !matches!(key.as_str(), "deny_write" | "deny_read" | "deny_url") {
@@ -89,14 +88,53 @@ impl Args {
                      repeat --{flag} once per entry"
                 )));
             }
-            let list = words.entry(key).or_insert_with(|| serde_json::json!([]));
+        }
+        let wall = yi_runtime::Wall::from_kwargs(&self.deny_words(), work).map_err(refused)?;
+        let wall = wall.launched().map_err(|why| refused(why.to_string()))?;
+        Ok(wall.across(&[checkout.to_path_buf(), work.to_path_buf()]))
+    }
+
+    /// Invariant: `yi ask` and `yi acp` reopen session `id` with the narrowing it journaled: its
+    /// deny entries join the flags, judged again by [`Args::wall`], and its scope only narrows.
+    pub(crate) fn kept(&self, id: Option<&str>) -> Result<Self, crate::Refused> {
+        use yi_runtime::session_store::{SessionRepo, lock_session};
+        use yi_runtime::wall::{flags, kept_scope, launch_record, unheld};
+        let mut args = self.clone();
+        let Some(Ok(store)) = id.map(|id| crate::session_repo(self).open(id)) else {
+            return Ok(args);
+        };
+        let Some(record) = launch_record(lock_session(&store).entries()) else {
+            return Ok(args);
+        };
+        let cwd = crate::effective_cwd(self);
+        let given = yi_runtime::Wall::from_kwargs(&self.deny_words(), &cwd).unwrap_or_default();
+        let unheld = unheld(&record, &given.across(&[cwd]), &self.scope);
+        args.scope = kept_scope(&record.scope, &self.scope).map_err(|why| crate::Refused {
+            code: 2,
+            reason: format!("the launch wall: {why}"),
+            class: yi_types::telemetry::ErrorClass::RefusalConfig,
+        })?;
+        if !unheld.is_empty() {
+            let kept = flags(&unheld);
+            eprintln!("note: this session keeps the narrowing it was launched with: {kept}");
+        }
+        let walls = unheld.into_iter().filter(|(flag, _)| *flag != "scope");
+        args.deny
+            .extend(walls.map(|(flag, value)| (flag.to_owned(), value)));
+        Ok(args)
+    }
+
+    /// The deny flags as `rlm.run`'s keyword map, unjudged.
+    pub(crate) fn deny_words(&self) -> serde_json::Map<String, serde_json::Value> {
+        let mut words = serde_json::Map::new();
+        for (flag, value) in &self.deny {
+            let list =
+                (words.entry(flag.replace('-', "_"))).or_insert_with(|| serde_json::json!([]));
             if let Some(list) = list.as_array_mut() {
                 list.push(value.clone().into());
             }
         }
-        let wall = yi_runtime::Wall::from_kwargs(&words, work).map_err(refused)?;
-        let wall = wall.launched().map_err(|why| refused(why.to_string()))?;
-        Ok(wall.across(&[checkout.to_path_buf(), work.to_path_buf()]))
+        words
     }
 }
 

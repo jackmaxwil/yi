@@ -72,10 +72,10 @@ class Failed(Exception):
 
 class WallRefused(Failed):
     """The wall the `deny_*` words ask for cannot be launched (git already holds a read-walled file, a
-    host no client sends), or a session launched walled is reopened with less; nothing ran."""
+    host no client sends), or a reopen's `scope=` is wider than the session's; nothing ran."""
 
 
-# What `yi acp` says when it refuses a launch wall or a reopen that would wall less.
+# What `yi acp` says when it refuses a launch wall, a reopen's wider scope, or one that walls less.
 WALL_REFUSALS = ("the launch wall:", "was launched with a wall")
 
 
