@@ -211,3 +211,87 @@ pub(crate) fn spawn_runtime_bridge(
     });
     (ui_rx, cmd_tx, runtime_thread)
 }
+
+#[cfg(test)]
+#[path = "../../../runtime/tests/support/faux_model.rs"]
+mod faux_model;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use yi_runtime::{ExecutionMode, ProviderStream, SessionConfig, SubagentHostOptions};
+    use yi_types::model::Effort;
+
+    #[test]
+    fn solo_start_sends_unset_roles_notice() -> Result<(), Box<dyn std::error::Error>> {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()?;
+        let provider = Arc::new(ProviderStream::new(None));
+        let model = faux_model::faux_model(128_000);
+        let session = Arc::new(AgentSession::new(
+            SessionConfig {
+                system_prompt: String::new(),
+                model: model.clone(),
+                thinking_level: None,
+                tool_execution: ExecutionMode::Sequential,
+            },
+            Arc::clone(&provider),
+        ));
+        session.set_advisor(Arc::new(yi_runtime::advisor::AdvisorRuntime::new(
+            yi_runtime::advisor::AdvisorConfig::default(),
+            Arc::new(|_| {}),
+            None,
+        )));
+        session.set_suggester(Some(yi_runtime::suggest::Suggester::new(
+            Arc::clone(&provider),
+            model.clone(),
+        )));
+        session.set_rewriter(Some(yi_runtime::rewrite::Rewriter::new(
+            Arc::clone(&provider),
+            model.clone(),
+            (Effort::Medium, Default::default()),
+            None,
+            (std::env::temp_dir(), std::env::temp_dir()),
+        )));
+        let host = Arc::new(SubagentHost::new(SubagentHostOptions {
+            provider: Arc::clone(&provider),
+            depth: 0,
+            max_depth: 1,
+            max_children: 4,
+            parent_session_dir: std::env::temp_dir(),
+            cwd: std::env::temp_dir(),
+            home: std::env::temp_dir(),
+            lane_slots: 1,
+            defaults: Arc::new(|| (faux_model::faux_model(128_000), Effort::Medium)),
+            factory: Arc::new(|_| Err("unused".to_owned())),
+            notice: Arc::new(|_, _| {}),
+            events: tokio::sync::broadcast::channel(64).0,
+            parent_messages: Arc::new(Vec::new),
+            report: Arc::new(|_, _| {}),
+            attribute: Arc::new(|_| {}),
+            store: Arc::new(|| None),
+            plans_dir: std::env::temp_dir(),
+            family_live: yi_runtime::fetch::KernelServiceMap::new(),
+        }));
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel();
+        let (ui_rx, cmd_tx, thread) =
+            spawn_runtime_bridge(runtime, &session, &host, ask_rx, Duration::from_secs(60));
+        let notices: Vec<String> = ui_rx
+            .try_iter()
+            .filter_map(|event| match event {
+                UiEvent::Reply(Reply::Notice(text)) => Some(text),
+                _ => None,
+            })
+            .collect();
+        cmd_tx.send(Command::Shutdown)?;
+        thread.join().map_err(|_| "runtime thread panicked")?;
+        assert_eq!(
+            notices,
+            [
+                "model roles not set: selector (cut bash output is not narrowed) · set them under Settings > Models"
+            ]
+        );
+        Ok(())
+    }
+}

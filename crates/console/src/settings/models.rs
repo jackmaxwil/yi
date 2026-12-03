@@ -1,14 +1,13 @@
 //! The Models tab: model roles drawn as cards grouped by job, each with a sentence saying what
 //! it does, where every other tab is a table. `model` and `models.primary` are one card.
 
-use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use serde_json::Value;
 use yi_tui::colors::Theme;
-use yi_types::settings::{OFF_WHEN_UNSET, SettingRow};
+use yi_types::settings::{OFF_WHEN_UNSET, SettingRow, off_when_unset};
 
-use super::{Control, Edit, Settings, Target, clip, control, search, shown, shown_value};
+use super::{Control, Edit, Settings, clip, control, search, shown, shown_value};
 
 pub(super) const TAB: &str = "Models";
 const MAIN: &str = "model";
@@ -36,17 +35,11 @@ impl Group {
     }
 }
 
-enum Unset {
-    Off,
-    Default(&'static str),
-}
-
 struct Card {
     id: &'static str,
     group: Group,
     title: &'static str,
     why: &'static str,
-    unset: Unset,
 }
 
 const CARDS: [Card; 8] = [
@@ -55,56 +48,48 @@ const CARDS: [Card; 8] = [
         group: Group::Chat,
         title: "Main model",
         why: "The model every new session starts on. Pick one and you are set.",
-        unset: Unset::Off,
     },
     Card {
         id: "thinking",
         group: Group::Chat,
         title: "Thinking",
         why: "How hard it reasons before it answers. Higher is slower and costs more.",
-        unset: Unset::Default("medium"),
     },
     Card {
         id: "models.suggester",
         group: Group::Helpers,
         title: "Suggester",
         why: "Writes your next prompt for you when you pause after a turn.",
-        unset: Unset::Off,
     },
     Card {
         id: "models.rewriter",
         group: Group::Helpers,
         title: "Rewriter",
         why: "Adds an improve button to the composer that restates your draft before you send it.",
-        unset: Unset::Off,
     },
     Card {
         id: "models.selector",
         group: Group::Helpers,
         title: "Selector",
         why: "When a command prints too much, picks the lines that explain it instead of cutting blindly.",
-        unset: Unset::Off,
     },
     Card {
         id: "models.advisor",
         group: Group::Helpers,
         title: "Advisor",
         why: "A second model that reviews the work and speaks up when it sees a problem.",
-        unset: Unset::Off,
     },
     Card {
         id: "models.summarizer",
         group: Group::Helpers,
         title: "Summarizer",
         why: "Shrinks long sessions and names them. Cheap and fast is fine here.",
-        unset: Unset::Default("same as Main model"),
     },
     Card {
         id: "models.webSearch",
         group: Group::Search,
         title: "Web search model",
         why: "The model behind web search. Leave it unless search answers are poor.",
-        unset: Unset::Default("deepseek/deepseek-v4-flash"),
     },
 ];
 
@@ -143,9 +128,7 @@ pub(super) fn rows(settings: &Settings) -> Vec<&SettingRow> {
     out
 }
 
-pub(super) fn first_advanced() -> usize {
-    CARDS.len()
-}
+pub(super) const CARD_COUNT: usize = CARDS.len();
 
 pub(super) fn active(settings: &Settings) -> bool {
     super::tab_name(settings.tab) == TAB && settings.rows.is_some() && settings.wizard.is_none()
@@ -180,11 +163,19 @@ fn state_of(settings: &Settings, row: &SettingRow) -> (String, State) {
         };
         return (text, State::Set);
     }
-    match card_of(&row.id).map(|card| &card.unset) {
-        Some(Unset::Off) => ("Pick a model".to_owned(), State::Off),
-        Some(Unset::Default(text)) => ((*text).to_owned(), State::Default),
-        None => (shown(row), State::Default),
+    if row.id == MAIN || off_when_unset(&row.id).is_some() {
+        return ("Pick a model".to_owned(), State::Off);
     }
+    let default = match row.id.as_str() {
+        "thinking" => Some("medium"),
+        "models.summarizer" => Some("same as Main model"),
+        "models.webSearch" => Some("deepseek/deepseek-v4-flash"),
+        _ => None,
+    };
+    (
+        default.map_or_else(|| shown(row), str::to_owned),
+        State::Default,
+    )
 }
 
 enum Block {
@@ -225,76 +216,35 @@ fn blocks(rows: &[&SettingRow], width: usize) -> Vec<(Block, usize)> {
     out
 }
 
-struct Plan {
-    blocks: Vec<(Block, usize)>,
-    total: usize,
-    offset: usize,
-    room: usize,
-    cut: bool,
+pub(super) fn window(
+    settings: &Settings,
+    width: usize,
+    visible: usize,
+) -> (Vec<Option<usize>>, usize, usize) {
+    let slots = slots(settings, width);
+    let start = slots
+        .iter()
+        .position(|row| *row == Some(settings.cursor))
+        .unwrap_or(0);
+    let end = slots
+        .iter()
+        .rposition(|row| *row == Some(settings.cursor))
+        .unwrap_or(start);
+    let (first, room) = super::window(settings, visible, end, slots.len());
+    (slots, first.min(start), room)
 }
 
-const CHROME: usize = 4;
-
-fn plan(settings: &Settings, rows: &[&SettingRow], width: usize, visible: usize) -> Plan {
-    let blocks = blocks(rows, width);
-    let total: usize = blocks.iter().map(|(_, height)| height).sum();
-    let full = visible.saturating_sub(CHROME).max(4);
-    let cut = total > full;
-    let room = if cut { full.saturating_sub(1) } else { full };
-    let mut at = 0_usize;
-    let mut span = (0, 0);
-    for (block, height) in &blocks {
-        if matches!(block, Block::Card(index) if *index == settings.cursor) {
-            span = (at, at.saturating_add(*height));
-        }
-        at = at.saturating_add(*height);
-    }
-    let offset = span.1.saturating_sub(room).min(span.0);
-    Plan {
-        blocks,
-        total,
-        offset,
-        room,
-        cut,
-    }
-}
-
-pub(super) fn targets(settings: &Settings, inner: Rect) -> Vec<(Rect, Target)> {
-    if matches!(settings.edit, Some(Edit::Search { .. })) {
-        return Vec::new();
-    }
-    let rows = rows(settings);
-    let plan = plan(
-        settings,
-        &rows,
-        usize::from(inner.width),
-        usize::from(inner.height),
-    );
-    let (mut at, mut out) = (0_usize, Vec::new());
-    for (block, height) in &plan.blocks {
-        let end = at.saturating_add(*height);
-        if let Block::Card(index) = block {
-            let (from, to) = (
-                at.max(plan.offset),
-                end.min(plan.offset.saturating_add(plan.room)),
-            );
-            if from < to {
-                let y = inner
-                    .y
-                    .saturating_add(2)
-                    .saturating_add(u16::try_from(from.saturating_sub(plan.offset)).unwrap_or(0));
-                let rect = Rect::new(
-                    inner.x,
-                    y,
-                    inner.width,
-                    u16::try_from(to.saturating_sub(from)).unwrap_or(1),
-                );
-                out.push((rect.intersection(inner), Target::Row(*index)));
-            }
-        }
-        at = end;
-    }
-    out
+pub(super) fn slots(settings: &Settings, width: usize) -> Vec<Option<usize>> {
+    blocks(&rows(settings), width)
+        .into_iter()
+        .flat_map(|(block, height)| {
+            let row = match block {
+                Block::Card(index) => Some(index),
+                Block::Head | Block::Rule(_) | Block::Toggle => None,
+            };
+            std::iter::repeat_n(row, height)
+        })
+        .collect()
 }
 
 fn full(spans: Vec<Span<'static>>, width: usize, base: Style) -> Line<'static> {
@@ -491,9 +441,9 @@ fn card_lines(
 
 fn cards(settings: &Settings, theme: &Theme, width: usize, visible: usize) -> Vec<Line<'static>> {
     let rows = rows(settings);
-    let plan = plan(settings, &rows, width, visible);
+    let (slots, first, room) = window(settings, width, visible);
     let mut all: Vec<Line<'static>> = Vec::new();
-    for (block, _) in &plan.blocks {
+    for (block, _) in &blocks(&rows, width) {
         match block {
             Block::Head => all.extend(head(settings, theme)),
             Block::Rule(group) => {
@@ -515,40 +465,19 @@ fn cards(settings: &Settings, theme: &Theme, width: usize, visible: usize) -> Ve
             }
         }
     }
-    let mut out: Vec<Line<'static>> = all.into_iter().skip(plan.offset).take(plan.room).collect();
-    if plan.cut {
+    let mut out: Vec<Line<'static>> = all.into_iter().skip(first).take(room).collect();
+    if slots.len() > room {
         out.push(Line::styled(
             format!(
                 "  […] lines {}-{} of {} · ↑↓ to scroll",
-                plan.offset.saturating_add(1),
-                plan.offset.saturating_add(plan.room).min(plan.total),
-                plan.total
+                first.saturating_add(1),
+                first.saturating_add(room).min(slots.len()),
+                slots.len()
             ),
             theme.dim_style(),
         ));
     }
     out
-}
-
-fn highlighted(route: &str, hits: &[usize], plain: Style, mark: Style) -> Vec<Span<'static>> {
-    let mut spans: Vec<Span<'static>> = Vec::new();
-    let mut run = String::new();
-    let mut run_hit = false;
-    for (at, ch) in route.chars().enumerate() {
-        let hit = hits.binary_search(&at).is_ok();
-        if hit != run_hit && !run.is_empty() {
-            spans.push(Span::styled(
-                std::mem::take(&mut run),
-                if run_hit { mark } else { plain },
-            ));
-        }
-        run_hit = hit;
-        run.push(ch);
-    }
-    if !run.is_empty() {
-        spans.push(Span::styled(run, if run_hit { mark } else { plain }));
-    }
-    spans
 }
 
 fn picker(
@@ -603,7 +532,13 @@ fn picker(
         let plain = base.fg(if chosen { theme.accent } else { theme.text });
         let bar = Span::styled(if chosen { " ▌ " } else { "   " }, base.fg(theme.accent));
         let mut spans = vec![bar];
-        spans.extend(highlighted(route, &hits, plain, base.patch(mark)));
+        spans.extend(yi_tui::model::highlighted_spans(
+            route,
+            &hits,
+            usize::MAX,
+            plain,
+            base.patch(mark),
+        ));
         out.push(full(spans, width, base));
     }
     out.push(Line::styled(

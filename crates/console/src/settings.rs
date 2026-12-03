@@ -343,7 +343,7 @@ pub fn key(settings: &mut Settings, key: KeyEvent, options: &[acp::SessionConfig
             settings.cursor = settings.cursor.min(if settings.advanced {
                 last
             } else {
-                models::first_advanced().saturating_sub(1)
+                models::CARD_COUNT.saturating_sub(1)
             });
             Intent::None
         }
@@ -659,12 +659,36 @@ pub(crate) fn targets(
         }));
         x = x.saturating_add(cells);
     }
-    if models::active(settings) {
-        out.extend(models::targets(settings, inner));
+    if models::active(settings) && matches!(settings.edit, Some(Edit::Search { .. })) {
         return out;
     }
-    let total = count(settings, options);
-    let (first, room) = window(settings, usize::from(inner.height));
+    let visible_rows: Vec<(usize, usize)> = if models::active(settings) {
+        let (slots, first, room) = models::window(
+            settings,
+            usize::from(inner.width),
+            usize::from(inner.height),
+        );
+        slots
+            .into_iter()
+            .skip(first)
+            .take(room)
+            .enumerate()
+            .filter_map(|(offset, row)| row.map(|row| (offset, row)))
+            .collect()
+    } else {
+        let total = count(settings, options);
+        let (first, room) = window(settings, usize::from(inner.height), settings.cursor, total);
+        let listed = list_height(settings);
+        (first..total.min(first.saturating_add(room)))
+            .map(|row| {
+                (
+                    row.saturating_sub(first)
+                        .saturating_add(if row > settings.cursor { listed } else { 0 }),
+                    row,
+                )
+            })
+            .collect()
+    };
     let header = settings
         .wizard
         .as_ref()
@@ -673,12 +697,10 @@ pub(crate) fn targets(
         .y
         .saturating_add(2)
         .saturating_add(u16::try_from(header).unwrap_or(0));
-    let listed = list_height(settings);
-    for row in first..total.min(first.saturating_add(room)) {
-        let below = if row > settings.cursor { listed } else { 0 };
-        let offset = u16::try_from(row.saturating_sub(first).saturating_add(below)).unwrap_or(0);
+    for (offset, row) in visible_rows {
+        let offset = u16::try_from(offset).unwrap_or(u16::MAX);
         out.push((
-            Rect::new(inner.x, top.saturating_add(offset), inner.width, 1),
+            Rect::new(inner.x, top.saturating_add(offset), inner.width, 1).intersection(inner),
             Target::Row(row),
         ));
     }
@@ -786,7 +808,7 @@ pub fn view(
         lines.push(Line::styled(text, style));
     }
     let rows = shown_rows(settings, options, cmd);
-    let (first, room) = window(settings, visible);
+    let (first, room) = window(settings, visible, settings.cursor, rows.len());
     if waiting(settings) {
         lines.push(Line::styled(
             " asking the daemon for the config…",
@@ -942,17 +964,22 @@ pub fn view(
 }
 
 /// The row window `view` draws and a press resolves against: the first row and how many fit.
-fn window(settings: &Settings, visible: usize) -> (usize, usize) {
-    let wizard = settings
-        .wizard
-        .as_ref()
-        .map_or(0, |_| yi_tui::wizard::HEADER_LINES);
-    let reserved = if ext::is_ext(settings.tab) { 10 } else { 8 } + wizard;
-    let room = visible
-        .saturating_sub(reserved)
-        .saturating_sub(list_height(settings))
-        .max(1);
-    (crate::panes::first_row(settings.cursor, room), room)
+fn window(settings: &Settings, visible: usize, cursor: usize, total: usize) -> (usize, usize) {
+    let room = if models::active(settings) {
+        let full = visible.saturating_sub(4);
+        full.saturating_sub(usize::from(total > full)).max(1)
+    } else {
+        let wizard = settings
+            .wizard
+            .as_ref()
+            .map_or(0, |_| yi_tui::wizard::HEADER_LINES);
+        let reserved = if ext::is_ext(settings.tab) { 10 } else { 8 } + wizard;
+        visible
+            .saturating_sub(reserved)
+            .saturating_sub(list_height(settings))
+            .max(1)
+    };
+    (crate::panes::first_row(cursor, room), room)
 }
 
 #[cfg(test)]
@@ -1398,6 +1425,27 @@ mod theme_rows {
     }
 
     #[test]
+    fn a_complete_unlisted_model_route_wins_over_fuzzy_matches() -> TestResult {
+        for (query, expected) in [
+            ("anthropic/claude-haiku-5", "anthropic/claude-haiku-5"),
+            ("anthropic/claude-haiku-5-5", "anthropic/claude-haiku-5-5"),
+            ("haiku", "anthropic/claude-haiku-5-5"),
+        ] {
+            let mut settings = on_suggester(&["anthropic/claude-haiku-5-5"])?;
+            press(&mut settings, KeyCode::Enter);
+            for ch in query.chars() {
+                press(&mut settings, KeyCode::Char(ch));
+            }
+            let saved = press(&mut settings, KeyCode::Enter);
+            assert!(
+                matches!(&saved, Intent::SaveDefault { value, .. } if value == expected),
+                "query {query:?} saved another model"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn a_search_with_no_match_keeps_the_box_open_and_takes_a_typed_route_only_with_a_slash()
     -> TestResult {
         let mut settings = on_suggester(&["anthropic/claude-haiku-5-5"])?;
@@ -1473,6 +1521,43 @@ mod theme_rows {
         let mut settings = Settings::new(None, 1);
         settings.rows = Some(yi_types::settings::rows());
         settings
+    }
+
+    #[test]
+    fn a_scrolled_model_card_is_clickable_where_its_title_is_drawn() -> TestResult {
+        let theme = Theme::new(ColorTier::TrueColor, true);
+        for (width, height) in [(40, 16), (80, 24), (120, 44)] {
+            for (cursor, title) in [
+                "Main model",
+                "Thinking",
+                "Suggester",
+                "Rewriter",
+                "Selector",
+                "Advisor",
+                "Summarizer",
+                "Web search model",
+            ]
+            .iter()
+            .enumerate()
+            {
+                let mut settings = on_models();
+                settings.cursor = cursor;
+                let lines = view(&settings, &[], false, width, height, &theme);
+                let y = lines
+                    .iter()
+                    .position(|line| text(line).contains(title))
+                    .ok_or("selected card title is not visible")?;
+                let inner = Rect::new(0, 0, u16::try_from(width)?, u16::try_from(height)?);
+                assert!(
+                    targets(&settings, &[], inner)
+                        .iter()
+                        .any(|(rect, target)| usize::from(rect.y) == y
+                            && *target == Target::Row(cursor)),
+                    "{title} at row {y} has no matching target"
+                );
+            }
+        }
+        Ok(())
     }
 
     #[test]
