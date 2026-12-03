@@ -48,6 +48,14 @@ impl DaemonClient {
         Ok(())
     }
 
+    /// Answers a request the daemon sent, such as a permission ask.
+    pub(crate) fn respond(&mut self, id: &Value, result: Value) -> Result<(), Box<dyn Error>> {
+        let frame = json!({"jsonrpc": "2.0", "id": id, "result": result});
+        serde_json::to_writer(&mut self.stream, &frame)?;
+        self.stream.write_all(b"\n")?;
+        Ok(())
+    }
+
     pub(crate) fn read_until(
         &mut self,
         stop: impl Fn(&Value) -> bool,

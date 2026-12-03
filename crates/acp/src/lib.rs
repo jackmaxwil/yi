@@ -292,10 +292,10 @@ impl AcpState {
     fn spawn_user_cell(
         &mut self,
         session_id: String,
-        service: Arc<yi_runtime::kernel::KernelService>,
-        events: tokio::sync::broadcast::Sender<AgentEvent>,
+        session: Arc<AgentSession>,
         code: String,
     ) -> Result<Value, (i64, String)> {
+        let events = session.events_sender();
         let call_id = self.user_cells.admit(&session_id)?;
         let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flag: Arc<dyn Fn() -> bool + Send + Sync> = {
@@ -312,7 +312,7 @@ impl AcpState {
         }
         let id = call_id.clone();
         let task = tokio::spawn(async move {
-            let output = service.execute_user_cell(&code, &flag).await;
+            let output = session.client_cell(&id, &code, flag).await;
             let end = AgentEvent::ToolExecutionEnd {
                 tool_call_id: id.clone(),
                 tool_name: "ipython".to_owned(),
@@ -714,11 +714,10 @@ impl AcpState {
             "_yi/kernel_execute" => {
                 let (session, session_id) = found?;
                 let code = crate::cells::cell_code(params)?;
-                let service = session
-                    .kernel_service()
-                    .ok_or((INTERNAL_ERROR, "no kernel is attached".to_owned()))?;
-                let events = session.events_sender();
-                self.spawn_user_cell(session_id, service, events, code)
+                if session.kernel_service().is_none() {
+                    return Err((INTERNAL_ERROR, "no kernel is attached".to_owned()));
+                }
+                self.spawn_user_cell(session_id, session, code)
             }
             "_yi/tracked" => {
                 let asked: AcpTrackedParams = method::parse(params);

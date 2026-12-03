@@ -416,7 +416,8 @@ with yi.session() as s:
 
 A session's child verbs are the kernel's own, sent as data over `_yi/host` with the authority of a
 cell this program typed into the session's kernel and no more: the same wall, leases, family cap
-and permission asks. They keep the kernel's names and keywords:
+and permission asks. The cell itself is judged first, as the model's `ipython` call is, ask
+included; a `_yi/host` request skips that step and meets its verb's own gates instead. They keep the kernel's names and keywords:
 
 | Inside Yi's kernel | On a session | Returns |
 |---|---|---|
@@ -1055,8 +1056,14 @@ wildcard DNS, a name resolving to its address), since the proxy compares names; 
 content fetched through an allowed one (a mirror, a cache, an archive); a local service named by
 this machine's own host name; an ssh config alias for a walled origin; the person's own `/land`,
 the trunk fetch a lane makes as the session starts, and hook commands, which are the person's; and a
-cell the program itself runs with `_yi/kernel_execute`, which is the program's own code and is not judged
-(apex/yi#2518): it runs in the walled kernel's sandbox, which on Linux leaves the network open.
+kernel cell, the model's or one the program sends with `_yi/kernel_execute`, past the gate that judges
+it: it runs in the walled kernel's sandbox, which on Linux leaves the network open.
+
+A cell the program sends with `_yi/kernel_execute` is judged exactly as the model's own `ipython` call
+is: the same mode, allow and gate rules, launch wall and scope, and the same ask, which comes to this
+program's `approve=` as a `session/request_permission` about an `ipython` call (apex/yi#2518). A
+rejected cell runs nothing and settles as failed with `Permission denied: …`. The host requests it
+makes run as the model's cell's would, except `yi.tools` calls, which only the model's cell makes.
 
 ### Rules, a name and a token limit for the root
 

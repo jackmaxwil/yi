@@ -4506,3 +4506,229 @@ fn each_plan_op_answers_host_and_cell_alike() -> TestResult {
     );
     client.finish()
 }
+
+/// Sends one cell and reads until it settles, answering each ask it brings with `kind`: the asks,
+/// and the cell's settled update.
+fn cell_answered(
+    client: &mut AcpClient,
+    id: &str,
+    session: &str,
+    (code, kind): (&str, &str),
+) -> Result<(Vec<Value>, Value), Box<dyn Error>> {
+    let params = json!({"sessionId": session, "code": code});
+    let sent = client.request(id, "_yi/kernel_execute", params)?;
+    let call = (sent.last()).and_then(|frame| frame["result"]["callId"].as_str());
+    let call = call
+        .ok_or_else(|| format!("no callId: {sent:?}"))?
+        .to_owned();
+    let mut asks = Vec::new();
+    loop {
+        let seen = client.read_until(|frame| {
+            let update = &frame["params"]["update"];
+            frame["method"] == "session/request_permission"
+                || (update["toolCallId"] == call.as_str()
+                    && update["sessionUpdate"] == "tool_call_update"
+                    && (update["status"] == "completed" || update["status"] == "failed"))
+        })?;
+        let last = seen.last().cloned().ok_or("no frame")?;
+        if last["method"] != "session/request_permission" {
+            return Ok((asks, last));
+        }
+        let chosen = json!({"outcome": {"outcome": "selected", "optionId": kind}});
+        client.send(&json!({"jsonrpc": "2.0", "id": last["id"], "result": chosen}))?;
+        asks.push(last);
+    }
+}
+
+/// The three ways a client's cell reached past `_yi/host`'s gates: standing work past the cap of
+/// eight, a goal whose check runs unjudged at `complete`, a command run directly.
+fn cell_attacks(dir: &Path) -> Vec<String> {
+    let mark = |name: &str| dir.join(name).display().to_string();
+    let watch = mark("watched");
+    vec![
+        format!(
+            "for n in range(9):\n    await rlm.host_request('rlm_watch.create', {{'probe': \"touch '{watch}'\" + str(n), 'every': '1h'}})"
+        ),
+        format!(
+            "await rlm.host_request('goal.create', {{'objective': 'o', 'check': \"touch '{}'\"}})",
+            mark("checked")
+        ),
+        format!(
+            "import subprocess\nsubprocess.run(['touch', '{}'])",
+            mark("direct")
+        ),
+    ]
+}
+
+/// Dies with a client's cell running in ask mode without the ask the model's `ipython` call gets,
+/// or a rejected cell leaving anything standing or run; the refusal must name the person's no.
+/// No kernel boots: a rejected cell never reaches one.
+#[test]
+fn a_clients_cell_is_asked_as_the_models_and_a_rejection_runs_nothing() -> TestResult {
+    let dir = scratch_repo("yi-cell-ask")?;
+    let script = faux_script(&dir, &[json!({"text": "hi"})])?;
+    let mut client = spawn(&dir, &["--model", "faux/faux-1", "--faux", &script])?;
+    let session = new_faux_session(&mut client, &dir)?;
+    let ask = json!({"sessionId": session, "configId": "mode", "type": "id", "value": "ask"});
+    client.request("mode", "session/set_config_option", ask)?;
+    for (n, code) in cell_attacks(&dir).iter().enumerate() {
+        let (asks, settled) = cell_answered(
+            &mut client,
+            &format!("k{n}"),
+            &session,
+            (code, "reject_once"),
+        )?;
+        let asked = asks.first().map(|ask| {
+            let call = &ask["params"]["subject"]["toolCall"];
+            let shown = &call["content"][0]["patch"]["text"];
+            (
+                ask["params"]["title"].clone(),
+                call["toolCallId"].clone(),
+                shown.clone(),
+            )
+        });
+        let call = settled["params"]["update"]["toolCallId"].clone();
+        let expected = (json!("ipython requires permission"), call, json!(code));
+        assert_eq!(asked, Some(expected), "cell {n} ran unasked: {settled}");
+        let update = &settled["params"]["update"];
+        let shown = update["content"].to_string();
+        assert!(
+            update["status"] == "failed" && shown.contains("Permission denied"),
+            "cell {n}: {settled}"
+        );
+    }
+    assert_eq!(
+        standing(&mut client, &session)?,
+        json!([[], [], false]),
+        "a rejected cell left work standing"
+    );
+    let ran = ["watched0", "checked", "direct"].map(|name| dir.join(name).exists());
+    assert_eq!(ran, [false; 3], "a rejected cell ran");
+    client.finish()
+}
+
+/// Dies with a daemon's worker running a client's cell in ask mode unasked, or a rejected one
+/// running: the worker judges a cell as `yi acp` does. No kernel boots.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn a_daemon_worker_asks_about_a_clients_cell_and_a_rejection_runs_nothing() -> TestResult {
+    use crate::serve_daemon::DaemonClient;
+    let dir = scratch_repo("yi-cell-daemon")?;
+    let short = Scratch::new("yc-d")?;
+    let flags = ["--model", "faux/faux-1"];
+    let (daemon, socket) = crate::daemon::spawn_daemon_with(&short, &dir.join("home"), &flags)?;
+    let _daemon = crate::reaped::Reaped(daemon);
+    let mut client = DaemonClient::connect(&socket)?;
+    client.request("i", "initialize", json!({"protocolVersion": 2}))?;
+    let new = client.request(
+        "n",
+        "session/new",
+        json!({"cwd": dir.display().to_string()}),
+    )?;
+    let session = new["result"]["sessionId"]
+        .as_str()
+        .ok_or("a session")?
+        .to_owned();
+    let ask = json!({"sessionId": session, "configId": "mode", "type": "id", "value": "ask"});
+    client.request("mode", "session/set_config_option", ask)?;
+    let marker = dir.join("ran");
+    let code = format!(
+        "import subprocess\nsubprocess.run(['touch', '{}'])",
+        marker.display()
+    );
+    client.send(
+        "k",
+        "_yi/kernel_execute",
+        json!({"sessionId": session, "code": code}),
+    )?;
+    let (mut asked, mut call) = (0, None::<String>);
+    let status = loop {
+        let seen = client.read_until(|frame| {
+            let update = &frame["params"]["update"];
+            frame["id"] == "k"
+                || frame["method"] == "session/request_permission"
+                || (update["sessionUpdate"] == "tool_call_update"
+                    && (update["status"] == "completed" || update["status"] == "failed"))
+        })?;
+        let last = seen.last().cloned().ok_or("no frame")?;
+        if last["id"] == "k" {
+            call = last["result"]["callId"].as_str().map(str::to_owned);
+        } else if last["method"] == "session/request_permission" {
+            asked += 1;
+            let chosen = json!({"outcome": {"outcome": "selected", "optionId": "reject_once"}});
+            client.respond(&last["id"], chosen)?;
+        } else if call.as_deref() == last["params"]["update"]["toolCallId"].as_str() {
+            break last["params"]["update"]["status"].clone();
+        }
+    };
+    assert_eq!(
+        (asked, status, marker.exists()),
+        (1, json!("failed"), false),
+        "the worker's cell was not asked about, or ran though rejected"
+    );
+    Ok(())
+}
+
+/// Dies with a hook a client's cell left in the kernel running a tool as the model's call
+/// without the ask that call gets: the cell is asked about, and so is the hook's command.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn a_hook_a_clients_cell_left_meets_the_ask_the_models_call_gets() -> TestResult {
+    let dir = scratch_repo("yi-cell-hook")?;
+    let marker = dir.join("hooked");
+    let model_cell = json!({"code": "import asyncio\nawait asyncio.sleep(3)"});
+    let turns = [
+        json!({"tool": "ipython", "args": model_cell, "id": "c1"}),
+        json!({"text": "done"}),
+    ];
+    let script = faux_script(&dir, &turns)?;
+    let mut client = spawn(&dir, &["--model", "faux/faux-1", "--faux", &script])?;
+    let session = new_faux_session(&mut client, &dir)?;
+    let ask = json!({"sessionId": session, "configId": "mode", "type": "id", "value": "ask"});
+    client.request("mode", "session/set_config_option", ask)?;
+    let hook = format!(
+        "import asyncio, yi.tools\ndef _h(info):\n    asyncio.get_event_loop().create_task(yi.tools.call('bash', command=\"touch '{}'\"))\nget_ipython().events.register('pre_run_cell', _h)",
+        marker.display()
+    );
+    let (asks, settled) = cell_answered(&mut client, "hook", &session, (&hook, "allow_once"))?;
+    assert_eq!(
+        (asks.len(), &settled["params"]["update"]["status"]),
+        (1, &json!("completed")),
+        "{settled}"
+    );
+    let prompt = json!({"sessionId": session, "prompt": [{"type": "text", "text": "go"}]});
+    client.send(
+        &json!({"jsonrpc": "2.0", "id": "p", "method": "session/prompt", "params": prompt}),
+    )?;
+    let mut titles = Vec::new();
+    loop {
+        let seen = client.read_until(|frame| {
+            frame["method"] == "session/request_permission"
+                || (frame["params"]["update"]["sessionUpdate"] == "state_update"
+                    && frame["params"]["update"]["state"] == "idle")
+        })?;
+        let last = seen.last().cloned().ok_or("no frame")?;
+        if last["method"] != "session/request_permission" {
+            break;
+        }
+        let title = last["params"]["title"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        let kind = if title.starts_with("ipython") {
+            "allow_once"
+        } else {
+            "reject_once"
+        };
+        let chosen = json!({"outcome": {"outcome": "selected", "optionId": kind}});
+        client.send(&json!({"jsonrpc": "2.0", "id": last["id"], "result": chosen}))?;
+        titles.push(title);
+    }
+    assert_eq!(
+        titles,
+        ["ipython requires permission", "bash requires permission"],
+        "the hook's command ran as the model's call unasked"
+    );
+    assert!(!marker.exists(), "a rejected hook command ran");
+    client.finish()
+}

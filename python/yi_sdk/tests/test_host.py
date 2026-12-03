@@ -205,6 +205,19 @@ class HostReplies(unittest.TestCase):
         self.assertIsNone(self.core.hosted(ask("touch x", "")), "a cell's armed command")
         self.assertIsNone(self.core.hosted(ask("touch x", "call-1")), "a turn's own call")
 
+    def test_only_an_ask_about_a_cell_this_program_sent_reaches_approve(self):
+        ask = lambda code, call_id: {"title": "ipython requires permission",
+                                     "description": "tool invocation is not read-only: ipython",
+                                     "subject": {"toolCall": {"toolCallId": call_id, "content": [
+                                         {"type": "diff", "changes": [], "patch": {"format": "git_patch", "text": code}}]}}}
+        self.assertIsNone(self.core.hosted(ask("print(1)", "user-1")), "no cell was sent")
+        answered(self.core, self.core.call("_yi/kernel_execute", {"sessionId": "s1", "code": "print(1)"}),
+                 {"result": {"callId": "user-1"}})
+        call = self.core.hosted(ask("print(1)", "user-1"))
+        self.assertEqual((call.tool, call.args, call.id), ("ipython", {"code": "print(1)"}, "user-1"))
+        self.assertIsNone(self.core.hosted(ask("print(2)", "user-2")), "another client's cell")
+        self.assertIsNone(self.core.hosted(ask("print(1)", "call-1")), "the model's own cell")
+
     def test_a_tree_is_refused_by_a_session_that_did_not_make_it(self):
         mine, theirs = object.__new__(yi_sdk.Session), object.__new__(yi_sdk.Session)
         for module in (yi_sdk, yi_sdk.aio):
