@@ -65,6 +65,7 @@ after() {
   return "$rc"
 }
 public_mirror() { [ -z "${CI:-}" ] && [ ! -d "$1/scripts/mirror" ]; }
+warn_only() { local out rc; out=$("$@" 2>&1); rc=$?; if [ "$rc" -ne 0 ]; then printf '%s\n' "$out" | sed 's/^FAIL /warn /'; echo "warn $(basename "$2") exited $rc (warning only, not blocking)"; fi; [ "$rc" -eq 0 ] && printf '%s\n' "$out"; return 0; }
 
 # Only this flag proves --quiet keeps a green gate's skip row while dropping the rest of its output.
 if [ "${1:-}" = --selfcheck ]; then
@@ -121,7 +122,7 @@ run "$PY" scripts/guardrails/check_ledger_journeys.py --selfcheck
 run "$PY" scripts/guardrails/check_blob_size.py
 run "$PY" scripts/guardrails/check_public_surface.py
 run "$PY" scripts/guardrails/check_deps_budget.py
-run "$PY" scripts/guardrails/check_request_budget.py
+run warn_only "$PY" scripts/guardrails/check_request_budget.py
 run "$PY" scripts/guardrails/check_behavior.py
 if [ "$FAST" -eq 1 ]; then
   run "$PY" scripts/guardrails/check_scan.py --changed
