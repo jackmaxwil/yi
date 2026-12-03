@@ -56,6 +56,7 @@ fn sent(rx: &mut UnboundedReceiver<Command>) -> Vec<String> {
             Command::Prompt(text) => format!("prompt {text}"),
             Command::Steer(text) => format!("steer {text}"),
             Command::Abort => "abort".to_owned(),
+            Command::InterruptToSend => "interrupt-to-send".to_owned(),
             _ => "other".to_owned(),
         });
     }
@@ -98,6 +99,36 @@ fn a_steer_leaves_the_queued_row_when_the_loop_injects_it() -> TestResult {
     app.reduce_agent(injected("then run the tests"));
     let rows = common::live_rows(&mut app)?;
     assert!(!has_row(&rows, "Steering"), "{rows:#?}");
+    Ok(())
+}
+
+/// Dies with Esc on a running turn that holds a queued message only arming the hint: the user
+/// pressed Esc to send it now, and had to press twice more while the turn ran on.
+#[test]
+fn escape_with_a_queued_message_interrupts_to_send_it() -> TestResult {
+    let mut app = app();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    app.reduce_agent(AgentEvent::AgentStart);
+    type_text(&mut app, &tx, "do this instead");
+    press(&mut app, &tx, KeyCode::Enter, KeyModifiers::NONE);
+    press(&mut app, &tx, KeyCode::Esc, KeyModifiers::NONE);
+    assert_eq!(
+        sent(&mut rx),
+        ["steer do this instead", "interrupt-to-send"]
+    );
+    Ok(())
+}
+
+/// Dies with a lone Esc on a running turn with nothing queued aborting at once: it still arms.
+#[test]
+fn escape_with_nothing_queued_still_needs_a_second_press() -> TestResult {
+    let mut app = app();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    app.reduce_agent(AgentEvent::AgentStart);
+    press(&mut app, &tx, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(sent(&mut rx).is_empty());
+    press(&mut app, &tx, KeyCode::Esc, KeyModifiers::NONE);
+    assert_eq!(sent(&mut rx), ["abort"]);
     Ok(())
 }
 

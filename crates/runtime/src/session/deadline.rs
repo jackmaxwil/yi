@@ -77,6 +77,13 @@ impl super::Shared {
                 .get()
                 .is_some_and(|clock| clock.winding_down())
     }
+
+    /// Whether a settling run owes the queued user steers a turn: it ended undisturbed, or an
+    /// [`super::AgentSession::interrupt_to_send`] stopped it. Takes the interrupt's request.
+    pub(super) fn steers_owed(&self, ended_clean: bool) -> bool {
+        self.resume.swap(false, std::sync::atomic::Ordering::SeqCst)
+            || (ended_clean && !self.signal.is_fired())
+    }
 }
 
 impl super::Shared {

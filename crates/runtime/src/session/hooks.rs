@@ -236,6 +236,20 @@ impl AgentSession {
         self.shared.signal.fire();
     }
 
+    /// Stops the running run and has its end start the steers queued behind it, which a plain
+    /// [`Self::abort`] leaves for the user's next turn. An idle session has nothing to stop.
+    pub fn interrupt_to_send(&self) {
+        let Ok(status) = self.shared.status.lock() else {
+            return;
+        };
+        if *status == Status::Running {
+            self.shared
+                .resume
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            self.shared.signal.fire();
+        }
+    }
+
     /// While on, a wake, a mail, a follow-up or a direct prompt waits instead of starting a run;
     /// off, the first one owed starts. A checked loop holds it so no run but its own folds in.
     pub fn pause_wakes(&self, on: bool) {

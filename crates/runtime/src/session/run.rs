@@ -517,7 +517,7 @@ async fn settle(parts: RunParts, ended_clean: bool) {
         // An abort keeps what was queued for after the answer until the user's next turn.
         let undisturbed = !shared.signal.is_fired();
         purge_after_answer(&shared);
-        owed(&shared, undisturbed, undisturbed && ended_clean)
+        owed(&shared, undisturbed, shared.steers_owed(ended_clean))
     });
     // The end capture runs after the session is idle again: holding Running across it
     // rejects the follow-up the user types the moment the answer lands.
@@ -1075,6 +1075,29 @@ mod tests {
         settle(parts, true).await;
         assert_eq!(session.status(), Status::Idle);
         assert_eq!(shared.steer.lock().map_err(|_| "queue poisoned")?.len(), 1);
+        Ok(())
+    }
+
+    /// Dies with Esc-to-send leaving the message queued: an interrupt that asks for the queue
+    /// ends the run and the steer opens the next one, where a plain abort leaves it waiting.
+    #[tokio::test]
+    async fn an_interrupt_to_send_runs_the_queued_steer() -> TestResult {
+        let session = session(1);
+        let parts = running_with_a_steer(&session)?;
+        session.interrupt_to_send();
+        settle(parts, true).await;
+        session.wait_idle().await;
+        assert_eq!(user_texts(&session), ["one more thing"]);
+        Ok(())
+    }
+
+    /// Dies with an interrupt on an idle session arming the next run to start queued work.
+    #[tokio::test]
+    async fn an_interrupt_to_send_on_an_idle_session_does_nothing() -> TestResult {
+        let session = session(1);
+        session.interrupt_to_send();
+        assert!(!session.parts().shared.resume.load(SeqCst));
+        assert!(!session.parts().shared.signal.is_fired());
         Ok(())
     }
 

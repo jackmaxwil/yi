@@ -509,13 +509,7 @@ impl AcpState {
                 result.config_options = options;
                 Ok(json!(result))
             }
-            "session/cancel" => {
-                self.unqueue(params, None)?;
-                let (handle, id) = self.session(params)?;
-                handle.checks.cancel(&handle.session);
-                self.host_requests.cancel(&id, &self.sink);
-                Ok(json!({}))
-            }
+            "session/cancel" => self.cancel(params),
             "session/list" => {
                 let _listing = yi_types::trace::span("acp.repo_list");
                 let listed =

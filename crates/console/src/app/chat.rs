@@ -772,6 +772,12 @@ impl App {
                 "session/cancel",
                 json!({"sessionId": id}),
             ),
+            Command::InterruptToSend => self.send_request(
+                outbound,
+                RequestKind::Cancel,
+                "session/cancel",
+                json!({"sessionId": id, "sendQueued": true}),
+            ),
             Command::StopChild(child) => self.send_request(
                 outbound,
                 RequestKind::Steer,

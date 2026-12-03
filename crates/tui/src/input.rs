@@ -530,6 +530,11 @@ pub(crate) fn handle_escape(app: &mut App, cmd_tx: &tokio::sync::mpsc::Unbounded
         return;
     }
     if app.running {
+        if !app.steering.is_empty() {
+            app.esc_armed_at = None;
+            let _ = cmd_tx.send(Command::InterruptToSend);
+            return;
+        }
         match app.esc_armed_at {
             Some(at) if now.duration_since(at) < ESC_WINDOW => {
                 let _ = cmd_tx.send(Command::Abort);

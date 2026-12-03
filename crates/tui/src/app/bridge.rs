@@ -194,6 +194,7 @@ pub(crate) fn spawn_runtime_bridge(
                         }
                     }
                     Command::Abort => driver_session.abort(),
+                    Command::InterruptToSend => driver_session.interrupt_to_send(),
                     Command::Shutdown => {
                         driver_session.abort();
                         let _ended = tokio::time::timeout(SHUTDOWN_GRACE, driver_host.end()).await;
