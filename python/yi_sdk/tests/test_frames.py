@@ -593,6 +593,20 @@ def drive(gen, frames):
         value = frames.pop(0) if effect[0] == "read" and frames else True if effect[0] != "read" else None
 
 
+class Leaks(unittest.TestCase):
+    def test_a_dropped_turn_holds_nothing_and_leaves_the_queue_at_the_next_queue(self):
+        core = _core.Core({})
+        core.sid = "s"
+        dropped = _core.TurnState({}, "s")
+        dropped.replied({"messageId": "m1", "queuePlace": 1})
+        dropped.feed({"sessionUpdate": "_yi/prompt_dropped", "messageId": "m1", "reason": "cancelled"})
+        for _ in range(100):
+            dropped.feed({"sessionUpdate": "_yi/event", "event": {"type": "agent_start"}})
+        core.queued = [dropped]
+        fresh = drive(core.queue("again"), [{"jsonrpc": "2.0", "id": "sdk1", "result": {"messageId": "m2"}}])
+        self.assertEqual((dropped.held, core.queued), ([], [fresh]))
+
+
 class Since(unittest.TestCase):
     def requested(self):
         sent = [e["frame"] for e in frames("since") if e["dir"] == "out" and e["frame"].get("method") == "session/resume"]
@@ -632,22 +646,24 @@ class Since(unittest.TestCase):
         self.assertEqual([feed.next().id for _ in range(len(feed.out))], [b["id"], c["id"], d["id"]])
 
     def test_a_capped_commit_raises_with_kept_total_and_the_cursor_to_resume_from(self):
-        a, b, c = self.entries()[:3]
-        notice = ("[…] kept 1 of 513 committed ancestors (replay frame caps 512 entries and 8 MiB); "
-                  "session/resume with replayFrom: 0 returns the complete branch")
+        (capped,) = updates("capped")
+        a = self.entries()[0]
         feed = _core.Entries(0)
         feed.take({"sessionUpdate": "_yi/replay", "entries": [a]})
         feed.settle()
-        feed.take({"sessionUpdate": "_yi/committed", "entry": c, "ancestors": [b], "ancestors_notice": notice})
+        feed.take(capped)
         self.assertEqual(feed.next().id, a["id"])
         with self.assertRaises(yi_sdk.EntriesCut) as cut:
             feed.next()
-        self.assertEqual((cut.exception.kept, cut.exception.total, cut.exception.cursor), (1, 513, a["id"]))
+        self.assertEqual((cut.exception.kept, cut.exception.total, cut.exception.cursor),
+                         (512, 515, a["id"]))
         self.assertIn("replay frame caps 512 entries", str(cut.exception))
         uncut = _core.Entries(0)
         uncut.settle()
-        uncut.take({"sessionUpdate": "_yi/committed", "entry": c, "ancestors": [b]})
-        self.assertEqual([uncut.next().id, uncut.next().id], [b["id"], c["id"]])
+        for update in updates("since"):
+            uncut.take(update)
+        self.assertTrue(uncut.out)
+        self.assertTrue(all(isinstance(item, _core.Stored) for item in uncut.out))
 
     def test_a_yi_that_ignores_the_cursor_is_named_too_old_not_replayed_from_the_start(self):
         a, b = self.entries()[:2]
@@ -660,6 +676,29 @@ class Since(unittest.TestCase):
             drive(core.entries(a["id"]), full)
         self.assertIn("this yi (0.1240.0) replayed from the first entry", str(old.exception))
         self.assertEqual(core.feeds, [])
+
+    def live(self, feed, n):
+        row = self.entries()[0]
+        for at in range(n):
+            feed.take({"sessionUpdate": "_yi/committed", "entry": {**row, "id": f"live-{at}"}})
+
+    def test_an_unread_feed_holds_feed_cap_live_entries_and_closes_one_past_with_a_notice(self):
+        full = _core.Entries(0)
+        full.settle()
+        self.live(full, _core.FEED_CAP)
+        self.assertEqual(len([full.next() for _ in range(_core.FEED_CAP)]), _core.FEED_CAP)
+        over = _core.Entries(0)
+        over.take({"sessionUpdate": "_yi/replay", "entries": self.entries()[:2]})
+        over.settle()
+        self.live(over, _core.FEED_CAP + 1)
+        self.live(over, 5)
+        self.assertEqual([over.next().id for _ in range(2)], [e["id"] for e in self.entries()[:2]])
+        with self.assertRaises(yi_sdk.EntriesCut) as cut:
+            over.next()
+        self.assertEqual((cut.exception.kept, cut.exception.total, cut.exception.cursor),
+                         (0, _core.FEED_CAP + 1, self.entries()[1]["id"]))
+        self.assertIn(f"FEED_CAP ({_core.FEED_CAP})", str(cut.exception))
+        self.assertEqual(over.out, [], "a closed feed kept taking entries")
 
     def test_a_daemon_session_refuses_a_cursor_by_its_reason(self):
         core = _core.Core({}, attached=True)

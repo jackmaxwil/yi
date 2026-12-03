@@ -197,7 +197,8 @@ started turn, a person's Esc on a daemon session) also drops every prompt queued
 each queued handle ends `dropped`, Yi names each (`_yi/prompt_dropped`), no queued run starts, and
 the next prompt sent is the next run. So a program that cancels because something went wrong spends
 nothing more before its fix. A queued turn's own `cancel()`, before its run starts, drops that one
-prompt (`_yi/unqueue`) and leaves the rest in order; its `steer()` raises `Failed`, sending nothing,
+prompt (`_yi/unqueue`) and leaves the rest in order (a prompt that waits but was sent with
+`start()` is refused by name: a cancel leaves it queued, and a close drops it); its `steer()` raises `Failed`, sending nothing,
 until its run starts, and from then on steers that run, as does an ask its run raises go to its
 own handle and to `approve`. A queued run meets the session's own narrowing (`scope=`,
 `deny_*=`) as any run does. `close()` cancels in the same way, then closes: the running turn ends
@@ -229,7 +230,16 @@ and a cursor on that branch, or one the session does not hold, is refused by nam
 `replayAfter: this session's active branch holds no entry …`). Several `events(since=)` iterators
 may be open at once on one session; each yields the whole stream. A `yi` too old to know
 `replayAfter` would replay from the first entry: the SDK sees the cursor's own entry come back and
-raises `Failed` naming that binary as too old, rather than yielding it.
+raises `Failed` naming that binary as too old, rather than yielding it. An unread feed holds at
+most `FEED_CAP` (4096) live entries; one more closes it, and the reader meets `yi.EntriesCut`
+(`kept 0 of N live entries`, the cap named) after the entries it held, with the cursor to resume
+from. A turn handle that ended, a dropped queued one included, takes nothing more from the stream.
+
+A limit: the SDK has no rewind, but a session can still be rewound under a reader (`_yi/rewind`
+from another ACP client of the same `yi acp`, or a future verb). After a rewind, Yi's next live
+commit carries the whole new active branch as its ancestors. A reader on `since=` then sees nothing it already had twice (each entry
+comes once), but the entries of that branch older than its cursor that it never saw arrive, and on
+a long branch the commit can pass the frame cap and end the stream with `yi.EntriesCut`.
 
 The store keeps entries, not the event stream: text deltas and tool progress are live only, so
 `since=` is at entry granularity, and an entry's stored form (the whole message, the tool's result)

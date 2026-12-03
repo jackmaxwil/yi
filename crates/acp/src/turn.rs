@@ -218,11 +218,14 @@ impl crate::AcpState {
             message_id: message_id.clone(),
             request: Some(request),
             schema,
+            queued: queue,
         };
         crate::update::queued(&handle.prompts).push(pending);
         let prompt = yi_types::message::AgentMessage::user_input_with_images(&text, images);
         let submitted = if queue {
-            handle.session.submit_queued_alone(prompt)
+            handle
+                .session
+                .submit_queued_alone(prompt, message_id.clone())
         } else if alone {
             handle.session.submit_alone(prompt)
         } else {
@@ -255,35 +258,35 @@ impl crate::AcpState {
         one: Option<&str>,
     ) -> Result<Value, (i64, String)> {
         let (handle, session_id) = self.session(params)?;
-        let missing = |id: &str| {
-            (
-                INVALID_PARAMS,
-                format!("{id} is not waiting in the queue: it started, ended or was never queued"),
-            )
-        };
-        let text = match one {
-            Some(id) => Some(
-                (crate::update::queued(&handle.prompts).iter())
-                    .find(|prompt| prompt.message_id == id)
-                    .map(|prompt| prompt.text.clone())
-                    .ok_or_else(|| missing(id))?,
-            ),
-            None => None,
-        };
-        let texts = handle.session.unqueue(text.as_deref());
-        if let (Some(id), true) = (one, texts.is_empty()) {
-            return Err(missing(id));
+        if let Some(id) = one {
+            let waiting = crate::update::queued(&handle.prompts);
+            match waiting.iter().find(|prompt| prompt.message_id == id) {
+                None => {
+                    let why = format!("{id} is not waiting: it started, ended or was never sent");
+                    return Err((INVALID_PARAMS, why));
+                }
+                Some(prompt) if !prompt.queued => {
+                    let why = format!(
+                        "{id} waits, but was sent with session/prompt, not _yi/queue: a cancel \
+                         leaves it queued, and session/close drops it"
+                    );
+                    return Err((INVALID_PARAMS, why));
+                }
+                Some(_) => {}
+            }
+        }
+        let ids = handle.session.unqueue(one);
+        if let (Some(id), true) = (one, ids.is_empty()) {
+            let why = format!("{id} is not waiting: its run started");
+            return Err((INVALID_PARAMS, why));
         }
         let dropped: Vec<PendingPrompt> = {
             let mut pending = crate::update::queued(&handle.prompts);
-            (texts.iter())
-                .filter_map(|text| {
-                    let at = pending.iter().position(|prompt| {
-                        &prompt.text == text && one.is_none_or(|id| prompt.message_id == id)
-                    })?;
-                    Some(pending.remove(at))
-                })
-                .collect()
+            let (gone, kept) = std::mem::take(&mut *pending)
+                .into_iter()
+                .partition(|prompt| prompt.queued && ids.contains(&prompt.message_id));
+            *pending = kept;
+            gone
         };
         let why = match one {
             Some(_) => "the client cancelled this queued prompt before it started",
@@ -449,6 +452,7 @@ mod tests {
             message_id: "msg_p1".to_owned(),
             request: None,
             schema: Some(Arc::new(schema)),
+            queued: false,
         };
         let mut turn = super::Turn::default();
         turn.observe(&AgentEvent::AgentStart);

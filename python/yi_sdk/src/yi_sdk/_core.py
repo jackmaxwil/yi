@@ -186,6 +186,8 @@ class Stored:
     entry: object
 
 
+# How many live entries an `events(since=)` feed holds unread before it closes.
+FEED_CAP = 4096
 KEPT = re.compile(r"kept (\d+) of (\d+)")
 
 
@@ -196,10 +198,12 @@ class Entries:
     def __init__(self, since):
         self.replaying, self.replay, self.held, self.seen, self.out = True, [], [], set(), []
         self.cursor = None if since == 0 else str(since)
+        # How many items at the front of `out` came from the replay; the rest are live.
+        self.replayed, self.closed = 0, False
 
     def take(self, update):
         kind = update.get("sessionUpdate")
-        if update.get("childId") or kind not in ("_yi/replay", "_yi/committed"):
+        if self.closed or update.get("childId") or kind not in ("_yi/replay", "_yi/committed"):
             return
         if kind == "_yi/replay":
             if self.replaying:
@@ -207,7 +211,8 @@ class Entries:
             return
         rows = [*(update.get("ancestors") or ()), update.get("entry")]
         notice = update.get("ancestors_notice")
-        cut = [("cut", notice, len(rows) - 1)] if notice else []
+        total = KEPT.search(notice or "")
+        cut = [(notice, len(rows) - 1, int(total[2]) if total else None)] if notice else []
         if self.replaying:
             self.held.extend(cut + rows)
         else:
@@ -217,6 +222,7 @@ class Entries:
         self.replaying = False
         self.add(self.replay + self.held)
         self.replay = self.held = None
+        self.replayed = len(self.out)
 
     def add(self, rows):
         for row in rows:
@@ -225,13 +231,19 @@ class Entries:
             elif isinstance(row, dict) and row.get("id") is not None and row["id"] not in self.seen:
                 self.seen.add(row["id"])
                 self.out.append(Stored(row["id"], decode("Entry", row)))
+        live = len(self.out) - self.replayed
+        if not self.replaying and live > FEED_CAP:
+            # Invariant: an unread feed holds at most FEED_CAP live entries, then closes with a notice.
+            self.out[self.replayed:] = [(f"[…] kept 0 of {live} live entries: FEED_CAP ({FEED_CAP}) waited unread, "
+                                         "so this feed closed; events(since=cut.cursor) replays them from the store",
+                                         0, live)]
+            self.closed = True
 
     def next(self):
         item = self.out.pop(0)
+        self.replayed = max(0, self.replayed - 1)
         if isinstance(item, tuple):
-            _, notice, kept = item
-            total = KEPT.search(notice)
-            raise EntriesCut(notice, kept, int(total[2]) if total else None, self.cursor)
+            raise EntriesCut(item[0], item[1], item[2], self.cursor)
         self.cursor = item.id
         return item
 
@@ -485,6 +497,8 @@ class TurnState:
         self.claim()
 
     def feed(self, update):
+        if self.done:
+            return
         if self.mine:
             self.take(update)
         else:
@@ -511,7 +525,7 @@ class TurnState:
         cut = [at for at in idles if _record(self.held[at]) is None]
         if dropped or (cut and cut[-1] >= self.reply_at):
             # Invariant: a run that ends after the reply without taking the prompt has dropped it.
-            self.done, self.stop = True, "dropped"
+            self.done, self.stop, self.held = True, "dropped", []
         elif idles:
             if idles[-1] >= self.reply_at:
                 self.ahead_cancelled = (_record(self.held[idles[-1]]) or {}).get("end") == "aborted"
@@ -1228,7 +1242,7 @@ class Core:
         `QUEUE_CAP` waiting prompts, raises here, before any handle exists."""
         turn = TurnState(self.options, self.sid, self.children)
         turn.shared_ends, turn.binary, turn.unqueue = self.attached, self.info.get("version"), True
-        self.queued = [t for t in self.queued if t.answer is None] + [turn]
+        self.queued = [t for t in self.queued if not t.done] + [turn]
         params = {"sessionId": self.sid, "prompt": [{"type": "text", "text": text}]}
         turn.prompt_id = yield from self.send("_yi/queue", params)
         while not turn.replied_to and not turn.done and not self.dead:

@@ -4354,7 +4354,7 @@ fn an_unqueue_drops_one_queued_prompt_and_the_next_still_runs() -> TestResult {
         .map_or(Value::Null, |frame| frame["error"]["message"].clone());
     assert!(
         why.as_str()
-            .is_some_and(|why| why.contains("is not waiting in the queue")),
+            .is_some_and(|why| why.contains("is not waiting")),
         "{why}"
     );
     std::fs::write(&go, "")?;
@@ -4382,7 +4382,9 @@ fn a_resume_after_an_entry_replays_what_follows_it_and_refuses_an_unknown_one() 
         )?;
         read_allowing(&mut client, is_idle)?;
     }
-    let mut replayed = |id: &str, after: Value| -> Result<(Vec<Value>, Value), Box<dyn Error>> {
+    let mut replayed = |id: &str,
+                        after: Value|
+     -> Result<(Vec<Value>, Vec<Value>), Box<dyn Error>> {
         let meta = json!({"yi": {"replayUpdates": false, "replayAfter": after}});
         let params = json!({"sessionId": session_id, "cwd": dir.display().to_string(), "replayFrom": 0, "_meta": meta});
         let frames = client.request(id, "session/resume", params)?;
@@ -4395,21 +4397,41 @@ fn a_resume_after_an_entry_replays_what_follows_it_and_refuses_an_unknown_one() 
             })
             .map(|entry| entry["id"].clone())
             .collect();
-        Ok((entries, frames.last().cloned().unwrap_or(Value::Null)))
+        Ok((entries, frames))
     };
-    let (all, _) = replayed("all", Value::Null)?;
+    let (all, full) = replayed("all", Value::Null)?;
     let cursor = all
         .get(2)
         .cloned()
         .ok_or("fewer than three stored entries")?;
-    let (after, _) = replayed("after", cursor.clone())?;
+    let (after, frames) = replayed("after", cursor.clone())?;
     assert_eq!(
         after.as_slice(),
         all.get(3..).unwrap_or_default(),
         "after {cursor}"
     );
+    let replayed_to = |frames: &[Value]| {
+        let reply = frames.last();
+        reply.map_or(Value::Null, |frame| {
+            frame["result"]["_meta"]["yi"]["replayedTo"].clone()
+        })
+    };
+    assert_eq!(
+        replayed_to(&frames),
+        replayed_to(&full),
+        "a cursor resume's replayedTo is the store offset the next replayFrom takes"
+    );
+    let first = (updates_of(&frames, "_yi/replay").first()).map_or(Value::Null, |frame| {
+        frame["params"]["update"]["from"].clone()
+    });
+    assert_eq!(
+        first,
+        json!(3),
+        "a cursor frame's from is the store offset of its first entry"
+    );
     let (none, refused) = replayed("unknown", json!("no-such-entry"))?;
     assert!(none.is_empty(), "a refused cursor replayed {none:?}");
+    let refused = refused.last().cloned().unwrap_or(Value::Null);
     assert_eq!(
         refused["error"]["message"],
         "replayAfter: this session's active branch holds no entry no-such-entry"
@@ -4492,6 +4514,56 @@ fn a_resume_after_an_entry_replays_the_active_branch_only() -> TestResult {
     assert_eq!(
         why,
         format!("replayAfter: this session's active branch holds no entry {second}")
+    );
+    client.finish()
+}
+
+/// Dies with a drop matched by text: a plain prompt typed ahead with the queued prompt's words
+/// is neither unqueued (it was not sent with `_yi/queue`, and the refusal says so) nor dropped
+/// by the cancel, which names the queued prompt alone.
+#[test]
+fn a_cancel_drops_the_queued_prompt_and_never_a_plain_one_with_its_words() -> TestResult {
+    let dir = temp_dir("queue-same-text")?;
+    let (script, _go) = hold_script(&dir, &["after"])?;
+    let mut client = AcpClient::spawn_with(
+        &dir,
+        &["--model", "faux/faux-1", "--yolo", "--faux", &script],
+    )?;
+    let session_id = turns_session(&mut client, &dir)?;
+    held_turn(&mut client, &session_id)?;
+    let plain = client.request(
+        "plain",
+        "session/prompt",
+        json!({"sessionId": session_id, "prompt": [{"type": "text", "text": "queued q1"}]}),
+    )?;
+    let plain = plain
+        .last()
+        .map_or(Value::Null, |frame| frame["result"]["messageId"].clone());
+    let queued = queue(&mut client, "q1", &session_id)?["result"]["messageId"].clone();
+    let refused = client.request(
+        "unqueue-plain",
+        "_yi/unqueue",
+        json!({"sessionId": session_id, "messageId": plain}),
+    )?;
+    let why = refused
+        .last()
+        .map_or(Value::Null, |frame| frame["error"]["message"].clone());
+    assert!(
+        why.as_str()
+            .is_some_and(|why| why.contains("waits, but was sent with session/prompt")),
+        "{why}"
+    );
+    client.send(
+        &json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": session_id}}),
+    )?;
+    read_allowing(&mut client, is_idle)?;
+    let dropped: Vec<Value> = (updates_of(&client.log, "_yi/prompt_dropped").into_iter())
+        .map(|frame| frame["params"]["update"]["messageId"].clone())
+        .collect();
+    assert_eq!(
+        dropped,
+        [queued],
+        "the cancel dropped the plain prompt {plain} instead"
     );
     client.finish()
 }

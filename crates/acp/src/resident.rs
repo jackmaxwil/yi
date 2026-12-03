@@ -217,12 +217,14 @@ mod tests {
                 message_id: "pending-id".to_owned(),
                 request: Some(json!({"id": "pending"})),
                 schema: None,
+                queued: false,
             },
             crate::update::PendingPrompt {
                 text: "acknowledged".to_owned(),
                 message_id: "acknowledged-id".to_owned(),
                 request: None,
                 schema: None,
+                queued: false,
             },
         ]));
         let sink: LineSink = std::sync::Arc::new(|_| {});

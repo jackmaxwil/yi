@@ -537,10 +537,11 @@ impl AcpState {
                 let mut meta = self.session_meta(&id);
                 // v2 clients send `{"type": "start"}`; a bare number is the
                 // entry-offset extension. Anything non-null replays.
-                if let Some(after) = after {
+                if let Some((from, keep)) = after {
                     let window = self.context_window(&id);
-                    let sent = self.emit_replay_of(&id, &store, &after, 0, window, None)?;
-                    meta.yi.replayed_to = Some(sent);
+                    let total =
+                        self.emit_replay_kept(&id, &store, from, Some(&keep), window, None)?;
+                    meta.yi.replayed_to = Some(total);
                 } else if !asked.replay_from.is_null() {
                     let from = asked.replay_from.as_u64().unwrap_or(0);
                     let window = self.context_window(&id);

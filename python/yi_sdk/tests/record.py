@@ -445,6 +445,22 @@ def since(where, log):
     c.close(sid)
 
 
+def capped(where, log):
+    """512 model changes during one held tool call, so the answer's commit carries more ancestors
+    than one replay frame holds; only that frame is kept (the 512 changes are not the subject)."""
+    scratch = []
+    c = Client(where, scratch, flags=["--yolo"], cassette=[HOLD, reply("finished")])
+    sid = opened(c, where)
+    held(c, sid)
+    for n in range(512):
+        model = "openrouter/anthropic/claude-opus-5" if n % 2 == 0 else "openrouter/anthropic/claude-sonnet-5"
+        c.call("session/set_config_option", {"sessionId": sid, "configId": "model", "type": "id", "value": model})
+    (where / "repo" / "go").write_text("")
+    frame = c.until(lambda f: kind(f) == "_yi/committed" and f["params"]["update"].get("ancestors_notice"))
+    log.append({"dir": "in", "frame": frame})
+    c.close(sid)
+
+
 SAY = {
     "plain_turn": "one prompt on a new session, the stand-in's default reply",
     "two_turns": "two prompts on one session, a two-reply cassette",
@@ -472,6 +488,8 @@ SAY = {
               "written and the last queued run's record read",
     "since": "--yolo; one turn, then a turn whose bash waits on a file; mid-turn a resume with replayAfter the first "
              "turn's last committed entry, the file written, then an unknown cursor and a full replay",
+    "capped": "--yolo; a turn whose bash waits on a file, 512 model changes sent during it, then the file written; "
+              "only the answer's `_yi/committed` frame, whose ancestry the replay frame cap cut, is kept",
     "self_started": "a background child wakes the root on its own; the program prompts during that run (queuePlace 1)",
 }
 
@@ -482,7 +500,7 @@ if __name__ == "__main__":
                  "self_started": self_started, "attach_ask": attach_ask, "attach_held": attach_held,
                  "attach_created_turn": attach_created_turn, "attach_dropped": attach_dropped,
                  "attach_shared": attach_shared, "attach_own_ask": attach_own_ask,
-                 "queued": queued, "since": since}
+                 "queued": queued, "since": since, "capped": capped}
     for name in sys.argv[1:] or scenarios:
         record(name, scenarios[name])
         print("recorded", name)

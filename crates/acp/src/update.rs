@@ -250,6 +250,8 @@ pub struct PendingPrompt {
     /// None once answered at queueing; the entry stays so the inserted message keeps its id.
     pub request: Option<Value>,
     pub schema: Option<Arc<yi_runtime::schema::Schema>>,
+    /// Sent through `_yi/queue`: a cancel or `_yi/unqueue` drops it by this id.
+    pub queued: bool,
 }
 
 pub type PendingPrompts = Arc<Mutex<Vec<PendingPrompt>>>;
