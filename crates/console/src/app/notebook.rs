@@ -949,6 +949,26 @@ mod tests {
         }
     }
 
+    /// Dies with an untagged result or a printed stdout that is plainly markdown drawn raw: the
+    /// heading keeps its `#` and the bold its stars.
+    #[test]
+    fn untagged_markdown_text_is_drawn_as_markdown() -> TestResult {
+        let source = "# Tide\n\nSome **bold** words\n\n- one\n- two";
+        let untagged = rows(&[kind_cell(None, source)], 72, true).join("\n");
+        assert!(
+            !untagged.contains("# Tide") && !untagged.contains("**"),
+            "{untagged}"
+        );
+        let comment = rows(&[kind_cell(None, "# a python comment\nx = 1")], 72, true).join("\n");
+        assert!(comment.contains("# a python comment"), "{comment}");
+        let mut printed = kind_cell(None, "");
+        printed.result = None;
+        printed.stdout = source.to_owned();
+        let out = rows(&[printed], 72, true).join("\n");
+        assert!(!out.contains("# Tide") && !out.contains("**"), "{out}");
+        Ok(())
+    }
+
     /// Dies with a markdown result drawn raw: the heading keeps its `#`, the table its pipes,
     /// and the chat's own renderer never ran.
     #[test]

@@ -270,6 +270,7 @@ fn row_lines(
     width: usize,
     theme: &Theme,
     mut lang: Option<&mut Lang>,
+    prose: bool,
 ) -> Vec<Line<'static>> {
     let Some(row) = rows.get(index) else {
         return Vec::new();
@@ -307,7 +308,8 @@ fn row_lines(
             ),
             Span::styled(" │ ".to_owned(), style.gutter),
         ];
-        match (emphasis.filter(|_| first), lang.as_deref_mut()) {
+        match (emphasis.filter(|_| first && !prose), lang.as_deref_mut()) {
+            (None, _) if prose => spans.extend(prose_spans(&chunk, theme, style.content)),
             (Some((start, end)), _) => {
                 spans.extend(emphasized(&row.text, &chunk, start, end, &style));
             }
@@ -327,6 +329,28 @@ fn row_lines(
         out.push(Line::from(spans));
     }
     out
+}
+
+/// A markdown row drawn as the chat draws it, on the row's own fill: its first rendered line,
+/// since a heading's rule and a block's blank rows belong to a whole document, not one row.
+fn prose_spans(chunk: &str, theme: &Theme, base: Style) -> Vec<Span<'static>> {
+    let indent = chunk.len() - chunk.trim_start().len();
+    let rendered = if indent < 4 {
+        crate::markdown::render(chunk, chunk.chars().count().max(20), theme)
+    } else {
+        Vec::new()
+    };
+    let first = rendered
+        .into_iter()
+        .find(|line| line.spans.iter().any(|s| !s.content.trim().is_empty()));
+    match first {
+        Some(line) => line
+            .spans
+            .into_iter()
+            .map(|span| Span::styled(span.content, base.patch(span.style)))
+            .collect(),
+        None => vec![Span::styled(chunk.to_owned(), base)],
+    }
 }
 
 /// The range is over the whole row, so a wrapped row carries it on the first
@@ -423,7 +447,10 @@ pub fn render(patch: &str, width: usize, theme: &Theme, budget: DiffBudget) -> V
     let cut = budgeted(parsed, budget);
     let mut out = Vec::new();
     for file in &cut.files {
-        let mut lang = highlight::lang_for(&file.path);
+        let prose = [".md", ".markdown"]
+            .iter()
+            .any(|ext| file.path.to_ascii_lowercase().ends_with(ext));
+        let mut lang = highlight::lang_for(&file.path).filter(|_| !prose);
         if named {
             out.push(Line::from(Span::styled(
                 format!("{INDENT}{}", file.path),
@@ -445,6 +472,7 @@ pub fn render(patch: &str, width: usize, theme: &Theme, budget: DiffBudget) -> V
                     width,
                     theme,
                     lang.as_mut(),
+                    prose,
                 ));
             }
         }

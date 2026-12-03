@@ -212,3 +212,22 @@ fn an_edit_cell_renders_its_diff_in_normal_mode() -> TestResult {
     );
     Ok(())
 }
+
+/// Dies with a written or edited markdown file drawn raw: the card keeps `**` and the `# `.
+#[test]
+fn a_markdown_files_diff_rows_are_drawn_as_markdown() -> TestResult {
+    let theme = Theme::new(ColorTier::TrueColor, true);
+    let patch =
+        "--- a/NOTES.md\n+++ b/NOTES.md\n@@ -1,2 +1,2 @@\n-old\n+Some **bold** words\n+- item\n";
+    let md = text(&render(patch, 80, &theme, DiffBudget::FULL)).join("\n");
+    assert!(md.contains("bold") && !md.contains("**"), "{md}");
+    let code = text(&render(
+        &patch.replace("NOTES.md", "a.txt"),
+        80,
+        &theme,
+        DiffBudget::FULL,
+    ))
+    .join("\n");
+    assert!(code.contains("**bold**"), "{code}");
+    Ok(())
+}

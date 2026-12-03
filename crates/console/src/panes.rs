@@ -552,6 +552,30 @@ fn renderer_for(mime: Option<&str>) -> Renderer {
         .map_or(Renderer::Text, |(_, renderer)| *renderer)
 }
 
+/// Untagged text is markdown when at least two different markdown marks show in it: a lone `#`
+/// line is as often a Python comment, a lone `-` line a bullet of plain prose.
+fn looks_markdown(text: &str) -> bool {
+    let lines = || text.lines().map(str::trim_start);
+    let heading = lines().any(|l| {
+        let hashes = l.chars().take_while(|c| *c == '#').count();
+        (1..=6).contains(&hashes) && l.chars().nth(hashes) == Some(' ')
+    });
+    let fence = lines().any(|l| l.starts_with("```"));
+    let table = lines()
+        .any(|l| l.starts_with('|') && l.contains("---") && l.chars().all(|c| "|-: ".contains(c)));
+    let bold = text.matches("**").count() >= 2;
+    let list = lines().any(|l| {
+        l.strip_prefix("- ")
+            .or_else(|| l.strip_prefix("* "))
+            .is_some()
+    });
+    [heading, fence, table, bold, list]
+        .into_iter()
+        .filter(|mark| *mark)
+        .count()
+        >= 2
+}
+
 fn cap_row(what: &str, cap: &str, next: &str, theme: &Theme) -> Line<'static> {
     Line::styled(
         format!("  […] {what} · {cap} · {next}"),
@@ -671,6 +695,9 @@ fn capped(
     noun: &str,
     theme: &Theme,
 ) -> Vec<Line<'static>> {
+    if language.is_none() && looks_markdown(text) {
+        return markdown_rows(text, &lead, (width, cap, tail, full), noun, theme);
+    }
     let indent = " ".repeat(lead.width());
     let clean: Vec<String> = text
         .lines()
@@ -730,7 +757,11 @@ fn result_rows(
     if result.trim().is_empty() {
         return Vec::new();
     }
-    match renderer_for(mime) {
+    let renderer = match (renderer_for(mime), mime) {
+        (Renderer::Text, None) if looks_markdown(result) => Renderer::Markdown,
+        (renderer, _) => renderer,
+    };
+    match renderer {
         Renderer::Markdown => {
             let (body, notice) = split_notice(result, byte_capped);
             let mut rows = markdown_rows(body, &lead, shape, "result", theme);
