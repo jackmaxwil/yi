@@ -935,6 +935,17 @@ pub fn kernel_cell_note(
 /// Programs whose whole job is a raw ICMP socket.
 const RAW_SOCKET: [&str; 4] = ["ping", "ping6", "traceroute", "traceroute6"];
 
+/// A refused bash call's hint, and on Linux the grant walk's limit when it cut the grants.
+pub(crate) fn refusal_rows(
+    refusal: Option<&SandboxRefusal>,
+    sandbox: Option<&Sandbox>,
+) -> Vec<String> {
+    let walk = sandbox.filter(|_| cfg!(target_os = "linux") && refusal.is_some());
+    (refusal.map(denial_hint).into_iter())
+        .chain(walk.and_then(Sandbox::write_walk_notice))
+        .collect()
+}
+
 pub fn denial_hint(refusal: &SandboxRefusal) -> String {
     match refusal {
         SandboxRefusal::Path(path) => {

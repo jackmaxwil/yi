@@ -151,6 +151,29 @@ fn with_no_wall_the_write_grants_are_unchanged() -> TestResult {
     Ok(())
 }
 
+/// Dies with the grant walk's limit cutting silently: past 4,096 entries walked, what the folder
+/// holding a deny entry still held went ungranted, and a refused write said nothing of why.
+#[test]
+fn a_grant_walk_past_its_limit_says_so_and_one_at_it_does_not() -> TestResult {
+    for (files, cut) in [(4_094, false), (4_095, true)] {
+        let root = Scratch::new(&format!("yi-contain-walk-{files}"))?;
+        std::fs::create_dir_all(root.join("walled"))?;
+        for index in 0..files {
+            std::fs::write(root.join(format!("f{index}")), "")?;
+        }
+        let mut sandbox = plain(vec![root.to_path_buf()]);
+        sandbox.walled = vec![root.join("walled")];
+        let notice = sandbox.write_walk_notice();
+        assert_eq!(notice.is_some(), cut, "{files} files: {notice:?}");
+        if let Some(notice) = notice {
+            assert!(notice.starts_with("[… granted "), "{notice}");
+            assert!(notice.contains("grant.walk_max 4096"), "{notice}");
+            assert!(notice.contains("wall a narrower path"), "{notice}");
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn a_link_to_a_store_is_no_way_around_it() -> TestResult {
     let root = Scratch::new("yi-contain-link")?;
