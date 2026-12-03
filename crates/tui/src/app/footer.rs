@@ -46,7 +46,7 @@ impl App {
         let observed = closed.iter().filter(|c| c.observed.is_some()).count();
         if closed.len() > observed {
             let claimed = closed.len() - observed;
-            text.push_str(&format!(" · done {observed} observed, {claimed} claimed"));
+            text.push_str(&format!(" · {observed} checked, {claimed} unchecked"));
         }
         self.commit_cell(&Cell::Section(crate::section::Mark::Receipt(text)));
     }

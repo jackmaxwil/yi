@@ -3051,8 +3051,8 @@ fn the_chat_paints_into_a_rectangle_and_stays_inside_it() -> TestResult {
     Ok(())
 }
 
-/// The todo block is the user's window into open work: a headless frame shows the
-/// header and the rows while an item is open, above the composer, without a keypress.
+/// The plan panel is the user's window into open work: a headless frame shows its one row
+/// while an item is open, above the composer, without a keypress.
 #[test]
 fn the_hud_shows_open_todos_in_a_headless_frame() -> TestResult {
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -3105,15 +3105,13 @@ fn the_hud_shows_open_todos_in_a_headless_frame() -> TestResult {
         .collect();
     frames.sort();
     let last = std::fs::read_to_string(frames.last().ok_or("no frames dumped")?)?;
-    for needle in [
-        "Todos 0/3",
-        "1. ▷ read the code",
-        "2. ○ write the fix",
-        "  3. ○ parser",
-    ] {
-        assert!(last.contains(needle), "frame lacks {needle:?}:\n{last}");
-    }
-    for stray in ["running:", " t1 ", "├─"] {
+    let row = " Plan  0 of 3 done  ◉○○   ▶ read the code   next  write the fix";
+    assert!(
+        last.lines()
+            .any(|line| line.trim_matches('"').trim_end() == row),
+        "frame lacks the panel row {row:?}:\n{last}"
+    );
+    for stray in ["running:", " t1 ", "├─", "Todos", "observed", "claimed"] {
         assert!(!last.contains(stray), "frame shows {stray:?}:\n{last}");
     }
     Ok(())

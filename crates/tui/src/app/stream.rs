@@ -488,7 +488,7 @@ impl App {
             .to_owned();
         if !slice.trim().is_empty() {
             // Invariant: a held run of reads commits above the reasoning that follows it.
-            self.flush_explored();
+            self.flush_reads();
             let took = self.thought_elapsed();
             let (folded, extends) = (
                 self.mode != TranscriptMode::Verbose,

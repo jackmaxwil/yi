@@ -331,7 +331,9 @@ impl ToolCell {
         if self.name == "ipython" {
             return crate::pycell::lines(self, width, theme, mode, spinner_phase);
         }
-        if let Some(own) = crate::waitcard::lines(self, self.elapsed_ms, width, theme, mode) {
+        if let Some(own) = crate::waitcard::lines(self, self.elapsed_ms, width, theme, mode)
+            .or_else(|| crate::planrow::lines(self, width, theme, mode))
+        {
             return own;
         }
         let expanded = mode == TranscriptMode::Verbose;

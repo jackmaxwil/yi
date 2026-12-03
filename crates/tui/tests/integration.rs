@@ -31,6 +31,8 @@ mod model_picker;
 mod motion;
 mod pane_scroll;
 mod pick;
+mod plan_panel;
+mod plan_rows;
 mod plantree;
 mod pycell;
 mod question_card;

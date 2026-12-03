@@ -712,6 +712,7 @@ impl super::tool::PlanTool {
             one.remove("labels");
             one.insert("todo".to_owned(), label.clone());
             let reply = self.run(&one).unwrap_or_else(|err| {
+                self.refused(&err, &one);
                 refused = true;
                 format!("{label}: refused: {err}")
             });

@@ -97,6 +97,7 @@ mod plan_ops;
 mod plan_program;
 mod plan_readers;
 mod plan_recovery;
+mod plan_rows;
 mod plan_timer;
 mod plan_trace;
 mod plan_vectors;
