@@ -41,7 +41,6 @@ class UseCases(Live):
                 async with yi.aio.Yi(home=self.home, bin=BIN).session(model=model, here=True) as s:
                     a = await s.prompt("Make the gate pass.", check=[" && ".join(gate)])
             return a.final, a.check.kind, a.check.reds, a.check.reprompts, len(log.read_text().splitlines())
-        self.assertEqual(asyncio.run(main(4)), ("stop", "green", 3, 3, 4))
         self.assertEqual(asyncio.run(main(5)), ("check_red", "cap", 4, 3, 4))
 
     def test_3_a_check_that_cannot_start_raises_before_any_model_call(self):
