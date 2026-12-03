@@ -835,9 +835,11 @@ The session journals its wall and its scope, and a reopen (by id, by name, `last
 record it ever journaled, folded: the union of the deny entries and the narrowest scope any of them
 set, entries as the launch gave them (resolved against the folder the launch ran in; a lane's copy
 is derived again at each open, by the entry's place in the repository, never recorded) and the
-scope relative to the repository's top. Every copy is judged at each open, the lane's too, so a
-`deny_read` file a lane's index holds refuses the launch as the checkout's would. A reopen in a
-folder the held scope lies outside is refused, naming the glob. A reopen walls
+scope relative to the repository's top. At each open the checkout's copy and this run's own
+lane's copy are judged and walled, so a `deny_read` file that lane's index holds refuses the launch
+as the checkout's would. A reopen in a folder the held scope lies outside is refused, naming the
+glob; one the held scope covers (a held `**` reopened in `sub/`) is granted that whole folder. A
+scope given from a folder is refused, as from the top, when it is absolute or climbs out with `..`. A reopen walls
 the held entries and any new ones, and once the wall is judged says on stderr what it kept that its
 words did not name. The kept entries are judged again as at launch, so a `deny_read` file git has
 come to hold since refuses the reopen with `yi.WallRefused`. So do a record that does not read,
@@ -857,6 +859,11 @@ and the note saying what was kept goes to the worker's log, not to the client.
 Limit: a Yi from before this change ignores the scope. Its own reopen of a scoped session runs
 unscoped, and the record it writes carries no scope; the scope comes back only on the next open
 by a build that has this change, which folds the earlier record back in.
+
+Limit: only the checkout and this run's own lane are walled. Another lane slot of the same
+repository is neither judged nor walled, so a file there, staged or not, is readable from a walled
+run by its path, by `git -C <slot>`, and by the read tool; a reopen that takes a different slot
+meets the same (apex/yi#2589).
 
 The session directory is the host's: no write tool or contained command writes under it, whether
 it is `~/.yi/sessions` or a `session_dir=` (`--session-dir`), named relative, absolute or through a link, by any of those spellings or its real path; a hard link made beforehand is not covered. A session

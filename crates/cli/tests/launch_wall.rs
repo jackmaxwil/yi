@@ -945,6 +945,67 @@ fn a_reopen_with_no_words_keeps_an_allowed_call_inside_the_sandbox() -> TestResu
     Ok(())
 }
 
+/// Dies with a scope re-based before it is judged: from `sub/` in a lane, `/abs/**` became
+/// `sub//abs/**` and was journaled, where from the top or in place it is refused. A glob that
+/// climbs out with `..` is refused the same way.
+#[test]
+fn an_absolute_or_climbing_scope_is_refused_wherever_it_is_given() -> TestResult {
+    for (mode, sub) in [("top", false), ("lanes", true), ("here", true)] {
+        let mut rig = rig(&format!("abs-scope-{mode}"))?;
+        rig.lane = mode == "lanes";
+        if sub {
+            std::fs::create_dir_all(rig.project.join("sub"))?;
+            std::fs::write(rig.project.join("sub/keep"), "k\n")?;
+            let git = |args: &[&str]| {
+                yi_tools::keyless_command("git")
+                    .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                    .args(args)
+                    .current_dir(&rig.project)
+                    .output()
+            };
+            git(&["add", "sub"])?;
+            git(&["commit", "-qm", "sub"])?;
+            rig.cwd = rig.project.join("sub");
+        }
+        for glob in ["/abs/**", "../**", "notes/{a,..}/**"] {
+            let ran = rig.ask(&["--scope", glob], &[])?;
+            assert_eq!(ran.code, Some(2), "{mode} {glob}: {}", ran.stderr);
+            let named = ran.stderr.contains(&format!("{glob:?} is not relative"));
+            assert!(named, "{mode} {glob}: {}", ran.stderr);
+        }
+    }
+    Ok(())
+}
+
+/// Dies with a held scope that covers the folder refused there: a session scoped `**` from the
+/// top, reopened in place from `sub/`, was refused as lying outside `sub`.
+#[test]
+fn a_held_scope_covering_the_folder_is_granted_there() -> TestResult {
+    let mut rig = rig("covering-scope")?;
+    std::fs::create_dir_all(rig.project.join("sub"))?;
+    assert_eq!(rig.ask(&["--scope", "**"], &[])?.code, Some(0));
+    let [file] = &journals(&rig.sessions)?[..] else {
+        return Err("one session expected".into());
+    };
+    let id = session_id(&rig.sessions)?;
+    rig.cwd = rig.project.join("sub");
+    assert_eq!(rig.ask(&[], &[])?.code, Some(0));
+    let folders: Vec<PathBuf> = journals(&rig.sessions)?
+        .into_iter()
+        .filter(|found| found != file)
+        .collect();
+    let [own] = &folders[..] else {
+        return Err("one session in sub expected".into());
+    };
+    let name = file.file_name().ok_or("no name")?;
+    std::fs::copy(file, own.parent().ok_or("no folder")?.join(name))?;
+    let write = ("write", json!({"path": "x.txt", "content": "x"}));
+    let ran = rig.ask(&["--session", &id], &[write])?;
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    assert!(rig.project.join("sub/x.txt").exists(), "{}", ran.stdout);
+    Ok(())
+}
+
 #[cfg(target_os = "macos")]
 mod seatbelt {
     use super::*;

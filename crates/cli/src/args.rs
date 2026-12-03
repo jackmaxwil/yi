@@ -138,6 +138,13 @@ impl Args {
             reason: format!("scope: {reason}"),
             class: yi_types::telemetry::ErrorClass::RefusalConfig,
         };
+        // Incident: from a folder, `/abs/**` was re-based to `sub//abs/**` and journaled.
+        let climbs = |glob: &&String| glob.split(['/', ',', '{', '}']).any(|part| part == "..");
+        if let Some(glob) = (self.scope.iter()).find(|glob| glob.starts_with('/') || climbs(glob)) {
+            return Err(refused(format!(
+                "{glob:?} is not relative to the working directory, or climbs out of it with `..`"
+            )));
+        }
         let scope = self.repo_scope(checkout);
         let place = if scope.is_empty() {
             String::new()
@@ -145,8 +152,11 @@ impl Args {
             place(work)
         };
         for glob in scope {
+            let stem = glob.strip_suffix("/**").unwrap_or(&glob);
+            let covers = glob == "**" || place == stem || place.starts_with(&format!("{stem}/"));
             let under = match place.is_empty() {
                 true => Some(glob.as_str()),
+                false if covers => Some("**"),
                 false => glob.strip_prefix(&format!("{place}/")),
             };
             let under = under.ok_or_else(|| {
