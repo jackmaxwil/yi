@@ -10,6 +10,12 @@ cut: crates/tui/src/app/children.rs |         let mut text = format!("subagent {
 cut: none crates/tui/tests/cards.rs
 cut: none crates/tui/tests/fixtures/task-card-rows.json
 cut: none crates/console/tests/drive.rs
+cut: none crates/tui/src/render.rs
+cut: none crates/tui/tests/asks.rs
+cut: none crates/tui/tests/child_rows.rs
+cut: none crates/tui/tests/tui_e2e.rs
+cut: none crates/tui/tests/tui_unit.rs
+cut: none docs/ledger-journeys.txt
 ---
 Child agents are now one table in the terminal UI and the console, not a box a child.
 
