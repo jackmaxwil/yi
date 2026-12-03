@@ -93,6 +93,52 @@ fn painter_marks_a_path_and_its_line_in_prose() {
     assert!(pathed(&spans, "crates/tui/src/cell.rs:551:9"), "{spans:?}");
 }
 
+/// Dies with a search hit's location left plain when its line has no indent: `grep -n` puts
+/// no space after `path:line:`, so three hits in a row read coloured, plain, coloured.
+#[test]
+fn a_hits_location_is_marked_whether_or_not_its_line_is_indented() {
+    let rows = [
+        "crates/acp/src/daemon.rs:527:            \"_yi/settings\" | \"_yi/set_default\" => self.settings(client, id, &method, &frame),",
+        "crates/acp/src/lib.rs:35:use yi_runtime::{AgentSession, Asker, Shower, SubagentHost, pickable_models, select_model};",
+        "crates/acp/src/lib.rs:175:    let mut offered = pickable_models(model);",
+        "crates/console/src/app/settings.rs:93:17:\"_yi/settings\",",
+    ];
+    let command = "grep -n \"_yi/settings\\|pickable\" crates/acp/src/*.rs";
+    let done = (ToolStatus::Done, json!({}));
+    let spans = card_in(&grey(), "bash", command, &rows, done);
+    let hue = Some(grey().cyan);
+    let marked: Vec<&str> = spans
+        .iter()
+        .filter(|(_, style)| style.fg == hue)
+        .map(|(text, _)| text.as_str())
+        .collect();
+    assert_eq!(
+        marked,
+        [
+            "crates/acp/src/daemon.rs:527",
+            "crates/acp/src/lib.rs:35",
+            "crates/acp/src/lib.rs:175",
+            "crates/console/src/app/settings.rs:93:17",
+        ],
+        "{spans:?}"
+    );
+
+    // A word with colons and numbers in it that names no file stays as it was.
+    for row in [
+        "12:30:45:left",
+        "v1.2:3:x",
+        "ratio:3:4",
+        "key:35:value",
+        "lib.rs::35:x",
+    ] {
+        let spans = text_spans(row, &grey(), Style::default());
+        assert!(
+            spans.iter().all(|span| span.style.fg != hue),
+            "{row}: {spans:?}"
+        );
+    }
+}
+
 #[test]
 fn painter_leaves_versions_and_slashed_words_unmarked() {
     let row = "see https://example.com/search?q=docs/guide.rs&n=2, api.example.com:443, v1.2.3, and/or 3/4 or e.g. this";

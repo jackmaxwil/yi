@@ -42,6 +42,19 @@ fn is_path(word: &str) -> bool {
     rooted || extension
 }
 
+/// Incident: grep puts no space between a hit's location and a matched line with no indent,
+/// so `src/lib.rs:35:use` was one word and no path. The location is read off the word's head.
+fn located(word: &str) -> Option<&str> {
+    let numbered = |head: &&str| {
+        let line = head.rsplit_once(':').map_or("", |(_, line)| line);
+        !line.is_empty() && line.bytes().all(|b| b.is_ascii_digit()) && is_path(head)
+    };
+    let mut heads = word
+        .rmatch_indices(':')
+        .filter_map(|(at, _)| word.get(..at));
+    heads.find(numbered)
+}
+
 const RUNTIMES: [&str; 6] = ["Node", "Next", "Nuxt", "React", "Vue", "Three"];
 
 const KNOWN_EXTENSIONS: [&str; 44] = [
@@ -65,14 +78,16 @@ pub(crate) fn marked_words(text: &str, style: Style, theme: &Theme) -> Vec<Span<
                 .unwrap_or(core)
                 .trim_end_matches(['.', ',', ';', ':']);
         }
-        let hue = if core.starts_with("https://") || core.starts_with("http://") {
-            Some(theme.blue5)
-        } else if is_path(core) {
-            Some(theme.cyan)
-        } else {
-            None
+        let link = core.starts_with("https://") || core.starts_with("http://");
+        let core = match link || is_path(core) {
+            true => core,
+            false => located(core).unwrap_or_default(),
         };
-        let (Some(hue), Some(at)) = (hue, word.find(core).filter(|_| !core.is_empty())) else {
+        let hue = match link {
+            true => theme.blue5,
+            false => theme.cyan,
+        };
+        let Some(at) = word.find(core).filter(|_| !core.is_empty()) else {
             plain.push_str(piece);
             continue;
         };
