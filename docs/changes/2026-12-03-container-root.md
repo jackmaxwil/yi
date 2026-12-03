@@ -9,6 +9,7 @@ shares: #2601 both edit launch_wall.rs, kernel/registry.rs, docs/sdk.md and the 
 shares: #2594 both edit docs/YI_DESIGN.md in different sections (git merges them cleanly)
 cut: none crates/cli/src/args.rs
 cut: none crates/runtime/src/wall.rs
+cut: none crates/runtime/src/node.rs
 cut: none python/yi_sdk/src/yi_sdk/_core.py
 cut: none python/yi_sdk/tests/test_answer.py
 ledger~: yi-sdk Python package | a container root raises `NotYet` naming why | `isolation="container:<image>"` runs it in a lane whose every command, its `check=` included, and every child's, runs in one container of the image, which a reopen keeps and the model is told of; `here=True`, the deny words, `scope=` and a journaled image that is not one are refused (`container_root::a_contained_roots_launcher_check_runs_in_its_container`, `container_root::a_reopen_refuses_a_journaled_image_that_is_not_one`, `environment::a_contained_sessions_block_says_where_its_commands_run`, `container_root::every_command_a_contained_root_starts_runs_in_its_container`, `container_root::a_reopen_keeps_the_image_and_refuses_another_place`, `container_root::what_a_container_cannot_hold_is_refused_at_launch`, `container_root::a_claim_removes_a_container_a_dead_root_left_in_its_slot`, `node::a_contained_sessions_children_and_cells_run_every_command_in_a_container`, `container_root::a_contained_roots_command_writes_in_the_image_never_here`, T2)
