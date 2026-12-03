@@ -12,6 +12,8 @@ shares: #2547 both edit crates/cli/tests/acp_host.rs: that one a line in `stampe
 shares: #2607 both edit crates/acp/src/lib.rs: that one a prompt path near line 509, this the `_yi/kernel_execute` arm and `spawn_user_cell`
 shares: #2604 both edit docs/YI_DESIGN.md, docs/sdk.md, python/yi_sdk/src/yi_sdk/_core.py and python/yi_sdk/tests/test_host.py, in different rows, paragraphs, functions and tests
 cut: none crates/acp/src/lib.rs
+cut: none crates/acp/src/cells.rs
+cut: crates/cli/tests/acp_host.rs | let theirs = "this session's goal was set by the person or the model | a goal made over `_yi/goal` is now a client's, so the model's goal out of a client's reach is proven in goal_e2e instead
 cut: none crates/runtime/src/session/toolset.rs
 cut: none python/yi_sdk/src/yi_sdk/_core.py
 ledger~: ACP v2 server | `serve_daemon::a_daemon_session_refuses_a_checked_prompt_and_runs_nothing`, T2) | `serve_daemon::a_daemon_session_refuses_a_checked_prompt_and_runs_nothing`, T2); a cell a client sends with `_yi/kernel_execute` is judged as the model's `ipython` call is, ask included, the ask carrying the cell's code under its call id
