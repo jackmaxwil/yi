@@ -7,6 +7,10 @@ ledger+: yi-sdk Python package | `deny_write=`, `deny_read=` and `deny_url=` lau
 growth: +178 the flags' parsing and `Args::wall` in yi-cli (+47, the `yi acp` start check three of it), the reopen journal in yi-runtime with its record in yi-types and the session error that carries it (+131 with the checker's yolo line, the record +19, the error +4), the SDK's three words and `WallRefused`; weighed for deletion and gone: #2549's broker `binding` flag, `with_launch_wall`, `yolo_passes`, `confinable`, the no-sandbox command text in `gate.rs`, its Linux sandbox removal for a walled session and its lane copy in `Args::wall`, all of which the table and `Wall::across` now do; kept: the checker's yolo line, the one hole the table leaves
 raise: crate cli +47, crate runtime +108, crate session +4, crate types +19, tests +380, comments +7
 cut: none crates/cli/src/args.rs
+cut: none docs/sdk.md
+cut: none .ruler/skills/yi-sdk/SKILL.md
+cut: none python/yi_sdk/tests/live_sdk.py
+cut: none python/yi_sdk/tests/test_answer.py
 ---
 A session can now be launched with deny rules that hold. `yi ask --deny-read .env --deny-write docs --deny-url https://walled.example` (the SDK's `deny_read=`, `deny_write=` and `deny_url=`) walls the root session itself, not only the children it starts, and every tool, host verb and child meets the wall table built for it.
 
