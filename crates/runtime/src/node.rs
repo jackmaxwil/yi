@@ -271,12 +271,58 @@ pub fn image_of(tag: &str) -> Option<Result<Image, String>> {
 #[derive(Debug)]
 pub struct Container {
     name: String,
+    image: Image,
     marker: Option<std::path::PathBuf>,
 }
 
 fn name_for(lane: &Path) -> String {
     let hash = crate::ext::content_hash(&lane.to_string_lossy());
     format!("yi-{}", hash.chars().take(12).collect::<String>())
+}
+
+/// The owner, `HOME`, folder and mounts of a container over `lane`: the lane at its own path,
+/// git dirs and the lane's `.git` pointer read-only, since the host's next git runs what is there.
+fn mount_args(lane: &Path) -> Vec<String> {
+    let lane_text = lane.to_string_lossy().into_owned();
+    let mut args = Vec::new();
+    #[cfg(unix)]
+    if let Ok(meta) = std::fs::metadata(lane) {
+        use std::os::unix::fs::MetadataExt;
+        args.extend([
+            "--user".to_owned(),
+            format!("{}:{}", meta.uid(), meta.gid()),
+        ]);
+    }
+    args.extend(["-e", "HOME=/tmp", "-w", &lane_text].map(str::to_owned));
+    let pointer = lane.join(".git");
+    let mut mounts = vec![(lane.to_path_buf(), "")];
+    mounts.extend(pointer.is_file().then_some((pointer, ":ro")));
+    mounts.extend((yi_permission::git_dirs(lane).into_iter()).map(|dir| (dir, ":ro")));
+    for (mount, mode) in mounts {
+        let mount = mount.to_string_lossy();
+        args.extend(["-v".to_owned(), format!("{mount}:{mount}{mode}")]);
+    }
+    args
+}
+
+/// Whether `container` is the one [`Container::up`] started over `dir` or a folder above it.
+pub fn mounts(container: &str, dir: &Path) -> bool {
+    dir.ancestors().any(|at| name_for(at) == container)
+}
+
+/// `sh -c script` in a one-shot container of `image` over `dir`, for a check in a tree no live
+/// container mounts (a warm copy), and the sweep that removes it if the check is killed.
+pub fn run_once(image: &Image, dir: &Path, script: &str) -> (String, String) {
+    static CHECKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let next = CHECKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let name = format!("yi-check-{}-{next}", std::process::id());
+    let mut args: Vec<String> = ["docker", "run", "--rm", "--name", &name]
+        .map(str::to_owned)
+        .to_vec();
+    args.extend(mount_args(dir));
+    args.extend(["--entrypoint", "sh", "--", image.as_str(), "-c", script].map(str::to_owned));
+    let run: Vec<String> = args.iter().map(|arg| yi_tools::quoted(arg)).collect();
+    (run.join(" "), format!("docker rm -f {name}"))
 }
 
 /// Removes the container a dead host left over `lane`, then its `marker`; a docker that does
@@ -301,6 +347,7 @@ pub fn placeable(home: &Path, image: &Image) -> Result<(), String> {
 
 impl Container {
     pub fn up(image: &Image, lane: &Path, notice: &dyn Fn(&str)) -> Result<Self, String> {
+        let kept = image.clone();
         let image = image.as_str();
         let (lane_text, name) = (lane.to_string_lossy().into_owned(), name_for(lane));
         // Incident: Docker Desktop's sleeping VM answers an inspect from a cache that 404s a present
@@ -322,34 +369,17 @@ impl Container {
             .map(str::to_owned)
             .to_vec();
         args.push(format!("yi.lane={lane_text}"));
-        #[cfg(unix)]
-        if let Ok(meta) = std::fs::metadata(lane) {
-            use std::os::unix::fs::MetadataExt;
-            args.extend([
-                "--user".to_owned(),
-                format!("{}:{}", meta.uid(), meta.gid()),
-            ]);
-        }
-        args.extend(["-e", "HOME=/tmp", "-w", &lane_text].map(str::to_owned));
-        // Invariant: git dirs and the lane's `.git` pointer are read-only in here: a hook, a
-        // config or a pointer written there runs under the host's next git (the settle's).
-        let pointer = lane.join(".git");
-        let mut mounts = vec![(lane.to_path_buf(), "")];
-        mounts.extend(pointer.is_file().then_some((pointer, ":ro")));
-        mounts.extend(
-            yi_permission::git_dirs(lane)
-                .into_iter()
-                .map(|dir| (dir, ":ro")),
-        );
-        for (mount, mode) in mounts {
-            let mount = mount.to_string_lossy();
-            args.extend(["-v".to_owned(), format!("{mount}:{mount}{mode}")]);
-        }
+        args.extend(mount_args(lane));
         // Invariant: `--` ends docker's flags, so even an image spelled as one is never read as one.
         args.extend(["--entrypoint", "tail", "--", image, "-f", "/dev/null"].map(str::to_owned));
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         run("docker", &args, START)?;
-        Ok(Self { name, marker: None })
+        let marker = None;
+        Ok(Self {
+            name,
+            image: kept,
+            marker,
+        })
     }
 
     /// Invariant: a root's slot is reused, unlike a child's fork, so its container leaves
@@ -362,6 +392,10 @@ impl Container {
 
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    pub fn image(&self) -> &Image {
+        &self.image
     }
 }
 

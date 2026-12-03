@@ -897,6 +897,19 @@ exec)
     done
     shift
     cd "$dir" && exec "$@" ;;
+run)
+    case " $* " in *" -d "*) exit 0 ;; esac
+    dir=.
+    while [ $# -gt 0 ]; do
+        case "$1" in
+        -w) dir=$2; shift 2 ;;
+        --) shift; break ;;
+        *) shift ;;
+        esac
+    done
+    shift
+    export yi_call=once
+    cd "$dir" && exec sh "$@" ;;
 image) echo sha256:present ;;
 esac
 exit 0
@@ -928,6 +941,20 @@ fn a_contained_sessions_children_and_cells_run_every_command_in_a_container() ->
     assert!(child.status.success(), "docker saw:\n{calls}");
     let ran = std::fs::read_to_string(bin.join("ran")).unwrap_or_default();
     assert_eq!(ran.lines().count(), 4, "{ran}");
+    // A child's result check runs in its own image, in a one-shot container over the warm copy.
+    let once = (calls.lines()).find(|call| call.starts_with("run --rm --name yi-check-"));
+    let once = once.ok_or_else(|| format!("the check ran in no container of its own:\n{calls}"))?;
+    assert!(once.contains("-- busybox:1.36 -c "), "{once}");
+    let words: Vec<&str> = once.split(' ').collect();
+    let at = words
+        .iter()
+        .position(|word| *word == "-w")
+        .and_then(|w| words.get(w + 1));
+    let at = at.ok_or("no -w")?;
+    assert!(
+        once.contains(&format!("-v {at}:{at} ")),
+        "its folder is not mounted: {once}"
+    );
     assert!(
         !ran.contains("HOST"),
         "a command ran here:\n{ran}\ndocker saw:\n{calls}"
@@ -1029,6 +1056,24 @@ async fn contained_family_child() -> TestResult {
     }
     let ran = std::fs::read_to_string(Path::new(&bin).join("ran")).unwrap_or_default();
     assert_eq!(ran.lines().count(), 4, "the cell's job never ran: {ran}");
+    // A check runs with a scrubbed environment; only a placed run carries a mark.
+    let check = "test \"${yi_call:-HOST}\" != HOST";
+    let words = [
+        ("name", "checked"),
+        ("isolation", "container:busybox:1.36"),
+        ("check", check),
+    ];
+    family.queue(vec![support::priced_reply(
+        "{\"value\": 1, \"discoveries\": []}",
+        0.0,
+    )])?;
+    family.host.spawn("go".to_owned(), kwargs(&words))?;
+    assert!(
+        family.reaches("checked", "finished").await,
+        "{:?}",
+        family.state_of("checked")
+    );
+    family.host.result("checked", None)?;
     let words = [("name", "flagged"), ("isolation", "container:--privileged")];
     let refused = family
         .host

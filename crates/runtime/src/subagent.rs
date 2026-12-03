@@ -45,7 +45,7 @@ pub(crate) struct ChildRecord {
     spawned_by: Option<String>,
     pub(crate) worktree: Option<crate::lane::fork::ChildTree>,
     /// The container this child's bash runs in; it goes when the record does (D286).
-    _container: Option<crate::node::Container>,
+    pub(crate) container: Option<crate::node::Container>,
     /// How the worktree goes at reap, once the engine has journaled it (plan section 6.6).
     pub(crate) disposition: Option<yi_types::plan::op::Choice>,
     /// Dispatched by the plan engine: its worktree goes through `submit` or a journaled
@@ -561,7 +561,7 @@ impl SubagentHost {
                     trail,
                     spawned_by: self.spawning_cell(),
                     worktree,
-                    _container: container,
+                    container,
                     disposition: None,
                     managed: false,
                     standing,
