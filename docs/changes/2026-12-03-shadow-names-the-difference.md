@@ -1,0 +1,8 @@
+---
+issue: Refs #2546
+cut: none scripts/queue_shadow.py
+decision: The queue shadow compares a pushed candidate's `Queue base` line by the base's tree, not its sha, and the shadow's merges run the merge driver from the job's own checkout (`pr_queue.DRIVER`), never from the program's scratch clone | each side records main itself seconds apart, so one base has two shas, and the scratch clone has no working tree, so the driver it named did not exist and a green landing was dropped as "not its merges" | compare by sha again in `queue_program.push_row`; point `use_driver` back at `ROOT`
+---
+The queue shadow's daily report on #2571 now says where a differing tick parted from the live one. Each differing row names, on both sides, the first field that differs: a JSON key with each side's value, or the first line of a pushed commit that differs, or `absent` on the side that did not write, with the program's own last `queue:` line beside its absence. The first differing row of a tick reads `differed: first`, and rows keep the live tick's write order.
+
+Three differences from the first day were the shadow's own faults, not the program's, and are fixed. Two candidate pushes read `differed` with one tree because each side builds on its own record of main, so each candidate's message named a different base sha; the base is now compared by its tree. A landing (run 30262, #2581) read as the program doing nothing because the shadow rebuilt the merges with a merge driver path that does not exist in its scratch clone, so a baseline both sides moved conflicted and the program dropped the candidate; the driver now comes from the job's checkout. And a live label removal, which sends no body, showed as `—`, the same as no write; it now shows the removal.

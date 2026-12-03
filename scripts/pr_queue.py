@@ -492,8 +492,12 @@ def closing(body):
     return list(dict.fromkeys(int(n) for word, named, n in CITE.findall(body or "") if word.lower() == "closes" and not named))
 
 
+# Incident: the shadow's clone has no checkout, so a driver read from ROOT there failed and dropped #2581's green landing.
+DRIVER = ROOT / "scripts/merge_baseline.py"
+
+
 def use_driver(cwd):
-    git("config", "merge.baseline.driver", f"{sys.executable} {ROOT / 'scripts/merge_baseline.py'} %O %A %B", cwd=cwd)
+    git("config", "merge.baseline.driver", f"{sys.executable} {DRIVER} %O %A %B", cwd=cwd)
 
 
 def same_tree(base, tip, recipe):
