@@ -6,8 +6,8 @@
 """
 import collections, json, os, queue, shutil, signal, socket as sockets, subprocess, threading, time, warnings, weakref
 
-from ._core import (ALLOW, ALWAYS, DENY, Answer, Ask, AskOption, Busy, ChildUpdate, Core, Denied, Failed,
-                    NotYet, SessionInfo, Text, Tool, ToolCall, ToolEnd, ToolStart, argv, tool)
+from ._core import (ALLOW, ALWAYS, DENY, WALL_REFUSALS, Answer, Ask, AskOption, Busy, ChildUpdate, Core, Denied, Failed,
+                    NotYet, SessionInfo, Text, Tool, ToolCall, ToolEnd, ToolStart, WallRefused, argv, tool)
 from . import _inside
 from ._inside import OutsideOnly
 from ._version import VERSION as __version__
@@ -17,7 +17,7 @@ from .plan import Plan, PlanError, Reader, Refused, SpecDrift, Stale, Todo, Writ
 
 __all__ = ["ALLOW", "ALWAYS", "DENY", "AgentEvent", "Answer", "Ask", "AskOption", "Busy", "ChildUpdate", "Daemon",
            "Denied", "Failed", "NotYet", "OutsideOnly", "Session", "SessionInfo", "SessionStats", "Text", "Tool",
-           "ToolCall", "ToolEnd", "ToolStart", "Turn", "Yi", "ask", "connect", "run", "session", "tool", "Plan",
+           "ToolCall", "ToolEnd", "ToolStart", "Turn", "WallRefused", "Yi", "ask", "connect", "run", "session", "tool", "Plan",
            "PlanError", "Reader", "Refused", "SpecDrift", "Stale", "Todo", "Writer", "cmd", "contract", "example",
            "schema"]
 TAIL = 40
@@ -154,7 +154,9 @@ def timed_out(timeout, core, state):
 
 def with_tail(error, tail):
     said = "".join(tail).strip()
-    return Failed(f"{error}; yi acp said: {said}" if said else str(error), getattr(error, "answer", None))
+    told = f"{error}; yi acp said: {said}" if said else str(error)
+    kind = WallRefused if any(mark in told for mark in WALL_REFUSALS) else Failed
+    return kind(told, getattr(error, "answer", None))
 
 
 def socket_path(socket=None):

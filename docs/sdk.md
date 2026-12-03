@@ -630,7 +630,7 @@ prompt would wait on itself (start a child instead); `connect()`; `stats()`, `st
 process of the program's holds the session; and the goal verbs (`goal()`, `goal_create()`,
 `goal_update()`), because the kernel's host channel drops a reply's top-level `status`, which is a
 goal's state, so a cell would read a goal with none (apex/yi#2523). `session()` takes no
-arguments there: `model=`, `cwd=`, `here=`, `system=`, `approve=`, `on_ask=`, `tools=`, `scope=`, an `id`
+arguments there: `model=`, `cwd=`, `here=`, `system=`, `approve=`, `on_ask=`, `tools=`, `scope=`, the deny words, an `id`
 or `last=True` each pick or launch a session, and the cell's is already running, so each raises
 rather than being dropped (a child still takes `model=`: `s.run(prompt, model=...)`). `s.id` is
 None, since a cell is not told its session's id. Every other way to reach Yi raises too in a
@@ -767,27 +767,74 @@ root session, so these launch flags are that session's own; `--system` was check
 ACP session's system text. On a daemon session, see the section above; `system=`, `here=`,
 `session_dir=`, `deadline_s=` and `unattended=` raise `NotYet` there, and so does a `testing.faux` model, since `yi serve` refuses `--faux`.
 
-`scope=` narrows what the session may write: a glob, or a list of them, passed as `--scope`, which
-`yi ask` takes too and means the same.
+Four words only narrow what the session may do, each a string or a list of them passed as its
+repeatable flag, which `yi ask` takes too and means the same:
 
 ```python
-yi.ask("Fix the eval harness.", scope="evals/**")
+yi.ask("Fix the eval harness.", scope="evals/**", deny_write=["secrets"], deny_read=".env", deny_url="https://")
 ```
 
-The glob is relative to the working tree: a write inside the tree that no scope names is refused in
-every mode, `yolo` included, and the model reads why (`lock.rs is outside this run's write scope
-(evals/**)`). Scope is judged on each call's paths and redirects (a `write` or `edit` path, a
-`grep` apply, a shell command's redirects), not by a sandbox, so a program that writes a file its
-own way (`python -c "open('x', 'w')"`) is not stopped by it. An absolute glob is refused as `yi
-ask` refuses it, and since `yi acp` builds a session at its first prompt, that turn ends `error`
-with `scope: "/abs/**" is not relative to the working directory` and nothing runs. A daemon session
-refuses `scope=` with `NotYet`: its workers launch with the daemon's own flags, shared by every
-client.
+`scope=` (`--scope`) is a glob relative to the working tree: a write inside the tree that no
+scope names is refused in every mode, `yolo` included. Scope is judged on the call itself (a
+`write` or `edit` path, a `grep` apply, a shell command's redirects), not by a sandbox, so a
+program that writes a file its own way (`python -c "open('x', 'w')"`) is not stopped by it. An
+absolute glob is refused as `yi ask` refuses it, and since `yi acp` builds a session at its first
+prompt, that turn ends `error` with `scope: "/abs/**" is not relative to the working directory`
+and nothing runs. Yi does not journal the scope (apex/yi#2551): a reopen without it is not narrowed,
+and nothing says so, so give it again on every reopen.
 
-The word belongs to the process, not to the stored session: Yi does not journal the scope
-(apex/yi#2551). A session reopened by id, by name, with `last=True` or by `yi ask --continue`
-without it is not narrowed, and nothing says so, since no process can tell which words an earlier
-one was given. Give it again on every reopen.
+`deny_write=`, `deny_read=` and `deny_url=` (`--deny-write`, `--deny-read`, `--deny-url`) wall
+the session at launch: a path relative to the working directory or absolute (`deny_read` walls
+reads and writes under it, `deny_write` writes), and a URL prefix with its scheme
+(`https://walled.example`, or a Yi address such as `local://notes`). They are read by the same code
+as the wall `rlm.run` gives a child, and they bind harder: every tool, host verb and child the
+session starts meets the wall table, which refuses what cannot be checked. A deny path is a path,
+never a glob. A path that does not exist yet is accepted and walled once it exists; one entry
+per flag (`--deny-read a --deny-read b`), so a comma list that names no path is refused. A value
+that starts with `-` takes the `=` form: `--deny-read=-notes`.
+
+The wall is checked before the session starts, and a wall it cannot hold is refused then, with no
+model call: `Session` and `ask` raise `yi.WallRefused` (a `Failed`) carrying `yi acp`'s reason, and
+`yi ask` exits 2 with it on stderr. It is refused when:
+
+- a `deny_read` entry is a file git already holds (tracked, in any commit, stash or reflog, or bytes
+  git's store has): `git show` would read it past any wall. Untrack it and clear the store, as the
+  message says, or wall it with `deny_write`;
+- a `deny_read` folder holds more than 4,096 files, or git cannot answer about it;
+- a URL entry's host is not plain ASCII (`bücher.example`, `walled%2Eexample`): write the `xn--` form.
+
+Where it binds:
+
+- `read`, `write`, `edit`, `grep` and fetches are refused before they run, naming the entry.
+- Shell commands (`bash`, `ipython`, checks, `exec` jobs) run only inside the sandbox, with the
+  wall in its profile, so `cat .env` or `echo x > docs/y` fail there. With no sandbox, or with
+  `approve="yolo"` (which runs commands outside it), the session runs no shell at all, and the
+  model is told why. On Linux the sandbox holds files but not the network, so a session with a
+  web `deny_url` entry runs no shell there either.
+- A URL entry naming this machine (`localhost`, an address) leaves a contained command one loopback
+  port, the egress proxy's; the proxy refuses a walled host by name and every address.
+- Forks, worktree children and their merges carry the wall to their copies; the lane's push and
+  fetch skip an origin the wall covers; the browser, MCP and container children are refused.
+
+The session journals its wall, and a reopen (by id, by name, `last=True`, `yi ask --continue`, a
+daemon) that walls less of it is refused with `yi.WallRefused`, naming the entries: give the same
+words again. A reopen that walls more is let through and journals the larger wall, so every later
+reopen must repeat the larger set.
+
+The session directory is the host's: no write tool or contained command writes under it, whether
+it is `~/.yi/sessions` or a `session_dir=` (`--session-dir`), named relative, absolute or through a link, by any of those spellings or its real path; a hard link made beforehand is not covered. A session
+launched with another session directory does not know this one, so keep a walled session's
+directory out of reach of sessions launched elsewhere: the default store is protected in every
+session. A daemon session refuses all four words with `NotYet`: its workers launch with the
+daemon's own flags.
+
+What a launch wall does not stop: another name for a walled host (a second domain, a CNAME,
+wildcard DNS, a name resolving to its address), since the proxy compares names; a walled site's
+content fetched through an allowed one (a mirror, a cache, an archive); a local service named by
+this machine's own host name; an ssh config alias for a walled origin; the person's own `/land`,
+the trunk fetch a lane makes as the session starts, and hook commands, which are the person's; and a
+cell the program itself runs with `_yi/kernel_execute`, which is the program's own code and is not judged
+(apex/yi#2518): it runs in the walled kernel's sandbox, which on Linux leaves the network open.
 
 ## The bot kit (`yi_sdk.kit`)
 
@@ -831,7 +878,6 @@ A word or verb whose door the wire lacks raises `yi.NotYet` naming the door; not
 | System text on a daemon session | `system=` with `connect()` | apex/yi#2469: `yi serve` refuses `--system` and `session/new` takes none |
 | The lane choice on a daemon session | `here=` with `connect()` | the daemon's workers take no `--here`; `lanes.enabled` in its config decides |
 | `events()` from a cursor | | `session/resume`'s `replayFrom` replays stored entries, not the event stream, so `events()` tails from now |
-| A root session's wall | `deny_write=`, `deny_read=`, `deny_url=` | apex/yi#2552: a root's wall does not yet bind every path (the browser, MCP, a worktree or container child, a contained command's network, a lane); a child takes them today through `Session.run` |
 | Per-session allow rules | `allow=` | `yi ask` takes none either: rules come from `permissions.allow` in config |
 | Check loops | `check=` | `yi ask --check` re-prompts around its one prompt; a `yi acp` turn has no such loop and its turn-end record carries no check result |
 | Token limits, isolation, names for a root | `tokens=`, `isolation=`, `name=` | neither `yi ask` nor `yi acp` takes them for a root (a child does: `Session.run`; a goal's `token_budget` is one limit a root has) |

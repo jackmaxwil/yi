@@ -19,6 +19,9 @@ pub enum SessionError {
     InvalidForkTarget(String),
     #[error("Storage error: {0}")]
     Storage(String),
+    /// A reopen this session's own record refuses, the sentence naming what to pass instead.
+    #[error("{0}")]
+    Refused(String),
 }
 
 impl SessionError {
@@ -32,6 +35,7 @@ impl SessionError {
             Self::InvalidQuery(_) => "invalid_query",
             Self::InvalidForkTarget(_) => "invalid_fork_target",
             Self::Storage(_) => "storage",
+            Self::Refused(_) => "refused",
         }
     }
 }

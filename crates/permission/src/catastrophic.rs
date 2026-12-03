@@ -370,9 +370,11 @@ fn write_folded_is_catastrophic(path: &Path, context: &CatastrophicContext) -> b
     {
         return true;
     }
+    // Incident: a write by a linked store's real path overwrote a walled session's journal.
     if (context.workspace_git.iter())
         .chain(&context.host_owned)
         .any(|guarded| path.starts_with(folded(&lexical_normalize(guarded))))
+        || (context.host_owned.iter()).any(|store| path.starts_with(folded(&resolve_links(store))))
     {
         return true;
     }

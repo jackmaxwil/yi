@@ -24,6 +24,8 @@ pub(crate) struct Args {
     pub(crate) mode_pinned: bool,
     pub(crate) allow_write: Vec<String>,
     pub(crate) scope: Vec<String>,
+    /// `--deny-write`, `--deny-read`, `--deny-url`: the root's launch wall, flag and value.
+    pub(crate) deny: Vec<(String, String)>,
     pub(crate) session_dir: Option<String>,
     pub(crate) cwd: Option<String>,
     pub(crate) here: bool,
@@ -55,6 +57,47 @@ pub(crate) struct Args {
     /// `--role` after `yi models recommend`.
     pub(crate) role: Option<String>,
     pub(crate) prompt: String,
+}
+
+impl Args {
+    /// The root's launch wall: the flags read as `rlm.run` reads a child's, judged by
+    /// [`yi_runtime::Wall::launched`], and mapped across the checkout and the lane it works in.
+    pub(crate) fn wall(
+        &self,
+        checkout: &std::path::Path,
+        work: &std::path::Path,
+    ) -> Result<yi_runtime::Wall, crate::Refused> {
+        let refused = |reason: String| crate::Refused {
+            code: 2,
+            reason: format!("the launch wall: {reason}"),
+            class: yi_types::telemetry::ErrorClass::RefusalConfig,
+        };
+        if self.deny.is_empty() {
+            return Ok(yi_runtime::Wall::default());
+        }
+        let mut words = serde_json::Map::new();
+        for (flag, value) in &self.deny {
+            let key = flag.replace('-', "_");
+            if !matches!(key.as_str(), "deny_write" | "deny_read" | "deny_url") {
+                return Err(refused(format!(
+                    "--{flag} is none of --deny-write, --deny-read, --deny-url"
+                )));
+            }
+            if key != "deny_url" && value.contains(',') && !work.join(value).exists() {
+                return Err(refused(format!(
+                    "--{flag} {value}: no such path, and a comma does not separate entries; \
+                     repeat --{flag} once per entry"
+                )));
+            }
+            let list = words.entry(key).or_insert_with(|| serde_json::json!([]));
+            if let Some(list) = list.as_array_mut() {
+                list.push(value.clone().into());
+            }
+        }
+        let wall = yi_runtime::Wall::from_kwargs(&words, work).map_err(refused)?;
+        let wall = wall.launched().map_err(|why| refused(why.to_string()))?;
+        Ok(wall.across(&[checkout.to_path_buf(), work.to_path_buf()]))
+    }
 }
 
 /// Which session file `yi ask` writes to (§17.1 `--continue` / `--session`).
@@ -93,14 +136,11 @@ pub(super) fn parse_from(
     let mut no_deltas = false;
     let mut no_tools = false;
     let mut mode = None;
-    let (mut allow_write, mut scope) = (Vec::new(), Vec::new());
+    let (mut allow_write, mut scope, mut deny) = (Vec::new(), Vec::new(), Vec::new());
     let (mut session_dir, mut cwd, mut here, mut fix) = (None, None, false, false);
-    let mut binary = None;
-    let mut if_running = false;
+    let (mut binary, mut if_running) = (None, false);
     let mut socket = None;
-    let mut headless = false;
-    let mut lanes = false;
-    let mut solo = false;
+    let (mut headless, mut lanes, mut solo) = (false, false, false);
     let mut keys = None;
     let mut control = None;
     let mut frames = None;
@@ -139,6 +179,7 @@ pub(super) fn parse_from(
             Long("confirm") => mode = Some(yi_runtime::PermissionMode::Ask),
             Long("allow-write") => allow_write.push(parser.value()?.string()?),
             Long("scope") => scope.push(parser.value()?.string()?),
+            Long(f) if f.starts_with("deny-") => deny.push((f.into(), parser.value()?.string()?)),
             Long("session-dir") => session_dir = Some(parser.value()?.string()?),
             Long("cwd") => cwd = Some(parser.value()?.string()?),
             Long("here") => here = true,
@@ -200,6 +241,7 @@ pub(super) fn parse_from(
         mode_pinned: mode.is_some(),
         allow_write,
         scope,
+        deny,
         session_dir,
         cwd,
         here,
@@ -258,9 +300,13 @@ fn inert_flags(args: &Args) -> Result<(), lexopt::Error> {
             "--no-deltas needs `yi ask --json`".into(),
         ));
     }
-    if !args.scope.is_empty() && !matches!(args.command.as_str(), "ask" | "acp") {
+    let narrowed =
+        (args.scope.iter().map(|_| "scope")).chain(args.deny.iter().map(|(flag, _)| flag.as_str()));
+    if let Some(key) = narrowed.into_iter().next()
+        && !matches!(args.command.as_str(), "ask" | "acp")
+    {
         return Err(lexopt::Error::Custom(
-            "--scope needs `yi ask` or `yi acp`".into(),
+            format!("--{} needs `yi ask` or `yi acp`", key.replace('_', "-")).into(),
         ));
     }
     // The console, headless too, is a client of a daemon that never sees the cassette, and
