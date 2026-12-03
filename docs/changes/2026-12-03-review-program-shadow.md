@@ -1,6 +1,8 @@
 ---
 issue: Refs #2546
 cut: none scripts/queue_shadow.py
+cut: none scripts/pr_review.py
+cut: none scripts/queue_program.py
 shares: #2595 it pins the `uses:` lines of box.yml and review.yml; this adds a path to box.yml's list and steps after review.yml's last
 shares: #2605 it edits the request budget line of check_guardrails.sh; this adds the review program's selfcheck beside the queue's
 shares: #2363 it edits check_guardrails.sh elsewhere; this adds one selfcheck line beside the queue's
