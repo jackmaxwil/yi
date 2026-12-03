@@ -138,10 +138,8 @@ fn settled_tree(cwd: &Path) -> Option<String> {
         .flatten()
 }
 
-fn turn_start_tree(store: &yi_session::SharedSession) -> Option<String> {
-    let session = yi_session::lock_session(store);
-    let entries: Vec<&Entry> = session.entries().collect();
-    entries.into_iter().rev().find_map(|entry| match entry {
+fn turn_start(entry: &Entry) -> Option<CheckpointData> {
+    match entry {
         Entry::Custom {
             custom_type,
             data: Some(data),
@@ -150,10 +148,18 @@ fn turn_start_tree(store: &yi_session::SharedSession) -> Option<String> {
             serde_json::from_value::<CheckpointData>(data.clone())
                 .ok()
                 .filter(|start| start.at == CheckpointAt::TurnStart)
-                .map(|start| start.tree)
         }
         _ => None,
-    })
+    }
+}
+
+fn turn_start_tree(store: &yi_session::SharedSession) -> Option<String> {
+    let session = yi_session::lock_session(store);
+    let entries: Vec<&Entry> = session.entries().collect();
+    entries
+        .into_iter()
+        .rev()
+        .find_map(|entry| turn_start(entry).map(|start| start.tree))
 }
 
 /// Incident: a turn of 22 read-only commands was told "3 changes have landed" and "Work landed",
@@ -334,18 +340,6 @@ pub fn undo_to(
                 ..
             }
         )
-    };
-    let turn_start = |entry: &Entry| match entry {
-        Entry::Custom {
-            custom_type,
-            data: Some(data),
-            ..
-        } if custom_type == CHECKPOINT_ENTRY_TYPE => {
-            serde_json::from_value::<CheckpointData>(data.clone())
-                .ok()
-                .filter(|start| start.at == CheckpointAt::TurnStart)
-        }
-        _ => None,
     };
     let after = entries.get(at..).unwrap_or_default().iter();
     let before = entries.get(..at).unwrap_or_default().iter().rev();

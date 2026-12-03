@@ -162,7 +162,7 @@ pub(super) fn observe(
                 deliver(custom(NUDGE_CUSTOM_TYPE, first_list_text(), false));
             }
         }
-    } else if progress.open > 0 && cycle.work(landed) {
+    } else if progress.open > 0 && !unmoved() && cycle.work(landed) {
         deliver(custom(NUDGE_CUSTOM_TYPE, nudge_text(&list), false));
     }
 }
