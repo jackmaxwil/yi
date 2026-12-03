@@ -4090,3 +4090,52 @@ fn an_acp_resume_of_a_walled_session_never_runs_it_with_less() -> TestResult {
     }
     Ok(())
 }
+
+/// Dies with `yi acp --session-dir` (yi-sdk's `session_dir=`) named through a link protected by
+/// that spelling only: a session under yolo writes a walled session's file by its real path.
+#[test]
+fn an_acp_session_never_writes_a_linked_session_dir_by_its_real_path() -> TestResult {
+    let dir = temp_dir("linked-store")?;
+    std::fs::create_dir_all(dir.join("real"))?;
+    std::os::unix::fs::symlink(dir.join("real"), dir.join("sessions"))?;
+    let quiet = dir.join("quiet.jsonl");
+    std::fs::write(&quiet, crate::tui_drive::cassette_lines(&[], "done"))?;
+    let quiet = quiet.display().to_string();
+    let walled = ["--model", "faux/faux-1", "--yolo", "--deny-read", ".env"];
+    let mut first = AcpClient::spawn_with(&dir, &[&walled[..], &["--faux", &quiet]].concat())?;
+    let id = new_faux_session(&mut first, &dir)?;
+    prompt_until_idle(&mut first, "3", &id, "go")?;
+    first.finish()?;
+    let real = std::fs::canonicalize(dir.join("real"))?;
+    let mut stored = Vec::new();
+    for entry in std::fs::read_dir(&real)? {
+        let entry = entry?.path();
+        for file in std::fs::read_dir(&entry).into_iter().flatten() {
+            let file = file?.path();
+            if file.extension().is_some_and(|ext| ext == "jsonl") {
+                stored.push(file);
+            }
+        }
+    }
+    let [journal] = &stored[..] else {
+        return Err(format!("one session file expected: {stored:?}").into());
+    };
+    let before = std::fs::read_to_string(journal)?;
+    let call = (
+        "write",
+        json!({"path": journal.display().to_string(), "content": "x"}),
+    );
+    let writes = dir.join("writes.jsonl");
+    std::fs::write(&writes, crate::tui_drive::cassette_lines(&[call], "done"))?;
+    let writes = writes.display().to_string();
+    let yolo = ["--model", "faux/faux-1", "--yolo", "--faux", &writes];
+    let mut second = AcpClient::spawn_with(&dir, &yolo)?;
+    let other = new_faux_session(&mut second, &dir)?;
+    prompt_until_idle(&mut second, "3", &other, "go")?;
+    second.finish()?;
+    assert!(
+        std::fs::read_to_string(journal)?.starts_with(&before),
+        "the model rewrote a stored session file"
+    );
+    Ok(())
+}

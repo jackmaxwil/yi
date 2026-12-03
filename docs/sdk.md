@@ -822,7 +822,7 @@ words again. A reopen that walls more is let through and journals the larger wal
 reopen must repeat the larger set.
 
 The session directory is the host's: no write tool or contained command writes under it, whether
-it is `~/.yi/sessions` or a `session_dir=` (`--session-dir`), named relative or absolute. A session
+it is `~/.yi/sessions` or a `session_dir=` (`--session-dir`), named relative, absolute or through a link, by any of those spellings or its real path; a hard link made beforehand is not covered. A session
 launched with another session directory does not know this one, so keep a walled session's
 directory out of reach of sessions launched elsewhere: the default store is protected in every
 session. A daemon session refuses all four words with `NotYet`: its workers launch with the

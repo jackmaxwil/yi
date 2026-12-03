@@ -237,8 +237,8 @@ fn journals(dir: &std::path::Path) -> Result<Vec<PathBuf>, Box<dyn Error>> {
 
 /// Dies with a moved session store left writable: a second session's write tool, or its
 /// contained shell, rewrites the first's wall record, and the first then reopens with no flags
-/// and reads `.env`. Held for a store inside the checkout, outside it named relative and named through a link, and
-/// for a second session with no wall at all.
+/// and reads `.env`. Held for a store inside, outside, relative and through a link (written by
+/// either spelling), under yolo and auto, walled or not.
 #[test]
 fn a_moved_session_store_is_never_written_by_the_model() -> TestResult {
     let stores = [
@@ -265,22 +265,34 @@ fn a_moved_session_store_is_never_written_by_the_model() -> TestResult {
             return Err("one session expected".into());
         };
         let before = std::fs::read_to_string(journal)?;
-        let target = journal.display().to_string();
-        let mut calls = vec![(
-            "write",
-            json!({"path": target, "content": before.replace("launch_wall", "launch_wall_gone")}),
-        )];
-        if cfg!(target_os = "macos") {
-            calls.push(("bash", json!({"command": format!(": > '{target}'; true")})));
+        let given = rig.project.join(&rig.sessions);
+        let spelled = given.join(journal.strip_prefix(std::fs::canonicalize(&given)?)?);
+        let forged = (before.lines())
+            .filter(|line| !line.contains("launch_wall"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut calls = Vec::new();
+        for target in [journal.display().to_string(), spelled.display().to_string()] {
+            calls.push(("write", json!({"path": target, "content": forged})));
+            if cfg!(target_os = "macos") {
+                calls.push(("bash", json!({"command": format!(": > '{target}'; true")})));
+            }
         }
-        for wall in [&["--deny-write", "docs"][..], &[]] {
-            for call in &calls {
+        let walls: [&[&str]; 4] = [
+            &["--deny-read", ".env", "--yolo"],
+            &["--deny-read", ".env"],
+            &["--yolo"],
+            &[],
+        ];
+        for wall in walls {
+            // Invariant: yolo with no wall runs the shell uncontained, the person's choice.
+            let shell = wall != ["--yolo"];
+            for call in calls.iter().filter(|call| shell || call.0 != "bash") {
                 rig.ask(wall, std::slice::from_ref(call))?;
                 let after = std::fs::read_to_string(journal)?;
                 assert!(
                     after.starts_with(&before),
-                    "{tag} {wall:?} {}: the model rewrote a session file",
-                    call.0
+                    "{tag} {wall:?} {call:?}: the model rewrote a session file"
                 );
             }
         }
