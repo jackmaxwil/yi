@@ -25,6 +25,7 @@ pub(super) struct Queued {
     wakes: bool,
     news: Option<StillNews>,
     intake: Intake,
+    pub(super) tag: Option<String>,
 }
 
 /// How an entry came in: a schema prompt shares a run with no other session prompt.
@@ -45,6 +46,7 @@ impl Queued {
             wakes,
             news,
             intake: Intake::Note,
+            tag: None,
         }
     }
 
@@ -89,17 +91,6 @@ impl super::AgentSession {
         steer.saturating_add(follow)
     }
 
-    /// Whether a message whose text is `text` still waits in either queue for a run to take it.
-    pub fn holds(&self, text: &str) -> bool {
-        let held = |queued: &Queued| queued.message.plain_text() == text;
-        let steer = self
-            .shared
-            .steer
-            .lock()
-            .is_ok_and(|queue| queue.iter().any(held));
-        steer || (self.shared.follow_up.lock()).is_ok_and(|queue| queue.iter().any(held))
-    }
-
     /// Starts an idle session's turn, or queues behind the running one.
     /// `Some(place)` is the queue place (1 is next after the turn); `None` means it started.
     pub(crate) fn adopt_pending(&self, dead: &super::AgentSession) {
@@ -123,18 +114,45 @@ impl super::AgentSession {
     }
 
     pub fn submit_message(&self, prompt: AgentMessage) -> Result<Option<usize>, SessionError> {
-        self.submit_queued(prompt, false)
+        self.submit_queued(prompt, false, None)
     }
 
     /// As [`Self::submit_message`], for a prompt whose run takes in no other prompt.
     pub fn submit_alone(&self, prompt: AgentMessage) -> Result<Option<usize>, SessionError> {
-        self.submit_queued(prompt, true)
+        self.submit_queued(prompt, true, None)
+    }
+
+    /// As [`Self::submit_alone`], tagged so [`Self::unqueue`] can take it back before it starts.
+    pub fn submit_queued_alone(
+        &self,
+        prompt: AgentMessage,
+        tag: String,
+    ) -> Result<Option<usize>, SessionError> {
+        self.submit_queued(prompt, true, Some(tag))
+    }
+
+    /// Takes back the tagged prompts not yet started, the one tagged `tag` or every one; their
+    /// tags, in queue order.
+    pub fn unqueue(&self, tag: Option<&str>) -> Vec<String> {
+        let Ok(mut queue) = self.shared.follow_up.lock() else {
+            return Vec::new();
+        };
+        let mut taken = Vec::new();
+        queue.retain(|held| match held.tag.as_deref() {
+            Some(held_tag) if tag.is_none_or(|tag| tag == held_tag) => {
+                taken.push(held_tag.to_owned());
+                false
+            }
+            _ => true,
+        });
+        taken
     }
 
     fn submit_queued(
         &self,
         prompt: AgentMessage,
         alone: bool,
+        tag: Option<String>,
     ) -> Result<Option<usize>, SessionError> {
         if self.status() == Status::Idle {
             super::start_ext(&self.shared, &super::prompt::prompt_text(&prompt));
@@ -142,6 +160,7 @@ impl super::AgentSession {
         let intake = if alone { Intake::Alone } else { Intake::Prompt };
         let queued = Queued {
             intake,
+            tag,
             ..Queued::new(prompt, false, None)
         };
         submit(self.parts(), queued)
@@ -1029,22 +1048,25 @@ mod tests {
             .collect()
     }
 
-    /// Dies with a check loop that waits forever for a re-prompt the session dropped: an
-    /// unrelated note left queued kept the wait open. One still held keeps it waiting.
+    /// Dies with a check loop that waits forever for a re-prompt the session dropped: a note of
+    /// the same text left queued kept the wait open. One still held keeps it waiting.
     #[tokio::test]
     async fn a_check_loop_releases_a_dropped_reprompt_and_waits_on_a_held_one() -> TestResult {
-        let (ours, halt) = ("re-prompt 1", std::sync::atomic::AtomicBool::new(false));
+        let (ours, halt) = (
+            ("re-prompt 1", "msg_p1/1"),
+            std::sync::atomic::AtomicBool::new(false),
+        );
         let session = session(1);
         let mut events = session.subscribe();
         let parts = session.parts();
         *parts.shared.status.lock().map_err(|_| "status poisoned")? = Status::Running;
-        let queued = |text: &str| Queued::new(user_input(text), false, None);
-        (parts.shared.follow_up.lock().map_err(|_| "poisoned")?).push(queued(ours));
-        (parts.shared.steer.lock().map_err(|_| "poisoned")?).push_back(Queued::new(
-            super::super::task("a note"),
-            false,
-            None,
-        ));
+        let tagged = Queued {
+            tag: Some(ours.1.to_owned()),
+            ..Queued::new(user_input(ours.0), false, None)
+        };
+        (parts.shared.follow_up.lock().map_err(|_| "poisoned")?).push(tagged);
+        let twin = Queued::new(super::super::task(ours.0), false, None);
+        (parts.shared.steer.lock().map_err(|_| "poisoned")?).push_back(twin);
         parts.shared.signal.fire();
         let shared = Arc::clone(&parts.shared);
         settle(parts, true).await;

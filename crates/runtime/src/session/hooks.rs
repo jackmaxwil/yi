@@ -236,6 +236,14 @@ impl AgentSession {
         self.shared.signal.fire();
     }
 
+    /// Whether the prompt submitted tagged `tag` still waits in either queue for a run to take it.
+    pub fn holds(&self, tag: &str) -> bool {
+        let held = |queued: &Queued| queued.tag.as_deref() == Some(tag);
+        let (steer, follow) = (&self.shared.steer, &self.shared.follow_up);
+        steer.lock().is_ok_and(|queue| queue.iter().any(held))
+            || follow.lock().is_ok_and(|queue| queue.iter().any(held))
+    }
+
     /// True from an [`Self::abort`] until the next run starts: what stops work between runs.
     pub(crate) fn abort_flag(&self) -> yi_tools::CancelFlag {
         let shared = Arc::clone(&self.shared);

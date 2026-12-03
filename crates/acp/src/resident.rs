@@ -98,6 +98,17 @@ pub(crate) fn refuse(
     why: &str,
 ) {
     let waiting = std::mem::take(&mut *crate::update::queued(prompts));
+    tell(sink, session_id, waiting, code, why);
+}
+
+/// Each prompt answered `why`, or, already answered, told by name that it was dropped.
+pub(crate) fn tell(
+    sink: &LineSink,
+    session_id: &str,
+    waiting: Vec<crate::update::PendingPrompt>,
+    code: i64,
+    why: &str,
+) {
     for prompt in waiting {
         match prompt.request {
             Some(request) => respond(sink, request, Err((code, why.to_owned()))),
@@ -207,12 +218,14 @@ mod tests {
                 message_id: "pending-id".to_owned(),
                 request: Some(json!({"id": "pending"})),
                 schema: None,
+                queued: false,
             },
             crate::update::PendingPrompt {
                 text: "acknowledged".to_owned(),
                 message_id: "acknowledged-id".to_owned(),
                 request: None,
                 schema: None,
+                queued: false,
             },
         ]));
         let sink: LineSink = std::sync::Arc::new(|_| {});

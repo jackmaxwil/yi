@@ -532,6 +532,7 @@ mod lag_tests {
                 message_id: pending.to_owned(),
                 request: Some(serde_json::json!(7)),
                 schema: None,
+                queued: false,
             };
             let ids = IdMap::with_prompts(0, Arc::new(Mutex::new(vec![prompt])));
             super::halt_refused(&checks, &ids);

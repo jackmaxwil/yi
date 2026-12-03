@@ -246,12 +246,12 @@ impl Chase {
     }
 }
 
-/// How the next run that took the user message `ours` ended, once the session is idle; a run
-/// that did not take it (a wake) is skipped. None when it never will run, or `halt` is set.
+/// How the next run that took the user message `ours`, submitted tagged `tag`, ended, once the
+/// session is idle; another run (a wake) is skipped. None when it never will run, or on `halt`.
 pub async fn run_end(
     events: &mut tokio::sync::broadcast::Receiver<AgentEvent>,
     session: &crate::AgentSession,
-    ours: &str,
+    (ours, tag): (&str, &str),
     halt: &AtomicBool,
 ) -> Option<FinalKind> {
     let (mut close, mut took) = (crate::run_close::RunClose::default(), false);
@@ -259,7 +259,7 @@ pub async fn run_end(
         // Invariant: a run's events are sent before it goes idle, so an idle session that no
         // longer holds ours, with none of its events unread, dropped it and will never run it.
         let dropped = !took
-            && !session.holds(ours)
+            && !session.holds(tag)
             && session.status() == crate::Status::Idle
             && events.is_empty();
         if dropped || halt.load(Ordering::SeqCst) {

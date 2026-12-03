@@ -381,6 +381,11 @@ fn every_prompt_sent_while_a_check_runs_is_refused_naming_it() -> TestResult {
                                        "_meta": {"yi": {"check": ["true"]}}}),
         ),
         (
+            "q",
+            "_yi/queue",
+            json!({"sessionId": session, "prompt": text("after")}),
+        ),
+        (
             "s",
             "_yi/steer",
             json!({"sessionId": session, "text": "and this"}),
@@ -399,7 +404,10 @@ fn every_prompt_sent_while_a_check_runs_is_refused_naming_it() -> TestResult {
         );
     }
     std::fs::write(&go, "")?;
-    assert_eq!(said, [true; 4], "a prompt or steer got past the open check");
+    assert_eq!(
+        said, [true; 5],
+        "a prompt, a queue or a steer got past the open check"
+    );
     let frames = client.read_until(idle)?;
     client.finish()?;
     let turn = record(&frames);
@@ -412,6 +420,44 @@ fn every_prompt_sent_while_a_check_runs_is_refused_naming_it() -> TestResult {
         (json!(1), json!(["msg_p1"])),
         "{turn}"
     );
+    Ok(())
+}
+
+/// Dies with a checked prompt sharing the session with a queued one: sent while a run ran and
+/// a `_yi/queue` prompt waited, its loop held that queued run's end and claimed its id.
+#[test]
+fn a_checked_prompt_behind_a_queued_one_is_refused_and_the_queue_runs_as_its_own() -> TestResult {
+    let rig = rig("queued", &[Turn::Run("sleep 2"), Turn::Say("queued done")])?;
+    let (mut client, session) = rig.open(&[])?;
+    let text = |text: &str| json!([{"type": "text", "text": text}]);
+    let first = json!({"sessionId": session, "prompt": text("first")});
+    client
+        .send(&json!({"jsonrpc": "2.0", "id": "f", "method": "session/prompt", "params": first}))?;
+    let update = |frame: &Value| frame["params"]["update"].clone();
+    client.read_until(|frame| {
+        update(frame)["sessionUpdate"] == "tool_call_update"
+            && update(frame)["status"] == "in_progress"
+    })?;
+    client.request(
+        "q",
+        "_yi/queue",
+        json!({"sessionId": session, "prompt": text("after")}),
+    )?;
+    let refused = checked(&mut client, &session, &["true"])?;
+    let said = refused
+        .last()
+        .map(|frame| frame["error"]["message"].to_string());
+    let mut ids = Vec::new();
+    while ids.len() < 2 {
+        let frames = client.read_until(idle)?;
+        ids.push(record(&frames)["messageIds"].clone());
+    }
+    client.finish()?;
+    assert!(
+        said.unwrap_or_default().contains("has prompts waiting"),
+        "{refused:?}"
+    );
+    assert_eq!(ids, [json!(["msg_p1"]), json!(["msg_p2"])]);
     Ok(())
 }
 

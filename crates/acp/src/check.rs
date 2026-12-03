@@ -52,12 +52,12 @@ pub(crate) fn commands(params: &Value) -> Result<Vec<String>, String> {
 pub(crate) fn spawn(
     session: Arc<AgentSession>,
     mut events: Receiver<AgentEvent>,
-    (mut chase, prompt): (Chase, String),
+    (mut chase, prompt, tag): (Chase, String, String),
     checks: &Checks,
 ) {
     let (done, halt) = (checks.done.clone(), chase.halt());
     tokio::spawn(async move {
-        let mut ended = end_of(run_end(&mut events, &session, &prompt, &halt).await);
+        let mut ended = end_of(run_end(&mut events, &session, (&prompt, &tag), &halt).await);
         let released = loop {
             let reprompt = match chase.after(ended.take()).await {
                 Step::Release(released) => break released,
@@ -66,18 +66,24 @@ pub(crate) fn spawn(
             if halt.load(Ordering::SeqCst) {
                 continue;
             }
-            let ours = reprompt.plain_text();
+            let (ours, again) = (
+                reprompt.plain_text(),
+                format!("{tag}/{}", chase.reprompts()),
+            );
             // Incident: events piled up while the check ran could lag the reader past the start
             // of this run, judging it before it began; read from here on.
             events = events.resubscribe();
-            if session.submit_alone(reprompt).is_err() {
+            if session
+                .submit_queued_alone(reprompt, again.clone())
+                .is_err()
+            {
                 ended = Some("stop".to_owned());
                 continue;
             }
             if halt.load(Ordering::SeqCst) {
                 session.abort();
             }
-            ended = end_of(run_end(&mut events, &session, &ours, &halt).await);
+            ended = end_of(run_end(&mut events, &session, (&ours, &again), &halt).await);
         };
         let cancelled = released.cancelled();
         let _closed_session_reads_no_record = done.send((released.record(), cancelled));
@@ -135,6 +141,14 @@ impl Checks {
             "_meta.yi.check: the session is checking `{commands}` for an earlier prompt; a prompt waits until that check releases"
         );
         Some((crate::INVALID_PARAMS, why))
+    }
+
+    /// A steer with no run in flight would start one beside the open check.
+    pub(crate) fn steer(&self, session: &AgentSession) -> Result<(), (i64, String)> {
+        match session.status() {
+            yi_runtime::Status::Idle => self.refusal().map_or(Ok(()), Err),
+            _ => Ok(()),
+        }
     }
 
     /// A cancel, or a refusal of the checked prompt itself, stops its loop for good.

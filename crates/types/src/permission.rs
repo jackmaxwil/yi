@@ -52,8 +52,8 @@ impl crate::entry::CustomRecord for SessionPermissionRule {
     const TYPE: &'static str = PERMISSION_RULE_ENTRY;
 }
 
-/// The deny entries a session was launched with, resolved: a reopen without the same wall is
-/// refused, so a session never runs unwalled past the person who walled it.
+/// The deny entries and write scope a session was launched with, resolved: a reopen keeps them,
+/// so a session never runs wider than the person who narrowed it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LaunchWallRecord {
@@ -63,6 +63,9 @@ pub struct LaunchWallRecord {
     pub deny_read: Vec<String>,
     #[serde(default)]
     pub deny_url: Vec<String>,
+    /// The `--scope` globs; absent on a record written before scope was journaled.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scope: Vec<String>,
     #[serde(default, flatten)]
     pub extra: std::collections::BTreeMap<String, serde_json::Value>,
 }
