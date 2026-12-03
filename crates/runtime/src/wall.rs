@@ -481,7 +481,7 @@ fn stored(entry: &Path) -> Option<StoredRead> {
 }
 
 /// Incident: a hard link to a walled file is a second name the path tests miss, so a fork copied
-/// it and a snapshot stored it. The untracked names under `top` that are one of these files.
+/// it and a snapshot stored it. The names under `top`, tracked or not, that are one of these files.
 pub(crate) fn other_names(top: &Path, entries: &[PathBuf]) -> Result<Vec<String>, String> {
     use std::os::unix::fs::MetadataExt;
     let id = |meta: &std::fs::Metadata| (meta.dev(), meta.ino());
@@ -496,6 +496,7 @@ pub(crate) fn other_names(top: &Path, entries: &[PathBuf]) -> Result<Vec<String>
         "ls-files",
         "-z",
         "--full-name",
+        "--cached",
         "--others",
         "--exclude-standard",
     ];

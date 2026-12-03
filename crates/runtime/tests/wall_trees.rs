@@ -457,24 +457,55 @@ async fn a_fork_holds_no_copy_of_a_read_walled_file() -> TestResult {
     }
     let copy = tree.join("untracked.txt").display().to_string();
     let wall = launched(&rig.repo, Table::default())?;
-    for (name, args) in [
-        ("read", json!({"path": copy})),
-        ("bash", json!({"command": format!("cat {copy}")})),
-    ] {
-        let tool = yi_tools::builtin_tools()
-            .into_iter()
-            .find(|tool| tool.name() == name);
-        let cancelled: yi_tools::CancelFlag = Arc::new(|| false);
-        let adapter =
-            yi_runtime::ToolAdapter::new(tool.ok_or(name)?, rig.repo.clone(), cancelled, None)
-                .with_wall(wall.clone());
-        let args = args.as_object().cloned().unwrap_or_default();
-        let signal = yi_loop::interrupt::InterruptSignal::default();
-        let outcome = yi_loop::AgentTool::execute(&adapter, "c1", args, &signal).await;
-        let said = json!(outcome.result).to_string();
-        assert!(!said.contains("SECRET"), "{name}: {said}");
+    let said = call(
+        &rig.root,
+        &rig.repo,
+        &wall,
+        false,
+        "read",
+        json!({"path": copy}),
+    )
+    .await?;
+    assert!(!said.contains("SECRET"), "read: {said}");
+    if !yi_tools::Sandbox::available() {
+        println!("skipped the bash leg: this host has no sandbox, so a launch wall refuses bash");
+        return Ok(());
     }
+    let cat = json!({"command": format!("cat {copy}")});
+    let said = call(&rig.root, &rig.repo, &wall, true, "bash", cat).await?;
+    assert!(said.contains("No such file"), "bash: {said}");
     Ok(())
+}
+
+/// One call of the built-in tool `name` in `cwd` under `wall`, through the seam a session runs,
+/// its broker holding a sandbox when `sandboxed`; the result as text.
+async fn call(
+    root: &Path,
+    cwd: &Path,
+    wall: &Wall,
+    sandboxed: bool,
+    name: &str,
+    args: Value,
+) -> Result<String, Box<dyn Error>> {
+    let tool = yi_tools::builtin_tools()
+        .into_iter()
+        .find(|tool| tool.name() == name);
+    let broker = sandboxed.then(|| {
+        let sandbox = yi_tools::Sandbox::for_workspace(cwd, &root.join("home"), None);
+        let mode = yi_permission::PermissionMode::Auto;
+        let events = tokio::sync::broadcast::channel(8).0;
+        let broker =
+            yi_runtime::PermissionBroker::new(mode, cwd.to_path_buf(), Vec::new(), None, events);
+        Arc::new(broker.with_sandbox(Some(sandbox)).for_child(wall, cwd))
+    });
+    let cancelled: yi_tools::CancelFlag = Arc::new(|| false);
+    let adapter =
+        yi_runtime::ToolAdapter::new(tool.ok_or(name)?, cwd.to_path_buf(), cancelled, broker)
+            .with_wall(wall.clone());
+    let args = args.as_object().cloned().unwrap_or_default();
+    let signal = yi_loop::interrupt::InterruptSignal::default();
+    let outcome = yi_loop::AgentTool::execute(&adapter, "c1", args, &signal).await;
+    Ok(json!(outcome.result).to_string())
 }
 
 fn real(path: &Path) -> PathBuf {
@@ -642,13 +673,15 @@ async fn a_launch_walled_child_is_held_to_its_parents_launch() -> TestResult {
     Ok(())
 }
 
-/// A hard link to a walled file is a second name for it: a fork copies no file under that name
-/// and no snapshot stores its bytes.
+/// A hard link to a walled file is a second name for it, untracked or a tracked file's: a fork
+/// copies no file under that name and no snapshot stores its bytes.
 #[tokio::test]
 async fn a_hard_link_to_a_walled_file_is_never_copied_or_stored() -> TestResult {
     let root = Scratch::new("yi-wall-hard-link")?;
     let repo = repo(&root)?;
     std::fs::hard_link(repo.join("untracked.txt"), repo.join("hl.txt"))?;
+    std::fs::remove_file(repo.join("open.txt"))?;
+    std::fs::hard_link(repo.join("untracked.txt"), repo.join("open.txt"))?;
     let (_family, registry) = host(&root, &repo, "parent", &launched(&repo, Table::default())?);
     let before = worktrees(&repo)?;
     ask(&registry, "tree.fork", json!({"name": "f"})).await?;
@@ -656,7 +689,10 @@ async fn a_hard_link_to_a_walled_file_is_never_copied_or_stored() -> TestResult 
         .into_iter()
         .find(|tree| !before.contains(tree));
     let fork = fork.ok_or("no fork")?;
-    assert!(fork.join("open.txt").is_file(), "the fork has its files");
+    assert!(
+        fork.join("standard/rule.txt").is_file(),
+        "the fork has its files"
+    );
     assert!(
         !texts(&fork).iter().any(|text| text.contains("SECRET")),
         "a copy by its other name"
@@ -696,7 +732,8 @@ fn a_read_entry_added_after_launch_refuses_every_call() -> TestResult {
 }
 
 /// Under a launch wall a Confined tool runs only where a sandbox holds it: with none, `bash` is
-/// refused with the reason, where the same entries a model gave run it as on main.
+/// refused with the reason, where the same entries a model gave run it as on main, and where the
+/// host has a sandbox the launch-walled session runs it too.
 #[tokio::test]
 async fn a_confined_tool_with_no_sandbox_is_refused_under_a_launch_wall() -> TestResult {
     let root = Scratch::new("yi-wall-unconfined")?;
@@ -707,29 +744,23 @@ async fn a_confined_tool_with_no_sandbox_is_refused_under_a_launch_wall() -> Tes
         deny_write: launched.deny_write.clone(),
         ..Wall::default()
     };
-    let mut said = Vec::new();
-    for wall in [launched, model] {
-        let bash = yi_tools::builtin_tools()
-            .into_iter()
-            .find(|tool| tool.name() == "bash");
-        let cancelled: yi_tools::CancelFlag = Arc::new(|| false);
-        let adapter =
-            yi_runtime::ToolAdapter::new(bash.ok_or("bash")?, repo.clone(), cancelled, None)
-                .with_wall(wall);
-        let args = json!({"command": "echo ran"})
-            .as_object()
-            .cloned()
-            .unwrap_or_default();
-        let signal = yi_loop::interrupt::InterruptSignal::default();
-        let outcome = yi_loop::AgentTool::execute(&adapter, "c1", args, &signal).await;
-        said.push(json!(outcome.result).to_string());
-    }
+    let echo = || json!({"command": "echo ran"});
+    let said = call(&root, &repo, &launched, false, "bash", echo()).await?;
     assert!(
-        said[0].contains("only a sandbox confines it") && !said[0].contains("ran\\n"),
-        "{}",
-        said[0]
+        said.contains("only a sandbox confines it") && !said.contains("ran\\n"),
+        "{said}"
     );
-    assert!(said[1].contains("ran"), "{}", said[1]);
+    let said = call(&root, &repo, &model, false, "bash", echo()).await?;
+    assert!(said.contains("ran"), "{said}");
+    if !yi_tools::Sandbox::available() {
+        println!("skipped the sandboxed leg: this host has no sandbox");
+        return Ok(());
+    }
+    let said = call(&root, &repo, &launched, true, "bash", echo()).await?;
+    assert!(
+        said.contains("ran\\n"),
+        "a sandboxed launch-walled bash: {said}"
+    );
     Ok(())
 }
 

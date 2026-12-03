@@ -106,7 +106,7 @@ pub fn leaving_out<T>(names: Vec<String>, work: impl FnOnce() -> T) -> T {
 }
 
 /// Incident: `add` then `rm --cached` still wrote the walled file's blob to the store. Only the
-/// untracked, unignored files under the left-out names are named, since `add -A` skips the rest.
+/// tracked and unignored files under the left-out names are named; `add -A` skips the ignored.
 fn unstored_files(
     run: &dyn Fn(&[&str]) -> Result<String, LaneError>,
 ) -> Result<Vec<String>, LaneError> {
@@ -118,6 +118,7 @@ fn unstored_files(
         "ls-files",
         "-z",
         "--full-name",
+        "--cached",
         "--others",
         "--exclude-standard",
         "--",
