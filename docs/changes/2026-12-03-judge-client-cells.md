@@ -6,6 +6,8 @@ shares: #2602 both edit crates/acp/src/lib.rs (that pull request the session/new
 shares: #2601 both edit crates/runtime/src/kernel.rs (that one its tests module, this `execute_user_cell`) and docs/sdk.md (different paragraphs)
 shares: #2594 both edit docs/YI_DESIGN.md, different rows
 shares: #2547 both edit crates/cli/tests/acp_host.rs: that one a line in `stamped`, this appends tests at the end
+shares: #2607 both edit crates/acp/src/lib.rs: that one a prompt path near line 509, this the `_yi/kernel_execute` arm and `spawn_user_cell`
+shares: #2604 both edit docs/YI_DESIGN.md, docs/sdk.md, python/yi_sdk/src/yi_sdk/_core.py and python/yi_sdk/tests/test_host.py, in different rows, paragraphs, functions and tests
 cut: none crates/acp/src/lib.rs
 cut: none crates/runtime/src/session/toolset.rs
 cut: none python/yi_sdk/src/yi_sdk/_core.py
