@@ -117,10 +117,8 @@ impl Rig {
         lines.push(serde_json::to_string(&done)?);
         let script = self.dir.join("script.jsonl");
         std::fs::write(&script, lines.join("\n"))?;
-        let path = std::env::join_paths(std::iter::once(self.bin.clone()).chain(
-            std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
-        ))?;
-        let output = yi_command(&self.home)
+        let output = self
+            .yi()?
             .args(["ask", "--json", "--model", "faux/faux-1", "--faux"])
             .arg(&script)
             .arg("--session-dir")
@@ -128,14 +126,24 @@ impl Rig {
             .args(flags)
             .arg("go")
             .current_dir(cwd)
-            .env("PATH", path)
-            .env("GIT_CEILING_DIRECTORIES", &*self.dir)
             .output()?;
         Ok(Ran {
             code: output.status.code(),
             stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
             stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
         })
+    }
+
+    /// `yi` with the fakes first on PATH, for this process alone, and git held to the rig.
+    fn yi(&self) -> Result<std::process::Command, Box<dyn Error>> {
+        let path = std::env::join_paths(std::iter::once(self.bin.clone()).chain(
+            std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
+        ))?;
+        let mut command = yi_command(&self.home);
+        command
+            .env("PATH", path)
+            .env("GIT_CEILING_DIRECTORIES", &*self.dir);
+        Ok(command)
     }
 
     fn ask(&self, flags: &[&str], calls: &[(&str, Value)]) -> Result<Ran, Box<dyn Error>> {
@@ -242,6 +250,89 @@ fn every_command_a_contained_root_starts_runs_in_its_container() -> TestResult {
     assert!(
         !pool.join("0.container").exists(),
         "the slot marker outlived its container"
+    );
+    Ok(())
+}
+
+/// Dies with a launcher's check run here: `yi ask --check` and a prompt's `_meta.yi.check` over
+/// `yi acp` each reach a `docker exec` in the root's container, and nothing runs on this machine.
+#[test]
+fn a_contained_roots_launcher_check_runs_in_its_container() -> TestResult {
+    let rig = rig("check")?;
+    let check = "echo \"${yi_call:-HOST} check\" >> ran.txt";
+    let ran_ = rig.ask(
+        &["--isolation", "container:alpine:3.20", "--check", check],
+        &[],
+    )?;
+    assert_eq!(ran_.code, Some(0), "{}\n{}", ran_.stdout, ran_.stderr);
+    let (lane, _) = rig.slot()?;
+    let asked = ran(&lane);
+    assert!(
+        !asked.is_empty() && asked.iter().all(|l| !l.starts_with("HOST")),
+        "{asked:?}"
+    );
+    std::fs::remove_file(lane.join("ran.txt"))?;
+    let execs = |calls: Vec<String>| {
+        let shown = format!("sh -c {check}");
+        calls
+            .iter()
+            .filter(|c| c.starts_with("docker exec -e yi_call=") && c.ends_with(&shown))
+            .count()
+    };
+    assert!(
+        execs(rig.calls()?) >= 1,
+        "the check was never a docker exec"
+    );
+    let done = faux_assistant_message(vec![faux_text("done")], StopReason::Stop);
+    let cassette = rig.dir.join("acp.jsonl");
+    std::fs::write(&cassette, serde_json::to_string(&done)?)?;
+    let model = [
+        "--model",
+        "faux/faux-1",
+        "--faux",
+        &cassette.display().to_string(),
+        "--yolo",
+    ];
+    let image = ["--isolation", "container:alpine:3.20"];
+    let mut client = crate::acp_protocol::AcpClient::spawn_in(
+        rig.yi()?,
+        &rig.project,
+        &[&model[..], &image].concat(),
+    )?;
+    client.request("1", "initialize", json!({"protocolVersion": 2}))?;
+    let cwd = rig.project.display().to_string();
+    let new = client.request(
+        "2",
+        "session/new",
+        json!({"cwd": cwd, "_meta": {"yi": {"turns": true}}}),
+    )?;
+    let session = new
+        .last()
+        .and_then(|f| f["result"]["sessionId"].as_str())
+        .ok_or("no session")?
+        .to_owned();
+    client.send(&json!({
+        "jsonrpc": "2.0", "id": "p", "method": "session/prompt",
+        "params": {"sessionId": session, "prompt": [{"type": "text", "text": "go"}],
+                   "_meta": {"yi": {"check": [check]}}},
+    }))?;
+    let frames = client.read_until(|f| {
+        (f["id"] == "p" && f.get("error").is_some()) || f["params"]["update"]["state"] == "idle"
+    })?;
+    client.finish()?;
+    let turn = frames
+        .last()
+        .map(|f| f["params"]["update"]["_meta"]["yi"]["turn"].clone())
+        .unwrap_or_default();
+    assert_eq!(turn["check"]["kind"], "green", "{frames:?}");
+    let checked = ran(&lane);
+    assert!(
+        !checked.is_empty() && checked.iter().all(|l| !l.starts_with("HOST")),
+        "{checked:?}"
+    );
+    assert!(
+        execs(rig.calls()?) >= 1,
+        "the ACP check was never a docker exec"
     );
     Ok(())
 }

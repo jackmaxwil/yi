@@ -117,11 +117,11 @@ pub struct Chase {
 }
 
 impl Chase {
-    /// Invariant: a launch-walled session's checks run under its wall in its sandbox; any other's
-    /// run on the host with no hook, the authority `yi ask --check` always gave them.
+    /// Invariant: a launch-walled session's checks run under its wall in its sandbox, a contained
+    /// one's in its container; any other's run on the host with no hook, as they always did.
     pub fn new(session: &crate::AgentSession, commands: Vec<String>, dir: PathBuf) -> Self {
         let wall = session.wall();
-        let checker = match wall.binding() && !wall.is_empty() {
+        let checker = match wall.binding() && !wall.is_empty() || wall.container.is_some() {
             true => Checker::new(None, session.permission_broker(), wall),
             false => Checker::default(),
         };
