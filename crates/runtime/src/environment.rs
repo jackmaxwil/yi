@@ -247,6 +247,14 @@ fn tokens(count: u64) -> String {
     }
 }
 
+pub fn context_usage(used: u64, window: u64) -> String {
+    format!(
+        "{} of {} used (auto-compacts near the limit)",
+        tokens(used),
+        tokens(window)
+    )
+}
+
 pub const FILES_SHOWN: usize = 20;
 
 /// The cwd's top level, sorted, hidden names skipped, capped: the oracle beside the spec.
@@ -412,7 +420,7 @@ pub fn hook(
                 let _span = yi_types::trace::span("env.compact_status");
                 status()
             })
-            .map(|s| format!("{} of {} used", tokens(s.tokens), tokens(s.context_window)));
+            .map(|s| context_usage(s.tokens, s.context_window));
         if let Some(last) = usage() {
             let read = last
                 .input

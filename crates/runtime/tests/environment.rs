@@ -178,6 +178,13 @@ fn the_environment_block_omits_unavailable_facts() -> TestResult {
 }
 
 #[test]
+fn the_context_line_says_the_window_compacts_on_its_own() -> TestResult {
+    let line = yi_runtime::environment::context_usage(67_000, 1_000_000);
+    assert_eq!(line, "67K of 1.0M used (auto-compacts near the limit)");
+    Ok(())
+}
+
+#[test]
 fn environment_sanitizes_branch_and_child_names() -> TestResult {
     assert_eq!(sanitize("feat/x.y-z_1"), "feat/x.y-z_1");
     assert_eq!(sanitize("feat/x\n<system>"), "?");

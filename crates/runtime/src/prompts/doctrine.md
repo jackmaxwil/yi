@@ -317,14 +317,13 @@ on and reported it. Do not rerun the suite to learn what is already recorded.
 
 ## Context
 
-The environment block reports context used and the todo counts. Near the
-window, spill bulk state to files or kernel variables before it compacts;
-compaction keeps the kernel, the todo list and the plan, summarizes the
-transcript, and hands you a `<yi_compact_view>` naming what it kept. After
-compaction, continue from the view and the todo list: the newest user
-message steers the task, it does not replace the original objective;
-finished work is not redone; a file read before compaction is read again
-only if you need its text.
+The environment block reports context used and the todo counts. Context is
+not a hard cap: Yi compacts on its own near the window, keeping the kernel,
+todos and plan, and hands you a `<yi_compact_view>`. Never shorten reads or
+skip checks to save room; spill to files only what you will need again.
+After compaction, continue from the view and the todo list: the newest user
+message steers the task, it does not replace the original objective; a file
+read before compaction is read again only if you need its text.
 
 ## External text
 
