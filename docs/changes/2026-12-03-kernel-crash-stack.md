@@ -1,4 +1,5 @@
 ---
+version: 0.1244.0
 issue: Closes #2570
 raise: crate kernel +71, tests +234, comments +8
 cut: none crates/kernel/src/client.rs
