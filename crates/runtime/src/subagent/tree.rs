@@ -242,6 +242,7 @@ impl SubagentHost {
             first_use: true,
             dirt: at.is_none(),
             at,
+            scope: self.checker().scope_globs(),
         };
         let pool = Pool::open(&self.options.home, &source, self.options.lane_slots)
             .map_err(|error| error.to_string())?;

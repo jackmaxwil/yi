@@ -221,9 +221,9 @@ pub(crate) fn daemon_listed(
 }
 
 impl crate::AcpState {
-    pub(crate) fn name_free(&mut self) -> Result<(), (i64, String)> {
+    pub(crate) fn name_free(&mut self, name: Option<&String>) -> Result<(), (i64, String)> {
         use yi_runtime::session_store::SessionRepo;
-        let Some(name) = self.name.clone() else {
+        let Some(name) = name.or(self.name.as_ref()).cloned() else {
             return Ok(());
         };
         let listed =
@@ -241,8 +241,9 @@ impl crate::AcpState {
     pub(crate) fn named(
         &self,
         store: Option<&yi_runtime::session_store::SharedSession>,
+        name: Option<&String>,
     ) -> Result<(), (i64, String)> {
-        let (Some(name), Some(store)) = (&self.name, store) else {
+        let (Some(name), Some(store)) = (name.or(self.name.as_ref()), store) else {
             let said = "--name names a new session; it does not rename one session/resume reopens";
             return self
                 .name

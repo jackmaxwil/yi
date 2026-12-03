@@ -31,8 +31,9 @@ pub fn write_scope(pattern: &str) -> Result<Grant, String> {
     })
 }
 
-pub fn is_write_scope(rule: &yi_types::permission::SessionPermissionRule) -> bool {
-    tagged(rule, SCOPE).is_some()
+/// The glob a [`write_scope`] rule keeps, `None` for any other rule.
+pub fn scope_glob(rule: &yi_types::permission::SessionPermissionRule) -> Option<&str> {
+    tagged(rule, SCOPE)
 }
 
 /// Why this call may not run: it writes a path inside the working tree that no scope names.

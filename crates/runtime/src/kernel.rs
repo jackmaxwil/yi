@@ -1069,6 +1069,7 @@ mod tests {
             host_owned: Vec::new(),
             spared: Vec::new(),
             walled: Vec::new(),
+            scope: None,
             loopback: None,
         };
         let (_, prefix) = service

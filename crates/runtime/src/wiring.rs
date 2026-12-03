@@ -197,7 +197,8 @@ impl RuntimeWiring {
             sandbox.deny_write.push(self.family_dir());
         }
         crate::permission::narrow_loopback(&mut sandbox, &self.wall);
-        Some(sandbox)
+        let broker = self.broker.as_deref();
+        Some(crate::permission::rescoped(broker, sandbox, &self.cwd))
     }
 
     /// A walled session's family spills, own transcript and kernel state, named as a kernel boots
@@ -631,10 +632,9 @@ fn job_profile(
 ) -> impl Fn() -> Option<yi_tools::Sandbox> + Send + Sync + 'static {
     let (profile, broker) = (wiring.exec_sandbox(), wiring.broker.clone());
     let (own, state) = (wiring.own_paths(session), wiring.writable_kernel_dir());
+    let cwd = wiring.cwd.clone();
     move || {
-        let mut profile = profile.clone()?;
-        let kept = broker.iter().flat_map(|broker| broker.kept_writes());
-        profile.writable.extend(kept);
+        let mut profile = crate::permission::job_sandbox(broker.as_deref(), profile.clone()?, &cwd);
         profile
             .spared
             .extend(own.iter().flat_map(|own| own(state.as_deref())));

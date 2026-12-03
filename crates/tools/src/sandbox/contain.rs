@@ -152,15 +152,28 @@ impl Sandbox {
     /// The write grants, and the writable root whose walk [`GRANT_WALK_MAX`] cut, if one was.
     fn write_walk(&self, own: Option<&Path>) -> (Vec<PathBuf>, Option<PathBuf>) {
         let denied = [self.denied_reads(), with_links(&self.walled)].concat();
+        let (held, open) = match &self.scope {
+            Some(scope) => (with_links(&scope.held), scope.open.as_slice()),
+            None => (Vec::new(), &[][..]),
+        };
+        let around = [denied.as_slice(), &held].concat();
         let mut out: Vec<PathBuf> = WRITE_DEVICES.iter().map(PathBuf::from).collect();
         let mut cut = None;
-        for root in &self.writable {
+        // Invariant: a held tree is granted at its open folders alone, a root around it piecewise.
+        let roots =
+            (self.writable.iter()).filter(|root| !held.iter().any(|dir| root.starts_with(dir)));
+        for root in roots {
             let parent = root
                 .parent()
                 .filter(|up| up.file_name().is_some_and(|name| name == "yi"));
             if let Some(parent) = parent {
                 out.push(parent.to_path_buf());
-            } else if root.exists() && grants(root, &denied, &mut out) {
+            } else if root.exists() && grants(root, &around, &mut out) {
+                cut.get_or_insert_with(|| root.clone());
+            }
+        }
+        for root in open {
+            if root.exists() && grants(root, &denied, &mut out) {
                 cut.get_or_insert_with(|| root.clone());
             }
         }

@@ -320,16 +320,18 @@ def verb(command):
 
 def push_row(command):
     """A push as a write row; a sha pushed to the candidate or to main becomes its tree and message, since each side builds
-    its own commit (the candidate's merges, the landing's record) and only the commit time differs.
+    its own commit (the candidate's merges, the landing's record) and only the commit time differs. Its `Queue base` names
+    that base by tree for the same reason: a candidate built on each side's own record names two shas of one tree.
     Incident: the first landing in shadow read `differed` on main, both sides pushing one record commit made seconds apart."""
     at = command.index("push")
     cwd = command[command.index("-C") + 1] if "-C" in command[:at] else None
+    git = lambda *a: subprocess.run(("git", "-C", cwd or ".", *a), capture_output=True, text=True, check=False).stdout.strip()
     row = ["push", *command[at + 1:]]
     for i, spec in enumerate(row):
         sha, _, ref = spec.partition(":")
         if ref in (f"refs/heads/{q.CANDIDATE}", "refs/heads/main"):
-            show = subprocess.run(("git", "-C", cwd or ".", "show", "-s", "--format=%T%n%B", sha), capture_output=True, text=True, check=False)
-            row[i] = f"tree {show.stdout.strip()}:{ref}"
+            shown = q.FORK.sub(lambda base: f"Queue base tree {git('rev-parse', base.group(1) + '^{tree}')}.", git("show", "-s", "--format=%T%n%B", sha))
+            row[i] = f"tree {shown}:{ref}"
     return tuple(row)
 
 
