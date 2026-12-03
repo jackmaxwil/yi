@@ -1,3 +1,4 @@
+use crate::sandbox::refusal_rows;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -892,7 +893,7 @@ impl Tool for BashTool {
         let refusal = context.sandbox.as_ref().and_then(|sandbox| {
             crate::sandbox::sandbox_refusal(sandbox, &context.cwd, capture.exit_code, &raw, command)
         });
-        sections.extend(refusal.as_ref().map(crate::sandbox::denial_hint));
+        sections.extend(refusal_rows(refusal.as_ref(), context.sandbox.as_ref()));
         let note = (context.sandbox.as_ref())
             .and_then(|_| crate::sandbox::outcome_note(&raw, command, exit_code));
         sections.extend(note);

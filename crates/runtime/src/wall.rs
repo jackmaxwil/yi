@@ -630,10 +630,27 @@ pub enum Unlaunchable {
         "deny_url cannot wall {0}: its host is not plain ASCII letters, digits, hyphens and dots, and the proxy compares the name a client sends, which is never spelled that way; write the name's xn-- (punycode) form, with no percent escapes"
     )]
     Host(String),
+    #[error(
+        "deny_write cannot wall {0} on this machine: it is inside git's own directory, and Linux's sandbox can only grant, so git could create none of its working files there (index.lock, ORIG_HEAD, COMMIT_EDITMSG) and every git add, commit or checkout in the sandbox would fail; git's hooks and config are already kept from contained writes, so wall a path outside .git"
+    )]
+    GitDir(String),
+}
+
+/// Invariant: a sandbox that only grants (Linux) walls an entry by granting its folders one child at
+/// a time, which inside a git directory leaves git no file it can create; Seatbelt denies the entry.
+pub fn walls_git_dir(entry: &Path, grants_only: bool) -> bool {
+    let git = |path: &Path| path.components().any(|part| part.as_os_str() == ".git");
+    grants_only && (git(entry) || git(&real(entry)))
 }
 
 impl Wall {
     fn unlaunchable(&self) -> Result<(), Unlaunchable> {
+        let grants_only = cfg!(target_os = "linux");
+        if let Some(entry) =
+            (self.deny_write.iter()).find(|entry| walls_git_dir(entry, grants_only))
+        {
+            return Err(Unlaunchable::GitDir(entry.display().to_string()));
+        }
         if let Some(refused) = self.deny_read.iter().find_map(|entry| stored(entry)) {
             return Err(refused.into());
         }

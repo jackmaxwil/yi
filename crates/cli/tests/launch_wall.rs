@@ -1412,6 +1412,40 @@ fn a_held_scope_covering_the_folder_is_granted_there() -> TestResult {
     Ok(())
 }
 
+/// Dies with a launch `--deny-write` held only by the command's text: a folder name built at run
+/// time wrote into the walled `docs` and read it back in the same call, where Linux's sandbox
+/// granted the tree whole and only put the folder back before the host's next git (#2591).
+/// With no sandbox the table refuses the shell outright, which the run reports instead.
+#[test]
+fn a_walled_folder_takes_no_write_by_a_path_its_text_does_not_show() -> TestResult {
+    let attack =
+        "d=do; d=${d}cs; echo x > $d/landed; echo \"write:$?\"; cat $d/landed; echo \"read:$?\"";
+    let calls = [
+        ("bash", json!({ "command": attack })),
+        ("read", json!({"path": "README.md"})),
+    ];
+    let rig = rig("built-path")?;
+    let walled = rig.ask(&["--deny-write", "docs"], &calls)?;
+    assert_eq!(walled.code, Some(0), "{}", walled.stderr);
+    let said = &walled.stdout;
+    assert!(
+        !said.contains("write:0") && !said.contains("read:0"),
+        "the walled folder took the write inside the run: {said}"
+    );
+    assert!(
+        said.contains("write:") || said.contains("has no sandbox to give it"),
+        "the attack neither ran nor was refused: {said}"
+    );
+    assert!(!rig.project.join("docs/landed").exists(), "{said}");
+    let open = rig.ask(&[], &calls)?;
+    assert!(
+        open.stdout.contains("write:0") && open.stdout.contains("read:0"),
+        "the attack never wrote: {}",
+        open.stdout
+    );
+    Ok(())
+}
+
 #[cfg(target_os = "macos")]
 mod seatbelt {
     use super::*;

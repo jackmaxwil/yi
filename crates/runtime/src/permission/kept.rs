@@ -439,6 +439,7 @@ mod tests {
             sealed: Vec::new(),
             host_owned: Vec::new(),
             spared: Vec::new(),
+            walled: Vec::new(),
             loopback: None,
         };
         assert!(
