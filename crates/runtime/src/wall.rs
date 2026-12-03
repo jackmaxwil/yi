@@ -21,10 +21,15 @@ pub struct Wall {
     pub isolated: bool,
     /// Invariant: true only for a wall a person or a program set at launch, which every refusing
     /// row of the table binds; a wall a model gave its child keeps to honest-agent checks.
-    pub binding: bool,
+    pub binding: Launched,
     /// The rows this wall is met by: the real table, or a test's copy with one row switched.
     pub table: table::Table,
 }
+/// A wall set at launch, with the read entries its store check judged: only [`Wall::launched`]
+/// or a launched parent makes one, since no code outside this crate can build it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Launched(Option<std::sync::Arc<Vec<PathBuf>>>);
+
 fn parse_paths(value: Option<&Value>, cwd: &Path, key: &str) -> Result<Vec<PathBuf>, String> {
     let Some(value) = value.filter(|value| !value.is_null()) else {
         return Ok(Vec::new());
@@ -112,16 +117,54 @@ impl Wall {
         !self.is_empty() || self.isolated || self.container.is_some()
     }
 
-    /// Hereditary shrink (plan section 7.6): the child is denied all its parent is denied.
-    #[must_use]
-    pub fn under(mut self, parent: &Self) -> Self {
+    /// Invariant: a child is denied all its parent is (plan section 7.6), and a launch wall's
+    /// child meets [`Wall::launched`]'s check for the read entries it adds.
+    pub fn under(mut self, parent: &Self) -> Result<Self, StoredRead> {
+        let added = self.deny_read.iter().filter(|_| parent.binding());
+        if let Some(refused) = added.into_iter().find_map(|entry| stored(entry)) {
+            return Err(refused);
+        }
+        let mut judged = self.deny_read.clone();
+        judged.extend(
+            parent
+                .binding
+                .0
+                .iter()
+                .flat_map(|judged| judged.iter().cloned()),
+        );
         self.deny_write.extend(parent.deny_write.iter().cloned());
         self.deny_read.extend(parent.deny_read.iter().cloned());
         self.deny_url.extend(parent.deny_url.iter().cloned());
         self.isolated |= parent.isolated || parent.container.is_some();
-        self.binding |= parent.binding;
+        if parent.binding() {
+            self.binding = Launched(Some(std::sync::Arc::new(judged)));
+        }
         self.table = parent.table;
+        Ok(self)
+    }
+
+    /// Yi's own stores, which hold no file of a repository, added as read entries a launch check
+    /// counts as judged.
+    pub(crate) fn reading_none_of(mut self, stores: impl IntoIterator<Item = PathBuf>) -> Self {
+        let added: Vec<PathBuf> = stores.into_iter().collect();
+        if let Some(judged) = &self.binding.0 {
+            let judged = judged.iter().chain(&added).cloned().collect();
+            self.binding = Launched(Some(std::sync::Arc::new(judged)));
+        }
+        self.deny_read.extend(added);
         self
+    }
+
+    /// Whether a person or a program set this wall at launch, through [`Wall::launched`].
+    pub fn binding(&self) -> bool {
+        self.binding.0.is_some()
+    }
+
+    /// A launch wall's read entry its store check never judged, as a literal that edited
+    /// `deny_read` after [`Wall::launched`] makes; every call such a wall gates is refused.
+    pub(crate) fn unjudged(&self) -> Option<&PathBuf> {
+        let judged = self.binding.0.as_ref()?;
+        self.deny_read.iter().find(|entry| !judged.contains(entry))
     }
 
     pub fn from_kwargs(kwargs: &Map<String, Value>, cwd: &Path) -> Result<Self, String> {
@@ -135,6 +178,71 @@ impl Wall {
 
     pub fn is_empty(&self) -> bool {
         self.deny_write.is_empty() && self.deny_read.is_empty() && self.deny_url.is_empty()
+    }
+
+    /// Invariant: a lane or a fork is a copy of the checkout, so an entry under any of `roots`
+    /// also names its path under every other, however a symlink or a relative path spelled it.
+    #[must_use]
+    pub fn across(mut self, roots: &[PathBuf]) -> Self {
+        let whole = self.binding() && self.unjudged().is_none();
+        let roots: Vec<PathBuf> = roots.iter().map(|root| real(root)).collect();
+        for list in [&mut self.deny_write, &mut self.deny_read] {
+            let inside = |entry: PathBuf| -> Vec<PathBuf> {
+                let rel = |root: &PathBuf| entry.strip_prefix(root).ok().map(Path::to_path_buf);
+                roots.iter().filter_map(rel).collect()
+            };
+            let rels: Vec<PathBuf> = list.iter().flat_map(|entry| inside(real(entry))).collect();
+            for path in rels
+                .iter()
+                .flat_map(|rel| roots.iter().map(move |root| root.join(rel)))
+            {
+                if !list.contains(&path) {
+                    list.push(path);
+                }
+            }
+        }
+        if whole {
+            self.binding = Launched(Some(std::sync::Arc::new(self.deny_read.clone())));
+        }
+        self
+    }
+
+    /// The refusal for `name`, a repository path under `top`: a read meets `deny_read`, and a
+    /// write meets both lists, as the tool seam's write check does.
+    pub fn check_name(&self, verb: &str, top: &Path, name: &str, write: bool) -> Option<String> {
+        let path = top.join(name);
+        let lists = [
+            (&self.deny_read, "deny_read"),
+            (&self.deny_write, "deny_write"),
+        ];
+        let mut lists = lists.into_iter().take(1 + usize::from(write));
+        let (list, kind) = lists.find(|(list, _)| yi_tools::walled(list, &path))?;
+        let entry = list
+            .iter()
+            .find(|entry| yi_tools::walled(std::slice::from_ref(entry), &path));
+        Some(self.refusal(verb, name, kind, entry.map_or(&path, |entry| entry)))
+    }
+
+    /// A launch wall's refusal names the entry and who set it; any other keeps the old sentence.
+    pub(crate) fn refusal(&self, verb: &str, target: &str, kind: &str, entry: &Path) -> String {
+        match self.binding() {
+            true => format!(
+                "Denied by the wall: `{verb}` would reach {target}, under this session's {kind} entry {}. {}",
+                entry.display(),
+                table::LAUNCHED
+            ),
+            false => yi_tools::wall_refusal(verb, target, kind),
+        }
+    }
+
+    /// The one way a wall becomes a launch wall. Refused when a `deny_read` entry is or holds a
+    /// path git already stores, since `git show` reads its bytes past any wall on the path.
+    pub fn launched(mut self) -> Result<Self, StoredRead> {
+        if let Some(refused) = self.deny_read.iter().find_map(|entry| stored(entry)) {
+            return Err(refused);
+        }
+        self.binding = Launched(Some(std::sync::Arc::new(self.deny_read.clone())));
+        Ok(self)
     }
 
     /// Invariant: a fetch is read-only, so only [`Wall::deny_read`] maps into
@@ -212,7 +320,7 @@ impl Wall {
             } else {
                 "deny_write"
             };
-            yi_tools::wall_refusal(tool_name, &hit.display().to_string(), list)
+            self.refusal(tool_name, &hit.display().to_string(), list, hit)
         };
         let mut targets = crate::permission::extract_targets(tool_name, args, cwd);
         let rewrite = tool_name == "grep" && !matches!(kind, ToolKind::Read);
@@ -247,6 +355,183 @@ impl Wall {
             .flatten()
             .map(list)
     }
+}
+
+/// The path as the disk spells it: its deepest existing ancestor resolved, the rest kept, so an
+/// entry not yet created still maps from `/tmp` to the `/private/tmp` git reports.
+pub(crate) fn real(path: &Path) -> PathBuf {
+    let path = yi_permission::lexical_normalize(path);
+    let resolved = |head: &Path| {
+        let (real, rest) = (
+            std::fs::canonicalize(head).ok()?,
+            path.strip_prefix(head).ok()?,
+        );
+        Some(match rest.as_os_str().is_empty() {
+            true => real,
+            false => real.join(rest),
+        })
+    };
+    path.ancestors().find_map(resolved).unwrap_or(path)
+}
+
+/// A `deny_read` entry a launch wall cannot hold: git's store has the bytes it walls.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "deny_read cannot wall {path}: {why}, so `git show` or `git cat-file` reads its bytes past any wall on the path. Untrack it, then clear git's store of it with `git reflog expire --expire=now --all` and `git gc --prune=now` (its current bytes, the history and the reflog are searched; an older version left dangling is not); or wall it with deny_write"
+)]
+pub struct StoredRead {
+    path: String,
+    why: String,
+}
+
+/// The most files under one walled folder whose bytes a launch is checked against the store for.
+const STORE_FILES_MAX: usize = 4096;
+
+/// Whether git stores `entry` or a path under it: in the index, any commit, the reflog, or as the
+/// bytes it holds now. Outside any repository means no `.git` above it, never a git error.
+fn stored(entry: &Path) -> Option<StoredRead> {
+    let entry = real(entry);
+    let refuse = |why: String| {
+        Some(StoredRead {
+            path: entry.display().to_string(),
+            why,
+        })
+    };
+    let dir = entry.ancestors().find(|dir| dir.is_dir())?;
+    if !(dir.ancestors()).any(|at| at.join(".git").symlink_metadata().is_ok()) {
+        return None;
+    }
+    let git = |at: &Path, args: &[&str]| crate::lane::git(at, args).map_err(|e| e.to_string());
+    let top = match git(dir, &["rev-parse", "--show-toplevel"]) {
+        Ok(top) => real(Path::new(top.trim())),
+        Err(said) => return refuse(format!("git could not name its repository ({said})")),
+    };
+    let Ok(rel) = entry.strip_prefix(&top) else {
+        return refuse(format!(
+            "it lies outside the repository git names, {}",
+            top.display()
+        ));
+    };
+    let rel = rel.to_string_lossy();
+    let spec = format!(":(literal,top){}", if rel.is_empty() { "." } else { &rel });
+    let asks = [
+        (
+            vec!["ls-files", "-z", "--", spec.as_str()],
+            "it is tracked in the index",
+        ),
+        (
+            vec![
+                "log",
+                "--all",
+                "--reflog",
+                "--full-history",
+                "-1",
+                "--format=%H",
+                "--",
+                spec.as_str(),
+            ],
+            "a commit or the reflog holds it",
+        ),
+    ];
+    for (args, why) in asks {
+        match git(&top, &args) {
+            Ok(found) if found.trim().is_empty() => {}
+            Ok(_) => return refuse(why.to_owned()),
+            Err(said) => return refuse(format!("git could not say whether it stores it ({said})")),
+        }
+    }
+    let (files, total) = files_under(&entry);
+    if total > STORE_FILES_MAX {
+        return refuse(format!(
+            "it holds {total} files and a launch checks git's store for at most {STORE_FILES_MAX} under one entry (STORE_FILES_MAX), so 0 of {total} were checked; wall a narrower folder, or protect this one with deny_write"
+        ));
+    }
+    if files.is_empty() {
+        return None;
+    }
+    let listed: Vec<String> = files
+        .iter()
+        .map(|file| file.to_string_lossy().into_owned())
+        .collect();
+    if listed.iter().any(|file| file.contains('\n')) {
+        return refuse(
+            "a file under it has a newline in its name, which the store check cannot pass to git"
+                .to_owned(),
+        );
+    }
+    let fed = |args: &[&str], input: String| {
+        crate::lane::git_fed(&top, args, &input).map_err(|e| e.to_string())
+    };
+    let checked = fed(&["hash-object", "--stdin-paths"], listed.join("\n"))
+        .and_then(|hashes| fed(&["cat-file", "--batch-check"], hashes));
+    let checked = match checked {
+        Ok(checked) => checked,
+        Err(said) => {
+            return refuse(format!(
+                "git could not check its bytes against the store ({said})"
+            ));
+        }
+    };
+    let held = (checked.lines().zip(&listed)).find(|(row, _)| !row.ends_with(" missing"));
+    held.and_then(|(_, file)| {
+        refuse(format!(
+            "git's store holds its bytes, from an add since undone ({file})"
+        ))
+    })
+}
+
+/// Incident: a hard link to a walled file is a second name the path tests miss, so a fork copied
+/// it and a snapshot stored it. The names under `top`, tracked or not, that are one of these files.
+pub(crate) fn other_names(top: &Path, entries: &[PathBuf]) -> Result<Vec<String>, String> {
+    use std::os::unix::fs::MetadataExt;
+    let id = |meta: &std::fs::Metadata| (meta.dev(), meta.ino());
+    let linked: Vec<(u64, u64)> = (entries.iter().flat_map(|entry| files_under(entry).0))
+        .filter_map(|file| file.symlink_metadata().ok().filter(|meta| meta.nlink() > 1))
+        .map(|meta| id(&meta))
+        .collect();
+    if linked.is_empty() {
+        return Ok(Vec::new());
+    }
+    let args = [
+        "ls-files",
+        "-z",
+        "--full-name",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+    ];
+    let listed = crate::lane::git(top, &args).map_err(|e| {
+        format!("a walled file has another name, and git could not list the candidates: {e}")
+    })?;
+    let same = |name: &&str| {
+        (top.join(name).symlink_metadata()).is_ok_and(|meta| linked.contains(&id(&meta)))
+    };
+    let names = listed
+        .split('\0')
+        .filter(|name| !name.is_empty())
+        .filter(same);
+    Ok(names.map(str::to_owned).collect())
+}
+
+/// Every non-empty regular file at or under `entry`, links never followed, and how many files
+/// there are in all: an empty file has no bytes to leak, and every empty file shares one blob.
+fn files_under(entry: &Path) -> (Vec<PathBuf>, usize) {
+    let (mut files, mut total, mut walk) = (Vec::new(), 0_usize, vec![entry.to_path_buf()]);
+    while let Some(at) = walk.pop() {
+        let Ok(meta) = at.symlink_metadata() else {
+            continue;
+        };
+        if meta.is_dir() {
+            let listed = std::fs::read_dir(&at).into_iter().flatten().flatten();
+            walk.extend(listed.map(|item| item.path()));
+        } else if meta.is_file() {
+            total = total.saturating_add(1);
+            if meta.len() > 0 && total <= STORE_FILES_MAX {
+                files.push(at);
+            }
+        }
+    }
+    (files, total)
 }
 
 fn under<'a>(targets: &[PathBuf], denied: &[&'a PathBuf]) -> Option<&'a PathBuf> {

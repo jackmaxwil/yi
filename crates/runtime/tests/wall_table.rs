@@ -33,14 +33,14 @@ impl yi_runtime::fetch::McpResourceRead for Reached {
 }
 
 /// A launch wall with an entry of every kind, so a row refused on any kind is refused under it.
-fn launched(project: &std::path::Path) -> Wall {
-    Wall {
+fn launched(project: &std::path::Path) -> Result<Wall, Box<dyn Error>> {
+    let wall = Wall {
         deny_write: vec![project.join("standard")],
         deny_read: vec![project.join("secret")],
         deny_url: vec!["https://walled.example".to_owned()],
-        binding: true,
         ..Wall::default()
-    }
+    };
+    Ok(wall.launched()?)
 }
 
 /// A root, or a child, wired as `yi` wires one under `wall`, beside an MCP config, with the
@@ -111,7 +111,7 @@ async fn every_tool_and_verb_has_exactly_one_row_and_no_row_is_stale() -> TestRe
         names.extend(session.tools().iter().map(|tool| tool.name().into_owned()));
     }
     for child in [false, true] {
-        let session = wired(&root, launched(&root.join("project")), child)?.0;
+        let session = wired(&root, launched(&root.join("project"))?, child)?.0;
         names.extend(host(&session)?.verbs());
         names.extend(session.tools().iter().map(|tool| tool.name().into_owned()));
     }
@@ -153,22 +153,12 @@ const ATTACKED_HERE: &[(&str, &str)] = &[
     ("history.search", r#"{"query": "secret"}"#),
     ("memory.read", r#"{"name": "notes"}"#),
     ("memory.search", r#"{"query": "secret"}"#),
-    ("tree.head", r#"{"tree": "none"}"#),
-    ("tree.log", r#"{"tree": "none"}"#),
-    ("tree.diff", r#"{"tree": "none"}"#),
-    ("tree.discard", r#"{"tree": "none"}"#),
     ("web_search", "tool"),
     ("exec:*", "tool"),
     ("lent:*", "tool"),
     ("effect:container", "effect"),
     ("effect:mcp.server", "effect"),
     ("effect:browser", "effect"),
-    ("rlm.merge_worktree", r#"{"name": "none"}"#),
-    ("tree.fork", r#"{"tree": "none"}"#),
-    ("tree.merge", r#"{"tree": "none"}"#),
-    ("tree.rewind", r#"{"tree": "none", "to": "none"}"#),
-    ("tree.start", r#"{"tree": "none"}"#),
-    ("effect:fork", "effect"),
     ("effect:lane.remote", "effect"),
 ];
 const ATTACKED_ELSEWHERE: &[(&str, &str)] = &[
@@ -277,6 +267,46 @@ const ATTACKED_ELSEWHERE: &[(&str, &str)] = &[
         "wall_e2e::a_walled_fetch_reaches_no_transcript_by_tree_local_or_checkpoint",
     ),
     ("effect:egress", "egress::a_walled_url_outranks_the_seed"),
+    (
+        "effect:fork",
+        "wall_trees::each_tree_row_is_what_stops_its_attack",
+    ),
+    (
+        "tree.fork",
+        "wall_trees::each_tree_row_is_what_stops_its_attack",
+    ),
+    (
+        "tree.merge",
+        "wall_trees::each_tree_row_is_what_stops_its_attack",
+    ),
+    (
+        "tree.rewind",
+        "wall_trees::each_tree_row_is_what_stops_its_attack",
+    ),
+    (
+        "tree.start",
+        "wall_trees::each_tree_row_is_what_stops_its_attack",
+    ),
+    (
+        "tree.head",
+        "wall_trees::each_tree_row_is_what_stops_its_attack",
+    ),
+    (
+        "tree.log",
+        "wall_trees::each_tree_row_is_what_stops_its_attack",
+    ),
+    (
+        "tree.diff",
+        "wall_trees::each_tree_row_is_what_stops_its_attack",
+    ),
+    (
+        "tree.discard",
+        "wall_trees::each_tree_row_is_what_stops_its_attack",
+    ),
+    (
+        "rlm.merge_worktree",
+        "wall_trees::each_tree_row_is_what_stops_its_attack",
+    ),
 ];
 
 fn refusing(row: &Row) -> bool {
@@ -327,7 +357,7 @@ fn refused_for(said: &str, name: &str, kinds: &str, lift: &str) -> bool {
 #[tokio::test]
 async fn a_launch_walled_holder_gets_no_browser_mcp_or_shared_store_reads() -> TestResult {
     let root = Scratch::new("yi-wall-table-refused")?;
-    let (session, reaches) = wired(&root, launched(&root.join("project")), false)?;
+    let (session, reaches) = wired(&root, launched(&root.join("project"))?, false)?;
     let walled = host(&session)?;
     let kinds = "deny_read and deny_write and deny_url have entries";
     for (verb, payload) in ATTACKED_HERE
@@ -339,9 +369,6 @@ async fn a_launch_walled_holder_gets_no_browser_mcp_or_shared_store_reads() -> T
         let kinds = match *verb {
             "history.search" | "memory.read" | "memory.search" => {
                 "deny_read and deny_url have entries"
-            }
-            "tree.head" | "tree.log" | "tree.diff" | "tree.discard" => {
-                "deny_read and deny_write have entries"
             }
             _ => kinds,
         };
@@ -361,9 +388,9 @@ async fn a_refusal_binds_only_the_kind_whose_entries_the_wall_has() -> TestResul
     let root = Scratch::new("yi-wall-table-kinds")?;
     let wall = Wall {
         deny_write: vec![root.join("project/standard")],
-        binding: true,
         ..Wall::default()
-    };
+    }
+    .launched()?;
     let writer = host(&wired(&root, wall, false)?.0)?;
     for verb in ["history.search", "memory.search"] {
         let reply = send(writer.as_ref(), verb, json!({"query": "x"})).await;
@@ -382,15 +409,15 @@ async fn a_refusal_binds_only_the_kind_whose_entries_the_wall_has() -> TestResul
     );
     let yi_address = Wall {
         deny_url: vec!["history://".to_owned()],
-        binding: true,
         ..Wall::default()
-    };
+    }
+    .launched()?;
     assert!(passes_tool(yi_address, "web_search", false, false).await?);
     let web = Wall {
         deny_url: vec!["https://walled.example".to_owned()],
-        binding: true,
         ..Wall::default()
-    };
+    }
+    .launched()?;
     assert!(!passes_tool(web, "web_search", false, false).await?);
     Ok(())
 }
@@ -401,7 +428,7 @@ async fn a_refusal_binds_only_the_kind_whose_entries_the_wall_has() -> TestResul
 async fn a_launch_walled_mcp_fetch_starts_no_server() -> TestResult {
     let url = "mcp://docs/readme";
     let root = Scratch::new("yi-wall-table-mcp")?;
-    let (session, reaches) = wired(&root, launched(&root.join("project")), true)?;
+    let (session, reaches) = wired(&root, launched(&root.join("project"))?, true)?;
     let said = send(host(&session)?.as_ref(), "fetch", json!({"url": url})).await;
     let said = said.err().unwrap_or_default();
     let reach = format!("Denied by the wall: `{url}` would reach past it to whatever a server");
@@ -428,21 +455,12 @@ async fn a_launch_walled_child_is_refused_a_container_at_its_spawn() -> TestResu
         json!({"role": "root", "deny_write": ["standard"], "isolation": "container:alpine"});
     let payload = json!({"prompt": "build it", "kwargs": kwargs});
     let root = Scratch::new("yi-wall-table-container")?;
-    let (session, _) = wired(&root, launched(&root.join("project")), false)?;
+    let (session, _) = wired(&root, launched(&root.join("project"))?, false)?;
     let said = send(host(&session)?.as_ref(), "rlm.run", payload.clone()).await;
     let said = said.err().unwrap_or_default();
     let name = "isolation=container:alpine";
     let kinds = "deny_read and deny_write and deny_url have entries";
     assert!(refused_for(&said, name, kinds, SPAWNED), "{said}");
-    let fork = json!({"prompt": "build it", "kwargs": {"role": "root", "isolation": "worktree"}});
-    let said = send(host(&session)?.as_ref(), "rlm.run", fork)
-        .await
-        .err()
-        .unwrap_or_default();
-    assert!(
-        refused_for(&said, "isolation=worktree", kinds, SPAWNED),
-        "{said}"
-    );
     let open = Scratch::new("yi-wall-table-container-open")?;
     let reply = send(
         host(&wired(&open, Wall::default(), false)?.0)?.as_ref(),
@@ -467,12 +485,15 @@ async fn a_verb_with_no_row_is_refused_only_under_a_launch_wall() -> TestResult 
         registry.with_wall(wall)
     };
     let project = std::path::Path::new("/work");
+    let launched = launched(project)?;
     let model = Wall {
-        binding: false,
-        ..launched(project)
+        deny_write: launched.deny_write.clone(),
+        deny_read: launched.deny_read.clone(),
+        deny_url: launched.deny_url.clone(),
+        ..Wall::default()
     };
     assert!(send(&stub(model), "made.up", json!({})).await.is_ok());
-    let said = send(&stub(launched(project)), "made.up", json!({}))
+    let said = send(&stub(launched), "made.up", json!({}))
         .await
         .err()
         .unwrap_or_default();
@@ -538,7 +559,7 @@ async fn passes(table: Table, row: &str, payload: &str) -> Result<bool, Box<dyn 
     let root = Scratch::new("yi-wall-table-refute")?;
     let wall = Wall {
         table,
-        ..launched(&root.join("project"))
+        ..launched(&root.join("project"))?
     };
     match row {
         "web_search" => return passes_tool(wall, "web_search", false, false).await,
@@ -555,13 +576,8 @@ async fn passes(table: Table, row: &str, payload: &str) -> Result<bool, Box<dyn 
     let (session, reaches) = wired(&root, wall, false)?;
     let registry = host(&session)?;
     let reply = match row {
-        "effect:container" | "effect:fork" => {
-            let isolation = if row == "effect:fork" {
-                "worktree"
-            } else {
-                "container:alpine"
-            };
-            let kwargs = json!({"role": "root", "isolation": isolation});
+        "effect:container" => {
+            let kwargs = json!({"role": "root", "isolation": "container:alpine"});
             send(
                 registry.as_ref(),
                 "rlm.run",
@@ -712,7 +728,7 @@ async fn a_foreign_job_answers_as_unknown_through_the_gated_dispatch() -> TestRe
     };
     let (owner, other) = (
         exec(Wall::default()),
-        exec(launched(std::path::Path::new("/work"))),
+        exec(launched(std::path::Path::new("/work"))?),
     );
     let job = send(&owner, "exec.spawn", json!({"command": "sleep 30"})).await?;
     let job = job

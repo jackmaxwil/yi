@@ -10,11 +10,16 @@ use crate::args::Args;
 
 pub type HostHandlerFn = dyn Fn(Map<String, Value>) -> HostFuture + Send + Sync;
 
+/// A free tree by name, as its owner test allows, with the wall entries its profile adds.
+pub type TreeLookup =
+    dyn Fn(&str) -> Option<(PathBuf, crate::subagent::tree::Walled)> + Send + Sync;
+
 #[derive(Default)]
 pub struct HostRegistry {
     handlers: HashMap<String, Arc<HostHandlerFn>>,
     handles: Arc<Mutex<Vec<yi_tools::JobId>>>,
     wall: crate::wall::Wall,
+    trees: Arc<std::sync::OnceLock<Arc<TreeLookup>>>,
 }
 
 impl HostRegistry {
@@ -23,10 +28,19 @@ impl HostRegistry {
         self.handlers.keys().cloned().collect()
     }
 
+    /// Invariant: a launch-walled registry no host gave a tree lookup finds no free tree, so
+    /// `exec.spawn tree=` never falls back to the lookup by checkout and name alone.
     #[must_use]
     pub fn with_wall(mut self, wall: crate::wall::Wall) -> Self {
+        if wall.binding() {
+            let _a_host_lookup_set_first_stands = self.trees.set(Arc::new(|_: &str| None));
+        }
         self.wall = wall;
         self
+    }
+
+    pub(crate) fn set_trees(&mut self, lookup: Arc<TreeLookup>) {
+        let _the_first_lookup_stands = self.trees.set(lookup);
     }
 
     pub fn register(
@@ -45,9 +59,9 @@ impl HostRegistry {
         (cwd, spawn): (PathBuf, Option<yi_tools::SpawnFn>),
         sandbox: impl Fn() -> Option<yi_tools::Sandbox> + Send + Sync + 'static,
     ) {
-        let spawned = Arc::clone(&self.handles);
+        let (spawned, trees) = (Arc::clone(&self.handles), Arc::clone(&self.trees));
         self.register("exec.spawn", move |payload| {
-            let cwd = cwd.clone();
+            let (cwd, trees) = (cwd.clone(), trees.get().cloned());
             let sandbox = sandbox();
             let spawn = spawn.clone();
             let spawned = Arc::clone(&spawned);
@@ -69,13 +83,18 @@ impl HostRegistry {
                             &command, &cwd, &cancelled, sandbox, spawn,
                         );
                     };
-                    let at =
-                        crate::subagent::tree::free_tree_path(&cwd, &name).ok_or_else(|| {
-                            format!("no free tree named \"{name}\": a child runs its own bash")
-                        })?;
+                    let found = match &trees {
+                        Some(lookup) => lookup(&name),
+                        None => crate::subagent::tree::any_free_tree(&cwd, &name),
+                    };
+                    let (at, (read, write)) = found.ok_or_else(|| {
+                        format!("no free tree named \"{name}\": a child runs its own bash")
+                    })?;
                     // No proxy or lane of its own: a fork's `bash` reaches loopback and no further.
                     let sandbox = sandbox.map(|mut sandbox| {
                         sandbox.writable.push(at.clone());
+                        sandbox.deny_read.extend(read);
+                        sandbox.deny_write.extend(write);
                         sandbox
                     });
                     yi_tools::jobs::spawn_job(&command, &at, &cancelled, sandbox.as_ref(), None)
@@ -193,7 +212,9 @@ impl HostHandlers for HostRegistry {
     fn dispatch(&self, request_type: &str, payload: Map<String, Value>) -> Option<HostFuture> {
         let handler = self.handlers.get(request_type)?;
         let (wall, lift) = (&self.wall, crate::wall::table::LAUNCHED);
+        let contained = !wall.binding() || yi_tools::Sandbox::available();
         let denied = (wall.table.gate(request_type, request_type, wall, lift))
+            .or_else(|| wall.table.unconfined(request_type, wall, contained, lift))
             .or_else(|| crate::wall::table::navigation(request_type, &payload, wall));
         if let Some(denied) = denied {
             return Some(Box::pin(async move { Err(denied) }));

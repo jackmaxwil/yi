@@ -96,8 +96,16 @@ impl Table {
     /// Invariant: only a launch wall with an entry is asked anything, so an unwalled holder and
     /// one a model walled take the path they took before the table; a name with no row refuses.
     pub fn gate(&self, name: &str, shown: &str, wall: &Wall, lift: &str) -> Option<String> {
-        if !wall.binding || wall.is_empty() {
+        if !wall.binding() || wall.is_empty() {
             return None;
+        }
+        if let Some(entry) = wall.unjudged() {
+            let why = "no check ever asked git's store about it";
+            let reach = format!(
+                "whatever a read entry added after launch walls, {}, since {why}",
+                entry.display()
+            );
+            return Some(refusal(shown, &reach, &["deny_read"], lift));
         }
         let Some(row) = self.0.iter().find(|row| row.name == name) else {
             let kinds = kinds(wall, name).into_iter().filter(|(_, has)| *has);
@@ -117,6 +125,44 @@ impl Table {
             }
         }
         reach.map(|reach| refusal(shown, reach, &named, lift))
+    }
+
+    /// Whether `name`'s own check runs: a launch wall with an entry and a row claiming a check,
+    /// so a test that switches the row inert switches the handler's check off with it.
+    pub fn binds(&self, name: &str, wall: &Wall) -> bool {
+        let checked = |row: &&Row| [row.read, row.write, row.url].contains(&Checked);
+        wall.binding()
+            && !wall.is_empty()
+            && self.0.iter().filter(checked).any(|row| row.name == name)
+    }
+
+    /// Incident: with no sandbox a Confined row ran unconfined under a launch wall, its text
+    /// check its only wall. `contained` says whether a profile will hold this call.
+    pub fn unconfined(
+        &self,
+        name: &str,
+        wall: &Wall,
+        contained: bool,
+        lift: &str,
+    ) -> Option<String> {
+        if contained || !wall.binding() || wall.is_empty() {
+            return None;
+        }
+        let row = self.0.iter().find(|row| row.name == name)?;
+        let named: Vec<&str> = ([row.read, row.write, row.url]
+            .into_iter()
+            .zip(kinds(wall, name)))
+        .filter(|(meet, (_, has))| *meet == Confined && *has)
+        .map(|(_, (kind, _))| kind)
+        .collect();
+        let none = match yi_tools::Sandbox::available() {
+            false => "this host, whose sandbox probe found none",
+            true => "this session, which runs with no sandbox profile or in yolo mode",
+        };
+        let reach = format!(
+            "whatever it runs, since only a sandbox confines it and {none} has no sandbox to give it"
+        );
+        (!named.is_empty()).then(|| refusal(name, &reach, &named, lift))
     }
 
     pub fn effect(
@@ -189,9 +235,12 @@ const SEARCH: Meet =
     Refused("the search provider's excerpts of any public web page, a walled one too");
 const HISTORY: Meet = Refused("every stored session's transcript on this machine");
 const MEMORY_READ: Meet = Refused("what every session on this machine saved to Yi's memory store");
-const TREE_READ: Meet = Refused(
-    "any commit's contents through an unchecked path or an `against` as old as git's empty tree, and a parent's free tree by its name",
+const NAMES_ONLY: Meet = Inert("answers with file names and counts, never a file's contents");
+const SNAPSHOT: Meet = Inert(
+    "writes only a snapshot to git's store, which under a launch wall leaves out every path deny_read names",
 );
+const FORKS_DIR: Meet =
+    Inert("makes a new tree under Yi's forks directory; the model names no path");
 const LENT: Meet = Refused("whatever the client that lent it reaches, which Yi cannot see");
 const CONTAINER: Meet =
     Refused("the network and the whole checkout it mounts, under no sandbox profile");
@@ -212,9 +261,6 @@ const MEMORY: Meet = Inert(
     "Yi's memory store under ~/.yi, which holds what sessions chose to save, never a file, transcript or address",
 );
 const ARMED: Meet = Confined;
-const PENDING: Meet = Refused(
-    "an unwalled copy of the checkout or a tree's unchecked contents, until walls map across trees in stage 2 of #2552",
-);
 const PENDING_REMOTE: Meet =
     Refused("the lane's remote, whose deny_url check lands in stage 3 of #2552");
 
@@ -257,16 +303,16 @@ pub static ROWS: &[Row] = &[
     all("mcp.connect", MCP),
     all("rlm.run", Checked),
     all("rlm.service", Checked),
-    all("rlm.merge_worktree", PENDING),
-    all("tree.fork", PENDING),
-    all("tree.merge", PENDING),
-    all("tree.rewind", PENDING),
-    all("tree.start", PENDING),
+    row("rlm.merge_worktree", NAMES_ONLY, Checked, NOTHING),
+    row("tree.fork", Checked, FORKS_DIR, NOTHING),
+    row("tree.merge", NAMES_ONLY, Checked, NOTHING),
+    row("tree.rewind", NAMES_ONLY, Checked, NOTHING),
+    row("tree.start", Checked, Checked, NOTHING),
     all("tree.check", Confined),
-    row("tree.head", TREE_READ, PENDING, NOTHING),
-    row("tree.log", TREE_READ, PENDING, NOTHING),
-    row("tree.diff", TREE_READ, PENDING, NOTHING),
-    row("tree.discard", TREE_READ, PENDING, NOTHING),
+    row("tree.head", Checked, SNAPSHOT, NOTHING),
+    row("tree.log", Checked, READS, NOTHING),
+    row("tree.diff", Checked, SNAPSHOT, NOTHING),
+    row("tree.discard", Inert("answers only which of the tree's jobs it stopped"), Checked, NOTHING),
     all("rlm_heartbeat.create", ARMED),
     all("rlm_heartbeat.update", ARMED),
     all("rlm_watch.create", ARMED),
@@ -304,7 +350,7 @@ pub static ROWS: &[Row] = &[
     all("compact.status", Inert("reports this session's own context size")),
     all("program.done", Inert("reports this kernel program's end to its own session")),
     all("recipe.approve", Inert("asks the person to approve a recipe's planned proofs")),
-    all(Effect::Fork.name(), PENDING),
+    row(Effect::Fork.name(), Checked, Checked, NOTHING),
     all(Effect::Container.name(), CONTAINER),
     row(Effect::LaneRemote.name(), Inert("moves only the lane's own refs; it opens no file of the checkout"), Inert("writes only the lane's refs on its remote"), PENDING_REMOTE),
     all(Effect::McpServer.name(), MCP),

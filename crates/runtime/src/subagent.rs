@@ -517,7 +517,7 @@ impl SubagentHost {
             Isolation::None => (None, None),
             Isolation::Worktree | Isolation::Container(_) => {
                 let in_image = matches!(isolation, Isolation::Container(_));
-                let (tree, rows) = self.fork_child_tree(&child_id, &kwargs, in_image)?;
+                let (tree, rows) = self.fork_child_tree(&child_id, &kwargs, in_image, &mut cast)?;
                 let left_out = (!rows.is_empty()).then(|| rows.join("\n"));
                 (Some(tree), left_out)
             }
