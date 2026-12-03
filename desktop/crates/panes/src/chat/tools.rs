@@ -23,6 +23,7 @@ use yd_ui::win::{Win, dispatch};
 
 use crate::chat::messages::{Frame, clean, line, plain};
 use crate::chat::pane::chat_mut;
+use crate::chat::waits;
 
 static EYE: Icon = line_icon!(
     "eye",
@@ -50,6 +51,7 @@ fn verb(name: &str) -> (&'static Icon, String) {
         "grep" | "find" | "glob" | "search" => (&SEARCH, "Searched".to_owned()),
         "edit" | "write" => (&EDIT, "Edited".to_owned()),
         "bash" => (&SHELL, "Ran".to_owned()),
+        "wait" => (&waits::CLOCK, "Waited".to_owned()),
         other => (&TOOL, line(other, 40)),
     }
 }
@@ -75,6 +77,7 @@ fn aimed(call: &ToolCall) -> Option<(&'static str, String)> {
         .or(patched)
         .or_else(|| arg("pattern").map(|(name, p)| (name, format!("\"{p}\""))))
         .or_else(|| arg("command"))
+        .or_else(|| arg("on"))
         .or_else(|| arg("query"))
         .or_else(|| arg("code"))
         .or_else(|| arg("address"))
@@ -384,8 +387,18 @@ fn opened(frame: &Frame, key: &str, call: &ToolCall) -> El {
 /// ask leaves its receipt under it, and a lost one says so.
 pub fn step(frame: &Frame, call: &ToolCall) -> El {
     let tokens = frame.tokens;
-    let (icon, verb) = verb(&call.name);
     let key = format!("{}.step.{}", frame.key, call.id.as_str());
+    if let Some(watch) = yd_core::reduce::jobs::Watched::read(&call.details) {
+        return waits::watched(tokens, &key, &watch);
+    }
+    let job = frame.transcript.job_call(call);
+    let ran = waits::elapsed(call, frame.now);
+    let (icon, verb) = match &job {
+        Some(job) => (&waits::CLOCK, waits::verb(job.standing).to_owned()),
+        None => verb(&call.name),
+    };
+    let ink = job.as_ref().map(|job| waits::tone(tokens, job.standing));
+    let named = job.as_ref().map(|job| line(&job.command, MAX_LINE));
     let shown = frame.steps.contains(&call.id);
     let (pane, id, held) = (frame.pane, call.id.clone(), key.clone());
     let said = format!("{} {verb}", if shown { "Close" } else { "Open" });
@@ -409,7 +422,7 @@ pub fn step(frame: &Frame, call: &ToolCall) -> El {
                 }
             });
         })
-        .child(glyph(icon, 13.0, tokens.dim))
+        .child(glyph(icon, 13.0, ink.unwrap_or(tokens.dim)))
         .child(
             text(verb)
                 .key(format!("{key}.verb"))
@@ -417,7 +430,7 @@ pub fn step(frame: &Frame, call: &ToolCall) -> El {
                 .color(colour(tokens.fg))
                 .min_w(50.0),
         )
-        .children(target(call).map(|t| {
+        .children(named.or_else(|| target(call)).map(|t| {
             let words = paint(&t, aim_read(call))
                 .draw(tokens, &format!("{key}.target"), TARGET, colour(tokens.dim))
                 .truncate()
@@ -456,8 +469,14 @@ pub fn step(frame: &Frame, call: &ToolCall) -> El {
                         .on_press_tx(move |win: &mut Win, tx: &mut Tx| show_me(win, tx, &path, at))
                 }),
         )
-        .child(result(tokens, call));
-    if let Some(ms) = call.duration().map(|d| d.0).filter(|ms| *ms >= 1_000) {
+        .child(match &job {
+            Some(job) => waits::result(tokens, job, ran),
+            None => result(tokens, call),
+        });
+    let measure = job.and_then(|job| waits::measure(tokens, &key, &job, ran));
+    // A job's measure already says how long; a second time beside its standing reads as noise.
+    let timed = call.duration().filter(|_| measure.is_none());
+    if let Some(ms) = timed.map(|d| d.0).filter(|ms| *ms >= 1_000) {
         let words = crate::chat::messages::span(ms);
         step = step.child(text(words).font(META).color(colour(tokens.faint)));
     }
@@ -480,6 +499,7 @@ pub fn step(frame: &Frame, call: &ToolCall) -> El {
     col()
         .w_full()
         .child(step)
+        .children(measure)
         .children(receipt)
         .children(lost)
         .children(opened)

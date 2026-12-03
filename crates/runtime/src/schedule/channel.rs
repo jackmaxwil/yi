@@ -471,10 +471,14 @@ fn unblock(
         let held = Fired::Held(format!(
             "todo {label} still waits, and only refusals arrived"
         ));
-        return Ok(Fired::Delivered(Box::new(held), data));
+        return Ok(Fired::Delivered(Box::new(held), data, None));
     }
     match clock::unblock(todos, job, label, CHANNEL_ACTOR)? {
-        Fired::Unblocked(label) => Ok(Fired::Delivered(Box::new(Fired::Unblocked(label)), data)),
+        Fired::Unblocked(label) => Ok(Fired::Delivered(
+            Box::new(Fired::Unblocked(label)),
+            data,
+            None,
+        )),
         other => Ok(other),
     }
 }
@@ -607,7 +611,11 @@ fn create(
     }
     let delivered: Vec<ChannelEntry> = groups.into_iter().flat_map(|(_, group)| group).collect();
     Ok(Some((
-        Fired::Delivered(Box::new(fired), render(&sub.address, &sub.path, &delivered)),
+        Fired::Delivered(
+            Box::new(fired),
+            render(&sub.address, &sub.path, &delivered),
+            None,
+        ),
         !hold_unthreaded,
     )))
 }

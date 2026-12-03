@@ -26,7 +26,7 @@ fn usage() -> i32 {
     );
     eprintln!("       yi logout [provider]");
     eprintln!(
-        "profiles: ~/.yi/oauth/<provider>.json (built in: cursor, openai-codex, claude, antigravity; see docs/examples/oauth-profile.json and oauth-device-profile.json)"
+        "profiles: ~/.yi/oauth/<provider>.json, only for OAuth providers (built in: cursor, openai-codex, claude, antigravity; see docs/examples/oauth-profile.json and oauth-device-profile.json). Any other id logs in with a pasted API key."
     );
     eprintln!("examples: yi login --list");
     eprintln!("          yi login openai            # paste the key at the prompt");
@@ -150,11 +150,21 @@ fn login(args: &[String]) -> i32 {
     };
     let kind = match lookup_kind(&provider, claude) {
         Ok(Some(kind)) => kind,
-        Ok(None) => {
+        Ok(None) if registry::PROFILE_ONLY_IDS.contains(&provider.as_str()) => {
             eprintln!(
-                "error: no login profile for {provider}. Write one at {} (see docs/examples/oauth-profile.json), or try --list.",
+                "error: {provider} logs in with OAuth and needs a profile. Write one at {} (see docs/examples/oauth-profile.json).",
                 registry::profile_path(&provider).display()
             );
+            return 2;
+        }
+        Ok(None) if yi_types::config::is_provider_id(&provider) => {
+            eprintln!(
+                "note: {provider} has no built-in login, so what you paste is stored as its API key (Ctrl-C to cancel)."
+            );
+            registry::Kind::ApiKey
+        }
+        Ok(None) => {
+            eprintln!("error: {}.", yi_types::config::not_a_provider_id(&provider));
             return 2;
         }
         Err(broken) => {

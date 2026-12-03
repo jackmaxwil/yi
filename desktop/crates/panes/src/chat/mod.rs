@@ -8,5 +8,6 @@ pub mod pane;
 pub mod states;
 pub mod tools;
 pub mod tray;
+pub(crate) mod waits;
 
 pub use pane::DEF;

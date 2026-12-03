@@ -58,6 +58,7 @@ pub mod title;
 pub mod transcript;
 pub mod tree;
 pub mod visual;
+mod waitcard;
 pub mod wizard;
 pub mod wrap;
 

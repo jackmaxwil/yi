@@ -60,7 +60,7 @@ call. To check up front: `with yi.session() as s: print(s.version)` prints the b
 |---|---|---|
 | `yi.ask(prompt, *, schema=None, timeout=None, **options)` | `Answer` | `run(prompt).result()`, with the session closed after (a timeout closes it too) |
 | `yi.run(prompt, *, schema=None, **options)` | `Turn` | the same turn, handed back while it runs; its session closes when the turn ends |
-| `yi.session(id=None, *, last=False, **options)` | `Session` | a root that stays: new, a stored one by id, or the newest in this directory |
+| `yi.session(id=None, *, last=False, **options)` | `Session` | a root that stays: new, a stored one by id or by its exact stored name, or the newest in this directory |
 | `Session.prompt(text, *, schema=None, timeout=None)` | `Answer` | one turn on this session |
 | `Session.start(text, *, schema=None)` | `Turn` | one turn, handed back while it runs |
 | `Session.stats()` | `SessionStats` | the session's totals (`_yi/stats`): `message_count`, `cached_tokens`, `uncached_tokens`, `total_tokens`, `cost_total`, `unknown_usage` |
@@ -105,7 +105,10 @@ print(yi.ask("What does this repository do?"))
 `Answer` is a frozen record: `text`, `final`, `usage`, `cost`,
 `session`, `denied`, `asked`, `value` (the checked answer to `schema=`, else None), `error` (why
 the turn failed, from the run's record or a refused prompt, when it did) and `events_dropped` (None, or how many events
-were lost mid-run: the events the caller saw are incomplete, but the answer and usage are right). `str(answer)` is the text. `bool(answer)` is true only when `final`
+were lost mid-run: the events the caller saw are incomplete, but the answer and usage are right) and `leftovers` (the
+session's children and services still running when the turn's run ended, as `HostSubagent` rows in
+`list_subagents()`'s words, read from the same roster at that instant; empty when none is, and on a
+binary that sends no record). A program can `wait`, `result` or `interrupt` each by its `session_name`. `str(answer)` is the text. `bool(answer)` is true only when `final`
 is `stop`. `final` follows the run's own end: `stop`, `error` (the run failed), `quota` (it failed on a provider's spent quota or credit), `length`, `guard` (Yi's loop guard stopped it), `drained`, `cancelled` (ended by
 `cancel()`); then the SDK's own `denied` (an ask was refused), `asked` (the model asked a question
 nobody answered) and `no_answer` (it stopped with no text); and, when another client shares the
@@ -206,7 +209,13 @@ with yi.session(a.session) as s:        # any later process, by the answer's ses
     s.prompt("Go ahead with step 1.")
 with yi.session(last=True) as s:        # the newest session in this directory
     print(s.prompt("And step 2.").session == a.session)
+with yi.session("Plan the migration.") as s:   # by the name `yi acp` lists it under
+    print(s.prompt("And step 3.").session == a.session)
 ```
+
+A name is matched exactly against the titles `yi acp`'s `session/list` gives the stored sessions
+of this directory: a session is listed under its first prompt's words until Yi titles it, so a
+name can change. A name no session has, or one several share, raises `Failed` listing the matches.
 
 ### Approve each action (`examples/approve.py`)
 
@@ -621,11 +630,12 @@ What only a client outside can do raises `yi.OutsideOnly` (a `yi.Failed`) inside
 is sent, saying why and what to call instead: prompting the session (`prompt`, `start`, a
 `schema=` turn, module `run` and `ask`), since the cell runs inside that session's turn and the
 prompt would wait on itself (start a child instead); `connect()`; `stats()`, `steer()`,
-`cancel()`, `events()` and `pending()`, which are a client's ACP calls; `kill()`, since no
+`cancel()`, `events()` and `pending()`, which are a client's ACP calls (so a cell never gets an
+`Answer` or its `leftovers`: it reads the family with `list_subagents()` or `status()`); `kill()`, since no
 process of the program's holds the session; and the goal verbs (`goal()`, `goal_create()`,
 `goal_update()`), because the kernel's host channel drops a reply's top-level `status`, which is a
 goal's state, so a cell would read a goal with none (apex/yi#2523). `session()` takes no
-arguments there: `model=`, `cwd=`, `here=`, `system=`, `approve=`, `on_ask=`, `tools=`, an `id`
+arguments there: `model=`, `cwd=`, `here=`, `system=`, `approve=`, `on_ask=`, `tools=`, `scope=`, the deny words, an `id`
 or `last=True` each pick or launch a session, and the cell's is already running, so each raises
 rather than being dropped (a child still takes `model=`: `s.run(prompt, model=...)`). `s.id` is
 None, since a cell is not told its session's id. Every other way to reach Yi raises too in a
@@ -762,6 +772,75 @@ root session, so these launch flags are that session's own; `--system` was check
 ACP session's system text. On a daemon session, see the section above; `system=`, `here=`,
 `session_dir=`, `deadline_s=` and `unattended=` raise `NotYet` there, and so does a `testing.faux` model, since `yi serve` refuses `--faux`.
 
+Four words only narrow what the session may do, each a string or a list of them passed as its
+repeatable flag, which `yi ask` takes too and means the same:
+
+```python
+yi.ask("Fix the eval harness.", scope="evals/**", deny_write=["secrets"], deny_read=".env", deny_url="https://")
+```
+
+`scope=` (`--scope`) is a glob relative to the working tree: a write inside the tree that no
+scope names is refused in every mode, `yolo` included. Scope is judged on the call itself (a
+`write` or `edit` path, a `grep` apply, a shell command's redirects), not by a sandbox, so a
+program that writes a file its own way (`python -c "open('x', 'w')"`) is not stopped by it. An
+absolute glob is refused as `yi ask` refuses it, and since `yi acp` builds a session at its first
+prompt, that turn ends `error` with `scope: "/abs/**" is not relative to the working directory`
+and nothing runs. Yi does not journal the scope (apex/yi#2551): a reopen without it is not narrowed,
+and nothing says so, so give it again on every reopen.
+
+`deny_write=`, `deny_read=` and `deny_url=` (`--deny-write`, `--deny-read`, `--deny-url`) wall
+the session at launch: a path relative to the working directory or absolute (`deny_read` walls
+reads and writes under it, `deny_write` writes), and a URL prefix with its scheme
+(`https://walled.example`, or a Yi address such as `local://notes`). They are read by the same code
+as the wall `rlm.run` gives a child, and they bind harder: every tool, host verb and child the
+session starts meets the wall table, which refuses what cannot be checked. A deny path is a path,
+never a glob. A path that does not exist yet is accepted and walled once it exists; one entry
+per flag (`--deny-read a --deny-read b`), so a comma list that names no path is refused. A value
+that starts with `-` takes the `=` form: `--deny-read=-notes`.
+
+The wall is checked before the session starts, and a wall it cannot hold is refused then, with no
+model call: `Session` and `ask` raise `yi.WallRefused` (a `Failed`) carrying `yi acp`'s reason, and
+`yi ask` exits 2 with it on stderr. It is refused when:
+
+- a `deny_read` entry is a file git already holds (tracked, in any commit, stash or reflog, or bytes
+  git's store has): `git show` would read it past any wall. Untrack it and clear the store, as the
+  message says, or wall it with `deny_write`;
+- a `deny_read` folder holds more than 4,096 files, or git cannot answer about it;
+- a URL entry's host is not plain ASCII (`bücher.example`, `walled%2Eexample`): write the `xn--` form.
+
+Where it binds:
+
+- `read`, `write`, `edit`, `grep` and fetches are refused before they run, naming the entry.
+- Shell commands (`bash`, `ipython`, checks, `exec` jobs) run only inside the sandbox, with the
+  wall in its profile, so `cat .env` or `echo x > docs/y` fail there. With no sandbox, or with
+  `approve="yolo"` (which runs commands outside it), the session runs no shell at all, and the
+  model is told why. On Linux the sandbox holds files but not the network, so a session with a
+  web `deny_url` entry runs no shell there either.
+- A URL entry naming this machine (`localhost`, an address) leaves a contained command one loopback
+  port, the egress proxy's; the proxy refuses a walled host by name and every address.
+- Forks, worktree children and their merges carry the wall to their copies; the lane's push and
+  fetch skip an origin the wall covers; the browser, MCP and container children are refused.
+
+The session journals its wall, and a reopen (by id, by name, `last=True`, `yi ask --continue`, a
+daemon) that walls less of it is refused with `yi.WallRefused`, naming the entries: give the same
+words again. A reopen that walls more is let through and journals the larger wall, so every later
+reopen must repeat the larger set.
+
+The session directory is the host's: no write tool or contained command writes under it, whether
+it is `~/.yi/sessions` or a `session_dir=` (`--session-dir`), named relative, absolute or through a link, by any of those spellings or its real path; a hard link made beforehand is not covered. A session
+launched with another session directory does not know this one, so keep a walled session's
+directory out of reach of sessions launched elsewhere: the default store is protected in every
+session. A daemon session refuses all four words with `NotYet`: its workers launch with the
+daemon's own flags.
+
+What a launch wall does not stop: another name for a walled host (a second domain, a CNAME,
+wildcard DNS, a name resolving to its address), since the proxy compares names; a walled site's
+content fetched through an allowed one (a mirror, a cache, an archive); a local service named by
+this machine's own host name; an ssh config alias for a walled origin; the person's own `/land`,
+the trunk fetch a lane makes as the session starts, and hook commands, which are the person's; and a
+cell the program itself runs with `_yi/kernel_execute`, which is the program's own code and is not judged
+(apex/yi#2518): it runs in the walled kernel's sandbox, which on Linux leaves the network open.
+
 ## The bot kit (`yi_sdk.kit`)
 
 The forge bots' shared modules ship in the same wheel as `yi_sdk.kit`, outside the stable promise: any
@@ -771,6 +850,10 @@ release may change them. They need the standard library only, and `import yi_sdk
   call that did not answer is never read as an answer (`Unanswered`, `Unconfirmed`).
 - `ledger`: the one writer and parser of the bots' record rows on a pull request, `<!-- yi-<kind>-meta k=v -->`.
 - `gitrun`: the one bounded way to run git (`run`, `out`).
+- `tape`: with `QUEUE_TAPE` naming a file, `forge.fgj` and `gitrun.run` append each call and its answer to it,
+  credentials scrubbed, never raising; `Replay(path)` answers the same calls from it and runs nothing (`Untaped`).
+- `table`: `Table(name, rows)`, a first-match table of named rules (`first(facts, off="")`) and its refute pass
+  (`refute(check)` names each row whose switching off fails none of the caller's cases).
 
 The bot scripts import the same files as top-level `forge`, `ledger` and `gitrun`; Python loads those apart from
 `yi_sdk.kit.forge` and the rest, so `forge.Unanswered` is not `yi_sdk.kit.forge.Unanswered`. Use one of the two names per process.
@@ -800,10 +883,11 @@ A word or verb whose door the wire lacks raises `yi.NotYet` naming the door; not
 | System text on a daemon session | `system=` with `connect()` | apex/yi#2469: `yi serve` refuses `--system` and `session/new` takes none |
 | The lane choice on a daemon session | `here=` with `connect()` | the daemon's workers take no `--here`; `lanes.enabled` in its config decides |
 | `events()` from a cursor | | `session/resume`'s `replayFrom` replays stored entries, not the event stream, so `events()` tails from now |
-| `Answer.leftovers` (children and services still running) | | no turn-end record lists them (R3) |
-| A private session by name (`yi.session("release-notes")`) | a name for `id` | `yi acp` lists stored sessions with no name to look up; through `connect()` the daemon's exact listed name works |
-| Per-session rules, scope and the wall | `allow=`, `scope=`, `deny_write=`, `deny_read=`, `deny_url=` | R2 on `session/new` |
-| Check loops, token limits, isolation, names | `check=`, `tokens=`, `isolation=`, `name=` | `yi ask` only today |
+| Per-session allow rules | `allow=` | `yi ask` takes none either: rules come from `permissions.allow` in config |
+| Check loops | `check=` | `yi ask --check` re-prompts around its one prompt; a `yi acp` turn has no such loop and its turn-end record carries no check result |
+| Token limits, isolation, names for a root | `tokens=`, `isolation=`, `name=` | neither `yi ask` nor `yi acp` takes them for a root (a child does: `Session.run`; a goal's `token_budget` is one limit a root has) |
 
-`queue` (input held for after the running turn) is not built. A second `start()` waits for the
-running turn's answer first.
+`queue` (input held for after the running turn) is not built: a prompt sent while a run is in
+flight joins that run, and the runtime's follow-up, which waits for the run's answer, has no ACP
+method and would start a run no prompt's record names. A second `start()` waits for the running
+turn's answer first.

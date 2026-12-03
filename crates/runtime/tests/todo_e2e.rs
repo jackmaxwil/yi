@@ -1,6 +1,7 @@
 use crate::scratch;
 use scratch::Scratch;
 
+use crate::todo_hint::hinted;
 use std::error::Error;
 use std::sync::Arc;
 
@@ -654,11 +655,14 @@ fn the_tool_result_teaches_the_next_move_with_the_label_filled_in() -> TestResul
     );
     assert!(
         text.contains(
-            "next: done t1 evidence=`<command>` <output line> · block t1 on user · drop t1 <reason>"
+            "next: the call that finishes it carries todo `t1 done` · block t1 on user · drop t1 <reason>"
         ),
         "{text}"
     );
-    assert!(text.contains("next: start t2 · drop t2 <reason>"), "{text}");
+    assert!(
+        text.contains("next: its first call carries todo `t2` · drop t2 <reason>"),
+        "{text}"
+    );
     assert!(text.ends_with("touched: 1"), "{text}");
 
     let mut bad: Map<String, Value> = Map::new();
@@ -702,7 +706,10 @@ fn a_move_returns_the_rows_it_changed_not_the_whole_list() -> TestResult {
         !text.contains("- [ ] t3 run the suite"),
         "an untouched row stays out: {text}"
     );
-    assert!(text.contains("next: start t3 · drop t3 <reason>"), "{text}");
+    assert!(
+        text.contains("next: its first call carries todo `t3` · drop t3 <reason>"),
+        "{text}"
+    );
     assert!(text.ends_with("touched: 2"), "{text}");
     let (_, text) = call(&tool, json!({"op": "view"}));
     assert!(
@@ -1398,7 +1405,7 @@ fn respelled(sequence: &Sequence, text: &str) -> String {
                 label.to_string(),
             )
         })
-        .fold(text.to_owned(), |text, (main, now)| {
+        .fold(hinted(text), |text, (main, now)| {
             text.replace(main.trim_end(), &now)
         })
 }

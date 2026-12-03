@@ -55,6 +55,8 @@ pub struct ToolContext {
     /// own right can name the cell that is waiting. Empty when no id exists.
     pub call_id: String,
     pub job_owner: Option<crate::jobs::JobOwner>,
+    /// The session holds a `wait` tool, so a result may name it.
+    pub waits: bool,
     /// Invariant: set for a call a kernel program made; a tool then fills [`ToolOutput::value`]
     /// and collects past the caps of the model's view, since the program reads the value.
     pub program: bool,
@@ -116,6 +118,7 @@ impl ToolContext {
             container: None,
             call_id: String::new(),
             job_owner: None,
+            waits: false,
             program: false,
             fuse: Fuse::PROGRAM,
             hold_opens: None,
@@ -161,6 +164,12 @@ pub trait Tool: Send + Sync {
     /// Invariant: true for a tool a client lent, whose effect Yi cannot see: its `path` names no
     /// file in the tree, the classifier never answers it, and no cell calls it.
     fn lent(&self) -> bool {
+        false
+    }
+
+    /// Invariant: true for a program from the user's tools directory, which runs on the host
+    /// with no sandbox profile, so a walled holder meets it by origin rather than by name.
+    fn user_program(&self) -> bool {
         false
     }
 

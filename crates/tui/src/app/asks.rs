@@ -46,6 +46,10 @@ pub(crate) fn custom_cell(
     content: &yi_types::message::UserContent,
     details: Option<&Value>,
 ) -> Cell {
+    let wake = details.filter(|_| custom_type == "heartbeat_prompt");
+    if let Some(card) = crate::waitcard::watched(wake) {
+        return card;
+    }
     let text = crate::transcript::user_text(content);
     let source = yi_types::notice::source(custom_type, details);
     Cell::Advisory { source, text }

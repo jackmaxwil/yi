@@ -1,3 +1,4 @@
+use crate::todo_hint::hinted;
 use std::error::Error;
 use std::time::{Duration, Instant};
 
@@ -401,7 +402,7 @@ fn before_and_after() -> Result<String, Box<dyn Error>> {
 #[test]
 fn old_session_lists_read_as_they_did_before_the_merge() -> TestResult {
     let now = before_and_after()?;
-    assert_eq!(now, include_str!("fixtures/todo-before.txt"));
+    assert_eq!(now, hinted(include_str!("fixtures/todo-before.txt")));
     Ok(())
 }
 

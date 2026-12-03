@@ -770,3 +770,37 @@ fn the_widest_always_button_wraps_inside_a_narrow_card() -> Result<(), Box<dyn E
     }
     Ok(())
 }
+
+/// Dies with a wait drawn as a bare step that names no command, a job's own arrival as a note
+/// of markup, and the Background section saying nothing runs while a job does.
+#[test]
+fn a_job_is_named_at_every_call_about_it_and_listed_while_it_runs() -> Result<(), Box<dyn Error>> {
+    let rt = draw(scenes::waits, (1400.0, 900.0))?;
+    let tree = rt.elements();
+    for needle in [
+        "job 26 · in the background",
+        "1:00 became a job · limit 10:00",
+        "job 26 · exit 1",
+        "0:39 exit 1 while a wait of 4:00 was open",
+        "job 25 · exit 0 · on its own",
+        "1:39 exit 0 with no wait open · limit 10:00",
+        "met · 9:20 · 56 probes",
+        "… 3 earlier changes",
+        "2:30 pending  gate (test)",
+        "9:20 met no row says pending",
+        "job 27 · 0:12 of 4:00",
+        "Job 27 cargo nextest run --workspace",
+    ] {
+        assert!(has(&tree, needle), "lacks {needle:?}: {}", texts(&tree));
+    }
+    for needle in [
+        "async_result",
+        "<watcher",
+        "still running after",
+        "Nothing running in the background",
+        "Job 26",
+    ] {
+        assert!(!has(&tree, needle), "shows {needle:?}: {}", texts(&tree));
+    }
+    Ok(())
+}

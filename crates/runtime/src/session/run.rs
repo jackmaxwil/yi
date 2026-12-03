@@ -559,6 +559,7 @@ async fn run_once(parts: &RunParts, prompt: AgentMessage, admitted_epoch: u64) -
         compactor,
         on_compacted,
         tool_cwd,
+        wall,
     } = parts.clone();
     let capture = start_capture(&shared);
     // The first request's fence carries the screen's mark, so the parked attach is drained here:
@@ -645,7 +646,7 @@ async fn run_once(parts: &RunParts, prompt: AgentMessage, admitted_epoch: u64) -
         ));
     }
     wire_queues_and_coupling(&mut config, &shared, &prompt);
-    crate::visual_check::wire(&mut config);
+    crate::visual_check::wire(&mut config, &wall);
     // A follow-up delivered inside this run opens the work it does next: a rescue keeps it.
     if let (Some(compactor), Some(follow)) =
         (compactor.clone(), config.get_follow_up_messages.take())

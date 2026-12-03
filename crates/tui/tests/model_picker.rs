@@ -252,6 +252,9 @@ fn install_keyed_and_unkeyed_providers() -> Result<(), Box<dyn std::error::Error
 
 #[test]
 fn model_picker_hides_uncredentialed_providers() -> Result<(), Box<dyn std::error::Error>> {
+    if common::isolated("model_picker::model_picker_hides_uncredentialed_providers")? {
+        return Ok(());
+    }
     install_keyed_and_unkeyed_providers()?;
     assert!(
         yi_runtime::available_models()
@@ -469,6 +472,11 @@ fn mouse_scroll_hover_click_back_and_outside_close() {
 #[test]
 fn solo_tui_terminal_mouse_events_scroll_and_hover_the_model_picker()
 -> Result<(), Box<dyn std::error::Error>> {
+    if common::isolated(
+        "model_picker::solo_tui_terminal_mouse_events_scroll_and_hover_the_model_picker",
+    )? {
+        return Ok(());
+    }
     install_keyed_and_unkeyed_providers()?;
     let model = yi_runtime::resolve_model("keyed", "present").ok_or("picker model missing")?;
     let theme = Theme::new(ColorTier::TrueColor, true);

@@ -104,6 +104,35 @@ fn a_prompt_era_job_store_reads_with_default_policies_and_writes_back_unchanged(
     Ok(())
 }
 
+/// Recorded by the binary that first kept a watcher's changes: a todo blocked on a watch whose
+/// probe printed three different lines, stored by `JobStore` as the watch ended (the working
+/// directory renamed). It reads with its changes and writes back the bytes it was read from.
+#[test]
+fn a_stored_watcher_reads_with_the_changes_it_saw_and_writes_back_unchanged()
+-> Result<(), Box<dyn std::error::Error>> {
+    let path = fixtures()?.join("scheduled-jobs-v2-watcher.json");
+    let stored = fs::read_to_string(path)?;
+    let state: yi_types::schedule::ScheduleState = serde_json::from_str(&stored)?;
+    let watch = state.jobs.iter().find_map(|job| job.watcher.as_ref());
+    let watch = watch.ok_or("the recorded watcher")?;
+    let saw: Vec<&str> = watch
+        .changes
+        .iter()
+        .map(|change| change.saw.as_str())
+        .collect();
+    assert_eq!(
+        saw,
+        ["pending  gate (lint) · gate (test)", "pending  gate (test)"]
+    );
+    assert_eq!(watch.changed, 2);
+    assert_eq!(
+        watch.triggered,
+        Some(yi_types::schedule::WatcherTrigger::Succeeded)
+    );
+    assert_eq!(serde_json::to_string_pretty(&state)?, stored);
+    Ok(())
+}
+
 #[test]
 fn daemon_ledger_fixture_round_trips_with_unknown_fields() -> Result<(), Box<dyn std::error::Error>>
 {
@@ -474,6 +503,28 @@ fn permission_records_round_trip_with_an_unknown_answerer_and_field()
     let record: PermissionRecord = serde_json::from_value(later.clone())?;
     assert_eq!(record.by, Answerer::Other("timeout".to_owned()));
     assert_eq!(serde_json::to_value(&record)?, later);
+    Ok(())
+}
+
+/// A session's launch wall as journaled: every entry, and a field a later build adds, survive,
+/// so a reopen compares the wall the session was really launched with.
+#[test]
+fn launch_wall_records_round_trip_with_an_unknown_field() -> Result<(), Box<dyn std::error::Error>>
+{
+    use yi_types::permission::LaunchWallRecord;
+    let stored: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/launch-wall-record-v1.json"))?;
+    let records: Vec<LaunchWallRecord> = serde_json::from_value(stored.clone())?;
+    let reads: Vec<usize> = records
+        .iter()
+        .map(|record| record.deny_read.len())
+        .collect();
+    assert_eq!(reads, [2, 0]);
+    assert_eq!(
+        records.get(1).map(|record| record.deny_url.clone()),
+        Some(vec!["https://walled.example".to_owned()])
+    );
+    assert_eq!(serde_json::to_value(&records)?, stored);
     Ok(())
 }
 

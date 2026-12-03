@@ -50,6 +50,8 @@ pub struct RuntimeWiring {
     pub wall: Wall,
     /// `bash.autoBackgroundMs`, for a call that passes no `wait`; None backgrounds only one that does.
     pub auto_background: Option<std::time::Duration>,
+    /// The process ends once this session is idle, so a wait that ended the turn would be lost.
+    pub exits_idle: bool,
     /// `--deadline`: the run's wall clock, counted down in the environment block and enforced.
     pub deadline: Option<std::time::Duration>,
     /// `kernel.prewarm` (default true): boot the kernel in the background at
@@ -193,6 +195,7 @@ impl RuntimeWiring {
         if self.wall.contained() {
             sandbox.deny_write.push(self.family_dir());
         }
+        crate::permission::narrow_loopback(&mut sandbox, &self.wall);
         Some(sandbox)
     }
 
@@ -602,8 +605,9 @@ fn wire_kernel(
 ) -> Arc<crate::kernel::KernelService> {
     let restore_notice = session.notice_hook(HostSource::Restore);
     let waits = session.wait_hook();
+    let registry = Arc::new(registry);
     let options = wiring.kernel_options(
-        Arc::new(registry),
+        Arc::clone(&registry) as _,
         Arc::new(move |restore| restore_notice(&crate::kernel::restore_notice_text(restore))),
         session.store_id_hook(),
         Arc::new(move |step: Option<&str>| {
@@ -613,6 +617,7 @@ fn wire_kernel(
         }),
     );
     let service = crate::kernel::KernelService::new(options).with_holder(wiring);
+    let service = service.with_registry(registry);
     Arc::new(service.with_own_paths(wiring.own_paths(session)))
 }
 
@@ -648,7 +653,7 @@ fn attach_kernel(
     crate::kernel_tools::register(&mut registry, tools_now, Arc::clone(&calls), root);
     crate::browser_host::register(&mut registry, wiring.home.clone());
     crate::wake::register_program(session, &mut registry);
-    let service = wire_kernel(session, wiring, registry);
+    let service = wire_kernel(session, wiring, registry.with_wall(wiring.wall.clone()));
     service.attach_events(session.events_sender());
     session.set_kernel_service(Arc::clone(&service));
     wiring.kernels.insert(
@@ -798,6 +803,7 @@ pub fn attach_runtime(session: &mut AgentSession, mut wiring: RuntimeWiring) -> 
     tools.push(crate::answer::tool(session.answer_handle(), &tools));
     tools.extend(session.shower().map(crate::show::tool));
     crate::ask_user::wire(&wiring, &mut tools);
+    crate::wait::wire(session, &wiring, &mut tools);
     if let Some(broker) = &wiring.broker {
         broker.set_journal(journal_into(session.store_handle()));
     }

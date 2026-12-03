@@ -2,12 +2,13 @@
 """Build and publish python/yi_sdk to the forge's own Python package index, from a `yi-sdk-v<version>` tag.
 
     sdk_release.py publish <tag>    build, check, upload (needs FORGEJO_URL, FORGEJO_OWNER, SDK_TOKEN)
+    sdk_release.py installs         fetch pyproject's version back from the index and install it in a clean environment
     sdk_release.py --selfcheck
 
 The tag form is not the binary's `v<version>` (release.yml); the package's version is pyproject's alone.
 Incident: none yet; the checks exist so a tag that disagrees with the package, or a wheel that carries
 tests, is refused before anything leaves the runner. Never PyPI: the upload URL is the forge's."""
-import contextlib, email.parser, hashlib, importlib.util, io, pathlib, re, secrets, subprocess, sys, tempfile, zipfile
+import contextlib, email.parser, hashlib, importlib.util, io, pathlib, re, secrets, subprocess, sys, tempfile, urllib.error, urllib.request, zipfile
 
 import forgejo_pr_comment
 
@@ -70,6 +71,35 @@ def upload(dist, url, token, send):
         print(f"sdk_release: {file.name} -> {url}")
 
 
+def said(err, token):
+    """An HTTP refusal in the forge's own words, cut to a line, with the token scrubbed.
+    Incident: asked about a token it does not know, this forge answers `access token does not exist [sha: <the token>]`."""
+    words = err.read(300).decode("utf-8", "replace").strip() or str(err.reason)
+    return f"HTTP {err.code} {words.replace(token, '***')!r}"
+
+
+def shape(token):
+    """What the sent token looks like, never its text: a forge token is 40 hex characters."""
+    looks = "as a forge token is" if re.fullmatch(r"[0-9a-f]{40}", token) else "which no forge token is"
+    return f"  sent a token of {len(token)} characters, {looks} (40 hex characters)"
+
+
+def refusal(err, base, token, send):
+    """Why an upload was refused: the forge's words, and for a 401 or 403 whether it knows the token at all.
+    Incident: two tagged runs died on a bare `HTTP Error 401`, which cannot tell a token the forge does not know from one that may not write packages."""
+    lines = [f"FAIL sdk_release: the forge refused the upload: {said(err, token)}"]
+    if err.code in (401, 403):
+        try:
+            send("GET", f"{base}/api/v1/user", None, token=token, timeout=30)
+            who = "the forge knows this token"
+        except urllib.error.HTTPError as asked:
+            words = said(asked, token)
+            who = (f"the forge knows this token ({words})" if asked.code == 403
+                   else f"the forge does not know this token: the secret is wrong or empty ({words})")
+        lines += [f"  {who}", shape(token), "  a known token needs the package scope with write, and its user must be able to write this owner's packages"]
+    return lines
+
+
 def version():
     """pyproject's version, read by the package's own reader so the two cannot drift."""
     spec = importlib.util.spec_from_file_location("yi_sdk_version", PKG / "src" / "yi_sdk" / "_version.py")
@@ -85,7 +115,7 @@ def build(out):
 def publish(tag, env, build=build, send=forgejo_pr_comment.send):
     for name in ("FORGEJO_URL", "FORGEJO_OWNER", "SDK_TOKEN"):
         if not env.get(name):
-            print(f"sdk_release: {name} is not set" + (" (the secret sdk-release.yml names, or the job token)" if name == "SDK_TOKEN" else ""))
+            print(f"sdk_release: {name} is not set" + (" (the SDK_PACKAGES_TOKEN secret is empty or not set for this repository)" if name == "SDK_TOKEN" else ""))
             return 1
     with tempfile.TemporaryDirectory() as tmp:
         dist = pathlib.Path(tmp)
@@ -93,7 +123,12 @@ def publish(tag, env, build=build, send=forgejo_pr_comment.send):
         if bad := problems(tag, dist, version()):
             print("\n".join(f"FAIL sdk_release: {p}" for p in bad))
             return 1
-        upload(dist, f"{env['FORGEJO_URL'].rstrip('/')}/api/packages/{env['FORGEJO_OWNER']}/pypi", env["SDK_TOKEN"], send)
+        base = env["FORGEJO_URL"].rstrip("/")
+        try:
+            upload(dist, f"{base}/api/packages/{env['FORGEJO_OWNER']}/pypi", env["SDK_TOKEN"], send)
+        except urllib.error.HTTPError as err:
+            print("\n".join(refusal(err, base, env["SDK_TOKEN"], send)))
+            return 1
     return 0
 
 
@@ -113,6 +148,49 @@ def dist_with(root, members, sdist=True):
             info = tarfile.TarInfo("yi_sdk-0.1.0/PKG-INFO")
             info.size = len(meta)
             t.addfile(info, io.BytesIO(meta.encode()))
+
+
+def fetch(url, token):
+    """The bytes at a forge URL, read with the token."""
+    with urllib.request.urlopen(urllib.request.Request(url, headers={"Authorization": f"token {token}"}), timeout=120) as reply:
+        return reply.read()
+
+
+def installed(index, token, version, fetch=fetch, run=subprocess.run):
+    """(the version an install of the published wheel reports, "") or (None, why not). The wheel is fetched by the index's own
+    file route and checked against the digest its page states, since the page's links name the forge's public address,
+    which a runner may not reach or trust."""
+    name = f"yi_sdk-{version}-py3-none-any.whl"
+    listed = re.search(rf"{re.escape(name)}#sha256[-=]([0-9a-f]{{64}})", fetch(f"{index}/simple/yi-sdk", token).decode("utf-8", "replace"))
+    if not listed:
+        return None, f"the index's page for yi-sdk does not list {name}"
+    wheel = fetch(f"{index}/files/yi-sdk/{version}/{name}", token)
+    if hashlib.sha256(wheel).hexdigest() != listed.group(1):
+        return None, f"{name} from the index is not the file its page states: sha256 {hashlib.sha256(wheel).hexdigest()}, stated {listed.group(1)}"
+    with tempfile.TemporaryDirectory() as tmp:
+        (pathlib.Path(tmp) / name).write_bytes(wheel)
+        run(["uv", "venv", "-q", f"{tmp}/venv"], check=True)
+        run(["uv", "pip", "install", "-q", "--python", f"{tmp}/venv", "--no-index", f"{tmp}/{name}"], check=True)
+        said_ = run([f"{tmp}/venv/bin/python", "-c", "import yi_sdk; print(yi_sdk.__version__)"], check=True, capture_output=True, text=True)
+    return said_.stdout.strip(), ""
+
+
+def installs(env, fetch=fetch, run=subprocess.run, want=None):
+    for name in ("FORGEJO_URL", "FORGEJO_OWNER", "SDK_TOKEN"):
+        if not env.get(name):
+            print(f"sdk_release: {name} is not set")
+            return 1
+    base, want = env["FORGEJO_URL"].rstrip("/"), want or version()
+    try:
+        got, why = installed(f"{base}/api/packages/{env['FORGEJO_OWNER']}/pypi", env["SDK_TOKEN"], want, fetch, run)
+    except urllib.error.HTTPError as err:
+        print(f"FAIL sdk_release: the forge refused a read of the index: {said(err, env['SDK_TOKEN'])}\n{shape(env['SDK_TOKEN'])}")
+        return 1
+    if got != want:
+        print(f"FAIL sdk_release: {why or f'the installed package reports {got!r}, not {want!r}'}")
+        return 1
+    print(f"sdk_release: yi-sdk {want} from the index installs in a clean environment and reports {got}")
+    return 0
 
 
 def selfcheck():
@@ -147,6 +225,53 @@ def selfcheck():
                 done = publish(tag, env, build, record)
             if (done, len(sent)) != want:
                 errs.append(why)
+
+        def refusing(method, url, payload, **said_):
+            words = b"reqPackageAccess" if method == "POST" else b'{"message":"token does not have at least one of required scope(s): [read:user]"}'
+            raise urllib.error.HTTPError(url, 401 if method == "POST" else 403, "Unauthorized", {}, io.BytesIO(words))
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            done = publish(f"yi-sdk-v{version()}", env, clean, refusing)
+        if done != 1 or not all(w in out.getvalue() for w in ("HTTP 401 'reqPackageAccess'", "the forge knows this token (HTTP 403", "read:user")):
+            errs.append(f"a refused upload does not say the forge's own words and that it knows the token: {out.getvalue()!r}")
+
+        def unknown(method, url, payload, **said_):
+            words = b"reqPackageAccess" if method == "POST" else b'{"message":"access token does not exist [sha: T]"}'
+            raise urllib.error.HTTPError(url, 401, "Unauthorized", {}, io.BytesIO(words))
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            publish(f"yi-sdk-v{version()}", env, clean, unknown)
+        whl = (tmp / "ok" / "yi_sdk-0.1.0-py3-none-any.whl").read_bytes()
+        digest = hashlib.sha256(whl).hexdigest()
+
+        def index(page, body=whl):
+            return lambda url, token: page.encode() if url.endswith("/simple/yi-sdk") else body
+        ran = []
+
+        def ok(cmd, **kw):
+            ran.append(cmd[:3])
+            return subprocess.CompletedProcess(cmd, 0, "0.1.0\n", "")
+        page = f'<a href="https://forge.invalid/api/packages/apex/pypi/files/yi-sdk/0.1.0/yi_sdk-0.1.0-py3-none-any.whl#sha256-{digest}">w</a>'
+        if installed("https://forge.invalid/x", "T", "0.1.0", index(page), ok) != ("0.1.0", "") or len(ran) != 3:
+            errs.append("a wheel the index lists and serves is not installed and asked its version")
+        for why, served in (("does not list", index("<a>yi_sdk-0.0.9-py3-none-any.whl#sha256-" + digest + "</a>")),
+                            ("is not the file its page states", index(page, whl + b"x"))):
+            del ran[:]
+            got = installed("https://forge.invalid/x", "T", "0.1.0", served, ok)
+            if got[0] is not None or why not in got[1] or ran:
+                errs.append(f"an index whose wheel {why} is installed anyway: {got}")
+        with contextlib.redirect_stdout(io.StringIO()) as wrong:
+            stale = installs(env, index(page), lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "9.9.9\n", ""), "0.1.0")
+        if stale != 1 or "reports '9.9.9'" not in wrong.getvalue():
+            errs.append(f"an install that reports another version passes: {wrong.getvalue()!r}")
+        with contextlib.redirect_stdout(io.StringIO()) as unset:
+            none = publish(f"yi-sdk-v{version()}", {**env, "SDK_TOKEN": ""}, clean, record)
+        if none != 1 or "SDK_PACKAGES_TOKEN secret is empty" not in unset.getvalue():
+            errs.append(f"an empty secret is not named: {unset.getvalue()!r}")
+        with contextlib.redirect_stdout(io.StringIO()) as fell:
+            publish(f"yi-sdk-v{version()}", {**env, "SDK_TOKEN": "a" * 40}, clean, unknown)
+        if "40 characters, as a forge token is" not in fell.getvalue() or "1 characters, which no forge token is" not in out.getvalue():
+            errs.append(f"a refusal does not say which token was sent and its shape: {fell.getvalue()!r}")
+        if "does not know this token" not in out.getvalue() or "[sha: T]" in out.getvalue() or "[sha: ***]" not in out.getvalue():
+            errs.append(f"a token the forge does not know is not named as one, or is printed: {out.getvalue()!r}")
     return errs
 
 
@@ -158,6 +283,9 @@ def main(argv):
     if len(argv) == 2 and argv[0] == "publish":
         import os
         return publish(argv[1], os.environ)
+    if argv == ["installs"]:
+        import os
+        return installs(os.environ)
     print(__doc__.split("\n\n")[0], file=sys.stderr)
     return 2
 

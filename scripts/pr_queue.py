@@ -241,14 +241,15 @@ def owed(pr, state, notes, rows, holds, who):
     return act
 
 
-def judge(pr, found, notes, rows, holds, who, events=None):
-    """The facts and the act owed, reading the timeline and then the changed paths only while an act is still owed."""
+def judge(pr, found, notes, rows, holds, who, events_of=None, bots_of=None):
+    """The facts and the act owed, reading the timeline and then the changed paths only while an act is still owed;
+    `events_of` and `bots_of` stand in for those two reads."""
     act = owed(pr, state_of(found)[0], notes, rows, holds, who)
     if act in ("enqueue", "promote"):
-        found = {**found, **stops(timeline(pr["number"], FORGE_SECS) if events is None else events, notes, rows)}
+        found = {**found, **stops(timeline(pr["number"], FORGE_SECS) if events_of is None else events_of(), notes, rows)}
         act = owed(pr, state_of(found)[0], notes, rows, holds, who)
     if act == "enqueue":
-        found = {**found, "bots": forge_pr.bots(pr["number"])}
+        found = {**found, "bots": forge_pr.bots(pr["number"]) if bots_of is None else bots_of()}
         act = owed(pr, state_of(found)[0], notes, rows, holds, who)
     return found, act
 
@@ -286,12 +287,19 @@ def repoint(number, head):
     forge_pr.comment(number, f"{ledger.repoint(head)}\nThe branch this pull request was based on has merged, but {why}.", FORGE_SECS)
 
 
-def tend(pr, state, act, since, rows, notes, mode):
-    """Record the act this PR's state owes as its head's `yi/would`, and under `on` do it."""
+def would_text(state, act, since, rows):
+    """The `yi/would` words for this state and act, or None where the head gets none."""
     when = datetime.datetime.fromtimestamp(since, datetime.timezone.utc).strftime("%m-%d %H:%M")
     # Invariant: no `yi/would` reads as nothing owed, so a head gets one only once an act was owed on it.
     if act or old_status(rows, WOULD):
-        post(pr, rows, WOULD, f"would {act} ({state} since {when}Z)" if act else f"owes nothing since {when}Z ({state})")
+        return f"would {act} ({state} since {when}Z)" if act else f"owes nothing since {when}Z ({state})"
+    return None
+
+
+def tend(pr, state, act, since, rows, notes, mode):
+    """Record the act this PR's state owes as its head's `yi/would`, and under `on` do it."""
+    if text := would_text(state, act, since, rows):
+        post(pr, rows, WOULD, text)
     if act and mode == "on":
         do(pr, act, notes)
 
@@ -396,25 +404,42 @@ def dark(records, now):
     return f"it has not run since {newest['created_at']}" if (now - pr_review.when(newest["created_at"])) / 60 > limit else None
 
 
+def beat_title(watched):
+    return f"The {watched} job is dark"
+
+
+def beat(watched, records, have, now):
+    """What the heartbeat owes the alarm `have` (None when none is open): ("alarm", body, why), ("close", None, None), or None."""
+    why = dark(records, now)
+    if why and why not in ((have or {}).get("body") or ""):
+        return "alarm", f"The scheduled `{watched}` job is dark: {why}. Its newest records:\n\n" + "".join(
+            f"- {r['created_at']} {r['status']}\n" for r in records[:5]), why
+    if have and not why and finished(records)[:1] and finished(records)[0]["status"] == "success":
+        return "close", None, None
+    return None
+
+
+def beat_do(watched, owed_beat, have, repo):
+    if owed_beat and owed_beat[0] == "alarm":
+        if not have:
+            print(f"heartbeat: {watched} is dark ({owed_beat[2]})")
+        forge_pr.alarm(repo, None, beat_title(watched), owed_beat[1], have)
+    elif owed_beat:
+        forge_pr.close_alarm(repo, have["number"], f"heartbeat: {watched} ran green again")
+
+
 def heartbeat(watched, mode):
     """Under QUEUE_ROWS on, keep one issue open while the other scheduled job is dark and close it once that job runs
     green: the queue tick watches the fixer's pass and the pass the tick, each after its own work."""
     if mode != "on":
         return
     try:
-        now, repo, title = time.time(), forge_pr.repo(), f"The {watched} job is dark"
+        now, repo = time.time(), forge_pr.repo()
         records = job_records(watched, now, lambda found: len(finished(found)) >= 3)
-        why, have = dark(records, now), forge_pr.alarm_of(repo, title)
+        have = forge_pr.alarm_of(repo, beat_title(watched))
         if have is False:
             raise SystemExit("the forge did not list the open issues")
-        body = f"The scheduled `{watched}` job is dark: {why}. Its newest records:\n\n" + "".join(
-            f"- {r['created_at']} {r['status']}\n" for r in records[:5]) if why else ""
-        if why and not have:
-            print(f"heartbeat: {watched} is dark ({why})")
-        if why and why not in ((have or {}).get("body") or ""):
-            forge_pr.alarm(repo, None, title, body, have)
-        elif have and not why and finished(records)[:1] and finished(records)[0]["status"] == "success":
-            forge_pr.close_alarm(repo, have["number"], f"heartbeat: {watched} ran green again")
+        beat_do(watched, beat(watched, records, have, now), have, repo)
     except (Exception, SystemExit) as err:
         print(f"heartbeat: {watched} unread, so nothing is said of it: {err}"[:300])
 
@@ -536,7 +561,7 @@ def rowed(number, events):
         bare = {**pr, "labels": [label for label in pr.get("labels") or [] if label["name"] != LABEL]}
         who, notes = pr_review.authors(), pr_review.comments(forge_pr.repo(), number, FORGE_SECS)
         *_, rows, found, holds = assess(bare, who, notes)
-        return judge(bare, found, notes, rows, holds, who, events)[1] == "enqueue"
+        return judge(bare, found, notes, rows, holds, who, lambda: events)[1] == "enqueue"
     except (Exception, SystemExit) as err:
         print(f"queue: #{number}'s `{LABEL}` from the bot is not counted, since the row could not read it: {err}"[:300])
         return False
@@ -566,22 +591,31 @@ def eligible_problem(pr, jobs, errs=None):
     return None
 
 
-def dequeue_reason(pr, notes):
+def dequeue_reason(pr, notes, who=None):
     if "autofix:failed" in {label["name"] for label in pr.get("labels") or []}:
         return "the fixer gave up on it (`autofix:failed`)"
-    rounds = pr_review.rounds_of(notes, pr_review.authors(), pr["number"])
+    rounds = pr_review.rounds_of(notes, pr_review.authors() if who is None else who, pr["number"])
     if rounds and rounds[-1].get("verdict") == "blocked":
         return "its last review round is blocked"
     return None
+
+
+def dequeue(pr, reason):
+    # Invariant: a dequeue the forge did not take skips this PR this tick, said and unannounced; the others go on.
+    if set_label(pr["number"], LABEL, False, after=True, pr=pr):
+        forge_pr.comment(pr["number"], f"{LEFT}: {reason}. Add the `{LABEL}` label again once that is answered.")
 
 
 def shadow_note(candidate, head, base):
     return f"Shadow: the queue would land {candidate[:10]}, with this PR at {head[:10]} on main {base[:10]}."
 
 
+def landing_said(notes, sha):
+    return any("would land" in (c.get("body") or "") and sha[:10] in c.get("body", "") for c in notes)
+
+
 def already_said(number, sha):
-    return any("would land" in (c.get("body") or "") and sha[:10] in c.get("body", "")
-               for c in pr_review.comments(forge_pr.repo(), number))
+    return landing_said(pr_review.comments(forge_pr.repo(), number), sha)
 
 
 def order(pulls):
@@ -610,9 +644,7 @@ def observe(mode):
         if "autofix:failed" not in {label["name"] for label in pr.get("labels") or []}:
             notes[pr["number"]] = pr_review.comments(forge_pr.repo(), pr["number"])
         if reason := dequeue_reason(pr, notes.get(pr["number"], [])):
-            # Invariant: a dequeue the forge did not take skips this PR this tick, said and unannounced; the others go on.
-            if set_label(pr["number"], LABEL, False, after=True, pr=pr):
-                forge_pr.comment(pr["number"], f"{LEFT}: {reason}. Add the `{LABEL}` label again once that is answered.")
+            dequeue(pr, reason)
             pulls.remove(pr)
     obs = {"candidate": None, "in_main": False, "base": None, "main": git("rev-parse", "origin/main").stdout.strip(),
            "stale_member": None, "lanes": {}, "age_minutes": 0, "retries": 0, "members": [], "queued": [], "pulls": pulls, "open": every, "notes": notes}
@@ -632,15 +664,7 @@ def observe(mode):
         obs["age_minutes"] = (time.time() - int(date)) / 60
         retries = RETRY.findall(body)
         obs["retries"] = int(retries[-1]) if retries else 0
-        by_number = {pr["number"]: pr for pr in pulls}
-        for number, head in obs["members"]:
-            pr = by_number.get(number)
-            if pr is None:
-                obs["stale_member"] = f"#{number} left the queue"
-            elif pr["head"]["sha"] != head:
-                obs["stale_member"] = f"#{number}'s head moved"
-            elif errs := pr_review.unreviewed(number, pr):
-                obs["stale_member"] = f"#{number}: {errs[0].strip()}"
+        obs["stale_member"] = stale_member(obs["members"], pulls, pr_review.unreviewed)
     else:
         for pr in order(pulls):
             head = pr["head"]["sha"]
@@ -655,6 +679,20 @@ def observe(mode):
             else:
                 obs["queued"].append(pr)
     return obs
+
+
+def stale_member(members, pulls, unreviewed):
+    """Why the candidate no longer stands for its members (the last member that says so), or None."""
+    by_number, found = {pr["number"]: pr for pr in pulls}, None
+    for number, head in members:
+        pr = by_number.get(number)
+        if pr is None:
+            found = f"#{number} left the queue"
+        elif pr["head"]["sha"] != head:
+            found = f"#{number}'s head moved"
+        elif errs := unreviewed(number, pr):
+            found = f"#{number}: {errs[0].strip()}"
+    return found
 
 
 def recipe_of(pr):
@@ -889,6 +927,12 @@ def tick(mode, rows=None):
         raise SystemExit(f"queue: {err}") from err
     action, why = step(obs)
     print(f"queue: {action} ({why}){' ' + obs['stale_member'] if obs['stale_member'] else ''}")
+    dispatch(action, obs, mode)
+    report(obs["open"], obs["notes"], rows_mode() if rows is None else rows)
+    return 0
+
+
+def dispatch(action, obs, mode):
     if action == "drop":
         delete_ref()
     elif action == "build":
@@ -907,8 +951,6 @@ def tick(mode, rows=None):
             finish(obs)
     elif action == "paused":
         print(f"queue: paused on {obs['candidate'][:10]}, whose lanes read {obs['lanes']}; deleting {CANDIDATE} resumes")
-    report(obs["open"], obs["notes"], rows_mode() if rows is None else rows)
-    return 0
 
 
 def cmd_queue(args, mode=None):

@@ -98,6 +98,7 @@ fn excluded(name: &str, root: bool) -> Option<&'static str> {
         "answer" => {
             Some("an answer ends the model's turn, and a cell's result is the model's to state")
         }
+        "wait" => Some("a wait ends the model's turn, which a cell cannot do: await in the cell"),
         "ask_user" if root => Some(
             "a root's question ends the turn and its answer is the user's next message, which a cell cannot wait for",
         ),

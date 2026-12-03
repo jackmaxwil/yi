@@ -50,6 +50,7 @@ fn process(
             rlm_dir: sessions.join(format!("rlm-{pid}")),
             family_dir: None,
             summarizer: None,
+            exits_idle: false,
             advisor: None,
             plan_stale_turns: None,
             plans_dir: Some(root.join("plans")),

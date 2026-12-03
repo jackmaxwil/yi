@@ -181,6 +181,7 @@ fn confined_to(project: &Path) -> Sandbox {
         sealed: Vec::new(),
         host_owned: Vec::new(),
         spared: Vec::new(),
+        loopback: None,
     }
 }
 
@@ -843,6 +844,7 @@ async fn run_walled_juror(
             deny_url: Vec::new(),
             container: None,
             isolated: false,
+            ..Default::default()
         },
         session: Some("juror"),
         ..BrokerSetup::default()
@@ -1023,6 +1025,7 @@ async fn walled_retry(asker: Option<Asker>) -> Result<String, Box<dyn Error>> {
             deny_url: Vec::new(),
             container: None,
             isolated: false,
+            ..Default::default()
         },
         ..BrokerSetup::default()
     };

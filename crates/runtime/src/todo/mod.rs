@@ -9,7 +9,7 @@ use yi_types::todo::{
 
 use crate::goal::StoreHandle;
 
-pub(crate) use names::locate;
+pub(crate) use names::{found, locate};
 use names::{known_labels, known_phases, named, rows};
 
 pub mod check;
@@ -334,8 +334,7 @@ impl TodoStore {
             Op::Block { ask: Some(ask), .. } => crate::plan::ask::stamp(ask, &said()),
             Op::Unblock { label, answer } => {
                 let list = self.list();
-                let at = locate(&list, label.as_str()).ok();
-                let item = at.and_then(|at| list.items().nth(at));
+                let item = found(&list, label.as_str()).map(|(_, item)| item);
                 if let Some(item) =
                     item.filter(|item| matches!(item.state, TodoState::Blocked { .. }))
                     && let Some(ask) = item.ask.as_ref().filter(|ask| ask.answer.is_none())
@@ -366,8 +365,7 @@ impl TodoStore {
         self.resync();
         let list = self.list();
         mirror::plan_of(&list)?;
-        let index = locate(&list, op.label()?.as_str()).ok()?;
-        let item = list.items().nth(index)?;
+        let (_, item) = found(&list, op.label()?.as_str())?;
         item.extra.get(mirror::PLAN_KEY)?;
         let carry = self.carry.lock().ok()?.clone()?;
         let pending = matches!(item.state, TodoState::Pending);

@@ -21,7 +21,7 @@ fn an_ask_that_edits_gets_a_drive_row_and_its_early_stop_is_sent_back() -> TestR
     let (project, home) = (dir.join("shop"), dir.home()?);
     std::fs::create_dir_all(&project)?;
     let list = json!({"op": "set", "list": "- [ ] write the menu page"});
-    let page = json!({"path": "index.html", "content": "<h1>Café menu</h1>\n"});
+    let page = json!({"path": "index.html", "content": "<h1>Café menu</h1>\n", "todo": "t1"});
     let mut lines = vec![serde_json::to_string(&faux_assistant_message(
         vec![
             faux_tool_call("c1", "todo", args(list)),

@@ -6,7 +6,7 @@
 import asyncio, collections, inspect, json, threading, time, weakref
 
 from . import (ALLOW, ALWAYS, DENY, TAIL, AgentEvent, Answer, Ask, AskOption, Busy, ChildUpdate, Denied, Failed,
-               NotYet, OutsideOnly, SessionInfo, SessionStats, Text, Tool, ToolCall, ToolEnd, ToolStart, kill_group,
+               NotYet, OutsideOnly, SessionInfo, SessionStats, Text, Tool, ToolCall, ToolEnd, ToolStart, WallRefused, kill_group,
                kill_tree, refused, socket_path, timed_out, tool, with_tail)
 from . import Memory as _BlockingMemory
 from . import _inside, _own
@@ -17,7 +17,7 @@ from .plan import Plan, PlanError, Reader, Refused, SpecDrift, Stale, Todo, Writ
 
 __all__ = ["ALLOW", "ALWAYS", "DENY", "AgentEvent", "Answer", "Ask", "AskOption", "Busy", "ChildUpdate", "Daemon",
            "Denied", "Failed", "NotYet", "OutsideOnly", "Session", "SessionInfo", "SessionStats", "Text", "Tool",
-           "ToolCall", "ToolEnd", "ToolStart", "Turn", "Yi", "ask", "connect", "run", "session", "tool", "Plan",
+           "ToolCall", "ToolEnd", "ToolStart", "Turn", "WallRefused", "Yi", "ask", "connect", "run", "session", "tool", "Plan",
            "PlanError", "Reader", "Refused", "SpecDrift", "Stale", "Todo", "Writer", "cmd", "contract", "example",
            "schema"]
 

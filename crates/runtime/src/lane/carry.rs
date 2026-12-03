@@ -283,7 +283,7 @@ fn include_one(
     parent: &Path,
     tree: &Path,
     rel: &Path,
-    denied: &[PathBuf],
+    denied: &yi_permission::Roots,
     bytes: &mut u64,
 ) -> Result<(), String> {
     use rustix::fs::{CWD, Mode, OFlags, fstat, openat};
@@ -313,7 +313,7 @@ fn include_one(
         return Err("not a regular file".to_owned());
     }
     let real = parent.join(rel);
-    if denied.iter().any(|store| real.starts_with(store)) {
+    if denied.hold(&real) {
         return Err("a wall or a credential store denies it".to_owned());
     }
     *bytes = bytes.saturating_add(u64::try_from(stat.st_size).unwrap_or(u64::MAX));
@@ -370,6 +370,7 @@ pub fn carry_includes(
         return rows;
     };
     let (mut copied, mut bytes) = (0usize, 0u64);
+    let denied = yi_permission::Roots::new(denied);
     let matched = (ignored.iter())
         .map(|path| path.trim_end_matches('/'))
         .filter(|path| set.is_match(path));
@@ -385,7 +386,7 @@ pub fn carry_includes(
             ));
             break;
         }
-        match include_one(parent, tree, Path::new(path), denied, &mut bytes) {
+        match include_one(parent, tree, Path::new(path), &denied, &mut bytes) {
             Ok(()) => copied = copied.saturating_add(1),
             Err(why) => rows.push(format!("[not carried: {path}: {why}]")),
         }

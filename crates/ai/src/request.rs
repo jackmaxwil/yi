@@ -224,6 +224,10 @@ impl<'a> Retry<'a> {
         self.attempts.load(std::sync::atomic::Ordering::SeqCst)
     }
 
+    fn cut(&self) -> bool {
+        (self.stop).is_some_and(|flag| flag.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
     fn bump(&self) {
         self.attempts
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -508,7 +512,7 @@ pub fn send_stripping_cache(
                     Some(delay),
                     format!("HTTP {status}"),
                 );
-                if !sleep_in_slices(delay, retry.stop) {
+                if !sleep_in_slices(delay, || retry.cut()) {
                     return Err(format!(
                         "HTTP {status}: the turn was cut during the {delay:?} retry wait"
                     ));
@@ -528,7 +532,7 @@ pub fn send_stripping_cache(
                     attempt = attempt.saturating_add(1);
                     let cause: String = reason.chars().take(80).collect();
                     announce(retry.on_wait, attempt, &policy, Some(delay), cause);
-                    if !sleep_in_slices(delay, retry.stop) {
+                    if !sleep_in_slices(delay, || retry.cut()) {
                         return Err(format!("the turn was cut during the {delay:?} retry wait"));
                     }
                     continue;
@@ -540,13 +544,9 @@ pub fn send_stripping_cache(
 }
 
 /// A backoff slept in one call cannot be interrupted: a cut then waits the whole wait out and
-/// sends the request the loop no longer wants. Slices end it within 100 ms of the cut.
-fn sleep_in_slices(
-    total: std::time::Duration,
-    stop: Option<&std::sync::atomic::AtomicBool>,
-) -> bool {
+/// sends the request the loop no longer wants. Slices end it within 100 ms of `cut` turning true.
+pub fn sleep_in_slices(total: std::time::Duration, cut: impl Fn() -> bool) -> bool {
     const SLICE: std::time::Duration = std::time::Duration::from_millis(100);
-    let cut = || stop.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::SeqCst));
     let mut left = total;
     while !left.is_zero() {
         if cut() {

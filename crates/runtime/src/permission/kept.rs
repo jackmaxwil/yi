@@ -133,6 +133,11 @@ impl PermissionBroker {
         self.walled && self.sandbox.is_some() && self.mode() != crate::PermissionMode::Yolo
     }
 
+    /// Whether a call this broker runs is confined: a profile exists and the user chose no yolo.
+    pub(crate) fn contains(&self) -> bool {
+        self.sandbox.is_some() && self.mode() != crate::PermissionMode::Yolo
+    }
+
     /// A walled holder's call that would leave the sandbox is refused before anyone is asked: one
     /// that needs the host, a retry of a pathless refusal, or one in a protected dir.
     pub(super) fn walled_retry(
@@ -410,6 +415,7 @@ mod tests {
             sealed: Vec::new(),
             host_owned: Vec::new(),
             spared: Vec::new(),
+            loopback: None,
         };
         assert!(
             protected(Some(&sandbox), Path::new("/repo")),

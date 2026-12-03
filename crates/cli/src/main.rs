@@ -232,6 +232,7 @@ fn build_session(
         reason: format!("permissions.allow: {reason}"),
         class: yi_types::telemetry::ErrorClass::RefusalConfig,
     })?;
+    let wall = args.wall(&cwd, &work)?;
     let broker = std::sync::Arc::new(
         yi_runtime::PermissionBroker::new(
             args.mode,
@@ -336,13 +337,14 @@ fn build_session(
             summarizer: roles::summarizer_model(args),
             advisor: roles::advisor_model(),
             parent_link: None,
-            wall: yi_runtime::Wall::default(),
+            wall,
             plan_stale_turns: config()
                 .plan
                 .as_ref()
                 .and_then(|plan| plan.stale_reminder_turns),
             plans_dir: configured_plans_dir(&work),
             auto_background: configured_auto_background(exits_idle),
+            exits_idle,
             deadline: args.deadline.map(std::time::Duration::from_secs),
             // A cold venv installs from PyPI; a scripted run boots it at its first cell.
             kernel_prewarm: !faux
@@ -565,9 +567,8 @@ fn session_provider(session: &AgentSession) -> &std::sync::Arc<ProviderStream> {
 }
 
 fn default_session_dir(args: &Args) -> std::path::PathBuf {
-    args.session_dir
-        .as_ref()
-        .map_or_else(|| home().join(".yi/sessions"), std::path::PathBuf::from)
+    let dir = (args.session_dir.as_ref()).map_or_else(|| home().join(".yi/sessions"), Into::into);
+    effective_cwd(args).join(dir)
 }
 
 fn session_repo(args: &Args) -> yi_runtime::session_store::JsonlRepo {
@@ -934,6 +935,9 @@ fn run_rpc(args: &Args) -> i32 {
 }
 
 fn run_acp(args: &Args) -> i32 {
+    if let Err(refused) = args.wall(&effective_cwd(args), &effective_cwd(args)) {
+        return exit_refused(refused);
+    }
     let runtime = match current_thread() {
         Ok(runtime) => runtime,
         Err(code) => return code,

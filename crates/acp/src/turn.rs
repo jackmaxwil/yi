@@ -158,9 +158,20 @@ impl Turn {
             answer,
             answer_error,
             events_dropped: (self.dropped > 0).then_some(self.dropped),
+            leftovers: Vec::new(),
             extra: serde_json::Map::new(),
         }
     }
+}
+
+/// What `rlm.list_subagents` lists as `running` now, read from that very reply.
+pub(crate) fn leftovers(host: &yi_runtime::SubagentHost) -> Vec<yi_types::host_verb::HostSubagent> {
+    let listed = serde_json::Value::Object(host.list());
+    let listed = serde_json::from_value::<yi_types::host_verb::HostSubagents>(listed);
+    (listed.map(|listed| listed.subagents).unwrap_or_default())
+        .into_iter()
+        .filter(|row| row.status == "running")
+        .collect()
 }
 
 impl crate::AcpState {

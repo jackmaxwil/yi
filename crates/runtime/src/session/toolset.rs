@@ -41,6 +41,8 @@ impl AgentSession {
         let spills = self.spills.lock().ok().and_then(|dir| dir.clone());
         let selector = self.selector.lock().ok().and_then(|slot| slot.clone());
         let hooks = crate::claude_hooks::Attached::of(self.claude_hooks(&cwd));
+        let waits = tools.iter().any(|tool| tool.name() == "wait");
+        let (todos, proof) = (self.todos_handle(), crate::ride::Proof::default());
         tools
             .into_iter()
             .map(|tool| {
@@ -56,6 +58,7 @@ impl AgentSession {
                         permission.clone(),
                     )
                     .with_auto_background(auto_background)
+                    .with_waits(waits)
                     .with_rules(self.rules_engine())
                     .with_wall(self.wall())
                     .with_spills(spills.clone())
@@ -66,6 +69,7 @@ impl AgentSession {
                     .with_claude_hooks(hooks.clone()),
                 ) as Arc<dyn yi_loop::AgentTool>
             })
+            .map(|tool| crate::ride::Ride::wrap(tool, Arc::clone(&todos), Arc::clone(&proof)))
             .collect()
     }
 }

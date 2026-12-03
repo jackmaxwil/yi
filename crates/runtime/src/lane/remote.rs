@@ -58,6 +58,8 @@ pub struct GitLane {
     assign: Vec<String>,
     forward_timeout: Duration,
     own: Option<BranchName>,
+    /// The hosts its fetches and pushes reach: origin's, and its push URL's when one is set.
+    hosts: Vec<String>,
 }
 
 // ponytail: one lane per tree for the process's life; a `git remote set-url` by hand needs a restart.
@@ -165,6 +167,17 @@ impl GitLane {
         if pushurl.as_deref().is_some_and(carries_credentials) {
             return None;
         }
+        // Invariant: `get-url` applies the `insteadOf` and `pushInsteadOf` rewrites a raw key hides.
+        let rewritten = [
+            &["remote", "get-url", "--all", "origin"][..],
+            &["remote", "get-url", "--push", "--all", "origin"],
+        ];
+        let rewritten = rewritten.map(|args| git(pool.repo(), args).unwrap_or_default());
+        let urls = [url.as_str(), pushurl.as_deref().unwrap_or_default()];
+        let urls = urls
+            .into_iter()
+            .chain(rewritten.iter().flat_map(|out| out.lines()));
+        let hosts = urls.filter_map(super::land::host_of).collect();
         let mirror = pool.dir().join("mirror.git");
         let outbox = admin.join("yi-outbox");
         let objects = common.join("objects");
@@ -194,9 +207,24 @@ impl GitLane {
             assign,
             forward_timeout,
             own,
+            hosts,
         };
         let _an_empty_mirror_says_so_at_the_fetch = lane.sync_mirror();
         Some(lane)
+    }
+
+    /// The lane a spawn under `wall` may use, and the walled host when it may use none: no fetch
+    /// before it, no push after it, and no kernel's git handed the lane's rewrites.
+    pub fn kept(
+        lane: Option<Arc<Self>>,
+        wall: &crate::wall::Wall,
+    ) -> (Option<Arc<Self>>, Option<String>) {
+        let checked = (wall.table).binds(crate::wall::table::Effect::LaneRemote.name(), wall);
+        let hosts = lane.iter().flat_map(|lane| &lane.hosts).filter(|_| checked);
+        match hosts.into_iter().find(|host| wall.denies_host(host)) {
+            Some(host) => (None, Some(host.clone())),
+            None => (lane, None),
+        }
     }
 
     /// `KEY=VALUE` for `env`'s argv, past its scrub: paths and an origin with no credentials.
@@ -482,15 +510,22 @@ fn write_alternates(store: &Path, objects: &Path) -> Result<(), LaneError> {
 /// Invariant: a segment's program is `git` and its own subcommand is the remote read, so a file
 /// named `fetch.log`, a `grep pull` or a commit message mentioning one pays for no fetch.
 fn reads_a_remote(command: &str) -> bool {
+    runs_git(command, &["fetch", "pull", "ls-remote"])
+}
+
+/// Whether a segment of `command` runs git's fetch, pull, ls-remote or push, which a lane serves.
+pub(crate) fn reaches_a_remote(command: &str) -> bool {
+    runs_git(command, &["fetch", "pull", "ls-remote", "push"])
+}
+
+fn runs_git(command: &str, verbs: &[&str]) -> bool {
     let words: Vec<&str> = command
         .split(|c: char| c.is_whitespace() || ";&|()<>!".contains(c))
         .collect();
     let git = words
         .iter()
         .any(|word| *word == "git" || word.ends_with("/git"));
-    let read = words
-        .iter()
-        .any(|word| matches!(*word, "fetch" | "pull" | "ls-remote"));
+    let read = words.iter().any(|word| verbs.contains(word));
     git && read
 }
 

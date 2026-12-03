@@ -12,22 +12,24 @@ ALLOW, ALWAYS, DENY = "allow", "always", "deny"
 MODES = {"auto": "--auto", "ask": "--confirm", "yolo": "--yolo"}
 # Words the design names whose door the wire does not have yet, and which stage opens it.
 NOT_YET = {
-    "check": "check loops: `--check` is `yi ask` only, ACP has no check loop",
-    "allow": "per-session rules: no `_meta.yi.allow` on `session/new` (stage B's R2 is not built)",
-    "scope": "per-session scope: no `_meta.yi.scope` on `session/new` (R2 is not built)",
-    "deny_write": "the wall: no per-session wall words on ACP (R2/R6 are not built)",
-    "deny_read": "the wall: no per-session wall words on ACP (R2/R6 are not built)",
-    "deny_url": "the wall: no per-session wall words on ACP (R2/R6 are not built)",
-    "isolation": "isolation: no worktree or container choice per ACP session",
+    "check": "check loops: `yi ask --check` re-prompts around its one prompt and prints a check line; a `yi acp` turn "
+             "has no such loop and its turn-end record carries no check result",
+    "allow": "per-session allow rules: `yi ask` takes none either; rules come from `permissions.allow` in config",
+    "isolation": "isolation: neither `yi ask` nor `yi acp` takes a worktree or container for a root (`here=` picks "
+                 "this directory over a lane)",
     "role": "roles: a role belongs to a child; start one with `Session.run(prompt, role=...)`",
-    "name": "names: no `_yi/name` setter for a client on ACP",
-    "tokens": "token limits: no per-session token budget on ACP",
+    "name": "names: neither `yi ask` nor `yi acp` names a root; Yi titles it",
+    "tokens": "token limits: neither `yi ask` nor `yi acp` takes a token budget for a root (a goal's is one: "
+              "`Session.goal_create(objective, token_budget=...)`)",
     "partition": "a partition is a child's: `Session.run(prompt, partition=[...])`",
 }
-WORDS = {"model", "thinking", "cwd", "here", "system", "approve", "on_ask", "tools", "session_dir", "deadline_s", "unattended"}
-SESSION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
-BY_NAME = ("a session by name: `yi acp` lists a stored session with no name to look up; a client of "
-           "`yi serve` can, by the title the daemon lists")
+# Words that only narrow, each passed as its repeatable `yi ask` flag.
+NARROWING = {"scope": "--scope", "deny_write": "--deny-write", "deny_read": "--deny-read", "deny_url": "--deny-url"}
+WORDS = {"model", "thinking", "cwd", "here", "system", "approve", "on_ask", "tools", "session_dir", "deadline_s",
+         "unattended", *NARROWING}
+SESSION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE)
+# How many sessions a refused name lists before its cut row.
+NAMES_SHOWN = 8
 # Words a daemon's session cannot take: its workers launch with only the model, session dir and mode.
 ATTACHED_NOT_YET = {
     "system": "system text per session: `yi serve` refuses `--system` and `session/new` takes none (apex/yi#2469)",
@@ -35,6 +37,8 @@ ATTACHED_NOT_YET = {
     "session_dir": "the session directory: the daemon's workers store sessions where the daemon does",
     "deadline_s": "deadlines: the daemon's workers take no `--deadline`",
     "unattended": "an unattended session: the daemon's workers take no `--headless`",
+    **{word: f"the daemon's workers launch with its own flags, and `{flag}` there would narrow every client's "
+             "sessions; open a private session for it" for word, flag in NARROWING.items()},
 }
 # A joined session is someone else's: a program prompts it, but never reconfigures it.
 JOINED_NOT_YET = {
@@ -64,6 +68,15 @@ class Failed(Exception):
     def __init__(self, message, answer=None):
         super().__init__(message)
         self.answer = answer
+
+
+class WallRefused(Failed):
+    """The wall the `deny_*` words ask for cannot be launched (git already holds a read-walled file, a
+    host no client sends), or a session launched walled is reopened with less; nothing ran."""
+
+
+# What `yi acp` says when it refuses a launch wall or a reopen that would wall less.
+WALL_REFUSALS = ("the launch wall:", "was launched with a wall")
 
 
 class Busy(Failed):
@@ -196,10 +209,16 @@ class SessionInfo:
     pinned: bool
 
 
+def roster(rows):
+    """`list_subagents()` rows, in the kernel's `status()` words."""
+    return tuple(dataclasses.replace(row, status=ROSTER.get(row.status, row.status)) for row in rows)
+
+
 @dataclasses.dataclass(frozen=True)
 class Answer:
     """`value` is the host-checked answer to a `schema=`, built as that type; `error` says why a
-    turn failed, a schema miss included; `events_dropped` counts events lost mid-run."""
+    turn failed, a schema miss included; `events_dropped` counts events lost mid-run; `leftovers`
+    the session's children still running as the turn's run ended, as `list_subagents()` lists them."""
     text: str
     final: str
     usage: object
@@ -210,6 +229,7 @@ class Answer:
     value: object = None
     error: str | None = None
     events_dropped: int | None = None
+    leftovers: tuple = ()
 
     def __str__(self):
         return self.text
@@ -558,7 +578,8 @@ class TurnState:
             usage = _wire.Usage(input=i, output=o, cache_read=r, cache_write=w, total_tokens=t + self.child_tokens,
                                 cost=_wire.Cost(total=cost), unknown=self.unknown or None)
         self.answer = Answer(self.text, final, usage, cost, self.session, tuple(self.denied), tuple(self.asked),
-                             value, why if final != "stop" else None, record.get("eventsDropped"))
+                             value, why if final != "stop" else None, record.get("eventsDropped"),
+                             roster(decode("Vec<HostSubagent>", record.get("leftovers") or [])))
         return self.answer
 
 
@@ -582,6 +603,8 @@ def check(options, attached):
             raise NotYet(f"{word}=: {ATTACHED_NOT_YET[word]}")
     if attached and hasattr(options.get("model"), "flags"):
         raise NotYet("model=: a cassette is a launch flag, and `yi serve` refuses `--faux`; name a model id")
+    for word in NARROWING:
+        many(word, options.get(word))
     secs = options.get("deadline_s")
     if secs is not None and not (isinstance(secs, (int, float)) and 1 <= secs < float("inf")):
         raise ValueError(f"deadline_s= takes a number of seconds, 1 or more; got {secs!r}")
@@ -594,6 +617,14 @@ def check(options, attached):
     if attached and approve == "ask":
         raise ValueError("approve=\"ask\" with no function on a daemon session: every ask of this program's run "
                          "would wait for an answer nobody gives; pass a function")
+
+
+def many(word, value):
+    """One path or glob, or a list of them, as the flag's repeated values."""
+    given = [] if value is None else [value] if isinstance(value, (str, os.PathLike)) else value
+    if not isinstance(given, (list, tuple)) or not all(isinstance(v, (str, os.PathLike)) for v in given):
+        raise TypeError(f"{word}= takes a str or a list of them, not {value!r}")
+    return [os.fspath(v) for v in given]
 
 
 def argv(binary, options):
@@ -615,6 +646,9 @@ def argv(binary, options):
         args += ["--deadline", str(int(options["deadline_s"]))]
     if options.get("unattended"):
         args.append("--headless")
+    for word, flag in NARROWING.items():
+        for value in many(word, options.get(word)):
+            args += [flag, value]
     approve = options.get("approve", "auto")
     args.append(MODES.get(approve, "--confirm") if not callable(approve) else "--confirm")
     return args
@@ -758,7 +792,7 @@ class Core:
 
     def list_subagents(self):
         rows = yield from self.host("rlm.list_subagents", {}, "Vec<HostSubagent>", "subagents")
-        return tuple(dataclasses.replace(row, status=ROSTER.get(row.status, row.status)) for row in rows)
+        return roster(rows)
 
     def interrupt(self, target):
         payload = {"target": getattr(target, "rlm_child_id", target)}
@@ -1030,8 +1064,7 @@ class Core:
 
     def open(self, sid=None, last=False):
         named = sid is not None and not SESSION_ID.fullmatch(str(sid))
-        if named and not self.attached:
-            raise NotYet(BY_NAME)
+        sid = sid if named or sid is None else str(sid).lower()
         if self.attached and sid is not None:
             if self.cwd:
                 raise ValueError("cwd= names where a new session opens; a session joined by id keeps its own")
@@ -1046,8 +1079,10 @@ class Core:
             found = [row.id for row in rows if row.name == sid]
             if len(found) != 1:
                 listed = [f"{row.id} {row.name!r}" for row in rows if len(found) == 0 or row.id in found]
-                raise Failed(f"{len(found)} sessions the daemon lists are named {sid!r}; join one by id: "
-                             + "; ".join(listed))
+                cut = [f"[… {NAMES_SHOWN} of {len(listed)} sessions shown (NAMES_SHOWN, {NAMES_SHOWN}); `yi sessions` "
+                       "in that directory, or `Daemon.sessions()`, lists every one]"] if len(listed) > NAMES_SHOWN else []
+                raise Failed(f"{len(found)} listed sessions are named {sid!r}; open one by id: "
+                             + "; ".join(listed[:NAMES_SHOWN] + cut))
             sid = found[0]
         if self.attached:
             yield from self.join(sid)

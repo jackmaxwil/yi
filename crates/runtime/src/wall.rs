@@ -4,6 +4,8 @@ use serde_json::{Map, Value};
 use yi_tools::ToolKind;
 use yi_types::url::{Scheme, Url};
 
+pub mod table;
+
 /// Design §11 overlay, plan §3.4: a reduction of the child's capability set, never an
 /// extension, so an implementer child cannot edit the standard it is measured against.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -17,20 +19,36 @@ pub struct Wall {
     /// Invariant: set, this child holds a checkout or a wall of its own, so its kernel writes
     /// no family board: what it puts there, the root's kernel would unpickle.
     pub isolated: bool,
+    /// Invariant: true only for a wall a person or a program set at launch, which every refusing
+    /// row of the table binds; a wall a model gave its child keeps to honest-agent checks.
+    pub binding: Launched,
+    /// The rows this wall is met by: the real table, or a test's copy with one row switched.
+    pub table: table::Table,
 }
+/// A wall set at launch, with the read entries its store check judged: only [`Wall::launched`]
+/// or a launched parent makes one, since no code outside this crate can build it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Launched(Option<std::sync::Arc<Vec<PathBuf>>>);
+
 fn parse_paths(value: Option<&Value>, cwd: &Path, key: &str) -> Result<Vec<PathBuf>, String> {
     let Some(value) = value.filter(|value| !value.is_null()) else {
         return Ok(Vec::new());
     };
     let entries = value
         .as_array()
-        .ok_or_else(|| format!("rlm.run {key} must be a list of paths"))?;
+        .ok_or_else(|| format!("{key} must be a list of paths"))?;
     entries
         .iter()
         .map(|entry| {
             let text = entry
                 .as_str()
-                .ok_or_else(|| format!("rlm.run {key} entries must be strings, got {entry}"))?;
+                .ok_or_else(|| format!("{key} entries must be strings, got {entry}"))?;
+            // Incident: a glob or an empty entry was taken as a literal path and walled nothing.
+            if text.is_empty() || text.contains(['*', '?']) {
+                return Err(format!(
+                    "{key} takes paths, not globs or empty entries, got {text:?}: it walls everything under the path given (a glob confining writes is scope=)"
+                ));
+            }
             Ok(yi_permission::resolve_target(text, cwd))
         })
         .collect()
@@ -43,28 +61,58 @@ fn parse_prefixes(value: Option<&Value>) -> Result<Vec<String>, String> {
     };
     let entries = value
         .as_array()
-        .ok_or_else(|| "rlm.run deny_url must be a list of URL prefixes".to_owned())?;
+        .ok_or_else(|| "deny_url must be a list of URL prefixes".to_owned())?;
     entries
         .iter()
         .map(|entry| {
-            entry
+            let text = entry
                 .as_str()
-                .map(str::to_owned)
-                .ok_or_else(|| format!("rlm.run deny_url entries must be strings, got {entry}"))
+                .ok_or_else(|| format!("deny_url entries must be strings, got {entry}"))?;
+            if text.split_once("://").is_none_or(|(scheme, _)| scheme.is_empty()) {
+                return Err(format!(
+                    "deny_url takes URL prefixes with their scheme, like https://example.com, got {text:?}"
+                ));
+            }
+            Ok(folded(text))
         })
         .collect()
+}
+
+/// Invariant: a scheme and a web host match case-blind, so a prefix and an address compare folded.
+fn folded(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_owned();
+    };
+    let scheme = scheme.to_ascii_lowercase();
+    if !matches!(scheme.as_str(), "http" | "https") {
+        return format!("{scheme}://{rest}");
+    }
+    let (host, path) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
+    format!("{scheme}://{}{path}", host.to_ascii_lowercase())
 }
 
 impl Wall {
     /// Whether a tunnel to `host` could reach what `deny_url` walls. A tunnel shows no path, so an
     /// entry naming a path on the host closes the host, and a bare `https://` closes every host.
     pub fn denies_host(&self, host: &str) -> bool {
-        self.deny_url.iter().any(|prefix| {
-            let named = yi_types::url::url_authority(prefix).unwrap_or(prefix);
-            bare_host(named).eq_ignore_ascii_case(host)
-                || walls(prefix, &format!("https://{host}"))
-                || walls(prefix, &format!("http://{host}"))
+        (self.deny_url.iter().filter_map(|url| network_host(url)))
+            .any(|named| named.is_empty() || named.eq_ignore_ascii_case(host))
+    }
+
+    /// Whether a network entry may name this machine: `localhost`, a `.localhost` or
+    /// `.localdomain` name, or any address, which loopback reaches with no proxy between.
+    pub fn names_loopback(&self) -> bool {
+        let local = |name: &str| {
+            name == "localhost" || name.ends_with(".localhost") || name.ends_with(".localdomain")
+        };
+        (self.deny_url.iter().filter_map(|url| network_host(url))).any(|host| {
+            (yi_types::egress::Domain::parse(host).ok()).is_none_or(|name| local(name.as_str()))
         })
+    }
+
+    /// Whether `deny_url` has an entry whose scheme reaches a host on the network.
+    pub fn walls_network(&self) -> bool {
+        self.deny_url.iter().any(|url| network_host(url).is_some())
     }
 
     /// Invariant: the resolver's refusal and the spawn brief both ask the wall whether it
@@ -81,14 +129,53 @@ impl Wall {
         !self.is_empty() || self.isolated || self.container.is_some()
     }
 
-    /// Hereditary shrink (plan section 7.6): the child is denied all its parent is denied.
-    #[must_use]
-    pub fn under(mut self, parent: &Self) -> Self {
+    /// Invariant: a child is denied all its parent is (plan section 7.6), and a launch wall's
+    /// child meets [`Wall::launched`]'s check for the read entries it adds.
+    pub fn under(mut self, parent: &Self) -> Result<Self, Unlaunchable> {
+        if parent.binding() {
+            self.unlaunchable()?;
+        }
+        let mut judged = self.deny_read.clone();
+        judged.extend(
+            parent
+                .binding
+                .0
+                .iter()
+                .flat_map(|judged| judged.iter().cloned()),
+        );
         self.deny_write.extend(parent.deny_write.iter().cloned());
         self.deny_read.extend(parent.deny_read.iter().cloned());
         self.deny_url.extend(parent.deny_url.iter().cloned());
         self.isolated |= parent.isolated || parent.container.is_some();
+        if parent.binding() {
+            self.binding = Launched(Some(std::sync::Arc::new(judged)));
+        }
+        self.table = parent.table;
+        Ok(self)
+    }
+
+    /// Yi's own stores, which hold no file of a repository, added as read entries a launch check
+    /// counts as judged.
+    pub(crate) fn reading_none_of(mut self, stores: impl IntoIterator<Item = PathBuf>) -> Self {
+        let added: Vec<PathBuf> = stores.into_iter().collect();
+        if let Some(judged) = &self.binding.0 {
+            let judged = judged.iter().chain(&added).cloned().collect();
+            self.binding = Launched(Some(std::sync::Arc::new(judged)));
+        }
+        self.deny_read.extend(added);
         self
+    }
+
+    /// Whether a person or a program set this wall at launch, through [`Wall::launched`].
+    pub fn binding(&self) -> bool {
+        self.binding.0.is_some()
+    }
+
+    /// A launch wall's read entry its store check never judged, as a literal that edited
+    /// `deny_read` after [`Wall::launched`] makes; every call such a wall gates is refused.
+    pub(crate) fn unjudged(&self) -> Option<&PathBuf> {
+        let judged = self.binding.0.as_ref()?;
+        self.deny_read.iter().find(|entry| !judged.contains(entry))
     }
 
     pub fn from_kwargs(kwargs: &Map<String, Value>, cwd: &Path) -> Result<Self, String> {
@@ -96,8 +183,7 @@ impl Wall {
             deny_write: parse_paths(kwargs.get("deny_write"), cwd, "deny_write")?,
             deny_read: parse_paths(kwargs.get("deny_read"), cwd, "deny_read")?,
             deny_url: parse_prefixes(kwargs.get("deny_url"))?,
-            container: None,
-            isolated: false,
+            ..Self::default()
         })
     }
 
@@ -105,15 +191,74 @@ impl Wall {
         self.deny_write.is_empty() && self.deny_read.is_empty() && self.deny_url.is_empty()
     }
 
+    /// Invariant: a lane or a fork is a copy of the checkout, so an entry under any of `roots`
+    /// also names its path under every other, however a symlink or a relative path spelled it.
+    #[must_use]
+    pub fn across(mut self, roots: &[PathBuf]) -> Self {
+        let whole = self.binding() && self.unjudged().is_none();
+        let roots: Vec<PathBuf> = roots.iter().map(|root| real(root)).collect();
+        for list in [&mut self.deny_write, &mut self.deny_read] {
+            let inside = |entry: PathBuf| -> Vec<PathBuf> {
+                let rel = |root: &PathBuf| entry.strip_prefix(root).ok().map(Path::to_path_buf);
+                roots.iter().filter_map(rel).collect()
+            };
+            let rels: Vec<PathBuf> = list.iter().flat_map(|entry| inside(real(entry))).collect();
+            for path in rels
+                .iter()
+                .flat_map(|rel| roots.iter().map(move |root| root.join(rel)))
+            {
+                if !list.contains(&path) {
+                    list.push(path);
+                }
+            }
+        }
+        if whole {
+            self.binding = Launched(Some(std::sync::Arc::new(self.deny_read.clone())));
+        }
+        self
+    }
+
+    /// The refusal for `name`, a repository path under `top`: a read meets `deny_read`, and a
+    /// write meets both lists, as the tool seam's write check does.
+    pub fn check_name(&self, verb: &str, top: &Path, name: &str, write: bool) -> Option<String> {
+        let path = top.join(name);
+        let lists = [
+            (&self.deny_read, "deny_read"),
+            (&self.deny_write, "deny_write"),
+        ];
+        let mut lists = lists.into_iter().take(1 + usize::from(write));
+        let (list, kind) = lists.find(|(list, _)| yi_tools::walled(list, &path))?;
+        let entry = list
+            .iter()
+            .find(|entry| yi_tools::walled(std::slice::from_ref(entry), &path));
+        Some(self.refusal(verb, name, kind, entry.map_or(&path, |entry| entry)))
+    }
+
+    /// A launch wall's refusal names the entry and who set it; any other keeps the old sentence.
+    pub(crate) fn refusal(&self, verb: &str, target: &str, kind: &str, entry: &Path) -> String {
+        match self.binding() {
+            true => format!(
+                "Denied by the wall: `{verb}` would reach {target}, under this session's {kind} entry {}. {}",
+                entry.display(),
+                table::LAUNCHED
+            ),
+            false => yi_tools::wall_refusal(verb, target, kind),
+        }
+    }
+
+    /// The one way a wall becomes a launch wall. Refused when a `deny_read` entry is or holds a
+    /// path git already stores, since `git show` reads its bytes past any wall on the path.
+    pub fn launched(mut self) -> Result<Self, Unlaunchable> {
+        self.unlaunchable()?;
+        self.binding = Launched(Some(std::sync::Arc::new(self.deny_read.clone())));
+        Ok(self)
+    }
+
     /// Invariant: a fetch is read-only, so only [`Wall::deny_read`] maps into
     /// URL space — a read-walled path is also a walled `local://` URL.
     pub fn check_url(&self, url: &Url, workspace: &Path) -> Option<String> {
         let rendered = url.to_string();
-        // A `local://` address prints a space as `%20`, so a raw-space prefix walls it too.
-        let walled = |prefix: &&String| {
-            walls(prefix, &rendered) || walls(&prefix.replace(' ', "%20"), &rendered)
-        };
-        if let Some(hit) = self.deny_url.iter().find(walled) {
+        if let Some(hit) = self.url_entry(&rendered) {
             return Some(yi_tools::wall_refusal("fetch", hit, "deny_url"));
         }
         let raw = match url.scheme() {
@@ -121,11 +266,14 @@ impl Wall {
             Scheme::Checkpoint => {
                 Path::new(url.path().split_once('/').map_or("", |(_, path)| path))
             }
+            Scheme::Mcp => {
+                let (effect, lift) = (table::Effect::McpServer, table::LAUNCHED);
+                return self.table.effect(effect, &rendered, self, lift).err();
+            }
             Scheme::Kernel
             | Scheme::Plan
             | Scheme::Agent
             | Scheme::History
-            | Scheme::Mcp
             | Scheme::User
             | Scheme::External(_) => return None,
         };
@@ -135,6 +283,16 @@ impl Wall {
             workspace.join(raw)
         };
         self.check_read_path(&target)
+    }
+
+    /// The `deny_url` entry that walls `address`, matched as a fetch's address is.
+    pub fn url_entry(&self, address: &str) -> Option<&String> {
+        let rendered = folded(address);
+        // A `local://` address prints a space as `%20`, so a raw-space prefix walls it too.
+        let walled = |prefix: &&String| {
+            walls(prefix, &rendered) || walls(&prefix.replace(' ', "%20"), &rendered)
+        };
+        self.deny_url.iter().find(walled)
     }
 
     /// Invariant: the wall covers the path a read lands on, so a link out of one tree into a
@@ -171,7 +329,7 @@ impl Wall {
             } else {
                 "deny_write"
             };
-            yi_tools::wall_refusal(tool_name, &hit.display().to_string(), list)
+            self.refusal(tool_name, &hit.display().to_string(), list, hit)
         };
         let mut targets = crate::permission::extract_targets(tool_name, args, cwd);
         let rewrite = tool_name == "grep" && !matches!(kind, ToolKind::Read);
@@ -208,6 +366,295 @@ impl Wall {
     }
 }
 
+/// The path as the disk spells it: its deepest existing ancestor resolved, the rest kept, so an
+/// entry not yet created still maps from `/tmp` to the `/private/tmp` git reports.
+pub(crate) fn real(path: &Path) -> PathBuf {
+    let path = yi_permission::lexical_normalize(path);
+    let resolved = |head: &Path| {
+        let (real, rest) = (
+            std::fs::canonicalize(head).ok()?,
+            path.strip_prefix(head).ok()?,
+        );
+        Some(match rest.as_os_str().is_empty() {
+            true => real,
+            false => real.join(rest),
+        })
+    };
+    path.ancestors().find_map(resolved).unwrap_or(path)
+}
+
+/// A `deny_read` entry a launch wall cannot hold: git's store has the bytes it walls.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "deny_read cannot wall {path}: {why}, so `git show` or `git cat-file` reads its bytes past any wall on the path. Untrack it, then clear git's store of it with `git reflog expire --expire=now --all` and `git gc --prune=now` (its current bytes, the history and the reflog are searched; an older version left dangling is not); or wall it with deny_write"
+)]
+pub struct StoredRead {
+    path: String,
+    why: String,
+}
+
+/// Invariant: a session launched walled is never reopened with less: its journaled entries must
+/// each be walled again, or the reopen is refused naming them. `Some` is the record to append.
+pub(crate) fn journal(
+    wall: &Wall,
+    entries: &[yi_types::entry::Entry],
+) -> Result<Option<yi_types::permission::LaunchWallRecord>, yi_session::SessionError> {
+    use yi_types::entry::CustomRecord;
+    use yi_types::permission::LaunchWallRecord;
+    let last = entries.iter().rev().find_map(|entry| match entry {
+        yi_types::entry::Entry::Custom {
+            custom_type,
+            data: Some(data),
+            ..
+        } if custom_type == LaunchWallRecord::TYPE => {
+            serde_json::from_value::<LaunchWallRecord>(data.clone()).ok()
+        }
+        _ => None,
+    });
+    // Invariant: a lane's copy names that run's lane, which a reopen need not claim again.
+    let lane = |path: &Path| {
+        path.components()
+            .collect::<Vec<_>>()
+            .windows(2)
+            .any(|pair| {
+                pair.first().is_some_and(|c| c.as_os_str() == ".yi")
+                    && pair.get(1).is_some_and(|c| c.as_os_str() == "lanes")
+            })
+    };
+    let shown = |paths: &[PathBuf]| -> Vec<String> {
+        (paths.iter().filter(|path| !lane(path)))
+            .map(|path| path.display().to_string())
+            .collect()
+    };
+    let now = wall.binding().then(|| LaunchWallRecord {
+        deny_write: shown(&wall.deny_write),
+        deny_read: shown(&wall.deny_read),
+        deny_url: wall.deny_url.clone(),
+        ..LaunchWallRecord::default()
+    });
+    let Some(last) = last else {
+        return Ok(now);
+    };
+    let paths = |given: &[String], held: &[PathBuf]| -> Vec<String> {
+        let open = |entry: &&String| !yi_tools::walled(held, Path::new(entry.as_str()));
+        given.iter().filter(open).cloned().collect()
+    };
+    let mut missing = paths(&last.deny_write, &wall.deny_write);
+    missing.extend(paths(&last.deny_read, &wall.deny_read));
+    missing.extend(
+        last.deny_url
+            .iter()
+            .filter(|url| wall.url_entry(url).is_none())
+            .cloned(),
+    );
+    if !missing.is_empty() {
+        return Err(yi_session::SessionError::Refused(format!(
+            "this session was launched with a wall, and this reopen walls less of it: {}. Reopen it with the same --deny-write, --deny-read and --deny-url (the SDK's deny_* words); a reopen never runs it with less",
+            missing.join(", ")
+        )));
+    }
+    Ok(now.filter(|now| *now != last))
+}
+
+/// Why a wall cannot be set at launch: an entry the check behind it could not hold.
+#[derive(Debug, thiserror::Error)]
+pub enum Unlaunchable {
+    #[error(transparent)]
+    Stored(#[from] StoredRead),
+    #[error(
+        "deny_url cannot wall {0}: its host is not plain ASCII letters, digits, hyphens and dots, and the proxy compares the name a client sends, which is never spelled that way; write the name's xn-- (punycode) form, with no percent escapes"
+    )]
+    Host(String),
+}
+
+impl Wall {
+    fn unlaunchable(&self) -> Result<(), Unlaunchable> {
+        if let Some(refused) = self.deny_read.iter().find_map(|entry| stored(entry)) {
+            return Err(refused.into());
+        }
+        let plain = |host: &str| {
+            let address = host.strip_prefix('[').and_then(|v6| v6.strip_suffix(']'));
+            let address = address.is_some_and(|v6| {
+                v6.bytes()
+                    .all(|b| b.is_ascii_hexdigit() || b".:".contains(&b))
+            });
+            address
+                || host
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-.".contains(&b))
+        };
+        match (self.deny_url.iter()).find(|url| network_host(url).is_some_and(|host| !plain(host)))
+        {
+            Some(entry) => Err(Unlaunchable::Host(entry.clone())),
+            None => Ok(()),
+        }
+    }
+}
+
+/// The host an entry reaches on the network, its userinfo, port and trailing dot dropped; `None`
+/// for Yi's own schemes, which name a store, and an empty host only for a bare web scheme.
+fn network_host(url: &str) -> Option<&str> {
+    let (scheme, _) = url.split_once("://")?;
+    let own = (format!("{scheme}://x").parse::<Url>()).is_ok_and(|url| match url.scheme() {
+        Scheme::External(name) => crate::fetch::OWN_SCHEMES.contains(&name.as_str()),
+        _ => true,
+    });
+    let host = bare_host(yi_types::url::url_authority(url).filter(|_| !own)?);
+    let web = ["http", "https", "ws", "wss"];
+    let web = web.iter().any(|web| scheme.eq_ignore_ascii_case(web));
+    Some(host.strip_suffix('.').unwrap_or(host)).filter(|host| web || !host.is_empty())
+}
+
+/// The most files under one walled folder whose bytes a launch is checked against the store for.
+const STORE_FILES_MAX: usize = 4096;
+
+/// Whether git stores `entry` or a path under it: in the index, any commit, the reflog, or as the
+/// bytes it holds now. Outside any repository means no `.git` above it, never a git error.
+fn stored(entry: &Path) -> Option<StoredRead> {
+    let entry = real(entry);
+    let refuse = |why: String| {
+        Some(StoredRead {
+            path: entry.display().to_string(),
+            why,
+        })
+    };
+    let dir = entry.ancestors().find(|dir| dir.is_dir())?;
+    if !(dir.ancestors()).any(|at| at.join(".git").symlink_metadata().is_ok()) {
+        return None;
+    }
+    let git = |at: &Path, args: &[&str]| crate::lane::git(at, args).map_err(|e| e.to_string());
+    let top = match git(dir, &["rev-parse", "--show-toplevel"]) {
+        Ok(top) => real(Path::new(top.trim())),
+        Err(said) => return refuse(format!("git could not name its repository ({said})")),
+    };
+    let Ok(rel) = entry.strip_prefix(&top) else {
+        return refuse(format!(
+            "it lies outside the repository git names, {}",
+            top.display()
+        ));
+    };
+    let rel = rel.to_string_lossy();
+    let spec = format!(":(literal,top){}", if rel.is_empty() { "." } else { &rel });
+    let asks = [
+        (
+            vec!["ls-files", "-z", "--", spec.as_str()],
+            "it is tracked in the index",
+        ),
+        (
+            vec![
+                "log",
+                "--all",
+                "--reflog",
+                "--full-history",
+                "-1",
+                "--format=%H",
+                "--",
+                spec.as_str(),
+            ],
+            "a commit or the reflog holds it",
+        ),
+    ];
+    for (args, why) in asks {
+        match git(&top, &args) {
+            Ok(found) if found.trim().is_empty() => {}
+            Ok(_) => return refuse(why.to_owned()),
+            Err(said) => return refuse(format!("git could not say whether it stores it ({said})")),
+        }
+    }
+    let (files, total) = files_under(&entry);
+    if total > STORE_FILES_MAX {
+        return refuse(format!(
+            "it holds {total} files and a launch checks git's store for at most {STORE_FILES_MAX} under one entry (STORE_FILES_MAX), so 0 of {total} were checked; wall a narrower folder, or protect this one with deny_write"
+        ));
+    }
+    if files.is_empty() {
+        return None;
+    }
+    let listed: Vec<String> = files
+        .iter()
+        .map(|file| file.to_string_lossy().into_owned())
+        .collect();
+    if listed.iter().any(|file| file.contains('\n')) {
+        return refuse(
+            "a file under it has a newline in its name, which the store check cannot pass to git"
+                .to_owned(),
+        );
+    }
+    let fed = |args: &[&str], input: String| {
+        crate::lane::git_fed(&top, args, &input).map_err(|e| e.to_string())
+    };
+    let checked = fed(&["hash-object", "--stdin-paths"], listed.join("\n"))
+        .and_then(|hashes| fed(&["cat-file", "--batch-check"], hashes));
+    let checked = match checked {
+        Ok(checked) => checked,
+        Err(said) => {
+            return refuse(format!(
+                "git could not check its bytes against the store ({said})"
+            ));
+        }
+    };
+    let held = (checked.lines().zip(&listed)).find(|(row, _)| !row.ends_with(" missing"));
+    held.and_then(|(_, file)| {
+        refuse(format!(
+            "git's store holds its bytes, from an add since undone ({file})"
+        ))
+    })
+}
+
+/// Incident: a hard link to a walled file is a second name the path tests miss, so a fork copied
+/// it and a snapshot stored it. The names under `top`, tracked or not, that are one of these files.
+pub(crate) fn other_names(top: &Path, entries: &[PathBuf]) -> Result<Vec<String>, String> {
+    use std::os::unix::fs::MetadataExt;
+    let id = |meta: &std::fs::Metadata| (meta.dev(), meta.ino());
+    let linked: Vec<(u64, u64)> = (entries.iter().flat_map(|entry| files_under(entry).0))
+        .filter_map(|file| file.symlink_metadata().ok().filter(|meta| meta.nlink() > 1))
+        .map(|meta| id(&meta))
+        .collect();
+    if linked.is_empty() {
+        return Ok(Vec::new());
+    }
+    let args = [
+        "ls-files",
+        "-z",
+        "--full-name",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+    ];
+    let listed = crate::lane::git(top, &args).map_err(|e| {
+        format!("a walled file has another name, and git could not list the candidates: {e}")
+    })?;
+    let same = |name: &&str| {
+        (top.join(name).symlink_metadata()).is_ok_and(|meta| linked.contains(&id(&meta)))
+    };
+    let names = listed
+        .split('\0')
+        .filter(|name| !name.is_empty())
+        .filter(same);
+    Ok(names.map(str::to_owned).collect())
+}
+
+/// Every non-empty regular file at or under `entry`, links never followed, and how many files
+/// there are in all: an empty file has no bytes to leak, and every empty file shares one blob.
+fn files_under(entry: &Path) -> (Vec<PathBuf>, usize) {
+    let (mut files, mut total, mut walk) = (Vec::new(), 0_usize, vec![entry.to_path_buf()]);
+    while let Some(at) = walk.pop() {
+        let Ok(meta) = at.symlink_metadata() else {
+            continue;
+        };
+        if meta.is_dir() {
+            let listed = std::fs::read_dir(&at).into_iter().flatten().flatten();
+            walk.extend(listed.map(|item| item.path()));
+        } else if meta.is_file() {
+            total = total.saturating_add(1);
+            if meta.len() > 0 && total <= STORE_FILES_MAX {
+                files.push(at);
+            }
+        }
+    }
+    (files, total)
+}
+
 fn under<'a>(targets: &[PathBuf], denied: &[&'a PathBuf]) -> Option<&'a PathBuf> {
     denied.iter().copied().find(|denied| {
         (targets.iter()).any(|target| yi_tools::walled(std::slice::from_ref(*denied), target))
@@ -215,12 +662,12 @@ fn under<'a>(targets: &[PathBuf], denied: &[&'a PathBuf]) -> Option<&'a PathBuf>
 }
 
 /// Incident: a raw prefix walled every address beginning with it, so `plan://secret` refused
-/// `plan://secretary`. The match ends at the entry, a path separator, or a fragment.
+/// `plan://secretary`. The match ends at the entry, a path separator, a query or a fragment.
 fn walls(prefix: &str, rendered: &str) -> bool {
     let Some(rest) = rendered.strip_prefix(prefix) else {
         return false;
     };
-    rest.is_empty() || prefix.ends_with('/') || rest.starts_with('/') || rest.starts_with('#')
+    rest.is_empty() || prefix.ends_with('/') || rest.starts_with(['/', '#', '?'])
 }
 
 /// A tunnel is opened for a bare host name, so a wall entry that spells a port closes that host.

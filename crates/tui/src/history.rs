@@ -295,6 +295,23 @@ impl History {
         self.cells.back()
     }
 
+    /// The job `job`, or the newest one, and the command it was started with: the card of the
+    /// call that became it holds the only copy this side of the tool.
+    pub(crate) fn job_started(&self, job: Option<u64>) -> Option<(u64, &str)> {
+        let starts = self
+            .cells
+            .iter()
+            .enumerate()
+            .filter_map(|(at, cell)| match cell {
+                Cell::Tool(tool) if yi_types::job::became(&tool.details) => {
+                    let started = tool.details.get("job")?.as_u64()?;
+                    Some((started, at, tool.details.get("command")?.as_str()?))
+                }
+                _ => None,
+            });
+        yi_types::job::starter(starts, job, None)
+    }
+
     pub fn retain(&mut self, cell: Cell) {
         self.retain_slice(cell, None);
     }

@@ -206,6 +206,89 @@ fn watcher_stall_trigger_fires_when_progress_stops_changing() -> TestResult {
     Ok(())
 }
 
+/// Dies with a watcher's history gone and its wake hidden: one that fired after hours of probing
+/// kept only the last thing it saw, and showed nothing on the screen when it woke the session.
+#[test]
+fn a_watcher_keeps_when_what_it_saw_changed_and_its_wake_is_shown() -> TestResult {
+    let dir = Scratch::new("watcher-changes")?;
+    let (seen, done) = (dir.join("seen"), dir.join("done"));
+    let probe = format!("cat '{}'; test -f '{}'", seen.display(), done.display());
+    let checker = Checker::default();
+    let look = |job: &mut WatcherJob, saw: &str, at: u64| {
+        std::fs::write(&seen, format!("{saw}\n")).map(|()| probe_once(job, &dir, &checker, at))
+    };
+    let kept = |job: &WatcherJob| -> Vec<(u64, String)> {
+        let changes = job.changes.iter();
+        changes
+            .map(|change| (change.at, change.saw.clone()))
+            .collect()
+    };
+    let mut job = WatcherJob::new(spec(&probe), 0);
+    assert_eq!(
+        look(&mut job, "pending  gate (lint) · gate (test)", 1_000)?,
+        None
+    );
+    assert_eq!(
+        look(&mut job, "pending  gate (lint) · gate (test)", 60_000)?,
+        None
+    );
+    assert_eq!(look(&mut job, "pending  gate (test)", 150_000)?, None);
+    assert_eq!(
+        kept(&job),
+        [
+            (1_000, "pending  gate (lint) · gate (test)".to_owned()),
+            (150_000, "pending  gate (test)".to_owned()),
+        ]
+    );
+    // The list is capped: at the cap every change is kept, one past it the oldest goes.
+    let mut job = WatcherJob::new(spec(&probe), 0);
+    for at in 1..=32 {
+        look(&mut job, &format!("step {at}"), at)?;
+    }
+    assert_eq!((job.changes.len(), job.changed), (32, 32));
+    look(&mut job, "step 33", 33)?;
+    assert_eq!((job.changes.len(), job.changed), (32, 33));
+    assert_eq!(kept(&job).first(), Some(&(2, "step 2".to_owned())));
+
+    let todos = TodoStore::new(Arc::new(|| None), "agent");
+    let list = "- [ ] ship".to_owned();
+    todos.apply(Op::Set { list }, None)?;
+    todos.apply(
+        Op::Block {
+            label: TodoLabel::new("ship")?,
+            on: BlockedOn::Watch(Box::new(spec("echo green"))),
+            note: "checks".to_owned(),
+            ask: None,
+        },
+        None,
+    )?;
+    let store = Arc::new(JobStore::open(dir.join("scheduled-jobs.json")));
+    let service = HeartbeatService::new(Arc::clone(&store), dir.to_string_lossy().into_owned());
+    service.bind_session("sess-shown".to_owned());
+    service.watch(&todos.list());
+    let armed = store
+        .snapshot()
+        .jobs
+        .into_iter()
+        .find(|j| j.watcher.is_some());
+    let armed = armed.ok_or("watcher job not armed")?;
+    let fired = clock::fire_with_hooks(&todos, &armed, &yi_runtime::schedule::Firing::at(0), None)?;
+    let wake = clock::wake_message(&armed, &fired, 0).ok_or("no wake")?;
+    let yi_types::message::AgentMessage::Custom {
+        display, details, ..
+    } = wake
+    else {
+        return Err("the wake is not a custom message".into());
+    };
+    let details = details.ok_or("the wake carries no record")?;
+    assert!(display, "a watcher's wake is shown");
+    assert_eq!(details["watcher"]["triggered"], "succeeded", "{details}");
+    assert_eq!(details["watcher"]["probeCount"], 1, "{details}");
+    assert_eq!(details["watcher"]["lastOutput"], "green", "{details}");
+    assert_eq!(details["createdAt"], armed.created_at, "{details}");
+    Ok(())
+}
+
 #[test]
 fn watcher_live_progress_updates_todo_without_waking() -> TestResult {
     let dir = Scratch::new("watcher-progress")?;
