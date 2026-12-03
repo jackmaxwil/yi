@@ -200,6 +200,46 @@ fn a_scope_grants_only_the_folders_it_names_whole() -> TestResult {
     Ok(())
 }
 
+/// Dies with a scoped run on the forge's layout, its tree and home inside the temp folder, writing
+/// nowhere new there: a folder made beside the tree, or a temp folder holding nothing, takes it.
+#[test]
+fn a_scoped_profile_grants_each_temp_folder_that_holds_nothing_closed() -> TestResult {
+    let temp = Scratch::new("yi-contain-scope-temp")?;
+    let (run, empty) = (temp.join("run"), temp.join("empty"));
+    let tree = run.join("project");
+    for dir in [
+        tree.join(".git"),
+        tree.join("docs/sub"),
+        run.join("home"),
+        run.join("away"),
+    ] {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::create_dir_all(&empty)?;
+    let sandbox = plain(vec![tree.clone(), temp.to_path_buf(), empty.clone()]);
+    let grants = sandbox
+        .scoped(&tree, &["docs/sub/**".to_owned()])
+        .write_grants(None);
+    let devices = [
+        "/dev/null",
+        "/dev/zero",
+        "/dev/urandom",
+        "/dev/tty",
+        "/dev/ptmx",
+        "/dev/pts",
+    ];
+    let mut expected: Vec<PathBuf> = devices.iter().map(PathBuf::from).collect();
+    expected.extend([
+        empty,
+        run.join("away"),
+        run.join("home"),
+        tree.join("docs/sub"),
+    ]);
+    expected.sort();
+    assert_eq!(grants, expected);
+    Ok(())
+}
+
 /// Dies with a profile that has no wall granted differently once walls are ungranted: git's own
 /// `deny_write` files stay granted, sealed and put back, and the grant list is unchanged.
 #[test]

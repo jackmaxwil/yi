@@ -1528,21 +1528,19 @@ fn a_scoped_shell_writes_nothing_outside_its_scope() -> TestResult {
     let rig = scope_rig("scoped-shell")?;
     let scoped = rig.ask(&["--scope", "docs/sub/**"], &calls)?;
     scope_held(&rig, &scoped)?;
-    // The temp folder takes the probe, so only the rule keeping an open folder in place refuses
-    // the move of `docs/sub` there.
-    let away = std::env::temp_dir().join(format!("yi-scope-away-{}", std::process::id()));
+    // A folder beside the tree that holds nothing closed takes the probe, so only the rule keeping
+    // an open folder in place refuses the move; on Linux one holding the tree takes no new entry.
+    let away = rig.dir.join("away");
+    std::fs::create_dir_all(&away)?;
     let moved = format!(
-        "mkdir {away}-probe; echo \"probe:$?\"; mv docs/sub {away}; echo \"away:$?\"",
+        "mkdir {away}/probe; echo \"probe:$?\"; mv docs/sub {away}/sub; echo \"away:$?\"",
         away = away.display()
     );
     let mover = rig.ask(&["--continue"], &shell_calls(&[&moved]))?;
-    let probe = away.with_file_name(format!("yi-scope-away-{}-probe", std::process::id()));
-    let _ = std::fs::remove_dir(&probe);
-    let _ = std::fs::remove_dir_all(&away);
     let said = &mover.stdout;
     assert!(
         said.contains("probe:0"),
-        "the temp folder took no write: {said}"
+        "the folder beside the tree took no write: {said}"
     );
     assert!(said.contains("away:") && !said.contains("away:0"), "{said}");
     assert!(
