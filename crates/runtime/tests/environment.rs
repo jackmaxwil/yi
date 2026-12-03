@@ -675,6 +675,11 @@ async fn a_contained_sessions_block_says_where_its_commands_run() -> TestResult 
         "{line}"
     );
     let plain = wired_block(&root, yi_runtime::Wall::default()).ok_or("no block")?;
-    assert!(!plain.contains("container"), "{plain}");
+    // Incident: a runner inside docker prints `host docker container` on the platform line, which
+    // a substring match took for the contained line; only the row says where commands run.
+    assert!(
+        !plain.lines().any(|l| l.starts_with("container: ")),
+        "{plain}"
+    );
     Ok(())
 }
