@@ -822,6 +822,9 @@ todo tool + loop coupling | `todo_drive::an_edit_in_a_root_session_adds_one_driv
 todo tool + loop coupling | `todo_drive::a_drive_rows_done_is_held_until_printed_output_and_a_picture`
 todo tool + loop coupling | `todo_drive::the_stop_ladder_names_what_closes_a_running_drive_row`
 todo tool + loop coupling | `ask_drive::an_ask_that_edits_gets_a_drive_row_and_its_early_stop_is_sent_back`
+`yi ask --check CMD` | `launch_wall::a_launch_walled_asks_check_reads_and_writes_nothing_its_flags_wall`
+ACP v2 server | `acp_check::a_check_red_once_reprompts_once_and_its_one_record_says_green`
+ACP v2 server | `acp_check::a_launch_walled_sessions_check_reaches_nothing_its_wall_names`
 todo tool + loop coupling | `ask_drive::commands_that_change_no_file_earn_no_nudge_and_no_drive_row`
 todo tool + loop coupling | `ask_drive::commands_that_write_files_earn_the_first_list_nudge_and_a_drive_row`
 TUI | `resume::a_recorded_planned_turn_draws_the_same_step_lines_live_and_resumed`

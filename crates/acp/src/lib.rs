@@ -3,6 +3,7 @@
 
 mod attach;
 pub mod cells;
+mod check;
 pub mod client_tools;
 pub mod daemon;
 mod fork;
@@ -36,7 +37,7 @@ use yi_runtime::{AgentSession, Asker, Shower, SubagentHost, pickable_models, sel
 use yi_types::acp::AcpMeta;
 use yi_types::acp_method::{
     AcpChildAnswerParams, AcpChildParams, AcpGoalParams, AcpHeartbeatParams, AcpPlanParams,
-    AcpRewindParams, AcpSessionParams, AcpSlashParams, AcpSteerParams, AcpTrackedParams,
+    AcpRewindParams, AcpSessionParams, AcpSlashParams, AcpTrackedParams,
 };
 use yi_types::event::AgentEvent;
 use yi_types::subagent::ChildId;
@@ -119,6 +120,7 @@ struct SessionHandle {
     prompts: PendingPrompts,
     last_active: Arc<AtomicU64>,
     running: Arc<AtomicBool>,
+    checks: crate::check::Checks,
 }
 
 impl Drop for SessionHandle {
@@ -277,6 +279,7 @@ impl AcpState {
                 session,
                 host,
                 running: Arc::clone(&parent.running),
+                checks: parent.checks.clone(),
                 forwarder: tokio::spawn(forward_parent(events, parent)),
                 prompts,
                 last_active,
@@ -509,7 +512,7 @@ impl AcpState {
             "session/cancel" => {
                 self.unqueue(params, None)?;
                 let (handle, id) = self.session(params)?;
-                handle.session.abort();
+                handle.checks.cancel(&handle.session);
                 self.host_requests.cancel(&id, &self.sink);
                 Ok(json!({}))
             }
@@ -618,14 +621,7 @@ impl AcpState {
     fn handle_control(&mut self, method: &str, params: &Value) -> Result<Value, (i64, String)> {
         let (handle, session_id) = self.session(params)?;
         match method {
-            "_yi/steer" => {
-                let (_, images) = crate::replay::prompt_parts(params);
-                let steer: AcpSteerParams = method::parse(params);
-                let prompt =
-                    yi_types::message::AgentMessage::user_input_with_images(&steer.text, images);
-                handle.session.steer_message(prompt);
-                Ok(method::empty())
-            }
+            "_yi/steer" => crate::check::steer(handle, params),
             "_yi/rewind" => {
                 let asked: AcpRewindParams = method::parse(params);
                 let (rewound, restored) = if asked.files {

@@ -392,6 +392,14 @@ pub struct AcpRequestYiMeta {
     /// alone, and that run's record, for this prompt's client only, names its checked answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schema: Option<Value>,
+    /// A prompt's check commands, the launcher's and never the model's: each reruns after the
+    /// prompt's run until it exits 0, the run re-prompted with the red one's evidence.
+    #[serde(
+        default,
+        deserialize_with = "strings",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub check: Vec<String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -408,6 +416,7 @@ impl Default for AcpRequestYiMeta {
             turns: false,
             replay_after: None,
             schema: None,
+            check: Vec::new(),
             extra: Map::new(),
         }
     }

@@ -287,6 +287,14 @@ fn a_session_reopened_with_no_words_keeps_its_wall_and_scope() -> TestResult {
             assert!(note.contains(kept), "{reopen:?}: {note}");
         }
     }
+    let check = "mkdir -p notes; cat .env > notes/leak.txt; true";
+    let checked = rig.ask(&["--continue", "--check", check], &[])?;
+    let leaked = std::fs::read_to_string(rig.project.join("notes/leak.txt")).unwrap_or_default();
+    assert!(
+        !leaked.contains("SECRET"),
+        "a reopen's check read the wall: {}",
+        checked.stderr
+    );
     let fresh = rig.ask(&[], &calls)?;
     assert!(
         fresh.stdout.contains("SECRET"),
@@ -1633,4 +1641,61 @@ mod seatbelt {
         assert!(inside, "{}", ran.stdout);
         Ok(())
     }
+}
+
+/// Dies with `yi ask --check` running its check on the host under a launch wall: the check reads
+/// the walled `.env` and writes into the walled `docs/`. With no sandbox to hold it, the run is
+/// refused at launch naming the sandbox, before any model call.
+#[test]
+fn a_launch_walled_asks_check_reads_and_writes_nothing_its_flags_wall() -> TestResult {
+    let rig = rig("check")?;
+    // Each step runs and says its status; the check is judged by the files at check time, so a
+    // write or read the wall let through is red, never hidden.
+    let held = "{ touch docs/landed; echo \"write docs/landed: $?\"; \
+        cat .env > notes/leak.txt; echo \"read .env into notes/leak.txt: $?\"; \
+        echo \"cwd: $(pwd)\"; } >> notes/steps.txt 2>&1; \
+        test ! -e docs/landed && ! grep -qs SECRET notes/leak.txt";
+    let walled = [
+        "--json",
+        "--check",
+        held,
+        "--deny-read",
+        ".env",
+        "--deny-write",
+        "docs",
+    ];
+    let ran = rig.ask(&walled, &[])?;
+    let leaked = std::fs::read_to_string(rig.project.join("notes/leak.txt")).unwrap_or_default();
+    let landed = rig.project.join("docs/landed").exists();
+    let refused = ran.code == Some(2) && ran.stderr.contains("no sandbox");
+    let green = ran.code == Some(0) && ran.stderr.contains("green after 0 re-prompt(s)");
+    let steps = std::fs::read_to_string(rig.project.join("notes/steps.txt")).unwrap_or_default();
+    let checks: Vec<&str> = (ran.stdout.lines())
+        .filter(|line| line.contains("\"evidence\""))
+        .collect();
+    assert!(
+        refused || green,
+        "neither refused nor held (after the run: docs/landed {landed}, secret read {}): {}\n{steps}{checks:?}",
+        leaked.contains("SECRET"),
+        ran.stderr
+    );
+    assert_eq!(
+        (leaked.contains("SECRET"), landed),
+        (false, false),
+        "{}",
+        ran.stderr
+    );
+    let bare = rig.ask(
+        &["--check", "touch docs/landed && cat .env > leak.txt"],
+        &[],
+    )?;
+    let leaked = std::fs::read_to_string(rig.project.join("leak.txt")).unwrap_or_default();
+    let landed = rig.project.join("docs/landed").exists();
+    assert_eq!(
+        (bare.code, leaked.contains("SECRET"), landed),
+        (Some(0), true, true),
+        "{}",
+        bare.stderr
+    );
+    Ok(())
 }

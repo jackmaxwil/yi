@@ -95,6 +95,18 @@ class Endings(unittest.TestCase):
         with self.assertRaises(yi_sdk.Failed):
             a.require()
 
+    def test_a_checked_turn_whose_record_has_no_check_result_is_an_error(self):
+        turn = mine()
+        turn.binary, turn.check = "0.1100.0", ["cargo test"]
+        turn.feed(said("all green"))
+        turn.feed(idle(record("m1")))
+        a = turn.end()
+        self.assertEqual((a.final, a.check, bool(a)), ("error", None, False))
+        self.assertIn("0.1100.0", a.error)
+        self.assertIn("too old for check=", a.error)
+        with self.assertRaises(yi_sdk.Failed):
+            a.require()
+
     def test_a_schema_miss_names_the_hosts_reason_once(self):
         turn = mine(schema=dict)
         miss = "answer does not match --schema: $.n: expected integer, found string"

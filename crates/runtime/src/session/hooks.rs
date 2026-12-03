@@ -236,6 +236,30 @@ impl AgentSession {
         self.shared.signal.fire();
     }
 
+    /// While on, a wake, a mail, a follow-up or a direct prompt waits instead of starting a run;
+    /// off, the first one owed starts. A checked loop holds it so no run but its own folds in.
+    pub fn pause_wakes(&self, on: bool) {
+        let parts = self.parts();
+        let was = (parts.shared.paused).swap(on, std::sync::atomic::Ordering::SeqCst);
+        if was && !on {
+            run::kick(&parts);
+        }
+    }
+
+    /// Whether the prompt submitted tagged `tag` still waits in either queue for a run to take it.
+    pub fn holds(&self, tag: &str) -> bool {
+        let held = |queued: &Queued| queued.tag.as_deref() == Some(tag);
+        let (steer, follow) = (&self.shared.steer, &self.shared.follow_up);
+        steer.lock().is_ok_and(|queue| queue.iter().any(held))
+            || follow.lock().is_ok_and(|queue| queue.iter().any(held))
+    }
+
+    /// True from an [`Self::abort`] until the next run starts: what stops work between runs.
+    pub(crate) fn abort_flag(&self) -> yi_tools::CancelFlag {
+        let shared = Arc::clone(&self.shared);
+        Arc::new(move || shared.signal.is_fired())
+    }
+
     /// The interrupt's epoch, read when a run is requested for [`Self::prompt_requested`].
     pub fn abort_epoch(&self) -> u64 {
         self.shared.signal.epoch()

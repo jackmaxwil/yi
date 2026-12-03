@@ -12,8 +12,6 @@ ALLOW, ALWAYS, DENY = "allow", "always", "deny"
 MODES = {"auto": "--auto", "ask": "--confirm", "yolo": "--yolo"}
 # Words the design names whose door the wire does not have yet, and which stage opens it.
 NOT_YET = {
-    "check": "check loops: `yi ask --check` re-prompts around its one prompt and prints a check line; a `yi acp` turn "
-             "has no such loop and its turn-end record carries no check result",
     "role": "roles: a role belongs to a child; start one with `Session.run(prompt, role=...)`",
     "partition": "a partition is a child's: `Session.run(prompt, partition=[...])`",
 }
@@ -47,6 +45,9 @@ JOINED_NOT_YET = {
     "model": "model= on a joined session: it would change the person's session",
     "thinking": "thinking= on a joined session: it would change the person's session",
 }
+# A daemon's worker runs a check with the daemon's authority, outside its permission gate.
+CHECK_ATTACHED = ("check=: a daemon session runs no client's check, which would run with the daemon's authority and "
+                  "outside its permission gate; open a private session (`yi.session(...)`) for a checked prompt")
 DROPPED = "the daemon closed this connection: it stopped, or it dropped a client more than 4096 lines behind"
 # `AgentEnd.reason` (a RunEnd) is the run's own end; the idle update's stopReason is only the last reply's.
 RUN_ENDS = {"error": "error", "length": "length", "guard": "guard", "drained": "drained", "aborted": "cancelled"}
@@ -300,7 +301,8 @@ def roster(rows):
 class Answer:
     """`value` is the host-checked answer to a `schema=`, built as that type; `error` says why a
     turn failed, a schema miss included; `events_dropped` counts events lost mid-run; `leftovers`
-    the session's children still running as the turn's run ended, as `list_subagents()` lists them."""
+    the session's children still running as the turn's run ended, as `list_subagents()` lists them;
+    `check` how a `check=` loop ended ([CheckRelease]), None without one."""
     text: str
     final: str
     usage: object
@@ -312,6 +314,7 @@ class Answer:
     error: str | None = None
     events_dropped: int | None = None
     leftovers: tuple = ()
+    check: object = None
 
     def __str__(self):
         return self.text
@@ -479,6 +482,7 @@ class TurnState:
 
     def __init__(self, options, session, children=None, schema=None):
         self.options, self.session, self.children = options, session, {} if children is None else children
+        self.check = None
         self.schema, self.sent_schema, self.record, self.shared_text = schema, None, None, None
         self.binary, self.ahead_cancelled, self.unqueue = None, False, False
         self.items, self.held, self.mine, self.done, self.stop, self.error = [], [], False, False, None, None
@@ -661,9 +665,16 @@ class TurnState:
             cost = None if self.unknown else float(self.cost + self.child_cost)
             usage = _wire.Usage(input=i, output=o, cache_read=r, cache_write=w, total_tokens=t + self.child_tokens,
                                 cost=_wire.Cost(total=cost), unknown=self.unknown or None)
+        check = decode("CheckLine", record.get("check"))
+        if check is not None and check.kind != "green" and final == "stop":
+            final, why = "check_red", f"the check released {check.kind}: {check.evidence}"
+        elif self.check and check is None and final in ("stop", "no_answer"):
+            # Invariant: a check the binary ignored never reads as green.
+            final, why = "error", (f"this yi ({self.binary or 'version unknown'}) did not run the check: its "
+                                   "turn record carries no check result, so it is too old for check=")
         self.answer = Answer(self.text, final, usage, cost, self.session, tuple(self.denied), tuple(self.asked),
                              value, why if final != "stop" else None, record.get("eventsDropped"),
-                             roster(decode("Vec<HostSubagent>", record.get("leftovers") or [])))
+                             roster(decode("Vec<HostSubagent>", record.get("leftovers") or [])), check)
         return self.answer
 
 
@@ -714,6 +725,16 @@ def check(options, attached):
     if attached and approve == "ask":
         raise ValueError("approve=\"ask\" with no function on a daemon session: every ask of this program's run "
                          "would wait for an answer nobody gives; pass a function")
+
+
+def checks(check):
+    """`check=` as the commands it names: one command, or a list of them, each rerun until green."""
+    given = [] if check is None else [check] if isinstance(check, str) else check
+    if not isinstance(given, (list, tuple)) or not all(isinstance(c, str) for c in given):
+        raise TypeError(f"check= takes a command or a list of them, not {check!r}")
+    if any(not c.strip() for c in given):
+        raise ValueError("check=: a command is empty")
+    return list(given)
 
 
 def many(word, value):
@@ -1248,15 +1269,21 @@ class Core:
         turns = [t for t in (self.turn, *self.queued) if t is not None]
         return next((t for t in turns if not t.done), self.turn)
 
-    def start(self, text, schema=None):
-        sent = None if schema is None else json_schema(schema)
+    def start(self, text, schema=None, check=None):
+        sent, commands = None if schema is None else json_schema(schema), checks(check)
+        if commands and self.attached:
+            raise NotYet(CHECK_ATTACHED)
         for ahead in (self.turn, *self.queued):
             if ahead and ahead.answer is None:
                 yield from self.finish(ahead)
         self.queued = []
         turn = self.turn = TurnState(self.options, self.sid, self.children, schema)
         turn.shared_ends, turn.sent_schema, turn.binary = self.attached, sent, self.info.get("version")
-        turn.prompt_id = yield from self.prompt(text, sent)
+        turn.check, turn.prompt_id = commands, (yield from self.prompt(text, sent, commands))
+        while commands and not (turn.replied_to or turn.done or self.dead):
+            yield from self.pump()
+        if commands and turn.stop == "_yi/error":
+            raise Failed(f"session/prompt: {turn.error}", turn.end())
         return turn
 
     def queue(self, text):
@@ -1311,10 +1338,11 @@ class Core:
             yield from self.pump()
         return feed.next()
 
-    def prompt(self, text, schema=None):
+    def prompt(self, text, schema=None, check=None):
         params = {"sessionId": self.sid, "prompt": [{"type": "text", "text": text}]}
-        if schema is not None:
-            params["_meta"] = {"yi": {"schema": schema}}
+        yi = {**({"schema": schema} if schema is not None else {}), **({"check": check} if check else {})}
+        if yi:
+            params["_meta"] = {"yi": yi}
         return (yield from self.send("session/prompt", params))
 
     def stats(self):

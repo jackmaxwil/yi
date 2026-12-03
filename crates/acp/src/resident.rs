@@ -65,6 +65,7 @@ fn owed(id: &str, wake: &WeakUnboundedSender<Incoming>) -> bool {
 pub(crate) fn pinned(handle: &SessionHandle) -> bool {
     let session = &handle.session;
     session.status() == yi_runtime::Status::Running
+        || handle.checks.is_open()
         || !crate::update::queued(&handle.prompts).is_empty()
         || session.pending_count() > 0
         || handle

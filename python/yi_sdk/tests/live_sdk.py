@@ -1331,7 +1331,7 @@ class Examples(Live):
                     "tokens.py": "lease_spent\nit spent its 1000 token limit (--tokens): no tool call or model request past it runs\n",
                     "isolation.py": "Wrote it. False\nrefused: True\n",
                     "same_program.py": '{"child": "faux: ", "diff": [], "note": "faux:"}\n',
-                    "queue_after.py": "Parser refactored. Docs updated.\n", "catch_up.py": "True Custom\n"}
+                    "check.py": "stop green 1\n", "queue_after.py": "Parser refactored. Docs updated.\n", "catch_up.py": "True Custom\n"}
         # Examples that drive no yi, each run elsewhere: running one here would reach a real forge.
         elsewhere = {"kit_rows.py": test_kit.KitRows}
         self.assertEqual(sorted([*expected, *elsewhere]),

@@ -102,6 +102,8 @@ struct Shared {
     turn_time: Mutex<(Option<std::time::Instant>, Option<Duration>)>,
     cancelled: std::sync::atomic::AtomicBool,
     held: std::sync::atomic::AtomicBool,
+    /// A checked loop is open: nothing but its own tagged prompt starts a run.
+    paused: std::sync::atomic::AtomicBool,
     /// The running run took a prompt that runs on its own.
     alone: std::sync::atomic::AtomicBool,
     runs: std::sync::atomic::AtomicU64,
@@ -262,6 +264,7 @@ impl AgentSession {
                 turn_time: Mutex::new((None, None)),
                 cancelled: false.into(),
                 held: false.into(),
+                paused: false.into(),
                 alone: false.into(),
                 runs: 0.into(),
                 job_owner: yi_tools::jobs::JobOwner::mint(),
