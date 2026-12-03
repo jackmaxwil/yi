@@ -39,30 +39,32 @@ def live_writes(replay):
 
 
 def keyed(row):
-    """A write's key and its payload bytes: (method, path) and the JSON sent, a push by the ref it moves, an fgj verb whole."""
+    """A write's key and its payload bytes: (method, path) and the JSON sent, a status by its context too, a push by the
+    ref it moves, an fgj verb whole."""
     if row[0] == "push":
         return ("push", row[-1].rpartition(":")[2]), " ".join(row)
     if row[0] == "fgj":
         return row, ""
+    if status_of(row[:2], row[2]) is not None:
+        return (row[0], row[1], status_of(row[:2], row[2]).get("context")), row[2]
     return (row[0], row[1]), row[2] or ""
 
 
 def differences(live, program):
-    """(key, live payload, program payload) for each write not on both sides: matched as sets by key, then payload bytes.
+    """(key, live payload, program payload) for each write not on both sides, in the live tick's write order and the
+    program's own after: a write on both sides in any order is none, and the rest pair in order by key.
     A side that did not write has None; a write with no body, a DELETE, has "", so it is never read as absent."""
-    groups = {}
-    for side, rows in enumerate((live, program)):
-        for row in rows:
-            at, payload = keyed(row)
-            groups.setdefault(at, ([], []))[side].append(payload)
+    theirs, ours = [keyed(row) for row in program], []
+    for row in live:
+        if (pair := keyed(row)) in theirs:
+            theirs.remove(pair)
+        else:
+            ours.append(pair)
     found = []
-    for at, (ours, theirs) in groups.items():
-        for payload in list(ours):
-            if payload in theirs:
-                ours.remove(payload)
-                theirs.remove(payload)
-        found += [(at, a, b) for a, b in itertools.zip_longest(ours, theirs, fillvalue=None)]
-    return found
+    for at, payload in ours:
+        mate = next((i for i, (key, _) in enumerate(theirs) if key == at), None)
+        found.append((at, payload, None if mate is None else theirs.pop(mate)[1]))
+    return found + [(at, None, payload) for at, payload in theirs]
 
 
 def subject(text, heads):
@@ -546,6 +548,14 @@ def rows_cases():
     gone = differences(writes, writes[:3] + writes[4:])
     if [act(at, ours) for at, ours, _ in gone] != ["DELETE issues/7/labels/1"] or [act(at, theirs) for at, _, theirs in gone] != ["—"]:
         bad.append(f"a DELETE on one side read {[(act(at, a), act(at, b)) for at, a, b in gone]}")
+    note = lambda n, body: ("POST", f"repos/o/r/issues/{n}/comments", json.dumps({"body": body}))
+    if [at[1] for at, _, _ in differences([note(7, "a"), note(8, "b"), note(7, "c")], [note(7, "a"), note(8, "B"), note(7, "C")])] \
+            != ["repos/o/r/issues/8/comments", "repos/o/r/issues/7/comments"]:
+        bad.append("a later write to a path already written came before an earlier write elsewhere, so `first` named the wrong row")
+    say = lambda context, words: ("POST", f"repos/o/r/statuses/{sha}", json.dumps({"context": context, "description": words}))
+    paired = differences([say(q.STATE, "x"), say(q.WOULD, "y")], [say(q.WOULD, "y2"), say(q.STATE, "x2")])
+    if [field(ours, theirs, "")[0] for _, ours, theirs in paired] != ['description: "x"', 'description: "y"']:
+        bad.append(f"two statuses on one head written in opposite orders paired across contexts: {paired}")
     message = "push -q --force origin tree t1\nMerge pull request 'x' (#7)\n\nQueue base tree {}.:refs/heads/queue/candidate"
     for ours, theirs, want in ((message.format("b1"), message.format("b2"), ["line 4: Queue base tree b1.:refs/heads/queue/candidate",
                                                                              "line 4: Queue base tree b2.:refs/heads/queue/candidate"]),
@@ -715,6 +725,13 @@ def shadow_cases():
             if verdict != want or named and not any(cell.startswith(named) for row in found for cell in row) \
                     or any(row[4].startswith("differed") for row in found) and want != "differed":
                 bad.append(f"{name}: read {verdict} with {found}, not {want} naming {named}"[:900])
+        # Two writes the program never made, #2's before #1's: rows keep that order, and only #2's is the first.
+        on = lambda n: comment_row.replace("/issues/1/comments", f"/issues/{n}/comments")
+        pathlib.Path(tmp, "two.jsonl").write_text("\n".join([*rows[:first_state], on(2), *rows[first_state:], on(1)]) + "\n")
+        with qp.world(ENV, forge.api, [[]], holds=False), forge_at(refused), mock.patch.object(forge_pr, "repo", REPO):
+            _, found = compare(pathlib.Path(tmp, "two.jsonl"))
+        if [(row[0], row[4]) for row in found if row[4].startswith("differed")] != [("#2", "differed: first"), ("#1", "differed")]:
+            bad.append(f"two differences, #2's written first, read {found}"[:900])
         if REACHED:
             bad.append(f"the shadow reached the forge: {REACHED}")
         if not any(json.loads(line)["seam"] == "git" and "refs/pull/1/head" in json.loads(line)["command"] for line in rows):
@@ -743,11 +760,12 @@ def steps(workflow, names):
 
 
 def workflow_cases():
-    """queue.yml's own shadow steps, run by bash as the runner runs them: past the tick's budget both skip, saying so, and
-    the tape goes; inside it each runs its script once. The budget, the two limits and their kill grace fit the job's
-    minutes with room left for setup."""
+    """queue.yml's own tick and shadow steps, run by bash as the runner runs them, in a checkout the tick moves to its
+    candidate: past the tick's budget both shadow steps skip, saying so, and the tape goes; inside it each runs its script
+    once, from the job's own head and with the checkout's credential gone. The budget, the two limits and their kill grace
+    fit the job's minutes with room left for setup."""
     bad, workflow = [], ROOT / ".forgejo/workflows/queue.yml"
-    run = steps(workflow, ("shadow", "shadow report"))
+    run = steps(workflow, ("tick", "shadow", "shadow report"))
     text = workflow.read_text()
     budget = int(re.search(r'"\$spent" -gt (\d+)', run["shadow"]).group(1))
     limits = [int(kill) + int(secs) for kill, secs in re.findall(r"timeout -k (\d+) (\d+) python3", run["shadow"] + run["shadow report"])]
@@ -755,21 +773,30 @@ def workflow_cases():
     if len(limits) != 2 or budget + sum(limits) > job - 180:
         bad.append(f"a tick budget of {budget} s and shadow limits {limits} leave under 180 s of the job's {job} s for setup")
     with tempfile.TemporaryDirectory(prefix="yi-queue-shadow-") as tmp:
-        bin_dir = pathlib.Path(tmp, "bin")
+        bin_dir, repo = pathlib.Path(tmp, "bin"), pathlib.Path(tmp, "job")
         bin_dir.mkdir()
-        (bin_dir / "python3").write_text(f'#!/bin/sh\necho "$@" >> {tmp}/ran\n')
+        git = lambda *a: gitrun.out(("git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *a), timeout=30).strip()
+        gitrun.out(("git", "init", "-q", "-b", "main", str(repo)), timeout=30)
+        heads = [(git("commit", "-q", "--allow-empty", "-m", name), git("rev-parse", "HEAD"))[1] for name in ("main", "a candidate")]
+        # The stand-in tick moves the checkout to its candidate, as a build does; each script says where it ran.
+        (bin_dir / "python3").write_text(f'#!/bin/sh\ncase "$1" in scripts/pr_queue.py) git checkout -q --detach {heads[1]};; esac\n'
+                                         f'echo "$* $(git rev-parse HEAD) $(git config --get-regexp extraheader | grep -c .)" >> {tmp}/ran\n')
         (bin_dir / "python3").chmod(0o755)
-        env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "RUNNER_TEMP": tmp}
+        env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "RUNNER_TEMP": tmp, "QUEUE_SHADOW": "on"}
         for ago, ran in ((budget + 60, False), (0, True)):
+            git("checkout", "-q", "--detach", heads[0])
+            git("config", "http.https://forge.example/.extraheader", "AUTHORIZATION: basic SECRET")
+            pathlib.Path(tmp, "ran").write_text("")
+            bash = lambda name: subprocess.run(("bash", "-e", "-c", run[name]), cwd=repo, env=env, capture_output=True, text=True, timeout=60).stdout
+            bash("tick")
             pathlib.Path(tmp, "queue-tick-start").write_text(f"{int(time.time()) - ago}\n")
             pathlib.Path(tmp, "queue-tape.jsonl").write_text("{}\n")
-            pathlib.Path(tmp, "ran").write_text("")
-            said = "".join(subprocess.run(("bash", "-e", "-c", run[name]), env=env, capture_output=True, text=True, timeout=60).stdout
-                           for name in ("shadow", "shadow report"))
-            calls = pathlib.Path(tmp, "ran").read_text().splitlines()
-            if ran != (len(calls) == 2 and calls[0].startswith("scripts/queue_shadow.py compare") and calls[1].startswith("scripts/queue_shadow.py post")) \
-                    or (not ran and ("skipped" not in said or pathlib.Path(tmp, "queue-tape.jsonl").exists())):
-                bad.append(f"a tick that ended {ago} s after it started ran {calls} and said {said!r}")
+            said = bash("shadow") + bash("shadow report")
+            calls = pathlib.Path(tmp, "ran").read_text().splitlines()[1:]
+            want = [f"scripts/queue_shadow.py {verb} {tmp}/queue-{a}.json{'l' if a == 'tape' else ''} {tmp}/queue-{b}.json{'l' if b == 'tape' else ''} {heads[0]} 0"
+                    for verb, a, b in (("compare", "tape", "shadow"), ("post", "shadow", "tape"))]
+            if ran != (calls == want) or (not ran and ("skipped" not in said or calls or pathlib.Path(tmp, "queue-tape.jsonl").exists())):
+                bad.append(f"a tick that ended {ago} s after it started ran {calls}, not {want}, and said {said!r}")
     return bad
 
 
@@ -845,7 +872,7 @@ def push_cases():
 
 
 def driver_cases():
-    """In shadow a landing's merges are rebuilt under the job's own merge driver, as the live tick rebuilds them: a baseline
+    """In shadow a landing's merges are rebuilt under main's merge driver, as the live tick rebuilds them: a baseline
     both main and the PR moved merges clean on both sides, so a green candidate is not dropped as not its merges."""
     with tempfile.TemporaryDirectory(prefix="yi-queue-shadow-") as tmp:
         repo, lock = pathlib.Path(tmp, "r"), "scripts/guardrails/baselines/b.json"
@@ -854,11 +881,11 @@ def driver_cases():
         gitrun.out(("git", "init", "-q", "-b", "main", str(repo)), timeout=30)
         (repo / lock).parent.mkdir(parents=True)
         (repo / ".gitattributes").write_text(f"{lock} merge=baseline\n")
+        (repo / "scripts/merge_baseline.py").write_bytes(pathlib.Path(q.__file__).with_name("merge_baseline.py").read_bytes())
         write(1, 1), sh("add", "."), sh("commit", "-qm", "base"), sh("checkout", "-qb", "pr"), write(1, 2), sh("commit", "-qam", "pr")
         head = sh("rev-parse", "HEAD")
         sh("checkout", "-q", "main"), write(2, 1), sh("commit", "-qam", "main"), sh("checkout", "-q", "--detach", "main")
-        # The job's checkout holds the driver in its working tree, as this one does untracked.
-        (repo / "scripts/merge_baseline.py").write_bytes(pathlib.Path(q.__file__).with_name("merge_baseline.py").read_bytes())
+        sh("update-ref", "refs/remotes/origin/main", "main")
         with mock.patch.object(q, "ROOT", repo):
             q.use_driver(repo)
             left, tip = q.merge_member(repo, 7, head, "t", "pr"), sh("rev-parse", "HEAD")
