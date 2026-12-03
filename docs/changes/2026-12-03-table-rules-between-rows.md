@@ -1,4 +1,5 @@
 ---
+version: 0.1257.0
 issue: Closes #2610
 shares: #2599 edits other rows of the same recorded fixture and nearby assertions
 shares: #2596 edits other rows of the same recorded fixture and nearby assertions
