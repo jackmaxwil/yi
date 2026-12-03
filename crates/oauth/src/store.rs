@@ -114,7 +114,11 @@ impl Store {
     fn check_owner(&self, provider: &str) -> Result<()> {
         let path = self.path(provider);
         if path.exists() && self.owned(provider).is_none() {
-            return Err(format!("{}: token ownership cannot be verified", path.display()).into());
+            let path = path.display();
+            return Err(format!(
+                "{path}: token ownership cannot be verified (a legacy file another provider id may own); remove it to log in or out as {provider}: rm '{path}'"
+            )
+            .into());
         }
         Ok(())
     }
@@ -485,6 +489,29 @@ mod tests {
         std::fs::write(&old, legacy)?;
         assert!(store.save("gw_local", &credential("new")).is_err());
         assert_eq!(std::fs::read_to_string(&old)?, legacy);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn an_ambiguous_legacy_key_error_names_its_removal_step()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root =
+            std::env::temp_dir().join(format!("yi-oauth-legacy-remedy-{}", std::process::id()));
+        let store = Store::open(root.clone());
+        let old = root.join("tokens/gw_local.json");
+        std::fs::create_dir_all(old.parent().ok_or("parent")?)?;
+        std::fs::write(&old, r#"{"version":1,"kind":"key","access":"legacy"}"#)?;
+        let step = format!("rm '{}'", old.display());
+        let refused = store.save("gw_local", &credential("new"));
+        assert!(refused.is_err_and(|error| error.to_string().contains(&step)));
+        let refused = store.delete("gw_local");
+        assert!(refused.is_err_and(|error| error.to_string().contains(&step)));
+        std::fs::remove_file(&old)?;
+        store.save("gw_local", &credential("new"))?;
+        assert_eq!(store.load("gw_local").ok_or("missing")?.access, "new");
+        store.delete("gw_local")?;
+        assert!(!old.exists());
         std::fs::remove_dir_all(root)?;
         Ok(())
     }
