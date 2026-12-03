@@ -115,7 +115,8 @@ class Launch(unittest.TestCase):
         # Dies with a launch refusal read as a generic failure: a program cannot tell "git already holds the file"
         # from a crash. The lines are the ones `yi acp` writes (crates/cli/tests/launch_wall.rs pins them).
         for said in ("error: the launch wall: deny_read cannot wall /r/README.md: it is tracked in the index [refusal:config]\n",
-                     "session/resume: this session was launched with a wall, and this reopen walls less of it: /r/.env\n"):
+                     "error: the launch wall: this session's narrowing holds --scope evals/**, and this reopen's --scope widens it: src/**. A session's narrowing holds for its life; start a new session to work wider [refusal:config]\n",
+                     "session/resume: this session holds a launch narrowing, and this reopen holds less of it: --scope evals/**\n"):
             raised = yi_sdk.with_tail(yi_sdk.Failed("initialize: yi acp closed its stream"), [said])
             self.assertIsInstance(raised, yi_sdk.WallRefused, said)
             self.assertIn(said.strip(), str(raised))

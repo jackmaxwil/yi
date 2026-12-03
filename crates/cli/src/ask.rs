@@ -51,6 +51,14 @@ pub(super) fn run(args: &Args) -> i32 {
     };
     // Session wiring spawns runtime tasks, so the runtime context must exist before it.
     let target = session_target(args);
+    let kept = match args.kept(target.exists.then_some(target.id.as_str())) {
+        Ok(kept) => kept,
+        Err(refused) => {
+            let (class, reason) = (refused.class.clone(), refused.reason.clone());
+            return early_final(args.json, exit_refused(refused), &class, &reason);
+        }
+    };
+    let args = &kept;
     let (session, host) = {
         let _guard = runtime.enter();
         let asker: Option<yi_runtime::Asker> =

@@ -31,4 +31,4 @@ pub use safety::{
     Class, Parsed, Verdict, classify, command_segments, host_need, parse, redirect_paths,
     refused_scopes, verdict, verdict_of, without_redirects, write_targets,
 };
-pub use scope::write_scope;
+pub use scope::{is_write_scope, write_scope};
