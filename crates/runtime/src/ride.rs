@@ -90,8 +90,11 @@ fn landed(outcome: &ToolOutcome, output: &str) -> bool {
         && !printed_failure(output)
 }
 
+fn clipped(text: &str) -> String {
+    text.chars().take(EVIDENCE_CHARS).collect()
+}
+
 fn proof_of(args: &Map<String, Value>, output: &str) -> String {
-    let clipped = |text: &str| -> String { text.chars().take(EVIDENCE_CHARS).collect() };
     let said = ["command", "path", "code"]
         .iter()
         .find_map(|key| args.get(*key).and_then(Value::as_str));
@@ -232,11 +235,9 @@ impl Ride {
 
     fn before(&self, label: &Label, args: &Map<String, Value>) -> Vec<String> {
         let on_answer = label.done && self.inner.name() == ANSWER;
-        let summary = args.get("summary").and_then(Value::as_str);
-        let summary = summary.and_then(|text| text.lines().next());
         let said = || {
-            let clipped: String = summary?.chars().take(EVIDENCE_CHARS).collect();
-            on_answer.then(|| format!("`answer`: {clipped}"))
+            let text = args.get("summary")?.as_str()?.lines().next()?;
+            on_answer.then(|| format!("`answer`: {}", clipped(text)))
         };
         let Some(store) = (self.todos)() else {
             return Vec::new();
@@ -346,11 +347,8 @@ impl Ride {
 impl AgentTool for Ride {
     fn definition(&self) -> ToolDef {
         let mut def = self.inner.definition();
-        let properties = def
-            .parameters
-            .get_mut("properties")
-            .and_then(Value::as_object_mut);
-        if let (None, Some(properties)) = (&def.freeform, properties) {
+        let properties = def.parameters.get_mut("properties");
+        if let (None, Some(Value::Object(properties))) = (&def.freeform, properties) {
             properties.insert(
                 FIELD.to_owned(),
                 json!({"type": "string", "description": FIELD_HELP}),

@@ -991,7 +991,18 @@ Where it binds:
   machine's desktop or browser is refused. With no sandbox, or with
   `approve="yolo"` (which runs commands outside it), the session runs no shell at all, and the
   model is told why. On Linux the sandbox holds files but not the network, so a session with a
-  web `deny_url` entry runs no shell there either.
+  web `deny_url` entry runs no shell there either. Linux's sandbox can only grant, never deny a
+  path inside a granted folder, so every folder from a writable root down to a `deny_read` or
+  `deny_write` entry is granted one existing entry at a time: a contained command cannot create a
+  new file or folder directly in any of them. `--deny-write src/a/b` stops new entries in the
+  tree's root, in `src` and in `src/a`; a working tree under the temp folder costs that folder its
+  direct creates too, so `mktemp` fails in a contained shell. Entries that existed stay writable
+  inside. A shell call's grants are taken when it starts; the kernel and its `bash()` jobs keep
+  the grants taken when the kernel booted, so a top-level folder made later stays unwritable to
+  `ipython` for the rest of the session. Past 4,096 entries walked, the rest is not granted, and a
+  refused write in a shell, a cell or a check says so. A `deny_write` entry inside `.git` is
+  refused at launch there: git could create none of its working files, and git's hooks and config
+  are already protected.
 - A URL entry naming this machine (`localhost`, an address) leaves a contained command one loopback
   port, the egress proxy's; the proxy refuses a walled host by name and every address.
 - Forks, worktree children and their merges carry the wall to their copies; the lane's push and
