@@ -89,6 +89,36 @@ pub const DEF: PaneDef = PaneDef {
             setup: scenes::planning,
         },
         Scene {
+            name: "chat/plan-made",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::plan_made,
+        },
+        Scene {
+            name: "chat/plan-needs-you",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::plan_needs_you,
+        },
+        Scene {
+            name: "chat/plan-refused",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::plan_refused,
+        },
+        Scene {
+            name: "chat/plan-finished",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::plan_finished,
+        },
+        Scene {
+            name: "chat/plan-dropped",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::plan_dropped,
+        },
+        Scene {
+            name: "chat/plan-groups",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::plan_groups,
+        },
+        Scene {
             name: "chat/notices",
             stage: Stage::Pane(PaneKind::Chat),
             setup: scenes::notices,
@@ -328,10 +358,9 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
             .child(header)
             .children(child::replay(&key, thread, bound))
     });
-    // The thread's own list, above its composer; a child agent's pane shows the child alone.
+    // The thread's own plan, above its composer; a child agent's pane shows the child alone.
     let pinned = thread.filter(|_| bound.is_none());
-    let pinned = pinned.and_then(|thread| thread.work.pinned());
-    let pinned = pinned.map(|plan| crate::chat::plan::pinned(tokens, &key, &plan));
+    let pinned = pinned.and_then(|thread| crate::chat::plan::panel(tokens, &key, thread, id));
     let foot = match bound {
         Some(bound) => child::foot(pane, &key, bound, agent),
         None => composer(pane, &key, thread),

@@ -12,7 +12,7 @@ use yd_core::msg::{Msg, step};
 use yd_core::pane::PaneKind;
 use yd_core::reduce::step::commands::SLASH;
 use yd_core::reduce::threads::Thread;
-use yd_core::reduce::todos::LIST_ROWS;
+use yd_core::reduce::todos::{self, LIST_ROWS, TodoState, dropped};
 use yd_core::reduce::turns::ToolState;
 use yd_core::row::{Dot, Row};
 use yd_core::settings::schema::{Choice, Control, Setting, SettingValue, Store};
@@ -606,34 +606,45 @@ fn background(pane: &PaneCx<'_>, key: &str, thread: &Thread) -> Vec<El> {
                 show_pane(win, tx, PaneKind::Agents);
             })
     }));
-    if let Some(plan) = &thread.work.plan {
-        let doing = plan
-            .running
-            .as_deref()
-            .map(|label| format!(" · {}", line(label, 60)));
-        let said = format!(
-            "Plan {} of {}{}",
-            plan.done,
-            plan.total,
-            doing.unwrap_or_default()
-        );
+    // Invariant: the same count as the panel over the composer, by the same rule.
+    if let Some((done, all)) = thread.work.count() {
+        let said = format!("Plan {done} of {all} done");
         out.push(muted(tokens, &said).key(format!("{key}.environment.plan")));
-    }
-    if let Some((done, all)) = thread.work.todo_count() {
-        let said = format!("Todos {done} of {all} done");
-        out.push(muted(tokens, &said).key(format!("{key}.environment.todos")));
-        let rows = thread.work.rows();
-        for (at, (mark, label)) in rows.iter().enumerate().take(LIST_ROWS) {
-            let said = format!("{mark} {}", line(label, 80));
-            out.push(muted(tokens, &said).key(format!("{key}.environment.todo.{at}")));
+        let groups = thread.work.groups();
+        let rows: usize = groups.iter().map(|group| group.rows.len()).sum();
+        let mut at = 0_usize;
+        for (n, group) in groups.iter().enumerate() {
+            if groups.len() > 1 && at < LIST_ROWS {
+                let counted = group.rows.iter().filter(|item| !dropped(item));
+                let finished = counted.clone().filter(|item| todos::done(item)).count();
+                let said = format!("{} · {finished} of {}", group.name, counted.count());
+                out.push(muted(tokens, &said).key(format!("{key}.environment.group.{n}")));
+            }
+            for item in &group.rows {
+                if at < LIST_ROWS {
+                    let said = format!("{} {}", mark(&item.state), line(item.label.as_str(), 80));
+                    out.push(muted(tokens, &said).key(format!("{key}.environment.todo.{at}")));
+                }
+                at = at.saturating_add(1);
+            }
         }
-        if rows.len() > LIST_ROWS {
+        if rows > LIST_ROWS {
             let said = format!(
-                "[…] {LIST_ROWS} of {} todos listed (first {LIST_ROWS}); the thread's own list holds the rest",
-                rows.len()
+                "[…] {LIST_ROWS} of {rows} todos listed (first {LIST_ROWS}); the thread's own list holds the rest"
             );
             out.push(muted(tokens, &said).key(format!("{key}.environment.todos-cut")));
         }
     }
     out
+}
+
+/// A row's mark in the side column's words.
+fn mark(state: &TodoState) -> &'static str {
+    match state {
+        TodoState::Done { .. } => "✓",
+        TodoState::Running { .. } => "▶",
+        TodoState::Blocked { .. } => "!",
+        TodoState::Pending => "○",
+        TodoState::Failed { .. } | TodoState::Abandoned | TodoState::Other(_) => "–",
+    }
 }

@@ -27,6 +27,10 @@ const TURN: &str = include_str!("../../../../../fixtures/wire/turn.jsonl");
 const ALLOW: &str = include_str!("../../../../../fixtures/wire/approval-allow.jsonl");
 const TOOLS: &str = include_str!("../../../../../fixtures/wire/tools-turn.jsonl");
 const PLAN: &str = include_str!("../../../../../fixtures/wire/plan-steps.jsonl");
+/// A real server's two turns over one plan: made, asked, refused three times, finished, dropped.
+pub(crate) const LIFE: &str = include_str!("../../../../../fixtures/wire/plan-life.jsonl");
+/// A real server's turn whose list holds two groups of its own before the plan's.
+const GROUPS: &str = include_str!("../../../../../fixtures/wire/plan-groups.jsonl");
 /// A real server with no thread: it is up and lists none.
 const NONE: &str = include_str!("../../../../../fixtures/wire/empty-list.jsonl");
 
@@ -332,6 +336,50 @@ pub(crate) fn planning(hub: &mut Hub) {
         .take(upto.map_or(0, |at| at.saturating_add(1)))
         .collect();
     let _ = play(&mut hub.model, &part);
+}
+
+/// [`LIFE`] up to the `nth` line (counted from one) that holds `needle`, that line left out.
+pub(crate) fn life_before(needle: &str, nth: usize) -> String {
+    let lines = LIFE.split_inclusive('\n');
+    let hits = lines
+        .clone()
+        .enumerate()
+        .filter(|(_, line)| line.contains(needle));
+    let upto = hits.map(|(at, _)| at).nth(nth.saturating_sub(1));
+    lines.take(upto.unwrap_or(usize::MAX)).collect()
+}
+
+/// The plan just made: its goal, its five steps and what each comes after.
+pub(crate) fn plan_made(hub: &mut Hub) {
+    let _ = play(&mut hub.model, &life_before("\"call-2\"", 1));
+}
+
+/// The first turn ended on a step that asks the person, with three answers.
+pub(crate) fn plan_needs_you(hub: &mut Hub) {
+    let _ = play(
+        &mut hub.model,
+        &life_before("\"method\":\"session/prompt\"", 2),
+    );
+}
+
+/// The answer started the step; its finish was refused three times in a row.
+pub(crate) fn plan_refused(hub: &mut Hub) {
+    let _ = play(&mut hub.model, &life_before("\"call-7\"", 1));
+}
+
+/// The step failed, started again and finished with its checks passed.
+pub(crate) fn plan_finished(hub: &mut Hub) {
+    let _ = play(&mut hub.model, &life_before("\"call-10\"", 1));
+}
+
+/// The whole recording: the last step dropped with its reason.
+pub(crate) fn plan_dropped(hub: &mut Hub) {
+    let _ = play(&mut hub.model, LIFE);
+}
+
+/// Two finished groups of the session's own, then the plan's with its second step in hand.
+pub(crate) fn plan_groups(hub: &mut Hub) {
+    let _ = play(&mut hub.model, GROUPS);
 }
 
 /// A thread of `turns` turns, each a prompt and its answer, as the server streams them.

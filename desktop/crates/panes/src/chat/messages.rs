@@ -208,6 +208,7 @@ impl Frame<'_> {
         for (index, (message, said)) in messages.iter().zip(&read).enumerate().skip(skip) {
             let at = range.start.saturating_add(index);
             if let Some((job, printed)) = self.transcript.arrival(message) {
+                plan.said(self, &mut steps);
                 flush(&mut steps, out);
                 close(&mut told, at, out);
                 let key = format!("{}.arrived.{at}", self.key);
@@ -215,6 +216,7 @@ impl Frame<'_> {
                 continue;
             }
             if let Some(watch) = message.watched() {
+                plan.said(self, &mut steps);
                 flush(&mut steps, out);
                 close(&mut told, at, out);
                 let key = format!("{}.watched.{at}", self.key);
@@ -222,6 +224,7 @@ impl Frame<'_> {
                 continue;
             }
             if let Some(notice) = message.notice() {
+                plan.said(self, &mut steps);
                 flush(&mut steps, out);
                 let key = format!("{}.notice.{at}", self.key);
                 if notice.level == Level::Model {
@@ -349,11 +352,13 @@ impl Frame<'_> {
     ) {
         let key = format!("{}.message.{}", self.key, place.at);
         if said.user {
+            plan.said(self, steps);
             flush(steps, out);
             out.extend(self.user(&key, message, said));
             return;
         }
         if said.stopped {
+            plan.said(self, steps);
             flush(steps, out);
             out.push(
                 text("Stopped")
@@ -365,6 +370,7 @@ impl Frame<'_> {
         for block in &said.blocks {
             match block {
                 Block::Text(words) => {
+                    plan.said(self, steps);
                     flush(steps, out);
                     out.push(self.answer(&key, words, message.done.is_none()));
                     if let (Some(screen), Some((at, mime, body))) = (self.page, &self.live)
