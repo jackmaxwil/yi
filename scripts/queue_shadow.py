@@ -39,29 +39,32 @@ def live_writes(replay):
 
 
 def keyed(row):
-    """A write's key and its payload bytes: (method, path) and the JSON sent, a push by the ref it moves, an fgj verb whole."""
+    """A write's key and its payload bytes: (method, path) and the JSON sent, a status by its context too, a push by the
+    ref it moves, an fgj verb whole."""
     if row[0] == "push":
         return ("push", row[-1].rpartition(":")[2]), " ".join(row)
     if row[0] == "fgj":
         return row, ""
-    return (row[0], row[1]), row[2]
+    if status_of(row[:2], row[2]) is not None:
+        return (row[0], row[1], status_of(row[:2], row[2]).get("context")), row[2]
+    return (row[0], row[1]), row[2] or ""
 
 
 def differences(live, program):
-    """(key, live payload, program payload) for each write not on both sides: matched as sets by key, then payload bytes."""
-    groups = {}
-    for side, rows in enumerate((live, program)):
-        for row in rows:
-            at, payload = keyed(row)
-            groups.setdefault(at, ([], []))[side].append(payload)
+    """(key, live payload, program payload) for each write not on both sides, in the live tick's write order and the
+    program's own after: a write on both sides in any order is none, and the rest pair in order by key.
+    A side that did not write has None; a write with no body, a DELETE, has "", so it is never read as absent."""
+    theirs, ours = [keyed(row) for row in program], []
+    for row in live:
+        if (pair := keyed(row)) in theirs:
+            theirs.remove(pair)
+        else:
+            ours.append(pair)
     found = []
-    for at, (ours, theirs) in groups.items():
-        for payload in list(ours):
-            if payload in theirs:
-                ours.remove(payload)
-                theirs.remove(payload)
-        found += [(at, a, b) for a, b in itertools.zip_longest(ours, theirs, fillvalue=None)]
-    return found
+    for at, payload in ours:
+        mate = next((i for i, (key, _) in enumerate(theirs) if key == at), None)
+        found.append((at, payload, None if mate is None else theirs.pop(mate)[1]))
+    return found + [(at, None, payload) for at, payload in theirs]
 
 
 def subject(text, heads):
@@ -85,8 +88,24 @@ def act(at, payload, brief=False):
         return clip(" ".join(at[1:3]))
     body = json.loads(payload) if payload else {}
     words = ageless(body.get("description") or "") if body.get("context") == q.STATE else body.get("description")
-    what = f"{body.get('context')}" + ("" if brief else f": {words}") if "context" in body else body.get("body") or json.dumps(body)
+    what = f"{body.get('context')}" + ("" if brief else f": {words}") if "context" in body else body.get("body") or (json.dumps(body) if body else "")
     return clip(f"{at[0]} {at[1].split('/', 3)[-1]} {what}")
+
+
+def field(ours, theirs, said):
+    """Where one differing write parts, as each side holds it: the first JSON key or line that differs, or `absent` on the
+    side with no such write, the program's last printed line beside its own absence."""
+    if ours is None or theirs is None:
+        return ["absent" if ours is None else "", (f"absent; the program last said: {said}" if said else "absent") if theirs is None else ""]
+    with contextlib.suppress(ValueError):
+        a, b = json.loads(ours or "{}"), json.loads(theirs or "{}")
+        if isinstance(a, dict) and isinstance(b, dict) and (key := next((k for k in {**a, **b} if (k in a, a.get(k)) != (k in b, b.get(k))), None)):
+            # Invariant: a state's age is left out here as in its act, so one difference every tick folds into one row.
+            plain = lambda side: ageless(side[key]) if key == "description" and side.get("context") == q.STATE else side[key]
+            return [f"{key}: {json.dumps(plain(side)) if key in side else 'absent'}" for side in (a, b)]
+    lines = [ours.splitlines(), theirs.splitlines()]
+    at = next(i for i in itertools.count() if i >= min(map(len, lines)) or lines[0][i] != lines[1][i])
+    return [f"line {at + 1}: {side[at] if at < len(side) else 'absent'}" for side in lines]
 
 
 def ageless(description):
@@ -171,20 +190,26 @@ def compare(path):
     if replay.capped or stopped and lacking:
         # Invariant: a tick the program stopped on a missing fact wrote nothing after it, so no write of it is a disagreement.
         lacking["tick"] = replay.capped["said"] if replay.capped else "the program's tick stopped on a fact the tape lacks"
-    moved, rows = changed(replay, every, heads), []
+    told = [line for line in said.getvalue().splitlines() if line.startswith(("queue:", "the program's tick stopped"))]
+    moved, rows, last = changed(replay, every, heads), [], (told or [""])[-1]
     for at, ours, theirs in differences(live_writes(replay), program):
         who = subject(at[1], heads) if at[0] not in ("push", "fgj") else f"#{at[-1]}" if at[0] == "fgj" else None
         who = who or (at[1] if at[0] == "push" else at[1].split("/", 3)[-1])
         # Invariant: a re-read explains only the report's own status words, the one write that reads the facts it re-read.
         verdict = ("unread" if who in lacking or "tick" in lacking else "explained: re-read" if who in moved and status_of(at, ours or theirs)
                    else "explained: clock" if clock(at, ours, theirs, carried(snap, at)) else "differed")
-        brief = verdict.startswith("explained")
-        rows.append([who, sha_of(who, every), act(at, ours, brief), act(at, theirs, brief), verdict])
+        cells = [act(at, payload, verdict.startswith("explained")) for payload in (ours, theirs)]
+        if verdict == "differed":
+            # Invariant: rows keep the live tick's write order, the program's own writes after, so `first` is where it parted.
+            verdict = "differed" if any(row[4].startswith("differed") for row in rows) else "differed: first"
+            cells = [clip(why, 120) if payload is None else f"{cell} · {clip(why, 120)}" if why else cell
+                     for cell, why, payload in zip(cells, field(ours, theirs, last), (ours, theirs))]
+        rows.append([who, sha_of(who, every), *cells, verdict])
     for who, what in lacking.items():
         if who not in {row[0] for row in rows}:
             rows.append([who, sha_of(who, every), "—", clip(f"unread: {what}"), "unread"])
     verdict = max((row[4].split(":")[0] for row in rows), key=ORDER.index, default="matched")
-    return verdict, sorted({tuple(row) for row in rows})
+    return verdict, list(dict.fromkeys(tuple(row) for row in rows))
 
 
 def carried(snap, at):
@@ -519,6 +544,25 @@ def rows_cases():
     changed_row = ("POST", "repos/o/r/issues/7/comments", json.dumps({"body": "ho"}))
     if differences(writes, writes[:1] + [changed_row] + writes[2:]) != [(keyed(changed_row)[0], keyed(writes[1])[1], keyed(changed_row)[1])]:
         bad.append("a changed payload did not pair the two sides")
+    # Incident: the live tick's label DELETE has no body, which read as no write, so a landing's row said `— | —`.
+    gone = differences(writes, writes[:3] + writes[4:])
+    if [act(at, ours) for at, ours, _ in gone] != ["DELETE issues/7/labels/1"] or [act(at, theirs) for at, _, theirs in gone] != ["—"]:
+        bad.append(f"a DELETE on one side read {[(act(at, a), act(at, b)) for at, a, b in gone]}")
+    note = lambda n, body: ("POST", f"repos/o/r/issues/{n}/comments", json.dumps({"body": body}))
+    if [at[1] for at, _, _ in differences([note(7, "a"), note(8, "b"), note(7, "c")], [note(7, "a"), note(8, "B"), note(7, "C")])] \
+            != ["repos/o/r/issues/8/comments", "repos/o/r/issues/7/comments"]:
+        bad.append("a later write to a path already written came before an earlier write elsewhere, so `first` named the wrong row")
+    say = lambda context, words: ("POST", f"repos/o/r/statuses/{sha}", json.dumps({"context": context, "description": words}))
+    paired = differences([say(q.STATE, "x"), say(q.WOULD, "y")], [say(q.WOULD, "y2"), say(q.STATE, "x2")])
+    if [field(ours, theirs, "")[0] for _, ours, theirs in paired] != ['description: "x"', 'description: "y"']:
+        bad.append(f"two statuses on one head written in opposite orders paired across contexts: {paired}")
+    message = "push -q --force origin tree t1\nMerge pull request 'x' (#7)\n\nQueue base tree {}.:refs/heads/queue/candidate"
+    for ours, theirs, want in ((message.format("b1"), message.format("b2"), ["line 4: Queue base tree b1.:refs/heads/queue/candidate",
+                                                                             "line 4: Queue base tree b2.:refs/heads/queue/candidate"]),
+                               ('{"state": "closed", "x": 1}', '{"state": "open", "x": 1}', ['state: "closed"', 'state: "open"']),
+                               ('{"body": "hi"}', None, ["", "absent; the program last said: queue: dropping it"])):
+        if (got := field(ours, theirs, "queue: dropping it")) != want:
+            bad.append(f"{ours!r} against {theirs!r} named {got}, not {want}")
     return bad
 
 
@@ -600,6 +644,9 @@ def comment_cases():
     at = ("POST", "repos/o/r/statuses/" + "a" * 40)
     if len({act(at, json.dumps({"context": q.STATE, "description": words.format(hours)})) for hours in (765, 766)}) != 1:
         bad.append("a yi/state row named its age, so a difference repeating every tick never folds into one row")
+    state = lambda text: json.dumps({"context": q.STATE, "description": text})
+    if any("765 h" in side for side in field(state(words.format(765)), state("blocked " + words.format(765)), "")):
+        bad.append("a yi/state row's differing field named its age")
     for fail in ("writes", "everything"):
         answer, comments, _ = issue_forge(fail)
         with tempfile.TemporaryDirectory(prefix="yi-queue-shadow-") as tmp, forge_at(answer), mock.patch.object(forge_pr, "repo", lambda: "apex/yi"), \
@@ -658,13 +705,13 @@ def shadow_cases():
                     ("a yi/state an hour older", [edited(line, q.STATE, aged) if i == first_state else line for i, line in enumerate(rows)],
                      "explained", "explained: clock"),
                     ("a yi/state blocked on its author", [edited(line, q.STATE, blocked) if i == first_state else line for i, line in enumerate(rows)],
-                     "differed", "differed"),
+                     "differed", "differed: first"),
                     ("each PR re-read before its writes", reworded(reread(rows, True)), "explained", "explained: re-read"),
                     ("each PR re-read before its writes, then a comment on #1", reworded(reread(rows, True)) + [comment_row], "differed",
-                     "POST issues/1/comments hello"),
-                    ("each PR re-read after the tick wrote its status", reworded(reread(rows, False)), "differed", "differed"),
+                     "absent; the program last said: queue: candidate"),
+                    ("each PR re-read after the tick wrote its status", reworded(reread(rows, False)), "differed", "differed: first"),
                     ("a head's ancestry re-read by git", reworded(rows[:rows.index(ancestry) + 1] + [moved_main] + rows[rows.index(ancestry) + 1:]),
-                     "differed", "differed"),
+                     "differed", "differed: first"),
                     ("#2's comments untaped", [line for line in rows if not number(line, 2)], "unread", "#2"))
         got = {}
         for at, (name, lines, want, named) in enumerate(variants):
@@ -675,8 +722,16 @@ def shadow_cases():
                 except BaseException as err:
                     got[name] = (f"raised {err!r}", [])
             verdict, found = got[name]
-            if verdict != want or named and not any(named in row for row in found) or "differed" in {row[4] for row in found} and want != "differed":
+            if verdict != want or named and not any(cell.startswith(named) for row in found for cell in row) \
+                    or any(row[4].startswith("differed") for row in found) and want != "differed":
                 bad.append(f"{name}: read {verdict} with {found}, not {want} naming {named}"[:900])
+        # Two writes the program never made, #2's before #1's: rows keep that order, and only #2's is the first.
+        on = lambda n: comment_row.replace("/issues/1/comments", f"/issues/{n}/comments")
+        pathlib.Path(tmp, "two.jsonl").write_text("\n".join([*rows[:first_state], on(2), *rows[first_state:], on(1)]) + "\n")
+        with qp.world(ENV, forge.api, [[]], holds=False), forge_at(refused), mock.patch.object(forge_pr, "repo", REPO):
+            _, found = compare(pathlib.Path(tmp, "two.jsonl"))
+        if [(row[0], row[4]) for row in found if row[4].startswith("differed")] != [("#2", "differed: first"), ("#1", "differed")]:
+            bad.append(f"two differences, #2's written first, read {found}"[:900])
         if REACHED:
             bad.append(f"the shadow reached the forge: {REACHED}")
         if not any(json.loads(line)["seam"] == "git" and "refs/pull/1/head" in json.loads(line)["command"] for line in rows):
@@ -687,7 +742,7 @@ def shadow_cases():
             with qp.world(ENV, forge.api, [[]], holds=False), forge_at(refused), mock.patch.object(forge_pr, "repo", REPO):
                 run_compare(pathlib.Path(tmp, "1.jsonl"), result)
             post(result, pathlib.Path(tmp, "1.jsonl"))
-        want = "| refs/heads/queue/candidate |  | — | push refs/heads/queue/candidate tree "
+        want = "| refs/heads/queue/candidate |  | absent | push refs/heads/queue/candidate tree "
         if not comments or want not in comments[0]["body"] or "Ticks compared 1: matched 0, differed 1, unread 0, explained 0." not in comments[0]["body"]:
             bad.append(f"the day's comment after a planted difference read {comments}"[:900])
     return bad
@@ -705,11 +760,12 @@ def steps(workflow, names):
 
 
 def workflow_cases():
-    """queue.yml's own shadow steps, run by bash as the runner runs them: past the tick's budget both skip, saying so, and
-    the tape goes; inside it each runs its script once. The budget, the two limits and their kill grace fit the job's
-    minutes with room left for setup."""
+    """queue.yml's own tick and shadow steps, run by bash as the runner runs them, in a checkout the tick moves to its
+    candidate: past the tick's budget both shadow steps skip, saying so, and the tape goes; inside it each runs its script
+    once, from the job's own head and with the checkout's credential gone. The budget, the two limits and their kill grace
+    fit the job's minutes with room left for setup."""
     bad, workflow = [], ROOT / ".forgejo/workflows/queue.yml"
-    run = steps(workflow, ("shadow", "shadow report"))
+    run = steps(workflow, ("tick", "shadow", "shadow report"))
     text = workflow.read_text()
     budget = int(re.search(r'"\$spent" -gt (\d+)', run["shadow"]).group(1))
     limits = [int(kill) + int(secs) for kill, secs in re.findall(r"timeout -k (\d+) (\d+) python3", run["shadow"] + run["shadow report"])]
@@ -717,21 +773,30 @@ def workflow_cases():
     if len(limits) != 2 or budget + sum(limits) > job - 180:
         bad.append(f"a tick budget of {budget} s and shadow limits {limits} leave under 180 s of the job's {job} s for setup")
     with tempfile.TemporaryDirectory(prefix="yi-queue-shadow-") as tmp:
-        bin_dir = pathlib.Path(tmp, "bin")
+        bin_dir, repo = pathlib.Path(tmp, "bin"), pathlib.Path(tmp, "job")
         bin_dir.mkdir()
-        (bin_dir / "python3").write_text(f'#!/bin/sh\necho "$@" >> {tmp}/ran\n')
+        git = lambda *a: gitrun.out(("git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *a), timeout=30).strip()
+        gitrun.out(("git", "init", "-q", "-b", "main", str(repo)), timeout=30)
+        heads = [(git("commit", "-q", "--allow-empty", "-m", name), git("rev-parse", "HEAD"))[1] for name in ("main", "a candidate")]
+        # The stand-in tick moves the checkout to its candidate, as a build does; each script says where it ran.
+        (bin_dir / "python3").write_text(f'#!/bin/sh\ncase "$1" in scripts/pr_queue.py) git checkout -q --detach {heads[1]};; esac\n'
+                                         f'echo "$* $(git rev-parse HEAD) $(git config --get-regexp extraheader | grep -c .)" >> {tmp}/ran\n')
         (bin_dir / "python3").chmod(0o755)
-        env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "RUNNER_TEMP": tmp}
+        env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "RUNNER_TEMP": tmp, "QUEUE_SHADOW": "on"}
         for ago, ran in ((budget + 60, False), (0, True)):
+            git("checkout", "-q", "--detach", heads[0])
+            git("config", "http.https://forge.example/.extraheader", "AUTHORIZATION: basic SECRET")
+            pathlib.Path(tmp, "ran").write_text("")
+            bash = lambda name: subprocess.run(("bash", "-e", "-c", run[name]), cwd=repo, env=env, capture_output=True, text=True, timeout=60).stdout
+            bash("tick")
             pathlib.Path(tmp, "queue-tick-start").write_text(f"{int(time.time()) - ago}\n")
             pathlib.Path(tmp, "queue-tape.jsonl").write_text("{}\n")
-            pathlib.Path(tmp, "ran").write_text("")
-            said = "".join(subprocess.run(("bash", "-e", "-c", run[name]), env=env, capture_output=True, text=True, timeout=60).stdout
-                           for name in ("shadow", "shadow report"))
-            calls = pathlib.Path(tmp, "ran").read_text().splitlines()
-            if ran != (len(calls) == 2 and calls[0].startswith("scripts/queue_shadow.py compare") and calls[1].startswith("scripts/queue_shadow.py post")) \
-                    or (not ran and ("skipped" not in said or pathlib.Path(tmp, "queue-tape.jsonl").exists())):
-                bad.append(f"a tick that ended {ago} s after it started ran {calls} and said {said!r}")
+            said = bash("shadow") + bash("shadow report")
+            calls = pathlib.Path(tmp, "ran").read_text().splitlines()[1:]
+            want = [f"scripts/queue_shadow.py {verb} {tmp}/queue-{a}.json{'l' if a == 'tape' else ''} {tmp}/queue-{b}.json{'l' if b == 'tape' else ''} {heads[0]} 0"
+                    for verb, a, b in (("compare", "tape", "shadow"), ("post", "shadow", "tape"))]
+            if ran != (calls == want) or (not ran and ("skipped" not in said or calls or pathlib.Path(tmp, "queue-tape.jsonl").exists())):
+                bad.append(f"a tick that ended {ago} s after it started ran {calls}, not {want}, and said {said!r}")
     return bad
 
 
@@ -766,8 +831,8 @@ def push_cases():
         if moved != made or after != before or writes != [("push", "-q", "origin", "HEAD:main")]:
             bad.append(f"a recorded push left origin/main at {moved[:10]}, not {made[:10]}; the real origin at {after[:10]}, was {before[:10]}; rows {writes}")
         # A landing's record is a commit each side builds for itself: one tree and message, two times, two shas.
-        def built(when, message="a record"):
-            return subprocess.run(("git", "-C", str(q.ROOT), "-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", "-m", message, "HEAD^{tree}"),
+        def built(when, message="a record", tree="HEAD^{tree}"):
+            return subprocess.run(("git", "-C", str(q.ROOT), "-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", "-m", message, tree),
                                   env={**os.environ, "GIT_AUTHOR_DATE": when, "GIT_COMMITTER_DATE": when}, capture_output=True, text=True, check=True).stdout.strip()
         one, two, other = built("2026-12-03T06:40:00Z"), built("2026-12-03T06:40:09Z"), built("2026-12-03T06:40:00Z", "another record")
         row = lambda sha, ref: qp.push_row(("git", "-C", str(q.ROOT), "push", "-q", "origin", f"{sha}:{ref}"))
@@ -775,6 +840,13 @@ def push_cases():
             bad.append(f"one record built twice, seconds apart, read as two pushes to main: {row(one, 'refs/heads/main')} and {row(two, 'refs/heads/main')}")
         if row(one, "refs/heads/main") == row(other, "refs/heads/main") or row(one, "refs/pull/7/head") == row(two, "refs/pull/7/head"):
             bad.append("a push to main with another message, or two shas pushed to a ref no side builds, read as one push")
+        # Incident: a candidate built on each side's own record named two bases of one tree, and two build ticks read `differed`.
+        empty = gitrun.out(("git", "-C", str(q.ROOT), "hash-object", "-t", "tree", "-w", "--stdin"), input="", timeout=30).strip()
+        on = lambda base, when: row(built(when, f"Merge pull request 'x' (#7) from b into main\n\nQueue base {base}."), f"refs/heads/{q.CANDIDATE}")
+        if on(one, "2026-12-03T06:40:01Z") != on(two, "2026-12-03T06:40:10Z"):
+            bad.append(f"one candidate on two records of one tree read as two pushes: {on(one, '2026-12-03T06:40:01Z')}")
+        if on(one, "2026-12-03T06:40:01Z") == on(built("2026-12-03T06:40:00Z", tree=empty), "2026-12-03T06:40:01Z"):
+            bad.append("a candidate on a base of another tree read as the same push")
         # Each step of the recorder's own that fails is Unread, so the tick is counted unread, never compared as built.
         for how, heads, command in (("a head the checkout lacks", {"refs/pull/9/head": "0" * 40}, ("fetch", "-q", "origin", "refs/pull/9/head")),
                                     ("a push of no commit", {}, ("push", "-q", "origin", "nothing-here:refs/heads/main"))):
@@ -799,10 +871,34 @@ def push_cases():
     return bad
 
 
+def driver_cases():
+    """In shadow a landing's merges are rebuilt under main's merge driver, as the live tick rebuilds them: a baseline
+    both main and the PR moved merges clean on both sides, so a green candidate is not dropped as not its merges."""
+    with tempfile.TemporaryDirectory(prefix="yi-queue-shadow-") as tmp:
+        repo, lock = pathlib.Path(tmp, "r"), "scripts/guardrails/baselines/b.json"
+        sh = lambda *a: gitrun.out(("git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *a), timeout=30).strip()
+        write = lambda a, b: (repo / lock).write_text(json.dumps({"a": a, "b": b}) + "\n")
+        gitrun.out(("git", "init", "-q", "-b", "main", str(repo)), timeout=30)
+        (repo / lock).parent.mkdir(parents=True)
+        (repo / ".gitattributes").write_text(f"{lock} merge=baseline\n")
+        (repo / "scripts/merge_baseline.py").write_bytes(pathlib.Path(q.__file__).with_name("merge_baseline.py").read_bytes())
+        write(1, 1), sh("add", "."), sh("commit", "-qm", "base"), sh("checkout", "-qb", "pr"), write(1, 2), sh("commit", "-qam", "pr")
+        head = sh("rev-parse", "HEAD")
+        sh("checkout", "-q", "main"), write(2, 1), sh("commit", "-qam", "main"), sh("checkout", "-q", "--detach", "main")
+        sh("update-ref", "refs/remotes/origin/main", "main")
+        with mock.patch.object(q, "ROOT", repo):
+            q.use_driver(repo)
+            left, tip = q.merge_member(repo, 7, head, "t", "pr"), sh("rev-parse", "HEAD")
+            with qp.recording():
+                shadow = q.same_tree("origin/main", tip, [(7, head, "t", "pr")])
+        return [] if not left and shadow else [f"the live merge left {left}; the shadow's rebuild matched it: {shadow}"]
+
+
 def selfcheck():
     os.environ.pop(tape.VAR, None)
     bad = []
-    for case in (tape_cases, credential_cases, scrub_cases, cap_cases, replay_cases, rows_cases, comment_cases, clock_cases, push_cases, workflow_cases, shadow_cases):
+    for case in (tape_cases, credential_cases, scrub_cases, cap_cases, replay_cases, rows_cases, comment_cases, clock_cases, push_cases, driver_cases, workflow_cases,
+                 shadow_cases):
         with contextlib.redirect_stdout(io.StringIO()):
             try:
                 found = case()

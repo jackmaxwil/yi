@@ -4,6 +4,7 @@ ledger+: desktop app | the chat draws the children a call spawned as a table und
 cut: none desktop/crates/panes/src/chat/pane/environment.rs
 cut: none desktop/crates/panes/src/chat/pane/child.rs
 cut: none desktop/crates/app/src/shell/view/tests/environment.rs
+raise: crate tui +650, crate types +179, tests +2073, comments +43
 ---
 In Yi Desktop's chat, the children a call spawned are now a table under that call, where one link, "Open X's chat", stood.
 

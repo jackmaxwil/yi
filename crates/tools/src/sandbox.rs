@@ -2,10 +2,14 @@ mod browser;
 mod caches;
 mod contain;
 mod git;
+mod hint;
+mod scope;
 mod seal;
 pub use contain::set_wrapper;
 pub use git::Sealed;
 use git::{HOST_RUN_BY_GIT, lane_writes, sealed};
+pub use hint::{denial_hint, kernel_cell_note, refusal_rows, walk_row};
+pub use scope::Scope;
 pub use seal::{SealBroken, reseal, verify as verify_seal, writes_sealed};
 
 use std::path::{Path, PathBuf};
@@ -38,6 +42,8 @@ pub struct Sandbox {
     /// The `deny_write` entries a wall set, as against git's own files: Linux leaves these out of
     /// its write grants, where git's are sealed and put back (#2591).
     pub walled: Vec<PathBuf>,
+    /// A session's write scope: its tree and git dirs closed to writes but for what it names.
+    pub scope: Option<Scope>,
     /// The one loopback port a contained process may connect to, the egress proxy's, where a
     /// launch wall names a loopback address; `None` leaves every loopback port open.
     pub loopback: Option<u16>,
@@ -98,6 +104,7 @@ impl Sandbox {
             host_owned: vec![home.join(".yi/sessions")],
             spared: Vec::new(),
             walled: Vec::new(),
+            scope: None,
             loopback: None,
         }
     }
@@ -165,7 +172,8 @@ impl Sandbox {
                 || under(&self.deny_write)
                 || sealed
                 || under(&self.deny_read)
-                || owned)
+                || owned
+                || self.scope_refuses(&path))
     }
 
     /// The writable roots strictly inside a host-owned store: a child's own directory, the
@@ -242,6 +250,7 @@ impl Sandbox {
         for (index, dir) in parents.iter().enumerate() {
             params.push((format!("DENIED_PARENT_{index}"), dir.clone()));
         }
+        params.extend(self.scope_params());
         for (index, root) in self.writable.iter().enumerate() {
             params.push((format!("WRITABLE_ROOT_{index}"), resolve_aliases(root)));
         }
@@ -467,6 +476,7 @@ impl Sandbox {
                 "(deny file-write-unlink (literal (param \"DENIED_PARENT_{index}\")))"
             ));
         }
+        anchors.extend(self.scope_policy());
         format!(
             "; writes are confined to what a checkpoint can undo\n(allow file-write*\n  {}\n)\n{}",
             allows.join(" "),
@@ -700,7 +710,7 @@ impl SandboxRefusal {
 }
 
 /// Whether a refusal in `dir` also asks for a call that only names a path there.
-fn in_home(dir: &Path) -> bool {
+pub(super) fn in_home(dir: &Path) -> bool {
     std::env::var_os("HOME").is_some_and(|home| dir.starts_with(home))
 }
 
@@ -825,7 +835,8 @@ pub fn sandbox_refusal(
         // Git's own bookkeeping, which the command never named: no approval widens a git dir, so
         // the next call asks and an approval runs it outside.
         let bookkeeping = (yi_permission::git_dirs(cwd).iter()).any(|dir| path.starts_with(dir))
-            && !command.contains(".git");
+            && !command.contains(".git")
+            && !sandbox.scope_refuses(&path);
         return Some(match bookkeeping {
             true => SandboxRefusal::Scopes(yi_permission::refused_scopes(command)),
             false => SandboxRefusal::Path(path),
@@ -897,98 +908,4 @@ pub fn nested_sandbox_note(output: &str) -> Option<String> {
     ))
 }
 
-const CONTAINED: &str = "a contained run writes only the working tree, its git dirs and tmp, and reaches the network only through its proxy on 127.0.0.1 (a dual-stack socket's `::ffff:127.0.0.1` is refused)";
-
-/// The note under a kernel cell the sandbox refused, read off its streams and traceback (a
-/// `bash()` job's output too); the kernel has no retry outside, so it promises no question.
-pub fn kernel_cell_note(
-    sandbox: Option<&Sandbox>,
-    cwd: &Path,
-    code: &str,
-    result: &yi_types::kernel::ExecuteResult,
-) -> Option<String> {
-    const OS_ERRORS: [&str; 4] = ["PermissionError", "OSError", "gaierror", "URLError"];
-    let sandbox = sandbox.filter(|_| Sandbox::available())?;
-    // A traceback echoes the cell's source, so only an OS error's own name and text count.
-    let error = (result.error.as_ref())
-        .filter(|error| OS_ERRORS.contains(&error.ename.as_str()))
-        .map(|error| format!("{}: {}", error.ename, error.evalue));
-    let raw = format!(
-        "{}{}{}",
-        result.stdout,
-        result.stderr,
-        error.unwrap_or_default()
-    );
-    if result.status == yi_types::kernel::ExecuteStatus::Ok {
-        return exit_zero_note(&raw, code);
-    }
-    let refusal = sandbox_refusal(sandbox, cwd, Some(1), &raw, code)?;
-    let what = match &refusal {
-        SandboxRefusal::Path(path) => format!("writing `{}`", path.display()),
-        SandboxRefusal::Scopes(_) => "this".to_owned(),
-    };
-    let note = format!(
-        "next: the sandbox refused {what} ({CONTAINED}); the kernel and its bash() jobs run inside it and cannot leave it, so do not retry; say what needs the network or that path and ask the user"
-    );
-    let walk = walk_row(sandbox, cfg!(target_os = "linux"));
-    Some(
-        std::iter::once(note)
-            .chain(walk)
-            .collect::<Vec<_>>()
-            .join("\n"),
-    )
-}
-
-/// Programs whose whole job is a raw ICMP socket.
-const RAW_SOCKET: [&str; 4] = ["ping", "ping6", "traceroute", "traceroute6"];
-
-/// A refused bash call's or check's hint, and the grant walk's row where the sandbox only grants.
-pub fn refusal_rows(refusal: Option<&SandboxRefusal>, sandbox: Option<&Sandbox>) -> Vec<String> {
-    let walk = sandbox.filter(|_| refusal.is_some());
-    (refusal.map(denial_hint).into_iter())
-        .chain(walk.and_then(|sandbox| walk_row(sandbox, cfg!(target_os = "linux"))))
-        .collect()
-}
-
-/// The grant walk's `[…]` row, only where the profile is applied as grants (Linux's sandbox).
-#[must_use]
-pub fn walk_row(sandbox: &Sandbox, grants_only: bool) -> Option<String> {
-    grants_only.then(|| sandbox.write_walk_notice()).flatten()
-}
-
-pub fn denial_hint(refusal: &SandboxRefusal) -> String {
-    match refusal {
-        SandboxRefusal::Path(path) => {
-            let dir = path.parent().unwrap_or(path);
-            let rule = if in_home(dir) {
-                "naming a path"
-            } else {
-                "writing"
-            };
-            format!(
-                "next: the sandbox refused writing `{}` ({CONTAINED}); the next call {rule} under `{}` outside those asks: approving widens that run by that directory, or runs it outside the sandbox where the directory is protected; nobody to answer refuses it",
-                path.display(),
-                dir.display()
-            )
-        }
-        SandboxRefusal::Scopes(scopes)
-            if scopes
-                .iter()
-                .all(|scope| RAW_SOCKET.contains(&scope.as_str())) =>
-        {
-            let programs: Vec<String> = scopes.iter().map(|scope| format!("`{scope}`")).collect();
-            format!(
-                "next: the sandbox refused this: {} sends ICMP, and a contained run may send it only to 127.0.0.1 and ::1 ({CONTAINED}); the next call using it asks, and approving runs that one call outside the sandbox; nobody to answer refuses it",
-                programs.join(", ")
-            )
-        }
-        SandboxRefusal::Scopes(scopes) => {
-            let needs = if scopes.len() == 1 { "needs" } else { "need" };
-            let scopes: Vec<String> = scopes.iter().map(|scope| format!("`{scope}`")).collect();
-            format!(
-                "next: the sandbox refused this ({CONTAINED}); {} now {needs} permission: the next call using it asks, and approving runs that one call outside the sandbox; nobody to answer refuses it",
-                scopes.join(", ")
-            )
-        }
-    }
-}
+pub(super) const CONTAINED: &str = "a contained run writes only the working tree, its git dirs and tmp, and reaches the network only through its proxy on 127.0.0.1 (a dual-stack socket's `::ffff:127.0.0.1` is refused)";

@@ -835,9 +835,13 @@ pub fn lane_line(view: &SlotView, ledger: Option<&DaemonLedger>) -> String {
 }
 
 /// A failed toolchain sync starts the session unsynced, and the notice says so.
-pub fn claim_root(pool: &Pool, session: &str) -> Result<(Lane, Option<String>), LaneError> {
+pub fn claim_root(
+    pool: &Pool,
+    session: &str,
+    scope: &[String],
+) -> Result<(Lane, Option<String>), LaneError> {
     let lane = pool.claim(session, ClaimBase::Main)?;
-    let notice = lane.sync().err().map(|error| {
+    let notice = lane.sync_scoped(scope).err().map(|error| {
         let text = error.to_string();
         let reason: Vec<&str> = text
             .lines()

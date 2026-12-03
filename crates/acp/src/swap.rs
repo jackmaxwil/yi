@@ -51,7 +51,7 @@ pub(crate) enum Stage {
 
 /// The session a worker line is relayed to unparsed: an update that changes no state the
 /// supervisor keeps (a state change or a rename does), and is no request awaiting an answer.
-fn raw_relay_session(route: &yi_types::acp::AcpRoute<'_>) -> Option<String> {
+fn raw_relay_session(route: &yi_types::acp::AcpRoute<'_>) -> Option<(String, Option<String>)> {
     let params = route.params.as_ref()?;
     let kind = params.update.as_ref()?.session_update?;
     if route.method != Some("session/update")
@@ -60,7 +60,8 @@ fn raw_relay_session(route: &yi_types::acp::AcpRoute<'_>) -> Option<String> {
     {
         return None;
     }
-    params.session_id.map(str::to_owned)
+    let to = (params.meta.as_ref()).and_then(|meta| meta.yi.as_ref()?.replay_to);
+    Some((params.session_id?.to_owned(), to.map(str::to_owned)))
 }
 
 /// The old worker's inventory answer or the new worker's restore answer, by id prefix.
@@ -112,6 +113,7 @@ impl Supervisor {
             .arg("--cwd")
             .arg(root)
             .args(&self.options.worker_args)
+            .env(yi_types::SERVED_WORKER_VAR, std::process::id().to_string())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(worker_log(&self.options.socket));
@@ -134,10 +136,19 @@ impl Supervisor {
                 };
                 drop(parsing);
                 let root = worker_root.clone();
+                // Invariant: a replay frame the cheap read could not take keeps its tag and its route.
+                let tagged = |f: &Value| {
+                    let to = f.pointer("/params/_meta/yi/replayTo")?.as_str()?.to_owned();
+                    Some((
+                        f.pointer("/params/sessionId")?.as_str()?.to_owned(),
+                        Some(to),
+                    ))
+                };
+                let raw = raw.or_else(|| frame.as_ref().and_then(tagged));
                 let sent = match (raw, frame) {
-                    (Some(session), _) => {
-                        input.send(Input::WorkerNotification(root, generation, session, line))
-                    }
+                    (Some((session, to)), _) => input.send(Input::WorkerNotification(
+                        root, generation, session, to, line,
+                    )),
                     (None, Some(value)) => {
                         input.send(Input::WorkerLine(root, generation, value, line))
                     }
@@ -600,7 +611,8 @@ mod tests {
             );
             super::raw_relay_session(&serde_json::from_str(&line).unwrap_or_default())
         };
-        assert_eq!(route("", "agent_message_chunk"), Some("s1".to_owned()));
+        let relayed = Some(("s1".to_owned(), None));
+        assert_eq!(route("", "agent_message_chunk"), relayed);
         assert_eq!(route("", "state_update"), None);
         assert_eq!(route("", "_yi/name"), None);
         assert_eq!(route(r#","id":null"#, "agent_message_chunk"), None);
