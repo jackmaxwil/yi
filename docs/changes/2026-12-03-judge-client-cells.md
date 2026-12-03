@@ -6,6 +6,9 @@ shares: #2602 both edit crates/acp/src/lib.rs (that pull request the session/new
 shares: #2601 both edit crates/runtime/src/kernel.rs (that one its tests module, this `execute_user_cell`) and docs/sdk.md (different paragraphs)
 shares: #2594 both edit docs/YI_DESIGN.md, different rows
 shares: #2547 both edit crates/cli/tests/acp_host.rs: that one a line in `stamped`, this appends tests at the end
+cut: none crates/acp/src/lib.rs
+cut: none crates/runtime/src/session/toolset.rs
+cut: none python/yi_sdk/src/yi_sdk/_core.py
 ledger~: ACP v2 server | `serve_daemon::a_daemon_session_refuses_a_checked_prompt_and_runs_nothing`, T2) | `serve_daemon::a_daemon_session_refuses_a_checked_prompt_and_runs_nothing`, T2); a cell a client sends with `_yi/kernel_execute` is judged as the model's `ipython` call is, ask included, the ask carrying the cell's code under its call id
 ---
 A cell a client sends to a session's kernel over ACP is now judged as the model's own `ipython` call is. In ask mode the person, or a yi-sdk program's `approve=`, is asked first, the ask showing the cell's code; a rejected cell runs nothing and settles as failed with `Permission denied: …`; a rule or wall that refuses the model's cell refuses the client's. Before, a client's cell met no gate at all, which let a client do through a cell what `_yi/host` refuses or caps: arm a watcher or subscription past the cap of eight standing jobs, create a goal whose check ran unjudged, or run a command directly. A hook such a cell leaves in the kernel now holds no more than a model cell could leave: the tool call it makes from the model's next cell meets that call's own ask. yi-sdk routes the ask about a cell it sent to `approve=` as an `ipython` call.
