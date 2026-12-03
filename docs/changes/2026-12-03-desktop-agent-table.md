@@ -2,6 +2,8 @@
 issue: Closes #2578
 ledger+: desktop app | the chat draws the children a call spawned as a table under that call, read through `yi_types::agent_row` as the terminal UI reads them (one child a plain row; two or more a headline with a filled chip for each of Asks you, Failed and Stuck, a header row, column lines, a row a child in need order then spawn order; past eight the calm ones as dots with an exact `N more`), an asking row holds its whole question and an answer field that sends to that child, a press on a row or a dot opens the child's chat, Stop shows over a running row under the pointer, children with no recorded call get a table at the end of the open turn, and the side column's Background lists counts by state (`chat::pane::tests::agents::an_asking_row_shows_its_whole_question_and_answer_sends_to_that_child`, T0)
 cut: none desktop/crates/panes/src/chat/pane/environment.rs
+cut: none desktop/crates/panes/src/chat/pane/child.rs
+cut: none desktop/crates/app/src/shell/view/tests/environment.rs
 ---
 In Yi Desktop's chat, the children a call spawned are now a table under that call, where one link, "Open X's chat", stood.
 
