@@ -65,6 +65,8 @@ call. To check up front: `with yi.session() as s: print(s.version)` prints the b
 | `Session.start(text, *, schema=None)` | `Turn` | one turn, handed back while it runs |
 | `Session.stats()` | `SessionStats` | the session's totals (`_yi/stats`): `message_count`, `cached_tokens`, `uncached_tokens`, `total_tokens`, `cost_total`, `unknown_usage` |
 | `Session.steer(text)`, `Session.cancel()` | | steer the running turn, or cancel it |
+| `Session.queue(text)`, `Turn.queue(text)` | `Turn` | hold a prompt for a run of its own after every run ahead of it (`_yi/queue`); the handle's answer is that run's. See below |
+| `Session.events(since=None)` | events, or `Stored` entries | with no `since`, every event of every run from now on; with an entry id (or 0 for the first), the stored entries after it, then each one as it commits. See below |
 | `Session.id`, `Session.version`, `Session.close()` | | the session id; the version the binary reported; reap the child (the `with` block does this) |
 | `Session.kill()`, `Session.exit_code` | | end now, sending nothing: the child's stdin is closed (Yi then exits and takes its tools' process groups down; it does not on SIGTERM), and after a 2 s grace every group holding one of its processes is stopped, the processes listed again until no new group appears, and all of them killed (Yi's bash tool runs each command in its own). Its processes are those in its session, which a re-parented process keeps, and those below it; Linux lists them from /proc, elsewhere `ps -axo pid=,ppid=,pgid=,lstart=`. A stopped group is always killed, whatever ends the listing, the listing has a 10 s bound, and a listing that fails or runs out says in a warning that only the groups already found and the child's own were killed. From another thread, a turn waiting there ends `error`; a daemon session's connection is dropped. `exit_code` is the child's exit status once it has exited (negative: the signal), else None |
 | `Yi.kill()` | | the same end for every session this client started, one still opening or closing included, and the client opens no more: from another thread it bounds a session's whole life, where `timeout=` bounds only a turn. The blocking client's only |
@@ -112,8 +114,10 @@ binary that sends no record). A program can `wait`, `result` or `interrupt` each
 is `stop`. `final` follows the run's own end: `stop`, `error` (the run failed), `quota` (it failed on a provider's spent quota or credit), `length`, `guard` (Yi's loop guard stopped it), `drained`, `cancelled` (ended by
 `cancel()`); then the SDK's own `denied` (an ask was refused), `asked` (the model asked a question
 nobody answered) and `no_answer` (it stopped with no text); and, when another client shares the
-session, `dropped` (the session closed before the prompt ran, `_yi/prompt_dropped`; a prompt
-waiting behind a cancelled run stays queued and runs with the session's next run) and,
+session or the program queues, `dropped` (the prompt never ran: the session closed first, or, for
+a prompt from `queue()`, the run ahead was cancelled or the turn's own `cancel()` dropped it; Yi
+says so per prompt, `_yi/prompt_dropped`; a prompt sent with `start()` waiting behind a cancelled
+run is not dropped: it stays queued and runs with the session's next run) and,
 only on a binary that sends no record, `shared` (another client's prompt arrived inside this
 turn's run: the answer holds the text up to that point). Every ending makes one Answer and
 nothing is raised after it; a `timeout=` that runs out is not an ending, and raises `TimeoutError`.
@@ -172,6 +176,80 @@ prompt whose run ends with no record (a `yi` too old to answer schemas): a schem
 as a clean stop with no value. A schema prompt never shares a run with another prompt: sent while a run is in flight, it
 waits for a run of its own. A steer, a child's answer or a wake still joins its run as any run's,
 and the value is the run's final reply checked.
+
+### Queue the next prompt (`examples/queue_after.py`)
+
+```python
+with yi.session() as s:
+    turn = s.start("Refactor the parser")
+    docs = turn.queue("Then update the docs")   # a run of its own, after this one
+    print(turn.result().text, docs.result().text)
+```
+
+`queue` says the input waits; `steer` says it joins the run in flight. A queued prompt takes a run
+of its own once every run ahead of it has ended, so its `Turn` is iterated and waited on as one
+from `start()`, and its answer, usage and record are that run's alone. Several queued prompts run
+in the order queued. An idle session runs a queued prompt at once. `queue` refuses with `yi.Busy`,
+queuing nothing, once `QUEUE_CAP` (8) prompts already wait for the session. A slot frees when the
+next queued prompt's run starts (its first event), not when the run ahead's `result()` returns:
+the two are a moment apart. A cancel of the running turn (`Session.cancel()`, `Turn.cancel()` on a
+started turn, a person's Esc on a daemon session) also drops every prompt queued with `queue()`:
+each queued handle ends `dropped`, Yi names each (`_yi/prompt_dropped`), no queued run starts, and
+the next prompt sent is the next run. So a program that cancels because something went wrong spends
+nothing more before its fix. A queued turn's own `cancel()`, before its run starts, drops that one
+prompt (`_yi/unqueue`) and leaves the rest in order (a prompt that waits but was sent with
+`start()` is refused by name: a cancel leaves it queued, and a close drops it); its `steer()` raises `Failed`, sending nothing,
+until its run starts, and from then on steers that run, as does an ask its run raises go to its
+own handle and to `approve`. A queued run meets the session's own narrowing (`scope=`,
+`deny_*=`) as any run does. `close()` cancels in the same way, then closes: the running turn ends
+`cancelled`, each queued one `dropped`, and none reaches the transcript. The queue lives in the `yi` process and is not stored: when a private
+session's process dies, every waiting handle ends `error`, never silently (on a daemon session a
+worker's death is the silent case the daemon section names, and `timeout=` is the way out). A
+`start()` waits for every turn ahead of it, queued ones included, before it prompts. On a daemon
+session (`connect()`) the same method reaches the session's worker, and the same rules hold.
+
+### Catch up from a cursor (`examples/catch_up.py`)
+
+```python
+with yi.session() as s:
+    a = s.prompt("Summarize the README")
+    seen = [stored.id for stored in itertools.islice(s.events(since=0), 2)]   # an entry id is the cursor
+with yi.session(a.session) as s:                # a later process catching up
+    after = next(s.events(since=seen[0]))       # the entries after the cursor, then each one as it commits
+    print(after.id == seen[1], type(after.entry).__name__)
+```
+
+`events(since=cursor)` yields `yi.Stored(id, entry)`: `entry` is the stored `yi.Entry` (a message,
+a model change, a compaction, …; one the SDK cannot read is `yi.Entry.Other` with the raw JSON),
+and `id` is the cursor that resumes right after it. `since=0` starts at the session's first entry.
+It replays the stored entries after the cursor (`session/resume` with `_meta.yi.replayAfter`), then
+yields each new entry as it commits, so a program that reconnects, or starts listening while a turn
+runs, gets every entry once, in order, with no gap at the seam. Both halves follow the session's
+active branch: after a rewind or a fork, the entries of the branch left behind are never yielded,
+and a cursor on that branch, or one the session does not hold, is refused by name (`Failed`:
+`replayAfter: this session's active branch holds no entry …`). Several `events(since=)` iterators
+may be open at once on one session; each yields the whole stream. A `yi` too old to know
+`replayAfter` would replay from the first entry: the SDK sees the cursor's own entry come back and
+raises `Failed` naming that binary as too old, rather than yielding it. An unread feed holds at
+most `FEED_CAP` (4096) live entries; one more closes it, and the reader meets `yi.EntriesCut`
+(`kept 0 of N live entries`, the cap named) after the entries it held, with the cursor to resume
+from. A turn handle that ended, a dropped queued one included, takes nothing more from the stream.
+
+A limit: the SDK has no rewind, but a session can still be rewound under a reader (`_yi/rewind`
+from another ACP client of the same `yi acp`, or a future verb). After a rewind, Yi's next live
+commit carries the whole new active branch as its ancestors. A reader on `since=` then sees nothing it already had twice (each entry
+comes once), but the entries of that branch older than its cursor that it never saw arrive, and on
+a long branch the commit can pass the frame cap and end the stream with `yi.EntriesCut`.
+
+The store keeps entries, not the event stream: text deltas and tool progress are live only, so
+`since=` is at entry granularity, and an entry's stored form (the whole message, the tool's result)
+is the authoritative one. A live entry arrives when the next message commits; an entry that is not
+a message rides with it. When one commit's ancestry passes the replay frame's cap (512 entries or
+8 MiB), the stream stops with `yi.EntriesCut` at the gap: its message is Yi's own row (`[…] kept K
+of N committed ancestors …`), and it carries `kept`, `total` and `cursor`, the last entry yielded;
+`events(since=cut.cursor)` replays the rest uncapped. On a daemon session `since=` raises `NotYet`:
+the daemon fans a resume's replay out to every client attached to the session, so one program's
+catch-up would replay the transcript into each person's view.
 
 ### Watch it work (`examples/stream.py`)
 
@@ -670,7 +748,8 @@ one turn at a time: a second `start()` waits for the first's answer.
 | `prompt`, `start` | yes | yes |
 | `Turn.steer`, `Turn.cancel` | its own turn, once that turn's prompt has started; `Failed`, sending nothing, while it waits behind another run | the same |
 | `Session.steer`, `Session.cancel` | its own running turn, as on a private session | its own running turn, else the run in flight, whoever started it |
-| `events()`, `pending()`, `stats()` | yes | yes |
+| `queue` | yes | yes |
+| `events()`, `pending()`, `stats()` | yes | yes; `events(since=)` is `NotYet` (see Not built yet) |
 | `approve=` | a function judges only asks raised in this program's own runs; a mode word sets the session's mode | a function, as on a created session; a mode word is `NotYet` |
 | `model=`, `thinking=` | set the session's model and thinking level | `NotYet`: they would change the person's session |
 | `on_ask=` | as on a private session | the same |
@@ -684,8 +763,9 @@ one turn at a time: a second `start()` waits for the first's answer.
 | `Session.events()` | events | every event of every run on the session from the call on, any client's; it ends only when the stream does, so leave it with `break` |
 | `Session.pending()` | tuple of `ToolCall` | this session's asks no client has answered (`_yi/pending`); `tool` and `args` are filled when this client saw the call start. A private session answers each ask as it comes, so it has none |
 
-Another client may join any session and prompt it. A prompt waiting behind a run that is then
-cancelled stays queued until something starts the session's next run, which may be never: `result()`
+Another client may join any session and prompt it. A prompt sent with `start()` waiting behind a
+run that is then cancelled stays queued until something starts the session's next run, which may be
+never (one sent with `queue()` is dropped by the cancel and ends `dropped`): `result()`
 waits for it, and `result(timeout=...)` says so in its `TimeoutError` (a binary that sends no record
 reads the cancel as `dropped`). The wire also says nothing to a waiting turn when the daemon's worker
 for the session dies, or when another client closes the session while its run is in flight (a prompt
@@ -921,12 +1001,7 @@ A word or verb whose door the wire lacks raises `yi.NotYet` naming the door; not
 | Changing a joined session's mode, model or thinking | `approve="auto"` and the other mode words, `model=`, `thinking=` | not planned: they would change the person's session |
 | System text on a daemon session | `system=` with `connect()` | apex/yi#2469: `yi serve` refuses `--system` and `session/new` takes none |
 | The lane choice on a daemon session | `here=` with `connect()` | the daemon's workers take no `--here`; `lanes.enabled` in its config decides |
-| `events()` from a cursor | | `session/resume`'s `replayFrom` replays stored entries, not the event stream, so `events()` tails from now |
+| `events(since=)` on a daemon session | `since=` with `connect()` | the daemon fans a resume's replay out to every attached client |
 | Per-session allow rules | `allow=` | `yi ask` takes none either: rules come from `permissions.allow` in config |
 | Check loops | `check=` | `yi ask --check` re-prompts around its one prompt; a `yi acp` turn has no such loop and its turn-end record carries no check result |
 | Token limits, isolation, names for a root | `tokens=`, `isolation=`, `name=` | neither `yi ask` nor `yi acp` takes them for a root (a child does: `Session.run`; a goal's `token_budget` is one limit a root has) |
-
-`queue` (input held for after the running turn) is not built: a prompt sent while a run is in
-flight joins that run, and the runtime's follow-up, which waits for the run's answer, has no ACP
-method and would start a run no prompt's record names. A second `start()` waits for the running
-turn's answer first.
