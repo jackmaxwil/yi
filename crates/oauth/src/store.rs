@@ -11,7 +11,6 @@ const EXPIRY_SLACK: Duration = Duration::from_secs(30);
 /// on the expired token it came in with.
 const LOCK_POLL: Duration = Duration::from_millis(80);
 const LOCK_WAIT: Duration = Duration::from_secs(50);
-const OWNER: &str = "provider";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -57,9 +56,8 @@ pub(crate) fn safe(provider: &str) -> String {
         .collect()
 }
 
-fn owner(path: &std::path::Path) -> Option<String> {
-    let value: Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
-    value.get(OWNER)?.as_str().map(str::to_owned)
+fn read_file(path: &std::path::Path) -> Option<CredentialFile> {
+    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
 }
 
 #[expect(
@@ -105,14 +103,20 @@ impl Store {
         self.file(&provider.replace('%', "%25").replace('/', "%2F"))
     }
 
-    /// Incident: `gw.local` and `gw_local` once shared a file. A key still under the folded
-    /// name is read only if it records no owner, so one saved since is never borrowed.
-    fn folded(&self, provider: &str) -> Option<PathBuf> {
-        let path = self.file(&safe(provider));
-        if path == self.path(provider) {
-            return None;
+    fn owned(&self, provider: &str) -> Option<CredentialFile> {
+        let file = read_file(&self.path(provider))?;
+        match file.provider.as_deref() {
+            Some(owner) if owner == provider => Some(file),
+            None if !provider.contains('_') && safe(provider) == provider => Some(file),
+            _ => None,
         }
-        (path.exists() && owner(&path).is_none()).then_some(path)
+    }
+    fn check_owner(&self, provider: &str) -> Result<()> {
+        let path = self.path(provider);
+        if path.exists() && self.owned(provider).is_none() {
+            return Err(format!("{}: token ownership cannot be verified", path.display()).into());
+        }
+        Ok(())
     }
 
     /// Every stored provider id, read from the token directory itself so a provider
@@ -125,7 +129,11 @@ impl Store {
             .filter_map(|entry| {
                 let name = entry.file_name();
                 let stem = name.to_str()?.strip_suffix(".json")?;
-                Some(owner(&entry.path()).unwrap_or_else(|| stem.to_owned()))
+                Some(
+                    read_file(&entry.path())
+                        .and_then(|file| file.provider)
+                        .unwrap_or_else(|| stem.to_owned()),
+                )
             })
             .collect();
         found.sort();
@@ -137,8 +145,9 @@ impl Store {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
         }
+        self.check_owner(provider)?;
         let mut extra = credential.extra.clone();
-        extra.insert(OWNER.to_owned(), provider.into());
+        extra.remove("provider");
         let file = CredentialFile {
             version: CREDENTIAL_SCHEMA,
             kind: match credential.kind {
@@ -151,6 +160,7 @@ impl Store {
             account: credential.account.clone(),
             org: credential.org.clone(),
             project: credential.project.clone(),
+            provider: Some(provider.to_owned()),
             extra,
         };
         // Atomic + 0600 like the profile generator: the token never sits on disk
@@ -169,17 +179,16 @@ impl Store {
     }
 
     pub fn load(&self, provider: &str) -> Option<Credential> {
-        let mut path = self.path(provider);
-        if !path.exists() {
-            path = self.folded(provider)?;
-        }
-        let file: CredentialFile =
-            serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+        let file = self.owned(provider)?;
         let kind = match file.kind.as_str() {
             "oauth" => Kind::Oauth,
             "key" => Kind::Key,
             _ => return None,
         };
+        let mut extra = file.extra;
+        if let Some(provider) = file.provider {
+            extra.insert("provider".to_owned(), provider.into());
+        }
         Some(Credential {
             kind,
             access: file.access,
@@ -188,15 +197,15 @@ impl Store {
             account: file.account,
             org: file.org,
             project: file.project,
-            extra: file.extra,
+            extra,
         })
     }
 
     pub fn delete(&self, provider: &str) -> Result<()> {
-        for path in [Some(self.path(provider)), self.folded(provider)] {
-            if let Some(path) = path.filter(|path| path.exists()) {
-                std::fs::remove_file(&path).map_err(|error| error.to_string())?;
-            }
+        let path = self.path(provider);
+        self.check_owner(provider)?;
+        if path.exists() {
+            std::fs::remove_file(path).map_err(|error| error.to_string())?;
         }
         Ok(())
     }
@@ -340,6 +349,13 @@ mod tests {
         let reread = store.load("p").unwrap();
         assert_eq!(reread.access, "two");
         assert_eq!(reread.extra["device"].as_str(), Some("laptop"));
+        assert_eq!(
+            reread
+                .extra
+                .get("provider")
+                .and_then(|value| value.as_str()),
+            Some("p")
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -389,6 +405,104 @@ mod tests {
         store.delete("my.gw").unwrap();
         assert!(store.load("my.gw").is_none() && !old.exists());
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn an_ownerless_legacy_key_is_not_read_by_a_punctuation_twin()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root =
+            std::env::temp_dir().join(format!("yi-oauth-legacy-read-{}", std::process::id()));
+        let store = Store::open(root.clone());
+        let old = root.join("tokens/gw_local.json");
+        std::fs::create_dir_all(old.parent().ok_or("parent")?)?;
+        std::fs::write(&old, r#"{"version":1,"kind":"key","access":"legacy"}"#)?;
+        assert!(
+            store.load("gw.local").is_none(),
+            "a twin must not read the key"
+        );
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn an_ownerless_legacy_key_is_not_deleted_by_a_punctuation_twin()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root =
+            std::env::temp_dir().join(format!("yi-oauth-legacy-delete-{}", std::process::id()));
+        let store = Store::open(root.clone());
+        let old = root.join("tokens/gw_local.json");
+        std::fs::create_dir_all(old.parent().ok_or("parent")?)?;
+        std::fs::write(&old, r#"{"version":1,"kind":"key","access":"legacy"}"#)?;
+        store.delete("gw.local")?;
+        assert!(old.exists(), "a twin must not delete the key");
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn an_ambiguous_legacy_filename_does_not_prove_ownership()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root =
+            std::env::temp_dir().join(format!("yi-oauth-legacy-ambiguous-{}", std::process::id()));
+        let store = Store::open(root.clone());
+        let old = root.join("tokens/gw_local.json");
+        std::fs::create_dir_all(old.parent().ok_or("parent")?)?;
+        std::fs::write(&old, r#"{"version":1,"kind":"key","access":"legacy"}"#)?;
+        assert!(
+            store.load("gw_local").is_none(),
+            "the filename could come from gw.local"
+        );
+        assert!(store.delete("gw_local").is_err());
+        assert!(old.exists(), "an ambiguous key must remain on disk");
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn an_ambiguous_legacy_filename_is_not_deleted() -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!(
+            "yi-oauth-legacy-ambiguous-delete-{}",
+            std::process::id()
+        ));
+        let store = Store::open(root.clone());
+        let old = root.join("tokens/gw_local.json");
+        std::fs::create_dir_all(old.parent().ok_or("parent")?)?;
+        std::fs::write(&old, r#"{"version":1,"kind":"key","access":"legacy"}"#)?;
+        assert!(store.delete("gw_local").is_err());
+        assert!(old.exists(), "the filename could come from gw.local");
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn an_ambiguous_legacy_key_is_not_overwritten() -> Result<(), Box<dyn std::error::Error>> {
+        let root =
+            std::env::temp_dir().join(format!("yi-oauth-legacy-save-{}", std::process::id()));
+        let store = Store::open(root.clone());
+        let old = root.join("tokens/gw_local.json");
+        std::fs::create_dir_all(old.parent().ok_or("parent")?)?;
+        let legacy = r#"{"version":1,"kind":"key","access":"legacy"}"#;
+        std::fs::write(&old, legacy)?;
+        assert!(store.save("gw_local", &credential("new")).is_err());
+        assert_eq!(std::fs::read_to_string(&old)?, legacy);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn an_unambiguous_legacy_key_still_loads_and_logs_out() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let root =
+            std::env::temp_dir().join(format!("yi-oauth-legacy-plain-{}", std::process::id()));
+        let store = Store::open(root.clone());
+        let old = root.join("tokens/provider.json");
+        std::fs::create_dir_all(old.parent().ok_or("parent")?)?;
+        std::fs::write(&old, r#"{"version":1,"kind":"key","access":"legacy"}"#)?;
+        assert_eq!(store.load("provider").ok_or("missing")?.access, "legacy");
+        store.delete("provider")?;
+        assert!(!old.exists());
+        std::fs::remove_dir_all(root)?;
+        Ok(())
     }
 
     #[test]

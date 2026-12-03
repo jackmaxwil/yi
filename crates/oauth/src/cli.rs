@@ -83,6 +83,7 @@ fn refresh_only(
                 account: None,
                 org: None,
                 project: None,
+                provider: None,
                 extra: Default::default(),
             };
             serde_json::to_string(&file).map_err(crate::Error::from)
