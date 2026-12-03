@@ -8,12 +8,12 @@ the writes and model launches they make, so a shadow compares them with the live
 
 It runs nowhere live: it sits beside scripts/pr_review.py, whose facts and decisions it calls, and in shadow it never
 runs a round, never launches a model and never writes to the forge (#2546). review.yml runs it under REVIEW_SHADOW=on."""
-import argparse, contextlib, dataclasses, io, json, os, pathlib, re, shutil, subprocess, sys, tempfile, time
+import argparse, contextlib, dataclasses, functools, io, json, os, pathlib, re, shutil, subprocess, sys, tempfile, time
 from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "scripts/guardrails"), str(ROOT / "python/yi_sdk/src/yi_sdk/kit")]
-import forge, forge_pr, gitrun, pr_review as r, queue_program as qp, queue_shadow as qs, shadow, tape
+import forge, forge_pr, gitrun, ledger, pr_review as r, queue_program as qp, queue_shadow as qs, shadow, tape
 from check_pr_metadata import REQUIRED
 
 READS = {
@@ -24,6 +24,7 @@ READS = {
     "jobs": lambda sha, pr: forge_pr.jobs_of(pr, forge_pr.FORGE_SECS),
     "intake": lambda number, pr: r.intake_of(forge_pr.repo(), pr),
     "range": lambda number, sha, pr, rounds: r.round_range(pr, rounds),
+    "message": lambda sha: forge_pr.git("log", "-1", "--format=%B", sha, timeout=forge_pr.GIT_SECS),
 }
 KINDS = ("skip", "cap", "stands", "round", "promote", "unread")
 ROUND_META = re.compile(r"<!-- yi-round(?:-void)?-meta pr=(\d+) sha=([0-9a-f]{7,40})")
@@ -75,14 +76,26 @@ def review_acts(snap, number):
         try:
             standing = r.twins(snap.get("intake", number, also=(pr,)))
         except forge.Unanswered as err:
-            return [Act("skip", pr, f"the twin check could not run ({err})")]
+            return [Act("unread", pr, f"the twin check could not run ({err})")]
         if standing and standing == r.twins(twin["findings"]):
             return [Act("stands", pr, twin["n"])]
+    # Invariant: `read_pr` edits the newest round in place only when it owes a lens and nobody answered it; that much is
+    # the snapshot's, and whether its findings came back unchanged is the model's (`compare` reads them off the live round).
+    retry = r.unfinished(rounds, attempts, head, holds)
+    edit = retry if retry and not r.acted_on(listed, snap.who, retry, snap.get("message", head), number) else None
+    plan = {"edit": edit and edit["id"], "was": edit and edit["findings"], "lenses": []}
     if r.has_twin(snap.get("intake", number, also=(pr,))):
-        return [Act("round", pr, [])]
+        return [Act("round", pr, plan)]
     merge_base, base, diff = snap.get("range", number, head, also=(pr, rounds))
     chosen = r.chosen_lenses(r.load_probes(), diff, base == merge_base, lambda fit: r.lost_only(fit, attempts, head, holds))
-    return [Act("round", pr, [probe["id"] for probe in chosen])]
+    return [Act("round", pr, {**plan, "lenses": [probe["id"] for probe in chosen]})]
+
+
+def exit_of(acts, call):
+    """The call's exit code where the snapshot alone decides it, else None: a round's is its verdict, the model's."""
+    if any(one.kind in ("round", "unread") for one in acts if call[0] == "review" or one.pr["number"] == 0):
+        return None
+    return r.STANDS if any(one.kind == "stands" for one in acts) and call[0] == "review" else 0
 
 
 def sweep_acts(snap):
@@ -134,8 +147,9 @@ def reconcile(snap, call):
     return guarded(snap, {"number": int(call[1]), "head": {"sha": ""}}, lambda: review_acts(snap, int(call[1])))
 
 
-def rendered(acts, repo):
-    """The acts as the rows the live tick's tape holds: forge writes as bytes, a round as one attempt and its lens launches."""
+def rendered(acts, repo, call=("review", 0)):
+    """The acts as the rows the live tick's tape holds: forge writes as bytes, a round as one attempt (a new comment, or
+    an edit of the one it finishes) and its lens launches, and the call's exit code where the snapshot decides it."""
     rows = []
 
     def sent(method, path, payload=None, timeout=None):
@@ -149,18 +163,24 @@ def rendered(acts, repo):
             elif act.kind == "promote":
                 forge_pr.undraft(number, act.pr["title"], forge_pr.FORGE_SECS)
             elif act.kind == "round":
-                rows.append(("round", f"#{number}", f"attempt on {head[:10]}"))
-                rows += [("launch", f"#{number} {lens} lens", f"{head[:10]} {tier()}") for lens in act.what]
-    return rows
+                plan = act.what
+                rows.append(("round", f"#{number}", f"edit of comment {plan['edit']} on {head[:10]}" if plan["edit"] else f"new round on {head[:10]}"))
+                rows += [("launch", f"#{number} {lens} lens", f"{head[:10]} {tier()}") for lens in plan["lenses"]]
+    code = exit_of(acts, call)
+    return rows + ([("exit", "call", str(code))] if code is not None else [])
 
 
-def live_writes(replay):
-    """The tick's writes and lens launches on the tape, in `rendered`'s shape. A round, a void or a round finished in place
-    is one attempt; what only a round's answers decide (a refuter's launch, the undraft after it) is left out, as is a
-    write retried with the same bytes."""
-    rows, rounds = [], set()
+def live_writes(replay, posted=None):
+    """The tick's writes, lens launches and exit on the tape, in `rendered`'s shape: a round is a new comment, an edit of
+    the comment it finishes, or a void. What only a round's answers or the forge's refusals decide is left out (a
+    refuter's launch, the undraft after a round, a round posted beside an edit the forge refused), as is a write retried
+    with the same bytes. `posted` collects each new round's findings by PR, which `compare` reads."""
+    rows, rounds, posted = [], set(), {} if posted is None else posted
     for row in replay.rows:
         command = row["command"]
+        if row["seam"] == "exit":
+            rows.append(("exit", "call", str(row["code"])))
+            continue
         if row["seam"] == "ask":
             got = row["launch"]
             if got.get("what", "").endswith(" lens"):
@@ -171,8 +191,18 @@ def live_writes(replay):
         method, path = command[command.index("-X") + 1], command[command.index("-X") + 2]
         body = json.loads(row["input"] or "{}")
         if meta := ROUND_META.search(str(body.get("body") or "")):
+            who, sha = f"#{meta.group(1)}", meta.group(2)[:10]
+            edited = re.search(r"/issues/comments/(\d+)$", path) if method == "PATCH" else None
+            if method == "POST" and any(one[:2] == ("round", who) and one[2].startswith("edit") for one in rows):
+                continue
             rounds.add(meta.group(1))
-            found = ("round", f"#{meta.group(1)}", f"attempt on {meta.group(2)[:10]}")
+            if "yi-round-void-meta" in body["body"]:
+                found = ("round", who, f"void on {sha}")
+            elif edited:
+                found = ("round", who, f"edit of comment {edited.group(1)} on {sha}")
+            else:
+                posted[who] = ledger.findings_of(body["body"])
+                found = ("round", who, f"new round on {sha}")
         elif (pull := re.search(r"/pulls/(\d+)$", path)) and pull.group(1) in rounds and "title" in body:
             continue
         else:
@@ -195,7 +225,7 @@ def no_launch():
 def act(at, payload, brief=False):
     if payload is None:
         return "—"
-    if at[0] in ("round", "launch"):
+    if at[0] in ("round", "launch", "exit"):
         return shadow.clip(f"{at[0]} {at[1]} {payload}")
     body = json.loads(payload) if payload else {}
     return shadow.clip(f"{at[0]} {at[1].split('/', 3)[-1]} {body.get('body') or (json.dumps(body) if body else '')}")
@@ -211,15 +241,23 @@ def compare(path, call):
         acts, repo = reconcile(snap, call), ""
         with contextlib.suppress(Exception, SystemExit, qp.Unread):
             repo = forge_pr.repo()
-        program = rendered(acts, repo)
+        program = rendered(acts, repo, call)
     print("".join(f"review shadow: {line}\n" for line in said.getvalue().splitlines()), end="")
     heads = {f"#{one.pr['number']}": one.pr["head"]["sha"][:10] for one in acts}
     lacking = {f"#{one.pr['number']}": one.what for one in acts if one.kind == "unread"}
     told = [f"{one.kind} #{one.pr['number']}: {one.what}" for one in acts if one.kind in ("skip", "stands", "unread")]
-    rows = []
-    for at, ours, theirs in shadow.differences(live_writes(replay), program):
+    rows, posted = [], {}
+    live = [row for row in live_writes(replay, posted) if row[0] != "exit" or any(mine[0] == "exit" for mine in program)]
+    plans = {f"#{one.pr['number']}": one.what for one in acts if one.kind == "round"}
+    for at, ours, theirs in shadow.differences(live, program):
         who = at[1].split()[0] if at[0] in ("round", "launch") else qs.subject(at[1], {}) or at[1].split("/", 3)[-1]
         verdict = "unread" if who in lacking or "#0" in lacking else "differed"
+        if at[0] == "round" and ours and theirs:
+            # A void is a model that never answered; a new round where the program would edit is the model's findings changing.
+            if ours.startswith("void"):
+                verdict = "explained: void"
+            elif ours.startswith("new") and theirs.startswith("edit") and not r.same_findings(posted.get(who, []), {"findings": plans[who]["was"]}):
+                verdict = "explained: answers"
         shown, verdict = shadow.cells(at, ours, theirs, verdict, rows, act, (told or [""])[-1])
         rows.append([who, heads.get(who, ""), *shown, verdict])
     for who, what in lacking.items():
@@ -229,17 +267,20 @@ def compare(path, call):
 
 
 # A `yi` that answers every lens clean and every refuter refuted, and launches nothing: the selfcheck's only model.
-STAND_IN_YI = """import json, sys
+STAND_IN_YI = """import json, os, pathlib, sys
 sys.stdin.read()
+if os.environ.get("QUEUE_TAPE"):
+    pathlib.Path(sys.argv[0]).with_name("saw-the-tape").write_text(os.environ["QUEUE_TAPE"])
 schema = sys.argv[sys.argv.index("--schema") + 1]
 print(json.dumps({"findings": []} if '"findings"' in schema else {"refuted": True, "reason": "stand-in"}))
 """
 
 
 @contextlib.contextmanager
-def bench(specs):
+def bench(specs, stub=True):
     """A real origin and checkout behind a stand-in forge: `specs` maps a PR number to `draft` and `notes`, a function of
     its head's sha giving the comments it carries. Yields (answer, heads, tmp), the forge's writes landing on its comments."""
+    import pr_autofix  # noqa: F401 forge_pr's parser imports it, and its import reads the checkout the bench stands in for
     with tempfile.TemporaryDirectory(prefix="yi-review-program-") as tmp:
         tmp = pathlib.Path(tmp)
         origin, root = tmp / "origin.git", tmp / "w"
@@ -291,18 +332,18 @@ def bench(specs):
         (tmp / "yi").write_text(f"#!{sys.executable}\n{STAND_IN_YI}")
         (tmp / "yi").chmod(0o755)
         with mock.patch.dict(os.environ, env), mock.patch.object(r, "ROOT", root), mock.patch.object(forge_pr, "ROOT", root), \
-                mock.patch.object(r, "POST_PAUSE", 0), qs.forge_at(answer):
+                mock.patch.object(r, "POST_PAUSE", 0), qs.forge_at(answer) if stub else contextlib.nullcontext():
             yield answer, heads, tmp
 
 
 def live_call(call, tmp, name):
     """One live `just pr review N` or `just pr sweep` on the bench, its tape kept as `name`."""
     os.environ[tape.VAR] = str(tmp / name)
+    code = 1
     with contextlib.redirect_stdout(io.StringIO()), contextlib.suppress(Exception, SystemExit):
-        if call[0] == "sweep":
-            r.cmd_sweep(None)
-        else:
-            r.cmd_review(argparse.Namespace(number=int(call[1]), dry_run=False, again=False))
+        code = forge_pr.main(["pr", *map(str, call)])
+    # As forge_pr's own `__main__` does around the same call.
+    tape.ended(code)
     return tmp / name
 
 
@@ -353,6 +394,8 @@ def bench_compared(tapes):
     retry = [row for row in live_writes(tape.Replay(tapes["review", 3])) if row[0] == "launch"]
     if [row[1] for row in retry] != ["#3 correctness lens"]:
         bad.append(f"the live retry of a lost lens launched {retry}, not the one lens")
+    if (tapes["review", 1].parent / "saw-the-tape").exists():
+        bad.append("a model's environment held the tape's path, so its own commands could write rows onto it")
     if not any(row[0] == "POST" and r.CAPPED in row[2] for row in live_writes(tape.Replay(tapes["review", 4]))):
         bad.append("the live tick over #1694's recorded spend posted no cap notice, so the cap case proves nothing")
     for name, keep in (("a lens launch", lambda row: row["seam"] != "ask"), ("the round", lambda row: "yi-round 1" not in (row.get("input") or ""))):
@@ -361,6 +404,18 @@ def bench_compared(tapes):
         if verdict != "differed" or not any(row[4] == "differed: first" and row[2] == "absent" for row in rows):
             bad.append(f"{name} dropped from the tape read {verdict}: {rows}"[:600])
         planted.unlink()
+    # The live retry edited round 1 in place; posted as a new round with the same findings, it reads differed, not matched.
+    edit = tapes["review", 3].read_text().splitlines()
+    as_new = [re.sub(r'"PATCH", "([^"]*)/issues/comments/\d+"', r'"POST", "\1/issues/3/comments"', line) for line in edit]
+    # A skipped call's exit read as 1, the check red where the program has it green.
+    red = [line.replace('"code": 0', '"code": 1') if '"seam": "exit"' in line else line for line in tapes["review", 2].read_text().splitlines()]
+    for name, planted, call, want in (("a new round where the program edits", as_new, ("review", 3), "round #3 new round"),
+                                      ("a red exit where the program has it green", red, ("review", 2), "exit call 1")):
+        path = tmp_copy(planted, lambda row: True)
+        verdict, rows = shadow_of(path, call)
+        if planted == tapes[call].read_text().splitlines() or verdict != "differed" or not any(row[2].startswith(want) for row in rows):
+            bad.append(f"{name} read {verdict}: {rows}"[:600])
+        path.unlink()
     return bad
 
 
@@ -390,7 +445,7 @@ def recorded_cases():
         with mock.patch.dict(os.environ, {"YI_ROUND_AUTHORS": f"{r.BOT},jack", "REVIEW_CAP": "on"}), contextlib.redirect_stdout(io.StringIO()):
             acts = reconcile(snapshot(answers={("pull", 7): ("ok", pr), ("notes", 7): ("ok", notes)}, reads=reads), ("review", 7))
         ran, capped = any("yi-round" in body for _, _, body in writes), any(r.CAPPED in body for _, _, body in writes)
-        program = [act.what for act in acts if act.kind == "round"]
+        program = [act.what["lenses"] for act in acts if act.kind == "round"]
         if ran != bool(program) or program and sorted(program[0]) != sorted(lenses) or capped != any(act.kind == "cap" for act in acts):
             bad.append(f"{name}: the live harness ran a round {ran} asking {lenses}, capped {capped}; the program {[(a.kind, a.what) for a in acts]}")
     return bad
@@ -417,6 +472,18 @@ def guard_cases():
         if marker.exists():
             bad.append("a model launch ran inside the shadow")
     return bad
+
+
+def ask_cases():
+    """One model call says a word it does not know in BOT_ASK once, however many seams read the path."""
+    with tempfile.TemporaryDirectory(prefix="yi-review-ask-") as tmp:
+        yi = pathlib.Path(tmp, "yi")
+        yi.write_text(f"#!{sys.executable}\n{STAND_IN_YI}")
+        yi.chmod(0o755)
+        with mock.patch.dict(os.environ, {"YI_BIN": str(yi), "BOT_ASK": "bogus", "HOME": tmp}), contextlib.redirect_stdout(io.StringIO()) as said:
+            r.ask("p", r.LENS_SCHEMA, tmp)
+    told = said.getvalue().count("BOT_ASK reads")
+    return [] if told == 1 else [f"an unknown BOT_ASK was said {told} times for one call"]
 
 
 def step_env(workflow, name):
@@ -467,19 +534,77 @@ def workflow_cases():
             got = [" ".join(line.split()[:-3]) if line.startswith("pr ") else line for line in ran]
             if got != want or (not shadow_on and "review shadow: off" not in out):
                 bad.append(f"{event}, REVIEW_SHADOW {'on' if shadow_on else 'off'}: ran {got}, not {want}; said {out!r}"[:1500])
+        # A temp directory nothing can be written under, root included: the round still runs and the shadow says it had no tape.
+        pathlib.Path(tmp, "ran").write_text("")
+        pathlib.Path(tmp, "file").write_text("")
+        broken = {**base, "RUNNER_TEMP": f"{tmp}/file/temp"}
+        script = run["review the head as yi-bot"].replace("${{ github.event_name }}", "pull_request_target").replace("${{ github.event.pull_request.number }}", "7")
+        done = subprocess.run(("bash", "-e", "-c", script), cwd=repo, env={**broken, **step_env(workflow, "review the head as yi-bot"), "REVIEW_SHADOW": "on"},
+                              capture_output=True, text=True, timeout=60)
+        shadowed = subprocess.run(("bash", "-e", "-c", run["review shadow"]), cwd=repo, env={**broken, **step_env(workflow, "review shadow")},
+                                  capture_output=True, text=True, timeout=60).stdout
+        reviews = [line for line in pathlib.Path(tmp, "ran").read_text().splitlines() if " pr review 7 " in line]
+        if done.returncode or len(reviews) != 2 or "no call was taped" not in shadowed:
+            bad.append(f"an unwritable temp directory: the review step exited {done.returncode} after {len(reviews)} review call(s), "
+                       f"and the shadow said {shadowed!r}: {done.stderr[-300:]!r}")
+    return bad
+
+
+def step_keys(workflow, name):
+    lines = workflow.read_text().splitlines()
+    at = lines.index(f"      - name: {name}")
+    end = next(i for i in range(at, len(lines)) if lines[i] == "        run: |")
+    return {m.group(1): m.group(2) for line in lines[at:end] if (m := re.fullmatch(r" {8}([a-z-]+): (.*)", line))}
+
+
+def clock_cases():
+    """The shadow steps fit inside the POST_SECS a round leaves before the job's limit, with two minutes to spare, each
+    step's own limit holds both calls' timeouts, and a cancelled job runs neither."""
+    bad, workflow = [], ROOT / ".forgejo/workflows/review.yml"
+    run = qs.steps(workflow, ("review shadow", "review shadow report"))
+    minutes = {name: int(step_keys(workflow, name)["timeout-minutes"]) for name in run}
+    if sum(minutes.values()) * 60 > r.POST_SECS - 120:
+        bad.append(f"the shadow steps take up to {minutes} minutes, past the {r.POST_SECS} s a round leaves before the job's limit, less 120 s")
+    for name, text in run.items():
+        inner = sum(int(kill) + int(secs) for kill, secs in re.findall(r"timeout -k (\d+) (\d+) python3", text)) * 2
+        guard = step_keys(workflow, name)["if"]
+        if not inner or inner > minutes[name] * 60 or "!cancelled()" not in guard or "always()" in guard:
+            bad.append(f"{name}: two calls take up to {inner} s in a {minutes[name]}-minute step, run when {guard!r}")
+    return bad
+
+
+def fence_cases(shim):
+    """No case reaches the forge, whichever stand-in it forgets: the bench's live call with its stand-in forge left out is
+    refused before any process, and a process that slips past finds the refusing `fgj` first on PATH."""
+    bad, before = [], len(forge.FENCED)
+    with bench({1: {}}, stub=False) as (_, _, tmp):
+        live_call(("review", 1), tmp, "unserved.jsonl")
+    if len(forge.FENCED) == before:
+        bad.append("the bench's live call with no stand-in forge was not refused by the fence")
+    del forge.FENCED[before:]
+    # Invariant: the shim is run only once it is the `fgj` a process finds, so a fence missing its PATH layer runs nothing.
+    if shutil.which("fgj") != str(shim):
+        bad.append(f"the fgj a process finds is {shutil.which('fgj')}, not the fence's")
+    else:
+        said = subprocess.run(("sh", "-c", "fgj api user"), capture_output=True, text=True)
+        (shim.parent / "reached").write_text("")
+        if said.returncode != 1 or "fenced" not in said.stderr:
+            bad.append(f"the fence's fgj answered {said.returncode}: {said.stderr!r}")
     return bad
 
 
 def selfcheck():
     os.environ.pop(tape.VAR, None)
     bad = []
-    for case in (guard_cases, recorded_cases, workflow_cases, bench_cases):
-        with contextlib.redirect_stdout(io.StringIO()):
-            try:
-                found = case()
-            except Exception as err:
-                found = [f"raised {err!r}"]
-        bad += [f"{case.__name__}: {line}" for line in found]
+    with forge.fenced() as shim:
+        for case in (functools.partial(fence_cases, shim), guard_cases, ask_cases, recorded_cases, workflow_cases, clock_cases, bench_cases):
+            with contextlib.redirect_stdout(io.StringIO()):
+                try:
+                    found = case()
+                except Exception as err:
+                    found = [f"raised {err!r}"]
+            bad += [f"{getattr(case, 'func', case).__name__}: {line}" for line in found]
+    bad += [f"a case reached for the forge with no stand-in: {call}" for call in forge.FENCED]
     for line in bad:
         print(f"FAIL review program selfcheck: {line}")
     if bad:

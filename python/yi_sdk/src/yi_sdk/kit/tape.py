@@ -71,13 +71,22 @@ def taped(seam, command, given, call, env=None):
 
 def launch(fields):
     """Put one model launch on the tape, `fields` its pull request, head, what it reads and its tier, as strings."""
+    mark("ask", ["ask", str(fields.get("what", ""))], launch={k: scrub(str(v)) for k, v in fields.items()})
+
+
+def ended(code):
+    """Put the process's exit code on the tape: what a job's check shows for the call."""
+    mark("exit", ["exit"], code=code if isinstance(code, int) else 1 if code else 0)
+
+
+def mark(seam, command, **fields):
+    """One row that is no call: passive as every append here, dropped and counted when it cannot be written."""
     global dropped
     path = os.environ.get(VAR)
     if not path or os.environ.get("GITHUB_ACTIONS") != "true":
         return
     try:
-        if stopped == path or not append(path, json.dumps({"at": time.time(), "seam": "ask", "command": ["ask", str(fields.get("what", ""))], "input": None,
-                                     "launch": {k: scrub(str(v)) for k, v in fields.items()}}) + "\n", CAP):
+        if stopped == path or not append(path, json.dumps({"at": time.time(), "seam": seam, "command": command, "input": None, **fields}) + "\n", CAP):
             dropped += 1
     except Exception:
         dropped += 1

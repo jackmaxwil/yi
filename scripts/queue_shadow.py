@@ -848,14 +848,16 @@ def driver_cases():
 def selfcheck():
     os.environ.pop(tape.VAR, None)
     bad = []
-    for case in (tape_cases, credential_cases, scrub_cases, cap_cases, replay_cases, rows_cases, comment_cases, clock_cases, push_cases, driver_cases, workflow_cases,
-                 shadow_cases):
-        with contextlib.redirect_stdout(io.StringIO()):
-            try:
-                found = case()
-            except Exception as err:
-                found = [f"raised {err!r}"]
-        bad += [f"{case.__name__}: {line}" for line in found]
+    with forge.fenced():
+        for case in (tape_cases, credential_cases, scrub_cases, cap_cases, replay_cases, rows_cases, comment_cases, clock_cases, push_cases, driver_cases,
+                     workflow_cases, shadow_cases):
+            with contextlib.redirect_stdout(io.StringIO()):
+                try:
+                    found = case()
+                except Exception as err:
+                    found = [f"raised {err!r}"]
+            bad += [f"{case.__name__}: {line}" for line in found]
+    bad += [f"a case reached for the forge with no stand-in: {call}" for call in forge.FENCED]
     for line in bad:
         print(f"FAIL queue shadow selfcheck: {line}")
     if bad:

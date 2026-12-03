@@ -728,8 +728,9 @@ _REFRESHED = []
 
 
 def token_free():
-    """The environment for a model or the PR's code: every variable named like a credential is out."""
-    return {k: v for k, v in os.environ.items() if not re.search("TOKEN|SECRET", k)}
+    """The environment for a model or the PR's code: every variable named like a credential is out, and the tape's path,
+    so a model's own command cannot write rows onto the tape the shadow decides from."""
+    return {k: v for k, v in os.environ.items() if not re.search("TOKEN|SECRET", k) and k != tape.VAR}
 
 
 def yi_bin():
@@ -895,13 +896,14 @@ def ask(prompt, schema, cwd, *, write=False, deadline=900, model=None, thinking=
         command += ["--model", model]
     if thinking:
         command += ["--thinking", thinking]
-    tape.launch({**getattr(LAUNCH, "row", {}), "model": model or "", "thinking": thinking or "", "path": ask_path(), "write": write})
+    path = ask_path()
+    tape.launch({**getattr(LAUNCH, "row", {}), "model": model or "", "thinking": thinking or "", "path": path, "write": write})
     # Measured: 2 of the first 10 replayed rounds lost a lens to two malformed answers in a row,
     # and a forge round lost one to a host that closed mid-answer (exit 1, 503 provider_overloaded).
     # A lens reads PR text; the forge token it never needs stays out of its reach.
     token_free_env = token_free()
     sdk = sdk_call(command[0], schema, cwd, write, model, thinking, env if env is not None else token_free_env, sessions,
-                   flags) if ask_path() == "sdk" else None
+                   flags) if path == "sdk" else None
     # Incident: a fix that timed out was retried with a fresh window, and the runner killed the
     # pass at 45 minutes before it posted anything; a writer's retries share one budget.
     ends = time.monotonic() + deadline + 120

@@ -37,6 +37,7 @@ sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "python/yi_sdk/src/yi_sdk/kit"
 sys.path.insert(0, str(ROOT / "scripts/guardrails"))
 import forge  # noqa: E402
 import gitrun  # noqa: E402
+import tape  # noqa: E402
 import checkout_guard  # noqa: E402
 import check_pr_metadata as gate  # noqa: E402
 from check_pr_metadata import DRAFT  # noqa: E402
@@ -1950,4 +1951,13 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    code = 1
+    try:
+        code = main(sys.argv[1:])
+    except SystemExit as err:
+        code = err.code
+        raise
+    finally:
+        # Invariant: the call's exit is the review check's colour, which a shadow of the review compares.
+        tape.ended(code)
+    sys.exit(code)

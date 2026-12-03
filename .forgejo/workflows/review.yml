@@ -80,16 +80,17 @@ jobs:
         run: |
           set -euo pipefail
           # One tape per call, so the shadow decides each from what that call read; the job's head is kept to run main's scripts.
+          # Invariant: each write the shadow needs ends `|| true`, so a full or unwritable temp directory never costs the round.
           taped() {
             if [ "${REVIEW_SHADOW:-}" = on ]; then
               export QUEUE_TAPE="$RUNNER_TEMP/review-tape-$1.jsonl"
-              rm -f "$QUEUE_TAPE"
-              echo "$1 $2" >> "$RUNNER_TEMP/review-calls"
+              rm -f "$QUEUE_TAPE" || true
+              echo "$1 $2" >> "$RUNNER_TEMP/review-calls" || true
             fi
           }
-          rm -f "$RUNNER_TEMP/review-calls"
+          rm -f "$RUNNER_TEMP/review-calls" || true
           if [ "${REVIEW_SHADOW:-}" = on ]; then
-            git rev-parse HEAD > "$RUNNER_TEMP/review-job-head"
+            git rev-parse HEAD > "$RUNNER_TEMP/review-job-head" || true
           else
             echo "review shadow: off (REVIEW_SHADOW is '${REVIEW_SHADOW:-}', not on)"
           fi
@@ -110,11 +111,12 @@ jobs:
           taped 2 "review ${{ github.event.pull_request.number }}"
           just pr review ${{ github.event.pull_request.number }}
       # The review program in shadow over each call's tape: it decides again and launches nothing (#2546). Neither step can
-      # fail the job; a red review job is the review check, so the shadow's own failure must never read as a blocked round.
+      # fail the job, and both fit the POST_SECS (5 minutes) a round leaves before the job's limit, so neither can push a
+      # round that ran to its clock past it; a cancelled job runs neither.
       - name: review shadow
-        if: always() && vars.REVIEW_SHADOW == 'on'
+        if: ${{ !cancelled() && vars.REVIEW_SHADOW == 'on' }}
         continue-on-error: true
-        timeout-minutes: 4
+        timeout-minutes: 1
         env:
           # No token in the env, and the checkout's is taken out of .git/config below: the program reads the tapes alone.
           YI_REVIEW_MODEL: openrouter/anthropic/claude-haiku-5.5
@@ -134,12 +136,12 @@ jobs:
           git config --local --name-only --get-regexp '^http\..*\.extraheader$' | while read -r key; do git config --local --unset-all "$key"; done || true
           touch "$RUNNER_TEMP/review-shadow-ran"
           while read -r name call; do
-            timeout -k 5 60 python3 scripts/review_program.py compare "$RUNNER_TEMP/review-tape-$name.jsonl" "$RUNNER_TEMP/review-shadow-$name.json" $call || true
+            timeout -k 3 25 python3 scripts/review_program.py compare "$RUNNER_TEMP/review-tape-$name.jsonl" "$RUNNER_TEMP/review-shadow-$name.json" $call || true
           done < "$RUNNER_TEMP/review-calls"
       - name: review shadow report
-        if: always() && vars.REVIEW_SHADOW == 'on'
+        if: ${{ !cancelled() && vars.REVIEW_SHADOW == 'on' }}
         continue-on-error: true
-        timeout-minutes: 2
+        timeout-minutes: 1
         env:
           FGJ_TOKEN: ${{ secrets.REVIEW_BOT_TOKEN }}
         run: |
@@ -148,5 +150,5 @@ jobs:
             exit 0
           fi
           while read -r name call; do
-            timeout -k 5 30 python3 scripts/queue_shadow.py post "$RUNNER_TEMP/review-shadow-$name.json" "$RUNNER_TEMP/review-tape-$name.jsonl" review || true
+            timeout -k 3 20 python3 scripts/queue_shadow.py post "$RUNNER_TEMP/review-shadow-$name.json" "$RUNNER_TEMP/review-tape-$name.jsonl" review || true
           done < "$RUNNER_TEMP/review-calls"

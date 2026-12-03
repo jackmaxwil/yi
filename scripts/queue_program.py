@@ -950,19 +950,23 @@ def mutant_case(index):
     """The differential with one planted bug: the failures its case finds, which must not be none."""
     name, target, old, new, case = MUTANTS[index]
     patches = mutated(target, old, new)
-    with contextlib.ExitStack() as stack, mock.patch.object(forge, "fgj", refused):
+    forge.FENCED.clear()
+    with contextlib.ExitStack() as stack, mock.patch.object(forge, "fgj", refused), forge.fenced():
         for patch in patches:
             stack.enter_context(patch)
-        return rows_cases() if case == "rows" else scenario_cases(only=(case,), first=True)
+        found = rows_cases() if case == "rows" else scenario_cases(only=(case,), first=True)
+    return found + [f"a case reached for the forge with no stand-in: {call}" for call in forge.FENCED]
 
 
 def scenarios_alone(name):
-    with mock.patch.object(forge, "fgj", refused):
+    forge.FENCED.clear()
+    with mock.patch.object(forge, "fgj", refused), forge.fenced():
         try:
             with forge.watched():
-                return scenario_cases(only=(name,))
+                found = scenario_cases(only=(name,))
         except SystemExit:
-            return [f"{name} made a forge call with no timeout; its site is printed above"]
+            found = [f"{name} made a forge call with no timeout; its site is printed above"]
+    return found + [f"a case reached for the forge with no stand-in: {call}" for call in forge.FENCED]
 
 
 def selfcheck():
@@ -972,14 +976,14 @@ def selfcheck():
     with concurrent.futures.ProcessPoolExecutor(max_workers=3) as pool:
         scenarios = pool.map(queue_program.scenarios_alone, [name for name, *_ in SCENARIOS])
         mutants = pool.map(queue_program.mutant_case, range(len(MUTANTS)))
-        with mock.patch.object(forge, "fgj", refused):
+        with mock.patch.object(forge, "fgj", refused), forge.fenced():
             with forge.watched():
                 bad = decision_cases() + rows_cases() + beat_cases() + unreached_cases() + allow_cases() + clock_cases()
             bad += shadow_cases()
             bad += [f"rule `{name}` off changes no outcome here" for name in RULES.refute(decision_cases)]
             bad += [f"state `{name}` off changes no outcome here"
                     for name in STATES.refute(lambda off: decision_cases(off) or rows_cases(off, quick=True) or rows_cases(off))]
-        bad += [line for found in scenarios for line in found]
+        bad += [line for found in scenarios for line in found] + [f"a case reached for the forge with no stand-in: {call}" for call in forge.FENCED]
         bad += [f"{MUTANTS[i][0]}: planted wrong in {MUTANTS[i][1]}, and {MUTANTS[i][4]} did not see it" for i, found in enumerate(mutants) if not found]
     for line in bad:
         print(f"FAIL queue program selfcheck: {line}")
