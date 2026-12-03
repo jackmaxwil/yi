@@ -6,6 +6,7 @@ growth: +228 the launch flag's parse and its three refusals in yi-cli with `lane
 raise: crate cli +90, crate runtime +114, crate tools +20, crate types +4, tests +655, comments +21
 shares: #2602 both edit the SDK's isolation check and its test, the skill's NotYet paragraph, args.rs, main.rs, the integration list and docs/sdk.md: this one drops `CONTAINED_ROOT` and adds the container flag, that one the daemon words; git merges all but the skill paragraph and `test_isolation_is_a_launch_flag…` in test_answer.py, which overlap by line, and whichever lands second merges main
 shares: #2601 both edit launch_wall.rs, kernel/registry.rs, docs/sdk.md and the skill in different lines (git merges them cleanly): that one holds the scope against the shell, this one routes `exec.spawn` into a container
+shares: #2594 both edit docs/YI_DESIGN.md in different sections (git merges them cleanly)
 cut: none crates/cli/src/args.rs
 cut: none crates/runtime/src/wall.rs
 cut: none python/yi_sdk/src/yi_sdk/_core.py
