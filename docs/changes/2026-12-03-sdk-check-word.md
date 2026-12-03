@@ -1,4 +1,6 @@
 ---
+version: 0.1254.0
+decisions: D721, D722, D723
 issue: Refs #2450
 growth: +641 code, its unit tests moved to tests/unit beside kernel's: the ACP door in yi-acp (+401: the strict `_meta.yi.check` read, the loop's task with its release guard, the forwarder's hold of one record over the loop's runs and its release order, the open loop's refusals, a steer's and a cancel's handling, the daemon's refusal), the shared loop in yi-runtime (+377: `goal::chase` with its typed runner, evidence lines and cut, shutdown reserve, sticky halt, the halted wait for idle and the wait for its own tagged re-prompt; `effect:check`; the wake pause and the tags kept through an abandoned admit), the record's additive fields and the lenient `check` read in yi-types (+20); paid down by yi-cli, whose copy of the loop is gone, and the SDK's `check=` with `CheckRelease`; weighed for deletion: a second loop in yi-acp (refused by the brief), a new protocol method or event for the release (an mpsc to the forwarder does it), `cap`/`cut` on `yi ask`'s own line (kept off so its bytes stay as they were), holding wakes by refusing them at their sources (one pause read where runs are owed covers every source)
 raise: crate acp +401, crate runtime +377, crate types +20, tests +1213, comments +53
