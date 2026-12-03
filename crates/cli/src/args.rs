@@ -201,11 +201,14 @@ impl Args {
             args.launch_name().map_err(said)?;
             args.scope_typed().map_err(said)?;
         }
-        // A launcher's own `--deadline` is that launch's, never journaled; a session's words are.
+        // A launcher's own `--deadline` is that launch's, never journaled; a session's words are,
+        // and a word and the flag beside it hold as the smaller.
         let deadline_ms = (words.and_then(|words| words.deadline_s))
-            .map(|secs| now_ms().saturating_add(secs.saturating_mul(1000)));
-        let tokens = (words.and_then(|words| words.tokens))
-            .or(args.tokens.map(yi_types::plan::doc::TokenBudget));
+            .map(|secs| now_ms().saturating_add(secs.saturating_mul(1000)))
+            .map(|at| self.reopen.deadline_at.map_or(at, |given| given.min(at)));
+        let word = words.and_then(|words| words.tokens.map(|tokens| tokens.0));
+        let tokens =
+            (word.into_iter().chain(args.tokens).min()).map(yi_types::plan::doc::TokenBudget);
         let limits = (tokens.is_some() || deadline_ms.is_some()).then(|| {
             yi_types::permission::LaunchLimitsRecord {
                 tokens,
@@ -215,6 +218,18 @@ impl Args {
         });
         let wall = yi_runtime::wall::launch_record_now(&wall);
         Ok(yi_acp::Admitted { wall, limits })
+    }
+
+    /// This `yi acp` process as its sessions' builds read it: served or not, when it started,
+    /// and its `--deadline` as one instant, so a rebuild in it keeps the clock.
+    pub(crate) fn acp_launch(&self) -> Self {
+        let mut args = self.clone();
+        let now = now_ms();
+        args.reopen.served = yi_acp::daemon::served_worker();
+        args.reopen.started = Some(now);
+        args.reopen.deadline_at =
+            (self.deadline).map(|secs| now.saturating_add(secs.saturating_mul(1000)));
+        args
     }
 
     /// One daemon session's launch words over the worker's own flags, each as its flag reads.
@@ -384,8 +399,8 @@ impl Args {
     }
 }
 
-/// Invariant: a session's budget holds on every build that names none, the replies stored since
-/// it was set counted; its words' deadline holds in a served worker, never on a launcher's reopen.
+/// Invariant: a build runs under the session's newest limits record, counted from it, unless a
+/// launcher's own `--tokens` outranks a record of an earlier launch: then it counts this launch's.
 fn keep_limits<'a>(
     args: &mut Args,
     entries: impl IntoIterator<Item = &'a yi_types::entry::Entry>,
@@ -393,15 +408,17 @@ fn keep_limits<'a>(
     use yi_types::entry::{CustomRecord, Entry};
     use yi_types::message::AgentMessage;
     use yi_types::permission::LaunchLimitsRecord;
-    // Invariant: a launch's own `--tokens` is a fresh count, as before the budget was journaled.
-    let flagged = args.tokens.is_some();
-    let mut counting = false;
+    let started = args.reopen.started;
+    let own = |at: u64| started.is_some_and(|started| at >= started);
+    let raised = args.tokens.filter(|_| !args.reopen.served);
+    let (mut held, mut ours, mut spent, mut launched) = (None, false, 0u64, 0u64);
     for entry in entries {
         match entry {
             Entry::Custom {
                 id,
                 custom_type,
                 data,
+                timestamp,
                 ..
             } if custom_type == LaunchLimitsRecord::TYPE => {
                 let read =
@@ -414,21 +431,34 @@ fn keep_limits<'a>(
                         "this session holds a limits record with a field this build does not know (`{field}`, entry {id}), so it is refused rather than reopened without it"
                     ));
                 }
-                if let Some(tokens) = record.tokens.filter(|_| !flagged) {
-                    (args.tokens, args.reopen.spent, counting) = (Some(tokens.0), 0, true);
+                if let Some(tokens) = record.tokens {
+                    (held, ours, spent) = (Some(tokens.0), own(*timestamp), 0);
                 }
-                if let Some(at) = record.deadline_ms.filter(|_| args.reopen.served) {
+                if let Some(at) =
+                    (record.deadline_ms).filter(|_| args.reopen.served || own(*timestamp))
+                {
                     let left = at.saturating_sub(now_ms()).div_ceil(1000);
                     args.deadline = Some(args.deadline.map_or(left, |given| given.min(left)));
                 }
             }
             Entry::Message {
                 message: AgentMessage::Assistant { usage, .. },
+                timestamp,
                 ..
-            } if counting => args.reopen.spent = args.reopen.spent.saturating_add(usage.fresh()),
+            } => {
+                spent = spent.saturating_add(usage.fresh());
+                if own(*timestamp) {
+                    launched = launched.saturating_add(usage.fresh());
+                }
+            }
             _ => {}
         }
     }
+    (args.tokens, args.reopen.spent) = match (raised, held) {
+        (Some(raised), _) if !ours => (Some(raised), launched),
+        (_, Some(held)) => (Some(held), spent),
+        (given, None) => (given, 0),
+    };
     Ok(())
 }
 
@@ -463,6 +493,8 @@ pub(crate) struct Reopen {
     /// A worker `yi serve` started: a session's journaled deadline holds in every rebuild, since
     /// no client asked for one; a launcher's reopen sets its own.
     pub(crate) served: bool,
+    /// Unix milliseconds this `yi acp` started: a record or reply written since is this launch's.
+    pub(crate) started: Option<u64>,
 }
 
 /// Which session file `yi ask` writes to (§17.1 `--continue` / `--session`).

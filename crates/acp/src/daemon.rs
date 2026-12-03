@@ -40,9 +40,12 @@ pub struct DaemonOptions {
     pub session_dir: PathBuf,
 }
 
-/// Set on every worker the daemon starts: there a session's journaled deadline holds on each
-/// rebuild, which no client asked for, where a launcher's own reopen sets its own.
-pub const SERVED_ENV: &str = "YI_SERVED_WORKER";
+/// Invariant: a worker is served only when the daemon named in the variable is its parent; a
+/// shell holding the variable, or any process the worker started, is a launcher.
+pub fn served_worker() -> bool {
+    let named = std::env::var(yi_types::SERVED_WORKER_VAR).ok();
+    named.and_then(|pid| pid.parse::<u32>().ok()) == Some(std::os::unix::process::parent_id())
+}
 
 pub(crate) type ClientId = u64;
 

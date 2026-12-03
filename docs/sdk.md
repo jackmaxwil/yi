@@ -858,14 +858,16 @@ with yi.connect(sys.argv[1]).session(cwd=".", deny_read=".env", scope="docs/**",
 ```
 
 Every client that joins the session meets its narrowing. The session journals its wall, its scope,
-its token limit and its deadline (as the instant it runs out) before `session/new` answers. Three
-rules then hold. A rebuild no client asked for (a worker swap, a daemon restart, a worker reloading
+its token limit and its deadline (as the instant it runs out) before `session/new` answers, on a
+private `yi acp` as on a daemon. A word and the host's own flag beside it (`yi acp --tokens` or
+`--deadline`) hold as the smaller, and the journal records that one. Three rules then hold. A rebuild no client asked for (a worker swap, a daemon restart, a worker reloading
 an idle session) keeps both limits exactly: the same instant, and the budget with the replies
 stored since it was set counted. A launcher's reopen (`yi ask --continue` or `--session`, `yi acp
 --session`, `yi.session(id)`) runs with the deadline it gives, or none, never one a past launch
 set; it keeps the session's token budget, stored replies counted, unless it gives its own
 `tokens=` (`--tokens`), which is a fresh count for that launch, as before budgets were journaled,
-and a spent budget's refusal says to reopen with `--tokens N` (`tokens=N`) to give it more. The
+that no rebuild inside the launch starts again; a fork inherits the session's budget and the replies
+spent before its fork point; and a spent budget's refusal says to reopen with `--tokens N` (`tokens=N`) to give it more. The
 narrowing words are kept on every reopen and never widened. The other words are that worker's for its
 life: a worker started again (the daemon restarted, or the root's worker replaced) reopens the
 session with its narrowing, its limits and its name and without `allow=`, `system=` or the lane

@@ -143,7 +143,7 @@ fn any_heartbeat_dispatched(sessions: &Path) -> Result<bool, Box<dyn Error>> {
     Ok(ledger_dirs(sessions)?.iter().any(|dir| dispatched(dir)))
 }
 
-fn wait_until(
+pub(crate) fn wait_until(
     deadline: Instant,
     mut check: impl FnMut() -> Result<bool, Box<dyn Error>>,
 ) -> TestResult {
@@ -781,7 +781,7 @@ fn a_returning_client_sees_one_unseen_and_the_branch_verbatim() -> TestResult {
     })()
 }
 
-fn listed_row(
+pub(crate) fn listed_row(
     client: &mut DaemonClient,
     session_id: &str,
 ) -> Result<Option<Value>, Box<dyn Error>> {
@@ -1051,7 +1051,7 @@ fn a_request_in_a_stopped_sessions_mailbox_starts_it_and_is_read() -> TestResult
 }
 
 /// The pids of the workers serving `root`, read from the process table.
-pub(crate) fn worker_pids(root: &Path) -> Result<Vec<String>, Box<dyn Error>> {
+fn worker_pids(root: &Path) -> Result<Vec<String>, Box<dyn Error>> {
     #[expect(
         clippy::disallowed_methods,
         reason = "the worker is a grandchild the test can only see through the process table"

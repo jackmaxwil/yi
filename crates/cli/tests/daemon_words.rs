@@ -58,14 +58,18 @@ fn answer(body: &Value) -> String {
 
 struct Rig {
     dir: Scratch,
-    _daemon: Reaped,
+    daemon: Reaped,
     socket: PathBuf,
     root: PathBuf,
     bodies: Bodies,
 }
 
-/// A daemon in ask mode over a stand-in model, its root a repository holding an untracked secret.
 fn rig(tag: &str) -> Result<Rig, Box<dyn Error>> {
+    rig_with(tag, false)
+}
+
+/// A daemon in ask mode over a stand-in model, its root a repository holding an untracked secret.
+fn rig_with(tag: &str, lanes: bool) -> Result<Rig, Box<dyn Error>> {
     let dir = Scratch::new(tag)?;
     let (home, root) = (dir.home()?, dir.join("repo"));
     crate::repo::init_repo(&root)?;
@@ -88,13 +92,13 @@ fn rig(tag: &str) -> Result<Rig, Box<dyn Error>> {
     });
     let provider = json!({"baseUrl": format!("http://127.0.0.1:{port}/v1"), "apiKey": "loopback",
         "models": [{"id": "m1", "contextWindow": 200_000, "maxTokens": 8000}]});
-    let config = json!({"kernel": {"prewarm": false}, "lanes": {"enabled": false},
+    let config = json!({"kernel": {"prewarm": false}, "lanes": {"enabled": lanes},
         "providers": {"loop": provider}});
     std::fs::write(home.join(".yi/config.json"), config.to_string())?;
     let (daemon, socket) = spawn_daemon_with(&dir, &home, &["--model", "loop/m1", "--confirm"])?;
     Ok(Rig {
         dir,
-        _daemon: Reaped(daemon),
+        daemon: Reaped(daemon),
         socket,
         root,
         bodies,
@@ -108,18 +112,15 @@ impl Rig {
         Ok(client)
     }
 
-    fn open(
-        &self,
-        client: &mut DaemonClient,
-        launch: Option<Value>,
-    ) -> Result<Value, Box<dyn Error>> {
+    fn open(&self, host: &mut dyn Host, launch: Option<Value>) -> Result<Value, Box<dyn Error>> {
         let meta = launch.map_or_else(|| json!({}), |words| json!({"yi": {"launch": words}}));
         let cwd = self.root.display().to_string();
-        client.request(
-            "n",
-            "session/new",
-            json!({"cwd": cwd, "mcpServers": [], "_meta": meta}),
-        )
+        let params = json!({"cwd": cwd, "mcpServers": [], "_meta": meta});
+        host.frame(
+            &json!({"jsonrpc": "2.0", "id": "n", "method": "session/new", "params": params}),
+        )?;
+        let answer = host.until(&|f| f["id"] == "n")?;
+        Ok(answer.last().cloned().unwrap_or_default())
     }
 
     /// A new worker for the root, the binary this one runs: a new process rebuilds each session.
@@ -130,6 +131,26 @@ impl Rig {
         let replaced = client.request("w", "_yi/worker_replace", swap)?;
         assert!(replaced.get("error").is_none(), "{replaced}");
         Ok(())
+    }
+
+    /// The daemon's own children, which are its workers: the test holds the daemon's pid.
+    fn workers(&self) -> Result<Vec<String>, Box<dyn Error>> {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "a worker is the daemon's child, which only the process table names"
+        )]
+        let table = std::process::Command::new("ps")
+            .args(["-A", "-o", "pid=", "-o", "ppid="])
+            .output()?;
+        let daemon = self.daemon.0.id().to_string();
+        let rows = String::from_utf8_lossy(&table.stdout).into_owned();
+        Ok((rows.lines())
+            .filter_map(|row| {
+                (row.trim().split_once(char::is_whitespace)).map(|(p, q)| (p.trim(), q.trim()))
+            })
+            .filter(|(_, parent)| *parent == daemon)
+            .map(|(pid, _)| pid.to_owned())
+            .collect())
     }
 
     fn asked(&self) -> usize {
@@ -185,15 +206,55 @@ fn id_of(new: &Value) -> Result<String, Box<dyn Error>> {
         .to_owned())
 }
 
-/// The session's frames from one prompt until its run is idle, as one text.
-fn run(client: &mut DaemonClient, session: &str, text: &str) -> Result<String, Box<dyn Error>> {
-    let prompt = json!({"sessionId": session, "prompt": [{"type": "text", "text": text}]});
-    client.send("p", "session/prompt", prompt)?;
-    let idle = |f: &Value| {
+/// A daemon client or a private `yi acp`, read the same way.
+trait Host {
+    fn frame(&mut self, frame: &Value) -> TestResult;
+    fn until(&mut self, stop: &dyn Fn(&Value) -> bool) -> Result<Vec<Value>, Box<dyn Error>>;
+}
+
+impl Host for DaemonClient {
+    fn frame(&mut self, frame: &Value) -> TestResult {
+        self.send_line(&frame.to_string())
+    }
+    fn until(&mut self, stop: &dyn Fn(&Value) -> bool) -> Result<Vec<Value>, Box<dyn Error>> {
+        self.read_until(stop)
+    }
+}
+
+impl Host for crate::acp_protocol::AcpClient {
+    fn frame(&mut self, frame: &Value) -> TestResult {
+        self.send(frame)
+    }
+    fn until(&mut self, stop: &dyn Fn(&Value) -> bool) -> Result<Vec<Value>, Box<dyn Error>> {
+        self.read_until(stop)
+    }
+}
+
+fn asks(frame: &Value) -> bool {
+    frame["method"] == "session/request_permission"
+}
+
+/// The session's frames from one prompt until its run is idle, as one text; every ask is
+/// allowed once, so only a wall stops a call.
+fn run(host: &mut dyn Host, session: &str, text: &str) -> Result<String, Box<dyn Error>> {
+    let params = json!({"sessionId": session, "prompt": [{"type": "text", "text": text}]});
+    host.frame(
+        &json!({"jsonrpc": "2.0", "id": "p", "method": "session/prompt", "params": params}),
+    )?;
+    let stop = |f: &Value| {
         let failed = f["id"] == "p" && f.get("error").is_some();
-        failed || (f["params"]["update"]["state"] == "idle" && f["params"]["sessionId"] == session)
+        let idle = f["params"]["update"]["state"] == "idle" && f["params"]["sessionId"] == session;
+        failed || idle || asks(f)
     };
-    let frames = client.read_until(idle)?;
+    let mut frames = Vec::new();
+    loop {
+        frames.extend(host.until(&stop)?);
+        let Some(ask) = frames.last().filter(|f| asks(f)) else {
+            break;
+        };
+        let chosen = json!({"outcome": {"outcome": "selected", "optionId": "allow_once"}});
+        host.frame(&json!({"jsonrpc": "2.0", "id": ask["id"], "result": chosen}))?;
+    }
     Ok(frames
         .iter()
         .map(Value::to_string)
@@ -451,9 +512,15 @@ fn a_worker_lost_right_after_session_new_keeps_the_wall() -> TestResult {
         "answered before the wall was on disk"
     );
     // The daemon refuses a swap while a session is still starting, so its worker is killed.
-    for pid in crate::serve_daemon::worker_pids(&rig.root)? {
+    let workers = rig.workers()?;
+    assert_eq!(workers.len(), 1, "the daemon's workers: {workers:?}");
+    for pid in workers {
         crate::serve_daemon::kill(&["-9", &pid])?;
     }
+    let gone = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    crate::serve_daemon::wait_until(gone, || {
+        Ok(crate::serve_daemon::listed_row(&mut client, &session)?.is_none())
+    })?;
     let mut fresh = rig.client()?;
     fresh.request("r", "session/resume", json!({"sessionId": session}))?;
     let read = run(&mut fresh, &session, READ)?;
@@ -525,12 +592,14 @@ fn a_hosts_scope_holds_against_a_sessions_wider_words() -> TestResult {
         said.contains("is not inside this worker's own --scope notes/**"),
         "{said}"
     );
-    let narrower = acp.request("n", "session/new", new(json!(["notes/sub/**"])))?;
-    let answer = narrower.last().ok_or("no answer")?;
-    assert_eq!(
-        answer["result"]["_meta"]["yi"]["launched"], true,
-        "{answer}"
-    );
+    for (id, scope) in [("n", "notes/sub/**"), ("e", "notes/**")] {
+        let held = acp.request(id, "session/new", new(json!([scope])))?;
+        let answer = held.last().ok_or("no answer")?;
+        assert_eq!(
+            answer["result"]["_meta"]["yi"]["launched"], true,
+            "{scope}: {answer}"
+        );
+    }
     let twice = format!(
         r#"{{"jsonrpc":"2.0","id":"t","method":"session/new","params":{{"cwd":{cwd:?},"cwd":{cwd:?}}}}}"#
     );
@@ -544,23 +613,21 @@ fn a_hosts_scope_holds_against_a_sessions_wider_words() -> TestResult {
 type Spawn<'a> =
     Box<dyn Fn(&[&str]) -> Result<crate::acp_protocol::AcpClient, Box<dyn Error>> + 'a>;
 
-/// A private `yi acp` over the rig's stand-in model, with `more` flags.
+/// A private `yi acp` over the rig's stand-in model, with `more` flags, started from a shell that
+/// holds the served worker's mark: only the daemon's own child is served, so it is a launcher.
 fn private(rig: &Rig) -> Spawn<'_> {
     Box::new(move |more: &[&str]| {
-        let flags = [&["--model", "loop/m1", "--here", "--confirm"][..], more].concat();
-        let home = rig.dir.join("home");
-        crate::acp_protocol::AcpClient::spawn_in(
-            crate::yi_bin::yi_command(&home),
-            &rig.root,
-            &flags,
-        )
+        let flags = [&["--model", "loop/m1", "--confirm"][..], more].concat();
+        let mut command = crate::yi_bin::yi_command(&rig.dir.join("home"));
+        command.env("YI_SERVED_WORKER", "1");
+        crate::acp_protocol::AcpClient::spawn_in(command, &rig.root, &flags)
     })
 }
 
 /// A launcher's reopen of `session`: the run's idle frame, with its turn record, and whether the
 /// model was asked.
 fn reopened(rig: &Rig, flags: &[&str], session: &str) -> Result<(String, bool), Box<dyn Error>> {
-    let mut acp = private(rig)(flags)?;
+    let mut acp = private(rig)(&[&["--here"][..], flags].concat())?;
     acp.request("i", "initialize", json!({"protocolVersion": 2}))?;
     let cwd = rig.root.display().to_string();
     let resume = json!({"sessionId": session, "cwd": cwd, "_meta": {"yi": {"turns": true}}});
@@ -577,7 +644,7 @@ fn reopened(rig: &Rig, flags: &[&str], session: &str) -> Result<(String, bool), 
 #[test]
 fn a_reopen_runs_with_its_own_deadline_never_a_journaled_past_one() -> TestResult {
     let rig = rig("yi-acp-deadline")?;
-    let mut acp = private(&rig)(&[])?;
+    let mut acp = private(&rig)(&["--here"])?;
     acp.request("i", "initialize", json!({"protocolVersion": 2}))?;
     let cwd = rig.root.display().to_string();
     let new = json!({"cwd": cwd, "_meta": {"yi": {"launch": {"deadlineS": 600}}}});
@@ -651,5 +718,213 @@ fn a_private_sessions_budget_holds_on_a_reopen_and_a_larger_one_runs() -> TestRe
         asked,
         "a reopen that gave a larger budget did not run: {raised}"
     );
+    Ok(())
+}
+
+fn write_call(path: &str) -> String {
+    format!(r#"call write {{"path":"{path}","content":"x"}}"#)
+}
+
+fn found_under(dir: &Path, name: &str) -> Result<bool, Box<dyn Error>> {
+    Ok(walk(dir)?
+        .iter()
+        .any(|f| f.file_name().is_some_and(|n| n == name)))
+}
+
+/// Each launch word given to one session on `host`, and the one thing that word does seen done.
+fn every_word_on(rig: &Rig, host: &mut dyn Host, tag: &str) -> TestResult {
+    let file = |stem: &str| format!("{stem}-{tag}.txt");
+    let opened = |host: &mut dyn Host, words: Value| -> Result<String, Box<dyn Error>> {
+        let new = rig.open(host, Some(words.clone()))?;
+        assert_eq!(
+            new["result"]["_meta"]["yi"]["launched"], true,
+            "{tag} {words}: {new}"
+        );
+        id_of(&new)
+    };
+    let id = opened(host, json!({"scope": ["notes/**"]}))?;
+    let ran = run(host, &id, &write_call(&file("scope")))?;
+    assert!(!rig.root.join(file("scope")).exists(), "{tag} scope: {ran}");
+    let id = opened(host, json!({"denyWrite": [file("walled")]}))?;
+    let ran = run(host, &id, &write_call(&file("walled")))?;
+    assert!(
+        !rig.root.join(file("walled")).exists(),
+        "{tag} denyWrite: {ran}"
+    );
+    let id = opened(host, json!({"denyRead": ["secret.txt"]}))?;
+    let ran = run(host, &id, READ)?;
+    let walled = !ran.contains("SECRET") && ran.contains("Denied by the wall");
+    assert!(walled, "{tag} denyRead: {ran}");
+    let id = opened(host, json!({"denyUrl": ["local://notes"]}))?;
+    let ran = run(host, &id, r#"call read {"path":"local://notes/a.txt"}"#)?;
+    assert!(ran.contains("deny_url covers"), "{tag} denyUrl: {ran}");
+    let id = opened(
+        host,
+        json!({"allow": [format!("bash touch {}", file("allowed"))]}),
+    )?;
+    let touch = format!(r#"call bash {{"command":"touch {}"}}"#, file("allowed"));
+    let ran = run(host, &id, &touch)?;
+    let unasked = !ran.contains("session/request_permission");
+    assert!(
+        unasked && rig.root.join(file("allowed")).exists(),
+        "{tag} allow: {ran}"
+    );
+    let name = format!("named-{tag}");
+    let id = opened(host, json!({"name": name}))?;
+    assert!(rig.journal(&id)?.contains(&name), "{tag} name");
+    let id = opened(host, json!({"tokens": 1000}))?;
+    run(host, &id, "hello")?;
+    run(host, &id, "again")?;
+    let before = rig.asked();
+    let ran = run(host, &id, "once more")?;
+    assert_eq!(rig.asked(), before, "{tag} tokens: {ran}");
+    let id = opened(host, json!({"deadlineS": 1}))?;
+    std::thread::sleep(std::time::Duration::from_millis(1_200));
+    let ran = run(host, &id, "late")?;
+    let ended = rig.journal(&id)?.contains(r#""stopReason":"aborted""#);
+    assert!(ended, "{tag} deadlineS: {ran}");
+    let mark = format!("MARK-{tag}");
+    let id = opened(host, json!({"system": mark}))?;
+    run(host, &id, "hi")?;
+    let bodies = rig.bodies.lock().map(|all| all.clone()).unwrap_or_default();
+    assert!(
+        bodies.iter().any(|b| b.to_string().contains(&mark)),
+        "{tag} system"
+    );
+    let id = opened(host, json!({"isolation": "worktree"}))?;
+    let ran = run(host, &id, &write_call(&file("lane")))?;
+    let laned = !rig.root.join(file("lane")).exists() && found_under(&rig.dir, &file("lane"))?;
+    assert!(laned, "{tag} isolation: {ran}");
+    Ok(())
+}
+
+/// Dies with a word a host answers `launched` for and does not hold: on a private `yi acp` the
+/// deadline word was read and dropped. Every word, on both hosts, does what it says.
+#[test]
+fn every_launch_word_takes_effect_on_a_private_host_and_a_daemon() -> TestResult {
+    let rig = rig("yi-words-all")?;
+    let mut daemon = rig.client()?;
+    every_word_on(&rig, &mut daemon, "d")?;
+    let mut acp = private(&rig)(&["--here"])?;
+    acp.request("i", "initialize", json!({"protocolVersion": 2}))?;
+    every_word_on(&rig, &mut acp, "p")?;
+    acp.finish()
+}
+
+/// Dies with `here` read and dropped where the host would claim a lane: the session writes into
+/// the root, and the one beside it without the word does not.
+#[test]
+fn the_here_word_keeps_a_session_in_the_root_where_its_host_claims_a_lane() -> TestResult {
+    let rig = rig_with("yi-words-here", true)?;
+    let mut daemon = rig.client()?;
+    let mut acp = private(&rig)(&[])?;
+    acp.request("i", "initialize", json!({"protocolVersion": 2}))?;
+    for (tag, host) in [("d", &mut daemon as &mut dyn Host), ("p", &mut acp)] {
+        let here = id_of(&rig.open(host, Some(json!({"here": true})))?)?;
+        let ran = run(host, &here, &write_call(&format!("here-{tag}.txt")))?;
+        assert!(
+            rig.root.join(format!("here-{tag}.txt")).exists(),
+            "{tag}: {ran}"
+        );
+        let laned = id_of(&rig.open(host, None)?)?;
+        let ran = run(host, &laned, &write_call(&format!("lane-{tag}.txt")))?;
+        assert!(
+            !rig.root.join(format!("lane-{tag}.txt")).exists(),
+            "{tag}: {ran}"
+        );
+    }
+    acp.finish()
+}
+
+fn limits_tokens(rig: &Rig, session: &str) -> Result<Vec<Value>, Box<dyn Error>> {
+    let journal = rig.journal(session)?;
+    let entries = journal.lines().map(serde_json::from_str::<Value>);
+    Ok(entries
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .filter(|e| e["customType"] == "launch_limits")
+        .map(|e| e["data"]["tokens"].clone())
+        .collect())
+}
+
+/// Dies with a launcher's `--tokens` outranking a session's smaller word, or a larger word
+/// journaled while the flag's smaller budget runs: the two hold as the smaller, as journaled.
+#[test]
+fn a_word_and_the_flag_beside_it_hold_as_the_smaller_and_the_journal_says_so() -> TestResult {
+    let rig = rig("yi-words-min")?;
+    for (flag, word) in [("5000", 1000), ("1000", 5000)] {
+        let mut acp = private(&rig)(&["--here", "--tokens", flag])?;
+        acp.request("i", "initialize", json!({"protocolVersion": 2}))?;
+        let id = id_of(&rig.open(&mut acp, Some(json!({"tokens": word})))?)?;
+        run(&mut acp, &id, "hello")?;
+        run(&mut acp, &id, "again")?;
+        let before = rig.asked();
+        let ran = run(&mut acp, &id, "once more")?;
+        assert_eq!(rig.asked(), before, "--tokens {flag}, word {word}: {ran}");
+        assert_eq!(
+            limits_tokens(&rig, &id)?,
+            [json!(1000)],
+            "--tokens {flag}, word {word}"
+        );
+        acp.finish()?;
+    }
+    Ok(())
+}
+
+/// Dies with a launcher's `--tokens` counted afresh by a rebuild inside its own launch, on the
+/// session it opened and on one it reopened with a larger budget: evicted as the ninth idle one
+/// opens, the session's reload keeps the replies spent.
+#[test]
+fn a_rebuild_inside_one_launch_keeps_the_budgets_count() -> TestResult {
+    let rig = rig("yi-words-reload")?;
+    let mut first = None;
+    for budget in ["1000", "1200"] {
+        let mut acp = private(&rig)(&["--here", "--tokens", budget])?;
+        acp.request("i", "initialize", json!({"protocolVersion": 2}))?;
+        let id = match &first {
+            None => id_of(&rig.open(&mut acp, None)?)?,
+            Some(id) => {
+                let cwd = rig.root.display().to_string();
+                acp.request("r", "session/resume", json!({"sessionId": id, "cwd": cwd}))?;
+                String::clone(id)
+            }
+        };
+        run(&mut acp, &id, "hello")?;
+        run(&mut acp, &id, "again")?;
+        for _ in 0..8 {
+            let other = id_of(&rig.open(&mut acp, None)?)?;
+            run(&mut acp, &other, "hello")?;
+        }
+        let loaded = crate::acp_protocol::attached(&mut acp, "l")?;
+        assert!(!loaded.contains(&id), "{budget}: the session stayed loaded");
+        let before = rig.asked();
+        let ran = run(&mut acp, &id, "once more")?;
+        assert_eq!(
+            rig.asked(),
+            before,
+            "{budget}: the reload counted afresh: {ran}"
+        );
+        let refused = ran.contains(r#""stopReason":"aborted""#) && !ran.contains("unknown session");
+        assert!(
+            refused,
+            "{budget}: the reload did not run under the budget: {ran}"
+        );
+        acp.finish()?;
+        first = Some(id);
+    }
+    Ok(())
+}
+
+/// Dies with the served worker's mark reaching a process the worker started: a `yi acp` its
+/// bash ran would read itself as served and keep a journaled deadline.
+#[test]
+fn a_served_workers_bash_holds_no_served_mark() -> TestResult {
+    let rig = rig("yi-words-mark")?;
+    let mut client = rig.client()?;
+    let id = id_of(&rig.open(&mut client, None)?)?;
+    let probe = r#"call bash {"command":"printenv YI_SERVED_WORKER || echo absent-$((6*7))"}"#;
+    let ran = run(&mut client, &id, probe)?;
+    // The sum is the shell's, so the prompt's own text cannot pass for the answer.
+    assert!(rig.journal(&id)?.contains("absent-42"), "{ran}");
     Ok(())
 }

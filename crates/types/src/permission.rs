@@ -74,8 +74,8 @@ impl crate::entry::CustomRecord for LaunchWallRecord {
     const TYPE: &'static str = "launch_wall";
 }
 
-/// The token limit and wall clock a session was launched with: a reopen keeps the smallest any
-/// record set, and the deadline is an instant, so no rebuild of the session restarts it.
+/// The token limit and wall clock a session was launched with, the smaller of its words and its
+/// launcher's flags; the newest record rules, and the deadline is an instant no rebuild restarts.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LaunchLimitsRecord {
