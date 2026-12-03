@@ -10,6 +10,17 @@ cut: crates/tui/src/transcript.rs | pub(crate) fn todo_finished(text: &str) -> O
 cut: none crates/tui/src/app.rs
 cut: none crates/tui/src/cell.rs
 cut: none crates/tui/src/app/stream.rs
+cut: none crates/console/tests/copy.rs
+cut: none crates/console/tests/drive.rs
+cut: none crates/runtime/src/ride.rs
+cut: none crates/tui/src/diffview.rs
+cut: none crates/tui/tests/cards.rs
+cut: none crates/tui/tests/hud_todos.rs
+cut: none crates/tui/tests/streaming.rs
+cut: none crates/tui/tests/toolcells.rs
+cut: none crates/tui/tests/tui_e2e.rs
+cut: none crates/tui/tests/tui_unit.rs
+cut: none desktop/crates/panes/src/chat/messages.rs
 ---
 The plan is now drawn in the transcript, and its steps part it with lines.
 
