@@ -39,6 +39,7 @@ pub(crate) fn claim_lane(
     session: Option<&str>,
 ) -> Result<Claimed, String> {
     use yi_runtime::lane::{LaneError, Pool, land::claim_root};
+    let stays = args.here || (!args.worktree && configured_lanes().enabled == Some(false));
     let pool = match Pool::open(home, &effective_cwd(args), lane_slots()) {
         Ok(pool) => pool,
         Err(LaneError::NotARepo(dir)) if args.worktree => {
@@ -48,9 +49,10 @@ pub(crate) fn claim_lane(
             ));
         }
         Err(LaneError::NotARepo(_)) => return Ok((None, None)),
+        Err(LaneError::NoWorkTree(_)) if stays => return Ok((None, None)),
         Err(error) => return Err(error.to_string()),
     };
-    if args.here || (!args.worktree && configured_lanes().enabled == Some(false)) {
+    if stays {
         return Ok((None, Some(pool)));
     }
     let session = session

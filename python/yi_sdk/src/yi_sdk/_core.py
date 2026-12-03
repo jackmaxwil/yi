@@ -608,6 +608,8 @@ def check(options, attached):
         raise TypeError(f"isolation= takes \"none\", \"worktree\" or \"container:<image>\", not {isolation!r}")
     if isinstance(isolation, str) and isolation.startswith("container:"):
         raise NotYet(CONTAINED_ROOT)
+    if isolation not in (None, "none", "worktree"):
+        raise ValueError(f"isolation= takes \"none\", \"worktree\" or \"container:<image>\", not {isolation!r}")
     if attached and hasattr(options.get("model"), "flags"):
         raise NotYet("model=: a cassette is a launch flag, and `yi serve` refuses `--faux`; name a model id")
     for word in NARROWING:

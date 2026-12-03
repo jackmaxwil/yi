@@ -197,7 +197,8 @@ impl ChildTree {
         child_id: &str,
         plan: &Carry,
     ) -> Result<(Self, Vec<String>), LaneError> {
-        let head = git(parent, &["rev-parse", "--verify", "HEAD^{commit}"])?;
+        let head = git(parent, &["rev-parse", "--verify", "HEAD^{commit}"])
+            .map_err(|_| LaneError::NoCommit(parent.to_path_buf()))?;
         // Status paths are the repository's and a session may sit in a subdirectory of it.
         let top = git(parent, &["rev-parse", "--show-toplevel"])?;
         let top = PathBuf::from(top.trim_end());

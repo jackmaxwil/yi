@@ -84,6 +84,18 @@ impl Rig {
         flags: &[&str],
         calls: &[(&str, Value)],
     ) -> Result<Ran, Box<dyn Error>> {
+        self.ask_at(&self.project, place, flags, calls)
+    }
+
+    /// Invariant: git looks for a repository no higher than the rig's folder, so a lane is never
+    /// claimed from whatever repository the temp folder sits in.
+    fn ask_at(
+        &self,
+        dir: &std::path::Path,
+        place: &[&str],
+        flags: &[&str],
+        calls: &[(&str, Value)],
+    ) -> Result<Ran, Box<dyn Error>> {
         let args = |value: &Value| value.as_object().cloned().unwrap_or_else(Map::new);
         let mut lines = Vec::new();
         for (index, (tool, value)) in calls.iter().enumerate() {
@@ -105,7 +117,8 @@ impl Rig {
             .args(place)
             .args(flags)
             .arg("go")
-            .current_dir(&self.project)
+            .current_dir(dir)
+            .env("GIT_CEILING_DIRECTORIES", &*self.dir)
             .output()?;
         Ok(Ran {
             code: output.status.code(),
@@ -381,20 +394,69 @@ fn a_root_isolation_the_launch_cannot_honour_is_refused_by_name() -> TestResult 
             "the model was called: {place:?}"
         );
     }
-    let out = yi_command(&rig.home)
-        .args([
-            "ask",
-            "--model",
-            "faux/faux-1",
-            "--isolation",
-            "worktree",
-            "go",
-        ])
-        .current_dir(&*rig.dir)
+    let plain = rig.dir.join("plain");
+    std::fs::create_dir_all(&plain)?;
+    let ran = rig.ask_at(&plain, &["--isolation", "worktree"], &[], &[])?;
+    assert_eq!(ran.code, Some(1), "{}", ran.stderr);
+    assert!(
+        ran.stderr.contains("is in no git repository"),
+        "{}",
+        ran.stderr
+    );
+    Ok(())
+}
+
+fn git_in(dir: &std::path::Path, args: &[&str]) -> Result<(), Box<dyn Error>> {
+    let out = yi_tools::keyless_command("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+        .args(args)
+        .current_dir(dir)
         .output()?;
-    let said = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(1), "{said}");
-    assert!(said.contains("is in no git repository"), "{said}");
+    match out.status.success() {
+        true => Ok(()),
+        false => Err(String::from_utf8_lossy(&out.stderr).into_owned().into()),
+    }
+}
+
+/// Dies with a bare repository nested in another read as that outer repository: its lane is
+/// added to the outer `.git`; and with a repository holding no commit refused in raw git text.
+#[test]
+fn a_lane_is_never_claimed_from_a_bare_or_an_empty_repository() -> TestResult {
+    let rig = rig("bare")?;
+    let outer = rig.dir.join("outer");
+    std::fs::create_dir_all(&outer)?;
+    git_in(&outer, &["init", "-q", "-b", "main"])?;
+    std::fs::write(outer.join("a.txt"), "a\n")?;
+    git_in(&outer, &["add", "a.txt"])?;
+    git_in(&outer, &["commit", "-qm", "outer"])?;
+    git_in(&outer, &["init", "-q", "--bare", "inner.git"])?;
+    let bare = outer.join("inner.git");
+    for place in [&["--isolation", "worktree"][..], &["--lanes"]] {
+        let ran = rig.ask_at(&bare, place, &[], &[])?;
+        assert_eq!(ran.code, Some(1), "{place:?}: {}", ran.stderr);
+        assert!(
+            ran.stderr.contains("no work tree beside it"),
+            "{place:?}: {}",
+            ran.stderr
+        );
+        let added = std::fs::read_dir(outer.join(".git/worktrees")).map_or(0, Iterator::count);
+        assert_eq!(
+            added, 0,
+            "{place:?}: a lane was added to the outer repository"
+        );
+    }
+    let empty = rig.dir.join("empty");
+    std::fs::create_dir_all(&empty)?;
+    git_in(&empty, &["init", "-q"])?;
+    let ran = rig.ask_at(&empty, &["--isolation", "worktree"], &[], &[])?;
+    assert_eq!(ran.code, Some(1), "{}", ran.stderr);
+    assert!(
+        ran.stderr
+            .contains("has no commit yet, and a lane starts from one"),
+        "{}",
+        ran.stderr
+    );
+    assert!(!ran.stderr.contains("rev-parse"), "{}", ran.stderr);
     Ok(())
 }
 

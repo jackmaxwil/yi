@@ -395,7 +395,7 @@ class Review(Live):
         self.assertEqual((len(lanes), (self.repo / "note.txt").exists()), (2, False))
         self.assertEqual([(lane.parent / "README.md").read_text() for lane in lanes], [(self.repo / "README.md").read_text()] * 2)
 
-    def test_here_with_isolation_worktree_is_refused_at_launch_in_both_twins(self):
+    def test_here_with_isolation_worktree_or_an_unknown_place_is_refused_at_launch_in_both_twins(self):
         async def twin():
             await yi.aio.Yi(home=self.home, bin=BIN).ask("Go.", model="faux/faux-1", here=True, isolation="worktree")
 
@@ -404,6 +404,11 @@ class Review(Live):
             with self.assertRaises(yi.Failed) as raised:
                 run()
             self.assertIn("--isolation worktree: --here works in this directory", str(raised.exception))
+        with mock.patch.object(subprocess, "Popen", side_effect=AssertionError("a process was started")):
+            for run in (lambda: self.yi.ask("Go.", isolation="bogus"),
+                        lambda: asyncio.run(yi.aio.Yi(home=self.home, bin=BIN).ask("Go.", isolation="bogus"))):
+                with self.assertRaises(ValueError):
+                    run()
 
     def test_a_wall_yi_acp_refuses_leaves_no_yi_acp_process_behind_in_either_twin(self):
         started = []

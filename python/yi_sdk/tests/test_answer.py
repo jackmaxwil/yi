@@ -122,6 +122,9 @@ class Launch(unittest.TestCase):
         self.assertIn("a child the root starts without isolation would run its bash on the host", str(contained.exception))
         with self.assertRaises(TypeError):
             yi_sdk._core.check({"isolation": True}, False)
+        with self.assertRaises(ValueError) as unknown:
+            yi_sdk._core.check({"isolation": "bogus"}, False)
+        self.assertIn("takes \"none\", \"worktree\" or \"container:<image>\", not 'bogus'", str(unknown.exception))
         with self.assertRaises(yi_sdk.NotYet) as attached:
             yi_sdk._core.check({"isolation": "worktree"}, True)
         self.assertIn("take no `--isolation`", str(attached.exception))

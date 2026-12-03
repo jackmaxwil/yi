@@ -781,7 +781,7 @@ which `yi ask` takes too and means the same. `isolation=` is the word a child ta
 | unset | unset | a lane, a git worktree of its own under `~/.yi/lanes`, when `lanes.enabled` is not `false` and the directory is in a repository; else this directory. A `testing.faux` model works in this directory unless a lane is asked for |
 | `True` | unset or `"none"` | this directory |
 | unset | `"none"` | this directory, as `here=True` |
-| unset | `"worktree"` | a lane, even with `lanes.enabled: false` in config and with a `testing.faux` model; outside a repository the session does not open (`Failed`, `yi ask` exits 1: `--isolation worktree: <dir> is in no git repository`) |
+| unset | `"worktree"` | a lane, even with `lanes.enabled: false` in config and with a `testing.faux` model; outside a repository the session does not open (`Failed`, `yi ask` exits 1: `--isolation worktree: <dir> is in no git repository`), nor in a repository with no commit yet (`<dir> has no commit yet, and a lane starts from one`) or one with no work tree beside its git directory, such as a bare repository (`… no lane is claimed from it`; without `isolation=` that one refuses too, unless `here=True` or `lanes.enabled: false` claims nothing) |
 | `True` | `"worktree"` | refused at launch, exit 2, no model call: `--isolation worktree: --here works in this directory and claims no lane; give one` |
 | any | `"container:<image>"` | `NotYet`: a root's tools do not run in a container yet (only `bash` moves into one, and a child the root starts without isolation would run its `bash` on the host); a child takes it |
 
@@ -791,6 +791,11 @@ work, and when the session closes Yi keeps whatever it left uncommitted there an
 lists them. Every wall and scope word below holds in a lane as it does here: `scope=` and a
 relative deny path are read in the lane, and each deny entry also walls the same path in the
 checkout, so a walled `.env` is unreadable by either path.
+
+Where a session works is each process's own word, not part of the session: Yi records no place
+with it. A reopen (`yi.session(id)`, `last=True`, `yi ask --continue`) works where its own
+`here=` and `isolation=` say, so a session that worked in a lane and is reopened with
+`isolation="none"` works in this directory from then on, and the lane keeps what it held.
 
 ```python
 a = yi.ask("Draft the notes.", isolation="worktree")    # the checkout is untouched; the lane holds the draft
