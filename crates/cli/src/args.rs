@@ -143,13 +143,7 @@ impl Args {
             reason: format!("scope: {reason}"),
             class: yi_types::telemetry::ErrorClass::RefusalConfig,
         };
-        // Incident: from a folder, `/abs/**` was re-based to `sub//abs/**` and journaled.
-        let climbs = |glob: &&String| glob.split(['/', ',', '{', '}']).any(|part| part == "..");
-        if let Some(glob) = (self.scope.iter()).find(|glob| glob.starts_with('/') || climbs(glob)) {
-            return Err(refused(format!(
-                "{glob:?} is not relative to the working directory, or climbs out of it with `..`"
-            )));
-        }
+        self.scope_typed()?;
         let scope = self.repo_scope(checkout);
         let place = if scope.is_empty() {
             String::new()
@@ -172,6 +166,77 @@ impl Args {
                 .map_err(refused)?;
         }
         Ok(())
+    }
+
+    pub(crate) fn scope_typed(&self) -> Result<(), crate::Refused> {
+        // Incident: from a folder, `/abs/**` was re-based to `sub//abs/**` and journaled.
+        let climbs = |glob: &&String| glob.split(['/', ',', '{', '}']).any(|part| part == "..");
+        match (self.scope.iter()).find(|glob| glob.starts_with('/') || climbs(glob)) {
+            Some(glob) => Err(crate::Refused {
+                code: 2,
+                reason: format!(
+                    "scope: {glob:?} is not relative to the working directory, or climbs out of it with `..`"
+                ),
+                class: yi_types::telemetry::ErrorClass::RefusalConfig,
+            }),
+            None => Ok(()),
+        }
+    }
+
+    pub(crate) fn admit(&self, words: &yi_types::acp_method::AcpLaunchWords) -> Result<(), String> {
+        let configured = (config().permissions.as_ref()).and_then(|p| p.allow.clone());
+        let args = self.with_words(words).map_err(|refused| refused.reason)?;
+        let cwd = crate::effective_cwd(&args);
+        (args.wall(&cwd, &cwd))
+            .and_then(|_| args.allow_rules(&configured.unwrap_or_default()))
+            .and_then(|_| args.launch_name())
+            .and_then(|_| args.scope_typed())
+            .map(drop)
+            .map_err(|refused| refused.reason)
+    }
+
+    /// One daemon session's launch words over the worker's own flags, each as its flag reads.
+    pub(crate) fn with_words(
+        &self,
+        words: &yi_types::acp_method::AcpLaunchWords,
+    ) -> Result<Self, crate::Refused> {
+        let refused = |reason: String| crate::Refused {
+            code: 2,
+            reason,
+            class: yi_types::telemetry::ErrorClass::RefusalConfig,
+        };
+        let mut args = self.clone();
+        args.scope.extend(words.scope.iter().cloned());
+        let walls = [
+            ("deny-write", &words.deny_write),
+            ("deny-read", &words.deny_read),
+            ("deny-url", &words.deny_url),
+        ];
+        for (flag, values) in walls {
+            (args.deny).extend(values.iter().map(|value| (flag.to_owned(), value.clone())));
+        }
+        args.allow.extend(words.allow.iter().cloned());
+        args.name = words.name.clone().or(args.name);
+        if let Some(tokens) = words.tokens {
+            args.tokens =
+                Some(parse_tokens(&tokens.0.to_string()).map_err(|e| refused(e.to_string()))?);
+        }
+        if let Some(secs) = words.deadline_s {
+            if secs == 0 {
+                return Err(refused(
+                    "deadline_s takes a number of seconds, 1 or more".to_owned(),
+                ));
+            }
+            args.deadline = Some(secs);
+        }
+        if let Some(system) = &words.system {
+            args.system = system.clone();
+        }
+        if words.here || words.isolation.is_some() {
+            let placed = where_to_work(words.isolation.clone(), words.here, false, false);
+            (args.here, args.worktree) = placed.map_err(|e| refused(e.to_string()))?;
+        }
+        Ok(args)
     }
 
     /// Invariant: `yi ask` and `yi acp` reopen session `id` with the narrowing it journaled: its

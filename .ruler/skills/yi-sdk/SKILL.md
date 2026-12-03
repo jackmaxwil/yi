@@ -83,7 +83,8 @@ with yi.session() as s:
 
 `docs.cancel()` before its run starts drops that one alone. `since=` follows the active branch at
 entry granularity (deltas are live only); `yi.EntriesCut` carries `cursor` when a live
-commit's ancestry was capped, and `events(since=cut.cursor)` gets the rest. Not on a daemon session.
+commit's ancestry was capped, and `events(since=cut.cursor)` gets the rest. On a daemon session the
+replay goes to this client alone.
 
 ## Approvals and questions
 
@@ -267,12 +268,18 @@ directory is a repository, else here; `here=True` (or `isolation="none"`) is thi
 `isolation="worktree"` is a lane even with lanes off in config or a faux model. Both at once are
 refused at launch (`yi.Failed`, exit 2). The wall and scope hold in the lane, each deny entry in both trees.
 
+## Launch words on a daemon session
+
+`yi.connect(sock).session(cwd=..., scope=..., deny_read=..., system=..., tokens=...)` sends every other
+launch word on that session's `session/new`: the daemon's shared worker binds them to that session
+alone, any client that joins meets the narrowing, and a reopen keeps it. A daemon too old for them
+gets its new session deleted and the program a `yi.Failed` naming the words.
+
 ## NotYet
 
 A word whose door the wire lacks raises `yi.NotYet` naming the issue; nothing is faked. Today:
 `role=` and `partition=` on a root (a child takes them), `isolation="container:<image>"`
-(a child takes it); `system=`, `here=`, `isolation=`, `session_dir=`, `deadline_s=`, `unattended=`,
-`allow=`, `name=`, `tokens=`, `scope=`, `deny_write=`/`deny_read=`/`deny_url=`, `events(since=)` and a prompt's `check=` on any daemon session; and
+(a child takes it); `session_dir=`, `unattended=` and a prompt's `check=` on any daemon session; and
 on a joined one a mode word for `approve=`, `model=` and `thinking=`. The table in `docs/sdk.md` is current; read it before reaching
 past the five stable names. An older `yi` that does not speak ACP 2 fails at open with `yi.Failed`.
 

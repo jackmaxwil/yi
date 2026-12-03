@@ -61,6 +61,10 @@ class Replay:
         frame = dict(frame)
         if "method" not in frame and frame.get("id") in self.ids:
             frame["id"] = self.ids[frame["id"]]
+        tag = ((frame.get("params") or {}).get("_meta") or {}).get("yi", {}).get("replayTo")
+        if tag in self.ids:
+            # The daemon tags a replay with the id its client sent, so the recorded id maps as a reply's does.
+            frame["params"] = {**frame["params"], "_meta": {"yi": {"replayTo": self.ids[tag]}}}
         return frame
 
     def answers(self):
@@ -540,7 +544,7 @@ class Created(unittest.TestCase):
     def test_ask_mode_with_no_function_and_a_missing_door_raise_at_the_call(self):
         with self.assertRaises(ValueError):
             _core.Core({"approve": "ask"}, attached=True)
-        for options, door in (({"system": "Be terse."}, "apex/yi#2469"), ({"here": True}, "lanes.enabled"),
+        for options, door in (({"session_dir": "/s"}, "where the daemon does"), ({"unattended": True}, "--headless"),
                               ({"model": yi_sdk.testing.faux(["x"])}, "--faux")):
             with self.assertRaises(yi_sdk.NotYet) as raised:
                 _core.Core(options, attached=True)
@@ -552,6 +556,61 @@ class Created(unittest.TestCase):
             yi_sdk.connect(path)
         self.assertIn(f"`yi serve --socket {path}`", str(raised.exception))
 
+
+
+class DaemonWords(unittest.TestCase):
+    """A daemon session's launch words and its cursor, over a recorded `yi serve`."""
+
+    WORDS = {"cwd": "/scratch/attach_since/repo", "scope": "notes/**", "deny_read": "secret.txt"}
+
+    def opened(self, pipe):
+        core = _core.Core(dict(self.WORDS), attached=True)
+        pipe.run(core.hello())
+        pipe.run(core.join(None))
+        for text in ("say one", "say two"):
+            pipe.run(core.finish(pipe.run(core.start(text))))
+        return core
+
+    def cursor(self):
+        sent = [e["frame"] for e in frames("attach_since") if e["dir"] == "out"]
+        return next(f for f in sent if f.get("method") == "session/resume")["params"]["_meta"]["yi"]["replayAfter"]
+
+    def test_the_words_ride_session_new_and_a_cursor_replays_to_this_client(self):
+        # Dies with a word left off `session/new`, or a daemon session's catch-up refused or misread.
+        pipe = Replay("attach_since")
+        core = self.opened(pipe)
+        new = next(f for f in pipe.sent if f.get("method") == "session/new")
+        self.assertEqual(new["params"]["_meta"]["yi"]["launch"], {"scope": ["notes/**"], "denyRead": ["secret.txt"]})
+        feed = pipe.run(core.entries(self.cursor()))
+        self.assertTrue(feed.mine)
+        self.assertIn("two", " ".join(said(stored) for stored in feed.out))
+        self.assertNotIn("one", " ".join(said(stored) for stored in feed.out))
+
+    def test_a_replay_tagged_for_another_client_is_not_this_feeds(self):
+        # Dies with a replay the daemon fanned out read as this client's own: an old daemon routes none.
+        pipe = Replay("attach_since")
+        core = self.opened(pipe)
+        for frame in pipe.incoming:
+            if ((frame.get("params") or {}).get("_meta") or {}).get("yi", {}).get("replayTo"):
+                frame["params"]["_meta"]["yi"]["replayTo"] = "another-client"
+        with self.assertRaises(yi_sdk.Failed) as fanned:
+            pipe.run(core.entries(self.cursor()))
+        self.assertIn("did not send the replay to this client alone", str(fanned.exception))
+        self.assertEqual(core.feeds, [])
+
+    def test_a_daemon_that_ignores_the_words_has_its_session_deleted_and_is_named(self):
+        # Dies with a session opened wider than asked handed to the program: the recording's daemon
+        # predates the words and answers `session/new` without holding them.
+        pipe = Replay("attach_created_turn")
+        pipe.requests.insert(2, {"jsonrpc": "2.0", "id": "d1", "method": "session/delete"})
+        core = _core.Core({"cwd": "/scratch/attach_turn/repo", "deny_read": "secret.txt", "tokens": 9}, attached=True)
+        pipe.run(core.hello())
+        with self.assertRaises(yi_sdk.Failed) as old:
+            pipe.run(core.join(None))
+        self.assertIn("deny_read, tokens: this yi", str(old.exception))
+        self.assertIn("ignores `_meta.yi.launch`", str(old.exception))
+        deleted = [f for f in pipe.sent if f.get("method") == "session/delete"]
+        self.assertEqual([f["params"]["sessionId"] for f in deleted], [core.sid])
 
 
 def said(stored):
@@ -700,11 +759,6 @@ class Since(unittest.TestCase):
         self.assertIn(f"FEED_CAP ({_core.FEED_CAP})", str(cut.exception))
         self.assertEqual(over.out, [], "a closed feed kept taking entries")
 
-    def test_a_daemon_session_refuses_a_cursor_by_its_reason(self):
-        core = _core.Core({}, attached=True)
-        with self.assertRaises(yi_sdk.NotYet) as raised:
-            drive(core.entries("x"), [])
-        self.assertIn("every client attached", str(raised.exception))
 
 if __name__ == "__main__":
     unittest.main()

@@ -400,6 +400,44 @@ pub struct AcpRequestYiMeta {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub check: Vec<String>,
+    /// On `session/new`: that one session's [`AcpLaunchWords`], kept raw here so a word of the
+    /// wrong shape refuses the session instead of reading as absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch: Option<Value>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// The words a `session/new` binds to that one session as `yi acp`'s launch flags bind its root;
+/// a daemon's worker holds many sessions, so a flag would bind them all. Unknown keys refuse.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpLaunchWords {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scope: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deny_write: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deny_read: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deny_url: Vec<String>,
+    /// `permissions.allow` entries, `TOOL PATTERN`, for this session only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<crate::plan::doc::TokenBudget>,
+    /// The session's wall clock in whole seconds from each build of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deadline_s: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub here: bool,
+    /// `none` or `worktree`, as `--isolation` takes them for a root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isolation: Option<String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -417,6 +455,7 @@ impl Default for AcpRequestYiMeta {
             replay_after: None,
             schema: None,
             check: Vec::new(),
+            launch: None,
             extra: Map::new(),
         }
     }

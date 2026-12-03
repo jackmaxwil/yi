@@ -20,6 +20,7 @@ mod lend;
 mod mail;
 mod manage;
 mod pending;
+mod replay;
 mod settings;
 mod show;
 mod turns;
@@ -47,7 +48,7 @@ pub(crate) enum Input {
     ClientLine(ClientId, Value),
     ClientClosed(ClientId),
     WorkerLine(String, u64, Value, String),
-    WorkerNotification(String, u64, String, String),
+    WorkerNotification(String, u64, String, Option<String>, String),
     WorkerReply(String, Value),
     WorkerClosed(String, u64),
     SwapTimeout(String, u64, crate::swap::Stage),
@@ -762,19 +763,6 @@ impl Supervisor {
         }
     }
 
-    /// [`Supervisor::handle_worker_line`]'s fan-out; a notification ahead of its entry parks there.
-    fn relay_notification(&mut self, root: String, session_id: String, line: String) {
-        let Some(entry) = self.sessions.get(&session_id) else {
-            if let Ok(frame) = serde_json::from_str(&line) {
-                self.handle_worker_line(root, frame, line);
-            }
-            return;
-        };
-        for &client in &entry.attached {
-            self.send_client(client, line.clone());
-        }
-    }
-
     fn handle_worker_closed(&mut self, root: String) {
         if let Some(mut worker) = self.workers.remove(&root) {
             let _reap = worker.child.start_kill();
@@ -966,10 +954,10 @@ pub fn run_daemon(options: DaemonOptions, runtime: tokio::runtime::Runtime) -> i
                         supervisor.handle_worker_line(root, frame, line);
                     }
                 }
-                Input::WorkerNotification(root, generation, session_id, line) => {
+                Input::WorkerNotification(root, generation, session_id, to, line) => {
                     if supervisor.serves(&root, generation) {
                         let _span = yi_types::trace::span("daemon worker session/update");
-                        supervisor.relay_notification(root, session_id, line);
+                        supervisor.relay_notification(root, session_id, to, line);
                     }
                 }
                 Input::WorkerReply(root, frame) => {
@@ -1105,7 +1093,12 @@ mod tests {
         let (sink, mut seen) = mpsc::channel(4);
         supervisor.clients.insert(7, sink);
         let line = r#"{"params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"text":"h\u00e9 "}},"sessionId":"pinned"},"jsonrpc":"2.0", "method":"session/update"}"#;
-        supervisor.relay_notification("/repo".to_owned(), "pinned".to_owned(), line.to_owned());
+        supervisor.relay_notification(
+            "/repo".to_owned(),
+            "pinned".to_owned(),
+            None,
+            line.to_owned(),
+        );
         assert_eq!(seen.try_recv().map_err(|e| e.to_string())?, line);
         Ok(())
     }

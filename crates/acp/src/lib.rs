@@ -9,6 +9,8 @@ pub mod daemon;
 mod fork;
 mod forward;
 pub mod host;
+mod launch;
+pub use launch::Admit;
 pub mod method;
 mod quota;
 pub mod replay;
@@ -30,9 +32,7 @@ use std::sync::{Arc, Mutex};
 use agent_client_protocol_schema::v2 as acp;
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
-use yi_runtime::session_store::{
-    CreateOptions, JsonlRepo, SessionRepo, SharedSession, lock_session,
-};
+use yi_runtime::session_store::{JsonlRepo, SessionRepo, SharedSession, lock_session};
 use yi_runtime::{AgentSession, Asker, Shower, SubagentHost, pickable_models, select_model};
 use yi_types::acp::AcpMeta;
 use yi_types::acp_method::{
@@ -61,6 +61,7 @@ pub type SessionBuilder = Arc<
             Option<Asker>,
             Option<Shower>,
             Option<&str>,
+            Option<&yi_types::acp_method::AcpLaunchWords>,
         ) -> Result<(AgentSession, Arc<SubagentHost>), String>
         + Send
         + Sync,
@@ -74,6 +75,7 @@ pub struct AcpOptions {
     pub session_dir: PathBuf,
     pub cwd: PathBuf,
     pub build: SessionBuilder,
+    pub admit: Admit,
     pub agent_version: String,
     pub name: Option<String>,
     /// Asked once per new session, so a default saved since the worker started is the one shown.
@@ -149,6 +151,11 @@ struct AcpState {
     wake: tokio::sync::mpsc::WeakUnboundedSender<attach::Incoming>,
     defaults: Arc<dyn Fn() -> Option<SessionDefaults> + Send + Sync>,
     build: SessionBuilder,
+    admit: Admit,
+    /// Each session's launch words, held for this worker's life so every rebuild takes them.
+    launched: HashMap<String, yi_types::acp_method::AcpLaunchWords>,
+    /// The id of the `session/resume` being answered, which its replay frames carry.
+    replay_to: Option<Value>,
     sink: LineSink,
     pending: PendingAsks,
     agent_version: String,
@@ -224,7 +231,13 @@ impl AcpState {
         );
         let built = {
             let _span = yi_types::trace::span("acp.build_session");
-            (self.build)(Some(asker), self.shower(&session_id), Some(&session_id))
+            let words = self.launched.get(&session_id);
+            (self.build)(
+                Some(asker),
+                self.shower(&session_id),
+                Some(&session_id),
+                words,
+            )
         };
         self.adopt(store, built)
     }
@@ -357,6 +370,7 @@ impl AcpState {
             .sessions
             .get(session_id)
             .is_some_and(|handle| handle.running.load(Ordering::SeqCst));
+        meta.yi.launched = self.launched.contains_key(session_id);
         meta
     }
 
@@ -478,37 +492,7 @@ impl AcpState {
         }
         match method {
             "initialize" => self.initialize(params),
-            "session/new" => {
-                let lent = client_tools::declared(params)?;
-                self.name_free()?;
-                let creating = yi_types::trace::span("acp.repo_create");
-                let store = self
-                    .repo
-                    .create(CreateOptions::default())
-                    .map_err(|error| (INTERNAL_ERROR, error.to_string()))?;
-                drop(creating);
-                self.named(Some(&store))?;
-                self.note_shows(&lock_session(&store).metadata().id.clone(), params);
-                let Some(defaults) = (self.defaults)() else {
-                    let session_id = self
-                        .attach(&store)
-                        .map_err(|error| (INTERNAL_ERROR, error))?;
-                    self.lend_new(&session_id, lent)?;
-                    self.emit_servers_notice(&session_id, params);
-                    return Ok(json!(self.session_result(&session_id)));
-                };
-                let options = options_for(
-                    &defaults.model,
-                    defaults.model.clamp_effort(defaults.effort),
-                    mode_value(Some(defaults.mode)),
-                );
-                let session_id = self.attach_later(&store);
-                self.lend_new(&session_id, lent)?;
-                self.emit_servers_notice(&session_id, params);
-                let mut result = self.session_result(&session_id);
-                result.config_options = options;
-                Ok(json!(result))
-            }
+            "session/new" => self.new_session(params),
             "session/cancel" => {
                 self.unqueue(params, None)?;
                 let (handle, id) = self.session(params)?;
@@ -596,6 +580,7 @@ impl AcpState {
                 }
                 crate::resident::forget(&id);
                 let _left = yi_runtime::discard_session_forks(&id);
+                self.launched.remove(&id);
                 self.closed.insert(id.clone());
                 self.repo
                     .delete(&id)
@@ -880,6 +865,9 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
         wake: line_tx.downgrade(),
         defaults: options.defaults,
         build: options.build,
+        admit: options.admit,
+        launched: HashMap::new(),
+        replay_to: None,
         sink: Arc::clone(&sink),
         pending: Arc::clone(&pending),
         agent_version: options.agent_version,
@@ -968,6 +956,7 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
                         "_yi/suggest" => state.suggest(id.clone(), &params),
                         "_yi/slash" => state.slash(id.clone(), &params),
                         "_yi/host" => state.host(id.clone(), &params),
+                        "session/resume" => Some(state.resume_for(&id, &params)),
                         _ => Some(state.handle(&method, &params)),
                     };
                     if let Some(outcome) = outcome {

@@ -137,17 +137,18 @@ def state(pid):
 
 
 class Launch(unittest.TestCase):
-    def test_a_session_directory_and_a_deadline_are_launch_flags_a_daemon_session_refuses(self):
+    def test_a_deadline_rides_a_daemon_sessions_new_and_its_directory_is_refused(self):
         args = yi_sdk._core.argv("/bin/yi", {"session_dir": pathlib.Path("/s"), "deadline_s": 90.5})
         self.assertEqual(args[args.index("--session-dir") + 1:args.index("--session-dir") + 2], ["/s"])
         self.assertEqual(args[args.index("--deadline") + 1:args.index("--deadline") + 2], ["90"])
         yi_sdk._core.check({"session_dir": "/s", "deadline_s": 90}, False)
-        for word, door in (("session_dir", "session directory"), ("deadline_s", "--deadline")):
-            with self.assertRaises(yi_sdk.NotYet) as raised:
-                yi_sdk._core.check({word: 1}, True)
-            self.assertIn(door, str(raised.exception))
+        with self.assertRaises(yi_sdk.NotYet) as raised:
+            yi_sdk._core.check({"session_dir": 1}, True)
+        self.assertIn("session directory", str(raised.exception))
+        # Dies with a fractional deadline sent on, or the word dropped from a daemon session's `session/new`.
+        self.assertEqual(yi_sdk._core.Core({"deadline_s": 90.5}, attached=True).launch(), {"deadlineS": 90})
 
-    def test_scope_and_the_wall_are_repeated_launch_flags_a_daemon_session_refuses(self):
+    def test_scope_and_the_wall_are_repeated_launch_flags_and_a_daemon_sessions_words(self):
         words = {"scope": "evals/**", "deny_write": ["secrets", pathlib.Path("keys")], "deny_read": (),
                  "deny_url": ["https://x.test/a", "local://notes"]}
         yi_sdk._core.check(words, False)
@@ -158,12 +159,12 @@ class Launch(unittest.TestCase):
         for wrong in (3, [b"secrets"], {"a": 1}):
             with self.assertRaises(TypeError, msg=wrong):
                 yi_sdk._core.check({"deny_read": wrong}, False)
-        for word, flag in yi_sdk._core.NARROWING.items():
-            with self.assertRaises(yi_sdk.NotYet) as raised:
-                yi_sdk._core.check({word: "x"}, True)
-            self.assertIn(f"{word}=: the daemon's workers launch with its own flags, and `{flag}`", str(raised.exception))
+        # Dies with a narrowing word dropped from a daemon session's `session/new`, or an empty one sent.
+        self.assertEqual(yi_sdk._core.Core(words, attached=True).launch(),
+                         {"scope": ["evals/**"], "denyWrite": ["secrets", "keys"],
+                          "denyUrl": ["https://x.test/a", "local://notes"]})
 
-    def test_allow_name_and_tokens_are_launch_flags_a_daemon_session_refuses(self):
+    def test_allow_name_and_tokens_are_launch_flags_and_a_daemon_sessions_words(self):
         # Dies with a word sent as anything but its own `yi acp` flag, or a bad value let through to Yi.
         words = {"allow": ["write write docs/**", "bash git status*"], "name": "Release notes", "tokens": 4000}
         yi_sdk._core.check(words, False)
@@ -177,10 +178,8 @@ class Launch(unittest.TestCase):
             with self.assertRaises(error, msg=(word, wrong)):
                 yi_sdk._core.check({word: wrong}, False)
         yi_sdk._core.check({"tokens": 1}, False)
-        for word, door in (("allow", "--allow"), ("name", "--name"), ("tokens", "--tokens")):
-            with self.assertRaises(yi_sdk.NotYet) as raised:
-                yi_sdk._core.check({word: words[word]}, True)
-            self.assertIn(f"the daemon's workers take no `{door}`", str(raised.exception))
+        self.assertEqual(yi_sdk._core.Core({**words, "system": "Be terse."}, attached=True).launch(),
+                         {"allow": words["allow"], "name": "Release notes", "tokens": 4000, "system": "Be terse."})
 
     def test_a_name_on_a_reopened_session_is_refused_before_anything_is_sent(self):
         for sid, last in (("01a22c77-1fb2-7db3-a378-fde3760811a5", False), ("Release notes", False), (None, True)):
@@ -188,7 +187,7 @@ class Launch(unittest.TestCase):
                 next(yi_sdk._core.Core({"name": "Renamed"}).open(sid, last))
             self.assertIn("name= names a new session", str(raised.exception))
 
-    def test_isolation_is_a_launch_flag_a_container_or_a_daemon_session_refuses(self):
+    def test_isolation_is_a_launch_flag_and_a_container_root_is_refused(self):
         # Dies with the word dropped, or with a container root launched as a lane: its bash would leave the lane.
         for word in ("worktree", "none"):
             args = yi_sdk._core.argv("/bin/yi", {"isolation": word})
@@ -202,9 +201,8 @@ class Launch(unittest.TestCase):
         with self.assertRaises(ValueError) as unknown:
             yi_sdk._core.check({"isolation": "bogus"}, False)
         self.assertIn("takes \"none\", \"worktree\" or \"container:<image>\", not 'bogus'", str(unknown.exception))
-        with self.assertRaises(yi_sdk.NotYet) as attached:
-            yi_sdk._core.check({"isolation": "worktree"}, True)
-        self.assertIn("take no `--isolation`", str(attached.exception))
+        self.assertEqual(yi_sdk._core.Core({"isolation": "worktree", "here": True}, attached=True).launch(),
+                         {"isolation": "worktree", "here": True})
 
     def test_a_wall_yi_acp_refuses_raises_wall_refused_and_any_other_failure_stays_failed(self):
         # Dies with a launch refusal read as a generic failure: a program cannot tell "git already holds the file"
