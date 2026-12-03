@@ -7,6 +7,7 @@ decision: nothing new for an address spelled as a host: the proxy already refuse
 growth: +83 within the free band: the loopback field and its policy line in yi-tools, `Wall::names_loopback`, `narrow_loopback` and its two calls, the lane's hosts and `walled_host` with the dropped lane's row, `Sandbox::confines_network` and the network bar in `Table::unconfined`; weighed and left out: Landlock ABI 4 port rules on Linux, which would hold TCP to the proxy's port but not UDP and need kernel 6.7, so the refusal is smaller and closes more
 raise: crate runtime +66, crate tools +17, tests +239, comments +10
 cut: crates/runtime/src/wall/table.rs | Refused("the lane's remote, whose deny_url check lands in stage 3 of #2552"); | the lane remote's url column is a check now, so the pending refusal goes
+shares: #2561 both add one `mod` line to the integration test list, each its own module
 shares: #2549 both touch crates/runtime/src/wall.rs; this change adds `Wall::names_loopback` and one line in `Wall::denies_host`, away from #2549's parsing
 ---
 A session walled at launch now keeps its denied addresses on the network as well as in its tools. The wall is the list of paths and addresses a session was told not to touch. Nothing on main sets a wall at launch yet, so no session changes behaviour until the launch flags land; a wall a model gives its child behaves exactly as before.
