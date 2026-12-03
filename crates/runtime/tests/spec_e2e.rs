@@ -775,6 +775,7 @@ fn a_check_past_the_capture_cap_says_its_output_was_cut() -> TestResult {
         std::time::Duration::from_secs(60),
         RunKind::Run,
         None,
+        None,
     );
     assert!(run.tail.contains("CAPTURE_CAP 262144"), "{}", run.tail);
     Ok(())

@@ -354,6 +354,9 @@ pub fn hook(
     let spec = session.spec_handle();
     let clock = Mutex::new(None);
     let summary = GitSummary::new(cwd.clone(), session.tree_generation());
+    let contained = (wiring.wall.image.as_ref()).map(|image| {
+        format!("container: shell commands, checks and exec.spawn jobs run inside a container of {image}; Python a kernel cell runs itself, lent tools and MCP run on this machine")
+    });
     Arc::new(move || {
         let mut lines = Vec::new();
         let git = {
@@ -399,6 +402,7 @@ pub fn hook(
             .map(|name| format!(" · shell {name}"))
             .unwrap_or_default();
         lines.push(platform_line(&shell));
+        lines.extend(contained.clone());
         let (model, effort) = settings();
         let mode = broker
             .as_ref()
