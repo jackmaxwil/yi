@@ -788,9 +788,12 @@ which `yi ask` takes too and means the same. `isolation=` is the word a child ta
 A lane is cut from `main` (or `origin/main`, else `HEAD`), not from this directory's uncommitted
 work, and when the session closes Yi keeps whatever it left uncommitted there and says so on stderr
 (`lane 0 kept: 1 uncommitted path in ~/.yi/lanes/…/0; `yi lanes reap 0` discards them`); `yi lanes`
-lists them. Every wall and scope word below holds in a lane as it does here: `scope=` and a
-relative deny path are read in the lane, and each deny entry also walls the same path in the
-checkout, so a walled `.env` is unreadable by either path.
+lists them. A session in a lane works at the lane's top, even when launched from a folder of the
+repository: launched from `sub/`, `write("x.txt")` lands at the lane's `x.txt`, not `sub/x.txt`.
+Every wall and scope word below holds in a lane as it does here: a relative deny path or scope
+glob names its place in the repository from the folder it was given in (`.env` from `sub/` is
+`sub/.env`, `notes/**` is `sub/notes/**`), and each deny entry walls that place in the lane and
+in the checkout, so a walled `.env` is unreadable by either path.
 
 Where a session works is each process's own word, not part of the session: Yi records no place
 with it. A reopen (`yi.session(id)`, `last=True`, `yi ask --continue`) works where its own

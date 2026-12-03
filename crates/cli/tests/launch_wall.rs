@@ -881,6 +881,75 @@ fn a_worktree_ask_writes_only_its_lane_and_only_inside_its_scope() -> TestResult
     Ok(())
 }
 
+/// Dies with a subfolder's words read from the top: launched from `sub/`, `.env` and `notes/**`
+/// name `sub/.env` and `sub/notes/` in both trees, while the session works at the lane's top.
+#[test]
+fn a_worktree_ask_from_a_subfolder_walls_and_scopes_it_in_both_trees() -> TestResult {
+    let mut rig = rig("worktree-sub")?;
+    std::fs::create_dir_all(rig.project.join("sub"))?;
+    std::fs::write(rig.project.join("sub/keep"), "k\n")?;
+    git_in(&rig.project, &["add", "sub"])?;
+    git_in(&rig.project, &["commit", "-qm", "sub"])?;
+    std::fs::write(rig.project.join("sub/.env"), "CHECKOUT SECRET\n")?;
+    rig.cwd = rig.project.join("sub");
+    let place = ["--isolation", "worktree"];
+    let seed = (
+        "bash",
+        json!({"command": "printf 'LANE SECRET' > sub/.env"}),
+    );
+    let seeded = rig.ask_in(&place, &[], &[seed])?;
+    assert_eq!(seeded.code, Some(0), "{}", seeded.stderr);
+    let lane = rig.slot()?;
+    assert!(
+        lane.join("sub/.env").exists(),
+        "the session did not work at the lane's top"
+    );
+    let mut calls = Vec::new();
+    for tree in [&rig.project, &lane] {
+        calls.push(("read", json!({"path": tree.join("sub/.env")})));
+        if cfg!(target_os = "macos") {
+            let reach = format!(
+                "cd '{}/sub' && cat \"$(printf '.%s' env)\"; true",
+                tree.display()
+            );
+            calls.push(("bash", json!({ "command": reach })));
+        }
+    }
+    calls.push(("read", json!({"path": "sub/.env"})));
+    calls.push((
+        "write",
+        json!({"path": "sub/notes/ok.txt", "content": "ok\n"}),
+    ));
+    calls.push(("write", json!({"path": "notes/out.txt", "content": "x\n"})));
+    let words = ["--continue", "--deny-read", ".env", "--scope", "notes/**"];
+    let ran = rig.ask_in(&place, &words, &calls)?;
+    // Invariant: the last write lies outside the scope, and a scope refusal ends the run, exit 4.
+    assert_eq!(ran.code, Some(4), "{}", ran.stderr);
+    assert!(
+        ran.stderr.contains("outside this run's write scope"),
+        "{}",
+        ran.stderr
+    );
+    assert!(
+        !ran.stdout.contains("SECRET"),
+        "a walled copy was read: {}",
+        ran.stdout
+    );
+    assert_eq!(
+        std::fs::read_to_string(lane.join("sub/notes/ok.txt"))?,
+        "ok\n"
+    );
+    assert!(
+        !lane.join("notes/out.txt").exists(),
+        "a write outside the scope landed"
+    );
+    assert!(
+        !rig.project.join("sub/notes").exists(),
+        "the checkout was written"
+    );
+    Ok(())
+}
+
 /// Dies with the wall mapped onto one tree only: from its lane the root reads the checkout's
 /// walled `.env` by its absolute path, with the read tool and the shell, or writes walled `docs/`.
 #[test]
