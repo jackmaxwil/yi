@@ -56,6 +56,7 @@ pub fn wire_turn_checkpoints(
                 shadow: Arc::clone(&shadow),
                 flight: Flight::Idle,
                 noticed: false,
+                last: None,
             },
         );
     session.set_turn_start_hook(capture_hook(
@@ -106,6 +107,60 @@ struct CallCaptures {
     shadow: Arc<Shadow>,
     flight: Flight,
     noticed: bool,
+    /// The tree the newest per-call capture found: what the files were after the last call.
+    last: Option<String>,
+}
+
+/// Whether the project's files differ from what the prompt in hand started on; `None` where
+/// no capture can say (no git, a slow tree, a capture still running past its wait).
+pub type TreeProbe = Arc<dyn Fn() -> Option<bool> + Send + Sync>;
+
+const SETTLE_WAIT: Duration = Duration::from_secs(1);
+
+fn settled() -> &'static std::sync::Condvar {
+    static SETTLED: std::sync::Condvar = std::sync::Condvar::new();
+    &SETTLED
+}
+
+/// The tree after the last call, once the capture that call started has finished.
+fn settled_tree(cwd: &Path) -> Option<String> {
+    let trees = calls().lock().unwrap_or_else(PoisonError::into_inner);
+    let flying = |trees: &mut HashMap<PathBuf, CallCaptures>| {
+        (trees.get(cwd))
+            .is_some_and(|tree| matches!(tree.flight, Flight::Running | Flight::RunningWithPending))
+    };
+    let (trees, _) = settled()
+        .wait_timeout_while(trees, SETTLE_WAIT, flying)
+        .unwrap_or_else(PoisonError::into_inner);
+    let tree = trees.get(cwd)?;
+    matches!(tree.flight, Flight::Idle)
+        .then(|| tree.last.clone())
+        .flatten()
+}
+
+fn turn_start_tree(store: &yi_session::SharedSession) -> Option<String> {
+    let session = yi_session::lock_session(store);
+    let entries: Vec<&Entry> = session.entries().collect();
+    entries.into_iter().rev().find_map(|entry| match entry {
+        Entry::Custom {
+            custom_type,
+            data: Some(data),
+            ..
+        } if custom_type == CHECKPOINT_ENTRY_TYPE => {
+            serde_json::from_value::<CheckpointData>(data.clone())
+                .ok()
+                .filter(|start| start.at == CheckpointAt::TurnStart)
+                .map(|start| start.tree)
+        }
+        _ => None,
+    })
+}
+
+/// Incident: a turn of 22 read-only commands was told "3 changes have landed" and "Work landed",
+/// because a command the classifier cannot prove read-only was counted as a change.
+pub fn tree_probe(session: &AgentSession, cwd: &Path) -> TreeProbe {
+    let (store, cwd) = (session.store_handle(), cwd.to_path_buf());
+    Arc::new(move || Some(settled_tree(&cwd)? != turn_start_tree(&store()?)?))
 }
 
 const SNAPSHOT_BUDGET: Duration = Duration::from_millis(500);
@@ -170,15 +225,20 @@ fn capture_calls(shadow: &Shadow, cwd: &Path, first: String, store: &yi_session:
         let Some(tree) = trees.get_mut(cwd) else {
             return;
         };
+        if let Some(Ok(found)) = &captured {
+            tree.last = Some(found.as_str().to_owned());
+        }
         if killed || over_budget(elapsed, SNAPSHOT_BUDGET) {
             tree.flight = Flight::Off { last: elapsed };
             tree.noticed = false;
+            settled().notify_all();
             return;
         }
         match tree.flight {
             Flight::RunningWithPending => tree.flight = Flight::Running,
             Flight::Idle | Flight::Running | Flight::Off { .. } => {
                 tree.flight = Flight::Idle;
+                settled().notify_all();
                 return;
             }
         }

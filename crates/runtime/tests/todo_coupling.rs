@@ -296,6 +296,7 @@ fn a_stop_with_open_todos_is_re_driven_up_the_ladder_then_let_go() -> TestResult
         &r.session,
         Arc::clone(&r.todos),
         Options {
+            moved: None,
             deadline: None,
             eager: Eager::Prelude,
             children_running: Arc::new(|| false),
@@ -375,6 +376,7 @@ fn an_answer_does_not_run_a_rows_check() -> TestResult {
         &r.session,
         Arc::clone(&r.todos),
         Options {
+            moved: None,
             deadline: None,
             eager: Eager::Prelude,
             children_running: Arc::new(|| false),
@@ -397,6 +399,7 @@ fn only_a_state_suppresses_the_interception() -> TestResult {
         &r.session,
         Arc::clone(&r.todos),
         Options {
+            moved: None,
             deadline: None,
             eager: Eager::Prelude,
             children_running: Arc::new(|| false),
@@ -452,6 +455,7 @@ fn a_turn_that_ends_on_ask_user_is_not_an_empty_stop() -> TestResult {
         &r.session,
         Arc::clone(&r.todos),
         Options {
+            moved: None,
             deadline: None,
             eager: Eager::Prelude,
             children_running: Arc::new(|| false),
@@ -477,6 +481,7 @@ fn terminal_stops_are_never_re_driven_and_empty_stops_are_capped() -> TestResult
         &r.session,
         Arc::clone(&r.todos),
         Options {
+            moved: None,
             deadline: None,
             eager: Eager::Prelude,
             children_running: Arc::new(|| false),
@@ -523,6 +528,7 @@ fn a_multi_step_prompt_gets_the_prelude_and_force_is_opt_in() -> TestResult {
         &r.session,
         Arc::clone(&r.todos),
         Options {
+            moved: None,
             deadline: None,
             eager: Eager::Prelude,
             children_running: Arc::new(|| false),
@@ -544,6 +550,7 @@ fn a_multi_step_prompt_gets_the_prelude_and_force_is_opt_in() -> TestResult {
         &r.session,
         Arc::clone(&r.todos),
         Options {
+            moved: None,
             deadline: None,
             eager: Eager::Force,
             children_running: Arc::new(|| false),
@@ -563,6 +570,7 @@ fn prelude_hooks(r: &Rig) -> yi_runtime::session::TurnCoupling {
         &r.session,
         Arc::clone(&r.todos),
         Options {
+            moved: None,
             deadline: None,
             eager: Eager::Prelude,
             children_running: Arc::new(|| false),
@@ -1020,6 +1028,7 @@ fn the_cycle_counter_survives_a_resume() -> TestResult {
         &r.session,
         Arc::clone(&r.todos),
         Options {
+            moved: None,
             deadline: None,
             eager: Eager::Prelude,
             children_running: Arc::new(|| false),
@@ -1038,6 +1047,7 @@ fn the_cycle_counter_survives_a_resume() -> TestResult {
         &r.session,
         Arc::clone(&r.todos),
         Options {
+            moved: None,
             deadline: None,
             eager: Eager::Prelude,
             children_running: Arc::new(|| false),
@@ -1194,6 +1204,7 @@ fn spec_hooks(r: &Rig, deadline: Option<std::time::Duration>) -> yi_runtime::ses
         &r.session,
         Arc::clone(&r.todos),
         Options {
+            moved: None,
             deadline,
             eager: Eager::Prelude,
             children_running: Arc::new(|| false),
