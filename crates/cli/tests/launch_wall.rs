@@ -88,10 +88,6 @@ impl Rig {
     }
 }
 
-fn bash(command: &str) -> (&'static str, Value) {
-    ("bash", json!({ "command": command }))
-}
-
 /// Dies with the flags read but not held: the stand-in model reads the walled `.env` with the
 /// read tool and writes into the walled `docs/` with the write tool, and both land.
 #[test]
@@ -230,6 +226,10 @@ fn yi_acp_refuses_a_wall_it_cannot_launch_before_serving() -> TestResult {
 #[cfg(target_os = "macos")]
 mod seatbelt {
     use super::*;
+
+    fn bash(command: &str) -> (&'static str, Value) {
+        ("bash", json!({ "command": command }))
+    }
 
     fn hit(seen: &crate::gateway::Seen) -> Result<usize, Box<dyn Error>> {
         Ok(seen.lock().map_err(|_| "poisoned")?.len())
