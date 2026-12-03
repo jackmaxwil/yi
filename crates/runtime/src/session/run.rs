@@ -89,6 +89,17 @@ impl super::AgentSession {
         steer.saturating_add(follow)
     }
 
+    /// Whether a message whose text is `text` still waits in either queue for a run to take it.
+    pub fn holds(&self, text: &str) -> bool {
+        let held = |queued: &Queued| queued.message.plain_text() == text;
+        let steer = self
+            .shared
+            .steer
+            .lock()
+            .is_ok_and(|queue| queue.iter().any(held));
+        steer || (self.shared.follow_up.lock()).is_ok_and(|queue| queue.iter().any(held))
+    }
+
     /// Starts an idle session's turn, or queues behind the running one.
     /// `Some(place)` is the queue place (1 is next after the turn); `None` means it started.
     pub(crate) fn adopt_pending(&self, dead: &super::AgentSession) {
@@ -1016,6 +1027,35 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// Dies with a check loop that waits forever for a re-prompt the session dropped: an
+    /// unrelated note left queued kept the wait open. One still held keeps it waiting.
+    #[tokio::test]
+    async fn a_check_loop_releases_a_dropped_reprompt_and_waits_on_a_held_one() -> TestResult {
+        let (ours, halt) = ("re-prompt 1", std::sync::atomic::AtomicBool::new(false));
+        let session = session(1);
+        let mut events = session.subscribe();
+        let parts = session.parts();
+        *parts.shared.status.lock().map_err(|_| "status poisoned")? = Status::Running;
+        let queued = |text: &str| Queued::new(user_input(text), false, None);
+        (parts.shared.follow_up.lock().map_err(|_| "poisoned")?).push(queued(ours));
+        (parts.shared.steer.lock().map_err(|_| "poisoned")?).push_back(Queued::new(
+            super::super::task("a note"),
+            false,
+            None,
+        ));
+        parts.shared.signal.fire();
+        let shared = Arc::clone(&parts.shared);
+        settle(parts, true).await;
+        let wait = std::time::Duration::from_millis(300);
+        let run = crate::goal::chase::run_end(&mut events, &session, ours, &halt);
+        let held = tokio::time::timeout(wait, run).await.is_err();
+        shared.follow_up.lock().map_err(|_| "poisoned")?.clear();
+        let run = crate::goal::chase::run_end(&mut events, &session, ours, &halt);
+        let dropped = tokio::time::timeout(std::time::Duration::from_secs(5), run).await;
+        assert_eq!((held, dropped), (true, Ok(None)));
+        Ok(())
     }
 
     /// Dies with a user steer that landed after the loop's last read: the run settled idle, the

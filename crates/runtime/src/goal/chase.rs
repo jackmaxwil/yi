@@ -4,9 +4,10 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use yi_types::ask_close::{CheckKind, CheckLine};
+use yi_types::ask_close::{CheckKind, CheckLine, FinalKind};
+use yi_types::event::AgentEvent;
 use yi_types::message::AgentMessage;
 
 use super::{CheckFailure, Checker, DEFAULT_CHECK_TIMEOUT_MS};
@@ -242,6 +243,58 @@ impl Chase {
             }
         }
         Ok(())
+    }
+}
+
+/// How the next run that took the user message `ours` ended, once the session is idle; a run
+/// that did not take it (a wake) is skipped. None when it never will run, or `halt` is set.
+pub async fn run_end(
+    events: &mut tokio::sync::broadcast::Receiver<AgentEvent>,
+    session: &crate::AgentSession,
+    ours: &str,
+    halt: &AtomicBool,
+) -> Option<FinalKind> {
+    let (mut close, mut took) = (crate::run_close::RunClose::default(), false);
+    loop {
+        // Invariant: a run's events are sent before it goes idle, so an idle session that no
+        // longer holds ours, with none of its events unread, dropped it and will never run it.
+        let dropped = !took
+            && !session.holds(ours)
+            && session.status() == crate::Status::Idle
+            && events.is_empty();
+        if dropped || halt.load(Ordering::SeqCst) {
+            return None;
+        }
+        let next = tokio::time::timeout(Duration::from_millis(500), crate::next_event(events));
+        match next.await {
+            Err(_quiet) => {}
+            Ok(Some(Ok(event))) => {
+                if matches!(event, AgentEvent::AgentStart) {
+                    (close, took) = (crate::run_close::RunClose::default(), false);
+                }
+                took |= taken(&event, ours);
+                close.observe(&event);
+                if matches!(event, AgentEvent::AgentEnd { .. }) && took {
+                    break;
+                }
+            }
+            // A gap may have dropped the end: the run is judged at idle on what was folded.
+            Ok(Some(Err(_gap))) => break,
+            Ok(None) => return None,
+        }
+    }
+    session.wait_idle().await;
+    Some(close.final_line(false).kind)
+}
+
+fn taken(event: &AgentEvent, ours: &str) -> bool {
+    let user = |message: &AgentMessage| {
+        matches!(message, AgentMessage::User { .. }) && message.plain_text() == ours
+    };
+    match event {
+        AgentEvent::MessageEnd { message } => user(message),
+        AgentEvent::AgentEnd { messages, .. } => messages.iter().any(user),
+        _ => false,
     }
 }
 

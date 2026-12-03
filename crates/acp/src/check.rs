@@ -3,21 +3,16 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
 
 use agent_client_protocol_schema::v2 as acp;
 use serde_json::Value;
 use tokio::sync::broadcast::Receiver;
 use tokio::sync::mpsc::UnboundedSender;
 use yi_runtime::AgentSession;
-use yi_runtime::goal::chase::{Chase, Step};
-use yi_runtime::run_close::RunClose;
+use yi_runtime::goal::chase::{Chase, Step, run_end};
 use yi_runtime::session_store::LogMark;
 use yi_types::ask_close::{CheckLine, FinalKind};
 use yi_types::event::AgentEvent;
-use yi_types::message::AgentMessage;
-
-const NEVER_RUNS: Duration = Duration::from_secs(5);
 
 /// The loop's line for the record, and whether a cancel ended it.
 pub(crate) type Released = (CheckLine, bool);
@@ -62,7 +57,7 @@ pub(crate) fn spawn(
 ) {
     let (done, halt) = (checks.done.clone(), chase.halt());
     tokio::spawn(async move {
-        let mut ended = end_of(run_end(&mut events, &session, &prompt).await);
+        let mut ended = end_of(run_end(&mut events, &session, &prompt, &halt).await);
         let released = loop {
             let reprompt = match chase.after(ended.take()).await {
                 Step::Release(released) => break released,
@@ -82,62 +77,11 @@ pub(crate) fn spawn(
             if halt.load(Ordering::SeqCst) {
                 session.abort();
             }
-            ended = end_of(run_end(&mut events, &session, &ours).await);
+            ended = end_of(run_end(&mut events, &session, &ours, &halt).await);
         };
         let cancelled = released.cancelled();
         let _closed_session_reads_no_record = done.send((released.record(), cancelled));
     });
-}
-
-/// How the next run that took the user message `ours` ended, once the session is idle; a run
-/// that did not take it (a wake, another prompt) is skipped. None when it never will run.
-async fn run_end(
-    events: &mut Receiver<AgentEvent>,
-    session: &AgentSession,
-    ours: &str,
-) -> Option<FinalKind> {
-    let (mut close, mut took, mut idle_since) = (RunClose::default(), false, None);
-    loop {
-        // Invariant: a queued run starts the moment the session goes idle, so idle with ours
-        // untaken for this long means it was dropped, whatever else sits in the queue.
-        match !took && session.status() == yi_runtime::Status::Idle {
-            true if idle_since.get_or_insert_with(Instant::now).elapsed() >= NEVER_RUNS => {
-                return None;
-            }
-            true => {}
-            false => idle_since = None,
-        }
-        let next = tokio::time::timeout(Duration::from_millis(500), yi_runtime::next_event(events));
-        match next.await {
-            Err(_quiet) => {}
-            Ok(Some(Ok(event))) => {
-                if matches!(event, AgentEvent::AgentStart) {
-                    (close, took) = (RunClose::default(), false);
-                }
-                took |= taken(&event, ours);
-                close.observe(&event);
-                if matches!(event, AgentEvent::AgentEnd { .. }) && took {
-                    break;
-                }
-            }
-            // A gap may have dropped the end: the run is judged at idle on what was folded.
-            Ok(Some(Err(_gap))) => break,
-            Ok(None) => return None,
-        }
-    }
-    session.wait_idle().await;
-    Some(close.final_line(false).kind)
-}
-
-fn taken(event: &AgentEvent, ours: &str) -> bool {
-    let user = |message: &AgentMessage| {
-        matches!(message, AgentMessage::User { .. }) && message.plain_text() == ours
-    };
-    match event {
-        AgentEvent::MessageEnd { message } => user(message),
-        AgentEvent::AgentEnd { messages, .. } => messages.iter().any(user),
-        _ => false,
-    }
 }
 
 fn end_of(kind: Option<FinalKind>) -> Option<String> {
