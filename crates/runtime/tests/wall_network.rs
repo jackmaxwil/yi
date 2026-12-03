@@ -1,30 +1,11 @@
 //! A launch wall's `deny_url` on the network: loopback narrowed to the egress proxy, a host with
 //! no sandbox for the network refused, and the lane remote dropped when its host is walled.
-use crate::scratch::Scratch;
-
 use std::error::Error;
 
 use yi_runtime::Wall;
-use yi_runtime::wall::table::{LAUNCHED, Meet, Row, Table};
+use yi_runtime::wall::table::{LAUNCHED, Table};
 
 type TestResult = Result<(), Box<dyn Error>>;
-
-/// The real table with `name`'s row switched inert, as the refute pass switches it.
-fn inert(name: &str) -> Table {
-    let inert = Meet::Inert("refute");
-    let switched: Vec<Row> = (Table::default().0.iter())
-        .map(|row| match row.name == name {
-            true => Row {
-                name: row.name,
-                read: inert,
-                write: inert,
-                url: inert,
-            },
-            false => *row,
-        })
-        .collect();
-    Table(Box::leak(switched.into_boxed_slice()))
-}
 
 fn walled(urls: &[&str], table: Table) -> Wall {
     Wall {
@@ -65,6 +46,7 @@ fn a_host_whose_sandbox_leaves_the_network_open_runs_no_shell_under_a_web_wall()
 #[cfg(target_os = "macos")]
 mod seatbelt {
     use super::*;
+    use crate::scratch::Scratch;
 
     use std::net::TcpListener;
     use std::path::Path;
@@ -72,6 +54,24 @@ mod seatbelt {
 
     use serde_json::json;
     use yi_runtime::PermissionBroker;
+    use yi_runtime::wall::table::{Meet, Row};
+
+    /// The real table with `name`'s row switched inert, as the refute pass switches it.
+    fn inert(name: &str) -> Table {
+        let inert = Meet::Inert("refute");
+        let switched: Vec<Row> = (Table::default().0.iter())
+            .map(|row| match row.name == name {
+                true => Row {
+                    name: row.name,
+                    read: inert,
+                    write: inert,
+                    url: inert,
+                },
+                false => *row,
+            })
+            .collect();
+        Table(Box::leak(switched.into_boxed_slice()))
+    }
 
     fn broker(cwd: &Path, home: &Path) -> PermissionBroker {
         let sandbox = yi_tools::Sandbox::for_workspace(cwd, home, None);
