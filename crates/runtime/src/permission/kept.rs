@@ -415,6 +415,7 @@ mod tests {
             sealed: Vec::new(),
             host_owned: Vec::new(),
             spared: Vec::new(),
+            loopback: None,
         };
         assert!(
             protected(Some(&sandbox), Path::new("/repo")),

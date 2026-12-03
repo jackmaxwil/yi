@@ -35,6 +35,9 @@ pub struct Sandbox {
     /// Paths reads reach again under a broader denied one, never a denial inside them: a walled
     /// session's family spills and own transcript, its kernel's dir and board, roots taking writes.
     pub spared: Vec<PathBuf>,
+    /// The one loopback port a contained process may connect to, the egress proxy's, where a
+    /// launch wall names a loopback address; `None` leaves every loopback port open.
+    pub loopback: Option<u16>,
 }
 
 /// Loopback for every profile (D329). Seatbelt's `localhost` is every address of this host and
@@ -91,6 +94,7 @@ impl Sandbox {
             sealed,
             host_owned: vec![home.join(".yi/sessions")],
             spared: Vec::new(),
+            loopback: None,
         }
     }
 
@@ -118,6 +122,13 @@ impl Sandbox {
                 }
                 nested.is_none()
             })
+    }
+
+    /// Invariant: only Seatbelt confines a contained process's network; `__contain`'s Landlock
+    /// ruleset holds files alone, so on Linux a process connects past the proxy to any address.
+    #[must_use]
+    pub fn confines_network() -> bool {
+        contain::wrapper().is_none()
     }
 
     /// Outside every writable root, or under a denied one; the devices the base policy grants
@@ -271,8 +282,13 @@ impl Sandbox {
                     .to_owned(),
             );
         }
-        if network {
-            sections.push(NETWORK_POLICY.to_owned());
+        match (network, self.loopback) {
+            (false, _) => {}
+            (true, None) => sections.push(NETWORK_POLICY.to_owned()),
+            (true, Some(port)) => sections.push(NETWORK_POLICY.replace(
+                "(remote ip \"localhost:*\")",
+                &format!("(remote ip \"localhost:{port}\")"),
+            )),
         }
         sections.join("\n")
     }

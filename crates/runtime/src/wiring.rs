@@ -195,6 +195,7 @@ impl RuntimeWiring {
         if self.wall.contained() {
             sandbox.deny_write.push(self.family_dir());
         }
+        crate::permission::narrow_loopback(&mut sandbox, &self.wall);
         Some(sandbox)
     }
 

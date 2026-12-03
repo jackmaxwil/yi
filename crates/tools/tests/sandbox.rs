@@ -147,6 +147,7 @@ fn a_value_error_is_no_network_refusal() {
         sealed: Vec::new(),
         host_owned: Vec::new(),
         spared: Vec::new(),
+        loopback: None,
     };
     let refused = |code, output: &str, command: &str| {
         sandbox_refusal(&sandbox, cwd, Some(code), output, command).is_some()
@@ -178,6 +179,7 @@ fn a_denial_is_only_claimed_when_the_output_says_so() {
         sealed: Vec::new(),
         host_owned: Vec::new(),
         spared: Vec::new(),
+        loopback: None,
     };
     let hint = |code, output: &str, command: &str| {
         sandbox_refusal(&sandbox, cwd, Some(code), output, command)
@@ -227,6 +229,7 @@ fn home_project() -> Result<(Sandbox, PathBuf), Box<dyn Error>> {
         sealed: Vec::new(),
         host_owned: Vec::new(),
         spared: Vec::new(),
+        loopback: None,
     };
     Ok((sandbox, home))
 }
@@ -476,6 +479,7 @@ fn a_contained_command_writes_only_where_the_policy_says() -> TestResult {
         sealed: Vec::new(),
         host_owned: Vec::new(),
         spared: Vec::new(),
+        loopback: None,
     };
 
     let (code, output) = run("echo contained > inside.txt", &project, Some(&sandbox))?;
@@ -681,6 +685,7 @@ fn a_contained_command_reads_the_tree_but_not_the_keys() -> TestResult {
         sealed: Vec::new(),
         host_owned: Vec::new(),
         spared: Vec::new(),
+        loopback: None,
     };
 
     let ordinary = format!("cat {}", home.join("notes.md").display());
@@ -722,6 +727,7 @@ fn a_spared_writable_root_takes_writes_and_a_spared_path_only_reads() -> TestRes
         sealed: Vec::new(),
         host_owned: Vec::new(),
         spared: vec![spelled, spill],
+        loopback: None,
     };
     let script = "cat store/state/f store/spill/f store/f store/state/secret/f; \
         echo x > store/state/new && echo wrote-state; echo x > store/spill/new && echo wrote-spill; \

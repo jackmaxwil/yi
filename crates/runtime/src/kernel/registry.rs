@@ -213,8 +213,12 @@ impl HostHandlers for HostRegistry {
         let handler = self.handlers.get(request_type)?;
         let (wall, lift) = (&self.wall, crate::wall::table::LAUNCHED);
         let contained = !wall.binding() || yi_tools::Sandbox::available();
+        let network = yi_tools::Sandbox::confines_network();
         let denied = (wall.table.gate(request_type, request_type, wall, lift))
-            .or_else(|| wall.table.unconfined(request_type, wall, contained, lift))
+            .or_else(|| {
+                wall.table
+                    .unconfined(request_type, (wall, contained, network), lift)
+            })
             .or_else(|| crate::wall::table::navigation(request_type, &payload, wall));
         if let Some(denied) = denied {
             return Some(Box::pin(async move { Err(denied) }));

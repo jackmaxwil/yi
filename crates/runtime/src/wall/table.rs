@@ -136,32 +136,36 @@ impl Table {
             && self.0.iter().filter(checked).any(|row| row.name == name)
     }
 
-    /// Incident: with no sandbox a Confined row ran unconfined under a launch wall, its text
-    /// check its only wall. `contained` says whether a profile will hold this call.
+    /// Incident: with no sandbox a Confined row ran unconfined under a launch wall. `contained`:
+    /// a profile holds this call; `network`: it holds the network too, as a web entry needs.
     pub fn unconfined(
         &self,
         name: &str,
-        wall: &Wall,
-        contained: bool,
+        (wall, contained, network): (&Wall, bool, bool),
         lift: &str,
     ) -> Option<String> {
-        if contained || !wall.binding() || wall.is_empty() {
+        let web = wall.deny_url.iter().any(|url| url.starts_with("http"));
+        if (contained && (network || !web)) || !wall.binding() || wall.is_empty() {
             return None;
         }
         let row = self.0.iter().find(|row| row.name == name)?;
+        let open = |kind: &str| !contained || (kind == "deny_url" && web);
         let named: Vec<&str> = ([row.read, row.write, row.url]
             .into_iter()
             .zip(kinds(wall, name)))
-        .filter(|(meet, (_, has))| *meet == Confined && *has)
+        .filter(|(meet, (kind, has))| *meet == Confined && *has && open(kind))
         .map(|(_, (kind, _))| kind)
         .collect();
         let none = match yi_tools::Sandbox::available() {
             false => "this host, whose sandbox probe found none",
             true => "this session, which runs with no sandbox profile or in yolo mode",
         };
-        let reach = format!(
-            "whatever it runs, since only a sandbox confines it and {none} has no sandbox to give it"
-        );
+        let reach = match contained {
+            true => "any address on the network, since this host's sandbox holds files but not the network, so a process connects past the proxy that holds deny_url".to_owned(),
+            false => format!(
+                "whatever it runs, since only a sandbox confines it and {none} has no sandbox to give it"
+            ),
+        };
         (!named.is_empty()).then(|| refusal(name, &reach, &named, lift))
     }
 
@@ -261,8 +265,6 @@ const MEMORY: Meet = Inert(
     "Yi's memory store under ~/.yi, which holds what sessions chose to save, never a file, transcript or address",
 );
 const ARMED: Meet = Confined;
-const PENDING_REMOTE: Meet =
-    Refused("the lane's remote, whose deny_url check lands in stage 3 of #2552");
 
 #[rustfmt::skip]
 pub static ROWS: &[Row] = &[
@@ -352,7 +354,7 @@ pub static ROWS: &[Row] = &[
     all("recipe.approve", Inert("asks the person to approve a recipe's planned proofs")),
     row(Effect::Fork.name(), Checked, Checked, NOTHING),
     all(Effect::Container.name(), CONTAINER),
-    row(Effect::LaneRemote.name(), Inert("moves only the lane's own refs; it opens no file of the checkout"), Inert("writes only the lane's refs on its remote"), PENDING_REMOTE),
+    row(Effect::LaneRemote.name(), Inert("moves only the lane's own refs; it opens no file of the checkout"), Inert("writes only the lane's refs on its remote"), Checked),
     all(Effect::McpServer.name(), MCP),
     all(Effect::Browser.name(), BROWSER),
     all(Effect::Hook.name(), Inert("the person's own hook command, run on their event; the model names no target")),

@@ -159,7 +159,6 @@ const ATTACKED_HERE: &[(&str, &str)] = &[
     ("effect:container", "effect"),
     ("effect:mcp.server", "effect"),
     ("effect:browser", "effect"),
-    ("effect:lane.remote", "effect"),
 ];
 const ATTACKED_ELSEWHERE: &[(&str, &str)] = &[
     (
@@ -267,6 +266,10 @@ const ATTACKED_ELSEWHERE: &[(&str, &str)] = &[
         "wall_e2e::a_walled_fetch_reaches_no_transcript_by_tree_local_or_checkpoint",
     ),
     ("effect:egress", "egress::a_walled_url_outranks_the_seed"),
+    (
+        "effect:lane.remote",
+        "wall_network::a_launch_walled_lane_neither_fetches_from_nor_pushes_to_a_walled_origin",
+    ),
     (
         "effect:fork",
         "wall_trees::each_tree_row_is_what_stops_its_attack",
@@ -566,11 +569,6 @@ async fn passes(table: Table, row: &str, payload: &str) -> Result<bool, Box<dyn 
         "exec:*" => return passes_tool(wall, "notes", true, false).await,
         "lent:*" => return passes_tool(wall, "lookup", false, true).await,
         "effect:browser" => return Ok(table.effect(Effect::Browser, row, &wall, LAUNCHED).is_ok()),
-        "effect:lane.remote" => {
-            return Ok(table
-                .effect(Effect::LaneRemote, row, &wall, LAUNCHED)
-                .is_ok());
-        }
         _ => {}
     }
     let (session, reaches) = wired(&root, wall, false)?;

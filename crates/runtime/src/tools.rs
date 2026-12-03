@@ -669,8 +669,12 @@ impl ToolAdapter {
             let contained = permission
                 .as_deref()
                 .is_some_and(PermissionBroker::contains);
+            let network = yi_tools::Sandbox::confines_network();
             if let Some(denial) = (wall.table.gate(row, tool.name(), &wall, lift))
-                .or_else(|| wall.table.unconfined(row, &wall, contained, lift))
+                .or_else(|| {
+                    wall.table
+                        .unconfined(row, (&wall, contained, network), lift)
+                })
                 .or_else(|| wall.check(tool.name(), kind, &args, &context.cwd))
             {
                 return refuse(yi_loop::tool::error_tool_result_kind(

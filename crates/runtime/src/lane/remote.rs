@@ -58,6 +58,8 @@ pub struct GitLane {
     assign: Vec<String>,
     forward_timeout: Duration,
     own: Option<BranchName>,
+    /// The hosts its fetches and pushes reach: origin's, and its push URL's when one is set.
+    hosts: Vec<String>,
 }
 
 // ponytail: one lane per tree for the process's life; a `git remote set-url` by hand needs a restart.
@@ -165,6 +167,9 @@ impl GitLane {
         if pushurl.as_deref().is_some_and(carries_credentials) {
             return None;
         }
+        let hosts = [Some(url.as_str()), pushurl.as_deref()];
+        let hosts = hosts.into_iter().flatten().filter_map(super::land::host_of);
+        let hosts = hosts.collect();
         let mirror = pool.dir().join("mirror.git");
         let outbox = admin.join("yi-outbox");
         let objects = common.join("objects");
@@ -194,9 +199,21 @@ impl GitLane {
             assign,
             forward_timeout,
             own,
+            hosts,
         };
         let _an_empty_mirror_says_so_at_the_fetch = lane.sync_mirror();
         Some(lane)
+    }
+
+    /// The first remote host `wall` denies, for which no fetch or push of this lane may run.
+    pub fn walled_host(&self, wall: &crate::wall::Wall) -> Option<&str> {
+        let checked = wall
+            .table
+            .binds(crate::wall::table::Effect::LaneRemote.name(), wall);
+        let hosts = self.hosts.iter().filter(|_| checked);
+        hosts
+            .map(String::as_str)
+            .find(|host| wall.denies_host(host))
     }
 
     /// `KEY=VALUE` for `env`'s argv, past its scrub: paths and an origin with no credentials.

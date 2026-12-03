@@ -4124,6 +4124,7 @@ async fn a_sandboxed_session_admits_a_check_it_would_only_contain() -> TestResul
         sealed: Vec::new(),
         host_owned: Vec::new(),
         spared: Vec::new(),
+        loopback: None,
     };
     let (_session, _provider, host) = wired_root(&root, yi_runtime::Wall::default(), Some(sandbox));
     let outside = root.join("outside-marker");
@@ -4165,6 +4166,7 @@ async fn a_wired_sessions_check_runs_in_its_sandbox_under_its_wall() -> TestResu
         sealed: Vec::new(),
         host_owned: Vec::new(),
         spared: Vec::new(),
+        loopback: None,
     };
     let wall = yi_runtime::Wall {
         deny_write: vec![walled.clone()],
@@ -4254,6 +4256,7 @@ async fn a_merge_check_the_gate_refuses_never_runs() -> TestResult {
         sealed: Vec::new(),
         host_owned: Vec::new(),
         spared: Vec::new(),
+        loopback: None,
     };
     let (_session, _provider, host) = wired_root(&root, yi_runtime::Wall::default(), Some(sandbox));
     let asked = kwargs(&[("name", "lane"), ("isolation", "worktree")]);

@@ -1067,6 +1067,7 @@ mod tests {
             sealed: Vec::new(),
             host_owned: Vec::new(),
             spared: Vec::new(),
+            loopback: None,
         };
         let (_, prefix) = service
             .kernel_wrap(Some(&sandbox), None)

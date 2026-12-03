@@ -97,9 +97,27 @@ impl Wall {
     pub fn denies_host(&self, host: &str) -> bool {
         self.deny_url.iter().any(|prefix| {
             let named = yi_types::url::url_authority(prefix).unwrap_or(prefix);
-            bare_host(named).eq_ignore_ascii_case(host)
+            let named = bare_host(named);
+            named
+                .strip_suffix('.')
+                .unwrap_or(named)
+                .eq_ignore_ascii_case(host)
                 || walls(prefix, &format!("https://{host}"))
                 || walls(prefix, &format!("http://{host}"))
+        })
+    }
+
+    /// Whether a web entry names this machine: `localhost`, a `.localhost` name, or an address in
+    /// any spelling, which a contained process can reach on loopback with no proxy between.
+    pub fn names_loopback(&self) -> bool {
+        let web = |url: &&String| url.starts_with("http://") || url.starts_with("https://");
+        self.deny_url.iter().filter(web).any(|url| {
+            let host = bare_host(yi_types::url::url_authority(url).unwrap_or_default());
+            yi_types::egress::Domain::parse(host)
+                .ok()
+                .is_none_or(|name| {
+                    name.as_str() == "localhost" || name.as_str().ends_with(".localhost")
+                })
         })
     }
 
