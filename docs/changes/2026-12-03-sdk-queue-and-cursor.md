@@ -12,8 +12,8 @@ ledger+: yi-sdk Python package | `Session.queue(text)` / `Turn.queue(text)` hold
 growth: +211 the `_yi/queue` and `_yi/unqueue` routes with the cap and the drop on cancel in yi-acp (the replay frames narrowed to the active branch with the store offsets kept, the drop matched by id), `submit_queued_alone` and `unqueue` in yi-runtime, `replayAfter` over the active branch (the replay frame emitter split so a branch list can be sent), `AcpUnqueueParams` in yi-types; weighed for deletion: a separate unqueue path beside the close path (gone: both go through `resident::tell`), an offset-based cursor (gone: the branch walk replaced it), a durable queue store (not built); kept: the per-handle unqueue the coordinator asked for
 raise: crate acp +163, crate runtime +30, crate types +18, tests +431, comments +13
 shares: #2582 both edit the SDK's Not-built-yet table and NOT_YET neighbours in docs/sdk.md and _core.py, the skill, live_sdk.py, and the ACP prompt path (turn.rs, lib.rs) and session/run.rs in different functions; whichever lands second merges main
-shares: #2580 both edit docs/sdk.md, the skill, _core.py's open path and acp_protocol.rs tests; whichever lands second merges main
-shares: #2584 both append tests to acp_protocol.rs and edit docs/sdk.md; whichever lands second merges main
+shares: #2586 both edit the SDK core, its twins, the generated wire module and its roots, the ACP prompt path (lib.rs, turn.rs), acp_method.rs and acp_update.rs, docs/sdk.md, the skill and live_sdk.py; whichever lands second merges main
+shares: #2588 both edit _core.py, docs/sdk.md, the skill and live_sdk.py; whichever lands second merges main
 cut: none docs/sdk.md
 cut: none python/yi_sdk/src/yi_sdk/__init__.py
 cut: none python/yi_sdk/src/yi_sdk/_core.py

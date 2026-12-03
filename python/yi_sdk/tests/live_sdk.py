@@ -325,9 +325,20 @@ class Queued(Live):
                 (self.repo / "go").write_text("")
                 turn.result(timeout=30)
                 ends = [e for e in queued if isinstance(e, yi.ToolEnd)]
-        self.assertEqual([(e.name, e.is_error) for e in ends], [("read", True), ("write", True)])
-        self.assertNotIn("hush", str(ends[0].result))
+        later = {"tool": "bash", "args": {"command": "until [ -f go2 ]; do sleep 0.05; done"}}
+        with yi.testing.faux(replies=[later, "held done", *calls, "queued done"]) as model:
+            with self.yi.session(s.id, model=model, here=True, approve=lambda c: yi.ALLOW) as again:
+                turn = again.start("Wait for go2.")
+                next(e for e in turn if isinstance(e, yi.ToolStart))
+                queued = again.queue("Read the key, then write.")
+                (self.repo / "go2").write_text("")
+                turn.result(timeout=30)
+                ends += [e for e in queued if isinstance(e, yi.ToolEnd)]
+        self.assertEqual([(e.name, e.is_error) for e in ends], [("read", True), ("write", True)] * 2,
+                         "a queued run on the session reopened with no words lost the kept narrowing")
+        self.assertNotIn("hush", str(ends[0].result) + str(ends[2].result))
         self.assertIn("write scope (", str(ends[1].result))
+        self.assertIn("write scope (", str(ends[3].result))
         self.assertFalse((self.repo / "lock.rs").exists())
 
     def test_the_aio_twin_ends_every_handle_on_death_a_broken_pipe_and_kill(self):
