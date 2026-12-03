@@ -22,7 +22,7 @@ use crate::{
     SNAPSHOT_DISPOSE_TIMEOUT_MS,
 };
 
-const STDERR_TAIL_CAP: usize = 16_384;
+const FAULTHANDLER_EXEC_LINE: &str = "--IPKernelApp.exec_lines=[\"__import__('faulthandler').enable(getattr(__import__('sys').stderr, '_original_stdstream_copy', 2), all_threads=False)\"]";
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum ExecuteError {
@@ -248,6 +248,9 @@ fn spawn_kernel_process(
         .args([
             "--HistoryManager.enabled=False",
             "--InteractiveShell.cache_size=0",
+            // Incident: a kernel killed by SIGSEGV left no Python line in its stderr. ipykernel
+            // points fd 2 at a pipe its own thread drains, so the dump goes to the saved copy.
+            FAULTHANDLER_EXEC_LINE,
         ])
         // ipykernel's parent poller exits the kernel if this pid dies
         // (covers SIGKILL of the owner).
@@ -324,25 +327,15 @@ impl Inner {
             if !message.ends_with('\n') {
                 stderr.push('\n');
             }
-            trim_tail(&mut stderr);
+            crate::stderr::trim_tail(&mut stderr);
         }
     }
 
     pub(crate) fn stderr_tail(&self) -> String {
-        let tail = self
-            .kernel_stderr
+        self.kernel_stderr
             .lock()
-            .map(|stderr| {
-                let chars: Vec<char> = stderr.chars().collect();
-                let start = chars.len().saturating_sub(1_024);
-                chars[start..].iter().collect::<String>()
-            })
-            .unwrap_or_default();
-        if tail.is_empty() {
-            "(empty)".to_owned()
-        } else {
-            tail
-        }
+            .map(|stderr| crate::stderr::shown(&stderr))
+            .unwrap_or_default()
     }
 
     pub(crate) fn build(
@@ -486,17 +479,6 @@ impl Drop for Inner {
         if let Some(dir) = self.temp_dir.get_mut().ok().and_then(Option::take) {
             let _ = std::fs::remove_dir_all(dir);
         }
-    }
-}
-
-pub(crate) fn trim_tail(text: &mut String) {
-    if text.len() > STDERR_TAIL_CAP {
-        let boundary = text
-            .char_indices()
-            .map(|(index, _)| index)
-            .find(|index| *index >= text.len() - STDERR_TAIL_CAP)
-            .unwrap_or(0);
-        text.drain(..boundary);
     }
 }
 
