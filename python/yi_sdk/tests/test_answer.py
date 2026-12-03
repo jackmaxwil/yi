@@ -45,6 +45,58 @@ class AnswerShape(unittest.TestCase):
         self.assertEqual(str(answer("stop", "héllo")), "héllo")
 
 
+class CheckWord(unittest.TestCase):
+    """`check=`: the commands sent, how a recorded loop's release reads, and the daemon's refusal."""
+
+    def test_check_takes_one_command_or_a_list_and_refuses_anything_else(self):
+        self.assertEqual(yi_sdk._core.checks("cargo test"), ["cargo test"])
+        self.assertEqual(yi_sdk._core.checks(("a", "b")), ["a", "b"])
+        self.assertEqual(yi_sdk._core.checks(None), [])
+        for wrong in (3, [1], {"cargo": "test"}, b"cargo test"):
+            with self.assertRaises(TypeError, msg=repr(wrong)):
+                yi_sdk._core.checks(wrong)
+        with self.assertRaises(ValueError):
+            yi_sdk._core.checks(["cargo test", " "])
+
+    def test_the_commands_ride_the_prompts_own_meta_beside_its_schema(self):
+        sent = []
+        gen = yi_sdk._core.Core({}).prompt("go", {"type": "object"}, ["just lane a", "just lane b"])
+        try:
+            effect = next(gen)
+            while True:
+                sent.append(effect)
+                effect = gen.send(True)
+        except StopIteration:
+            pass
+        frame = json.loads(sent[0][1])
+        self.assertEqual(frame["params"]["_meta"], {"yi": {"schema": {"type": "object"},
+                                                           "check": ["just lane a", "just lane b"]}})
+
+    def test_a_recorded_release_types_the_check_and_only_green_keeps_a_clean_stop(self):
+        recorded = HERE.parents[2] / "crates/types/tests/fixtures/acp/turn/idle-check-v1.jsonl"
+        ends = []
+        for line in recorded.read_text().splitlines():
+            state = yi_sdk._core.TurnState({}, "s")
+            state.record, state.text, state.check = json.loads(line)["params"]["update"]["_meta"]["yi"]["turn"], "done", ["x"]
+            a = state.end()
+            self.assertIsInstance(a.check, yi_sdk.CheckRelease)
+            ends.append((a.final, bool(a), a.check.kind, a.check.reprompts, a.check.cap, a.check.cut is not None))
+        self.assertEqual(ends, [("stop", True, "green", 1, 3, False), ("check_red", False, "cap", 3, 3, True)])
+
+    def test_a_check_with_no_record_never_reads_as_green(self):
+        state = yi_sdk._core.TurnState({}, "s")
+        state.text, state.check = "done", ["cargo test"]
+        a = state.end()
+        self.assertEqual((a.final, a.check), ("error", None))
+        self.assertIn("did not run the check", a.error)
+
+    def test_a_daemon_session_raises_not_yet_before_sending_anything(self):
+        core = yi_sdk._core.Core({}, attached=True)
+        with self.assertRaises(yi_sdk.NotYet) as raised:
+            next(core.start("go", None, "cargo test"))
+        self.assertIn("daemon's authority", str(raised.exception))
+
+
 class Callbacks(unittest.TestCase):
     def test_only_an_allow_allows_and_always_is_the_rule(self):
         table = [(yi_sdk.ALLOW, "allow_once"), (True, "allow_once"), (yi_sdk.ALWAYS, "allow_always"),
@@ -111,11 +163,55 @@ class Launch(unittest.TestCase):
                 yi_sdk._core.check({word: "x"}, True)
             self.assertIn(f"{word}=: the daemon's workers launch with its own flags, and `{flag}`", str(raised.exception))
 
+    def test_allow_name_and_tokens_are_launch_flags_a_daemon_session_refuses(self):
+        # Dies with a word sent as anything but its own `yi acp` flag, or a bad value let through to Yi.
+        words = {"allow": ["write write docs/**", "bash git status*"], "name": "Release notes", "tokens": 4000}
+        yi_sdk._core.check(words, False)
+        args = yi_sdk._core.argv("/bin/yi", words)
+        flags = [(f, v) for f, v in zip(args, args[1:]) if f in ("--allow", "--name", "--tokens")]
+        self.assertEqual(flags, [("--allow", "write write docs/**"), ("--allow", "bash git status*"),
+                                 ("--name", "Release notes"), ("--tokens", "4000")])
+        self.assertEqual(yi_sdk._core.argv("/bin/yi", {"allow": "bash ls"})[2:4], ["--allow", "bash ls"])
+        for word, wrong, error in (("tokens", 0, ValueError), ("tokens", True, ValueError), ("tokens", 1.5, ValueError),
+                                   ("tokens", "5", ValueError), ("name", "", ValueError), ("allow", 3, TypeError)):
+            with self.assertRaises(error, msg=(word, wrong)):
+                yi_sdk._core.check({word: wrong}, False)
+        yi_sdk._core.check({"tokens": 1}, False)
+        for word, door in (("allow", "--allow"), ("name", "--name"), ("tokens", "--tokens")):
+            with self.assertRaises(yi_sdk.NotYet) as raised:
+                yi_sdk._core.check({word: words[word]}, True)
+            self.assertIn(f"the daemon's workers take no `{door}`", str(raised.exception))
+
+    def test_a_name_on_a_reopened_session_is_refused_before_anything_is_sent(self):
+        for sid, last in (("01a22c77-1fb2-7db3-a378-fde3760811a5", False), ("Release notes", False), (None, True)):
+            with self.assertRaises(ValueError, msg=(sid, last)) as raised:
+                next(yi_sdk._core.Core({"name": "Renamed"}).open(sid, last))
+            self.assertIn("name= names a new session", str(raised.exception))
+
+    def test_isolation_is_a_launch_flag_a_container_or_a_daemon_session_refuses(self):
+        # Dies with the word dropped, or with a container root launched as a lane: its bash would leave the lane.
+        for word in ("worktree", "none"):
+            args = yi_sdk._core.argv("/bin/yi", {"isolation": word})
+            self.assertEqual(args[args.index("--isolation") + 1], word)
+        self.assertNotIn("--isolation", yi_sdk._core.argv("/bin/yi", {"here": True}))
+        with self.assertRaises(yi_sdk.NotYet) as contained:
+            yi_sdk._core.check({"isolation": "container:alpine"}, False)
+        self.assertIn("a child the root starts without isolation would run its bash on the host", str(contained.exception))
+        with self.assertRaises(TypeError):
+            yi_sdk._core.check({"isolation": True}, False)
+        with self.assertRaises(ValueError) as unknown:
+            yi_sdk._core.check({"isolation": "bogus"}, False)
+        self.assertIn("takes \"none\", \"worktree\" or \"container:<image>\", not 'bogus'", str(unknown.exception))
+        with self.assertRaises(yi_sdk.NotYet) as attached:
+            yi_sdk._core.check({"isolation": "worktree"}, True)
+        self.assertIn("take no `--isolation`", str(attached.exception))
+
     def test_a_wall_yi_acp_refuses_raises_wall_refused_and_any_other_failure_stays_failed(self):
         # Dies with a launch refusal read as a generic failure: a program cannot tell "git already holds the file"
         # from a crash. The lines are the ones `yi acp` writes (crates/cli/tests/launch_wall.rs pins them).
         for said in ("error: the launch wall: deny_read cannot wall /r/README.md: it is tracked in the index [refusal:config]\n",
-                     "session/resume: this session was launched with a wall, and this reopen walls less of it: /r/.env\n"):
+                     "error: the launch wall: this session's narrowing holds --scope evals/**, and this reopen's --scope widens it: src/**. A session's narrowing holds for its life; start a new session to work wider [refusal:config]\n",
+                     "session/resume: this session holds a launch narrowing, and this reopen holds less of it: --scope evals/**\n"):
             raised = yi_sdk.with_tail(yi_sdk.Failed("initialize: yi acp closed its stream"), [said])
             self.assertIsInstance(raised, yi_sdk.WallRefused, said)
             self.assertIn(said.strip(), str(raised))

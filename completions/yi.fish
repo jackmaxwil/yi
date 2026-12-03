@@ -50,9 +50,13 @@ complete -c yi -l scope -r -d 'with ask or acp: confine writes in the tree to th
 complete -c yi -l deny-write -r -F -d 'with ask or acp: wall off writes under path; repeatable'
 complete -c yi -l deny-read -r -F -d 'with ask or acp: wall off reads and writes under path; a file git holds is refused at launch; repeatable'
 complete -c yi -l deny-url -r -d 'with ask or acp: wall off fetches of this URL prefix; repeatable'
+complete -c yi -l allow -r -d 'with ask or acp: pre-approve the calls this permissions.allow rule names; repeatable'
+complete -c yi -l name -r -d 'with ask or acp: store a new session under this title'
+complete -c yi -l tokens -r -d 'with ask or acp: run no tool call or model request past n fresh tokens'
 complete -c yi -l session-dir -r -F -d 'session storage root'
 complete -c yi -l cwd -r -F -d 'working directory'
 complete -c yi -l here -d 'work in this directory and claim no lane'
+complete -c yi -l isolation -r -d 'with ask or acp: worktree claims a lane even with lanes off; none is --here'
 complete -c yi -l fix -d 'let doctor or gc change what it reports'
 complete -c yi -l binary -d 'with worker replace: the built yi to serve from now on' -r -F
 complete -c yi -l if-running -d 'with worker replace: no daemon is a success'

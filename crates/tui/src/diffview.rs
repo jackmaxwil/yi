@@ -450,13 +450,12 @@ pub fn render(patch: &str, width: usize, theme: &Theme, budget: DiffBudget) -> V
         }
     }
     if cut.dropped_rows > 0 {
-        let plural = |count: usize| if count == 1 { "" } else { "s" };
-        let lines = format!("{} more line{}", cut.dropped_rows, plural(cut.dropped_rows));
+        let lines = crate::cell::count_label(cut.dropped_rows, "more line");
         let said = match cut.dropped_hunks {
             0 => format!("{INDENT}… {lines} · ctrl+o"),
             hunks => format!(
-                "{INDENT}… {hunks} more hunk{}, {lines} · ctrl+o",
-                plural(hunks)
+                "{INDENT}… {}, {lines} · ctrl+o",
+                crate::cell::count_label(hunks, "more hunk")
             ),
         };
         out.push(Line::from(Span::styled(said, theme.dim_style())));

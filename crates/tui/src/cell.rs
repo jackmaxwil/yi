@@ -786,7 +786,7 @@ impl Cell {
                 wrap_line(&line, width, "    ")
             }
             Cell::Section(mark) => mark.lines(width, theme),
-            Cell::Divider => crate::section::divider(width, theme),
+            Cell::Divider => vec![Line::default()],
             Cell::Rule { text, accent_name } => {
                 vec![crate::section::named(text, name_accent(accent_name), width)]
             }

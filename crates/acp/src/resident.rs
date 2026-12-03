@@ -65,6 +65,7 @@ fn owed(id: &str, wake: &WeakUnboundedSender<Incoming>) -> bool {
 pub(crate) fn pinned(handle: &SessionHandle) -> bool {
     let session = &handle.session;
     session.status() == yi_runtime::Status::Running
+        || handle.checks.is_open()
         || !crate::update::queued(&handle.prompts).is_empty()
         || session.pending_count() > 0
         || handle
@@ -97,6 +98,17 @@ pub(crate) fn refuse(
     why: &str,
 ) {
     let waiting = std::mem::take(&mut *crate::update::queued(prompts));
+    tell(sink, session_id, waiting, code, why);
+}
+
+/// Each prompt answered `why`, or, already answered, told by name that it was dropped.
+pub(crate) fn tell(
+    sink: &LineSink,
+    session_id: &str,
+    waiting: Vec<crate::update::PendingPrompt>,
+    code: i64,
+    why: &str,
+) {
     for prompt in waiting {
         match prompt.request {
             Some(request) => respond(sink, request, Err((code, why.to_owned()))),
@@ -206,12 +218,14 @@ mod tests {
                 message_id: "pending-id".to_owned(),
                 request: Some(json!({"id": "pending"})),
                 schema: None,
+                queued: false,
             },
             crate::update::PendingPrompt {
                 text: "acknowledged".to_owned(),
                 message_id: "acknowledged-id".to_owned(),
                 request: None,
                 schema: None,
+                queued: false,
             },
         ]));
         let sink: LineSink = std::sync::Arc::new(|_| {});
@@ -284,6 +298,7 @@ mod tests {
             sink: Arc::new(|_| {}),
             pending: Arc::new(Mutex::new(Some(HashMap::new()))),
             agent_version: String::new(),
+            name: None,
             initialized: true,
             cwd: root.clone(),
             prompt_serial: 0,

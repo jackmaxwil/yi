@@ -61,10 +61,6 @@ pub(crate) fn diff_budget(expanded: bool, tool: &str, rows: usize) -> crate::dif
     }
 }
 
-pub(crate) fn divider(_width: usize, _theme: &Theme) -> Vec<Line<'static>> {
-    vec![Line::default()]
-}
-
 pub(crate) fn named(text: &str, accent: Color, width: usize) -> Line<'static> {
     let label = format!("── {text} ");
     let fill = width.saturating_sub(label.chars().count()).min(NAMED_FILL);

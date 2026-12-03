@@ -162,6 +162,10 @@ const ATTACKED_HERE: &[(&str, &str)] = &[
 ];
 const ATTACKED_ELSEWHERE: &[(&str, &str)] = &[
     (
+        "effect:check",
+        "acp_check::a_launch_walled_sessions_check_reaches_nothing_its_wall_names",
+    ),
+    (
         "read",
         "wall_e2e::a_read_deny_binds_reads_and_a_write_deny_does_not",
     ),

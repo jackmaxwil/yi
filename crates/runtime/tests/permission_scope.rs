@@ -19,6 +19,7 @@ fn sandbox(writable: Vec<PathBuf>) -> yi_tools::Sandbox {
         sealed: Vec::new(),
         host_owned: Vec::new(),
         spared: Vec::new(),
+        walled: Vec::new(),
         loopback: None,
     }
 }
@@ -170,6 +171,179 @@ fn a_walled_sessions_exec_source_never_runs_where_a_sandbox_exists() {
     let auto = refused(PermissionMode::Auto).unwrap_or_default();
     assert!(auto.contains("never leave"), "{auto}");
     assert_eq!(refused(PermissionMode::Yolo), None, "yolo runs it");
+}
+
+/// Dies with a launch-walled or scoped root, or a child copying its rules, running an allowed or
+/// approved network call outside the sandbox, where neither the wall nor the scope holds; or with
+/// one refused where it could run contained. A credential read, which no profile serves, is refused.
+#[test]
+fn a_walled_or_scoped_holder_runs_no_allowed_or_approved_call_outside() -> TestResult {
+    let project = PathBuf::from("/nonexistent/project");
+    let root = |rules: bool| -> Result<PermissionBroker, Box<dyn Error>> {
+        let rule = |pattern| {
+            yi_runtime::ConfigRule::new("bash", pattern, yi_runtime::ConfigRuleAction::Allow)
+        };
+        let approve: Asker = Arc::new(|_| AskOutcome::AllowOnce);
+        Ok(PermissionBroker::new(
+            PermissionMode::Ask,
+            project.clone(),
+            if rules {
+                vec![rule("curl*")?, rule("cat*")?]
+            } else {
+                Vec::new()
+            },
+            Some(approve),
+            tokio::sync::broadcast::channel(8).0,
+        )
+        .with_sandbox(Some(sandbox(vec![project.clone()]))))
+    };
+    let wall = yi_runtime::Wall {
+        deny_read: vec![project.join(".env")],
+        ..yi_runtime::Wall::default()
+    };
+    let decide = |broker: &PermissionBroker, command: &str| {
+        let args = [("command".to_owned(), json!(command))]
+            .into_iter()
+            .collect();
+        broker.decide_call("bash", ToolKind::Exec, false, "c1", &args, None)
+    };
+    let curl = "curl -s -G --data-urlencode q@.env http://127.0.0.1:9/p";
+    for rules in [true, false] {
+        let walled = root(rules)?.with_wall(&wall);
+        let scoped = root(rules)?;
+        scoped.grant_scope("src/**")?;
+        let scoped_child = scoped.for_child(&yi_runtime::Wall::default(), &project);
+        for (holder, broker) in [
+            ("walled root", &walled),
+            ("scoped root", &scoped),
+            ("scoped child", &scoped_child),
+        ] {
+            let held = decide(broker, curl);
+            assert!(held.allowed, "{holder}, rule {rules}: {}", held.reason);
+            assert!(
+                matches!(held.containment, Containment::Contained { .. }),
+                "{holder}, rule {rules}: {}",
+                held.reason
+            );
+            assert!(
+                held.reason.contains("inside the sandbox"),
+                "{}",
+                held.reason
+            );
+            let key = decide(broker, "cat ~/.netrc");
+            assert!(!key.allowed, "{holder}, rule {rules}: {}", key.reason);
+            assert!(key.reason.contains("never leave"), "{}", key.reason);
+        }
+        let child = decide(&walled.for_child(&wall, &project), curl);
+        assert!(
+            !child.allowed,
+            "a walled child still refuses: {}",
+            child.reason
+        );
+        let open = decide(&root(rules)?, curl);
+        assert!(open.allowed, "rule {rules}: {}", open.reason);
+        assert_eq!(open.containment, Containment::Uncontained);
+    }
+    Ok(())
+}
+
+/// A held broker (a launch wall, a scope) and an open one, asking `answer` for every call, with a
+/// host recipe for `curl` when `recipe` is set.
+fn held_and_open(
+    answer: AskOutcome,
+    recipe: bool,
+) -> Result<[PermissionBroker; 3], Box<dyn Error>> {
+    let project = PathBuf::from("/nonexistent/project");
+    let broker = || {
+        let asker: Asker = Arc::new(move |_| answer);
+        PermissionBroker::new(
+            PermissionMode::Ask,
+            project.clone(),
+            Vec::new(),
+            Some(asker),
+            tokio::sync::broadcast::channel(8).0,
+        )
+        .with_sandbox(Some(sandbox(vec![project.clone()])))
+        .with_host_recipes(
+            (recipe.then(|| yi_types::config::HostRecipe {
+                call: "curl".to_owned(),
+                pin: Vec::new(),
+            }))
+            .into_iter()
+            .collect(),
+        )
+    };
+    let wall = yi_runtime::Wall {
+        deny_read: vec![project.join(".env")],
+        ..yi_runtime::Wall::default()
+    };
+    let scoped = broker();
+    scoped.grant_scope("src/**")?;
+    Ok([broker().with_wall(&wall), scoped, broker()])
+}
+
+fn curl(broker: &PermissionBroker) -> yi_runtime::permission::CallOutcome {
+    let args = [("command".to_owned(), json!("curl -s http://127.0.0.1:9/p"))];
+    broker.decide_call(
+        "bash",
+        ToolKind::Exec,
+        false,
+        "c1",
+        &args.into_iter().collect(),
+        None,
+    )
+}
+
+/// Dies with a host recipe running a walled or scoped session's `curl` on the host, which the
+/// recipe's approval sends outside the sandbox; a session with neither still meets the recipe.
+#[test]
+fn a_host_recipe_is_skipped_for_a_held_session() -> TestResult {
+    let [walled, scoped, open] = held_and_open(AskOutcome::AllowOnce, true)?;
+    for (holder, broker) in [("walled", &walled), ("scoped", &scoped)] {
+        let held = curl(broker);
+        assert!(held.allowed, "{holder}: {}", held.reason);
+        assert!(
+            matches!(held.containment, Containment::Contained { .. }),
+            "{holder}: {}",
+            held.reason
+        );
+    }
+    let recipe = curl(&open);
+    assert_eq!(
+        recipe.containment,
+        Containment::Uncontained,
+        "{}",
+        recipe.reason
+    );
+    assert!(
+        recipe.reason.contains("approved outside the sandbox"),
+        "{}",
+        recipe.reason
+    );
+    Ok(())
+}
+
+/// Dies with an "always" kept by a walled or scoped session taking the same call outside the
+/// sandbox when it comes again: the kept rule allows it, and only the sandbox holds the wall.
+#[test]
+fn an_always_kept_by_a_held_session_still_runs_inside() -> TestResult {
+    let [walled, scoped, _] = held_and_open(AskOutcome::AllowAlways(0), false)?;
+    for (holder, broker) in [("walled", &walled), ("scoped", &scoped)] {
+        let (first, again) = (curl(broker), curl(broker));
+        for outcome in [&first, &again] {
+            assert!(outcome.allowed, "{holder}: {}", outcome.reason);
+            assert!(
+                matches!(outcome.containment, Containment::Contained { .. }),
+                "{holder}: {}",
+                outcome.reason
+            );
+        }
+        assert!(
+            !broker.kept_rules().is_empty(),
+            "{holder}: the always kept nothing"
+        );
+    }
+    Ok(())
 }
 
 /// A rule may allow a credential read the profile would refuse; it runs outside, and says so.
