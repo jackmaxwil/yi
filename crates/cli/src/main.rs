@@ -934,7 +934,11 @@ fn run_acp(args: &Args) -> i32 {
         Ok(runtime) => runtime,
         Err(code) => return code,
     };
-    let build_args = args.clone();
+    let mut build_args = args.clone();
+    build_args.reopen.served = std::env::var_os(yi_acp::daemon::SERVED_ENV).is_some();
+    let at =
+        |secs: u64| yi_runtime::session_store::now_ms().saturating_add(secs.saturating_mul(1000));
+    build_args.reopen.deadline_at = args.deadline.map(at);
     let defaults_args = args.clone();
     let build: yi_acp::SessionBuilder = {
         let runtime_handle = runtime.handle().clone();

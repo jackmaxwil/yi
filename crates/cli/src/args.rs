@@ -201,11 +201,14 @@ impl Args {
             args.launch_name().map_err(said)?;
             args.scope_typed().map_err(said)?;
         }
-        let deadline_ms =
-            (args.deadline).map(|secs| now_ms().saturating_add(secs.saturating_mul(1000)));
-        let limits = (args.tokens.is_some() || deadline_ms.is_some()).then(|| {
+        // A launcher's own `--deadline` is that launch's, never journaled; a session's words are.
+        let deadline_ms = (words.and_then(|words| words.deadline_s))
+            .map(|secs| now_ms().saturating_add(secs.saturating_mul(1000)));
+        let tokens = (words.and_then(|words| words.tokens))
+            .or(args.tokens.map(yi_types::plan::doc::TokenBudget));
+        let limits = (tokens.is_some() || deadline_ms.is_some()).then(|| {
             yi_types::permission::LaunchLimitsRecord {
-                tokens: args.tokens.map(yi_types::plan::doc::TokenBudget),
+                tokens,
                 deadline_ms,
                 extra: std::collections::BTreeMap::new(),
             }
@@ -240,17 +243,14 @@ impl Args {
         }
         args.allow.extend(words.allow.iter().cloned());
         args.name = words.name.clone().or(args.name);
+        // The limits are journaled at `session/new` and every build reads them from there.
         if let Some(tokens) = words.tokens {
-            args.tokens =
-                Some(parse_tokens(&tokens.0.to_string()).map_err(|e| refused(e.to_string()))?);
+            parse_tokens(&tokens.0.to_string()).map_err(|e| refused(e.to_string()))?;
         }
-        if let Some(secs) = words.deadline_s {
-            if secs == 0 {
-                return Err(refused(
-                    "deadline_s takes a number of seconds, 1 or more".to_owned(),
-                ));
-            }
-            args.deadline = Some(secs);
+        if words.deadline_s == Some(0) {
+            return Err(refused(
+                "deadline_s takes a number of seconds, 1 or more".to_owned(),
+            ));
         }
         if let Some(system) = &words.system {
             args.system = system.clone();
@@ -268,6 +268,9 @@ impl Args {
         use yi_runtime::session_store::{SessionRepo, lock_session};
         use yi_runtime::wall::{flags, kept_scope, launch_record, unheld};
         let mut args = self.clone();
+        if let Some(at) = self.reopen.deadline_at {
+            args.deadline = Some(at.saturating_sub(now_ms()).div_ceil(1000));
+        }
         let Some(Ok(store)) = id.map(|id| crate::session_repo(self).open(id)) else {
             return Ok(args);
         };
@@ -381,8 +384,8 @@ impl Args {
     }
 }
 
-/// Invariant: a reopen keeps the smallest token limit and the earliest deadline any record set,
-/// and the replies stored since the limit count against it, so no rebuild restarts either.
+/// Invariant: a session's budget holds on every build that names none, the replies stored since
+/// it was set counted; its words' deadline holds in a served worker, never on a launcher's reopen.
 fn keep_limits<'a>(
     args: &mut Args,
     entries: impl IntoIterator<Item = &'a yi_types::entry::Entry>,
@@ -390,6 +393,8 @@ fn keep_limits<'a>(
     use yi_types::entry::{CustomRecord, Entry};
     use yi_types::message::AgentMessage;
     use yi_types::permission::LaunchLimitsRecord;
+    // Invariant: a launch's own `--tokens` is a fresh count, as before the budget was journaled.
+    let flagged = args.tokens.is_some();
     let mut counting = false;
     for entry in entries {
         match entry {
@@ -409,11 +414,10 @@ fn keep_limits<'a>(
                         "this session holds a limits record with a field this build does not know (`{field}`, entry {id}), so it is refused rather than reopened without it"
                     ));
                 }
-                if let Some(tokens) = record.tokens {
-                    args.tokens = Some(args.tokens.map_or(tokens.0, |given| given.min(tokens.0)));
-                    counting = true;
+                if let Some(tokens) = record.tokens.filter(|_| !flagged) {
+                    (args.tokens, args.reopen.spent, counting) = (Some(tokens.0), 0, true);
                 }
-                if let Some(at) = record.deadline_ms {
+                if let Some(at) = record.deadline_ms.filter(|_| args.reopen.served) {
                     let left = at.saturating_sub(now_ms()).div_ceil(1000);
                     args.deadline = Some(args.deadline.map_or(left, |given| given.min(left)));
                 }
@@ -442,7 +446,7 @@ fn place(dir: &std::path::Path) -> String {
     inside.unwrap_or_default().to_string_lossy().into_owned()
 }
 
-/// What a reopen keeps from the session's journal.
+/// What a reopen keeps from the session's journal, and the launch it reopens in.
 #[derive(Clone, Default)]
 pub(crate) struct Reopen {
     /// Deny entries, one entry each, never read as a comma list.
@@ -453,6 +457,12 @@ pub(crate) struct Reopen {
     pub(crate) scope: Option<Vec<String>>,
     /// The fresh tokens the stored replies spent under the journaled token limit.
     pub(crate) spent: u64,
+    /// `--deadline` as the Unix millisecond this launch's clock runs out, so a rebuild in it
+    /// keeps the clock; set once by `yi acp`.
+    pub(crate) deadline_at: Option<u64>,
+    /// A worker `yi serve` started: a session's journaled deadline holds in every rebuild, since
+    /// no client asked for one; a launcher's reopen sets its own.
+    pub(crate) served: bool,
 }
 
 /// Which session file `yi ask` writes to (§17.1 `--continue` / `--session`).

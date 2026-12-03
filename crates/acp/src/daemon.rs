@@ -40,6 +40,10 @@ pub struct DaemonOptions {
     pub session_dir: PathBuf,
 }
 
+/// Set on every worker the daemon starts: there a session's journaled deadline holds on each
+/// rebuild, which no client asked for, where a launcher's own reopen sets its own.
+pub const SERVED_ENV: &str = "YI_SERVED_WORKER";
+
 pub(crate) type ClientId = u64;
 
 const CLIENT_QUEUE: usize = 4096;

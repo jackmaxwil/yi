@@ -858,10 +858,15 @@ with yi.connect(sys.argv[1]).session(cwd=".", deny_read=".env", scope="docs/**",
 ```
 
 Every client that joins the session meets its narrowing. The session journals its wall, its scope,
-its token limit and its deadline before `session/new` answers, so a reopen through the daemon keeps
-them, also in a worker that took over from the one that built it. The deadline is journaled as the
-instant it runs out, so no rebuild starts the clock again, and the replies stored since the token
-limit was set count against it in the rebuilt session. The other words are that worker's for its
+its token limit and its deadline (as the instant it runs out) before `session/new` answers. Three
+rules then hold. A rebuild no client asked for (a worker swap, a daemon restart, a worker reloading
+an idle session) keeps both limits exactly: the same instant, and the budget with the replies
+stored since it was set counted. A launcher's reopen (`yi ask --continue` or `--session`, `yi acp
+--session`, `yi.session(id)`) runs with the deadline it gives, or none, never one a past launch
+set; it keeps the session's token budget, stored replies counted, unless it gives its own
+`tokens=` (`--tokens`), which is a fresh count for that launch, as before budgets were journaled,
+and a spent budget's refusal says to reopen with `--tokens N` (`tokens=N`) to give it more. The
+narrowing words are kept on every reopen and never widened. The other words are that worker's for its
 life: a worker started again (the daemon restarted, or the root's worker replaced) reopens the
 session with its narrowing, its limits and its name and without `allow=`, `system=` or the lane
 choice, as a private session reopened by a new process keeps only what it journaled. `system=` is
@@ -948,8 +953,8 @@ level set on a created session outlasts `close()`.
 `model=` (`"provider/id"` or a `testing.faux` model), `thinking=`, `cwd=`, `here=`
 (work in this directory, not a lane), `isolation=` (where the root works, below), `system=` (extra system text), `approve=`, `on_ask=`,
 `tools=` (`@yi.tool` functions), `session_dir=` (where the session's files are written, `--session-dir`),
-`deadline_s=` (the session's wall clock in seconds from its creation, `--deadline`, which Yi counts down to the
-model and enforces, and which a reopen keeps as the instant it runs out; under 1 second raises `ValueError`), `unattended=True` (`--headless`: the session is built as
+`deadline_s=` (the session's wall clock in seconds from its launch, `--deadline`, which Yi counts down to the
+model and enforces; under 1 second raises `ValueError`), `unattended=True` (`--headless`: the session is built as
 headless `yi ask` builds one, for nobody to attend: Yi's unattended system text, a question the model asks
 answered with its own default so the turn goes on instead of ending `asked`, and no command moved to the
 background after 60 s), and on the module functions `home=`, `bin=` and `env=` (a `Yi` for that one call). One `yi acp` process holds one
@@ -1161,10 +1166,11 @@ passes it is judged by what it is: a finished answer (no tool calls) is kept, an
 `stop` with its text; a reply with tool calls ends the run before any of them runs, `lease_spent`.
 Either way no model request is sent past the limit: a later request in the same run, or any later
 prompt of the session, ends `lease_spent` without a model call. A `lease_spent` answer carries
-`answer.error` naming the limit, and `yi ask` exits 4 with a `final` line of kind `lease_spent`.
-A session opened through `yi acp` (a private session or a daemon one) journals its limit, and a
-reopen keeps it, the smaller when the reopen names one too, with the replies stored since the limit
-was set counted against it; children and Yi's own side calls
+`answer.error` naming the limit and the remedy (`reopen it with --tokens N`), and `yi ask` exits 4 with a `final` line of kind `lease_spent`.
+A session opened through `yi acp` (a private session or a daemon one) journals its limit: a reopen
+that names no `--tokens` keeps it, with the replies stored since it was set counted against it, and
+a reopen that names one starts a fresh count at that limit, which may be larger. Children and Yi's
+own side calls
 (a title, a compaction) are not in it, since a child has its own lease. A budgeted child differs on
 the finished answer: one whose last reply passes its lease ends failed (`lease_spent`) with that
 reply's text kept as its preview.

@@ -113,6 +113,7 @@ impl Supervisor {
             .arg("--cwd")
             .arg(root)
             .args(&self.options.worker_args)
+            .env(crate::daemon::SERVED_ENV, "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(worker_log(&self.options.socket));

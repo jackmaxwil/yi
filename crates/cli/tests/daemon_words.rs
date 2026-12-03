@@ -147,12 +147,19 @@ impl Rig {
     }
 
     fn sessions(&self) -> Result<Vec<PathBuf>, Box<dyn Error>> {
-        let dir = self.dir.join("sessions");
+        // The daemon's store, and a private `yi acp`'s beside the repository's files.
         let mut files = Vec::new();
-        for entry in walk(&dir)? {
-            if entry.extension().is_some_and(|ext| ext == "jsonl") {
-                files.push(entry);
-            }
+        for dir in [self.dir.join("sessions"), self.root.join("sessions")] {
+            let found = if dir.exists() {
+                walk(&dir)?
+            } else {
+                Vec::new()
+            };
+            files.extend(
+                found
+                    .into_iter()
+                    .filter(|f| f.extension().is_some_and(|e| e == "jsonl")),
+            );
         }
         Ok(files)
     }
@@ -534,10 +541,85 @@ fn a_hosts_scope_holds_against_a_sessions_wider_words() -> TestResult {
     acp.finish()
 }
 
-/// Dies with a private session's token limit lapsing when a process launched without `--tokens`
-/// reopens it, or its count starting again at zero there.
+type Spawn<'a> =
+    Box<dyn Fn(&[&str]) -> Result<crate::acp_protocol::AcpClient, Box<dyn Error>> + 'a>;
+
+/// A private `yi acp` over the rig's stand-in model, with `more` flags.
+fn private(rig: &Rig) -> Spawn<'_> {
+    Box::new(move |more: &[&str]| {
+        let flags = [&["--model", "loop/m1", "--here", "--confirm"][..], more].concat();
+        let home = rig.dir.join("home");
+        crate::acp_protocol::AcpClient::spawn_in(
+            crate::yi_bin::yi_command(&home),
+            &rig.root,
+            &flags,
+        )
+    })
+}
+
+/// A launcher's reopen of `session`: the run's idle frame, with its turn record, and whether the
+/// model was asked.
+fn reopened(rig: &Rig, flags: &[&str], session: &str) -> Result<(String, bool), Box<dyn Error>> {
+    let mut acp = private(rig)(flags)?;
+    acp.request("i", "initialize", json!({"protocolVersion": 2}))?;
+    let cwd = rig.root.display().to_string();
+    let resume = json!({"sessionId": session, "cwd": cwd, "_meta": {"yi": {"turns": true}}});
+    acp.request("r", "session/resume", resume)?;
+    let before = rig.asked();
+    let ran = crate::acp_protocol::prompt_until_idle(&mut acp, "p", session, "once more")?;
+    let asked = rig.asked() > before;
+    acp.finish()?;
+    Ok((ran.last().map(Value::to_string).unwrap_or_default(), asked))
+}
+
+/// Dies with a launcher's reopen ended by a deadline a past launch set: a deadline is per launch,
+/// so the reopen runs with the one it names, or none. The journaled instant is in the past.
 #[test]
-fn a_private_sessions_token_limit_holds_on_a_reopen_without_the_flag() -> TestResult {
+fn a_reopen_runs_with_its_own_deadline_never_a_journaled_past_one() -> TestResult {
+    let rig = rig("yi-acp-deadline")?;
+    let mut acp = private(&rig)(&[])?;
+    acp.request("i", "initialize", json!({"protocolVersion": 2}))?;
+    let cwd = rig.root.display().to_string();
+    let new = json!({"cwd": cwd, "_meta": {"yi": {"launch": {"deadlineS": 600}}}});
+    let made = acp.request("n", "session/new", new)?;
+    let session = made
+        .last()
+        .and_then(|f| f["result"]["sessionId"].as_str())
+        .ok_or("no session")?
+        .to_owned();
+    acp.finish()?;
+    // Yesterday's launch: the record's instant moved into the past, every other byte as written.
+    for file in rig.sessions()? {
+        let text = std::fs::read_to_string(&file)?;
+        let mut lines = Vec::new();
+        for line in text.lines() {
+            let mut entry: Value = serde_json::from_str(line)?;
+            if entry["customType"] == "launch_limits" {
+                entry["data"]["deadlineMs"] = json!(1);
+            }
+            lines.push(entry.to_string());
+        }
+        std::fs::write(&file, lines.join("\n") + "\n")?;
+    }
+    assert!(
+        rig.journal(&session)?.contains(r#""deadlineMs":1"#),
+        "the instant was not moved to the past"
+    );
+    for flags in [&[][..], &["--deadline", "600"][..]] {
+        let (_, asked) = reopened(&rig, flags, &session)?;
+        let aborted = rig.journal(&session)?.contains(r#""stopReason":"aborted""#);
+        assert!(
+            asked && !aborted,
+            "{flags:?}: the reopen was ended by yesterday's deadline"
+        );
+    }
+    Ok(())
+}
+
+/// Dies with a private session's budget lapsing on a reopen that names none, its refusal not
+/// saying how to give more, or a reopen's own larger `--tokens` refused.
+#[test]
+fn a_private_sessions_budget_holds_on_a_reopen_and_a_larger_one_runs() -> TestResult {
     use crate::acp_protocol::{AcpClient, prompt_until_idle};
     let rig = rig("yi-acp-limits")?;
     let home = rig.dir.join("home");
@@ -557,19 +639,17 @@ fn a_private_sessions_token_limit_holds_on_a_reopen_without_the_flag() -> TestRe
     prompt_until_idle(&mut first, "p1", &session, "hello")?;
     prompt_until_idle(&mut first, "p2", &session, "again")?;
     first.finish()?;
-    let mut second = spawn(&[])?;
-    second.request("i", "initialize", json!({"protocolVersion": 2}))?;
-    second.request(
-        "r",
-        "session/resume",
-        json!({"sessionId": session, "cwd": cwd}),
-    )?;
-    let before = rig.asked();
-    let ran = prompt_until_idle(&mut second, "p3", &session, "once more")?;
-    assert_eq!(
-        rig.asked(),
-        before,
-        "the reopen asked the model past the limit: {ran:?}"
+    let (refused, asked) = reopened(&rig, &[], &session)?;
+    assert!(
+        !asked,
+        "the reopen asked the model past the budget: {refused}"
     );
-    second.finish()
+    let remedy = "it spent its 1000 token limit (--tokens): no tool call or model request past it runs; reopen it with --tokens N (yi-sdk: tokens=N) to give it more";
+    assert!(refused.contains(remedy), "{refused}");
+    let (raised, asked) = reopened(&rig, &["--tokens", "5000"], &session)?;
+    assert!(
+        asked,
+        "a reopen that gave a larger budget did not run: {raised}"
+    );
+    Ok(())
 }
