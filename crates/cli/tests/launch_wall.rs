@@ -1630,7 +1630,13 @@ fn a_launch_walled_asks_check_reads_and_writes_nothing_its_flags_wall() -> TestR
     let landed = rig.project.join("docs/landed").exists();
     let refused = ran.code == Some(2) && ran.stderr.contains("no sandbox");
     let green = ran.code == Some(0) && ran.stderr.contains("green after 0 re-prompt(s)");
-    assert!(refused || green, "neither refused nor held: {}", ran.stderr);
+    let made = rig.project.join("leak.txt").exists();
+    assert!(
+        refused || green,
+        "neither refused nor held (docs/landed {landed}, leak.txt made {made}, secret in it {}): {}",
+        leaked.contains("SECRET"),
+        ran.stderr
+    );
     assert_eq!(
         (leaked.contains("SECRET"), landed),
         (false, false),
