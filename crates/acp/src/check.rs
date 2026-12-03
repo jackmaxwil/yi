@@ -121,12 +121,7 @@ fn taken(event: &AgentEvent, ours: &str) -> bool {
 fn end_of(kind: Option<FinalKind>) -> Option<String> {
     match kind {
         Some(FinalKind::Stop) => None,
-        Some(kind) => Some(
-            serde_json::to_string(&kind)
-                .unwrap_or_default()
-                .trim_matches('"')
-                .to_owned(),
-        ),
+        Some(kind) => Some(kind.wire_name()),
         None => Some("closed".to_owned()),
     }
 }

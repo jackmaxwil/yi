@@ -43,7 +43,7 @@ pub(super) async fn chase(screen: &Screen<'_>, chase: &mut Chase, first: Outcome
             );
         }
         if screen.session.prompt_message(*prompt).is_err() {
-            ended = Some(name(&run.line.kind));
+            ended = Some(run.line.kind.wire_name());
             continue;
         }
         run = stream(screen).await;
@@ -56,7 +56,7 @@ pub(super) async fn chase(screen: &Screen<'_>, chase: &mut Chase, first: Outcome
     }
 }
 fn end_of(run: &Outcome) -> Option<String> {
-    (run.code != 0 || run.line.kind != FinalKind::Stop).then(|| name(&run.line.kind))
+    (run.code != 0 || run.line.kind != FinalKind::Stop).then(|| run.line.kind.wire_name())
 }
 
 fn release_code(release: Release, run_code: i32) -> i32 {
@@ -94,11 +94,6 @@ fn report(released: &Released, json: bool) {
     if json {
         crate::print_json(serde_json::to_string(&AskLine::Check(released.line())));
     }
-}
-
-fn name(kind: &FinalKind) -> String {
-    let quoted = serde_json::to_string(kind).unwrap_or_default();
-    quoted.trim_matches('"').to_owned()
 }
 
 #[cfg(test)]

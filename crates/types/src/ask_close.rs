@@ -46,6 +46,15 @@ pub enum FinalKind {
     Other(String),
 }
 
+impl FinalKind {
+    pub fn wire_name(&self) -> String {
+        serde_json::to_string(self)
+            .unwrap_or_default()
+            .trim_matches('"')
+            .to_owned()
+    }
+}
+
 /// The `final` line. `class` and `message` ride an error, quota or timeout; `window` and
 /// `reset` ride a quota line only, `null` when the provider's text named none.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

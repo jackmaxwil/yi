@@ -849,12 +849,20 @@ pub(crate) fn new_faux_session(
     client: &mut AcpClient,
     dir: &std::path::Path,
 ) -> Result<String, Box<dyn Error>> {
+    new_faux_session_with_meta(client, dir, None)
+}
+
+pub(crate) fn new_faux_session_with_meta(
+    client: &mut AcpClient,
+    dir: &std::path::Path,
+    meta: Option<Value>,
+) -> Result<String, Box<dyn Error>> {
     client.request("1", "initialize", json!({"protocolVersion": 2}))?;
-    let new = client.request(
-        "2",
-        "session/new",
-        json!({"cwd": dir.display().to_string()}),
-    )?;
+    let mut params = json!({"cwd": dir.display().to_string()});
+    if let Some(meta) = meta {
+        params["_meta"] = meta;
+    }
+    let new = client.request("2", "session/new", params)?;
     new.last()
         .and_then(|frame| frame["result"]["sessionId"].as_str())
         .map(str::to_owned)

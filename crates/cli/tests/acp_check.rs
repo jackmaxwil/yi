@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use yi_runtime::faux::{faux_assistant_message, faux_text, faux_tool_call};
 use yi_types::message::StopReason;
 
-use crate::acp_protocol::AcpClient;
+use crate::acp_protocol::{AcpClient, new_faux_session_with_meta};
 use crate::scratch::Scratch;
 use crate::yi_bin::yi_command;
 
@@ -74,13 +74,8 @@ impl Rig {
         ];
         let home = self.dir.join("home");
         let mut client = AcpClient::spawn_in(yi_command(&home), &self.dir, &model.concat())?;
-        client.request("1", "initialize", json!({"protocolVersion": 2}))?;
-        let cwd = self.dir.display().to_string();
-        let new = client.request("2", "session/new", json!({"cwd": cwd, "_meta": meta}))?;
-        let id = new
-            .last()
-            .and_then(|frame| frame["result"]["sessionId"].as_str());
-        Ok((client, id.ok_or("no sessionId")?.to_owned()))
+        let session = new_faux_session_with_meta(&mut client, &self.dir, Some(meta))?;
+        Ok((client, session))
     }
 }
 

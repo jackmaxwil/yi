@@ -584,10 +584,10 @@ class TurnState:
         check = decode("CheckLine", record.get("check"))
         if check is not None and check.kind != "green" and final == "stop":
             final, why = "check_red", f"the check released {check.kind}: {check.evidence}"
-        elif self.check and not record and final in ("stop", "no_answer"):
+        elif self.check and check is None and final in ("stop", "no_answer"):
             # Invariant: a check the binary ignored never reads as green.
             final, why = "error", (f"this yi ({self.binary or 'version unknown'}) did not run the check: "
-                                   "its run ended with no turn record")
+                                   "its turn record has no check line")
         self.answer = Answer(self.text, final, usage, cost, self.session, tuple(self.denied), tuple(self.asked),
                              value, why if final != "stop" else None, record.get("eventsDropped"),
                              roster(decode("Vec<HostSubagent>", record.get("leftovers") or [])), check)
