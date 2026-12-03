@@ -31,6 +31,8 @@ pub(crate) struct Args {
     pub(crate) session_dir: Option<String>,
     pub(crate) cwd: Option<String>,
     pub(crate) here: bool,
+    /// `--isolation worktree`: a lane is claimed whatever `lanes.enabled` says, or the run refused.
+    pub(crate) worktree: bool,
     pub(crate) fix: bool,
     /// `worker replace --binary`: the built binary the root serves from now on.
     pub(crate) binary: Option<String>,
@@ -279,7 +281,7 @@ pub(super) fn parse_from(
     let mut mode = None;
     let (mut allow_write, mut scope, mut deny) = (Vec::new(), Vec::new(), Vec::new());
     let (mut session_dir, mut cwd, mut here, mut fix) = (None, None, false, false);
-    let (mut binary, mut if_running) = (None, false);
+    let (mut binary, mut if_running, mut isolation) = (None, false, None);
     let mut socket = None;
     let (mut headless, mut lanes, mut solo) = (false, false, false);
     let mut keys = None;
@@ -324,6 +326,7 @@ pub(super) fn parse_from(
             Long("session-dir") => session_dir = Some(parser.value()?.string()?),
             Long("cwd") => cwd = Some(parser.value()?.string()?),
             Long("here") => here = true,
+            Long("isolation") => isolation = Some(parser.value()?.string()?),
             Long("fix") => fix = true,
             Long("binary") => binary = Some(parser.value()?.string()?),
             Long("if-running") => if_running = true,
@@ -363,9 +366,7 @@ pub(super) fn parse_from(
     }
     yi_browser::install_from_env(yi_runtime::rollup::now_ms().saturating_mul(1_000));
     yi_types::trace::init(debug::process_label(&command));
-    // A drive is a harness: it claims no lane unless the scenario is about lanes.
-    // A cassette run is a harness too: a claim would fetch origin (#943).
-    let here = here || ((headless || faux.is_some()) && !lanes);
+    let (here, worktree) = where_to_work(isolation, here, lanes, headless || faux.is_some())?;
     let args = Args {
         command,
         help,
@@ -387,6 +388,7 @@ pub(super) fn parse_from(
         session_dir,
         cwd,
         here,
+        worktree,
         fix,
         binary,
         if_running,
@@ -411,6 +413,40 @@ pub(super) fn parse_from(
     };
     inert_flags(&args)?;
     Ok(args)
+}
+
+/// `--isolation`, a child's `rlm.run` word given to a root, as `(here, worktree)`.
+fn where_to_work(
+    word: Option<String>,
+    here: bool,
+    lanes: bool,
+    harness: bool,
+) -> Result<(bool, bool), lexopt::Error> {
+    let refused = |why: &str| {
+        let word = word.as_deref().unwrap_or_default();
+        Err(lexopt::Error::Custom(
+            format!("--isolation {word}: {why}").into(),
+        ))
+    };
+    match word.as_deref() {
+        // A drive is a harness: it claims no lane unless the scenario is about lanes.
+        // A cassette run is a harness too: a claim would fetch origin (#943).
+        None => Ok((here || (harness && !lanes), false)),
+        Some("worktree") if here => {
+            refused("--here works in this directory and claims no lane; give one")
+        }
+        Some("worktree") => Ok((false, true)),
+        Some("none") if lanes => {
+            refused("--lanes claims a lane, and none works in this directory; give one")
+        }
+        Some("none") => Ok((true, false)),
+        Some(word) if word.starts_with("container:") => refused(
+            "a root's tools do not run in a container yet: only bash moves into one, and a child \
+             the root starts without isolation would run its bash on the host; a child takes it \
+             (rlm.run isolation=)",
+        ),
+        Some(_) => refused("takes none, worktree or container:<image>"),
+    }
 }
 
 fn inert_flags(args: &Args) -> Result<(), lexopt::Error> {
@@ -442,8 +478,14 @@ fn inert_flags(args: &Args) -> Result<(), lexopt::Error> {
             "--no-deltas needs `yi ask --json`".into(),
         ));
     }
-    let narrowed =
-        (args.scope.iter().map(|_| "scope")).chain(args.deny.iter().map(|(flag, _)| flag.as_str()));
+    let narrowed = (args.scope.iter().map(|_| "scope"))
+        .chain(args.deny.iter().map(|(flag, _)| flag.as_str()))
+        .chain(
+            args.flags
+                .iter()
+                .map(String::as_str)
+                .filter(|flag| *flag == "isolation"),
+        );
     if let Some(key) = narrowed.into_iter().next()
         && !matches!(args.command.as_str(), "ask" | "acp")
     {

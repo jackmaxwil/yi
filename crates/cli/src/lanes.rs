@@ -31,20 +31,36 @@ pub(crate) type Claimed = (
     Option<yi_runtime::lane::Pool>,
 );
 
-/// D119: a root session claims a lane unless `--here`, `lanes.enabled: false` or no
-/// repository; a full pool at an interactive start asks, outside the pool lock (D144).
+/// D119: a root session claims a lane unless `--here`, `lanes.enabled: false` (which
+/// `--isolation worktree` outranks) or no repository; a full pool interactively asks (D144).
 pub(crate) fn claim_lane(
     args: &Args,
     home: &std::path::Path,
     session: Option<&str>,
 ) -> Result<Claimed, String> {
     use yi_runtime::lane::{LaneError, Pool, land::claim_root};
+    let stays = args.here || (!args.worktree && configured_lanes().enabled == Some(false));
     let pool = match Pool::open(home, &effective_cwd(args), lane_slots()) {
         Ok(pool) => pool,
+        Err(LaneError::NotARepo(dir)) if args.worktree => {
+            return Err(format!(
+                "--isolation worktree: {} is in no git repository, so there is no worktree to claim",
+                dir.display()
+            ));
+        }
         Err(LaneError::NotARepo(_)) => return Ok((None, None)),
+        Err(LaneError::NoWorkTree(dir)) if !asked(args) => {
+            if !stays {
+                eprintln!(
+                    "note: working in this directory: no lane can be claimed, since {} is not the `.git` folder of a work tree around it",
+                    dir.display()
+                );
+            }
+            return Ok((None, None));
+        }
         Err(error) => return Err(error.to_string()),
     };
-    if args.here || configured_lanes().enabled == Some(false) {
+    if stays {
         return Ok((None, Some(pool)));
     }
     let session = session
@@ -64,6 +80,11 @@ pub(crate) fn claim_lane(
         eprintln!("warning: {notice}");
     }
     Ok((Some(lane), Some(pool)))
+}
+
+/// A lane named on the command line, which a repository with no work tree refuses.
+fn asked(args: &Args) -> bool {
+    args.worktree || args.flags.iter().any(|flag| flag == "lanes")
 }
 
 fn interactive() -> bool {
@@ -149,6 +170,13 @@ pub(crate) fn run_lanes(args: &Args) -> i32 {
     let pool = match yi_runtime::lane::Pool::open(crate::home(), &effective_cwd(args), lane_slots())
     {
         Ok(pool) => pool,
+        Err(yi_runtime::lane::LaneError::NoWorkTree(dir)) => {
+            println!(
+                "no lanes: {} is not the `.git` folder of a work tree around it",
+                dir.display()
+            );
+            return 0;
+        }
         Err(error) => {
             eprintln!("error: {error}");
             return 1;

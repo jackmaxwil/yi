@@ -243,11 +243,16 @@ words need not be repeated; a reopen's `scope=` may only narrow, and a wider one
 yi.ask("Fix the eval harness.", scope="evals/**", deny_write=["secrets"], deny_url="https://")
 ```
 
+Where a root works: by default a lane (a git worktree of its own) when `lanes.enabled` allows and the
+directory is a repository, else here; `here=True` (or `isolation="none"`) is this directory, and
+`isolation="worktree"` is a lane even with lanes off in config or a faux model. Both at once are
+refused at launch (`yi.Failed`, exit 2). The wall and scope hold in the lane, each deny entry in both trees.
+
 ## NotYet
 
 A word whose door the wire lacks raises `yi.NotYet` naming the issue; nothing is faked. Today:
 `role=` and `partition=` on a root (a child takes them), `allow=`,
-`tokens=`, `isolation=`, `name=`; `system=`, `here=`, `session_dir=`, `deadline_s=`, `unattended=`, `scope=`,
+`tokens=`, `isolation="container:<image>"` (a child takes it), `name=`; `system=`, `here=`, `isolation=`, `session_dir=`, `deadline_s=`, `unattended=`, `scope=`,
 `deny_write=`/`deny_read=`/`deny_url=`, `events(since=)` and a prompt's `check=` on any daemon session; and
 on a joined one a mode word for `approve=`, `model=` and `thinking=`. The table in `docs/sdk.md` is current; read it before reaching
 past the five stable names. An older `yi` that does not speak ACP 2 fails at open with `yi.Failed`.
