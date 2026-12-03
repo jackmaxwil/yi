@@ -6,6 +6,7 @@ decision: a mode that cannot hold a launch narrowing (`yi rpc`, the TUI, a daemo
 decision: there is no word that widens a session's launch narrowing: it holds for the session's life, and to work wider a person or program starts a new session | #2551 asked that "widening takes an explicit word"; no caller needs one yet, and every word that loosens a wall is one more thing a model's prompt can ask a program to pass | reversible by adding an explicit `--widen` word
 raise: crate cli +47, crate permission +5, crate runtime +69, crate types +3, tests +174, comments +10
 ledger~: yi-sdk Python package | raising `yi.WallRefused` for a wall git cannot hold or a reopen that walls less, and `NotYet` on a daemon session (`launch_wall::a_launch_walled_ask_reads_and_writes_nothing_its_flags_wall`, `launch_wall::a_session_launched_walled_is_never_reopened_with_less`, | raising `yi.WallRefused` for a wall git cannot hold or a reopen whose scope is wider, keeping the wall and scope on a reopen with no words, and `NotYet` on a daemon session (`launch_wall::a_launch_walled_ask_reads_and_writes_nothing_its_flags_wall`, `launch_wall::a_session_reopened_with_no_words_keeps_its_wall_and_scope`, `acp_protocol::an_acp_resume_keeps_the_wall_and_scope_its_session_was_launched_with`,
+shares: #2542 both edit docs/sdk.md: this branch rewrites the reopen paragraphs of the deny words section, #2542 the opening lines; whichever lands second merges main
 cut: none crates/cli/tests/acp_protocol.rs
 cut: none crates/cli/tests/launch_wall.rs
 cut: none crates/runtime/src/wall.rs
