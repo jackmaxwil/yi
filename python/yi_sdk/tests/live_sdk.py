@@ -1328,7 +1328,8 @@ class Examples(Live):
                     "aio_ask.py": "faux: \nfaux: \nstop\n", "typed.py": "src/auth.rs 41\n0\n",
                     "children.py": "reader faux: \n", "tools.py": "It shipped.\n",
                     "allow.py": "stop denied\n", "named.py": "True\n",
-                    "tokens.py": "lease_spent\nit spent its 1000 token limit (--tokens): no tool call or model request past it runs\n",
+                    "tokens.py": "lease_spent\nit spent its 1000 token limit (--tokens): no tool call or model request past it runs; "
+                                 "reopen it with --tokens N (yi-sdk: tokens=N) to give it more\n",
                     "isolation.py": "Wrote it. False\nrefused: True\n",
                     "same_program.py": '{"child": "faux: ", "diff": [], "note": "faux:"}\n',
                     "check.py": "stop green 1\n", "queue_after.py": "Parser refactored. Docs updated.\n", "catch_up.py": "True Custom\n"}

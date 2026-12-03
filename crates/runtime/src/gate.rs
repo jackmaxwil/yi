@@ -131,6 +131,14 @@ pub(crate) fn walled_refusal(path: &std::path::Path) -> String {
     ))
 }
 
+/// A scoped session's retry of a write its scope refused: no approval opens a scope (#2587).
+pub(crate) fn scope_refusal(path: &std::path::Path) -> String {
+    format!(
+        "Denied by the write scope: the sandbox refused this command's last contained run at `{}`, outside this session's write scope, which no rule or approval opens. Leave it unchanged and say in your answer what the fix needs there.",
+        path.display()
+    )
+}
+
 /// A walled or scoped session's call that would leave a sandbox that exists (#1001, #2583).
 pub(crate) fn walled_host_refusal(why: &str) -> String {
     format!(

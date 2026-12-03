@@ -1136,6 +1136,34 @@ async fn contained_family_child() -> TestResult {
     Ok(())
 }
 
+/// Dies with a scoped session starting a container child: its commands would write anywhere in
+/// its tree, since only a sandbox reads a scope and nothing in a container does.
+#[test]
+fn a_scoped_session_starts_no_container_child() -> TestResult {
+    let repo = git_repo("yi-node-scoped")?;
+    let root = Scratch::new("yi-node-scoped-root")?;
+    write_card(&root.join("home"), 8, &["worktree", "container"])?;
+    let store = support::memory_store("node-scoped");
+    let family = support::family(root.to_path_buf(), repo.to_path_buf(), store, None);
+    let broker = yi_runtime::permission::PermissionBroker::new(
+        yi_runtime::PermissionMode::Yolo,
+        repo.to_path_buf(),
+        Vec::new(),
+        None,
+        tokio::sync::broadcast::channel(8).0,
+    );
+    broker.grant_scope("docs/**")?;
+    let checker = yi_runtime::goal::Checker::new(None, Some(Arc::new(broker)), Default::default());
+    family.host.set_checker(checker);
+    let words = [("name", "boxed"), ("isolation", "container:alpine:3.20")];
+    let refused = (family.host.spawn("go".to_owned(), kwargs(&words)).err()).unwrap_or_default();
+    assert!(
+        refused.contains("cannot hold this session's write scope (docs/**)"),
+        "{refused}"
+    );
+    Ok(())
+}
+
 /// Dies with `Wall::under` dropping the parent's container: a child with none of its own ran its
 /// commands on this machine; one with its own keeps it.
 #[test]

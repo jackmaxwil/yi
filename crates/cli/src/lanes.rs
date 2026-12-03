@@ -72,11 +72,12 @@ pub(crate) fn claim_lane(
         .map(str::to_owned)
         .or_else(|| resume_id(args))
         .unwrap_or_else(|| format!("pid-{}", std::process::id()));
-    let claimed = match claim_root(&pool, &session) {
+    let scope = args.repo_scope(&effective_cwd(args));
+    let claimed = match claim_root(&pool, &session, &scope) {
         Ok(claimed) => claimed,
         Err(LaneError::PoolFull { .. }) if interactive() && !args.headless => {
             offer_left_slot(&pool)?;
-            claim_root(&pool, &session).map_err(|error| error.to_string())?
+            claim_root(&pool, &session, &scope).map_err(|error| error.to_string())?
         }
         Err(error) => return Err(error.to_string()),
     };

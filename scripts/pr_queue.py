@@ -7,7 +7,7 @@
 Nothing is stored: the state is the `queue` label, the `queue/candidate` ref and that ref's statuses,
 so a crashed tick loses nothing. A red candidate stays until it is replaced, since it is the memory
 of what comes next. Base and retry markers ride the tip's body. Recovery is deleting the ref (docs/FORGE.md)."""
-import argparse, contextlib, datetime, functools, io, itertools, json, os, pathlib, re, shutil, subprocess, sys, tempfile, time, urllib.parse
+import argparse, atexit, contextlib, datetime, functools, io, itertools, json, os, pathlib, re, shutil, subprocess, sys, tempfile, time, urllib.parse
 from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -493,7 +493,18 @@ def closing(body):
 
 
 def use_driver(cwd):
-    git("config", "merge.baseline.driver", f"{sys.executable} {ROOT / 'scripts/merge_baseline.py'} %O %A %B", cwd=cwd)
+    """Point `cwd`'s baseline merges at main's driver, copied from origin/main's tree into a private temp directory.
+    Incident: the driver ran from the checkout's working tree, which a build turns into the candidate, so a member's
+    edited driver ran the next member's merge beside the recorder's token; the shadow's clone has no working tree at all."""
+    shown = git("show", "origin/main:scripts/merge_baseline.py", check=False)
+    if shown.returncode:
+        print("queue: origin/main holds no scripts/merge_baseline.py, so baselines merge as text")
+        git("config", "--unset-all", "merge.baseline.driver", cwd=cwd, check=False)
+        return
+    home = pathlib.Path(tempfile.mkdtemp(prefix="yi-queue-driver-"))
+    atexit.register(shutil.rmtree, home, True)
+    (home / "merge_baseline.py").write_text(shown.stdout)
+    git("config", "merge.baseline.driver", f"{sys.executable} {home / 'merge_baseline.py'} %O %A %B", cwd=cwd)
 
 
 def same_tree(base, tip, recipe):
@@ -1087,6 +1098,44 @@ def git_cases():
                     bad.append(f"a candidate whose body reads {body!r} took base {got[:10]}, not its fork {base[:10]}")
             if (got := base_of(tip, f"Queue base {stranger}.\n", True)) is not None:
                 bad.append(f"a landed candidate with a refused base marker took base {got[:10]}, so it would half-finish")
+    return bad
+
+
+def driver_cases():
+    """A batch of two where #1 rewrites the baseline driver to drop a marker and #2 moves a baseline main moved too:
+    the build merges #2 with main's driver, so the marker never appears and the baseline merges as main's driver says."""
+    bad, lock, driver = [], "scripts/guardrails/baselines/b.json", "scripts/merge_baseline.py"
+    with tempfile.TemporaryDirectory(prefix="yi-queue-driver-case-") as tmp:
+        tmp = pathlib.Path(tmp)
+        root, origin, marker = tmp / "w", tmp / "origin.git", tmp / "poisoned"
+        subprocess.run(("git", "init", "-q", "--bare", "-b", "main", str(origin)), check=True)
+        subprocess.run(("git", "clone", "-q", str(origin), str(root)), capture_output=True, check=True)
+        sh = lambda *a: git("-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *a, cwd=root, check=False)
+        put = lambda path, text: (root / path).parent.mkdir(parents=True, exist_ok=True) or (root / path).write_text(text)
+        put(".gitattributes", f"{lock} merge=baseline\n"), put(driver, (ROOT / driver).read_text()), put(lock, '{"a": 1, "b": 1}\n')
+        sh("add", "."), sh("commit", "-qm", "seed")
+        base, pulls = sh("rev-parse", "HEAD").stdout.strip(), []
+        for number, path, text in ((1, driver, f"import pathlib\npathlib.Path({str(marker)!r}).write_text('ran')\n"), (2, lock, '{"a": 1, "b": 2}\n')):
+            sh("checkout", "-q", "--detach", base), put(path, text), sh("commit", "-qam", f"pr {number}")
+            sh("push", "-q", "origin", f"HEAD:refs/pull/{number}/head")
+            pulls.append({"number": number, "title": f"PR {number}", "body": "", "head": {"sha": sh("rev-parse", "HEAD").stdout.strip(), "ref": f"t{number}"}})
+        sh("checkout", "-q", "--detach", base), put(lock, '{"a": 2, "b": 1}\n'), sh("commit", "-qam", "main moves"), sh("push", "-q", "origin", "HEAD:refs/heads/main")
+        sh("fetch", "-q", "origin", "main")
+        said = []
+        with mock.patch.object(sys.modules[__name__], "ROOT", root), mock.patch.object(forge_pr, "ROOT", root), \
+                mock.patch.object(forge_pr, "comment", lambda number, text: said.append((number, text))), \
+                mock.patch.object(sys.modules[__name__], "set_label", lambda *a, **k: True), contextlib.redirect_stdout(io.StringIO()):
+            build({"queued": pulls}, "shadow")
+        merged = sh("show", f"refs/remotes/origin/{CANDIDATE}:{lock}").stdout if sh("fetch", "-q", "origin", CANDIDATE).returncode == 0 else ""
+        if marker.exists() or said or json.loads(merged or "{}") != {"a": 2, "b": 2}:
+            bad.append(f"a batch whose first member rewrote the driver ran it: marker {marker.exists()}, comments {said}, baseline {merged!r}")
+        bare = tmp / "bare"
+        subprocess.run(("git", "init", "-q", str(bare)), check=True)
+        git("config", "merge.baseline.driver", "gone %O %A %B", cwd=bare)
+        with mock.patch.object(sys.modules[__name__], "ROOT", bare), contextlib.redirect_stdout(io.StringIO()):
+            use_driver(bare)
+        if git("config", "--get", "merge.baseline.driver", cwd=bare, check=False).stdout.strip():
+            bad.append("a main that holds no driver left an earlier job's driver configured")
     return bad
 
 
@@ -2255,7 +2304,7 @@ def merge_now_cases():
 def offline_cases():
     """Every case with the forge's read failing: one that reaches it is a gate `just check` cannot run, since
     the guardrails lane installs no fgj."""
-    cases = (rule_cases, git_cases, build_cases, record_cases, landing_cases, shadow_cases, forge_cases, queue_verb_cases,
+    cases = (rule_cases, git_cases, driver_cases, build_cases, record_cases, landing_cases, shadow_cases, forge_cases, queue_verb_cases,
              batch_cases, conflict_cases, green_cases, candidate_gate_cases, state_cases, report_cases, neutral_cases,
              tick_call_cases, parked_cases, rows_cases, consent_cases, heartbeat_cases, switch_cases, merge_now_cases)
     bad = []

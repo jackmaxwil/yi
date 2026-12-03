@@ -1166,6 +1166,8 @@ A lane is a git worktree slot, leased from a per-repository pool and handed back
   slot lets the next claim remove one a dead root left. A check over a folder that container does
   not mount runs in a one-shot `docker run --rm` of the image, removed after every run; one a
   killed `yi` leaves is swept by nothing and lives until its command ends.
+  A scoped session starts no container child, since only a sandbox reads a scope, and a daemon
+  session's `session/new` refuses a container word.
 - The pool is `~/.yi/lanes/<hash>/<n>`, keyed by the common git dir; `pool.lock` serializes
   claims; a slot is live iff a process holds its `.held` flock.
 - A claim resets the slot to `origin/main` (else `main`, `HEAD`, or a given commit), checks out

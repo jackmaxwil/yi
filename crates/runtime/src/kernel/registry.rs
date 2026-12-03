@@ -111,7 +111,8 @@ impl HostRegistry {
                         sandbox.deny_read.extend(read);
                         sandbox.walled.extend(write.iter().cloned());
                         sandbox.deny_write.extend(write);
-                        sandbox
+                        let globs = (sandbox.scope.as_ref()).map(|scope| scope.globs.clone());
+                        sandbox.scoped(&at, &globs.unwrap_or_default())
                     });
                     yi_tools::jobs::spawn_job(&command, &at, &cancelled, sandbox.as_ref(), None)
                 })

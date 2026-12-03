@@ -78,6 +78,24 @@ impl crate::entry::CustomRecord for LaunchWallRecord {
     const TYPE: &'static str = "launch_wall";
 }
 
+/// The token limit and wall clock a session was launched with, the smaller of its words and its
+/// launcher's flags; the newest record rules, and the deadline is an instant no rebuild restarts.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchLimitsRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<crate::plan::doc::TokenBudget>,
+    /// Unix milliseconds at which the session's wall clock runs out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deadline_ms: Option<u64>,
+    #[serde(default, flatten)]
+    pub extra: std::collections::BTreeMap<String, serde_json::Value>,
+}
+
+impl crate::entry::CustomRecord for LaunchLimitsRecord {
+    const TYPE: &'static str = "launch_limits";
+}
+
 /// The custom entry type a session journals each settled ask under.
 pub const PERMISSION_ENTRY: &str = "permission";
 

@@ -160,10 +160,7 @@ impl Table {
         .filter(|(meet, (kind, has))| *meet == Confined && *has && open(kind))
         .map(|(_, (kind, _))| kind)
         .collect();
-        let none = match yi_tools::Sandbox::available() {
-            false => "this host, whose sandbox probe found none",
-            true => "this session, which runs with no sandbox profile or in yolo mode",
-        };
+        let none = no_sandbox();
         let reach = match contained {
             true => "any address on the network, since this host's sandbox holds files but not the network, so a process connects past the proxy that holds deny_url".to_owned(),
             false => format!(
@@ -171,6 +168,16 @@ impl Table {
             ),
         };
         (!named.is_empty()).then(|| refusal(name, &reach, &named, lift))
+    }
+
+    /// A write scope binds as a launch wall's `deny_write` does, in every mode: a call whose row a
+    /// sandbox confines runs nowhere when no profile holds it, yolo included (#2587).
+    pub fn scope_unconfined(&self, name: &str, contained: bool) -> Option<String> {
+        let row = self.0.iter().find(|row| row.name == name)?;
+        (!contained && row.write == Confined).then(|| format!(
+            "Denied by the write scope: `{name}` would reach past it to whatever it runs, since only a sandbox confines it and {} has no sandbox to give it. This session's write scope was set when it was launched, and it holds for the whole run in every mode: report what you needed instead.",
+            no_sandbox()
+        ))
     }
 
     pub fn effect(
@@ -205,6 +212,13 @@ pub fn navigation(verb: &str, payload: &Map<String, Value>, wall: &Wall) -> Opti
         .into_iter()
         .find(|text| wall.url_entry(text.trim()).is_some())?;
     Some(yi_tools::wall_refusal(verb, address.trim(), "deny_url"))
+}
+
+fn no_sandbox() -> &'static str {
+    match yi_tools::Sandbox::available() {
+        false => "this host, whose sandbox probe found none",
+        true => "this session, which runs with no sandbox profile or in yolo mode",
+    }
 }
 
 fn refusal(shown: &str, reach: &str, kinds: &[&str], lift: &str) -> String {
