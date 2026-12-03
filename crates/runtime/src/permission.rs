@@ -56,6 +56,8 @@ pub struct PermissionBroker {
     prompts_close_on_settle: std::sync::atomic::AtomicBool,
     /// A walled holder's retry never leaves the sandbox for a protected dir.
     walled: bool,
+    /// A root launched with a wall: its calls stay in the sandbox, as a walled child's do.
+    launched: bool,
     /// Nobody is attached to answer a question, so a root's `ask_user` cannot end the run.
     unattended: bool,
     /// Loaded once from the root's tree and shared down: a lane child reads the root's project.
@@ -183,6 +185,7 @@ impl PermissionBroker {
             agent: std::sync::OnceLock::new(),
             prompts_close_on_settle: std::sync::atomic::AtomicBool::new(false),
             walled: false,
+            launched: false,
             unattended: false,
             claude_hooks: std::sync::OnceLock::new(),
             egress: egress::Named::default(),
@@ -242,6 +245,12 @@ impl PermissionBroker {
     #[must_use]
     pub fn with_unattended(mut self, unattended: bool) -> Self {
         self.unattended = unattended;
+        self
+    }
+
+    #[must_use]
+    pub fn with_wall(mut self, wall: &crate::wall::Wall) -> Self {
+        self.launched = !wall.is_empty();
         self
     }
 

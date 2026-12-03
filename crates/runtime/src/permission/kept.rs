@@ -52,7 +52,7 @@ impl PermissionBroker {
             let _first_wiring_wins = child.egress.config.set(egress.clone());
         }
         // `sandbox.hostRecipes` is the person's own config, so a child meets the same recipes too;
-        // host_recipe's `confines_walled` arm is the one place a wall stops them.
+        // host_recipe's `kept_inside` arm is the one place a wall stops them.
         if let Some(recipes) = self.host_recipes.get() {
             let _first_wiring_wins = child.host_recipes.set(recipes.clone());
         }
@@ -138,14 +138,21 @@ impl PermissionBroker {
         self.sandbox.is_some() && self.mode() != crate::PermissionMode::Yolo
     }
 
-    /// A walled holder's call that would leave the sandbox is refused before anyone is asked: one
-    /// that needs the host, a retry of a pathless refusal, or one in a protected dir.
+    /// Invariant: a holder with a wall or a write scope never runs a call outside a sandbox that
+    /// exists, whatever a rule or an approval says: outside, neither holds (#2583).
+    pub(super) fn kept_inside(&self) -> bool {
+        let scoped = || (self.lock_rules().state().rules.iter()).any(yi_permission::is_write_scope);
+        (self.walled || self.launched || scoped()) && self.contains()
+    }
+
+    /// A walled or scoped holder's call that would leave the sandbox is refused before anyone is
+    /// asked: one that needs the host, a retry of a pathless refusal, or one in a protected dir.
     pub(super) fn walled_retry(
         &self,
         command: Option<&str>,
         refusal: Option<&yi_tools::SandboxRefusal>,
     ) -> Option<String> {
-        let confined = command.filter(|_| self.confines_walled());
+        let confined = command.filter(|_| self.kept_inside());
         if let Some((why, _)) = confined.and_then(|text| super::leaves_sandbox(text, &self.context))
         {
             return Some(crate::gate::walled_host_refusal(why));
@@ -156,7 +163,7 @@ impl PermissionBroker {
             ));
         }
         let (true, Some(sandbox), Some(yi_tools::SandboxRefusal::Path(path))) =
-            (self.walled, &self.sandbox, refusal)
+            (self.walled || self.kept_inside(), &self.sandbox, refusal)
         else {
             return None;
         };
