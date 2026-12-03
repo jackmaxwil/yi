@@ -925,6 +925,9 @@ impl App {
         }
         self.count_kind(&tool_name);
         self.last_tool = Some(tool_name.clone());
+        self.armed_wait = tool_name == "wait"
+            && !is_error
+            && result.details.get("detached") == Some(&serde_json::Value::Bool(true));
         let elapsed = self
             .tool_started
             .remove(&tool_call_id)

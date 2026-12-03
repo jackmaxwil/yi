@@ -14,6 +14,9 @@ pub const WATCHER_ACTOR: &str = "watcher";
 pub const DEFAULT_INTERVAL_MS: u64 = 60_000;
 pub const MIN_INTERVAL_MS: u64 = 1_000;
 pub const DEFAULT_TIMEOUT_MS: u64 = 30_000;
+/// Incident: a watch on a log file that did not exist probed 20 times, each printing the same
+/// `No such file or directory`, and woke nobody; this many identical failures in a row end it.
+pub const REPEAT_FAILURES_LIMIT: u64 = 5;
 pub const MAX_OUTPUT_BYTES: usize = 8 * 1024;
 pub const MAX_PROGRESS_CHARS: usize = 160;
 
@@ -284,7 +287,32 @@ pub fn probe_once(
         return Some(finish(watcher, WatcherTrigger::Failed, reason, bounded));
     }
 
-    watcher.last_error = None;
+    let stderr_line = capture.stderr.lines().find(|line| !line.trim().is_empty());
+    match (capture.exit_code, stderr_line) {
+        (Some(code), Some(line)) if code != 0 && capture.stdout.trim().is_empty() => {
+            let seen = format!("exit {code}: {}", line.trim());
+            let again = watcher.last_error.as_deref() == Some(seen.as_str());
+            watcher.repeat_failures = if again {
+                watcher.repeat_failures.saturating_add(1)
+            } else {
+                1
+            };
+            watcher.last_error = Some(seen);
+        }
+        _ => {
+            watcher.repeat_failures = 0;
+            watcher.last_error = None;
+        }
+    }
+    if watcher.repeat_failures >= REPEAT_FAILURES_LIMIT
+        && let Some(seen) = watcher.last_error.clone()
+    {
+        let reason = format!(
+            "the probe failed the same way {} probes in a row ({seen}); if that is the state you are waiting out, arm it again",
+            watcher.repeat_failures
+        );
+        return Some(finish(watcher, WatcherTrigger::Failed, reason, bounded));
+    }
 
     if let Some(fail_cmd) = &watcher.spec.fail_probe {
         match crate::goal::ShellCheck::new(fail_cmd, cwd, checker)
@@ -547,6 +575,16 @@ pub fn render_row(job: &Job, now_ms: u64) -> String {
     if let Some(w) = &job.watcher {
         if let Some(progress) = &w.last_progress {
             parts.push(format!("progress: {progress}"));
+        }
+        if job.status == JobStatus::Active
+            && job
+                .last_skipped_at
+                .is_some_and(|held| w.last_probe_at.is_none_or(|probed| held > probed))
+        {
+            parts.push(
+                "ticks held while the session is busy; probing resumes when its turn ends"
+                    .to_owned(),
+            );
         }
         if let Some(at) = w.last_probe_at {
             let ago = format_duration_ms(now_ms.saturating_sub(at));

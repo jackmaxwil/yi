@@ -184,6 +184,7 @@ pub struct App {
     turn_started: Instant,
     turn_tools: u64,
     pub(crate) last_tool: Option<String>,
+    pub(crate) armed_wait: bool,
     pub(crate) wait: Option<(yi_types::event::Wait, Instant)>,
     pub(crate) claims: Vec<yi_types::todo::Claim>,
     claims_before: Vec<String>,
@@ -334,6 +335,7 @@ impl App {
             turn_started: Instant::now(),
             turn_tools: 0,
             last_tool: None,
+            armed_wait: false,
             wait: None,
             claims: Vec::new(),
             claims_before: Vec::new(),
@@ -774,6 +776,7 @@ impl App {
         self.model_ms = 0;
         self.model_since = None;
         self.last_tool = None;
+        self.armed_wait = false;
         self.turn_tokens = crate::status::TokenTally::default();
         self.turn_spent = crate::status::Money::default();
     }
