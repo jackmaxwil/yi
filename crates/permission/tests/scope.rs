@@ -425,3 +425,84 @@ fn a_scope_holds_at_its_place_in_every_copy_of_the_repository() -> TestResult {
     assert!(refusal(&write(slot.join("evals/probe.py"))).is_none());
     Ok(())
 }
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the fixture is a real repository"
+)]
+fn git_at(at: &std::path::Path, args: &[&str]) -> Result<(), Box<dyn Error>> {
+    let out = std::process::Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+        .args(args)
+        .current_dir(at)
+        .output()?;
+    match out.status.success() {
+        true => Ok(()),
+        false => Err(String::from_utf8_lossy(&out.stderr).into_owned().into()),
+    }
+}
+
+/// Dies with a worktree git 2.48 records by a relative path read from Yi's own folder, which left
+/// that copy outside every wall; and with an unreadable list taken as a short one, not refused.
+#[test]
+fn a_relative_worktree_is_found_and_an_unreadable_list_is_refused() -> TestResult {
+    let scratch = Scratch::new("yi-copies")?;
+    let repo = scratch.join("repo");
+    std::fs::create_dir_all(&repo)?;
+    let repo = repo.canonicalize()?;
+    git_at(&repo, &["init", "-q", "-b", "main"])?;
+    git_at(&repo, &["commit", "-q", "--allow-empty", "-m", "first"])?;
+    let tree = repo.join("../w");
+    git_at(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            &tree.display().to_string(),
+        ],
+    )?;
+    let tree = tree.canonicalize()?;
+    // The form `git worktree add --relative-paths` writes: relative to the file's own folder.
+    let admin = repo.join(".git/worktrees/w");
+    std::fs::write(admin.join("gitdir"), "../../../../w/.git\n")?;
+    let listed = yi_permission::worktrees(&repo)?.ok_or("no repository")?;
+    assert_eq!(listed.1, vec![repo.clone(), tree], "{listed:?}");
+    std::fs::remove_file(admin.join("gitdir"))?;
+    std::fs::create_dir(admin.join("gitdir"))?;
+    let unread = yi_permission::worktrees(&repo);
+    assert!(
+        unread.as_ref().is_err_and(|why| why.contains("gitdir")),
+        "{unread:?}"
+    );
+    Ok(())
+}
+
+/// Dies with a worktree nested in the checkout judged from the checkout's top: `.worktrees/w/evals`
+/// read as outside `evals/**`, so a write the scope names in that worktree was refused.
+#[test]
+fn a_scope_judges_a_nested_worktree_from_its_own_top() -> TestResult {
+    let scoped = tree(&["evals/**"])?;
+    std::fs::write(scoped.root.join("evals/keep"), "k\n")?;
+    git_at(&scoped.root, &["init", "-q", "-b", "main"])?;
+    git_at(&scoped.root, &["add", "evals"])?;
+    git_at(&scoped.root, &["commit", "-qm", "first"])?;
+    let nested = scoped.root.join(".worktrees/w");
+    git_at(
+        &scoped.root,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            &nested.display().to_string(),
+        ],
+    )?;
+    let inside = scoped.write(PermissionMode::Yolo, &[".worktrees/w/evals/probe.py"]);
+    assert!(refusal(&inside).is_none(), "{inside:?}");
+    let outside = scoped.write(PermissionMode::Yolo, &[".worktrees/w/crates/x.rs"]);
+    let reason = refusal(&outside).ok_or("a write outside the scope passed")?;
+    assert!(reason.starts_with("crates/x.rs is outside"), "{reason}");
+    Ok(())
+}

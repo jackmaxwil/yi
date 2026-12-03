@@ -1,39 +1,63 @@
 //! The working copies of a repository: its checkout and the linked worktrees git lists.
 
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use crate::catastrophic::{git_dirs, read_pointer, resolve_links};
+use crate::catastrophic::{git_dirs, resolve_links};
 
-/// The common git dir of the repository `dir` lies in, and every working copy of it: its main
-/// checkout and each linked worktree git keeps an admin folder for (lanes, fork trees, others').
-pub fn worktrees(dir: &Path) -> Option<(PathBuf, Vec<PathBuf>)> {
-    let common = git_dirs(dir).pop()?;
-    let listed = std::fs::read_dir(common.join("worktrees"))
-        .into_iter()
-        .flatten()
-        .flatten();
-    let linked = listed
-        .filter_map(|admin| read_pointer(&admin.path().join("gitdir")))
-        .filter_map(|dot| Some(resolve_links(Path::new(&dot).parent()?)));
-    let checkout = (common.file_name() == Some(".git".as_ref()))
+/// `dir`'s repository by its common git dir, and each working copy git lists for it (checkout,
+/// lanes, fork trees, others'); `Ok(None)` outside any, `Err` naming a part it could not read.
+pub fn worktrees(dir: &Path) -> Result<Option<(PathBuf, Vec<PathBuf>)>, String> {
+    let Some(common) = git_dirs(dir).pop() else {
+        return Ok(None);
+    };
+    let common = resolve_links(&common);
+    let admin = common.join("worktrees");
+    let unread = |at: &Path, error: std::io::Error| format!("{}: {error}", at.display());
+    let listed = match std::fs::read_dir(&admin) {
+        Ok(listed) => listed,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Some(checkout(common))),
+        Err(error) => return Err(unread(&admin, error)),
+    };
+    let (_, mut copies) = checkout(common.clone());
+    for entry in listed {
+        let entry = entry.map_err(|error| unread(&admin, error))?;
+        let file = entry.path().join("gitdir");
+        let text = match std::fs::read_to_string(&file) {
+            Ok(text) => text,
+            // Invariant: `git worktree add` makes the admin folder before its `gitdir` file, so a
+            // folder without one is a worktree still being made, with no files to wall yet.
+            Err(error) if error.kind() == ErrorKind::NotFound => continue,
+            Err(error) => return Err(unread(&file, error)),
+        };
+        // Incident: git 2.48's `worktree.useRelativePaths` writes the path relative to this file.
+        let dot = entry.path().join(text.trim_end());
+        copies.extend(dot.parent().map(resolve_links));
+    }
+    Ok(Some((common, copies)))
+}
+
+/// The common dir and its main checkout, none for a bare repository.
+fn checkout(common: PathBuf) -> (PathBuf, Vec<PathBuf>) {
+    let main = (common.file_name() == Some(".git".as_ref()))
         .then(|| common.parent().map(resolve_links))
         .flatten();
-    Some((common, checkout.into_iter().chain(linked).collect()))
+    (common, main.into_iter().collect())
 }
 
 /// `dir`'s place in every other working copy of its repository, under the copy that holds it
 /// deepest, so a scope given in one copy names the same files in each.
-pub fn same_place(dir: &Path) -> Vec<PathBuf> {
+pub fn same_place(dir: &Path) -> Result<Vec<PathBuf>, String> {
     let dir = resolve_links(dir);
-    let Some((_, copies)) = worktrees(&dir) else {
-        return Vec::new();
+    let Some((_, copies)) = worktrees(&dir)? else {
+        return Ok(Vec::new());
     };
     let top = (copies.iter().filter(|copy| dir.starts_with(copy)))
         .max_by_key(|copy| copy.components().count());
     let Some((top, place)) = top.and_then(|top| Some((top, dir.strip_prefix(top).ok()?))) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
-    (copies.iter().filter(|copy| *copy != top))
+    Ok((copies.iter().filter(|copy| *copy != top))
         .map(|copy| copy.join(place))
-        .collect()
+        .collect())
 }

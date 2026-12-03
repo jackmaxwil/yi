@@ -40,7 +40,7 @@ fn host(
     family.host.set_grant(wall.clone(), None);
     let mut registry = yi_runtime::HostRegistry::default();
     let (at, home) = (cwd.to_path_buf(), root.join(session).join("home"));
-    let profile = move || Some(yi_tools::Sandbox::for_workspace(&at, &home, None));
+    let profile = move || Ok(Some(yi_tools::Sandbox::for_workspace(&at, &home, None)));
     registry.register_exec((cwd.to_path_buf(), None), profile);
     family.host.register(&mut registry);
     (family, registry.with_wall(wall.clone()))
@@ -455,6 +455,10 @@ async fn a_fork_holds_no_copy_of_a_read_walled_file() -> TestResult {
     if let Some(said) = rig.exec_in("f", "pwd").await? {
         assert_eq!(real(Path::new(said.trim())), real(&tree));
     }
+    assert!(
+        !tree.join("untracked.txt").exists(),
+        "the fork holds a read-walled file"
+    );
     let copy = tree.join("untracked.txt").display().to_string();
     let wall = launched(&rig.repo, Table::default())?;
     let said = call(

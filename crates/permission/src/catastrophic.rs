@@ -114,7 +114,7 @@ fn workspace_git(cwd: &Path) -> Vec<PathBuf> {
 
 const POINTER_MAX_BYTES: u64 = 4096;
 
-pub(crate) fn read_pointer(path: &Path) -> Option<String> {
+fn read_pointer(path: &Path) -> Option<String> {
     use std::io::Read;
     let mut text = String::new();
     std::fs::File::open(path)

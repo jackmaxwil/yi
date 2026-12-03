@@ -25,6 +25,8 @@ struct Rig {
     cwd: PathBuf,
     /// A kernel venv shared across runs, for a test whose model runs a cell.
     venv: Option<PathBuf>,
+    /// A `PATH` for the run alone, to put a stand-in `git` in front of the real one.
+    path: Option<std::ffi::OsString>,
 }
 
 /// A repository with a tracked `README.md`, an untracked `.env` holding SECRET, a `docs/`
@@ -61,6 +63,7 @@ fn rig_at(tag: &str, folder: &str) -> Result<Rig, Box<dyn Error>> {
         sessions,
         lane: false,
         venv: None,
+        path: None,
     })
 }
 
@@ -145,6 +148,7 @@ impl Rig {
             .current_dir(dir)
             .env("GIT_CEILING_DIRECTORIES", &*self.dir)
             .envs(self.venv.iter().map(|venv| ("YI_KERNEL_VENV", venv)))
+            .envs(self.path.iter().map(|path| ("PATH", path)))
             .output()?;
         Ok(Ran {
             code: output.status.code(),
@@ -2409,5 +2413,56 @@ fn a_scope_holds_in_a_sibling_lane_slot() -> TestResult {
     assert!(!reached(&slot, &tools)?.1, "{}", tools.stdout);
     let shell = rig.ask(&["--scope", "docs/**"], &shell_call(&slot))?;
     assert!(!reached(&slot, &shell)?.1, "{}", shell.stdout);
+    Ok(())
+}
+
+/// Dies with a launch that asks git about the whole history once per worktree: with thirty
+/// worktrees, `--deny-read secrets.env` ran `git log --all --reflog` thirty-one times, which on a
+/// repository of 146 worktrees took minutes per entry. The history is the repository's, asked once.
+#[test]
+fn a_walled_launch_asks_the_history_once_for_every_worktree() -> TestResult {
+    let mut rig = tracked("history-once")?;
+    for index in 0..30 {
+        let at = rig.dir.join(format!("w{index}")).display().to_string();
+        git_in(&rig.project, &["worktree", "add", "-q", "--detach", &at])?;
+    }
+    let shim = rig.dir.join("shim");
+    std::fs::create_dir_all(&shim)?;
+    let real = String::from_utf8(
+        yi_tools::keyless_command("sh")
+            .args(["-c", "command -v git"])
+            .output()?
+            .stdout,
+    )?;
+    let log = rig.dir.join("git.log");
+    let script = format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\nexec {} \"$@\"\n",
+        log.display(),
+        real.trim()
+    );
+    std::fs::write(shim.join("git"), script)?;
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(shim.join("git"), std::fs::Permissions::from_mode(0o755))?;
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let mut joined = shim.into_os_string();
+    joined.push(":");
+    joined.push(path);
+    rig.path = Some(joined);
+    let ran = rig.ask(&["--deny-read", "secrets.env"], &[])?;
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    let asked = std::fs::read_to_string(&log)?;
+    let histories = asked
+        .lines()
+        .filter(|line| line.contains("--reflog"))
+        .count();
+    let indexes = asked
+        .lines()
+        .filter(|line| line.starts_with("ls-files -z --"))
+        .count();
+    assert_eq!(histories, 1, "{asked}");
+    assert_eq!(
+        indexes, 31,
+        "each worktree's own index is still asked: {asked}"
+    );
     Ok(())
 }

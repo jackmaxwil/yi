@@ -179,7 +179,7 @@ impl RuntimeWiring {
         let mut sandbox = crate::workspace_sandbox(&self.cwd, &self.home, private.as_deref())?;
         sandbox.host_owned.extend(self.sessions_dir.clone());
         let pool = || crate::lane::slot_folders(&self.home, &self.cwd, self.lane_slots);
-        self.wall.fence_at(&mut sandbox, pool);
+        self.wall.fence_at(&mut sandbox, pool).ok()?;
         sandbox
             .deny_write
             .extend(crate::permission::claude_dir(self.broker.as_deref()));
@@ -628,17 +628,20 @@ fn wire_kernel(
 fn job_profile(
     wiring: &RuntimeWiring,
     session: &AgentSession,
-) -> impl Fn() -> Option<yi_tools::Sandbox> + Send + Sync + 'static {
+) -> impl Fn() -> Result<Option<yi_tools::Sandbox>, String> + Send + Sync + 'static {
     let (profile, broker) = (wiring.exec_sandbox(), wiring.broker.clone());
     let (own, state) = (wiring.own_paths(session), wiring.writable_kernel_dir());
     let (cwd, wall) = (wiring.cwd.clone(), wiring.wall.clone());
     move || {
-        let mut profile = crate::permission::job_sandbox(broker.as_deref(), profile.clone()?, &cwd);
-        wall.clone().everywhere(None).fence(&mut profile);
+        let Some(profile) = profile.clone() else {
+            return Ok(None);
+        };
+        let mut profile = crate::permission::job_sandbox(broker.as_deref(), profile, &cwd);
+        wall.clone().everywhere(None).fence(&mut profile)?;
         profile
             .spared
             .extend(own.iter().flat_map(|own| own(state.as_deref())));
-        Some(profile)
+        Ok(Some(profile))
     }
 }
 

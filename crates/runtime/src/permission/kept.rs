@@ -65,8 +65,9 @@ impl PermissionBroker {
         if let Some(dir) = yi_permission::write_grant_dir(rule) {
             return self.sandbox.as_ref().is_some_and(|sandbox| {
                 let mut walled = sandbox.clone();
-                walled.deny_write.extend_from_slice(&wall.deny_write);
-                walled.deny_read.extend_from_slice(&wall.deny_read);
+                if wall.clone().everywhere(None).fence(&mut walled).is_err() {
+                    return false;
+                }
                 // A directory swapped for a link since it was kept is judged where it leads.
                 let real = dir.canonicalize().unwrap_or_else(|_| dir.clone());
                 // The word `grant_write` accepted it with: a deny outranks the grant around it.
@@ -160,9 +161,10 @@ impl PermissionBroker {
     pub(crate) fn scoped(&self, profile: yi_tools::Sandbox, tree: &Path) -> yi_tools::Sandbox {
         let globs = self.scope_globs();
         let held = profile.scoped(tree, &globs);
+        // The file tools refuse a write when the list cannot be read; a profile holds what reads.
         let copies = match globs.is_empty() {
             true => Vec::new(),
-            false => yi_permission::same_place(tree),
+            false => yi_permission::same_place(tree).unwrap_or_default(),
         };
         copies
             .iter()

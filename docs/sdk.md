@@ -1121,7 +1121,14 @@ walled for its `bash()` jobs, which build their profile as each starts, but not 
 file opens. Limit: a copy is judged against git's store only when a session opens, so a `deny_read`
 file staged in another slot after that is refused at the next open, not before. Limit (Linux): a
 folder holding a walled copy is granted child by child, so where the sandbox may write a copy, a new
-direct child of that folder is refused until the next command's profile is built.
+direct child of that folder is refused until the next command's profile is built. The copies come
+from git's own list (`<git dir>/worktrees`, a relative entry read from its own folder); a launch whose
+list cannot be read is refused, and so is every call gated or command run while it cannot be read.
+A launch asks git about each `deny_read` path's history once for the whole repository and its index
+once per copy, and refuses the launch, naming how many copies it judged, if that runs past
+`STORE_CHECK_SECS` (60 s). Limit (Linux): when a wall's copies put more than `grant.walk_max` (4,096)
+entries in one folder the sandbox reads through, the rest of that folder is unreadable to a contained
+command, every walled path still unread, and every shell result says so in a `[…]` row.
 
 The session directory is the host's: no write tool or contained command writes under it, whether
 it is `~/.yi/sessions` or a `session_dir=` (`--session-dir`), named relative, absolute or through a link, by any of those spellings or its real path; a hard link made beforehand is not covered. A session
