@@ -12,19 +12,20 @@ type TestResult = Result<(), Box<dyn Error>>;
 type Spans = Vec<(String, Style)>;
 
 fn theme() -> Theme {
-    Theme {
-        tool_color: true,
-        ..Theme::new(ColorTier::TrueColor, true)
-    }
+    Theme::new(ColorTier::TrueColor, true)
 }
 
 fn card(name: &str, argument: &str, preview: &[&str], status: ToolStatus, details: Value) -> Spans {
     card_in(&theme(), name, argument, preview, (status, details))
 }
 
-/// The theme the app starts with: `theme.toolColor` unset, so tool cards are grey.
+/// `theme.toolColor` off: tool cards are grey, call and result.
 fn grey() -> Theme {
-    Theme::new(ColorTier::TrueColor, true)
+    Theme {
+        call_color: false,
+        result_color: false,
+        ..Theme::new(ColorTier::TrueColor, true)
+    }
 }
 
 fn card_in(
@@ -103,14 +104,15 @@ fn a_hits_location_is_marked_whether_or_not_its_line_is_indented() {
         "crates/acp/src/lib.rs:175:    let mut offered = pickable_models(model);",
         "crates/console/src/app/settings.rs:93:17:\"_yi/settings\",",
     ];
-    let command = "grep -n \"_yi/settings\\|pickable\" crates/acp/src/*.rs";
-    let done = (ToolStatus::Done, json!({}));
-    let spans = card_in(&grey(), "bash", command, &rows, done);
-    let hue = Some(grey().cyan);
+    let hue = Some(theme().cyan);
+    let spans: Vec<_> = rows
+        .iter()
+        .flat_map(|row| text_spans(row, &theme(), Style::default()))
+        .collect();
     let marked: Vec<&str> = spans
         .iter()
-        .filter(|(_, style)| style.fg == hue)
-        .map(|(text, _)| text.as_str())
+        .filter(|span| span.style.fg == hue)
+        .map(|span| span.content.as_ref())
         .collect();
     assert_eq!(
         marked,
@@ -131,12 +133,104 @@ fn a_hits_location_is_marked_whether_or_not_its_line_is_indented() {
         "key:35:value",
         "lib.rs::35:x",
     ] {
-        let spans = text_spans(row, &grey(), Style::default());
+        let spans = text_spans(row, &theme(), Style::default());
         assert!(
             spans.iter().all(|span| span.style.fg != hue),
             "{row}: {spans:?}"
         );
     }
+}
+
+/// Dies with the code a shell command printed left in one colour: `sed -n 22,57p settings.rs`
+/// showed forty rows of Rust as plain text, in the grey card and in the coloured one.
+#[test]
+fn a_shell_result_colours_the_code_its_command_printed() {
+    let rows = [
+        "pub fn tab_name(tab: usize) -> &'static str {",
+        "    match tab {",
+        "        SESSION => \"Session\",",
+        "        n => TABS.get(n.saturating_sub(1)).copied().unwrap_or(\"?\"),",
+        "    }",
+        "}",
+    ];
+    let command = "sed -n 22,57p crates/console/src/settings.rs; sed -n 761,935p crates/console/src/settings.rs";
+    let spans = done("bash", command, &rows);
+    assert!(carries(&spans, "match", Token::Keyword), "{spans:?}");
+    assert!(carries(&spans, "\"Session\"", Token::Str), "{spans:?}");
+
+    let grey = card_in(
+        &grey(),
+        "bash",
+        command,
+        &rows,
+        (ToolStatus::Done, json!({})),
+    );
+    let keyword = theme().syntax_style(Token::Keyword).fg;
+    assert!(
+        !grey
+            .iter()
+            .any(|(text, style)| text.trim() == "match" && style.fg == keyword),
+        "{grey:?}"
+    );
+
+    // A program that was run, not printed, says nothing about what its output is written in.
+    for command in [
+        "python3 scripts/tab.py",
+        "cargo test -p yi-tui",
+        "wc -l src/tab.rs",
+    ] {
+        let spans = done("bash", command, &rows);
+        assert!(
+            !carries(&spans, "match", Token::Keyword),
+            "{command}: {spans:?}"
+        );
+    }
+}
+
+/// Dies with search hits in a shell result left plain: a hit names its own file, so each row
+/// is coloured by that file's language whatever else the command printed.
+#[test]
+fn a_shell_results_search_hits_are_coloured_by_their_own_files() {
+    let rows = [
+        "15:yi-tui = { workspace = true }",
+        "15:\"yi-console\" = [\"yi-types\", \"yi-tui\", \"yi-browser\"]",
+        "crates/acp/src/daemon.rs:527:            \"_yi/settings\" | \"_yi/set_default\" => self.settings(client, id, &method, &frame),",
+        "crates/acp/src/lib.rs:35:use yi_runtime::{AgentSession, Asker, Shower, SubagentHost, pickable_models, select_model};",
+        "crates/acp/src/lib.rs:175:    let mut offered = pickable_models(model);",
+        "crates/console/src/app/settings.rs:93:17:\"_yi/settings\",",
+        "crates/console/src/app/settings.rs-94-    let cursor = 3;",
+        "fn commit(settings: &Settings, options: &[acp::SessionConfigOption], value: Value) -> Intent {",
+        "    if settings.tab == SESSION {",
+    ];
+    let command = "grep -n \"yi-runtime\\|yi-tui\" crates/console/Cargo.toml; grep -n \"_yi/settings\\|pickable\" crates/acp/src/*.rs crates/console/src/app/*.rs | head -20; sed -n 457,500p crates/console/src/settings.rs";
+    let spans = done("bash", command, &rows);
+    for location in [
+        "crates/acp/src/daemon.rs:527",
+        "crates/acp/src/lib.rs:35",
+        "crates/acp/src/lib.rs:175",
+        "crates/console/src/app/settings.rs:93:17",
+        "crates/console/src/app/settings.rs-94",
+    ] {
+        assert!(pathed(&spans, location), "{location}: {spans:?}");
+    }
+    for (word, token) in [
+        ("use", Token::Keyword),
+        ("let", Token::Keyword),
+        ("\"_yi/set_default\"", Token::Str),
+        ("\"yi-console\"", Token::Str),
+        ("3", Token::Number),
+        ("fn", Token::Keyword),
+        ("if", Token::Keyword),
+    ] {
+        assert!(carries(&spans, word, token), "{word}: {spans:?}");
+    }
+    let dim = theme().dim_style().fg;
+    assert!(
+        spans
+            .iter()
+            .any(|(text, style)| text == "15:" && style.fg == dim),
+        "{spans:?}"
+    );
 }
 
 #[test]
@@ -365,10 +459,13 @@ fn grey_cards_keep_call_text_bright() {
     let has = |row: &str, fg| spans.iter().any(|(t, s)| t.contains(row) && s.fg == fg);
     assert!(rows.into_iter().take(2).all(|r| has(r, tone)), "{spans:?}");
     assert!(
-        has("E ", tone) && pathed(&spans, "a/b.rs:5") && has("… 24 of 26 rows", dim),
+        has("E a/b.rs:5", tone) && has("… 24 of 26 rows", dim),
         "{spans:?}"
     );
-    assert!(carries(&spans, "'hi'", Token::Str), "{spans:?}");
+    assert!(
+        spans.iter().any(|(t, _)| t == "ls -la && echo 'hi'"),
+        "{spans:?}"
+    );
     let read = card_in(&grey(), "read", "src/lib.rs", &["40:    let n = 1;"], done);
     assert!(!carries(&read, "let", Token::Keyword), "{read:?}");
     assert!(
@@ -379,31 +476,105 @@ fn grey_cards_keep_call_text_bright() {
     let ran = json!({ "code": "import os", "stdout": "\u{1b}[31mred\u{1b}[0m a/b.rs:5\n" });
     let cell = card_in(&grey(), "ipython", "x", &[], (ToolStatus::Done, ran));
     assert!(
-        cell.iter().any(|(t, s)| t.trim() == "red" && s.fg == tone) && pathed(&cell, "a/b.rs:5"),
+        cell.iter()
+            .any(|(t, s)| t.trim() == "red a/b.rs:5" && s.fg == tone),
         "{cell:?}"
     );
 }
 
+/// Dies with one switch deciding both: the owner asked for "two settings: one for results, one
+/// for call", so each side of a card is coloured or grey whatever the other is.
+#[test]
+fn the_call_and_the_result_are_coloured_apart() {
+    let rows = [
+        "pub fn tab_name(tab: usize) -> &'static str {",
+        "    match tab {",
+    ];
+    let command = "sed -n 22,57p \"crates/console/src/settings.rs\"";
+    let done = (ToolStatus::Done, json!({}));
+    let ran = json!({ "code": "import os", "stdout": "{\"a\": 1}\n" });
+    let tone = grey().tool_text().fg;
+    let call_only = Theme {
+        result_color: false,
+        ..theme()
+    };
+    let spans = card_in(&call_only, "bash", command, &rows, done.clone());
+    assert!(carries(&spans, "sed", Token::Command), "{spans:?}");
+    assert!(
+        spans
+            .iter()
+            .any(|(t, s)| t == "    match tab {" && s.fg == tone),
+        "{spans:?}"
+    );
+    let cell = card_in(
+        &call_only,
+        "ipython",
+        "x",
+        &[],
+        (ToolStatus::Done, ran.clone()),
+    );
+    assert!(carries(&cell, "import", Token::Keyword), "{cell:?}");
+    assert!(!carries(&cell, "1", Token::Number), "{cell:?}");
+
+    let result_only = Theme {
+        call_color: false,
+        ..theme()
+    };
+    let spans = card_in(&result_only, "bash", command, &rows, done);
+    assert!(spans.iter().any(|(t, _)| t == command), "{spans:?}");
+    assert!(carries(&spans, "match", Token::Keyword), "{spans:?}");
+    let cell = card_in(&result_only, "ipython", "x", &[], (ToolStatus::Done, ran));
+    assert!(!carries(&cell, "import", Token::Keyword), "{cell:?}");
+    assert!(carries(&cell, "1", Token::Number), "{cell:?}");
+}
+
 /// The command is the owner's own, a chain with a `sed` script and two redirects.
 #[test]
-fn a_grey_card_still_colours_the_code_it_ran() {
+fn a_grey_card_colours_nothing_it_ran_and_a_coloured_one_all_of_it() {
     let command = "cd ~/.yi/lanes/897d6e9162485667/24 && grep -E \"^FAIL\" -A2 /tmp/infer/fix-g4.log | grep -E \"write|says\" | head; sed -i '' -e 's/tests +23/tests +20/' docs/changes/2026-11-30-console-notice-beside-dropped.md && bash scripts/guardrails/check_guardrails.sh --fast > /tmp/infer/fix-g5.log 2>&1";
     let done = (ToolStatus::Done, json!({}));
-    let spans = card_in(&grey(), "bash", command, &["FAIL request_budget"], done);
-    assert!(carries(&spans, "\"^FAIL\"", Token::Str), "{spans:?}");
+    let rows = ["FAIL request_budget"];
+    let spans = card_in(&grey(), "bash", command, &rows, done.clone());
+    let hues = [
+        theme().syntax_style(Token::Str).fg,
+        theme().syntax_style(Token::Command).fg,
+        Some(theme().error),
+        Some(theme().cyan),
+    ];
     assert!(
-        carries(&spans, "'s/tests +23/tests +20/'", Token::Str),
+        spans.iter().all(|(_, s)| !hues.contains(&s.fg)),
         "{spans:?}"
     );
     let tone = grey().tool_text().fg;
     assert!(
         spans
             .iter()
-            .any(|(t, s)| t.contains("request_budget") && s.fg == tone),
+            .any(|(t, s)| t == "FAIL request_budget" && s.fg == tone),
         "{spans:?}"
     );
     let ran = json!({ "code": "import os", "stdout": "ok\n" });
-    let cell = card_in(&grey(), "ipython", "x", &[], (ToolStatus::Done, ran));
+    let cell = card_in(
+        &grey(),
+        "ipython",
+        "x",
+        &[],
+        (ToolStatus::Done, ran.clone()),
+    );
+    assert!(!carries(&cell, "import", Token::Keyword), "{cell:?}");
+
+    let spans = card_in(&theme(), "bash", command, &rows, done);
+    assert!(carries(&spans, "\"^FAIL\"", Token::Str), "{spans:?}");
+    assert!(
+        carries(&spans, "'s/tests +23/tests +20/'", Token::Str),
+        "{spans:?}"
+    );
+    assert!(
+        spans
+            .iter()
+            .any(|(t, s)| t == "FAIL" && s.fg == Some(theme().error)),
+        "{spans:?}"
+    );
+    let cell = card_in(&theme(), "ipython", "x", &[], (ToolStatus::Done, ran));
     assert!(carries(&cell, "import", Token::Keyword), "{cell:?}");
 }
 
@@ -494,7 +665,7 @@ const POLL: &str = "for i in $(seq 1 55); do st=$(~/go/bin/fgj api --hostname gi
 
 #[test]
 fn a_shell_line_bolds_its_commands_and_colours_each_kind_apart() {
-    let spans = card_in(&grey(), "bash", POLL, &[], (ToolStatus::Done, json!({})));
+    let spans = card_in(&theme(), "bash", POLL, &[], (ToolStatus::Done, json!({})));
     let of = |text: &str| {
         spans
             .iter()
@@ -521,18 +692,29 @@ const GATE: [&str; 6] = [
 ];
 
 #[test]
-fn a_grey_result_is_readable_and_marks_what_a_reader_acts_on() -> TestResult {
+fn a_grey_result_is_one_readable_tone_and_a_coloured_one_marks_its_verdicts() -> TestResult {
     let (theme, done) = (grey(), (ToolStatus::Done, json!({})));
-    let spans = card_in(&theme, "bash", "just check", &GATE, done.clone());
+    let full = card_in(&self::theme(), "bash", "just check", &GATE, done.clone());
     let fg = |text: &str| {
-        spans
-            .iter()
+        full.iter()
             .find(|(t, _)| t.trim() == text)
             .and_then(|(_, s)| s.fg)
     };
     let marks = [fg("FAIL"), fg("error"), fg("warning"), fg("ok")];
     let want = [theme.error, theme.error, theme.warning, theme.success].map(Some);
-    assert_eq!(marks, want, "{spans:?}");
+    assert_eq!(marks, want, "{full:?}");
+    assert!(
+        pathed(&full, "crates/console/src/render.rs:781:22"),
+        "{full:?}"
+    );
+    let spans = card_in(&theme, "bash", "just check", &GATE, done.clone());
+    let tone = theme.tool_text().fg;
+    for row in GATE {
+        assert!(
+            spans.iter().any(|(t, s)| t == row && s.fg == tone),
+            "{row}: {spans:?}"
+        );
+    }
     let summary = spans
         .iter()
         .find(|(t, _)| t.contains("ok. 170 passed; 0 failed"));
@@ -542,10 +724,6 @@ fn a_grey_result_is_readable_and_marks_what_a_reader_acts_on() -> TestResult {
     let clear = yi_tui::colors::contrast(Color::Rgb(r, g, b), Color::Rgb(0x22, 0x24, 0x36))
         .ok_or("RGB contrast unavailable")?;
     assert!(clear >= 7.0, "a result row is {clear:.1}:1 on the ground");
-    assert!(
-        pathed(&spans, "crates/console/src/render.rs:781:22"),
-        "{spans:?}"
-    );
     assert!(spans.iter().all(|(_, s)| s.bg.is_none()), "{spans:?}");
     let read = card_in(&theme, "read", "src/lib.rs", &["40:error: String,"], done);
     let code = read.iter().find(|(t, _)| t.contains("error: String,"));
@@ -567,7 +745,7 @@ fn a_grey_result_is_readable_and_marks_what_a_reader_acts_on() -> TestResult {
 fn a_substitution_is_code_and_a_home_path_command_is_one_word() {
     let done = (ToolStatus::Done, json!({}));
     let spans = card_in(
-        &grey(),
+        &theme(),
         "bash",
         "S=$(git rev-parse HEAD); ~/go/bin/fgj api",
         &[],
@@ -576,7 +754,7 @@ fn a_substitution_is_code_and_a_home_path_command_is_one_word() {
     let inside = spans.iter().find(|(t, _)| t.contains("rev-parse HEAD"));
     assert_eq!(
         inside.and_then(|(_, s)| s.fg),
-        Some(grey().text),
+        Some(theme().text),
         "{spans:?}"
     );
     assert!(carries(&spans, "~/go/bin/fgj", Token::Command), "{spans:?}");

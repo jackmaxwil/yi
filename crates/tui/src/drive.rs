@@ -480,6 +480,8 @@ pub struct DriveOptions {
     pub deadline_secs: u64,
     pub width: u16,
     pub height: u16,
+    /// The `theme` config, so a drive shows the tool cards a user with those settings sees.
+    pub theme: Option<yi_types::config::ThemeConfig>,
 }
 
 /// Waits until the screen has what the provider owes it; `None` once it does, or the reason it
@@ -531,7 +533,7 @@ pub fn run_headless(
         // A frozen scene reveals text at the default pace, which only `tick` moves.
         options.pace = 100;
     }
-    let theme = Theme::new(crate::colors::ColorTier::Ansi16, true);
+    let theme = Theme::new(crate::colors::ColorTier::Ansi16, true).carded(drive.theme.as_ref());
     let mut keymap = default_keymap();
     let overrides: Vec<(&str, &str)> = options
         .keys

@@ -266,7 +266,7 @@ pub(crate) fn subject_spans(
 ) -> Vec<Span<'static>> {
     let plain = style.fg == Some(theme.text);
     let hue = match tool {
-        "grep" if plain => Some(theme.orange),
+        "grep" if plain && theme.call_color => Some(theme.orange),
         _ => None,
     };
     if let Some(hue) = hue {
@@ -519,7 +519,7 @@ impl ToolCell {
         self.details.get("patch")?.as_str()
     }
 
-    /// A shell command is code whatever the card colour: a dim `$`, then the command highlighted.
+    /// A dim `$`, then the command: highlighted on a coloured card, one tone on a grey one.
     fn summary_spans(
         &self,
         summary: &str,
@@ -558,7 +558,7 @@ impl ToolCell {
             return spans.clone();
         }
         let mut spans = vec![Span::styled("$ ".to_owned(), theme.muted_style())];
-        if let Some(mut lang) = crate::highlight::lang_for("bash") {
+        if let Some(mut lang) = crate::highlight::lang_for("bash").filter(|_| theme.call_color) {
             spans.extend(crate::highlight::flat_spans(
                 source, command, &mut lang, theme, style,
             ));

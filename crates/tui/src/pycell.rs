@@ -219,7 +219,7 @@ fn chips(cell: &ToolCell, theme: &Theme) -> Vec<crate::card::Chip> {
 }
 
 fn gutter_lines(code: &str, width: usize, theme: &Theme) -> Vec<Line<'static>> {
-    let mut lang = highlight::lang_for(chip(code));
+    let mut lang = highlight::lang_for(chip(code)).filter(|_| theme.call_color);
     let base = Style::default().fg(theme.text);
     code.lines()
         .enumerate()

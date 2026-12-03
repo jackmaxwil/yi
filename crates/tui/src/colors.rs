@@ -59,8 +59,10 @@ pub struct Theme {
     pub visuals: bool,
     /// The screen's height, which the [`crate::budget`] sizes thought windows and cards from.
     pub rows: usize,
-    /// `theme.toolColor`: a tool card's command and result are coloured; unset, one grey tone.
-    pub tool_color: bool,
+    /// `theme.callColor`: the code a tool call ran is coloured; off, one tone.
+    pub call_color: bool,
+    /// `theme.resultColor`: a tool call's result is coloured; off, one grey tone.
+    pub result_color: bool,
     /// The colors a theme file set, by [`Over`] slot; an empty slot keeps the built-in role.
     pub file: [Option<Color>; OVERS],
 }
@@ -95,7 +97,8 @@ impl Theme {
             run: false,
             visuals: false,
             rows: 24,
-            tool_color: false,
+            call_color: true,
+            result_color: true,
             file: [None; OVERS],
         };
         if tier != ColorTier::TrueColor || !dark {
@@ -192,7 +195,7 @@ impl Theme {
     }
 
     pub fn tool_text(&self) -> Style {
-        if self.tool_color {
+        if self.result_color {
             Style::default().fg(self.text)
         } else {
             self.quiet_style()
