@@ -61,6 +61,7 @@ Rendered from `crates/cli/src/commands.rs` by `python3 scripts/guardrails/check_
 | `--session-dir <dir>` | session storage root |
 | `--cwd <dir>` | working directory |
 | `--here` | work in this directory and claim no lane |
+| `--isolation <kind>` | with ask or acp: worktree claims a lane even with lanes off; none is --here |
 | `--binary <path>` | with worker replace: the built yi to serve from now on |
 | `--if-running` | with worker replace: no daemon is a success |
 | `--fix` | let doctor or gc change what it reports |
