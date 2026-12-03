@@ -286,7 +286,7 @@ pub fn check_commit(
             let _a_cold_build_is_slower_and_never_wrong =
                 super::carry::carry_cargo(&warm.repo, &path, "warm");
         }
-        super::toolchain::sync_tree(&path, &warm.home, &super::toolchain::detect(&path))
+        super::toolchain::sync_tree((&path, &warm.home, &[]), &super::toolchain::detect(&path))
     });
     if let Err(error) = prepared {
         let _released_or_reclaimed_by_the_next_claim = lane.release_warm();

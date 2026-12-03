@@ -207,6 +207,13 @@ impl Checker {
         }
     }
 
+    /// The write scope of the holder this checker answers for, empty with none.
+    pub(crate) fn scope_globs(&self) -> Vec<String> {
+        (self.broker.iter())
+            .flat_map(|broker| broker.scope_globs())
+            .collect()
+    }
+
     /// A launch wall's refusal of a check no sandbox profile holds, or none holds the network of.
     pub(crate) fn unconfined(&self, cwd: &std::path::Path) -> Option<String> {
         let (contained, network) = (

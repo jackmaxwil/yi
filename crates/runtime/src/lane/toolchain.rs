@@ -167,14 +167,18 @@ pub(super) fn profile(tree: &Path, home: &Path) -> Option<yi_tools::Sandbox> {
         .then(|| yi_tools::Sandbox::for_workspace(tree, home, None).with_caches(home))
 }
 
+/// [`profile`] for a scoped holder's child: its own tree stays writable, the shared caches do not.
+fn scoped_profile(tree: &Path, home: &Path, scope: &[String]) -> Option<yi_tools::Sandbox> {
+    profile(tree, home).map(|sandbox| sandbox.caches_held(home, scope))
+}
+
 /// Seatbelt-contained like a bash call: slot and scratch writable, credentials unreadable.
 /// The sandbox rides along so a failed sync can carry the real refusal, not a guess from its text.
 pub(super) fn contained(
-    tree: &Path,
-    home: &Path,
+    (tree, home, scope): (&Path, &Path, &[String]),
     argv: &[&str],
 ) -> Option<(String, Vec<String>, Option<yi_tools::Sandbox>)> {
-    let sandbox = profile(tree, home);
+    let sandbox = scoped_profile(tree, home, scope);
     let (program, args) = wrapped(argv, sandbox.as_ref())?;
     Some((program, args, sandbox))
 }
@@ -182,15 +186,14 @@ pub(super) fn contained(
 /// Invariant: a matching lockfile hash makes the claim git-only; every lockfile present syncs.
 /// Each toolchain's sync, contained. No `mark_seen`: a child's lockfile must not whitelist the warmer.
 pub(super) fn sync_tree(
-    tree: &Path,
-    home: &Path,
+    (tree, home, scope): (&Path, &Path, &[String]),
     toolchains: &[&Toolchain],
 ) -> Result<(), LaneError> {
     for toolchain in toolchains {
         let Some(argv) = toolchain.sync else {
             continue;
         };
-        let Some((program, args, sandbox)) = contained(tree, home, argv) else {
+        let Some((program, args, sandbox)) = contained((tree, home, scope), argv) else {
             continue;
         };
         let borrowed: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -218,7 +221,7 @@ pub fn sync(pool: &Pool, slot: SlotIndex, tree: &Path) -> Result<Option<String>,
     if state.lockfile.as_deref() == Some(hash.as_str()) {
         return Ok(None);
     }
-    sync_tree(tree, pool.home(), &toolchains)?;
+    sync_tree((tree, pool.home(), &[]), &toolchains)?;
     state.lockfile = Some(hash.clone());
     pool.write_state(slot, &state)?;
     mark_seen(pool, &hash)?;
@@ -248,7 +251,7 @@ pub fn warm(pool: &Pool, slot: SlotIndex) -> Result<(), LaneError> {
         // Invariant: a failed warm is not retried until the base moves.
         return Ok(());
     }
-    let Some((program, args, _)) = contained(&tree, pool.home(), toolchain.warm) else {
+    let Some((program, args, _)) = contained((&tree, pool.home(), &[]), toolchain.warm) else {
         return Ok(());
     };
     let mut command = yi_tools::keyless_command("nice");

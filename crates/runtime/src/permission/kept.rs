@@ -148,7 +148,7 @@ impl PermissionBroker {
         !self.scope_globs().is_empty()
     }
 
-    fn scope_globs(&self) -> Vec<String> {
+    pub(crate) fn scope_globs(&self) -> Vec<String> {
         (self.lock_rules().state().rules.iter())
             .filter_map(yi_permission::scope_glob)
             .map(str::to_owned)

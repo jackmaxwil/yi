@@ -56,9 +56,6 @@ impl Sandbox {
         let open = (globs.iter().filter_map(|glob| whole(glob)))
             .filter(|head| real_dir(tree, head))
             .map(|head| tree.join(head));
-        let caches = (std::env::var_os("HOME").iter())
-            .flat_map(|home| Self::cache_roots(Path::new(home)))
-            .collect::<Vec<_>>();
         let gits = yi_permission::git_dirs(tree);
         // Invariant: a root the profile already grants inside the tree (a session store or a
         // kernel's dir placed there) stays open; one added later, an approval's, does not.
@@ -67,18 +64,37 @@ impl Sandbox {
             .filter(|root| !gits.iter().any(|git| root.starts_with(git)))
             .cloned()
             .collect();
-        let scope = self.scope.get_or_insert_with(|| Scope {
-            globs: globs.to_vec(),
-            held: Vec::new(),
-            open: Vec::new(),
-            caches: Vec::new(),
-        });
-        scope.held.extend(caches.iter().cloned());
-        scope.caches.extend(caches);
+        if let Some(home) = std::env::var_os("HOME") {
+            self = self.caches_held(Path::new(&home), globs);
+        }
+        let scope = self.scope_entry(globs);
         scope.held.push(tree.to_path_buf());
         scope.held.extend(gits);
         scope.open.extend(open.chain(granted));
         self
+    }
+
+    /// This profile with the shared package caches `home` holds read-only under `globs`, its tree
+    /// left as it is: a scoped holder's child syncs its own tree but poisons no cache (#2587).
+    #[must_use]
+    pub fn caches_held(mut self, home: &Path, globs: &[String]) -> Self {
+        if globs.is_empty() || globs.iter().any(|glob| whole(glob) == Some("")) {
+            return self;
+        }
+        let caches = Self::cache_roots(home);
+        let scope = self.scope_entry(globs);
+        scope.held.extend(caches.iter().cloned());
+        scope.caches.extend(caches);
+        self
+    }
+
+    fn scope_entry(&mut self, globs: &[String]) -> &mut Scope {
+        self.scope.get_or_insert_with(|| Scope {
+            globs: globs.to_vec(),
+            held: Vec::new(),
+            open: Vec::new(),
+            caches: Vec::new(),
+        })
     }
 
     /// The `-D` bindings [`Sandbox::scope_policy`] names, each folder as spelled and resolved.

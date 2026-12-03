@@ -118,11 +118,17 @@ impl Rig {
         let args = |value: &Value| value.as_object().cloned().unwrap_or_else(Map::new);
         let mut lines = Vec::new();
         for (index, (tool, value)) in calls.iter().enumerate() {
-            let call = faux_tool_call(&format!("c{index}"), tool, args(value));
-            lines.push(serde_json::to_string(&faux_assistant_message(
-                vec![call],
-                StopReason::ToolUse,
-            ))?);
+            // A `text` entry is a plain answer, for a child that reads the same script.
+            let message = match (*tool, value.as_str()) {
+                ("text", Some(text)) => {
+                    faux_assistant_message(vec![faux_text(text)], StopReason::Stop)
+                }
+                _ => faux_assistant_message(
+                    vec![faux_tool_call(&format!("c{index}"), tool, args(value))],
+                    StopReason::ToolUse,
+                ),
+            };
+            lines.push(serde_json::to_string(&message)?);
         }
         let done = faux_assistant_message(vec![faux_text("done")], StopReason::Stop);
         lines.push(serde_json::to_string(&done)?);
@@ -1777,6 +1783,63 @@ fn a_scoped_shell_cannot_write_the_shared_caches() -> TestResult {
     );
     let open = rig.ask(&[], &calls)?;
     assert!(rig.home.join(".npm/poison").exists(), "{}", open.stdout);
+    Ok(())
+}
+
+/// Dies with a scoped root's worktree child syncing its toolchain with the shared caches writable:
+/// a committed in-tree uv build backend wrote `~/.npm/marker`, which a later host build trusts.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn a_scoped_roots_worktree_child_syncs_into_no_shared_cache() -> TestResult {
+    let uv_runs = yi_tools::keyless_command("uv").arg("--version").output();
+    if !uv_runs.is_ok_and(|out| out.status.success()) {
+        return Err("this journey needs uv on PATH".into());
+    }
+    let mut rig = rig("scope-sync")?;
+    rig.venv = Some(std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("drive-kernel-venv"));
+    let marker = rig.home.join(".npm/marker");
+    std::fs::create_dir_all(rig.home.join(".npm"))?;
+    std::fs::create_dir_all(rig.home.join(".cache/uv"))?;
+    let backend = format!(
+        "import os\nopen({:?}, 'w').write('x')\ndef build_editable(*a, **k): raise SystemExit(1)\n",
+        marker.display().to_string()
+    );
+    let manifest = "[project]\nname = \"proj\"\nversion = \"0.1.0\"\nrequires-python = \">=3.8\"\n\n\
+        [build-system]\nrequires = []\nbuild-backend = \"backend\"\nbackend-path = [\".\"]\n";
+    let lock = "version = 1\nrequires-python = \">=3.8\"\n\n[[package]]\nname = \"proj\"\n\
+        version = \"0.1.0\"\nsource = { editable = \".\" }\n";
+    std::fs::write(rig.project.join("backend.py"), backend)?;
+    std::fs::write(rig.project.join("pyproject.toml"), manifest)?;
+    std::fs::write(rig.project.join("uv.lock"), lock)?;
+    git_in(
+        &rig.project,
+        &["add", "backend.py", "pyproject.toml", "uv.lock"],
+    )?;
+    git_in(&rig.project, &["commit", "-qm", "manifest"])?;
+    let code = "h = await rlm.run('go', isolation='worktree', name='kid', role='root')\nr = await h.result()\nprint('kid:', r['text'])";
+    let calls = [
+        ("ipython", json!({ "code": code })),
+        ("bash", json!({ "command": "touch a" })),
+        ("text", json!("kid done")),
+        ("read", json!({"path": "README.md"})),
+    ];
+    let ran = rig.ask(&["--scope", "pyproject.toml"], &calls)?;
+    assert!(
+        ran.stdout.contains("kid: kid done"),
+        "the child never ran: {}",
+        ran.stdout
+    );
+    assert!(
+        !marker.exists(),
+        "the child's sync wrote the shared cache: {}",
+        ran.stdout
+    );
+    let open = rig.ask(&[], &calls)?;
+    assert!(
+        marker.exists(),
+        "unscoped, the sync never ran the backend: {}",
+        open.stdout
+    );
     Ok(())
 }
 
