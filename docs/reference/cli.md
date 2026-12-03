@@ -54,7 +54,10 @@ Rendered from `crates/cli/src/commands.rs` by `python3 scripts/guardrails/check_
 | `--auto` | let the policy judge each call (the default) |
 | `--confirm` | ask before every write or command |
 | `--allow-write <dir>` | let the sandbox write dir too; repeatable |
-| `--scope <glob>` | with ask: confine writes in the tree to this glob; repeatable |
+| `--scope <glob>` | with ask or acp: confine writes in the tree to this glob; repeatable |
+| `--deny-write <path>` | with ask or acp: wall off writes under path; repeatable |
+| `--deny-read <path>` | with ask or acp: wall off reads and writes under path; a file git holds is refused at launch; repeatable |
+| `--deny-url <prefix>` | with ask or acp: wall off fetches of this URL prefix; repeatable |
 | `--session-dir <dir>` | session storage root |
 | `--cwd <dir>` | working directory |
 | `--here` | work in this directory and claim no lane |
