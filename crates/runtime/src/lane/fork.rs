@@ -105,11 +105,6 @@ fn first_use(
     let toolchains = super::toolchain::detect(tree);
     if let Err(error) = super::toolchain::sync_tree((tree, home, scope), &toolchains) {
         rows.push(format!("[toolchain sync failed: {error}]"));
-        // The sync's own output may not name the cache it was refused, so the scope is said here.
-        rows.extend((!scope.is_empty()).then(|| format!(
-            "[the toolchain sync ran under this session's write scope ({}), which keeps the shared package caches read-only, so a sync that needed to write one failed; the child starts without it]",
-            scope.join(", ")
-        )));
     }
     rows.extend(run_setup(tree, home, scope));
     rows

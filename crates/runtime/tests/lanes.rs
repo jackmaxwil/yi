@@ -4155,6 +4155,21 @@ fn a_failed_sync_starts_the_session_with_a_notice() -> TestResult {
     Ok(())
 }
 
+/// Dies with a kept lane re-synced outside the scope of the session that reclaims it.
+#[test]
+fn a_scoped_claim_syncs_under_the_holders_scope() -> TestResult {
+    let rig = Rig::new("scoped-sync")?;
+    std::fs::write(rig.repo.join("uv.lock"), "not a lockfile\n")?;
+    git(&rig.repo, &["add", "uv.lock"])?;
+    git(&rig.repo, &["commit", "-qm", "lock"])?;
+    let pool = rig.pool(1)?;
+    let scope = ["docs/**".to_owned()];
+    let (_, notice) = yi_runtime::lane::land::claim_root(&pool, "s-scoped", &scope)?;
+    let notice = notice.ok_or("a failed sync said nothing")?;
+    assert!(notice.contains("write scope (docs/**)"), "{notice}");
+    Ok(())
+}
+
 async fn spawn_reply(rig: &Rig) -> Result<(String, Vec<String>), Box<dyn Error>> {
     let store = support::memory_store("lanes-base");
     let family = support::family(rig.root.to_path_buf(), rig.repo.clone(), store, None);

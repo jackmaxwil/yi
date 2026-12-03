@@ -329,6 +329,18 @@ pub(crate) fn rescoped(
     }
 }
 
+/// A kernel `bash()` job's profile from the boot one, built as the job starts: the scope taken
+/// again, so a folder made since opens and one swapped for a link does not, plus grants kept since.
+pub(crate) fn job_sandbox(
+    broker: Option<&PermissionBroker>,
+    boot: yi_tools::Sandbox,
+    tree: &Path,
+) -> yi_tools::Sandbox {
+    let mut profile = rescoped(broker, boot, tree);
+    (profile.writable).extend(broker.iter().flat_map(|broker| broker.kept_writes()));
+    profile
+}
+
 /// Never widened, even through a link: `$HOME`, `~/.yi` (harness, MCP store, config, sessions,
 /// daemon socket), a credential store, or a git path the host runs.
 fn never_widened(sandbox: Option<&yi_tools::Sandbox>) -> Vec<PathBuf> {
@@ -405,7 +417,7 @@ pub(crate) fn protected_from_grant(sandbox: Option<&yi_tools::Sandbox>, dir: &Pa
 
 #[cfg(test)]
 mod tests {
-    use super::{protected, protected_from_grant};
+    use super::{job_sandbox, protected, protected_from_grant};
     use std::path::{Path, PathBuf};
 
     fn profile(tree: &str) -> yi_tools::Sandbox {
@@ -494,5 +506,44 @@ mod tests {
             Some(&sandbox),
             Path::new("/repo/.git/config")
         ));
+    }
+
+    /// Dies with a kernel's `bash()` job held to the scope as the kernel booted: a folder the
+    /// scope names made since stayed shut, and one swapped for a link to the tree stayed open.
+    #[test]
+    fn a_job_takes_the_scope_as_the_tree_stands_when_it_starts()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let made = std::env::temp_dir().join(format!("yi-job-scope-{}", std::process::id()));
+        std::fs::create_dir_all(&made)?;
+        let tree = made.canonicalize()?;
+        let events = tokio::sync::broadcast::channel(4).0;
+        let broker = super::PermissionBroker::new(
+            crate::PermissionMode::Auto,
+            tree.clone(),
+            Vec::new(),
+            None,
+            events,
+        );
+        broker.grant_scope("docs/**")?;
+        let fresh = yi_tools::Sandbox::for_workspace(&tree, &tree.join("home"), None);
+        let boot = job_sandbox(Some(&broker), fresh, &tree);
+        std::fs::create_dir_all(tree.join("docs"))?;
+        let job = job_sandbox(Some(&broker), boot.clone(), &tree);
+        let opened =
+            boot.scope_refuses(&tree.join("docs/x")) && !job.scope_refuses(&tree.join("docs/x"));
+        std::fs::remove_dir(tree.join("docs"))?;
+        std::os::unix::fs::symlink(".", tree.join("docs"))?;
+        let linked = job_sandbox(Some(&broker), job.clone(), &tree);
+        let shut = linked.scope_refuses(&tree.join("x"));
+        std::fs::remove_dir_all(&tree)?;
+        assert!(
+            opened,
+            "a folder made since the boot stayed shut to the next job"
+        );
+        assert!(
+            shut,
+            "a scope folder swapped for a link still opened the tree to the next job"
+        );
+        Ok(())
     }
 }

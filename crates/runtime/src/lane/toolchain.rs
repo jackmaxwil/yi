@@ -210,7 +210,14 @@ pub(super) fn sync_tree(
             yi_tools::OUTPUT_CAP,
             sandbox.as_ref(),
         )
-        .map_err(LaneError::Forge)?;
+        .map_err(|error| match scope {
+            [] => LaneError::Forge(error),
+            // The sync's own output may not name the cache it was refused, so the scope is said here.
+            _ => LaneError::Forge(format!(
+                "{error}; it ran under this session's write scope ({}), which keeps the shared package caches read-only",
+                scope.join(", ")
+            )),
+        })?;
     }
     Ok(())
 }
