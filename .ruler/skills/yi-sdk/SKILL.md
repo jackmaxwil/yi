@@ -54,6 +54,20 @@ with yi.session() as s:
     print(a.usage.total_tokens, a.events_dropped, s.stats().total_tokens)
 ```
 
+## Fix it until the check passes
+
+```python
+a = yi.ask("Make the failing test pass.", check="cargo test")   # or check=[...], or s.prompt(..., check=)
+print(a.final, a.check.kind, a.check.reprompts)    # "check_red" when the stop was not green; kind says why
+```
+
+`check=` reruns each command after the run until it exits 0, re-prompting the same session with the
+red one's output, at most 3 times (`a.check.cap`). `a.check` is the `check` line `yi ask --check
+--json` prints (`green`, `cap`, `deadline`, `ended`, `spawn`, `timeout`); `a.check.cut` names the
+rerun when only the first line of the failure is kept. A command that cannot start raises
+`yi.Failed` before any model call; `cancel()` kills the running check. The commands are yours, run as
+`yi ask --check` runs them: on the host, or in the sandbox when the session was launched walled.
+
 ## Approvals and questions
 
 Fail closed: with no `approve`, every permission request is refused and listed in `answer.denied`.
@@ -214,9 +228,9 @@ yi.ask("Fix the eval harness.", scope="evals/**", deny_write=["secrets"], deny_u
 ## NotYet
 
 A word whose door the wire lacks raises `yi.NotYet` naming the issue; nothing is faked. Today:
-`role=` and `partition=` on a root (a child takes them), `allow=`, `check=`,
-`tokens=`, `isolation=`, `name=`; `system=`, `here=`, `session_dir=`, `deadline_s=`, `unattended=`, `scope=` and
-`deny_write=`/`deny_read=`/`deny_url=` on any daemon session; and
+`role=` and `partition=` on a root (a child takes them), `allow=`,
+`tokens=`, `isolation=`, `name=`; `system=`, `here=`, `session_dir=`, `deadline_s=`, `unattended=`, `scope=`,
+`deny_write=`/`deny_read=`/`deny_url=` and a prompt's `check=` on any daemon session; and
 on a joined one a mode word for `approve=`, `model=` and `thinking=`. The table in `docs/sdk.md` is current; read it before reaching
 past the five stable names. An older `yi` that does not speak ACP 2 fails at open with `yi.Failed`.
 

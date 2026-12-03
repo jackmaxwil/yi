@@ -114,6 +114,12 @@ pub struct CheckLine {
     pub reds: u32,
     pub reprompts: u32,
     pub evidence: String,
+    /// The re-prompt cap the loop ran under; `yi ask`'s own line leaves it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cap: Option<u32>,
+    /// A `[…]` row when `evidence` kept the first line of a longer failure, naming the rerun.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut: Option<String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }

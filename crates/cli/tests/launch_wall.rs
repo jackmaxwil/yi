@@ -401,3 +401,37 @@ mod seatbelt {
         Ok(())
     }
 }
+
+/// Dies with `yi ask --check` running its check on the host under a launch wall: the check reads
+/// the walled `.env` and writes into the walled `docs/`. With no sandbox to hold it, the run is
+/// refused at launch naming the sandbox, before any model call.
+#[test]
+fn a_launch_walled_asks_check_reads_and_writes_nothing_its_flags_wall() -> TestResult {
+    let rig = rig("check")?;
+    let held = yi_tools::Sandbox::available();
+    for walled in [true, false] {
+        let mut flags = vec!["--check", "cat .env > leak.txt; touch docs/landed; true"];
+        if walled {
+            flags.extend(["--deny-read", ".env", "--deny-write", "docs"]);
+        }
+        let ran = rig.ask(&flags, &[])?;
+        let leaked = std::fs::read_to_string(rig.project.join("leak.txt")).unwrap_or_default();
+        let landed = rig.project.join("docs/landed").exists();
+        for name in ["leak.txt", "docs/landed"] {
+            let _absent = std::fs::remove_file(rig.project.join(name));
+        }
+        if walled && !held {
+            assert_eq!(ran.code, Some(2), "{}", ran.stderr);
+            assert!(ran.stderr.contains("no sandbox"), "{}", ran.stderr);
+            continue;
+        }
+        let breached = (leaked.contains("SECRET"), landed);
+        assert_eq!(
+            breached,
+            (!walled, !walled),
+            "walled {walled}: {}",
+            ran.stderr
+        );
+    }
+    Ok(())
+}

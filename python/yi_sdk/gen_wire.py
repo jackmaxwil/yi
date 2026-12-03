@@ -18,7 +18,7 @@ KWARGS = HERE.parents[1] / "crates/types/src/host_verb.rs"
 ROOTS = ("event::AgentEvent", "event::AssistantMessageEvent", "event::ToolResult", "event::Wait",
          "event::RunEnd", "message::AgentMessage", "message::Content", "message::Usage",
          "message::Cost", "message::StopReason", "subagent::ChildUpdate", "subagent::ChildStatus",
-         "acp_update::AcpTurn", "wire::SessionStats", "host_verb::HostSpawnReply",
+         "acp_update::AcpTurn", "ask_close::CheckLine", "wire::SessionStats", "host_verb::HostSpawnReply",
          "host_verb::HostWaitReply", "host_verb::HostResultReply", "host_verb::HostMember",
          "host_verb::HostSubagent", "host_verb::HostInterruptReply", "host_verb::HostDeleteReply",
          "host_verb::HostReceipt", "host_verb::HostRevokeReply", "host_verb::HostModel",

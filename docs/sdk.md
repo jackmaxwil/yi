@@ -53,11 +53,11 @@ call. To check up front: `with yi.session() as s: print(s.version)` prints the b
 
 | Verb | Returns | What it does |
 |---|---|---|
-| `yi.ask(prompt, *, schema=None, timeout=None, **options)` | `Answer` | `run(prompt).result()`, with the session closed after (a timeout closes it too) |
-| `yi.run(prompt, *, schema=None, **options)` | `Turn` | the same turn, handed back while it runs; its session closes when the turn ends |
+| `yi.ask(prompt, *, schema=None, check=None, timeout=None, **options)` | `Answer` | `run(prompt).result()`, with the session closed after (a timeout closes it too) |
+| `yi.run(prompt, *, schema=None, check=None, **options)` | `Turn` | the same turn, handed back while it runs; its session closes when the turn ends |
 | `yi.session(id=None, *, last=False, **options)` | `Session` | a root that stays: new, a stored one by id or by its exact stored name, or the newest in this directory |
-| `Session.prompt(text, *, schema=None, timeout=None)` | `Answer` | one turn on this session |
-| `Session.start(text, *, schema=None)` | `Turn` | one turn, handed back while it runs |
+| `Session.prompt(text, *, schema=None, check=None, timeout=None)` | `Answer` | one turn on this session |
+| `Session.start(text, *, schema=None, check=None)` | `Turn` | one turn, handed back while it runs |
 | `Session.stats()` | `SessionStats` | the session's totals (`_yi/stats`): `message_count`, `cached_tokens`, `uncached_tokens`, `total_tokens`, `cost_total`, `unknown_usage` |
 | `Session.steer(text)`, `Session.cancel()` | | steer the running turn, or cancel it |
 | `Session.id`, `Session.version`, `Session.close()` | | the session id; the version the binary reported; reap the child (the `with` block does this) |
@@ -103,9 +103,9 @@ the turn failed, from the run's record or a refused prompt, when it did) and `ev
 were lost mid-run: the events the caller saw are incomplete, but the answer and usage are right) and `leftovers` (the
 session's children and services still running when the turn's run ended, as `HostSubagent` rows in
 `list_subagents()`'s words, read from the same roster at that instant; empty when none is, and on a
-binary that sends no record). A program can `wait`, `result` or `interrupt` each by its `session_name`. `str(answer)` is the text. `bool(answer)` is true only when `final`
+binary that sends no record) and `check` (how a `check=` loop ended, a `yi.CheckRelease`; None without one). A program can `wait`, `result` or `interrupt` each by its `session_name`. `str(answer)` is the text. `bool(answer)` is true only when `final`
 is `stop`. `final` follows the run's own end: `stop`, `error` (the run failed), `quota` (it failed on a provider's spent quota or credit), `length`, `guard` (Yi's loop guard stopped it), `drained`, `cancelled` (ended by
-`cancel()`); then the SDK's own `denied` (an ask was refused), `asked` (the model asked a question
+`cancel()`); `check_red` (the run stopped but its `check=` did not end green); then the SDK's own `denied` (an ask was refused), `asked` (the model asked a question
 nobody answered) and `no_answer` (it stopped with no text); and, when another client shares the
 session, `dropped` (the session closed before the prompt ran, `_yi/prompt_dropped`; a prompt
 waiting behind a cancelled run stays queued and runs with the session's next run) and,
@@ -167,6 +167,43 @@ prompt whose run ends with no record (a `yi` too old to answer schemas): a schem
 as a clean stop with no value. A schema prompt never shares a run with another prompt: sent while a run is in flight, it
 waits for a run of its own. A steer, a child's answer or a wake still joins its run as any run's,
 and the value is the run's final reply checked.
+
+### Fix it until the check passes (`examples/check.py`)
+
+```python
+a = yi.ask("Make the failing test pass.", check="cargo test")
+if not a:
+    print(a.final, a.check)
+```
+
+`check=` takes one command or a list, run in the session's working tree (its lane, or this
+directory with `here=True`) after the turn's run stops: each must exit 0. While one is red the same
+session is prompted again with its output and the commands rerun, the loop `yi ask --check` runs.
+It ends at the first of: every command green; the cap, `REPROMPTS` (3) re-prompts, so the fourth red
+run ends it; the run ending other than with a stop (an error, a cancel, a deadline); a command that
+cannot spawn or outlives its time (`DEFAULT_CHECK_TIMEOUT_MS`, 10 minutes, cut to what the session's
+`deadline_s=` leaves). The prompt runs alone, waits for nothing, and gets one record whatever the
+number of runs: `answer.usage` is their sum, `answer.text` the last reply.
+
+`answer.check` is a `yi.CheckRelease`, the `check` line `yi ask --check --json` prints: `kind`
+(`green`, `cap`, `deadline`, `ended`, `spawn`, `timeout`), `commands`, `reds` (red runs),
+`reprompts`, `evidence` (the first line of the last failure), `cap` (3) and `cut` (when the failure
+had more lines: a `[…]` row naming the rerun that shows them; the model read the whole output, up to
+the shell tool's own cut). A check not green turns a clean stop into `final == "check_red"`, so
+`bool(answer)` is true only for a clean stop with every check green. The model is told, in each
+re-prompt, which re-prompt it is of the three.
+
+A check that cannot start (`jsut check`: the first word of a segment is not on the PATH, or the
+shell cannot parse it) raises `yi.Failed` from `ask`, `run`, `start` or `prompt` before any model
+call. The commands are the program's, never the model's, and run with the authority `yi ask --check`
+gives them: on the host, with no hook, outside the permission gate. In a session launched
+with a wall (`deny_*=`) they run in the sandbox with the wall in its profile, as `bash` does, under
+`approve="yolo"` too, so a check cannot read or write a walled path or reach a walled host; with no
+sandbox to hold it the prompt is refused (`yi.Failed`, naming the missing sandbox). `cancel()` stops
+the loop and kills the running check's whole process group; the answer's `check.kind` is then
+`ended`. A daemon session raises `yi.NotYet` for `check=`: its worker would run the command with
+the daemon's authority, outside its permission gate, so `yi serve` refuses `_meta.yi.check` from
+any client. A checked prompt sent while the session is running or checking another raises `yi.Failed`.
 
 ### Watch it work (`examples/stream.py`)
 
@@ -879,7 +916,7 @@ A word or verb whose door the wire lacks raises `yi.NotYet` naming the door; not
 | The lane choice on a daemon session | `here=` with `connect()` | the daemon's workers take no `--here`; `lanes.enabled` in its config decides |
 | `events()` from a cursor | | `session/resume`'s `replayFrom` replays stored entries, not the event stream, so `events()` tails from now |
 | Per-session allow rules | `allow=` | `yi ask` takes none either: rules come from `permissions.allow` in config |
-| Check loops | `check=` | `yi ask --check` re-prompts around its one prompt; a `yi acp` turn has no such loop and its turn-end record carries no check result |
+| Check loops on a daemon session | `check=` with `connect()` | not planned: the worker would run a client's command with the daemon's authority, outside its permission gate |
 | Token limits, isolation, names for a root | `tokens=`, `isolation=`, `name=` | neither `yi ask` nor `yi acp` takes them for a root (a child does: `Session.run`; a goal's `token_budget` is one limit a root has) |
 
 `queue` (input held for after the running turn) is not built: a prompt sent while a run is in

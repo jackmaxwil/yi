@@ -3,6 +3,7 @@
 
 mod attach;
 pub mod cells;
+mod check;
 pub mod client_tools;
 pub mod daemon;
 mod fork;
@@ -118,6 +119,7 @@ struct SessionHandle {
     prompts: PendingPrompts,
     last_active: Arc<AtomicU64>,
     running: Arc<AtomicBool>,
+    checks: crate::check::Checks,
 }
 
 impl Drop for SessionHandle {
@@ -275,6 +277,7 @@ impl AcpState {
                 session,
                 host,
                 running: Arc::clone(&parent.running),
+                checks: parent.checks.clone(),
                 forwarder: tokio::spawn(forward_parent(events, parent)),
                 prompts,
                 last_active,

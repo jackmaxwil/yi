@@ -236,6 +236,12 @@ impl AgentSession {
         self.shared.signal.fire();
     }
 
+    /// True from an [`Self::abort`] until the next run starts: what stops work between runs.
+    pub(crate) fn abort_flag(&self) -> yi_tools::CancelFlag {
+        let shared = Arc::clone(&self.shared);
+        Arc::new(move || shared.signal.is_fired())
+    }
+
     /// The interrupt's epoch, read when a run is requested for [`Self::prompt_requested`].
     pub fn abort_epoch(&self) -> u64 {
         self.shared.signal.epoch()

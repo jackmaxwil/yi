@@ -241,6 +241,43 @@ fn a_recorded_turn_record_keeps_what_it_left_running() -> Result<(), Box<dyn Err
     Ok(())
 }
 
+/// Dies when a checked prompt's record loses a byte or how its loop ended, or an older record
+/// stops decoding (recorded from `yi acp`: one loop green after a re-prompt, one at its cap).
+#[test]
+fn a_recorded_check_record_keeps_how_its_loop_ended() -> Result<(), Box<dyn Error>> {
+    let dir = crate::workspace_root()?.join("crates/types/tests/fixtures/acp/turn");
+    let mut ended = Vec::new();
+    for line in std::fs::read_to_string(dir.join("idle-check-v1.jsonl"))?.lines() {
+        let frame: Value = serde_json::from_str(line)?;
+        let turn = &frame["params"]["update"]["_meta"]["yi"]["turn"];
+        let typed: yi_types::acp_update::AcpTurn = serde_json::from_value(turn.clone())?;
+        assert_eq!(serde_json::to_string(&typed)?, serde_json::to_string(turn)?);
+        assert_eq!(through::<yi_types::acp_update::AcpTurn>(turn)?, newer(turn));
+        let check = typed.check.ok_or("no check")?;
+        ended.push((
+            check.kind,
+            check.reds,
+            check.reprompts,
+            check.cap,
+            check.cut.is_some(),
+        ));
+    }
+    let (green, cap) = (
+        yi_types::ask_close::CheckKind::Green,
+        yi_types::ask_close::CheckKind::Cap,
+    );
+    assert_eq!(
+        ended,
+        [(green, 1, 1, Some(3), false), (cap, 4, 3, Some(3), true)]
+    );
+    let older = std::fs::read_to_string(dir.join("idle-v1.jsonl"))?;
+    let older: Value = serde_json::from_str(older.lines().next().unwrap_or_default())?;
+    let older: yi_types::acp_update::AcpTurn =
+        serde_json::from_value(older["params"]["update"]["_meta"]["yi"]["turn"].clone())?;
+    assert_eq!(older.check, None);
+    Ok(())
+}
+
 fn newer(value: &Value) -> Value {
     let mut value = value.clone();
     if let Some(object) = value.as_object_mut() {

@@ -72,9 +72,17 @@ pub(super) fn run(args: &Args) -> i32 {
         }
     };
     let lane = session.lane();
-    let checks = args.check.clone();
     let dir = crate::work_dir(lane.as_ref().and_then(|lane| lane.path()), args);
-    if let Some(refusal) = crate::ask_check::first_refusal(&checks, &dir) {
+    let reserve = args.deadline.map_or(SHUTDOWN_GRACE, |secs| {
+        SHUTDOWN_GRACE.min(Duration::from_secs(secs) / 16)
+    });
+    let ends = deadline.and_then(|at| at.checked_sub(reserve));
+    let chase = (!args.check.is_empty())
+        .then(|| yi_runtime::goal::chase::Chase::new(&session, args.check.clone(), dir, ends));
+    if let Some(refusal) = chase
+        .as_ref()
+        .and_then(yi_runtime::goal::chase::Chase::refusal)
+    {
         release_lane(lane.as_deref());
         return refuse(args.json, 2, &config, &refusal);
     }
@@ -105,10 +113,6 @@ pub(super) fn run(args: &Args) -> i32 {
         Some(Err(error)) => return refuse(args.json, 2, &config, &error),
         None => None,
     };
-    let reserve = args.deadline.map_or(SHUTDOWN_GRACE, |secs| {
-        SHUTDOWN_GRACE.min(Duration::from_secs(secs) / 16)
-    });
-    let ends = deadline.and_then(|at| at.checked_sub(reserve));
     let modes = Modes {
         json: args.json,
         eval: args.eval,
@@ -136,8 +140,8 @@ pub(super) fn run(args: &Args) -> i32 {
             deadline,
         };
         let mut outcome = stream(&screen).await;
-        if !checks.is_empty() {
-            outcome = crate::ask_check::chase(&screen, &checks, &dir, outcome).await;
+        if let Some(mut chase) = chase {
+            outcome = crate::ask_check::chase(&screen, &mut chase, outcome).await;
         }
         if let Some((said, line)) = leftovers_now(&session, &host) {
             eprintln!("warning: {said}");

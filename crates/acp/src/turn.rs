@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::Value;
+use yi_runtime::goal::chase::Chase;
 use yi_runtime::run_close::{RunClose, schema_failed};
 use yi_runtime::schema::Schema;
 use yi_runtime::session_store::{LogMark, SessionStore};
@@ -96,6 +97,7 @@ pub(crate) struct Turn {
     message_ids: Vec<String>,
     schema: Option<Arc<Schema>>,
     dropped: u64,
+    pub(crate) check: Option<yi_types::ask_close::CheckLine>,
 }
 
 impl Turn {
@@ -159,6 +161,7 @@ impl Turn {
             answer_error,
             events_dropped: (self.dropped > 0).then_some(self.dropped),
             leftovers: Vec::new(),
+            check: self.check,
             extra: serde_json::Map::new(),
         }
     }
@@ -196,7 +199,18 @@ impl crate::AcpState {
             Ok(parts) => parts,
             Err(error) => return Some(Err((INVALID_PARAMS, format!("_meta.yi.schema: {error}")))),
         };
-        let alone = schema.is_some();
+        let checks = match crate::check::commands(params) {
+            Ok(checks) => checks,
+            Err(error) => return Some(Err((INVALID_PARAMS, error))),
+        };
+        let checked = match checks.is_empty() {
+            true => None,
+            false => match self.checked(handle, checks) {
+                Ok(checked) => Some(checked),
+                Err(refused) => return Some(Err(refused)),
+            },
+        };
+        let alone = schema.is_some() || checked.is_some();
         let pending = PendingPrompt {
             text: text.clone(),
             message_id: message_id.clone(),
@@ -205,11 +219,17 @@ impl crate::AcpState {
         };
         crate::update::queued(&handle.prompts).push(pending);
         let prompt = yi_types::message::AgentMessage::user_input_with_images(&text, images);
+        let events = checked.as_ref().map(|_| handle.session.subscribe());
         let submitted = if alone {
             handle.session.submit_alone(prompt)
         } else {
             handle.session.submit_message(prompt)
         };
+        if let (Some(chase), Some(events), Ok(_)) = (checked, events, &submitted) {
+            handle.checks.open.store(true, Ordering::SeqCst);
+            let session = Arc::clone(&handle.session);
+            crate::check::spawn(session, events, chase, &handle.checks);
+        }
         match submitted {
             Ok(Some(place)) => {
                 // The forwarder may have inserted it first and answered with the request.
@@ -224,6 +244,24 @@ impl crate::AcpState {
                 Some(Ok(serde_json::json!(answer)))
             }
             _ => None,
+        }
+    }
+
+    fn checked(
+        &self,
+        handle: &crate::SessionHandle,
+        checks: Vec<String>,
+    ) -> Result<Chase, (i64, String)> {
+        if handle.checks.busy(&handle.session) {
+            let busy = "_meta.yi.check: the session is running or checking another prompt; a checked prompt waits for idle";
+            return Err((INVALID_PARAMS, busy.to_owned()));
+        }
+        let session = &handle.session;
+        let dir = (session.lane().and_then(|lane| lane.path())).unwrap_or_else(|| self.cwd.clone());
+        let chase = Chase::new(session, checks, dir, handle.host.deadline());
+        match chase.refusal() {
+            Some(refusal) => Err((INVALID_PARAMS, format!("_meta.yi.check: {refusal}"))),
+            None => Ok(chase),
         }
     }
 }

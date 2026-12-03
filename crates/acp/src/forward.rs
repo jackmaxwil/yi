@@ -9,10 +9,10 @@ use agent_client_protocol_schema::v2 as acp;
 use serde_json::Value;
 use tokio::task::JoinSet;
 use yi_runtime::session_store::{
-    BranchBounds, EntryOrder, EntryQuery, SharedSession, lock_session,
+    BranchBounds, EntryOrder, EntryQuery, LogMark, SharedSession, lock_session,
 };
 use yi_runtime::{AgentSession, SubagentHost};
-use yi_types::acp_update::AcpPlanProgress;
+use yi_types::acp_update::{AcpPlanProgress, AcpTurn};
 use yi_types::entry::Entry;
 use yi_types::event::AgentEvent;
 use yi_types::message::AgentMessage;
@@ -92,6 +92,17 @@ pub(crate) struct Parent {
     pub(crate) turns: Arc<std::sync::atomic::AtomicBool>,
     turn: crate::turn::Turn,
     ledger: crate::turn::Ledger,
+    pub(crate) checks: crate::check::Checks,
+    released: tokio::sync::mpsc::UnboundedReceiver<crate::check::Released>,
+    held: Held,
+}
+
+#[derive(Default)]
+struct Held {
+    ends: u32,
+    idle: Option<acp::SessionUpdate>,
+    span: Option<(LogMark, LogMark)>,
+    release: Option<crate::check::Released>,
 }
 
 impl Parent {
@@ -108,6 +119,11 @@ impl Parent {
         let titled = store.name().is_some();
         let last_committed_id = store.find_on_branch("main", |entry| Some(entry.id().to_owned()));
         let ledger = crate::turn::Ledger::new(&store);
+        let (done, released) = tokio::sync::mpsc::unbounded_channel();
+        let checks = crate::check::Checks {
+            open: Arc::default(),
+            done,
+        };
         Self {
             forward,
             session,
@@ -127,6 +143,9 @@ impl Parent {
             turns: Arc::default(),
             turn: crate::turn::Turn::default(),
             ledger,
+            checks,
+            released,
+            held: Held::default(),
         }
     }
 
@@ -306,21 +325,18 @@ impl Parent {
         self.turn.observe(event);
         let mut updates = to_updates(event, &mut self.ids);
         if matches!(event, AgentEvent::AgentEnd { .. }) {
-            let turn = std::mem::take(&mut self.turn);
-            let wanted = turn.wanted(self.turns.load(Ordering::Relaxed));
-            let usage = self.session.store().map(|store| {
-                let store = lock_session(&store);
-                let span = self.ledger.next(&store, turn.lost_events());
-                wanted.then(|| crate::turn::run_usage(&store, span))
-            });
-            if wanted {
-                let usage = usage
-                    .flatten()
-                    .unwrap_or_else(yi_types::message::Usage::zero);
-                let mut record = turn.record(usage);
-                record.leftovers = crate::turn::leftovers(&self.host);
-                for update in &mut updates {
-                    crate::update::with_turn(update, &record);
+            let lost = self.turn.lost_events();
+            let span =
+                (self.session.store()).map(|store| self.ledger.next(&lock_session(&store), lost));
+            if self.checks.open.load(Ordering::SeqCst) {
+                self.hold(&mut updates, span);
+            } else {
+                let turn = std::mem::take(&mut self.turn);
+                if turn.wanted(self.turns.load(Ordering::Relaxed)) {
+                    let record = self.record(turn, span);
+                    for update in &mut updates {
+                        crate::update::with_turn(update, &record);
+                    }
                 }
             }
         }
@@ -368,14 +384,72 @@ impl Parent {
     }
 }
 
+impl Parent {
+    fn record(&self, turn: crate::turn::Turn, span: Option<(LogMark, LogMark)>) -> AcpTurn {
+        let store = self.session.store();
+        let usage = (store.zip(span))
+            .map(|(store, span)| crate::turn::run_usage(&lock_session(&store), span))
+            .unwrap_or_else(yi_types::message::Usage::zero);
+        let mut record = turn.record(usage);
+        record.leftovers = crate::turn::leftovers(&self.host);
+        record
+    }
+
+    fn hold(&mut self, updates: &mut Vec<acp::SessionUpdate>, span: Option<(LogMark, LogMark)>) {
+        let held = &mut self.held;
+        held.ends = held.ends.saturating_add(1);
+        held.span = match (held.span, span) {
+            (Some((from, _)), Some((_, to))) => Some((from, to)),
+            (kept, None) => kept,
+            (None, now) => now,
+        };
+        let idle = |update: &acp::SessionUpdate| {
+            matches!(
+                update,
+                acp::SessionUpdate::StateUpdate(acp::StateUpdate::Idle(_))
+            )
+        };
+        if let Some(at) = updates.iter().position(idle) {
+            held.idle = Some(updates.remove(at));
+        }
+        if let Some(release) = held.release.take() {
+            self.release(release);
+        }
+    }
+
+    /// Invariant: the record waits until the forwarder has read every run end the loop counted,
+    /// so a release that outran the last end's event still records that run.
+    fn release(&mut self, (runs, line): crate::check::Released) {
+        if self.held.ends < runs {
+            self.held.release = Some((runs, line));
+            return;
+        }
+        let held = std::mem::take(&mut self.held);
+        self.checks.open.store(false, Ordering::SeqCst);
+        let mut turn = std::mem::take(&mut self.turn);
+        turn.check = Some(line);
+        let record = self.record(turn, held.span);
+        let mut idle = (held.idle).unwrap_or_else(|| {
+            acp::SessionUpdate::StateUpdate(acp::StateUpdate::Idle(acp::IdleStateUpdate::new()))
+        });
+        crate::update::with_turn(&mut idle, &record);
+        self.forward.emit(idle);
+    }
+}
+
 pub(crate) async fn forward_parent(
     mut events: tokio::sync::broadcast::Receiver<AgentEvent>,
     mut parent: Parent,
 ) {
-    while let Some(next) = yi_runtime::next_event(&mut events).await {
-        match next {
-            Ok(event) => parent.reduce(&event),
-            Err(gap) => lag(&parent.forward, &mut parent.turn, &parent.ids, gap.dropped),
+    loop {
+        tokio::select! {
+            biased;
+            next = yi_runtime::next_event(&mut events) => match next {
+                Some(Ok(event)) => parent.reduce(&event),
+                Some(Err(gap)) => lag(&parent.forward, &mut parent.turn, &parent.ids, gap.dropped),
+                None => break,
+            },
+            Some(released) = parent.released.recv() => parent.release(released),
         }
     }
 }

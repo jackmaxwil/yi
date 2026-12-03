@@ -1,3 +1,4 @@
+pub mod chase;
 mod check;
 
 pub(crate) use check::{CheckShell, captured};
@@ -205,6 +206,17 @@ impl Checker {
         }
     }
 
+    /// A launch wall's refusal of a check no sandbox profile holds, or none holds the network of.
+    pub(crate) fn unconfined(&self, cwd: &std::path::Path) -> Option<String> {
+        let (contained, network) = (
+            self.profile(cwd).is_some(),
+            yi_tools::Sandbox::confines_network(),
+        );
+        let effect = crate::wall::table::Effect::Check.name();
+        let lift = crate::wall::table::LAUNCHED;
+        (self.wall.table).unconfined(effect, (&self.wall, contained, network), lift)
+    }
+
     /// What the sandbox stopped in this run, in the words a contained bash failure gets.
     pub(crate) fn refusal(
         &self,
@@ -226,49 +238,8 @@ pub(crate) fn run_check(
     timeout_ms: u64,
     checker: &Checker,
 ) -> Result<(), String> {
-    run_check_typed_under(check, cwd, timeout_ms, checker).map_err(|failed| failed.evidence())
-}
-
-/// [`run_check`] without a session's hooks, its failure still typed: `yi ask --check` releases
-/// on a spawn or a timeout and only re-prompts a check that ran and was red.
-///
-/// # Errors
-/// Any check that is not exit 0, with the reason it did not run.
-pub fn run_check_typed(
-    check: &str,
-    cwd: &std::path::Path,
-    timeout_ms: u64,
-) -> Result<(), CheckFailure> {
-    run_check_typed_under(check, cwd, timeout_ms, &Checker::from_hooks(None))
-}
-
-fn run_check_typed_under(
-    check: &str,
-    cwd: &std::path::Path,
-    timeout_ms: u64,
-    checker: &Checker,
-) -> Result<(), CheckFailure> {
-    let runner = ShellCheck::new(check, cwd, checker)
-        .within(timeout_ms)
-        .probe();
-    runner.guard().map_err(CheckFailure::Refused)?;
-    let capture = runner.capture().map_err(CheckFailure::Spawn)?;
-    if capture.cancelled {
-        return Err(CheckFailure::TimedOut(timeout_ms));
-    }
-    match capture.exit_code {
-        Some(0) => Ok(()),
-        code => {
-            let exit = code.map_or_else(|| "signal".to_owned(), |code| code.to_string());
-            let contained = checker
-                .refusal(cwd, check, &capture)
-                .map_or_else(String::new, |why| format!("[contained: {why}]\n"));
-            Err(CheckFailure::Red(format!(
-                "{contained}goal check `{check}` exited {exit}:\n{}",
-                check_view(check, cwd, None, &capture)
-            )))
-        }
-    }
+    chase::run_check_typed_under(check, cwd, timeout_ms, checker, None)
+        .map_err(|failed| failed.evidence())
 }
 
 /// Invariant: a check is refused before it runs when the shell cannot parse it or a segment's
@@ -1069,13 +1040,12 @@ mod checker_tests {
     #[test]
     fn a_probe_refusal_stays_typed_through_the_shared_check()
     -> Result<(), Box<dyn std::error::Error>> {
-        let failure = run_check_typed(
-            "yi-missing-check-2009f3389",
-            &std::env::current_dir()?,
-            30_000,
-        )
-        .err()
-        .ok_or("a missing check program passed")?;
+        let cwd = std::env::current_dir()?;
+        let missing = "yi-missing-check-2009f3389";
+        let failure =
+            super::chase::run_check_typed_under(missing, &cwd, 30_000, &Checker::default(), None)
+                .err()
+                .ok_or("a missing check program passed")?;
         assert!(matches!(failure, CheckFailure::Refused(_)), "{failure:?}");
         Ok(())
     }
