@@ -131,6 +131,9 @@ impl AcpState {
             // Incident: the turn and its queued follow-ups ran on after a close told the client
             // they were cancelled.
             handle.session.stop();
+            if let Some(lane) = handle.session.lane() {
+                lane.teardown();
+            }
             let closed = "the session closed before this prompt was inserted";
             refuse(
                 &self.sink,

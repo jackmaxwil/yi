@@ -19,9 +19,6 @@ NOT_YET = {
 NARROWING = {"scope": "--scope", "deny_write": "--deny-write", "deny_read": "--deny-read", "deny_url": "--deny-url"}
 WORDS = {"model", "thinking", "cwd", "here", "isolation", "system", "approve", "on_ask", "tools", "session_dir",
          "deadline_s", "unattended", "allow", "name", "tokens", *NARROWING}
-CONTAINED_ROOT = ("isolation=\"container:...\": a root's tools do not run in a container yet: only bash moves into "
-                  "one, and a child the root starts without isolation would run its bash on the host; a child takes "
-                  "it: Session.run(prompt, isolation=\"container:<image>\")")
 SESSION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE)
 # How many sessions a refused name lists before its cut row.
 NAMES_SHOWN = 8
@@ -699,10 +696,10 @@ def check(options, attached):
     isolation = options.get("isolation")
     if isolation is not None and not isinstance(isolation, str):
         raise TypeError(f"isolation= takes \"none\", \"worktree\" or \"container:<image>\", not {isolation!r}")
-    if isinstance(isolation, str) and isolation.startswith("container:"):
-        raise NotYet(CONTAINED_ROOT)
-    if isolation not in (None, "none", "worktree"):
+    if isolation not in (None, "none", "worktree") and not isolation.startswith("container:"):
         raise ValueError(f"isolation= takes \"none\", \"worktree\" or \"container:<image>\", not {isolation!r}")
+    if attached and isolation and isolation.startswith("container:"):
+        raise NotYet(f"isolation={isolation}: a daemon session takes no container; open a private session for it")
     if attached and hasattr(options.get("model"), "flags"):
         raise NotYet("model=: a cassette is a launch flag, and `yi serve` refuses `--faux`; name a model id")
     for word in (*NARROWING, "allow"):

@@ -274,11 +274,8 @@ class HostReplies(unittest.TestCase):
             next(self.core.child_run("x", {"approve": "yolo"}))
         with self.assertRaises(TypeError) as child_word:
             _core.check({"fork": True}, False)
-        with self.assertRaises(yi_sdk.NotYet) as both:
-            _core.check({"isolation": "container:alpine"}, False)
         self.assertIn("a root's turn is yi.run or Session.start", str(root_word.exception))
         self.assertEqual(str(child_word.exception), "unknown option fork=; a child takes it: Session.run(prompt, fork=...)")
-        self.assertIn("a child takes it: Session.run(prompt, isolation=", str(both.exception))
 
 
 class Tools(unittest.TestCase):

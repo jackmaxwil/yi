@@ -376,6 +376,10 @@ fn a_daemon_session_whose_words_cannot_hold_is_refused_before_it_exists() -> Tes
             json!({"isolation": "worktree", "here": true}),
             "--here works in this directory",
         ),
+        (
+            json!({"isolation": "container:alpine:3.20"}),
+            "a daemon session takes no container",
+        ),
     ] {
         let refused = rig.open(&mut client, Some(words.clone()))?;
         let message = refused["error"]["message"].as_str().unwrap_or_default();
