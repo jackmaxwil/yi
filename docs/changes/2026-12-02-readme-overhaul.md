@@ -1,4 +1,5 @@
 ---
+version: 0.1245.0
 issue: Closes #2541
 cut: none README.md
 cut: none docs/KEYS.md
