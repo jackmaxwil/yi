@@ -26,6 +26,9 @@ pub(crate) struct Args {
     pub(crate) scope: Vec<String>,
     /// `--deny-write`, `--deny-read`, `--deny-url`: the root's launch wall, flag and value.
     pub(crate) deny: Vec<(String, String)>,
+    pub(crate) allow: Vec<String>,
+    pub(crate) name: Option<String>,
+    pub(crate) tokens: Option<u64>,
     /// What a reopen keeps from the session's journal.
     pub(crate) reopen: Reopen,
     pub(crate) session_dir: Option<String>,
@@ -218,6 +221,71 @@ impl Args {
     }
 }
 
+impl Args {
+    pub(crate) fn allow_rules(
+        &self,
+        configured: &[String],
+    ) -> Result<Vec<yi_runtime::ConfigRule>, crate::Refused> {
+        let rule = |source: &str, entry: &String| {
+            let (tool, pattern) = (entry.split_once(' '))
+                .ok_or_else(|| format!("{source}: {entry:?} is not `TOOL PATTERN`"))?;
+            // Invariant: a config file keeps what it always accepted; the flag takes no blank edge.
+            let blank = |part: &str| part.is_empty() || part.trim() != part;
+            if source == "--allow" && (blank(tool) || blank(pattern)) {
+                let said =
+                    "has a blank tool or pattern, or spaces around one, so it would match nothing";
+                return Err(format!("{source}: {entry:?} {said}"));
+            }
+            yi_runtime::ConfigRule::new(tool, pattern, yi_runtime::ConfigRuleAction::Allow)
+                .map_err(|reason| format!("{source}: {reason}"))
+        };
+        (configured
+            .iter()
+            .map(|entry| rule("permissions.allow", entry)))
+        .chain(self.allow.iter().map(|entry| rule("--allow", entry)))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|reason| crate::Refused {
+            code: 2,
+            reason,
+            class: yi_types::telemetry::ErrorClass::RefusalConfig,
+        })
+    }
+
+    /// Incident: a second session given a stored session's name made the name find neither.
+    pub(crate) fn name_free(&self) -> Result<Option<String>, crate::Refused> {
+        use yi_runtime::session_store::SessionRepo;
+        let name = self.launch_name()?;
+        let listed = name
+            .as_ref()
+            .map(|_| crate::session_repo(self).list().unwrap_or_default());
+        let held =
+            (listed.into_iter().flatten()).find(|row| row.name.is_some() && row.name == name);
+        match held {
+            Some(row) => Err(crate::Refused {
+                code: 2,
+                reason: format!(
+                    "--name {:?} is already session {}'s; reopen it by that name, or give another",
+                    row.name.unwrap_or_default(),
+                    row.id
+                ),
+                class: yi_types::telemetry::ErrorClass::RefusalConfig,
+            }),
+            None => Ok(name),
+        }
+    }
+
+    pub(crate) fn launch_name(&self) -> Result<Option<String>, crate::Refused> {
+        (self.name.as_deref())
+            .map(yi_runtime::title::launch_name)
+            .transpose()
+            .map_err(|reason| crate::Refused {
+                code: 2,
+                reason,
+                class: yi_types::telemetry::ErrorClass::RefusalConfig,
+            })
+    }
+}
+
 fn top(dir: &std::path::Path) -> std::path::PathBuf {
     yi_runtime::lane::tree::top(dir)
 }
@@ -278,19 +346,14 @@ pub(super) fn parse_from(
     let mut no_tools = false;
     let mut mode = None;
     let (mut allow_write, mut scope, mut deny) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut allow, mut name, mut tokens) = (Vec::new(), None, None);
     let (mut session_dir, mut cwd, mut here, mut fix) = (None, None, false, false);
     let (mut binary, mut if_running) = (None, false);
     let mut socket = None;
     let (mut headless, mut lanes, mut solo) = (false, false, false);
-    let mut keys = None;
-    let mut control = None;
-    let mut frames = None;
-    let mut faux = None;
-    let mut record = None;
-    let mut snap = None;
-    let mut size = None;
-    let mut eval = false;
-    let mut deadline = None;
+    let (mut keys, mut control, mut frames, mut faux) = (None, None, None, None);
+    let (mut record, mut snap, mut size) = (None, None, None);
+    let (mut eval, mut deadline) = (false, None);
     let mut continue_leaf = false;
     let mut session = None;
     let mut schema = None;
@@ -318,6 +381,9 @@ pub(super) fn parse_from(
             Long("yolo") => mode = Some(yi_runtime::PermissionMode::Yolo),
             Long("auto") => mode = Some(yi_runtime::PermissionMode::Auto),
             Long("confirm") => mode = Some(yi_runtime::PermissionMode::Ask),
+            Long("allow") => allow.push(parser.value()?.string()?),
+            Long("name") => name = Some(parser.value()?.string()?),
+            Long("tokens") => tokens = Some(parse_tokens(&parser.value()?.string()?)?),
             Long("allow-write") => allow_write.push(parser.value()?.string()?),
             Long("scope") => scope.push(parser.value()?.string()?),
             Long(f) if f.starts_with("deny-") => deny.push((f.into(), parser.value()?.string()?)),
@@ -383,6 +449,9 @@ pub(super) fn parse_from(
         allow_write,
         scope,
         deny,
+        allow,
+        name,
+        tokens,
         reopen: Reopen::default(),
         session_dir,
         cwd,
@@ -436,14 +505,30 @@ fn inert_flags(args: &Args) -> Result<(), lexopt::Error> {
             format!("{flag} needs --headless").into(),
         ));
     }
+    if args.name.is_some() && args.resume != Resume::Fresh {
+        return Err(lexopt::Error::Custom(
+            "--name names a new session; it does not rename one --continue or --session reopens"
+                .into(),
+        ));
+    }
     let not_a_prompt = args.command.is_empty() || crate::commands::find(&args.command).is_some();
     if args.no_deltas && (!args.json || (not_a_prompt && args.command != "ask")) {
         return Err(lexopt::Error::Custom(
             "--no-deltas needs `yi ask --json`".into(),
         ));
     }
-    let narrowed =
-        (args.scope.iter().map(|_| "scope")).chain(args.deny.iter().map(|(flag, _)| flag.as_str()));
+    let root_words = [
+        ("allow", !args.allow.is_empty()),
+        ("name", args.name.is_some()),
+        ("tokens", args.tokens.is_some()),
+    ];
+    let narrowed = (args.scope.iter().map(|_| "scope"))
+        .chain(args.deny.iter().map(|(flag, _)| flag.as_str()))
+        .chain(
+            root_words
+                .into_iter()
+                .filter_map(|(flag, given)| given.then_some(flag)),
+        );
     if let Some(key) = narrowed.into_iter().next()
         && !matches!(args.command.as_str(), "ask" | "acp")
     {
@@ -464,6 +549,17 @@ fn inert_flags(args: &Args) -> Result<(), lexopt::Error> {
         return Err(lexopt::Error::Custom("--no-tools needs `yi ask`".into()));
     }
     Ok(())
+}
+
+fn parse_tokens(raw: &str) -> Result<u64, lexopt::Error> {
+    raw.parse()
+        .ok()
+        .filter(|tokens| *tokens >= 1)
+        .ok_or_else(|| {
+            lexopt::Error::Custom(
+                format!("--tokens takes a whole number of tokens, 1 or more, not {raw}").into(),
+            )
+        })
 }
 
 fn parse_effort(raw: &str) -> Result<Effort, lexopt::Error> {

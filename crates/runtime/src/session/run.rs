@@ -674,6 +674,7 @@ async fn run_once(parts: &RunParts, prompt: AgentMessage, admitted_epoch: u64) -
         return false;
     }
     shared.signal.reset_if_epoch(admitted_epoch);
+    shared.hold_spent_lease();
     let armed = provider.armed(context.tools.clone(), tool_cwd);
     run_loop(
         &mut context,
@@ -706,6 +707,7 @@ fn emit_event(
     let failed = Arc::clone(failed);
     move |event: AgentEvent| {
         shared.time_turn(&event);
+        shared.lease_event(&event);
         if let AgentEvent::ToolExecutionEnd {
             tool_call_id,
             result,

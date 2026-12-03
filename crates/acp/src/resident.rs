@@ -284,6 +284,7 @@ mod tests {
             sink: Arc::new(|_| {}),
             pending: Arc::new(Mutex::new(Some(HashMap::new()))),
             agent_version: String::new(),
+            name: None,
             initialized: true,
             cwd: root.clone(),
             prompt_serial: 0,

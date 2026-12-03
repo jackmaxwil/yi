@@ -111,6 +111,31 @@ class Launch(unittest.TestCase):
                 yi_sdk._core.check({word: "x"}, True)
             self.assertIn(f"{word}=: the daemon's workers launch with its own flags, and `{flag}`", str(raised.exception))
 
+    def test_allow_name_and_tokens_are_launch_flags_a_daemon_session_refuses(self):
+        # Dies with a word sent as anything but its own `yi acp` flag, or a bad value let through to Yi.
+        words = {"allow": ["write write docs/**", "bash git status*"], "name": "Release notes", "tokens": 4000}
+        yi_sdk._core.check(words, False)
+        args = yi_sdk._core.argv("/bin/yi", words)
+        flags = [(f, v) for f, v in zip(args, args[1:]) if f in ("--allow", "--name", "--tokens")]
+        self.assertEqual(flags, [("--allow", "write write docs/**"), ("--allow", "bash git status*"),
+                                 ("--name", "Release notes"), ("--tokens", "4000")])
+        self.assertEqual(yi_sdk._core.argv("/bin/yi", {"allow": "bash ls"})[2:4], ["--allow", "bash ls"])
+        for word, wrong, error in (("tokens", 0, ValueError), ("tokens", True, ValueError), ("tokens", 1.5, ValueError),
+                                   ("tokens", "5", ValueError), ("name", "", ValueError), ("allow", 3, TypeError)):
+            with self.assertRaises(error, msg=(word, wrong)):
+                yi_sdk._core.check({word: wrong}, False)
+        yi_sdk._core.check({"tokens": 1}, False)
+        for word, door in (("allow", "--allow"), ("name", "--name"), ("tokens", "--tokens")):
+            with self.assertRaises(yi_sdk.NotYet) as raised:
+                yi_sdk._core.check({word: words[word]}, True)
+            self.assertIn(f"the daemon's workers take no `{door}`", str(raised.exception))
+
+    def test_a_name_on_a_reopened_session_is_refused_before_anything_is_sent(self):
+        for sid, last in (("01a22c77-1fb2-7db3-a378-fde3760811a5", False), ("Release notes", False), (None, True)):
+            with self.assertRaises(ValueError, msg=(sid, last)) as raised:
+                next(yi_sdk._core.Core({"name": "Renamed"}).open(sid, last))
+            self.assertIn("name= names a new session", str(raised.exception))
+
     def test_a_wall_yi_acp_refuses_raises_wall_refused_and_any_other_failure_stays_failed(self):
         # Dies with a launch refusal read as a generic failure: a program cannot tell "git already holds the file"
         # from a crash. The lines are the ones `yi acp` writes (crates/cli/tests/launch_wall.rs pins them).

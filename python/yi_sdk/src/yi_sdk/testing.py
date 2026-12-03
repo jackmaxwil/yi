@@ -4,7 +4,8 @@ program is tested with no key and no spend.
     with yi_sdk.testing.faux(replies=["LGTM"]) as model:
         assert yi_sdk.ask("Review.", model=model).text == "LGTM"
 
-A reply is a string, or `{"tool": name, "args": {...}}` for a tool call the model makes."""
+A reply is a string, or `{"tool": name, "args": {...}}` for a tool call the model makes; a dict reply
+may add `"text"` (a text reply) and `"tokens"`, the fresh input tokens it reports spending."""
 import json, os, tempfile
 
 ZERO = {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0}
@@ -12,14 +13,16 @@ ZERO = {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0}
 
 def message(reply, at):
     """One cassette line: an assistant message in the shape Yi's session store writes."""
-    if isinstance(reply, dict):
+    called = isinstance(reply, dict) and "tool" in reply
+    if called:
         content = [{"type": "toolCall", "id": reply.get("id", f"call{at}"), "name": reply["tool"],
                     "arguments": reply.get("args", {})}]
     else:
-        content = [{"type": "text", "text": str(reply)}]
-    usage = {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 0, "cost": ZERO}
+        content = [{"type": "text", "text": str(reply.get("text", "") if isinstance(reply, dict) else reply)}]
+    spent = reply.get("tokens", 0) if isinstance(reply, dict) else 0
+    usage = {"input": spent, "output": 0, "cacheRead": 0, "cacheWrite": 0, "totalTokens": spent, "cost": ZERO}
     return {"role": "assistant", "content": content, "api": "faux", "provider": "faux", "model": "faux-1",
-            "usage": usage, "stopReason": "toolUse" if isinstance(reply, dict) else "stop", "timestamp": 0}
+            "usage": usage, "stopReason": "toolUse" if called else "stop", "timestamp": 0}
 
 
 class Faux:

@@ -14,19 +14,15 @@ MODES = {"auto": "--auto", "ask": "--confirm", "yolo": "--yolo"}
 NOT_YET = {
     "check": "check loops: `yi ask --check` re-prompts around its one prompt and prints a check line; a `yi acp` turn "
              "has no such loop and its turn-end record carries no check result",
-    "allow": "per-session allow rules: `yi ask` takes none either; rules come from `permissions.allow` in config",
     "isolation": "isolation: neither `yi ask` nor `yi acp` takes a worktree or container for a root (`here=` picks "
                  "this directory over a lane)",
     "role": "roles: a role belongs to a child; start one with `Session.run(prompt, role=...)`",
-    "name": "names: neither `yi ask` nor `yi acp` names a root; Yi titles it",
-    "tokens": "token limits: neither `yi ask` nor `yi acp` takes a token budget for a root (a goal's is one: "
-              "`Session.goal_create(objective, token_budget=...)`)",
     "partition": "a partition is a child's: `Session.run(prompt, partition=[...])`",
 }
 # Words that only narrow, each passed as its repeatable `yi ask` flag.
 NARROWING = {"scope": "--scope", "deny_write": "--deny-write", "deny_read": "--deny-read", "deny_url": "--deny-url"}
 WORDS = {"model", "thinking", "cwd", "here", "system", "approve", "on_ask", "tools", "session_dir", "deadline_s",
-         "unattended", *NARROWING}
+         "unattended", "allow", "name", "tokens", *NARROWING}
 SESSION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE)
 # How many sessions a refused name lists before its cut row.
 NAMES_SHOWN = 8
@@ -37,6 +33,9 @@ ATTACHED_NOT_YET = {
     "session_dir": "the session directory: the daemon's workers store sessions where the daemon does",
     "deadline_s": "deadlines: the daemon's workers take no `--deadline`",
     "unattended": "an unattended session: the daemon's workers take no `--headless`",
+    "allow": "allow rules: the daemon's workers take no `--allow`; `permissions.allow` in its config decides",
+    "name": "a name at launch: the daemon's workers take no `--name`",
+    "tokens": "a token limit: the daemon's workers take no `--tokens`",
     **{word: f"the daemon's workers launch with its own flags, and `{flag}` there would narrow every client's "
              "sessions; open a private session for it" for word, flag in NARROWING.items()},
 }
@@ -544,8 +543,8 @@ class TurnState:
         stop = self.stop or "end_turn"
         if final is None and stop in ("dropped", "shared"):
             final = stop
-        if final is None and record.get("kind") == "quota":
-            final = "quota"
+        if final is None and record.get("kind") in ("quota", "lease_spent"):
+            final = record["kind"]
         if final is None:
             if self.run_end in RUN_ENDS:
                 final = RUN_ENDS[self.run_end]
@@ -603,8 +602,14 @@ def check(options, attached):
             raise NotYet(f"{word}=: {ATTACHED_NOT_YET[word]}")
     if attached and hasattr(options.get("model"), "flags"):
         raise NotYet("model=: a cassette is a launch flag, and `yi serve` refuses `--faux`; name a model id")
-    for word in NARROWING:
+    for word in (*NARROWING, "allow"):
         many(word, options.get(word))
+    tokens = options.get("tokens")
+    if tokens is not None and (type(tokens) is not int or tokens < 1):
+        raise ValueError(f"tokens= takes a whole number of tokens, 1 or more; got {tokens!r}")
+    name = options.get("name")
+    if name is not None and (not isinstance(name, str) or not name):
+        raise ValueError(f"name= takes a non-empty str; got {name!r}")
     secs = options.get("deadline_s")
     if secs is not None and not (isinstance(secs, (int, float)) and 1 <= secs < float("inf")):
         raise ValueError(f"deadline_s= takes a number of seconds, 1 or more; got {secs!r}")
@@ -646,9 +651,13 @@ def argv(binary, options):
         args += ["--deadline", str(int(options["deadline_s"]))]
     if options.get("unattended"):
         args.append("--headless")
-    for word, flag in NARROWING.items():
+    for word, flag in (*NARROWING.items(), ("allow", "--allow")):
         for value in many(word, options.get(word)):
             args += [flag, value]
+    if options.get("name") is not None:
+        args += ["--name", options["name"]]
+    if options.get("tokens") is not None:
+        args += ["--tokens", str(options["tokens"])]
     approve = options.get("approve", "auto")
     args.append(MODES.get(approve, "--confirm") if not callable(approve) else "--confirm")
     return args
@@ -1063,6 +1072,8 @@ class Core:
         return {"_meta": {"yi": yi}} if yi else {}
 
     def open(self, sid=None, last=False):
+        if self.options.get("name") is not None and (sid is not None or last):
+            raise ValueError("name= names a new session; a session reopened by id, name or last=True keeps its own")
         named = sid is not None and not SESSION_ID.fullmatch(str(sid))
         sid = sid if named or sid is None else str(sid).lower()
         if self.attached and sid is not None:
