@@ -8,6 +8,7 @@ decision: a wall is not set at launch (`Unlaunchable::Host`, from `Wall::launche
 growth: +137 within the free band; the review round added +54 of it (the one network-host predicate, the launch refusal of a host no client sends with its typed error, git's rewritten remote URLs, the lane decision shared with the kernel's boot, and the row only for a command that reaches a remote); the first +83: the loopback field and its policy line in yi-tools, `Wall::names_loopback`, `narrow_loopback` and its two calls, the lane's hosts and `walled_host` with the dropped lane's row, `Sandbox::confines_network` and the network bar in `Table::unconfined`; weighed and left out: Landlock ABI 4 port rules on Linux, which would hold TCP to the proxy's port but not UDP and need kernel 6.7, so the refusal is smaller and closes more
 raise: crate runtime +120, crate tools +17, tests +349, comments +17
 cut: crates/runtime/src/wall/table.rs | Refused("the lane's remote, whose deny_url check lands in stage 3 of #2552"); | the lane remote's url column is a check now, so the pending refusal goes
+cut: none crates/runtime/src/wall.rs
 shares: #2561 both add one `mod` line to the integration test list, each its own module
 shares: #2549 both touch crates/runtime/src/wall.rs; this change adds `Wall::names_loopback` and one line in `Wall::denies_host`, away from #2549's parsing
 ---
