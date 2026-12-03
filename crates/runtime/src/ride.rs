@@ -90,8 +90,11 @@ fn landed(outcome: &ToolOutcome, output: &str) -> bool {
         && !printed_failure(output)
 }
 
+fn clipped(text: &str) -> String {
+    text.chars().take(EVIDENCE_CHARS).collect()
+}
+
 fn proof_of(args: &Map<String, Value>, output: &str) -> String {
-    let clipped = |text: &str| -> String { text.chars().take(EVIDENCE_CHARS).collect() };
     let said = ["command", "path", "code"]
         .iter()
         .find_map(|key| args.get(*key).and_then(Value::as_str));
@@ -235,8 +238,8 @@ impl Ride {
         let summary = args.get("summary").and_then(Value::as_str);
         let summary = summary.and_then(|text| text.lines().next());
         let said = || {
-            let clipped: String = summary?.chars().take(EVIDENCE_CHARS).collect();
-            on_answer.then(|| format!("`answer`: {clipped}"))
+            let text = clipped(summary?);
+            on_answer.then(|| format!("`answer`: {text}"))
         };
         let Some(store) = (self.todos)() else {
             return Vec::new();
