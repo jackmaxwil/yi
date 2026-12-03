@@ -167,7 +167,7 @@ pub(crate) struct Inner {
     pub(crate) pending_control: Mutex<HashMap<String, (String, oneshot::Sender<()>)>>,
     pub(crate) comm_targets: Mutex<HashMap<String, String>>,
     pub(crate) handled_host_comm_ids: Mutex<HashSet<String>>,
-    pub(crate) kernel_stderr: Mutex<String>,
+    pub(crate) kernel_stderr: Mutex<crate::stderr::Stderr>,
     pub(crate) in_flight_host: Mutex<Vec<(String, tokio::task::JoinHandle<()>)>>,
     pub(crate) snapshot: Option<KernelSnapshotConfig>,
     pub(crate) snapshot_timer: Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -322,19 +322,15 @@ impl Inner {
 
     pub(crate) fn diagnostic(&self, message: &str) {
         if let Ok(mut stderr) = self.kernel_stderr.lock() {
-            stderr.push_str("[kernel] ");
-            stderr.push_str(message);
-            if !message.ends_with('\n') {
-                stderr.push('\n');
-            }
-            crate::stderr::trim_tail(&mut stderr);
+            let end = if message.ends_with('\n') { "" } else { "\n" };
+            stderr.push(&format!("[kernel] {message}{end}"));
         }
     }
 
     pub(crate) fn stderr_tail(&self) -> String {
         self.kernel_stderr
             .lock()
-            .map(|stderr| crate::stderr::shown(&stderr))
+            .map(|stderr| stderr.shown())
             .unwrap_or_default()
     }
 
@@ -427,14 +423,15 @@ impl Inner {
         }
     }
 
+    pub(crate) fn take_active(
+        &self,
+    ) -> Option<oneshot::Sender<Result<ExecuteResult, ExecuteError>>> {
+        let mut active = self.active.lock().ok()?;
+        active.take()?.result_tx.take()
+    }
+
     pub(crate) fn reject_active(&self, error: ExecuteError) {
-        let mut sender = None;
-        if let Ok(mut active) = self.active.lock()
-            && let Some(mut current) = active.take()
-        {
-            sender = current.result_tx.take();
-        }
-        if let Some(tx) = sender {
+        if let Some(tx) = self.take_active() {
             let _ = tx.send(Err(error));
         }
         self.idle_notify.notify_waiters();
@@ -510,7 +507,7 @@ impl KernelManager {
                 pending_control: Mutex::new(HashMap::new()),
                 comm_targets: Mutex::new(HashMap::new()),
                 handled_host_comm_ids: Mutex::new(HashSet::new()),
-                kernel_stderr: Mutex::new(String::new()),
+                kernel_stderr: Mutex::default(),
                 in_flight_host: Mutex::new(Vec::new()),
                 snapshot: options.snapshot,
                 snapshot_timer: Mutex::new(None),

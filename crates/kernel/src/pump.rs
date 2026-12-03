@@ -37,8 +37,7 @@ pub(crate) fn spawn_child_tasks(
                     break;
                 }
                 if let Ok(mut tail) = inner.kernel_stderr.lock() {
-                    tail.push_str(&String::from_utf8_lossy(&buffer[..read]));
-                    crate::stderr::trim_tail(&mut tail);
+                    tail.push(&String::from_utf8_lossy(&buffer[..read]));
                 }
             }
         })
@@ -52,22 +51,28 @@ pub(crate) fn spawn_child_tasks(
             loop {
                 tokio::select! {
                     status = child.wait() => {
+                        // Invariant: an exited kernel reads shut down before anyone hears of it, and
+                        // its cell is taken so no other failure can answer it while stderr drains.
+                        let unexpected = inner.state() != Lifecycle::Shutdown;
+                        inner.set_state(Lifecycle::Shutdown);
+                        let cell = unexpected.then(|| inner.take_active()).flatten();
                         if let Ok(mut exited) = inner.exited.lock() {
                             *exited = true;
                         }
                         inner.exit_notify.notify_waiters();
-                        if inner.state() != Lifecycle::Shutdown {
+                        if unexpected {
                             // A grandchild holding the pipe never reaches EOF, hence the bound.
                             let _ = tokio::time::timeout(STDERR_DRAIN, &mut drained_rx).await;
                             let detail = status
                                 .map(|status| status.to_string())
                                 .unwrap_or_else(|error| error.to_string());
                             inner.diagnostic(&format!("unexpected exit {detail}"));
-                            inner.reject_active(ExecuteError::Failed(format!(
-                                "Kernel exited unexpectedly. stderr tail:\n{}",
-                                inner.stderr_tail()
-                            )));
-                            inner.set_state(Lifecycle::Shutdown);
+                            if let Some(cell) = cell {
+                                let _ = cell.send(Err(ExecuteError::Failed(format!(
+                                    "Kernel exited unexpectedly. stderr tail:\n{}",
+                                    inner.stderr_tail()
+                                ))));
+                            }
                             inner.cleanup_resources();
                         }
                         break;
@@ -430,3 +435,7 @@ async fn dispatch_host_request(
         )),
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/pump.rs"]
+mod tests;
