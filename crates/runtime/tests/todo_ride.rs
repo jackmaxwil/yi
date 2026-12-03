@@ -26,6 +26,9 @@ struct Fake {
     name: &'static str,
     next: Mutex<(String, Value, bool)>,
     seen: Mutex<Vec<Map<String, Value>>>,
+    /// The list to read as the tool runs, and how many items it found open each time.
+    watch: Mutex<Option<Arc<TodoStore>>>,
+    open: Mutex<Vec<String>>,
 }
 
 impl Fake {
@@ -34,6 +37,8 @@ impl Fake {
             name,
             next: Mutex::new(("ok".to_owned(), json!({"exitCode": 0}), false)),
             seen: Mutex::new(Vec::new()),
+            watch: Mutex::new(None),
+            open: Mutex::new(Vec::new()),
         })
     }
 
@@ -67,6 +72,10 @@ impl AgentTool for Fake {
                 .unwrap_or_default();
             if let Ok(mut seen) = self.seen.lock() {
                 seen.push(args);
+            }
+            let watched = self.watch.lock().ok().and_then(|watch| watch.clone());
+            if let (Some(store), Ok(mut open)) = (watched, self.open.lock()) {
+                open.push(store.list().progress().open.to_string());
             }
             let result = ToolResult {
                 content: vec![faux_text(&text)],
@@ -397,6 +406,70 @@ async fn an_answer_cannot_use_another_todos_proof() -> TestResult {
             Some("`work on second`: second item".to_owned())
         )
     );
+    Ok(())
+}
+
+fn answer_for(bench: &Bench) -> Arc<dyn AgentTool> {
+    let handle = {
+        let todos = Arc::clone(&bench.todos);
+        Arc::new(move || Some(Arc::clone(&todos)))
+    };
+    Ride::wrap(Fake::new("answer"), handle, Arc::clone(&bench.proof))
+}
+
+/// Dies as a recorded turn did (claude-haiku-5-5, 2026-12-02): the answer named its own item
+/// `t3 done`, the gate inside the answer still saw t3 open, and the answer was held.
+#[tokio::test]
+async fn an_answer_that_names_its_running_item_done_closes_it_before_it_runs() -> TestResult {
+    let bench = rig("ride-answer-names", "bash")?;
+    run(&bench, "true", Some("t3")).await;
+    // A tick clears the held proof, as the turn's `t1 done` had before its answer.
+    bench.proof.lock().map_err(|_| "poisoned")?.take();
+    let mut said = args("", Some("t3 done"));
+    said.insert("summary".to_owned(), json!("Done: the note is in.\nMore."));
+    let fake = Fake::new("answer");
+    *fake.watch.lock().map_err(|_| "poisoned")? = Some(Arc::clone(&bench.todos));
+    let handle = {
+        let todos = Arc::clone(&bench.todos);
+        Arc::new(move || Some(Arc::clone(&todos)))
+    };
+    let answer = Ride::wrap(fake.clone(), handle, Arc::clone(&bench.proof));
+    answer
+        .execute("call", said, &InterruptSignal::default())
+        .await;
+    let evidence = Some("`answer`: Done: the note is in.".to_owned());
+    assert_eq!(state(&bench.todos, "t3")?, (TodoStateName::Done, evidence));
+    let open = fake.open.lock().map_err(|_| "poisoned")?.clone();
+    assert_eq!(
+        open,
+        ["2"],
+        "t3 was still open when the answer's own gate ran"
+    );
+    Ok(())
+}
+
+/// Dies as the same turn did next: it ticked the item with `todo`, named it again on the
+/// answer, and the label started the finished item afresh, so the answer was held again.
+#[tokio::test]
+async fn naming_a_finished_item_leaves_it_finished() -> TestResult {
+    let bench = rig("ride-named-done", "bash")?;
+    let text = run(&bench, "true", Some("t1 done")).await;
+    assert!(text.contains("t1 done by this call"), "{text}");
+    let before = state(&bench.todos, "t1")?;
+    for label in ["t1", "t1 done"] {
+        let row = run(&bench, "true", Some(label)).await;
+        assert_eq!(state(&bench.todos, "t1")?, before, "{label}: {row}");
+        assert!(!row.contains("now running: t1"), "{label}: {row}");
+    }
+    let answer = answer_for(&bench);
+    answer
+        .execute(
+            "call",
+            args("", Some("t1 done")),
+            &InterruptSignal::default(),
+        )
+        .await;
+    assert_eq!(state(&bench.todos, "t1")?, before);
     Ok(())
 }
 
