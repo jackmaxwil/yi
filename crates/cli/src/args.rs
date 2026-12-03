@@ -106,7 +106,15 @@ impl Args {
     /// The scope relative to the repository's top: as a reopen keeps it, else as typed in
     /// `checkout`, which may be a folder inside the repository.
     pub(crate) fn repo_scope(&self, checkout: &std::path::Path) -> Vec<String> {
-        let place = place(checkout);
+        // Incident: `place` asks git twice, which every unscoped `yi ask` paid at startup.
+        if let Some(held) = &self.reopen.scope {
+            return held.clone();
+        }
+        let place = if self.scope.is_empty() {
+            String::new()
+        } else {
+            place(checkout)
+        };
         let typed = self.scope.iter().map(|glob| {
             let glob = glob.trim_start_matches("./");
             match place.is_empty() {
@@ -114,7 +122,7 @@ impl Args {
                 false => format!("{place}/{glob}"),
             }
         });
-        (self.reopen.scope.clone()).unwrap_or_else(|| typed.collect())
+        typed.collect()
     }
 
     /// Grants the scope to the broker of a session working in `work`, each glob relative to
@@ -130,8 +138,13 @@ impl Args {
             reason: format!("scope: {reason}"),
             class: yi_types::telemetry::ErrorClass::RefusalConfig,
         };
-        let place = place(work);
-        for glob in self.repo_scope(checkout) {
+        let scope = self.repo_scope(checkout);
+        let place = if scope.is_empty() {
+            String::new()
+        } else {
+            place(work)
+        };
+        for glob in scope {
             let under = match place.is_empty() {
                 true => Some(glob.as_str()),
                 false => glob.strip_prefix(&format!("{place}/")),
