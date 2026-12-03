@@ -142,7 +142,7 @@ pub(crate) fn walled_host_refusal(why: &str) -> String {
 /// sandbox; it runs there, the wall's network entries held by the egress proxy (#2583).
 pub(crate) fn held_inside(why: &str) -> String {
     format!(
-        "it runs inside the sandbox though it needs {why}, since this session has a wall or a write scope and no rule or approval runs its commands outside; the network is reached through Yi's proxy, which refuses what the wall names"
+        "it runs inside the sandbox though it needs {why}, since this session has a wall or a write scope and no rule or approval runs its commands outside; whatever the sandbox and the wall refuse stays refused"
     )
 }
 
