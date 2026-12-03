@@ -486,6 +486,88 @@ fn meta<'de, D: Deserializer<'de>>(deserializer: D) -> Result<AcpRequestMeta, D:
     Ok(serde_json::from_value(Value::deserialize(deserializer)?).unwrap_or_default())
 }
 
+/// A request's `_meta.yi` read whole, or the field that does not read: [`AcpSessionParams`] reads a
+/// malformed one as none, which on `session/new` would open a session without its launch words.
+pub fn request_meta(params: &Value) -> Result<AcpRequestYiMeta, String> {
+    let yi = match params.get("_meta") {
+        None | Some(Value::Null) => return Ok(AcpRequestYiMeta::default()),
+        Some(Value::Object(meta)) => meta.get("yi"),
+        Some(other) => return Err(format!("_meta is {other}, not an object")),
+    };
+    let fields = match yi {
+        None | Some(Value::Null) => return Ok(AcpRequestYiMeta::default()),
+        Some(Value::Object(fields)) => fields,
+        Some(other) => return Err(format!("_meta.yi is {other}, not an object")),
+    };
+    for (key, value) in fields {
+        let alone = Value::Object(Map::from_iter([(key.clone(), value.clone())]));
+        if let Err(why) = serde_json::from_value::<AcpRequestYiMeta>(alone) {
+            return Err(format!("_meta.yi.{key} does not read: {why}"));
+        }
+    }
+    serde_json::from_value(Value::Object(fields.clone())).map_err(|why| format!("_meta.yi: {why}"))
+}
+
+/// The first key one object of `json` names twice: a reader keeps the last copy and drops the
+/// first unseen, so a request that repeats a key is refused rather than read either way.
+pub fn duplicated_key(json: &str) -> Option<String> {
+    serde_json::from_str::<Twice>(json).ok()?.0
+}
+
+struct Twice(Option<String>);
+
+impl<'de> Deserialize<'de> for Twice {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(TwiceVisitor)
+    }
+}
+
+struct TwiceVisitor;
+
+impl<'de> serde::de::Visitor<'de> for TwiceVisitor {
+    type Value = Twice;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+        formatter.write_str("JSON")
+    }
+    fn visit_bool<E>(self, _: bool) -> Result<Twice, E> {
+        Ok(Twice(None))
+    }
+    fn visit_i64<E>(self, _: i64) -> Result<Twice, E> {
+        Ok(Twice(None))
+    }
+    fn visit_u64<E>(self, _: u64) -> Result<Twice, E> {
+        Ok(Twice(None))
+    }
+    fn visit_f64<E>(self, _: f64) -> Result<Twice, E> {
+        Ok(Twice(None))
+    }
+    fn visit_str<E>(self, _: &str) -> Result<Twice, E> {
+        Ok(Twice(None))
+    }
+    fn visit_unit<E>(self) -> Result<Twice, E> {
+        Ok(Twice(None))
+    }
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Twice, A::Error> {
+        let mut found = None;
+        while let Some(Twice(inner)) = seq.next_element()? {
+            found = found.or(inner);
+        }
+        Ok(Twice(found))
+    }
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Twice, A::Error> {
+        let (mut keys, mut found) = (std::collections::HashSet::new(), None);
+        while let Some(key) = map.next_key::<String>()? {
+            let Twice(inner) = map.next_value()?;
+            found = found.or(inner);
+            if !keys.insert(key.clone()) {
+                found = found.or(Some(key));
+            }
+        }
+        Ok(Twice(found))
+    }
+}
+
 /// `session/list` result as a worker answers it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AcpSessionList {

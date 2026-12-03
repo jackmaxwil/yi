@@ -1265,14 +1265,18 @@ class Core:
         self.sid, self.created = new["sessionId"], True
         # Invariant: a daemon that ignored the launch words never hands back a session run wider than asked.
         if launch and not ((new.get("_meta") or {}).get("yi") or {}).get("launched"):
+            words = ", ".join(w for w in LAUNCH if LAUNCH[w] in launch)
+            said = (f"{words}: this yi ({self.info.get('version') or 'version unknown'}) opened session {self.sid} "
+                    "without them: it ignores `_meta.yi.launch` and is too old for these words on a daemon session")
             try:
                 yield from self.call("session/delete", {"sessionId": self.sid})
-            except Failed:
-                pass
-            raise Failed(f"{', '.join(w for w in LAUNCH if LAUNCH[w] in launch)}: this yi "
-                         f"({self.info.get('version') or 'version unknown'}) opened the session without them: it "
-                         "ignores `_meta.yi.launch` and is too old for these words on a daemon session; the session it "
-                         "opened was deleted")
+            except Failed as kept:
+                # Invariant: never "deleted" for a session still on disk; it holds no prompt, so no title
+                # finds it by name, and a daemon client's `last=True` opens a new session, not it.
+                raise Failed(f"{said}; deleting it failed ({kept}), so it still exists WITHOUT the words: remove "
+                             f"it with `yi sessions rm {self.sid}` run in {self.cwd or os.getcwd()} against the "
+                             "daemon's session directory, or `session/delete` it from another client") from None
+            raise Failed(f"{said}; the session was deleted")
         approve = self.options.get("approve")
         for config, value in (("mode", "ask" if callable(approve) else approve),
                               ("model", self.options.get("model")), ("thought_level", self.options.get("thinking"))):

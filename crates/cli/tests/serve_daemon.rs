@@ -48,6 +48,13 @@ impl DaemonClient {
         Ok(())
     }
 
+    /// One line as written, for a frame `json!` cannot build: a key named twice.
+    pub(crate) fn send_line(&mut self, line: &str) -> Result<(), Box<dyn Error>> {
+        self.stream.write_all(line.as_bytes())?;
+        self.stream.write_all(b"\n")?;
+        Ok(())
+    }
+
     pub(crate) fn read_until(
         &mut self,
         stop: impl Fn(&Value) -> bool,
@@ -1044,7 +1051,7 @@ fn a_request_in_a_stopped_sessions_mailbox_starts_it_and_is_read() -> TestResult
 }
 
 /// The pids of the workers serving `root`, read from the process table.
-fn worker_pids(root: &Path) -> Result<Vec<String>, Box<dyn Error>> {
+pub(crate) fn worker_pids(root: &Path) -> Result<Vec<String>, Box<dyn Error>> {
     #[expect(
         clippy::disallowed_methods,
         reason = "the worker is a grandchild the test can only see through the process table"
@@ -1127,7 +1134,7 @@ fn the_daemon_delivers_the_workdir_the_worker_named_at_attach() -> TestResult {
     clippy::disallowed_methods,
     reason = "a worker is a grandchild the test can only see through its pid"
 )]
-fn kill(args: &[&str]) -> Result<bool, Box<dyn Error>> {
+pub(crate) fn kill(args: &[&str]) -> Result<bool, Box<dyn Error>> {
     Ok(Command::new("sh")
         .args(["-c", r#"kill "$@""#, "kill"])
         .args(args)

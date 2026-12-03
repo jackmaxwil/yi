@@ -20,7 +20,9 @@ fn sse(delta: &Value, finish: &str) -> String {
         let choice = json!({"index": 0, "delta": delta, "finish_reason": finish});
         format!("data: {}\n\n", json!({"choices": [choice]}))
     };
-    chunk(delta, Value::Null) + &chunk(&json!({}), json!(finish)) + "data: [DONE]\n\n"
+    let spent = json!({"prompt_tokens": 600, "completion_tokens": 10});
+    let last = format!("data: {}\n\n", json!({"choices": [], "usage": spent}));
+    chunk(delta, Value::Null) + &chunk(&json!({}), json!(finish)) + &last + "data: [DONE]\n\n"
 }
 
 /// The newest user words `call <tool> <json>` get that one call, a tool result gets `ran`.
@@ -120,6 +122,30 @@ impl Rig {
         )
     }
 
+    /// A new worker for the root, the binary this one runs: a new process rebuilds each session.
+    fn swap(&self, client: &mut DaemonClient) -> TestResult {
+        let cwd = self.root.display().to_string();
+        let binary = crate::yi_bin::yi_command(&self.dir.join("home"));
+        let swap = json!({"cwd": cwd, "binary": Path::new(binary.get_program())});
+        let replaced = client.request("w", "_yi/worker_replace", swap)?;
+        assert!(replaced.get("error").is_none(), "{replaced}");
+        Ok(())
+    }
+
+    fn asked(&self) -> usize {
+        self.bodies.lock().map_or(0, |all| all.len())
+    }
+
+    fn journal(&self, session: &str) -> Result<String, Box<dyn Error>> {
+        for file in self.sessions()? {
+            let text = std::fs::read_to_string(&file)?;
+            if text.contains(session) {
+                return Ok(text);
+            }
+        }
+        Err(format!("no session file holds {session}").into())
+    }
+
     fn sessions(&self) -> Result<Vec<PathBuf>, Box<dyn Error>> {
         let dir = self.dir.join("sessions");
         let mut files = Vec::new();
@@ -209,11 +235,7 @@ fn a_daemon_sessions_words_bind_it_through_any_client_and_a_new_worker_and_no_ot
         "a write outside the scope landed: {scoped}"
     );
 
-    let cwd = rig.root.display().to_string();
-    let binary = crate::yi_bin::yi_command(&rig.dir.join("home"));
-    let swap = json!({"cwd": cwd, "binary": Path::new(binary.get_program())});
-    let replaced = owner.request("w", "_yi/worker_replace", swap)?;
-    assert!(replaced.get("error").is_none(), "{replaced}");
+    rig.swap(&mut owner)?;
     let mut fresh = rig.client()?;
     fresh.request("r", "session/resume", json!({"sessionId": session}))?;
     let reopened = run(&mut fresh, &session, READ)?;
@@ -359,4 +381,195 @@ fn a_resumes_replay_reaches_the_client_that_asked_alone() -> TestResult {
         "{replays:?}"
     );
     Ok(())
+}
+
+/// Dies with a malformed or repeated `_meta` read as one without words: the session opened with
+/// no wall and no word said. Every request that reads `_meta.yi` refuses it the same way.
+#[test]
+fn a_malformed_or_repeated_meta_refuses_the_request_and_opens_nothing() -> TestResult {
+    let rig = rig("yi-daemon-malformed")?;
+    let mut client = rig.client()?;
+    let cwd = rig.root.display().to_string();
+    let beside = json!({"cwd": cwd, "_meta": {"yi": {"launch": {"denyRead": ["secret.txt"]}, "replayAfter": 5}}});
+    let refused = client.request("a", "session/new", beside)?;
+    assert!(
+        refused["error"]["message"]
+            .to_string()
+            .contains("_meta.yi.replayAfter does not read"),
+        "{refused}"
+    );
+    let twice = format!(
+        r#"{{"jsonrpc":"2.0","id":"b","method":"session/new","params":{{"cwd":{cwd:?},"_meta":{{"yi":{{"launch":{{"denyRead":["secret.txt"]}},"launch":{{}}}}}}}}}}"#
+    );
+    client.send_line(&twice)?;
+    let answer = client.read_until(|f| f["id"] == "b")?;
+    let said = answer.last().map(Value::to_string).unwrap_or_default();
+    assert!(said.contains("names `launch` twice"), "{said}");
+    assert_eq!(
+        rig.sessions().map(|s| s.len()).unwrap_or(0),
+        0,
+        "a refused session was stored"
+    );
+    let session = id_of(&rig.open(&mut client, None)?)?;
+    let resume = json!({"sessionId": session, "_meta": {"yi": {"replayAfter": 5}}});
+    let resumed = client.request("r", "session/resume", resume)?;
+    assert!(
+        resumed["error"]["message"]
+            .to_string()
+            .contains("replayAfter"),
+        "{resumed}"
+    );
+    let prompt =
+        json!({"sessionId": session, "prompt": [{"type": "text", "text": "hi"}], "_meta": "x"});
+    let prompted = client.request("p", "session/prompt", prompt)?;
+    assert!(
+        prompted["error"]["message"]
+            .to_string()
+            .contains("not an object"),
+        "{prompted}"
+    );
+    Ok(())
+}
+
+/// Dies with a worker that takes over between `session/new`'s answer and the session's build
+/// opening it unwalled: the narrowing is on disk when the answer comes.
+#[test]
+fn a_worker_lost_right_after_session_new_keeps_the_wall() -> TestResult {
+    let rig = rig("yi-daemon-window")?;
+    let mut client = rig.client()?;
+    let new = rig.open(&mut client, Some(json!({"denyRead": ["secret.txt"]})))?;
+    let session = id_of(&new)?;
+    assert!(
+        rig.journal(&session)?.contains("\"launch_wall\""),
+        "answered before the wall was on disk"
+    );
+    // The daemon refuses a swap while a session is still starting, so its worker is killed.
+    for pid in crate::serve_daemon::worker_pids(&rig.root)? {
+        crate::serve_daemon::kill(&["-9", &pid])?;
+    }
+    let mut fresh = rig.client()?;
+    fresh.request("r", "session/resume", json!({"sessionId": session}))?;
+    let read = run(&mut fresh, &session, READ)?;
+    assert!(
+        !read.contains("SECRET") && read.contains("Denied by the wall"),
+        "{read}"
+    );
+    Ok(())
+}
+
+/// Dies with a daemon session's token limit or deadline lost to a worker that replaced the one
+/// that built it, or its count or clock started again by that rebuild.
+#[test]
+fn a_daemon_sessions_limits_hold_across_a_worker_swap() -> TestResult {
+    let rig = rig("yi-daemon-limits")?;
+    let mut client = rig.client()?;
+    let tokens = id_of(&rig.open(&mut client, Some(json!({"tokens": 1000})))?)?;
+    let clock = id_of(&rig.open(&mut client, Some(json!({"deadlineS": 2})))?)?;
+    run(&mut client, &tokens, "hello")?;
+    run(&mut client, &tokens, "again")?;
+    let journal = rig.journal(&clock)?;
+    assert!(journal.contains("\"launch_limits\""), "{journal}");
+    rig.swap(&mut client)?;
+    std::thread::sleep(std::time::Duration::from_millis(2_500));
+    client.request("r", "session/resume", json!({"sessionId": tokens}))?;
+    let before = rig.asked();
+    let ran = run(&mut client, &tokens, "once more")?;
+    assert_eq!(
+        rig.asked(),
+        before,
+        "the model was asked past the token limit: {ran}"
+    );
+    client.request("r", "session/resume", json!({"sessionId": clock}))?;
+    let ran = run(&mut client, &clock, "once more")?;
+    // A spent clock aborts the run at once and asks only for its last word.
+    let stopped = rig.journal(&clock)?.contains("\"stopReason\":\"aborted\"");
+    assert!(
+        stopped,
+        "the rebuilt session ran on past its deadline: {ran}"
+    );
+    Ok(())
+}
+
+/// Dies with a session's scope widening the process's own: `yi acp --scope` with a session that
+/// names a wider glob, or one that names a key twice, which only a raw line can.
+#[test]
+fn a_hosts_scope_holds_against_a_sessions_wider_words() -> TestResult {
+    let rig = rig("yi-acp-scope")?;
+    let home = rig.dir.join("home");
+    let flags = [
+        "--model",
+        "loop/m1",
+        "--here",
+        "--confirm",
+        "--scope",
+        "notes/**",
+    ];
+    let mut acp = crate::acp_protocol::AcpClient::spawn_in(
+        crate::yi_bin::yi_command(&home),
+        &rig.root,
+        &flags,
+    )?;
+    acp.request("i", "initialize", json!({"protocolVersion": 2}))?;
+    let cwd = rig.root.display().to_string();
+    let new = |scope: Value| json!({"cwd": cwd, "_meta": {"yi": {"launch": {"scope": scope}}}});
+    let wider = acp.request("w", "session/new", new(json!(["**"])))?;
+    let said = wider.last().map(Value::to_string).unwrap_or_default();
+    assert!(
+        said.contains("is not inside this worker's own --scope notes/**"),
+        "{said}"
+    );
+    let narrower = acp.request("n", "session/new", new(json!(["notes/sub/**"])))?;
+    let answer = narrower.last().ok_or("no answer")?;
+    assert_eq!(
+        answer["result"]["_meta"]["yi"]["launched"], true,
+        "{answer}"
+    );
+    let twice = format!(
+        r#"{{"jsonrpc":"2.0","id":"t","method":"session/new","params":{{"cwd":{cwd:?},"cwd":{cwd:?}}}}}"#
+    );
+    acp.send_line(&twice)?;
+    let repeated = acp.read_until(|f| f["id"] == "t")?;
+    let said = repeated.last().map(Value::to_string).unwrap_or_default();
+    assert!(said.contains("names `cwd` twice"), "{said}");
+    acp.finish()
+}
+
+/// Dies with a private session's token limit lapsing when a process launched without `--tokens`
+/// reopens it, or its count starting again at zero there.
+#[test]
+fn a_private_sessions_token_limit_holds_on_a_reopen_without_the_flag() -> TestResult {
+    use crate::acp_protocol::{AcpClient, prompt_until_idle};
+    let rig = rig("yi-acp-limits")?;
+    let home = rig.dir.join("home");
+    let spawn = |more: &[&str]| {
+        let flags = [&["--model", "loop/m1", "--here", "--confirm"][..], more].concat();
+        AcpClient::spawn_in(crate::yi_bin::yi_command(&home), &rig.root, &flags)
+    };
+    let cwd = rig.root.display().to_string();
+    let mut first = spawn(&["--tokens", "1000"])?;
+    first.request("i", "initialize", json!({"protocolVersion": 2}))?;
+    let made = first.request("n", "session/new", json!({"cwd": cwd}))?;
+    let session = made
+        .last()
+        .and_then(|f| f["result"]["sessionId"].as_str())
+        .ok_or("no session")?
+        .to_owned();
+    prompt_until_idle(&mut first, "p1", &session, "hello")?;
+    prompt_until_idle(&mut first, "p2", &session, "again")?;
+    first.finish()?;
+    let mut second = spawn(&[])?;
+    second.request("i", "initialize", json!({"protocolVersion": 2}))?;
+    second.request(
+        "r",
+        "session/resume",
+        json!({"sessionId": session, "cwd": cwd}),
+    )?;
+    let before = rig.asked();
+    let ran = prompt_until_idle(&mut second, "p3", &session, "once more")?;
+    assert_eq!(
+        rig.asked(),
+        before,
+        "the reopen asked the model past the limit: {ran:?}"
+    );
+    second.finish()
 }

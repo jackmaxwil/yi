@@ -598,19 +598,34 @@ class DaemonWords(unittest.TestCase):
         self.assertIn("did not send the replay to this client alone", str(fanned.exception))
         self.assertEqual(core.feeds, [])
 
-    def test_a_daemon_that_ignores_the_words_has_its_session_deleted_and_is_named(self):
-        # Dies with a session opened wider than asked handed to the program: the recording's daemon
-        # predates the words and answers `session/new` without holding them.
+    def old_daemon(self, delete_answered):
+        """The recording's daemon predates the words and answers `session/new` without holding them."""
         pipe = Replay("attach_created_turn")
         pipe.requests.insert(2, {"jsonrpc": "2.0", "id": "d1", "method": "session/delete"})
+        made = next(n for n, f in enumerate(pipe.incoming) if "sessionId" in (f.get("result") or {}))
+        answer = [{"jsonrpc": "2.0", "id": "d1", "result": {}}] if delete_answered else []
+        pipe.incoming = pipe.incoming[:made + 1] + answer
         core = _core.Core({"cwd": "/scratch/attach_turn/repo", "deny_read": "secret.txt", "tokens": 9}, attached=True)
         pipe.run(core.hello())
         with self.assertRaises(yi_sdk.Failed) as old:
             pipe.run(core.join(None))
-        self.assertIn("deny_read, tokens: this yi", str(old.exception))
-        self.assertIn("ignores `_meta.yi.launch`", str(old.exception))
-        deleted = [f for f in pipe.sent if f.get("method") == "session/delete"]
-        self.assertEqual([f["params"]["sessionId"] for f in deleted], [core.sid])
+        deleted = [f["params"]["sessionId"] for f in pipe.sent if f.get("method") == "session/delete"]
+        self.assertEqual(deleted, [core.sid])
+        return str(old.exception), core.sid
+
+    def test_a_daemon_that_ignores_the_words_has_its_session_deleted_and_is_named(self):
+        # Dies with a session opened wider than asked handed to the program.
+        said, sid = self.old_daemon(delete_answered=True)
+        self.assertIn(f"deny_read, tokens: this yi", said)
+        self.assertIn(f"opened session {sid} without them", said)
+        self.assertTrue(said.endswith("the session was deleted"), said)
+
+    def test_a_delete_that_fails_says_the_session_is_still_there_unwalled_and_how_to_remove_it(self):
+        # Dies with "deleted" said of a session that stayed on disk without its wall.
+        said, sid = self.old_daemon(delete_answered=False)
+        self.assertNotIn("was deleted", said)
+        self.assertIn("still exists WITHOUT the words", said)
+        self.assertIn(f"`yi sessions rm {sid}`", said)
 
 
 def said(stored):

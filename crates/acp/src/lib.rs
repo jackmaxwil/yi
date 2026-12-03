@@ -10,7 +10,7 @@ mod fork;
 mod forward;
 pub mod host;
 mod launch;
-pub use launch::Admit;
+pub use launch::{Admit, Admitted};
 pub mod method;
 mod quota;
 pub mod replay;
@@ -944,6 +944,10 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
                 .filter(|id| !id.is_null());
             match id {
                 Some(id) => {
+                    if let Some(refused) = launch::refused_request(&method, &line, &params) {
+                        respond(&sink, id, Err((INVALID_PARAMS, refused)));
+                        continue;
+                    }
                     let _span = yi_types::trace::span(format!("acp {method}"));
                     // The worker keeps serving after a prepared answer: the supervisor retires it by
                     // closing stdin, so a refusal it already sent stays true.

@@ -219,6 +219,7 @@ fn build_session(
     args.launch_name()?;
     if let Some(tokens) = args.tokens {
         session.set_token_lease(yi_types::plan::doc::TokenBudget(tokens));
+        session.charge_token_lease(args.reopen.spent);
     }
     let wall = args.wall(&cwd, &work)?;
     let broker = std::sync::Arc::new(

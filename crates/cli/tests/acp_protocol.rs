@@ -100,6 +100,14 @@ impl AcpClient {
         Ok(())
     }
 
+    pub(crate) fn send_line(&mut self, line: &str) -> Result<(), Box<dyn Error>> {
+        let stdin = self.stdin.as_mut().ok_or("stdin closed")?;
+        stdin.write_all(line.as_bytes())?;
+        stdin.write_all(b"\n")?;
+        stdin.flush()?;
+        Ok(())
+    }
+
     #[track_caller]
     pub(crate) fn request(
         &mut self,

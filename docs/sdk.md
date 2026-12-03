@@ -843,30 +843,41 @@ them to that one session: a session another client opens in the same worker gets
 Each is read by the code that reads its `yi acp` flag, and a word the worker cannot hold refuses
 the `session/new` before any session exists: a wall it cannot launch raises `yi.WallRefused`, and
 a word of the wrong shape, one the worker does not know, an absolute or climbing scope,
-`here=True` with `isolation="worktree"`, or a name another session holds raises `yi.Failed`.
+`here=True` with `isolation="worktree"`, a name another session holds, or a `scope=` that is not
+inside the worker's own `--scope` (words only narrow) raises `yi.Failed`. So does a word past its
+cap, named with its value: at most 64 entries in each list word (`LAUNCH_LIST_MAX`), 1,024 bytes in
+each entry (`LAUNCH_ENTRY_BYTES_MAX`), 32,768 bytes of `system=` (`LAUNCH_SYSTEM_BYTES_MAX`), and a
+name of at most 48 characters. A `session/new` whose `_meta.yi` does not read whole (a field of
+the wrong type beside the words), or that names any key twice, is refused naming the field rather
+than read as one without words; `session/resume`, `session/prompt` and `_yi/queue` refuse a
+`_meta.yi` that does not read whole the same way.
 
 ```python
 with yi.connect(sys.argv[1]).session(cwd=".", deny_read=".env", scope="docs/**", system="Be terse.") as s:
     s.prompt("Tidy the docs.")
 ```
 
-Every client that joins the session meets its narrowing, and the session journals its wall and
-scope as a private one does, so a reopen through the daemon keeps them, also in a worker that
-replaced the one that built it. The other words are that worker's for its life: a worker started
-again (the daemon restarted, or the root's worker replaced) reopens the session with its narrowing
-and its name and without `allow=`, `tokens=`, `deadline_s=`, `system=` or the lane choice, as a
-private session reopened by a new process keeps only what it journaled. `system=` is the session's
-from its creation and is not yet recorded with it (apex/yi#2469). `deadline_s=` counts from each
-build of the session in its worker, so an idle session the worker unloads and loads again starts it
-afresh. A reopen (`session/resume`) carrying launch words is refused: they name a new session.
+Every client that joins the session meets its narrowing. The session journals its wall, its scope,
+its token limit and its deadline before `session/new` answers, so a reopen through the daemon keeps
+them, also in a worker that took over from the one that built it. The deadline is journaled as the
+instant it runs out, so no rebuild starts the clock again, and the replies stored since the token
+limit was set count against it in the rebuilt session. The other words are that worker's for its
+life: a worker started again (the daemon restarted, or the root's worker replaced) reopens the
+session with its narrowing, its limits and its name and without `allow=`, `system=` or the lane
+choice, as a private session reopened by a new process keeps only what it journaled. `system=` is
+the session's from its creation and is not yet recorded with it (apex/yi#2469). A reopen
+(`session/resume`) carrying launch words is refused: they name a new session.
 
 `allow=` widens what runs unasked; a daemon session takes it because any client of the daemon may
 already set the session it opened to `yolo`, which allows every call that a rule could.
 
 A daemon that predates these words opens the session without them. The SDK then deletes that
-session and raises `yi.Failed` naming the words and the binary's version (`deny_read: this yi
-(<version>) opened the session without them: it ignores `_meta.yi.launch` …`), so a program never
-holds a session wider than it asked for.
+session and raises `yi.Failed` naming the words, the binary's version and the session's id (`deny_read:
+this yi (<version>) opened session <id> without them: it ignores `_meta.yi.launch` …; the session
+was deleted`), so a program never holds a session wider than it asked for. When that delete fails
+too, the error says so instead: the session still exists WITHOUT the words, and it names
+`yi sessions rm <id>` to remove it. Such a session holds no prompt, so no title finds it by name,
+and a daemon client's `last=True` opens a new session rather than reopening it.
 
 ### List the daemon's sessions (`examples/daemon_list.py`)
 
@@ -937,8 +948,8 @@ level set on a created session outlasts `close()`.
 `model=` (`"provider/id"` or a `testing.faux` model), `thinking=`, `cwd=`, `here=`
 (work in this directory, not a lane), `isolation=` (where the root works, below), `system=` (extra system text), `approve=`, `on_ask=`,
 `tools=` (`@yi.tool` functions), `session_dir=` (where the session's files are written, `--session-dir`),
-`deadline_s=` (the session's wall clock in seconds from its open, `--deadline`, which Yi counts down to the
-model and enforces; under 1 second raises `ValueError`), `unattended=True` (`--headless`: the session is built as
+`deadline_s=` (the session's wall clock in seconds from its creation, `--deadline`, which Yi counts down to the
+model and enforces, and which a reopen keeps as the instant it runs out; under 1 second raises `ValueError`), `unattended=True` (`--headless`: the session is built as
 headless `yi ask` builds one, for nobody to attend: Yi's unattended system text, a question the model asks
 answered with its own default so the turn goes on instead of ending `asked`, and no command moved to the
 background after 60 s), and on the module functions `home=`, `bin=` and `env=` (a `Yi` for that one call). One `yi acp` process holds one
@@ -1151,7 +1162,9 @@ passes it is judged by what it is: a finished answer (no tool calls) is kept, an
 Either way no model request is sent past the limit: a later request in the same run, or any later
 prompt of the session, ends `lease_spent` without a model call. A `lease_spent` answer carries
 `answer.error` naming the limit, and `yi ask` exits 4 with a `final` line of kind `lease_spent`.
-The count is this process's: it starts at zero on a reopen, and children and Yi's own side calls
+A session opened through `yi acp` (a private session or a daemon one) journals its limit, and a
+reopen keeps it, the smaller when the reopen names one too, with the replies stored since the limit
+was set counted against it; children and Yi's own side calls
 (a title, a compaction) are not in it, since a child has its own lease. A budgeted child differs on
 the finished answer: one whose last reply passes its lease ends failed (`lease_spent`) with that
 reply's text kept as its preview.

@@ -3,8 +3,7 @@ use std::path::PathBuf;
 use std::process::Stdio;
 
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{UnixListener, UnixStream};
+use tokio::net::UnixListener;
 use tokio::process::{Child, ChildStdin};
 use tokio::sync::mpsc;
 use yi_runtime::post::Waiting;
@@ -15,12 +14,14 @@ use crate::method::params_of;
 use crate::negotiate;
 use yi_types::acp_method::{AcpPinParams, AcpSeenParams};
 
+mod client;
 mod host;
 mod lend;
 mod mail;
 mod manage;
 mod pending;
 mod replay;
+use client::spawn_client;
 mod settings;
 mod show;
 mod turns;
@@ -813,40 +814,6 @@ impl Supervisor {
         gone.sort_unstable_by_key(|(id, _)| *id);
         self.release_host(gone).await;
     }
-}
-
-fn spawn_client(stream: UnixStream, client: ClientId, input: mpsc::UnboundedSender<Input>) {
-    let (read, mut write) = stream.into_split();
-    let (sink, mut outgoing) = mpsc::channel::<String>(CLIENT_QUEUE);
-    if input.send(Input::Client(client, sink)).is_err() {
-        return;
-    }
-    tokio::spawn(async move {
-        while let Some(line) = outgoing.recv().await {
-            let mut payload = line.into_bytes();
-            payload.push(b'\n');
-            if write.write_all(&payload).await.is_err() {
-                break;
-            }
-        }
-    });
-    tokio::spawn(async move {
-        let mut lines = BufReader::new(read).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
-            if line.trim().is_empty() {
-                continue;
-            }
-            match serde_json::from_str::<Value>(&line) {
-                Ok(value) => {
-                    if input.send(Input::ClientLine(client, value)).is_err() {
-                        break;
-                    }
-                }
-                Err(_) => continue,
-            }
-        }
-        let _ = input.send(Input::ClientClosed(client));
-    });
 }
 
 #[expect(
