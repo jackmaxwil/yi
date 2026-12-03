@@ -4201,24 +4201,18 @@ fn an_acp_resume_keeps_the_wall_and_scope_its_session_was_launched_with() -> Tes
     Ok(())
 }
 
-/// Dies with a fork shedding a narrowing made after the entry it forks at: the session narrowed
-/// `notes/**` to `notes/sub/**` on a reopen, and a fork at the first answer wrote in `notes/`.
-#[test]
-fn a_fork_keeps_the_narrowing_in_force_when_it_is_made() -> TestResult {
-    let dir = temp_dir("fork-narrowed")?;
+/// A session launched `--scope notes/**`, narrowed to `notes/sub/**` on a reopen, then forked at
+/// its first answer by a `yi acp` with no words, whose stand-in makes `calls`; the fork's frames.
+fn fork_after_narrowing(dir: &Scratch, calls: &[(&str, Value)]) -> Result<String, Box<dyn Error>> {
     std::fs::create_dir_all(dir.join("notes/sub"))?;
     let (quiet, writes) = (dir.join("quiet.jsonl"), dir.join("writes.jsonl"));
     std::fs::write(&quiet, crate::tui_drive::cassette_lines(&[], "done"))?;
-    let calls = [
-        ("write", json!({"path": "notes/sub/c.txt", "content": "x"})),
-        ("write", json!({"path": "notes/b.txt", "content": "x"})),
-    ];
-    std::fs::write(&writes, crate::tui_drive::cassette_lines(&calls, "done"))?;
+    std::fs::write(&writes, crate::tui_drive::cassette_lines(calls, "done"))?;
     let (quiet, writes) = (quiet.display().to_string(), writes.display().to_string());
     let faux = ["--model", "faux/faux-1", "--faux", &quiet];
     let wide = [&faux[..], &["--scope", "notes/**"]].concat();
-    let mut first = AcpClient::spawn_with(&dir, &wide)?;
-    let id = new_faux_session(&mut first, &dir)?;
+    let mut first = AcpClient::spawn_with(dir, &wide)?;
+    let id = new_faux_session(&mut first, dir)?;
     let turn = prompt_until_idle(&mut first, "3", &id, "go")?;
     let answer = (committed(&turn)?.last())
         .map(|entry| entry.id().to_owned())
@@ -4226,12 +4220,12 @@ fn a_fork_keeps_the_narrowing_in_force_when_it_is_made() -> TestResult {
     first.finish()?;
     let cwd = dir.display().to_string();
     let narrow = [&faux[..], &["--scope", "notes/sub/**"]].concat();
-    let mut second = AcpClient::spawn_with(&dir, &narrow)?;
+    let mut second = AcpClient::spawn_with(dir, &narrow)?;
     second.request("1", "initialize", json!({"protocolVersion": 2}))?;
     second.request("2", "session/resume", json!({"sessionId": id, "cwd": cwd}))?;
     prompt_until_idle(&mut second, "3", &id, "narrow")?;
     second.finish()?;
-    let mut third = AcpClient::spawn_with(&dir, &["--model", "faux/faux-1", "--faux", &writes])?;
+    let mut third = AcpClient::spawn_with(dir, &["--model", "faux/faux-1", "--faux", &writes])?;
     third.request("1", "initialize", json!({"protocolVersion": 2}))?;
     third.request("2", "session/resume", json!({"sessionId": id, "cwd": cwd}))?;
     let at = json!({"sessionId": id, "entryId": answer, "position": "at"});
@@ -4242,10 +4236,38 @@ fn a_fork_keeps_the_narrowing_in_force_when_it_is_made() -> TestResult {
         .to_owned();
     let frames = serde_json::to_string(&prompt_until_idle(&mut third, "4", &fork, "go")?)?;
     third.finish()?;
+    Ok(frames)
+}
+
+/// Dies with a fork shedding a narrowing made after the entry it forks at: the session narrowed
+/// `notes/**` to `notes/sub/**` on a reopen, and a fork at the first answer wrote in `notes/`.
+#[test]
+fn a_fork_keeps_the_narrowing_in_force_when_it_is_made() -> TestResult {
+    let dir = temp_dir("fork-narrowed")?;
+    let calls = [
+        ("write", json!({"path": "notes/sub/c.txt", "content": "x"})),
+        ("write", json!({"path": "notes/b.txt", "content": "x"})),
+    ];
+    let frames = fork_after_narrowing(&dir, &calls)?;
     let wrote = dir.join("notes/sub/c.txt").exists();
     assert!(wrote, "the fork never wrote: {frames}");
     let shed = dir.join("notes/b.txt").exists();
     assert!(!shed, "the fork shed the narrowing: {frames}");
+    Ok(())
+}
+
+/// Dies with a fork's shell held to the launch scope or none: the session narrowed `notes/**` to
+/// `notes/sub/**`, and a fork's contained `touch notes/b.txt`, which no text check reads, landed.
+#[test]
+fn a_forks_shell_writes_only_inside_the_narrowing_in_force() -> TestResult {
+    let dir = temp_dir("fork-shell")?;
+    let touch = "touch notes/sub/c.txt; echo \"c:$?\"; touch notes/b.txt; echo \"b:$?\"";
+    let frames = fork_after_narrowing(&dir, &[("bash", json!({ "command": touch }))])?;
+    let wrote = dir.join("notes/sub/c.txt").exists();
+    assert!(wrote, "the fork never wrote: {frames}");
+    assert!(frames.contains("b:"), "the attack never ran: {frames}");
+    let shed = dir.join("notes/b.txt").exists();
+    assert!(!shed, "the fork's shell left the narrowing: {frames}");
     Ok(())
 }
 

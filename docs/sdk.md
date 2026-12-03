@@ -947,16 +947,31 @@ yi.ask("Fix the eval harness.", scope="evals/**", deny_write=["secrets"], deny_r
 ```
 
 `scope=` (`--scope`) is a glob relative to the working tree: a write inside the tree that no
-scope names is refused in every mode, `yolo` included. Scope is judged on the call itself (a
-`write` or `edit` path, a `grep` apply, a shell command's redirects), not by a sandbox, so a
-program that writes a file its own way (`python -c "open('x', 'w')"`, `curl -o docs/x`) is not
-stopped by it. Where a sandbox exists, outside `yolo`, a scoped session's shell commands all run
-inside it, whatever an allow rule or an approval says: the sandbox holds writes outside the tree (its
-temporary and cache folders aside) and to git's hooks and config, not the scope inside the tree;
-one needing a credential store is refused. A scope alone does not hold what runs on the host: a
-client's lent tool, a program from `~/.yi/tools`, an MCP server and the browser run as without one;
-only a wall's entries refuse them.
-With no sandbox (Linux without one, or `yolo`) a scope is only the call's text. An
+scope names is refused in every mode, `yolo` included. A tool's call is judged on its own words (a
+`write` or `edit` path, a `grep` apply, a shell command's redirects). A scoped session's shell
+commands, kernel cells and `check=` commands run only inside the sandbox, whatever the mode, an
+allow rule or an approval says, and the sandbox holds the scope too: in the tree they write only
+under a folder a glob names whole (`docs`, `docs/`, `docs/**`) that exists as a real directory,
+reached through no link, when the command starts. A program that writes its own way (`python -c
+"open('x', 'w')"`, `curl -o notes/x`) is refused elsewhere in the tree, and the refusal names the
+scope. So a folder the scope names but that does not exist yet takes no shell write until the
+session's `write` tool creates it. A kernel cell meets the folders as they stood when the kernel
+started, so a folder made later takes no cell write until the kernel restarts; a kernel `bash()`
+job, like a shell command, is judged as it starts. A glob naming no whole folder (`src/*.rs`), or a spelling the
+write tool's check matches nothing with (`.`, `docs/..`), opens no folder to them; `**` names
+everything, for the write tool and the shell alike, so the shell writes as with no scope. A
+build's output folder in the tree (`target/`) takes no write unless a glob names it, and git's own
+files are outside every scope, so a scoped shell runs `git status` and `git diff` but not `git
+add` or `git commit`. Outside the tree the temporary folder takes writes, but the shared package
+caches (cargo's registry, uv, npm, pnpm, pip, bun) are read-only, since a build on the host runs
+what they hold: a scoped build cannot download a new dependency. On Linux a folder holding a
+`deny_write` entry takes no new direct child down to that entry, as under any wall, and a tree
+inside the temporary folder costs that folder its new direct children. One needing a credential
+store is refused. A scope alone does not hold what runs on the host: a client's lent tool, a
+program from `~/.yi/tools`, an MCP server and the browser run as without one; only a wall's
+entries refuse them. With no sandbox to hold them (Linux without one, or `yolo`), a scoped
+session runs no shell command and no kernel cell, as a walled one does, and a `check=` command
+runs in the sandbox where one exists, `yolo` included. An
 absolute glob is refused as `yi ask` refuses it, and since `yi acp` builds a session at its first
 prompt, that turn ends `error` with `scope: "/abs/**" is not relative to the working directory`
 and nothing runs.
@@ -1080,8 +1095,7 @@ A rule lets a call run that would have asked, as an approval would, and nothing 
 configured deny rule, `scope=`'s check on the call, the launch wall and a protected path refuse it
 first in every mode. In a session with a wall or a scope, a command a rule allows runs inside the
 sandbox, even one that needs the network (through the egress proxy) or would otherwise be run
-outside, and one needing a credential store is refused, as the two sections above say; a scope
-still does not hold a shell's writes inside the tree. With neither, a rule runs a command where
+outside, and one needing a credential store is refused, as the two sections above say. With neither, a rule runs a command where
 an approval would: in the sandbox, or outside it when it needs the network or a credential store. An entry with no space, a blank tool or pattern,
 spaces around either, or a pattern that is not a glob, is refused (``--allow: "x" is not `TOOL
 PATTERN` ``); a config file still accepts spaces around a part, as it always has, and such an entry

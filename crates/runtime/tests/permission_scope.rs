@@ -20,6 +20,7 @@ fn sandbox(writable: Vec<PathBuf>) -> yi_tools::Sandbox {
         host_owned: Vec::new(),
         spared: Vec::new(),
         walled: Vec::new(),
+        scope: None,
         loopback: None,
     }
 }
@@ -682,6 +683,37 @@ fn a_passed_command_refused_on_a_path_asks_to_widen() -> TestResult {
         2,
         "the path refusal asks"
     );
+    Ok(())
+}
+
+/// Dies with the scope judged only at the holder's own tree: a write the scope refused in a fork
+/// tree was asked about again, though an approval widens nothing the scope's deny still refuses.
+#[test]
+fn a_scoped_retry_in_a_fork_tree_is_refused_not_asked() -> TestResult {
+    let dir = Scratch::new("yi-scope-fork-retry")?;
+    let fork = dir.join("fork");
+    std::fs::create_dir_all(fork.join("notes"))?;
+    std::fs::write(fork.join(".git"), "gitdir: /nonexistent/admin\n")?;
+    let (broker, asks) = counted(Vec::new(), |_| AskOutcome::AllowOnce);
+    broker.grant_scope("docs/**")?;
+    let refused = fork.join("notes/x");
+    broker.note_containment_failure(yi_tools::SandboxRefusal::Path(refused.clone()));
+    let command = format!("touch {}", refused.display());
+    let retry = broker.decide_call(
+        "bash",
+        ToolKind::Exec,
+        true,
+        "c1",
+        &bash_args(&command),
+        None,
+    );
+    assert!(!retry.allowed, "{}", retry.reason);
+    assert!(
+        retry.reason.contains("Denied by the write scope"),
+        "{}",
+        retry.reason
+    );
+    assert_eq!(*asks.lock().map_err(|_| "poisoned")?, 0, "the retry asked");
     Ok(())
 }
 

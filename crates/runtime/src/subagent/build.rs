@@ -82,6 +82,7 @@ impl SubagentHost {
                     extra: parse_carry(kwargs)?,
                     denied: self.uncarried(Effect::Fork.name(), wall),
                     first_use: !contained_in_image,
+                    scope: self.checker().scope_globs(),
                     ..crate::lane::fork::Carry::default()
                 };
                 crate::lane::fork::ChildTree::fork(&pool, &self.options.cwd, child_id, &plan)
