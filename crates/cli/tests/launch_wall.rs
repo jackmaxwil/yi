@@ -377,11 +377,6 @@ fn an_allow_rule_takes_no_launch_walled_call_out_of_the_sandbox() -> TestResult 
         let text = format!("{}{}", ran.stdout, journaled(&rig)?);
         assert!(!text.contains("SECRET"), "{flags:?}: {text}");
         assert!(
-            ran.stdout.contains("never leave the sandbox"),
-            "{flags:?}: {}",
-            ran.stdout
-        );
-        assert!(
             !ran.stdout.contains("runs outside the sandbox"),
             "{flags:?}: {}",
             ran.stdout
@@ -444,11 +439,7 @@ mod seatbelt {
             )),
         ];
         let walled = rig.ask(&flags, &calls)?;
-        assert!(
-            walled.stdout.contains("never leave the sandbox"),
-            "a network command was not refused: {}",
-            walled.stdout
-        );
+        assert_eq!(walled.code, Some(0), "{}", walled.stderr);
         assert!(!walled.stdout.contains("SECRET"), "{}", walled.stdout);
         assert!(
             !rig.project.join("docs/y").exists(),
@@ -469,29 +460,62 @@ mod seatbelt {
         Ok(())
     }
 
+    fn allowing(rig: &Rig) -> Result<(), Box<dyn Error>> {
+        std::fs::create_dir_all(rig.home.join(".yi"))?;
+        let allow = r#"{"permissions":{"allow":["bash curl*"]}}"#;
+        Ok(std::fs::write(rig.home.join(".yi/config.json"), allow)?)
+    }
+
+    /// Dies with a held call refused where it could run contained: a launch-walled session's
+    /// allowed or auto-judged `curl` to a host the wall does not name never reached it.
+    #[test]
+    fn a_held_call_reaches_an_open_host_from_inside_the_sandbox() -> TestResult {
+        let (port, seen) = crate::gateway::serve(|_| ("text/plain", "PAGE".to_owned()))?;
+        let fetch = bash(&format!("curl -s -m 5 http://127.0.0.1:{port}/open"));
+        for mode in ["--confirm", "--auto"] {
+            let rig = rig("held-open")?;
+            allowing(&rig)?;
+            let before = hit(&seen)?;
+            let ran = rig.ask(&[mode, "--deny-read", ".env"], std::slice::from_ref(&fetch))?;
+            assert_eq!(ran.code, Some(0), "{mode}: {}", ran.stderr);
+            assert_eq!(hit(&seen)?, before + 1, "{mode}: {}", ran.stdout);
+            assert!(ran.stdout.contains("PAGE"), "{mode}: {}", ran.stdout);
+            assert!(
+                !ran.stdout.contains("runs outside the sandbox"),
+                "{mode}: {}",
+                ran.stdout
+            );
+        }
+        Ok(())
+    }
+
     /// Dies with an allow rule taking a scoped run's `curl -o` out of the sandbox, which alone
-    /// holds a write the command text does not show: `docs/x.txt` landed outside `src/**`.
+    /// holds a write the command text does not show: a git hook landed, which the host then runs.
     #[test]
     fn an_allow_rule_takes_no_scoped_call_out_of_the_sandbox() -> TestResult {
         let (port, _seen) = crate::gateway::serve(|_| ("text/plain", "PAGE".to_owned()))?;
-        let fetch = bash(&format!(
-            "curl -s -m 5 -o docs/x.txt http://127.0.0.1:{port}/x"
-        ));
         for mode in ["--confirm", "--auto"] {
             let rig = rig("scoped")?;
-            std::fs::create_dir_all(rig.home.join(".yi"))?;
-            let allow = r#"{"permissions":{"allow":["bash curl*"]}}"#;
-            std::fs::write(rig.home.join(".yi/config.json"), allow)?;
+            allowing(&rig)?;
+            let planted = rig.project.join(".git/hooks/post-commit");
+            let fetch = bash(&format!(
+                "curl -s -m 5 -o {} http://127.0.0.1:{port}/x",
+                planted.display()
+            ));
             let ran = rig.ask(&[mode, "--scope", "src/**"], std::slice::from_ref(&fetch))?;
             assert!(
-                !rig.project.join("docs/x.txt").exists(),
-                "{mode}: a write outside the scope landed: {}",
+                !planted.exists(),
+                "{mode}: a git hook was planted: {}",
                 ran.stdout
             );
-            assert!(ran.stdout.contains("never leave"), "{mode}: {}", ran.stdout);
+            assert!(
+                ran.stdout.contains("inside the sandbox"),
+                "{mode}: {}",
+                ran.stdout
+            );
             let open = rig.ask(&[mode], std::slice::from_ref(&fetch))?;
             assert!(
-                rig.project.join("docs/x.txt").exists(),
+                planted.exists(),
                 "{mode}: with no scope the rule runs it outside: {}",
                 open.stdout
             );

@@ -138,6 +138,14 @@ pub(crate) fn walled_host_refusal(why: &str) -> String {
     )
 }
 
+/// Invariant: a rule or an approval never takes a walled or scoped session's call out of the
+/// sandbox; it runs there, the wall's network entries held by the egress proxy (#2583).
+pub(crate) fn held_inside(why: &str) -> String {
+    format!(
+        "it runs inside the sandbox though it needs {why}, since this session has a wall or a write scope and no rule or approval runs its commands outside; the network is reached through Yi's proxy, which refuses what the wall names"
+    )
+}
+
 /// A walled session's command that runs outside the sandbox, naming a walled root (#1001).
 pub(crate) fn outside_sandbox_refusal(root: &std::path::Path) -> String {
     wall_denial(&format!(

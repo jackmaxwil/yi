@@ -315,6 +315,13 @@ impl PermissionBroker {
             return Ok(outside(reason));
         }
         match leaves_sandbox(command, &self.context) {
+            Some((why, _)) if self.kept_inside() => {
+                return Ok(CallOutcome {
+                    allowed: true,
+                    reason: format!("{reason}; {}", crate::gate::held_inside(why)),
+                    containment: self.containment_with(None),
+                });
+            }
             Some((why, true)) => {
                 return Ok(outside(format!(
                     "{reason}; it runs outside the sandbox ({why})"
@@ -357,6 +364,10 @@ impl PermissionBroker {
             (Containment::Uncontained, note)
         };
         if let Some((why, _)) = leaves_sandbox(command, &self.context) {
+            if self.kept_inside() {
+                let note = format!("; {}", crate::gate::held_inside(why));
+                return (self.containment_with(None), note);
+            }
             return outside(why);
         }
         match refusal {
@@ -673,8 +684,8 @@ impl PermissionBroker {
         }
     }
 
-    /// The line an allowed bash call's result carries when it ran outside a sandbox that exists:
-    /// the tool text promises containment, so leaving it is said where the model reads.
+    /// The line an allowed bash call's result carries when it ran outside a sandbox that exists, or
+    /// stayed in it, needing to leave, because a wall or a scope holds it: said where the model reads.
     pub fn outside_notice(
         &self,
         tool_name: &str,
@@ -683,9 +694,14 @@ impl PermissionBroker {
     ) -> Option<String> {
         let outside = outcome.allowed && outcome.containment == Containment::Uncontained;
         // A `job=N` wait or kill runs no command, so it ran nowhere.
-        let ran = tool_name == "bash" && args.get("command").and_then(Value::as_str).is_some();
-        let promised = ran && self.sandbox.is_some() && self.mode() != PermissionMode::Yolo;
-        (outside && promised).then(|| format!("sandbox: {}", outcome.reason))
+        let command = (args.get("command").and_then(Value::as_str)).filter(|_| tool_name == "bash");
+        let promised = command.is_some() && self.contains();
+        if outside && promised {
+            return Some(format!("sandbox: {}", outcome.reason));
+        }
+        let leaving = command.and_then(|command| leaves_sandbox(command, &self.context));
+        let held = leaving.filter(|_| outcome.allowed && self.kept_inside());
+        held.map(|(why, _)| format!("sandbox: {}", crate::gate::held_inside(why)))
     }
 
     fn keeps(&self, grant: &yi_permission::Grant) -> bool {
