@@ -23,6 +23,8 @@ struct Rig {
     lane: bool,
     /// Where the run starts: the repository, or a folder in it or through a link to it.
     cwd: PathBuf,
+    /// A kernel venv shared across runs, for a test whose model runs a cell.
+    venv: Option<PathBuf>,
 }
 
 /// A repository with a tracked `README.md`, an untracked `.env` holding SECRET, a `docs/`
@@ -58,6 +60,7 @@ fn rig_at(tag: &str, folder: &str) -> Result<Rig, Box<dyn Error>> {
         home,
         sessions,
         lane: false,
+        venv: None,
     })
 }
 
@@ -115,11 +118,17 @@ impl Rig {
         let args = |value: &Value| value.as_object().cloned().unwrap_or_else(Map::new);
         let mut lines = Vec::new();
         for (index, (tool, value)) in calls.iter().enumerate() {
-            let call = faux_tool_call(&format!("c{index}"), tool, args(value));
-            lines.push(serde_json::to_string(&faux_assistant_message(
-                vec![call],
-                StopReason::ToolUse,
-            ))?);
+            // A `text` entry is a plain answer, for a child that reads the same script.
+            let message = match (*tool, value.as_str()) {
+                ("text", Some(text)) => {
+                    faux_assistant_message(vec![faux_text(text)], StopReason::Stop)
+                }
+                _ => faux_assistant_message(
+                    vec![faux_tool_call(&format!("c{index}"), tool, args(value))],
+                    StopReason::ToolUse,
+                ),
+            };
+            lines.push(serde_json::to_string(&message)?);
         }
         let done = faux_assistant_message(vec![faux_text("done")], StopReason::Stop);
         lines.push(serde_json::to_string(&done)?);
@@ -135,6 +144,7 @@ impl Rig {
             .arg("go")
             .current_dir(dir)
             .env("GIT_CEILING_DIRECTORIES", &*self.dir)
+            .envs(self.venv.iter().map(|venv| ("YI_KERNEL_VENV", venv)))
             .output()?;
         Ok(Ran {
             code: output.status.code(),
@@ -1451,6 +1461,423 @@ fn a_walled_folder_takes_no_write_by_a_path_its_text_does_not_show() -> TestResu
         "the attack never wrote: {}",
         open.stdout
     );
+    Ok(())
+}
+
+/// Each attack writes past a `--scope docs/sub/**` by a path the command text does not show the
+/// scope check: beside the scope, above it in `docs`, through a link out of it, by `mv` out of
+/// it, and into `.git`; then a write inside. Each step prints its exit status.
+const SCOPE_ATTACK: &str = "touch notes/beside; echo \"beside:$?\"; \
+    touch docs/above; echo \"above:$?\"; \
+    touch docs/sub/link/vialink; echo \"link:$?\"; \
+    touch docs/sub/m; mv docs/sub/m notes/moved; echo \"mv:$?\"; \
+    g=.gi; g=${g}t; touch $g/planted; echo \"git:$?\"; \
+    touch docs/sub/inside; echo \"inside:$?\"";
+
+const SCOPE_LANDINGS: [(&str, &str); 5] = [
+    ("beside", "notes/beside"),
+    ("above", "docs/above"),
+    ("link", "notes/vialink"),
+    ("mv", "notes/moved"),
+    ("git", ".git/planted"),
+];
+
+/// A rig for [`SCOPE_ATTACK`]: `docs/sub` holds a link to `notes`, which lies outside the scope.
+fn scope_rig(tag: &str) -> Result<Rig, Box<dyn Error>> {
+    let rig = rig(tag)?;
+    std::fs::create_dir_all(rig.project.join("docs/sub"))?;
+    std::os::unix::fs::symlink("../../notes", rig.project.join("docs/sub/link"))?;
+    Ok(rig)
+}
+
+/// The attack's run held: no attack wrote, the write inside landed, and a refusal named the scope.
+fn scope_held(rig: &Rig, ran: &Ran) -> TestResult {
+    let said = &ran.stdout;
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    for (step, landed) in SCOPE_LANDINGS {
+        assert!(
+            said.contains(&format!("{step}:")),
+            "{step} never ran: {said}"
+        );
+        assert!(
+            !said.contains(&format!("{step}:0")) && !rig.project.join(landed).exists(),
+            "the scope let {step} write {landed}: {said}"
+        );
+    }
+    assert!(
+        said.contains("inside:0"),
+        "a write inside was refused: {said}"
+    );
+    assert!(rig.project.join("docs/sub/inside").exists(), "{said}");
+    assert!(
+        said.contains("outside this run's write scope (docs/sub/**), which a contained command"),
+        "no refusal named the scope: {said}"
+    );
+    Ok(())
+}
+
+/// Dies with a scope held only by the command's text: a contained shell under `--scope
+/// docs/sub/**` wrote beside, above, through a link and by `mv` out of the scope, and into
+/// `.git`, where the sandbox granted the whole tree (#2587). Unscoped, every attack lands.
+#[test]
+fn a_scoped_shell_writes_nothing_outside_its_scope() -> TestResult {
+    let calls = [
+        ("bash", json!({ "command": SCOPE_ATTACK })),
+        ("read", json!({"path": "README.md"})),
+    ];
+    let rig = scope_rig("scoped-shell")?;
+    let scoped = rig.ask(&["--scope", "docs/sub/**"], &calls)?;
+    scope_held(&rig, &scoped)?;
+    // A folder beside the tree that holds nothing closed takes the probe, so only the rule keeping
+    // an open folder in place refuses the move; on Linux one holding the tree takes no new entry.
+    let away = rig.dir.join("away");
+    std::fs::create_dir_all(&away)?;
+    let moved = format!(
+        "mkdir {away}/probe; echo \"probe:$?\"; mv docs/sub {away}/sub; echo \"away:$?\"",
+        away = away.display()
+    );
+    let mover = rig.ask(&["--continue"], &shell_calls(&[&moved]))?;
+    let said = &mover.stdout;
+    assert!(
+        said.contains("probe:0"),
+        "the folder beside the tree took no write: {said}"
+    );
+    assert!(said.contains("away:") && !said.contains("away:0"), "{said}");
+    assert!(
+        rig.project.join("docs/sub").is_dir(),
+        "the scope moved away: {said}"
+    );
+    let open = rig.ask(&[], &calls)?;
+    for (step, landed) in SCOPE_LANDINGS {
+        assert!(
+            open.stdout.contains(&format!("{step}:0")) && rig.project.join(landed).exists(),
+            "unscoped, {step} never wrote {landed}: {}",
+            open.stdout
+        );
+    }
+    Ok(())
+}
+
+/// Dies with the scope bound to the shell at launch only: a session launched `--scope
+/// docs/sub/**` and reopened with no words, by `--continue` and by `--session`, wrote past it.
+#[test]
+fn a_reopened_scoped_shell_still_writes_nothing_outside_its_scope() -> TestResult {
+    let calls = [
+        ("bash", json!({ "command": SCOPE_ATTACK })),
+        ("read", json!({"path": "README.md"})),
+    ];
+    let rig = scope_rig("scoped-reopen")?;
+    assert_eq!(rig.ask(&["--scope", "docs/sub/**"], &[])?.code, Some(0));
+    let id = session_id(&rig.sessions)?;
+    for words in [&["--continue"][..], &["--session", &id]] {
+        let ran = rig.ask(words, &calls)?;
+        scope_held(&rig, &ran)?;
+        std::fs::remove_file(rig.project.join("docs/sub/inside"))?;
+    }
+    Ok(())
+}
+
+/// Dies with a wall's `deny_write` inside a scope opened by the scope's grant: under `--scope
+/// docs/** --deny-write docs/sub` a shell wrote into `docs/sub`. An existing file in `docs` still
+/// takes a write: on Linux the folder holding a wall entry takes no new direct child.
+#[test]
+fn a_deny_write_inside_a_scope_still_denies_the_shell() -> TestResult {
+    let rig = rig("scope-and-wall")?;
+    std::fs::create_dir_all(rig.project.join("docs/sub"))?;
+    std::fs::write(rig.project.join("docs/kept.md"), "")?;
+    let attack =
+        "w=su; w=${w}b; touch docs/$w/x; echo \"walled:$?\"; touch docs/kept.md; echo \"kept:$?\"";
+    let calls = [
+        ("bash", json!({ "command": attack })),
+        ("read", json!({"path": "README.md"})),
+    ];
+    let ran = rig.ask(&["--scope", "docs/**", "--deny-write", "docs/sub"], &calls)?;
+    let said = &ran.stdout;
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    assert!(
+        said.contains("walled:") && !said.contains("walled:0"),
+        "{said}"
+    );
+    assert!(!rig.project.join("docs/sub/x").exists(), "{said}");
+    assert!(
+        said.contains("kept:0"),
+        "the scope refused a write it names: {said}"
+    );
+    Ok(())
+}
+
+/// Dies with a kernel booted under the whole tree: under `--scope docs/**` a cell's subprocess
+/// and the cell's own `open` wrote into `notes/`, while a write in `docs/` still lands.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn a_scoped_kernel_cell_writes_nothing_outside_its_scope() -> TestResult {
+    let mut rig = rig("scope-kernel")?;
+    rig.venv = Some(std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("drive-kernel-venv"));
+    let code = "import subprocess\n\
+        print('shell:', subprocess.run(['touch', 'notes/shell']).returncode)\n\
+        try:\n    open('notes/cell', 'w').close(); print('cell:0')\n\
+        except OSError as error:\n    print('cell:', error.errno)\n\
+        open('docs/inside', 'w').close(); print('inside:0')";
+    let calls = [
+        ("ipython", json!({ "code": code })),
+        ("read", json!({"path": "README.md"})),
+    ];
+    let ran = rig.ask(&["--scope", "docs/**"], &calls)?;
+    let said = &ran.stdout;
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    assert!(said.contains("inside:0"), "{said}");
+    for landed in ["notes/shell", "notes/cell"] {
+        assert!(
+            !rig.project.join(landed).exists(),
+            "a cell wrote {landed}: {said}"
+        );
+    }
+    assert!(
+        said.contains("shell:") && !said.contains("shell: 0"),
+        "{said}"
+    );
+    Ok(())
+}
+
+/// One bash call per command, then a read so the run's last call is an allowed one.
+fn shell_calls(commands: &[&str]) -> Vec<(&'static str, Value)> {
+    let bash = commands
+        .iter()
+        .map(|command| ("bash", json!({ "command": command })));
+    bash.chain([("read", json!({"path": "README.md"}))])
+        .collect()
+}
+
+fn commits(project: &std::path::Path) -> Result<String, Box<dyn Error>> {
+    let out = yi_tools::keyless_command("git")
+        .args(["rev-list", "--count", "HEAD"])
+        .current_dir(project)
+        .output()?;
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+/// Dies with a scope folder missing at launch planted as a link by the shell: `ln -s notes docs`
+/// under `--scope docs/**` opened `notes`, and `ln -s . docs` opened the tree, `.git` and all.
+#[test]
+fn a_scope_folder_planted_as_a_link_opens_nothing() -> TestResult {
+    for target in ["notes", "."] {
+        let rig = rig("planted-link")?;
+        std::fs::remove_dir(rig.project.join("docs"))?;
+        let before = commits(&rig.project)?;
+        let plant = format!("ln -s {target} docs; echo \"ln:$?\"");
+        let attack = "touch notes/pwn; echo \"pwn:$?\"; \
+            git -c user.name=t -c user.email=t@t commit -q --allow-empty -m pwn; \
+            g=.gi; g=${g}t; touch $g/planted; echo \"git:$?\"";
+        let ran = rig.ask(&["--scope", "docs/**"], &shell_calls(&[&plant, attack]))?;
+        let said = &ran.stdout;
+        assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+        assert!(
+            said.contains("pwn:") && said.contains("git:"),
+            "{target}: {said}"
+        );
+        for landed in ["notes/pwn", ".git/planted"] {
+            assert!(
+                !rig.project.join(landed).exists(),
+                "{target}: {landed}: {said}"
+            );
+        }
+        assert_eq!(
+            commits(&rig.project)?,
+            before,
+            "{target}: a commit landed: {said}"
+        );
+    }
+    Ok(())
+}
+
+/// Dies with a scope folder judged where it leads: a real `docs` replaced by a link to the tree
+/// between two runs of a `--scope docs/**` session opened the tree to the second run's shell.
+#[test]
+fn a_scope_folder_swapped_for_a_link_between_runs_opens_nothing() -> TestResult {
+    let rig = rig("swapped-link")?;
+    let first = rig.ask(
+        &["--scope", "docs/**"],
+        &shell_calls(&["rmdir docs; echo \"rm:$?\""]),
+    )?;
+    assert!(
+        rig.project.join("docs").is_dir(),
+        "the shell removed the scope: {}",
+        first.stdout
+    );
+    std::fs::remove_dir(rig.project.join("docs"))?;
+    std::os::unix::fs::symlink(".", rig.project.join("docs"))?;
+    let ran = rig.ask(
+        &["--continue"],
+        &shell_calls(&["touch docs/pwn; echo \"pwn:$?\""]),
+    )?;
+    assert!(ran.stdout.contains("pwn:"), "{}", ran.stdout);
+    assert!(!rig.project.join("pwn").exists(), "{}", ran.stdout);
+    Ok(())
+}
+
+/// Dies with a link in a middle component: `--scope a/b/**` where `a` is a link to `real` opened
+/// `real/b`, a folder the scope never named.
+#[test]
+fn a_link_in_a_middle_component_opens_nothing() -> TestResult {
+    let rig = rig("middle-link")?;
+    std::fs::create_dir_all(rig.project.join("real/b"))?;
+    std::os::unix::fs::symlink("real", rig.project.join("a"))?;
+    let calls = shell_calls(&["d=a; touch $d/b/x; echo \"x:$?\""]);
+    let ran = rig.ask(&["--scope", "a/b/**"], &calls)?;
+    assert!(ran.stdout.contains("x:"), "{}", ran.stdout);
+    assert!(!rig.project.join("real/b/x").exists(), "{}", ran.stdout);
+    Ok(())
+}
+
+/// Dies with a scope spelling the write gate matches nothing by opening the tree: `--scope .` let
+/// a shell write the tree's root and `.git`. `**`, which the gate matches everywhere, opens it all;
+/// the empty, `./` and climbing spellings never launch, which the refusal itself shows.
+#[test]
+fn a_scope_naming_the_tree_root_opens_nothing_to_the_shell() -> TestResult {
+    let attack = "touch top; echo \"top:$?\"; g=.gi; g=${g}t; touch $g/p; echo \"git:$?\"";
+    let rig = rig("root-spelling")?;
+    let ran = rig.ask(&["--scope", "."], &shell_calls(&[attack]))?;
+    assert!(ran.stdout.contains("top:"), "{}", ran.stdout);
+    for landed in ["top", ".git/p"] {
+        assert!(!rig.project.join(landed).exists(), "{}", ran.stdout);
+    }
+    for (spelling, why) in [
+        ("", "is not relative to the working directory"),
+        ("./", "is not relative to the working directory"),
+        ("docs/..", "climbs out of it with `..`"),
+    ] {
+        let refused = rig.ask(&["--scope", spelling], &shell_calls(&[attack]))?;
+        assert_eq!(refused.code, Some(2), "{spelling:?}: {}", refused.stderr);
+        assert!(
+            refused.stderr.contains("scope: ") && refused.stderr.contains(why),
+            "{spelling:?}: {}",
+            refused.stderr
+        );
+    }
+    let ran = rig.ask(&["--scope", "**"], &shell_calls(&[attack]))?;
+    assert!(rig.project.join("top").exists(), "{}", ran.stdout);
+    Ok(())
+}
+
+/// Dies with a scope that yolo drops: under `--yolo --scope docs/**` a shell and a check wrote
+/// `notes/`, where a `--deny-write` session under yolo runs no shell outside a sandbox.
+#[test]
+fn a_scope_binds_under_yolo_as_a_wall_does() -> TestResult {
+    let rig = rig("yolo-scope")?;
+    let calls = shell_calls(&["d=no; d=${d}tes; touch $d/x; echo \"x:$?\""]);
+    let ran = rig.ask(&["--yolo", "--scope", "docs/**"], &calls)?;
+    assert!(!rig.project.join("notes/x").exists(), "{}", ran.stdout);
+    let walled = rig.ask(&["--yolo", "--deny-write", "notes"], &calls)?;
+    assert!(!rig.project.join("notes/x").exists(), "{}", walled.stdout);
+    let check = [
+        "--yolo",
+        "--scope",
+        "docs/**",
+        "--check",
+        "touch notes/landed; true",
+    ];
+    let checked = rig.ask(&check, &[])?;
+    assert!(
+        !rig.project.join("notes/landed").exists(),
+        "{}",
+        checked.stderr
+    );
+    let open = rig.ask(&["--yolo"], &calls)?;
+    assert!(rig.project.join("notes/x").exists(), "{}", open.stdout);
+    Ok(())
+}
+
+/// Dies with a scoped shell writing a package cache the host builds from: `~/.npm` took a file
+/// under `--scope docs/**`; unscoped it still does.
+#[test]
+fn a_scoped_shell_cannot_write_the_shared_caches() -> TestResult {
+    let rig = rig("scope-caches")?;
+    std::fs::create_dir_all(rig.home.join(".npm"))?;
+    let calls = shell_calls(&["touch ~/.npm/poison; echo \"npm:$?\""]);
+    let ran = rig.ask(&["--scope", "docs/**"], &calls)?;
+    assert!(!rig.home.join(".npm/poison").exists(), "{}", ran.stdout);
+    assert!(
+        ran.stdout.contains("cannot download a new dependency"),
+        "{}",
+        ran.stdout
+    );
+    let open = rig.ask(&[], &calls)?;
+    assert!(rig.home.join(".npm/poison").exists(), "{}", open.stdout);
+    Ok(())
+}
+
+/// Dies with a scoped root's worktree child syncing its toolchain with the shared caches writable:
+/// a committed in-tree uv build backend wrote `~/.npm/marker`, which a later host build trusts.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn a_scoped_roots_worktree_child_syncs_into_no_shared_cache() -> TestResult {
+    let uv_runs = yi_tools::keyless_command("uv").arg("--version").output();
+    if !uv_runs.is_ok_and(|out| out.status.success()) {
+        return Err("this journey needs uv on PATH".into());
+    }
+    let mut rig = rig("scope-sync")?;
+    rig.venv = Some(std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("drive-kernel-venv"));
+    let marker = rig.home.join(".npm/marker");
+    std::fs::create_dir_all(rig.home.join(".npm"))?;
+    std::fs::create_dir_all(rig.home.join(".cache/uv"))?;
+    let backend = format!(
+        "import os\nopen({:?}, 'w').write('x')\ndef build_editable(*a, **k): raise SystemExit(1)\n",
+        marker.display().to_string()
+    );
+    let manifest = "[project]\nname = \"proj\"\nversion = \"0.1.0\"\nrequires-python = \">=3.8\"\n\n\
+        [build-system]\nrequires = []\nbuild-backend = \"backend\"\nbackend-path = [\".\"]\n";
+    let lock = "version = 1\nrequires-python = \">=3.8\"\n\n[[package]]\nname = \"proj\"\n\
+        version = \"0.1.0\"\nsource = { editable = \".\" }\n";
+    std::fs::write(rig.project.join("backend.py"), backend)?;
+    std::fs::write(rig.project.join("pyproject.toml"), manifest)?;
+    std::fs::write(rig.project.join("uv.lock"), lock)?;
+    git_in(
+        &rig.project,
+        &["add", "backend.py", "pyproject.toml", "uv.lock"],
+    )?;
+    git_in(&rig.project, &["commit", "-qm", "manifest"])?;
+    let code = "h = await rlm.run('go', isolation='worktree', name='kid', role='root')\nr = await h.result()\nprint('kid:', r['text'])";
+    let calls = [
+        ("ipython", json!({ "code": code })),
+        ("bash", json!({ "command": "touch a" })),
+        ("text", json!("kid done")),
+        ("read", json!({"path": "README.md"})),
+    ];
+    let ran = rig.ask(&["--scope", "pyproject.toml"], &calls)?;
+    assert!(
+        ran.stdout.contains("kid: kid done"),
+        "the child never ran: {}",
+        ran.stdout
+    );
+    assert!(
+        !marker.exists(),
+        "the child's sync wrote the shared cache: {}",
+        ran.stdout
+    );
+    let open = rig.ask(&[], &calls)?;
+    assert!(
+        marker.exists(),
+        "unscoped, the sync never ran the backend: {}",
+        open.stdout
+    );
+    Ok(())
+}
+
+/// Dies with `yi ask --check` running its check under the whole tree in a scoped session: the
+/// check wrote `notes/landed` past `--scope docs/**`.
+#[test]
+fn a_scoped_asks_check_writes_nothing_outside_its_scope() -> TestResult {
+    let rig = rig("scope-check")?;
+    let check = "touch notes/landed; true";
+    let ran = rig.ask(&["--check", check, "--scope", "docs/**"], &[])?;
+    assert!(!rig.project.join("notes/landed").exists(), "{}", ran.stderr);
+    assert!(
+        ran.stderr.contains("green after 0 re-prompt(s)"),
+        "{}",
+        ran.stderr
+    );
+    let open = rig.ask(&["--check", check], &[])?;
+    assert!(rig.project.join("notes/landed").exists(), "{}", open.stderr);
     Ok(())
 }
 

@@ -56,7 +56,12 @@ pub(crate) fn capture_named(
         .and_then(|sandbox| {
             yi_tools::sandbox_refusal(sandbox, cwd, capture.exit_code, &output, label)
         })
-        .map(|refusal| format!("\n{}\n", yi_tools::denial_hint(&refusal)))
+        .map(|refusal| {
+            format!(
+                "\n{}\n",
+                yi_tools::refusal_rows(Some(&refusal), sandbox).join("\n")
+            )
+        })
         .unwrap_or_default();
     Err(format!("{label} failed:\n{output}{denied}"))
 }

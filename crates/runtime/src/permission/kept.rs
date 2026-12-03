@@ -141,8 +141,24 @@ impl PermissionBroker {
     /// Invariant: a holder with a wall or a write scope never runs a call outside a sandbox that
     /// exists, whatever a rule or an approval says: outside, neither holds (#2583).
     pub(super) fn kept_inside(&self) -> bool {
-        let scoped = || (self.lock_rules().state().rules.iter()).any(yi_permission::is_write_scope);
-        (self.walled || self.launched || scoped()) && self.contains()
+        (self.walled || self.launched || self.holds_scope()) && self.contains()
+    }
+
+    pub(crate) fn holds_scope(&self) -> bool {
+        !self.scope_globs().is_empty()
+    }
+
+    pub(crate) fn scope_globs(&self) -> Vec<String> {
+        (self.lock_rules().state().rules.iter())
+            .filter_map(yi_permission::scope_glob)
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// `profile` held to this holder's write scope, its globs rooted at `tree`, the folder the
+    /// holder works in: a contained command writes there only what the scope names (#2587).
+    pub(crate) fn scoped(&self, profile: yi_tools::Sandbox, tree: &Path) -> yi_tools::Sandbox {
+        profile.scoped(tree, &self.scope_globs())
     }
 
     /// Refused unasked, what no contained run serves a held holder: a walled child's host need, a
@@ -172,6 +188,13 @@ impl PermissionBroker {
         else {
             return None;
         };
+        // A fork tree's scope is rooted at that tree, which a child's broker does not hold as cwd.
+        let tree = (path.ancestors()).find(|dir| dir.join(".git").exists());
+        let tree = tree.filter(|top| !self.cwd.starts_with(top));
+        let refuses = |tree: &Path| self.scoped(sandbox.clone(), tree).scope_refuses(path);
+        if refuses(&self.cwd) || tree.is_some_and(refuses) {
+            return Some(crate::gate::scope_refusal(path));
+        }
         let dir = path.parent().unwrap_or(path);
         let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
         protected(Some(sandbox), &dir).then(|| crate::gate::walled_refusal(path))
@@ -287,6 +310,37 @@ impl PermissionBroker {
     }
 }
 
+/// `profile` held to `broker`'s write scope at `tree` as it stands now, any scope it held before
+/// dropped; with no broker, as it is.
+pub(crate) fn rescoped(
+    broker: Option<&PermissionBroker>,
+    profile: yi_tools::Sandbox,
+    tree: &Path,
+) -> yi_tools::Sandbox {
+    match broker {
+        Some(broker) => broker.scoped(
+            yi_tools::Sandbox {
+                scope: None,
+                ..profile
+            },
+            tree,
+        ),
+        None => profile,
+    }
+}
+
+/// A kernel `bash()` job's profile from the boot one, built as the job starts: the scope taken
+/// again, so a folder made since opens and one swapped for a link does not, plus grants kept since.
+pub(crate) fn job_sandbox(
+    broker: Option<&PermissionBroker>,
+    boot: yi_tools::Sandbox,
+    tree: &Path,
+) -> yi_tools::Sandbox {
+    let mut profile = rescoped(broker, boot, tree);
+    (profile.writable).extend(broker.iter().flat_map(|broker| broker.kept_writes()));
+    profile
+}
+
 /// Never widened, even through a link: `$HOME`, `~/.yi` (harness, MCP store, config, sessions,
 /// daemon socket), a credential store, or a git path the host runs.
 fn never_widened(sandbox: Option<&yi_tools::Sandbox>) -> Vec<PathBuf> {
@@ -363,7 +417,7 @@ pub(crate) fn protected_from_grant(sandbox: Option<&yi_tools::Sandbox>, dir: &Pa
 
 #[cfg(test)]
 mod tests {
-    use super::{protected, protected_from_grant};
+    use super::{job_sandbox, protected, protected_from_grant};
     use std::path::{Path, PathBuf};
 
     fn profile(tree: &str) -> yi_tools::Sandbox {
@@ -440,6 +494,7 @@ mod tests {
             host_owned: Vec::new(),
             spared: Vec::new(),
             walled: Vec::new(),
+            scope: None,
             loopback: None,
         };
         assert!(
@@ -451,5 +506,44 @@ mod tests {
             Some(&sandbox),
             Path::new("/repo/.git/config")
         ));
+    }
+
+    /// Dies with a kernel's `bash()` job held to the scope as the kernel booted: a folder the
+    /// scope names made since stayed shut, and one swapped for a link to the tree stayed open.
+    #[test]
+    fn a_job_takes_the_scope_as_the_tree_stands_when_it_starts()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let made = std::env::temp_dir().join(format!("yi-job-scope-{}", std::process::id()));
+        std::fs::create_dir_all(&made)?;
+        let tree = made.canonicalize()?;
+        let events = tokio::sync::broadcast::channel(4).0;
+        let broker = super::PermissionBroker::new(
+            crate::PermissionMode::Auto,
+            tree.clone(),
+            Vec::new(),
+            None,
+            events,
+        );
+        broker.grant_scope("docs/**")?;
+        let fresh = yi_tools::Sandbox::for_workspace(&tree, &tree.join("home"), None);
+        let boot = job_sandbox(Some(&broker), fresh, &tree);
+        std::fs::create_dir_all(tree.join("docs"))?;
+        let job = job_sandbox(Some(&broker), boot.clone(), &tree);
+        let opened =
+            boot.scope_refuses(&tree.join("docs/x")) && !job.scope_refuses(&tree.join("docs/x"));
+        std::fs::remove_dir(tree.join("docs"))?;
+        std::os::unix::fs::symlink(".", tree.join("docs"))?;
+        let linked = job_sandbox(Some(&broker), job.clone(), &tree);
+        let shut = linked.scope_refuses(&tree.join("x"));
+        std::fs::remove_dir_all(&tree)?;
+        assert!(
+            opened,
+            "a folder made since the boot stayed shut to the next job"
+        );
+        assert!(
+            shut,
+            "a scope folder swapped for a link still opened the tree to the next job"
+        );
+        Ok(())
     }
 }

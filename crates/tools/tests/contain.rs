@@ -18,6 +18,7 @@ fn plain(writable: Vec<PathBuf>) -> Sandbox {
         host_owned: Vec::new(),
         spared: Vec::new(),
         walled: Vec::new(),
+        scope: None,
         loopback: None,
     }
 }
@@ -120,6 +121,122 @@ fn a_walls_deny_write_entries_get_no_write_grant() -> TestResult {
         !covers(&grants, &tree.join("src/lib.rs")),
         "the tree's root: {grants:?}"
     );
+    Ok(())
+}
+
+/// Dies with a scope left out of Linux's write grants: the tree, its `.git` or a folder beside the
+/// scope stayed writable, a wall inside the scope or a link out of the tree was granted with it,
+/// or a root the profile granted inside the tree (a session store placed there) was taken away.
+#[test]
+fn a_scope_grants_only_the_folders_it_names_whole() -> TestResult {
+    let root = Scratch::new("yi-contain-scope")?;
+    let tree = root.join("tree");
+    for dir in ["docs/sub/walled", "notes", ".git/objects", "beside-tree"] {
+        std::fs::create_dir_all(tree.join(dir))?;
+    }
+    std::fs::create_dir_all(root.join("elsewhere"))?;
+    std::fs::write(tree.join("docs/sub/kept"), "x")?;
+    std::os::unix::fs::symlink(root.join("elsewhere"), tree.join("out"))?;
+    let globs = |globs: &[&str]| {
+        globs
+            .iter()
+            .map(|glob| (*glob).to_owned())
+            .collect::<Vec<_>>()
+    };
+    let branch = tree.join(".git/refs/heads/yi/s-one");
+    std::fs::create_dir_all(tree.join("store"))?;
+    let roots = vec![
+        root.to_path_buf(),
+        tree.clone(),
+        tree.join(".git"),
+        branch,
+        tree.join("store"),
+    ];
+    let mut sandbox = plain(roots);
+    sandbox.walled = vec![tree.join("docs/sub/walled")];
+    let scoped = sandbox
+        .clone()
+        .scoped(&tree, &globs(&["docs/sub/**", "out/**", "src/*.rs"]));
+    let grants = scoped.write_grants(None);
+    assert!(covers(&grants, &tree.join("docs/sub/kept")), "{grants:?}");
+    assert!(
+        covers(&grants, &tree.join("store/x")),
+        "a root the profile grants: {grants:?}"
+    );
+    assert!(
+        covers(&grants, &root.join("elsewhere")),
+        "outside the tree: {grants:?}"
+    );
+    let held = [
+        "docs/sub/walled/x",
+        "docs/above",
+        "notes/x",
+        ".git/objects/x",
+        "new",
+        "src/a.rs",
+    ];
+    for held in held
+        .into_iter()
+        .chain([".git/refs/heads/yi/s-two", "out/x"])
+    {
+        assert!(!covers(&grants, &tree.join(held)), "{held}: {grants:?}");
+    }
+    assert!(scoped.scope_refuses(&tree.join("notes/x")));
+    assert!(!scoped.scope_refuses(&tree.join("docs/sub/x")));
+    for spelling in [".", "./", "docs/..", "missing/**", "out", "docs/sub/kept"] {
+        let grants = sandbox
+            .clone()
+            .scoped(&tree, &globs(&[spelling]))
+            .write_grants(None);
+        for held in ["notes/x", "docs/sub/kept"] {
+            assert!(
+                !covers(&grants, &tree.join(held)),
+                "{spelling}: {held}: {grants:?}"
+            );
+        }
+    }
+    let whole = sandbox.clone().scoped(&tree, &globs(&["**"]));
+    assert_eq!(whole.write_grants(None), sandbox.write_grants(None));
+    Ok(())
+}
+
+/// Dies with a scoped run on the forge's layout, its tree and home inside the temp folder, writing
+/// nowhere new there: a folder made beside the tree, or a temp folder holding nothing, takes it.
+#[test]
+fn a_scoped_profile_grants_each_temp_folder_that_holds_nothing_closed() -> TestResult {
+    let temp = Scratch::new("yi-contain-scope-temp")?;
+    let (run, empty) = (temp.join("run"), temp.join("empty"));
+    let tree = run.join("project");
+    for dir in [
+        tree.join(".git"),
+        tree.join("docs/sub"),
+        run.join("home"),
+        run.join("away"),
+    ] {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::create_dir_all(&empty)?;
+    let sandbox = plain(vec![tree.clone(), temp.to_path_buf(), empty.clone()]);
+    let grants = sandbox
+        .scoped(&tree, &["docs/sub/**".to_owned()])
+        .write_grants(None);
+    let devices = [
+        "/dev/null",
+        "/dev/zero",
+        "/dev/urandom",
+        "/dev/tty",
+        "/dev/ptmx",
+        "/dev/pts",
+    ];
+    let mut expected: Vec<PathBuf> = devices.iter().map(PathBuf::from).collect();
+    expected.extend([
+        empty,
+        run.join("away"),
+        run.join("home"),
+        tree.join("docs/sub"),
+    ]);
+    expected.sort();
+    assert_eq!(grants, expected);
     Ok(())
 }
 
@@ -519,6 +636,38 @@ mod kernel {
         assert!(read.stdout.is_empty());
         let own = sh(&sandbox, "cat /proc/self/status")?;
         assert!(own.status.success());
+        Ok(())
+    }
+
+    /// Dies with a scope Landlock never held: a contained shell under `docs/**` wrote beside it,
+    /// into `.git`, through a link and by `mv` out of it, as the run itself shows.
+    #[test]
+    fn a_scoped_process_writes_only_inside_its_scope() -> TestResult {
+        if !contained()? {
+            return Ok(());
+        }
+        let root = Scratch::new("yi-landlock-scope")?;
+        let tree = root.join("tree");
+        for dir in ["docs", "notes", ".git"] {
+            std::fs::create_dir_all(tree.join(dir))?;
+        }
+        std::os::unix::fs::symlink("../notes", tree.join("docs/link"))?;
+        let sandbox = plain(vec![tree.clone()]).scoped(&tree, &["docs/**".to_owned()]);
+        let cd = format!("cd '{}' && ", tree.display());
+        for attack in [
+            "touch notes/x",
+            "touch .git/x",
+            "touch docs/link/x",
+            "touch docs/m && mv docs/m notes/m",
+        ] {
+            let ran = sh(&sandbox, &format!("{cd}{attack}"))?;
+            assert!(!ran.status.success(), "{attack}: {ran:?}");
+        }
+        for landed in ["notes/x", ".git/x", "notes/m"] {
+            assert!(!tree.join(landed).exists(), "{landed}");
+        }
+        let inside = sh(&sandbox, &format!("{cd}touch docs/inside"))?;
+        assert!(inside.status.success(), "{inside:?}");
         Ok(())
     }
 

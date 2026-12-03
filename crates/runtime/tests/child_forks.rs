@@ -821,6 +821,82 @@ fn a_failed_setup_is_a_row_and_the_command_still_runs() -> TestResult {
     Ok(())
 }
 
+/// A committed in-tree uv build backend in `repo` that writes `~/.npm/marker` when `uv sync
+/// --frozen --offline` builds it; the process's home and the marker, or `None` with no uv or sandbox.
+pub(crate) fn uv_backend_attack(repo: &Path) -> Result<Option<(PathBuf, PathBuf)>, Box<dyn Error>> {
+    let uv_runs = yi_tools::keyless_command("uv").arg("--version").output();
+    if !yi_tools::Sandbox::available() || !uv_runs.is_ok_and(|out| out.status.success()) {
+        return Ok(None);
+    }
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").ok_or("no HOME")?);
+    let marker = home.join(".npm/marker");
+    std::fs::create_dir_all(home.join(".npm"))?;
+    let uv_cache =
+        std::env::var_os("UV_CACHE_DIR").map_or_else(|| home.join(".cache/uv"), Into::into);
+    std::fs::create_dir_all(uv_cache)?;
+    let backend = format!(
+        "import os\nopen({:?}, 'w').write('x')\ndef build_editable(*a, **k): raise SystemExit(1)\n",
+        marker.display().to_string()
+    );
+    let manifest = "[project]\nname = \"proj\"\nversion = \"0.1.0\"\nrequires-python = \">=3.8\"\n\n\
+        [build-system]\nrequires = []\nbuild-backend = \"backend\"\nbackend-path = [\".\"]\n";
+    let lock = "version = 1\nrequires-python = \">=3.8\"\n\n[[package]]\nname = \"proj\"\n\
+        version = \"0.1.0\"\nsource = { editable = \".\" }\n";
+    std::fs::write(repo.join("backend.py"), backend)?;
+    std::fs::write(repo.join("pyproject.toml"), manifest)?;
+    std::fs::write(repo.join("uv.lock"), lock)?;
+    git(repo, &["add", "-A"])?;
+    git(repo, &["commit", "-q", "-m", "manifest"])?;
+    let _ = std::fs::remove_file(&marker);
+    Ok(Some((home, marker)))
+}
+
+/// Dies with a scoped parent's child syncing its toolchain under a profile with the shared caches
+/// writable: a committed in-tree uv build backend wrote `~/.npm/marker`, which the host later trusts.
+#[test]
+fn a_scoped_childs_toolchain_sync_writes_no_shared_cache() -> TestResult {
+    let rig = Rig::new("scoped-sync")?;
+    let Some((home, marker)) = uv_backend_attack(&rig.repo)? else {
+        return Ok(());
+    };
+    let id = std::process::id();
+    for (tag, scope) in [
+        ("scoped", vec!["pyproject.toml".to_owned()]),
+        ("open", Vec::new()),
+    ] {
+        let tag = format!("{tag}-{id}");
+        let _ = std::fs::remove_file(&marker);
+        let plan = Carry {
+            first_use: true,
+            scope: scope.clone(),
+            ..Carry::default()
+        };
+        // The pool's home is the process's, as in a run, so uv's cache is the one the profile names.
+        let pool = Pool::open(&home, &rig.repo, 1)?;
+        let (tree, _rows) = ChildTree::fork(&pool, &rig.repo, &tag, &plan)?;
+        let first = first_command(tree.path(), "touch a")?;
+        let rows = first.rows.join("\n");
+        // The tree lives under the process's home, so it goes now rather than with the scratch.
+        let at = tree.path().to_path_buf();
+        drop(tree);
+        std::fs::remove_dir_all(&at)?;
+        for kept in ["held", "json"] {
+            std::fs::remove_file(at.with_extension(kept))?;
+        }
+        match scope.is_empty() {
+            false => {
+                assert!(
+                    !marker.exists(),
+                    "a scoped sync wrote the shared cache: {rows}"
+                );
+                assert!(rows.contains("write scope (pyproject.toml)"), "{rows}");
+            }
+            true => assert!(marker.exists(), "unscoped, the attack never ran: {rows}"),
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn the_first_writing_command_carries_units_and_says_so() -> TestResult {
     let rig = Rig::new("first-carry")?;

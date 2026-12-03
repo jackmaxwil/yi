@@ -577,6 +577,12 @@ pub fn flags(entries: &[(&str, String)]) -> String {
     shown.join(", ")
 }
 
+/// The record a new session journals for `wall` before anything else is written to it.
+#[must_use]
+pub fn launch_record_now(wall: &Wall) -> Option<yi_types::permission::LaunchWallRecord> {
+    journal(wall, std::iter::empty()).ok().flatten()
+}
+
 /// Invariant: a session launched narrowed is never reopened wider: each journaled entry walled
 /// again and each scope glob kept or narrowed, or refused naming them. `Some` is to append.
 pub(crate) fn journal<'a>(
