@@ -17,7 +17,7 @@ pub struct Wall {
     /// host (D286); [`Wall::under`] hands it to a child that starts none of its own.
     pub container: Option<String>,
     /// The image [`Wall::container`] runs, so a worktree child starts one of the same image.
-    pub image: Option<String>,
+    pub image: Option<crate::node::Image>,
     /// Invariant: set, this child holds a checkout or a wall of its own, so its kernel writes
     /// no family board: what it puts there, the root's kernel would unpickle.
     pub isolated: bool,
@@ -573,10 +573,9 @@ pub fn unheld(
     if scope.is_empty() {
         missing.extend(record.scope.iter().map(|glob| ("scope", glob.clone())));
     }
-    let image = record
-        .container
-        .as_ref()
-        .filter(|image| wall.image.as_ref() != Some(image));
+    let image = record.container.as_ref().filter(|image| {
+        wall.image.as_ref().map(crate::node::Image::as_str) != Some(image.as_str())
+    });
     missing.extend(image.map(|image| ("isolation", format!("container:{image}"))));
     missing
 }
@@ -615,7 +614,7 @@ pub(crate) fn journal<'a>(
         deny_read: shown(read),
         deny_url: wall.deny_url.clone(),
         scope: scope.to_vec(),
-        container: wall.image.clone(),
+        container: wall.image.as_ref().map(ToString::to_string),
         extra: held
             .as_ref()
             .map(|held| held.extra.clone())

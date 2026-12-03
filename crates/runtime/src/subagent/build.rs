@@ -441,11 +441,11 @@ pub enum Fork {
 pub enum Isolation {
     None,
     Worktree,
-    Container(String),
+    Container(crate::node::Image),
 }
 
 /// Invariant: a fork lies outside a contained parent's mount, so it gets the same image.
-pub(super) fn under_image(isolation: Isolation, image: Option<String>) -> Isolation {
+pub(super) fn under_image(isolation: Isolation, image: Option<crate::node::Image>) -> Isolation {
     match (isolation, image) {
         (Isolation::Worktree, Some(image)) => Isolation::Container(image),
         (isolation, _) => isolation,
@@ -462,7 +462,7 @@ pub(super) fn parse_isolation(kwargs: &Map<String, Value>) -> Result<Isolation, 
             "none" => Ok(Isolation::None),
             "worktree" => Ok(Isolation::Worktree),
             other => match crate::node::image_of(other) {
-                Some(image) => Ok(Isolation::Container(image?.to_owned())),
+                Some(image) => Ok(Isolation::Container(image?)),
                 None => Err(format!(
                     "rlm.run isolation must be \"none\", \"worktree\" or \"container:<image>\", got {other}"
                 )),

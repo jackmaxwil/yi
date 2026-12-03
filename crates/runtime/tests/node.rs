@@ -551,7 +551,7 @@ fn a_timed_out_container_call_leaves_nothing_running_in_its_container() -> TestR
         return Ok(());
     }
     let lane = Scratch::new("yi-node-sweep")?;
-    let container = node::Container::up("alpine:3.20", &lane, &|_: &str| {})?;
+    let container = node::Container::up(&node::Image::new("alpine:3.20")?, &lane, &|_: &str| {})?;
     let mut context = yi_tools::ToolContext::new(lane.to_path_buf());
     context.container = Some(container.name().to_owned());
     let call = serde_json::json!({"command": "sleep 297 & sleep 298", "timeout_secs": 2});
@@ -629,7 +629,7 @@ fn sleeping_docker_child() -> TestResult {
             .lock()
             .map_or((), |mut all| all.push(line.to_owned()))
     };
-    let container = node::Container::up("alpine:3.20", &lane, &notice)?;
+    let container = node::Container::up(&node::Image::new("alpine:3.20")?, &lane, &notice)?;
     assert!(
         notices.lock().map_err(|_| "poisoned")?.is_empty(),
         "the spawn announced a pull of an image it had"
@@ -932,7 +932,10 @@ fn a_contained_sessions_children_and_cells_run_every_command_in_a_container() ->
         !ran.contains("HOST"),
         "a command ran here:\n{ran}\ndocker saw:\n{calls}"
     );
-    for started in ["alpine:3.20 -f /dev/null", "busybox:1.36 -f /dev/null"] {
+    for started in [
+        "-- alpine:3.20 -f /dev/null",
+        "-- busybox:1.36 -f /dev/null",
+    ] {
         assert!(
             calls.contains(started),
             "no container of {started}:\n{calls}"
@@ -954,7 +957,7 @@ async fn contained_family_child() -> TestResult {
     let family = support::family(root.to_path_buf(), repo.to_path_buf(), store, Some(MARK));
     let contained = yi_runtime::Wall {
         container: Some("yi-root".to_owned()),
-        image: Some("alpine:3.20".to_owned()),
+        image: Some(node::Image::new("alpine:3.20")?),
         ..yi_runtime::Wall::default()
     };
     family.host.set_grant(contained.clone(), None);
@@ -974,7 +977,12 @@ async fn contained_family_child() -> TestResult {
     let walls: Vec<(Option<String>, Option<String>)> = (family.built.lock())
         .map_err(|_| "poisoned")?
         .iter()
-        .map(|built| (built.wall.container.clone(), built.wall.image.clone()))
+        .map(|built| {
+            (
+                built.wall.container.clone(),
+                built.wall.image.as_ref().map(ToString::to_string),
+            )
+        })
         .collect();
     let [plain, forked, other] = &walls[..] else {
         return Err(format!("three children expected: {walls:?}").into());
@@ -1021,6 +1029,13 @@ async fn contained_family_child() -> TestResult {
     }
     let ran = std::fs::read_to_string(Path::new(&bin).join("ran")).unwrap_or_default();
     assert_eq!(ran.lines().count(), 4, "the cell's job never ran: {ran}");
+    let words = [("name", "flagged"), ("isolation", "container:--privileged")];
+    let refused = family
+        .host
+        .spawn("go".to_owned(), kwargs(&words))
+        .err()
+        .unwrap_or_default();
+    assert!(refused.contains("names no image"), "{refused}");
     Ok(())
 }
 
@@ -1030,20 +1045,26 @@ async fn contained_family_child() -> TestResult {
 fn a_child_wall_takes_its_parents_container_unless_it_has_its_own() -> TestResult {
     let parent = yi_runtime::Wall {
         container: Some("yi-parent".to_owned()),
-        image: Some("alpine".to_owned()),
+        image: Some(node::Image::new("alpine")?),
         ..yi_runtime::Wall::default()
     };
     let child = yi_runtime::Wall::default().under(&parent)?;
     assert_eq!(child.container.as_deref(), Some("yi-parent"));
-    assert_eq!(child.image.as_deref(), Some("alpine"));
+    assert_eq!(
+        child.image.as_ref().map(node::Image::as_str),
+        Some("alpine")
+    );
     let own = yi_runtime::Wall {
         container: Some("yi-own".to_owned()),
-        image: Some("busybox".to_owned()),
+        image: Some(node::Image::new("busybox")?),
         ..yi_runtime::Wall::default()
     };
     let own = own.under(&parent)?;
     assert_eq!(
-        (own.container.as_deref(), own.image.as_deref()),
+        (
+            own.container.as_deref(),
+            own.image.as_ref().map(node::Image::as_str)
+        ),
         (Some("yi-own"), Some("busybox"))
     );
     Ok(())

@@ -160,7 +160,7 @@ fn placing(reason: String) -> crate::Refused {
 
 /// Refused before a lane is claimed: a node whose card lacks `container` places nothing.
 pub(crate) fn placeable(args: &Args, home: &std::path::Path) -> Result<(), crate::Refused> {
-    let image = args.container.as_deref();
+    let image = args.container.as_ref();
     image.map_or(Ok(()), |image| {
         yi_runtime::node::placeable(home, image).map_err(placing)
     })

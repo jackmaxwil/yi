@@ -222,7 +222,10 @@ fn every_command_a_contained_root_starts_runs_in_its_container() -> TestResult {
         .iter()
         .find(|call| call.starts_with("docker run -d --rm --name yi-"))
         .ok_or_else(|| format!("no container started: {docker:?}"))?;
-    assert!(started.contains("alpine:3.20 -f /dev/null"), "{started}");
+    assert!(
+        started.contains("tail -- alpine:3.20 -f /dev/null"),
+        "{started}"
+    );
     assert!(
         started.contains(&format!("yi.lane={}", lane.display())),
         "{started}"
@@ -392,6 +395,35 @@ fn a_reopen_keeps_the_image_and_refuses_another_place() -> TestResult {
         rig.docker()?.iter().all(|c| !c.starts_with("docker run")),
         "a refused reopen started a container"
     );
+    Ok(())
+}
+
+/// Dies with a journaled image trusted on a reopen: a launch record edited to a docker flag
+/// reached `docker run` as `--privileged`. The reopen is refused naming the file, docker untouched.
+#[test]
+fn a_reopen_refuses_a_journaled_image_that_is_not_one() -> TestResult {
+    let rig = rig("tampered")?;
+    let first = rig.ask(&["--isolation", "container:alpine:3.20"], &[])?;
+    assert_eq!(first.code, Some(0), "{}", first.stderr);
+    let id = session_id(&rig.sessions)?;
+    let file = journals(&rig.sessions)?.remove(0);
+    let journal = std::fs::read_to_string(&file)?;
+    let tampered = journal.replace(
+        "\"container\":\"alpine:3.20\"",
+        "\"container\":\"--privileged\"",
+    );
+    assert_ne!(journal, tampered, "no image in the record");
+    std::fs::write(&file, tampered)?;
+    rig.calls()?;
+    let reopened = rig.ask(&["--session", &id], &[("bash", json!({"command": BASH}))])?;
+    assert_eq!(reopened.code, Some(2), "{}", reopened.stderr);
+    let said = format!(
+        "session file {} holds a container that is not an image",
+        file.display()
+    );
+    assert!(reopened.stderr.contains(&said), "{}", reopened.stderr);
+    let docker = rig.docker()?;
+    assert!(docker.is_empty(), "docker was called: {docker:?}");
     Ok(())
 }
 

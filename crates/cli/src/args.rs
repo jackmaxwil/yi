@@ -38,7 +38,7 @@ pub(crate) struct Args {
     /// `--isolation worktree`: a lane is claimed whatever `lanes.enabled` says, or the run refused.
     pub(crate) worktree: bool,
     /// `--isolation container:<image>`: a lane whose every command runs in a container of it.
-    pub(crate) container: Option<String>,
+    pub(crate) container: Option<yi_runtime::node::Image>,
     pub(crate) fix: bool,
     /// `worker replace --binary`: the built binary the root serves from now on.
     pub(crate) binary: Option<String>,
@@ -208,7 +208,16 @@ impl Args {
             return Ok(args);
         };
         if let Some(image) = &record.container {
-            args.keep_container(image).map_err(refused)?;
+            // Incident: a record edited to `--privileged` reached docker's flags on a reopen.
+            let file = lock_session(&store)
+                .file_path()
+                .cloned()
+                .unwrap_or_default();
+            let image = yi_runtime::node::Image::new(image).map_err(|why| {
+                format!("session file {} holds a container that is not an image ({why}), so it is refused rather than given to docker", file.display())
+            });
+            args.keep_container(image.map_err(refused)?)
+                .map_err(refused)?;
         }
         let cwd = crate::effective_cwd(self);
         let mut given = yi_runtime::Wall::from_kwargs(&self.deny_words(), &cwd).unwrap_or_default();
@@ -232,12 +241,12 @@ impl Args {
 
     /// Invariant: a session journaled in a container reopens in a container of that image; a
     /// reopen naming another place is refused, since the place is part of what was launched.
-    fn keep_container(&mut self, image: &str) -> Result<(), String> {
+    fn keep_container(&mut self, image: yi_runtime::node::Image) -> Result<(), String> {
         let asked = match (
             &self.container,
             self.flags.iter().any(|flag| flag == "here"),
         ) {
-            (Some(given), _) if given == image => return Ok(()),
+            (Some(given), _) if *given == image => return Ok(()),
             (Some(other), _) => format!("--isolation container:{other}"),
             (None, true) => "--here".to_owned(),
             (None, false) if self.worktree => "--isolation worktree".to_owned(),
@@ -245,7 +254,7 @@ impl Args {
                 "--isolation none".to_owned()
             }
             (None, false) => {
-                (self.container, self.worktree, self.here) = (Some(image.to_owned()), true, false);
+                (self.container, self.worktree, self.here) = (Some(image), true, false);
                 return Ok(());
             }
         };
@@ -535,7 +544,7 @@ fn where_to_work(
     here: bool,
     lanes: bool,
     harness: bool,
-) -> Result<(bool, bool, Option<String>), lexopt::Error> {
+) -> Result<(bool, bool, Option<yi_runtime::node::Image>), lexopt::Error> {
     let refused = |why: &str| {
         let word = word.as_deref().unwrap_or_default();
         Err(lexopt::Error::Custom(
@@ -560,7 +569,7 @@ fn where_to_work(
             Some(Ok(_)) if here => refused(
                 "a container runs over a lane, and --here works in this directory; give one",
             ),
-            Some(Ok(image)) => Ok((false, true, Some(image.to_owned()))),
+            Some(Ok(image)) => Ok((false, true, Some(image))),
         },
     }
 }

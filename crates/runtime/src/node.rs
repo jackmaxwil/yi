@@ -230,20 +230,40 @@ pub async fn admit_under(
     }
 }
 
-/// `container:<image>` names an image docker can take as one argument, never a flag.
-pub fn image_of(tag: &str) -> Option<Result<&str, String>> {
-    let image = tag.strip_prefix("container:")?;
-    let valid = !image.is_empty()
-        && !image.starts_with('-')
-        && image
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/' | ':' | '@'));
-    Some(match valid {
-        true => Ok(image),
-        false => Err(format!(
-            "isolation {tag:?} names no image: container:<image> takes letters, digits and . _ - / : @"
-        )),
-    })
+/// An image docker takes as one argument and never as a flag: [`Image::new`] is the only way
+/// to build one, so no path from a flag, a journal or a parent's wall reaches docker unjudged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Image(String);
+
+impl Image {
+    pub fn new(name: &str) -> Result<Self, String> {
+        let valid = !name.is_empty()
+            && !name.starts_with('-')
+            && (name.chars()).all(|c| {
+                c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/' | ':' | '@')
+            });
+        match valid {
+            true => Ok(Self(name.to_owned())),
+            false => Err(format!(
+                "isolation \"container:{name}\" names no image: container:<image> takes letters, digits and . _ - / : @, not starting with -"
+            )),
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for Image {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// `container:<image>` as an [`Image`]; `None` for a tag that names no container.
+pub fn image_of(tag: &str) -> Option<Result<Image, String>> {
+    tag.strip_prefix("container:").map(Image::new)
 }
 
 /// One long-lived container per child over its lane, bind-mounted at the same path; removed
@@ -267,7 +287,7 @@ pub fn remove_leaked(lane: &Path, marker: &Path) {
 }
 
 /// Refused before a lane is claimed: a node whose card lacks `container` places nothing.
-pub fn placeable(home: &Path, image: &str) -> Result<(), String> {
+pub fn placeable(home: &Path, image: &Image) -> Result<(), String> {
     let card = card(home)?;
     if card.isolation.iter().any(|kind| kind == CONTAINER) {
         return Ok(());
@@ -280,14 +300,15 @@ pub fn placeable(home: &Path, image: &str) -> Result<(), String> {
 }
 
 impl Container {
-    pub fn up(image: &str, lane: &Path, notice: &dyn Fn(&str)) -> Result<Self, String> {
+    pub fn up(image: &Image, lane: &Path, notice: &dyn Fn(&str)) -> Result<Self, String> {
+        let image = image.as_str();
         let (lane_text, name) = (lane.to_string_lossy().into_owned(), name_for(lane));
         // Incident: Docker Desktop's sleeping VM answers an inspect from a cache that 404s a present
         // image, so this remove of a dead host's container runs first: the engine must answer it.
         let _none_left_is_fine = run("docker", &["rm", "-f", &name], PROBE);
         if run(
             "docker",
-            &["image", "inspect", "--format", "{{.Id}}", image],
+            &["image", "inspect", "--format", "{{.Id}}", "--", image],
             PROBE,
         )
         .is_err()
@@ -295,7 +316,7 @@ impl Container {
             notice(&format!(
                 "[node: pulling {image}: it is not on this node, and the spawn waits for the pull]"
             ));
-            run("docker", &["pull", image], PULL)?;
+            run("docker", &["pull", "--", image], PULL)?;
         }
         let mut args: Vec<String> = ["run", "-d", "--rm", "--name", &name, "--label"]
             .map(str::to_owned)
@@ -324,7 +345,8 @@ impl Container {
             let mount = mount.to_string_lossy();
             args.extend(["-v".to_owned(), format!("{mount}:{mount}{mode}")]);
         }
-        args.extend(["--entrypoint", "tail", image, "-f", "/dev/null"].map(str::to_owned));
+        // Invariant: `--` ends docker's flags, so even an image spelled as one is never read as one.
+        args.extend(["--entrypoint", "tail", "--", image, "-f", "/dev/null"].map(str::to_owned));
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         run("docker", &args, START)?;
         Ok(Self { name, marker: None })
