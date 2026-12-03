@@ -183,15 +183,17 @@ fn a_scope_grants_only_the_folders_it_names_whole() -> TestResult {
     }
     assert!(scoped.scope_refuses(&tree.join("notes/x")));
     assert!(!scoped.scope_refuses(&tree.join("docs/sub/x")));
-    for spelling in [".", "./", "docs/..", "missing/**", "out"] {
+    for spelling in [".", "./", "docs/..", "missing/**", "out", "docs/sub/kept"] {
         let grants = sandbox
             .clone()
             .scoped(&tree, &globs(&[spelling]))
             .write_grants(None);
-        assert!(
-            !covers(&grants, &tree.join("notes/x")),
-            "{spelling}: {grants:?}"
-        );
+        for held in ["notes/x", "docs/sub/kept"] {
+            assert!(
+                !covers(&grants, &tree.join(held)),
+                "{spelling}: {held}: {grants:?}"
+            );
+        }
     }
     let whole = sandbox.clone().scoped(&tree, &globs(&["**"]));
     assert_eq!(whole.write_grants(None), sandbox.write_grants(None));

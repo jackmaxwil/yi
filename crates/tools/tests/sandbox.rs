@@ -1612,6 +1612,26 @@ fn a_process_inside_a_sandbox_is_not_sandbox_capable() -> TestResult {
     Ok(())
 }
 
+/// Dies with an open scope folder's own path taking a link or a file once the folder is gone from
+/// the host side: `ln -s . docs` would reopen the tree. A Seatbelt rule, so only macOS runs this.
+#[test]
+fn only_a_directory_may_stand_at_an_open_scope_folders_path() -> TestResult {
+    seatbelt()?;
+    let (_root, project, home) = workspace("scope-path")?;
+    std::fs::create_dir_all(project.join("docs"))?;
+    let scoped = Sandbox::for_workspace(&project, &home, None);
+    let scoped = scoped.scoped(&project, &["docs/**".to_owned()]);
+    std::fs::remove_dir(project.join("docs"))?;
+    for refused in ["ln -s . docs", "touch docs"] {
+        assert_ne!(run(refused, &project, Some(&scoped))?.0, 0, "{refused}");
+        let stands = std::fs::symlink_metadata(project.join("docs"));
+        assert!(stands.is_err(), "{refused} left {stands:?}");
+    }
+    assert_eq!(run("mkdir docs", &project, Some(&scoped))?.0, 0);
+    assert!(project.join("docs").is_dir());
+    Ok(())
+}
+
 /// A contained install writes the package stores; what the host's next build runs stays out of reach.
 #[test]
 fn a_contained_install_writes_the_caches_and_not_what_cargo_runs() -> TestResult {

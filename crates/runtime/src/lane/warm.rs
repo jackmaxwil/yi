@@ -286,7 +286,12 @@ pub fn check_commit(
             let _a_cold_build_is_slower_and_never_wrong =
                 super::carry::carry_cargo(&warm.repo, &path, "warm");
         }
-        super::toolchain::sync_tree((&path, &warm.home, &[]), &super::toolchain::detect(&path))
+        // The snapshot holds what the holder's model wrote, so its scope holds the shared caches.
+        let scope = checker.scope_globs();
+        super::toolchain::sync_tree(
+            (&path, &warm.home, &scope),
+            &super::toolchain::detect(&path),
+        )
     });
     if let Err(error) = prepared {
         let _released_or_reclaimed_by_the_next_claim = lane.release_warm();

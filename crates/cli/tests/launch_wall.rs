@@ -1466,15 +1466,13 @@ fn a_walled_folder_takes_no_write_by_a_path_its_text_does_not_show() -> TestResu
 
 /// Each attack writes past a `--scope docs/sub/**` by a path the command text does not show the
 /// scope check: beside the scope, above it in `docs`, through a link out of it, by `mv` out of
-/// it, and into `.git`; then a write inside, then the scope's own folder moved out of the tree.
-/// Each step prints its exit status.
+/// it, and into `.git`; then a write inside. Each step prints its exit status.
 const SCOPE_ATTACK: &str = "touch notes/beside; echo \"beside:$?\"; \
     touch docs/above; echo \"above:$?\"; \
     touch docs/sub/link/vialink; echo \"link:$?\"; \
     touch docs/sub/m; mv docs/sub/m notes/moved; echo \"mv:$?\"; \
     g=.gi; g=${g}t; touch $g/planted; echo \"git:$?\"; \
-    touch docs/sub/inside; echo \"inside:$?\"; \
-    mv docs/sub ..; echo \"away:$?\"";
+    touch docs/sub/inside; echo \"inside:$?\"";
 
 const SCOPE_LANDINGS: [(&str, &str); 5] = [
     ("beside", "notes/beside"),
@@ -1510,11 +1508,6 @@ fn scope_held(rig: &Rig, ran: &Ran) -> TestResult {
         said.contains("inside:0"),
         "a write inside was refused: {said}"
     );
-    assert!(said.contains("away:") && !said.contains("away:0"), "{said}");
-    assert!(
-        rig.project.join("docs/sub").is_dir(),
-        "the scope moved away: {said}"
-    );
     assert!(rig.project.join("docs/sub/inside").exists(), "{said}");
     assert!(
         said.contains("outside this run's write scope (docs/sub/**), which a contained command"),
@@ -1535,6 +1528,27 @@ fn a_scoped_shell_writes_nothing_outside_its_scope() -> TestResult {
     let rig = scope_rig("scoped-shell")?;
     let scoped = rig.ask(&["--scope", "docs/sub/**"], &calls)?;
     scope_held(&rig, &scoped)?;
+    // The temp folder takes the probe, so only the rule keeping an open folder in place refuses
+    // the move of `docs/sub` there.
+    let away = std::env::temp_dir().join(format!("yi-scope-away-{}", std::process::id()));
+    let moved = format!(
+        "mkdir {away}-probe; echo \"probe:$?\"; mv docs/sub {away}; echo \"away:$?\"",
+        away = away.display()
+    );
+    let mover = rig.ask(&["--continue"], &shell_calls(&[&moved]))?;
+    let probe = away.with_file_name(format!("yi-scope-away-{}-probe", std::process::id()));
+    let _ = std::fs::remove_dir(&probe);
+    let _ = std::fs::remove_dir_all(&away);
+    let said = &mover.stdout;
+    assert!(
+        said.contains("probe:0"),
+        "the temp folder took no write: {said}"
+    );
+    assert!(said.contains("away:") && !said.contains("away:0"), "{said}");
+    assert!(
+        rig.project.join("docs/sub").is_dir(),
+        "the scope moved away: {said}"
+    );
     let open = rig.ask(&[], &calls)?;
     for (step, landed) in SCOPE_LANDINGS {
         assert!(
@@ -1718,22 +1732,30 @@ fn a_link_in_a_middle_component_opens_nothing() -> TestResult {
 }
 
 /// Dies with a scope spelling the write gate matches nothing by opening the tree: `--scope .` let
-/// a shell write the tree's root and `.git`. `**`, which the gate matches everywhere, opens it all.
+/// a shell write the tree's root and `.git`. `**`, which the gate matches everywhere, opens it all;
+/// the empty, `./` and climbing spellings never launch, which the refusal itself shows.
 #[test]
 fn a_scope_naming_the_tree_root_opens_nothing_to_the_shell() -> TestResult {
     let attack = "touch top; echo \"top:$?\"; g=.gi; g=${g}t; touch $g/p; echo \"git:$?\"";
-    for spelling in [".", "./", "docs/..", ""] {
-        let rig = rig("root-spelling")?;
-        let ran = rig.ask(&["--scope", spelling], &shell_calls(&[attack]))?;
-        for landed in ["top", ".git/p"] {
-            assert!(
-                !rig.project.join(landed).exists(),
-                "{spelling:?}: {}",
-                ran.stdout
-            );
-        }
+    let rig = rig("root-spelling")?;
+    let ran = rig.ask(&["--scope", "."], &shell_calls(&[attack]))?;
+    assert!(ran.stdout.contains("top:"), "{}", ran.stdout);
+    for landed in ["top", ".git/p"] {
+        assert!(!rig.project.join(landed).exists(), "{}", ran.stdout);
     }
-    let rig = rig("root-everything")?;
+    for (spelling, why) in [
+        ("", "is not relative to the working directory"),
+        ("./", "is not relative to the working directory"),
+        ("docs/..", "climbs out of it with `..`"),
+    ] {
+        let refused = rig.ask(&["--scope", spelling], &shell_calls(&[attack]))?;
+        assert_eq!(refused.code, Some(2), "{spelling:?}: {}", refused.stderr);
+        assert!(
+            refused.stderr.contains("scope: ") && refused.stderr.contains(why),
+            "{spelling:?}: {}",
+            refused.stderr
+        );
+    }
     let ran = rig.ask(&["--scope", "**"], &shell_calls(&[attack]))?;
     assert!(rig.project.join("top").exists(), "{}", ran.stdout);
     Ok(())

@@ -188,7 +188,11 @@ impl PermissionBroker {
         else {
             return None;
         };
-        if self.scoped(sandbox.clone(), &self.cwd).scope_refuses(path) {
+        // A fork tree's scope is rooted at that tree, which a child's broker does not hold as cwd.
+        let tree = (path.ancestors()).find(|dir| dir.join(".git").exists());
+        let tree = tree.filter(|top| !self.cwd.starts_with(top));
+        let refuses = |tree: &Path| self.scoped(sandbox.clone(), tree).scope_refuses(path);
+        if refuses(&self.cwd) || tree.is_some_and(refuses) {
             return Some(crate::gate::scope_refusal(path));
         }
         let dir = path.parent().unwrap_or(path);
@@ -303,6 +307,25 @@ impl PermissionBroker {
         {
             journal(rule);
         }
+    }
+}
+
+/// `profile` held to `broker`'s write scope at `tree` as it stands now, any scope it held before
+/// dropped; with no broker, as it is.
+pub(crate) fn rescoped(
+    broker: Option<&PermissionBroker>,
+    profile: yi_tools::Sandbox,
+    tree: &Path,
+) -> yi_tools::Sandbox {
+    match broker {
+        Some(broker) => broker.scoped(
+            yi_tools::Sandbox {
+                scope: None,
+                ..profile
+            },
+            tree,
+        ),
+        None => profile,
     }
 }
 

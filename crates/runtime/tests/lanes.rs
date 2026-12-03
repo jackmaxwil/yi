@@ -4141,7 +4141,7 @@ fn a_failed_sync_starts_the_session_with_a_notice() -> TestResult {
     git(&rig.repo, &["add", "uv.lock"])?;
     git(&rig.repo, &["commit", "-qm", "lock"])?;
     let pool = rig.pool(1)?;
-    let (lane, notice) = yi_runtime::lane::land::claim_root(&pool, "s-soft")?;
+    let (lane, notice) = yi_runtime::lane::land::claim_root(&pool, "s-soft", &[])?;
     let notice = notice.ok_or("a failed sync said nothing")?;
     assert!(
         notice.starts_with(&format!("lane {}: toolchain sync failed", lane.slot())),

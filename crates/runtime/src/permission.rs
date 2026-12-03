@@ -21,7 +21,7 @@ mod forge;
 mod hooked;
 pub(crate) use hooked::claude_dir;
 mod kept;
-pub(crate) use kept::protected;
+pub(crate) use kept::{protected, rescoped};
 mod late;
 use late::{Answered, Late, stop_released};
 

@@ -955,7 +955,9 @@ under a folder a glob names whole (`docs`, `docs/`, `docs/**`) that exists as a 
 reached through no link, when the command starts. A program that writes its own way (`python -c
 "open('x', 'w')"`, `curl -o notes/x`) is refused elsewhere in the tree, and the refusal names the
 scope. So a folder the scope names but that does not exist yet takes no shell write until the
-session's `write` tool creates it; a glob naming no whole folder (`src/*.rs`), or a spelling the
+session's `write` tool creates it. A kernel cell meets the folders as they stood when the kernel
+started, so a folder made later takes no cell write until the kernel restarts; a kernel `bash()`
+job, like a shell command, is judged as it starts. A glob naming no whole folder (`src/*.rs`), or a spelling the
 write tool's check matches nothing with (`.`, `docs/..`), opens no folder to them; `**` names
 everything, for the write tool and the shell alike, so the shell writes as with no scope. A
 build's output folder in the tree (`target/`) takes no write unless a glob names it, and git's own

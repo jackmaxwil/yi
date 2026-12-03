@@ -163,13 +163,17 @@ pub(super) fn wrapped(
 /// A lane's own profile, from the home the pool holds: the one builder every contained lane git
 /// takes, so a seal added here reaches the submodule read too.
 pub(super) fn profile(tree: &Path, home: &Path) -> Option<yi_tools::Sandbox> {
-    yi_tools::Sandbox::available()
-        .then(|| yi_tools::Sandbox::for_workspace(tree, home, None).with_caches(home))
+    scoped_profile(tree, home, &[])
 }
 
 /// [`profile`] for a scoped holder's child: its own tree stays writable, the shared caches do not.
 fn scoped_profile(tree: &Path, home: &Path, scope: &[String]) -> Option<yi_tools::Sandbox> {
-    profile(tree, home).map(|sandbox| sandbox.caches_held(home, scope))
+    yi_tools::Sandbox::available().then(|| held_profile(tree, home, scope))
+}
+
+fn held_profile(tree: &Path, home: &Path, scope: &[String]) -> yi_tools::Sandbox {
+    let workspace = yi_tools::Sandbox::for_workspace(tree, home, None).with_caches(home);
+    workspace.caches_held(home, scope)
 }
 
 /// Seatbelt-contained like a bash call: slot and scratch writable, credentials unreadable.
@@ -211,7 +215,12 @@ pub(super) fn sync_tree(
     Ok(())
 }
 
-pub fn sync(pool: &Pool, slot: SlotIndex, tree: &Path) -> Result<Option<String>, LaneError> {
+pub fn sync(
+    pool: &Pool,
+    slot: SlotIndex,
+    tree: &Path,
+    scope: &[String],
+) -> Result<Option<String>, LaneError> {
     let _span = yi_types::trace::span("lane.toolchain_sync");
     let toolchains = detect(tree);
     let Some(hash) = lockfiles_key(tree, &toolchains) else {
@@ -221,7 +230,7 @@ pub fn sync(pool: &Pool, slot: SlotIndex, tree: &Path) -> Result<Option<String>,
     if state.lockfile.as_deref() == Some(hash.as_str()) {
         return Ok(None);
     }
-    sync_tree((tree, pool.home(), &[]), &toolchains)?;
+    sync_tree((tree, pool.home(), scope), &toolchains)?;
     state.lockfile = Some(hash.clone());
     pool.write_state(slot, &state)?;
     mark_seen(pool, &hash)?;
@@ -362,6 +371,36 @@ fn process_argv(cwd: &Path, pid: u32) -> Option<Vec<String>> {
 
 #[cfg(test)]
 mod tests {
+    /// Dies with a scoped holder's sync profiled as an open one: Linux's write grants and the
+    /// profile's write rule kept the shared caches writable. Needs no sandbox and no toolchain.
+    #[test]
+    fn a_scoped_sync_holds_the_shared_caches_and_an_open_one_does_not()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!("yi-sync-scope-{}", std::process::id()));
+        let (tree, home) = (root.join("tree"), root.join("home"));
+        std::fs::create_dir_all(&tree)?;
+        std::fs::create_dir_all(home.join(".npm"))?;
+        let cache = home.join(".npm/poison");
+        let open = super::held_profile(&tree, &home, &[]);
+        let scoped = super::held_profile(&tree, &home, &["pyproject.toml".to_owned()]);
+        let covers =
+            |grants: Vec<std::path::PathBuf>| grants.iter().any(|at| cache.starts_with(at));
+        let seen = (
+            open.denies_write(&cache),
+            covers(open.write_grants(None)),
+            scoped.denies_write(&cache),
+            covers(scoped.write_grants(None)),
+            scoped.denies_write(&tree.join("x")),
+        );
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(
+            seen,
+            (false, true, true, false, false),
+            "(open denies, open grants, scoped denies, scoped grants, own tree denied)"
+        );
+        Ok(())
+    }
+
     /// #906 review: a sync runs the repo's install hooks on the host and a failed one hands back
     /// their output; where no sandbox scrubbed it, yi's provider keys were in that output.
     #[test]

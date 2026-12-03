@@ -964,7 +964,13 @@ impl Lane {
     }
 
     pub fn sync(&self) -> Result<Option<String>, LaneError> {
-        toolchain::sync(&self.pool, self.slot, &self.path)
+        self.sync_scoped(&[])
+    }
+
+    /// [`Lane::sync`] for a holder with a write scope: a lane kept from an earlier run holds what
+    /// its model wrote, so the sync meets the shared caches read-only.
+    pub fn sync_scoped(&self, scope: &[String]) -> Result<Option<String>, LaneError> {
+        toolchain::sync(&self.pool, self.slot, &self.path, scope)
     }
 
     pub fn session(&self) -> &str {
