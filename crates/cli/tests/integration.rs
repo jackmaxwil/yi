@@ -57,6 +57,7 @@ mod plan_cli;
 mod plan_ops;
 mod python_sdk;
 mod rewrite_drive;
+mod root_words;
 mod rpc_protocol;
 mod serve_daemon;
 mod tool_import;
