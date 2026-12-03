@@ -1,4 +1,6 @@
 ---
+version: 0.1248.0
+decisions: D703, D704, D705, D706, D707, D708, D709, D710
 issue: Refs #2450
 decision: `_yi/queue` is the door for input held for after the running turn: `session/prompt`'s params, answered as `session/prompt` is (`messageId`, and `queuePlace` at once when a run is in flight), but the prompt is submitted alone (`AgentSession::submit_alone`, the schema prompt's intake), so it joins no running run, no prompt joins its run, and its run's end record names its message id alone | the follow-up a plain mid-run prompt rides joins the run in flight, so its answer was that run's and no record named it apart; the alone intake already gave a schema prompt a run of its own, so the door is one method and no new runtime queue | drop the `_yi/queue` arm in the worker's dispatch
 decision: several queued prompts run first in, first out, behind any prompt queued before them | the follow-up queue is already a FIFO, and an alone entry holds every prompt behind it | none needed
