@@ -837,7 +837,7 @@ Every daemon example takes the socket as its first argument and prints its usage
 
 `Daemon.session(cwd=...)` takes a private session's launch words: `scope=`, `deny_write=`,
 `deny_read=`, `deny_url=`, `allow=`, `name=`, `tokens=`, `deadline_s=`, `system=`, `here=` and
-`isolation=` (`"none"` or `"worktree"`). They ride the new session's `session/new` as
+`isolation=` (`"none"` or `"worktree"`; a container is refused, below). They ride the new session's `session/new` as
 `_meta.yi.launch`, and the daemon's worker, which serves every session of that directory, gives
 them to that one session: a session another client opens in the same worker gets none of them.
 Each is read by the code that reads its `yi acp` flag, and a word the worker cannot hold refuses
@@ -976,7 +976,26 @@ which `yi ask` takes too and means the same. `isolation=` is the word a child ta
 | unset | `"none"` | this directory, as `here=True` |
 | unset | `"worktree"` | a lane, even with `lanes.enabled: false` in config and with a `testing.faux` model; outside a repository the session does not open (`Failed`, `yi ask` exits 1: `--isolation worktree: <dir> is in no git repository`), nor in a repository with no commit yet (`<dir> has no commit yet, and a lane starts from one`) or one whose git folder is not the `.git` of a work tree around it (`… so no lane can be claimed for it: work here (--here, or --isolation none)`) |
 | `True` | `"worktree"` | refused at launch, exit 2, no model call: `--isolation worktree: --here works in this directory and claims no lane; give one` |
-| any | `"container:<image>"` | `NotYet`: a root's tools do not run in a container yet (only `bash` moves into one, and a child the root starts without isolation would run its `bash` on the host); a child takes it |
+| unset | `"container:<image>"` | a lane, as `"worktree"`, with every command the session starts run in one container of the image over it (see below) |
+| `True` | `"container:<image>"` | refused at launch, exit 2, no model call: `--isolation container:<image>: a container runs over a lane, and --here works in this directory; give one` |
+
+`isolation="container:<image>"` (`--isolation container:<image>`) starts one container of the image
+over the session's lane, the lane mounted at its own path with its git folders read-only, and runs
+every command the session starts in it: `bash`, a todo, goal or `check=` check, a `spec` check,
+and a cell's `bash()` job. Every child runs its commands in a container too: one started with no
+isolation shares the root's, one asked for `"worktree"` gets its own container of the same image,
+and one asked for another image gets that image. A missing image is pulled once, with a notice on
+stderr; a machine without docker refuses at launch (`Failed`, exit 1, `container: …`). The
+container is removed when the session closes, before its lane is settled, and a root that died
+with one running has it removed by the next session that claims that slot. The session's journal
+holds the image, so `yi.session(id)` or `--session` reopens it in a container of the same image,
+and a reopen asking for another place (`here=True`, `"none"`, `"worktree"`, another image) is
+refused naming it. Its limits: the kernel stays on this machine under the session's sandbox, so
+Python a cell runs itself (not through `bash()`) runs here; `deny_write=`, `deny_read=`,
+`deny_url=` and `scope=` are refused at launch, exit 2, since nothing in the container enforces
+them; and a command in the container has the image's network. Lent tools, user programs, MCP and
+the browser run on this machine, as in any session. A container is an environment (the image's
+toolchain), not a wall: the session's sandbox does not reach inside it.
 
 A lane is cut from `main` (or `origin/main`, else `HEAD`), not from this directory's uncommitted
 work, and when the session closes Yi keeps whatever it left uncommitted there and says so on stderr
@@ -1253,5 +1272,5 @@ A word or verb whose door the wire lacks raises `yi.NotYet` naming the door; not
 | `ask`, worktree merges, an adapter subscription, the plan scheduler (`plan.run`) on a session | `role=`, `partition=` on a root (a child takes them: `Session.run`) | C: `_yi/host` offers the child, mail, tree, memory and plan verbs, standing work, and tree checks |
 | Changing a joined session's mode, model or thinking | `approve="auto"` and the other mode words, `model=`, `thinking=` | not planned: they would change the person's session |
 | A daemon session's own session directory, or an unattended one | `session_dir=`, `unattended=` with `connect()` | the daemon stores sessions where it does, and its workers take no `--headless`; `session/new` carries neither word |
+| A container daemon session | `isolation="container:<image>"` with `connect()` | not built: the daemon's worker claims no container for one session; the session's `session/new` refuses it too |
 | Check loops on a daemon session | `check=` with `connect()` | not planned: the worker would run a client's command with the daemon's authority, outside its permission gate |
-| A root in a container | `isolation="container:<image>"` | only a child's `bash` moves into a container (D286), and `Wall::under` hands no container down, so a root's unisolated child would run its `bash` on the host; a child takes it: `Session.run(prompt, isolation="container:<image>")` |

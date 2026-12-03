@@ -199,6 +199,7 @@ fn build_session(
     if faux {
         yi_runtime::lane::forbid_fetch();
     }
+    lanes::placeable(args, &home)?;
     let claiming = yi_types::trace::span("build_session.claim_lane");
     let claimed = claim_lane(args, &home, session_id);
     drop(claiming);
@@ -221,7 +222,8 @@ fn build_session(
         session.set_token_lease(yi_types::plan::doc::TokenBudget(tokens));
         session.charge_token_lease(args.reopen.spent);
     }
-    let wall = args.wall(&cwd, &work)?;
+    let mut wall = args.wall(&cwd, &work)?;
+    let container = lanes::contain(args, lane.as_ref(), &mut wall)?;
     let broker = std::sync::Arc::new(
         yi_runtime::PermissionBroker::new(
             args.mode,
@@ -360,13 +362,15 @@ fn build_session(
         eprintln!("warning: {why}");
     }
     yi_runtime::cache_miss::attach(&session);
-    session.set_lane(yi_runtime::lane::land::LaneHandle::new(
+    let lane = yi_runtime::lane::land::LaneHandle::new(
         lane,
         pool,
         configured_lanes().land,
         session.events_sender(),
         session.heartbeat_hook(),
-    ));
+    );
+    lane.hold_container(container);
+    session.set_lane(lane);
     Ok((session, host))
 }
 

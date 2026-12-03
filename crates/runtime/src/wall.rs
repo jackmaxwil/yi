@@ -14,9 +14,11 @@ pub struct Wall {
     pub deny_write: Vec<PathBuf>,
     pub deny_read: Vec<PathBuf>,
     pub deny_url: Vec<String>,
-    /// Invariant: set, every bash call runs in this container, never on the host (D286);
-    /// the child's own, so [`Wall::under`] never hands it down.
+    /// Invariant: set, every command this session starts runs in this container, never on the
+    /// host (D286); [`Wall::under`] hands it to a child that starts none of its own.
     pub container: Option<String>,
+    /// The image [`Wall::container`] runs, so a worktree child starts one of the same image.
+    pub image: Option<crate::node::Image>,
     /// Invariant: set, this child holds a checkout or a wall of its own, so its kernel writes
     /// no family board: what it puts there, the root's kernel would unpickle.
     pub isolated: bool,
@@ -138,8 +140,8 @@ impl Wall {
         !self.is_empty() || self.isolated || self.container.is_some()
     }
 
-    /// Invariant: a child is denied all its parent is (plan section 7.6), and a launch wall's
-    /// child meets [`Wall::launched`]'s check for the read entries it adds.
+    /// Invariant: a child is denied all its parent is (plan section 7.6), runs its commands in
+    /// the parent's container unless it has its own, and meets [`Wall::launched`]'s read check.
     pub fn under(mut self, parent: &Self) -> Result<Self, Unlaunchable> {
         if parent.binding() {
             self.unlaunchable()?;
@@ -156,6 +158,10 @@ impl Wall {
         self.deny_read.extend(parent.deny_read.iter().cloned());
         self.deny_url.extend(parent.deny_url.iter().cloned());
         self.isolated |= parent.isolated || parent.container.is_some();
+        if self.container.is_none() {
+            self.container.clone_from(&parent.container);
+            self.image.clone_from(&parent.image);
+        }
         if parent.binding() {
             self.binding = Launched(Some(std::sync::Arc::new(judged)), None, None);
         }
@@ -496,6 +502,7 @@ fn fold(
             held.scope.join(", ")
         )
     })?;
+    held.container = next.container.or(held.container);
     held.extra.extend(next.extra);
     Ok(held)
 }
@@ -577,6 +584,10 @@ pub fn unheld(
     if scope.is_empty() {
         missing.extend(record.scope.iter().map(|glob| ("scope", glob.clone())));
     }
+    let image = record.container.as_ref().filter(|image| {
+        wall.image.as_ref().map(crate::node::Image::as_str) != Some(image.as_str())
+    });
+    missing.extend(image.map(|image| ("isolation", format!("container:{image}"))));
     missing
 }
 
@@ -614,11 +625,13 @@ pub(crate) fn journal<'a>(
     let unjournaled = || (wall.deny_write.clone(), wall.deny_read.clone(), Vec::new());
     let (write, read, scope) = given.map_or_else(unjournaled, launch);
     let (write, read, scope) = (&write, &read, &scope[..]);
-    let now = (wall.binding() || !scope.is_empty()).then(|| LaunchWallRecord {
+    let narrowed = wall.binding() || !scope.is_empty() || wall.image.is_some();
+    let now = narrowed.then(|| LaunchWallRecord {
         deny_write: shown(write),
         deny_read: shown(read),
         deny_url: wall.deny_url.clone(),
         scope: scope.to_vec(),
+        container: wall.image.as_ref().map(ToString::to_string),
         extra: held
             .as_ref()
             .map(|held| held.extra.clone())

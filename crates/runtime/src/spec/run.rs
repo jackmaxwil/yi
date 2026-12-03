@@ -59,19 +59,32 @@ pub fn run_check(
     timeout: Duration,
     kind: RunKind,
     sandbox: Option<&yi_tools::Sandbox>,
+    container: Option<&str>,
 ) -> Run {
     let started = Instant::now();
-    let mut command = check_command(check, sandbox);
+    // Invariant: a contained session's check runs in its container, as a todo check does.
+    let placed = container.map(|name| yi_tools::jobs::in_container(name, cwd, check.as_str()));
+    let mut command = match &placed {
+        Some((run, _)) => {
+            let mut shell = yi_tools::keyless_command("sh");
+            shell.args(["-c", run]);
+            shell
+        }
+        None => check_command(check, sandbox),
+    };
     command.current_dir(cwd);
     let deadline = started.checked_add(timeout).unwrap_or(started);
     let cancelled: yi_tools::CancelFlag = Arc::new(move || Instant::now() >= deadline);
     let at = yi_session::now_ms();
     let outcome = match yi_tools::run_captured(command, None, &cancelled, CAPTURE_CAP) {
         Err(error) => (Outcome::NotRun(NotRun::Spawn { error }), String::new()),
-        Ok(capture) if capture.cancelled => (
-            Outcome::NotRun(NotRun::Timeout { after: timeout }),
-            tail(&capture),
-        ),
+        Ok(capture) if capture.cancelled => {
+            if let Some((_, sweep)) = &placed {
+                yi_tools::jobs::run_sweep_within(sweep, Some(yi_tools::jobs::SWEEP_BOUND));
+            }
+            let after = timeout;
+            (Outcome::NotRun(NotRun::Timeout { after }), tail(&capture))
+        }
         Ok(capture) => {
             let parsed = super::tap::parse(&capture.stdout);
             let tail = tail(&capture);

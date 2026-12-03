@@ -767,12 +767,12 @@ fn a_mode_that_cannot_hold_the_wall_refuses_its_flags() -> TestResult {
     Ok(())
 }
 
-/// Dies with a contradictory or unbuilt place taken: each is refused at launch, exit 2, before
+/// Dies with a contradictory or unknown place taken: each is refused at launch, exit 2, before
 /// any model call, and a worktree asked for outside a repository is refused, never `--here`.
 #[test]
 fn a_root_isolation_the_launch_cannot_honour_is_refused_by_name() -> TestResult {
     let rig = rig("isolation-refused")?;
-    let refused: [(&[&str], &str); 4] = [
+    let refused: [(&[&str], &str); 3] = [
         (
             &["--isolation", "worktree", "--here"],
             "--isolation worktree: --here works in this directory",
@@ -780,10 +780,6 @@ fn a_root_isolation_the_launch_cannot_honour_is_refused_by_name() -> TestResult 
         (
             &["--isolation", "none", "--lanes"],
             "--isolation none: --lanes claims a lane",
-        ),
-        (
-            &["--isolation", "container:alpine"],
-            "a root's tools do not run in a container yet",
         ),
         (
             &["--isolation", "sandbox"],
