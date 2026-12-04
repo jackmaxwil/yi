@@ -14,6 +14,7 @@ shares: #2603 it edits pr_autofix.py elsewhere; this changes how a fix stages an
 shares: #2600 it edits pr_autofix.py elsewhere; this changes how a fix stages and how a worker's failed build reads
 shares: #2599 it edits pr_autofix.py elsewhere; this changes how a fix stages and how a worker's failed build reads
 shares: #2594 it edits pr_autofix.py elsewhere; this changes how a fix stages and how a worker's failed build reads
+shares: #2363 it edits check_guardrails.sh elsewhere; this runs the bots' selfcheck lines with the forge's switches on
 shares: #2635 it adds the fixer's tape rows; this lands first and that one merges main after
 shares: #2636 it changes the environment the fixer hands its processes; the two touch different functions
 ---
