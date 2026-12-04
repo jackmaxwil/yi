@@ -215,6 +215,7 @@ run "$PY" scripts/pr_queue.py --selfcheck
 run "$PY" scripts/queue_program.py --selfcheck
 run "$PY" scripts/queue_shadow.py --selfcheck
 run "$PY" scripts/review_program.py --selfcheck
+run "$PY" scripts/fixer_program.py --selfcheck
 # The landing verbs decide from the forge's answers — behind, failed, ready — and a
 # decision read wrong retries a refusal forever; only this flag walks the table.
 run "$PY" scripts/forge_pr.py --selfcheck

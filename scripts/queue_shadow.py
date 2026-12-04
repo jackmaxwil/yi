@@ -18,7 +18,8 @@ TITLE = "Queue program shadow differences"
 ABOUT = ("The merge queue's program (scripts/queue_program.py) runs in shadow after each live tick, over a tape of that tick's own "
          "forge and git calls, and never asks the forge anything (#2546). One comment a day, edited in place, holds that day's "
          "differences between what the tick wrote and what the program would have, one comment per bot (the review bot's from "
-         "scripts/review_program.py). Unset the forge variables QUEUE_SHADOW and REVIEW_SHADOW to stop them.")
+         "scripts/review_program.py, the fixer's from scripts/fixer_program.py). Unset the forge variables QUEUE_SHADOW, REVIEW_SHADOW "
+         "and FIXER_SHADOW to stop them.")
 ROW_CAP = 50
 
 

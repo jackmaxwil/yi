@@ -38,6 +38,7 @@ sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "python/yi_sdk/src/yi_sdk/kit"
 import bot_meter  # noqa: E402
 import forge  # noqa: E402
 import gitrun  # noqa: E402
+import tape  # noqa: E402
 sys.path.insert(0, str(ROOT / "scripts/guardrails"))
 import _common  # noqa: E402
 import forge_pr  # noqa: E402
@@ -446,6 +447,8 @@ def conflicts(pr, repo=ROOT, push=False):
         conflicted = sh(clone, "git", "diff", "--name-only", "--diff-filter=U").stdout.split()
         if merged.returncode and not conflicted:
             raise RuntimeError(f"git merge refused: {(merged.stdout + merged.stderr).strip()[-600:]}")
+        # A fact the shadow reads and cannot make: the merge ran in a clone of the PR's head (#2546).
+        tape.mark("conflicts", ["conflicts", str(pr["number"]), sha], paths=conflicted)
         if push and not conflicted:
             sh(repo, "git", "fetch", "-q", str(clone), "HEAD")
             push_head(repo, pr["head"]["ref"], sh(repo, "git", "rev-parse", "FETCH_HEAD").stdout.strip())
@@ -1793,8 +1796,11 @@ def settle_base_red(repo, bases):
             elif not tests:
                 continue
             else:
-                with workspace(ROOT, forge_pr.git("rev-parse", f"origin/{base_ref}")) as work:
+                tip = forge_pr.git("rev-parse", f"origin/{base_ref}")
+                tape.launch({"pr": have["number"], "head": tip, "what": f"{lane} filter on {base_ref}", "tests": ",".join(sorted({t for _, t in tests}))})
+                with workspace(ROOT, tip) as work:
                     ran = in_worker(work, "filter", {"expr": " | ".join(f"test(={t})" for t in sorted({t for _, t in tests}))})
+                tape.mark("ran", ["ran", str(have["number"])], code=ran)
         except (subprocess.TimeoutExpired, RuntimeError, OSError) as err:
             print(f"autofix: could not read {RED_TITLE.format(lane, base_ref)!r}: {err}")
             continue
@@ -2108,9 +2114,11 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0):
         print(f"#{number}: `autofix:working` did not go on, so the queue could land this mid-fix; it waits for the next pass")
         return "waiting"
     fields, verdict, reason, meter, rerun = {}, "failed", "", bot_meter.Meter(), False
+    rooms = {"day": CAP_DAY - day, "PR": CAP_PR - bot_meter.spent(window_rows(notes, now))}
+    tape.launch(launched(pr, kind, rnd, misses(notes), restart_from(notes), lanes, split, rooms, trial, mode, bought(notes, sha), mode != "off" and kind == "gate" and person()))
     try:
         fields = fix(pr, kind=kind, rnd=rnd, tried=misses(notes), meter=meter, stopped=restart_from(notes), lanes=lanes, split=split,
-                     rooms={"day": CAP_DAY - day, "PR": CAP_PR - bot_meter.spent(window_rows(notes, now))},
+                     rooms=rooms,
                      **({"stops": mode, "paid": bought(notes, sha), "asked": person()} if mode != "off" and kind == "gate" else {}))
         fields = {**{k: v for k, v in fields.items() if k not in ("ev", "shadow", "owed")}, **{k: v for k, v in saw(fields).items() if k != "tier"},
                   **({"owed": len(fields["declined"])} if fields.get("declined") else {})}
@@ -2208,6 +2216,15 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0):
         stuck(repo, ids, number)
     print(status)
     return verdict
+
+
+def launched(pr, kind, rnd, tried, stopped, lanes, split, rooms, trial, mode, paid, asked):
+    """A fix's launch row: what the host hands the worker, which the tier it picks is read from; never a prompt or a file."""
+    gate = mode != "off" and kind == "gate"
+    return {"pr": pr["number"], "head": pr["head"]["sha"], "what": f"{kind} fix", "tried": tried, "since": f"{stopped:.0f}", "round": rnd["n"] if rnd and kind == "findings" else "",
+            "lanes": ",".join(lanes), "split": split, "rooms": ",".join(f"{cap}={left:.2f}" for cap, left in sorted(rooms.items())),
+            "trial": ",".join(f"{k}={v}" for k, v in sorted(trial.items())), "stops": mode if gate else "",
+            "paid": ",".join(f"{ev}:{tier}" for ev, tier in paid) if gate else "", "asked": asked if gate else ""}
 
 
 def stuck(repo, ids, number):
@@ -2357,6 +2374,7 @@ def cmd_autofix(args):
         # filled every pass's quota with skips and no other PR was tried for a day.
         fixed += said in ("pushed", "failed", "missed", "moved", "declined", "error", "day-capped")
         print(f"#{pr['number']}: {said}")
+        tape.mark("said", ["said", str(pr["number"])], said=said)
         # A missed tier climbs in this pass, not 15 minutes and a queue later: #1187 took four passes.
         if said != "missed":
             ours.pop(0)
