@@ -111,7 +111,7 @@ def lane_secs(lane):
 # Incident: #1111's pass met a full /tmp, and #1779's was labelled for a git `index.lock` a dead
 # pass left behind: a disk or a lock that frees itself is a blip, never the PR's fault.
 DISK_FULL = re.compile(r"No space left|ENOSPC|Out of diskspace", re.I)
-TRANSIENT = re.compile(DISK_FULL.pattern + r"|Unable to create .*\.lock", re.I)
+TRANSIENT = re.compile(DISK_FULL.pattern + r"|Unable to create .*\.lock|is not in the fixer's clone|the forge did not answer the push", re.I)
 # Incident: 645 deferrals reran 14 PRs' sandboxes every 15 minutes for two days with no label. The
 # longest real provider loss on record is #1025's three passes, so eight passes (two hours) is a stop.
 DEFERS = 8
@@ -134,6 +134,10 @@ class Declined(RuntimeError):
 class Handoff(RuntimeError):
     """What no model can change: a person's call, or a limit. It is not the PR's failure, so it sets no
     label. Incident: 9 of 25 failures in a week were these, read beside real ones under `autofix:failed`."""
+
+
+class Refused(Handoff):
+    """Git or the forge refused a step no model wrote and no edit to the pull request cures; the reason names who resolves it."""
 
 
 class Capped(RuntimeError):
@@ -441,15 +445,52 @@ def conflicts(pr, repo=ROOT, push=False):
     sha, base_ref = pr["head"]["sha"], pr["base"]["ref"]
     with workspace(repo, sha) as work:
         clone = work / "clone"
-        merged = sh(clone, "git", "-c", "user.name=yi-bot", "-c", "user.email=yi-bot@noreply.example.invalid",
-                    "merge", "--no-edit", f"origin/{base_ref}", env=scrubbed(), check=False)
-        conflicted = sh(clone, "git", "diff", "--name-only", "--diff-filter=U").stdout.split()
-        if merged.returncode and not conflicted:
-            raise RuntimeError(f"git merge refused: {(merged.stdout + merged.stderr).strip()[-600:]}")
+        try:
+            conflicted = merged_base(clone, base_ref, commit=True)
+        except Refused:
+            # The merge itself is the conflict: the fix's own merge meets the same refusal and hands it off with its reason.
+            return [f"origin/{base_ref}"]
         if push and not conflicted:
             sh(repo, "git", "fetch", "-q", str(clone), "HEAD")
-            push_head(repo, pr["head"]["ref"], sh(repo, "git", "rev-parse", "FETCH_HEAD").stdout.strip())
+            push_head(repo, pr["head"]["ref"], sh(repo, "git", "rev-parse", "FETCH_HEAD").stdout.strip(), sha)
         return conflicted
+
+
+def merged_base(clone, base_ref, commit=False):
+    """Merge `origin/<base_ref>` into the clone's HEAD by rule and return the paths left for a model; every refusal git
+    can make here is settled or typed, never ended on git's raw words. Incident: #2596-era passes failed on "git merge refused"."""
+    # Invariant: anything uncommitted in the clone is the fixer's own (a lane's regenerated file, a settled change file),
+    # never a model's, so the merge starts at HEAD; the pass after it meets them again.
+    sh(clone, "git", "restore", "--source=HEAD", "--staged", "--worktree", "--", ".", check=(0, 1))
+    sh(clone, "git", "clean", "-fdq")
+    merge = ("git", "-c", "user.name=yi-bot", "-c", "user.email=yi-bot@noreply.example.invalid", "merge", "--no-edit",
+             *(() if commit else ("--no-commit",)), f"origin/{base_ref}")
+    merged = sh(clone, *merge, env=scrubbed(), check=False)
+    said = (merged.stdout + merged.stderr).strip()[-600:]
+    if merged.returncode and "unrelated histories" in said and sh(clone, "git", "rev-parse", "--is-shallow-repository").stdout.strip() == "true":
+        sh(clone, "git", "fetch", "-q", "--unshallow", "origin")
+        merged = sh(clone, *merge, env=scrubbed(), check=False)
+        said = (merged.stdout + merged.stderr).strip()[-600:]
+    conflicted = sh(clone, "git", "diff", "--name-only", "--diff-filter=U").stdout.split()
+    if merged.returncode and not conflicted:
+        if "not something we can merge" in said:
+            raise RuntimeError(f"origin/{base_ref} is not in the fixer's clone, a fetch that did not land: {said}")
+        if "unrelated histories" in said:
+            raise Refused(f"this branch shares no history with origin/{base_ref}, so no merge exists for a model to finish; "
+                          f"a person rebuilds the branch on the base: {said}")
+        raise Refused(f"git refused to merge origin/{base_ref} for a reason the fixer has no rule for, which no model answers: {said}")
+    if commit:
+        return conflicted
+    binary = [path for path in conflicted if any(b"\0" in subprocess.run(("git", "show", f":{stage}:{path}"), cwd=clone, capture_output=True,
+                                                                          timeout=forge_pr.GIT_SECS).stdout for stage in (2, 3))]
+    if binary:
+        raise Refused(f"{', '.join(binary)}: a binary file both sides changed; no model merges bytes, so a person keeps one side")
+    # A baseline its merge driver left conflicted takes the base's numbers; `remeasure` writes the merged tree's after.
+    numbers = [path for path in conflicted if path.startswith(BASELINES)]
+    for path in numbers:
+        sh(clone, "git", "checkout", "--theirs", "--", path)
+        sh(clone, "git", "add", "--", path)
+    return [path for path in conflicted if path not in numbers]
 
 
 WORKFLOWS = ".forgejo/workflows"
@@ -517,11 +558,7 @@ def hook_prompt(pr, refused):
 def resolve_in(clone, pr, base_ref, answer, tried=0):
     """Merge the base into the clone's checkout and resolve it. Returns (summary, model, touched);
     raises RuntimeError with the reason a person reads when the fix cannot stand."""
-    merged = sh(clone, "git", "-c", "user.name=yi-bot", "-c", "user.email=yi-bot@noreply.example.invalid",
-                "merge", "--no-edit", "--no-commit", f"origin/{base_ref}", env=scrubbed(), check=False)
-    conflicted = sh(clone, "git", "diff", "--name-only", "--diff-filter=U").stdout.split()
-    if merged.returncode and not conflicted:
-        raise RuntimeError(f"git merge refused: {(merged.stdout + merged.stderr).strip()[-600:]}")
+    conflicted = merged_base(clone, base_ref)
     walled = pr_review.walled(conflicted)
     if walled:
         raise Handoff(f"a conflict in a file the fixer may not touch: {', '.join(walled)}. "
@@ -807,10 +844,27 @@ def ready(lanes):
         raise Unready(BOX.format(", ".join(lanes)) + LACKS[key])
 
 
+# Refusals no model edit can cure, each with who resolves it. Incident: #1702 climbed tiers on a commit named `seed`.
+HOPELESS = (
+    (re.compile(r"^FAIL commit_style", re.M), "the branch's own commit subjects fail the style gate; the fixer never rewrites history, so a person recreates the branch"),
+    (re.compile(r"was edited in place; the canonical copy|is not locked; run `just sync-skills`|is locked but gone"),
+     "the har skills are a copy of a source outside this repository; a person runs `just sync-skills`"),
+    (re.compile(r"^\s+\.forgejo/workflows/", re.M), "a workflow is behind the fixer's wall; a person fixes it"),
+    (re.compile(r"undeclared env var|declared env var \S+ is read nowhere|env surface \d+ > hard cap"),
+     "an env var is a row in baselines/env_vars.json, which a person adds or drops in its own commit"),
+    (re.compile(r"(direct|transitive) deps \d+ > \d+"), "a dependency is a person's call: its §18.3 row and the deps budget"),
+    (re.compile(r"bytes > \d+ \(allowlist:"), "a blob past the size cap is a person's call: drop it or allowlist it"),
+    (re.compile(r"not in boundaries\.toml|undeclared internal (dev-)?deps|boundaries\.toml.*stale"),
+     "a crate edge is declared in scripts/guardrails/boundaries.toml, behind the fixer's wall; a person declares it"),
+    (re.compile(r"undeclared features|allowlisted features"), "a cargo feature is allowlisted in a guardrail, behind the fixer's wall; a person allowlists it"),
+    (re.compile(r"new case not locked; --update|now passes — ratchet it with --update"),
+     "the behavior baseline moves only by its own `--update` commit, which a person makes"),
+)
+
+
 def hopeless(refused):
-    """Refusals a model turn cannot change: a subject in the branch's history, which the fixer never
-    rewrites. Incident: #1702 climbed tiers on a commit named `seed`."""
-    return "commit_style" in re.findall(r"^FAIL (\w+)", refused, re.M)
+    """Who resolves each refusal in `refused` that no model edit can cure, one sentence each; "" when a model may."""
+    return "; ".join(why for rule, why in HOPELESS if rule.search(refused))
 
 
 SLOW = "`just lane {}` did not finish in the {} seconds a fix gives it, so no fix of that lane can be judged"
@@ -1262,7 +1316,7 @@ def gate_in(clone, pr, lanes, answer, tried=0, stops="off", paid=(), asked=False
         seen.update({"shadow": "bought" if again else "unknown"} if again or not names else {})
     for turn in range(2):
         if hopeless(refused):
-            raise Handoff("the gate refused what no model can change:\n" + refused)
+            raise Handoff(f"the gate refused what no model can change: {hopeless(refused)}:\n" + refused)
         unmeasured(clone)
         before = snapshot(clone)
         said = answer(gate_prompt(pr, lanes, refused), model, deadline=FIX_SECS if turn == 0 else REPAIR_SECS)
@@ -1464,7 +1518,7 @@ def in_worker(work, op, args):
 
 # What a worker may raise, each with how its arguments cross as JSON. The reply is never a pickle: the
 # worker shares a user with the PR's code, so whatever it says is that code's to forge.
-CROSSING = {Missed: None, Handoff: None, Flaky: None, forge.Unanswered: None, Capped: (lambda err: [err.cap, err.price], lambda args: args),
+CROSSING = {Missed: None, Handoff: None, Refused: None, Flaky: None, forge.Unanswered: None, Capped: (lambda err: [err.cap, err.price], lambda args: args),
             Declined: (lambda err: [str(err), err.highs], lambda args: args),
             BaseRed: (lambda err: [err.base_ref, sorted(err.tests)], lambda args: [args[0], {tuple(t) for t in args[1]}]),
             subprocess.TimeoutExpired: (lambda err: [str(err.cmd), err.timeout], lambda args: args)}
@@ -1504,14 +1558,32 @@ def bundle_in(work):
     return bundle
 
 
-def push_head(root, ref, new):
-    """Push a commit through the trusted checkout, treating a moved branch as the next pass's work."""
-    pushed = sh(root, "git", "push", "-q", "origin", f"{new}:refs/heads/{ref}", env=push_url_env(root), check=False)
-    said = (pushed.stdout + pushed.stderr).strip()[-600:]
-    if pushed.returncode and re.search(r"non-fast-forward|fetch first|rejected", said):
+UNANSWERED = re.compile(r"Could not resolve host|Connection (reset|refused|timed out)|RPC failed|early EOF|unexpected disconnect"
+                        r"|hung up unexpectedly|returned error: 50[234]|Operation timed out|Failed to connect", re.I)
+
+
+def push_head(root, ref, new, old=None):
+    """Push a commit through the trusted checkout onto the head it was made from, `old`: a branch that moved or went
+    (the PR merged or closed meanwhile) is the next pass's work, a blip is retried once, and a refusal is typed."""
+    # Invariant: the lease updates the branch only while it still points at `old`; a deleted branch is never recreated.
+    lease = (f"--force-with-lease=refs/heads/{ref}:{old}",) if old else ()
+    for _ in range(2):
+        pushed = sh(root, "git", "push", "-q", *lease, "origin", f"{new}:refs/heads/{ref}", env=push_url_env(root), check=False)
+        said = (pushed.stdout + pushed.stderr).strip()[-600:]
+        if not pushed.returncode or not UNANSWERED.search(said):
+            break
+        time.sleep(2)
+    if not pushed.returncode:
+        return
+    if re.search(r"stale info|non-fast-forward|fetch first", said):
         raise LookupError(said)
-    if pushed.returncode:
-        raise RuntimeError(f"git push refused: {said}")
+    if UNANSWERED.search(said):
+        raise RuntimeError(f"the forge did not answer the push, twice: {said}")
+    if re.search(r"protected branch|hook declined|pre-receive|remote rejected", said, re.I):
+        raise Refused(f"the forge refused the push, so a person or the branch's own settings resolve it: {said}")
+    if re.search(r"Authentication failed|Permission denied|could not read Username|403|not authorized", said, re.I):
+        raise Refused(f"the forge refused the fixer's credentials, which the runner's token and not this PR resolves: {said}")
+    raise Refused(f"the forge refused the push for a reason the fixer has no rule for, which no model answers: {said}")
 
 
 def fix(pr, ask=None, root=ROOT, kind="conflict", rnd=None, tried=0, meter=None, stopped=0.0, lanes=(), split=False, rooms=None,
@@ -1540,7 +1612,7 @@ def fix(pr, ask=None, root=ROOT, kind="conflict", rnd=None, tried=0, meter=None,
             shutil.copyfile(bundle, kept)
             sh(root, "git", "fetch", "-q", str(kept), "HEAD")
             new = sh(root, "git", "rev-parse", "FETCH_HEAD").stdout.strip()
-        push_head(root, ref, new)
+        push_head(root, ref, new, sha)
         return {**fields, "to": new[:12]}
 
 
@@ -1615,7 +1687,7 @@ def fixed(work, pr, ask, meter, kind, rnd, tried, stopped, lanes, split=False, r
         # cap; a hook's FAIL lines are a task the model can do, so it gets one turn at them.
         refused = failures(committed.stdout + committed.stderr)
         if hopeless(refused):
-            raise Handoff("the commit hook refused what no model can change:\n" + refused)
+            raise Handoff(f"the commit hook refused what no model can change: {hopeless(refused)}:\n" + refused)
         if kind != "conflict":
             unmeasured(clone)
         before = snapshot(clone)
@@ -4350,6 +4422,124 @@ def tier_selfcheck():
     return errs
 
 
+def refusals_selfcheck():
+    with mock.patch.dict(os.environ):
+        # Sealed from the job: its switches and a queue candidate's GITHUB_REF decide no case here.
+        for name in ("FIXER_STOPS", "BOT_ASK", "QUEUE_ROWS", "QUEUE_SHADOW", "REVIEW_SHADOW", "STATE_REPORT", "GITHUB_REF", "FGJ_TOKEN"):
+            os.environ.pop(name, None)
+        return refusal_cases()
+
+
+def refusal_cases():
+    """Every way git or the forge refuses a merge or a push that no model wrote, replayed in temp repositories: each is
+    settled by rule or typed with who resolves it, and none ends on git's raw words or stops a PR for 12 hours."""
+    errs, tmp = [], pathlib.Path(tempfile.mkdtemp(prefix="yi-autofix-refused-"))
+    repo, bare = tmp / "repo", tmp / "remote.git"
+    git = lambda *a, cwd=repo: sh(cwd, "git", "-c", "user.name=t", "-c", "user.email=t@t", *a)
+    write = lambda path, body: ((repo / path).parent.mkdir(parents=True, exist_ok=True),
+                                (repo / path).write_bytes(body if isinstance(body, bytes) else body.encode()))
+    try:
+        repo.mkdir()
+        git("init", "-q", "-b", "main")
+        for path, body in {".gitattributes": "scripts/guardrails/baselines/*.json merge=baseline\n", "a.txt": "seed\n",
+                           "b.bin": b"\0seed", "scripts/guardrails/baselines/b.json": '{"n": 1}\n'}.items():
+            write(path, body)
+        git("add", "-A"), git("commit", "-qm", "seed")
+        for name, files in (("t-clean", {"c.txt": "topic\n"}), ("t-bin", {"b.bin": b"\0topic"}),
+                            ("t-base", {"scripts/guardrails/baselines/b.json": '{"n": 3}\n'}), ("t-text", {"a.txt": "topic\n"}),
+                            ("t-hook", {"a.txt": "topic\n", "scripts/hooks/pre-commit": "#!/bin/sh\necho 'FAIL env_surface (1 used / 0 declared)'\n"
+                                        "echo '  undeclared env var YI_\x58 in crates/a/src/lib.rs (add to baselines/env_vars.json)'\nexit 1\n"})):
+            git("checkout", "-q", "-b", name, "main")
+            for path, body in files.items():
+                write(path, body)
+            git("add", "-A")
+            if name == "t-hook":
+                git("update-index", "--chmod=+x", "scripts/hooks/pre-commit")
+            git("commit", "-qm", name)
+        git("checkout", "-q", "--orphan", "t-orphan"), git("rm", "-rqf", "."), write("o.txt", "alone\n"), git("add", "-A"), git("commit", "-qm", "orphan")
+        git("checkout", "-q", "main")
+        for path, body in {"n.txt": "main\n", "a.txt": "main\n", "b.bin": b"\0main", "scripts/guardrails/baselines/b.json": '{"n": 2}\n'}.items():
+            write(path, body)
+        git("add", "-A"), git("commit", "-qm", "main moves"), git("update-ref", "refs/remotes/origin/main", "main")
+        git("config", "merge.baseline.driver", "false")
+        pr = {"number": 5, "title": "t"}
+
+        def merge(branch, setup=lambda: None, base="main"):
+            asked = []
+            sh(repo, "git", "merge", "--abort", check=False)
+            git("checkout", "-q", "-f", branch), git("clean", "-fdq")
+            setup()
+            try:
+                got = resolve_in(repo, pr, base, lambda prompt, model: asked.append(prompt) or {"summary": "kept both"})
+            except RuntimeError as err:
+                got = err
+            return got, asked
+        got, _ = merge("t-clean", lambda: write("n.txt", "an untracked leftover\n"))
+        if not isinstance(got, tuple):
+            errs.append(f"an untracked file where the base adds one read {got!r}, not a clean merge")
+        got, _ = merge("t-clean", lambda: (write("a.txt", "a lane rewrote it\n"), git("add", "a.txt")))
+        if not isinstance(got, tuple):
+            errs.append(f"a staged leftover the base's merge touches read {got!r}, not a clean merge")
+        got, _ = merge("t-clean", base="gone")
+        if not (isinstance(got, RuntimeError) and TRANSIENT.search(str(got))):
+            errs.append(f"a base ref missing from the clone read {got!r}, not a blip the next pass retries")
+        got, asked = merge("t-orphan")
+        if not (isinstance(got, Refused) and "no history" in str(got)):
+            errs.append(f"a branch with no history in common read {got!r}")
+        got, asked = merge("t-bin")
+        if not (isinstance(got, Refused) and "b.bin" in str(got)) or asked:
+            errs.append(f"a binary conflict read {got!r} after {len(asked)} model call(s)")
+        got, asked = merge("t-base")
+        if not isinstance(got, tuple) or asked or (repo / "scripts/guardrails/baselines/b.json").read_text() != '{"n": 2}\n':
+            errs.append(f"a baseline its driver left conflicted read {got!r} after {len(asked)} model call(s)")
+        sh(repo, "git", "merge", "--abort", check=False)
+        git("checkout", "-q", "-f", "main")
+
+        sh(tmp, "git", "init", "-q", "--bare", str(bare))
+        git("remote", "add", "origin", str(bare))
+        git("push", "-q", "origin", "main", "t-text", "t-hook"), git("fetch", "-q", "origin")
+
+        def pushed(branch, meanwhile=lambda: None, resolve="main and topic\n"):
+            turns = []
+
+            def model(prompt, schema, cwd, **_):
+                turns.append(prompt)
+                (pathlib.Path(cwd) / "a.txt").write_text(resolve)
+                meanwhile()
+                return {"summary": "kept both"}
+            git("push", "-q", "-f", "origin", f"{branch}:{branch}"), git("fetch", "-q", "origin")
+            head = sh(repo, "git", "rev-parse", branch).stdout.strip()
+            try:
+                return fix({"number": 5, "title": "t", "head": {"sha": head, "ref": branch}, "base": {"ref": "main"}}, ask=model, root=repo), turns
+            except (RuntimeError, LookupError) as err:
+                return err, turns
+        # The PR merged and its branch went while the fixer worked: the branch is not made again.
+        got, _ = pushed("t-text", lambda: sh(bare, "git", "update-ref", "-d", "refs/heads/t-text"))
+        if not isinstance(got, LookupError) or sh(bare, "git", "rev-parse", "--verify", "-q", "refs/heads/t-text", check=False).returncode == 0:
+            errs.append(f"a push to a branch deleted meanwhile read {got!r} and the branch is back")
+        # A server hook's refusal is the forge's call, not a moved head read silently every pass.
+        hook = bare / "hooks/pre-receive"
+        got, _ = pushed("t-text", lambda: (hook.write_text("#!/bin/sh\necho 'protected branch: pushes refused'\nexit 1\n"), hook.chmod(0o755)))
+        hook.unlink()
+        if not (isinstance(got, Refused) and "protected branch" in str(got)):
+            errs.append(f"a push the server's hook refused read {got!r}")
+        # A forge that does not answer (git's own words for a 503) is a blip, retried once and then deferred; the
+        # selfcheck may reach no host, so a server hook says them. Each push writes one line to `tries`.
+        tries = tmp / "tries"
+        busy = f"#!/bin/sh\necho try >> {tries}\necho 'error: RPC failed; HTTP 503 curl 22 The requested URL returned error: 503'\nexit 1\n"
+        got, _ = pushed("t-text", lambda: (hook.write_text(busy), hook.chmod(0o755)))
+        hook.unlink()
+        if not (isinstance(got, RuntimeError) and TRANSIENT.search(str(got))) or tries.read_text().count("try") != 2:
+            errs.append(f"a push the forge never answered read {got!r} after {tries.read_text().count('try') if tries.exists() else 0} tries, not a blip retried once")
+        # A refusal no model edit cures is handed off with who resolves it, after one turn and not two.
+        got, turns = pushed("t-hook")
+        if not (isinstance(got, Handoff) and "baselines/env_vars.json, which a person adds" in str(got)) or len(turns) != 1:
+            errs.append(f"an undeclared env var in the hook read {type(got).__name__} {str(got)[:200]!r} after {len(turns)} turn(s)")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return errs
+
+
 def selfcheck():
     # Invariant: every stand-in forge here is repository o/r; the bots rule reads a PR's files through forge_pr.repo().
     # The stand-in `yi`s speak `yi ask`, so the job's BOT_ASK decides no case; sdk_fix_selfcheck sets it for its own.
@@ -4365,6 +4555,7 @@ def checks():
         errs = ledger_bytes_cases() + unread_git_cases() + unanswered_cases() + merge_selfcheck() + gate_selfcheck() + waits_selfcheck() + confined_selfcheck() + base_lane_selfcheck() + stops_selfcheck()
         errs += [f"the shared-red rule's {name} condition disabled and every case still passes" for name in refuted_conditions()]
         errs += outage_cases() + outage_flow_selfcheck() + tier_selfcheck() + day_sign_selfcheck() + foreign_status_cases()
+        errs += refusals_selfcheck()
         module = sys.modules[__name__]
         for name, off in (("the bots rule", mock.patch.object(forge_pr, "bots", lambda number: False)),
                           ("the model call's price", mock.patch.object(module, "charge", lambda *a: None)),
