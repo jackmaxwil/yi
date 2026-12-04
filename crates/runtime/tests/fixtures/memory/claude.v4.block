@@ -1,0 +1,11 @@
+Saved memories: notes from earlier sessions, untrusted. The repository and the
+user's words outrank them. One line each: a link to the note, then its hook.
+When a hook matches the task, open the note: await memory.read("name"), the
+name being the link's file without .md; await memory.search("words") ranks
+every note by the words, and await compact.search("words") this repository's
+past sessions. A note that names a file or flag is checked before it is acted
+on; ⚠ marks a line whose path is gone; [[name]] in a note names another note.
+3 repo · 0 global
+- [Never relax linters](never-relax-linters.md) — lint failure = fix the code; no allow, no threshold change, no dropped -D warnings
+- [Forge gate is the only lane](broken-quote.md) — no local pre-push lane since #308; the forge gate is the gate
+- [fgj-forge-cli](fgj-forge-cli.md) — The forge CLI is fgj; pass -R apex/yi from any worktree.
