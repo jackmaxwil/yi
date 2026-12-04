@@ -483,7 +483,7 @@ def merge_member(cwd, number, head, title, branch, body=""):
     done = git(*IDENTITY, "merge", "--no-ff", "-m", message, head, cwd=cwd, check=False)
     if done.returncode == 0:
         return []
-    left = git("diff", "--name-only", "--diff-filter=U", cwd=cwd).stdout.split()
+    left = [path for path in git("diff", "-z", "--name-only", "--diff-filter=U", cwd=cwd).stdout.split("\0") if path]
     git("merge", "--abort", cwd=cwd, check=False)
     return left or [done.stderr.strip()[:200]]
 

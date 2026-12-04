@@ -436,6 +436,12 @@ def sh(cwd, *args, env=None, input=None, check=True):
     return out
 
 
+def listed(cwd, *args):
+    """The paths git lists for `args`, read NUL-separated. Incident: a split on whitespace read `a b.txt` as two names and
+    a non-ASCII name in git's quotes, so neither was checked for markers and the fix committed them."""
+    return [path for path in sh(cwd, "git", args[0], "-z", *args[1:]).stdout.split("\0") if path]
+
+
 def conflicts(pr, repo=ROOT, push=False):
     """The paths a merge of the base with main's driver leaves conflicted; a clean one is pushed only on `push`."""
     sha, base_ref = pr["head"]["sha"], pr["base"]["ref"]
@@ -443,7 +449,7 @@ def conflicts(pr, repo=ROOT, push=False):
         clone = work / "clone"
         merged = sh(clone, "git", "-c", "user.name=yi-bot", "-c", "user.email=yi-bot@noreply.example.invalid",
                     "merge", "--no-edit", f"origin/{base_ref}", env=scrubbed(), check=False)
-        conflicted = sh(clone, "git", "diff", "--name-only", "--diff-filter=U").stdout.split()
+        conflicted = listed(clone, "diff", "--name-only", "--diff-filter=U")
         if merged.returncode and not conflicted:
             raise RuntimeError(f"git merge refused: {(merged.stdout + merged.stderr).strip()[-600:]}")
         if push and not conflicted:
@@ -471,7 +477,7 @@ def stale_lane(base_ref, sha, repo=ROOT):
         shown = sh(repo, "git", "show", f"{rev}:{path}", check=False)
         return None if shown.returncode else RUNS_ON.findall(shown.stdout)
 
-    changed = sh(repo, "git", "diff", "--name-only", fork, base, "--", WORKFLOWS).stdout.split()
+    changed = listed(repo, "diff", "--name-only", fork, base, "--", WORKFLOWS)
     return any(old is not None and new is not None and old != new and lane(sha, path) == old
                for path in changed for old, new in [(lane(fork, path), lane(base, path))])
 
@@ -519,7 +525,7 @@ def resolve_in(clone, pr, base_ref, answer, tried=0):
     raises RuntimeError with the reason a person reads when the fix cannot stand."""
     merged = sh(clone, "git", "-c", "user.name=yi-bot", "-c", "user.email=yi-bot@noreply.example.invalid",
                 "merge", "--no-edit", "--no-commit", f"origin/{base_ref}", env=scrubbed(), check=False)
-    conflicted = sh(clone, "git", "diff", "--name-only", "--diff-filter=U").stdout.split()
+    conflicted = listed(clone, "diff", "--name-only", "--diff-filter=U")
     if merged.returncode and not conflicted:
         raise RuntimeError(f"git merge refused: {(merged.stdout + merged.stderr).strip()[-600:]}")
     walled = pr_review.walled(conflicted)
@@ -544,7 +550,7 @@ def resolve_in(clone, pr, base_ref, answer, tried=0):
 def snapshot(clone):
     """The index entries before a model ran, held in the host's memory. Incident: a copy kept
     under the clone's .git was a file the model could overwrite to match its own staged edit."""
-    return set(sh(clone, "git", "ls-files", "-s").stdout.splitlines())
+    return set(listed(clone, "ls-files", "-s"))
 
 
 def accept(clone, conflicted, before, keep_new=lambda path: False):
@@ -552,14 +558,11 @@ def accept(clone, conflicted, before, keep_new=lambda path: False):
     tracked files, the conflicted paths and new files `keep_new` admits committed. `before` is
     `snapshot` from before the model ran, so an edit it staged and then reverted in the worktree
     is still seen. Returns (touched, note on files left out)."""
-    left = [p for p in conflicted if (clone / p).is_file() and MARKER.search((clone / p).read_text(errors="replace"))]
-    if left:
-        raise Missed(f"conflict markers left in {', '.join(left)}")
     # Git staged its own resolution of every clean path, so the worktree against the index is
     # what the model wrote, and the base's own changes to walled files are not counted against it.
     staged = {entry.split("\t", 1)[1] for entry in before ^ snapshot(clone) if "\t" in entry}
-    touched = sorted(set(sh(clone, "git", "diff", "--name-only", "--no-renames").stdout.split()) | staged | set(conflicted)
-                     | set(sh(clone, "git", "ls-files", "--others", "--exclude-standard").stdout.split()))
+    touched = sorted(set(listed(clone, "diff", "--name-only", "--no-renames")) | staged | set(conflicted)
+                     | set(listed(clone, "ls-files", "--others", "--exclude-standard")))
     # Incident: #1405's fix was thrown away whole for one baseline edit; a
     # baseline is measured, never written, so the edit is put back and the rest of the fix stands.
     numbers = [p for p in pr_review.walled(touched) if p.startswith(BASELINES)]
@@ -569,12 +572,13 @@ def accept(clone, conflicted, before, keep_new=lambda path: False):
     walled = pr_review.walled(touched)
     if walled:
         raise Missed(f"the model edited a file the fixer may not touch: {', '.join(walled)}")
-    new = sh(clone, "git", "ls-files", "--others", "--exclude-standard").stdout.split()
+    new = listed(clone, "ls-files", "--others", "--exclude-standard")
     kept = [path for path in new if keep_new(path)]
     # A build dir or a scratch file the model left would otherwise ride the merge into the PR.
+    # Invariant: the named paths go first, while a conflicted removal is still in the index for `git rm` to find by name.
+    stage(clone, [*conflicted, *kept], conflicted)
     sh(clone, "git", "add", "-u")
-    stage(clone, [*conflicted, *kept])
-    strays = sh(clone, "git", "ls-files", "--others", "--exclude-standard", "--directory").stdout.split()
+    strays = listed(clone, "ls-files", "--others", "--exclude-standard", "--directory")
     sh(clone, "git", "clean", "-fdq")
     note = f"\n\nLeft out of the commit, as files the model created: {', '.join(strays)}" if strays else ""
     if numbers:
@@ -585,14 +589,18 @@ def accept(clone, conflicted, before, keep_new=lambda path: False):
 BASELINES = "scripts/guardrails/baselines/"
 
 
-def stage(clone, paths):
+def stage(clone, paths, conflicted=()):
     """`paths` staged as the worktree has them, a removed one as its removal. Incident: #2596's modify/delete conflict,
-    resolved by keeping the deletion, failed `git add -- <path>`: git refuses a pathspec that names a file that is gone."""
+    resolved by keeping the deletion, failed `git add -- <path>`: git refuses a pathspec that names a file that is gone.
+    Invariant: a `conflicted` path is checked for markers in the same walk that stages it, so none is staged unchecked."""
     present = [path for path in paths if os.path.lexists(clone / path)]
+    left = [p for p in present if p in conflicted and (clone / p).is_file() and MARKER.search((clone / p).read_text(errors="replace"))]
+    if left:
+        raise Missed(f"conflict markers left in {', '.join(left)}")
     if present:
-        sh(clone, "git", "add", "-A", "--", *present)
+        sh(clone, "git", "--literal-pathspecs", "add", "-A", "--", *present)
     if gone := [path for path in paths if path not in present]:
-        sh(clone, "git", "rm", "-q", "--cached", "--ignore-unmatch", "--", *gone)
+        sh(clone, "git", "--literal-pathspecs", "rm", "-q", "--cached", "--", *gone)
 
 
 def put_back(clone, paths, before):
@@ -692,7 +700,7 @@ def unmeasured(clone):
 
 def ratchet(clone, base="HEAD"):
     """The `Ratchet:` subject for the baselines the worktree moved past `base`, or None."""
-    moved = sh(clone, "git", "diff", "--name-only", base, "--", "scripts/guardrails/baselines").stdout.split()
+    moved = listed(clone, "diff", "--name-only", base, "--", "scripts/guardrails/baselines")
     if not moved:
         return None
     def read(path, rev):
@@ -1236,7 +1244,7 @@ def gate_in(clone, pr, lanes, answer, tried=0, stops="off", paid=(), asked=False
     tree = lambda: sh(clone, "git", "status", "--porcelain", "--untracked-files=all").stdout
     before = tree() if stops == "on" else ""
     refused, shared, own = lane_failures(clone, lanes, pr["base"]["ref"])
-    tracked = sh(clone, "git", "ls-files").stdout.splitlines() if stops != "off" else []
+    tracked = listed(clone, "ls-files") if stops != "off" else []
     wrote = rewrote(before, tree(), tracked) if stops == "on" and refused else []
     if wrote:
         stage(clone, wrote)
@@ -1248,9 +1256,9 @@ def gate_in(clone, pr, lanes, answer, tried=0, stops="off", paid=(), asked=False
             sh(clone, "git", "restore", "--staged", "--worktree", "--", *wrote)
         summary, model, touched = resolve_in(clone, pr, pr["base"]["ref"], answer, tried)
         return summary, model, touched, True
-    staged = sh(clone, "git", "diff", "--cached", "--name-only").stdout.split()
+    staged = listed(clone, "diff", "--cached", "--name-only")
     if not refused:
-        moved = sh(clone, "git", "diff", "--name-only", "HEAD", "--", "scripts/guardrails/baselines").stdout.split()
+        moved = listed(clone, "diff", "--name-only", "HEAD", "--", "scripts/guardrails/baselines")
         if staged or moved:
             said = ([f"The gate regenerated {', '.join(wrote)}, which this head had not committed; it is committed as the gate wrote it."] if wrote else []) + (
                 ["The change files' raises, growth memo and baselines were repaired to what the gates measure."] if moved or set(staged) - set(wrote) else [])
@@ -1306,7 +1314,7 @@ def findings_in(clone, pr, rnd, answer, tried=0, floor=0, streak=0, split=False)
     model, arm = findings_tier(todo, tried, streak, floor, split, pr["number"], rnd["n"])
     before = snapshot(clone)
     said = answer(findings_prompt(pr, rnd["n"], todo), model, FINDINGS_SCHEMA)
-    own = set(sh(clone, "git", "diff", "--name-only", f"origin/{pr['base']['ref']}...HEAD").stdout.split())
+    own = set(listed(clone, "diff", "--name-only", f"origin/{pr['base']['ref']}...HEAD"))
     spared = tests_named(todo)
 
     def judged():
@@ -3704,6 +3712,28 @@ def deletion_cases():
     return errs
 
 
+def marker_name_cases():
+    """Markers left in a conflicted file are refused whatever its name: a space, a non-ASCII letter, a leading dash."""
+    odd = ("a b.txt", "\u00f1and\u00fa.txt", "-dash.txt")
+    with tempfile.TemporaryDirectory(prefix="yi-autofix-names-") as tmp:
+        repo = pathlib.Path(tmp)
+        git = lambda *a: sh(repo, "git", "-c", "user.name=t", "-c", "user.email=t@t", "--literal-pathspecs", *a)
+        git("init", "-q", "-b", "main")
+        for side in ("base", "main", "topic"):
+            if side == "topic":
+                git("checkout", "-q", "-b", "topic", "HEAD~1")
+            for name in odd:
+                (repo / name).write_text(f"{side}\n")
+            git("add", "-A", "--", *odd), git("commit", "-qm", side)
+        git("update-ref", "refs/remotes/origin/main", "main")
+        pr = {"number": 9, "title": "t", "head": {"sha": git("rev-parse", "HEAD").stdout.strip(), "ref": "topic"}}
+        try:
+            resolve_in(repo, pr, "main", lambda prompt, model: {"summary": "left them as they were"})
+        except Missed as err:
+            return [] if all(name in str(err) for name in odd) else [f"markers were refused in some odd names only: {err}"]
+        return [f"markers left in {', '.join(odd)} were staged for the commit"]
+
+
 def merge_selfcheck():
     """A baseline-only clash is no conflict and a text clash is one, named in the fixer's brief; neither is pushed."""
     errs = []
@@ -4423,7 +4453,7 @@ def checks():
     installed_passwd, box = PASSWD, pathlib.Path(tempfile.mkdtemp(prefix="yi-autofix-passwd-"))
     try:
         PASSWD = box / "passwd"
-        errs = ledger_bytes_cases() + unread_git_cases() + unanswered_cases() + merge_selfcheck() + gate_selfcheck() + waits_selfcheck() + confined_selfcheck() + base_lane_selfcheck() + stops_selfcheck() + deletion_cases() + unbuilt_cases()
+        errs = ledger_bytes_cases() + unread_git_cases() + unanswered_cases() + merge_selfcheck() + gate_selfcheck() + waits_selfcheck() + confined_selfcheck() + base_lane_selfcheck() + stops_selfcheck() + deletion_cases() + marker_name_cases() + unbuilt_cases()
         errs += [f"the shared-red rule's {name} condition disabled and every case still passes" for name in refuted_conditions()]
         errs += outage_cases() + outage_flow_selfcheck() + tier_selfcheck() + day_sign_selfcheck() + foreign_status_cases()
         module = sys.modules[__name__]
