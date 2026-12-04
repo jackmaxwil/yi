@@ -227,7 +227,20 @@ def compare(path):
         rows.append([who(at), "", *shown, verdict])
     if desk.missed:
         rows.append(["pass", "", "—", shadow.clip(f"unread: the tape holds no answer to {desk.missed[0]}"), "unread"])
-    return shadow.verdict_of(rows), list(dict.fromkeys(tuple(row) for row in rows))
+    return shadow.verdict_of(rows), list(dict.fromkeys(tuple(row) for row in rows + would_stop(path, desk.acts)))
+
+
+def would_stop(path, acts):
+    """Under FIXER_STOPS=shadow, what `on` would do otherwise on this pass: the program again over the same tape with the
+    switch on, each act that differs a row read `explained: stops on`, so the day's table counts the evidence for turning
+    it on and the pass's own verdict stays its own. A read only `on` makes reads as unread on that row."""
+    if os.environ.get("FIXER_STOPS") != "shadow":
+        return []
+    desk = Desk(path)
+    with mock.patch.dict(os.environ, {"FIXER_STOPS": "on"}):
+        program(desk)
+    gap = f" (unread: {desk.missed[0]})" if desk.missed else ""
+    return [[who(at), "", act(at, ours), act(at, theirs) + gap, "explained: stops on"] for at, ours, theirs in shadow.differences(acts, desk.acts)]
 
 
 def decided(text):
@@ -380,6 +393,9 @@ def recorded_cases():
                 verdict, rows = shadow_of(path, stops)
                 if verdict != "matched":
                     bad.append(f"{name} under FIXER_STOPS={stops}: the program read {verdict}: {rows}"[:900])
+                would = sorted({row[0] for row in rows if row[4] == "explained: stops on"})
+                if would != (["#12"] if name == "stops" and stops == "shadow" else []):
+                    bad.append(f"{name} under FIXER_STOPS={stops}: `on` would change {would}, not #12's label and fix alone")
     return bad
 
 
@@ -518,7 +534,6 @@ def workflow_cases():
     bad, workflow = [], ROOT / ".forgejo/workflows/autofix.yml"
     # Invariant: never "install fgj", whose stand-in-shaped `fgj` fails its checksum and fetches the real one over this machine's.
     names = ("fix conflicted PRs as yi-bot", "fixer shadow", "fixer shadow report")
-    run = qs.steps(workflow, names)
     env_of = lambda name: {k: "x" for k in re.findall(r"^ {10}([A-Z_]+): ", workflow.read_text().split(f"      - name: {name}\n", 1)[1].split("        run: |", 1)[0], re.M)}
     with tempfile.TemporaryDirectory(prefix="yi-fixer-workflow-") as tmp:
         tmp, bin_dir = pathlib.Path(tmp), pathlib.Path(tmp, "bin")
@@ -534,9 +549,10 @@ def workflow_cases():
                            ("python3", f'case "$1" in scripts/*) {said} >> {tmp}/ran;; *) exec {sys.executable} "$@";; esac')):
             (bin_dir / name).write_text(f"#!/bin/sh\n{body}\n")
             (bin_dir / name).chmod(0o755)
-        base = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "RUNNER_TEMP": str(tmp), "HOME": str(tmp), "GITHUB_WORKSPACE": str(repo)}
-        bash = lambda text, env: subprocess.run(("bash", "-e", "-c", text), cwd=repo, env=env, capture_output=True, text=True, timeout=60)
-        steps = lambda env, live: "".join(bash(run[name], {**base, **env_of(name), **env, **(live if name == "fix conflicted PRs as yi-bot" else {})}).stdout for name in names)
+        base = {"RUNNER_TEMP": str(tmp), "HOME": str(tmp), "GITHUB_WORKSPACE": str(repo)}
+        step = qs.step_runner(workflow, names, tmp, path=[bin_dir])
+        bash = lambda name, env: step(name, env, repo)
+        steps = lambda env, live: "".join(bash(name, {**base, **env_of(name), **env, **(live if name == "fix conflicted PRs as yi-bot" else {})}).stdout for name in names)
         tape_path = f"{tmp}/fixer-tape.jsonl"
         for shadow_on in (True, False):
             git("checkout", "-q", "--detach", heads[0])
@@ -560,14 +576,14 @@ def workflow_cases():
         pathlib.Path(tmp, "ran").write_text("")
         pathlib.Path(tmp, "fixer-job-start").write_text(str(int(WALL()) - 89 * 60))
         pathlib.Path(tape_path).write_text("{}\n")
-        late = bash(run["fixer shadow"], {**base, **env_of("fixer shadow")}).stdout
+        late = bash("fixer shadow", {**base, **env_of("fixer shadow")}).stdout
         if "of the job's limit left" not in late or pathlib.Path(tmp, "ran").read_text():
             bad.append(f"a shadow step with a minute of the job's limit left ran anyway: {late!r}")
         # A temp directory nothing can be written under, root included: the pass still runs and the shadow says it had no tape.
         pathlib.Path(tmp, "ran").write_text("")
         pathlib.Path(tmp, "file").write_text("")
         broken = {**base, "RUNNER_TEMP": f"{tmp}/file/temp"}
-        done = [bash(run[name], {**broken, **env_of(name), "FIXER_SHADOW": "on"}) for name in names]
+        done = [bash(name, {**broken, **env_of(name), "FIXER_SHADOW": "on"}) for name in names]
         passes = [line for line in pathlib.Path(tmp, "ran").read_text().splitlines() if " pr autofix " in line]
         if any(step.returncode for step in done) or len(passes) != 1 or "no pass was taped" not in done[1].stdout:
             bad.append(f"an unwritable temp directory: the steps exited {[step.returncode for step in done]} after {len(passes)} pass(es), "

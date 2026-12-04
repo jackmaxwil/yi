@@ -499,7 +499,7 @@ def workflow_cases():
     stand-in python that says where it ran: under REVIEW_SHADOW=on each call gets its own tape, and the shadow runs main's
     scripts at the job's head, with no credential in git's config or its environment; off, nothing is taped and it says so."""
     bad, workflow = [], ROOT / ".forgejo/workflows/review.yml"
-    run = qs.steps(workflow, ("review the head as yi-bot", "review shadow", "review shadow report"))
+    names = ("review the head as yi-bot", "review shadow", "review shadow report")
     with tempfile.TemporaryDirectory(prefix="yi-review-workflow-") as tmp:
         tmp, bin_dir = pathlib.Path(tmp), pathlib.Path(tmp, "bin")
         repo = tmp / "job"
@@ -512,18 +512,18 @@ def workflow_cases():
                            ("python3", f'case "$1" in scripts/*) {said} >> {tmp}/ran;; *) exec {sys.executable} "$@";; esac')):
             (bin_dir / name).write_text(f"#!/bin/sh\n{body}\n")
             (bin_dir / name).chmod(0o755)
-        base = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "RUNNER_TEMP": str(tmp), "HOME": str(tmp)}
+        step = qs.step_runner(workflow, names, tmp, path=[bin_dir])
+        base = {"RUNNER_TEMP": str(tmp), "HOME": str(tmp)}
         for event, shadow_on in (("pull_request_target", True), ("schedule", True), ("pull_request_target", False)):
             git("checkout", "-q", "--detach", heads[0])
             git("config", "http.https://forge.example/.extraheader", "AUTHORIZATION: basic SECRET")
             pathlib.Path(tmp, "ran").write_text("")
             for leftover in tmp.glob("review-*"):
                 leftover.unlink()
-            script = run["review the head as yi-bot"].replace("${{ github.event_name }}", event).replace("${{ github.event.pull_request.number }}", "7")
-            bash = lambda text, env: subprocess.run(("bash", "-e", "-c", text), cwd=repo, env=env, capture_output=True, text=True, timeout=60).stdout
-            out = bash(script, {**base, **step_env(workflow, "review the head as yi-bot"), "REVIEW_SHADOW": "on" if shadow_on else ""})
-            out += bash(run["review shadow"], {**base, **step_env(workflow, "review shadow")})
-            out += bash(run["review shadow report"], {**base, **step_env(workflow, "review shadow report")})
+            fill = {"${{ github.event_name }}": event, "${{ github.event.pull_request.number }}": "7"}
+            out = step("review the head as yi-bot", {**base, **step_env(workflow, "review the head as yi-bot"), "REVIEW_SHADOW": "on" if shadow_on else ""}, repo, fill).stdout
+            out += step("review shadow", {**base, **step_env(workflow, "review shadow")}, repo).stdout
+            out += step("review shadow report", {**base, **step_env(workflow, "review shadow report")}, repo).stdout
             ran = [line.split(" ", 1)[1] for line in pathlib.Path(tmp, "ran").read_text().splitlines()]
             calls = [("sweep", "sweep")] if event == "schedule" else [("1", "review 7"), ("2", "review 7")]
             tapes = [f"{tmp}/review-tape-{name}.jsonl" for name, _ in calls]
@@ -538,11 +538,9 @@ def workflow_cases():
         pathlib.Path(tmp, "ran").write_text("")
         pathlib.Path(tmp, "file").write_text("")
         broken = {**base, "RUNNER_TEMP": f"{tmp}/file/temp"}
-        script = run["review the head as yi-bot"].replace("${{ github.event_name }}", "pull_request_target").replace("${{ github.event.pull_request.number }}", "7")
-        done = subprocess.run(("bash", "-e", "-c", script), cwd=repo, env={**broken, **step_env(workflow, "review the head as yi-bot"), "REVIEW_SHADOW": "on"},
-                              capture_output=True, text=True, timeout=60)
-        shadowed = subprocess.run(("bash", "-e", "-c", run["review shadow"]), cwd=repo, env={**broken, **step_env(workflow, "review shadow")},
-                                  capture_output=True, text=True, timeout=60).stdout
+        fill = {"${{ github.event_name }}": "pull_request_target", "${{ github.event.pull_request.number }}": "7"}
+        done = step("review the head as yi-bot", {**broken, **step_env(workflow, "review the head as yi-bot"), "REVIEW_SHADOW": "on"}, repo, fill)
+        shadowed = step("review shadow", {**broken, **step_env(workflow, "review shadow")}, repo).stdout
         reviews = [line for line in pathlib.Path(tmp, "ran").read_text().splitlines() if " pr review 7 " in line]
         if done.returncode or len(reviews) != 2 or "no call was taped" not in shadowed:
             bad.append(f"an unwritable temp directory: the review step exited {done.returncode} after {len(reviews)} review call(s), "
