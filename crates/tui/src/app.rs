@@ -648,6 +648,7 @@ impl App {
                 args,
             } => {
                 self.note_question(&tool_name, &args);
+                self.armed_wait = false;
                 if tool_name == crate::transcript::ANSWER_TOOL {
                     return;
                 }

@@ -736,11 +736,27 @@ fn an_armed_wait_keeps_the_orb_live_until_the_next_turn() -> TestResult {
         },
         is_error: false,
     });
+    app.reduce_agent(AgentEvent::ToolExecutionEnd {
+        tool_call_id: "b1".to_owned(),
+        tool_name: "bash".to_owned(),
+        result: yi_types::event::ToolResult {
+            content: vec![],
+            details: json!({}),
+            usage: None,
+            added_tool_names: None,
+            terminate: None,
+        },
+        is_error: false,
+    });
     app.reduce_agent(AgentEvent::AgentEnd {
         messages: Vec::new(),
         reason: Some(yi_types::event::RunEnd::Stop),
     });
-    assert_eq!(app.orb_state(), Some(OrbState::Awaiting));
+    assert_eq!(
+        app.orb_state(),
+        Some(OrbState::Awaiting),
+        "a call in the same batch ending after the wait disarmed the orb"
+    );
     app.reduce_agent(AgentEvent::AgentStart);
     app.reduce_agent(AgentEvent::AgentEnd {
         messages: Vec::new(),
@@ -772,5 +788,59 @@ fn a_wait_that_failed_to_arm_leaves_the_orb_at_rest() -> TestResult {
         reason: Some(yi_types::event::RunEnd::Stop),
     });
     assert_eq!(app.orb_state(), None);
+    Ok(())
+}
+
+fn armed() -> App {
+    let mut app = running();
+    app.set_kitty(true);
+    app.reduce_agent(AgentEvent::ToolExecutionEnd {
+        tool_call_id: "w3".to_owned(),
+        tool_name: "wait".to_owned(),
+        result: yi_types::event::ToolResult {
+            content: vec![],
+            details: json!({"detached": true, "watch": "watch-3"}),
+            usage: None,
+            added_tool_names: None,
+            terminate: Some(true),
+        },
+        is_error: false,
+    });
+    app
+}
+
+fn ended(mut app: App) -> App {
+    app.reduce_agent(AgentEvent::AgentEnd {
+        messages: Vec::new(),
+        reason: Some(yi_types::event::RunEnd::Stop),
+    });
+    app
+}
+
+/// Dies with an armed orb over a session that moved on, a call after the wait or a fresh
+/// session, or offering an Esc that has no turn to interrupt.
+#[test]
+fn an_armed_orb_offers_no_interrupt_and_rests_once_the_session_moves_on() -> TestResult {
+    let mut app = ended(armed());
+    let shown = screen(&mut app);
+    assert!(
+        shown.contains("Waiting…") && !shown.contains("interrupt"),
+        "{shown}"
+    );
+    app.apply(yi_tui::port::Reply::Fresh {
+        name: "fresh".to_owned(),
+    });
+    assert_eq!(app.orb_state(), None, "a fresh session kept the old wait");
+    let mut app = armed();
+    app.reduce_agent(AgentEvent::ToolExecutionStart {
+        tool_call_id: "b2".to_owned(),
+        tool_name: "bash".to_owned(),
+        args: json!({"command": "true"}),
+    });
+    assert_eq!(
+        ended(app).orb_state(),
+        None,
+        "a call after the wait kept it armed"
+    );
     Ok(())
 }

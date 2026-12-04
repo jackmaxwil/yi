@@ -7,7 +7,7 @@ use yi_ai::faux::{faux_assistant_message, faux_model, faux_text};
 use yi_runtime::goal::Checker;
 use yi_runtime::provider::ProviderStream;
 use yi_runtime::schedule::watcher::{
-    MAX_OUTPUT_BYTES, REPEAT_FAILURES_LIMIT, probe_once, render_row,
+    DEFAULT_INTERVAL_MS, MAX_OUTPUT_BYTES, REPEAT_FAILURES_LIMIT, probe_once, render_row,
 };
 use yi_runtime::schedule::{HeartbeatService, JobStore, Scheduler, clock};
 use yi_runtime::session::{AgentSession, SessionConfig};
@@ -686,13 +686,26 @@ fn watcher_cancelled_wait_stays_cancelled_until_reblocked_on_a_new_watch() -> Te
     Ok(())
 }
 
+fn slow(probe: &str) -> WatcherSpec {
+    WatcherSpec {
+        every_ms: Some(DEFAULT_INTERVAL_MS),
+        ..spec(probe)
+    }
+}
+
 /// Dies with a watch on a file that never exists polling to its limit: 20 probes each printed
 /// `No such file or directory`, read as "not met yet", and the session was never woken.
 #[test]
 fn a_probe_failing_the_same_way_every_time_ends_the_watch_with_its_error() -> TestResult {
     let dir = Scratch::new("watcher-repeat")?;
     let checker = Checker::default();
-    let mut job = WatcherJob::new(spec("grep -q '^exit=' /nonexistent/yi-watch.log"), 1_000);
+    let probe = "grep -q '^exit=' /nonexistent/yi-watch.log";
+    let mut fast = WatcherJob::new(spec(probe), 1_000);
+    for round in 0..=REPEAT_FAILURES_LIMIT {
+        let woke = probe_once(&mut fast, &dir, &checker, 1_000 * (round + 2));
+        assert!(woke.is_none(), "a 1 s watch ended {round} s in: {woke:?}");
+    }
+    let mut job = WatcherJob::new(slow(probe), 1_000);
     for round in 1..REPEAT_FAILURES_LIMIT {
         let woke = probe_once(&mut job, &dir, &checker, 1_000 * (round + 1));
         assert!(
@@ -703,8 +716,12 @@ fn a_probe_failing_the_same_way_every_time_ends_the_watch_with_its_error() -> Te
     let woke = probe_once(&mut job, &dir, &checker, 60_000);
     assert_eq!(woke, Some(WatcherTrigger::Failed));
     let reason = job.trigger_reason.as_deref().unwrap_or_default();
-    assert!(reason.contains("No such file or directory"), "{reason}");
-    assert!(reason.contains("in a row"), "{reason}");
+    assert!(
+        reason.contains("exited 2") && reason.contains("in a row"),
+        "{reason}"
+    );
+    let output = job.last_output.as_deref().unwrap_or_default();
+    assert!(output.contains("No such file or directory"), "{output}");
     Ok(())
 }
 
@@ -714,7 +731,7 @@ fn a_probe_failing_the_same_way_every_time_ends_the_watch_with_its_error() -> Te
 fn a_probe_with_output_or_changing_errors_keeps_watching() -> TestResult {
     let dir = Scratch::new("watcher-repeat-ok")?;
     let checker = Checker::default();
-    let mut working = WatcherJob::new(spec("echo 'step 5/100'; echo noise >&2; exit 1"), 1_000);
+    let mut working = WatcherJob::new(slow("echo 'step 5/100'; echo noise >&2; exit 1"), 1_000);
     for round in 0..=REPEAT_FAILURES_LIMIT {
         let woke = probe_once(&mut working, &dir, &checker, 1_000 * (round + 2));
         assert!(
@@ -722,7 +739,7 @@ fn a_probe_with_output_or_changing_errors_keeps_watching() -> TestResult {
             "a probe with output ended the watch: {woke:?}"
         );
     }
-    let mut changing = WatcherJob::new(spec("echo \"fail $(date +%N)$RANDOM\" >&2; exit 3"), 1_000);
+    let mut changing = WatcherJob::new(slow("echo \"fail $(date +%N)$RANDOM\" >&2; exit 3"), 1_000);
     for round in 0..=REPEAT_FAILURES_LIMIT {
         let woke = probe_once(&mut changing, &dir, &checker, 1_000 * (round + 2));
         assert!(woke.is_none(), "different errors ended the watch: {woke:?}");
@@ -761,9 +778,6 @@ async fn a_watcher_whose_ticks_are_held_says_so_in_its_row() -> TestResult {
         .next()
         .ok_or("no watcher stored")?;
     let row = render_row(&job, 3_000);
-    assert!(
-        row.contains("ticks held while the session is busy"),
-        "{row}"
-    );
+    assert!(row.contains("ticks skipped since its last probe"), "{row}");
     Ok(())
 }
