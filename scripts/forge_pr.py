@@ -1366,11 +1366,9 @@ def selfcheck():
         globals()["bots"] = real_bots
         globals().update(fgj_api=saved_forge[0], repo=saved_forge[1])
     real_measure, _ = fake_measure(([], [], 0, ([], [])))
-    # Incident: the guardrails run this selfcheck once per switch round at once, and a fixed name raced across them.
-    handle, name = tempfile.mkstemp(prefix="forge_pr_selfcheck_body-", suffix=".md")
-    os.close(handle)
-    body_file = pathlib.Path(name)
-    body_file.write_text("## Summary\n\nwords\n")
+    with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as handle:
+        handle.write("## Summary\n\nwords\n")
+    body_file = pathlib.Path(handle.name)
     globals()["pull"] = lambda n: {"number": n, "title": "Keep the gate"}
     try:
         with contextlib.redirect_stdout(io.StringIO()) as seen:
@@ -1391,10 +1389,9 @@ def selfcheck():
     gate.measure = lambda: (([], [], 200, ([], [])), None)
     prefill = "## UI changes\n\nNone.\n"
     unlisted = "".join(f"## {title}\n\nwords\n\n" for title in gate.REQUIRED if title != "UI changes")
-    handle, name = tempfile.mkstemp(prefix="forge_pr_selfcheck_check-", suffix=".md")
-    os.close(handle)
-    body_file = pathlib.Path(name)
-    body_file.write_text(unlisted)
+    with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as handle:
+        handle.write(unlisted)
+    body_file = pathlib.Path(handle.name)
     issue_ok, judged, real_check, real_run = gate.issue_problems, [], check_problems, subprocess.run
     gate.issue_problems = lambda *a: []
     globals()["check_problems"] = lambda title, body: judged.append(body) or real_check(title, body)

@@ -6,14 +6,16 @@ same file. The full list is [Configuration](../reference/config.md).
 ## Themes
 
 ```json
-{ "theme": { "dark": "tide", "light": "chalk", "toolColor": false } }
+{ "theme": { "dark": "tide", "light": "chalk", "callColor": true, "resultColor": false } }
 ```
 
 - **Palettes.** `theme.dark` and `theme.light` each name one of the 104 shipped themes or a file at
   `~/.yi/themes/<name>.json` in oh-my-pi's shape. `/theme` lists them and previews one as the list moves.
-- **Tool cards.** `theme.toolColor` unset keeps every tool result one quiet tone, with `FAIL`,
-  `error` and `ok` words, file paths and line numbers still marked. `true` colours results by
-  language. The command a tool ran is highlighted either way.
+- **Tool cards.** Two switches, both on unless set to `false`. `theme.callColor` colours the
+  code a tool call ran, a shell command or a notebook cell. `theme.resultColor` colours its
+  result: code by language, search hits, file paths and `FAIL`, `error` and `ok` words. Off,
+  that side is one tone with no colour at all. `theme.toolColor` is the older switch for both
+  and is read wherever one of the two is unset.
 
 ## Helpers in the composer
 

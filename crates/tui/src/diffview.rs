@@ -1,3 +1,4 @@
+use pulldown_cmark::{Event, Options, Parser, Tag};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr;
@@ -38,6 +39,8 @@ struct Row {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 struct Hunk {
     rows: Vec<Row>,
+    /// Invariant: only a hunk read from line one knows which of its rows sit in a fence.
+    top: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,7 +82,10 @@ fn parse(patch: &str) -> Vec<FileDiff> {
             if let Some((old, new)) = hunk_starts(line) {
                 old_no = old;
                 new_no = new;
-                file.hunks.push(Hunk::default());
+                file.hunks.push(Hunk {
+                    rows: Vec::new(),
+                    top: old <= 1 && new <= 1,
+                });
             }
             continue;
         }
@@ -270,11 +276,16 @@ fn row_lines(
     width: usize,
     theme: &Theme,
     mut lang: Option<&mut Lang>,
+    prose: bool,
 ) -> Vec<Line<'static>> {
     let Some(row) = rows.get(index) else {
         return Vec::new();
     };
     let emphasis = emphasis_for(rows, index);
+    let width_left = content_width(gutter_width, width);
+    let drawn = prose
+        .then(|| prose_lines(&row.text, width_left, theme))
+        .filter(|lines| !lines.is_empty());
     let style = theme.diff_row(row.kind);
     let gutter = if repeats_previous(rows, index) {
         " ".repeat(gutter_width)
@@ -282,10 +293,14 @@ fn row_lines(
         format!("{:>width$}", row.number, width = gutter_width)
     };
     let mut out = Vec::new();
-    for (chunk_no, chunk) in split_width(&row.text, content_width(gutter_width, width))
-        .into_iter()
-        .enumerate()
-    {
+    let markdown = drawn.is_some();
+    let chunks = drawn.unwrap_or_else(|| {
+        split_width(&row.text, width_left)
+            .into_iter()
+            .map(Line::raw)
+            .collect()
+    });
+    for (chunk_no, chunk) in chunks.into_iter().enumerate() {
         let first = chunk_no == 0;
         let mut spans = vec![
             Span::raw(INDENT.to_owned()),
@@ -307,26 +322,55 @@ fn row_lines(
             ),
             Span::styled(" │ ".to_owned(), style.gutter),
         ];
-        match (emphasis.filter(|_| first), lang.as_deref_mut()) {
-            (Some((start, end)), _) => {
-                spans.extend(emphasized(&row.text, &chunk, start, end, &style));
+        if markdown {
+            let base = if row.kind == DiffRowKind::Removed {
+                style.content.add_modifier(Modifier::DIM)
+            } else {
+                style.content
+            };
+            // The row's own colour wins, so polarity still reads where no fill is drawn.
+            spans.extend(
+                (chunk.spans.into_iter())
+                    .map(|span| Span::styled(span.content, span.style.patch(base))),
+            );
+        } else {
+            let chunk = chunk.to_string();
+            match (emphasis.filter(|_| first), lang.as_deref_mut()) {
+                (Some((start, end)), _) => {
+                    spans.extend(emphasized(&row.text, &chunk, start, end, &style));
+                }
+                // A deletion keeps its syntax colours dimmed, so the polarity still
+                // reads when both sides are highlighted.
+                (None, Some(lang)) => {
+                    let base = if row.kind == DiffRowKind::Removed {
+                        style.content.add_modifier(Modifier::DIM)
+                    } else {
+                        style.content
+                    };
+                    spans.extend(highlight::spans(&chunk, lang, theme, base));
+                }
+                (None, None) => spans.push(Span::styled(chunk, style.content)),
             }
-            // A deletion keeps its syntax colours dimmed, so the polarity still
-            // reads when both sides are highlighted.
-            (None, Some(lang)) => {
-                let base = if row.kind == DiffRowKind::Removed {
-                    style.content.add_modifier(Modifier::DIM)
-                } else {
-                    style.content
-                };
-                spans.extend(highlight::spans(&chunk, lang, theme, base));
-            }
-            (None, None) => spans.push(Span::styled(chunk, style.content)),
         }
         pad(&mut spans, width, &style);
         out.push(Line::from(spans));
     }
     out
+}
+
+/// A markdown row drawn as the chat draws it, less a heading's rule and the blank rows around
+/// it; an indented row's meaning (nesting, continuation, code) is its neighbours', so it stays.
+fn prose_lines(text: &str, width: usize, theme: &Theme) -> Vec<Line<'static>> {
+    if text.starts_with(char::is_whitespace) {
+        return Vec::new();
+    }
+    crate::markdown::render(text, width, theme)
+        .into_iter()
+        .filter(|line| {
+            let shown = line.to_string();
+            !shown.trim().is_empty() && !shown.trim().chars().all(|ch| ch == '━')
+        })
+        .collect()
 }
 
 /// The range is over the whole row, so a wrapped row carries it on the first
@@ -411,6 +455,47 @@ fn widest(files: &[FileDiff]) -> usize {
     max.to_string().len().max(GUTTER_MIN)
 }
 
+/// Rows of a markdown hunk kept as source: a fence, a table, html, front matter or a two-row
+/// heading, whose one row alone renders as something it is not. Each side parses as its own file.
+fn markdown_raw(rows: &[Row]) -> Vec<bool> {
+    let mut raw = vec![false; rows.len()];
+    for skipped in [DiffRowKind::Added, DiffRowKind::Removed] {
+        let (mut source, mut starts, mut kept) = (String::new(), Vec::new(), Vec::new());
+        for (index, row) in rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| row.kind != skipped)
+        {
+            kept.push(index);
+            starts.push(source.len());
+            source.push_str(&row.text);
+            source.push('\n');
+        }
+        let options = Options::ENABLE_TABLES | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS;
+        for (event, range) in Parser::new_ext(&source, options).into_offset_iter() {
+            let line = crate::markdown::line_start(&source, range.start);
+            let first = starts.partition_point(|start| *start < line);
+            let end = starts.partition_point(|start| *start < range.end);
+            let whole = match event {
+                Event::Start(Tag::Heading { .. }) => end.saturating_sub(first) > 1,
+                Event::Start(
+                    Tag::CodeBlock(_) | Tag::Table(_) | Tag::HtmlBlock | Tag::MetadataBlock(_),
+                ) => true,
+                _ => false,
+            };
+            if !whole {
+                continue;
+            }
+            for &index in kept.get(first..end).unwrap_or_default() {
+                if let Some(slot) = raw.get_mut(index) {
+                    *slot = true;
+                }
+            }
+        }
+    }
+    raw
+}
+
 /// Renders a unified patch as transcript rows. `budget` decides how much of a
 /// long change survives; the footer names what it dropped.
 pub fn render(patch: &str, width: usize, theme: &Theme, budget: DiffBudget) -> Vec<Line<'static>> {
@@ -423,6 +508,9 @@ pub fn render(patch: &str, width: usize, theme: &Theme, budget: DiffBudget) -> V
     let cut = budgeted(parsed, budget);
     let mut out = Vec::new();
     for file in &cut.files {
+        let prose = [".md", ".markdown"]
+            .iter()
+            .any(|ext| file.path.to_ascii_lowercase().ends_with(ext));
         let mut lang = highlight::lang_for(&file.path);
         if named {
             out.push(Line::from(Span::styled(
@@ -437,6 +525,7 @@ pub fn render(patch: &str, width: usize, theme: &Theme, budget: DiffBudget) -> V
                     theme.dim_style(),
                 )));
             }
+            let raw = (prose && hunk.top).then(|| markdown_raw(&hunk.rows));
             for position in 0..hunk.rows.len() {
                 out.extend(row_lines(
                     &hunk.rows,
@@ -445,6 +534,8 @@ pub fn render(patch: &str, width: usize, theme: &Theme, budget: DiffBudget) -> V
                     width,
                     theme,
                     lang.as_mut(),
+                    raw.as_ref()
+                        .is_some_and(|raw| raw.get(position) == Some(&false)),
                 ));
             }
         }
