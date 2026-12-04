@@ -4353,7 +4353,7 @@ def tier_selfcheck():
 def selfcheck():
     # Invariant: every stand-in forge here is repository o/r; the bots rule reads a PR's files through forge_pr.repo().
     # The stand-in `yi`s speak `yi ask`, so the job's BOT_ASK decides no case; sdk_fix_selfcheck sets it for its own.
-    with mock.patch.object(forge_pr, "repo", lambda: "o/r"), mock.patch.dict(os.environ, {"BOT_ASK": "cli"}), without_env("FIXER_STOPS"):
+    with mock.patch.object(forge_pr, "repo", lambda: "o/r"), mock.patch.dict(os.environ, {"BOT_ASK": "cli"}):
         return checks()
 
 

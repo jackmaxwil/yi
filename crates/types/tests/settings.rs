@@ -464,10 +464,7 @@ fn the_unset_roles_notice_names_each_role_and_what_stays_off_and_is_silent_when_
     assert_eq!(unset_roles_notice(&[]), None);
     let said = unset_roles_notice(&["models.suggester", "models.advisor"]).unwrap_or_default();
     assert!(said.contains("suggester (no next-prompt line)"), "{said}");
-    assert!(
-        said.contains("advisor (no second-opinion review)"),
-        "{said}"
-    );
+    assert!(said.contains("advisor (no review of the work)"), "{said}");
     assert!(said.contains("Settings > Models"), "{said}");
 }
 

@@ -39,7 +39,9 @@ impl crate::session::AgentSession {
             .iter()
             .filter_map(|(id, _)| {
                 let named = match *id {
-                    "models.advisor" => self.advisor().is_some(),
+                    "models.advisor" => self
+                        .advisor()
+                        .is_some_and(|advisor| advisor.config.reviewer),
                     "models.selector" => self.selector.lock().is_ok_and(|slot| slot.is_some()),
                     "models.rewriter" => self.rewriter().is_some(),
                     "models.suggester" => self.suggester().is_some(),
@@ -50,6 +52,7 @@ impl crate::session::AgentSession {
             .collect()
     }
 
+    /// The model that picks the lines of a cut bash output, read when tools are installed.
     pub fn set_selector(&self, selector: Option<Selector>) {
         if let Ok(mut slot) = self.selector.lock() {
             *slot = selector.map(Arc::new);

@@ -25,10 +25,7 @@ impl Group {
     fn heading(self) -> (&'static str, &'static str) {
         match self {
             Self::Chat => ("CHAT", "what you talk to"),
-            Self::Helpers => (
-                "HELPERS",
-                "small side jobs · each stays off until you pick a model",
-            ),
+            Self::Helpers => ("HELPERS", "side jobs · off until you pick a model"),
             Self::Search => ("SEARCH", ""),
             Self::Advanced => ("ADVANCED", ""),
         }
@@ -128,8 +125,6 @@ pub(super) fn rows(settings: &Settings) -> Vec<&SettingRow> {
     out
 }
 
-pub(super) const CARD_COUNT: usize = CARDS.len();
-
 pub(super) fn active(settings: &Settings) -> bool {
     super::tab_name(settings.tab) == TAB && settings.rows.is_some() && settings.wizard.is_none()
 }
@@ -166,16 +161,11 @@ fn state_of(settings: &Settings, row: &SettingRow) -> (String, State) {
     if row.id == MAIN || off_when_unset(&row.id).is_some() {
         return ("Pick a model".to_owned(), State::Off);
     }
-    let default = match row.id.as_str() {
-        "thinking" => Some("medium"),
-        "models.summarizer" => Some("same as Main model"),
-        "models.webSearch" => Some("deepseek/deepseek-v4-flash"),
-        _ => None,
-    };
-    (
-        default.map_or_else(|| shown(row), str::to_owned),
-        State::Default,
-    )
+    let default = ["unset is ", "unset, "]
+        .iter()
+        .find_map(|lead| row.help.split_once(lead))
+        .map(|(_, default)| format!("{default} (default)"));
+    (default.unwrap_or_else(|| shown(row)), State::Default)
 }
 
 enum Block {
@@ -185,11 +175,24 @@ enum Block {
     Toggle,
 }
 
-fn why_lines(why: &str, width: usize) -> Vec<Line<'static>> {
-    yi_tui::wrap::wrap_line(&Line::raw(why), width.saturating_sub(5).max(1), "")
-        .into_iter()
-        .take(3)
-        .collect()
+fn why_lines(why: &str, width: usize) -> Vec<String> {
+    let wrapped = yi_tui::wrap::wrap_line(&Line::raw(why), width.saturating_sub(5).max(1), "");
+    let mut lines: Vec<String> = wrapped
+        .iter()
+        .map(|line| {
+            line.spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect()
+        })
+        .collect();
+    if lines.len() > 3 {
+        lines.truncate(3);
+        if let Some(last) = lines.last_mut() {
+            last.push('…');
+        }
+    }
+    lines
 }
 
 fn blocks(rows: &[&SettingRow], width: usize) -> Vec<(Block, usize)> {
@@ -230,8 +233,10 @@ pub(super) fn window(
         .iter()
         .rposition(|row| *row == Some(settings.cursor))
         .unwrap_or(start);
-    let (first, room) = super::window(settings, visible, end, slots.len());
-    (slots, first.min(start), room)
+    let full = visible.saturating_sub(4);
+    let room = full.saturating_sub(usize::from(slots.len() > full)).max(1);
+    let first = crate::panes::first_row(end, room).min(start);
+    (slots, first, room)
 }
 
 pub(super) fn slots(settings: &Settings, width: usize) -> Vec<Option<usize>> {
@@ -255,10 +260,11 @@ fn full(spans: Vec<Span<'static>>, width: usize, base: Style) -> Line<'static> {
 }
 
 fn rule(theme: &Theme, width: usize, title: &str, note: &str) -> Line<'static> {
-    let note = if note.is_empty() {
+    let room = width.saturating_sub(title.chars().count().saturating_add(6));
+    let note = if note.is_empty() || room == 0 {
         String::new()
     } else {
-        format!(" {note}")
+        format!(" {}", clip(note, room).trim_end())
     };
     let used = title.chars().count().saturating_add(note.chars().count());
     Line::from(vec![
@@ -290,19 +296,19 @@ fn helpers_off(settings: &Settings) -> usize {
         .count()
 }
 
-fn head(settings: &Settings, theme: &Theme) -> Vec<Line<'static>> {
-    let off = helpers_off(settings);
-    let status = match off {
-        0 => Line::styled("  every helper is on", theme.dim_style()),
-        1 => Line::styled(
-            "  1 helper is off · pick a model for it to turn it on",
+fn head(settings: &Settings, theme: &Theme, width: usize) -> Vec<Line<'static>> {
+    let (text, style) = match helpers_off(settings) {
+        0 => ("  every helper is on".to_owned(), theme.dim_style()),
+        1 => (
+            "  1 helper is off · pick a model to turn it on".to_owned(),
             Style::default().fg(theme.warning),
         ),
-        n => Line::styled(
-            format!("  {n} helpers are off · pick a model for each to turn it on"),
+        n => (
+            format!("  {n} helpers are off · pick a model to turn each on"),
             Style::default().fg(theme.warning),
         ),
     };
+    let status = Line::styled(clip(&text, width), style);
     vec![
         Line::from(vec![
             Span::styled(
@@ -327,8 +333,11 @@ fn toggle(settings: &Settings, theme: &Theme, width: usize) -> Vec<Line<'static>
         rule(theme, width, "▾ ADVANCED", "a hides")
     } else {
         Line::styled(
-            format!(
-                "  ▸ Advanced · catalog, routing, rewriter tuning, custom providers · {more} more   a"
+            clip(
+                &format!(
+                    "  ▸ Advanced · catalog, routing, rewriter tuning, custom providers · {more} more   a"
+                ),
+                width,
             ),
             theme.dim_style(),
         )
@@ -412,7 +421,7 @@ fn card_lines(
             vec![
                 lead(" "),
                 Span::styled(
-                    clip(&value, room.saturating_sub(cta.len()))
+                    clip(&value, room.saturating_sub(cta.chars().count()))
                         .trim_end()
                         .to_owned(),
                     value_style,
@@ -423,12 +432,7 @@ fn card_lines(
             base,
         ),
     ];
-    for line in why_lines(why_of(row), width) {
-        let text: String = line
-            .spans
-            .iter()
-            .map(|span| span.content.as_ref())
-            .collect();
+    for text in why_lines(why_of(row), width) {
         out.push(full(
             vec![lead(" "), Span::styled(text, base.patch(theme.dim_style()))],
             width,
@@ -445,7 +449,7 @@ fn cards(settings: &Settings, theme: &Theme, width: usize, visible: usize) -> Ve
     let mut all: Vec<Line<'static>> = Vec::new();
     for (block, _) in &blocks(&rows, width) {
         match block {
-            Block::Head => all.extend(head(settings, theme)),
+            Block::Head => all.extend(head(settings, theme, width)),
             Block::Rule(group) => {
                 let (title, note) = group.heading();
                 all.push(rule(theme, width, title, note));
@@ -483,7 +487,7 @@ fn cards(settings: &Settings, theme: &Theme, width: usize, visible: usize) -> Ve
 fn picker(
     settings: &Settings,
     theme: &Theme,
-    width: usize,
+    (width, visible): (usize, usize),
     (query, cursor): (&str, usize),
 ) -> Vec<Line<'static>> {
     let rows = rows(settings);
@@ -498,12 +502,7 @@ fn picker(
             Span::styled("  pick a model", theme.dim_style()),
         ]),
     ];
-    for line in why_lines(row.map_or("", |row| why_of(row)), width) {
-        let text: String = line
-            .spans
-            .iter()
-            .map(|span| span.content.as_ref())
-            .collect();
+    for text in why_lines(row.map_or("", |row| why_of(row)), width) {
         out.push(Line::styled(format!("  {text}"), theme.dim_style()));
     }
     out.push(Line::default());
@@ -517,7 +516,10 @@ fn picker(
         theme.dim_style(),
     ));
     let found = search::hits(&settings.models, query);
-    let (start, shown_rows) = yi_tui::popup::window(cursor, found.len());
+    let (_, most) = yi_tui::popup::window(0, found.len());
+    let room = most.min(visible.saturating_sub(out.len().saturating_add(5)).max(1));
+    let start = crate::panes::first_row(cursor, room);
+    let shown_rows = found.len().saturating_sub(start).min(room);
     let mark = Style::default()
         .fg(theme.warning)
         .add_modifier(Modifier::BOLD);
@@ -541,27 +543,28 @@ fn picker(
         ));
         out.push(full(spans, width, base));
     }
-    out.push(Line::styled(
-        match (found.len(), settings.models.len()) {
-            (0, _) => {
-                "    no model matches · type provider/id to use one that is not listed".to_owned()
-            }
-            (n, all) if shown_rows < n => {
-                format!("    … {n} of {all} models match · ↑↓ to reach the rest")
-            }
-            (n, _) => format!("    {n} models"),
-        },
-        theme.dim_style(),
-    ));
+    let said = match (found.len(), settings.models.len()) {
+        (0, 0) => "    no models listed · type a provider/id".to_owned(),
+        (0, _) => "    no match · enter takes a typed provider/id".to_owned(),
+        (n, all) if shown_rows < n => {
+            format!("    … {n} of {all} models match · ↑↓ to reach the rest")
+        }
+        (n, _) => format!("    {n} models"),
+    };
+    out.push(Line::styled(clip(&said, width), theme.dim_style()));
     out
 }
 
-fn info(settings: &Settings, theme: &Theme) -> Line<'static> {
+fn info(settings: &Settings, theme: &Theme, width: usize) -> Line<'static> {
     if let Some(status) = &settings.status {
-        return Line::styled(format!("  {status}"), Style::default().fg(theme.warning));
+        let said = clip(&format!("  {status}"), width);
+        return Line::styled(said, Style::default().fg(theme.warning));
     }
     if let Some(busy) = &settings.busy {
-        return Line::styled(format!("  working: {busy}…"), theme.dim_style());
+        return Line::styled(
+            clip(&format!("  working: {busy}…"), width),
+            theme.dim_style(),
+        );
     }
     match (&settings.edit, rows(settings).get(settings.cursor)) {
         (Some(Edit::Search { .. }), _) => Line::styled(
@@ -579,31 +582,25 @@ fn info(settings: &Settings, theme: &Theme) -> Line<'static> {
     }
 }
 
-fn hint(settings: &Settings) -> &'static str {
-    match &settings.edit {
-        Some(Edit::Search { .. }) => "  ↑↓ choose · ⏎ save · esc back",
-        Some(Edit::Type(_)) => "  type · ⏎ save · empty unsets · esc cancel",
-        Some(Edit::Pick { .. }) => "  ↑↓ choose · ⏎ save · esc cancel",
-        None => {
-            let row = rows(settings).get(settings.cursor).copied();
-            match (row.map(control), settings.advanced) {
-                (Some(Control::Model), false) => {
-                    "  ↑↓ move · ⏎ pick a model · u back to default · a advanced · ←→ tab"
-                }
-                (Some(Control::Model), true) => {
-                    "  ↑↓ move · ⏎ pick a model · u back to default · a hide advanced · ←→ tab"
-                }
-                (Some(Control::Step), _) => {
-                    "  ↑↓ move · space toggle · u unset · a advanced · ←→ tab"
-                }
-                (Some(Control::Pick(_)), _) => {
-                    "  ↑↓ move · ⏎ choose · space next · u unset · a advanced · ←→ tab"
-                }
-                (Some(Control::Edit), _) => "  ↑↓ move · ⏎ edit · u unset · a advanced · ←→ tab",
-                _ => "  ↑↓ move · ⏎ open config.json · a advanced · ←→ tab",
-            }
-        }
-    }
+fn hint(settings: &Settings) -> String {
+    let keys = match &settings.edit {
+        Some(Edit::Search { .. }) => return "  ↑↓ choose · ⏎ save · esc back".to_owned(),
+        Some(Edit::Type(_)) => return "  type · ⏎ save · empty unsets · esc cancel".to_owned(),
+        Some(Edit::Pick { .. }) => return "  ↑↓ choose · ⏎ save · esc cancel".to_owned(),
+        None => match rows(settings).get(settings.cursor).copied().map(control) {
+            Some(Control::Model) => "⏎ pick · u default",
+            Some(Control::Step) => "space toggle · u unset",
+            Some(Control::Pick(_)) => "⏎ choose · space next · u unset",
+            Some(Control::Edit) => "⏎ edit · u unset",
+            Some(Control::Theme | Control::Note) | None => "⏎ open config.json",
+        },
+    };
+    let fold = if settings.advanced {
+        "a hide advanced"
+    } else {
+        "a advanced"
+    };
+    format!("  ↑↓ move · {keys} · {fold} · ←→ tab")
 }
 
 /// Everything under the tab strip: the cards (or the model picker once one is open) and the
@@ -615,10 +612,15 @@ pub(super) fn body(
     visible: usize,
 ) -> Vec<Line<'static>> {
     let mut out = match &settings.edit {
-        Some(Edit::Search { query, cursor }) => picker(settings, theme, width, (query, *cursor)),
+        Some(Edit::Search { query, cursor }) => {
+            picker(settings, theme, (width, visible), (query, *cursor))
+        }
         _ => cards(settings, theme, width, visible),
     };
-    out.push(info(settings, theme));
-    out.push(Line::styled(hint(settings), theme.dim_style()));
+    out.push(info(settings, theme, width));
+    out.push(Line::styled(
+        clip(&hint(settings), width),
+        theme.dim_style(),
+    ));
     out
 }

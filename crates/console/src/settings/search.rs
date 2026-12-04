@@ -36,10 +36,9 @@ pub(super) fn key(
         KeyCode::Enter => {
             let typed = query.trim();
             let whole = typed.contains('/') && !typed.contains(char::is_whitespace);
-            let chosen = if whole && !settings.models.iter().any(|route| route == typed) {
-                Some(typed.to_owned())
-            } else {
-                listed.get(cursor).map(|route| (*route).clone())
+            let chosen = match listed.get(cursor) {
+                Some(route) => Some((*route).clone()),
+                None => whole.then(|| typed.to_owned()),
             };
             return match chosen {
                 Some(route) => commit(settings, options, Value::String(route)),

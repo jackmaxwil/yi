@@ -94,9 +94,9 @@ pub fn comma_list(text: &str) -> Vec<String> {
 
 /// Model roles that do nothing until named: the pages flag them and a session start lists them.
 pub const OFF_WHEN_UNSET: [(&str, &str); 4] = [
-    ("models.advisor", "no second-opinion review"),
+    ("models.advisor", "no review of the work"),
     ("models.selector", "cut bash output is not narrowed"),
-    ("models.rewriter", "no improve control in the composer"),
+    ("models.rewriter", "drafts are sent as typed"),
     ("models.suggester", "no next-prompt line"),
 ];
 
@@ -120,7 +120,7 @@ pub fn unset_roles_notice(unset: &[&str]) -> Option<String> {
         })
         .collect();
     Some(format!(
-        "model roles not set: {} · set them under Settings > Models",
+        "model roles not set: {} · set them in yi console under Settings > Models",
         named.join(", ")
     ))
 }

@@ -339,12 +339,9 @@ pub fn key(settings: &mut Settings, key: KeyEvent, options: &[acp::SessionConfig
         }
         KeyCode::Char('a') if models::active(settings) => {
             settings.advanced = !settings.advanced;
-            let last = count(settings, options).saturating_sub(1);
-            settings.cursor = settings.cursor.min(if settings.advanced {
-                last
-            } else {
-                models::CARD_COUNT.saturating_sub(1)
-            });
+            settings.cursor = settings
+                .cursor
+                .min(count(settings, options).saturating_sub(1));
             Intent::None
         }
         KeyCode::Enter => begin(settings, options, How::Key),
@@ -677,7 +674,7 @@ pub(crate) fn targets(
             .collect()
     } else {
         let total = count(settings, options);
-        let (first, room) = window(settings, usize::from(inner.height), settings.cursor, total);
+        let (first, room) = window(settings, usize::from(inner.height));
         let listed = list_height(settings);
         (first..total.min(first.saturating_add(room)))
             .map(|row| {
@@ -808,7 +805,7 @@ pub fn view(
         lines.push(Line::styled(text, style));
     }
     let rows = shown_rows(settings, options, cmd);
-    let (first, room) = window(settings, visible, settings.cursor, rows.len());
+    let (first, room) = window(settings, visible);
     if waiting(settings) {
         lines.push(Line::styled(
             " asking the daemon for the config…",
@@ -964,22 +961,17 @@ pub fn view(
 }
 
 /// The row window `view` draws and a press resolves against: the first row and how many fit.
-fn window(settings: &Settings, visible: usize, cursor: usize, total: usize) -> (usize, usize) {
-    let room = if models::active(settings) {
-        let full = visible.saturating_sub(4);
-        full.saturating_sub(usize::from(total > full)).max(1)
-    } else {
-        let wizard = settings
-            .wizard
-            .as_ref()
-            .map_or(0, |_| yi_tui::wizard::HEADER_LINES);
-        let reserved = if ext::is_ext(settings.tab) { 10 } else { 8 } + wizard;
-        visible
-            .saturating_sub(reserved)
-            .saturating_sub(list_height(settings))
-            .max(1)
-    };
-    (crate::panes::first_row(cursor, room), room)
+fn window(settings: &Settings, visible: usize) -> (usize, usize) {
+    let wizard = settings
+        .wizard
+        .as_ref()
+        .map_or(0, |_| yi_tui::wizard::HEADER_LINES);
+    let reserved = if ext::is_ext(settings.tab) { 10 } else { 8 } + wizard;
+    let room = visible
+        .saturating_sub(reserved)
+        .saturating_sub(list_height(settings))
+        .max(1);
+    (crate::panes::first_row(settings.cursor, room), room)
 }
 
 #[cfg(test)]
@@ -1425,21 +1417,67 @@ mod theme_rows {
     }
 
     #[test]
-    fn a_complete_unlisted_model_route_wins_over_fuzzy_matches() -> TestResult {
-        for (query, expected) in [
-            ("anthropic/claude-haiku-5", "anthropic/claude-haiku-5"),
-            ("anthropic/claude-haiku-5-5", "anthropic/claude-haiku-5-5"),
-            ("haiku", "anthropic/claude-haiku-5-5"),
+    fn enter_saves_the_model_the_picker_highlights_even_for_a_query_with_a_slash() -> TestResult {
+        let theme = Theme::new(ColorTier::TrueColor, true);
+        for (query, downs) in [
+            ("anthropic/", 0),
+            ("openai/gpt", 1),
+            ("anthropic/claude-haiku-5", 0),
         ] {
-            let mut settings = on_suggester(&["anthropic/claude-haiku-5-5"])?;
+            let mut settings = on_suggester(&[
+                "anthropic/claude-haiku-5-5",
+                "openai/gpt-5",
+                "openai/gpt-5-mini",
+            ])?;
             press(&mut settings, KeyCode::Enter);
             for ch in query.chars() {
                 press(&mut settings, KeyCode::Char(ch));
             }
+            for _ in 0..downs {
+                press(&mut settings, KeyCode::Down);
+            }
+            let drawn: Vec<String> = view(&settings, &[], false, 80, 40, &theme)
+                .iter()
+                .map(text)
+                .collect();
+            let lit = drawn
+                .iter()
+                .find_map(|row| row.trim_start().strip_prefix("▌ "))
+                .map(|row| row.trim().to_owned())
+                .ok_or("no highlighted model")?;
             let saved = press(&mut settings, KeyCode::Enter);
             assert!(
-                matches!(&saved, Intent::SaveDefault { value, .. } if value == expected),
-                "query {query:?} saved another model"
+                matches!(&saved, Intent::SaveDefault { value, .. } if value == lit.as_str()),
+                "query {query:?} saved another model than the lit {lit}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_short_pane_keeps_the_highlighted_model_and_the_match_count_on_screen() -> TestResult {
+        let routes: Vec<String> = (0..20).map(|n| format!("p/model-{n:02}")).collect();
+        let routes: Vec<&str> = routes.iter().map(String::as_str).collect();
+        let theme = Theme::new(ColorTier::TrueColor, true);
+        for (height, downs) in [(16, 7), (17, 7), (16, 0)] {
+            let mut settings = on_suggester(&routes)?;
+            press(&mut settings, KeyCode::Enter);
+            for _ in 0..downs {
+                press(&mut settings, KeyCode::Down);
+            }
+            let drawn: Vec<String> = view(&settings, &[], false, 80, height, &theme)
+                .iter()
+                .map(text)
+                .take(height)
+                .collect();
+            let lit = format!("▌ p/model-{downs:02}");
+            assert!(
+                drawn.iter().any(|row| row.trim_start().starts_with(&lit)),
+                "{height} rows, {downs} down: {drawn:#?}"
+            );
+            assert!(
+                drawn.iter().any(|row| row.contains("of 20 models match")),
+                "{height} rows: {drawn:#?}"
             );
         }
         Ok(())
