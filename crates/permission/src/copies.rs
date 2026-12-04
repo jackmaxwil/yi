@@ -22,6 +22,10 @@ pub fn worktrees(dir: &Path) -> Result<Option<(PathBuf, Vec<PathBuf>)>, String> 
     let (_, mut copies) = checkout(common.clone());
     for entry in listed {
         let entry = entry.map_err(|error| unread(&admin, error))?;
+        // git reads only folders here, so a stray file (a Mac's `.DS_Store`) names no worktree.
+        if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
         let file = entry.path().join("gitdir");
         let text = match std::fs::read_to_string(&file) {
             Ok(text) => text,

@@ -443,7 +443,8 @@ fn git_at(at: &std::path::Path, args: &[&str]) -> Result<(), Box<dyn Error>> {
 }
 
 /// Dies with a worktree git 2.48 records by a relative path read from Yi's own folder, which left
-/// that copy outside every wall; and with an unreadable list taken as a short one, not refused.
+/// that copy outside every wall; an unreadable list taken as a short one; and a `.DS_Store` beside
+/// the copies' folders refusing the whole list.
 #[test]
 fn a_relative_worktree_is_found_and_an_unreadable_list_is_refused() -> TestResult {
     let scratch = Scratch::new("yi-copies")?;
@@ -467,6 +468,8 @@ fn a_relative_worktree_is_found_and_an_unreadable_list_is_refused() -> TestResul
     // The form `git worktree add --relative-paths` writes: relative to the file's own folder.
     let admin = repo.join(".git/worktrees/w");
     std::fs::write(admin.join("gitdir"), "../../../../w/.git\n")?;
+    std::fs::write(repo.join(".git/worktrees/.DS_Store"), [0_u8, 1, 2])?;
+    std::fs::write(repo.join(".git/worktrees/stray"), "left by a tool\n")?;
     let listed = yi_permission::worktrees(&repo)?.ok_or("no repository")?;
     assert_eq!(listed.1, vec![repo.clone(), tree], "{listed:?}");
     std::fs::remove_file(admin.join("gitdir"))?;

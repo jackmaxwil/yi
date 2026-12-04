@@ -19,9 +19,20 @@ impl Wall {
                     self.binding.0.clone(),
                     self.binding.1.clone(),
                     Some(why.into()),
+                    self.binding.3.clone(),
                 ),
                 ..self
             },
+        }
+    }
+
+    /// The entries a copy is mapped from: the launch's own, a child's with its parents', so a
+    /// call maps a few entries rather than every copy mapped before.
+    pub(super) fn mapped_from(&self) -> [Vec<PathBuf>; 2] {
+        match (&self.binding.3, &self.binding.1) {
+            (Some(from), _) => from.as_ref().clone(),
+            (None, Some(given)) => [given.0.clone(), given.1.clone()],
+            (None, None) => [self.deny_write.clone(), self.deny_read.clone()],
         }
     }
 
@@ -37,14 +48,7 @@ impl Wall {
         pool: Option<&(PathBuf, Vec<PathBuf>)>,
     ) -> Result<Self, String> {
         let whole = self.binding() && self.unjudged().is_none();
-        let given = self
-            .binding
-            .1
-            .as_deref()
-            .map(|(write, read, _)| [write, read]);
-        let given = given
-            .unwrap_or([&self.deny_write, &self.deny_read])
-            .map(Vec::clone);
+        let given = self.mapped_from();
         let mut repos: Vec<Vec<PathBuf>> = Vec::new();
         let mut mapped: [Vec<PathBuf>; 2] = [Vec::new(), Vec::new()];
         for (side, list) in given.iter().enumerate() {
@@ -77,7 +81,7 @@ impl Wall {
         }
         if whole {
             let judged = Some(std::sync::Arc::new(self.deny_read.clone()));
-            self.binding = Launched(judged, self.binding.1.clone(), None);
+            self.binding = Launched(judged, self.binding.1.clone(), None, self.binding.3.clone());
         }
         Ok(self)
     }
@@ -106,6 +110,25 @@ impl Wall {
         profile.deny_read.extend_from_slice(&self.deny_read);
         Ok(())
     }
+}
+
+/// A session's wall and scope put into a profile as each use builds it, so a list that could
+/// not be read refuses that use and the next use reads it again.
+pub(crate) type Fence =
+    std::sync::Arc<dyn Fn(&mut yi_tools::Sandbox) -> Result<(), String> + Send + Sync>;
+
+/// The [`Fence`] of a session working in `cwd` with lanes under `home`, `slots` of them.
+pub(crate) fn session_fence(
+    wall: Wall,
+    broker: Option<std::sync::Arc<crate::permission::PermissionBroker>>,
+    (home, cwd, slots): (PathBuf, PathBuf, u8),
+) -> Fence {
+    std::sync::Arc::new(move |profile| {
+        let pool = || crate::lane::slot_folders(&home, &cwd, slots);
+        wall.fence_at(profile, pool)?;
+        *profile = crate::permission::rescoped(broker.as_deref(), profile.clone(), &cwd)?;
+        Ok(())
+    })
 }
 
 /// The copies of the known repository holding `entry`, and its path under the deepest one, so a
@@ -285,6 +308,76 @@ mod tests {
                 wall.deny_write
             );
         }
+        Ok(())
+    }
+
+    /// Dies with a list unreadable as the session is wired turning its profile into none for the
+    /// session's life: spec checks ran unconfined and the kernel named a missing sandbox. Each use
+    /// now refuses naming the list, and the next use, once it reads, is fenced.
+    #[test]
+    fn a_fence_that_cannot_be_built_refuses_each_use_and_holds_once_it_can()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let made = std::env::temp_dir().join(format!("yi-wall-refence-{}", std::process::id()));
+        let repo = made.join("project");
+        std::fs::create_dir_all(&repo)?;
+        let (made, repo) = (made.canonicalize()?, repo.canonicalize()?);
+        git(&repo, &["init", "-q", "-b", "main"])?;
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "first"])?;
+        git(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "--detach",
+                &made.join("w").display().to_string(),
+            ],
+        )?;
+        let given = serde_json::json!({"deny_read": ["secrets.env"]});
+        let wall = Wall::from_kwargs(given.as_object().ok_or("object")?, &repo)?.launched()?;
+        let fence = super::session_fence(wall, None, (made.join("home"), repo.clone(), 1));
+        let gitdir = repo.join(".git/worktrees/w/gitdir");
+        let kept = std::fs::read_to_string(&gitdir)?;
+        std::fs::remove_file(&gitdir)?;
+        std::fs::create_dir(&gitdir)?;
+        let base = yi_tools::Sandbox::for_workspace(&repo, &made.join("home"), None);
+        let options = crate::kernel::KernelServiceOptions {
+            cwd: repo.clone(),
+            home: made.join("home"),
+            session_dir: None,
+            family_dir: None,
+            host: std::sync::Arc::new(crate::kernel::HostRegistry::default()),
+            on_restore: None,
+            on_boot: None,
+            sandbox: Some(base),
+            snapshot_key: None,
+            per_session_state: false,
+            cell_ceiling: None,
+        };
+        let kernel = crate::kernel::KernelService::new(options).with_fence(fence);
+        let refused = kernel.profile().err().unwrap_or_default();
+        let landed = made.join("ran");
+        let check =
+            yi_types::spec::CheckCommand::try_from(format!("touch {}", landed.display()).as_str())?;
+        let kind = yi_types::spec::RunKind::Run;
+        let timeout = std::time::Duration::from_secs(30);
+        let run = crate::spec::run::run_check(&check, &repo, timeout, kind, Err(&refused), None);
+        std::fs::remove_dir_all(&gitdir)?;
+        std::fs::write(&gitdir, kept)?;
+        let fenced = kernel.profile()?.ok_or("no profile")?;
+        let ran = landed.exists();
+        std::fs::remove_dir_all(&made)?;
+        assert!(
+            refused.contains("could not be read") && refused.contains("gitdir"),
+            "{refused}"
+        );
+        let named = matches!(&run.outcome, yi_types::spec::Outcome::NotRun(yi_types::spec::NotRun::Spawn { error }) if *error == refused);
+        assert!(named && !ran, "the check ran unfenced: {:?}", run.outcome);
+        assert!(
+            fenced.deny_read.contains(&made.join("w/secrets.env")),
+            "{:?}",
+            fenced.deny_read
+        );
         Ok(())
     }
 }

@@ -92,7 +92,7 @@ impl<'a> ShellCheck<'a> {
             Env::Keyless => "sh",
             Env::Allowlist(_) => "/bin/sh",
         };
-        let mut shell = self.checker.shell(program, self.command, self.cwd);
+        let mut shell = self.checker.shell(program, self.command, self.cwd)?;
         if let Env::Allowlist(declared) = self.env {
             shell.command.env_clear();
             let proxy: Vec<(String, String)> = lease_env(shell.lease.as_ref()).collect();

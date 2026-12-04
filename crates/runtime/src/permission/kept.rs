@@ -158,17 +158,23 @@ impl PermissionBroker {
 
     /// `profile` held to this holder's write scope, its globs rooted at `tree`, the folder the
     /// holder works in, and at its place in every other copy of the repository (#2587, #2589).
-    pub(crate) fn scoped(&self, profile: yi_tools::Sandbox, tree: &Path) -> yi_tools::Sandbox {
+    pub(crate) fn scoped(
+        &self,
+        profile: yi_tools::Sandbox,
+        tree: &Path,
+    ) -> Result<yi_tools::Sandbox, String> {
         let globs = self.scope_globs();
         let held = profile.scoped(tree, &globs);
-        // The file tools refuse a write when the list cannot be read; a profile holds what reads.
-        let copies = match globs.is_empty() {
-            true => Vec::new(),
-            false => yi_permission::same_place(tree).unwrap_or_default(),
-        };
-        copies
+        if globs.is_empty() {
+            return Ok(held);
+        }
+        // Invariant: a scope that cannot be held in every copy refuses, never holds one copy.
+        let copies = yi_permission::same_place(tree).map_err(|why| {
+            format!("this run's write scope holds in every working copy of the repository, and git's list of them could not be read ({why}), so this command is refused rather than run under part of it")
+        })?;
+        Ok(copies
             .iter()
-            .fold(held, |held, copy| held.scoped(copy, &globs))
+            .fold(held, |held, copy| held.scoped(copy, &globs)))
     }
 
     /// Refused unasked, what no contained run serves a held holder: a walled child's host need, a
@@ -201,7 +207,8 @@ impl PermissionBroker {
         // A fork tree's scope is rooted at that tree, which a child's broker does not hold as cwd.
         let tree = (path.ancestors()).find(|dir| dir.join(".git").exists());
         let tree = tree.filter(|top| !self.cwd.starts_with(top));
-        let refuses = |tree: &Path| self.scoped(sandbox.clone(), tree).scope_refuses(path);
+        let scoped = |tree: &Path| self.scoped(sandbox.clone(), tree);
+        let refuses = |tree: &Path| !scoped(tree).is_ok_and(|held| !held.scope_refuses(path));
         if refuses(&self.cwd) || tree.is_some_and(refuses) {
             return Some(crate::gate::scope_refusal(path));
         }
@@ -326,7 +333,7 @@ pub(crate) fn rescoped(
     broker: Option<&PermissionBroker>,
     profile: yi_tools::Sandbox,
     tree: &Path,
-) -> yi_tools::Sandbox {
+) -> Result<yi_tools::Sandbox, String> {
     match broker {
         Some(broker) => broker.scoped(
             yi_tools::Sandbox {
@@ -335,7 +342,7 @@ pub(crate) fn rescoped(
             },
             tree,
         ),
-        None => profile,
+        None => Ok(profile),
     }
 }
 
@@ -345,10 +352,10 @@ pub(crate) fn job_sandbox(
     broker: Option<&PermissionBroker>,
     boot: yi_tools::Sandbox,
     tree: &Path,
-) -> yi_tools::Sandbox {
-    let mut profile = rescoped(broker, boot, tree);
+) -> Result<yi_tools::Sandbox, String> {
+    let mut profile = rescoped(broker, boot, tree)?;
     (profile.writable).extend(broker.iter().flat_map(|broker| broker.kept_writes()));
-    profile
+    Ok(profile)
 }
 
 /// Never widened, even through a link: `$HOME`, `~/.yi` (harness, MCP store, config, sessions,
@@ -536,14 +543,14 @@ mod tests {
         );
         broker.grant_scope("docs/**")?;
         let fresh = yi_tools::Sandbox::for_workspace(&tree, &tree.join("home"), None);
-        let boot = job_sandbox(Some(&broker), fresh, &tree);
+        let boot = job_sandbox(Some(&broker), fresh, &tree)?;
         std::fs::create_dir_all(tree.join("docs"))?;
-        let job = job_sandbox(Some(&broker), boot.clone(), &tree);
+        let job = job_sandbox(Some(&broker), boot.clone(), &tree)?;
         let opened =
             boot.scope_refuses(&tree.join("docs/x")) && !job.scope_refuses(&tree.join("docs/x"));
         std::fs::remove_dir(tree.join("docs"))?;
         std::os::unix::fs::symlink(".", tree.join("docs"))?;
-        let linked = job_sandbox(Some(&broker), job.clone(), &tree);
+        let linked = job_sandbox(Some(&broker), job.clone(), &tree)?;
         let shut = linked.scope_refuses(&tree.join("x"));
         std::fs::remove_dir_all(&tree)?;
         assert!(
@@ -609,6 +616,52 @@ mod tests {
             "a grant the wall closes in a later worktree was kept"
         );
         assert!(open, "with no wall the grant holds");
+        Ok(())
+    }
+
+    /// Dies with a scope-only run whose copies list cannot be read giving a kernel `bash()` job
+    /// the scope at its own tree alone: the job then wrote, in another copy, what the scope refuses.
+    #[test]
+    fn a_kernel_job_under_a_scope_it_cannot_hold_everywhere_is_refused()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let made = std::env::temp_dir().join(format!("yi-kept-scope-{}", std::process::id()));
+        let repo = made.join("project");
+        std::fs::create_dir_all(&repo)?;
+        let (made, repo) = (made.canonicalize()?, repo.canonicalize()?);
+        let git = |args: &[&str]| {
+            let who = ["-c", "user.name=t", "-c", "user.email=t@t"];
+            crate::lane::git(&repo, &[&who[..], args].concat())
+        };
+        git(&["init", "-q", "-b", "main"])?;
+        git(&["commit", "-q", "--allow-empty", "-m", "first"])?;
+        git(&[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            &made.join("w").display().to_string(),
+        ])?;
+        let gitdir = repo.join(".git/worktrees/w/gitdir");
+        std::fs::remove_file(&gitdir)?;
+        std::fs::create_dir(&gitdir)?;
+        let sandbox = yi_tools::Sandbox::for_workspace(&repo, &made.join("home"), None);
+        let events = tokio::sync::broadcast::channel(4).0;
+        let broker = super::PermissionBroker::new(
+            crate::PermissionMode::Auto,
+            repo.clone(),
+            Vec::new(),
+            None,
+            events,
+        )
+        .with_sandbox(Some(sandbox.clone()));
+        broker.grant_scope("src/**")?;
+        let job = job_sandbox(Some(&broker), sandbox, &repo);
+        std::fs::remove_dir_all(&made)?;
+        let why = job.err().unwrap_or_default();
+        assert!(
+            why.contains("could not be read") && why.contains("refused"),
+            "{why}"
+        );
         Ok(())
     }
 }

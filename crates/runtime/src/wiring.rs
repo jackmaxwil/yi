@@ -178,8 +178,6 @@ impl RuntimeWiring {
         let private = self.writable_kernel_dir();
         let mut sandbox = crate::workspace_sandbox(&self.cwd, &self.home, private.as_deref())?;
         sandbox.host_owned.extend(self.sessions_dir.clone());
-        let pool = || crate::lane::slot_folders(&self.home, &self.cwd, self.lane_slots);
-        self.wall.fence_at(&mut sandbox, pool).ok()?;
         sandbox
             .deny_write
             .extend(crate::permission::claude_dir(self.broker.as_deref()));
@@ -196,8 +194,12 @@ impl RuntimeWiring {
             sandbox.deny_write.push(self.family_dir());
         }
         crate::permission::narrow_loopback(&mut sandbox, &self.wall);
-        let broker = self.broker.as_deref();
-        Some(crate::permission::rescoped(broker, sandbox, &self.cwd))
+        Some(sandbox)
+    }
+
+    pub(crate) fn session_fence(&self) -> crate::wall::Fence {
+        let place = (self.home.clone(), self.cwd.clone(), self.lane_slots);
+        crate::wall::session_fence(self.wall.clone(), self.broker.clone(), place)
     }
 
     /// A walled session's family spills, own transcript and kernel state, named as a kernel boots
@@ -620,6 +622,7 @@ fn wire_kernel(
     );
     let service = crate::kernel::KernelService::new(options).with_holder(wiring);
     let service = service.with_registry(registry);
+    let service = service.with_fence(wiring.session_fence());
     Arc::new(service.with_own_paths(wiring.own_paths(session)))
 }
 
@@ -636,7 +639,7 @@ fn job_profile(
         let Some(profile) = profile.clone() else {
             return Ok(None);
         };
-        let mut profile = crate::permission::job_sandbox(broker.as_deref(), profile, &cwd);
+        let mut profile = crate::permission::job_sandbox(broker.as_deref(), profile, &cwd)?;
         wall.clone().everywhere(None).fence(&mut profile)?;
         profile
             .spared

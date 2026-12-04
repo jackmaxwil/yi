@@ -5,6 +5,9 @@ use yi_tools::ToolKind;
 use yi_types::url::{Scheme, Url};
 
 mod copies;
+mod store;
+pub(crate) use copies::{Fence, session_fence};
+use store::files_under;
 pub mod table;
 
 /// Design §11 overlay, plan §3.4: a reduction of the child's capability set, never an
@@ -35,6 +38,7 @@ pub struct Launched(
     Option<std::sync::Arc<Vec<PathBuf>>>,
     Option<std::sync::Arc<Given>>,
     Option<std::sync::Arc<String>>,
+    Option<std::sync::Arc<[Vec<PathBuf>; 2]>>,
 );
 
 /// What a session journals: the write and read entries as the launch gave them, before
@@ -146,6 +150,14 @@ impl Wall {
         if parent.binding() {
             self.unlaunchable()?;
         }
+        let from = parent.mapped_from();
+        let from = [0, 1].map(|side| {
+            let own = [&self.deny_write, &self.deny_read].map(Vec::clone);
+            [own, from.clone()]
+                .into_iter()
+                .flat_map(|lists| lists[side].clone())
+                .collect()
+        });
         let mut judged = self.deny_read.clone();
         judged.extend(
             parent
@@ -163,7 +175,11 @@ impl Wall {
             self.image.clone_from(&parent.image);
         }
         if parent.binding() {
-            self.binding = Launched(Some(std::sync::Arc::new(judged)), None, None);
+            let (judged, from) = (
+                Some(std::sync::Arc::new(judged)),
+                Some(std::sync::Arc::new(from)),
+            );
+            self.binding = Launched(judged, None, None, from);
         }
         self.table = parent.table;
         Ok(self)
@@ -179,6 +195,7 @@ impl Wall {
                 Some(std::sync::Arc::new(judged)),
                 self.binding.1.clone(),
                 None,
+                self.binding.3.clone(),
             );
         }
         self.deny_read.extend(added);
@@ -237,6 +254,7 @@ impl Wall {
                 Some(std::sync::Arc::new(self.deny_read.clone())),
                 given,
                 None,
+                self.binding.3.clone(),
             );
         }
         self
@@ -284,7 +302,7 @@ impl Wall {
         let mut wall = wall.map_err(Unlaunchable::Copies)?;
         wall.unlaunchable()?;
         let judged = Some(std::sync::Arc::new(wall.deny_read.clone()));
-        wall.binding = Launched(judged, Some(std::sync::Arc::new(given)), None);
+        wall.binding = Launched(judged, Some(std::sync::Arc::new(given)), None, None);
         Ok(wall)
     }
 
@@ -689,16 +707,7 @@ impl Wall {
         {
             return Err(Unlaunchable::GitDir(entry.display().to_string()));
         }
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(STORE_CHECK_SECS);
-        let mut histories = Vec::new();
-        for (judged, entry) in self.deny_read.iter().enumerate() {
-            if std::time::Instant::now() > deadline {
-                return Err(Unlaunchable::Slow(judged, self.deny_read.len()));
-            }
-            if let Some(refused) = stored(entry, &mut histories) {
-                return Err(refused.into());
-            }
-        }
+        store::judge(&self.deny_read)?;
         let plain = |host: &str| {
             let address = host.strip_prefix('[').and_then(|v6| v6.strip_suffix(']'));
             let address = address.is_some_and(|v6| {
@@ -735,110 +744,6 @@ fn network_host(url: &str) -> Option<&str> {
 /// Incident: a repository with 146 worktrees took minutes per entry; the launch check stops here.
 const STORE_CHECK_SECS: u64 = 60;
 
-/// The most files under one walled folder whose bytes a launch is checked against the store for.
-const STORE_FILES_MAX: usize = 4096;
-
-/// Whether git stores `entry` or a path under it: in the index, any commit, the reflog, or as the
-/// bytes it holds now. Outside any repository means no `.git` above it, never a git error.
-fn stored(entry: &Path, histories: &mut Vec<(PathBuf, String)>) -> Option<StoredRead> {
-    let entry = real(entry);
-    let refuse = |why: String| {
-        Some(StoredRead {
-            path: entry.display().to_string(),
-            why,
-        })
-    };
-    let dir = entry.ancestors().find(|dir| dir.is_dir())?;
-    if !(dir.ancestors()).any(|at| at.join(".git").symlink_metadata().is_ok()) {
-        return None;
-    }
-    let git = |at: &Path, args: &[&str]| crate::lane::git(at, args).map_err(|e| e.to_string());
-    let top = match git(dir, &["rev-parse", "--show-toplevel"]) {
-        Ok(top) => real(Path::new(top.trim())),
-        Err(said) => return refuse(format!("git could not name its repository ({said})")),
-    };
-    let Ok(rel) = entry.strip_prefix(&top) else {
-        return refuse(format!(
-            "it lies outside the repository git names, {}",
-            top.display()
-        ));
-    };
-    let rel = rel.to_string_lossy();
-    let spec = format!(":(literal,top){}", if rel.is_empty() { "." } else { &rel });
-    let asks = [
-        (
-            vec!["ls-files", "-z", "--", spec.as_str()],
-            "it is tracked in the index",
-        ),
-        (
-            vec![
-                "log",
-                "--all",
-                "--reflog",
-                "--full-history",
-                "-1",
-                "--format=%H",
-                "--",
-                spec.as_str(),
-            ],
-            "a commit or the reflog holds it",
-        ),
-    ];
-    // Invariant: the history is the repository's, one answer for every worktree sharing its
-    // store, so each path is asked it once; only the index is each worktree's own.
-    let common = yi_permission::git_dirs(&top)
-        .pop()
-        .map(|common| real(&common));
-    let history = (common.unwrap_or_default(), spec.clone());
-    let asked = usize::from(histories.contains(&history));
-    for (args, why) in asks.iter().take(asks.len().saturating_sub(asked)) {
-        match git(&top, args) {
-            Ok(found) if found.trim().is_empty() => {}
-            Ok(_) => return refuse((*why).to_owned()),
-            Err(said) => return refuse(format!("git could not say whether it stores it ({said})")),
-        }
-    }
-    histories.push(history);
-    let (files, total) = files_under(&entry);
-    if total > STORE_FILES_MAX {
-        return refuse(format!(
-            "it holds {total} files and a launch checks git's store for at most {STORE_FILES_MAX} under one entry (STORE_FILES_MAX), so 0 of {total} were checked; wall a narrower folder, or protect this one with deny_write"
-        ));
-    }
-    if files.is_empty() {
-        return None;
-    }
-    let listed: Vec<String> = files
-        .iter()
-        .map(|file| file.to_string_lossy().into_owned())
-        .collect();
-    if listed.iter().any(|file| file.contains('\n')) {
-        return refuse(
-            "a file under it has a newline in its name, which the store check cannot pass to git"
-                .to_owned(),
-        );
-    }
-    let fed = |args: &[&str], input: String| {
-        crate::lane::git_fed(&top, args, &input).map_err(|e| e.to_string())
-    };
-    let checked = fed(&["hash-object", "--stdin-paths"], listed.join("\n"))
-        .and_then(|hashes| fed(&["cat-file", "--batch-check"], hashes));
-    let checked = match checked {
-        Ok(checked) => checked,
-        Err(said) => {
-            return refuse(format!(
-                "git could not check its bytes against the store ({said})"
-            ));
-        }
-    };
-    let held = (checked.lines().zip(&listed)).find(|(row, _)| !row.ends_with(" missing"));
-    held.and_then(|(_, file)| {
-        refuse(format!(
-            "git's store holds its bytes, from an add since undone ({file})"
-        ))
-    })
-}
-
 /// Incident: a hard link to a walled file is a second name the path tests miss, so a fork copied
 /// it and a snapshot stored it. The names under `top`, tracked or not, that are one of these files.
 pub(crate) fn other_names(top: &Path, entries: &[PathBuf]) -> Result<Vec<String>, String> {
@@ -870,27 +775,6 @@ pub(crate) fn other_names(top: &Path, entries: &[PathBuf]) -> Result<Vec<String>
         .filter(|name| !name.is_empty())
         .filter(same);
     Ok(names.map(str::to_owned).collect())
-}
-
-/// Every non-empty regular file at or under `entry`, links never followed, and how many files
-/// there are in all: an empty file has no bytes to leak, and every empty file shares one blob.
-fn files_under(entry: &Path) -> (Vec<PathBuf>, usize) {
-    let (mut files, mut total, mut walk) = (Vec::new(), 0_usize, vec![entry.to_path_buf()]);
-    while let Some(at) = walk.pop() {
-        let Ok(meta) = at.symlink_metadata() else {
-            continue;
-        };
-        if meta.is_dir() {
-            let listed = std::fs::read_dir(&at).into_iter().flatten().flatten();
-            walk.extend(listed.map(|item| item.path()));
-        } else if meta.is_file() {
-            total = total.saturating_add(1);
-            if meta.len() > 0 && total <= STORE_FILES_MAX {
-                files.push(at);
-            }
-        }
-    }
-    (files, total)
 }
 
 fn under<'a>(targets: &[PathBuf], denied: &[&'a PathBuf]) -> Option<&'a PathBuf> {

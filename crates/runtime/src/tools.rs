@@ -724,15 +724,21 @@ impl ToolAdapter {
                 .await;
                 // A hook's allow never widens what the sandbox lets an in-process write reach.
                 let ran = outcome.as_ref().is_ok_and(|outcome| outcome.allowed);
-                let profile = (reporter.sandbox_for(&context.cwd, &wall, &reporter.kept_writes()))
-                    .filter(|_| ran && allowed_by_hook && tool.name() != "bash")
-                    // The gate judged this write against the scope's globs, finer than its folders.
-                    .map(|profile| yi_tools::Sandbox {
-                        scope: None,
-                        ..profile
-                    });
+                let writes = tool.kind_for(&args) == yi_tools::ToolKind::Write;
+                let judged = ran && allowed_by_hook && writes && tool.name() != "bash";
+                let kept = reporter.kept_writes();
+                let profile = judged.then(|| reporter.sandbox_for(&context.cwd, &wall, &kept));
+                let profile = match profile.transpose() {
+                    Ok(profile) => profile.flatten(),
+                    Err(why) => return refuse(denied(&why)),
+                };
+                // The gate judged this write against the scope's globs, finer than its folders.
+                let profile = profile.map(|profile| yi_tools::Sandbox {
+                    scope: None,
+                    ..profile
+                });
                 let escapes = (profile.as_ref()).and_then(|profile| {
-                    let written = (tool.kind_for(&args) == yi_tools::ToolKind::Write).then(|| {
+                    let written = writes.then(|| {
                         crate::permission::extract_targets(tool.name(), &args, &context.cwd)
                     });
                     written
@@ -750,14 +756,15 @@ impl ToolAdapter {
                 match outcome {
                     Ok(outcome) if outcome.allowed => {
                         if let Containment::Contained { widen, .. } = &outcome.containment {
-                            context.sandbox =
-                                (reporter.sandbox_for(&context.cwd, &wall, widen.as_slice())).map(
-                                    |mut sandbox| {
-                                        sandbox.deny_read.extend_from_slice(&walled_roots);
-                                        sandbox.spared.clone_from(&spared);
-                                        sandbox
-                                    },
-                                );
+                            let built = reporter.sandbox_for(&context.cwd, &wall, widen.as_slice());
+                            context.sandbox = match built {
+                                Ok(built) => built.map(|mut sandbox| {
+                                    sandbox.deny_read.extend_from_slice(&walled_roots);
+                                    sandbox.spared.clone_from(&spared);
+                                    sandbox
+                                }),
+                                Err(why) => return refuse(denied(&why)),
+                            };
                             context.spawn =
                                 Some(reporter.spawn_hook(wall.clone(), context.cwd.clone()));
                             outside = reporter.outside_notice(tool.name(), &args, &outcome);
