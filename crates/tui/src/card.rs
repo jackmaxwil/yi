@@ -149,7 +149,7 @@ pub fn card(
         _ => theme.dim_style(),
     };
     for row in body {
-        let ground = if theme.tool_color {
+        let ground = if theme.result_color {
             theme.user_style()
         } else {
             Style::default()
@@ -161,7 +161,7 @@ pub fn card(
                 .into_iter()
                 .map(|span| Span::styled(span.content, ground.patch(row.style).patch(span.style))),
         );
-        if theme.tool_color {
+        if theme.result_color {
             spans.push(Span::styled(" ".repeat(inner.saturating_sub(used)), ground));
         }
         rows.push(Line::from(spans));

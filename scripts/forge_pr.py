@@ -1348,8 +1348,9 @@ def selfcheck():
         globals()["bots"] = real_bots
         globals().update(fgj_api=saved_forge[0], repo=saved_forge[1])
     real_measure, _ = fake_measure(([], [], 0, ([], [])))
-    body_file = pathlib.Path(tempfile.gettempdir()) / "forge_pr_selfcheck_body.md"
-    body_file.write_text("## Summary\n\nwords\n")
+    with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as handle:
+        handle.write("## Summary\n\nwords\n")
+    body_file = pathlib.Path(handle.name)
     globals()["pull"] = lambda n: {"number": n, "title": "Keep the gate"}
     try:
         with contextlib.redirect_stdout(io.StringIO()) as seen:
@@ -1370,8 +1371,9 @@ def selfcheck():
     gate.measure = lambda: (([], [], 200, ([], [])), None)
     prefill = "## UI changes\n\nNone.\n"
     unlisted = "".join(f"## {title}\n\nwords\n\n" for title in gate.REQUIRED if title != "UI changes")
-    body_file = pathlib.Path(tempfile.gettempdir()) / "forge_pr_selfcheck_check.md"
-    body_file.write_text(unlisted)
+    with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as handle:
+        handle.write(unlisted)
+    body_file = pathlib.Path(handle.name)
     issue_ok, judged, real_check, real_run = gate.issue_problems, [], check_problems, subprocess.run
     gate.issue_problems = lambda *a: []
     globals()["check_problems"] = lambda title, body: judged.append(body) or real_check(title, body)

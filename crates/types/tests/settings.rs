@@ -132,7 +132,9 @@ fn leaves() -> Vec<String> {
             fields!(ThemeConfig {
                 dark,
                 light,
-                tool_color
+                tool_color,
+                call_color,
+                result_color
             }),
         ),
         (
