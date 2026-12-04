@@ -186,6 +186,7 @@ impl App {
         self.projection.sessions.clear();
         self.dropped_tasks = 0;
         self.focused = None;
+        self.plan_rows = super::planrun::PlanRows::default();
     }
     /// Invariant: the roster is the truth a card is reconciled against. A card still running
     /// that the roster no longer lists ends as `gone`, which heals every lost update.

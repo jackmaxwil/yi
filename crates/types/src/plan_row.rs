@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::plan::contract::ItemId;
 use crate::plan::doc::{PlanId, TodoLabel, TodoStateName};
 
 /// The details key a `plan` result carries its [`PlanCall`] under.
@@ -39,6 +40,8 @@ pub struct Step {
     /// The row's steady number, filled by [`Places::settle`]; the engine writes none.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub at: u32,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -66,10 +69,10 @@ pub struct Change {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub options: Vec<String>,
+    pub options: Vec<TodoLabel>,
     /// The option the user's reply picked, on the call that took the reply.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub picked: Option<String>,
+    pub picked: Option<TodoLabel>,
     /// How many contract items passed, on a done the contract verified.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checks: Option<u32>,
@@ -94,6 +97,8 @@ pub struct Refusal {
     /// That row's label, so a reader can give it the number it has kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waits: Option<TodoLabel>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,11 +117,13 @@ pub enum RefusalKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Check {
-    pub id: String,
+    pub id: ItemId,
     pub passed: bool,
     /// What a check that did not pass said.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
 }
 
 /// How a change reads. Declared in the order a card lists them: what needs the reader first.
@@ -246,29 +253,38 @@ impl Refusal {
     }
 }
 
-/// The number each row had when it was first listed.
+/// The number each row of one plan had when it was first listed; another plan starts over.
 /// Incident: a `set` moves the rows it names to the top, so one step read 1 of 5, then 2 of 5.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Places(Vec<TodoLabel>);
+pub struct Places {
+    plan: Option<PlanId>,
+    seen: Vec<TodoLabel>,
+}
 
 impl Places {
     pub fn of(&self, label: &TodoLabel) -> Option<u32> {
-        let at = self.0.iter().position(|seen| seen == label)?;
+        let at = self.seen.iter().position(|seen| seen == label)?;
         u32::try_from(at.saturating_add(1)).ok()
     }
 
     /// Learns the rows a call lists and renumbers the call by them; a call read before any list
-    /// was seen keeps the engine's own numbers.
+    /// of its plan was seen keeps the engine's own numbers.
     pub fn settle(&mut self, call: &mut PlanCall) {
+        if self.plan.as_ref() != Some(&call.plan) {
+            *self = Self {
+                plan: Some(call.plan.clone()),
+                seen: Vec::new(),
+            };
+        }
         for step in &call.steps {
             if self.of(&step.label).is_none() {
-                self.0.push(step.label.clone());
+                self.seen.push(step.label.clone());
             }
         }
-        if self.0.is_empty() {
+        if self.seen.is_empty() {
             return;
         }
-        let of = u32::try_from(self.0.len()).unwrap_or(u32::MAX);
+        let of = u32::try_from(self.seen.len()).unwrap_or(u32::MAX);
         let engine: Vec<TodoLabel> = call.steps.iter().map(|step| step.label.clone()).collect();
         let kept = |place: &u32| {
             let at = usize::try_from(place.checked_sub(1)?).ok()?;

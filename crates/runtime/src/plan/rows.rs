@@ -59,6 +59,7 @@ pub(super) fn tried(error: &PlanToolError, args: &Map<String, Value>) -> Option<
             checks,
             after: None,
             waits: after.clone(),
+            extra: Map::new(),
         },
         after,
     })
@@ -74,9 +75,10 @@ fn checks(verdict: &Verdict) -> Vec<Check> {
                 ItemVerdict::Escalate { question } => Some(question.clone()),
             };
             Check {
-                id: item.id.as_str().to_owned(),
+                id: item.id.clone(),
                 passed: detail.is_none(),
                 detail,
+                extra: Map::new(),
             }
         })
         .collect()
@@ -262,9 +264,7 @@ fn describe(
             change.note = Some(note.clone());
             if change.asks {
                 let asked = todo.ask.iter().flat_map(|ask| ask.options.iter());
-                change.options = asked
-                    .map(|option| option.label.as_str().to_owned())
-                    .collect();
+                change.options = asked.map(|option| option.label.clone()).collect();
             }
         }
         TodoState::Failed { cause, .. } => change.note = Some(cause.clone()),
@@ -286,7 +286,7 @@ fn describe(
     });
     if asked {
         let pick = todo.ask.as_ref().and_then(|ask| ask.picked());
-        change.picked = pick.map(|option| option.label.as_str().to_owned());
+        change.picked = pick.map(|option| option.label.clone());
     }
 }
 
@@ -321,5 +321,6 @@ fn step(plan: &Plan, todo: &Todo) -> Step {
             .filter_map(|label| place(plan, label))
             .collect(),
         at: 0,
+        extra: Map::new(),
     }
 }

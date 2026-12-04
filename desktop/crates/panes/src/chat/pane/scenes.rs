@@ -14,7 +14,7 @@ use super::Chat;
 pub(crate) mod agents;
 
 /// The mockup's thread, by its address slug (record 3.9).
-const THREAD: &str = "rate-limit-uploads";
+pub(crate) const THREAD: &str = "rate-limit-uploads";
 /// 17:57:58 UTC on the mockup's day: the user's prompt of turn 2 (record 3.8).
 const ASKED: u64 = 1_794_679_078_000;
 /// Turn 1 began at 17:40:12, 1,066 seconds before turn 2.

@@ -4,6 +4,8 @@
 mod panel;
 mod rows;
 
+pub(crate) use rows::Plans;
+
 pub use panel::view as panel;
 
 use rune::{Cursor, El, row, text};
@@ -19,7 +21,7 @@ use crate::chat::pane::chat_mut;
 use crate::chat::tools;
 
 /// Beads past this many say nothing a count does not.
-const BEADS_MAX: usize = 16;
+pub(super) const BEADS_MAX: usize = 16;
 const LABEL: usize = 120;
 const PROOF: usize = 80;
 

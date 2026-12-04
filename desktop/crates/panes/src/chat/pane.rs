@@ -310,6 +310,7 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
             page,
             live,
             asked: agents::Asked::of(pane),
+            plan_calls: std::cell::OnceCell::new(),
         }
         .conversation(),
         (Some(_), None) => vec![child::missing(&key, tokens, agent)],

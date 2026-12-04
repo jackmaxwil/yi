@@ -1,14 +1,13 @@
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
+use crate::agents::CONFIRM;
 use crate::colors::Theme;
 use crate::keymap::{KeyCodeValue, SingleKey};
 use crate::popup::{BottomView, PopupResult};
 
-/// In-row confirm window, the one the agents list uses for the same key.
-const CONFIRM: Duration = Duration::from_secs(2);
 /// Home row first. `x` stops a child, so it never jumps to one.
 pub const LETTERS: &str = "asdfghjklqwertyuiopzcvbnm";
 

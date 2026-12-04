@@ -13,6 +13,7 @@ use yi_tui::colors::{ColorTier, Theme};
 use yi_types::entry::Entry;
 use yi_types::event::AgentEvent;
 use yi_types::message::{ATTRIBUTED_SINCE_MS, AgentMessage, UserContent};
+use yi_types::plan::contract::ItemId;
 use yi_types::plan::doc::{PlanId, TodoLabel, TodoStateName};
 use yi_types::plan_row::{Change, Check, PlanCall, Refusal, RefusalKind, Step};
 
@@ -68,24 +69,28 @@ pub(crate) fn change(
     })
 }
 
-pub(crate) fn check_failed() -> Refusal {
-    let check = |id: &str, passed: bool| Check {
-        id: id.to_owned(),
-        passed,
-        detail: (!passed).then(|| "exit 1".to_owned()),
+pub(crate) fn check_failed() -> Result<Refusal, Box<dyn Error>> {
+    let check = |id: &str, passed: bool| -> Result<Check, Box<dyn Error>> {
+        Ok(Check {
+            id: ItemId::new(id)?,
+            passed,
+            detail: (!passed).then(|| "exit 1".to_owned()),
+            extra: serde_json::Map::new(),
+        })
     };
-    Refusal {
+    Ok(Refusal {
         wanted: TodoStateName::Done,
         kind: RefusalKind::CheckFailed,
         detail: String::new(),
         checks: vec![
-            check("red-before-fix", false),
-            check("rows", true),
-            check("static", true),
+            check("red-before-fix", false)?,
+            check("rows", true)?,
+            check("static", true)?,
         ],
         after: None,
         waits: None,
-    }
+        extra: serde_json::Map::new(),
+    })
 }
 
 fn checks_changed() -> Refusal {
@@ -96,6 +101,7 @@ fn checks_changed() -> Refusal {
         checks: Vec::new(),
         after: None,
         waits: None,
+        extra: serde_json::Map::new(),
     }
 }
 
@@ -116,7 +122,10 @@ pub(crate) fn asking() -> Result<Change, Box<dyn Error>> {
     Ok(Change {
         asks: true,
         note: Some(QUESTION.to_owned()),
-        options: OPTIONS.iter().map(|o| (*o).to_owned()).collect(),
+        options: OPTIONS
+            .iter()
+            .map(|o| TodoLabel::new(*o))
+            .collect::<Result<_, _>>()?,
         ..change(
             step(1)?,
             1,
@@ -146,6 +155,7 @@ pub(crate) fn made() -> Result<PlanCall, Box<dyn Error>> {
             state: TodoStateName::Pending,
             after: after.to_vec(),
             at: 0,
+            extra: serde_json::Map::new(),
         })
     });
     let changes = (1_u32..)
@@ -245,7 +255,7 @@ fn every_kind_of_change_is_one_row_on_the_grid() -> TestResult {
         ..change(step(1)?, 1, Some(Running), Done)?
     };
     let started = Change {
-        picked: Some(OPTIONS[0].to_owned()),
+        picked: Some(TodoLabel::new(OPTIONS[0])?),
         ..change(step(2)?, 2, Some(Pending), Running)?
     };
     let failed = Change {
@@ -270,7 +280,7 @@ fn every_kind_of_change_is_one_row_on_the_grid() -> TestResult {
         dropped,
         failed,
         waits,
-        refused(1, check_failed())?,
+        refused(1, check_failed()?)?,
         asking()?,
     ])?;
     let shown = rows(&all, 140)?;
@@ -355,12 +365,14 @@ fn a_dropped_row_says_why_above_the_plan_it_leaves() -> TestResult {
         state: TodoStateName::Abandoned,
         after: Vec::new(),
         at: 0,
+        extra: serde_json::Map::new(),
     });
     plan.steps.push(Step {
         label: TodoLabel::new("Snap the scene")?,
         state: TodoStateName::Pending,
         after: vec![5],
         at: 0,
+        extra: serde_json::Map::new(),
     });
     let cell = cell(&plan)?;
     let lines = cell.lines(120, &theme(), TranscriptMode::Thinking, 0);
@@ -402,6 +414,7 @@ fn twelve_steps_show_whole_and_a_thirteenth_is_counted() -> TestResult {
                     state: TodoStateName::Pending,
                     after: Vec::new(),
                     at: 0,
+                    extra: serde_json::Map::new(),
                 })
             })
             .collect::<Result<_, _>>()?;
@@ -438,6 +451,25 @@ fn a_call_that_changes_nothing_says_so_with_the_count() -> TestResult {
     Ok(())
 }
 
+/// Dies with a failed call read as "No change": an error that refused no row, such as an
+/// unknown label, lost its words to the count.
+#[test]
+fn a_failed_call_that_refused_no_row_keeps_its_error() -> TestResult {
+    let error = "plan: no todo labelled \"nope\" in stop-the-desktop-notebook-and-file";
+    let failed = ToolCell {
+        status: ToolStatus::Failed,
+        preview: vec![error.to_owned()],
+        ..cell(&call(Vec::new())?)?
+    };
+    let shown = flat(&failed.lines(80, &theme(), TranscriptMode::Thinking, 0));
+    assert!(
+        !shown.iter().any(|row| row.contains("No change")),
+        "{shown:#?}"
+    );
+    assert!(shown.iter().any(|row| row.contains("nope")), "{shown:#?}");
+    Ok(())
+}
+
 /// Dies with a word cut or a row past the edge: at 120, 80 and 40 columns every row fits and
 /// every word of every title, reason, question and option is still there.
 #[test]
@@ -445,7 +477,7 @@ fn no_width_clips_a_title_a_reason_or_an_option() -> TestResult {
     let wide = "Kürze jede gezeichnete Zeile — 日本語のテキストも — auf 2 000 Zeichen";
     let all = call(vec![
         asking()?,
-        refused(1, check_failed())?,
+        refused(1, check_failed()?)?,
         Change {
             note: Some(DROP_WHY.to_owned()),
             ..change(
@@ -487,7 +519,7 @@ fn no_width_clips_a_title_a_reason_or_an_option() -> TestResult {
 /// record existed, the verbose view and a call still running all draw today's card.
 #[test]
 fn old_sessions_verbose_and_running_calls_draw_the_card() -> TestResult {
-    let with = cell(&call(vec![refused(1, check_failed())?])?)?;
+    let with = cell(&call(vec![refused(1, check_failed()?)?])?)?;
     let without = ToolCell {
         details: json!({}),
         ..with.clone()
@@ -551,7 +583,7 @@ fn chips(rows: &[String]) -> Vec<&String> {
 fn two_refusals_of_one_move_on_one_step_are_one_block() -> TestResult {
     let mut app = app();
     app.reduce_agent(AgentEvent::AgentStart);
-    planned_call(&mut app, "c1", &call(vec![refused(1, check_failed())?])?)?;
+    planned_call(&mut app, "c1", &call(vec![refused(1, check_failed()?)?])?)?;
     app.advance_clock(std::time::Duration::from_secs(21));
     planned_call(&mut app, "c2", &call(vec![refused(1, checks_changed())?])?)?;
     let held = common::live_rows(&mut app)?;
@@ -587,19 +619,52 @@ fn two_refusals_of_one_move_on_one_step_are_one_block() -> TestResult {
     Ok(())
 }
 
+/// Dies with each refused start drawn alone: a start behind an unfinished step is an error
+/// result, and errors never joined a run.
+#[test]
+fn refused_starts_that_came_back_as_errors_are_one_block() -> TestResult {
+    let waits = Refusal {
+        wanted: TodoStateName::Running,
+        kind: RefusalKind::WaitsOn,
+        detail: String::new(),
+        checks: Vec::new(),
+        after: Some(1),
+        waits: None,
+        extra: serde_json::Map::new(),
+    };
+    let mut app = app();
+    app.reduce_agent(AgentEvent::AgentStart);
+    for id in ["c1", "c2"] {
+        app.reduce_agent(AgentEvent::ToolExecutionStart {
+            tool_call_id: id.to_owned(),
+            tool_name: "plan".to_owned(),
+            args: json!({"op": "start"}),
+        });
+        let details = json!({ "plan": call(vec![refused(2, waits.clone())?])? });
+        common::tool_ended(&mut app, (id, "plan"), "start refused", true, details);
+    }
+    let shown = ended(&mut app);
+    assert_eq!(chips(&shown).len(), 1, "{shown:#?}");
+    assert!(
+        shown.iter().any(|row| row.contains("2 tries")),
+        "{shown:#?}"
+    );
+    Ok(())
+}
+
 /// Dies with two steps' refusals merged, or a refusal folded across another call: only the
 /// same step refused the same move folds, and any other call ends the run.
 #[test]
 fn another_step_or_another_call_ends_the_run() -> TestResult {
     let mut app = app();
     app.reduce_agent(AgentEvent::AgentStart);
-    planned_call(&mut app, "c1", &call(vec![refused(1, check_failed())?])?)?;
-    planned_call(&mut app, "c2", &call(vec![refused(2, check_failed())?])?)?;
+    planned_call(&mut app, "c1", &call(vec![refused(1, check_failed()?)?])?)?;
+    planned_call(&mut app, "c2", &call(vec![refused(2, check_failed()?)?])?)?;
     let shown = ended(&mut app);
     assert_eq!(chips(&shown).len(), 2, "{shown:#?}");
     let mut app = self::app();
     app.reduce_agent(AgentEvent::AgentStart);
-    planned_call(&mut app, "c1", &call(vec![refused(1, check_failed())?])?)?;
+    planned_call(&mut app, "c1", &call(vec![refused(1, check_failed()?)?])?)?;
     app.reduce_agent(AgentEvent::ToolExecutionStart {
         tool_call_id: "c2".to_owned(),
         tool_name: "read".to_owned(),
@@ -612,7 +677,7 @@ fn another_step_or_another_call_ends_the_run() -> TestResult {
         false,
         Value::Null,
     );
-    planned_call(&mut app, "c3", &call(vec![refused(1, check_failed())?])?)?;
+    planned_call(&mut app, "c3", &call(vec![refused(1, check_failed()?)?])?)?;
     let shown = ended(&mut app);
     assert_eq!(chips(&shown).len(), 2, "{shown:#?}");
     assert!(!shown.iter().any(|row| row.contains("tries")), "{shown:#?}");
@@ -687,7 +752,7 @@ fn saved() -> Result<Vec<Entry>, Box<dyn Error>> {
         entry(
             7,
             413_000,
-            result("c3", &call(vec![refused(2, check_failed())?])?)?,
+            result("c3", &call(vec![refused(2, check_failed()?)?])?)?,
         ),
         entry(8, 420_000, calling("c4", Some(thought))?),
         entry(
@@ -799,9 +864,9 @@ fn a_refusal_chip_is_filled_at_a_nonzero_viewport_offset() -> TestResult {
     use std::io::Write;
     let mut app = app();
     app.reduce_agent(AgentEvent::AgentStart);
-    planned_call(&mut app, "c1", &call(vec![refused(1, check_failed())?])?)?;
+    planned_call(&mut app, "c1", &call(vec![refused(1, check_failed()?)?])?)?;
     let _ = ended(&mut app);
-    planned_call(&mut app, "c2", &call(vec![refused(1, check_failed())?])?)?;
+    planned_call(&mut app, "c2", &call(vec![refused(1, check_failed()?)?])?)?;
     let mut backend = common::VT100Backend::with_scrollback(100, 30, 200);
     backend.write_all(b"\n\n\n\n\n\n\n\n")?;
     let mut terminal = yi_tui::terminal::Terminal::new(backend, 3)?;

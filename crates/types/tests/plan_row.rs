@@ -3,6 +3,7 @@
 use std::error::Error;
 
 use serde_json::{Map, Value, json};
+use yi_types::plan::contract::ItemId;
 use yi_types::plan::doc::{TodoLabel, TodoStateName as S};
 use yi_types::plan_row::{Change, Check, PlanCall, Refusal, RefusalKind};
 
@@ -33,15 +34,17 @@ fn refusal(wanted: S, kind: RefusalKind, checks: Vec<Check>) -> Refusal {
         checks,
         after: None,
         waits: None,
+        extra: Map::new(),
     }
 }
 
-fn check(id: &str, detail: Option<&str>) -> Check {
-    Check {
-        id: id.to_owned(),
+fn check(id: &str, detail: Option<&str>) -> Result<Check, Box<dyn Error>> {
+    Ok(Check {
+        id: ItemId::new(id)?,
         passed: detail.is_none(),
         detail: detail.map(str::to_owned),
-    }
+        extra: Map::new(),
+    })
 }
 
 #[test]
@@ -74,15 +77,15 @@ fn each_change_opens_with_the_word_for_what_it_did() -> TestResult {
 }
 
 #[test]
-fn a_refusal_reads_as_a_sentence_without_the_plans_vocabulary() {
+fn a_refusal_reads_as_a_sentence_without_the_plans_vocabulary() -> TestResult {
     let failed = refusal(
         S::Done,
         RefusalKind::CheckFailed,
         vec![
-            check("prüfung-ü", Some("exit 1: no such file.")),
-            check("always", None),
-            check("lint", Some("  ")),
-            check("fmt", None),
+            check("prüfung-ü", Some("exit 1: no such file."))?,
+            check("always", None)?,
+            check("lint", Some("  "))?,
+            check("fmt", None)?,
         ],
     );
     assert_eq!(
@@ -107,6 +110,7 @@ fn a_refusal_reads_as_a_sentence_without_the_plans_vocabulary() {
         Vec::new(),
     );
     assert_eq!(other.sentence(), "the engine's own sentence");
+    Ok(())
 }
 
 fn fixture(name: &str) -> Result<String, Box<dyn Error>> {
@@ -141,6 +145,9 @@ fn keys_a_later_runtime_adds_survive_a_round_trip() -> TestResult {
     value["later"] = json!({"kept": true});
     value["changes"][0]["later"] = json!("ünknown");
     value["changes"][0]["refused"]["kind"] = json!("rate_limited");
+    value["changes"][0]["refused"]["later"] = json!(1);
+    value["changes"][0]["refused"]["checks"][0]["later"] = json!(null);
+    value["steps"] = json!([{"label": "build", "state": "pending", "later": [2]}]);
     let call: PlanCall = serde_json::from_value(value.clone())?;
     assert_eq!(serde_json::to_value(&call)?, value);
     Ok(())
@@ -172,6 +179,24 @@ fn a_step_keeps_the_number_it_was_listed_with() -> TestResult {
     Ok(())
 }
 
+/// Dies with the first step of a second plan read as "6 of 8": the numbers the first plan's
+/// rows were listed with carried into the next one.
+#[test]
+fn a_second_plan_numbers_its_steps_from_one() -> TestResult {
+    let mut places = yi_types::plan_row::Places::default();
+    let mut first: PlanCall = serde_json::from_str(&fixture("opened-v1.json")?)?;
+    places.settle(&mut first);
+    let mut next: Value = serde_json::from_str(&fixture("opened-v1.json")?)?;
+    next["plan"] = json!("write-the-notes");
+    next["steps"][0]["label"] = json!("outline");
+    next["changes"][0]["label"] = json!("outline");
+    let mut next: PlanCall = serde_json::from_value(next)?;
+    places.settle(&mut next);
+    let read = |call: &PlanCall| call.changes.first().map(|change| (change.at, change.of));
+    assert_eq!(read(&next), Some((1, 5)));
+    Ok(())
+}
+
 #[test]
 fn a_call_read_before_any_list_keeps_the_engines_numbers() -> TestResult {
     let mut call: PlanCall = serde_json::from_str(&fixture("done-refused-v1.json")?)?;
@@ -184,11 +209,12 @@ fn a_call_read_before_any_list_keeps_the_engines_numbers() -> TestResult {
 /// The detail is the engine's own for a command check that printed nothing, as the session
 /// recorded with the real binary holds it: it read "exit 1:." on screen.
 #[test]
-fn a_check_that_printed_nothing_ends_its_sentence_cleanly() {
-    let checks = vec![check("built", Some("exit 1: ")), check("always", None)];
+fn a_check_that_printed_nothing_ends_its_sentence_cleanly() -> TestResult {
+    let checks = vec![check("built", Some("exit 1: "))?, check("always", None)?];
     let failed = refusal(S::Done, RefusalKind::CheckFailed, checks);
     assert_eq!(
         failed.sentence(),
         "Check “built” failed: exit 1. “always” passed."
     );
+    Ok(())
 }

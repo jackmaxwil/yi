@@ -187,13 +187,16 @@ impl Table<'_> {
             .child(inner)
     }
 
-    /// The asking child whose row holds the field: the one picked, else the first that asks.
+    /// Invariant: words typed for one asking child never move to another's row. The field is on
+    /// the row picked, else, while it is empty, on the first child that asks.
     fn answering(&self) -> Option<&AgentId> {
         let asks = |agent: &&Agent| agent.question().is_some() && agent.ended().is_none();
         let mut asking = self.thread.agents.iter().filter(asks);
         let picked = self.asked.picked;
         let held = asking.clone().find(|agent| Some(&agent.id) == picked);
-        held.or_else(|| asking.next()).map(|agent| &agent.id)
+        let typed = self.asked.edit.is_some_and(|edit| !edit.text.is_empty());
+        let free = asking.next().filter(|_| !typed);
+        held.or(free).map(|agent| &agent.id)
     }
 
     /// Under a question: the field and Answer, which send to that child without opening it.
@@ -219,7 +222,7 @@ impl Table<'_> {
                 .child(inner)
         };
         let input = if held {
-            let sent = to.clone();
+            let (sent, mine) = (to.clone(), agent.id.clone());
             let typed = text_input(self.asked.edit.unwrap_or(&blank), BODY)
                 .single_line()
                 .key(place.clone())
@@ -228,7 +231,10 @@ impl Table<'_> {
                 .placeholder(hint, colour(tokens.faint))
                 .label(format!("Answer {}", sentence(&agent.update.name)))
                 .caret(colour(tokens.accent), a11y::selection(tokens))
-                .on_edit(move |win: &mut Win| win.edits.entry(field(pane, ANSWER)).or_default())
+                .on_edit(move |win: &mut Win| {
+                    hold(win, pane, &mine);
+                    win.edits.entry(field(pane, ANSWER)).or_default()
+                })
                 .on_submit(move |win: &mut Win, _: &mut Tx| send(win, pane, &sent));
             boxed(typed)
         } else {
@@ -503,8 +509,14 @@ pub fn slug(standing: Standing) -> &'static str {
 /// Gives the answer field to `agent`'s row, empty: words meant for one child reach no other.
 fn pick(win: &mut Win, pane: PaneId, agent: &AgentId) {
     win.edits.entry(field(pane, ANSWER)).or_default().clear();
+    hold(win, pane, agent);
+}
+
+/// Pins the field to `agent`'s row as it stands, so a child that asks later cannot take it.
+fn hold(win: &mut Win, pane: PaneId, agent: &AgentId) {
     if let Ok(mut hub) = win.hub.try_borrow_mut()
         && let Some(answering) = hub.panes.get_mut::<Answering>(Some(pane))
+        && answering.0.as_ref() != Some(agent)
     {
         answering.0 = Some(agent.clone());
     }

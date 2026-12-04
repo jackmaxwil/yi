@@ -10,7 +10,7 @@ use yi_runtime::plan::store::PlanStore;
 use yi_runtime::plan::tool::PlanTool;
 use yi_runtime::plan::verify::Verifier;
 use yi_tools::{Tool, ToolContext, ToolOutput};
-use yi_types::plan::doc::TodoStateName as S;
+use yi_types::plan::doc::{TodoLabel, TodoStateName as S};
 use yi_types::plan_row::{Change, PlanCall, RefusalKind};
 
 use crate::scratch::Scratch;
@@ -156,7 +156,8 @@ fn an_ask_names_its_options_and_the_reply_names_the_pick() -> TestResult {
     let change = only(&asked)?;
     assert!(change.asks, "{change:?}");
     assert_eq!(change.note.as_deref(), Some("which target?"));
-    assert_eq!(change.options, ["Mac only", "Linux only", "Both"]);
+    let options: Vec<&str> = change.options.iter().map(TodoLabel::as_str).collect();
+    assert_eq!(options, ["Mac only", "Linux only", "Both"]);
     assert_eq!(change.verb(), "Needs you");
     rig.say("2")?;
     let (_, answered) = rig.call(row("build", "running"))?;
@@ -165,7 +166,10 @@ fn an_ask_names_its_options_and_the_reply_names_the_pick() -> TestResult {
         (change.from.as_ref(), &change.to),
         (Some(&S::Blocked), &S::Running)
     );
-    assert_eq!(change.picked.as_deref(), Some("Linux only"));
+    assert_eq!(
+        change.picked.as_ref().map(TodoLabel::as_str),
+        Some("Linux only")
+    );
     Ok(())
 }
 

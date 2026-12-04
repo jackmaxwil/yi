@@ -7,7 +7,7 @@ use rune::{El, Icon, TextStyle, Tx, col, row, text};
 use yd_core::ids::{Millis, PaneId};
 use yd_core::reduce::agents::Standing as Child;
 use yd_core::reduce::todos::{
-    BlockedOn, Change, Places, PlanCall, Standing, Todo, TodoState, TodoStateName,
+    BlockedOn, Change, Places, PlanCall, Standing, Todo, TodoLabel, TodoState, TodoStateName,
 };
 use yd_core::reduce::turns::{ToolCall, ToolState, Transcript};
 use yd_core::tokens::{Rgba, Tokens};
@@ -174,7 +174,9 @@ impl Plans {
             .filter(|call| call.name == "plan")
             .collect();
         calls.sort_by_key(|call| (call.started, call.id.clone()));
-        let (mut places, mut since) = (Places::default(), HashMap::<String, Millis>::new());
+        let mut places = Places::default();
+        // Keyed by plan and label: a label another plan reuses starts its own clock.
+        let mut since = HashMap::<(String, String), Millis>::new();
         let mut out = HashMap::new();
         for call in calls {
             let Some(mut record) = PlanCall::read(&call.details) else {
@@ -185,12 +187,13 @@ impl Plans {
             let mut said = Said::default();
             for change in &record.changes {
                 let label = change.label.as_str().to_owned();
+                let key = (record.plan.as_str().to_owned(), label.clone());
                 match (change.standing(), at) {
                     (Standing::Started, Some(at)) => {
-                        since.insert(label, at);
+                        since.insert(key, at);
                     }
                     (Standing::Finished, Some(at)) => {
-                        if let Some(from) = since.remove(&label) {
+                        if let Some(from) = since.remove(&key) {
                             said.took.push((label, at.0.saturating_sub(from.0)));
                         }
                     }
@@ -226,7 +229,6 @@ struct Run {
 /// The plan rows of one stretch of the conversation, and the run of refusals held back.
 #[derive(Default)]
 pub struct Rows {
-    plans: Option<Plans>,
     run: Option<Run>,
 }
 
@@ -234,19 +236,18 @@ fn settled(call: &ToolCall) -> bool {
     call.name == "plan" && matches!(call.state, ToolState::Done | ToolState::Failed)
 }
 
-impl Rows {
-    fn plans(&mut self, frame: &Frame) -> &Plans {
-        self.plans
-            .get_or_insert_with(|| Plans::of(frame.transcript))
-    }
+fn plans<'f>(frame: &'f Frame) -> &'f Plans {
+    frame.plan_calls.get_or_init(|| Plans::of(frame.transcript))
+}
 
+impl Rows {
     /// Whether `call` extends the run held back, so it must not land before it.
     pub fn continues(&mut self, frame: &Frame, call: &ToolCall) -> bool {
         let Some(run) = &self.run else {
             return false;
         };
         let key = run.key.clone();
-        let record = self.plans(frame).get(call);
+        let record = plans(frame).get(call);
         settled(call) && record.and_then(fold_key) == Some(key)
     }
 
@@ -257,7 +258,7 @@ impl Rows {
             self.flush(frame, steps);
             return false;
         }
-        let Some(record) = self.plans(frame).get(call).cloned() else {
+        let Some(record) = plans(frame).get(call) else {
             self.flush(frame, steps);
             return false;
         };
@@ -268,7 +269,7 @@ impl Rows {
                 .map(|refused| refused.sentence())
                 .unwrap_or_default()
         };
-        let Some(key) = fold_key(&record) else {
+        let Some(key) = fold_key(record) else {
             self.flush(frame, steps);
             steps.push(self.draw(frame, call, None));
             return true;
@@ -305,9 +306,8 @@ impl Rows {
         }
     }
 
-    fn draw(&mut self, frame: &Frame, call: &ToolCall, tries: Option<Tries>) -> El {
-        let plans = self.plans(frame);
-        let Some((record, said)) = plans.calls.get(call.id.as_str()) else {
+    fn draw(&self, frame: &Frame, call: &ToolCall, tries: Option<Tries>) -> El {
+        let Some((record, said)) = plans(frame).calls.get(call.id.as_str()) else {
             return tools::step(frame, call);
         };
         let said = Said {
@@ -318,20 +318,20 @@ impl Rows {
     }
 }
 
-/// Whether the step still waits on the person's reply in the thread the chat shows, so its
-/// options can answer it.
-fn live(frame: &Frame, label: &str) -> bool {
+/// Whether the step still waits on the person's reply to this question in the thread the chat
+/// shows, so its options can answer it; a step asked again leaves the old buttons words.
+fn live(frame: &Frame, change: &Change) -> bool {
     let own = std::ptr::eq(frame.transcript, &frame.thread.transcript);
     let list = frame.thread.work.todos.as_deref();
     let asking = |item: &Todo| {
-        item.label.as_str() == label
-            && matches!(
-                item.state,
-                TodoState::Blocked {
-                    on: BlockedOn::User,
-                    ..
-                }
-            )
+        let TodoState::Blocked {
+            on: BlockedOn::User,
+            note,
+        } = &item.state
+        else {
+            return false;
+        };
+        item.label == change.label && change.note.as_ref() == Some(note)
     };
     own && list.is_some_and(|list| list.items().any(asking))
 }
@@ -342,7 +342,7 @@ pub(super) fn options(
     tokens: &Tokens,
     key: &str,
     pane: Option<PaneId>,
-    options: &[String],
+    options: &[TodoLabel],
     hang: f32,
 ) -> Option<El> {
     if options.is_empty() {
@@ -365,8 +365,8 @@ pub(super) fn options(
         );
     };
     let buttons = (1_usize..).zip(options).map(|(n, option)| {
-        let said = option.clone();
-        wrapping(tokens, Button::Plain, option, None)
+        let said = option.as_str().to_owned();
+        wrapping(tokens, Button::Plain, option.as_str(), None)
             .key(format!("{key}.option.{n}"))
             .label(format!("Reply {option}"))
             .on_press_tx(move |win: &mut Win, _: &mut Tx| {
@@ -446,7 +446,7 @@ fn change_rows(frame: &Frame, key: &str, change: &Change, said: &Said) -> Vec<El
                     .clone()
                     .map(|note| words("question", note, tokens.fg)),
             );
-            let pane = live(frame, change.label.as_str()).then_some(frame.pane);
+            let pane = live(frame, change).then_some(frame.pane);
             out.extend(options(tokens, &key, pane, &change.options, HANG));
         }
         Standing::Refused => {

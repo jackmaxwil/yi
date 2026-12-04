@@ -354,6 +354,7 @@ pub(crate) fn submit_line(
         Slash::Prompt(text) => text,
     };
     if let Some(bound) = app.reply_bound.take() {
+        app.reply_pick = None;
         let (child_id, question) = (bound.child_id, bound.question);
         let _ = cmd_tx.send(Command::Answer {
             child_id,

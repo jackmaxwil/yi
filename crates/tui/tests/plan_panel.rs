@@ -418,7 +418,7 @@ fn a_step_that_needs_you_shows_the_question_and_its_options() -> TestResult {
 /// named on the step while the step stays where the refusal left it.
 #[test]
 fn a_refusal_shows_on_its_step_until_the_step_moves() -> TestResult {
-    let refusal = refused(2, check_failed())?;
+    let refusal = refused(2, check_failed()?)?;
     let mut phases = earlier()?;
     phases.push(phase("fix-the-lags", fix(1, TodoStateName::Running)?)?);
     let open = list(phases);
@@ -493,7 +493,7 @@ fn the_screen_forgets_a_refusal_a_later_call_does_not_repeat() -> TestResult {
     };
     let mut app = common::app();
     app.reduce_agent(yi_types::event::AgentEvent::AgentStart);
-    planned_call(&mut app, "c1", &call(vec![refused(2, check_failed())?])?)?;
+    planned_call(&mut app, "c1", &call(vec![refused(2, check_failed()?)?])?)?;
     let mut backend = common::VT100Backend::with_scrollback(80, 30, 200);
     backend.write_all(b"\n\n\n\n\n\n")?;
     let mut terminal = yi_tui::terminal::Terminal::new(backend, 3)?;

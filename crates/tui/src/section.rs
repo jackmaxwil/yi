@@ -3,9 +3,9 @@
 
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use unicode_width::UnicodeWidthStr;
 
 use crate::colors::Theme;
+use crate::planrow::width_of;
 
 use crate::thought::SIGN;
 
@@ -19,7 +19,7 @@ pub(crate) fn rule(width: usize, tone: Style, note: Vec<Span<'static>>) -> Line<
     if note.is_empty() {
         return Line::from(fill(width));
     }
-    let said: usize = note.iter().map(|span| span.content.as_ref().width()).sum();
+    let said = width_of(&note);
     // Invariant: a note as wide as the row still leaves one cell of rule, or it is not a rule.
     let lead = (width.saturating_sub(said.saturating_add(TAIL).saturating_add(2))).max(1);
     let mut spans = vec![fill(lead), Span::raw(" ")];
@@ -131,10 +131,6 @@ fn beads(done: usize, of: usize, theme: &Theme) -> Vec<Span<'static>> {
         }
     }
     spans
-}
-
-fn width_of(spans: &[Span<'_>]) -> usize {
-    spans.iter().map(|span| span.content.as_ref().width()).sum()
 }
 
 fn titled(

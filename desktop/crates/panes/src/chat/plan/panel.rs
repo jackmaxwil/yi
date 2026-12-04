@@ -5,17 +5,17 @@ use rune::{El, TextStyle, col, el, row, text};
 use yd_core::ids::PaneId;
 use yd_core::reduce::threads::Thread;
 use yd_core::reduce::todos::{
-    BlockedOn, Change, Group, PlanCall, Standing, Todo, TodoState, TodoStateName, done, dropped,
+    BlockedOn, Change, Group, PlanCall, Standing, Todo, TodoLabel, TodoState, TodoStateName, done,
+    dropped,
 };
 use yd_core::row::Dot;
 use yd_core::tokens::Tokens;
 use yd_ui::kit::status::dot;
 use yd_ui::theme::look::{BODY, META, colour};
 
+use super::BEADS_MAX;
 use super::rows::{BOLD, chip, options, state_mark};
 
-/// Past this many steps the beads would crowd the name they sit beside, so the count stands alone.
-const BEADS_MAX: usize = 16;
 const LATER_SHOWN: usize = 2;
 /// Where the lines under a group start: under its name.
 const HANG: f32 = 20.0;
@@ -195,9 +195,9 @@ fn trouble(
         if !question.is_empty() && question != item.label.as_str() {
             out.push(words("question", question.to_owned(), tokens.fg));
         }
-        let labels: Vec<String> = (item.ask.iter())
+        let labels: Vec<TodoLabel> = (item.ask.iter())
             .flat_map(|ask| &ask.options)
-            .map(|option| option.label.as_str().to_owned())
+            .map(|option| option.label.clone())
             .collect();
         out.extend(options(tokens, key, pane, &labels, HANG));
     } else if let Some(change) = refused(item, refusal) {
@@ -262,12 +262,11 @@ pub fn view(tokens: &Tokens, key: &str, thread: &Thread, pane: PaneId) -> Option
     if let [group] = groups.as_slice() {
         let item = in_hand(&group.rows, refusal);
         let beads = beads(tokens, &key, &group.rows, false);
-        let bead_room: f32 = group
+        let kept = group
             .rows
             .iter()
-            .filter(|item| !dropped(item))
-            .map(|_| 10.0)
-            .sum();
+            .filter(|item| !dropped(item) && beads.is_some());
+        let bead_room: f32 = kept.map(|_| 10.0).sum();
         let mut used = width("Plan", BOLD) + GAP + width(&count, BODY) + GAP + bead_room + GAP;
         let mut line = head.flex_wrap().w_full().children(beads);
         if let Some(item) = item {

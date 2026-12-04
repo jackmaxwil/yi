@@ -1,10 +1,11 @@
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use yi_types::agent_row::{Facts, Run, Standing, sentence, split};
 
 use crate::cell::{TaskCell, TaskStatus, elapsed_label};
 use crate::colors::Theme;
+use crate::planrow::width_of;
+use crate::popup::clip;
 use crate::wrap::wrap_line;
 
 pub const REPLY_HINT: &str = "Alt-↓ to answer it";
@@ -61,32 +62,8 @@ fn mark(standing: Standing, theme: &Theme) -> Span<'static> {
     Span::styled(standing.mark().glyph(), style.add_modifier(Modifier::BOLD))
 }
 
-fn fit(text: &str, width: usize) -> String {
-    if UnicodeWidthStr::width(text) <= width {
-        return text.to_owned();
-    }
-    let room = width.saturating_sub(1);
-    let (mut used, mut out) = (0_usize, String::new());
-    for c in text.chars() {
-        used = used.saturating_add(UnicodeWidthChar::width(c).unwrap_or(0));
-        if used > room {
-            break;
-        }
-        out.push(c);
-    }
-    out.push('…');
-    out
-}
-
-fn span_width(spans: &[Span<'static>]) -> usize {
-    let widths = spans
-        .iter()
-        .map(|s| UnicodeWidthStr::width(s.content.as_ref()));
-    widths.fold(0, usize::saturating_add)
-}
-
 fn padded(mut spans: Vec<Span<'static>>, width: usize, right: bool) -> Vec<Span<'static>> {
-    let gap = " ".repeat(width.saturating_sub(span_width(&spans)));
+    let gap = " ".repeat(width.saturating_sub(width_of(&spans)));
     if right {
         spans.insert(0, Span::raw(gap));
     } else {
@@ -147,7 +124,7 @@ impl Grid<'_> {
     fn said(&self, facts: &Facts<'_>, standing: Standing) -> Vec<String> {
         let said = facts.now();
         if standing != Standing::Asks {
-            return vec![fit(&said, self.now)];
+            return vec![clip(&said, self.now)];
         }
         let wrapped = wrap_line(&Line::from(said), self.now, "");
         let text = |line: &Line<'_>| line.spans.iter().map(|s| s.content.as_ref()).collect();
@@ -155,7 +132,7 @@ impl Grid<'_> {
         if rows.len() > QUESTION_ROWS {
             rows.truncate(QUESTION_ROWS);
             if let Some(last) = rows.last_mut() {
-                *last = fit(&format!("{last} …"), self.now);
+                *last = clip(&format!("{last} …"), self.now);
             }
         }
         rows
@@ -195,10 +172,10 @@ impl Grid<'_> {
         let mut lines = vec![self.row(vec![
             vec![self.letter(letter), Span::raw(" "), mark(standing, theme)],
             vec![Span::styled(
-                fit(&sentence(facts.name), self.name),
+                clip(&sentence(facts.name), self.name),
                 text.add_modifier(loud),
             )],
-            vec![Span::styled(fit(&facts.state(), STATE), word)],
+            vec![Span::styled(clip(&facts.state(), STATE), word)],
             vec![Span::styled(said.next().unwrap_or_default(), body)],
             vec![Span::styled(self.took(child, standing), grey)],
         ])];
@@ -309,26 +286,26 @@ fn headline(
     let mut spans = match step {
         Some((number, name)) => vec![
             Span::styled(format!("  {number}  "), bold.fg(theme.accent)),
-            Span::styled(fit(name, width / 2), bold.fg(theme.text)),
+            Span::styled(clip(name, width / 2), bold.fg(theme.text)),
         ],
         None => {
             let title = format!("  {} Agents", children.len());
             vec![Span::styled(title, bold.fg(theme.text))]
         }
     };
-    let room = width.saturating_sub(4).saturating_sub(span_width(&spans));
+    let room = width.saturating_sub(4).saturating_sub(width_of(&spans));
     let quiet = theme.quiet_style();
     let full = Span::styled(format!(" {}  {clock}", calm.join(" · ")), quiet);
     let mut right = chips.clone();
     right.push(full);
-    if span_width(&right) > room {
+    if width_of(&right) > room {
         right = chips;
         right.push(Span::styled(format!(" {clock}"), quiet));
     }
-    if span_width(&right) > room {
+    if width_of(&right) > room {
         right = vec![Span::styled(clock, quiet)];
     }
-    let gap = room.saturating_sub(span_width(&right));
+    let gap = room.saturating_sub(width_of(&right));
     spans.push(Span::raw(" ".repeat(gap)));
     spans.extend(right);
     Line::from(spans)
@@ -466,7 +443,7 @@ pub fn lines_with(
             Span::raw("  "),
             mark(*standing, theme),
             Span::styled(format!(" {}  ", sentence(facts.name)), name),
-            Span::styled(fit(&facts.now(), grid.now), quiet),
+            Span::styled(clip(&facts.now(), grid.now), quiet),
         ]));
     }
     if pick.is_none() && standings.contains(&Standing::Asks) {

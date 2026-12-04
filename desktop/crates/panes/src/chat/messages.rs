@@ -146,6 +146,8 @@ pub struct Frame<'a> {
     pub live: Option<(usize, &'static str, String)>,
     /// The field an asking child's row answers from.
     pub asked: crate::chat::pane::agents::Asked<'a>,
+    /// Every plan call of the transcript, read once a frame however many turns hold one.
+    pub plan_calls: std::cell::OnceCell<crate::chat::plan::Plans>,
 }
 
 impl Frame<'_> {

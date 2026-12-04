@@ -3,7 +3,7 @@
 use serde_json::Value;
 use yi_types::goal::Goal;
 use yi_types::message::Content;
-pub use yi_types::plan::doc::{BlockedOn, Todo, TodoState, TodoStateName};
+pub use yi_types::plan::doc::{BlockedOn, Todo, TodoLabel, TodoState, TodoStateName};
 pub use yi_types::plan_row::{Change, Places, PlanCall, Standing};
 use yi_types::todo::{Claim, TodoList};
 pub use yi_types::todo_row::{Moved, Placed};

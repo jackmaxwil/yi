@@ -492,6 +492,28 @@ fn enter_on_a_child_that_asks_binds_the_composer_to_its_question() -> TestResult
     Ok(())
 }
 
+/// Dies with the next draft after an answer going to the same child as a second answer: the
+/// child still asks until the runtime clears its flag, and the pick outlived the reply.
+#[test]
+fn the_draft_after_an_answer_goes_to_the_parent() -> TestResult {
+    let mut app = app_with(&[working("scout"), asking("writer", "Which file name?")]);
+    let mut keys = Keys::new();
+    open(&mut app, &keys)?;
+    keys.press(&mut app, KeyCode::Enter);
+    Frame::of(&mut app)?;
+    keys.typed(&mut app, "notes.md");
+    keys.press(&mut app, KeyCode::Enter);
+    Frame::of(&mut app)?;
+    keys.typed(&mut app, "thanks");
+    keys.press(&mut app, KeyCode::Enter);
+    let sent = keys.sent(&mut app);
+    assert_eq!(
+        sent,
+        ["answer sub-writer writer-1 notes.md", "prompt thanks"]
+    );
+    Ok(())
+}
+
 /// Dies with Enter on a question doing nothing the reader can see when the box already holds
 /// words: the mode closed, no reply title came up, and the draft went to the root as a prompt.
 #[test]

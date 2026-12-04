@@ -16,7 +16,8 @@ use crate::section::Since;
 #[derive(Debug, Clone, Default)]
 pub(crate) struct PlanRows {
     run: Option<(ToolCell, Since)>,
-    started: HashMap<String, Since>,
+    /// Keyed by plan and label: a label another plan reuses starts its own clock.
+    started: HashMap<(String, String), Since>,
     places: yi_types::plan_row::Places,
     /// The last plan call's refusal; a call that refuses nothing forgets it.
     pub(crate) refusal: Option<Change>,
@@ -38,7 +39,8 @@ fn span(from: Since, to: Since) -> Option<u64> {
 
 /// A call folds with its neighbours when its one change is the same move refused on one step.
 fn fold_key(cell: &ToolCell) -> Option<(String, TodoStateName)> {
-    if cell.name != "plan" || cell.status != ToolStatus::Done {
+    let settled = matches!(cell.status, ToolStatus::Done | ToolStatus::Failed);
+    if cell.name != "plan" || !settled {
         return None;
     }
     let call = PlanCall::read(&cell.details).filter(|call| !call.listed())?;
@@ -70,12 +72,13 @@ impl App {
         let mut took = serde_json::Map::new();
         for change in &call.changes {
             let label = change.label.as_str().to_owned();
+            let key = (call.plan.as_str().to_owned(), label.clone());
             match change.standing() {
                 yi_types::plan_row::Standing::Started => {
-                    self.plan_rows.started.insert(label, now);
+                    self.plan_rows.started.insert(key, now);
                 }
                 yi_types::plan_row::Standing::Finished => {
-                    let from = self.plan_rows.started.remove(&label);
+                    let from = self.plan_rows.started.remove(&key);
                     if let Some(ms) = from.and_then(|from| span(from, now)) {
                         took.insert(label, json!(ms));
                     }

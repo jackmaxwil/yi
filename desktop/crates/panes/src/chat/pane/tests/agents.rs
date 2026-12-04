@@ -12,7 +12,8 @@ use yd_ui::menu::command_box::install;
 use yd_ui::win::{Hub, Win};
 
 use super::super::child::OPEN;
-use super::super::scenes::agents::{CALL, Kid, family, one, stopped, unbegun};
+use super::super::scenes::THREAD;
+use super::super::scenes::agents::{CALL, Kid, Kids, family, one, stopped, unbegun};
 use super::super::scenes::mockup;
 use super::{draw, has, inside, key, press, texts};
 
@@ -245,6 +246,49 @@ fn a_second_asking_row_takes_the_answer_field_when_it_is_pressed() -> Check {
         answer.contains(r#""text":"8443""#),
         "the first row's words stay behind: {answer}"
     );
+    Ok(())
+}
+
+/// Dies with typed words moving to a child that began asking above their row: the field left
+/// the row they were typed in, so its Answer sent nothing and the other row's would send them.
+#[test]
+fn typed_words_stay_with_their_row_when_another_child_starts_asking() -> Check {
+    let one_asks = |hub: &mut Hub| {
+        let kids = [
+            ("reader", Kid::Working("src/lib.rs")),
+            ("ports", Kid::Asks("Which port?")),
+        ];
+        family(hub, &kids, Some(CALL), 65_000);
+    };
+    let mut rt = draw(one_asks, READING)?;
+    let sent = sent(&mut rt)?;
+    typed(&mut rt, "chat-0.spawned.sub-001.answer", "8443")?;
+    {
+        let mut hub = rt.state.hub.try_borrow_mut()?;
+        let mut later = Kids {
+            model: &mut hub.model,
+            thread: THREAD,
+            seq: 100,
+            by: None,
+            made: 0,
+        };
+        later.add("reader", Kid::Asks("Which file?"));
+    }
+    rt.invalidate();
+    for _ in 0..4 {
+        rt.frame(0.016);
+    }
+    press(&mut rt, "chat-0.spawned.sub-001.answer.send")?;
+    let lines = sent.borrow();
+    let answers: Vec<&String> = lines
+        .iter()
+        .filter(|l| l.contains("_yi/child_answer"))
+        .collect();
+    let [answer] = answers.as_slice() else {
+        return Err(format!("one answer is sent: {answers:?}").into());
+    };
+    assert!(answer.contains(r#""childId":"sub-001""#), "{answer}");
+    assert!(answer.contains(r#""text":"8443""#), "{answer}");
     Ok(())
 }
 

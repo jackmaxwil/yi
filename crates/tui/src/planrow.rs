@@ -23,7 +23,8 @@ pub(crate) const TOOK: &str = "planTook";
 pub(crate) const TRIES: &str = "planTries";
 
 pub(crate) fn width_of(spans: &[Span<'_>]) -> usize {
-    spans.iter().map(|span| span.content.as_ref().width()).sum()
+    let widths = spans.iter().map(|span| span.content.as_ref().width());
+    widths.fold(0, usize::saturating_add)
 }
 
 /// Pads to `col`; content already past it keeps one blank before what follows.
@@ -147,6 +148,10 @@ pub(crate) fn lines(
         return None;
     }
     let call = PlanCall::read(&cell.details)?;
+    // Invariant: an error that refused no row is said by the card, never as "No change".
+    if cell.status == ToolStatus::Failed && call.changes.is_empty() {
+        return None;
+    }
     Some(draw(&call, &cell.details, width, theme))
 }
 

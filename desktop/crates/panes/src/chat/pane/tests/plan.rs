@@ -111,6 +111,19 @@ fn a_question_is_a_chip_and_its_options_send_the_reply() -> Check {
     Ok(())
 }
 
+/// Dies with an answered question's buttons still live: a press sent a reply to a question
+/// the step no longer asked.
+#[test]
+fn an_answered_question_keeps_its_options_as_words() -> Check {
+    let mut rt = draw(plan_finished, READING)?;
+    press(&mut rt, "chat-0.turn.1")?;
+    let tree = rt.elements();
+    assert!(!shows(&tree, "chat-0.step.call-2.change.1.option.1"));
+    let words = inside(&tree, "chat-0.step.call-2.change.1.options")?;
+    assert!(words.starts_with("1 Build it with these limits"), "{words}");
+    Ok(())
+}
+
 #[test]
 fn three_refused_finishes_are_one_block_and_the_next_step_ends_it() -> Check {
     let rt = draw(plan_finished, READING)?;
