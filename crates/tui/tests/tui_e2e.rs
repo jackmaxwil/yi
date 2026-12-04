@@ -3097,7 +3097,7 @@ fn a_forwarder_survives_a_capacity_four_bus() -> TestResult {
     let (bus, events) = tokio::sync::broadcast::channel(4);
     let (ui_tx, ui_rx) = std::sync::mpsc::channel();
     runtime.block_on(async {
-        let forwarder = tokio::spawn(yi_tui::app::forward(events, None, ui_tx, None));
+        let forwarder = tokio::spawn(yi_tui::app::forward(events, None, ui_tx));
         // Twelve sends before the forwarder is polled once: eight fall off a bus of four.
         for index in 0..12 {
             bus.send(tool_start(&format!("c{index}")))
@@ -3519,7 +3519,7 @@ fn a_kernel_cell_that_spawns_and_deletes_leaves_no_live_card() -> TestResult {
     let code = "h = await rlm.run('trace')\nawait rlm.delete_subagent(h)";
     app.reduce_agent(kernel_cell("c1", code));
     runtime.block_on(async {
-        tokio::spawn(yi_tui::app::forward(events, None, ui_tx, None));
+        tokio::spawn(yi_tui::app::forward(events, None, ui_tx));
         host.spawn("trace".to_owned(), Map::new())
             .map_err(|e| e.to_string())?;
         app.sync_children(&host.children_view());

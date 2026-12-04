@@ -243,21 +243,7 @@ impl LaneRecord {
         }
     }
 
-    pub fn set_seq(&mut self, new_seq: u64) {
-        match self {
-            Self::OperationStarted { seq, .. }
-            | Self::AbortRequested { seq, .. }
-            | Self::OperationFinished { seq, .. }
-            | Self::StepAttempt { seq, .. }
-            | Self::ToolStarted { seq, .. }
-            | Self::QueueEnqueued { seq, .. }
-            | Self::QueueCancelled { seq, .. }
-            | Self::WriteDeferred { seq, .. }
-            | Self::Usage { seq, .. } => *seq = new_seq,
-        }
-    }
-
-    pub fn assign(&mut self, new_seq: u64, new_timestamp: u64) {
+    fn seq_and_timestamp(&mut self) -> (&mut u64, &mut u64) {
         match self {
             Self::OperationStarted { seq, timestamp, .. }
             | Self::AbortRequested { seq, timestamp, .. }
@@ -267,10 +253,16 @@ impl LaneRecord {
             | Self::QueueEnqueued { seq, timestamp, .. }
             | Self::QueueCancelled { seq, timestamp, .. }
             | Self::WriteDeferred { seq, timestamp, .. }
-            | Self::Usage { seq, timestamp, .. } => {
-                *seq = new_seq;
-                *timestamp = new_timestamp;
-            }
+            | Self::Usage { seq, timestamp, .. } => (seq, timestamp),
         }
+    }
+
+    pub fn set_seq(&mut self, new_seq: u64) {
+        *self.seq_and_timestamp().0 = new_seq;
+    }
+
+    pub fn assign(&mut self, new_seq: u64, new_timestamp: u64) {
+        let (seq, timestamp) = self.seq_and_timestamp();
+        (*seq, *timestamp) = (new_seq, new_timestamp);
     }
 }

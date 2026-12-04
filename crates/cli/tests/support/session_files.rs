@@ -52,6 +52,14 @@ pub fn first_session_file(sessions: &Path) -> Result<PathBuf, Box<dyn Error>> {
     Ok(first)
 }
 
+/// A shell command that swaps every session file under `sessions` for a directory, so the next
+/// append fails (EISDIR); a path swap, not a chmod, since CI runs as root and ignores modes.
+#[allow(dead_code)]
+pub fn swap_command(sessions: &Path) -> String {
+    let sessions = sessions.display();
+    format!("for f in {sessions}/*/*.jsonl; do mv \"$f\" \"$f.aside\" && mkdir \"$f\"; done")
+}
+
 #[allow(dead_code)]
 pub fn first_session_text(sessions: &Path) -> Result<String, Box<dyn Error>> {
     Ok(std::fs::read_to_string(first_session_file(sessions)?)?)

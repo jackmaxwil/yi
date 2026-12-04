@@ -2331,3 +2331,42 @@ async fn a_failed_save_stops_the_session_until_it_is_reopened() -> Result<(), Bo
     );
     Ok(())
 }
+
+/// Dies with the resumed model never told its session was renumbered: a file two writers
+/// numbered alike, attached as a resume does, puts the note in the next request.
+#[tokio::test]
+async fn a_resumed_two_writer_session_tells_the_model_it_was_renumbered()
+-> Result<(), Box<dyn Error>> {
+    let root = Scratch::new("yi-runtime-renumbered")?;
+    let path = root.join("two.jsonl");
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../session/tests/fixtures/v4-second-process-duplicate-seq.jsonl");
+    std::fs::copy(fixture, &path)?;
+    let store = yi_session::open_shared(&path).ok_or("the fixture did not load")?;
+    let session = session_with_reply("resumed");
+    session.attach_store(store)?;
+    session.prompt("go on")?;
+    session.wait_idle().await;
+    let told = (session.messages().iter()).any(|message| {
+        message
+            .plain_text()
+            .contains("Two writers appended to this session")
+    });
+    assert!(told, "{:#?}", session.messages());
+    Ok(())
+}
+
+/// Dies with attaching a session rewriting its file: a reader that attaches a session whose
+/// last line is torn leaves the bytes for the writer that may still be finishing it.
+#[test]
+fn attaching_a_session_with_a_torn_tail_leaves_its_bytes() -> Result<(), Box<dyn Error>> {
+    let root = Scratch::new("yi-runtime-attach-torn")?;
+    let path = root.join("torn.jsonl");
+    let header = r#"{"kind":"header","version":4,"id":"torn","createdAt":1,"cwd":"/tmp"}"#;
+    let torn = format!("{header}\n{{\"kind\":\"ent");
+    std::fs::write(&path, &torn)?;
+    let store = yi_session::open_shared(&path).ok_or("the torn file did not load")?;
+    session_with_reply("unused").attach_store(store)?;
+    assert_eq!(std::fs::read_to_string(&path)?, torn);
+    Ok(())
+}

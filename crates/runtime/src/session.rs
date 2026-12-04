@@ -596,7 +596,6 @@ impl AgentSession {
         &self,
         store: yi_session::SharedSession,
     ) -> Result<usize, yi_session::SessionError> {
-        yi_session::lock_session(&store).prepare_to_write()?;
         let sidecar = {
             let session = yi_session::lock_session(&store);
             session

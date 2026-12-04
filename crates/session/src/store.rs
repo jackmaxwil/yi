@@ -29,6 +29,7 @@ pub struct SessionStore {
     prepared: bool,
     /// Why every write through this store is refused: it was handed on, or a save failed.
     refusal: Option<String>,
+    retired: bool,
 }
 
 /// Lines a load kept as written because this build cannot read them; `first_line` is 1-based.
@@ -39,8 +40,12 @@ pub struct UnreadLines {
 }
 
 impl UnreadLines {
+    fn lines(self) -> &'static str {
+        if self.count == 1 { "line" } else { "lines" }
+    }
+
     pub fn resequenced_note(self) -> String {
-        let lines = if self.count == 1 { "line" } else { "lines" };
+        let lines = self.lines();
         format!(
             "Two writers appended to this session at once; {} {lines} from line {} reused a number already taken and were renumbered as they were read, in file order. The file is unchanged, and each writer's turns follow what it had loaded, so the second writer's sit on a branch.",
             self.count, self.first_line
@@ -48,7 +53,7 @@ impl UnreadLines {
     }
 
     pub fn note(self) -> String {
-        let lines = if self.count == 1 { "line" } else { "lines" };
+        let lines = self.lines();
         format!(
             "This session holds {} {lines} this build cannot read, the first at line {}; they are kept as written and left out of the context.",
             self.count, self.first_line
@@ -104,6 +109,7 @@ impl SessionStore {
             written_seqs: std::collections::HashSet::new(),
             prepared: false,
             refusal: None,
+            retired: false,
         }
     }
 
@@ -118,6 +124,7 @@ impl SessionStore {
             written_seqs: std::collections::HashSet::new(),
             prepared: false,
             refusal: None,
+            retired: false,
         }
     }
 
@@ -131,7 +138,7 @@ impl SessionStore {
 
     /// Invariant: a load never writes, so a store about to write repairs the last line first,
     /// with the repair a load on main made; a retired or closed store writes nothing.
-    pub fn prepare_to_write(&mut self) -> Result<(), SessionError> {
+    fn prepare_to_write(&mut self) -> Result<(), SessionError> {
         match &self.file {
             Some(path) if self.refusal.is_none() && !self.prepared => {
                 crate::jsonl::repair_tail(path)?;
@@ -145,6 +152,7 @@ impl SessionStore {
     /// Hands the session on (evicted or closed): a write through this store after it, a late
     /// side call's result, is refused instead of landing beside the next owner's.
     pub fn retire(&mut self) {
+        self.retired = true;
         let id = &self.metadata.id;
         self.refuse(format!(
             "session {id} was evicted or closed in this process; a late write through its old handle is dropped"
@@ -158,6 +166,10 @@ impl SessionStore {
 
     pub fn refusal(&self) -> Option<&str> {
         self.refusal.as_deref()
+    }
+
+    pub fn is_retired(&self) -> bool {
+        self.retired
     }
 
     /// Invariant: a load recovers only a second writer's damage. A number n >= 1 whose n - 1 an

@@ -63,9 +63,9 @@ fn repairs_a_torn_tail_by_dropping_the_partial_line() -> TestResult {
 }
 
 /// Dies with torn bytes left mid-file: the tail grew after the load (its writer went on), and
-/// a store attached to write still cuts it to the valid prefix before its own line.
+/// the store's first write still cuts it to the valid prefix before its own line.
 #[test]
-fn a_store_attached_to_write_repairs_a_tail_that_grew_after_the_load() -> TestResult {
+fn a_first_write_repairs_a_tail_that_grew_after_the_load() -> TestResult {
     use std::io::Write;
     let dir = Scratch::new("yi-session-grew")?;
     let path = dir.join("grew.jsonl");
@@ -76,9 +76,12 @@ fn a_store_attached_to_write_repairs_a_tail_that_grew_after_the_load() -> TestRe
         .append(true)
         .open(&path)?
         .write_all(b"ry\",\"la")?;
-    store.prepare_to_write()?;
-    assert_eq!(fs::read_to_string(&path)?, format!("{header}\n"));
     store.set_name(Some("after".to_owned()))?;
+    let written = fs::read_to_string(&path)?;
+    assert!(
+        written.starts_with(&format!("{header}\n{{\"kind\":\"fact\"")),
+        "{written}"
+    );
     assert_eq!(load_session(&path)?.name().as_deref(), Some("after"));
     Ok(())
 }
@@ -740,6 +743,13 @@ fn a_retired_store_writes_nothing() -> TestResult {
         "{refused:?}"
     );
     assert_eq!(fs::read_to_string(&path)?, before);
+    assert!(lock_session(&store).is_retired());
+    let failed = repo.create(CreateOptions::default())?;
+    lock_session(&failed).refuse("a save failed".to_owned());
+    assert!(
+        !lock_session(&failed).is_retired(),
+        "a failed save read as handed on"
+    );
     Ok(())
 }
 

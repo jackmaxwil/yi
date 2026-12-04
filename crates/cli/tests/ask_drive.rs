@@ -7,6 +7,7 @@ use yi_runtime::faux::{faux_assistant_message, faux_text, faux_tool_call};
 use yi_types::message::StopReason;
 
 use crate::scratch::Scratch;
+use crate::session_files::{first_session_file, swap_command};
 use crate::yi_bin::yi_command;
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -197,11 +198,7 @@ fn an_ask_whose_save_fails_says_so_and_fails() -> TestResult {
     let dir = Scratch::new("yi-ask-held")?;
     let (project, sessions) = (dir.join("shop"), dir.join("sessions"));
     std::fs::create_dir_all(&project)?;
-    // A path swap, not a chmod: CI runs as root, and a directory refuses the append (EISDIR).
-    let swap = format!(
-        "for f in {}/*/*.jsonl; do mv \"$f\" \"$f.aside\" && mkdir \"$f\"; done",
-        sessions.display()
-    );
+    let swap = swap_command(&sessions);
     let turns = [
         faux_assistant_message(vec![bash("c1", &swap, None)], StopReason::ToolUse),
         faux_assistant_message(vec![faux_text("unsaid")], StopReason::Stop),
@@ -246,15 +243,7 @@ fn a_session_whose_ledger_names_a_gone_model_resumes_quietly() -> TestResult {
         command.arg(prompt).current_dir(&project).output()
     };
     assert!(ask("first", None)?.status.success());
-    let mut dirs = std::fs::read_dir(&sessions)?.filter_map(Result::ok);
-    let file = (dirs.find_map(|entry| {
-        let files = std::fs::read_dir(entry.path()).ok()?;
-        files
-            .filter_map(Result::ok)
-            .map(|f| f.path())
-            .find(|f| f.extension().is_some_and(|e| e == "jsonl"))
-    }))
-    .ok_or("no session file")?;
+    let file = first_session_file(&sessions)?;
     let text = std::fs::read_to_string(&file)?;
     let lines: Vec<Value> = text
         .lines()

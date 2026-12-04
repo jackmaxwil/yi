@@ -3,7 +3,7 @@ use std::path::Path;
 use std::process::Command;
 
 use crate::scratch::Scratch;
-use crate::session_files::{frame_entries, frames_text, session_files};
+use crate::session_files::{frame_entries, frames_text, session_files, swap_command};
 use crate::yi_bin::yi_command;
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -1503,11 +1503,7 @@ fn a_failed_wait_frame_never_runs_the_steps_after_it() -> TestResult {
 fn a_failed_save_is_shown_as_a_row() -> TestResult {
     let dir = Scratch::new("yi-tui-swapped")?;
     let sessions = dir.join("sessions");
-    // A path swap, not a chmod: CI runs as root, and a directory refuses the append (EISDIR).
-    let swap = format!(
-        "for f in {}/*/*.jsonl; do mv \"$f\" \"$f.aside\" && mkdir \"$f\"; done",
-        sessions.display()
-    );
+    let swap = swap_command(&sessions);
     let cassette = dir.join("cassette.jsonl");
     let calls = [("bash", serde_json::json!({ "command": swap }))];
     std::fs::write(&cassette, cassette_lines(&calls, "unsaid"))?;

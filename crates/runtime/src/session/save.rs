@@ -1,13 +1,14 @@
+use std::sync::Arc;
+
 use super::Shared;
 use yi_types::message::AgentMessage;
 
-pub(super) fn persist_message(shared: &Shared, message: &AgentMessage, terminate: Option<bool>) {
-    let store = shared
-        .store
-        .lock()
-        .map(|handle| handle.clone())
-        .unwrap_or_default();
-    if let Some(store) = store {
+pub(super) fn persist_message(
+    shared: &Arc<Shared>,
+    message: &AgentMessage,
+    terminate: Option<bool>,
+) {
+    if let Some(store) = super::store_of(shared) {
         let mut session = yi_session::lock_session(&store);
         let saved = session.append_message_with_terminate("main", message.clone(), terminate);
         if let Err(error) = saved {
