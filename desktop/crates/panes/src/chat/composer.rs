@@ -187,6 +187,13 @@ fn attach(_: &mut Win, tx: &mut Tx) {
     });
 }
 
+/// Sends `words` to the pane's thread as the person's own reply, as Send does with a draft.
+pub(crate) fn reply(win: &mut Win, pane: PaneId, words: &str) {
+    if let Some(run) = thread_run(win, pane, PROMPT, Some(words.to_owned())) {
+        dispatch(win, Msg::Command(Route::Wire, run));
+    }
+}
+
 fn send_queued(win: &mut Win, pane: PaneId) {
     if let Some(run) = thread_run(win, pane, SEND_QUEUED, None) {
         dispatch(win, Msg::Command(Route::Wire, run));

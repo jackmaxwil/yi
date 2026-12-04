@@ -710,6 +710,12 @@ def steps(workflow, names):
     return found
 
 
+def persists(workflow):
+    """Whether `workflow`'s checkout leaves its token in the job's git config, as the checkout action does unless told not to."""
+    steps_ = pathlib.Path(workflow).read_text().split("\n      - ")
+    return not any("actions-checkout" in step and "persist-credentials: false" in step for step in steps_)
+
+
 def workflow_cases():
     """queue.yml's own tick and shadow steps, run by bash as the runner runs them, in a checkout the tick moves to its
     candidate: past the tick's budget both shadow steps skip, saying so, and the tape goes; inside it each runs its script
@@ -736,7 +742,9 @@ def workflow_cases():
         env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "RUNNER_TEMP": tmp, "QUEUE_SHADOW": "on"}
         for ago, ran in ((budget + 60, False), (0, True)):
             git("checkout", "-q", "--detach", heads[0])
-            git("config", "http.https://forge.example/.extraheader", "AUTHORIZATION: basic SECRET")
+            # Invariant: the job's git config holds what its checkout leaves there, and every step after it reads that.
+            if persists(workflow):
+                git("config", "http.https://forge.example/.extraheader", "AUTHORIZATION: basic SECRET")
             pathlib.Path(tmp, "ran").write_text("")
             bash = lambda name: subprocess.run(("bash", "-e", "-c", run[name]), cwd=repo, env=env, capture_output=True, text=True, timeout=60).stdout
             bash("tick")

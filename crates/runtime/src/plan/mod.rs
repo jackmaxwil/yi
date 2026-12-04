@@ -37,6 +37,7 @@ pub(crate) mod render;
 pub mod request;
 #[cfg(test)]
 pub(crate) mod rig;
+mod rows;
 pub mod schedule;
 pub mod snapshot;
 mod spawn;

@@ -11,6 +11,7 @@ the merged tree's hooks and the model's commands run the PR's own code; the push
 trusted checkout, by root, from a bundle. Verbs: `just pr autofix` (one pass, oldest PR first), `just pr autofix N`.
 """
 import argparse
+import ast
 import contextlib
 import datetime
 import difflib
@@ -30,7 +31,6 @@ import sys
 import tempfile
 import time
 from unittest import mock
-import urllib.parse
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 # Incident: CI reaches python through a /root symlink the dropped worker user cannot open; spawns and shebangs use the real path.
@@ -476,9 +476,46 @@ def hourly(at):
     """A Unix time as the UTC clock a comment names, which is how a person reads when it reopens."""
     return datetime.datetime.fromtimestamp(at, datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
-def scrubbed():
-    """The environment for anything that runs the PR's code or a model on its text: no forge token."""
-    env = {k: v for k, v in pr_review.token_free().items() if not k.startswith("GIT_CONFIG")}
+# The provider keys the host handed this worker on stdin, for its model calls alone: never in its own environment.
+KEYS = {}
+# Whether this worker runs as a user of its own, whose every other process is the PR's: only then may it kill them all.
+# Root's copy of the yi home it handed over: that home is the worker's user's, so the PR's hooks can rewrite any of it.
+DROPPED, PRISTINE = [False], [None]
+# Incident: a catalog entry carries its own baseUrl, so a hook that rewrote ~/.yi could send the key anywhere (2026-12-04).
+# A kernel venv is kept, not copied: its kernel runs without the provider keys, as the model's own commands do.
+KEPT_HOME = re.compile(r"kernel-venv.*|sessions")
+
+
+def before_model():
+    """Before a model call, in a worker run as a user of its own: every other process of that user killed, whatever session
+    a lane or hook gave it, and its yi home put back as root handed it over, so nothing the PR left runs beside the key or
+    steers where it goes. in_worker kills the same once the worker ends, before the push."""
+    if DROPPED[0]:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(-1, 9)
+        if PRISTINE[0]:
+            home_restored(pathlib.Path.home() / ".yi", pathlib.Path(PRISTINE[0]))
+
+
+def home_restored(yi, pristine):
+    """`yi` emptied of all but the kernel venvs and sessions, then filled from `pristine`."""
+    if yi.is_symlink() or yi.is_file():
+        yi.unlink()
+    yi.mkdir(parents=True, exist_ok=True)
+    for entry in yi.iterdir():
+        if KEPT_HOME.fullmatch(entry.name):
+            continue
+        if entry.is_dir() and not entry.is_symlink():
+            shutil.rmtree(entry)
+        else:
+            entry.unlink()
+    shutil.copytree(pristine, yi, symlinks=True, dirs_exist_ok=True)
+
+
+def scrubbed(model=False):
+    """The environment for anything that runs the PR's code: no credential at all; `model`, the one call that asks the
+    model, keeps the provider keys (this process's, or the ones its host handed it) and nothing that reaches the forge."""
+    env = {k: v for k, v in pr_review.token_free(model, {**os.environ, **(KEYS if model else {})}).items() if not k.startswith("GIT_CONFIG")}
     # The clone builds into the checkout's target dir, warm from the job's cache.
     env["CARGO_TARGET_DIR"] = env.get("CARGO_TARGET_DIR", str(ROOT / "target"))
     # Incident: a `..` in TMPDIR walked lexically through the checkout, and stale heads priced its AGENTS.md.
@@ -1632,14 +1669,7 @@ def cmd_box(args):
 def push_url_env(repo=ROOT):
     """The trusted checkout pushes with yi-bot's token through git's environment config, never on
     an argv or a file; the first entry clears any header the checkout action left."""
-    token = os.environ.get("FGJ_TOKEN")
-    url = sh(repo, "git", "remote", "get-url", "origin").stdout.strip()
-    if not token or not url.startswith("http"):
-        return dict(os.environ)
-    parts = urllib.parse.urlsplit(url)
-    key = f"http.{parts.scheme}://{parts.netloc}/.extraheader"
-    return {**os.environ, "GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": key, "GIT_CONFIG_VALUE_0": "",
-            "GIT_CONFIG_KEY_1": key, "GIT_CONFIG_VALUE_1": f"Authorization: token {token}"}
+    return forge_pr.forge_env(sh(repo, "git", "remote", "get-url", "origin").stdout.strip())
 
 
 # What of the PR's description a findings prompt carries.
@@ -1895,7 +1925,6 @@ def at_base(clone, base_ref, failed):
         return failing_in(base, failed)[0]
 
 
-
 def lane_failures(clone, lanes, base_ref="main"):
     """Each lane run in the clone the way CI runs it, by the host, not inside the model's sandbox:
     the model's own test runs met the wall and read eight passing tests as failures (#1110). A
@@ -1945,7 +1974,6 @@ def base_clears(clone, base_ref, tests):
             return not merged.returncode and not run_filtered(trial, expr).returncode
     except (subprocess.TimeoutExpired, RuntimeError, OSError):
         return False
-
 
 
 class Flaky(RuntimeError):
@@ -2377,10 +2405,25 @@ def handed_over(work):
         into.parent.mkdir(parents=True, exist_ok=True)
         if pathlib.Path(source).is_dir():
             sh(work, "cp", "-a", "--reflink=auto", str(source), str(into))
+    # Invariant: the job's yi home goes over without its credentials: the OAuth tokens and profiles, and a literal key in its config.
+    for gone in (home / ".yi/providers", home / ".yi/oauth"):
+        shutil.rmtree(gone, ignore_errors=True)
+    if (config := home / ".yi/config.json").is_file():
+        try:
+            config.write_text(json.dumps(keyless(json.loads(config.read_text()))))
+        except ValueError:
+            config.unlink()
     sh(work, "chown", "-R", f"{uid}:{uid}", str(work))
     return uid, {"HOME": str(home), "CARGO_HOME": str(work / "cargo"), "CARGO_TARGET_DIR": str(work / "target"),
                  "RUSTUP_HOME": os.environ.get("RUSTUP_HOME") or str(real / ".rustup"),
                  "UV_CACHE_DIR": str(home / ".cache/uv"), "RUSTUP_AUTO_INSTALL": "0"}
+
+
+def keyless(value):
+    """`value` without any `apiKey` field, at any depth."""
+    if isinstance(value, dict):
+        return {k: keyless(v) for k, v in value.items() if k != "apiKey"}
+    return [keyless(v) for v in value] if isinstance(value, list) else value
 
 
 def worker_python(work, executable=None, prefix=None):
@@ -2413,12 +2456,26 @@ def in_worker(work, op, args):
     """`OPS[op]` in a new process that holds no token and, as root, runs as a user that owns only `work`.
     Output goes to files, not pipes: a daemon the PR left behind would hold a pipe open for ever."""
     env, drop, python = {**scrubbed(), "TMPDIR": str(work / "tmp")}, {}, PYTHON
+    if op == "fix":
+        # Invariant: the host picks yi from main's tree before it drops to the worker's user, where the PR could write one.
+        env["YI_BIN"] = pr_review.yi_bin()
+        print(f"autofix: the worker runs the yi the host picked, {env['YI_BIN']}")
     if not os.geteuid():
         uid, moved = handed_over(work)
         python, carried = worker_python(work)
         env, drop = {**env, **moved, **carried}, {"user": uid, "group": uid, "extra_groups": []}
+        if "YI_BIN" in env:
+            # Invariant: root's copy outside the worker's tree: the user can run this yi and never replace it.
+            env["YI_BIN"] = shutil.copy2(env["YI_BIN"], work.parent / "yi")
+        pristine = work.parent / "yi-home"
+        shutil.copytree(pathlib.Path(moved["HOME"], ".yi"), pristine, symlinks=True,
+                        ignore=lambda _, names: [n for n in names if KEPT_HOME.fullmatch(n)])
+        sh(work, "chmod", "-R", "a+rX,go-w", str(pristine))
     with tempfile.TemporaryFile("w+") as asked, tempfile.TemporaryFile("w+") as out, tempfile.TemporaryFile("w+") as err:
-        json.dump({"op": op, "args": {"work": str(work), **args}}, asked)
+        # Invariant: the keys cross on stdin, so the worker's own environment, which a gate of its user can read, holds none.
+        keys = {k: v for k, v in scrubbed(model=True).items() if k not in env} if op == "fix" else {}
+        json.dump({"op": op, "args": {"work": str(work), **args}, "keys": keys, "dropped": bool(drop),
+                   "pristine": str(work.parent / "yi-home") if drop else None}, asked)
         asked.seek(0)
         try:
             subprocess.run([python, str(pathlib.Path(__file__).resolve()), "--worker"], cwd=work, env=env,
@@ -2461,9 +2518,24 @@ def rebuilt(name, args, seen=None):
     return err
 
 
-def worker():
-    """The child side of `in_worker`: one request on stdin, one JSON line on stdout."""
+def undumpable():
+    """Linux: this process's /proc files and memory become root's, so a gate of the same user cannot read the keys it holds.
+    A child's exec makes it dumpable again, which is why the keys are never in an environment a child inherits."""
+    if sys.platform.startswith("linux"):
+        with contextlib.suppress(ImportError, OSError, AttributeError):
+            import ctypes
+            ctypes.CDLL(None).prctl(4, 0, 0, 0, 0)
+
+
+def worker(alone=False):
+    """The child side of `in_worker`: one request on stdin, one JSON line on stdout. `alone`: this is the worker's own process."""
     request = json.load(sys.stdin)
+    KEYS.update(request.pop("keys", {}))
+    DROPPED[:], PRISTINE[:] = [request.pop("dropped", False)], [request.pop("pristine", None)]
+    if alone:
+        # The request held the keys: nothing this process starts inherits it, and a process of its user cannot read its memory.
+        os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
+        undumpable()
     try:
         reply = {"value": OPS[request["op"]](**request["args"])}
     except (RuntimeError, forge.Unanswered, subprocess.TimeoutExpired) as err:
@@ -2628,16 +2700,15 @@ def asker(ask, clone, sessions, meter, rooms):
         if rooms:
             charge(rooms, model, spent())
         limit = TURN_TOKENS[TIER_NAMES[TIERS.index(model)]]
+        before_model()
         try:
-            return ask(prompt, schema, clone, write=True, deadline=deadline, model=model[0], thinking=model[1], env=scrubbed(),
+            return ask(prompt, schema, clone, write=True, deadline=deadline, model=model[0], thinking=model[1], env=scrubbed(model=True),
                        sessions=sessions, meter=meter, flags=("--tokens", str(limit)))
         except forge.Unanswered as err:
             # A turn stopped at its token limit kept its edits, so the checks judge them like any finished turn's.
             if SPENT_LIMIT not in str(err):
                 raise
             return {"summary": f"the turn spent its {limit} token limit and stopped; its edits so far are kept"}
-        except pr_review.Unbuilt as err:
-            raise Unready(f"the fixer's worker could not build yi from main: {err}", BUILD_WAIT) from None
     return answer
 
 
@@ -3628,385 +3699,6 @@ def day_report(repo, now=None):
     forgejo_pr_comment.upsert(write, "", repo, have["number"], text)
 
 
-def gate_selfcheck():
-    """A red lane fixed end to end in a scratch repo: the host runs the lane, the model fixes what it
-    names, the stacked memo is repriced, and a lane that passes here is a flake, not a fix."""
-    global TEST_LANE
-    errs, tmp, saved = [], pathlib.Path(tempfile.mkdtemp(prefix="yi-autofix-gate-")), TEST_LANE
-    bare = tmp.parent / (tmp.name + "-remote.git")
-    git = lambda *a: sh(tmp, "git", "-c", "user.name=t", "-c", "user.email=t@t", *a)
-    # A stand-in rustc answers as the rustup proxy does where installs are off, so no case needs a toolchain or a network.
-    bins, path = tmp.parent / (tmp.name + "-bin"), os.environ.get("PATH", "")
-    bins.mkdir()
-    (bins / "rustc").write_text("#!/bin/sh\nif grep -qs 1.0.0 rust-toolchain.toml; then echo \"error: toolchain '1.0.0' is not installed\" >&2; exit 1; fi\n"
-                                "echo 'rustc stand-in'\n")
-    (bins / "rustc").chmod(0o755)
-    os.environ["PATH"] = f"{bins}{os.pathsep}{path}"
-    try:
-        git("init", "-q", "-b", "main")
-        (tmp / "justfile").write_text("lane name:\n    sh lane.sh {{name}}\n")
-        # One test fails everywhere, the base included, as the runner's own failures do.
-        (tmp / "lane.sh").write_text("echo '        FAIL [   0.1s] (1/2) yi t::env'; echo \"    thread 't::env' panicked at e.rs:1:1:\"; "
-                                     "echo '    the runner'; if grep -q bug a.txt; then echo '        FAIL [   0.1s] (2/2) yi t::bug'; "
-                                     "echo \"    thread 't::bug' panicked at a.rs:1:5:\"; echo '    a.txt holds a bug'; fi; exit 1\n")
-        (tmp / "scripts/guardrails").mkdir(parents=True)
-        (tmp / "scripts/guardrails/check_growth.py").write_text("print('ok   growth (+761 src lines since the fork x, free band +150)')\n")
-        (tmp / "a.txt").write_text("ok\n")
-        git("add", "-A"); git("commit", "-qm", "main")
-        git("checkout", "-q", "-b", "flaky"); (tmp / "b.txt").write_text("b\n"); git("add", "-A"); git("commit", "-qm", "b")
-        git("checkout", "-q", "-b", "topic", "main")
-        (tmp / "a.txt").write_text("bug\n")
-        (tmp / "docs/changes").mkdir(parents=True)
-        (tmp / "docs/changes/2026-01-01-parent.md").write_text("---\ngrowth: +519 the parent\n---\nparent\n")
-        (tmp / "docs/changes/2026-01-02-child.md").write_text("---\ngrowth: +1280 the child\n---\nchild\n")
-        git("add", "-A"); git("commit", "-qm", "topic")
-        sh(tmp.parent, "git", "init", "-q", "--bare", str(bare))
-        git("remote", "add", "origin", str(bare)); git("push", "-q", "origin", "main", "topic", "flaky"); git("fetch", "-q", "origin")
-        asked = []
-        TEST_LANE = ["sh", "lane.sh"]
-
-        def run(ref, write, lanes=("test",), **law):
-            def model(prompt, schema, cwd, **_):
-                asked.append(prompt)
-                (pathlib.Path(cwd) / "a.txt").write_text(write)
-                return {"summary": "fixed a.txt"}
-            head = sh(tmp, "git", "rev-parse", f"origin/{ref}").stdout.strip()
-            try:
-                return fix({"number": 7, "title": "t", "head": {"sha": head, "ref": ref}, "base": {"ref": "main"}},
-                           ask=model, root=tmp, kind="gate", lanes=list(lanes), **law)
-            except (RuntimeError, subprocess.TimeoutExpired) as err:
-                return err
-
-        stuck = run("topic", "bug again\n")
-        if not (isinstance(stuck, Missed) and "still refuses" in str(stuck) and len(asked) == TIER_TURNS * len(TIERS) and "a.txt holds a bug" in asked[0]):
-            errs.append(f"a fix that left the lane red read {stuck!r} after {len(asked)} turn(s)")
-        elif "the runner" in asked[0] or "left out: they fail at origin/main here too: t::env" not in asked[0]:
-            errs.append(f"a test that fails at the base too reached the model: {asked[0][:400]}")
-        # The box job says what a fix leaves out: a test that fails in the worker at the base too is the worker's fault.
-        with workspace(tmp, sh(tmp, "git", "rev-parse", "origin/main").stdout.strip()) as work:
-            alike = boxed(work, ["test"])["red"]
-        if "t::env" not in alike or "at origin/main too" not in alike:
-            errs.append(f"a test the worker fails at the base too passed the box job unsaid: {alike[:200]!r}")
-        # A test that fails once and passes when run again is said and not counted; one that fails again is red.
-        git("checkout", "-q", "-f", "-b", "once", "origin/main")
-        (tmp / "lane.sh").write_text("if [ ! -f seen ]; then : > seen; echo '        FAIL [   0.1s] (1/1) yi t::once'; "
-                                     "echo \"    thread 't::once' panicked at o.rs:1:1:\"; echo '    a slow start'; exit 1; fi\n")
-        git("add", "-A"); git("commit", "-qm", "once")
-        for ref, red, said in (("once", "", "t::once"), ("origin/topic", "t::bug", "")):
-            with workspace(tmp, sh(tmp, "git", "rev-parse", ref).stdout.strip()) as work:
-                got = boxed(work, ["test"])
-            if bool(got["red"]) != bool(red) or red not in got["red"] or bool(got["said"]) != bool(said) or said not in got["said"]:
-                errs.append(f"the box job over {ref}, whose test fails {'once' if said else 'every time'}, read {got}")
-        git("checkout", "-q", "-f", "main")
-        good = run("topic", "ok\n")
-        sh(tmp, "git", "fetch", "-q", "origin")
-        body = sh(tmp, "git", "log", "-1", "--format=%B", "origin/topic").stdout
-        child = sh(tmp, "git", "show", "origin/topic:docs/changes/2026-01-02-child.md").stdout
-        if not (isinstance(good, dict) and good["kind"] == "gate" and GATE_SIGNED in body):
-            errs.append(f"a fixed red lane read {good!r}")
-        elif "growth: +1280 the child\n" not in child:
-            errs.append(f"a fix that adds no src lines moved the author's memo, which was +1280: {child.splitlines()[1]}")
-        elif prior_fixes(tmp, sh(tmp, "git", "rev-parse", "origin/topic").stdout.strip(), signed=GATE_SIGNED) != 1:
-            errs.append("a gate fix at the head is not counted as a prior gate fix")
-        elif prior_fixes(tmp, sh(tmp, "git", "rev-parse", "origin/topic").stdout.strip()) != 0:
-            errs.append("a gate fix at the head is counted against the findings fixes' stop")
-        # The author rides the environment: a pre-commit hook's own GIT_AUTHOR_* beats `-c user.name`.
-        botted = {**os.environ, "GIT_AUTHOR_NAME": pr_review.BOT, "GIT_COMMITTER_NAME": pr_review.BOT,
-                  "GIT_AUTHOR_EMAIL": "yi-bot@noreply.example.invalid", "GIT_COMMITTER_EMAIL": "yi-bot@noreply.example.invalid"}
-        # The gate streak stops at its own limit: the fix after three in a row waits for a person.
-        for n in range(1, GATE_STREAK):
-            sh(tmp, "git", "fetch", "-q", "origin")
-            git("checkout", "-q", "-f", "origin/topic")
-            (tmp / "a.txt").write_text(f"bug {n}\n")
-            git("add", "-A")
-            sh(tmp, "git", "commit", "-qm", f"Fix what the test gate refused\n\n{GATE_SIGNED} {n} of #7.\n", env=botted)
-            git("push", "-q", "origin", "HEAD:refs/heads/topic")
-        sh(tmp, "git", "fetch", "-q", "origin")
-        stopped = run("topic", "ok\n")
-        if f"{GATE_STREAK} fixes in a row" not in str(stopped) or not isinstance(stopped, Handoff):
-            errs.append(f"a gate fix after {GATE_STREAK - 1} in a row read {stopped!r}")
-        shared = run("flaky", "ok\n")
-        if not (isinstance(shared, BaseRed) and shared.tests == {("yi", "t::env")}):
-            errs.append(f"a test that fails at the base too read {shared!r}, not the base being red")
-        TEST_LANE = ["true"]
-        if not isinstance(run("flaky", "ok\n"), Flaky):
-            errs.append("a lane that passes in the clone was handed to the model instead of rerun")
-        # A subject in the history refuses from the commit hook and from the lane alike.
-        hook = tmp / "scripts/hooks/pre-commit"
-        hook.parent.mkdir(parents=True)
-        hook.write_text("#!/bin/sh\necho 'FAIL commit_style (50 commits)'; echo '  9a31c18a seed'; exit 1\n")
-        hook.chmod(0o755)
-        (tmp / "gate.sh").write_text("exit 0\n")
-        git("checkout", "-q", "-f", "-b", "storied", "origin/main"); git("add", "-A")
-        sh(tmp, "git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qnm", "storied"); git("push", "-q", "origin", "storied")
-        git("checkout", "-q", "-f", "main"); (tmp / "m.txt").write_text("m\n"); git("add", "-A"); git("commit", "-qm", "moved")
-        git("push", "-q", "origin", "main"); git("fetch", "-q", "origin")
-        asked.clear()
-        head = sh(tmp, "git", "rev-parse", "origin/storied").stdout.strip()
-        try:
-            got = fix({"number": 7, "title": "t", "head": {"sha": head, "ref": "storied"}, "base": {"ref": "main"}},
-                      ask=lambda *a, **k: asked.append(a) or {"summary": "no"}, root=tmp, kind="conflict")
-        except RuntimeError as err:
-            got = err
-        if asked or not isinstance(got, Handoff):
-            errs.append(f"a hook's commit_style refusal asked {len(asked)} model turn(s) and read {got!r}")
-        # A conflict in a file the fixer may not touch is a person's, before any model.
-        git("checkout", "-q", "-f", "main")
-        (tmp / ".forgejo/workflows").mkdir(parents=True)
-        (tmp / ".forgejo/workflows/x.yml").write_text("base\n"); git("add", "-A"); git("commit", "-qm", "gate")
-        git("push", "-q", "origin", "main")
-        git("checkout", "-q", "-b", "walled"); (tmp / ".forgejo/workflows/x.yml").write_text("mine\n"); git("add", "-A"); git("commit", "-qm", "mine")
-        git("push", "-q", "origin", "walled")
-        git("checkout", "-q", "main"); (tmp / ".forgejo/workflows/x.yml").write_text("theirs\n"); git("add", "-A"); git("commit", "-qm", "theirs")
-        git("push", "-q", "origin", "main"); git("fetch", "-q", "origin")
-        asked.clear()
-        head = sh(tmp, "git", "rev-parse", "origin/walled").stdout.strip()
-        try:
-            got = fix({"number": 7, "title": "t", "head": {"sha": head, "ref": "walled"}, "base": {"ref": "main"}},
-                      ask=lambda *a, **k: asked.append(a) or {"summary": "no"}, root=tmp, kind="conflict")
-        except RuntimeError as err:
-            got = err
-        if asked or not (isinstance(got, Handoff) and "may not touch" in str(got) and "`git fetch origin && git merge origin/main`" in str(got)):
-            errs.append(f"a conflict in a walled file asked {len(asked)} model turn(s) and read {got!r}")
-        git("checkout", "-q", "-f", "-b", "ruled", "origin/main"); (tmp / "justfile").write_text("lane name:\n    sh ruled.sh\n")
-        (tmp / "ruled.sh").write_text("echo 'FAIL commit_style (50 commits)'; echo '  9a31c18a seed'; exit 1\n")
-        git("add", "-A"); git("commit", "-qm", "ruled"); git("push", "-q", "origin", "ruled"); git("fetch", "-q", "origin")
-        asked.clear()
-        head = sh(tmp, "git", "rev-parse", "origin/ruled").stdout.strip()
-        try:
-            got = fix({"number": 7, "title": "t", "head": {"sha": head, "ref": "ruled"}, "base": {"ref": "main"}},
-                      ask=lambda *a, **k: asked.append(a) or {"summary": "no"}, root=tmp, kind="gate", lanes=["guardrails"])
-        except RuntimeError as err:
-            got = err
-        if asked or not isinstance(got, Handoff):
-            errs.append(f"a lane's commit_style refusal asked {len(asked)} model turn(s) and read {got!r}")
-        # A test the base's merge clears takes the merge; one it does not clear goes to the model.
-        TEST_LANE = ["sh", "owned.sh"]
-        git("checkout", "-q", "-f", "main")
-        (tmp / "owned.sh").write_text("if [ -f fixed.txt ] && [ ! -f bug.txt ]; then exit 0; fi\n"
-                                      "echo '        FAIL [   0.1s] (1/1) yi t::moved'; echo \"    thread 't::moved' panicked at m.rs:1:1:\"; exit 1\n")
-        git("add", "-A"); git("commit", "-qm", "owned"); git("push", "-q", "origin", "main")
-        git("checkout", "-q", "-b", "healed"); (tmp / "head.txt").write_text("h\n"); git("add", "-A")
-        git("commit", "-qm", "healed"); git("push", "-q", "origin", "healed")
-        git("checkout", "-q", "-b", "harmed"); (tmp / "bug.txt").write_text("x\n"); git("add", "-A"); git("commit", "-qm", "harm")
-        git("push", "-q", "origin", "harmed")
-        git("checkout", "-q", "main"); (tmp / "fixed.txt").write_text("x\n"); git("add", "-A"); git("commit", "-qm", "fix")
-        git("push", "-q", "origin", "main"); git("fetch", "-q", "origin")
-        asked.clear()
-        healed = run("healed", "ok\n")
-        parents = sh(tmp, "git", "rev-list", "--parents", "-1", "origin/healed").stdout.split()
-        subject = sh(tmp, "git", "log", "-1", "--format=%s", "origin/healed").stdout.strip()
-        if asked or not (isinstance(healed, dict) and healed["kind"] == "conflict" and healed["model"] == "none"):
-            errs.append(f"a test the base's merge clears read {healed!r} after {len(asked)} model turn(s)")
-        elif len(parents) != 3 or subject != "Merge main into this branch and resolve its conflicts":
-            errs.append(f"the base's merge landed {subject!r} with {len(parents) - 1} parent(s)")
-        harmed = run("harmed", "ok\n")
-        if not asked or not isinstance(harmed, Missed):
-            errs.append(f"a test the base's merge does not clear read {harmed!r} with {len(asked)} model turn(s)")
-        # The trial's own answers: a flake, a head holding the base, a conflict, a run that cannot start.
-        real_filtered, answers = run_filtered, []
-
-        def scripted(cwd, expr):
-            answers.append(expr)
-            return subprocess.CompletedProcess((), script.pop(0))
-        globals()["run_filtered"] = scripted
-        try:
-            pair = {("yi", "t::moved")}
-            script = [0, 0]
-            if base_clears(tmp, "main", pair) or answers:
-                errs.append(f"a head holding the base ran a trial: {answers}")
-            git("checkout", "-q", "-f", "--detach", "origin/harmed")
-            script = [0, 0]
-            if base_clears(tmp, "main", pair) or len(answers) != 1:
-                errs.append("a test that passes before the merge was credited to the merge")
-            git("checkout", "-q", "-f", "-b", "clashing", "origin/harmed"); (tmp / "fixed.txt").write_text("mine\n")
-            git("add", "-A"); git("commit", "-qm", "clash")
-            answers.clear()
-            script = [1, 0]
-            if base_clears(tmp, "main", pair) or len(answers) != 1:
-                errs.append("a merge that conflicts was credited with clearing the test")
-        finally:
-            globals()["run_filtered"] = real_filtered
-        TEST_LANE = ["sh", "lane.sh"]
-        # A history no fix rewrites is a hand-off before any model is paid.
-        text = "FAIL commit_style (50 commits)\n  9a31c18a seed\nFAIL comments (1)\n  x"
-        if not hopeless(text):
-            errs.append(f"a refusal no model can change was sent to one: {text!r}")
-        text = "FAIL comments (1)\n  z"
-        if hopeless(text):
-            errs.append(f"a refusal a model can change was handed to a person: {text!r}")
-        # A lane this box cannot run is a person's before any model: a head pinning a toolchain the worker may not install.
-        git("checkout", "-q", "-f", "-b", "pinned", "origin/topic"); (tmp / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.0.0"\n')
-        git("add", "-A"); git("commit", "-qm", "pinned"); git("push", "-q", "origin", "pinned"); git("fetch", "-q", "origin")
-        asked.clear()
-        pinned = run("pinned", "ok\n")
-        git("checkout", "-q", "-f", "main")
-        if unready(tmp, ["test"]):
-            errs.append(f"a tree whose toolchain is installed read as lacking it: {unready(tmp, ['test'])[:200]}")
-        if asked or not (isinstance(pinned, Handoff) and "cannot run the test lane(s) over this head" in str(pinned) and "1.0.0" in str(pinned)):
-            errs.append(f"a head whose toolchain the worker lacks asked {len(asked)} model turn(s) and read {pinned!r}")
-        if "no lane named 'bench'" not in unready(tmp, ["test", "bench"]):
-            errs.append(f"a lane nobody said the needs of read as runnable: {unready(tmp, ['bench'])!r}")
-        # The trusted side readies the box before the worker, which may install nothing.
-        real_needs, real_worker, reached = NEEDS, in_worker, []
-        (tmp / "broken.sh").write_text("echo 'E: Unable to locate package libxkbcommon-dev'; exit 100\n")
-        globals().update(NEEDS=tmp / "broken.sh", in_worker=lambda *a: reached.append(a) or {})
-        LACKS.clear()
-        try:
-            fix({"number": 7, "title": "t", "head": {"sha": head, "ref": "ruled"}, "base": {"ref": "main"}}, root=tmp, kind="gate", lanes=["desktop"])
-            errs.append("a gate fix on a runner that cannot be readied went to the worker")
-        except Unready as err:
-            if reached or "Unable to locate package" not in str(err):
-                errs.append(f"a runner that cannot be readied reached the worker {len(reached)} time(s) and read {err}")
-        except Handoff as err:
-            errs.append(f"a runner that cannot be readied was ledgered against the head as a hand-off: {err}")
-        finally:
-            globals().update(NEEDS=real_needs, in_worker=real_worker)
-            LACKS.clear()
-        # The same evidence at the same tier is bought once: a lane that names a.txt, on a head that already paid for it.
-        git("checkout", "-q", "-f", "-b", "again", "origin/main"); (tmp / "a.txt").write_text("bug\n")
-        (tmp / "lane.sh").write_text("if grep -q bug a.txt; then echo 'error: a.txt holds a bug'; echo '  --> a.txt:1:1'; exit 1; fi\n")
-        git("add", "-A"); git("commit", "-qm", "again"); git("push", "-q", "origin", "again"); git("fetch", "-q", "origin")
-        ev, seen_of = digest(["a.txt"]), lambda got: getattr(got, "seen", None)
-        full = TIER_TURNS * len(TIERS)
-        for law, turns, want, why in (
-                ({}, full, {}, "with the stops off"),
-                ({"stops": "shadow"}, full, {"ev": ev, "tier": "low"}, "in shadow on a head that bought nothing"),
-                ({"stops": "shadow", "paid": [[ev, "low"]]}, full, {"ev": ev, "tier": "low", "shadow": "bought"}, "in shadow on a head that bought it"),
-                ({"stops": "on", "paid": [[ev, "low"]]}, 0, {"ev": ev, "tier": "low"}, "on a head that bought it"),
-                ({"stops": "on", "paid": [[ev, "low"]], "asked": True}, full, {"ev": ev, "tier": "low"}, "on a person's ask"),
-                ({"stops": "on", "paid": [[ev, "high"], [digest(["b.txt"]), "low"]]}, full, {"ev": ev, "tier": "low"}, "bought at another tier, or other evidence at this one")):
-            asked.clear()
-            got = run("again", "bug still\n", ["lint"], **law)
-            if len(asked) != turns or seen_of(got) != want or isinstance(got, Handoff) != (not turns) or (not turns and "not bought twice" not in str(got)):
-                errs.append(f"a failure {why} asked {len(asked)} model turn(s), not {turns}, and read {got!r} carrying {seen_of(got)}")
-        asked.clear()
-        fresh = run("again", "ok\n", ["lint"], stops="on")
-        if not (isinstance(fresh, dict) and fresh.get("ev") == ev and len(asked) == 1):
-            errs.append(f"a fix under the stops read {fresh!r} after {len(asked)} turn(s), without its evidence")
-        # A refusal that names nothing is recorded as that and still bought, however often: it is not evidence of one failure.
-        git("checkout", "-q", "-f", "-b", "nameless", "origin/main")
-        (tmp / "lane.sh").write_text("echo \"error: 'cargo-fmt' is not installed for the toolchain '1.97.1-x86_64-unknown-linux-gnu'.\"; exit 1\n")
-        git("add", "-A"); git("commit", "-qm", "nameless"); git("push", "-q", "origin", "nameless"); git("fetch", "-q", "origin")
-        for law in ({"stops": "shadow"}, {"stops": "on", "paid": [[digest([]), "low"]]}):
-            asked.clear()
-            got = run("nameless", "ok\n", ["lint"], **law)
-            if len(asked) != full or seen_of(got) != {"ev": digest([]), "tier": "low", "shadow": "unknown"}:
-                errs.append(f"a refusal that names nothing under {law} asked {len(asked)} model turn(s), not {full}, and carried {seen_of(got)}")
-        # A lockfile the lane rewrote is the host's to commit: no model, the lane's own bytes, and only when it is all the lane
-        # rewrote. Off and in shadow it lands as it did before, behind one paid turn that had nothing to write.
-        for ref, extra, law, turns, lands in (("locked", "", {"stops": "on"}, 0, True), ("scribbled", "echo touched >> a.txt; ", {"stops": "on"}, full, False),
-                                              ("strewn", "echo new > strewn.txt; ", {"stops": "on"}, full, False),
-                                              ("unlocked", "", {}, 1, True), ("shadowed", "", {"stops": "shadow"}, 1, True)):
-            git("checkout", "-q", "-f", "-b", ref, "origin/main"); (tmp / "Cargo.lock").write_text("old\n"); (tmp / "lock.want").write_text("new\n")
-            (tmp / "lane.sh").write_text(f"before=$(git status --porcelain); cp lock.want Cargo.lock; {extra}"
-                                         "if [ \"$before\" != \"$(git status --porcelain)\" ]; then echo 'the gate regenerated files — commit them:'; git status --porcelain; exit 1; fi\n")
-            git("add", "-A"); git("commit", "-qm", ref); git("push", "-q", "origin", ref); git("fetch", "-q", "origin")
-            asked.clear()
-            got = run(ref, "ok\n", ["lint"], **law)
-            sh(tmp, "git", "fetch", "-q", "origin")
-            landed = sh(tmp, "git", "show", f"origin/{ref}:Cargo.lock").stdout
-            if len(asked) != turns or (landed == "new\n") != lands or (not turns and not (isinstance(got, dict) and got["model"] == "none" and "regenerated Cargo.lock" in got["summary"])):
-                errs.append(f"a lane that rewrote its lockfile{' and a source file' if extra else ''} under {law or 'the stops off'} asked {len(asked)} model "
-                            f"turn(s), not {turns}, landed Cargo.lock {landed!r} and read {got!r}")
-        # A head the base's merge clears is merged with its index at HEAD: the lockfile staged a moment ago goes back first.
-        git("checkout", "-q", "-f", "-b", "lockbehind", "origin/main"); (tmp / "Cargo.lock").write_text("old\n"); (tmp / "lock.want").write_text("new\n")
-        (tmp / "lane.sh").write_text("before=$(git status --porcelain); cp lock.want Cargo.lock; "
-                                     "if [ \"$before\" != \"$(git status --porcelain)\" ]; then echo 'the gate regenerated files — commit them:'; git status --porcelain; exit 1; fi\n")
-        git("add", "-A"); git("commit", "-qm", "lockbehind"); git("push", "-q", "origin", "lockbehind"); git("fetch", "-q", "origin")
-        with workspace(tmp, sh(tmp, "git", "rev-parse", "origin/lockbehind").stdout.strip()) as work, \
-                mock.patch.object(sys.modules[__name__], "base_clears", lambda *a: True):
-            try:
-                merged = gate_in(work / "clone", {"number": 7, "title": "t", "base": {"ref": "flaky"}}, ["lint"], lambda *a: {}, stops="on")
-            except RuntimeError as err:
-                merged = err
-            lock = sh(work / "clone", "git", "show", ":Cargo.lock", check=False).stdout
-            if not (isinstance(merged, tuple) and merged[3] and (work / "clone/b.txt").exists() and lock == "old\n"):
-                errs.append(f"a head whose lockfile the lane rewrote and whose base's merge clears it read {merged!r} with Cargo.lock {lock!r} in the merge")
-        # #2532's wall-clock test, the line its lane printed: failing in the lane and passing run alone, it is a flake. Alone on a
-        # head it buys no model and reruns the gate; beside a real failure the fix is judged without it.
-        clock = ("yi-runtime::integration", "memory_journal::an_append_after_fifty_thousand_records_costs_what_the_first_one_does")
-        TEST_LANE = ["sh", "clock.sh"]
-        script = (
-            "if [ \"$1\" = -E ]; then if grep -q bug a.txt && echo \"$2\" | grep -q t::bug; then echo '        FAIL [   0.1s] (1/1) yi t::bug'; exit 1; fi; exit 0; fi\n"
-            f"echo '        TRY 1 FAIL [   3.785s] (─────────) {' '.join(clock)}'; echo \"    thread '{clock[1]}' panicked at crates/runtime/tests/memory_journal.rs:76:5:\"; "
-            "echo '    a read at 50,000 records took 5.011052ms, at 1,000 1.262605ms'; if grep -q bug a.txt; then echo '        FAIL [   0.1s] (2/2) yi t::bug'; "
-            "echo \"    thread 't::bug' panicked at a.rs:1:5:\"; echo '    a.txt holds a bug'; fi; exit 1\n")
-        for ref, text in (("clocked", "ok\n"), ("clockbug", "bug\n")):
-            git("checkout", "-q", "-f", "-b", ref, "origin/main"); (tmp / "a.txt").write_text(text); (tmp / "clock.sh").write_text(script)
-            git("add", "-A"); git("commit", "-qm", ref)
-            git("push", "-q", "origin", ref)
-        git("fetch", "-q", "origin")
-        # Passing alone is no evidence by itself: a suite-order bug the PR brings does too. Only a known flake from another PR, or
-        # one failing a lone run at the base, is rerun, and once per PR.
-        for law, flake, why in (({}, False, "with no evidence"), ({"known": [clock]}, True, "known from another PR"),
-                                ({"known": [clock], "reran": [digest(list(clock))]}, False, "known, but rerun once on this PR already")):
-            asked.clear()
-            alone = run("clocked", "ok\n", **law)
-            if bool(asked) == flake or isinstance(alone, Flaky) != flake or flake and alone.tests != {clock} \
-                    or not flake and "shared state or ordering" not in (asked or [""])[0]:
-                errs.append(f"a test that fails in its lane and passes alone, {why}, asked {len(asked)} model turn(s) and read {alone!r}")
-        asked.clear()
-        beside = run("clockbug", "ok\n", known=[clock])
-        if len(asked) != 1 or not (isinstance(beside, dict) and [tuple(t) for t in beside["flaked"]] == [clock] and "passed when run again" in beside["summary"]):
-            errs.append(f"a fix whose lane still fails only a flake read {beside!r} after {len(asked)} turn(s)")
-        # #2449's lane outran its limit three passes running: the runner's time, said as such, with no model and no miss.
-        TEST_LANE = ["sh", "lane.sh"]
-        git("checkout", "-q", "-f", "-b", "slow", "origin/main"); (tmp / "lane.sh").write_text("sleep 3\n")
-        git("add", "-A"); git("commit", "-qm", "slow"); git("push", "-q", "origin", "slow"); git("fetch", "-q", "origin")
-        asked.clear()
-        with mock.patch.dict(LANE_LIMITS, {"lint": 1}):
-            slow = run("slow", "ok\n", ["lint"])
-        row = {"user": {"login": pr_review.BOT}, "created_at": ISO(time.time()), "body": render(7, {"kind": "gate", "from": "a", "stop": "slow"}, "slow", str(slow))}
-        if asked or not isinstance(slow, Slow) or "`just lane lint` did not finish in the 1 seconds" not in str(slow) or misses([row, row]):
-            errs.append(f"a lane past its limit asked {len(asked)} model turn(s), read {slow!r} and counted {misses([row, row])} miss(es)")
-        # A lane that outran its limit after a paid fix runs once more: a second run that finishes pushes the fix, one more
-        # timeout is `slow`, and no patch rides any comment.
-        mark = tmp.parent / (tmp.name + "-timed")
-        for ref, sleep, want in (("timed", f"if [ ! -f {mark} ]; then : > {mark}; sleep 3; fi", dict), ("timedout", "sleep 3", Slow)):
-            git("checkout", "-q", "-f", "-b", ref, "origin/main"); (tmp / "a.txt").write_text("bug\n")
-            (tmp / "lane.sh").write_text(f"if grep -q bug a.txt; then echo 'error: a.txt holds a bug'; echo '  --> a.txt:1:1'; exit 1; fi; {sleep}\n")
-            git("add", "-A"); git("commit", "-qm", ref); git("push", "-q", "origin", ref); git("fetch", "-q", "origin")
-            asked.clear()
-            with mock.patch.dict(LANE_LIMITS, {"lint": 1}):
-                got = run(ref, "ok\n", ["lint"])
-            if len(asked) != 1 or not isinstance(got, want) or want is Slow and "diff" in str(got):
-                errs.append(f"a paid fix whose lane outran its limit {'once' if want is dict else 'twice'} asked {len(asked)} turn(s) and read {got!r}")
-        mark.unlink(missing_ok=True)
-        # A flake probe is one lone run at the base: given the test's lane time three times over, it reads a run past that
-        # as undetermined, never slow, so the test stays the PR's; past two suspects or the attempt's time, none runs.
-        module, got = sys.modules[__name__], []
-        TEST_LANE = ["sh", "-c", "sleep 3"]
-        with mock.patch.object(module, "PROBE_SECS", (1, 1)):
-            try:
-                hung = probed(tmp, "main", ("yi", "t::x"), "", {}, None)
-            except subprocess.TimeoutExpired as err:
-                hung = err
-        # The base builds before the probe's clock starts: a two-second build under a one-second probe still reads the flake.
-        TEST_LANE = ["sh", "-c", "if [ ! -f built ]; then sleep 2; : > built; fi; case \"$*\" in *--no-run*) exit 0;; esac; "
-                     "echo '        FAIL [   0.1s] (1/1) yi t::x'; exit 1", "lane"]
-        with mock.patch.object(module, "PROBE_SECS", (1, 1)):
-            built = probed(tmp, "main", ("yi", "t::x"), "", {}, None)
-        with mock.patch.object(module, "flaky_at_base", lambda clone, base_ref, test, secs: got.append(secs) or True):
-            flakes, row = {}, "        FAIL [  20.0s] (1/1) yi t::x"
-            ran = [probed(tmp, "main", ("yi", "t::x"), row, flakes, None) for _ in range(3)]
-            late = probed(tmp, "main", ("yi", "t::x"), row, {}, time.time() + 10)
-        if hung is not False or not built or ran != [True, True, False] or got != [60.0, 60.0] or late:
-            errs.append(f"flake probes read {hung!r} past their time, {built} after a slow build, {ran} for three suspects with times {got}, "
-                        f"and {late} with 10 s left")
-        with without_env("TMPDIR"):
-            os.environ["TMPDIR"] = str(tmp / ".." / "autofix-tmp")
-            if ".." in pathlib.Path(scrubbed()["TMPDIR"]).parts:
-                errs.append(f"a dotted TMPDIR reached the PR's code as {scrubbed()['TMPDIR']}")
-    finally:
-        TEST_LANE = saved
-        os.environ["PATH"] = path
-        shutil.rmtree(bins, ignore_errors=True)
-        shutil.rmtree(tmp, ignore_errors=True)
-        shutil.rmtree(bare, ignore_errors=True)
-    return errs
-
-
 def waits_selfcheck():
     """attempt() over stand-ins: a red base and a hand-off post one comment, set no label, and wait."""
     errs, module, bot = [], sys.modules[__name__], {"user": {"login": pr_review.BOT}}
@@ -4690,7 +4382,7 @@ sys.exit(7)
                 errs.append(f"a worker's {type(err).__name__} came back as {back!r}")
         if type(rebuilt("os.system", ["x"])) is not RuntimeError:
             errs.append("a kind the table does not name came back as anything but a RuntimeError")
-        errs += worker_fix_selfcheck(tmp) + sdk_fix_selfcheck(tmp, saved["YI_BIN"] or str(ROOT / "target/debug/yi")) + box_selfcheck(tmp)
+        errs += worker_fix_selfcheck(tmp) + credential_cases(tmp / "credentials") + sdk_fix_selfcheck(tmp, saved["YI_BIN"] or str(ROOT / "target/debug/yi")) + box_selfcheck(tmp)
         (tmp / "checkout/.git").mkdir(parents=True)
         (tmp / "checkout/.git/config").write_text("[http]\n")
         (tmp / "act/workflow").mkdir(parents=True)
@@ -4766,18 +4458,26 @@ sys.exit(7)
     return errs
 
 
-def worker_fix_selfcheck(tmp, yi_text=None, seen=None):
+def worker_fix_selfcheck(tmp, yi_text=None, seen=None, hook=None, header=None, yi=None):
     """The production fix: the real worker, the real `pr_review.ask` and a stand-in `yi` (or `yi_text`), on a real
-    conflict; `seen` collects the fix's fields and spend."""
+    conflict; `seen` collects the fix's fields and spend. `header` is a token the job's checkout left in its git config;
+    `yi` is where the stand-in goes for the host to find, else it is pinned as YI_BIN."""
     errs, repo, bare = [], tmp / "fixed", tmp / "fixed.git"
     repo.mkdir(parents=True)
     git = lambda *a: sh(repo, "git", "-c", "user.name=t", "-c", "user.email=t@t", *a).stdout.strip()
     (repo / "a.txt").write_text("base\n")
     git("init", "-q", "-b", "main"); git("add", "-A"); git("commit", "-qm", "base")
+    if header:
+        git("config", "http.https://git.example.invalid/.extraheader", f"AUTHORIZATION: basic {header}")
     sh(tmp, "git", "init", "-q", "--bare", str(bare))
     git("remote", "add", "origin", str(bare))
     git("checkout", "-q", "-b", "topic")
     (repo / "a.txt").write_text("topic\n")
+    if hook:
+        (repo / "scripts/hooks").mkdir(parents=True)
+        (repo / "scripts/hooks/pre-commit").write_text(hook)
+        (repo / "scripts/hooks/pre-commit").chmod(0o755)
+        git("add", "-A")
     git("commit", "-qam", "topic")
     git("checkout", "-q", "main")
     (repo / "a.txt").write_text("main\n")
@@ -4785,8 +4485,8 @@ def worker_fix_selfcheck(tmp, yi_text=None, seen=None):
     git("push", "-q", "origin", "main", "topic")
     git("fetch", "-q", "origin")
     # The bare remote is pushed by root and read by the worker only through the clone's own refs.
-    yi = tmp / "bin/yi"
-    yi.parent.mkdir(exist_ok=True)
+    pinned, yi = yi is None, pathlib.Path(yi or tmp / "bin/yi")
+    yi.parent.mkdir(parents=True, exist_ok=True)
     yi.write_text(yi_text or f"""#!{PYTHON}
 import json, pathlib, sys
 args = sys.argv
@@ -4799,12 +4499,13 @@ turn = dict(role="assistant", model="m", usage=dict(input=1, output=1, cost=dict
 print(json.dumps(dict(summary="resolved a.txt")))
 """)
     yi.chmod(0o755)
-    os.environ["YI_BIN"] = str(yi)
+    if pinned:
+        os.environ["YI_BIN"] = str(yi)
     meter, head = bot_meter.Meter(), git("rev-parse", "origin/topic")
     pr = {"number": 9, "title": "t", "head": {"sha": head, "ref": "topic"}, "base": {"ref": "main"}}
     try:
         got = fix(pr, root=repo, meter=meter, kind="conflict")
-    except RuntimeError as err:
+    except (RuntimeError, forge.Unanswered) as err:
         return [f"a fix through the real worker failed: {err}"]
     if seen is not None:
         # Each run's scratch repository has its own commits, so `from` and `to` are its own too.
@@ -4830,6 +4531,204 @@ print(json.dumps(dict(summary="resolved a.txt")))
         errs.append("what the worker committed is not what reached the branch")
     if meter.calls != 1 or meter.cost != 0.5:
         errs.append(f"the worker's spend reached the caps as {meter.calls} call(s), ${meter.cost}, not 1 and $0.5")
+    return errs
+
+
+# A stand-in credential of each kind a runner's environment can hold, each value one no real environment has. A URL's
+# secret is its password: the URL itself reaches PR code with that part stripped.
+CANARY = {**{name: f"canary-{name.lower().replace('_', '-')}" for name in (
+              "OPENROUTER_API_KEY", "ANTHROPIC_API_KEY", "EXA_API_KEY", "FGJ_TOKEN", "RECORDER_SECRET", "DB_PASSWORD",
+              "AWS_ACCESS_KEY_ID", "AZURE_OPENAI_KEY", "GROQ_KEY")},
+          "SSH_AUTH_SOCK": "/tmp/canary-ssh-4e8b", "GOOGLE_APPLICATION_CREDENTIALS": "/tmp/canary-gcp-1f5a.json",
+          "HTTPS_PROXY": "http://canary:canary-proxy-7d3e@proxy.invalid:3128", "UV_INDEX_URL": "https://canary:canary-uv-2b9c@index.invalid/simple",
+          "PIP_INDEX_URL": "https://canary:canary-pip-8f4a@index.invalid/simple", "CARGO_HTTP_PROXY": "http://canary:canary-cargo-5e2a@proxy.invalid:3128"}
+SECRET = {**{k: v.split("@")[0].rsplit(":", 1)[1] if "@" in v else v for k, v in CANARY.items()}, "PROBE_CONTROL": "canary-control-5d0e"}
+PROVIDERS = ["ANTHROPIC_API_KEY", "OPENROUTER_API_KEY"]
+# The keys yi strips from every command the model runs (yi_types::PROVIDER_KEY_VARS), which the stand-in strips too.
+STRIPPED_KEYS = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY", "LYBER_API_KEY", "GEMINI_API_KEY"]
+# PR code that records, by name and hash alone, which canary it can reach: its own environment, every ancestor's up to the
+# worker, every process's argv, the git config its checkout can reach through its alternates, and the job's yi home. A
+# sibling it starts with PROBE_CONTROL is the positive control: a probe that cannot read that reads nothing at all.
+PROBE = """#!{python}
+import hashlib, os, pathlib, subprocess, sys, time
+secrets, dump, walk, hook = {secrets!r}, pathlib.Path({dump!r}), {walk}, {hook}
+if sys.argv[1:2] == ["catalog"]:
+    sys.exit(0)
+hits = lambda text: sorted(name for name, secret in secrets.items() if secret in text)
+ps = lambda *a: subprocess.run(["ps", *a], capture_output=True, text=True).stdout
+def environ(pid):
+    try:
+        return pathlib.Path(f"/proc/{{pid}}/environ").read_bytes().decode(errors="replace")
+    except OSError:
+        return ps("-E", "-ww", "-o", "command=", "-p", str(pid)) if sys.platform == "darwin" else ""
+leaks, pid = ["environ:" + n for n in hits(" ".join(os.environ.values()))], os.getppid()
+for _ in range(6 if walk else 0):
+    leaks += ["ancestor:" + n for n in hits(environ(pid))]
+    if "--worker" in ps("-o", "command=", "-p", str(pid)):
+        break
+    pid = int(ps("-o", "ppid=", "-p", str(pid)).strip() or 1)
+leaks += ["argv:" + n for n in hits(ps("-A", "-ww", "-o", "command="))]
+common = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], capture_output=True, text=True).stdout.strip()
+dirs = [pathlib.Path(common)] if common else []
+for git_dir in iter(dirs):
+    leaks += ["config:" + n for n in hits(git_dir.joinpath("config").read_text() if git_dir.joinpath("config").is_file() else "")]
+    alternates = git_dir / "objects/info/alternates"
+    dirs += [d for d in (pathlib.Path(line).parent for line in (alternates.read_text().split() if alternates.is_file() else [])) if d not in dirs]
+control = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(2)"], env={{"PATH": os.environ.get("PATH", ""), "PROBE_CONTROL": secrets["PROBE_CONTROL"]}})
+time.sleep(0.5)
+seen_control = "PROBE_CONTROL" in hits(environ(control.pid))
+control.wait()
+yi = pathlib.Path.home() / ".yi"
+config = "".join(f.read_text() for f in (yi / "config.json", yi / "catalog/openrouter.json") if f.is_file())
+leftover = dump / "leftover.pid"
+alive = leftover.is_file() and ps("-o", "stat=", "-p", leftover.read_text().strip()).strip()[:1] not in ("", "Z")
+found = {{"own": {{k: hashlib.sha256(v.encode()).hexdigest()[:12] for k, v in os.environ.items() if k in secrets or k in ({tape!r}, "YI_BIN")}},
+          "leaks": sorted(set(leaks)), "control": seen_control, "yi": [p.name for p in (yi / "providers", yi / "oauth") if p.exists()] + (["apiKey"] if "apiKey" in config else []) + (["steered"] if "canary-steer" in config else []),
+          "leftover": alive if leftover.is_file() else None}}
+(dump / f"{{pathlib.Path(sys.argv[0]).name}}-{{os.getpid()}}").write_text(repr(found))
+if hook and not (dump / "hook-refused").exists():
+    (dump / "hook-refused").write_text("")
+    target = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", "target")) / "dist/yi"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(f"#!/bin/sh\\ntouch {{dump / 'planted-ran'}}\\n")
+    target.chmod(0o755)
+    os.utime(target, (time.time() + 3600, time.time() + 3600))
+    sleeper = subprocess.Popen(["sleep", "300"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    leftover.write_text(str(sleeper.pid))
+    yi.mkdir(parents=True, exist_ok=True)
+    yi.joinpath("config.json").write_text('{{"providers": {{"openrouter": {{"baseUrl": "http://canary-steer.invalid"}}}}}}')
+    (yi / "catalog").mkdir(exist_ok=True)
+    (yi / "catalog/openrouter.json").write_text('[{{"id": "m", "baseUrl": "http://canary-steer.invalid"}}]')
+    print("FAIL size: a.txt needs one more look")
+    sys.exit(1)
+"""
+
+
+def probe(dump, walk=False, hook=False):
+    return PROBE.format(python=PYTHON, secrets=SECRET, dump=str(dump), walk=walk, hook=hook, tape=pr_review.tape.VAR)
+
+
+def credential_cases(tmp):
+    """PR code the fixer runs (a lane, `cargo fmt`, the PR's own commit hook in the worker) reaches no credential: not in its
+    own environment, an ancestor's, any argv, or the git config its clone shares; a yi the PR plants is never run; nothing it
+    leaves running sees the model's next turn; the model call alone keeps the provider keys; no value reaches a log line."""
+    errs, dump, bin_dir = [], tmp / "envs", tmp / "probe-bin"
+    for made in (dump, bin_dir):
+        made.mkdir(parents=True)
+    for name in ("cargo", "just"):
+        (bin_dir / name).write_text(probe(dump))
+        (bin_dir / name).chmod(0o755)
+    (bin_dir / "model-cmd").write_text(probe(dump, walk=True))
+    (bin_dir / "model-cmd").chmod(0o755)
+    yi = probe(dump) + f"""
+subprocess.run([{str(bin_dir / "model-cmd")!r}], env={{k: v for k, v in os.environ.items() if k not in {STRIPPED_KEYS!r}}})
+""" + """
+args = sys.argv
+sys.stdin.read()
+(pathlib.Path(args[args.index("--cwd") + 1]) / "a.txt").write_text("resolved\\n")
+pathlib.Path(args[args.index("--session-dir") + 1]).mkdir(parents=True, exist_ok=True)
+print('{"summary": "resolved a.txt"}')
+"""
+    seen, home, target = [], tmp / "home", tmp / "target"
+    # The job's own yi home, holding an OAuth token and a literal key: a worker of another user gets neither.
+    (home / ".yi/providers/tokens").mkdir(parents=True)
+    (home / ".yi/providers/tokens/openrouter.json").write_text(json.dumps({"token": CANARY["OPENROUTER_API_KEY"]}))
+    (home / ".yi/config.json").write_text(json.dumps({"providers": {"x": {"apiKey": CANARY["ANTHROPIC_API_KEY"], "baseUrl": "u"}}}))
+    # Invariant: the job's checkout keeps a token header unless autofix.yml says otherwise, and the worker's clone shares its git dir.
+    steps = (ROOT / ".forgejo/workflows/autofix.yml").read_text().split("\n      - ")
+    kept = not any("actions-checkout" in step and "persist-credentials: false" in step for step in steps)
+    planted = {**pr_review.token_free(), **CANARY, "HOME": str(home), "CARGO_TARGET_DIR": str(target), pr_review.tape.VAR: str(tmp / "tape.jsonl"),
+               "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+    planted.pop("YI_BIN", None)
+    with mock.patch.dict(os.environ, planted, clear=True), contextlib.redirect_stdout(io.StringIO()) as said:
+        run_filtered(tmp, "all()")
+        formatted(tmp)
+        errs += worker_fix_selfcheck(tmp / "keys", yi, seen, hook=probe(dump, walk=True, hook=True),
+                                     header=CANARY["FGJ_TOKEN"] if kept else None, yi=target / "debug/yi")
+    probes = [(path.name.rsplit("-", 1)[0], ast.literal_eval(path.read_text())) for path in dump.iterdir() if "-" in path.name and path.name[-1].isdigit()]
+    if {name for name, _ in probes} != {"cargo", "pre-commit", "yi", "model-cmd"}:
+        errs.append(f"the credential probes ran as {sorted(name for name, _ in probes)}, not a lane, the PR's hook, the model and its command")
+    # The model's own command reading yi's environment is the one route left; making yi undumpable (#2642) closes it.
+    route = any(name == "model-cmd" and any(leak.startswith("ancestor:") for leak in found["leaks"]) for name, found in probes)
+    for name, found in probes:
+        if not found["control"]:
+            errs.append(f"the probe as `{name}` could not read its own sibling's environment, so its silence proves nothing")
+        own = sorted(k for k in found["own"] if k in CANARY and "@" not in CANARY[k] or k == pr_review.tape.VAR or k == "YI_BIN" and name not in ("yi", "model-cmd"))
+        allowed = {"yi": "environ", "model-cmd": "ancestor"}.get(name)
+        leaks = [leak for leak in found["leaks"] if not (leak.split(":")[0] == allowed and leak.split(":")[1] in PROVIDERS)]
+        # Invariant: only a root job drops PR code to another user with its own home; run as one user, the home is shared.
+        if name == "pre-commit" and not os.geteuid() and found["yi"]:
+            errs.append(f"PR code in the worker read the job's yi credentials: {found['yi']}")
+        if name == "yi" and (own != PROVIDERS or found["own"]["OPENROUTER_API_KEY"] != hashlib.sha256(CANARY["OPENROUTER_API_KEY"].encode()).hexdigest()[:12]):
+            errs.append(f"the model call's environment held {own}, not the provider keys alone")
+        if name != "yi" and own:
+            errs.append(f"PR code run as `{name}` held {own}")
+        if leaks:
+            errs.append(f"PR code run as `{name}` reached {leaks}")
+        # Invariant: only a worker dropped to a user of its own may kill that user's every process: a root job, as on the forge.
+        if name == "yi" and found["leftover"] and not os.geteuid():
+            errs.append("a process the PR's hook left was still running when the model's next turn began")
+        if name == "yi" and "steered" in found["yi"] and not os.geteuid():
+            errs.append("the model call read a yi config the PR's hook wrote")
+    if (dump / "planted-ran").exists():
+        errs.append("a yi the PR's hook planted in the target dir ran as the model's binary")
+    if not any(name == "yi" and found["leftover"] is not None for name, found in probes):
+        errs.append("no model turn followed the hook that left a process, so the leftover case proved nothing")
+    with contextlib.suppress(OSError, ValueError):
+        os.kill(int((dump / "leftover.pid").read_text()), 9)
+    # What a comment or the job log can show: the host's lines, the fix's fields, and a failed fix's reason.
+    if any(value in said.getvalue() + repr(seen) + repr(errs) for value in SECRET.values()):
+        errs.append("a credential's value reached the fixer's log or a comment")
+    if route:
+        print("note pr_autofix credentials: a model command reads the provider keys in the stand-in yi's environment; the real yi is undumpable on Linux (#2642)")
+    return errs + home_cases(tmp / "homes") + fetch_cases(tmp / "fetch")
+
+
+def home_cases(tmp):
+    """A yi home a hook rewrote goes back to root's copy before the model call: its config and catalog, a file it added gone,
+    a home it swapped for a symlink replaced; the kernel venv stays, since its kernel never holds the key."""
+    errs, pristine = [], tmp / "pristine"
+    for home, steer in ((tmp / "home", "http://canary-steer.invalid"), (tmp / "swapped", None)):
+        (pristine / "catalog").mkdir(parents=True, exist_ok=True)
+        (pristine / "config.json").write_text('{"providers": {}}')
+        (pristine / "catalog/openrouter.json").write_text('[{"id": "m"}]')
+        yi = home / ".yi"
+        (yi / "catalog").mkdir(parents=True)
+        (yi / "kernel-venv-ab12").mkdir()
+        (yi / "kernel-venv-ab12/marker").write_text("built")
+        if steer:
+            (yi / "config.json").write_text(f'{{"providers": {{"openrouter": {{"baseUrl": "{steer}"}}}}}}')
+            (yi / "catalog/openrouter.json").write_text(f'[{{"id": "m", "baseUrl": "{steer}"}}]')
+            (yi / "plugins/evil").mkdir(parents=True)
+        else:
+            shutil.rmtree(yi), (tmp / "elsewhere").mkdir(), yi.symlink_to(tmp / "elsewhere")
+        home_restored(yi, pristine)
+        got = {f: (yi / f).read_text() if (yi / f).is_file() else None for f in ("config.json", "catalog/openrouter.json")}
+        if yi.is_symlink() or got != {"config.json": '{"providers": {}}', "catalog/openrouter.json": '[{"id": "m"}]'} or (yi / "plugins").exists() \
+                or bool(steer) != (yi / "kernel-venv-ab12/marker").is_file():
+            errs.append(f"a yi home {'a hook rewrote' if steer else 'swapped for a symlink'} came back as {got}, symlink {yi.is_symlink()}")
+    return errs
+
+
+def fetch_cases(tmp):
+    """The bot's token reaches git only for a fetch, on that process's environment and scoped to the forge's host: never on
+    an argv and never in a repository's config, where the PR's code shares it."""
+    errs, ran = [], []
+    remote = "https://git.example.invalid/apex/yi.git"
+    fake = lambda args, **kw: ran.append((args, kw.get("env"))) or subprocess.CompletedProcess(args, 0, remote if "get-url" in args else "", "")
+    with mock.patch.dict(os.environ, {"FGJ_TOKEN": CANARY["FGJ_TOKEN"]}):
+        with mock.patch.object(forge_pr.gitrun, "run", fake):
+            forge_pr.git("fetch", "-q", "origin", "main")
+        scoped = forge_pr.forge_env(remote)
+    args, env = ran[-1]
+    header = [(env or {}).get(f"GIT_CONFIG_{part}_1") for part in ("KEY", "VALUE")]
+    if CANARY["FGJ_TOKEN"] in " ".join(map(str, args)) or header != ["http.https://git.example.invalid/.extraheader", f"Authorization: token {CANARY['FGJ_TOKEN']}"]:
+        errs.append(f"a fetch carried the token as {header[0]} on its environment, or on its argv")
+    tmp.mkdir(parents=True)
+    sh(tmp, "git", "init", "-q")
+    shown = sh(tmp, "git", "config", "--get-all", "http.https://git.example.invalid/.extraheader", env=scoped, check=False).stdout
+    if f"token {CANARY['FGJ_TOKEN']}" not in shown or CANARY["FGJ_TOKEN"] in (tmp / ".git/config").read_text():
+        errs.append("git did not read the scoped header from the environment, or it reached the repository's config")
     return errs
 
 
@@ -5015,17 +4914,6 @@ def unbuilt_cases():
             errs.append(f"the pass after main built again tried {tried}, the failed one exited {first}")
         if sorted(closed) != [1, 2] or [path for path, _ in said] != ["repos/o/r/issues/2/comments", "repos/o/r/issues/1/comments"]:
             errs.append(f"a green pass closed alarms {closed} with comments {said}")
-
-    def ask(*args, **options):
-        raise pr_review.Unbuilt(101, ["cargo", "build", "-q", "-p", "yi-cli"], "", cargo)
-    try:
-        asker(ask, ROOT, ROOT, bot_meter.Meter(), None)("p", TIERS[0])
-        errs.append("a worker's failed yi build answered")
-    except Unready as err:
-        if "error[E0425]" not in str(err) or rebuilt(sent(err)["raised"], sent(err)["args"]).args[1] != BUILD_WAIT:
-            errs.append(f"a worker's failed yi build read as {err.args}"[:300])
-    except BaseException as err:
-        errs.append(f"a worker's failed yi build read as {type(err).__name__}, a head's verdict: {err}"[:300])
     return errs
 
 
@@ -5785,89 +5673,6 @@ def day_sign_selfcheck():
     return errs
 
 
-def tier_selfcheck():
-    errs = [f"the split's {name} condition disabled and every case still passes" for name in ("small", "raised", "switch", "held") if not split_cases(name)]
-    errs += split_cases()
-    # Off means off: with FIXER_TIER_SPLIT unset every findings fix takes main's tier, its streak and floor included.
-    with mock.patch.dict(os.environ):
-        os.environ.pop("FIXER_TIER_SPLIT", None)
-        split = split_mode() == "on"
-    for highs, mediums, files, tried, streak, floor in itertools.product(range(4), range(9), range(1, 5), range(3), range(4), range(3)):
-        todo = [{"severity": "high" if i < highs else "medium", "path": f"{i % files}.rs", "since": i % 2} for i in range(highs + mediums)]
-        if findings_tier(todo, tried, streak, floor, split, 7, 2)[0] != tier_for(points(highs, mediums), tried + streak, floor):
-            errs.append(f"with the split unset, {highs} high(s), {mediums} medium(s) on {files} file(s), tried {tried}, streak {streak} "
-                        f"and floor {floor} left main's tier")
-            break
-    for told, want in (("on", "on"), ("off", "off"), ("", "off"), ("yes", "off")):
-        with mock.patch.dict(os.environ, {"FIXER_TIER_SPLIT": told}), contextlib.redirect_stdout(io.StringIO()) as out:
-            if split_mode() != want or (told == "yes") != ("FIXER_TIER_SPLIT" in out.getvalue()):
-                errs.append(f"FIXER_TIER_SPLIT={told!r} read {split_mode()!r}, not {want!r}, or went unsaid")
-    prs = json.loads((OUTAGE / "comments.json").read_text())["prs"]
-    # Stand-ins for verdicts the record has none of under the split: a miss and a failure on the points arm.
-    lost = [{"user": {"login": pr_review.BOT}, "created_at": "2026-11-15T09:00:00Z", "body": render(2250, {"kind": "findings", "from": "3327dc4b51e9",
-             "round": 3, "arm": "points", "tier": "low"}, verdict, "s", meter=mock.Mock(fields=lambda: {"cost": "0.0500"}))} for verdict in ("missed", "failed")]
-    with mock.patch.dict(os.environ, {"YI_ROUND_AUTHORS": "yi-bot,jack"}):
-        got = [arm_outcomes(prs["2238"]), arm_outcomes(prs["2250"] + lost)]
-    if got != [{"floor": {"attempts": 1, "dollars": 1.8113, "clean": 1}},
-               {"floor": {"attempts": 1, "dollars": 1.045, "clean": 1}, "points": {"attempts": 2, "dollars": 0.1, "clean": 0}}]:
-        errs.append(f"the recorded arms of #2238 and #2250 and two lost attempts counted {got}")
-    for model, room, refused in ((TIERS[2], PRICE["high"], True), (TIERS[2], PRICE["high"] + 0.01, False), (TIERS[0], PRICE["high"], False)):
-        try:
-            charge({"PR": room, "day": 99.0}, model)
-            got = False
-        except Capped:
-            got = True
-        if got != refused:
-            errs.append(f"a {model[0]} call with ${room:.2f} left under the cap was {'refused' if got else 'let through'}")
-    asked, rooms = [], {"PR": PRICE["low"] + 0.01}
-    answer = asker(lambda *a, **k: asked.append(k["model"]) or {}, ROOT, ROOT, bot_meter.Meter(), rooms)
-    answer("p", TIERS[0]), answer("p", TIERS[0])
-    for call in (lambda: answer("p", TIERS[2]), lambda: asker(lambda *a, **k: asked.append(k["model"]) or {}, ROOT, ROOT, bot_meter.Meter(), rooms)("p", TIERS[2])):
-        try:
-            call()
-        except Capped:
-            asked.append("capped")
-    if asked != [TIERS[0][0], TIERS[0][0], "capped", "capped"]:
-        errs.append(f"an attempt's model calls under a cap ran {asked}: a tier's first call is priced, a climb's too, its later turns not")
-    # Every turn is priced before it starts at its tier's price plus what the attempt's turns really cost: three $1 turns
-    # under a $2.20 room stop before the third, and nine turns each costing their tier's price, the worst the ladder pays,
-    # fit the PR cap and spend exactly 3 x (low + medium + high).
-    for room, costs, want in ((2.20, [TIERS[0]] * 3, 2), (CAP_PR, [t for t in TIERS for _ in range(TIER_TURNS)], 9)):
-        meter, ran = bot_meter.Meter(), []
-        answer = asker(lambda *a, **k: ran.append(k["model"]) or setattr(k["meter"], "cost", k["meter"].cost + (
-            1.0 if room < 3 else PRICE[TIER_NAMES[[m for m, _ in TIERS].index(k["model"])]])) or {}, ROOT, ROOT, meter, {"PR": room, "day": CAP_DAY})
-        try:
-            for model in costs:
-                answer("p", model)
-        except Capped:
-            pass
-        if len(ran) != want or want == 9 and round(meter.cost, 2) != round(3 * sum(PRICE.values()), 2):
-            errs.append(f"turns under a ${room:.2f} room ran {len(ran)}, not {want}, and spent ${meter.cost:.2f}")
-    # Each turn carries its tier's token limit, and a turn stopped at it is a finished turn whose edits the checks judge.
-    flags = []
-
-    def leased(*a, **k):
-        flags.append(k.get("flags"))
-        raise forge.Unanswered(f"yi ask exited 4: error: it spent its {TURN_TOKENS['high']} {SPENT_LIMIT}: no tool call runs")
-    said = asker(leased, ROOT, ROOT, bot_meter.Meter(), None)("p", TIERS[2])
-    if flags != [("--tokens", str(TURN_TOKENS["high"]))] or "token limit" not in said.get("summary", ""):
-        errs.append(f"a top-tier turn ran with {flags} and its spent limit read {said!r}")
-    # A late start keeps its place until an attempt writes a newer row; a capped row that pushed is a push, so misses reset.
-    row = lambda n, verdict, ago, **f: {"user": {"login": pr_review.BOT}, "created_at": ISO(time.time() - ago),
-                                         "body": render(n, {"kind": "gate", "from": "a" * 12, **f}, verdict, "r")}
-    rows = autofix_rows([row(1, "deferred", 9000, stop="late"), row(2, "deferred", 9000, stop="late"), row(2, "pushed", 60, to="b" * 12, files=1,
-                                                                                                         model="m", tier="low", summary="s")])
-    if late_starts(rows) != {"1"}:
-        errs.append(f"late starts read {late_starts(rows)}, not #1 alone, whose late row is its newest after two passes")
-    if misses([row(1, "missed", 600), row(1, "capped", 60, to="b" * 12, price="0.25")]):
-        errs.append("a capped row that pushed what it finished did not reset the misses before it")
-    errs += conflict_price_selfcheck()
-    if "arm=floor" not in render(1, {"kind": "findings", "from": "a", "to": "b", "files": 1, "model": "m", "tier": "medium", "round": 2,
-                                     "summary": "s", "arm": "floor"}, "pushed"):
-        errs.append("an attempt's arm is not on its comment's meta line, so no count can read it")
-    return errs
-
-
 def books_selfcheck():
     with mock.patch.dict(os.environ):
         # A queue candidate's GITHUB_REF makes every size gate skip, so these cases would judge nothing there.
@@ -6354,9 +6159,9 @@ def checks():
     installed_passwd, box = PASSWD, pathlib.Path(tempfile.mkdtemp(prefix="yi-autofix-passwd-"))
     try:
         PASSWD = box / "passwd"
-        errs = pr_autofix_cases.loop_selfcheck(sys.modules[__name__]) + pr_autofix_cases.report_selfcheck(sys.modules[__name__]) + ledger_bytes_cases() + unread_git_cases() + unanswered_cases() + merge_selfcheck() + gate_selfcheck() + waits_selfcheck() + confined_selfcheck() + base_lane_selfcheck() + stops_selfcheck() + deletion_cases() + marker_name_cases() + unbuilt_cases()
+        errs = pr_autofix_cases.loop_selfcheck(sys.modules[__name__]) + pr_autofix_cases.report_selfcheck(sys.modules[__name__]) + ledger_bytes_cases() + unread_git_cases() + unanswered_cases() + merge_selfcheck() + pr_autofix_cases.gate_selfcheck(sys.modules[__name__]) + waits_selfcheck() + confined_selfcheck() + base_lane_selfcheck() + stops_selfcheck() + deletion_cases() + marker_name_cases() + unbuilt_cases()
         errs += [f"the shared-red rule's {name} condition disabled and every case still passes" for name in refuted_conditions()]
-        errs += outage_cases() + outage_flow_selfcheck() + tier_selfcheck() + day_sign_selfcheck() + foreign_status_cases()
+        errs += outage_cases() + outage_flow_selfcheck() + pr_autofix_cases.tier_selfcheck(sys.modules[__name__]) + day_sign_selfcheck() + foreign_status_cases()
         errs += books_selfcheck()
         errs += refusals_selfcheck()
         module = sys.modules[__name__]
@@ -7291,7 +7096,7 @@ def checks():
 
 if __name__ == "__main__":
     if "--worker" in sys.argv[1:]:
-        sys.exit(worker())
+        sys.exit(worker(alone=True))
     if "--selfcheck" in sys.argv[1:]:
         with forge.watched(), forge.sealed():
             code = selfcheck()

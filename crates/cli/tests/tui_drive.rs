@@ -793,9 +793,9 @@ fn a_cassette_run_with_a_routed_model_stays_offline() -> TestResult {
 }
 
 /// Seen in the console: a blocked todo's row ran off the right edge mid-word. Through the real
-/// draw path at 60 columns it now ends in `…` on the screen's last column.
+/// draw path at 60 columns the panel wraps its title and its question whole: nothing is cut.
 #[test]
-fn a_todo_row_wider_than_the_screen_ends_in_an_ellipsis_at_the_edge() -> TestResult {
+fn a_todo_wider_than_the_screen_wraps_whole_above_the_composer() -> TestResult {
     let dir = Scratch::new("yi-tui-hud-fit")?;
     let label = "Put a check that cannot run here to the classifier via accepted_by_user";
     let cassette = dir.join("cassette.jsonl");
@@ -833,13 +833,28 @@ fn a_todo_row_wider_than_the_screen_ends_in_an_ellipsis_at_the_edge() -> TestRes
     let entries = frame_entries(&frames)?;
     let last = entries.last().ok_or("no frame")?;
     let screen = std::fs::read_to_string(last.path())?;
-    let row = screen
-        .lines()
-        .map(|line| line.trim_matches('"'))
-        .find(|row| row.contains("1. ! Put a check"))
-        .ok_or_else(|| format!("no blocked todo row:\n{screen}"))?;
-    assert_eq!(row.chars().count(), 60, "{row:?}");
-    assert!(row.ends_with('…'), "the cut is marked at the edge: {row:?}");
+    let rows: Vec<&str> = screen.lines().map(|line| line.trim_matches('"')).collect();
+    let top = (rows.iter().position(|row| row.starts_with(" Plan  ")))
+        .ok_or_else(|| format!("no panel:\n{screen}"))?;
+    let panel: Vec<&str> = (rows.iter().skip(top).copied())
+        .take_while(|row| !row.trim_start().starts_with('╭'))
+        .collect();
+    for row in &panel {
+        assert!(
+            row.chars().count() <= 60,
+            "a row runs past the edge: {row:?}"
+        );
+        assert!(!row.trim_end().ends_with('…'), "a row is cut: {row:?}");
+    }
+    let said = panel.join(" ");
+    let said = said.split_whitespace().collect::<Vec<_>>().join(" ");
+    for whole in [
+        "? Needs you",
+        label,
+        "the forge is not reachable from this sandbox",
+    ] {
+        assert!(said.contains(whole), "{whole:?} is not whole in {panel:#?}");
+    }
     Ok(())
 }
 

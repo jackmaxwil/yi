@@ -34,6 +34,7 @@ pub(crate) enum Bottom {
     Approval(ApprovalView, Sender<AskChoice>),
     Question(crate::question::QuestionView),
     Agents(crate::agents::AgentsPopup),
+    Pick(crate::pick::AgentPick),
     Manage(Box<crate::manage::ManagePage>),
     Quota(Box<crate::quota::QuotaPage>),
     Model(Box<crate::model::ModelPopup>),
@@ -68,7 +69,7 @@ pub struct App {
     pub(crate) plan_tree: Option<crate::plantree::PlanTreeView>,
     pub(crate) plan_progress: Option<crate::hud::PlanProgress>,
     pub(crate) todos: Option<yi_types::todo::TodoList>,
-    pub(crate) todo_clock: crate::hud::TodoClock,
+    pub(crate) plan_rows: planrun::PlanRows,
     pub(crate) steps: crate::section::Steps,
     pub(crate) pending_commit: Vec<Line<'static>>,
     pub(crate) pending_open_tree: bool,
@@ -145,6 +146,8 @@ pub struct App {
     pub(crate) ctrl_c_at: Option<Instant>,
     pub(crate) focused: Option<String>,
     pub(crate) reply_bound: Option<asks::ReplyTarget>,
+    /// The asking child picked in agent mode: the next draft answers it without opening it.
+    pub(crate) reply_pick: Option<String>,
     pub(crate) hud_hidden: bool,
     seen_turn: bool,
     /// Incident: a submitted prompt reaches the runtime thread over a channel, so the UI can
@@ -213,6 +216,7 @@ pub use children::TaskState;
 pub use command::Command;
 mod clock;
 mod pane;
+pub(crate) mod planrun;
 pub(crate) use crate::transcript::AnswerTrack;
 pub(crate) use pane::PaneRows;
 mod commit;
@@ -240,7 +244,7 @@ impl App {
             plan_tree: None,
             plan_progress: None,
             todos: None,
-            todo_clock: crate::hud::TodoClock::default(),
+            plan_rows: planrun::PlanRows::default(),
             steps: crate::section::Steps::default(),
             pending_commit: Vec::new(),
             pending_open_tree: false,
@@ -302,6 +306,7 @@ impl App {
             ctrl_c_at: None,
             focused: None,
             reply_bound: None,
+            reply_pick: None,
             asked: Vec::new(),
             hud_hidden: false,
             seen_turn: false,
@@ -483,9 +488,6 @@ impl App {
             self.claims = claims;
         }
         self.todos = todos;
-        // ponytail: an idle console pane folds its list on the next event, not at the deadline.
-        self.todo_clock
-            .observe(self.todos.as_ref(), self.clock.now());
     }
 
     pub fn mode(&self) -> TranscriptMode {
@@ -700,7 +702,7 @@ impl App {
             && let Some(state) = self.tasks.get_mut(child_id)
         {
             let summary = arg_summary(tool_name, args, false);
-            state.cell.step(if summary.is_empty() {
+            state.cell.last_tool = Some(if summary.is_empty() {
                 tool_name.clone()
             } else {
                 format!("{tool_name} {summary}")
@@ -856,7 +858,6 @@ pub fn run_tui(
 
     let mut images = orb::Images::default();
     let mut last_spinner_phase = usize::MAX;
-    let mut last_todo_full = false;
     let mut mouse_captured = false;
     while !app.quit {
         let timeout = app
@@ -867,7 +868,6 @@ pub fn run_tui(
                     .min(app.assist_wake())
                     .min(app.suggest_wake()),
             )
-            .min(app.todo_clock.wake(Instant::now()))
             .min(
                 control
                     .as_ref()
@@ -912,11 +912,6 @@ pub fn run_tui(
         let phase = app.spinner_phase();
         if animating && phase != last_spinner_phase {
             last_spinner_phase = phase;
-            app.scheduler.request();
-        }
-        let todo_full = app.todo_clock.full(Instant::now());
-        if todo_full != last_todo_full {
-            last_todo_full = todo_full;
             app.scheduler.request();
         }
         crate::editor::process_pending_editor(&mut app, &mut terminal, true);
