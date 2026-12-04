@@ -1,7 +1,7 @@
 """A hermetic place for a real-binary test: a home and a small git repository of its own under the
 worktree's target/, never the real home and never /tmp (Yi's checkpointer adds the working
 directory to git). The repository has its own .git, so no lane can reach the shared one."""
-import json, os, pathlib, pwd, shutil, signal, socket, subprocess, time, unittest, zlib
+import json, os, pathlib, pwd, shutil, signal, socket, subprocess, sys, time, unittest, zlib
 
 import gateway
 
@@ -13,6 +13,13 @@ CONFIG = '{"kernel": {"prewarm": false}, "model": "faux/faux-1", "lanes": {"enab
 os.environ.setdefault("YI_KERNEL_VENV", str(ROOT / "target" / "tmp" / "drive-kernel-venv"))
 # Invariant: read once at import, before any test moves HOME, so the guard knows the outer home.
 OUTER_HOME = os.environ.get("HOME", "")
+# Waits for the test process, its parent, to end, then kills the process group its stdin names.
+WATCH = """import os, signal, sys, time
+test, group = os.getppid(), int(sys.stdin.read())
+while os.getppid() == test:
+    time.sleep(1)
+os.killpg(group, signal.SIGKILL)
+"""
 KEYS = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY", "EXA_API_KEY", "GEMINI_API_KEY",
         "MOONSHOT_API_KEY", "KIMI_API_KEY", "DEEPSEEK_API_KEY", "XAI_API_KEY", "GROQ_API_KEY")
 
@@ -120,6 +127,14 @@ class Served(Live):
                                         str(self.where / "sessions")], env=dict(os.environ),
                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                        stderr=subprocess.DEVNULL, start_new_session=True)
+        # Incident: nextest's slow-timeout killed a run before any cleanup, and this daemon, in its
+        # own session, ran on for hours with its worker; the watchdog outlives this process to end it.
+        watchdog = subprocess.Popen([sys.executable, "-c", WATCH], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL, start_new_session=True, text=True)
+        watchdog.stdin.write(str(self.daemon.pid))
+        watchdog.stdin.close()
+        self.addCleanup(watchdog.wait)
+        self.addCleanup(watchdog.kill)
         self.addCleanup(self.stop)
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
