@@ -1,4 +1,5 @@
 ---
+version: 0.1267.0
 issue: Refs #2450
 raise: tests +10
 shares: #2609 both edit crates/cli/tests/daemon_words.rs in different items (that one appends a kernel-cell test, this one the stand-in model and `Rig::asked`); whichever lands second merges main
