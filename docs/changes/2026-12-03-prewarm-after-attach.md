@@ -1,5 +1,7 @@
 ---
 raise: crate runtime +18, crate kernel +81, tests +119, comments +6
+shares: #2624 disjoint hunks in kernel.rs and wiring.rs: this branch edits the prewarm call and the kernel_prewarm doc, #2624 job_profile and the sandbox helpers
+shares: #2609 disjoint hunks in kernel.rs: this branch edits the post-cell name listing, #2609 execute_user_cell
 ---
 Python cells are faster. A session's kernel prewarm starts once its session store attaches, not
 while the runtime is wired: under the daemon the prewarm used to run first, boot with no
