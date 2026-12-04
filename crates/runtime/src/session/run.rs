@@ -8,6 +8,7 @@ use yi_types::mail::Delivery;
 use yi_types::message::{AgentMessage, Attribution, StopReason};
 use yi_types::model::Effort;
 
+use super::answer::purge_after_answer;
 use super::{
     RunParts, SessionError, Shared, Status, dispatch_ext, extensions_of, hooks, persist_message,
     record_store_error, store_of, take_ended,
@@ -63,7 +64,7 @@ impl Queued {
     }
 
     /// What an answered turn still lets through: current news that could start a turn alone.
-    fn survives_answer(&self) -> bool {
+    pub(super) fn survives_answer(&self) -> bool {
         let starts = self.wakes
             || self.news.is_some()
             || crate::mail::envelope_id(&self.message).is_some()
@@ -221,21 +222,6 @@ fn after_answer(shared: &Shared, taken: Vec<Queued>) -> Vec<Queued> {
     }
 }
 
-fn purge_after_answer(shared: &Shared) {
-    if !matches!(
-        &*super::answer::state(shared),
-        super::answer::Answering::Answered
-    ) {
-        return;
-    }
-    if let Ok(mut queue) = shared.steer.lock() {
-        queue.retain(Queued::survives_answer);
-    }
-    if let Ok(mut queue) = shared.follow_up.lock() {
-        queue.retain(Queued::survives_answer);
-    }
-}
-
 /// Invariant: an envelope is queued once; a sender's newer progress replaces its queued one.
 pub(super) fn push(queue: &mut VecDeque<Queued>, entry: Queued) {
     if let Some(from) = crate::mail::progress_from(&entry.message) {
@@ -257,6 +243,11 @@ pub(super) fn take_mail(queue: &mut VecDeque<Queued>) -> Vec<AgentMessage> {
 }
 
 pub(super) fn drain(shared: &Shared) -> Vec<AgentMessage> {
+    // Incident: the run Esc interrupted read the steer at its last boundary, so the message
+    // Esc was to send sat unanswered; an interrupt-to-send leaves it for the run's end.
+    if shared.resume.load(SeqCst) {
+        return Vec::new();
+    }
     purge_after_answer(shared);
     let taken = shared
         .steer
@@ -516,8 +507,9 @@ async fn settle(parts: RunParts, ended_clean: bool) {
     let next = release(&shared, || {
         // An abort keeps what was queued for after the answer until the user's next turn.
         let undisturbed = !shared.signal.is_fired();
+        let steers_owed = shared.steers_owed(ended_clean);
         purge_after_answer(&shared);
-        owed(&shared, undisturbed, undisturbed && ended_clean)
+        owed(&shared, undisturbed, steers_owed)
     });
     // The end capture runs after the session is idle again: holding Running across it
     // rejects the follow-up the user types the moment the answer lands.
@@ -706,7 +698,7 @@ async fn run_once(parts: &RunParts, prompt: AgentMessage, admitted_epoch: u64) -
         failed_turn(&shared, prompt, errored, &mut emit);
         return false;
     }
-    shared.signal.reset_if_epoch(admitted_epoch);
+    shared.reset_signal(admitted_epoch);
     shared.hold_spent_lease();
     let armed = provider.armed(context.tools.clone(), tool_cwd);
     run_loop(
@@ -1075,6 +1067,47 @@ mod tests {
         settle(parts, true).await;
         assert_eq!(session.status(), Status::Idle);
         assert_eq!(shared.steer.lock().map_err(|_| "queue poisoned")?.len(), 1);
+        Ok(())
+    }
+
+    /// Dies with Esc-to-send leaving the message queued: an interrupt that asks for the queue
+    /// ends the run and the steer opens the next one, where a plain abort leaves it waiting.
+    #[tokio::test]
+    async fn an_interrupt_to_send_runs_the_queued_steer() -> TestResult {
+        let session = session(1);
+        let parts = running_with_a_steer(&session)?;
+        session.interrupt_to_send();
+        settle(parts, false).await;
+        session.wait_idle().await;
+        assert_eq!(user_texts(&session), ["one more thing"]);
+        Ok(())
+    }
+
+    /// Dies with an interrupt that stopped no run (a compaction held the session) outliving it:
+    /// the next run left its steer unread and its end started the steer as a turn of its own.
+    #[tokio::test]
+    async fn an_interrupt_that_stopped_no_run_is_dropped_when_the_next_run_starts() -> TestResult {
+        let session = session(2);
+        let shared = Arc::clone(&session.parts().shared);
+        *shared.status.lock().map_err(|_| "status poisoned")? = Status::Running;
+        session.interrupt_to_send();
+        *shared.status.lock().map_err(|_| "status poisoned")? = Status::Idle;
+        session.steer_message(user_input("one more thing"));
+        session.submit_message(user_input("next"))?;
+        session.wait_idle().await;
+        let replies = session.messages().into_iter();
+        let replies = replies.filter(|message| matches!(message, AgentMessage::Assistant { .. }));
+        assert_eq!(replies.count(), 1, "{:?}", user_texts(&session));
+        Ok(())
+    }
+
+    /// Dies with an interrupt on an idle session arming the next run to start queued work.
+    #[tokio::test]
+    async fn an_interrupt_to_send_on_an_idle_session_does_nothing() -> TestResult {
+        let session = session(1);
+        session.interrupt_to_send();
+        assert!(!session.parts().shared.resume.load(SeqCst));
+        assert!(!session.parts().shared.signal.is_fired());
         Ok(())
     }
 
