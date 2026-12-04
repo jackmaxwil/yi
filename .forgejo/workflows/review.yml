@@ -75,8 +75,25 @@ jobs:
           REVIEW_CAP: ${{ vars.REVIEW_CAP }}
           # `sdk` makes each lens and refuter call through yi_sdk over `yi acp`; unset or `cli` runs `yi ask` (pr_review.ask_path).
           BOT_ASK: ${{ vars.BOT_ASK }}
+          # `on` tapes each call's forge and git reads, writes and model launches for the shadow steps below (#2546).
+          REVIEW_SHADOW: ${{ vars.REVIEW_SHADOW }}
         run: |
           set -euo pipefail
+          # One tape per call, so the shadow decides each from what that call read; the job's head is kept to run main's scripts.
+          # Invariant: each write the shadow needs ends `|| true`, so a full or unwritable temp directory never costs the round.
+          taped() {
+            if [ "${REVIEW_SHADOW:-}" = on ]; then
+              export QUEUE_TAPE="$RUNNER_TEMP/review-tape-$1.jsonl"
+              rm -f "$QUEUE_TAPE" || true
+              echo "$1 $2" >> "$RUNNER_TEMP/review-calls" || true
+            fi
+          }
+          rm -f "$RUNNER_TEMP/review-calls" || true
+          if [ "${REVIEW_SHADOW:-}" = on ]; then
+            git rev-parse HEAD > "$RUNNER_TEMP/review-job-head" || true
+          else
+            echo "review shadow: off (REVIEW_SHADOW is '${REVIEW_SHADOW:-}', not on)"
+          fi
           if [ -z "${FGJ_TOKEN:-}" ] || [ -z "${OPENROUTER_API_KEY:-}" ]; then
             echo "review: skipped, the REVIEW_BOT_TOKEN or OPENROUTER_API_KEY secret is not set"
             exit 0
@@ -84,9 +101,54 @@ jobs:
           login=$(fgj api --hostname git.example.invalid user | python3 -c 'import json,sys; print(json.load(sys.stdin).get("login", ""))')
           [ "$login" = yi-bot ] || { echo "review: fgj is signed in as '$login', not yi-bot"; exit 1; }
           if [ "${{ github.event_name }}" != pull_request_target ]; then
+            taped sweep sweep
             just pr sweep
             exit 0
           fi
           # The second call finishes a lens the first lost; a head a round read whole is read once and it says why.
+          taped 1 "review ${{ github.event.pull_request.number }}"
           just pr review ${{ github.event.pull_request.number }}
+          taped 2 "review ${{ github.event.pull_request.number }}"
           just pr review ${{ github.event.pull_request.number }}
+      # The review program in shadow over each call's tape: it decides again and launches nothing (#2546). Neither step can
+      # fail the job, and both fit the POST_SECS (5 minutes) a round leaves before the job's limit, so neither can push a
+      # round that ran to its clock past it; a cancelled job runs neither.
+      - name: review shadow
+        if: ${{ !cancelled() && vars.REVIEW_SHADOW == 'on' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          # No token in the env, and the checkout's is taken out of .git/config below: the program reads the tapes alone.
+          YI_REVIEW_MODEL: openrouter/anthropic/claude-haiku-5.5
+          YI_ROUND_AUTHORS: yi-bot,jack
+          REVIEW_CAP: ${{ vars.REVIEW_CAP }}
+          BOT_ASK: ${{ vars.BOT_ASK }}
+        run: |
+          if [ ! -s "$RUNNER_TEMP/review-calls" ]; then
+            echo "review shadow: skipped, no call was taped"
+            exit 0
+          fi
+          # Invariant: the review reads pull requests in scratch worktrees, so this is main's tree; checked out again all the same.
+          if ! git checkout -q --force --detach "$(cat "$RUNNER_TEMP/review-job-head")"; then
+            echo "review shadow: skipped, the job's own head could not be checked out again"
+            exit 0
+          fi
+          git config --local --name-only --get-regexp '^http\..*\.extraheader$' | while read -r key; do git config --local --unset-all "$key"; done || true
+          touch "$RUNNER_TEMP/review-shadow-ran"
+          while read -r name call; do
+            timeout -k 3 25 python3 scripts/review_program.py compare "$RUNNER_TEMP/review-tape-$name.jsonl" "$RUNNER_TEMP/review-shadow-$name.json" $call || true
+          done < "$RUNNER_TEMP/review-calls"
+      - name: review shadow report
+        if: ${{ !cancelled() && vars.REVIEW_SHADOW == 'on' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          FGJ_TOKEN: ${{ secrets.REVIEW_BOT_TOKEN }}
+        run: |
+          if [ ! -e "$RUNNER_TEMP/review-shadow-ran" ]; then
+            rm -f "$RUNNER_TEMP"/review-tape-*.jsonl
+            exit 0
+          fi
+          while read -r name call; do
+            timeout -k 3 20 python3 scripts/queue_shadow.py post "$RUNNER_TEMP/review-shadow-$name.json" "$RUNNER_TEMP/review-tape-$name.jsonl" review || true
+          done < "$RUNNER_TEMP/review-calls"

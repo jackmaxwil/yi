@@ -2,7 +2,7 @@
 """The queue program in shadow beside the live tick, reading the tape of that tick's own forge and git calls, never the forge.
 
     queue_shadow.py compare <tape> <result>   decide the tick from the tape alone and compare the program's writes with the tick's
-    queue_shadow.py post <result> <tape>      fold the result into the day's comment on the differences issue; keep the tape only if it differed
+    queue_shadow.py post <result> <tape> [bot]  fold the result into the bot's day comment on the differences issue; keep the tape only if it differed
     queue_shadow.py --selfcheck
 
 queue.yml runs both after the tick under QUEUE_SHADOW=on, each bounded and unable to fail the job (#2546)."""
@@ -11,15 +11,15 @@ from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "scripts/guardrails"), str(ROOT / "python/yi_sdk/src/yi_sdk/kit")]
-import forge, forge_pr, forgejo_pr_comment, gitrun, pr_queue as q, pr_review, queue_program as qp, tape
+import forge, forge_pr, forgejo_pr_comment, gitrun, pr_queue as q, pr_review, queue_program as qp, shadow, tape
+from shadow import ORDER, SHA, clip, differences, keyed, status_of
 
 TITLE = "Queue program shadow differences"
 ABOUT = ("The merge queue's program (scripts/queue_program.py) runs in shadow after each live tick, over a tape of that tick's own "
          "forge and git calls, and never asks the forge anything (#2546). One comment a day, edited in place, holds that day's "
-         "differences between what the tick wrote and what the program would have. Unset the forge variable QUEUE_SHADOW to stop it.")
+         "differences between what the tick wrote and what the program would have, one comment per bot (the review bot's from "
+         "scripts/review_program.py). Unset the forge variables QUEUE_SHADOW and REVIEW_SHADOW to stop them.")
 ROW_CAP = 50
-ORDER = ("matched", "explained", "unread", "differed")
-SHA = re.compile(r"\b[0-9a-f]{40}\b")
 
 
 def live_writes(replay):
@@ -38,45 +38,11 @@ def live_writes(replay):
     return rows
 
 
-def keyed(row):
-    """A write's key and its payload bytes: (method, path) and the JSON sent, a status by its context too, a push by the
-    ref it moves, an fgj verb whole."""
-    if row[0] == "push":
-        return ("push", row[-1].rpartition(":")[2]), " ".join(row)
-    if row[0] == "fgj":
-        return row, ""
-    if status_of(row[:2], row[2]) is not None:
-        return (row[0], row[1], status_of(row[:2], row[2]).get("context")), row[2]
-    return (row[0], row[1]), row[2] or ""
-
-
-def differences(live, program):
-    """(key, live payload, program payload) for each write not on both sides, in the live tick's write order and the
-    program's own after: a write on both sides in any order is none, and the rest pair in order by key.
-    A side that did not write has None; a write with no body, a DELETE, has "", so it is never read as absent."""
-    theirs, ours = [keyed(row) for row in program], []
-    for row in live:
-        if (pair := keyed(row)) in theirs:
-            theirs.remove(pair)
-        else:
-            ours.append(pair)
-    found = []
-    for at, payload in ours:
-        mate = next((i for i, (key, _) in enumerate(theirs) if key == at), None)
-        found.append((at, payload, None if mate is None else theirs.pop(mate)[1]))
-    return found + [(at, None, payload) for at, payload in theirs]
-
-
 def subject(text, heads):
     """The pull request `text` (a path, a command, a ref) is about, as `#N`, else None."""
     if found := re.search(r"/(?:pulls|issues)/(\d+)|refs/pull/(\d+)/head", text):
         return f"#{found.group(1) or found.group(2)}"
     return next((heads[sha] for sha in SHA.findall(text) if sha in heads), None)
-
-
-def clip(text, size=90):
-    text = SHA.sub(lambda sha: sha.group(0)[:10], " ".join(str(text).split()))
-    return text if len(text) <= size else text[:size - 1] + "…"
 
 
 def act(at, payload, brief=False):
@@ -93,28 +59,13 @@ def act(at, payload, brief=False):
 
 
 def field(ours, theirs, said):
-    """Where one differing write parts, as each side holds it: the first JSON key or line that differs, or `absent` on the
-    side with no such write, the program's last printed line beside its own absence."""
-    if ours is None or theirs is None:
-        return ["absent" if ours is None else "", (f"absent; the program last said: {said}" if said else "absent") if theirs is None else ""]
-    with contextlib.suppress(ValueError):
-        a, b = json.loads(ours or "{}"), json.loads(theirs or "{}")
-        if isinstance(a, dict) and isinstance(b, dict) and (key := next((k for k in {**a, **b} if (k in a, a.get(k)) != (k in b, b.get(k))), None)):
-            # Invariant: a state's age is left out here as in its act, so one difference every tick folds into one row.
-            plain = lambda side: ageless(side[key]) if key == "description" and side.get("context") == q.STATE else side[key]
-            return [f"{key}: {json.dumps(plain(side)) if key in side else 'absent'}" for side in (a, b)]
-    lines = [ours.splitlines(), theirs.splitlines()]
-    at = next(i for i in itertools.count() if i >= min(map(len, lines)) or lines[0][i] != lines[1][i])
-    return [f"line {at + 1}: {side[at] if at < len(side) else 'absent'}" for side in lines]
+    # Invariant: a state's age is left out here as in its act, so one difference every tick folds into one row.
+    return shadow.field(ours, theirs, said, lambda key, side: ageless(side[key]) if key == "description" and side.get("context") == q.STATE else side[key])
 
 
 def ageless(description):
     """A `yi/state` description without what the clock alone moves: its age in hours and its `parked` flag."""
     return re.sub(r"\(\d+ h, ", "(", description).removesuffix(" parked")
-
-
-def status_of(at, payload):
-    return json.loads(payload) if at[0] == "POST" and "/statuses/" in at[1] and payload is not None else None
 
 
 def clock(at, ours, theirs, old):
@@ -198,18 +149,13 @@ def compare(path):
         # Invariant: a re-read explains only the report's own status words, the one write that reads the facts it re-read.
         verdict = ("unread" if who in lacking or "tick" in lacking else "explained: re-read" if who in moved and status_of(at, ours or theirs)
                    else "explained: clock" if clock(at, ours, theirs, carried(snap, at)) else "differed")
-        cells = [act(at, payload, verdict.startswith("explained")) for payload in (ours, theirs)]
-        if verdict == "differed":
-            # Invariant: rows keep the live tick's write order, the program's own writes after, so `first` is where it parted.
-            verdict = "differed" if any(row[4].startswith("differed") for row in rows) else "differed: first"
-            cells = [clip(why, 120) if payload is None else f"{cell} · {clip(why, 120)}" if why else cell
-                     for cell, why, payload in zip(cells, field(ours, theirs, last), (ours, theirs))]
-        rows.append([who, sha_of(who, every), *cells, verdict])
+        # Invariant: rows keep the live tick's write order, the program's own writes after, so `first` is where it parted.
+        shown, verdict = shadow.cells(at, ours, theirs, verdict, rows, act, last, field)
+        rows.append([who, sha_of(who, every), *shown, verdict])
     for who, what in lacking.items():
         if who not in {row[0] for row in rows}:
             rows.append([who, sha_of(who, every), "—", clip(f"unread: {what}"), "unread"])
-    verdict = max((row[4].split(":")[0] for row in rows), key=ORDER.index, default="matched")
-    return verdict, list(dict.fromkeys(tuple(row) for row in rows))
+    return shadow.verdict_of(rows), list(dict.fromkeys(tuple(row) for row in rows))
 
 
 def carried(snap, at):
@@ -228,18 +174,19 @@ def day():
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
 
 
-def run_compare(path, out):
-    """`compare` into the result file; a shadow that could not compare says so as an unread tick, never as an exit."""
+def run_compare(path, out, bot="queue", decide=None):
+    """`decide` (the queue's `compare` by default) into the result file, under `bot`'s name; a shadow that could not compare
+    says so as an unread tick, never as an exit."""
     os.environ.pop(tape.VAR, None)
     try:
-        verdict, rows = compare(path)
+        verdict, rows = (decide or compare)(path)
     except (Exception, SystemExit, qp.Unread) as err:
         verdict, rows = "unread", [("tick", "", "—", clip(f"unread: the shadow could not compare: {err}"), "unread")]
     for row in rows:
-        print(f"queue shadow: {' | '.join(row)}")
-    result = {"day": day(), "run": os.environ.get("GITHUB_RUN_NUMBER", ""), "verdict": verdict, "rows": [list(row) for row in rows]}
+        print(f"{bot} shadow: {' | '.join(row)}")
+    result = {"bot": bot, "day": day(), "run": os.environ.get("GITHUB_RUN_NUMBER", ""), "verdict": verdict, "rows": [list(row) for row in rows]}
     pathlib.Path(out).write_text(json.dumps(result))
-    print(f"queue shadow: {verdict}, {len(rows)} row(s)")
+    print(f"{bot} shadow: {verdict}, {len(rows)} row(s)")
     return 0
 
 
@@ -264,7 +211,7 @@ def cell(value):
     return text.replace("|", "\\|").replace("@", "@\u200b")
 
 
-def render(marker, state):
+def render(marker, state, bot="queue"):
     tally = state["tally"]
     lines = [marker, "", f"Ticks compared {tally['compared']}: " + ", ".join(f"{name} {tally[name]}" for name in ("matched", "differed", "unread", "explained")) + ".", ""]
     if state["rows"]:
@@ -272,8 +219,8 @@ def render(marker, state):
         lines += [f"| {' | '.join(map(cell, row))} |" for row in state["rows"]]
     if state["cut"]:
         lines.append(f"[… {len(state['rows'])} of {len(state['rows']) + state['cut']} distinct rows kept, cap {ROW_CAP} (queue_shadow.ROW_CAP); "
-                     "the rest are in each run's job log, on its `queue shadow:` lines]")
-    lines += ["", "A run whose tick differed kept its tape as `queue-tape.jsonl` in that job's runner temp directory, which the runner "
+                     "the rest are in each run's job log, on its `{bot} shadow:` lines]")
+    lines += ["", f"A run whose tick differed kept its tape in that job's runner temp directory, which the runner "
               "clears with the job: this forge's workflows use no artifact action. The run's own log holds its rows.",
               "<!-- queue-shadow " + json.dumps(state).replace("<", "\\u003c").replace(">", "\\u003e").replace("@", "\\u0040") + " -->"]
     return "\n".join(lines) + "\n"
@@ -291,26 +238,28 @@ def say(result):
                             f"the forge did not list #{number}'s comments")
     # Invariant: only the bot's own comment holds the day, so a person's comment that copies the marker cannot steer it.
     comments = [c for c in comments if (c.get("user") or {}).get("login") == pr_review.BOT]
-    marker = f"Queue program shadow, {result['day']} (UTC)"
+    # Invariant: each bot has its own day comment on the one issue, so the queue's marker reads as it always has.
+    bot = result.get("bot", "queue")
+    marker = f"{bot.capitalize()} program shadow, {result['day']} (UTC)"
     old = next((c["body"] for c in comments if (c.get("body") or "").startswith(marker)), "")
-    body = render(marker, fold(re.search(r"<!-- queue-shadow (.*) -->", old), result))
+    body = render(marker, fold(re.search(r"<!-- queue-shadow (.*) -->", old), result), bot)
     write = lambda method, url, payload: comments if method == "GET" else \
         forge.wrote(forge_pr.fgj_api, f"the shadow's comment on #{number}", method, url, payload, timeout=q.FORGE_SECS)
     forgejo_pr_comment.upsert(write, "", repo, number, body)
 
 
-def post(result_path, tape_path):
-    """The one forge write the shadow makes: this tick's result folded into the day's comment. It never raises, and it
+def post(result_path, tape_path, bot="queue"):
+    """The one forge write the shadow makes: this tick's result folded into `bot`'s day comment. It never raises, and it
     removes the tape unless the tick differed."""
     try:
         result = json.loads(pathlib.Path(result_path).read_text())
     except (OSError, ValueError) as err:
-        result = {"day": day(), "run": os.environ.get("GITHUB_RUN_NUMBER", ""), "verdict": "unread",
+        result = {"bot": bot, "day": day(), "run": os.environ.get("GITHUB_RUN_NUMBER", ""), "verdict": "unread",
                   "rows": [["tick", "", "—", f"unread: the compare step left no result ({type(err).__name__}): cut at its timeout?", "unread"]]}
     try:
         say(result)
     except (Exception, SystemExit) as err:
-        print(f"queue shadow: the day's comment was not written: {err}"[:300])
+        print(f"{bot} shadow: the day's comment was not written: {err}"[:300])
     if result["verdict"] != "differed":
         with contextlib.suppress(OSError):
             os.remove(tape_path)
@@ -327,9 +276,11 @@ def forge_at(answer):
             return real(command, *args, **options)
         if command[1:2] != ["api"]:
             return subprocess.CompletedProcess(command, 0, "", "")
-        method, path = command[command.index("-X") + 1], command[command.index("-X") + 2]
+        method, path = (command[command.index("-X") + 1], command[command.index("-X") + 2]) if "-X" in command else ("GET", command[-1])
         got = answer(method, path, json.loads(options["input"]) if options.get("input") else None, options.get("timeout"))
-        return subprocess.CompletedProcess(command, 1 if got is None else 0, "" if got is None else json.dumps(got), "HTTP 404" if got is None else "")
+        # A raw answer (a diff) is served as its text, as the forge serves it.
+        out = "" if got is None else got if isinstance(got, str) else json.dumps(got)
+        return subprocess.CompletedProcess(command, 1 if got is None else 0, out, "HTTP 404" if got is None else "")
     with mock.patch.object(subprocess, "run", run):
         yield
 
@@ -897,14 +848,16 @@ def driver_cases():
 def selfcheck():
     os.environ.pop(tape.VAR, None)
     bad = []
-    for case in (tape_cases, credential_cases, scrub_cases, cap_cases, replay_cases, rows_cases, comment_cases, clock_cases, push_cases, driver_cases, workflow_cases,
-                 shadow_cases):
-        with contextlib.redirect_stdout(io.StringIO()):
-            try:
-                found = case()
-            except Exception as err:
-                found = [f"raised {err!r}"]
-        bad += [f"{case.__name__}: {line}" for line in found]
+    with forge.fenced():
+        for case in (tape_cases, credential_cases, scrub_cases, cap_cases, replay_cases, rows_cases, comment_cases, clock_cases, push_cases, driver_cases,
+                     workflow_cases, shadow_cases):
+            with contextlib.redirect_stdout(io.StringIO()):
+                try:
+                    found = case()
+                except Exception as err:
+                    found = [f"raised {err!r}"]
+            bad += [f"{case.__name__}: {line}" for line in found]
+    bad += [f"a case reached for the forge with no stand-in: {call}" for call in forge.FENCED]
     for line in bad:
         print(f"FAIL queue shadow selfcheck: {line}")
     if bad:
@@ -917,6 +870,6 @@ if __name__ == "__main__":
     args = sys.argv[1:]
     if args == ["--selfcheck"]:
         sys.exit(selfcheck())
-    if len(args) == 3 and args[0] in ("compare", "post"):
+    if len(args) == 3 and args[0] in ("compare", "post") or len(args) == 4 and args[0] == "post":
         sys.exit((run_compare if args[0] == "compare" else post)(*args[1:]))
     sys.exit(2)
