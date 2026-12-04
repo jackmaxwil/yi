@@ -176,6 +176,13 @@ pub struct AcpKernelExecuteParams {
     pub session_id: String,
     #[serde(default, deserialize_with = "text")]
     pub code: String,
+    /// A client's own name for the cell, carried back on the ask about it as `_meta.yi.cell`.
+    #[serde(
+        default,
+        deserialize_with = "some_text",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub token: Option<String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }

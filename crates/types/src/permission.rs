@@ -66,6 +66,10 @@ pub struct LaunchWallRecord {
     /// The `--scope` globs; absent on a record written before scope was journaled.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scope: Vec<String>,
+    /// The image of `--isolation container:<image>`, never the container's name; absent on a
+    /// session launched without one, and on every record written before root containers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container: Option<String>,
     #[serde(default, flatten)]
     pub extra: std::collections::BTreeMap<String, serde_json::Value>,
 }

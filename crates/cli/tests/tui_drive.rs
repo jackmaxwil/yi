@@ -3,7 +3,7 @@ use std::path::Path;
 use std::process::Command;
 
 use crate::scratch::Scratch;
-use crate::session_files::{frame_entries, frames_text, session_files};
+use crate::session_files::{frame_entries, frames_text, session_files, swap_command};
 use crate::yi_bin::yi_command;
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -1494,5 +1494,44 @@ fn a_failed_wait_frame_never_runs_the_steps_after_it() -> TestResult {
         !transcript.contains("hello"),
         "the failed wait must stop before Enter submits a prompt"
     );
+    Ok(())
+}
+
+/// Dies with a failed save the TUI never shows: a call swaps the session file for a directory
+/// mid-run, and one whole row says the save failed, where, and that the session must be reopened.
+#[test]
+fn a_failed_save_is_shown_as_a_row() -> TestResult {
+    let dir = Scratch::new("yi-tui-swapped")?;
+    let sessions = dir.join("sessions");
+    let swap = swap_command(&sessions);
+    let cassette = dir.join("cassette.jsonl");
+    let calls = [("bash", serde_json::json!({ "command": swap }))];
+    std::fs::write(&cassette, cassette_lines(&calls, "unsaid"))?;
+    let keys = dir.join("script.keys");
+    std::fs::write(&keys, "wait-frame 30000 reopen it to continue\nquit\n")?;
+    let frames = dir.join("frames");
+    let output = drive(&dir, &keys, &frames)?
+        .args(["--yolo", "--size", "900x40", "--cwd"])
+        .arg(&*dir)
+        .arg("--faux")
+        .arg(&cassette)
+        .arg("swap it")
+        .output()?;
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{said}");
+    let file = (session_files(&sessions)?.into_iter())
+        .find(|file| file.is_dir())
+        .ok_or("the file was not swapped")?;
+    let entries = frame_entries(&frames)?;
+    let last = std::fs::read_to_string(entries.last().ok_or("no frames dumped")?.path())?;
+    let rows: Vec<&str> = (last.lines())
+        .map(|row| row.trim_matches(|c: char| c != '.' && !c.is_alphanumeric()))
+        .filter(|row| row.starts_with("Yi could not save") || row.starts_with("Yi refused"))
+        .collect();
+    let path = file.display();
+    let expected = format!(
+        "Yi could not save this session: Storage error: Failed to append session {path}: Is a directory (os error 21). The run stopped: this session could not save an entry at {path}; reopen it to continue from what was saved."
+    );
+    assert_eq!(rows, [expected.as_str()], "{last}");
     Ok(())
 }

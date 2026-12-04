@@ -8,7 +8,7 @@ mod seal;
 pub use contain::set_wrapper;
 pub use git::Sealed;
 use git::{HOST_RUN_BY_GIT, lane_writes, sealed};
-pub use hint::{denial_hint, kernel_cell_note, refusal_rows, walk_row};
+pub use hint::{denial_hint, kernel_cell_note, read_walk_row, refusal_rows, walk_row};
 pub use scope::Scope;
 pub use seal::{SealBroken, reseal, verify as verify_seal, writes_sealed};
 

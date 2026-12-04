@@ -7,6 +7,7 @@ use yi_runtime::faux::{faux_assistant_message, faux_text, faux_tool_call};
 use yi_types::message::StopReason;
 
 use crate::scratch::Scratch;
+use crate::session_files::{first_session_file, swap_command};
 use crate::yi_bin::yi_command;
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -187,5 +188,87 @@ fn commands_that_write_files_earn_the_first_list_nudge_and_a_drive_row() -> Test
         "three writes with no list: {said:#?}\n{stderr}"
     );
     assert!(drive_rows(&entries) > 0, "{said:#?}\n{stderr}");
+    Ok(())
+}
+
+/// Dies with a run whose save failed exiting 0 and saying nothing: a call swaps the session
+/// file for a directory, and the run says so on stderr and exits nonzero.
+#[test]
+fn an_ask_whose_save_fails_says_so_and_fails() -> TestResult {
+    let dir = Scratch::new("yi-ask-held")?;
+    let (project, sessions) = (dir.join("shop"), dir.join("sessions"));
+    std::fs::create_dir_all(&project)?;
+    let swap = swap_command(&sessions);
+    let turns = [
+        faux_assistant_message(vec![bash("c1", &swap, None)], StopReason::ToolUse),
+        faux_assistant_message(vec![faux_text("unsaid")], StopReason::Stop),
+    ];
+    let lines: Vec<String> = (turns.iter())
+        .map(serde_json::to_string)
+        .collect::<Result<_, _>>()?;
+    let script = dir.join("script.jsonl");
+    std::fs::write(&script, lines.join("\n"))?;
+    let output = yi_command(&dir.home()?)
+        .args(["ask", "--yolo", "--model", "faux/faux-1", "--faux"])
+        .arg(&script)
+        .arg("--session-dir")
+        .arg(&sessions)
+        .arg("--cwd")
+        .arg(&project)
+        .arg("swap it")
+        .current_dir(&project)
+        .output()?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    let named = (stderr.lines()).filter(|line| {
+        line.starts_with("yi: Yi could not save this session: ") && line.contains("reopen it")
+    });
+    assert_eq!(named.count(), 1, "{stderr}");
+    assert!(!stderr.contains("Yi refused"), "{stderr}");
+    Ok(())
+}
+
+/// Dies with a ledger that names a model the catalog no longer has failing the run: nothing
+/// failed to save, so `yi ask --session` exits as on main and says nothing about saving.
+#[test]
+fn a_session_whose_ledger_names_a_gone_model_resumes_quietly() -> TestResult {
+    let dir = Scratch::new("yi-ask-gone-model")?;
+    let (project, sessions, home) = (dir.join("shop"), dir.join("sessions"), dir.home()?);
+    std::fs::create_dir_all(&project)?;
+    let ask = |prompt: &str, session: Option<&str>| {
+        let mut command = yi_command(&home);
+        command.args(["ask", "--model", "faux/faux-1", "--session-dir"]);
+        command.arg(&sessions).arg("--cwd").arg(&project);
+        command.args(session.map(|id| ["--session", id]).unwrap_or_default());
+        command.arg(prompt).current_dir(&project).output()
+    };
+    assert!(ask("first", None)?.status.success());
+    let file = first_session_file(&sessions)?;
+    let text = std::fs::read_to_string(&file)?;
+    let lines: Vec<Value> = text
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect();
+    let id = lines
+        .first()
+        .and_then(|header| header["id"].as_str())
+        .ok_or("no id")?
+        .to_owned();
+    let seq = lines
+        .iter()
+        .filter_map(|line| line["seq"].as_u64())
+        .max()
+        .unwrap_or_default();
+    let leaf = (lines.iter().rev())
+        .find(|line| line["kind"] == "entry" && line["lane"] == "main")
+        .and_then(|line| line["id"].as_str())
+        .ok_or("no leaf")?;
+    let gone = json!({"kind": "entry", "lane": "main", "type": "model_change", "id": "gone-1",
+        "provider": "nowhere", "modelId": "gone", "parentId": leaf, "seq": seq + 1, "timestamp": 1});
+    std::fs::write(&file, format!("{text}{gone}\n"))?;
+    let resumed = ask("again", Some(&id))?;
+    let stderr = String::from_utf8_lossy(&resumed.stderr);
+    assert!(resumed.status.success(), "{stderr}");
+    assert!(!stderr.contains("yi: "), "{stderr}");
     Ok(())
 }

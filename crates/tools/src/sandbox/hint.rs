@@ -37,9 +37,11 @@ pub fn kernel_cell_note(
         "next: the sandbox refused {what} ({CONTAINED}); the kernel and its bash() jobs run inside it and cannot leave it, so do not retry; say what needs the network or that path and ask the user"
     ));
     let walk = walk_row(sandbox, cfg!(target_os = "linux"));
+    let read = read_walk_row(sandbox, cfg!(target_os = "linux"));
     Some(
         std::iter::once(note)
             .chain(walk)
+            .chain(read)
             .collect::<Vec<_>>()
             .join("\n"),
     )
@@ -55,9 +57,17 @@ pub fn refusal_rows(refusal: Option<&SandboxRefusal>, sandbox: Option<&Sandbox>)
         (sandbox.and_then(|sandbox| sandbox.scope_hint(refusal)))
             .unwrap_or_else(|| denial_hint(refusal))
     };
+    let read = sandbox.and_then(|sandbox| read_walk_row(sandbox, cfg!(target_os = "linux")));
     (refusal.map(hint).into_iter())
         .chain(walk.and_then(|sandbox| walk_row(sandbox, cfg!(target_os = "linux"))))
+        .chain(read)
         .collect()
+}
+
+/// The read grant walk's `[…]` row, on every result where the profile is applied as grants.
+#[must_use]
+pub fn read_walk_row(sandbox: &Sandbox, grants_only: bool) -> Option<String> {
+    grants_only.then(|| sandbox.read_walk_notice()).flatten()
 }
 
 /// The grant walk's `[…]` row, only where the profile is applied as grants (Linux's sandbox).
