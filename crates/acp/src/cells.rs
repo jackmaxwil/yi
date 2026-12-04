@@ -119,11 +119,17 @@ pub fn token_of(call_id: &str) -> Option<String> {
 }
 
 impl crate::AcpState {
-    /// A cancel stops the run, its check loop, the client's cells and its host waits.
+    /// A cancel stops the run, its check loop, the client's cells and its host waits; with
+    /// `_meta.yi.sendQueued` the run's end starts the steers queued behind it.
     pub(crate) fn cancel(&mut self, params: &Value) -> Result<Value, (i64, String)> {
+        let asked: yi_types::acp_method::AcpSessionParams = crate::method::parse(params);
         self.unqueue(params, None)?;
         let (handle, id) = self.session(params)?;
-        handle.checks.cancel(&handle.session);
+        handle.checks.halt(None);
+        match asked.meta.yi.send_queued {
+            true => handle.session.interrupt_to_send(),
+            false => handle.session.abort(),
+        }
         self.user_cells.cancel(&id);
         self.host_requests.cancel(&id, &self.sink);
         Ok(json!({}))

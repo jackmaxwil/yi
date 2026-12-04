@@ -534,8 +534,6 @@ impl SkipReason {
     }
 }
 
-const VIEW_VERBS: [&str; 6] = ["cat", "head", "tail", "sed", "rg", "grep"];
-
 /// One plain view of one existing file can anchor an edit: the command is a single segment,
 /// its verb prints file text, and exactly one argument names a regular file.
 fn bridge_target(command: &str, cwd: &Path) -> Bridge {
@@ -551,7 +549,7 @@ fn bridge_target(command: &str, cwd: &Path) -> Bridge {
     let verb = tokens
         .next()
         .map(|verb| verb.rsplit('/').next().unwrap_or(verb));
-    if !verb.is_some_and(|verb| VIEW_VERBS.contains(&verb)) {
+    if !verb.is_some_and(|verb| yi_types::VIEW_VERBS.contains(&verb)) {
         return Bridge::Skip(SkipReason::NotAView);
     }
     let files: Vec<(String, PathBuf)> = tokens

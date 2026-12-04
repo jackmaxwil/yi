@@ -7,6 +7,18 @@ use yi_types::message::{AgentMessage, Content, StopReason, Usage, UserContent};
 
 use super::{InterceptStopFn, Shared};
 
+pub(super) fn purge_after_answer(shared: &Shared) {
+    if !matches!(&*state(shared), Answering::Answered) {
+        return;
+    }
+    if let Ok(mut queue) = shared.steer.lock() {
+        queue.retain(super::run::Queued::survives_answer);
+    }
+    if let Ok(mut queue) = shared.follow_up.lock() {
+        queue.retain(super::run::Queued::survives_answer);
+    }
+}
+
 pub(crate) const FINISH: &str = "Finish with `answer` once the work is fixed: `summary` alone keeps the reply above as written and shows no status line; a `text` replaces it under the summary.";
 
 /// A refused answer: its text, the file `edit` patches it in, and whether it is a plain-text

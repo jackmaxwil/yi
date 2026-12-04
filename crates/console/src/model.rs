@@ -210,6 +210,7 @@ pub struct NbCell {
     pub number: usize,
     pub code: String,
     pub stdout: String,
+    pub stdout_capped: bool,
     pub stderr: String,
     pub result: Option<String>,
     /// The display-bundle mime the kernel named for `result`, absent when it named none.

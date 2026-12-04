@@ -530,6 +530,12 @@ pub(crate) fn handle_escape(app: &mut App, cmd_tx: &tokio::sync::mpsc::Unbounded
         return;
     }
     if app.running {
+        if !app.steering.is_empty() {
+            // Invariant: sent once; a habitual second Esc only arms, so it cannot stop the new turn.
+            (app.esc_armed_at, app.steering) = (None, Vec::new());
+            let _ = cmd_tx.send(Command::InterruptToSend);
+            return;
+        }
         match app.esc_armed_at {
             Some(at) if now.duration_since(at) < ESC_WINDOW => {
                 let _ = cmd_tx.send(Command::Abort);

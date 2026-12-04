@@ -38,7 +38,14 @@ impl Supervisor {
                     (true, _, _) => Err("a save names an id and a value; null unsets".to_owned()),
                 };
                 let line = match answer {
-                    Ok(rows) => result_frame(id, crate::method::settings(rows)),
+                    Ok(rows) => {
+                        let models = if save {
+                            Vec::new()
+                        } else {
+                            yi_runtime::usable_routes()
+                        };
+                        result_frame(id, crate::method::settings(rows, models))
+                    }
                     Err(why) => error_frame(id, -32602, &why),
                 };
                 let _ = input.send(Input::Answer(client, line));

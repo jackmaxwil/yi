@@ -411,6 +411,14 @@ pub struct AcpRequestYiMeta {
     /// wrong shape refuses the session instead of reading as absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch: Option<Value>,
+    /// On `session/cancel`: the stopped run's end starts the user's steers queued behind it,
+    /// which a plain cancel leaves for the next turn.
+    #[serde(
+        default,
+        deserialize_with = "flag",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub send_queued: bool,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -463,6 +471,7 @@ impl Default for AcpRequestYiMeta {
             schema: None,
             check: Vec::new(),
             launch: None,
+            send_queued: false,
             extra: Map::new(),
         }
     }
@@ -701,6 +710,9 @@ pub struct AcpSetDefaultParams {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AcpSettingsResult {
     pub rows: Vec<crate::settings::SettingRow>,
+    /// Every `provider/id` the model search offers; empty on a save, which changes no list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }

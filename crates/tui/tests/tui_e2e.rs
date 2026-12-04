@@ -123,6 +123,30 @@ fn faux_session(reply: &str) -> AgentSession {
     )
 }
 
+fn drive(script: Vec<yi_tui::drive::Step>, dir: &std::path::Path) -> yi_tui::DriveOptions {
+    yi_tui::DriveOptions {
+        script,
+        frames_dir: Some(dir.to_path_buf()),
+        record: None,
+        snap: None,
+        deadline_secs: 60,
+        width: 80,
+        height: 24,
+        theme: None,
+    }
+}
+
+fn last_frame(dir: &std::path::Path) -> Result<String, Box<dyn std::error::Error>> {
+    let mut frames: Vec<_> = std::fs::read_dir(dir)?
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .filter(|path| path.extension().is_some_and(|ext| ext == "txt"))
+        .collect();
+    frames.sort();
+    Ok(std::fs::read_to_string(
+        frames.last().ok_or("no frames dumped")?,
+    )?)
+}
+
 fn options() -> TuiOptions {
     TuiOptions {
         model: faux_model(128_000),
@@ -1327,23 +1351,10 @@ fn the_status_cost_sums_the_session_not_the_last_turn() -> TestResult {
         host,
         ask_rx,
         options(),
-        yi_tui::DriveOptions {
-            script,
-            frames_dir: Some(dir.to_path_buf()),
-            record: None,
-            snap: None,
-            deadline_secs: 60,
-            width: 80,
-            height: 24,
-        },
+        drive(script, &dir),
     );
     assert_eq!(code, 0, "drive script must run clean");
-    let mut frames: Vec<_> = std::fs::read_dir(&dir)?
-        .filter_map(|entry| entry.ok().map(|e| e.path()))
-        .filter(|path| path.extension().is_some_and(|ext| ext == "txt"))
-        .collect();
-    frames.sort();
-    let last = std::fs::read_to_string(frames.last().ok_or("no frames dumped")?)?;
+    let last = last_frame(&dir)?;
     assert!(
         last.contains("$0.05"),
         "the status line must carry both turns ($0.02 + $0.03), not the last one:\n{last}"
@@ -1652,13 +1663,9 @@ fn a_recording_replays_to_the_frame_the_run_asserted_on() -> TestResult {
         ask_rx,
         options(),
         yi_tui::DriveOptions {
-            script,
-            frames_dir: Some(dir.to_path_buf()),
             record: Some(cast.clone()),
             snap: Some(still.clone()),
-            deadline_secs: 60,
-            width: 80,
-            height: 24,
+            ..drive(script, &dir)
         },
     );
     assert_eq!(code, 0, "drive script must run clean");
@@ -3034,23 +3041,10 @@ fn the_hud_shows_open_todos_in_a_headless_frame() -> TestResult {
         host,
         ask_rx,
         options(),
-        yi_tui::DriveOptions {
-            script,
-            frames_dir: Some(dir.to_path_buf()),
-            record: None,
-            snap: None,
-            deadline_secs: 60,
-            width: 80,
-            height: 24,
-        },
+        drive(script, &dir),
     );
     assert_eq!(code, 0, "drive script must run clean");
-    let mut frames: Vec<_> = std::fs::read_dir(&dir)?
-        .filter_map(|entry| entry.ok().map(|e| e.path()))
-        .filter(|path| path.extension().is_some_and(|ext| ext == "txt"))
-        .collect();
-    frames.sort();
-    let last = std::fs::read_to_string(frames.last().ok_or("no frames dumped")?)?;
+    let last = last_frame(&dir)?;
     for needle in [
         "Todos 0/3",
         "1. ▷ read the code",
