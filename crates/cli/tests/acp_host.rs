@@ -4732,7 +4732,7 @@ fn a_hook_a_clients_cell_left_meets_the_ask_the_models_call_gets() -> TestResult
 
 /// Sends a `_yi/goal` request in ask mode and answers each ask it brings with `kind`: the asks
 /// and the reply.
-fn goal_answered(
+pub(crate) fn goal_answered(
     client: &mut AcpClient,
     id: &str,
     params: Value,

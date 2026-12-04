@@ -151,3 +151,14 @@ impl KernelService {
         })))
     }
 }
+
+impl crate::goal::GoalService {
+    /// An ACP client's `_yi/goal`: a client's goal, whose check meets the gate a `_yi/host`
+    /// request's does (#2518).
+    pub fn act_for_client(
+        &self,
+        params: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<serde_json::Value, String> {
+        as_client(Some("_yi/goal".to_owned()), || self.act(params))
+    }
+}

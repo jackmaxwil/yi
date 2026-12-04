@@ -576,12 +576,6 @@ impl GoalService {
             .map_err(|error| error.to_string())
     }
 
-    /// An ACP client's `_yi/goal`: a client's goal, whose check meets the gate a `_yi/host`
-    /// request's does (#2518).
-    pub fn act_for_client(&self, params: &Map<String, Value>) -> Result<Value, String> {
-        crate::kernel::client::as_client(Some("_yi/goal".to_owned()), || self.act(params))
-    }
-
     pub fn act(&self, params: &Map<String, Value>) -> Result<Value, String> {
         let text = |key| params.str_of(key).unwrap_or_default();
         match text("action") {
