@@ -1391,7 +1391,9 @@ def selfcheck():
     gate.measure = lambda: (([], [], 200, ([], [])), None)
     prefill = "## UI changes\n\nNone.\n"
     unlisted = "".join(f"## {title}\n\nwords\n\n" for title in gate.REQUIRED if title != "UI changes")
-    body_file = pathlib.Path(tempfile.gettempdir()) / "forge_pr_selfcheck_check.md"
+    handle, name = tempfile.mkstemp(prefix="forge_pr_selfcheck_check-", suffix=".md")
+    os.close(handle)
+    body_file = pathlib.Path(name)
     body_file.write_text(unlisted)
     issue_ok, judged, real_check, real_run = gate.issue_problems, [], check_problems, subprocess.run
     gate.issue_problems = lambda *a: []
