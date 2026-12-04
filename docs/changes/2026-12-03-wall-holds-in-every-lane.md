@@ -1,4 +1,6 @@
 ---
+version: 0.1265.0
+decisions: D749, D750, D751, D752, D753, D754, D755
 issue: Closes #2589
 decision: a launch wall entry names its repository-relative path in every working copy of that repository: the main checkout and each linked worktree git keeps an admin folder for (lane slots, fork trees, a person's own worktrees), read off the disk each time a call is gated or a contained command's profile is built, plus every slot the lane pool can hold, made or not, for the kernel's boot profile | a set fixed at launch left a slot claimed or a child's tree made afterwards open, and git's own list is the one record of every copy that needs no Yi bookkeeping | drop `Wall::everywhere` from the gates and the profile builders, which returns them to the copies mapped at launch
 decision: a write scope holds at the session folder's place in every copy of the repository, for the file tools (`yi_permission` scope check) and the sandbox (`Sandbox::scoped` once per copy) | the scope names files of the repository, and #2601 held it only in the session's own tree, so a write tool or a shell under `--scope docs/**` wrote another slot's `deploy.yml` | judge only the session's own tree again in `scope::outside` and `PermissionBroker::scoped`

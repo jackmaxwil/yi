@@ -1,4 +1,5 @@
 ---
+version: 0.1264.0
 issue: Refs #2546
 cut: none scripts/queue_program.py
 cut: none scripts/pr_queue.py
