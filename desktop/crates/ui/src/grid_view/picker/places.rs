@@ -188,19 +188,15 @@ pub(super) fn rows(hub: &Hub, window: WindowId) -> Vec<El> {
         list.push(heading.key(format!("{KEY}.place.{}", place.slug())));
         list.extend(here.into_iter().map(|entry| pane_row(hub, entry)));
     }
-    let have = grid.unopened(window);
-    let open: Vec<PaneKind> = listed.iter().map(|entry| entry.kind).collect();
-    let closed: Vec<PaneKind> = PaneKind::ALL
-        .iter()
-        .copied()
-        .filter(|kind| gridded(*kind) && !open.contains(kind))
+    let unlisted: Vec<(PaneKind, bool)> = grid
+        .unlisted(window)
+        .into_iter()
+        .filter(|(kind, _)| gridded(*kind))
         .collect();
-    if !closed.is_empty() {
+    if !unlisted.is_empty() {
         list.push(section(tokens, "Not open", None, None).key(format!("{KEY}.closed")));
-        let pairs = closed.chunks(2).map(|pair| {
-            let items = pair
-                .iter()
-                .map(|kind| kind_item(hub, *kind, have.contains(kind)));
+        let pairs = unlisted.chunks(2).map(|pair| {
+            let items = pair.iter().map(|&(kind, live)| kind_item(hub, kind, live));
             row().gap(4.0).children(items)
         });
         list.extend(pairs);
