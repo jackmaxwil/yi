@@ -869,7 +869,8 @@ def selfcheck():
 if __name__ == "__main__":
     args = sys.argv[1:]
     if args == ["--selfcheck"]:
-        sys.exit(selfcheck())
+        with forge.sealed():
+            sys.exit(selfcheck())
     if len(args) == 3 and args[0] in ("compare", "post") or len(args) == 4 and args[0] == "post":
         sys.exit((run_compare if args[0] == "compare" else post)(*args[1:]))
     sys.exit(2)

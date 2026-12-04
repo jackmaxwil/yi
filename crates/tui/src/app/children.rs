@@ -198,6 +198,7 @@ impl App {
     pub(crate) fn reset_transcript(&mut self) {
         self.history.clear();
         self.pending_commit.clear();
+        self.armed_wait = false;
         self.reset_live();
         self.answer = super::AnswerTrack::default();
         self.live_tools.clear();
