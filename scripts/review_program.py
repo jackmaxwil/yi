@@ -593,11 +593,34 @@ def fence_cases(shim):
     return bad
 
 
+def stepped_cases():
+    """A machine slow enough that the clocks step two hours before each half of a bench call changes nothing: the live
+    sweep's stop on the job's clock, which the program does not model, is never due under the selfcheck."""
+    step, wall, mono = [0.0], time.time, time.monotonic
+    here = sys.modules[__name__]
+
+    def late(half):
+        def run(*args, **options):
+            step[0] += 7200
+            return half(*args, **options)
+        return run
+    with mock.patch.object(here, "live_call", late(live_call)), mock.patch.object(here, "shadow_of", late(shadow_of)), \
+            mock.patch.object(time, "time", lambda: wall() + step[0]), mock.patch.object(time, "monotonic", lambda: mono() + step[0]):
+        found = bench_cases()
+    return [f"with the clock stepped between the halves: {line}" for line in found]
+
+
+# Incident: the queue program's rows cases each read the real clock in each half and went red when an hour of a PR's age
+# fell between them; here both halves read REVIEW_NOW (2026-12-03T00:00Z) and the job's clock never runs out.
+REVIEW_NOW = 1796256000.0
+
+
 def selfcheck():
     os.environ.pop(tape.VAR, None)
     bad = []
-    with forge.fenced() as shim:
-        for case in (functools.partial(fence_cases, shim), guard_cases, ask_cases, recorded_cases, workflow_cases, clock_cases, bench_cases):
+    with forge.fenced() as shim, mock.patch.object(time, "time", lambda: REVIEW_NOW), mock.patch.object(r, "JOB_ENDS", float("inf")):
+        for case in (functools.partial(fence_cases, shim), guard_cases, ask_cases, recorded_cases, workflow_cases, clock_cases, bench_cases,
+                     stepped_cases):
             with contextlib.redirect_stdout(io.StringIO()):
                 try:
                     found = case()
