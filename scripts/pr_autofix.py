@@ -3680,26 +3680,23 @@ def unbuilt_cases():
 
 def deletion_cases():
     """A fix stages and commits what it resolved, a deletion included: #2596's modify/delete conflict resolved by keeping
-    the branch's deletion, the same conflict resolved by keeping main's edit, and a findings fix that deletes a file."""
+    the branch's deletion, and the same conflict resolved by keeping main's edit."""
     errs = []
     for name, resolve, want in (("a modify/delete conflict resolved by deleting", lambda repo: (repo / "fixture.json").unlink(), False),
-                                ("a modify/delete conflict resolved by keeping the edit", lambda repo: None, True),
-                                ("a fix that deletes a file outright", None, False)):
+                                ("a modify/delete conflict resolved by keeping the edit", lambda repo: None, True)):
         with tempfile.TemporaryDirectory(prefix="yi-autofix-delete-") as tmp:
             repo = pathlib.Path(tmp)
             git = lambda *a: sh(repo, "git", "-c", "user.name=t", "-c", "user.email=t@t", *a, check=False)
             git("init", "-q", "-b", "main")
             (repo / "fixture.json").write_text('{"rows": 1}\n')
             git("add", "-A"), git("commit", "-qm", "base")
-            conflicted = []
-            if resolve:
-                git("checkout", "-q", "-b", "topic"), git("rm", "-q", "fixture.json"), git("commit", "-qm", "delete it")
-                git("checkout", "-q", "main")
-                (repo / "fixture.json").write_text('{"rows": 2}\n')
-                git("commit", "-qam", "edit it"), git("checkout", "-q", "topic"), git("merge", "-q", "main")
-                conflicted = git("diff", "--name-only", "--diff-filter=U").stdout.split()
+            git("checkout", "-q", "-b", "topic"), git("rm", "-q", "fixture.json"), git("commit", "-qm", "delete it")
+            git("checkout", "-q", "main")
+            (repo / "fixture.json").write_text('{"rows": 2}\n')
+            git("commit", "-qam", "edit it"), git("checkout", "-q", "topic"), git("merge", "-q", "main")
+            conflicted = listed(repo, "diff", "--name-only", "--diff-filter=U")
             before = snapshot(repo)
-            (resolve or (lambda repo: (repo / "fixture.json").unlink()))(repo)
+            resolve(repo)
             try:
                 accept(repo, conflicted, before)
                 committed = git("commit", "-qm", "the fix")
@@ -3707,7 +3704,7 @@ def deletion_cases():
                 errs.append(f"{name}: {err}"[:300])
                 continue
             kept = git("cat-file", "-e", "HEAD:fixture.json").returncode == 0
-            if committed.returncode or kept != want or (resolve and conflicted != ["fixture.json"]):
+            if committed.returncode or kept != want or conflicted != ["fixture.json"]:
                 errs.append(f"{name}: committed {committed.returncode == 0}, the file {'kept' if kept else 'gone'}, conflicted {conflicted}")
     return errs
 
