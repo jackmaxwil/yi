@@ -11,6 +11,8 @@ BIN = os.environ.get("YI_BIN") or str(ROOT / "target" / "debug" / "yi")
 CONFIG = '{"kernel": {"prewarm": false}, "model": "faux/faux-1", "lanes": {"enabled": false}}'
 # One kernel venv for every test that boots a kernel, as the Rust journeys share theirs.
 os.environ.setdefault("YI_KERNEL_VENV", str(ROOT / "target" / "tmp" / "drive-kernel-venv"))
+# A test's session is never refused by this machine's live load; admission has its own tests.
+os.environ.setdefault("YI_HOST_SAMPLE", "cpus=8 load=200")
 # Invariant: read once at import, before any test moves HOME, so the guard knows the outer home.
 OUTER_HOME = os.environ.get("HOME", "")
 # Waits for the test process, its parent, to end, then kills the process group its stdin names.
