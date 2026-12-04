@@ -3,6 +3,7 @@ issue: Refs #2546
 cut: none scripts/pr_autofix.py
 cut: none scripts/forge_pr.py
 cut: none scripts/queue_shadow.py
+cut: none scripts/review_program.py
 shares: #2595 it pins the `uses:` lines of box.yml; this adds a path to box.yml's list
 shares: #2626 it edits pr_autofix.py elsewhere; this adds four tape rows the live pass writes only under FIXER_SHADOW
 shares: #2607 it edits pr_autofix.py elsewhere; this adds four tape rows the live pass writes only under FIXER_SHADOW
