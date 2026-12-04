@@ -1,4 +1,5 @@
 ---
+version: 0.1271.0
 issue: Refs #2535
 raise: tests +8
 cut: none crates/cli/tests/cli_surfaces.rs
