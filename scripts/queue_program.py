@@ -1021,4 +1021,5 @@ def selfcheck():
 if __name__ == "__main__":
     if "--selfcheck" not in sys.argv[1:]:
         sys.exit(2)
-    sys.exit(selfcheck())
+    with forge.sealed():
+        sys.exit(selfcheck())
