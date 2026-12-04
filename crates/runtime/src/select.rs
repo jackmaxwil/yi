@@ -33,6 +33,25 @@ impl Selector {
 }
 
 impl crate::session::AgentSession {
+    /// The optional model roles this session has no model for, as their `models.*` ids.
+    pub fn unset_roles(&self) -> Vec<&'static str> {
+        yi_types::settings::OFF_WHEN_UNSET
+            .iter()
+            .filter_map(|(id, _)| {
+                let named = match *id {
+                    "models.advisor" => self
+                        .advisor()
+                        .is_some_and(|advisor| advisor.config.reviewer),
+                    "models.selector" => self.selector.lock().is_ok_and(|slot| slot.is_some()),
+                    "models.rewriter" => self.rewriter().is_some(),
+                    "models.suggester" => self.suggester().is_some(),
+                    _ => false,
+                };
+                (!named).then_some(*id)
+            })
+            .collect()
+    }
+
     /// The model that picks the lines of a cut bash output, read when tools are installed.
     pub fn set_selector(&self, selector: Option<Selector>) {
         if let Ok(mut slot) = self.selector.lock() {

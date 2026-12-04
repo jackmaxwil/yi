@@ -92,6 +92,39 @@ pub fn comma_list(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// Model roles that do nothing until named: the pages flag them and a session start lists them.
+pub const OFF_WHEN_UNSET: [(&str, &str); 4] = [
+    ("models.advisor", "no review of the work"),
+    ("models.selector", "cut bash output is not narrowed"),
+    ("models.rewriter", "drafts are sent as typed"),
+    ("models.suggester", "no next-prompt line"),
+];
+
+pub fn off_when_unset(id: &str) -> Option<&'static str> {
+    OFF_WHEN_UNSET
+        .iter()
+        .find(|(role, _)| *role == id)
+        .map(|(_, effect)| *effect)
+}
+
+/// The one line a session start says when roles are left unset; none when all are named.
+pub fn unset_roles_notice(unset: &[&str]) -> Option<String> {
+    if unset.is_empty() {
+        return None;
+    }
+    let named: Vec<String> = unset
+        .iter()
+        .map(|id| match off_when_unset(id) {
+            Some(effect) => format!("{} ({effect})", id.trim_start_matches("models.")),
+            None => (*id).to_owned(),
+        })
+        .collect();
+    Some(format!(
+        "model roles not set: {} · set them in yi console under Settings > Models",
+        named.join(", ")
+    ))
+}
+
 /// The list rows the settings pane edits; every other list row points at config.json.
 pub fn pane_edits_list(id: &str) -> bool {
     matches!(id, "routing.order" | "routing.only")

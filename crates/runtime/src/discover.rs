@@ -134,6 +134,16 @@ pub fn listed_models() -> Vec<Model> {
     available_models()
 }
 
+/// Every `provider/id` a model search may offer: the catalog's models whose provider has a key.
+pub fn usable_routes() -> Vec<String> {
+    let usable = crate::subagent::models::usable_models(
+        available_models(),
+        None,
+        yi_ai::auth::has_credential,
+    );
+    usable.iter().map(Model::route).collect()
+}
+
 pub fn pickable_models(current: &Model) -> Vec<Model> {
     crate::subagent::models::usable_models(
         available_models(),
