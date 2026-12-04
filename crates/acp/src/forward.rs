@@ -373,10 +373,7 @@ impl Parent {
                 {
                     self.watch_claims();
                 }
-                if let Some(error) = self.session.take_store_error() {
-                    let said = format!(
-                        "Yi could not save this session: {error}. A run stops at a failed save of the conversation; the next prompt tries to save again."
-                    );
+                for said in self.session.take_store_notices() {
                     self.forward.emit(notice(said));
                 }
                 if matches!(event, AgentEvent::AgentEnd { .. }) {

@@ -20,6 +20,7 @@ pub async fn forward(
     mut events: tokio::sync::broadcast::Receiver<AgentEvent>,
     child_id: Option<String>,
     ui: Sender<UiEvent>,
+    saves: Option<Arc<AgentSession>>,
 ) {
     loop {
         let ui_event = match events.recv().await {
@@ -40,6 +41,15 @@ pub async fn forward(
         };
         if ui.send(ui_event).is_err() {
             break;
+        }
+        let said = saves.as_ref().map(|session| session.take_store_notices());
+        for said in said.into_iter().flatten() {
+            if ui
+                .send(UiEvent::Reply(crate::port::Reply::Notice(said)))
+                .is_err()
+            {
+                return;
+            }
         }
     }
 }
@@ -82,7 +92,8 @@ pub(crate) fn spawn_runtime_bridge(
     let (ui_tx, ui_rx) = std::sync::mpsc::channel::<UiEvent>();
     let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel::<Command>();
     let handle = runtime.handle().clone();
-    handle.spawn(forward(session.subscribe(), None, ui_tx.clone()));
+    let saves = Some(Arc::clone(session));
+    handle.spawn(forward(session.subscribe(), None, ui_tx.clone(), saves));
     if let Some(rewriter) = session.rewriter() {
         let _ = ui_tx.send(UiEvent::Reply(Reply::Rewriter(rewriter.start())));
     }
@@ -118,6 +129,7 @@ pub(crate) fn spawn_runtime_bridge(
                     child.session.subscribe(),
                     Some(child_id),
                     roster_tx.clone(),
+                    None,
                 ));
             }
             if roster_tx.send(UiEvent::Children(children)).is_err() {

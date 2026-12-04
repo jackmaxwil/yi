@@ -174,13 +174,12 @@ pub(super) fn run(args: &Args) -> i32 {
     code
 }
 
-/// A save the session failed is said once, and the run exits nonzero for it.
+/// What the session file said is shown once, and entries left unsaved exit nonzero.
 fn unsaved(session: &yi_runtime::AgentSession) -> i32 {
-    let error = session.take_store_error();
-    if let Some(error) = &error {
-        eprintln!("error: Yi could not save this session: {error}");
+    for said in session.take_store_notices() {
+        eprintln!("yi: {said}");
     }
-    i32::from(error.is_some())
+    i32::from(session.unsaved() > 0)
 }
 
 /// Invariant: the run's usage is summed only once every row it can still bill has landed:

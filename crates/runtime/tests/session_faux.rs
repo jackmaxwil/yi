@@ -2236,3 +2236,110 @@ async fn prompts_sent_at_any_spacing_start_turns_in_the_order_sent() -> Result<(
     }
     Ok(())
 }
+
+/// A tool that swaps the session file for a directory, so the call before it saves and its own
+/// result does not. A path swap, not a chmod: CI runs as root and ignores modes.
+struct Breaks(std::path::PathBuf);
+
+impl yi_loop::AgentTool for Breaks {
+    fn definition(&self) -> yi_types::model::ToolDef {
+        yi_types::model::ToolDef {
+            name: "breaks".to_owned(),
+            description: String::new(),
+            parameters: serde_json::json!({"type": "object", "properties": {}}),
+            freeform: None,
+        }
+    }
+
+    fn execute<'a>(
+        &'a self,
+        _id: &'a str,
+        _args: serde_json::Map<String, serde_json::Value>,
+        _signal: &'a yi_loop::interrupt::InterruptSignal,
+    ) -> yi_loop::tool::ToolFuture<'a> {
+        Box::pin(async move {
+            let swapped = std::fs::rename(&self.0, self.0.with_extension("aside"))
+                .and_then(|()| std::fs::create_dir(&self.0));
+            let result = yi_types::event::ToolResult {
+                content: vec![faux_text(&format!("swapped: {}", swapped.is_ok()))],
+                details: serde_json::json!({"swapped": swapped.is_ok()}),
+                usage: None,
+                added_tool_names: None,
+                terminate: None,
+            };
+            yi_loop::ToolOutcome {
+                result,
+                is_error: false,
+            }
+        })
+    }
+}
+
+/// Dies with a tool result lost when its save failed: it waits, the run stops before another
+/// request and says so once, and once the file is back the next prompt saves it first.
+#[tokio::test]
+async fn a_result_that_failed_to_save_is_saved_first_by_the_next_prompt()
+-> Result<(), Box<dyn Error>> {
+    let root = Scratch::new("yi-runtime-unsaved")?;
+    let mut repo = JsonlRepo::new(root.to_path_buf(), "/tmp/yi-runtime-test");
+    let store = repo.create(CreateOptions {
+        id: Some("unsaved".to_owned()),
+        ..CreateOptions::default()
+    })?;
+    let path = (yi_session::lock_session(&store).file_path().cloned()).ok_or("no file")?;
+    let provider = Arc::new(ProviderStream::new(None));
+    provider.queue_faux(vec![
+        faux_assistant_message(
+            vec![faux_tool_call("call-1", "breaks", serde_json::Map::new())],
+            StopReason::ToolUse,
+        ),
+        faux_assistant_message(vec![faux_text("after")], StopReason::Stop),
+    ]);
+    let session = session(provider);
+    session.set_tools(vec![Arc::new(Breaks(path.clone()))]);
+    session.attach_store(Arc::clone(&store))?;
+    session.prompt("go")?;
+    session.wait_idle().await;
+    let waiting = session.unsaved();
+    let said = session.take_store_notices();
+    let ran = session.messages();
+    std::fs::remove_dir(&path)?;
+    std::fs::rename(path.with_extension("aside"), &path)?;
+
+    // The result and the stop the loop records in place of a request both wait.
+    assert_eq!(waiting, 2, "the result does not wait: {said:?} {ran:#?}");
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("could not save this session"), "{said:?}");
+    session.prompt("next")?;
+    session.wait_idle().await;
+    assert_eq!(session.unsaved(), 0);
+    let resumed = session_with_reply("unused");
+    resumed.attach_store(repo.open("unsaved")?)?;
+    assert_eq!(resumed.messages(), session.messages());
+    let roles: Vec<&str> = (session.messages().iter())
+        .map(|message| match message {
+            AgentMessage::User { .. } => "user",
+            AgentMessage::Assistant { .. } => "assistant",
+            AgentMessage::ToolResult { .. } => "result",
+            _ => "other",
+        })
+        .collect();
+    assert_eq!(
+        roles,
+        [
+            "user",
+            "assistant",
+            "result",
+            "assistant",
+            "user",
+            "assistant"
+        ]
+    );
+    let answer = session.messages().last().map(AgentMessage::plain_text);
+    assert_eq!(
+        answer.as_deref(),
+        Some("after"),
+        "a request went out with entries unsaved"
+    );
+    Ok(())
+}

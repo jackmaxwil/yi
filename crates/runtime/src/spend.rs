@@ -20,7 +20,15 @@ pub(crate) fn append_main_usage(
     usage: Usage,
     details: Option<serde_json::Value>,
 ) -> Result<(), yi_session::SessionError> {
-    let mut session = yi_session::lock_session(store);
+    append_usage(&mut yi_session::lock_session(store), cause, usage, details)
+}
+
+pub(crate) fn append_usage(
+    session: &mut yi_session::SessionStore,
+    cause: String,
+    usage: Usage,
+    details: Option<serde_json::Value>,
+) -> Result<(), yi_session::SessionError> {
     let id = session.next_id();
     session.append_record(LaneRecord::Usage {
         id,

@@ -368,7 +368,7 @@ pub(super) fn kick(parts: &RunParts) {
 
 pub(super) fn failed_compaction(parts: &RunParts, error: &crate::compaction::CompactError) {
     if let crate::compaction::CompactError::Unsaved(error) = error {
-        super::note_store_error(&parts.shared, error);
+        super::save::unsaved_compaction(&parts.shared, error);
     }
     queue_compaction_notice(parts, &format!("[{error}]"));
 }

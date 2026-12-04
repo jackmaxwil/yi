@@ -1059,8 +1059,8 @@ fn a_live_acp_and_a_second_process_append_to_one_session_in_sequence() -> TestRe
     Ok(())
 }
 
-/// Dies with a save that fails going unsaid: the session's file stops taking writes, and the
-/// person is told why and where before the run stops; the next prompt saves again.
+/// Dies with a save that fails going unsaid or lost: the session's file stops taking writes, the
+/// person is told why and where before the run stops, and the next prompt saves both.
 #[test]
 fn a_failed_save_is_shown_and_the_next_prompt_saves_again() -> TestResult {
     let rig = rig("yi-failed-save")?;
@@ -1084,9 +1084,14 @@ fn a_failed_save_is_shown_and_the_next_prompt_saves_again() -> TestResult {
     assert!(shown, "the failed save was not shown: {ran}");
     run(&mut acp, &id, "saved again")?;
     acp.finish()?;
+    let journal = rig.journal(&id)?;
     assert!(
-        rig.journal(&id)?.contains("saved again"),
+        journal.contains("saved again"),
         "the next prompt was not saved"
+    );
+    assert!(
+        journal.contains("unsaved"),
+        "the prompt that failed to save was lost"
     );
     Ok(())
 }

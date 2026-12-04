@@ -276,19 +276,26 @@ async fn a_compaction_that_fails_to_write_is_not_applied() -> Result<(), Box<dyn
         .is_ok_and(|outcome| outcome.applied());
     let live = session.messages();
     let error = session.store_error().unwrap_or_default();
-    // The file is back before the next turn: a turn whose own save fails stops (a separate test).
+    // A turn while saves still fail waits with its prompt and sends no request.
+    session.prompt("next ask")?;
+    session.wait_idle().await;
+    let waited = session.unsaved();
     std::fs::remove_dir(&path)?;
     std::fs::rename(&aside, &path)?;
     let resumed = session_for_compaction(Arc::new(ProviderStream::new(None)));
     resumed.attach_store(repo.open("unsaved")?)?;
-    session.prompt("next ask")?;
-    session.wait_idle().await;
-
     assert_eq!(
         live,
         resumed.messages(),
         "live history must be what a resume loads"
     );
+    assert!(waited > 0, "the failed turn's prompt was not kept");
+    session.prompt("again")?;
+    session.wait_idle().await;
+    assert_eq!(session.unsaved(), 0);
+    let reloaded = session_for_compaction(Arc::new(ProviderStream::new(None)));
+    reloaded.attach_store(repo.open("unsaved")?)?;
+    assert_eq!(reloaded.messages(), session.messages());
     assert!(!applied, "an unsaved compaction must not report applied");
     assert!(
         error.contains("Failed to append session"),
