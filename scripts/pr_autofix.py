@@ -80,12 +80,15 @@ TIER_AT = (10, 15)
 PRICE = {"low": 0.13, "medium": 1.87, "high": 1.29}
 MARKER = re.compile(r"^(<<<<<<<|>>>>>>>)( |$)", re.M)
 RAISE = re.compile(r"says `raise: ([^`]+)`")
-RESOLVE_SCHEMA = {"type": "object", "required": ["summary"], "properties": {"summary": {"type": "string"}}}
+# `lines`: change-file header lines a fix needs (a ledger or decision edit), which the host adds to the PR's own file.
+LINES = {"type": "array", "items": {"type": "string"}}
+RESOLVE_SCHEMA = {"type": "object", "required": ["summary"], "properties": {"summary": {"type": "string"}, "lines": LINES}}
 FINDINGS_SCHEMA = {
     "type": "object",
     "required": ["summary", "declined"],
     "properties": {
         "summary": {"type": "string"},
+        "lines": LINES,
         "declined": {"type": "array", "items": {"type": "object", "required": ["n", "reason"],
                                                 "properties": {"n": {"type": "integer"}, "reason": {"type": "string"}}}},
     },
@@ -538,7 +541,13 @@ def resolve_in(clone, pr, base_ref, answer, tried=0):
     for path in books:
         (clone / path).write_text(shown(clone, ":2", path) or shown(clone, "MERGE_HEAD", path))
         sh(clone, "git", "add", "--", path)
-    conflicted = [p for p in conflicted if p not in books]
+    # A file a gate or the recorder writes is the base's in a merge; a baseline is its merge driver's.
+    owned = [p for p in conflicted if p.startswith(OWNED) and not p.startswith(BASELINES)]
+    for path in owned:
+        theirs = shown(clone, "MERGE_HEAD", path)
+        (clone / path).write_text(theirs) if theirs is not None else sh(clone, "git", "rm", "-q", "--cached", "--", path)
+        sh(clone, "git", "add", "--", path) if theirs is not None else (clone / path).unlink(missing_ok=True)
+    conflicted = [p for p in conflicted if p not in books and p not in owned]
     summary, model, touched = "git merged it without a conflict", None, []
     if conflicted:
         hunks = sum(len(re.findall(r"^<<<<<<< ", (clone / p).read_text(errors="replace"), re.M))
@@ -575,10 +584,11 @@ def accept(clone, conflicted, before, keep_new=lambda path: False):
                      | set(sh(clone, "git", "ls-files", "--others", "--exclude-standard").stdout.split()))
     # Incident: #1405's fix was thrown away whole for one baseline edit; a
     # baseline is measured, never written, so the edit is put back and the rest of the fix stands.
-    numbers = [p for p in pr_review.walled(touched) if p.startswith(BASELINES)]
+    numbers = [p for p in touched if p.startswith(OWNED)]
     if numbers:
         put_back(clone, numbers, before)
         touched = [p for p in touched if p not in numbers]
+    views = views_kept(clone, before) if "docs/ARCHITECTURE.md" in touched else False
     mended = kept_books(clone, [p for p in touched if p.startswith(f"{CHANGES}/")], before)
     touched = [p for p in touched if p not in mended or (clone / p).exists()]
     walled = pr_review.walled(touched)
@@ -594,13 +604,44 @@ def accept(clone, conflicted, before, keep_new=lambda path: False):
     sh(clone, "git", "clean", "-fdq")
     note = f"\n\nLeft out of the commit, as files the model created: {', '.join(strays)}" if strays else ""
     if numbers:
-        note += f"\n\nPut back the model's edits to {', '.join(numbers)}: a baseline moves only by its gate's own `--update`."
+        note += f"\n\nPut back the model's edits to {', '.join(numbers)}: a gate or the recorder writes them, never a hand."
+    if views:
+        note += "\n\nPut back the model's edits to the version line, feature ledger and decision log of docs/ARCHITECTURE.md: the recorder writes them."
     if mended:
         note += f"\n\nPut back the header of {', '.join(mended)}, which the model left unparsable: the host writes its numbers."
     return [p for p in touched if p not in strays and not any(p.startswith(s) for s in strays)], note
 
 
 BASELINES = "scripts/guardrails/baselines/"
+# What a gate or the recorder writes and a model never does: the recorder's views of the change files, the measured
+# baselines (schemas.lock among them), the pages docs/reference renders and the har skills skills.json locks.
+OWNED = (BASELINES, "docs/CHANGELOG.md", "docs/solutions/", "docs/archive/", "docs/reference/", ".ruler/skills/har")
+VIEWS = ("Feature ledger", "Decision log")
+
+
+def views_back(was, now):
+    """`now` with `was`'s version lines and its feature-ledger and decision-log sections: the recorder's, never a hand's."""
+    cut = lambda text: re.split(r"(?m)^(?=#)", text)
+    keep = {part.splitlines()[0].lstrip("#").strip(): part for part in cut(was) if part.startswith("#")}
+    out = "".join(keep.get(part.splitlines()[0].lstrip("#").strip(), part) if part.startswith("#") and
+                  part.splitlines()[0].lstrip("#").strip() in VIEWS else part for part in cut(now))
+    olds = iter(re.findall(r"(?m)^version:.*$", was))
+    out = re.sub(r"(?m)^version:.*$", lambda m: next(olds, m.group(0)), out)
+    views = ("docs/CHANGELOG.md", "docs/ARCHITECTURE.md")
+    return out if not check_changes.view_edits({v: "" for v in views} | {views[1]: was}, {v: "" for v in views} | {views[1]: out}) else was
+
+
+def views_kept(clone, before):
+    """Put the recorder's views of docs/ARCHITECTURE.md back as they stood before the model ran: in a merge, as the
+    base has them. True when the model had moved one. A line a fix needs is a change-file line in its answer's `lines`."""
+    path = "docs/ARCHITECTURE.md"
+    blob = next((entry.split()[1] for entry in before if entry.endswith(f"\t{path}") and entry.split()[2] == "0"), None)
+    was = sh(clone, "git", "cat-file", "-p", blob).stdout if blob else shown(clone, "MERGE_HEAD", path)
+    now = (clone / path).read_text() if (clone / path).is_file() else None
+    if was is None or now is None or views_back(was, now) == now:
+        return False
+    (clone / path).write_text(views_back(was, now))
+    return True
 
 
 def put_back(clone, paths, before):
@@ -621,7 +662,8 @@ def put_back(clone, paths, before):
 CHANGES = "docs/changes"
 # What only code writes in a change file: a gate still refusing one of these after `reprice` is `Unsettled`.
 BOOKS = re.compile(r"a change file here says `raise: |a change file here raises |the change files say `growth: "
-                   r"|no change file to carry the memo|^\s+docs/changes/[^:\s]+: (?!ledger)")
+                   r"|no change file to carry the memo|^\s+docs/changes/[^:\s]+: (?!ledger)"
+                   r"|^\s+docs/(ARCHITECTURE|CHANGELOG)\.md: |^\s+docs/(solutions|archive)/")
 
 
 def split_header(text):
@@ -683,7 +725,20 @@ def kept_books(clone, paths, before):
     return back
 
 
-def reprice(clone, base="MERGE_HEAD", pr=None):
+def noted(answer):
+    """`answer`, keeping every change-file line a model returns in `lines` for `reprice` to add by rule."""
+    def call(*args, **kw):
+        said = answer(*args, **kw)
+        call.lines += [line for line in (said.get("lines") or []) if isinstance(line, str)] if isinstance(said, dict) else []
+        return said
+    call.lines = []
+    return call
+
+
+ASKED = ("ledger+", "ledger~", "ledger=", "ledger-", "decision", "cut", "keep")
+
+
+def reprice(clone, base="MERGE_HEAD", pr=None, asked=()):
     """The change files say what the gates measure, settled by code before any hook: a file the fork holds is the fork's,
     the raises go to the branch's own file, the last growth memo carries the measured number, and a raise or a held
     file's lines with no file to carry them get one written from the PR. Only a memo's words are left to a model (`memo_ask`)."""
@@ -691,6 +746,12 @@ def reprice(clone, base="MERGE_HEAD", pr=None):
     sh(clone, "git", "rev-parse", "--verify", "-q", f"{base}^{{commit}}")
     fork = base if base == "MERGE_HEAD" else sh(clone, "git", "merge-base", base, "HEAD").stdout.strip()
     carried, prose = held_back(clone, fork)
+    # The pages docs/reference renders from the source; a model's edit to one was put back, so the source writes it.
+    if (clone / "docs/reference").is_dir() and (clone / "scripts/guardrails/check_docs_reference.py").is_file():
+        sh(clone, sys.executable, "scripts/guardrails/check_docs_reference.py", "--write", env=scrubbed(), check=False)
+        sh(clone, "git", "add", "--", "docs/reference")
+    carried += [line for line in dict.fromkeys(asked) if line.partition(":")[0] in ASKED
+                and not check_changes.parse(f"---\n{line}\n---\nx\n")[1]]
     held = set(sh(clone, "git", "ls-tree", "--name-only", f"{fork}:{CHANGES}", check=False).stdout.split())
     pending = [p for p in sorted((clone / CHANGES).glob("*.md")) if p.name not in held]
     files = {p: split_header(p.read_text()) for p in pending}
@@ -727,7 +788,7 @@ def reprice(clone, base="MERGE_HEAD", pr=None):
     lines, body = files[target]
     lines = [line for line in lines if not line.startswith("raise:")]
     has = {line.partition(":")[0] for line in lines}
-    lines += [line for line in carried if line.partition(":")[0] not in has & {"issue", "growth"}]
+    lines += [line for line in carried if line.partition(":")[0] not in has & {"issue", "growth"} and line not in lines]
     lines += [f"raise: {', '.join(raises)}"] if raises else []
     files[target] = (lines or ["raise: tests +0"], body + ("\n" + "\n".join(prose) + "\n" if prose else ""))
     memos = [p for p, (lines, _) in files.items() if any(line.startswith("growth:") for line in lines)]
@@ -785,7 +846,12 @@ def memo_ask(refused):
 
 
 BOOKS_NOTE = (f"The headers of {CHANGES}/*.md are the host's bookkeeping: it measures and writes every `raise:` and `growth:` number "
-              "after you, and a change file you leave that does not parse is put back.\n")
+              "after you, and a change file you leave that does not parse is put back. Do not edit docs/CHANGELOG.md, docs/solutions/, "
+              "docs/archive/, docs/reference/ (rendered from the source), the measured baselines of the guardrails, .ruler/skills/har*, or the "
+              "version line, feature ledger and decision log of docs/ARCHITECTURE.md: the recorder or a gate writes them, and an edit "
+              "is put back. When the fix needs a ledger row or a decision changed, return the change-file line in `lines` "
+              "(`ledger~: <feature> | <old text> | <new text>`, `ledger+: <feature> | <clause>`, "
+              "`decision: <decision> | <why> | <reversible via>`) and the host adds it to this PR's change file.\n")
 
 
 ROLES = BASELINES + "role_prefix.json"
@@ -1378,7 +1444,7 @@ def gate_in(clone, pr, lanes, answer, tried=0, stops="off", paid=(), asked=False
     lacking = unready(clone, lanes)
     if lacking:
         raise Handoff(WORKER.format(", ".join(lanes)) + lacking)
-    reprice(clone, f"origin/{pr['base']['ref']}", pr)
+    reprice(clone, f"origin/{pr['base']['ref']}", pr, getattr(answer, "lines", ()))
     measured(clone)
     tree = lambda: sh(clone, "git", "status", "--porcelain", "--untracked-files=all").stdout
     before = tree() if stops == "on" else ""
@@ -1432,7 +1498,7 @@ def gate_in(clone, pr, lanes, answer, tried=0, stops="off", paid=(), asked=False
         if cut:
             raise Missed(cut)
         formatted(clone)
-        reprice(clone, f"origin/{pr['base']['ref']}", pr)
+        reprice(clone, f"origin/{pr['base']['ref']}", pr, getattr(answer, "lines", ()))
         measured(clone)
         summary = ((said.get("summary") or "").strip() or "the model gave no summary") + note
         refused, _, _ = lane_failures(clone, lanes, pr["base"]["ref"])
@@ -1734,7 +1800,7 @@ def fixed(work, pr, ask, meter, kind, rnd, tried, stopped, lanes, split=False, r
     clone; a commit leaves as `work`/fix.bundle. Raises RuntimeError with the reason a person reads."""
     sha, base_ref = pr["head"]["sha"], pr["base"]["ref"]
     clone, sessions = work / "clone", work / "sessions"
-    answer = asker(ask, clone, sessions, meter, rooms)
+    answer = noted(asker(ask, clone, sessions, meter, rooms))
     declined_highs, arm = [], ""
     if kind == "conflict":
         summary, model, touched = resolve_in(clone, pr, base_ref, answer, tried)
@@ -1767,7 +1833,7 @@ def fixed(work, pr, ask, meter, kind, rnd, tried, stopped, lanes, split=False, r
                              input=text, env={**scrubbed(), **bot}, check=False)
     # Incident: #2529's fix was priced before `cargo fmt` grew the crate 14 lines, so the hook refused its raise.
     formatted(clone)
-    reprice(clone, "MERGE_HEAD" if kind == "conflict" else f"origin/{base_ref}", pr)
+    reprice(clone, "MERGE_HEAD" if kind == "conflict" else f"origin/{base_ref}", pr, answer.lines)
     settle(clone)
     # A gate repair that only re-measured has nothing for a code commit; its Ratchet carries it.
     bare = kind == "gate" and not sh(clone, "git", "diff", "--cached", "--name-only").stdout.strip()
@@ -1791,7 +1857,7 @@ def fixed(work, pr, ask, meter, kind, rnd, tried, stopped, lanes, split=False, r
         summary += ("\n\nThe commit hook refused the first attempt; one more turn: "
                     + ((said.get("summary") or "").strip() or "no summary") + note)
         formatted(clone)
-        reprice(clone, "MERGE_HEAD" if kind == "conflict" else f"origin/{base_ref}", pr)
+        reprice(clone, "MERGE_HEAD" if kind == "conflict" else f"origin/{base_ref}", pr, answer.lines)
         settle(clone)
         committed = commit(message())
         if committed.returncode:
@@ -4528,9 +4594,11 @@ def books_cases():
     hook = "#!/bin/sh\nfail=0\nfor g in changes crate_size test_size comments growth; do\n" \
            f"  {sys.executable} scripts/guardrails/check_$g.py || fail=1\ndone\nexit $fail\n"
     fns = lambda prefix, n: "".join(f"pub fn {prefix}{i}() {{}}\n" for i in range(n))
+    arch = ("version: 0.1.0\n\n## Feature ledger\n\n| feature | § | status | V | C | note |\n|---|---|---|---|---|---|\n"
+            "| one | 1 | core | H | M | first core |\n\n## Decision log\n\n| id | decision | why | reversible via |\n|---|---|---|---|\n| D1 | a | b | c |\n")
     seed = {"Cargo.toml": '[package]\nname = "a"\nversion = "0.1.0"\nedition = "2021"\n\n[lib]\npath = "crates/a/src/lib.rs"\n',
             "crates/a/src/lib.rs": "pub fn a() {}\n", "crates/a/tests/t.rs": "#[test]\nfn t() {}\n",
-            "docs/CHANGELOG.md": "# Changelog\n", "docs/ARCHITECTURE.md": "version: 0.1.0\n", "docs/solutions/README.md": "", "scripts/hooks/pre-commit": hook,
+            "docs/CHANGELOG.md": "# Changelog\n", "docs/ARCHITECTURE.md": arch, "docs/solutions/README.md": "", "docs/reference/cli.md": "# CLI\n", "scripts/hooks/pre-commit": hook,
             **{f"scripts/{name}": (ROOT / "scripts" / name).read_bytes() for name in ("record_changes.py", "adr.py", "pr_body.py")}}
     rnd = {"n": 1, "verdict": "blocked", "findings": [{"lens": "correctness", "severity": "high", "claim": "c", "path": "crates/a/src/lib.rs", "line": 1}]}
     with _common.scratch_repo("yi-autofix-books-", seed) as (tmp, _):
@@ -4623,6 +4691,30 @@ def books_cases():
             got, turns = attempt("words", words)
             if not pushed(got, turns, 2) or "growth: +200 weighed every fn\n" not in (landed("words", "docs/changes/2026-01-02-words.md") or ""):
                 errs.append(f"a memo the gates ask for read {got!r} after {len(turns)} turn(s): {landed('words', 'docs/changes/2026-01-02-words.md')!r}")
+            # What the recorder or a gate writes is put back, and the ledger clause the fix needs rides its answer's `lines`.
+            branch("views", {"docs/changes/2026-01-02-views.md": "---\nissue: Refs #6\n---\nViews.\n"}, "origin/main")
+            def views(cwd, prompt):
+                grow("crates/a/src/lib.rs", "pub fn v() {}\n")(cwd, prompt)
+                (cwd / "docs/ARCHITECTURE.md").write_text(arch.replace("first core |", "first core; more |").replace("| D1 | a | b | c |", "| D1 | a | b | c |\n| D2 | x | y | z |"))
+                (cwd / "docs/CHANGELOG.md").write_text("# Changelog\n\n| 0.2.0 | d | mine |\n")
+                (cwd / "docs/reference/cli.md").write_text("# CLI, by hand\n")
+                (cwd / "docs/solutions/adr").mkdir(parents=True, exist_ok=True)
+                (cwd / "docs/solutions/adr/D2.md").write_text("# D2\n")
+            def views_model(prompt, schema, cwd, **_):
+                views(pathlib.Path(cwd), prompt)
+                return {"summary": "fixed the code", "declined": [], "lines": ["ledger+: one | more", "owner: me"]}
+            head = sh(tmp, "git", "rev-parse", "origin/views").stdout.strip()
+            pr = {"number": 9, "title": "t", "body": "", "head": {"sha": head, "ref": "views"}, "base": {"ref": "main"}}
+            try:
+                got = fix(pr, ask=views_model, root=tmp, kind="findings", rnd=rnd)
+            except RuntimeError as err:
+                got = err
+            git("fetch", "-q", "origin")
+            owned = {path: landed("views", path) for path in ("docs/ARCHITECTURE.md", "docs/CHANGELOG.md", "docs/reference/cli.md", "docs/solutions/adr/D2.md")}
+            if not isinstance(got, dict) or owned != {"docs/ARCHITECTURE.md": arch, "docs/CHANGELOG.md": "# Changelog\n", "docs/reference/cli.md": "# CLI\n",
+                                                       "docs/solutions/adr/D2.md": None} \
+                    or landed("views", "docs/changes/2026-01-02-views.md") != "---\nissue: Refs #6\nledger+: one | more\nraise: crate a +1\n---\nViews.\n":
+                errs.append(f"a fix that wrote the recorder's files read {str(got)[:400]!r}: {owned}, {landed('views', 'docs/changes/2026-01-02-views.md')!r}")
             # With the settle step off, the refusal is the fixer's bug, said with its gate, and no repair turn is paid for it.
             with mock.patch.object(module, "reprice", lambda *a, **k: None):
                 got, turns = attempt("bare-raise", grow("crates/a/src/lib.rs", "pub fn d() {}\n"))
