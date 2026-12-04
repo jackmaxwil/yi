@@ -9,6 +9,10 @@ growth: +302 the locked append with its catch-up, reload and tail repair (about 
 raise: crate acp +20, crate cli +9, crate runtime +21, crate session +227, crate types +24, tests +463, comments +30
 shares: #2609 both edit crates/cli/tests/daemon_words.rs in different items (that one appends a kernel-cell test, this one the stand-in's title delay and two late-title tests); whichever lands second merges main
 shares: #2630 both edit the stand-in model in crates/cli/tests/daemon_words.rs (that one counts turn requests, this one holds titles back); whichever lands second merges main
+cut: crates/session/src/jsonl.rs | publish_atomically(path, valid_prefix.as_bytes())?; | a load no longer repairs a torn tail by renaming over the file; the locked append cuts it, so a reader never replaces a file a writer is mid-way through
+cut: crates/session/src/jsonl.rs | fn append_bytes(path: &Path, bytes: &[u8]) -> Result<(), SessionError> { | a load no longer appends a missing newline; the locked append ends a whole last line
+cut: crates/session/src/store.rs | fn append_to(path: &Path, line: &str) -> Result<(), SessionError> { | the unlocked append is replaced by `append_locked`, which reads other writers' lines first
+cut: crates/session/tests/jsonl_load.rs | assert_eq!(repaired, format!("{header}\n{entry}\n")); | the reader no longer repairs; the test now asserts the reader leaves the bytes and the writer repairs them
 ---
 A session can no longer be lost to two writers. A title that arrives after its session was evicted is dropped, and the session asks for its title again. Two processes writing one session at once (a live `yi acp` and `yi ask --session`, or `yi undo`) now take turns under a lock on the file, each reading what the other wrote before adding its own, so neither is refused and no number is written twice. A process that only reads a session never rewrites its file. A save that fails stops the run and says why and where; the next prompt tries again.
 
