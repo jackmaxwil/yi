@@ -491,13 +491,18 @@ def make_clone(repo, into, sha):
     sh(into, "git", "config", "merge.baseline.driver", f"{PYTHON} {ROOT / 'scripts/merge_baseline.py'} %O %A %B")
 
 
-def resolve_prompt(pr, base_ref, conflicted):
-    listed = "\n".join(f"- {path}" for path in conflicted)
+def resolve_prompt(pr, base_ref, conflicted, gone=(), cut=(), changes=""):
+    """`conflicted` hold markers; main deleted `gone`, which the PR edits; the PR deleted `cut`, which main changed as `changes`."""
+    bullets = lambda paths: "\n".join(f"- {path}" for path in paths)
+    asks = ([f"These files hold conflict markers:\n{bullets(conflicted)}\n\nResolve every marker so the result keeps both sides' "
+             "intent: the base's side has landed and been reviewed, so adapt the PR's code to it rather than undoing it."] if conflicted else []) + (
+        [f"`origin/{base_ref}` deleted these files, which this pull request edits:\n{bullets(gone)}\n\nFor each, carry the PR's edit to "
+         "where main moved that content, or drop the edit if main removed the feature on purpose; then delete the file."] if gone else []) + (
+        [f"This pull request deleted these files on purpose, and the host has kept that deletion:\n{bullets(cut)}\n\nMain changed them "
+         f"meanwhile:\n{changes}\nIf that change must live on, carry it to where it belongs now; never restore the files."] if cut else [])
     return (
-        f"{pr_review.har_note(' '.join(conflicted))}Your working directory is a merge of `origin/{base_ref}` into pull request #{pr['number']} "
-        f"({pr['title']!r}), stopped on conflicts. These files still hold conflict markers:\n{listed}\n\n"
-        "Resolve every marker so the result keeps both sides' intent: the base's side has landed and been "
-        "reviewed, so adapt the PR's code to it rather than undoing it. Then make the tree build and the "
+        f"{pr_review.har_note(' '.join([*conflicted, *gone, *cut]))}Your working directory is a merge of `origin/{base_ref}` into pull request "
+        f"#{pr['number']} ({pr['title']!r}), stopped on conflicts.\n\n" + "\n\n".join(asks) + "\n\nThen make the tree build and the "
         "touched tests pass (`cargo check`, `cargo test -p <crate>`, with the default target dir; create no "
         "files: anything new is left out of the commit), fixing what the merge broke in any file "
         "outside .forgejo/, .github/, scripts/guardrails/, scripts/hooks/, the justfile and "
@@ -532,19 +537,44 @@ def resolve_in(clone, pr, base_ref, answer, tried=0):
     if walled:
         raise Handoff(f"a conflict in a file the fixer may not touch: {', '.join(walled)}. "
                       f"A person resolves it in this branch: `git fetch origin && git merge origin/{base_ref}`.")
-    summary, model, touched = "git merged it without a conflict", None, []
+    stages = {}
+    for entry in listed(clone, "ls-files", "-u"):
+        stages.setdefault(entry.split("\t", 1)[1], set()).add(entry.split()[2])
+    # Invariant: a file the pull request deleted stays deleted, staged by rule with no model: a fix never undoes a deliberate cut.
+    cut = [p for p in conflicted if stages.get(p) == {"1", "3"}]
+    gone = [p for p in conflicted if stages.get(p) == {"1", "2"}]
+    changes = main_changes(clone, base_ref, cut) if cut else ""
+    if cut:
+        sh(clone, "git", "--literal-pathspecs", "rm", "-q", "--", *cut)
+        conflicted = [p for p in conflicted if p not in cut]
+    summary, model, touched = "git merged the rest without a conflict" if cut else "git merged it without a conflict", None, []
     if conflicted:
         hunks = sum(len(re.findall(r"^<<<<<<< ", (clone / p).read_text(errors="replace"), re.M))
                     for p in conflicted if (clone / p).is_file())
         model = tier_for(points(len(conflicted), max(hunks - len(conflicted), 0)), tried)
         before = snapshot(clone)
-        said = answer(resolve_prompt(pr, base_ref, conflicted), model)
+        said = answer(resolve_prompt(pr, base_ref, [p for p in conflicted if p not in gone], gone, cut, changes), model)
         summary = (said.get("summary") or "").strip() or "the model gave no summary"
         touched, note = accept(clone, conflicted, before)
         summary += note
     else:
         sh(clone, "git", "add", "-u")
-    return summary, model, touched
+    if cut:
+        summary = f"Kept this branch's deletion of {', '.join(cut)}; main's later change to it goes with it. {summary}"
+    return summary, model, sorted({*touched, *cut})
+
+
+# Incident: #2596 deleted a fixture main had changed, and the fix's prompt is where main's change is shown.
+CUT_LINES = 40
+
+
+def main_changes(clone, base_ref, paths):
+    """What main changed in `paths` since the branch left it, cut at CUT_LINES with the cut named."""
+    fork = sh(clone, "git", "merge-base", "HEAD", f"origin/{base_ref}").stdout.strip()
+    lines = sh(clone, "git", "--literal-pathspecs", "diff", "--no-color", fork, f"origin/{base_ref}", "--", *paths).stdout.splitlines()
+    cut = (f"[… kept {CUT_LINES} of {len(lines)} lines, cut at pr_autofix.CUT_LINES; `git diff {fork[:12]} origin/{base_ref} -- "
+           f"{' '.join(paths)}` shows them all]") if len(lines) > CUT_LINES else ""
+    return "\n".join(["```diff", *lines[:CUT_LINES], "```", *([cut] if cut else [])])
 
 
 def snapshot(clone):
@@ -3733,33 +3763,56 @@ def unbuilt_cases():
 
 
 def deletion_cases():
-    """A fix stages and commits what it resolved, a deletion included: #2596's modify/delete conflict resolved by keeping
-    the branch's deletion, and the same conflict resolved by keeping main's edit."""
+    """A modify/delete conflict is decided by who deleted: the PR's deletion of a file main changed stands with no model call
+    (#2596's shape), and a file main deleted that the PR edits is the model's question, its answer committed either way."""
     errs = []
-    for name, resolve, want in (("a modify/delete conflict resolved by deleting", lambda repo: (repo / "fixture.json").unlink(), False),
-                                ("a modify/delete conflict resolved by keeping the edit", lambda repo: None, True)):
+    for name, pr_deletes, resolve, want in (
+            ("the PR deleted what main changed", True, None, False),
+            ("main deleted what the PR changed, and the model dropped the edit", False, lambda repo: (repo / "fixture.json").unlink(), False),
+            ("main deleted what the PR changed, and the model kept the edit", False, lambda repo: None, True)):
         with tempfile.TemporaryDirectory(prefix="yi-autofix-delete-") as tmp:
-            repo = pathlib.Path(tmp)
+            repo, asked = pathlib.Path(tmp), []
             git = lambda *a: sh(repo, "git", "-c", "user.name=t", "-c", "user.email=t@t", *a, check=False)
             git("init", "-q", "-b", "main")
             (repo / "fixture.json").write_text('{"rows": 1}\n')
-            git("add", "-A"), git("commit", "-qm", "base")
-            git("checkout", "-q", "-b", "topic"), git("rm", "-q", "fixture.json"), git("commit", "-qm", "delete it")
-            git("checkout", "-q", "main")
-            (repo / "fixture.json").write_text('{"rows": 2}\n')
-            git("commit", "-qam", "edit it"), git("checkout", "-q", "topic"), git("merge", "-q", "main")
-            conflicted = listed(repo, "diff", "--name-only", "--diff-filter=U")
-            before = snapshot(repo)
-            resolve(repo)
+            git("add", "-A"), git("commit", "-qm", "base"), git("checkout", "-q", "-b", "topic")
+            for deletes in (pr_deletes, not pr_deletes):
+                if deletes:
+                    git("rm", "-q", "fixture.json")
+                else:
+                    (repo / "fixture.json").write_text('{"rows": 2}\n')
+                git("commit", "-qam", "one side"), git("checkout", "-q", "main" if git("branch", "--show-current").stdout.strip() == "topic" else "topic")
+            git("update-ref", "refs/remotes/origin/main", "main")
+
+            def answer(prompt, model):
+                asked.append(prompt)
+                if resolve:
+                    resolve(repo)
+                return {"summary": "decided"}
             try:
-                accept(repo, conflicted, before)
+                summary, _, touched = resolve_in(repo, {"number": 9, "title": "t"}, "main", answer)
                 committed = git("commit", "-qm", "the fix")
             except (RuntimeError, Missed) as err:
                 errs.append(f"{name}: {err}"[:300])
                 continue
             kept = git("cat-file", "-e", "HEAD:fixture.json").returncode == 0
-            if committed.returncode or kept != want or conflicted != ["fixture.json"]:
-                errs.append(f"{name}: committed {committed.returncode == 0}, the file {'kept' if kept else 'gone'}, conflicted {conflicted}")
+            fitting = not asked if pr_deletes else len(asked) == 1 and "deleted these files, which this pull request edits" in asked[0] and "conflict markers" not in asked[0]
+            if committed.returncode or kept != want or not fitting or "fixture.json" not in touched:
+                errs.append(f"{name}: committed {committed.returncode == 0}, the file {'kept' if kept else 'gone'}, asked {len(asked)} time(s), "
+                            f"touched {touched}: {(asked or [summary])[0][:200]!r}")
+    # The model sees main's change to a kept deletion up to CUT_LINES, and the cut says so where it is made.
+    with tempfile.TemporaryDirectory(prefix="yi-autofix-cut-") as tmp:
+        repo = pathlib.Path(tmp)
+        git = lambda *a: sh(repo, "git", "-c", "user.name=t", "-c", "user.email=t@t", *a)
+        git("init", "-q", "-b", "main"), (repo / "fixture.json").write_text("{}\n"), git("add", "-A"), git("commit", "-qm", "base")
+        base = git("rev-parse", "HEAD").stdout.strip()
+        # A diff of one file is five header lines and the removed `{}` around the added lines: at the limit, then one past.
+        for lines in (CUT_LINES - 6, CUT_LINES - 5):
+            git("checkout", "-q", "-B", "main", base), (repo / "fixture.json").write_text("".join(f"{n}\n" for n in range(lines)))
+            git("commit", "-qam", "grow"), git("update-ref", "refs/remotes/origin/main", "main"), git("checkout", "-q", "--detach", base)
+            shown = main_changes(repo, "main", ["fixture.json"])
+            if (f"[… kept {CUT_LINES} of {CUT_LINES + 1} lines, cut at pr_autofix.CUT_LINES" in shown) != (lines + 6 > CUT_LINES) or shown.count("\n+") > CUT_LINES:
+                errs.append(f"main's {lines}-line change read {shown.count(chr(10))} line(s), the cut {'named' if '[… kept' in shown else 'unnamed'}")
     return errs
 
 
