@@ -23,7 +23,7 @@ pub(crate) fn child_factory(
             parent_link: Some(build.link.clone()),
             wall: build.wall.clone(),
             deadline: build.deadline,
-            kernel_prewarm: false,
+            kernel_prewarm: wiring.kernel_prewarm && build.reader.is_none(),
             provider: Arc::clone(&provider),
             ..wiring.clone()
         };

@@ -203,6 +203,57 @@ async fn a_walled_worker_naming_ipython_keeps_the_kernel_boundary() -> TestResul
     child_kernel_answer("worker", Some("ipython"), code, "True", wall).await
 }
 
+/// A root child's first cell waited out a whole kernel boot because only the root prewarmed.
+#[tokio::test]
+#[ignore = "tier-2 journey: `just journeys`"]
+async fn a_root_childs_kernel_boots_before_its_first_cell() -> TestResult {
+    let root = Scratch::new("yi-child-prewarm")?;
+    let provider = Arc::new(ProviderStream::new(None));
+    provider.queue_faux(vec![faux_assistant_message(
+        vec![faux_text("no python yet")],
+        StopReason::Stop,
+    )]);
+    let mut parent = AgentSession::new(
+        SessionConfig {
+            system_prompt: String::new(),
+            model: faux_model(128_000),
+            thinking_level: None,
+            tool_execution: ExecutionMode::Sequential,
+        },
+        Arc::clone(&provider),
+    );
+    let kernels = KernelServiceMap::new();
+    let host = attach_runtime(
+        &mut parent,
+        RuntimeWiring {
+            kernel_prewarm: true,
+            home: std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .unwrap_or_default(),
+            kernels: Arc::clone(&kernels),
+            ..crate::wiring::root_wiring(provider, &root)
+        },
+    );
+    let mut kwargs = Map::new();
+    kwargs.insert("name".to_owned(), Value::String("helper".to_owned()));
+    kwargs.insert("role".to_owned(), Value::String("root".to_owned()));
+    host.spawn("say hello".to_owned(), kwargs)?;
+    assert!(wait_for_status(&host, "helper", "completed").await);
+    let variable = yi_runtime::kernel::VariableName::parse("unset")?;
+    for _ in 0..POLL_ATTEMPTS {
+        let (map, variable) = (Arc::clone(&kernels), variable.clone());
+        let read = tokio::task::spawn_blocking(move || {
+            yi_runtime::fetch::KernelVariables::read(&*map, "helper", &variable, None)
+        })
+        .await?;
+        if read.is_ok() {
+            return Ok(());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(POLL_INTERVAL_MS)).await;
+    }
+    Err("the child's kernel never booted before it ran a cell".into())
+}
+
 /// One root session wired as `build_session` wires it once the session id is known.
 pub(crate) fn root_session(
     root: &std::path::Path,
