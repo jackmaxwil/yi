@@ -108,7 +108,8 @@ struct Shared {
     held: std::sync::atomic::AtomicBool,
     /// A checked loop is open: nothing but its own tagged prompt starts a run.
     paused: std::sync::atomic::AtomicBool,
-    /// Invariant: set only while a run is in flight; that run's settle takes it and starts the steer queue.
+    /// Invariant: an interrupt's ask that its run's end start the queued steers; that settle takes
+    /// it, and a run start whose signal reset erased the interrupt drops it.
     resume: std::sync::atomic::AtomicBool,
     /// The running run took a prompt that runs on its own.
     alone: std::sync::atomic::AtomicBool,

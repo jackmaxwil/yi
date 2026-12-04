@@ -531,7 +531,8 @@ pub(crate) fn handle_escape(app: &mut App, cmd_tx: &tokio::sync::mpsc::Unbounded
     }
     if app.running {
         if !app.steering.is_empty() {
-            app.esc_armed_at = None;
+            // Invariant: sent once; a habitual second Esc only arms, so it cannot stop the new turn.
+            (app.esc_armed_at, app.steering) = (None, Vec::new());
             let _ = cmd_tx.send(Command::InterruptToSend);
             return;
         }

@@ -102,15 +102,16 @@ fn a_steer_leaves_the_queued_row_when_the_loop_injects_it() -> TestResult {
     Ok(())
 }
 
-/// Dies with Esc on a running turn that holds a queued message only arming the hint: the user
-/// pressed Esc to send it now, and had to press twice more while the turn ran on.
+/// Dies with Esc on a running turn that holds a queued message only arming the hint, or with the
+/// habitual second Esc sending another interrupt that stops the turn the message opens.
 #[test]
-fn escape_with_a_queued_message_interrupts_to_send_it() -> TestResult {
+fn escape_with_a_queued_message_interrupts_to_send_it_once() -> TestResult {
     let mut app = app();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     app.reduce_agent(AgentEvent::AgentStart);
     type_text(&mut app, &tx, "do this instead");
     press(&mut app, &tx, KeyCode::Enter, KeyModifiers::NONE);
+    press(&mut app, &tx, KeyCode::Esc, KeyModifiers::NONE);
     press(&mut app, &tx, KeyCode::Esc, KeyModifiers::NONE);
     assert_eq!(
         sent(&mut rx),

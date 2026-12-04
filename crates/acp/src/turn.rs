@@ -309,20 +309,6 @@ impl crate::AcpState {
 }
 
 impl crate::AcpState {
-    /// `session/cancel`; `sendQueued` stops the run and lets what was steered behind it run next.
-    pub(crate) fn cancel(&mut self, params: &Value) -> Result<Value, (i64, String)> {
-        self.unqueue(params, None)?;
-        let (handle, id) = self.session(params)?;
-        if params.get("sendQueued").and_then(Value::as_bool) == Some(true) {
-            handle.checks.halt(None);
-            handle.session.interrupt_to_send();
-        } else {
-            handle.checks.cancel(&handle.session);
-        }
-        self.host_requests.cancel(&id, &self.sink);
-        Ok(serde_json::json!({}))
-    }
-
     /// Drops the `_yi/queue` prompts not yet started, `one` by message id or every one, each
     /// told by name as a close tells it; a cancel of the run ahead drops them all.
     pub(crate) fn unqueue(
