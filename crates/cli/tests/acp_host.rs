@@ -27,7 +27,13 @@ fn scratch_repo(tag: &str) -> Result<Scratch, Box<dyn Error>> {
 }
 
 fn spawn(dir: &Path, flags: &[&str]) -> Result<AcpClient, Box<dyn Error>> {
+    spawn_reading(dir, flags, crate::yi_bin::ROOMY_HOST)
+}
+
+/// [`spawn`] with admission judging `reading` as the host, in the variable's own words.
+fn spawn_reading(dir: &Path, flags: &[&str], reading: &str) -> Result<AcpClient, Box<dyn Error>> {
     let mut command = yi_command(&dir.join("home"));
+    command.env(yi_types::HOST_SAMPLE_VAR, reading);
     // One venv per target dir, reused by every run rather than rebuilt under each HOME.
     let venv = Path::new(env!("CARGO_TARGET_TMPDIR")).join("drive-kernel-venv");
     command.env("YI_KERNEL_VENV", venv).current_dir(dir);
@@ -4505,4 +4511,27 @@ fn each_plan_op_answers_host_and_cell_alike() -> TestResult {
         "the person's three refused, every other op applied"
     );
     client.finish()
+}
+
+/// Dies with a child admitted past the host's load or refused at it: one processor holds a load
+/// average of 4.000, so a reading of 4000 admits the session's first child and 4001 refuses it.
+#[test]
+fn a_childs_admission_holds_at_the_load_limit_and_refuses_one_past() -> TestResult {
+    for (load, admitted) in [(4000, true), (4001, false)] {
+        let dir = scratch_repo("yi-host-admit")?;
+        let script = faux_script(&dir, &[json!({"text": "hi"})])?;
+        let flags = ["--model", "faux/faux-1", "--faux", &script];
+        let reading = format!("cpus=1 load={load}");
+        let mut client = spawn_reading(&dir, &flags, &reading)?;
+        let owner = new_faux_session(&mut client, &dir)?;
+        let run = json!({"prompt": "say hi", "kwargs": {"name": "kid"}});
+        let reply = host(&mut client, "run", &owner, "rlm.run", run)?;
+        let refusal = reply["error"]["message"].as_str().unwrap_or_default();
+        let judged =
+            format!("load average x1000 (1 minute) is {load}, needs at most 4000 with 1 live");
+        assert_eq!(reply.get("result").is_some(), admitted, "{load}: {reply}");
+        assert_eq!(refusal.contains(&judged), !admitted, "{load}: {refusal}");
+        client.finish()?;
+    }
+    Ok(())
 }
