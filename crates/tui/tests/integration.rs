@@ -42,6 +42,8 @@ mod streaming;
 mod suggest;
 mod theme_list;
 mod title;
+#[path = "../../types/tests/support/todo_hint.rs"]
+mod todo_hint;
 mod toolcells;
 mod tui_e2e;
 mod tui_unit;

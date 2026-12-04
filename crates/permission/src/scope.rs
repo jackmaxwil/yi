@@ -31,6 +31,11 @@ pub fn write_scope(pattern: &str) -> Result<Grant, String> {
     })
 }
 
+/// The glob a [`write_scope`] rule keeps, `None` for any other rule.
+pub fn scope_glob(rule: &yi_types::permission::SessionPermissionRule) -> Option<&str> {
+    tagged(rule, SCOPE)
+}
+
 /// Why this call may not run: it writes a path inside the working tree that no scope names.
 /// A path is named when it, or a directory above it, matches. Outside the tree is the sandbox's.
 pub(crate) fn outside(
@@ -51,6 +56,17 @@ pub(crate) fn outside(
     // A scope that cannot compile names nothing, so an empty set refuses every write.
     let set = builder.build().unwrap_or_else(|_| GlobSet::empty());
     let root = resolve_links(&lexical_normalize(context.working_dir.as_deref()?));
+    // Invariant: the scope names files of the repository, so it holds in every copy of it.
+    let copies = match crate::copies::same_place(&root) {
+        Ok(copies) => copies,
+        Err(why) => {
+            return Some(format!(
+                "This run's write scope ({}) holds in every working copy of the repository, and git's list of them could not be read ({why}), so no write is judged against a partial list. This is denied in every mode; say in your answer that the repository's worktree list is unreadable.",
+                patterns.join(", ")
+            ));
+        }
+    };
+    let roots = [vec![root.clone()], copies].concat();
     let redirected: Vec<_> = (call.command.into_iter())
         .flat_map(crate::safety::redirect_targets)
         .collect();
@@ -69,7 +85,9 @@ pub(crate) fn outside(
         .chain(redirected);
     for path in written {
         let real = resolve_links(&path);
-        let Ok(relative) = real.strip_prefix(&root) else {
+        // A worktree nested inside the checkout is judged from its own top, the longest match.
+        let under = roots.iter().filter_map(|root| real.strip_prefix(root).ok());
+        let Some(relative) = under.min_by_key(|relative| relative.components().count()) else {
             continue;
         };
         let named = (relative.ancestors()).any(|dir| {

@@ -3,6 +3,7 @@
 
 mod browser;
 mod catastrophic;
+mod copies;
 mod decide;
 mod desktop;
 mod moli;
@@ -13,11 +14,12 @@ mod scope;
 
 pub use browser::{VERSION as BROWSER_VERSION, WEB as BROWSER_WEB, boxed as browser_boxed};
 pub use catastrophic::{
-    CatastrophicContext, Links, OpenHold, ReadGate, beneath, cd_target, command_reads_alias,
+    CatastrophicContext, Links, OpenHold, ReadGate, Roots, beneath, cd_target, command_reads_alias,
     command_reads_credentials, credential_stores, denied_file, file_id, git_dirs, identities,
     is_catastrophic, judge_command_paths, lexical_normalize, lexically_beneath, links,
     read_is_catastrophic, resolve_links, resolve_target, trunk_of, wraps,
 };
+pub use copies::{same_place, worktrees};
 pub use decide::{
     Decision, Hold, HoldPattern, HoldSource, PermissionMode, ToolCall, decide, mode_fragment,
 };
@@ -31,4 +33,4 @@ pub use safety::{
     Class, Parsed, Verdict, classify, command_segments, host_need, parse, redirect_paths,
     refused_scopes, verdict, verdict_of, without_redirects, write_targets,
 };
-pub use scope::write_scope;
+pub use scope::{scope_glob, write_scope};

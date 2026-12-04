@@ -220,6 +220,41 @@ pub(crate) fn daemon_listed(
     }
 }
 
+impl crate::AcpState {
+    pub(crate) fn name_free(&mut self, name: Option<&String>) -> Result<(), (i64, String)> {
+        use yi_runtime::session_store::SessionRepo;
+        let Some(name) = name.or(self.name.as_ref()).cloned() else {
+            return Ok(());
+        };
+        let listed =
+            (self.repo.list()).map_err(|error| (crate::INTERNAL_ERROR, error.to_string()))?;
+        match listed.iter().find(|row| row.name.as_ref() == Some(&name)) {
+            Some(row) => Err((
+                crate::INVALID_PARAMS,
+                format!("--name {name:?} is already session {}'s", row.id),
+            )),
+            None => Ok(()),
+        }
+    }
+
+    /// `--name` titles the session `session/new` made (`Some`); a reopen (`None`) is refused.
+    pub(crate) fn named(
+        &self,
+        store: Option<&yi_runtime::session_store::SharedSession>,
+        name: Option<&String>,
+    ) -> Result<(), (i64, String)> {
+        let (Some(name), Some(store)) = (name.or(self.name.as_ref()), store) else {
+            let said = "--name names a new session; it does not rename one session/resume reopens";
+            return self
+                .name
+                .as_ref()
+                .map_or(Ok(()), |_| Err((crate::INVALID_PARAMS, said.to_owned())));
+        };
+        (yi_runtime::session_store::lock_session(store).set_name(Some(name.clone())))
+            .map_err(|error| (crate::INTERNAL_ERROR, error.to_string()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

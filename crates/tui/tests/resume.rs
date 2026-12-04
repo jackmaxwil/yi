@@ -102,6 +102,37 @@ fn a_resumed_pane_shows_the_context_its_last_counted_reply_reported() -> TestRes
     Ok(())
 }
 
+/// Dies when a resumed session draws a thought above the read that came before it: a thought's
+/// row leads what it led to, and on a resume only the order of the entries says which that is.
+#[test]
+fn a_replayed_thought_after_a_read_lands_under_that_read() -> TestResult {
+    let read = json!([
+        {"type": "toolCall", "id": "c1", "name": "read", "arguments": {"path": "Cargo.toml"}},
+    ]);
+    let after = json!([
+        {"type": "thinking", "thinking": "the manifest names the crate"},
+        {"type": "text", "text": "It is yi."},
+    ]);
+    let mut app = app();
+    app.replay_entries(&[
+        entry(1, typed("which crate")),
+        entry(2, reply(read, 900, false)?),
+        entry(3, result("c1", "read", "1:[package]\n2:name = \"yi\"")?),
+        entry(4, reply(after, 900, false)?),
+    ]);
+    let lines = flat(&app.take_commits());
+    let read = (lines.iter().find(|line| line.contains("Cargo.toml")))
+        .ok_or_else(|| format!("no read row: {lines:#?}"))?;
+    assert!(!read.contains('∴'), "{lines:#?}");
+    let at = |needle: &str| lines.iter().position(|line| line.contains(needle));
+    let (read, thought) = (at("Cargo.toml"), at("∴ thought · 28 chars"));
+    assert!(
+        read < thought && thought.is_some() && thought < at("── Answer ─"),
+        "read {read:?}, thought {thought:?}: {lines:#?}"
+    );
+    Ok(())
+}
+
 /// Dies with the old replay: `→ Read` with no path, a card per todo step, and no thought or
 /// divider, where the live turn had drawn all of them.
 #[test]
@@ -125,17 +156,20 @@ fn a_replayed_turn_reads_as_the_live_one_did() -> TestResult {
         at("Cargo.toml").is_some(),
         "the read names its file: {lines:#?}"
     );
+    let fold = at("  ∴ thought · 28 chars");
     assert!(
-        at("thought · 28 chars").is_some(),
-        "the thought replays as its fold: {lines:#?}"
+        fold.is_some() && fold < at("Cargo.toml"),
+        "the thought replays as its fold, above the read it led to: {lines:#?}"
     );
     assert!(
         at("Todo").is_none(),
         "a todo step is the HUD's, not a card: {lines:#?}"
     );
     let (first, second) = (at("first question"), at("second question"));
-    let divided = lines.iter().enumerate().any(|(i, line)| {
-        line.trim_start().starts_with("──") && Some(i) > first && Some(i) < second
+    // The divider between turns is one blank row, directly above the next prompt's bar.
+    let divided = lines.windows(2).enumerate().any(|(i, pair)| {
+        let opens = pair[0].trim().is_empty() && pair[1].starts_with('┃');
+        opens && Some(i) > first && Some(i) < second
     });
     assert!(divided, "a divider opens the second turn: {lines:#?}");
     Ok(())
@@ -221,6 +255,201 @@ fn a_resumed_session_shows_its_stored_spend_and_cache_rate_once() -> TestResult 
         assert!(
             row.contains("≥$0.150") && row.contains("95% cached"),
             "{load} load: {row:?}"
+        );
+    }
+    Ok(())
+}
+
+const PLANNED: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/fixtures/sessions/01a2388e.jsonl"
+);
+
+/// The words of each line the transcript draws for the plan and the answer, with the durations
+/// cut off: a live turn and a resumed one run on different clocks.
+fn plan_marks(lines: &[String]) -> Vec<String> {
+    let ruled = |c: char| matches!(c, '─' | '━' | ' ');
+    let mut marks = Vec::new();
+    for line in lines {
+        let words = line.trim_matches(ruled);
+        if words.starts_with('▶') {
+            marks.push(words.split(" ━").next().unwrap_or_default().to_owned());
+        } else if words.starts_with('✓') {
+            let said = words.rsplit_once(" · ").map_or(words, |(said, _)| said);
+            marks.push(said.to_owned());
+        } else if let Some(note) = words.strip_prefix("Answer") {
+            let calls = note.split(" · ").find(|part| part.contains("call"));
+            marks.push(format!(
+                "Answer {}",
+                calls.unwrap_or_default().trim_matches(ruled)
+            ));
+        }
+    }
+    marks
+}
+
+/// Dies if a step's lines are drawn from the list instead of the calls, or only on one path:
+/// a resumed session then shows a plan the live one never drew, or none.
+///
+/// The session is a real turn `yi serve` played from a three-call script on 2026-12-02, written
+/// by `evals/record.py --scrub-only`: the stderr noise under the commit is the machine's own.
+#[test]
+fn a_recorded_planned_turn_draws_the_same_step_lines_live_and_resumed() -> TestResult {
+    let text = std::fs::read_to_string(PLANNED)?;
+    let mut entries = Vec::new();
+    for line in text.lines() {
+        let row: Value = serde_json::from_str(line)?;
+        let field = |key: &str| row.get(key).and_then(Value::as_str);
+        if (field("kind"), field("lane")) == (Some("entry"), Some("main")) {
+            entries.push(serde_json::from_value::<Entry>(row.clone())?);
+        }
+    }
+    let mut resumed = app();
+    resumed.replay_entries(&entries);
+    let resumed = flat(&resumed.take_commits());
+    let mut live = app();
+    common::replay_stream(&mut live, std::path::Path::new(PLANNED))?;
+    let live = flat(&live.take_commits());
+    let want = [
+        "▶ 1 of 3  Write the note",
+        "✓ 1 Write the note · wrote note.txt",
+        "▶ 2 of 4  Commit the note",
+        "✓ 2 Commit the note",
+        "▶ 3 of 4  Report what landed",
+        "✓ 3 Report what landed",
+        "Answer 4 calls",
+    ];
+    assert_eq!(plan_marks(&live), want, "live: {live:#?}");
+    assert_eq!(plan_marks(&resumed), want, "resumed: {resumed:#?}");
+    for rows in [&live, &resumed] {
+        assert!(
+            !rows.iter().any(|row| row.contains("[todo:")),
+            "the row the lines were read from is drawn again: {rows:#?}"
+        );
+        let open = rows.iter().position(|row| row.contains("▶ 2 of 4"));
+        let card = rows
+            .iter()
+            .position(|row| row.contains("$ git add note.txt"));
+        assert!(
+            open < card && open.is_some(),
+            "a step's line is above its first call: {rows:#?}"
+        );
+    }
+    // A resumed step is timed on the session's own clock: the commit step ran from the write's
+    // result to the status check's, which the entries put seconds apart.
+    let landed = |call: &str| {
+        entries.iter().find_map(|entry| match entry {
+            Entry::Message {
+                message: AgentMessage::ToolResult { tool_call_id, .. },
+                timestamp,
+                ..
+            } if tool_call_id == call => Some(*timestamp),
+            _ => None,
+        })
+    };
+    let took = landed("p4")
+        .zip(landed("p2"))
+        .map(|(end, start)| end - start);
+    let took = yi_tui::cell::elapsed_label(took.ok_or("the session lost its calls")?);
+    let close = resumed
+        .iter()
+        .find(|row| row.contains("✓ 2 Commit the note"));
+    assert!(
+        close.is_some_and(|row| row.trim_end().ends_with(&format!(" · {took} ──"))),
+        "step 2 took {took}: {close:?}"
+    );
+    Ok(())
+}
+
+/// Dies with "Answer" over words that are not one: prose in a message that goes on to call a
+/// tool is talk on the way, and only the block that ends the work gets the rule, live or resumed.
+#[test]
+fn only_the_prose_that_ends_the_work_gets_the_answers_rule() -> TestResult {
+    let call = |id: &str, command: &str| json!({"type": "toolCall", "id": id, "name": "bash", "arguments": {"command": command}});
+    let talk = json!([{"type": "text", "text": "Checking the manifest next."}, call("c2", "cat Cargo.toml")]);
+    let messages = [
+        typed("which crate is this"),
+        reply(json!([call("c1", "ls")]), 10, false)?,
+        result("c1", "bash", "Cargo.toml\nsrc")?,
+        reply(talk, 10, false)?,
+        result("c2", "bash", "[package]\nname = \"yi\"")?,
+        reply(
+            json!([{"type": "text", "text": "The crate is yi."}]),
+            10,
+            false,
+        )?,
+    ];
+    let mut resumed = app();
+    let entries: Vec<Entry> = (1..)
+        .zip(&messages)
+        .map(|(seq, m)| entry(seq, m.clone()))
+        .collect();
+    resumed.replay_entries(&entries);
+    let mut live = app();
+    live.reduce_agent(AgentEvent::AgentStart);
+    for message in &messages {
+        match message {
+            AgentMessage::ToolResult {
+                tool_call_id,
+                tool_name,
+                content,
+                ..
+            } => {
+                live.reduce_agent(AgentEvent::ToolExecutionStart {
+                    tool_call_id: tool_call_id.clone(),
+                    tool_name: tool_name.clone(),
+                    args: Value::Null,
+                });
+                live.reduce_agent(AgentEvent::ToolExecutionEnd {
+                    tool_call_id: tool_call_id.clone(),
+                    tool_name: tool_name.clone(),
+                    result: yi_types::event::ToolResult {
+                        content: content.clone(),
+                        details: Value::Null,
+                        usage: None,
+                        added_tool_names: None,
+                        terminate: None,
+                    },
+                    is_error: false,
+                });
+            }
+            _ => {
+                live.reduce_agent(AgentEvent::MessageStart {
+                    message: message.clone(),
+                });
+                for event in yi_runtime::faux::stream_with_deltas(message) {
+                    live.reduce_agent(AgentEvent::MessageUpdate {
+                        assistant_message_event: event,
+                    });
+                }
+                live.reduce_agent(AgentEvent::MessageEnd {
+                    message: message.clone(),
+                });
+            }
+        }
+    }
+    for (path, rows) in [
+        ("resumed", flat(&resumed.take_commits())),
+        ("live", flat(&live.take_commits())),
+    ] {
+        let at = |needle: &str| rows.iter().position(|row| row.contains(needle));
+        let ruled: Vec<usize> = (0..rows.len())
+            .filter(|at| rows.get(*at).is_some_and(|row| row.contains("── Answer ─")))
+            .collect();
+        let [answer] = ruled.as_slice() else {
+            return Err(
+                format!("{path}: one answer rule, found {}: {rows:#?}", ruled.len()).into(),
+            );
+        };
+        assert!(
+            at("Checking the manifest next.") < Some(*answer)
+                && Some(*answer) < at("The crate is yi."),
+            "{path}: the rule sits over the last block only: {rows:#?}"
+        );
+        let rule = rows.get(*answer).map(String::as_str).unwrap_or_default();
+        assert!(
+            rule.contains("2 calls"),
+            "{path}: it counts the turn's calls: {rule}"
         );
     }
     Ok(())

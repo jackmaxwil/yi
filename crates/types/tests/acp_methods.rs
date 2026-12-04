@@ -217,6 +217,99 @@ fn every_recorded_turn_record_and_request_keeps_its_body() -> Result<(), Box<dyn
     Ok(())
 }
 
+/// Dies when a record's `leftovers` loses a byte or a field on a round trip, or an older record
+/// without the field stops decoding (recorded from `yi acp` with a child parked on its `bash`).
+#[test]
+fn a_recorded_turn_record_keeps_what_it_left_running() -> Result<(), Box<dyn Error>> {
+    let dir = crate::workspace_root()?.join("crates/types/tests/fixtures/acp/turn");
+    let line = std::fs::read_to_string(dir.join("idle-leftovers-v1.jsonl"))?;
+    let frame: Value = serde_json::from_str(line.trim())?;
+    let turn = &frame["params"]["update"]["_meta"]["yi"]["turn"];
+    let typed: yi_types::acp_update::AcpTurn = serde_json::from_value(turn.clone())?;
+    assert_eq!(serde_json::to_string(&typed)?, serde_json::to_string(turn)?);
+    let left: Vec<_> = typed
+        .leftovers
+        .iter()
+        .map(|row| (row.session_name.as_str(), row.status.as_str()))
+        .collect();
+    assert_eq!(left, [("b", "running")]);
+    let older = std::fs::read_to_string(dir.join("idle-v1.jsonl"))?;
+    let older: Value = serde_json::from_str(older.lines().next().unwrap_or_default())?;
+    let older: yi_types::acp_update::AcpTurn =
+        serde_json::from_value(older["params"]["update"]["_meta"]["yi"]["turn"].clone())?;
+    assert!(older.leftovers.is_empty());
+    Ok(())
+}
+
+/// Dies with one malformed `check` resetting the whole `_meta.yi`: a null dropped the prompt's
+/// schema and a session's turns (hand-written frames beside the recorded requests-v1).
+#[test]
+fn a_malformed_check_leaves_every_other_meta_word_standing() -> Result<(), Box<dyn Error>> {
+    let dir = crate::workspace_root()?.join("crates/types/tests/fixtures/acp/turn");
+    let mut kept = Vec::new();
+    for line in std::fs::read_to_string(dir.join("requests-check-v1.jsonl"))?.lines() {
+        let frame: Value = serde_json::from_str(line)?;
+        let asked: yi_types::acp_method::AcpSessionParams =
+            yi_types::acp_method::parse_params(&frame["params"]);
+        let yi = asked.meta.yi;
+        kept.push((
+            yi.turns || yi.schema.is_some(),
+            yi.shows || yi.schema.is_some(),
+            yi.check,
+        ));
+    }
+    let none = || (true, true, Vec::<String>::new());
+    let last = (true, true, vec!["cargo test".to_owned()]);
+    assert_eq!(kept, [none(), none(), none(), none(), last]);
+    let new: Value = serde_json::from_str(
+        std::fs::read_to_string(dir.join("requests-check-v1.jsonl"))?
+            .lines()
+            .next()
+            .unwrap_or_default(),
+    )?;
+    let asked: yi_types::acp_method::AcpSessionParams =
+        yi_types::acp_method::parse_params(&new["params"]);
+    assert!(!asked.meta.yi.replay_updates, "{asked:?}");
+    Ok(())
+}
+
+/// Dies when a checked prompt's record loses a byte or how its loop ended, or an older record
+/// stops decoding (recorded from `yi acp`: one loop green after a re-prompt, one at its cap).
+#[test]
+fn a_recorded_check_record_keeps_how_its_loop_ended() -> Result<(), Box<dyn Error>> {
+    let dir = crate::workspace_root()?.join("crates/types/tests/fixtures/acp/turn");
+    let mut ended = Vec::new();
+    for line in std::fs::read_to_string(dir.join("idle-check-v1.jsonl"))?.lines() {
+        let frame: Value = serde_json::from_str(line)?;
+        let turn = &frame["params"]["update"]["_meta"]["yi"]["turn"];
+        let typed: yi_types::acp_update::AcpTurn = serde_json::from_value(turn.clone())?;
+        assert_eq!(serde_json::to_string(&typed)?, serde_json::to_string(turn)?);
+        assert_eq!(through::<yi_types::acp_update::AcpTurn>(turn)?, newer(turn));
+        let check = typed.check.ok_or("no check")?;
+        ended.push((
+            check.kind,
+            check.reds,
+            check.reprompts,
+            check.cap,
+            check.cut.is_some(),
+        ));
+    }
+    let (green, cap) = (
+        yi_types::ask_close::CheckKind::Green,
+        yi_types::ask_close::CheckKind::Cap,
+    );
+    assert_eq!(
+        ended,
+        [(green, 1, 1, Some(3), false), (cap, 4, 3, Some(3), true)]
+    );
+    let older = std::fs::read_to_string(dir.join("idle-v1.jsonl"))?;
+    let older: Value = serde_json::from_str(older.lines().next().unwrap_or_default())?;
+    let older: yi_types::acp_update::AcpTurn =
+        serde_json::from_value(older["params"]["update"]["_meta"]["yi"]["turn"].clone())?;
+    assert_eq!(older.check, None);
+    Ok(())
+}
+
 fn newer(value: &Value) -> Value {
     let mut value = value.clone();
     if let Some(object) = value.as_object_mut() {

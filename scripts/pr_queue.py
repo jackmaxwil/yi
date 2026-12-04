@@ -7,7 +7,7 @@
 Nothing is stored: the state is the `queue` label, the `queue/candidate` ref and that ref's statuses,
 so a crashed tick loses nothing. A red candidate stays until it is replaced, since it is the memory
 of what comes next. Base and retry markers ride the tip's body. Recovery is deleting the ref (docs/FORGE.md)."""
-import argparse, contextlib, datetime, functools, io, itertools, json, os, pathlib, re, shutil, subprocess, sys, tempfile, time, urllib.parse
+import argparse, atexit, contextlib, datetime, functools, io, itertools, json, os, pathlib, re, shutil, subprocess, sys, tempfile, time, urllib.parse
 from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -241,14 +241,15 @@ def owed(pr, state, notes, rows, holds, who):
     return act
 
 
-def judge(pr, found, notes, rows, holds, who, events=None):
-    """The facts and the act owed, reading the timeline and then the changed paths only while an act is still owed."""
+def judge(pr, found, notes, rows, holds, who, events_of=None, bots_of=None):
+    """The facts and the act owed, reading the timeline and then the changed paths only while an act is still owed;
+    `events_of` and `bots_of` stand in for those two reads."""
     act = owed(pr, state_of(found)[0], notes, rows, holds, who)
     if act in ("enqueue", "promote"):
-        found = {**found, **stops(timeline(pr["number"], FORGE_SECS) if events is None else events, notes, rows)}
+        found = {**found, **stops(timeline(pr["number"], FORGE_SECS) if events_of is None else events_of(), notes, rows)}
         act = owed(pr, state_of(found)[0], notes, rows, holds, who)
     if act == "enqueue":
-        found = {**found, "bots": forge_pr.bots(pr["number"])}
+        found = {**found, "bots": forge_pr.bots(pr["number"]) if bots_of is None else bots_of()}
         act = owed(pr, state_of(found)[0], notes, rows, holds, who)
     return found, act
 
@@ -286,12 +287,19 @@ def repoint(number, head):
     forge_pr.comment(number, f"{ledger.repoint(head)}\nThe branch this pull request was based on has merged, but {why}.", FORGE_SECS)
 
 
-def tend(pr, state, act, since, rows, notes, mode):
-    """Record the act this PR's state owes as its head's `yi/would`, and under `on` do it."""
+def would_text(state, act, since, rows):
+    """The `yi/would` words for this state and act, or None where the head gets none."""
     when = datetime.datetime.fromtimestamp(since, datetime.timezone.utc).strftime("%m-%d %H:%M")
     # Invariant: no `yi/would` reads as nothing owed, so a head gets one only once an act was owed on it.
     if act or old_status(rows, WOULD):
-        post(pr, rows, WOULD, f"would {act} ({state} since {when}Z)" if act else f"owes nothing since {when}Z ({state})")
+        return f"would {act} ({state} since {when}Z)" if act else f"owes nothing since {when}Z ({state})"
+    return None
+
+
+def tend(pr, state, act, since, rows, notes, mode):
+    """Record the act this PR's state owes as its head's `yi/would`, and under `on` do it."""
+    if text := would_text(state, act, since, rows):
+        post(pr, rows, WOULD, text)
     if act and mode == "on":
         do(pr, act, notes)
 
@@ -396,25 +404,42 @@ def dark(records, now):
     return f"it has not run since {newest['created_at']}" if (now - pr_review.when(newest["created_at"])) / 60 > limit else None
 
 
+def beat_title(watched):
+    return f"The {watched} job is dark"
+
+
+def beat(watched, records, have, now):
+    """What the heartbeat owes the alarm `have` (None when none is open): ("alarm", body, why), ("close", None, None), or None."""
+    why = dark(records, now)
+    if why and why not in ((have or {}).get("body") or ""):
+        return "alarm", f"The scheduled `{watched}` job is dark: {why}. Its newest records:\n\n" + "".join(
+            f"- {r['created_at']} {r['status']}\n" for r in records[:5]), why
+    if have and not why and finished(records)[:1] and finished(records)[0]["status"] == "success":
+        return "close", None, None
+    return None
+
+
+def beat_do(watched, owed_beat, have, repo):
+    if owed_beat and owed_beat[0] == "alarm":
+        if not have:
+            print(f"heartbeat: {watched} is dark ({owed_beat[2]})")
+        forge_pr.alarm(repo, None, beat_title(watched), owed_beat[1], have)
+    elif owed_beat:
+        forge_pr.close_alarm(repo, have["number"], f"heartbeat: {watched} ran green again")
+
+
 def heartbeat(watched, mode):
     """Under QUEUE_ROWS on, keep one issue open while the other scheduled job is dark and close it once that job runs
     green: the queue tick watches the fixer's pass and the pass the tick, each after its own work."""
     if mode != "on":
         return
     try:
-        now, repo, title = time.time(), forge_pr.repo(), f"The {watched} job is dark"
+        now, repo = time.time(), forge_pr.repo()
         records = job_records(watched, now, lambda found: len(finished(found)) >= 3)
-        why, have = dark(records, now), forge_pr.alarm_of(repo, title)
+        have = forge_pr.alarm_of(repo, beat_title(watched))
         if have is False:
             raise SystemExit("the forge did not list the open issues")
-        body = f"The scheduled `{watched}` job is dark: {why}. Its newest records:\n\n" + "".join(
-            f"- {r['created_at']} {r['status']}\n" for r in records[:5]) if why else ""
-        if why and not have:
-            print(f"heartbeat: {watched} is dark ({why})")
-        if why and why not in ((have or {}).get("body") or ""):
-            forge_pr.alarm(repo, None, title, body, have)
-        elif have and not why and finished(records)[:1] and finished(records)[0]["status"] == "success":
-            forge_pr.close_alarm(repo, have["number"], f"heartbeat: {watched} ran green again")
+        beat_do(watched, beat(watched, records, have, now), have, repo)
     except (Exception, SystemExit) as err:
         print(f"heartbeat: {watched} unread, so nothing is said of it: {err}"[:300])
 
@@ -468,7 +493,18 @@ def closing(body):
 
 
 def use_driver(cwd):
-    git("config", "merge.baseline.driver", f"{sys.executable} {ROOT / 'scripts/merge_baseline.py'} %O %A %B", cwd=cwd)
+    """Point `cwd`'s baseline merges at main's driver, copied from origin/main's tree into a private temp directory.
+    Incident: the driver ran from the checkout's working tree, which a build turns into the candidate, so a member's
+    edited driver ran the next member's merge beside the recorder's token; the shadow's clone has no working tree at all."""
+    shown = git("show", "origin/main:scripts/merge_baseline.py", check=False)
+    if shown.returncode:
+        print("queue: origin/main holds no scripts/merge_baseline.py, so baselines merge as text")
+        git("config", "--unset-all", "merge.baseline.driver", cwd=cwd, check=False)
+        return
+    home = pathlib.Path(tempfile.mkdtemp(prefix="yi-queue-driver-"))
+    atexit.register(shutil.rmtree, home, True)
+    (home / "merge_baseline.py").write_text(shown.stdout)
+    git("config", "merge.baseline.driver", f"{sys.executable} {home / 'merge_baseline.py'} %O %A %B", cwd=cwd)
 
 
 def same_tree(base, tip, recipe):
@@ -536,7 +572,7 @@ def rowed(number, events):
         bare = {**pr, "labels": [label for label in pr.get("labels") or [] if label["name"] != LABEL]}
         who, notes = pr_review.authors(), pr_review.comments(forge_pr.repo(), number, FORGE_SECS)
         *_, rows, found, holds = assess(bare, who, notes)
-        return judge(bare, found, notes, rows, holds, who, events)[1] == "enqueue"
+        return judge(bare, found, notes, rows, holds, who, lambda: events)[1] == "enqueue"
     except (Exception, SystemExit) as err:
         print(f"queue: #{number}'s `{LABEL}` from the bot is not counted, since the row could not read it: {err}"[:300])
         return False
@@ -566,22 +602,31 @@ def eligible_problem(pr, jobs, errs=None):
     return None
 
 
-def dequeue_reason(pr, notes):
+def dequeue_reason(pr, notes, who=None):
     if "autofix:failed" in {label["name"] for label in pr.get("labels") or []}:
         return "the fixer gave up on it (`autofix:failed`)"
-    rounds = pr_review.rounds_of(notes, pr_review.authors(), pr["number"])
+    rounds = pr_review.rounds_of(notes, pr_review.authors() if who is None else who, pr["number"])
     if rounds and rounds[-1].get("verdict") == "blocked":
         return "its last review round is blocked"
     return None
+
+
+def dequeue(pr, reason):
+    # Invariant: a dequeue the forge did not take skips this PR this tick, said and unannounced; the others go on.
+    if set_label(pr["number"], LABEL, False, after=True, pr=pr):
+        forge_pr.comment(pr["number"], f"{LEFT}: {reason}. Add the `{LABEL}` label again once that is answered.")
 
 
 def shadow_note(candidate, head, base):
     return f"Shadow: the queue would land {candidate[:10]}, with this PR at {head[:10]} on main {base[:10]}."
 
 
+def landing_said(notes, sha):
+    return any("would land" in (c.get("body") or "") and sha[:10] in c.get("body", "") for c in notes)
+
+
 def already_said(number, sha):
-    return any("would land" in (c.get("body") or "") and sha[:10] in c.get("body", "")
-               for c in pr_review.comments(forge_pr.repo(), number))
+    return landing_said(pr_review.comments(forge_pr.repo(), number), sha)
 
 
 def order(pulls):
@@ -610,9 +655,7 @@ def observe(mode):
         if "autofix:failed" not in {label["name"] for label in pr.get("labels") or []}:
             notes[pr["number"]] = pr_review.comments(forge_pr.repo(), pr["number"])
         if reason := dequeue_reason(pr, notes.get(pr["number"], [])):
-            # Invariant: a dequeue the forge did not take skips this PR this tick, said and unannounced; the others go on.
-            if set_label(pr["number"], LABEL, False, after=True, pr=pr):
-                forge_pr.comment(pr["number"], f"{LEFT}: {reason}. Add the `{LABEL}` label again once that is answered.")
+            dequeue(pr, reason)
             pulls.remove(pr)
     obs = {"candidate": None, "in_main": False, "base": None, "main": git("rev-parse", "origin/main").stdout.strip(),
            "stale_member": None, "lanes": {}, "age_minutes": 0, "retries": 0, "members": [], "queued": [], "pulls": pulls, "open": every, "notes": notes}
@@ -632,15 +675,7 @@ def observe(mode):
         obs["age_minutes"] = (time.time() - int(date)) / 60
         retries = RETRY.findall(body)
         obs["retries"] = int(retries[-1]) if retries else 0
-        by_number = {pr["number"]: pr for pr in pulls}
-        for number, head in obs["members"]:
-            pr = by_number.get(number)
-            if pr is None:
-                obs["stale_member"] = f"#{number} left the queue"
-            elif pr["head"]["sha"] != head:
-                obs["stale_member"] = f"#{number}'s head moved"
-            elif errs := pr_review.unreviewed(number, pr):
-                obs["stale_member"] = f"#{number}: {errs[0].strip()}"
+        obs["stale_member"] = stale_member(obs["members"], pulls, pr_review.unreviewed)
     else:
         for pr in order(pulls):
             head = pr["head"]["sha"]
@@ -655,6 +690,20 @@ def observe(mode):
             else:
                 obs["queued"].append(pr)
     return obs
+
+
+def stale_member(members, pulls, unreviewed):
+    """Why the candidate no longer stands for its members (the last member that says so), or None."""
+    by_number, found = {pr["number"]: pr for pr in pulls}, None
+    for number, head in members:
+        pr = by_number.get(number)
+        if pr is None:
+            found = f"#{number} left the queue"
+        elif pr["head"]["sha"] != head:
+            found = f"#{number}'s head moved"
+        elif errs := unreviewed(number, pr):
+            found = f"#{number}: {errs[0].strip()}"
+    return found
 
 
 def recipe_of(pr):
@@ -889,6 +938,12 @@ def tick(mode, rows=None):
         raise SystemExit(f"queue: {err}") from err
     action, why = step(obs)
     print(f"queue: {action} ({why}){' ' + obs['stale_member'] if obs['stale_member'] else ''}")
+    dispatch(action, obs, mode)
+    report(obs["open"], obs["notes"], rows_mode() if rows is None else rows)
+    return 0
+
+
+def dispatch(action, obs, mode):
     if action == "drop":
         delete_ref()
     elif action == "build":
@@ -907,8 +962,6 @@ def tick(mode, rows=None):
             finish(obs)
     elif action == "paused":
         print(f"queue: paused on {obs['candidate'][:10]}, whose lanes read {obs['lanes']}; deleting {CANDIDATE} resumes")
-    report(obs["open"], obs["notes"], rows_mode() if rows is None else rows)
-    return 0
 
 
 def cmd_queue(args, mode=None):
@@ -1045,6 +1098,44 @@ def git_cases():
                     bad.append(f"a candidate whose body reads {body!r} took base {got[:10]}, not its fork {base[:10]}")
             if (got := base_of(tip, f"Queue base {stranger}.\n", True)) is not None:
                 bad.append(f"a landed candidate with a refused base marker took base {got[:10]}, so it would half-finish")
+    return bad
+
+
+def driver_cases():
+    """A batch of two where #1 rewrites the baseline driver to drop a marker and #2 moves a baseline main moved too:
+    the build merges #2 with main's driver, so the marker never appears and the baseline merges as main's driver says."""
+    bad, lock, driver = [], "scripts/guardrails/baselines/b.json", "scripts/merge_baseline.py"
+    with tempfile.TemporaryDirectory(prefix="yi-queue-driver-case-") as tmp:
+        tmp = pathlib.Path(tmp)
+        root, origin, marker = tmp / "w", tmp / "origin.git", tmp / "poisoned"
+        subprocess.run(("git", "init", "-q", "--bare", "-b", "main", str(origin)), check=True)
+        subprocess.run(("git", "clone", "-q", str(origin), str(root)), capture_output=True, check=True)
+        sh = lambda *a: git("-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *a, cwd=root, check=False)
+        put = lambda path, text: (root / path).parent.mkdir(parents=True, exist_ok=True) or (root / path).write_text(text)
+        put(".gitattributes", f"{lock} merge=baseline\n"), put(driver, (ROOT / driver).read_text()), put(lock, '{"a": 1, "b": 1}\n')
+        sh("add", "."), sh("commit", "-qm", "seed")
+        base, pulls = sh("rev-parse", "HEAD").stdout.strip(), []
+        for number, path, text in ((1, driver, f"import pathlib\npathlib.Path({str(marker)!r}).write_text('ran')\n"), (2, lock, '{"a": 1, "b": 2}\n')):
+            sh("checkout", "-q", "--detach", base), put(path, text), sh("commit", "-qam", f"pr {number}")
+            sh("push", "-q", "origin", f"HEAD:refs/pull/{number}/head")
+            pulls.append({"number": number, "title": f"PR {number}", "body": "", "head": {"sha": sh("rev-parse", "HEAD").stdout.strip(), "ref": f"t{number}"}})
+        sh("checkout", "-q", "--detach", base), put(lock, '{"a": 2, "b": 1}\n'), sh("commit", "-qam", "main moves"), sh("push", "-q", "origin", "HEAD:refs/heads/main")
+        sh("fetch", "-q", "origin", "main")
+        said = []
+        with mock.patch.object(sys.modules[__name__], "ROOT", root), mock.patch.object(forge_pr, "ROOT", root), \
+                mock.patch.object(forge_pr, "comment", lambda number, text: said.append((number, text))), \
+                mock.patch.object(sys.modules[__name__], "set_label", lambda *a, **k: True), contextlib.redirect_stdout(io.StringIO()):
+            build({"queued": pulls}, "shadow")
+        merged = sh("show", f"refs/remotes/origin/{CANDIDATE}:{lock}").stdout if sh("fetch", "-q", "origin", CANDIDATE).returncode == 0 else ""
+        if marker.exists() or said or json.loads(merged or "{}") != {"a": 2, "b": 2}:
+            bad.append(f"a batch whose first member rewrote the driver ran it: marker {marker.exists()}, comments {said}, baseline {merged!r}")
+        bare = tmp / "bare"
+        subprocess.run(("git", "init", "-q", str(bare)), check=True)
+        git("config", "merge.baseline.driver", "gone %O %A %B", cwd=bare)
+        with mock.patch.object(sys.modules[__name__], "ROOT", bare), contextlib.redirect_stdout(io.StringIO()):
+            use_driver(bare)
+        if git("config", "--get", "merge.baseline.driver", cwd=bare, check=False).stdout.strip():
+            bad.append("a main that holds no driver left an earlier job's driver configured")
     return bad
 
 
@@ -1650,6 +1741,16 @@ def forge_double(statuses, refuse=(), pulls=(), hang=(), tasks=()):
     return answer, calls
 
 
+def on_clock(case):
+    """`case` run on OFF_NOW, every clock read inside it included, so its ages are the same on every run and machine."""
+    @functools.wraps(case)
+    def run(*args, **options):
+        with mock.patch.object(time, "time", lambda: OFF_NOW):
+            return case(*args, **options)
+    return run
+
+
+@on_clock
 def report_cases():
     """The report writes one success status per head, again only on a change, past one PR's error, and only when on."""
     bad, now = [], time.time()
@@ -1694,6 +1795,7 @@ def aged(n, sha, hours, now, labels=()):
             "updated_at": datetime.datetime.fromtimestamp(now - hours * 3600, datetime.timezone.utc).isoformat()}
 
 
+@on_clock
 def tick_call_cases():
     """A tick reads a queued PR's comments once with the report on or off, and off it reads nothing else of an
     unqueued one; under MERGE_QUEUE off the report alone runs, and with both off nothing is asked."""
@@ -1752,6 +1854,7 @@ def bot_labelled(answer, calls):
     return labelled, calls
 
 
+@on_clock
 def parked_cases():
     """`just pr parked` prints the PRs past their clock, oldest first, and never one within it; it writes nothing."""
     now = time.time()
@@ -2110,6 +2213,7 @@ def heartbeat_cases():
     return bad + heartbeat_order_cases()
 
 
+@on_clock
 def heartbeat_order_cases():
     """Each job watches the other after its own work, under the mode its environment names, asking the forge nothing for it."""
     import pr_autofix
@@ -2213,7 +2317,7 @@ def merge_now_cases():
 def offline_cases():
     """Every case with the forge's read failing: one that reaches it is a gate `just check` cannot run, since
     the guardrails lane installs no fgj."""
-    cases = (rule_cases, git_cases, build_cases, record_cases, landing_cases, shadow_cases, forge_cases, queue_verb_cases,
+    cases = (rule_cases, git_cases, driver_cases, build_cases, record_cases, landing_cases, shadow_cases, forge_cases, queue_verb_cases,
              batch_cases, conflict_cases, green_cases, candidate_gate_cases, state_cases, report_cases, neutral_cases,
              tick_call_cases, parked_cases, rows_cases, consent_cases, heartbeat_cases, switch_cases, merge_now_cases)
     bad = []

@@ -52,7 +52,7 @@ impl PermissionBroker {
             let _first_wiring_wins = child.egress.config.set(egress.clone());
         }
         // `sandbox.hostRecipes` is the person's own config, so a child meets the same recipes too;
-        // host_recipe's `confines_walled` arm is the one place a wall stops them.
+        // host_recipe's `kept_inside` arm is the one place a wall stops them.
         if let Some(recipes) = self.host_recipes.get() {
             let _first_wiring_wins = child.host_recipes.set(recipes.clone());
         }
@@ -65,8 +65,9 @@ impl PermissionBroker {
         if let Some(dir) = yi_permission::write_grant_dir(rule) {
             return self.sandbox.as_ref().is_some_and(|sandbox| {
                 let mut walled = sandbox.clone();
-                walled.deny_write.extend_from_slice(&wall.deny_write);
-                walled.deny_read.extend_from_slice(&wall.deny_read);
+                if wall.clone().everywhere(None).fence(&mut walled).is_err() {
+                    return false;
+                }
                 // A directory swapped for a link since it was kept is judged where it leads.
                 let real = dir.canonicalize().unwrap_or_else(|_| dir.clone());
                 // The word `grant_write` accepted it with: a deny outranks the grant around it.
@@ -133,16 +134,64 @@ impl PermissionBroker {
         self.walled && self.sandbox.is_some() && self.mode() != crate::PermissionMode::Yolo
     }
 
-    /// A walled holder's call that would leave the sandbox is refused before anyone is asked: one
-    /// that needs the host, a retry of a pathless refusal, or one in a protected dir.
+    /// Whether a call this broker runs is confined: a profile exists and the user chose no yolo.
+    pub(crate) fn contains(&self) -> bool {
+        self.sandbox.is_some() && self.mode() != crate::PermissionMode::Yolo
+    }
+
+    /// Invariant: a holder with a wall or a write scope never runs a call outside a sandbox that
+    /// exists, whatever a rule or an approval says: outside, neither holds (#2583).
+    pub(super) fn kept_inside(&self) -> bool {
+        (self.walled || self.launched || self.holds_scope()) && self.contains()
+    }
+
+    pub(crate) fn holds_scope(&self) -> bool {
+        !self.scope_globs().is_empty()
+    }
+
+    pub(crate) fn scope_globs(&self) -> Vec<String> {
+        (self.lock_rules().state().rules.iter())
+            .filter_map(yi_permission::scope_glob)
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// `profile` held to this holder's write scope, its globs rooted at `tree`, the folder the
+    /// holder works in, and at its place in every other copy of the repository (#2587, #2589).
+    pub(crate) fn scoped(
+        &self,
+        profile: yi_tools::Sandbox,
+        tree: &Path,
+    ) -> Result<yi_tools::Sandbox, String> {
+        let globs = self.scope_globs();
+        let held = profile.scoped(tree, &globs);
+        if globs.is_empty() {
+            return Ok(held);
+        }
+        // Invariant: a scope that cannot be held in every copy refuses, never holds one copy.
+        let copies = yi_permission::same_place(tree).map_err(|why| {
+            format!("this run's write scope holds in every working copy of the repository, and git's list of them could not be read ({why}), so this command is refused rather than run under part of it")
+        })?;
+        Ok(copies
+            .iter()
+            .fold(held, |held, copy| held.scoped(copy, &globs)))
+    }
+
+    /// Refused unasked, what no contained run serves a held holder: a walled child's host need, a
+    /// credential store or a desktop or browser driver, a pathless refusal's retry, a protected dir.
     pub(super) fn walled_retry(
         &self,
         command: Option<&str>,
         refusal: Option<&yi_tools::SandboxRefusal>,
     ) -> Option<String> {
-        let confined = command.filter(|_| self.confines_walled());
-        if let Some((why, _)) = confined.and_then(|text| super::leaves_sandbox(text, &self.context))
-        {
+        let confined = command.filter(|_| self.kept_inside());
+        let host = match self.confines_walled() {
+            true => confined
+                .and_then(|text| super::leaves_sandbox(text, &self.context))
+                .map(|(why, _)| why),
+            false => confined.and_then(|text| self.host_only(text)),
+        };
+        if let Some(why) = host {
             return Some(crate::gate::walled_host_refusal(why));
         }
         if let (Some(_), Some(yi_tools::SandboxRefusal::Scopes(_))) = (confined, refusal) {
@@ -151,13 +200,33 @@ impl PermissionBroker {
             ));
         }
         let (true, Some(sandbox), Some(yi_tools::SandboxRefusal::Path(path))) =
-            (self.walled, &self.sandbox, refusal)
+            (self.walled || self.kept_inside(), &self.sandbox, refusal)
         else {
             return None;
         };
+        // A fork tree's scope is rooted at that tree, which a child's broker does not hold as cwd.
+        let tree = (path.ancestors()).find(|dir| dir.join(".git").exists());
+        let tree = tree.filter(|top| !self.cwd.starts_with(top));
+        let scoped = |tree: &Path| self.scoped(sandbox.clone(), tree);
+        let refuses = |tree: &Path| !scoped(tree).is_ok_and(|held| !held.scope_refuses(path));
+        if refuses(&self.cwd) || tree.is_some_and(refuses) {
+            return Some(crate::gate::scope_refusal(path));
+        }
         let dir = path.parent().unwrap_or(path);
         let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
         protected(Some(sandbox), &dir).then(|| crate::gate::walled_refusal(path))
+    }
+
+    /// What no contained run can serve: a credential store the profile denies, or a program that
+    /// drives this machine's desktop or browser. Anything else a held holder runs contained.
+    fn host_only(&self, command: &str) -> Option<&'static str> {
+        let drives = (yi_permission::command_segments(command).iter())
+            .filter_map(|argv| yi_permission::host_need(argv))
+            .find(|why| matches!(*why, "desktop control" | "browser control"));
+        drives.or_else(|| {
+            yi_permission::command_reads_credentials(command, &self.context)
+                .map(|_| "credential stores")
+        })
     }
 
     /// Makes `dir` writable to every contained run, as an "always" on a widened retry would, but
@@ -258,6 +327,37 @@ impl PermissionBroker {
     }
 }
 
+/// `profile` held to `broker`'s write scope at `tree` as it stands now, any scope it held before
+/// dropped; with no broker, as it is.
+pub(crate) fn rescoped(
+    broker: Option<&PermissionBroker>,
+    profile: yi_tools::Sandbox,
+    tree: &Path,
+) -> Result<yi_tools::Sandbox, String> {
+    match broker {
+        Some(broker) => broker.scoped(
+            yi_tools::Sandbox {
+                scope: None,
+                ..profile
+            },
+            tree,
+        ),
+        None => Ok(profile),
+    }
+}
+
+/// A kernel `bash()` job's profile from the boot one, built as the job starts: the scope taken
+/// again, so a folder made since opens and one swapped for a link does not, plus grants kept since.
+pub(crate) fn job_sandbox(
+    broker: Option<&PermissionBroker>,
+    boot: yi_tools::Sandbox,
+    tree: &Path,
+) -> Result<yi_tools::Sandbox, String> {
+    let mut profile = rescoped(broker, boot, tree)?;
+    (profile.writable).extend(broker.iter().flat_map(|broker| broker.kept_writes()));
+    Ok(profile)
+}
+
 /// Never widened, even through a link: `$HOME`, `~/.yi` (harness, MCP store, config, sessions,
 /// daemon socket), a credential store, or a git path the host runs.
 fn never_widened(sandbox: Option<&yi_tools::Sandbox>) -> Vec<PathBuf> {
@@ -334,7 +434,7 @@ pub(crate) fn protected_from_grant(sandbox: Option<&yi_tools::Sandbox>, dir: &Pa
 
 #[cfg(test)]
 mod tests {
-    use super::{protected, protected_from_grant};
+    use super::{job_sandbox, protected, protected_from_grant};
     use std::path::{Path, PathBuf};
 
     fn profile(tree: &str) -> yi_tools::Sandbox {
@@ -410,6 +510,9 @@ mod tests {
             sealed: Vec::new(),
             host_owned: Vec::new(),
             spared: Vec::new(),
+            walled: Vec::new(),
+            scope: None,
+            loopback: None,
         };
         assert!(
             protected(Some(&sandbox), Path::new("/repo")),
@@ -420,5 +523,145 @@ mod tests {
             Some(&sandbox),
             Path::new("/repo/.git/config")
         ));
+    }
+
+    /// Dies with a kernel's `bash()` job held to the scope as the kernel booted: a folder the
+    /// scope names made since stayed shut, and one swapped for a link to the tree stayed open.
+    #[test]
+    fn a_job_takes_the_scope_as_the_tree_stands_when_it_starts()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let made = std::env::temp_dir().join(format!("yi-job-scope-{}", std::process::id()));
+        std::fs::create_dir_all(&made)?;
+        let tree = made.canonicalize()?;
+        let events = tokio::sync::broadcast::channel(4).0;
+        let broker = super::PermissionBroker::new(
+            crate::PermissionMode::Auto,
+            tree.clone(),
+            Vec::new(),
+            None,
+            events,
+        );
+        broker.grant_scope("docs/**")?;
+        let fresh = yi_tools::Sandbox::for_workspace(&tree, &tree.join("home"), None);
+        let boot = job_sandbox(Some(&broker), fresh, &tree)?;
+        std::fs::create_dir_all(tree.join("docs"))?;
+        let job = job_sandbox(Some(&broker), boot.clone(), &tree)?;
+        let opened =
+            boot.scope_refuses(&tree.join("docs/x")) && !job.scope_refuses(&tree.join("docs/x"));
+        std::fs::remove_dir(tree.join("docs"))?;
+        std::os::unix::fs::symlink(".", tree.join("docs"))?;
+        let linked = job_sandbox(Some(&broker), job.clone(), &tree)?;
+        let shut = linked.scope_refuses(&tree.join("x"));
+        std::fs::remove_dir_all(&tree)?;
+        assert!(
+            opened,
+            "a folder made since the boot stayed shut to the next job"
+        );
+        assert!(
+            shut,
+            "a scope folder swapped for a link still opened the tree to the next job"
+        );
+        Ok(())
+    }
+
+    /// Dies with a kept write grant judged against the wall as launched: a grant inside a
+    /// worktree made after launch, under a folder the wall closes there, was still admitted.
+    #[test]
+    fn a_kept_grant_in_a_worktree_made_after_launch_meets_the_wall_there()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let made = std::env::temp_dir().join(format!("yi-kept-copy-{}", std::process::id()));
+        let repo = made.join("project");
+        std::fs::create_dir_all(repo.join("deploy"))?;
+        let (made, repo) = (made.canonicalize()?, repo.canonicalize()?);
+        let git = |args: &[&str]| {
+            let who = ["-c", "user.name=t", "-c", "user.email=t@t"];
+            crate::lane::git(&repo, &[&who[..], args].concat())
+        };
+        std::fs::write(repo.join("deploy/keep"), "k\n")?;
+        git(&["init", "-q", "-b", "main"])?;
+        git(&["add", "deploy"])?;
+        git(&["commit", "-qm", "first"])?;
+        let given = serde_json::json!({"deny_write": ["deploy"]});
+        let wall = crate::wall::Wall::from_kwargs(given.as_object().ok_or("object")?, &repo)?;
+        let wall = wall.launched()?;
+        let later = made.join("later");
+        git(&[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            &later.display().to_string(),
+        ])?;
+        let grant = yi_permission::write_grant(&later.join("deploy"));
+        let rule = serde_json::json!({
+            "id": 1, "kind": "command", "canonical": grant.canonical,
+            "displayIdentity": grant.label, "decision": "allow", "generation": 1
+        });
+        let rule: yi_types::permission::SessionPermissionRule = serde_json::from_value(rule)?;
+        let sandbox = yi_tools::Sandbox::for_workspace(&repo, &made.join("home"), None);
+        let events = tokio::sync::broadcast::channel(4).0;
+        let broker = super::PermissionBroker::new(
+            crate::PermissionMode::Auto,
+            repo.clone(),
+            Vec::new(),
+            None,
+            events,
+        )
+        .with_sandbox(Some(sandbox));
+        let admitted = broker.admits(&rule, &wall);
+        let open = broker.admits(&rule, &crate::wall::Wall::default());
+        std::fs::remove_dir_all(&made)?;
+        assert!(
+            !admitted,
+            "a grant the wall closes in a later worktree was kept"
+        );
+        assert!(open, "with no wall the grant holds");
+        Ok(())
+    }
+
+    /// Dies with a scope-only run whose copies list cannot be read giving a kernel `bash()` job
+    /// the scope at its own tree alone: the job then wrote, in another copy, what the scope refuses.
+    #[test]
+    fn a_kernel_job_under_a_scope_it_cannot_hold_everywhere_is_refused()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let made = std::env::temp_dir().join(format!("yi-kept-scope-{}", std::process::id()));
+        let repo = made.join("project");
+        std::fs::create_dir_all(&repo)?;
+        let (made, repo) = (made.canonicalize()?, repo.canonicalize()?);
+        let git = |args: &[&str]| {
+            let who = ["-c", "user.name=t", "-c", "user.email=t@t"];
+            crate::lane::git(&repo, &[&who[..], args].concat())
+        };
+        git(&["init", "-q", "-b", "main"])?;
+        git(&["commit", "-q", "--allow-empty", "-m", "first"])?;
+        git(&[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            &made.join("w").display().to_string(),
+        ])?;
+        let gitdir = repo.join(".git/worktrees/w/gitdir");
+        std::fs::remove_file(&gitdir)?;
+        std::fs::create_dir(&gitdir)?;
+        let sandbox = yi_tools::Sandbox::for_workspace(&repo, &made.join("home"), None);
+        let events = tokio::sync::broadcast::channel(4).0;
+        let broker = super::PermissionBroker::new(
+            crate::PermissionMode::Auto,
+            repo.clone(),
+            Vec::new(),
+            None,
+            events,
+        )
+        .with_sandbox(Some(sandbox.clone()));
+        broker.grant_scope("src/**")?;
+        let job = job_sandbox(Some(&broker), sandbox, &repo);
+        std::fs::remove_dir_all(&made)?;
+        let why = job.err().unwrap_or_default();
+        assert!(
+            why.contains("could not be read") && why.contains("refused"),
+            "{why}"
+        );
+        Ok(())
     }
 }

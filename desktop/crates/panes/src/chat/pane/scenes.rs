@@ -24,6 +24,7 @@ const WRITING: &str = include_str!("../../../../../fixtures/mockup/data/A2.json"
 const TURN: &str = include_str!("../../../../../fixtures/wire/turn.jsonl");
 const ALLOW: &str = include_str!("../../../../../fixtures/wire/approval-allow.jsonl");
 const TOOLS: &str = include_str!("../../../../../fixtures/wire/tools-turn.jsonl");
+const PLAN: &str = include_str!("../../../../../fixtures/wire/plan-steps.jsonl");
 /// A real server with no thread: it is up and lists none.
 const NONE: &str = include_str!("../../../../../fixtures/wire/empty-list.jsonl");
 
@@ -313,6 +314,22 @@ pub(crate) fn tools(hub: &mut Hub) {
     if let Some(chat) = hub.panes.get_mut::<Chat>(Some(SCENE_PANE)) {
         chat.steps = ["t1", "t2", "t5", "t7"].map(CallId::new).to_vec();
     }
+}
+
+/// A recorded turn that lists three todos and names its todo on each call: the whole of it.
+pub(crate) fn planned(hub: &mut Hub) {
+    let _ = play(&mut hub.model, PLAN);
+}
+
+/// The same turn up to the commit's result: the first step is done and the second is in hand.
+pub(crate) fn planning(hub: &mut Hub) {
+    let landed = "\"type\":\"tool_execution_end\",\"toolCallId\":\"p3\"";
+    let lines = PLAN.split_inclusive('\n');
+    let upto = lines.clone().position(|line| line.contains(landed));
+    let part: String = lines
+        .take(upto.map_or(0, |at| at.saturating_add(1)))
+        .collect();
+    let _ = play(&mut hub.model, &part);
 }
 
 /// A thread of `turns` turns, each a prompt and its answer, as the server streams them.

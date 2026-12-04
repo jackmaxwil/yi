@@ -6,18 +6,18 @@
 """
 import collections, json, os, queue, shutil, signal, socket as sockets, subprocess, threading, time, warnings, weakref
 
-from ._core import (ALLOW, ALWAYS, DENY, Answer, Ask, AskOption, Busy, ChildUpdate, Core, Denied, Failed,
-                    NotYet, SessionInfo, Text, Tool, ToolCall, ToolEnd, ToolStart, argv, tool)
+from ._core import (ALLOW, ALWAYS, DENY, WALL_REFUSALS, Answer, Ask, AskOption, Busy, ChildUpdate, Core, Denied, EntriesCut,
+                    Failed, NotYet, SessionInfo, Stored, Text, Tool, ToolCall, ToolEnd, ToolStart, WallRefused, argv, tool)
 from . import _inside
 from ._inside import OutsideOnly
 from ._version import VERSION as __version__
-from ._wire import AgentEvent, SessionStats
+from ._wire import AgentEvent, CheckLine as CheckRelease, Entry, SessionStats
 from . import plan as _plan
 from .plan import Plan, PlanError, Reader, Refused, SpecDrift, Stale, Todo, Writer, cmd, contract, example, schema
 
-__all__ = ["ALLOW", "ALWAYS", "DENY", "AgentEvent", "Answer", "Ask", "AskOption", "Busy", "ChildUpdate", "Daemon",
-           "Denied", "Failed", "NotYet", "OutsideOnly", "Session", "SessionInfo", "SessionStats", "Text", "Tool",
-           "ToolCall", "ToolEnd", "ToolStart", "Turn", "Yi", "ask", "connect", "run", "session", "tool", "Plan",
+__all__ = ["ALLOW", "ALWAYS", "DENY", "AgentEvent", "Answer", "Ask", "AskOption", "Busy", "CheckRelease", "ChildUpdate", "Daemon",
+           "Denied", "EntriesCut", "Entry", "Failed", "NotYet", "OutsideOnly", "Session", "SessionInfo", "SessionStats", "Stored", "Text", "Tool",
+           "ToolCall", "ToolEnd", "ToolStart", "Turn", "WallRefused", "Yi", "ask", "connect", "run", "session", "tool", "Plan",
            "PlanError", "Reader", "Refused", "SpecDrift", "Stale", "Todo", "Writer", "cmd", "contract", "example",
            "schema"]
 TAIL = 40
@@ -154,7 +154,9 @@ def timed_out(timeout, core, state):
 
 def with_tail(error, tail):
     said = "".join(tail).strip()
-    return Failed(f"{error}; yi acp said: {said}" if said else str(error), getattr(error, "answer", None))
+    told = f"{error}; yi acp said: {said}" if said else str(error)
+    kind = WallRefused if any(mark in told for mark in WALL_REFUSALS) else Failed
+    return kind(told, getattr(error, "answer", None))
 
 
 def socket_path(socket=None):
@@ -319,19 +321,19 @@ class Yi:
     def session(self, id=None, *, last=False, **options):
         return Session(self, id, last, options)
 
-    def run(self, prompt, *, schema=None, **options):
+    def run(self, prompt, *, schema=None, check=None, **options):
         s = self.session(**options)
         try:
-            turn = s.start(prompt, schema=schema)
+            turn = s.start(prompt, schema=schema, check=check)
         except BaseException:
             s.close()
             raise
         turn._owner = s
         return turn
 
-    def ask(self, prompt, *, schema=None, timeout=None, **options):
+    def ask(self, prompt, *, schema=None, check=None, timeout=None, **options):
         """`timeout=` raises TimeoutError and closes the session: an ask leaves no turn to wait on."""
-        turn = self.run(prompt, schema=schema, **options)
+        turn = self.run(prompt, schema=schema, check=check, **options)
         try:
             return turn.result(timeout=timeout)
         except TimeoutError:
@@ -480,13 +482,20 @@ class Session:
         """The version the binary reported at `initialize`."""
         return self._core.info.get("version")
 
-    def start(self, text, *, schema=None):
+    def start(self, text, *, schema=None, check=None):
         """`schema=` (a dataclass, `list[...]`, a scalar type or a JSON schema dict) asks for a typed
-        answer: Yi checks the reply and `Answer.value` holds it. It never shares a run with another prompt."""
-        return Turn(self, self._pipe.run(self._core.start(text, schema)))
+        answer: Yi checks the reply and `Answer.value` holds it. It never shares a run with another prompt.
+        `check=` (a command or a list) reruns after the run until each exits 0, re-prompting with a red
+        one's evidence; `Answer.check` says how it ended. A check that cannot start raises [Failed]."""
+        return Turn(self, self._pipe.run(self._core.start(text, schema, check)))
 
-    def prompt(self, text, *, schema=None, timeout=None):
-        return self.start(text, schema=schema).result(timeout=timeout)
+    def prompt(self, text, *, schema=None, check=None, timeout=None):
+        return self.start(text, schema=schema, check=check).result(timeout=timeout)
+
+    def queue(self, text):
+        """Hold `text` for a run of its own after every run ahead of it, in the order queued; a
+        Turn whose answer is that run's. Raises [Busy] when `QUEUE_CAP` (8) prompts already wait."""
+        return Turn(self, self._pipe.run(self._core.queue(text)))
 
     def stats(self):
         """The session's totals (`_yi/stats`): every run's record plus the late settled charges."""
@@ -652,12 +661,22 @@ class Session:
         self._pipe.run(self._core.steer(text))
 
     def cancel(self):
-        """Cancel this session's turn; on a joined session, the run in flight, whoever started it."""
+        """Cancel this session's turn, dropping every prompt queued behind it; on a joined session,
+        the run in flight, whoever started it."""
         self._pipe.run(self._core.cancel())
 
-    def events(self):
+    def events(self, since=None):
         """Every event of every run on this session from now on, any client's; it ends only when the
-        stream does, so leave it with `break`."""
+        stream does, so leave it with `break`. With `since` (an entry id, or 0 for the first), each
+        stored entry after it as a [Stored], then each one as it commits: no deltas, every entry once."""
+        if since is not None:
+            feed = self._pipe.run(self._core.entries(since))
+            try:
+                while (item := self._pipe.run(self._core.stored(feed))) is not None:
+                    yield item
+            finally:
+                self._core.unfeed(feed)
+            return
         self._core.tailing = True
         try:
             while (item := self._pipe.run(self._core.tail())) is not None:
@@ -724,12 +743,18 @@ class Turn:
     def text(self):
         return (event.delta for event in self if isinstance(event, Text))
 
+    def queue(self, text):
+        """[Session.queue]: `text` runs after this turn, and after anything queued before it."""
+        return self._session.queue(text)
+
     def steer(self, text):
         """Raises [Failed], sending nothing, once this turn has ended or while its prompt waits behind another run."""
         self._session._pipe.run(self._session._core.steer(text, self._state))
 
     def cancel(self):
-        """Raises [Failed], sending nothing, once this turn has ended or while its prompt waits behind another run."""
+        """Cancels this turn's run, and Yi drops every prompt queued behind it; a turn from `queue()`
+        not yet started is dropped alone (it ends `dropped`). Raises [Failed], sending nothing, once
+        this turn has ended, or while a prompt sent with `start()` waits behind another run."""
         self._session._pipe.run(self._session._core.cancel(self._state))
 
     def result(self, *, timeout=None):
@@ -752,14 +777,14 @@ def _client(options):
     return _DEFAULT if home is None and binary is None and env is None else Yi(home=home, bin=binary, env=env)
 
 
-def ask(prompt, *, schema=None, timeout=None, **options):
+def ask(prompt, *, schema=None, check=None, timeout=None, **options):
     """One question, one Answer: `run(prompt).result()` with the session closed after."""
-    return _client(options).ask(prompt, schema=schema, timeout=timeout, **options)
+    return _client(options).ask(prompt, schema=schema, check=check, timeout=timeout, **options)
 
 
-def run(prompt, *, schema=None, **options):
+def run(prompt, *, schema=None, check=None, **options):
     """The same turn as `ask`, returned while it runs; its session closes when the turn ends."""
-    return _client(options).run(prompt, schema=schema, **options)
+    return _client(options).run(prompt, schema=schema, check=check, **options)
 
 
 def session(id=None, *, last=False, **options):

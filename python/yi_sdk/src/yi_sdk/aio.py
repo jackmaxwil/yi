@@ -5,19 +5,20 @@
 """
 import asyncio, collections, inspect, json, threading, time, weakref
 
-from . import (ALLOW, ALWAYS, DENY, TAIL, AgentEvent, Answer, Ask, AskOption, Busy, ChildUpdate, Denied, Failed,
-               NotYet, OutsideOnly, SessionInfo, SessionStats, Text, Tool, ToolCall, ToolEnd, ToolStart, kill_group,
+from . import (ALLOW, ALWAYS, DENY, TAIL, AgentEvent, Answer, Ask, AskOption, Busy, CheckRelease, ChildUpdate, Denied, EntriesCut,
+               Failed, NotYet, OutsideOnly, SessionInfo, SessionStats, Stored, Text, Tool, ToolCall, ToolEnd, ToolStart, WallRefused, kill_group,
                kill_tree, refused, socket_path, timed_out, tool, with_tail)
 from . import Memory as _BlockingMemory
 from . import _inside, _own
 from . import Yi as _BlockingYi
 from ._core import Core, argv
+from ._wire import Entry
 from . import plan as _plan
 from .plan import Plan, PlanError, Reader, Refused, SpecDrift, Stale, Todo, Writer, cmd, contract, example, schema
 
-__all__ = ["ALLOW", "ALWAYS", "DENY", "AgentEvent", "Answer", "Ask", "AskOption", "Busy", "ChildUpdate", "Daemon",
-           "Denied", "Failed", "NotYet", "OutsideOnly", "Session", "SessionInfo", "SessionStats", "Text", "Tool",
-           "ToolCall", "ToolEnd", "ToolStart", "Turn", "Yi", "ask", "connect", "run", "session", "tool", "Plan",
+__all__ = ["ALLOW", "ALWAYS", "DENY", "AgentEvent", "Answer", "Ask", "AskOption", "Busy", "CheckRelease", "ChildUpdate", "Daemon",
+           "Denied", "EntriesCut", "Entry", "Failed", "NotYet", "OutsideOnly", "Session", "SessionInfo", "SessionStats", "Stored", "Text", "Tool",
+           "ToolCall", "ToolEnd", "ToolStart", "Turn", "WallRefused", "Yi", "ask", "connect", "run", "session", "tool", "Plan",
            "PlanError", "Reader", "Refused", "SpecDrift", "Stale", "Todo", "Writer", "cmd", "contract", "example",
            "schema"]
 
@@ -151,18 +152,18 @@ class Yi(_BlockingYi):
     def session(self, id=None, *, last=False, **options):
         return Session(self, id, last, options)
 
-    async def run(self, prompt, *, schema=None, **options):
+    async def run(self, prompt, *, schema=None, check=None, **options):
         s = await self.session(**options)
         try:
-            turn = await s.start(prompt, schema=schema)
+            turn = await s.start(prompt, schema=schema, check=check)
         except BaseException:
             await s.close()
             raise
         turn._owner = s
         return turn
 
-    async def ask(self, prompt, *, schema=None, timeout=None, **options):
-        turn = await self.run(prompt, schema=schema, **options)
+    async def ask(self, prompt, *, schema=None, check=None, timeout=None, **options):
+        turn = await self.run(prompt, schema=schema, check=check, **options)
         try:
             return await turn.result(timeout=timeout)
         except TimeoutError:
@@ -299,11 +300,14 @@ class Session:
     def version(self):
         return self._core.info.get("version")
 
-    async def start(self, text, *, schema=None):
-        return Turn(self, await self.pipe.run(self._core.start(text, schema)))
+    async def start(self, text, *, schema=None, check=None):
+        return Turn(self, await self.pipe.run(self._core.start(text, schema, check)))
 
-    async def prompt(self, text, *, schema=None, timeout=None):
-        return await (await self.start(text, schema=schema)).result(timeout=timeout)
+    async def prompt(self, text, *, schema=None, check=None, timeout=None):
+        return await (await self.start(text, schema=schema, check=check)).result(timeout=timeout)
+
+    async def queue(self, text):
+        return Turn(self, await self.pipe.run(self._core.queue(text)))
 
     async def stats(self):
         return await self.pipe.run(self._core.stats())
@@ -428,7 +432,15 @@ class Session:
     async def cancel(self):
         await self.pipe.run(self._core.cancel())
 
-    async def events(self):
+    async def events(self, since=None):
+        if since is not None:
+            feed = await self.pipe.run(self._core.entries(since))
+            try:
+                while (item := await self.pipe.run(self._core.stored(feed))) is not None:
+                    yield item
+            finally:
+                self._core.unfeed(feed)
+            return
         self._core.tailing = True
         try:
             while (item := await self.pipe.run(self._core.tail())) is not None:
@@ -504,6 +516,9 @@ class Turn:
             if isinstance(event, Text):
                 yield event.delta
 
+    async def queue(self, text):
+        return await self._session.queue(text)
+
     async def steer(self, text):
         await self._session.pipe.run(self._session._core.steer(text, self._state))
 
@@ -532,12 +547,12 @@ def session(id=None, *, last=False, **options):
     return Cell(ask)
 
 
-async def run(prompt, *, schema=None, **options):
+async def run(prompt, *, schema=None, check=None, **options):
     _inside.outside("run")
-    return await _client(options).run(prompt, schema=schema, **options)
+    return await _client(options).run(prompt, schema=schema, check=check, **options)
 
 
-async def ask(prompt, *, schema=None, timeout=None, **options):
+async def ask(prompt, *, schema=None, check=None, timeout=None, **options):
     """`(await run(prompt)).result()`, the session closed after."""
     _inside.outside("ask")
-    return await _client(options).ask(prompt, schema=schema, timeout=timeout, **options)
+    return await _client(options).ask(prompt, schema=schema, check=check, timeout=timeout, **options)

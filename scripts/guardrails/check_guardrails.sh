@@ -104,6 +104,7 @@ run "$PY" scripts/guardrails/check_panic.py
 run "$PY" scripts/guardrails/check_host_git.py
 run "$PY" scripts/guardrails/check_changes.py
 run "$PY" scripts/guardrails/check_intent.py
+run "$PY" scripts/guardrails/check_docs_reference.py
 run "$PY" scripts/guardrails/check_comments.py
 run "$PY" scripts/guardrails/check_file_size.py
 run "$PY" scripts/guardrails/check_crate_size.py
@@ -199,6 +200,7 @@ run "$PY" scripts/guardrails/check_pr_metadata.py --selfcheck
 # refusals are rules over text, so only this flag proves each refusal fires.
 run "$PY" scripts/guardrails/check_changes.py --selfcheck
 run "$PY" scripts/guardrails/check_intent.py --selfcheck
+run "$PY" scripts/guardrails/check_docs_reference.py --selfcheck
 # The recorder numbers versions and decisions on main, where a wrong order is a renumbering
 # nobody can undo; only this flag runs it over real change files in their real landing order.
 if [ "$FAST" -eq 1 ]; then
@@ -210,6 +212,9 @@ fi
 # commits; the deletion carve-out is a rule over file statuses, so only this flag proves it.
 run "$PY" scripts/guardrails/check_commit_style.py --selfcheck
 run "$PY" scripts/pr_queue.py --selfcheck
+run "$PY" scripts/queue_program.py --selfcheck
+run "$PY" scripts/queue_shadow.py --selfcheck
+run "$PY" scripts/review_program.py --selfcheck
 # The landing verbs decide from the forge's answers — behind, failed, ready — and a
 # decision read wrong retries a refusal forever; only this flag walks the table.
 run "$PY" scripts/forge_pr.py --selfcheck

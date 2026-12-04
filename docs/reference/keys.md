@@ -1,4 +1,4 @@
-# Keys
+# Console keys
 
 `yi` starts a daemon (`yi serve`) on `~/.yi/daemon.sock` if none is listening and
 opens the workspace over it. The daemon owns every session and its worker; the

@@ -39,6 +39,9 @@ pub fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
         reason = "process spawns live in yi-tools; every spawn routes through run_captured via this constructor"
     )]
     let mut process = Command::new(program);
+    for variable in yi_types::HOST_ONLY_VARS {
+        process.env_remove(variable);
+    }
     if let Some(home) = crate::plugin::home() {
         plugin_env(&mut process, &home);
     }

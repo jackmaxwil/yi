@@ -131,11 +131,27 @@ pub(crate) fn walled_refusal(path: &std::path::Path) -> String {
     ))
 }
 
-/// A walled session's call that would leave a sandbox that exists (#1001).
+/// A scoped session's retry of a write its scope refused: no approval opens a scope (#2587).
+pub(crate) fn scope_refusal(path: &std::path::Path) -> String {
+    format!(
+        "Denied by the write scope: the sandbox refused this command's last contained run at `{}`, outside this session's write scope, which no rule or approval opens. Leave it unchanged and say in your answer what the fix needs there.",
+        path.display()
+    )
+}
+
+/// A walled or scoped session's call that would leave a sandbox that exists (#1001, #2583).
 pub(crate) fn walled_host_refusal(why: &str) -> String {
-    wall_denial(&format!(
-        "this command would run outside the sandbox ({why}), and a walled session's commands never leave it"
-    ))
+    format!(
+        "Denied by the wall: this command would run outside the sandbox ({why}). This session has a wall or a write scope, so its commands never leave the sandbox, whatever an allow rule or an approval says. Do the work inside the sandbox, or report what you could not do."
+    )
+}
+
+/// Invariant: a rule or an approval never takes a walled or scoped session's call out of the
+/// sandbox; it runs there, the wall's network entries held by the egress proxy (#2583).
+pub(crate) fn held_inside(why: &str) -> String {
+    format!(
+        "it runs inside the sandbox though it needs {why}, since this session has a wall or a write scope and no rule or approval runs its commands outside; whatever the sandbox and the wall refuse stays refused"
+    )
 }
 
 /// A walled session's command that runs outside the sandbox, naming a walled root (#1001).

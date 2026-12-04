@@ -1,8 +1,8 @@
 # The Python SDK's release: a `yi-sdk-v<version>` tag builds python/yi_sdk and uploads the wheel and sdist to this
 # forge's own package index (never PyPI). The binary's release is release.yml, which runs only on a schedule and
 # publishes `v<version>` tags; nothing here starts on those, and nothing there starts on this tag.
-# Secret: SDK_PACKAGES_TOKEN, a token with write:package; without it the job's own token is tried, which this
-# forge may refuse for packages.
+# Secret: SDK_PACKAGES_TOKEN, a token of this forge with package read and write. The job's own token is not tried:
+# this forge refuses it for packages (the first tagged run, 2026-12-02).
 name: sdk-release
 
 on:
@@ -30,8 +30,7 @@ jobs:
         env:
           FORGEJO_URL: ${{ github.server_url }}
           FORGEJO_OWNER: ${{ github.repository_owner }}
-          SDK_TOKEN: ${{ secrets.SDK_PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
-          SDK_SECRET_SET: ${{ secrets.SDK_PACKAGES_TOKEN != '' }}
+          SDK_TOKEN: ${{ secrets.SDK_PACKAGES_TOKEN }}
           TAG: ${{ github.ref_name }}
         # Incident: the runner's bare python3 is 3.10 and the version reader needs tomllib, so the first tagged run died
         # before it built anything; py.sh is the interpreter ladder the gates use.
@@ -40,6 +39,5 @@ jobs:
         env:
           FORGEJO_URL: ${{ github.server_url }}
           FORGEJO_OWNER: ${{ github.repository_owner }}
-          SDK_TOKEN: ${{ secrets.SDK_PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
-          SDK_SECRET_SET: ${{ secrets.SDK_PACKAGES_TOKEN != '' }}
+          SDK_TOKEN: ${{ secrets.SDK_PACKAGES_TOKEN }}
         run: '"$(scripts/py.sh)" scripts/sdk_release.py installs'

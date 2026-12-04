@@ -28,7 +28,7 @@ mod runs;
 pub(crate) mod service;
 pub(crate) mod split;
 pub(crate) mod trail;
-pub(crate) use record::{AMBIGUOUS, INTERRUPTED, Step, preview};
+pub(crate) use record::{AMBIGUOUS, Billing, INTERRUPTED, Step, preview};
 pub use record::{ChildFeed, PARENT_CLOSED, PARENT_NAME};
 pub(crate) use runs::schema_answer;
 pub(crate) use service::Standing;
@@ -45,7 +45,7 @@ pub(crate) struct ChildRecord {
     spawned_by: Option<String>,
     pub(crate) worktree: Option<crate::lane::fork::ChildTree>,
     /// The container this child's bash runs in; it goes when the record does (D286).
-    _container: Option<crate::node::Container>,
+    pub(crate) container: Option<crate::node::Container>,
     /// How the worktree goes at reap, once the engine has journaled it (plan section 6.6).
     pub(crate) disposition: Option<yi_types::plan::op::Choice>,
     /// Dispatched by the plan engine: its worktree goes through `submit` or a journaled
@@ -463,7 +463,7 @@ impl SubagentHost {
         }
         let requested_name = optional_string(&kwargs, "name")?;
         let fork = parse_fork(&kwargs)?;
-        let isolation = parse_isolation(&kwargs)?;
+        let isolation = build::under_image(parse_isolation(&kwargs)?, self.held_wall().image);
         let check = optional_string(&kwargs, "check")?;
         let context = crate::mailbox::context_block(&kwargs)?;
         let ask = crate::lease::Ask::from_kwargs(&kwargs)?;
@@ -517,7 +517,7 @@ impl SubagentHost {
             Isolation::None => (None, None),
             Isolation::Worktree | Isolation::Container(_) => {
                 let in_image = matches!(isolation, Isolation::Container(_));
-                let (tree, rows) = self.fork_child_tree(&child_id, &kwargs, in_image)?;
+                let (tree, rows) = self.fork_child_tree(&child_id, &kwargs, in_image, &mut cast)?;
                 let left_out = (!rows.is_empty()).then(|| rows.join("\n"));
                 (Some(tree), left_out)
             }
@@ -530,7 +530,7 @@ impl SubagentHost {
             }
             _ => None,
         };
-        cast.2.container = container.as_ref().map(|held| held.name().to_owned());
+        cast.2.container = (container.as_ref().map(|up| up.name().to_owned())).or(cast.2.container);
         let (child, family) =
             self.build(cast, &session_name, spawn_dir.path(), cwd, &lease, None)?;
         let (trail, rows) =
@@ -561,7 +561,7 @@ impl SubagentHost {
                     trail,
                     spawned_by: self.spawning_cell(),
                     worktree,
-                    _container: container,
+                    container,
                     disposition: None,
                     managed: false,
                     standing,

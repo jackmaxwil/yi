@@ -2,6 +2,7 @@
 import json, os, pathlib, re, subprocess, sys, types, unittest
 
 from yi_sdk.kit import forge
+from yi_sdk.kit.table import Table
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "examples"))
@@ -40,13 +41,42 @@ class KitRows(unittest.TestCase):
         self.assertEqual(str(raised.exception), "#7's comments: database is locked")
 
 
+# The merge queue's first candidate rows, over the facts they read.
+QUEUE = Table("rules", (("landed", lambda o: o["candidate"] and o["in_main"], "finish"),
+                        ("base moved", lambda o: o["candidate"] and o["base"] != o["main"], "drop"),
+                        ("nothing to do", lambda o: True, "idle")))
+LANDED = {"candidate": "c", "in_main": True, "base": "m", "main": "n"}
+
+
+class KitTable(unittest.TestCase):
+    def test_the_first_row_that_holds_decides_and_off_skips_only_that_row(self):
+        self.assertEqual(QUEUE.first(LANDED)[2], "finish")
+        self.assertEqual(QUEUE.first(LANDED, off="landed")[2], "drop")
+        self.assertEqual(QUEUE.first({**LANDED, "candidate": None})[0], "nothing to do")
+        self.assertIsNone(Table("empty", ()).first(LANDED))
+
+    def test_refute_names_the_rows_no_case_needs(self):
+        cases = ((LANDED, "finish"), ({**LANDED, "candidate": None}, "idle"))
+        check = lambda off: [want for facts, want in cases if (QUEUE.first(facts, off) or (None,) * 3)[2] != want]
+        self.assertEqual(QUEUE.refute(check), ["base moved"])
+
+    def test_rows_given_as_a_generator_are_all_kept(self):
+        table = Table("made", (row for row in QUEUE.rows))
+        self.assertEqual([row[0] for row in table.rows], ["landed", "base moved", "nothing to do"])
+        self.assertEqual(table.first(LANDED)[2], "finish")
+
+    def test_two_rows_of_one_name_are_refused(self):
+        with self.assertRaises(ValueError):
+            Table("twice", (("a", bool), ("a", bool)))
+
+
 class KitImport(unittest.TestCase):
     def test_a_shallow_install_imports_and_says_why_its_selfchecks_cannot_run(self):
         # `pip install --target /opt/app` puts the kit at /opt/app/yi_sdk/kit, five directories from the root.
         kit = pathlib.Path(forge.__file__).parent
         for name in ("forge", "gitrun", "ledger"):
             module = types.ModuleType(name)
-            module.__file__ = f"/opt/app/yi_sdk/kit/{name}.py"
+            module.__file__, module.__package__ = f"/opt/app/yi_sdk/kit/{name}.py", "yi_sdk.kit"
             exec(compile((kit / f"{name}.py").read_text(), module.__file__, "exec"), module.__dict__)
             needs = {"forge": "graph", "ledger": "recorded"}.get(name)
             if needs:
@@ -62,7 +92,7 @@ class KitImport(unittest.TestCase):
         self.assertEqual(self.run_python("import sys, yi_sdk; print(sorted(m for m in sys.modules if m.startswith('yi_sdk.kit')))"), "[]\n")
 
     def test_the_kit_imports_the_standard_library_only(self):
-        code = ("import os, sys, sysconfig; before = set(sys.modules); from yi_sdk.kit import forge, gitrun, ledger; "
+        code = ("import os, sys, sysconfig; before = set(sys.modules); from yi_sdk.kit import forge, gitrun, ledger, table; "
                 "homes = tuple(os.path.realpath(p) for p in (sysconfig.get_path('stdlib'), sysconfig.get_path('platstdlib'), sys.modules['yi_sdk'].__path__[0])); "
                 "print(sorted(m for m in set(sys.modules) - before if not os.path.realpath(getattr(sys.modules[m], '__file__', None) or homes[0]).startswith(homes)))")
         self.assertEqual(self.run_python(code), "[]\n")

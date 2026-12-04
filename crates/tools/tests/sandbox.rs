@@ -147,6 +147,9 @@ fn a_value_error_is_no_network_refusal() {
         sealed: Vec::new(),
         host_owned: Vec::new(),
         spared: Vec::new(),
+        walled: Vec::new(),
+        scope: None,
+        loopback: None,
     };
     let refused = |code, output: &str, command: &str| {
         sandbox_refusal(&sandbox, cwd, Some(code), output, command).is_some()
@@ -178,6 +181,9 @@ fn a_denial_is_only_claimed_when_the_output_says_so() {
         sealed: Vec::new(),
         host_owned: Vec::new(),
         spared: Vec::new(),
+        walled: Vec::new(),
+        scope: None,
+        loopback: None,
     };
     let hint = |code, output: &str, command: &str| {
         sandbox_refusal(&sandbox, cwd, Some(code), output, command)
@@ -227,6 +233,9 @@ fn home_project() -> Result<(Sandbox, PathBuf), Box<dyn Error>> {
         sealed: Vec::new(),
         host_owned: Vec::new(),
         spared: Vec::new(),
+        walled: Vec::new(),
+        scope: None,
+        loopback: None,
     };
     Ok((sandbox, home))
 }
@@ -476,6 +485,9 @@ fn a_contained_command_writes_only_where_the_policy_says() -> TestResult {
         sealed: Vec::new(),
         host_owned: Vec::new(),
         spared: Vec::new(),
+        walled: Vec::new(),
+        scope: None,
+        loopback: None,
     };
 
     let (code, output) = run("echo contained > inside.txt", &project, Some(&sandbox))?;
@@ -681,6 +693,9 @@ fn a_contained_command_reads_the_tree_but_not_the_keys() -> TestResult {
         sealed: Vec::new(),
         host_owned: Vec::new(),
         spared: Vec::new(),
+        walled: Vec::new(),
+        scope: None,
+        loopback: None,
     };
 
     let ordinary = format!("cat {}", home.join("notes.md").display());
@@ -722,6 +737,9 @@ fn a_spared_writable_root_takes_writes_and_a_spared_path_only_reads() -> TestRes
         sealed: Vec::new(),
         host_owned: Vec::new(),
         spared: vec![spelled, spill],
+        walled: Vec::new(),
+        scope: None,
+        loopback: None,
     };
     let script = "cat store/state/f store/spill/f store/f store/state/secret/f; \
         echo x > store/state/new && echo wrote-state; echo x > store/spill/new && echo wrote-spill; \
@@ -1591,6 +1609,26 @@ fn a_process_inside_a_sandbox_is_not_sandbox_capable() -> TestResult {
     let outer = "(version 1)(allow default)(deny file-write* (subpath \"/yi-no-such-root\"))";
     assert_eq!(reported_availability(None)?, "true");
     assert_eq!(reported_availability(Some(outer))?, "false");
+    Ok(())
+}
+
+/// Dies with an open scope folder's own path taking a link or a file once the folder is gone from
+/// the host side: `ln -s . docs` would reopen the tree. A Seatbelt rule, so only macOS runs this.
+#[test]
+fn only_a_directory_may_stand_at_an_open_scope_folders_path() -> TestResult {
+    seatbelt()?;
+    let (_root, project, home) = workspace("scope-path")?;
+    std::fs::create_dir_all(project.join("docs"))?;
+    let scoped = Sandbox::for_workspace(&project, &home, None);
+    let scoped = scoped.scoped(&project, &["docs/**".to_owned()]);
+    std::fs::remove_dir(project.join("docs"))?;
+    for refused in ["ln -s . docs", "touch docs"] {
+        assert_ne!(run(refused, &project, Some(&scoped))?.0, 0, "{refused}");
+        let stands = std::fs::symlink_metadata(project.join("docs"));
+        assert!(stands.is_err(), "{refused} left {stands:?}");
+    }
+    assert_eq!(run("mkdir docs", &project, Some(&scoped))?.0, 0);
+    assert!(project.join("docs").is_dir());
     Ok(())
 }
 

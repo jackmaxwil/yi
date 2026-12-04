@@ -15,6 +15,22 @@ pub const PROVIDER_KEY_VARS: [(&str, &str); 5] = [
     ("google", "GEMINI_API_KEY"),
 ];
 
+/// Set by `yi serve` on a worker it starts, to the daemon's pid: a worker keeps a session's
+/// journaled deadline across rebuilds; a process that is not the daemon's child ignores it.
+pub const SERVED_WORKER_VAR: &str = "YI_SERVED_WORKER";
+
+/// A host reading admission uses in place of the live one (`cpus=8 load=200`, KiB for `mem`,
+/// `disk`, `disk_size`), set by whoever starts yi, such as a test rig; model-run code never sees it.
+pub const HOST_SAMPLE_VAR: &str = "YI_HOST_SAMPLE";
+
+/// Variables meant for the one process Yi set them on: every child Yi builds drops them.
+pub const HOST_ONLY_VARS: [&str; 2] = [SERVED_WORKER_VAR, HOST_SAMPLE_VAR];
+
+/// What a process running code the model wrote never inherits: provider keys and host-only marks.
+pub fn child_dropped_vars() -> impl Iterator<Item = &'static str> {
+    (PROVIDER_KEY_VARS.into_iter().map(|(_, var)| var)).chain(HOST_ONLY_VARS)
+}
+
 /// The providers the compiled-in catalog carries, in its load order; a custom provider in
 /// `config.json` may take none of these ids.
 pub const CATALOG_PROVIDERS: [&str; 8] = [
@@ -87,6 +103,7 @@ pub mod status_mark;
 pub mod subagent;
 pub mod telemetry;
 pub mod todo;
+pub mod todo_row;
 pub mod tool_value;
 pub mod trace;
 pub mod url;

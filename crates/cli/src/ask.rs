@@ -49,8 +49,20 @@ pub(super) fn run(args: &Args) -> i32 {
             return early_final(args.json, code, &class, "the async runtime did not start");
         }
     };
+    if let Err(refused) = args.name_free() {
+        let (class, reason) = (refused.class.clone(), refused.reason.clone());
+        return early_final(args.json, exit_refused(refused), &class, &reason);
+    }
     // Session wiring spawns runtime tasks, so the runtime context must exist before it.
     let target = session_target(args);
+    let kept = match args.kept(target.exists.then_some(target.id.as_str())) {
+        Ok(kept) => kept,
+        Err(refused) => {
+            let (class, reason) = (refused.class.clone(), refused.reason.clone());
+            return early_final(args.json, exit_refused(refused), &class, &reason);
+        }
+    };
+    let args = &kept;
     let (session, host) = {
         let _guard = runtime.enter();
         let asker: Option<yi_runtime::Asker> =
@@ -72,9 +84,17 @@ pub(super) fn run(args: &Args) -> i32 {
         }
     };
     let lane = session.lane();
-    let checks = args.check.clone();
     let dir = crate::work_dir(lane.as_ref().and_then(|lane| lane.path()), args);
-    if let Some(refusal) = crate::ask_check::first_refusal(&checks, &dir) {
+    let reserve = args.deadline.map_or(SHUTDOWN_GRACE, |secs| {
+        SHUTDOWN_GRACE.min(Duration::from_secs(secs) / 16)
+    });
+    let ends = deadline.and_then(|at| at.checked_sub(reserve));
+    let chase = (!args.check.is_empty())
+        .then(|| yi_runtime::goal::chase::Chase::new(&session, args.check.clone(), dir));
+    if let Some(refusal) = chase
+        .as_ref()
+        .and_then(yi_runtime::goal::chase::Chase::refusal)
+    {
         release_lane(lane.as_deref());
         return refuse(args.json, 2, &config, &refusal);
     }
@@ -105,10 +125,6 @@ pub(super) fn run(args: &Args) -> i32 {
         Some(Err(error)) => return refuse(args.json, 2, &config, &error),
         None => None,
     };
-    let reserve = args.deadline.map_or(SHUTDOWN_GRACE, |secs| {
-        SHUTDOWN_GRACE.min(Duration::from_secs(secs) / 16)
-    });
-    let ends = deadline.and_then(|at| at.checked_sub(reserve));
     let modes = Modes {
         json: args.json,
         eval: args.eval,
@@ -136,8 +152,8 @@ pub(super) fn run(args: &Args) -> i32 {
             deadline,
         };
         let mut outcome = stream(&screen).await;
-        if !checks.is_empty() {
-            outcome = crate::ask_check::chase(&screen, &checks, &dir, outcome).await;
+        if let Some(mut chase) = chase {
+            outcome = crate::ask_check::chase(&screen, &mut chase, outcome).await;
         }
         if let Some((said, line)) = leftovers_now(&session, &host) {
             eprintln!("warning: {said}");
@@ -145,7 +161,7 @@ pub(super) fn run(args: &Args) -> i32 {
                 crate::print_json(serde_json::to_string(&AskLine::Leftovers(line)));
             }
         }
-        (outcome.code, Some(outcome.line))
+        (outcome.code.max(unsaved(&session)), Some(outcome.line))
     });
     let shutdown = || {
         crate::end_host(runtime, &closing, left(deadline));
@@ -156,6 +172,15 @@ pub(super) fn run(args: &Args) -> i32 {
         crate::print_json(serde_json::to_string(&AskLine::Final(line)));
     }
     code
+}
+
+/// A save the session failed is said once, and the run exits nonzero for it.
+fn unsaved(session: &yi_runtime::AgentSession) -> i32 {
+    let said = session.take_save_failure();
+    if let Some(said) = &said {
+        eprintln!("yi: {said}");
+    }
+    i32::from(said.is_some())
 }
 
 /// Invariant: the run's usage is summed only once every row it can still bill has landed:
@@ -296,7 +321,13 @@ pub(super) async fn stream(screen: &Screen<'_>) -> Outcome {
     );
     let held = || host.holds_owner();
     let working = || host.holds_owner() || session.status() != Status::Idle;
-    let (code, line) = follow(session.subscribe(), [&held, &working], modes, schema, ends).await;
+    let (mut code, mut line) =
+        follow(session.subscribe(), [&held, &working], modes, schema, ends).await;
+    if let Some(spent) = session.lease_spent() {
+        line = yi_runtime::run_close::leased(line, Some(spent));
+        eprintln!("error: {}", line.message.as_deref().unwrap_or_default());
+        code = EXIT_QUOTA;
+    }
     // Incident: nothing drove the runtime after the deadline, so a looping cell outlived it.
     if session.status() != Status::Idle {
         session.abort();

@@ -86,7 +86,8 @@ class Inside(unittest.TestCase):
             said[name] = str(refused.exception)
         self.assertIn("start a child instead", said["prompt"])
         self.assertTrue(said["stats"].startswith("_yi/stats: a program inside Yi reaches its session"), said)
-        for options in ({"model": "faux/faux-1"}, {"cwd": "."}, {"tools": []}, {"approve": "yolo"}, {"id": "x"}):
+        for options in ({"model": "faux/faux-1"}, {"cwd": "."}, {"tools": []}, {"approve": "yolo"}, {"id": "x"},
+                        {"scope": "docs/**"}, {"deny_url": ["https://x.test"]}):
             with self.subTest(options), self.assertRaises(yi.OutsideOnly) as refused:
                 yi.session(**options)
             self.assertIn(f"{next(iter(options))}=: it picks or launches a session", str(refused.exception))

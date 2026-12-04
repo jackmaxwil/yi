@@ -6,7 +6,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::json;
-use yi_acp::cells::{MAX_CELL_BYTES, MAX_QUEUED_CELLS, UserCell, UserCells, cell_code};
+use yi_acp::cells::{
+    MAX_CELL_BYTES, MAX_QUEUED_CELLS, MAX_TOKEN_BYTES, UserCell, UserCells, cell_code,
+};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -23,6 +25,7 @@ fn pending_cell() -> (UserCell, Arc<AtomicBool>) {
     let task = tokio::spawn(std::future::pending::<()>());
     (
         UserCell {
+            id: String::new(),
             cancelled: Arc::clone(&cancelled),
             task,
         },
@@ -34,7 +37,9 @@ fn pending_cell() -> (UserCell, Arc<AtomicBool>) {
 fn a_cell_past_the_size_cap_is_refused_before_anything_spawns() -> TestResult {
     let at_cap = "x".repeat(MAX_CELL_BYTES);
     assert_eq!(
-        ok("a cell at the cap", cell_code(&json!({ "code": at_cap })))?.len(),
+        ok("a cell at the cap", cell_code(&json!({ "code": at_cap })))?
+            .0
+            .len(),
         MAX_CELL_BYTES
     );
     let over = "x".repeat(MAX_CELL_BYTES.saturating_add(1));
@@ -44,10 +49,30 @@ fn a_cell_past_the_size_cap_is_refused_before_anything_spawns() -> TestResult {
     assert_eq!(code, -32602);
     assert!(message.contains("64 KB"), "{message}");
     assert_eq!(
-        ok("a missing code", cell_code(&json!({})))?,
+        ok("a missing code", cell_code(&json!({})))?.0,
         "",
         "a missing code is an empty cell"
     );
+    Ok(())
+}
+
+/// Dies with a token past its cap reaching the ask, or one at the cap refused: the token is the
+/// client's and is echoed on every ask about its cell.
+#[test]
+fn a_cells_token_past_its_cap_is_refused_before_anything_spawns() -> TestResult {
+    let at_cap = "t".repeat(MAX_TOKEN_BYTES);
+    let kept = ok(
+        "a token at the cap",
+        cell_code(&json!({"code": "1", "token": at_cap})),
+    )?
+    .1;
+    assert_eq!(kept.map(|token| token.len()), Some(MAX_TOKEN_BYTES));
+    let over = "t".repeat(MAX_TOKEN_BYTES.saturating_add(1));
+    let (code, message) = cell_code(&json!({"code": "1", "token": over}))
+        .err()
+        .ok_or("a token one byte over the cap must be refused")?;
+    assert_eq!(code, -32602);
+    assert!(message.contains("128 bytes"), "{message}");
     Ok(())
 }
 
@@ -78,6 +103,7 @@ async fn the_queue_refuses_a_ninth_cell_and_a_finished_one_makes_room() -> TestR
     cells.track(
         "s3",
         UserCell {
+            id: String::new(),
             cancelled: Arc::new(AtomicBool::new(false)),
             task: done,
         },

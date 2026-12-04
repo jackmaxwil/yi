@@ -31,31 +31,53 @@ pub(crate) type Claimed = (
     Option<yi_runtime::lane::Pool>,
 );
 
-/// D119: a root session claims a lane unless `--here`, `lanes.enabled: false` or no
-/// repository; a full pool at an interactive start asks, outside the pool lock (D144).
+/// D119: a root session claims a lane unless `--here`, `lanes.enabled: false` (which
+/// `--isolation worktree` outranks) or no repository; a full pool interactively asks (D144).
 pub(crate) fn claim_lane(
     args: &Args,
     home: &std::path::Path,
     session: Option<&str>,
 ) -> Result<Claimed, String> {
     use yi_runtime::lane::{LaneError, Pool, land::claim_root};
+    let stays = args.here || (!args.worktree && configured_lanes().enabled == Some(false));
     let pool = match Pool::open(home, &effective_cwd(args), lane_slots()) {
         Ok(pool) => pool,
+        Err(LaneError::NotARepo(dir)) if args.worktree => {
+            let image = args
+                .container
+                .as_ref()
+                .map(|image| format!("container:{image}"));
+            return Err(format!(
+                "--isolation {}: {} is in no git repository, so there is no worktree to claim",
+                image.as_deref().unwrap_or("worktree"),
+                dir.display()
+            ));
+        }
         Err(LaneError::NotARepo(_)) => return Ok((None, None)),
+        Err(LaneError::NoWorkTree(dir)) if !asked(args) => {
+            if !stays {
+                eprintln!(
+                    "note: working in this directory: no lane can be claimed, since {} is not the `.git` folder of a work tree around it",
+                    dir.display()
+                );
+            }
+            return Ok((None, None));
+        }
         Err(error) => return Err(error.to_string()),
     };
-    if args.here || configured_lanes().enabled == Some(false) {
+    if stays {
         return Ok((None, Some(pool)));
     }
     let session = session
         .map(str::to_owned)
         .or_else(|| resume_id(args))
         .unwrap_or_else(|| format!("pid-{}", std::process::id()));
-    let claimed = match claim_root(&pool, &session) {
+    let scope = args.repo_scope(&effective_cwd(args));
+    let claimed = match claim_root(&pool, &session, &scope) {
         Ok(claimed) => claimed,
         Err(LaneError::PoolFull { .. }) if interactive() && !args.headless => {
             offer_left_slot(&pool)?;
-            claim_root(&pool, &session).map_err(|error| error.to_string())?
+            claim_root(&pool, &session, &scope).map_err(|error| error.to_string())?
         }
         Err(error) => return Err(error.to_string()),
     };
@@ -64,6 +86,11 @@ pub(crate) fn claim_lane(
         eprintln!("warning: {notice}");
     }
     Ok((Some(lane), Some(pool)))
+}
+
+/// A lane named on the command line, which a repository with no work tree refuses.
+fn asked(args: &Args) -> bool {
+    args.worktree || args.flags.iter().any(|flag| flag == "lanes")
 }
 
 fn interactive() -> bool {
@@ -124,6 +151,40 @@ fn offer_left_slot(pool: &yi_runtime::lane::Pool) -> Result<(), String> {
     Ok(())
 }
 
+fn placing(reason: String) -> crate::Refused {
+    crate::Refused {
+        code: 1,
+        reason: format!("container: {reason}"),
+        class: yi_types::telemetry::ErrorClass::RefusalLane,
+    }
+}
+
+/// Refused before a lane is claimed: a node whose card lacks `container` places nothing.
+pub(crate) fn placeable(args: &Args, home: &std::path::Path) -> Result<(), crate::Refused> {
+    let image = args.container.as_ref();
+    image.map_or(Ok(()), |image| {
+        yi_runtime::node::placeable(home, image).map_err(placing)
+    })
+}
+
+/// `--isolation container:<image>`: one container over the root's lane, named on its wall.
+pub(crate) fn contain(
+    args: &Args,
+    lane: Option<&yi_runtime::lane::Lane>,
+    wall: &mut yi_runtime::Wall,
+) -> Result<Option<yi_runtime::node::Container>, crate::Refused> {
+    let Some(image) = &args.container else {
+        return Ok(None);
+    };
+    let lane = lane.ok_or_else(|| placing("no lane was claimed to run it over".to_owned()))?;
+    let notice = |text: &str| eprintln!("{text}");
+    let up = yi_runtime::node::Container::up(image, lane.path(), &notice);
+    let marker = yi_runtime::lane::land::container_marker(lane);
+    let up = up.and_then(|up| up.marked(marker)).map_err(placing)?;
+    (wall.container, wall.image) = (Some(up.name().to_owned()), Some(image.clone()));
+    Ok(Some(up))
+}
+
 pub(crate) fn release_lane(lane: Option<&yi_runtime::lane::land::LaneHandle>) {
     let _span = yi_types::trace::span("lane.release");
     match lane.map(|lane| lane.release()) {
@@ -149,6 +210,13 @@ pub(crate) fn run_lanes(args: &Args) -> i32 {
     let pool = match yi_runtime::lane::Pool::open(crate::home(), &effective_cwd(args), lane_slots())
     {
         Ok(pool) => pool,
+        Err(yi_runtime::lane::LaneError::NoWorkTree(dir)) => {
+            println!(
+                "no lanes: {} is not the `.git` folder of a work tree around it",
+                dir.display()
+            );
+            return 0;
+        }
         Err(error) => {
             eprintln!("error: {error}");
             return 1;

@@ -169,17 +169,17 @@ fn every_line_rendered_today_renders_from_the_graph() -> TestResult {
     assert_eq!(
         todo_lines("- [>] t1 ship\n- [ ] t2 test\n- [ ] \"{name}\"\n- [ ] t4 late\n- [!] t5 held")?,
         [
-            "next: done t1 evidence=`<command>` <output line> · block t1 on user · drop t1 <reason>",
-            "next: start t2 · drop t2 <reason>",
-            "next: start \"\\\"{name}\\\"\" · drop \"\\\"{name}\\\"\" <reason>",
+            "next: the call that finishes it carries todo `t1 done` · block t1 on user · drop t1 <reason>",
+            "next: its first call carries todo `t2` · drop t2 <reason>",
+            "next: its first call carries todo `\"\\\"{name}\\\"\"` · drop \"\\\"{name}\\\"\" <reason>",
         ]
     );
     assert_eq!(
         todo_lines("- [ ] a\n- [ ] b\n- [ ] c\n- [ ] d")?,
         [
-            "next: start \"a\" · drop \"a\" <reason>",
-            "next: start \"b\" · drop \"b\" <reason>",
-            "next: start \"c\" · drop \"c\" <reason>",
+            "next: its first call carries todo `\"a\"` · drop \"a\" <reason>",
+            "next: its first call carries todo `\"b\"` · drop \"b\" <reason>",
+            "next: its first call carries todo `\"c\"` · drop \"c\" <reason>",
         ]
     );
     assert_eq!(

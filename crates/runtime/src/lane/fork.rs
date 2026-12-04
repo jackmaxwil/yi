@@ -78,11 +78,17 @@ pub struct Carry {
     pub dirt: bool,
     /// Cut here rather than at the parent's `HEAD`.
     pub at: Option<Sha>,
+    /// The parent's write scope: under one, the first-use sync writes no shared package cache.
+    pub scope: Vec<String>,
 }
 
 /// Before a fresh tree's first command: the cargo units that name nothing in it, the toolchain, and
 /// the one setup script a repository committed. Each failure is a row: the child can still rebuild.
-fn first_use(parent: &Path, repo: &Path, tree: &Path, home: &Path, id: &str) -> Vec<String> {
+fn first_use(
+    (parent, repo, tree, home): (&Path, &Path, &Path, &Path),
+    id: &str,
+    scope: &[String],
+) -> Vec<String> {
     let mut rows = Vec::new();
     let built = [parent, repo]
         .into_iter()
@@ -97,15 +103,15 @@ fn first_use(parent: &Path, repo: &Path, tree: &Path, home: &Path, id: &str) -> 
         super::carry::Carried::Nothing => {}
     }
     let toolchains = super::toolchain::detect(tree);
-    if let Err(error) = super::toolchain::sync_tree(tree, home, &toolchains) {
+    if let Err(error) = super::toolchain::sync_tree((tree, home, scope), &toolchains) {
         rows.push(format!("[toolchain sync failed: {error}]"));
     }
-    rows.extend(run_setup(tree, home));
+    rows.extend(run_setup(tree, home, scope));
     rows
 }
 
 /// Runs contained and only as committed: an edit since would be a child's code in the host's name.
-fn run_setup(tree: &Path, home: &Path) -> Option<String> {
+fn run_setup(tree: &Path, home: &Path, scope: &[String]) -> Option<String> {
     const SETUP: &str = ".yi/setup";
     let script = tree.join(SETUP);
     if !script.is_file() {
@@ -117,7 +123,8 @@ fn run_setup(tree: &Path, home: &Path) -> Option<String> {
     if !yi_tools::Sandbox::available() {
         return Some(format!("[{SETUP} skipped: no sandbox to run it in]"));
     }
-    let (program, args, sandbox) = super::toolchain::contained(tree, home, &["sh", SETUP])?;
+    let (program, args, sandbox) =
+        super::toolchain::contained((tree, home, scope), &["sh", SETUP])?;
     let borrowed: Vec<&str> = args.iter().map(String::as_str).collect();
     let timeout = Duration::from_millis(super::toolchain::SYNC_TIMEOUT_MS);
     let cap = yi_tools::OUTPUT_CAP;
@@ -197,7 +204,8 @@ impl ChildTree {
         child_id: &str,
         plan: &Carry,
     ) -> Result<(Self, Vec<String>), LaneError> {
-        let head = git(parent, &["rev-parse", "--verify", "HEAD^{commit}"])?;
+        let head = git(parent, &["rev-parse", "--verify", "HEAD^{commit}"])
+            .map_err(|_| LaneError::NoCommit(parent.to_path_buf()))?;
         // Status paths are the repository's and a session may sit in a subdirectory of it.
         let top = git(parent, &["rev-parse", "--show-toplevel"])?;
         let top = PathBuf::from(top.trim_end());
@@ -258,12 +266,24 @@ impl ChildTree {
         } else {
             None
         };
-        let cloned =
-            copied.is_some_and(|state| cheap_copy(parent, &tree, state, plan.dirt).is_ok());
+        // Invariant: a path the plan denies is never copied, judged where it lands on disk.
+        let top = crate::wall::real(parent);
+        let denied = (plan.denied.iter()).filter_map(|path| {
+            Some(
+                crate::wall::real(path)
+                    .strip_prefix(&top)
+                    .ok()?
+                    .to_path_buf(),
+            )
+        });
+        let denied: Vec<PathBuf> = denied.collect();
+        let cloned = copied
+            .is_some_and(|state| cheap_copy(parent, &tree, state, plan.dirt, &denied).is_ok());
         if !cloned {
             tree.plain_checkout()?;
             if let Some(files) = &pinned {
-                super::tree::rewind(tree.path(), files, &[])?;
+                let now = super::warm::snapshot(tree.path(), None)?;
+                super::tree::rewind(tree.path(), files, &now, &[])?;
             }
         }
         let ignored = state
@@ -290,9 +310,10 @@ impl ChildTree {
                 pool.home().to_path_buf(),
                 child_id.to_owned(),
             );
+            let scope = plan.scope.clone();
             yi_tools::register_first_use(
                 tree.path(),
-                Box::new(move || first_use(&from, &repo, &at, &home, &id)),
+                Box::new(move || first_use((&from, &repo, &at, &home), &id, &scope)),
             );
         }
         if state.is_none() {
@@ -487,10 +508,12 @@ fn cheap_copy(
     tree: &ChildTree,
     state: &ParentState,
     dirt: bool,
+    denied: &[PathBuf],
 ) -> Result<(), LaneError> {
     let listed = if dirt { &state.ignored } else { &state.skipped };
     let skipped: HashSet<PathBuf> = (listed.iter())
         .map(|path| PathBuf::from(path.trim_end_matches('/')))
+        .chain(denied.iter().cloned())
         .collect();
     clone_walk(parent, tree.path(), &skipped).map_err(io_error(tree.path()))?;
     let copy_index = || -> std::io::Result<()> {
@@ -515,6 +538,7 @@ fn cheap_copy(
     _tree: &ChildTree,
     _state: &ParentState,
     _dirt: bool,
+    _denied: &[PathBuf],
 ) -> Result<(), LaneError> {
     Err(LaneError::Forge(
         "no cheap copy on this platform".to_owned(),

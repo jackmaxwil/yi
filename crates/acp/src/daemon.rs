@@ -3,8 +3,7 @@ use std::path::PathBuf;
 use std::process::Stdio;
 
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{UnixListener, UnixStream};
+use tokio::net::UnixListener;
 use tokio::process::{Child, ChildStdin};
 use tokio::sync::mpsc;
 use yi_runtime::post::Waiting;
@@ -15,11 +14,14 @@ use crate::method::params_of;
 use crate::negotiate;
 use yi_types::acp_method::{AcpPinParams, AcpSeenParams};
 
+mod client;
 mod host;
 mod lend;
 mod mail;
 mod manage;
 mod pending;
+mod replay;
+use client::spawn_client;
 mod settings;
 mod show;
 mod turns;
@@ -38,6 +40,13 @@ pub struct DaemonOptions {
     pub session_dir: PathBuf,
 }
 
+/// Invariant: a worker is served only when the daemon named in the variable is its parent; a
+/// shell holding the variable, or any process the worker started, is a launcher.
+pub fn served_worker() -> bool {
+    let named = std::env::var(yi_types::SERVED_WORKER_VAR).ok();
+    named.and_then(|pid| pid.parse::<u32>().ok()) == Some(std::os::unix::process::parent_id())
+}
+
 pub(crate) type ClientId = u64;
 
 const CLIENT_QUEUE: usize = 4096;
@@ -47,7 +56,7 @@ pub(crate) enum Input {
     ClientLine(ClientId, Value),
     ClientClosed(ClientId),
     WorkerLine(String, u64, Value, String),
-    WorkerNotification(String, u64, String, String),
+    WorkerNotification(String, u64, String, Option<String>, String),
     WorkerReply(String, Value),
     WorkerClosed(String, u64),
     SwapTimeout(String, u64, crate::swap::Stage),
@@ -365,9 +374,9 @@ impl Supervisor {
         id: Option<Value>,
         mut frame: Value,
     ) {
-        if let Some(refused) = self.swap_refusal(root) {
+        if let Some((code, refused)) = self.refusal(root, &frame) {
             if let Some(original) = id {
-                self.send_client(client, error_frame(original, crate::swap::BUSY, &refused));
+                self.send_client(client, error_frame(original, code, &refused));
             }
             return;
         }
@@ -762,19 +771,6 @@ impl Supervisor {
         }
     }
 
-    /// [`Supervisor::handle_worker_line`]'s fan-out; a notification ahead of its entry parks there.
-    fn relay_notification(&mut self, root: String, session_id: String, line: String) {
-        let Some(entry) = self.sessions.get(&session_id) else {
-            if let Ok(frame) = serde_json::from_str(&line) {
-                self.handle_worker_line(root, frame, line);
-            }
-            return;
-        };
-        for &client in &entry.attached {
-            self.send_client(client, line.clone());
-        }
-    }
-
     fn handle_worker_closed(&mut self, root: String) {
         if let Some(mut worker) = self.workers.remove(&root) {
             let _reap = worker.child.start_kill();
@@ -825,40 +821,6 @@ impl Supervisor {
         gone.sort_unstable_by_key(|(id, _)| *id);
         self.release_host(gone).await;
     }
-}
-
-fn spawn_client(stream: UnixStream, client: ClientId, input: mpsc::UnboundedSender<Input>) {
-    let (read, mut write) = stream.into_split();
-    let (sink, mut outgoing) = mpsc::channel::<String>(CLIENT_QUEUE);
-    if input.send(Input::Client(client, sink)).is_err() {
-        return;
-    }
-    tokio::spawn(async move {
-        while let Some(line) = outgoing.recv().await {
-            let mut payload = line.into_bytes();
-            payload.push(b'\n');
-            if write.write_all(&payload).await.is_err() {
-                break;
-            }
-        }
-    });
-    tokio::spawn(async move {
-        let mut lines = BufReader::new(read).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
-            if line.trim().is_empty() {
-                continue;
-            }
-            match serde_json::from_str::<Value>(&line) {
-                Ok(value) => {
-                    if input.send(Input::ClientLine(client, value)).is_err() {
-                        break;
-                    }
-                }
-                Err(_) => continue,
-            }
-        }
-        let _ = input.send(Input::ClientClosed(client));
-    });
 }
 
 #[expect(
@@ -966,10 +928,10 @@ pub fn run_daemon(options: DaemonOptions, runtime: tokio::runtime::Runtime) -> i
                         supervisor.handle_worker_line(root, frame, line);
                     }
                 }
-                Input::WorkerNotification(root, generation, session_id, line) => {
+                Input::WorkerNotification(root, generation, session_id, to, line) => {
                     if supervisor.serves(&root, generation) {
                         let _span = yi_types::trace::span("daemon worker session/update");
-                        supervisor.relay_notification(root, session_id, line);
+                        supervisor.relay_notification(root, session_id, to, line);
                     }
                 }
                 Input::WorkerReply(root, frame) => {
@@ -1105,7 +1067,12 @@ mod tests {
         let (sink, mut seen) = mpsc::channel(4);
         supervisor.clients.insert(7, sink);
         let line = r#"{"params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"text":"h\u00e9 "}},"sessionId":"pinned"},"jsonrpc":"2.0", "method":"session/update"}"#;
-        supervisor.relay_notification("/repo".to_owned(), "pinned".to_owned(), line.to_owned());
+        supervisor.relay_notification(
+            "/repo".to_owned(),
+            "pinned".to_owned(),
+            None,
+            line.to_owned(),
+        );
         assert_eq!(seen.try_recv().map_err(|e| e.to_string())?, line);
         Ok(())
     }

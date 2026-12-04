@@ -3,8 +3,6 @@ use crate::cell::Cell;
 use crate::motion::elapsed_ms;
 
 impl App {
-    /// One dim row closes a turn with what it cost, so the price of an answer is read
-    /// where the answer is, not only in the status bar.
     pub(super) fn commit_turn_footer(&mut self) {
         let crate::status::TokenTally { input, output, .. } = self.turn_tokens;
         if self.turn_tools == 0 && input == 0 && output == 0 {
@@ -50,6 +48,6 @@ impl App {
             let claimed = closed.len() - observed;
             text.push_str(&format!(" · done {observed} observed, {claimed} claimed"));
         }
-        self.commit_cell(&Cell::Footer { text });
+        self.commit_cell(&Cell::Section(crate::section::Mark::Receipt(text)));
     }
 }

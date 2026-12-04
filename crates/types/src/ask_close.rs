@@ -42,6 +42,8 @@ pub enum FinalKind {
     Timeout,
     Deadline,
     NoAnswer,
+    /// The root spent its launch token limit: no tool call or model request past it runs.
+    LeaseSpent,
     #[serde(untagged)]
     Other(String),
 }
@@ -106,7 +108,8 @@ pub enum CheckKind {
     Other(String),
 }
 
-/// The `check` line: `evidence` is the first line of the last failure, empty when green.
+/// The `check` line: `evidence` is the first line of the last failure (in an ACP record, its
+/// first lines up to the record's `cut`), the last red's evidence when green.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CheckLine {
     pub kind: CheckKind,
@@ -114,6 +117,12 @@ pub struct CheckLine {
     pub reds: u32,
     pub reprompts: u32,
     pub evidence: String,
+    /// The re-prompt cap the loop ran under; `yi ask`'s own line leaves it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cap: Option<u32>,
+    /// A `[…]` row when `evidence` kept the first line of a longer failure, naming the rerun.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut: Option<String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }

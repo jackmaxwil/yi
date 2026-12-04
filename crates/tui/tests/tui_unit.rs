@@ -1057,8 +1057,8 @@ fn markdown_tables_render_as_grids_not_raw_pipes() -> TestResult {
     );
     assert_eq!(
         text.iter().filter(|l| l.starts_with('├')).count(),
-        1,
-        "one rule under the header, none between body rows: {text:?}"
+        2,
+        "one rule under the header and one between the two body rows: {text:?}"
     );
     assert!(
         !text.iter().any(|l| l.contains("|---|")),
@@ -1730,8 +1730,8 @@ fn a_short_unterminated_thought_still_lands_above_the_answer() -> TestResult {
     let committed: Vec<String> = app.take_commits().iter().map(flat).collect();
     let label = committed
         .iter()
-        .position(|line| line.contains("thought ·") && line.ends_with("· 21 chars · ctrl+o"))
-        .ok_or("no thought row")?;
+        .position(|line| thought_note(line).is_some_and(|note| note.ends_with(" · 21 chars")))
+        .ok_or_else(|| format!("no thought row: {committed:?}"))?;
     let answer = committed
         .iter()
         .position(|line| line.contains("ok.") && !line.contains("say ok."))
@@ -1743,7 +1743,7 @@ fn a_short_unterminated_thought_still_lands_above_the_answer() -> TestResult {
     assert_eq!(
         committed
             .iter()
-            .filter(|line| line.contains("thought ·"))
+            .filter(|line| thought_note(line).is_some())
             .count(),
         1,
         "the thought commits once: {committed:?}"
@@ -1764,7 +1764,7 @@ fn a_short_unterminated_thought_still_lands_above_the_answer_in_normal_mode() ->
     let committed: Vec<String> = app.take_commits().iter().map(flat).collect();
     let label = committed
         .iter()
-        .position(|line| line.contains("thought ·") && line.ends_with("· 21 chars"))
+        .position(|line| thought_note(line).is_some_and(|note| note.ends_with(" · 21 chars")))
         .ok_or_else(|| format!("no one-line count row: {committed:?}"))?;
     let answer = committed
         .iter()
@@ -1775,6 +1775,74 @@ fn a_short_unterminated_thought_still_lands_above_the_answer_in_normal_mode() ->
         "the count row lands above the prose it preceded: {committed:?}"
     );
     Ok(())
+}
+
+/// Dies with the thought's row above the step lines: a folded thought belongs to the call it led
+/// to, and that call's result closes one step and opens the next before its card.
+#[test]
+fn a_thought_before_a_step_lands_under_the_steps_own_line() -> TestResult {
+    use yi_types::event::AgentEvent;
+    let mut app = test_app();
+    let bash = |app: &mut yi_tui::app::App, id: &str, command: &str, text: &str| {
+        app.reduce_agent(AgentEvent::ToolExecutionStart {
+            tool_call_id: id.to_owned(),
+            tool_name: "bash".to_owned(),
+            args: serde_json::json!({ "command": command }),
+        });
+        common::tool_ended(app, (id, "bash"), text, false, serde_json::Value::Null);
+    };
+    app.reduce_agent(AgentEvent::AgentStart);
+    bash(
+        &mut app,
+        "c1",
+        "echo hi > note.txt",
+        "wrote it\n[todo: now running: t1 \"Write the note\" (1 of 3)]",
+    );
+    let message = yi_runtime::faux::faux_assistant_message(
+        vec![yi_runtime::faux::faux_thinking("Now commit the note.")],
+        yi_types::message::StopReason::ToolUse,
+    );
+    app.reduce_agent(AgentEvent::MessageEnd { message });
+    bash(
+        &mut app,
+        "c2",
+        "git commit -am note",
+        "committed\n[todo: t1 done · now running: t2 \"Commit the note\" (2 of 3) · proof: wrote note.txt]",
+    );
+    let committed: Vec<String> = app.take_commits().iter().map(flat).collect();
+    let at = |what: &str, found: &dyn Fn(&str) -> bool| {
+        (committed.iter().position(|line| found(line)))
+            .ok_or_else(|| format!("no {what}: {committed:#?}"))
+    };
+    let close = at("close line", &|line| {
+        line.starts_with('─') && line.contains("✓ 1 Write the note · wrote note.txt")
+    })?;
+    let open = at("open line", &|line| {
+        line.starts_with("━━ ▶ 2 of 3  Commit the note ━")
+    })?;
+    let thought = at("thought note", &|line| {
+        thought_note(line).is_some_and(|note| note.ends_with("20 chars"))
+    })?;
+    let head = at("second card", &|line| {
+        line.starts_with("$ git commit -am note")
+    })?;
+    assert!(
+        close < open && open < thought && thought + 1 == head,
+        "close {close}, open {open}, thought {thought}, head {head}: {committed:#?}"
+    );
+    assert!(
+        !committed.iter().any(|line| line.contains("[todo:")),
+        "the tick row is drawn as lines, never in a card: {committed:#?}"
+    );
+    Ok(())
+}
+
+/// The note a folded thought leaves, on its own row, a call's first row or the answer's rule:
+/// `$ ls   ∴ 24s · 338 chars  2 lines` reads `24s · 338 chars`.
+fn thought_note(line: &str) -> Option<&str> {
+    let (_, note) = line.split_once("∴ ")?;
+    let note = note.split("  ").next()?;
+    Some(note.trim_end().trim_end_matches('─').trim_end())
 }
 
 /// M3 (D107): every `Cell` family that commits to scrollback names the pair
@@ -1793,6 +1861,7 @@ fn antecedent(cell: &Cell) -> Option<&'static str> {
         | Cell::Footer { .. } => None,
         Cell::Rule { .. } => Some("an_early_end_waits_for_its_cell_then_follows_its_start"),
         Cell::Divider => None,
+        Cell::Section(_) => Some("a_thought_before_a_step_lands_under_the_steps_own_line"),
     }
 }
 
@@ -1871,7 +1940,7 @@ fn a_thought_sliced_in_verbose_folds_to_one_count_of_all_its_chars() -> TestResu
     assert!(
         lines
             .iter()
-            .any(|line| line.contains("thought ·") && line.ends_with("· 19 chars")),
+            .any(|line| { thought_note(line).is_some_and(|note| note.ends_with(" · 19 chars")) }),
         "the count covers the whole thought, not its last slice: {lines:?}"
     );
     assert!(
@@ -2506,13 +2575,20 @@ fn a_run_of_reads_commits_above_the_reasoning_that_follows_it() -> TestResult {
         },
     });
     app.reduce_agent(yi_types::event::AgentEvent::MessageEnd { message });
+    // A folded thought is held for what it led to; the turn's end lands it.
+    app.reduce_agent(yi_types::event::AgentEvent::AgentEnd {
+        messages: Vec::new(),
+        reason: None,
+    });
     let committed: Vec<String> = app.take_commits().iter().map(flat).collect();
-    let at = |needle: &str| committed.iter().position(|line| line.contains(needle));
     let explored = committed
         .iter()
         .position(|line| line.starts_with("→"))
         .ok_or(format!("no run: {committed:?}"))?;
-    let thought = at("thought ·").ok_or(format!("no thought: {committed:?}"))?;
+    let thought = (committed
+        .iter()
+        .position(|line| thought_note(line).is_some()))
+    .ok_or(format!("no thought: {committed:?}"))?;
     assert!(explored < thought, "{committed:?}");
     Ok(())
 }

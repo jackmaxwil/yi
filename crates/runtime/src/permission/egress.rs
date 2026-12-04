@@ -73,9 +73,13 @@ impl PermissionBroker {
                 }
             })?;
             let lane = crate::lane::remote::GitLane::for_tree(&cwd);
-            let refreshed = lane
-                .iter()
+            let (lane, walled) = crate::lane::remote::GitLane::kept(lane, &wall);
+            let walled = (walled.filter(|_| crate::lane::remote::reaches_a_remote(command))).map(|host| format!(
+                "[git: no fetch or push to {host} for this command: this session's deny_url, set when it was launched, covers that host]"
+            ));
+            let refreshed = (lane.iter())
                 .flat_map(|lane| lane.refresh(command))
+                .chain(walled)
                 .collect::<Vec<_>>();
             let assign = crate::lane::remote::GitLane::assign_for(lane.as_deref(), &cwd);
             let broker = Arc::clone(&broker);

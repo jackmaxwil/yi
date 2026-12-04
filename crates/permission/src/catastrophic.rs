@@ -370,9 +370,11 @@ fn write_folded_is_catastrophic(path: &Path, context: &CatastrophicContext) -> b
     {
         return true;
     }
+    // Incident: a write by a linked store's real path overwrote a walled session's journal.
     if (context.workspace_git.iter())
         .chain(&context.host_owned)
         .any(|guarded| path.starts_with(folded(&lexical_normalize(guarded))))
+        || (context.host_owned.iter()).any(|store| path.starts_with(folded(&resolve_links(store))))
     {
         return true;
     }
@@ -752,8 +754,21 @@ fn beside(real: &Path) -> io::Result<(Option<File>, PathBuf)> {
 /// Invariant: beneath when it or an ancestor is one of `roots` by spelling or file identity, so
 /// a symlink (dangling too), `..` or letter case cannot reach around it; hard links can.
 pub fn beneath(roots: &[PathBuf], path: &Path) -> bool {
-    let normal: Vec<PathBuf> = roots.iter().map(|root| lexical_normalize(root)).collect();
-    !roots.is_empty() && beneath_via(&normal, &identities(roots), path, LINK_HOPS)
+    Roots::new(roots).hold(path)
+}
+
+/// [`beneath`]'s roots read once, for a caller that judges many paths against them.
+pub struct Roots(Vec<PathBuf>, Vec<FileId>);
+
+impl Roots {
+    pub fn new(roots: &[PathBuf]) -> Self {
+        let normal = roots.iter().map(|root| lexical_normalize(root)).collect();
+        Self(normal, identities(roots))
+    }
+
+    pub fn hold(&self, path: &Path) -> bool {
+        !self.0.is_empty() && beneath_via(&self.0, &self.1, path, LINK_HOPS)
+    }
 }
 
 /// As many links as the kernel follows before `ELOOP`.

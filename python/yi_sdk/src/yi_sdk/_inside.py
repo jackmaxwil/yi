@@ -11,6 +11,7 @@ PROMPT = ("prompting this session from its own cell: the cell runs inside that s
           "then `await s.result(name)`")
 WHY = {
     "session/prompt": PROMPT,
+    "_yi/queue": PROMPT,
     "run": PROMPT,
     "ask": PROMPT,
     "connect": "connect(): a daemon is joined from outside Yi; in a cell, `yi_sdk.aio.session()` is already "

@@ -10,6 +10,11 @@ import json
 import subprocess
 import sys
 
+try:
+    from . import tape
+except ImportError:
+    import tape
+
 HOST = "git.example.invalid"
 
 
@@ -21,11 +26,12 @@ def fgj(command, *, timeout, **options):
     """Run one `fgj` command, bounded by `timeout` seconds; TimeoutExpired when it did not answer."""
     if timeout is None:
         raise TypeError(f"a forge call names its timeout: {' '.join(command[:3])}")
-    return subprocess.run(command, capture_output=True, text=True, check=False, timeout=timeout, **options)
+    return tape.taped("fgj", command, options.get("input"), lambda: subprocess.run(command, capture_output=True, text=True, check=False,
+                                                                                   timeout=timeout, **options), options.get("env"))
 
 
-def api(method, path, payload=None, *, timeout):
-    """A missing resource is None, the way check_pr_metadata's transport expects.
+def api(method, path, payload=None, *, timeout, run=None):
+    """A missing resource is None, the way check_pr_metadata's transport expects; `run` stands in for `fgj` (a replay).
 
     fgj prints the response body on stdout whatever the status and `HTTP <code>` on
     stderr with exit 1 when it is not 2xx, so a 404 is read from stderr, not parsed."""
@@ -34,7 +40,7 @@ def api(method, path, payload=None, *, timeout):
     if payload is not None:
         command += ["--input", "-"]
         body = json.dumps(payload)
-    out = fgj(command, input=body, timeout=timeout)
+    out = (run or fgj)(command, input=body, timeout=timeout)
     if out.returncode and "HTTP 404" in out.stderr:
         return None
     text = (out.stdout or out.stderr).strip()
@@ -85,7 +91,7 @@ def paged(transport, url):
 
 
 BOTS = ("forge_pr", "pr_review", "pr_autofix", "pr_queue", "bot_meter", "runner_retry", "owners", "bridge", "forge_tracking",
-        "forgejo_pr_comment", "record_changes")
+        "forgejo_pr_comment", "record_changes", "queue_program", "queue_shadow", "review_program")
 
 
 class Unconfirmed(str):
@@ -172,6 +178,40 @@ def watched():
         print(f"FAIL forge: {site} called the forge with no timeout")
     if untimed:
         raise SystemExit(1)
+
+
+# Every `fgj` a fenced selfcheck tried that no case's stand-in served; a selfcheck with any here has a hole to the forge.
+FENCED = []
+
+
+class Fenced(Exception):
+    """An `fgj` call a selfcheck's own stand-in did not answer, refused before any process ran."""
+
+
+@contextlib.contextmanager
+def fenced():
+    """Around a whole selfcheck: no `fgj` reaches a forge, whichever case forgot its stand-in. A call through
+    `subprocess.run` is refused as Fenced, and a process that slips past finds a refusing `fgj` first on PATH; both
+    land in FENCED. Invariant: two layers, so a mutant that removes one guard is still refused by the other."""
+    import os, pathlib, tempfile
+    from unittest import mock
+
+    real = subprocess.run
+
+    def run(command, *args, **options):
+        if not isinstance(command, str) and command and str(command[0]) == "fgj":
+            FENCED.append(" ".join(map(str, command[:8])))
+            raise Fenced(f"a selfcheck reached for the forge with no stand-in: {' '.join(map(str, command[:8]))}")
+        return real(command, *args, **options)
+    with tempfile.TemporaryDirectory(prefix="yi-fence-") as tmp:
+        shim, log = pathlib.Path(tmp, "fgj"), pathlib.Path(tmp, "reached")
+        shim.write_text(f'#!/bin/sh\necho "fgj $*" >> {log}\necho "fenced: no forge in a selfcheck" >&2\nexit 1\n')
+        shim.chmod(0o755)
+        try:
+            with mock.patch.object(subprocess, "run", run), mock.patch.dict(os.environ, {"PATH": f"{tmp}{os.pathsep}{os.environ.get('PATH', '')}"}):
+                yield shim
+        finally:
+            FENCED.extend(log.read_text().splitlines() if log.exists() else [])
 
 
 def untimed_caller(transport):

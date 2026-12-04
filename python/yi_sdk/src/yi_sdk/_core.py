@@ -12,36 +12,35 @@ ALLOW, ALWAYS, DENY = "allow", "always", "deny"
 MODES = {"auto": "--auto", "ask": "--confirm", "yolo": "--yolo"}
 # Words the design names whose door the wire does not have yet, and which stage opens it.
 NOT_YET = {
-    "check": "check loops: `--check` is `yi ask` only, ACP has no check loop",
-    "allow": "per-session rules: no `_meta.yi.allow` on `session/new` (stage B's R2 is not built)",
-    "scope": "per-session scope: no `_meta.yi.scope` on `session/new` (R2 is not built)",
-    "deny_write": "the wall: no per-session wall words on ACP (R2/R6 are not built)",
-    "deny_read": "the wall: no per-session wall words on ACP (R2/R6 are not built)",
-    "deny_url": "the wall: no per-session wall words on ACP (R2/R6 are not built)",
-    "isolation": "isolation: no worktree or container choice per ACP session",
     "role": "roles: a role belongs to a child; start one with `Session.run(prompt, role=...)`",
-    "name": "names: no `_yi/name` setter for a client on ACP",
-    "tokens": "token limits: no per-session token budget on ACP",
     "partition": "a partition is a child's: `Session.run(prompt, partition=[...])`",
 }
-WORDS = {"model", "thinking", "cwd", "here", "system", "approve", "on_ask", "tools", "session_dir", "deadline_s", "unattended"}
-SESSION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
-BY_NAME = ("a session by name: `yi acp` lists a stored session with no name to look up; a client of "
-           "`yi serve` can, by the title the daemon lists")
-# Words a daemon's session cannot take: its workers launch with only the model, session dir and mode.
+# Words that only narrow, each passed as its repeatable `yi ask` flag.
+NARROWING = {"scope": "--scope", "deny_write": "--deny-write", "deny_read": "--deny-read", "deny_url": "--deny-url"}
+WORDS = {"model", "thinking", "cwd", "here", "isolation", "system", "approve", "on_ask", "tools", "session_dir",
+         "deadline_s", "unattended", "allow", "name", "tokens", *NARROWING}
+SESSION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE)
+# How many sessions a refused name lists before its cut row.
+NAMES_SHOWN = 8
+# Words a daemon's session cannot take; every other launch word rides its `session/new` (`_meta.yi.launch`).
 ATTACHED_NOT_YET = {
-    "system": "system text per session: `yi serve` refuses `--system` and `session/new` takes none (apex/yi#2469)",
-    "here": "the lane choice: the daemon's workers take no `--here`; `lanes.enabled` in its config decides",
     "session_dir": "the session directory: the daemon's workers store sessions where the daemon does",
-    "deadline_s": "deadlines: the daemon's workers take no `--deadline`",
-    "unattended": "an unattended session: the daemon's workers take no `--headless`",
+    "unattended": "an unattended session: the daemon's workers take no `--headless`, and `session/new` carries no "
+                  "such word; open a private session for it",
 }
+# The launch words a daemon session's `session/new` carries, by their wire name.
+LAUNCH = {"scope": "scope", "deny_write": "denyWrite", "deny_read": "denyRead", "deny_url": "denyUrl",
+          "allow": "allow", "name": "name", "tokens": "tokens", "deadline_s": "deadlineS", "system": "system",
+          "here": "here", "isolation": "isolation"}
 # A joined session is someone else's: a program prompts it, but never reconfigures it.
 JOINED_NOT_YET = {
     "mode": "a mode word on a joined session: it would change the person's session",
     "model": "model= on a joined session: it would change the person's session",
     "thinking": "thinking= on a joined session: it would change the person's session",
 }
+# A daemon's worker runs a check with the daemon's authority, outside its permission gate.
+CHECK_ATTACHED = ("check=: a daemon session runs no client's check, which would run with the daemon's authority and "
+                  "outside its permission gate; open a private session (`yi.session(...)`) for a checked prompt")
 DROPPED = "the daemon closed this connection: it stopped, or it dropped a client more than 4096 lines behind"
 # `AgentEnd.reason` (a RunEnd) is the run's own end; the idle update's stopReason is only the last reply's.
 RUN_ENDS = {"error": "error", "length": "length", "guard": "guard", "drained": "drained", "aborted": "cancelled"}
@@ -66,8 +65,28 @@ class Failed(Exception):
         self.answer = answer
 
 
+class WallRefused(Failed):
+    """The wall the `deny_*` words ask for cannot be launched (git already holds a read-walled file, a
+    host no client sends), a reopen's `scope=` is wider than the session's, or its narrowing record does not read; nothing ran."""
+
+
+# What `yi acp` says when it refuses a launch wall, a reopen's wider scope, or one that walls less.
+WALL_REFUSALS = ("the launch wall:", "holds a launch narrowing")
+
+
 class Busy(Failed):
-    """A child verb refused at a wait cap (`-32000`); the message names the cap and what frees a slot."""
+    """A verb refused at a wait cap (`-32000`): a child verb's, or `queue()` past `QUEUE_CAP` (8)
+    waiting prompts; the message names the cap and what frees a slot."""
+
+
+class EntriesCut(Failed):
+    """`events(since=)` met a live commit whose ancestry the replay frame capped: `kept` of `total`
+    entries came, so it stops at `cursor`, the last entry it yielded; `events(since=cursor)` again
+    replays the rest uncapped."""
+
+    def __init__(self, notice, kept, total, cursor):
+        super().__init__(notice)
+        self.kept, self.total, self.cursor = kept, total, cursor
 
 
 HOST_ERRORS = {-32000: Busy, -32001: NotYet, -32002: Failed}
@@ -155,6 +174,80 @@ class Ask:
 
 
 @dataclasses.dataclass(frozen=True)
+class Stored:
+    """One stored entry from `events(since=)`: `id` is the cursor that resumes after it, `entry`
+    the generated `Entry` (an unread shape stays `Entry.Other`)."""
+    id: str
+    entry: object
+
+
+# How many live entries an `events(since=)` feed holds unread before it closes.
+FEED_CAP = 4096
+KEPT = re.compile(r"kept (\d+) of (\d+)")
+
+
+class Entries:
+    """`events(since=)`'s feed: the resume's replay, then each live commit, every entry once. A
+    commit read while the replay is still arriving waits for it, so nothing lands out of order."""
+
+    def __init__(self, since, attached=False):
+        self.replaying, self.replay, self.held, self.seen, self.out = True, [], [], set(), []
+        # The resume's id, which its replay frames carry; on a daemon, frames for another client's are not this feed's.
+        self.rid, self.attached, self.mine = None, attached, False
+        self.cursor = None if since == 0 else str(since)
+        # How many items at the front of `out` came from the replay; the rest are live.
+        self.replayed, self.closed = 0, False
+
+    def take(self, update, to=None):
+        kind = update.get("sessionUpdate")
+        if self.closed or update.get("childId") or kind not in ("_yi/replay", "_yi/committed"):
+            return
+        if kind == "_yi/replay":
+            ours = to == self.rid if self.attached else to in (None, self.rid)
+            self.mine = self.mine or (ours and to is not None)
+            if self.replaying and ours:
+                self.replay.extend(update.get("entries") or ())
+            return
+        rows = [*(update.get("ancestors") or ()), update.get("entry")]
+        notice = update.get("ancestors_notice")
+        total = KEPT.search(notice or "")
+        cut = [(notice, len(rows) - 1, int(total[2]) if total else None)] if notice else []
+        if self.replaying:
+            self.held.extend(cut + rows)
+        else:
+            self.add(cut + rows)
+
+    def settle(self):
+        self.replaying = False
+        self.add(self.replay + self.held)
+        self.replay = self.held = None
+        self.replayed = len(self.out)
+
+    def add(self, rows):
+        for row in rows:
+            if isinstance(row, tuple):
+                self.out.append(row)
+            elif isinstance(row, dict) and row.get("id") is not None and row["id"] not in self.seen:
+                self.seen.add(row["id"])
+                self.out.append(Stored(row["id"], decode("Entry", row)))
+        live = len(self.out) - self.replayed
+        if not self.replaying and live > FEED_CAP:
+            # Invariant: an unread feed holds at most FEED_CAP live entries, then closes with a notice.
+            self.out[self.replayed:] = [(f"[…] kept 0 of {live} live entries: FEED_CAP ({FEED_CAP}) waited unread, "
+                                         "so this feed closed; events(since=cut.cursor) replays them from the store",
+                                         0, live)]
+            self.closed = True
+
+    def next(self):
+        item = self.out.pop(0)
+        self.replayed = max(0, self.replayed - 1)
+        if isinstance(item, tuple):
+            raise EntriesCut(item[0], item[1], item[2], self.cursor)
+        self.cursor = item.id
+        return item
+
+
+@dataclasses.dataclass(frozen=True)
 class Text:
     delta: str
 
@@ -196,10 +289,17 @@ class SessionInfo:
     pinned: bool
 
 
+def roster(rows):
+    """`list_subagents()` rows, in the kernel's `status()` words."""
+    return tuple(dataclasses.replace(row, status=ROSTER.get(row.status, row.status)) for row in rows)
+
+
 @dataclasses.dataclass(frozen=True)
 class Answer:
     """`value` is the host-checked answer to a `schema=`, built as that type; `error` says why a
-    turn failed, a schema miss included; `events_dropped` counts events lost mid-run."""
+    turn failed, a schema miss included; `events_dropped` counts events lost mid-run; `leftovers`
+    the session's children still running as the turn's run ended, as `list_subagents()` lists them;
+    `check` how a `check=` loop ended ([CheckRelease]), None without one."""
     text: str
     final: str
     usage: object
@@ -210,6 +310,8 @@ class Answer:
     value: object = None
     error: str | None = None
     events_dropped: int | None = None
+    leftovers: tuple = ()
+    check: object = None
 
     def __str__(self):
         return self.text
@@ -377,8 +479,9 @@ class TurnState:
 
     def __init__(self, options, session, children=None, schema=None):
         self.options, self.session, self.children = options, session, {} if children is None else children
+        self.check = None
         self.schema, self.sent_schema, self.record, self.shared_text = schema, None, None, None
-        self.binary, self.ahead_cancelled = None, False
+        self.binary, self.ahead_cancelled, self.unqueue = None, False, False
         self.items, self.held, self.mine, self.done, self.stop, self.error = [], [], False, False, None, None
         self.calls, self.requested, self.denied, self.asked = {}, [], [], []
         self.text, self.prompt_id, self.msg_id, self.answer, self.run_end = "", None, None, None, None
@@ -396,6 +499,8 @@ class TurnState:
         self.claim()
 
     def feed(self, update):
+        if self.done:
+            return
         if self.mine:
             self.take(update)
         else:
@@ -422,7 +527,7 @@ class TurnState:
         cut = [at for at in idles if _record(self.held[at]) is None]
         if dropped or (cut and cut[-1] >= self.reply_at):
             # Invariant: a run that ends after the reply without taking the prompt has dropped it.
-            self.done, self.stop = True, "dropped"
+            self.done, self.stop, self.held = True, "dropped", []
         elif idles:
             if idles[-1] >= self.reply_at:
                 self.ahead_cancelled = (_record(self.held[idles[-1]]) or {}).get("end") == "aborted"
@@ -524,8 +629,8 @@ class TurnState:
         stop = self.stop or "end_turn"
         if final is None and stop in ("dropped", "shared"):
             final = stop
-        if final is None and record.get("kind") == "quota":
-            final = "quota"
+        if final is None and record.get("kind") in ("quota", "lease_spent"):
+            final = record["kind"]
         if final is None:
             if self.run_end in RUN_ENDS:
                 final = RUN_ENDS[self.run_end]
@@ -557,8 +662,16 @@ class TurnState:
             cost = None if self.unknown else float(self.cost + self.child_cost)
             usage = _wire.Usage(input=i, output=o, cache_read=r, cache_write=w, total_tokens=t + self.child_tokens,
                                 cost=_wire.Cost(total=cost), unknown=self.unknown or None)
+        check = decode("CheckLine", record.get("check"))
+        if check is not None and check.kind != "green" and final == "stop":
+            final, why = "check_red", f"the check released {check.kind}: {check.evidence}"
+        elif self.check and check is None and final in ("stop", "no_answer"):
+            # Invariant: a check the binary ignored never reads as green.
+            final, why = "error", (f"this yi ({self.binary or 'version unknown'}) did not run the check: its "
+                                   "turn record carries no check result, so it is too old for check=")
         self.answer = Answer(self.text, final, usage, cost, self.session, tuple(self.denied), tuple(self.asked),
-                             value, why if final != "stop" else None, record.get("eventsDropped"))
+                             value, why if final != "stop" else None, record.get("eventsDropped"),
+                             roster(decode("Vec<HostSubagent>", record.get("leftovers") or [])), check)
         return self.answer
 
 
@@ -580,8 +693,23 @@ def check(options, attached):
             raise TypeError(f"unknown option {word}={kid}")
         if attached and word in ATTACHED_NOT_YET and value:
             raise NotYet(f"{word}=: {ATTACHED_NOT_YET[word]}")
+    isolation = options.get("isolation")
+    if isolation is not None and not isinstance(isolation, str):
+        raise TypeError(f"isolation= takes \"none\", \"worktree\" or \"container:<image>\", not {isolation!r}")
+    if isolation not in (None, "none", "worktree") and not isolation.startswith("container:"):
+        raise ValueError(f"isolation= takes \"none\", \"worktree\" or \"container:<image>\", not {isolation!r}")
+    if attached and isolation and isolation.startswith("container:"):
+        raise NotYet(f"isolation={isolation}: a daemon session takes no container; open a private session for it")
     if attached and hasattr(options.get("model"), "flags"):
         raise NotYet("model=: a cassette is a launch flag, and `yi serve` refuses `--faux`; name a model id")
+    for word in (*NARROWING, "allow"):
+        many(word, options.get(word))
+    tokens = options.get("tokens")
+    if tokens is not None and (type(tokens) is not int or tokens < 1):
+        raise ValueError(f"tokens= takes a whole number of tokens, 1 or more; got {tokens!r}")
+    name = options.get("name")
+    if name is not None and (not isinstance(name, str) or not name):
+        raise ValueError(f"name= takes a non-empty str; got {name!r}")
     secs = options.get("deadline_s")
     if secs is not None and not (isinstance(secs, (int, float)) and 1 <= secs < float("inf")):
         raise ValueError(f"deadline_s= takes a number of seconds, 1 or more; got {secs!r}")
@@ -596,6 +724,24 @@ def check(options, attached):
                          "would wait for an answer nobody gives; pass a function")
 
 
+def checks(check):
+    """`check=` as the commands it names: one command, or a list of them, each rerun until green."""
+    given = [] if check is None else [check] if isinstance(check, str) else check
+    if not isinstance(given, (list, tuple)) or not all(isinstance(c, str) for c in given):
+        raise TypeError(f"check= takes a command or a list of them, not {check!r}")
+    if any(not c.strip() for c in given):
+        raise ValueError("check=: a command is empty")
+    return list(given)
+
+
+def many(word, value):
+    """One path or glob, or a list of them, as the flag's repeated values."""
+    given = [] if value is None else [value] if isinstance(value, (str, os.PathLike)) else value
+    if not isinstance(given, (list, tuple)) or not all(isinstance(v, (str, os.PathLike)) for v in given):
+        raise TypeError(f"{word}= takes a str or a list of them, not {value!r}")
+    return [os.fspath(v) for v in given]
+
+
 def argv(binary, options):
     """`yi acp`'s launch flags: one process per root session, so launch flags are per session."""
     args, model = [binary, "acp"], options.get("model")
@@ -605,6 +751,8 @@ def argv(binary, options):
         args += ["--thinking", str(options["thinking"])]
     if options.get("here"):
         args.append("--here")
+    if options.get("isolation") is not None:
+        args += ["--isolation", options["isolation"]]
     if options.get("cwd") is not None:
         args += ["--cwd", os.fspath(options["cwd"])]
     if options.get("system"):
@@ -615,6 +763,13 @@ def argv(binary, options):
         args += ["--deadline", str(int(options["deadline_s"]))]
     if options.get("unattended"):
         args.append("--headless")
+    for word, flag in (*NARROWING.items(), ("allow", "--allow")):
+        for value in many(word, options.get(word)):
+            args += [flag, value]
+    if options.get("name") is not None:
+        args += ["--name", options["name"]]
+    if options.get("tokens") is not None:
+        args += ["--tokens", str(options["tokens"])]
     approve = options.get("approve", "auto")
     args.append(MODES.get(approve, "--confirm") if not callable(approve) else "--confirm")
     return args
@@ -664,9 +819,14 @@ class Core:
         check(options, attached)
         self.options, self.attached, self.sid, self.turn = options, attached, None, None
         self.dead, self.closing, self.tailing, self.created = False, False, False, False
+        # `queue()`'s turns in the order sent, each its own run after the ones ahead; `events(since=)`'s feed.
+        self.queued, self.feeds = [], []
         self.replies, self.forget, self.serial, self.children, self.info = {}, set(), 0, {}, {}
         # The `_yi/host` requests in flight: an ask about a command one carries names its id.
         self.hosting = set()
+        # The token of each cell this program sent with `_yi/kernel_execute`, which its ask carries,
+        # by request id until the reply names the cell, then by call id until the cell ends.
+        self.cells, self.cell_calls = {}, {}
         cwd = options.get("cwd") or (None if attached else os.getcwd())
         self.cwd = cwd and os.path.abspath(os.fspath(cwd))
         # Every run on the session, any client's: `events()` and `pending()` read it.
@@ -678,6 +838,9 @@ class Core:
         rid = f"sdk{self.serial}"
         if forget:
             self.forget.add(rid)
+        if method == "_yi/kernel_execute":
+            params = {**params, "token": params.get("token") or uuid.uuid4().hex}
+            self.cells[rid] = params["token"]
         frame = {"jsonrpc": "2.0", "method": method, "params": params, "id": rid}
         self.dead = self.dead or not (yield ("send", json.dumps(frame)))
         return rid
@@ -687,6 +850,9 @@ class Core:
 
     def call(self, method, params):
         rid = yield from self.send(method, params)
+        return (yield from self.answer(method, rid))
+
+    def answer(self, method, rid):
         if method == "_yi/host":
             self.hosting.add(rid)
         try:
@@ -758,7 +924,7 @@ class Core:
 
     def list_subagents(self):
         rows = yield from self.host("rlm.list_subagents", {}, "Vec<HostSubagent>", "subagents")
-        return tuple(dataclasses.replace(row, status=ROSTER.get(row.status, row.status)) for row in rows)
+        return roster(rows)
 
     def interrupt(self, target):
         payload = {"target": getattr(target, "rlm_child_id", target)}
@@ -880,17 +1046,22 @@ class Core:
         return (yield from self.host("goal.update", {"status": status}, "Goal"))
 
     def hosted(self, params):
-        """The ask one of this program's `_yi/host` requests in flight brought, as a `bash` call,
-        or None: Yi names the request as `_yi/host:<id>` and puts the command in the patch."""
+        """The ask one of this program's `_yi/host` requests in flight brought, as a `bash` call, or
+        one of its `_yi/kernel_execute` cells brought, as an `ipython` call; else None. Yi names the
+        request as `_yi/host:<id>` and puts the command in the patch; a cell's ask carries the token
+        this program sent it with as `_meta.yi.cell` and its code in the patch."""
         subject = (params.get("subject") or {}).get("toolCall") or {}
         diff = next((c for c in subject.get("content") or () if c.get("type") == "diff"), {})
         patch = (diff.get("patch") or {}).get("text")
         asker = str(subject.get("toolCallId") or "")
-        if patch is None or not asker.startswith("_yi/host:") or asker[len("_yi/host:"):] not in self.hosting:
-            return None
         rules = tuple(o.get("name", "") for o in params.get("options") or () if o.get("kind") == "allow_always")
-        return ToolCall("bash", {"command": patch}, "", params.get("title", ""), params.get("description", ""),
-                        rules, None, patch)
+        said = (params.get("title", ""), params.get("description", ""), rules, None, patch)
+        if patch is not None and asker.startswith("_yi/host:") and asker[len("_yi/host:"):] in self.hosting:
+            return ToolCall("bash", {"command": patch}, "", *said)
+        cell = ((params.get("_meta") or {}).get("yi") or {}).get("cell")
+        if cell is not None and cell in (*self.cells.values(), *self.cell_calls.values()):
+            return ToolCall("ipython", {"code": patch or ""}, asker, *said)
+        return None
 
     def plan_op(self, op, args, plan, request_id, expected_revision, artifacts=None):
         """The kernel's `plan_op`: a minted `request_id` unless one is given; `artifacts` are the
@@ -913,20 +1084,27 @@ class Core:
         frame = yield ("read",)
         if frame is None:
             self.dead = True
+            self.cells.clear()
+            self.cell_calls.clear()
             return
         if not isinstance(frame, dict):
             return
-        method, rid, turn = frame.get("method"), frame.get("id"), self.turn
+        method, rid = frame.get("method"), frame.get("id")
+        turns = [t for t in (self.turn, *self.queued) if t is not None]
+        turn = next((t for t in turns if rid is not None and rid == t.prompt_id), None)
         if method is None and rid is not None:
             if rid in self.forget:
                 self.forget.discard(rid)
-            elif turn and rid == turn.prompt_id:
+            elif turn:
                 if "error" in frame:
                     turn.done, turn.stop = True, "_yi/error"
                     turn.error = (frame.get("error") or {}).get("message") or turn.error
                 else:
                     turn.replied(frame.get("result") or {})
             else:
+                call, token = (frame.get("result") or {}).get("callId"), self.cells.pop(rid, None)
+                if call is not None and token is not None:
+                    self.cell_calls[call] = token
                 self.replies[rid] = frame
         elif method == "session/request_permission" and rid is not None:
             yield from self.permission(rid, frame.get("params") or {})
@@ -937,8 +1115,13 @@ class Core:
                                        "error": {"code": -32601, "message": f"{method}: not served by yi-sdk"}}))
         elif method == "session/update" and (frame.get("params") or {}).get("sessionId") == self.sid:
             update = frame["params"].get("update") or {}
-            if turn:
+            if update.get("sessionUpdate") == "tool_call_update" and update.get("status") in ("completed", "failed", "cancelled"):
+                self.cell_calls.pop(update.get("toolCallId"), None)
+            for turn in turns:
                 turn.feed(update)
+            to = ((frame["params"].get("_meta") or {}).get("yi") or {}).get("replayTo")
+            for feed in self.feeds:
+                feed.take(update, to)
             self.watch.take(update)
             self.watch.done = False
             if not self.tailing:
@@ -953,7 +1136,7 @@ class Core:
         if hosted is not None:
             yield from self.host_ask(rid, hosted)
             return
-        turn = self.turn if self.attached else self.turn or TurnState(self.options, self.sid, self.children)
+        turn = self.running() if self.attached else self.running() or TurnState(self.options, self.sid, self.children)
         # Incident: Yi writes a prompt's reply after submitting its run, so the run's ask can come first;
         # an unqueued prompt's run is the one asking, so read on until its first update.
         while (turn is not None and turn.prompt_id is not None and not turn.mine and not turn.done and not self.dead
@@ -994,8 +1177,8 @@ class Core:
             raise raised
 
     def host_ask(self, rid, call):
-        """An ask about a command this program's `_yi/host` request carries goes to `approve` as a
-        `bash` call; with no callable it is refused."""
+        """An ask about a command this program's `_yi/host` request carries, or about a cell it sent,
+        goes to `approve` as a `bash` or `ipython` call; with no callable it is refused."""
         approve = self.options.get("approve", None if self.attached else "auto")
         option, raised = "reject_once", None
         if callable(approve) and not self.closing:
@@ -1022,16 +1205,31 @@ class Core:
                             bool(meta(r).get("attached")), meta(r).get("unseen") or 0,
                             meta(r).get("pinnedMs") is not None) for r in rows]
 
-    def meta(self):
+    def meta(self, launch=None):
         """The standing opt-in to each run's end record, and the tools this program lends, on every open."""
         lent = [t.declaration for t in self.options.get("tools") or ()]
-        yi = {**({"turns": True} if self.records else {}), **({"tools": lent} if lent else {})}
+        yi = {**({"turns": True} if self.records else {}), **({"tools": lent} if lent else {}),
+              **({"launch": launch} if launch else {})}
         return {"_meta": {"yi": yi}} if yi else {}
 
+    def launch(self):
+        """A daemon session's launch words as `session/new` carries them: each only for that session."""
+        words = {}
+        for word, wire in LAUNCH.items():
+            value = self.options.get(word)
+            if word in (*NARROWING, "allow"):
+                value = many(word, value) or None
+            elif word == "deadline_s" and value is not None:
+                value = int(value)
+            if value not in (None, False, ""):
+                words[wire] = value
+        return words
+
     def open(self, sid=None, last=False):
+        if self.options.get("name") is not None and (sid is not None or last):
+            raise ValueError("name= names a new session; a session reopened by id, name or last=True keeps its own")
         named = sid is not None and not SESSION_ID.fullmatch(str(sid))
-        if named and not self.attached:
-            raise NotYet(BY_NAME)
+        sid = sid if named or sid is None else str(sid).lower()
         if self.attached and sid is not None:
             if self.cwd:
                 raise ValueError("cwd= names where a new session opens; a session joined by id keeps its own")
@@ -1046,8 +1244,10 @@ class Core:
             found = [row.id for row in rows if row.name == sid]
             if len(found) != 1:
                 listed = [f"{row.id} {row.name!r}" for row in rows if len(found) == 0 or row.id in found]
-                raise Failed(f"{len(found)} sessions the daemon lists are named {sid!r}; join one by id: "
-                             + "; ".join(listed))
+                cut = [f"[… {NAMES_SHOWN} of {len(listed)} sessions shown (NAMES_SHOWN, {NAMES_SHOWN}); `yi sessions` "
+                       "in that directory, or `Daemon.sessions()`, lists every one]"] if len(listed) > NAMES_SHOWN else []
+                raise Failed(f"{len(found)} listed sessions are named {sid!r}; open one by id: "
+                             + "; ".join(listed[:NAMES_SHOWN] + cut))
             sid = found[0]
         if self.attached:
             yield from self.join(sid)
@@ -1071,8 +1271,27 @@ class Core:
             yield from self.call("session/resume", {"sessionId": sid, **self.meta()})
             self.sid = sid
             return
-        new = yield from self.call("session/new", {"cwd": self.cwd or os.getcwd(), "mcpServers": [], **self.meta()})
+        launch = self.launch()
+        try:
+            new = yield from self.call("session/new", {"cwd": self.cwd or os.getcwd(), "mcpServers": [],
+                                                       **self.meta(launch)})
+        except Failed as refused:
+            raise (WallRefused if any(mark in str(refused) for mark in WALL_REFUSALS) else Failed)(str(refused))
         self.sid, self.created = new["sessionId"], True
+        # Invariant: a daemon that ignored the launch words never hands back a session run wider than asked.
+        if launch and not ((new.get("_meta") or {}).get("yi") or {}).get("launched"):
+            words = ", ".join(w for w in LAUNCH if LAUNCH[w] in launch)
+            said = (f"{words}: this yi ({self.info.get('version') or 'version unknown'}) opened session {self.sid} "
+                    "without them: it ignores `_meta.yi.launch` and is too old for these words on a daemon session")
+            try:
+                yield from self.call("session/delete", {"sessionId": self.sid})
+            except Failed as kept:
+                # Invariant: never "deleted" for a session still on disk; it holds no prompt, so no title
+                # finds it by name, and a daemon client's `last=True` opens a new session, not it.
+                raise Failed(f"{said}; deleting it failed ({kept}), so it still exists WITHOUT the words: remove "
+                             f"it with `yi sessions rm {self.sid}` run in {self.cwd or os.getcwd()} against the "
+                             "daemon's session directory, or `session/delete` it from another client") from None
+            raise Failed(f"{said}; the session was deleted")
         approve = self.options.get("approve")
         for config, value in (("mode", "ask" if callable(approve) else approve),
                               ("model", self.options.get("model")), ("thought_level", self.options.get("thinking"))):
@@ -1097,19 +1316,89 @@ class Core:
         rows = (yield from self.call("_yi/pending", {"sessionId": self.sid})).get("requests") or []
         return tuple(self.watch.call_of(row, consume=False)[0] for row in rows)
 
-    def start(self, text, schema=None):
-        sent = None if schema is None else json_schema(schema)
-        if self.turn and self.turn.answer is None:
-            yield from self.finish(self.turn)
+    def running(self):
+        """The turn whose run is in flight or next: the first not yet ended, in the order sent."""
+        turns = [t for t in (self.turn, *self.queued) if t is not None]
+        return next((t for t in turns if not t.done), self.turn)
+
+    def start(self, text, schema=None, check=None):
+        sent, commands = None if schema is None else json_schema(schema), checks(check)
+        if commands and self.attached:
+            raise NotYet(CHECK_ATTACHED)
+        for ahead in (self.turn, *self.queued):
+            if ahead and ahead.answer is None:
+                yield from self.finish(ahead)
+        self.queued = []
         turn = self.turn = TurnState(self.options, self.sid, self.children, schema)
         turn.shared_ends, turn.sent_schema, turn.binary = self.attached, sent, self.info.get("version")
-        turn.prompt_id = yield from self.prompt(text, sent)
+        turn.check, turn.prompt_id = commands, (yield from self.prompt(text, sent, commands))
+        while commands and not (turn.replied_to or turn.done or self.dead):
+            yield from self.pump()
+        if commands and turn.stop == "_yi/error":
+            raise Failed(f"session/prompt: {turn.error}", turn.end())
         return turn
 
-    def prompt(self, text, schema=None):
+    def queue(self, text):
+        """A prompt held for its own run after every one ahead (`_yi/queue`); a refusal, past
+        `QUEUE_CAP` waiting prompts, raises here, before any handle exists."""
+        turn = TurnState(self.options, self.sid, self.children)
+        turn.shared_ends, turn.binary, turn.unqueue = self.attached, self.info.get("version"), True
+        self.queued = [t for t in self.queued if not t.done] + [turn]
         params = {"sessionId": self.sid, "prompt": [{"type": "text", "text": text}]}
-        if schema is not None:
-            params["_meta"] = {"yi": {"schema": schema}}
+        turn.prompt_id = yield from self.send("_yi/queue", params)
+        while not turn.replied_to and not turn.done and not self.dead:
+            yield from self.pump()
+        if turn.stop == "_yi/error" or (self.dead and not turn.replied_to):
+            self.queued.remove(turn)
+            raise (Busy if turn.error and "QUEUE_CAP" in turn.error else Failed)(f"_yi/queue: {turn.error or DROPPED}")
+        return turn
+
+    def entries(self, since):
+        """`events(since=)`: a resume replays the entries after `since` (0: from the first) into a
+        feed every later commit joins; an id the session does not hold is refused by name."""
+        meta = (self.meta().get("_meta") or {}).get("yi") or {}
+        yi = {**meta, "replayUpdates": False, **({} if since == 0 else {"replayAfter": str(since)})}
+        feed = Entries(since, self.attached)
+        self.feeds.append(feed)
+        try:
+            resume = {"sessionId": self.sid, **({} if self.attached else {"cwd": self.cwd}), "replayFrom": 0,
+                      "_meta": {"yi": yi}}
+            feed.rid = yield from self.send("session/resume", resume)
+            yield from self.answer("session/resume", feed.rid)
+            # Invariant: a daemon session's replay is this client's alone, tagged with this resume's id.
+            if self.attached and not feed.mine:
+                raise Failed(f"events(since=): this daemon ({self.info.get('version') or 'version unknown'}) did "
+                             "not send the replay to this client alone: it, or the session's worker, is too old to "
+                             "route `_meta.yi.replayTo`, so the replay may have reached every client attached to "
+                             "the session")
+            # Invariant: a yi that ignores `replayAfter` replays from the first entry, the cursor's own included.
+            if since != 0 and any(isinstance(row, dict) and row.get("id") == str(since) for row in feed.replay):
+                raise Failed(f"events(since=): this yi ({self.info.get('version') or 'version unknown'}) replayed "
+                             f"from the first entry, not after {since}: it ignores `_meta.yi.replayAfter` and is "
+                             "too old for a cursor")
+        except Failed:
+            self.feeds.remove(feed)
+            raise
+        feed.settle()
+        return feed
+
+    def unfeed(self, feed):
+        if feed in self.feeds:
+            self.feeds.remove(feed)
+
+    def stored(self, feed):
+        """The feed's next entry, or None once the stream closed."""
+        while not feed.out:
+            if self.dead:
+                return None
+            yield from self.pump()
+        return feed.next()
+
+    def prompt(self, text, schema=None, check=None):
+        params = {"sessionId": self.sid, "prompt": [{"type": "text", "text": text}]}
+        yi = {**({"schema": schema} if schema is not None else {}), **({"check": check} if check else {})}
+        if yi:
+            params["_meta"] = {"yi": yi}
         return (yield from self.send("session/prompt", params))
 
     def stats(self):
@@ -1123,8 +1412,8 @@ class Core:
         if turn.mine:
             return "its run's end record"
         if turn.ahead_cancelled:
-            return ("its prompt, queued behind a cancelled run: Yi keeps it queued until something starts the "
-                    "session's next run")
+            return ("its prompt, queued behind a cancelled run: a prompt sent with start() stays queued until "
+                    "something starts the session's next run (one sent with queue() is dropped by the cancel)")
         return "its prompt, queued behind another run"
 
     def next(self, turn):
@@ -1171,7 +1460,7 @@ class Core:
         run, so a turn whose prompt still waits behind another run sends nothing."""
         if turn is None and self.attached and not self.created:
             return
-        turn = turn or self.turn
+        turn = turn or self.running()
         while turn is not None and not turn.replied_to and turn.answer is None and not self.dead:
             yield from self.pump()
         if turn is None or turn.answer is not None:
@@ -1185,17 +1474,30 @@ class Core:
         yield from self.send("_yi/steer", {"sessionId": self.sid, "text": text}, forget=True)
 
     def cancel(self, turn=None):
+        """A queued turn not yet started is dropped alone (`_yi/unqueue`); any other cancel cancels
+        the run in flight, and Yi drops every prompt queued behind it."""
+        if turn is not None and turn.unqueue and turn.replied_to and not turn.mine and turn.answer is None:
+            try:
+                yield from self.call("_yi/unqueue", {"sessionId": self.sid, "messageId": turn.msg_id})
+                return
+            except Failed:
+                while not (turn.mine or turn.done or self.dead):
+                    yield from self.pump()
         yield from self.live("cancel", turn)
         yield from self.send("session/cancel", {"sessionId": self.sid}, forget=True)
 
     def close(self):
         """Attached, closing only detaches: the session, its worker and any run go on."""
         self.closing = True
+        self.cells.clear()
+        self.cell_calls.clear()
         if self.attached:
             return
-        if self.turn and self.turn.answer is None and not self.dead:
-            yield from self.cancel()
-            yield from self.finish(self.turn)
+        held = [t for t in (self.turn, *self.queued) if t and t.answer is None]
+        if held and not self.dead:
+            yield from self.send("session/cancel", {"sessionId": self.sid}, forget=True)
+            for turn in held:
+                yield from self.finish(turn)
         if self.sid and not self.dead:
             try:
                 yield from self.call("session/close", {"sessionId": self.sid})

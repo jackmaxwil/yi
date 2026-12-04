@@ -39,6 +39,7 @@ fn hooks(r: &Rig, drive: bool) -> yi_runtime::session::TurnCoupling {
         &r.session,
         Arc::clone(&r.todos),
         Options {
+            moved: None,
             deadline: None,
             eager: Eager::Prelude,
             children_running: Arc::new(|| false),

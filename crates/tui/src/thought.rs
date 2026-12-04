@@ -33,14 +33,23 @@ pub fn head(
     cut: &str,
     theme: &Theme,
 ) -> Line<'static> {
+    let style = thought_style(theme);
+    let measure = measure(markdown, took).replacen(' ', " · ", 1);
+    Line::from(Span::styled(format!("  {word}{measure}{cut}"), style))
+}
+
+pub(crate) const SIGN: char = '∴';
+
+fn measure(markdown: &str, took: Option<u64>) -> String {
     let chars = markdown.chars().count();
     let size = match chars {
         0..1000 => count_label(chars, "char"),
         _ => format!("{}.{}k chars", chars / 1000, chars % 1000 / 100),
     };
-    let when = took.map_or_else(String::new, |ms| format!(" · {}", elapsed_label(ms)));
-    let style = thought_style(theme);
-    Line::from(Span::styled(format!("  {word}{when} · {size}{cut}"), style))
+    match took {
+        Some(ms) => format!(" {} · {size}", elapsed_label(ms)),
+        None => format!(" {size}"),
+    }
 }
 
 /// Reasoning prose, dim and italic, with nothing over it: the style is the label. `header`
@@ -55,7 +64,10 @@ pub fn lines(
 ) -> Vec<Line<'static>> {
     let style = thought_style(theme);
     if mode != TranscriptMode::Verbose {
-        return vec![head("thought", markdown, took, fold_hint(mode), theme)];
+        // `∴ thought · 24s · 8.3k chars`: the row a press or ctrl+o opens where it stands.
+        let measure = measure(markdown, took).replacen(' ', " · ", 1);
+        let said = Span::styled(format!("{SIGN} thought{measure}"), theme.muted_style());
+        return vec![Line::from(vec![Span::raw("  "), said])];
     }
     let mut out = Vec::new();
     if header {

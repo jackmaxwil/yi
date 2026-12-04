@@ -30,8 +30,8 @@
   {"from": "grep", "relation": "then", "to": "ipython", "condition": "repeated_calls", "guidance": "a third search: one ipython cell runs the rest and prints only what decides; a whole piece of work is one call, r = await yi.recipes.do(task)", "weight": 50},
   {"from": "compact.run", "relation": "then", "to": "ipython", "condition": "session_on_disk", "guidance": "the window holds a summary plus recent turns; compact.recall(\"needle\") then rlm.fetch(\"history://<id>/<entry>\") pulls what the summary cites as (#entry)", "weight": 50},
   {"from": "compact.run", "relation": "then", "to": "ipython", "condition": "session_in_memory", "guidance": "the window holds a summary plus recent turns; compact.recall(\"needle\") pulls entry ids the summary cites as (#entry)", "weight": 50},
-  {"from": "todo", "relation": "then", "to": "todo.done", "condition": "todo_state(running)", "guidance": "done {name} evidence=`<command>` <output line> · block {name} on user · drop {name} <reason>", "weight": 50},
-  {"from": "todo", "relation": "then", "to": "todo.start", "condition": "todo_state(pending)", "guidance": "start {name} · drop {name} <reason>", "weight": 50},
+  {"from": "todo", "relation": "then", "to": "todo.done", "condition": "todo_state(running)", "guidance": "the call that finishes it carries todo `{name} done` · block {name} on user · drop {name} <reason>", "weight": 50},
+  {"from": "todo", "relation": "then", "to": "todo.start", "condition": "todo_state(pending)", "guidance": "its first call carries todo `{name}` · drop {name} <reason>", "weight": 50},
   {"from": "todo", "relation": "then", "to": "todo.unblock", "condition": "todo_state(blocked)", "guidance": "unblock {name} · drop {name} <reason>", "weight": 50}
  ]
 }

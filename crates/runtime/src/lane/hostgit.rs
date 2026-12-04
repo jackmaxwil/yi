@@ -56,7 +56,12 @@ pub(crate) fn capture_named(
         .and_then(|sandbox| {
             yi_tools::sandbox_refusal(sandbox, cwd, capture.exit_code, &output, label)
         })
-        .map(|refusal| format!("\n{}\n", yi_tools::denial_hint(&refusal)))
+        .map(|refusal| {
+            format!(
+                "\n{}\n",
+                yi_tools::refusal_rows(Some(&refusal), sandbox).join("\n")
+            )
+        })
         .unwrap_or_default();
     Err(format!("{label} failed:\n{output}{denied}"))
 }
@@ -84,6 +89,36 @@ fn run(
 
 pub(crate) fn git(cwd: &Path, args: &[&str]) -> Result<String, LaneError> {
     git_capped(cwd, args, None, PLUMBING_CAP)
+}
+
+/// `git` with `input` on its stdin, under the lane's own deadline and the caller's, read whole
+/// or refused.
+pub(crate) fn git_fed(
+    cwd: &Path,
+    args: &[&str],
+    input: &str,
+    deadline: Option<Instant>,
+) -> Result<String, LaneError> {
+    let failed = |exit_code, output| LaneError::Git {
+        args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+        exit_code,
+        output,
+    };
+    let mut command =
+        yi_tools::host_command("git", cwd).map_err(|e| failed(None, e.to_string()))?;
+    command.current_dir(cwd).args(args);
+    let until = Instant::now().checked_add(Duration::from_millis(GIT_TIMEOUT_MS));
+    let until = until.unwrap_or_else(Instant::now);
+    let until = deadline.map_or(until, |at| until.min(at));
+    let cancelled: yi_tools::CancelFlag = Arc::new(move || Instant::now() >= until);
+    let input = Some(input.as_bytes().to_vec());
+    let capture = yi_tools::run_captured(command, input, &cancelled, PLUMBING_CAP);
+    let capture = capture.map_err(|output| failed(None, output))?;
+    if capture.exit_code != Some(0) {
+        let output = format!("{}{}", capture.stdout, capture.stderr);
+        return Err(failed(capture.exit_code, output));
+    }
+    whole(capture, args, PLUMBING_CAP)
 }
 
 /// Incident: a long `status -z` lost its middle, a dirty file with it, and a restore overwrote
@@ -145,7 +180,7 @@ pub(crate) fn git_capture(
 
 /// `git` under the caller's deadline as well as the lane's own: a settle step cannot outlive
 /// the run it belongs to (D177).
-pub(super) fn git_by(
+pub(crate) fn git_by(
     cwd: &Path,
     args: &[&str],
     deadline: Option<Instant>,

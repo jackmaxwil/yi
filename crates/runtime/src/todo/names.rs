@@ -54,6 +54,11 @@ pub(super) fn normalized(text: &str) -> String {
         .to_lowercase()
 }
 
+pub(crate) fn found<'a>(list: &'a TodoList, needle: &str) -> Option<(usize, &'a Todo)> {
+    let at = locate(list, needle).ok()?;
+    Some((at, list.items().nth(at)?))
+}
+
 /// Exact label; label or id with backticks stripped; an id and its own label (`t1 read the
 /// spec`); the same label [`normalized`]; a unique case-insensitive prefix of [`PREFIX_MIN`].
 pub(crate) fn locate(list: &TodoList, needle: &str) -> Result<usize, TodoError> {

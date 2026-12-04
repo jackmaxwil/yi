@@ -408,13 +408,21 @@ impl Resolver {
                 path,
             });
         }
-        if let Some(refusal) = self.wall().check_read_path(&path) {
+        let mut wall = self.wall();
+        if wall
+            .table
+            .binds(crate::wall::table::Effect::Fork.name(), &wall)
+        {
+            let top = crate::lane::tree::top(self.workspace());
+            wall = wall.across(&[top, root.clone()]);
+        }
+        if let Some(refusal) = wall.check_read_path(&path) {
             return Err(FetchError::Denied {
                 url: url.to_string(),
                 refusal,
             });
         }
-        match super::read_text(url, &path, &root, &self.wall().deny_read) {
+        match super::read_text(url, &path, &root, &wall.deny_read) {
             Ok(text) => Ok((text, format!("member-tree {agent}"))),
             Err(FetchError::NotFound { .. }) => Err(FetchError::NotFound {
                 url: url.to_string(),

@@ -23,7 +23,7 @@ fn stdout(output: &Output) -> String {
 }
 
 /// D85's row for the login verbs (D191): a key piped on stdin lands 0600 in the
-/// token store, an unknown provider names the profile path, and bare `yi logout`
+/// token store, an id with no built-in login stores the pasted key with no profile file, and bare `yi logout`
 /// clears even a token whose profile is gone. The login fast path answers before
 /// the shared flags parse, so the binary is driven directly.
 #[test]
@@ -52,10 +52,29 @@ fn login_logout_round_trip() -> TestResult {
     assert_eq!(listed.status.code(), Some(0));
     assert!(stdout(&listed).contains("openai"), "{}", stdout(&listed));
 
-    let unknown = login(&["login", "bogus"], "")?;
-    assert_eq!(unknown.status.code(), Some(2));
-    let complaint = String::from_utf8_lossy(&unknown.stderr).into_owned();
-    assert!(complaint.contains(".yi/oauth/bogus.json"), "{complaint}");
+    let malformed = login(&["login", "bo/gus"], "")?;
+    assert_eq!(malformed.status.code(), Some(2));
+    let complaint = String::from_utf8_lossy(&malformed.stderr).into_owned();
+    assert!(complaint.contains("not a provider id"), "{complaint}");
+
+    let oauth_only = login(&["login", "kimi"], "sk-not-a-login\n")?;
+    assert_eq!(oauth_only.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&oauth_only.stderr).contains(".yi/oauth/kimi.json"));
+    assert!(!home.join(".yi/providers/tokens/kimi.json").exists());
+
+    let unlisted = login(&["login", "newgw"], "sk-newgw\n")?;
+    assert_eq!(unlisted.status.code(), Some(0), "{:?}", unlisted);
+    assert!(!home.join(".yi/oauth/newgw.json").exists());
+    let stored: Value = serde_json::from_str(&std::fs::read_to_string(
+        home.join(".yi/providers/tokens/newgw.json"),
+    )?)?;
+    assert_eq!(stored["kind"], "key");
+    assert_eq!(stored["access"], "sk-newgw");
+
+    // A dotted id config.json accepts logs in too, in a token file of its own.
+    let dotted = login(&["login", "gw.local"], "sk-dotted\n")?;
+    assert_eq!(dotted.status.code(), Some(0), "{:?}", dotted);
+    assert!(home.join(".yi/providers/tokens/gw.local.json").exists());
 
     // The documented path: the key comes from stdin, never argv.
     let saved = login(&["login", "openai"], "sk-test-pasted\n")?;
@@ -763,9 +782,17 @@ fn undo_without_a_turn_end_restores_unscoped_and_says_so() -> TestResult {
     let sessions = workspace.0.join("home/sessions");
     let file = first_session_file(&sessions)?;
     let log = std::fs::read_to_string(&file)?;
-    let (kept, last) = log.trim_end().rsplit_once('\n').ok_or("one-line session")?;
-    assert!(last.contains(r#""at":"turnEnd""#), "{last}");
-    std::fs::write(&file, format!("{kept}\n"))?;
+    // Incident: a call's background tree snapshot can land after the turn end, so the turn end is
+    // found, not assumed last; a process that died before it wrote nothing after it either.
+    let end = (log.lines())
+        .position(|line| line.contains(r#""at":"turnEnd""#))
+        .ok_or("no turn end")?;
+    let kept: String = log
+        .lines()
+        .take(end)
+        .map(|line| format!("{line}\n"))
+        .collect();
+    std::fs::write(&file, kept)?;
 
     let undone = workspace.yi(&["undo"])?;
     if git_missing(&undone) {

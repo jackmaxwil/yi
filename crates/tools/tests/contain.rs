@@ -17,6 +17,9 @@ fn plain(writable: Vec<PathBuf>) -> Sandbox {
         sealed: Vec::new(),
         host_owned: Vec::new(),
         spared: Vec::new(),
+        walled: Vec::new(),
+        scope: None,
+        loopback: None,
     }
 }
 
@@ -41,6 +44,287 @@ fn a_store_inside_a_root_is_left_out_by_granting_what_sits_beside_it() -> TestRe
             assert!(
                 !grants.contains(&covering),
                 "{covering:?} reaches the store: {grants:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Whether a write grant reaches `path`: Landlock grants a whole hierarchy under each rule.
+fn covers(grants: &[PathBuf], path: &Path) -> bool {
+    grants.iter().any(|grant| path.starts_with(grant))
+}
+
+/// Dies with Linux's write grants leaving a wall's `deny_write` entry under the grant on its
+/// parent, so a path the command text never shows wrote into a walled folder (#2591).
+#[test]
+fn a_walls_deny_write_entries_get_no_write_grant() -> TestResult {
+    let root = Scratch::new("yi-contain-walled")?;
+    let tree = root.join("tree");
+    for dir in ["docs/deep", "notes", "a/b/c", "src", "secret"] {
+        std::fs::create_dir_all(tree.join(dir))?;
+    }
+    for file in [
+        "docs/deep/x",
+        "notes/a.txt",
+        "notes/b.txt",
+        "a/b/c/y",
+        "a/z",
+        "src/lib.rs",
+    ] {
+        std::fs::write(tree.join(file), "x")?;
+    }
+    std::os::unix::fs::symlink(tree.join("secret"), tree.join("to-secret"))?;
+    let outside = root.join("elsewhere");
+    std::fs::create_dir_all(&outside)?;
+    let walls: [(&str, Vec<PathBuf>); 6] = [
+        ("folder", vec![tree.join("docs")]),
+        ("file", vec![tree.join("notes/a.txt")]),
+        ("not yet", vec![tree.join("later")]),
+        ("nested", vec![tree.join("a/b"), tree.join("a/b/c")]),
+        ("through a link", vec![tree.join("to-secret")]),
+        ("outside the tree", vec![outside.clone()]),
+    ];
+    for (case, walled) in walls {
+        let mut sandbox = plain(vec![tree.clone(), outside.clone()]);
+        sandbox.deny_write.clone_from(&walled);
+        sandbox.walled.clone_from(&walled);
+        let grants = sandbox.write_grants(None);
+        for entry in &walled {
+            let real = std::fs::canonicalize(entry).unwrap_or_else(|_| entry.clone());
+            for at in [
+                entry.clone(),
+                entry.join("new"),
+                real.clone(),
+                real.join("new"),
+            ] {
+                assert!(
+                    !covers(&grants, &at),
+                    "{case}: {at:?} is writable: {grants:?}"
+                );
+            }
+        }
+        for open in ["src/lib.rs", "notes/b.txt", "a/z", "docs/deep/x"] {
+            let at = tree.join(open);
+            let walled_here = walled.iter().any(|entry| at.starts_with(entry));
+            assert_eq!(
+                covers(&grants, &at),
+                !walled_here,
+                "{case}: {at:?}: {grants:?}"
+            );
+        }
+    }
+    let mut whole = plain(vec![tree.clone()]);
+    whole.walled = vec![tree.clone()];
+    let grants = whole.write_grants(None);
+    assert!(
+        !covers(&grants, &tree.join("src/lib.rs")),
+        "the tree's root: {grants:?}"
+    );
+    Ok(())
+}
+
+/// Dies with a scope left out of Linux's write grants: the tree, its `.git` or a folder beside the
+/// scope stayed writable, a wall inside the scope or a link out of the tree was granted with it,
+/// or a root the profile granted inside the tree (a session store placed there) was taken away.
+#[test]
+fn a_scope_grants_only_the_folders_it_names_whole() -> TestResult {
+    let root = Scratch::new("yi-contain-scope")?;
+    let tree = root.join("tree");
+    for dir in ["docs/sub/walled", "notes", ".git/objects", "beside-tree"] {
+        std::fs::create_dir_all(tree.join(dir))?;
+    }
+    std::fs::create_dir_all(root.join("elsewhere"))?;
+    std::fs::write(tree.join("docs/sub/kept"), "x")?;
+    std::os::unix::fs::symlink(root.join("elsewhere"), tree.join("out"))?;
+    let globs = |globs: &[&str]| {
+        globs
+            .iter()
+            .map(|glob| (*glob).to_owned())
+            .collect::<Vec<_>>()
+    };
+    let branch = tree.join(".git/refs/heads/yi/s-one");
+    std::fs::create_dir_all(tree.join("store"))?;
+    let roots = vec![
+        root.to_path_buf(),
+        tree.clone(),
+        tree.join(".git"),
+        branch,
+        tree.join("store"),
+    ];
+    let mut sandbox = plain(roots);
+    sandbox.walled = vec![tree.join("docs/sub/walled")];
+    let scoped = sandbox
+        .clone()
+        .scoped(&tree, &globs(&["docs/sub/**", "out/**", "src/*.rs"]));
+    let grants = scoped.write_grants(None);
+    assert!(covers(&grants, &tree.join("docs/sub/kept")), "{grants:?}");
+    assert!(
+        covers(&grants, &tree.join("store/x")),
+        "a root the profile grants: {grants:?}"
+    );
+    assert!(
+        covers(&grants, &root.join("elsewhere")),
+        "outside the tree: {grants:?}"
+    );
+    let held = [
+        "docs/sub/walled/x",
+        "docs/above",
+        "notes/x",
+        ".git/objects/x",
+        "new",
+        "src/a.rs",
+    ];
+    for held in held
+        .into_iter()
+        .chain([".git/refs/heads/yi/s-two", "out/x"])
+    {
+        assert!(!covers(&grants, &tree.join(held)), "{held}: {grants:?}");
+    }
+    assert!(scoped.scope_refuses(&tree.join("notes/x")));
+    assert!(!scoped.scope_refuses(&tree.join("docs/sub/x")));
+    for spelling in [".", "./", "docs/..", "missing/**", "out", "docs/sub/kept"] {
+        let grants = sandbox
+            .clone()
+            .scoped(&tree, &globs(&[spelling]))
+            .write_grants(None);
+        for held in ["notes/x", "docs/sub/kept"] {
+            assert!(
+                !covers(&grants, &tree.join(held)),
+                "{spelling}: {held}: {grants:?}"
+            );
+        }
+    }
+    let whole = sandbox.clone().scoped(&tree, &globs(&["**"]));
+    assert_eq!(whole.write_grants(None), sandbox.write_grants(None));
+    Ok(())
+}
+
+/// Dies with a scoped run on the forge's layout, its tree and home inside the temp folder, writing
+/// nowhere new there: a folder made beside the tree, or a temp folder holding nothing, takes it.
+#[test]
+fn a_scoped_profile_grants_each_temp_folder_that_holds_nothing_closed() -> TestResult {
+    let temp = Scratch::new("yi-contain-scope-temp")?;
+    let (run, empty) = (temp.join("run"), temp.join("empty"));
+    let tree = run.join("project");
+    for dir in [
+        tree.join(".git"),
+        tree.join("docs/sub"),
+        run.join("home"),
+        run.join("away"),
+    ] {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::create_dir_all(&empty)?;
+    let sandbox = plain(vec![tree.clone(), temp.to_path_buf(), empty.clone()]);
+    let grants = sandbox
+        .scoped(&tree, &["docs/sub/**".to_owned()])
+        .write_grants(None);
+    let devices = [
+        "/dev/null",
+        "/dev/zero",
+        "/dev/urandom",
+        "/dev/tty",
+        "/dev/ptmx",
+        "/dev/pts",
+    ];
+    let mut expected: Vec<PathBuf> = devices.iter().map(PathBuf::from).collect();
+    expected.extend([
+        empty,
+        run.join("away"),
+        run.join("home"),
+        tree.join("docs/sub"),
+    ]);
+    expected.sort();
+    assert_eq!(grants, expected);
+    Ok(())
+}
+
+/// Dies with a profile that has no wall granted differently once walls are ungranted: git's own
+/// `deny_write` files stay granted, sealed and put back, and the grant list is unchanged.
+#[test]
+fn with_no_wall_the_write_grants_are_unchanged() -> TestResult {
+    let root = Scratch::new("yi-contain-unwalled")?;
+    let tree = root.join("tree");
+    std::fs::create_dir_all(tree.join(".git/hooks"))?;
+    std::fs::create_dir_all(tree.join("src"))?;
+    let mut sandbox = plain(vec![tree.clone()]);
+    sandbox.deny_write = vec![tree.join(".git/hooks"), tree.join(".git/config")];
+    let grants = sandbox.write_grants(None);
+    let mut expected: Vec<PathBuf> = [
+        "/dev/null",
+        "/dev/zero",
+        "/dev/urandom",
+        "/dev/tty",
+        "/dev/ptmx",
+        "/dev/pts",
+    ]
+    .iter()
+    .map(PathBuf::from)
+    .collect();
+    expected.push(tree.clone());
+    expected.sort();
+    assert_eq!(grants, expected);
+    Ok(())
+}
+
+/// Dies with the grant walk's limit cutting silently: past 4,096 entries walked, what the folder
+/// holding a deny entry still held went ungranted, and a refused write said nothing of why.
+#[test]
+fn a_grant_walk_past_its_limit_says_so_and_one_at_it_does_not() -> TestResult {
+    for (files, cut) in [(4_094, false), (4_095, true)] {
+        let root = Scratch::new(&format!("yi-contain-walk-{files}"))?;
+        std::fs::create_dir_all(root.join("walled"))?;
+        for index in 0..files {
+            std::fs::write(root.join(format!("f{index}")), "")?;
+        }
+        let mut sandbox = plain(vec![root.to_path_buf()]);
+        sandbox.walled = vec![root.join("walled")];
+        let notice = sandbox.write_walk_notice();
+        assert_eq!(notice.is_some(), cut, "{files} files: {notice:?}");
+        // The row a kernel cell's refusal and a check's carry, where the sandbox only grants.
+        assert_eq!(yi_tools::walk_row(&sandbox, true), notice, "{files} files");
+        assert_eq!(yi_tools::walk_row(&sandbox, false), None, "{files} files");
+        if let Some(notice) = notice {
+            assert!(notice.starts_with("[… granted "), "{notice}");
+            assert!(notice.contains("grant.walk_max 4096"), "{notice}");
+            assert!(notice.contains("wall a narrower path"), "{notice}");
+        }
+    }
+    Ok(())
+}
+
+/// Dies with the read grant walk's limit cutting silently: a wall copied into every worktree
+/// of a big repository puts thousands of read entries in one folder, and past 4,096 entries the
+/// rest of what it held went unread with no row in any result.
+#[test]
+fn a_read_walk_past_its_limit_says_so_on_every_result_and_one_at_it_does_not() -> TestResult {
+    for (files, cut) in [(4_094, false), (4_095, true)] {
+        let root = Scratch::new(&format!("yi-contain-read-walk-{files}"))?;
+        std::fs::create_dir_all(root.join("walled"))?;
+        for index in 0..files {
+            std::fs::write(root.join(format!("f{index}")), "")?;
+        }
+        let mut sandbox = plain(vec![root.to_path_buf()]);
+        sandbox.deny_read = vec![root.join("walled")];
+        let notice = sandbox.read_walk_notice();
+        assert_eq!(notice.is_some(), cut, "{files} files: {notice:?}");
+        assert_eq!(
+            yi_tools::read_walk_row(&sandbox, true),
+            notice,
+            "{files} files"
+        );
+        assert_eq!(
+            yi_tools::read_walk_row(&sandbox, false),
+            None,
+            "{files} files"
+        );
+        if let Some(notice) = notice {
+            assert!(notice.starts_with("[… granted "), "{notice}");
+            assert!(notice.contains("grant.walk_max 4096"), "{notice}");
+            assert!(
+                notice.contains("every walled path stays unread"),
+                "{notice}"
             );
         }
     }
@@ -389,6 +673,38 @@ mod kernel {
         assert!(read.stdout.is_empty());
         let own = sh(&sandbox, "cat /proc/self/status")?;
         assert!(own.status.success());
+        Ok(())
+    }
+
+    /// Dies with a scope Landlock never held: a contained shell under `docs/**` wrote beside it,
+    /// into `.git`, through a link and by `mv` out of it, as the run itself shows.
+    #[test]
+    fn a_scoped_process_writes_only_inside_its_scope() -> TestResult {
+        if !contained()? {
+            return Ok(());
+        }
+        let root = Scratch::new("yi-landlock-scope")?;
+        let tree = root.join("tree");
+        for dir in ["docs", "notes", ".git"] {
+            std::fs::create_dir_all(tree.join(dir))?;
+        }
+        std::os::unix::fs::symlink("../notes", tree.join("docs/link"))?;
+        let sandbox = plain(vec![tree.clone()]).scoped(&tree, &["docs/**".to_owned()]);
+        let cd = format!("cd '{}' && ", tree.display());
+        for attack in [
+            "touch notes/x",
+            "touch .git/x",
+            "touch docs/link/x",
+            "touch docs/m && mv docs/m notes/m",
+        ] {
+            let ran = sh(&sandbox, &format!("{cd}{attack}"))?;
+            assert!(!ran.status.success(), "{attack}: {ran:?}");
+        }
+        for landed in ["notes/x", ".git/x", "notes/m"] {
+            assert!(!tree.join(landed).exists(), "{landed}");
+        }
+        let inside = sh(&sandbox, &format!("{cd}touch docs/inside"))?;
+        assert!(inside.status.success(), "{inside:?}");
         Ok(())
     }
 
