@@ -1,4 +1,5 @@
 ---
+version: 0.1275.0
 issue: Refs #2546
 raise: crate cli +5, tests +67, comments +2
 shares: #2594 both edit docs/YI_DESIGN.md; this one changes only the §18.3 rustix row

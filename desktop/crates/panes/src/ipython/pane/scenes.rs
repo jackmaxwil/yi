@@ -30,3 +30,23 @@ pub(super) fn running(hub: &mut Hub) {
 pub(super) fn picture(hub: &mut Hub) {
     shown(hub, PICTURE);
 }
+
+/// Every cell of the turn, each one's code 2,000 lines long: past the input cap.
+pub(super) fn long_cell(hub: &mut Hub) {
+    shown(hub, usize::MAX);
+    let code: String = (1..=2_000)
+        .map(|n| format!("value_{n} = compute({n}, 'text', [1, 2, 3])  # note {n}\n"))
+        .collect();
+    with_code(hub, &code);
+}
+
+/// Every IPython cell's code made `code`.
+pub(super) fn with_code(hub: &mut Hub, code: &str) {
+    let calls = hub.model.wire.threads.values_mut();
+    let calls = calls.flat_map(|thread| thread.transcript.tools.values_mut());
+    for call in calls.filter(|call| call.name == "ipython") {
+        if let Some(args) = call.args.as_object_mut() {
+            args.insert("code".into(), code.into());
+        }
+    }
+}
