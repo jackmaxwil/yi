@@ -616,8 +616,7 @@ impl KernelService {
     }
 
     pub async fn execute_user_cell(&self, code: &str, cancelled: &CancelFlag) -> ToolOutput {
-        let _held = client::ClientHold::new(&self.user_cells);
-        match self.execute_async(code, cancelled, None, None).await {
+        match self.client_cell(code, cancelled, None).await {
             Ok(outcome) => yi_tools::cell_output(code, outcome, None),
             Err(message) => yi_tools::error_output(message),
         }

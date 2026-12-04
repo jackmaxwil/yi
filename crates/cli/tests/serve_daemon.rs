@@ -48,6 +48,14 @@ impl DaemonClient {
         Ok(())
     }
 
+    /// Answers a request the daemon sent, such as a permission ask.
+    pub(crate) fn respond(&mut self, id: &Value, result: Value) -> Result<(), Box<dyn Error>> {
+        let frame = json!({"jsonrpc": "2.0", "id": id, "result": result});
+        serde_json::to_writer(&mut self.stream, &frame)?;
+        self.stream.write_all(b"\n")?;
+        Ok(())
+    }
+
     /// One line as written, for a frame `json!` cannot build: a key named twice.
     pub(crate) fn send_line(&mut self, line: &str) -> Result<(), Box<dyn Error>> {
         self.stream.write_all(line.as_bytes())?;
