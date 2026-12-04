@@ -395,15 +395,11 @@ pub(crate) fn resumed(
     let mut queued = unread(entries);
     let mut session = yi_session::lock_session(store);
     let source = yi_types::message::HostSource::Restore;
-    if let Some(lines) = session.take_unread_lines() {
-        queued.push(AgentMessage::host_text(source, &lines.note(), 0));
-    }
     let notes = [
+        session.take_unread_lines().map(|lines| lines.note()),
         session
             .take_resequenced_lines()
             .map(|lines| lines.resequenced_note()),
-        session.take_torn_lines().map(|lines| lines.torn_note()),
-        session.take_branched().map(|branch| branch.note()),
     ];
     for note in notes.into_iter().flatten() {
         queued.push(AgentMessage::host_text(source, &note, 0));

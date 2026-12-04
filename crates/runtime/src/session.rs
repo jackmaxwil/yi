@@ -18,6 +18,7 @@ mod hooks;
 mod prompt;
 pub mod run;
 mod save;
+use save::{failed_save, persist_message};
 mod toolset;
 
 pub(crate) use answer::{AnswerHandle, FINISH, StatusLine, headed};
@@ -76,9 +77,7 @@ struct Shared {
     last_usage: Mutex<Option<Usage>>,
     store: Mutex<Option<yi_session::SharedSession>>,
     screen: crate::classifier::Screeners,
-    store_notices: Mutex<Vec<String>>,
-    /// The run whose failed save was last told, so it is told once per run.
-    store_told: std::sync::atomic::AtomicU64,
+    store_error: Mutex<Option<String>>,
     events: broadcast::Sender<AgentEvent>,
     tree_generation: Arc<std::sync::atomic::AtomicU64>,
     idle: tokio::sync::Notify,
@@ -132,12 +131,6 @@ pub type TurnHook = dyn Fn() + Send + Sync;
 
 pub type EnvironmentFn = dyn Fn() -> Option<String> + Send + Sync;
 
-fn persist_message(shared: &Shared, message: &AgentMessage, terminate: Option<bool>) {
-    save::save(shared, |session| {
-        (session.append_message_with_terminate("main", message.clone(), terminate)).map(drop)
-    });
-}
-
 fn take_ended(shared: &Shared, tool_call_id: &str) -> Option<bool> {
     shared
         .ended
@@ -148,6 +141,12 @@ fn take_ended(shared: &Shared, tool_call_id: &str) -> Option<bool> {
             Some(ended.remove(pos))
         })
         .map(|_| true)
+}
+
+fn record_store_error(shared: &Shared, error: &yi_session::SessionError) {
+    if let Ok(mut slot) = shared.store_error.lock() {
+        *slot = Some(error.to_string());
+    }
 }
 
 pub type PromptSource = Arc<dyn Fn() -> String + Send + Sync>;
@@ -223,8 +222,7 @@ impl AgentSession {
                 last_usage: Mutex::new(None),
                 store: Mutex::new(None),
                 screen: crate::classifier::Screeners::default(),
-                store_notices: Mutex::new(Vec::new()),
-                store_told: std::sync::atomic::AtomicU64::new(u64::MAX),
+                store_error: Mutex::new(None),
                 events,
                 tree_generation: Arc::default(),
                 idle: tokio::sync::Notify::new(),
@@ -673,19 +671,17 @@ impl AgentSession {
         store_of(&self.shared)
     }
 
-    /// What the session file said that a surface has not yet shown, taken so it is shown once.
-    pub fn take_store_notices(&self) -> Vec<String> {
-        (self.shared.store_notices.lock())
-            .map(|mut said| std::mem::take(&mut *said))
-            .unwrap_or_default()
+    /// The save failure a surface has not yet shown, taken so it is shown once.
+    pub fn take_store_error(&self) -> Option<String> {
+        self.shared.store_error.lock().ok()?.take()
     }
 
     pub fn store_error(&self) -> Option<String> {
-        (self.shared.store_notices.lock()).ok()?.last().cloned()
-    }
-
-    pub fn unsaved(&self) -> usize {
-        (self.store()).map_or(0, |store| yi_session::lock_session(&store).held())
+        self.shared
+            .store_error
+            .lock()
+            .map(|slot| slot.clone())
+            .unwrap_or_default()
     }
 
     pub fn model(&self) -> Model {
@@ -738,16 +734,17 @@ impl AgentSession {
         let Some(store) = self.store() else {
             return;
         };
-        let id = yi_session::lock_session(&store).next_id();
+        let mut session = yi_session::lock_session(&store);
+        let id = session.next_id();
         match &mut entry {
             Entry::ModelChange { id: slot, .. } | Entry::ThinkingLevelChange { id: slot, .. } => {
                 *slot = id;
             }
             _ => return,
         }
-        save::save(&self.shared, |session| {
-            session.append_entry(entry, "main").map(drop)
-        });
+        if let Err(error) = session.append_entry(entry, "main") {
+            failed_save(&self.shared, &mut session, &error);
+        }
     }
 
     pub fn reset(&self) {
@@ -760,8 +757,8 @@ impl AgentSession {
         if let Ok(mut store) = self.shared.store.lock() {
             *store = None;
         }
-        if let Ok(mut said) = self.shared.store_notices.lock() {
-            said.clear();
+        if let Ok(mut slot) = self.shared.store_error.lock() {
+            *slot = None;
         }
     }
 
@@ -927,10 +924,18 @@ fn attribute_to_shared(shared: &Arc<Shared>, child: &Usage) {
     {
         yi_context::attribution::attribute_child_usage(usage, child);
     }
-    let cause = yi_context::attribution::CHILD_USAGE_CAUSE.to_owned();
-    save::save(shared, |session| {
-        crate::spend::append_usage(session, cause, child.clone(), None)
-    });
+    let store = shared.store.lock().ok().and_then(|slot| slot.clone());
+    if let Some(store) = store {
+        let recorded = crate::spend::append_main_usage(
+            &store,
+            yi_context::attribution::CHILD_USAGE_CAUSE.to_owned(),
+            child.clone(),
+            None,
+        );
+        if let Err(error) = recorded {
+            record_store_error(shared, &error);
+        }
+    }
 }
 
 /// Invariant: `notify_waiters` stores no permit, so this registers before `poll` reads state.

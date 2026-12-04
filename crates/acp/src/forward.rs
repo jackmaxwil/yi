@@ -288,9 +288,7 @@ impl Parent {
                 Ok(None) => return,
                 // The session was handed on while its title was asked for: the new owner titles it.
                 Err(error)
-                    if session
-                        .store()
-                        .is_some_and(|s| lock_session(&s).is_retired()) =>
+                    if (session.store()).is_some_and(|s| lock_session(&s).refusal().is_some()) =>
                 {
                     eprintln!("worker: a late title dropped: {error}");
                     return;
@@ -373,7 +371,7 @@ impl Parent {
                 {
                     self.watch_claims();
                 }
-                for said in self.session.take_store_notices() {
+                if let Some(said) = self.session.take_store_error() {
                     self.forward.emit(notice(said));
                 }
                 if matches!(event, AgentEvent::AgentEnd { .. }) {

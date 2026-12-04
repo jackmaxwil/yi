@@ -189,3 +189,43 @@ fn commands_that_write_files_earn_the_first_list_nudge_and_a_drive_row() -> Test
     assert!(drive_rows(&entries) > 0, "{said:#?}\n{stderr}");
     Ok(())
 }
+
+/// Dies with a run whose save failed exiting 0 and saying nothing: a call swaps the session
+/// file for a directory, and the run says so on stderr and exits nonzero.
+#[test]
+fn an_ask_whose_save_fails_says_so_and_fails() -> TestResult {
+    let dir = Scratch::new("yi-ask-held")?;
+    let (project, sessions) = (dir.join("shop"), dir.join("sessions"));
+    std::fs::create_dir_all(&project)?;
+    // A path swap, not a chmod: CI runs as root, and a directory refuses the append (EISDIR).
+    let swap = format!(
+        "for f in {}/*/*.jsonl; do mv \"$f\" \"$f.aside\" && mkdir \"$f\"; done",
+        sessions.display()
+    );
+    let turns = [
+        faux_assistant_message(vec![bash("c1", &swap, None)], StopReason::ToolUse),
+        faux_assistant_message(vec![faux_text("unsaid")], StopReason::Stop),
+    ];
+    let lines: Vec<String> = (turns.iter())
+        .map(serde_json::to_string)
+        .collect::<Result<_, _>>()?;
+    let script = dir.join("script.jsonl");
+    std::fs::write(&script, lines.join("\n"))?;
+    let output = yi_command(&dir.home()?)
+        .args(["ask", "--yolo", "--model", "faux/faux-1", "--faux"])
+        .arg(&script)
+        .arg("--session-dir")
+        .arg(&sessions)
+        .arg("--cwd")
+        .arg(&project)
+        .arg("swap it")
+        .current_dir(&project)
+        .output()?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    let named = (stderr.lines()).any(|line| {
+        line.starts_with("yi: Yi could not save this session: ") && line.contains("reopen it")
+    });
+    assert!(named, "{stderr}");
+    Ok(())
+}

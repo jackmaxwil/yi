@@ -11,12 +11,12 @@ use crate::query::{CreateOptions, ForkScope, SessionMetadata};
 use crate::repo::{SessionRepo, SharedSession, lock_session};
 use crate::store::SessionStore;
 
-fn storage_error(context: &str, path: &Path, error: impl std::fmt::Display) -> SessionError {
+pub(crate) fn storage_error(
+    context: &str,
+    path: &Path,
+    error: impl std::fmt::Display,
+) -> SessionError {
     SessionError::Storage(format!("{context} {}: {error}", path.display()))
-}
-
-pub(crate) fn invalid_line(path: &Path, line: usize, error: SessionError) -> SessionError {
-    invalid_file(path, line, error)
 }
 
 fn invalid_file(path: &Path, line: usize, message: impl std::fmt::Display) -> SessionError {
@@ -73,70 +73,50 @@ fn parse_header(line: &str, path: &Path) -> Result<JsonlV4Header, SessionError> 
     Ok(header)
 }
 
-/// Invariant: a load reads and never writes. A last line with no newline is read when it is a
-/// whole entry and skipped when not, as a write in progress or one a crash cut.
+/// Invariant: a load reads and never writes. An unended last line is read when it parses whole
+/// and skipped when torn; either way the store's first write repairs it (see `leave_tail`).
 pub fn load_session(path: &Path) -> Result<SessionStore, SessionError> {
-    let content = fs::read(path).map_err(|error| {
+    let content = fs::read_to_string(path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
             SessionError::NotFound(format!("Session not found: {}", path.display()))
         } else {
             storage_error("Failed to read session", path, error)
         }
     })?;
-    store_from(path, &content)
-}
-
-pub(crate) fn store_from(path: &Path, content: &[u8]) -> Result<SessionStore, SessionError> {
-    let (first, rest) = match content.iter().position(|byte| *byte == b'\n') {
-        Some(end) => content.split_at(end.saturating_add(1)),
-        None => (content, &[][..]),
-    };
-    let first = String::from_utf8_lossy(first);
-    let first = first.trim_end_matches('\n');
-    if first.is_empty() {
-        return Err(invalid_file(path, 1, "is missing a header"));
+    let mut lines: Vec<&str> = content.split('\n').collect();
+    if lines.last() == Some(&"") {
+        lines.pop();
     }
+    let Some(first) = lines.first() else {
+        return Err(invalid_file(path, 1, "is missing a header"));
+    };
     let header = parse_header(first, path)?;
     let mut store = SessionStore::file_backed(metadata_from_header(&header), path.to_path_buf());
-    store.saw(
-        byte_len(content).saturating_sub(byte_len(rest)),
-        fs::metadata(path).ok().as_ref(),
-    );
-    let used = store.consume(rest)?;
-    let tail = rest.get(usize::try_from(used).unwrap_or(usize::MAX)..);
-    store.read_tail(tail.unwrap_or_default())?;
-    Ok(store)
-}
-
-/// The newline-ended lines of `bytes`, each read, or `None` for one a writer left half-written
-/// (it parses up to its end); any other line that does not parse refuses the file.
-pub(crate) fn complete_lines(
-    path: &Path,
-    bytes: &[u8],
-    first_line: usize,
-) -> Result<Vec<(Option<Mutation>, u64)>, SessionError> {
-    let parts: Vec<&[u8]> = bytes
-        .split_inclusive(|byte| *byte == b'\n')
-        .filter(|part| part.ends_with(b"\n"))
-        .collect();
-    let bodies: Vec<std::borrow::Cow<'_, str>> = parts
-        .iter()
-        .map(|part| String::from_utf8_lossy(part.strip_suffix(b"\n").unwrap_or(part)))
-        .collect();
-    let bodies: Vec<&str> = bodies.iter().map(AsRef::as_ref).collect();
-    let mut read = Vec::new();
-    for (index, (parsed, part)) in parse_lines(&bodies).into_iter().zip(&parts).enumerate() {
+    let parsed = parse_lines(lines.get(1..).unwrap_or_default());
+    for (index, parsed) in parsed.into_iter().enumerate() {
+        let index = index + 1;
         match parsed {
-            Ok(mutation) => read.push((Some(mutation), byte_len(part))),
-            Err(error) if error.classify() == Category::Eof => read.push((None, byte_len(part))),
-            Err(error) => return Err(invalid_file(path, first_line + index, error)),
+            Ok(mutation) => {
+                store
+                    .replay_loaded(mutation, index + 1)
+                    .map_err(|error| invalid_file(path, index + 1, error))?;
+            }
+            Err(error) => {
+                let torn_tail = index == lines.len() - 1
+                    && matches!(error.classify(), Category::Syntax | Category::Eof);
+                if torn_tail {
+                    let valid_prefix = lines[..index].join("\n").len().saturating_add(1);
+                    store.leave_tail(byte_len(content.len()), Some(byte_len(valid_prefix)));
+                    return Ok(store);
+                }
+                return Err(invalid_file(path, index + 1, error));
+            }
         }
     }
-    Ok(read)
-}
-
-fn byte_len(bytes: impl AsRef<[u8]>) -> u64 {
-    u64::try_from(bytes.as_ref().len()).unwrap_or(u64::MAX)
+    if !content.ends_with('\n') && !content.is_empty() {
+        store.leave_tail(byte_len(content.len()), None);
+    }
+    Ok(store)
 }
 
 fn parse_lines(lines: &[&str]) -> Vec<serde_json::Result<Mutation>> {
@@ -163,7 +143,11 @@ fn parse_lines(lines: &[&str]) -> Vec<serde_json::Result<Mutation>> {
     })
 }
 
-fn publish_atomically(path: &Path, bytes: &[u8]) -> Result<(), SessionError> {
+fn byte_len(len: usize) -> u64 {
+    u64::try_from(len).unwrap_or(u64::MAX)
+}
+
+pub(crate) fn publish_atomically(path: &Path, bytes: &[u8]) -> Result<(), SessionError> {
     replace_file(path, bytes)
         .map_err(|error| storage_error("Failed to publish staged file", path, error))
 }
@@ -321,10 +305,9 @@ impl SessionRepo for JsonlRepo {
     fn create(&mut self, options: CreateOptions) -> Result<SharedSession, SessionError> {
         let (header, path) = self.prepare_create(&options)?;
         let line = encode_header(&header)?;
-        fs::write(&path, &line)
+        fs::write(&path, line)
             .map_err(|error| storage_error("Failed to initialize session", &path, error))?;
-        let mut store = SessionStore::file_backed(metadata_from_header(&header), path.clone());
-        store.saw(byte_len(&line), fs::metadata(&path).ok().as_ref());
+        let store = SessionStore::file_backed(metadata_from_header(&header), path);
         Ok(Arc::new(Mutex::new(store)))
     }
 
@@ -384,7 +367,6 @@ impl SessionRepo for JsonlRepo {
         }
         publish_atomically(&path, staged.as_bytes())?;
         let mut store = SessionStore::file_backed(metadata_from_header(&header), path.clone());
-        store.saw(byte_len(&staged), fs::metadata(&path).ok().as_ref());
         for (index, mutation) in mutations.into_iter().enumerate() {
             store
                 .replay(mutation, index + 2)

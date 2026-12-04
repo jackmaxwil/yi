@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use yi_session::{
     CreateOptions, EntryQuery, ForkScope, JsonlRepo, LogOptions, SessionRepo, SessionStore,
-    SharedSession, load_session, lock_session, session_directory_name,
+    load_session, lock_session, session_directory_name,
 };
 
 #[path = "../../types/tests/support/scratch.rs"]
@@ -34,10 +34,10 @@ fn loads_a_pi_generated_v4_session_file() -> TestResult {
     Ok(())
 }
 
-/// Dies with a writer deleting a line: a load leaves a torn tail as it is, and the next writer
-/// closes it with a newline and saves after it, so the half line stays and loads skip it.
+/// Dies with a reader rewriting the file: a load leaves a torn tail as it is, and the writer's
+/// next append cuts it under its lock.
 #[test]
-fn a_torn_tail_is_closed_kept_and_skipped() -> TestResult {
+fn repairs_a_torn_tail_by_dropping_the_partial_line() -> TestResult {
     let dir = Scratch::new("yi-session-jsonl")?;
     let path = dir.join("torn.jsonl");
     let header = r#"{"kind":"header","version":4,"id":"torn","createdAt":1,"cwd":"/tmp"}"#;
@@ -53,53 +53,12 @@ fn a_torn_tail_is_closed_kept_and_skipped() -> TestResult {
         "a reader rewrote the file"
     );
     store.set_name(Some("after".to_owned()))?;
-    let sealed = store
-        .take_torn_lines()
-        .ok_or("the closed line was not named")?;
-    assert_eq!((sealed.count, sealed.first_line), (1, 3));
     let repaired = fs::read_to_string(&path)?;
     assert!(
-        repaired.starts_with(&format!("{torn}\n{{\"kind\":\"fact\"")),
+        repaired.starts_with(&format!("{header}\n{entry}\n{{\"kind\":\"fact\"")),
         "{repaired}"
     );
-    let mut reloaded = load_session(&path)?;
-    assert_eq!(reloaded.name().as_deref(), Some("after"));
-    let skipped = (reloaded.take_torn_lines()).ok_or("the skipped line was not counted")?;
-    let note = skipped.torn_note();
-    assert!(note.contains("at line 3"), "{note}");
-    Ok(())
-}
-
-/// Dies with a writer closing a line another writer is still writing: one that ends within the
-/// wait is read whole, with no newline of this writer's inside it.
-#[test]
-fn a_writer_waits_for_a_line_another_is_finishing() -> TestResult {
-    use std::io::Write;
-    let dir = Scratch::new("yi-session-finishing")?;
-    let path = dir.join("finishing.jsonl");
-    let header = r#"{"kind":"header","version":4,"id":"finishing","createdAt":1,"cwd":"/tmp"}"#;
-    let entry = r#"{"kind":"entry","lane":"main","type":"custom","id":"e1","customType":"note","parentId":null,"seq":1,"timestamp":1}"#;
-    fs::write(&path, format!("{header}\n"))?;
-    let mut store = load_session(&path)?;
-    let (head, tail) = entry.split_at_checked(40).ok_or("not a boundary")?;
-    let tail = format!("{tail}\n");
-    let mut other = fs::OpenOptions::new().append(true).open(&path)?;
-    other.write_all(head.as_bytes())?;
-    let finisher = std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(30));
-        other.write_all(tail.as_bytes())
-    });
-    store.set_name(Some("after".to_owned()))?;
-    finisher.join().map_err(|_| "the finisher panicked")??;
-    assert_eq!(store.take_torn_lines(), None);
-    let text = fs::read_to_string(&path)?;
-    assert!(
-        text.starts_with(&format!("{header}\n{entry}\n{{")),
-        "{text}"
-    );
-    let reloaded = load_session(&path)?;
-    assert_eq!(reloaded.find_entries(&EntryQuery::default())?.len(), 1);
-    assert_eq!(reloaded.name().as_deref(), Some("after"));
+    assert_eq!(load_session(&path)?.name().as_deref(), Some("after"));
     Ok(())
 }
 
@@ -144,7 +103,7 @@ fn reterminates_a_file_missing_its_trailing_newline() -> TestResult {
     store.set_name(Some("after".to_owned()))?;
     let repaired = fs::read_to_string(&path)?;
     assert!(
-        repaired.starts_with(&format!("{header}\n{entry}\n{{")),
+        repaired.starts_with(&format!("{header}\n{entry}\n")),
         "{repaired}"
     );
     let reloaded = load_session(&path)?;
@@ -719,43 +678,22 @@ fn load_session_text(path: &std::path::Path, text: &str) -> Result<String, Box<d
     Ok(store.leaf_id("main")?.ok_or("no leaf")?)
 }
 
-/// Dies with two handles on one file numbering a line the other already wrote, or one of them
-/// refused: each reads what the other appended before it writes, and a retired one writes nothing.
+/// Dies with a handle that was handed on still writing: a late title through an evicted
+/// session's old store landed beside the reload's own lines. A retired store writes nothing.
 #[test]
-fn two_handles_on_one_file_interleave_and_a_retired_one_writes_nothing() -> TestResult {
-    let dir = Scratch::new("yi-session-handles")?;
+fn a_retired_store_writes_nothing() -> TestResult {
+    let dir = Scratch::new("yi-session-retired")?;
     let mut repo = JsonlRepo::new(dir.join("sessions"), "/w");
-    let one = repo.create(CreateOptions::default())?;
-    let id = lock_session(&one).metadata().id.clone();
-    let two = repo.open(&id)?;
-    for turn in 0..3 {
-        for (who, store) in [("one", &one), ("two", &two)] {
-            let message = yi_types::message::AgentMessage::User {
-                content: yi_types::message::UserContent::Text(format!("{who} {turn}")),
-                timestamp: 1,
-                attribution: Default::default(),
-            };
-            lock_session(store).append_message("main", message)?;
-        }
-    }
-    let mut reread = load_session(lock_session(&one).file_path().ok_or("no file")?)?;
-    assert_eq!(
-        reread.take_resequenced_lines(),
-        None,
-        "two writers under the lock left damage"
-    );
-    assert_eq!(roles(&reread)?.len(), 6);
-    lock_session(&one).retire();
-    let retired = lock_session(&one).set_name(Some("after".to_owned()));
+    let store = repo.create(CreateOptions::default())?;
+    let path = lock_session(&store).file_path().cloned().ok_or("no file")?;
+    let before = fs::read_to_string(&path)?;
+    lock_session(&store).retire();
+    let refused = lock_session(&store).set_name(Some("late".to_owned()));
     assert!(
-        matches!(retired, Err(yi_session::SessionError::Stale(_))),
-        "{retired:?}"
+        matches!(refused, Err(yi_session::SessionError::Refused(_))),
+        "{refused:?}"
     );
-    lock_session(&two).set_name(Some("two".to_owned()))?;
-    assert_eq!(
-        lock_session(&repo.open(&id)?).name().as_deref(),
-        Some("two")
-    );
+    assert_eq!(fs::read_to_string(&path)?, before);
     Ok(())
 }
 
@@ -812,241 +750,5 @@ fn a_reader_during_a_half_written_line_leaves_the_file_and_the_writer_saves_on()
     lock_session(&writer).append_message("main", message("third"))?;
     let after = load_session(&path)?;
     assert_eq!(roles(&after)?.len(), 3);
-    Ok(())
-}
-
-type Writers = (Scratch, JsonlRepo, String, [SharedSession; 2]);
-
-/// Two handles on one new session, each a writer with its own context.
-fn two_writers(tag: &str) -> Result<Writers, Box<dyn Error>> {
-    let dir = Scratch::new(tag)?;
-    let mut repo = JsonlRepo::new(dir.join("sessions"), "/w");
-    let one = repo.create(CreateOptions::default())?;
-    let id = lock_session(&one).metadata().id.clone();
-    let two = repo.open(&id)?;
-    Ok((dir, repo, id, [one, two]))
-}
-
-fn note(store: &SharedSession, text: &str) -> Result<String, Box<dyn Error>> {
-    Ok(lock_session(store).append_custom("main", "note", Some(serde_json::json!(text)))?)
-}
-
-fn parent(store: &SessionStore, id: &str) -> Option<String> {
-    store.entry(id)?.parent_id().map(str::to_owned)
-}
-
-fn branch(store: &SessionStore) -> Vec<String> {
-    let mut ids = Vec::new();
-    store.find_on_branch::<()>("main", |entry| {
-        ids.push(entry.id().to_owned());
-        None
-    });
-    ids.reverse();
-    ids
-}
-
-/// Dies with one writer's tool result chained under the other's turn, splitting a call from its
-/// result: each writer parents on its own last entry, and the other's turn sits on a branch.
-#[test]
-fn a_call_and_its_result_stay_paired_when_another_writer_lands_between() -> TestResult {
-    let (_dir, _repo, _id, [one, two]) = two_writers("yi-session-paired")?;
-    let call = note(&one, "call")?;
-    let other = note(&two, "other")?;
-    let result = note(&one, "result")?;
-    let mut loaded = load_session(lock_session(&one).file_path().ok_or("no file")?)?;
-    assert_eq!(parent(&loaded, &result), Some(call.clone()));
-    assert_eq!(parent(&loaded, &other), None);
-    assert_eq!(branch(&loaded), vec![call, result]);
-    let split = loaded.take_branched().ok_or("the branch was not said")?;
-    assert_eq!((split.from.as_deref(), split.line), (None, 3));
-    assert!(
-        split
-            .note()
-            .contains("from the same point, the start of the session")
-    );
-    Ok(())
-}
-
-/// Dies with a compaction another writer made swallowing this writer's turns: it sits on that
-/// writer's branch, and this writer's next entry follows its own.
-#[test]
-fn another_writers_compaction_stays_on_its_branch() -> TestResult {
-    let (_dir, _repo, _id, [one, two]) = two_writers("yi-session-compacts")?;
-    let first = note(&one, "first")?;
-    let summary = lock_session(&two).append_compaction("main", "s".into(), vec![], 9, None)?;
-    let second = note(&one, "second")?;
-    let loaded = load_session(lock_session(&one).file_path().ok_or("no file")?)?;
-    assert_eq!(parent(&loaded, &summary), None);
-    assert_eq!(branch(&loaded), vec![first, second]);
-    Ok(())
-}
-
-/// Dies with another writer's undo rewinding this writer's turn: the lane move is kept, and
-/// this writer's next entry follows its own last one and is the leaf a load continues from.
-#[test]
-fn another_writers_undo_does_not_rewind_this_writers_turn() -> TestResult {
-    let (_dir, _repo, _id, [one, two]) = two_writers("yi-session-undo")?;
-    let first = note(&one, "first")?;
-    let second = note(&one, "second")?;
-    lock_session(&two).move_lane("main", Some(&first))?;
-    let third = note(&one, "third")?;
-    let loaded = load_session(lock_session(&one).file_path().ok_or("no file")?)?;
-    assert_eq!(branch(&loaded), vec![first.clone(), second, third]);
-    let after = note(&two, "after undo")?;
-    let reloaded = load_session(lock_session(&one).file_path().ok_or("no file")?)?;
-    assert_eq!(parent(&reloaded, &after), Some(first));
-    Ok(())
-}
-
-/// Dies with a fork refusing a file two writers branched: every entry and the active leaf come
-/// across as the source loads them.
-#[test]
-fn a_fork_of_a_branched_file_keeps_both_branches() -> TestResult {
-    let (_dir, mut repo, id, [one, two]) = two_writers("yi-session-fork-branch")?;
-    note(&one, "a")?;
-    note(&two, "b")?;
-    note(&one, "c")?;
-    let source = load_session(lock_session(&one).file_path().ok_or("no file")?)?;
-    let fork = repo.fork(&id, &ForkScope::Tree, CreateOptions::default())?;
-    let forked = load_session(lock_session(&fork).file_path().ok_or("no fork file")?)?;
-    let texts = |store: &SessionStore| -> Vec<String> {
-        let ids = branch(store);
-        (ids.iter())
-            .filter_map(|id| match store.entry(id)? {
-                yi_types::entry::Entry::Custom { data, .. } => Some(data?.to_string()),
-                _ => None,
-            })
-            .collect()
-    };
-    assert_eq!(texts(&forked), texts(&source));
-    assert_eq!(texts(&source), vec!["\"a\"", "\"c\""]);
-    assert_eq!(
-        forked.find_entries(&EntryQuery::default())?.len(),
-        source.find_entries(&EntryQuery::default())?.len()
-    );
-    Ok(())
-}
-
-/// Dies with a failed catch-up leaving half of what it read applied: the next append then met
-/// its own half (a duplicate id) and the store refused every save after. All or nothing.
-#[test]
-fn a_catch_up_that_fails_part_way_applies_none_of_it() -> TestResult {
-    use std::io::Write;
-    let (_dir, _repo, _id, [one, _two]) = two_writers("yi-session-catch-up")?;
-    note(&one, "first")?;
-    let path = lock_session(&one).file_path().cloned().ok_or("no file")?;
-    let line = |id: &str, parent: &str, seq: u64| {
-        format!(
-            r#"{{"kind":"entry","lane":"main","type":"custom","id":"{id}","customType":"note","parentId":{parent},"seq":{seq},"timestamp":1}}"#
-        )
-    };
-    let good = line("good", "null", 2);
-    let bad = line("bad", "\"missing\"", 3);
-    fs::OpenOptions::new()
-        .append(true)
-        .open(&path)?
-        .write_all(format!("{good}\n{bad}\n").as_bytes())?;
-    let before = lock_session(&one)
-        .find_entries(&EntryQuery::default())?
-        .len();
-    let first = note(&one, "refused").err().ok_or("a bad line was read")?;
-    assert_eq!(
-        lock_session(&one)
-            .find_entries(&EntryQuery::default())?
-            .len(),
-        before
-    );
-    let again = note(&one, "refused").err().ok_or("a bad line was read")?;
-    assert_eq!(again.to_string(), first.to_string());
-    assert!(first.to_string().contains("missing parent"), "{first}");
-    Ok(())
-}
-
-/// Dies with a newline-ended half line refusing the file it sits in: it is skipped and named,
-/// and the lines around it load.
-#[test]
-fn a_closed_half_line_mid_file_is_skipped_and_named() -> TestResult {
-    let dir = Scratch::new("yi-session-mid-torn")?;
-    let path = dir.join("mid.jsonl");
-    let header = r#"{"kind":"header","version":4,"id":"mid","createdAt":1,"cwd":"/tmp"}"#;
-    let entry = |id: &str, parent: &str, seq: u64| {
-        format!(
-            r#"{{"kind":"entry","lane":"main","type":"custom","id":"{id}","customType":"note","parentId":{parent},"seq":{seq},"timestamp":1}}"#
-        )
-    };
-    let text = format!(
-        "{header}\n{}\n{{\"kind\":\"entry\",\"la\n{}\n",
-        entry("e1", "null", 1),
-        entry("e2", "\"e1\"", 2)
-    );
-    fs::write(&path, &text)?;
-    let mut store = load_session(&path)?;
-    assert_eq!(store.find_entries(&EntryQuery::default())?.len(), 2);
-    let torn = store
-        .take_torn_lines()
-        .ok_or("the half line was not named")?;
-    assert_eq!((torn.count, torn.first_line), (1, 3));
-    store.set_name(Some("after".to_owned()))?;
-    assert!(fs::read_to_string(&path)?.starts_with(&text));
-    Ok(())
-}
-
-/// Dies with a save that waits forever on a stuck writer's lock: past the bound it fails with
-/// the reason, and once the lock is free the same store saves.
-#[test]
-fn a_save_behind_a_lock_held_too_long_fails_and_the_next_saves() -> TestResult {
-    let (_dir, _repo, _id, [one, _two]) = two_writers("yi-session-lock-wait")?;
-    let path = lock_session(&one).file_path().cloned().ok_or("no file")?;
-    let holder = fs::OpenOptions::new().append(true).open(&path)?;
-    holder.lock()?;
-    let (sent, said) = std::sync::mpsc::channel();
-    let writer = std::sync::Arc::clone(&one);
-    std::thread::spawn(move || {
-        let saved = note(&writer, "behind").map_err(|error| error.to_string());
-        let _ = sent.send(saved);
-    });
-    let waited = said.recv_timeout(std::time::Duration::from_secs(10));
-    holder.unlock()?;
-    let refused = waited?.err().ok_or("a save landed under another's lock")?;
-    assert!(
-        refused.contains("held the file's lock past 3 s"),
-        "{refused}"
-    );
-    note(&one, "after")?;
-    Ok(())
-}
-
-/// Dies with a write landing ahead of one that failed before it, or a failed one lost: they wait
-/// in order and the next write puts them down first; a compaction that fails is not kept.
-#[test]
-fn a_failed_write_waits_and_the_next_writes_it_first() -> TestResult {
-    let (_dir, _repo, _id, [one, _two]) = two_writers("yi-session-held")?;
-    note(&one, "first")?;
-    let path = lock_session(&one).file_path().cloned().ok_or("no file")?;
-    let aside = path.with_extension("aside");
-    // A path swap, not a chmod: CI runs as root, and a directory refuses the append (EISDIR).
-    fs::rename(&path, &aside)?;
-    fs::create_dir(&path)?;
-    let second = note(&one, "second");
-    let third = note(&one, "third");
-    let compacted = lock_session(&one).append_compaction("main", "s".into(), vec![], 9, None);
-    let held = lock_session(&one).held();
-    fs::remove_dir(&path)?;
-    fs::rename(&aside, &path)?;
-    assert!(second.is_err() && third.is_err() && compacted.is_err());
-    assert_eq!(held, 2);
-    note(&one, "fourth")?;
-    assert_eq!(lock_session(&one).held(), 0);
-    let loaded = load_session(&path)?;
-    let texts: Vec<String> = (branch(&loaded).iter())
-        .filter_map(|id| match loaded.entry(id)? {
-            yi_types::entry::Entry::Custom { data, .. } => Some(data?.to_string()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        texts,
-        ["\"first\"", "\"second\"", "\"third\"", "\"fourth\""]
-    );
     Ok(())
 }

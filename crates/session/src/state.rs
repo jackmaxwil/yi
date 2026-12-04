@@ -26,7 +26,6 @@ pub struct LogMark(usize);
 /// Run ends kept for a reader that lags behind the runs: past this many, the oldest goes.
 const RUN_ENDS: usize = 64;
 
-#[derive(Clone)]
 pub struct SessionState {
     sequence: u64,
     used_ids: HashSet<String>,

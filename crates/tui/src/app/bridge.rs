@@ -42,14 +42,14 @@ pub async fn forward(
         if ui.send(ui_event).is_err() {
             break;
         }
-        let said = saves.as_ref().map(|session| session.take_store_notices());
-        for said in said.into_iter().flatten() {
-            if ui
+        if let Some(said) = saves
+            .as_ref()
+            .and_then(|session| session.take_store_error())
+            && ui
                 .send(UiEvent::Reply(crate::port::Reply::Notice(said)))
                 .is_err()
-            {
-                return;
-            }
+        {
+            break;
         }
     }
 }

@@ -2275,11 +2275,11 @@ impl yi_loop::AgentTool for Breaks {
     }
 }
 
-/// Dies with a tool result lost when its save failed: it waits, the run stops before another
-/// request and says so once, and once the file is back the next prompt saves it first.
+/// Dies with a session that writes on past a failed save, or says nothing: the save of a tool
+/// result fails, the run stops and says so, the next prompt is refused in plain words, and a
+/// reopen loads exactly what ran up to the failure.
 #[tokio::test]
-async fn a_result_that_failed_to_save_is_saved_first_by_the_next_prompt()
--> Result<(), Box<dyn Error>> {
+async fn a_failed_save_stops_the_session_until_it_is_reopened() -> Result<(), Box<dyn Error>> {
     let root = Scratch::new("yi-runtime-unsaved")?;
     let mut repo = JsonlRepo::new(root.to_path_buf(), "/tmp/yi-runtime-test");
     let store = repo.create(CreateOptions {
@@ -2300,46 +2300,19 @@ async fn a_result_that_failed_to_save_is_saved_first_by_the_next_prompt()
     session.attach_store(Arc::clone(&store))?;
     session.prompt("go")?;
     session.wait_idle().await;
-    let waiting = session.unsaved();
-    let said = session.take_store_notices();
+    let failed = session.take_store_error().unwrap_or_default();
     let ran = session.messages();
     std::fs::remove_dir(&path)?;
     std::fs::rename(path.with_extension("aside"), &path)?;
-
-    // The result and the stop the loop records in place of a request both wait.
-    assert_eq!(waiting, 2, "the result does not wait: {said:?} {ran:#?}");
-    assert_eq!(said.len(), 1, "{said:?}");
-    assert!(said[0].contains("could not save this session"), "{said:?}");
     session.prompt("next")?;
     session.wait_idle().await;
-    assert_eq!(session.unsaved(), 0);
-    let resumed = session_with_reply("unused");
-    resumed.attach_store(repo.open("unsaved")?)?;
-    assert_eq!(resumed.messages(), session.messages());
-    let roles: Vec<&str> = (session.messages().iter())
-        .map(|message| match message {
-            AgentMessage::User { .. } => "user",
-            AgentMessage::Assistant { .. } => "assistant",
-            AgentMessage::ToolResult { .. } => "result",
-            _ => "other",
-        })
-        .collect();
-    assert_eq!(
-        roles,
-        [
-            "user",
-            "assistant",
-            "result",
-            "assistant",
-            "user",
-            "assistant"
-        ]
-    );
-    let answer = session.messages().last().map(AgentMessage::plain_text);
-    assert_eq!(
-        answer.as_deref(),
-        Some("after"),
-        "a request went out with entries unsaved"
-    );
+    let refused = session.take_store_error().unwrap_or_default();
+
+    assert!(failed.contains("could not save this session"), "{failed}");
+    let words = format!("this session could not save an entry at {}", path.display());
+    assert!(refused.contains(&words), "{refused}");
+    let reopened = session_with_reply("unused");
+    reopened.attach_store(repo.open("unsaved")?)?;
+    assert_eq!(reopened.messages(), ran.get(..2).unwrap_or_default());
     Ok(())
 }

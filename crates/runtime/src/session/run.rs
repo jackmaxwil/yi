@@ -10,7 +10,7 @@ use yi_types::model::Effort;
 
 use super::{
     RunParts, SessionError, Shared, Status, dispatch_ext, extensions_of, hooks, persist_message,
-    store_of, take_ended,
+    record_store_error, store_of, take_ended,
 };
 
 const TURN_CAP_WORD: &str = "[turns] No more tool calls: answer now from what you have, and name what is missing if it does not decide the question.";
@@ -368,7 +368,7 @@ pub(super) fn kick(parts: &RunParts) {
 
 pub(super) fn failed_compaction(parts: &RunParts, error: &crate::compaction::CompactError) {
     if let crate::compaction::CompactError::Unsaved(error) = error {
-        super::save::unsaved_compaction(&parts.shared, error);
+        record_store_error(&parts.shared, error);
     }
     queue_compaction_notice(parts, &format!("[{error}]"));
 }

@@ -25,6 +25,4 @@ pub use query::{
 };
 pub use repo::{MemRepo, SessionRepo, SharedSession, lock_session, open_shared};
 pub use state::LogMark;
-pub use store::{
-    Branched, GREP_PAGE_MAX, SNIPPET_CHARS, SessionStore, UnreadLines, append_line, snippet,
-};
+pub use store::{GREP_PAGE_MAX, SNIPPET_CHARS, SessionStore, UnreadLines, append_line, snippet};

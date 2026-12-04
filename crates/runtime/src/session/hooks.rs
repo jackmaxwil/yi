@@ -11,7 +11,7 @@ use yi_types::wire::SessionStats;
 use super::run::{self, Queued};
 use super::{
     AgentSession, EnvironmentFn, ExtHook, Shared, Status, StillNews, attribute_to_shared,
-    dispatch_ext, host_text, save, store_of,
+    dispatch_ext, host_text, record_store_error, store_of,
 };
 
 pub(super) type LedgerFold = dyn FnMut(&str, &[Entry], &SessionStats) + Send;
@@ -178,11 +178,11 @@ impl AgentSession {
                     let model = match crate::provider::select_model(provider, model_id) {
                         Ok(model) => model,
                         Err(error) => {
-                            save::tell(
+                            record_store_error(
                                 &self.shared,
-                                format!(
-                                    "Yi could not restore this session's model: the ledger switched to {provider}/{model_id}, which the catalog no longer resolves: {error}"
-                                ),
+                                &yi_session::SessionError::InvalidPayload(format!(
+                                    "the ledger switched to {provider}/{model_id}, which the catalog no longer resolves: {error}"
+                                )),
                             );
                             continue;
                         }
@@ -192,11 +192,11 @@ impl AgentSession {
                 Entry::ThinkingLevelChange { thinking_level, .. } => {
                     match thinking_level.parse::<Effort>() {
                         Ok(level) => effort = Some(level),
-                        Err(_) => save::tell(
+                        Err(_) => record_store_error(
                             &self.shared,
-                            format!(
-                                "Yi could not restore this session's thinking level: the ledger's {thinking_level} did not parse"
-                            ),
+                            &yi_session::SessionError::InvalidPayload(format!(
+                                "the ledger's thinking level {thinking_level} did not parse"
+                            )),
                         ),
                     }
                 }
@@ -728,11 +728,18 @@ impl AgentSession {
     ) -> yi_ai::settle::Settle {
         let shared = Arc::clone(&self.shared);
         yi_ai::settle::Settle(Arc::new(move |usage: Usage, upstream: Option<String>| {
-            let details = upstream.map(|name| serde_json::json!({"provider": name}));
-            let cause = crate::spend::SETTLED_CAUSE.to_owned();
-            save::save(&shared, |session| {
-                crate::spend::append_usage(session, cause, usage.clone(), details)
-            });
+            if let Some(store) = store_of(&shared) {
+                let details = upstream.map(|name| serde_json::json!({"provider": name}));
+                let booked = crate::spend::append_main_usage(
+                    &store,
+                    crate::spend::SETTLED_CAUSE.to_owned(),
+                    usage.clone(),
+                    details,
+                );
+                if let Err(error) = booked {
+                    record_store_error(&shared, &error);
+                }
+            }
             if let Some(attribute) = &parent {
                 attribute(&usage);
             }

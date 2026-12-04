@@ -1497,46 +1497,44 @@ fn a_failed_wait_frame_never_runs_the_steps_after_it() -> TestResult {
     Ok(())
 }
 
-/// Dies with a failed save the TUI never shows: with the session file's lock held past the wait
-/// a save allows, a resumed session cannot save, and one whole row says so.
+/// Dies with a failed save the TUI never shows: a call swaps the session file for a directory
+/// mid-run, and one whole row says the save failed, where, and that the session must be reopened.
 #[test]
 fn a_failed_save_is_shown_as_a_row() -> TestResult {
-    let dir = Scratch::new("yi-tui-unsaved")?;
-    let keys = dir.join("script.keys");
-    std::fs::write(&keys, "wait-idle 10000\nquit\n")?;
-    let mut first = drive(&dir, &keys, &dir.join("frames"))?;
-    let first = first.arg("--cwd").arg(&*dir).arg("ping").output()?;
-    let said = String::from_utf8_lossy(&first.stderr);
-    assert!(first.status.success(), "{said}");
-    let file = (session_files(&dir.join("sessions"))?.pop()).ok_or("no session file")?;
-    let row = format!(
-        "· Yi could not save this session: Storage error: Failed to append session {}: another writer held the file's lock past 3 s. What is unsaved waits in order; the run stops here, and the next save writes it first.",
-        file.display()
+    let dir = Scratch::new("yi-tui-swapped")?;
+    let sessions = dir.join("sessions");
+    // A path swap, not a chmod: CI runs as root, and a directory refuses the append (EISDIR).
+    let swap = format!(
+        "for f in {}/*/*.jsonl; do mv \"$f\" \"$f.aside\" && mkdir \"$f\"; done",
+        sessions.display()
     );
-    std::fs::write(
-        &keys,
-        format!("type again\nkey enter\nwait-row 30000 {row}\nquit\n"),
-    )?;
-    let holder = std::fs::OpenOptions::new().append(true).open(&file)?;
-    holder.lock()?;
-    let frames = dir.join("unsaved");
-    let mut second = drive(&dir, &keys, &frames)?;
-    let second = (second.arg("--cwd").arg(&*dir))
-        .args(["--continue", "--size", "600x40"])
-        .stderr(std::process::Stdio::piped())
-        .spawn();
-    // Released once the row is drawn: every later save would wait out the lock again.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    while std::time::Instant::now() < deadline
-        && !frames_text(&frames).is_ok_and(|text| text.contains(&row))
-    {
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-    holder.unlock()?;
-    let second = second?.wait_with_output()?;
-    let said = String::from_utf8_lossy(&second.stderr);
-    assert!(second.status.success(), "{said}");
-    let saved = std::fs::read_to_string(&file)?;
-    assert!(saved.contains("again"), "the held prompt was never saved");
+    let cassette = dir.join("cassette.jsonl");
+    let calls = [("bash", serde_json::json!({ "command": swap }))];
+    std::fs::write(&cassette, cassette_lines(&calls, "unsaid"))?;
+    let keys = dir.join("script.keys");
+    std::fs::write(&keys, "wait-frame 30000 reopen it to continue\nquit\n")?;
+    let frames = dir.join("frames");
+    let output = drive(&dir, &keys, &frames)?
+        .args(["--yolo", "--size", "900x40", "--cwd"])
+        .arg(&*dir)
+        .arg("--faux")
+        .arg(&cassette)
+        .arg("swap it")
+        .output()?;
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{said}");
+    let file = (session_files(&sessions)?.into_iter())
+        .find(|file| file.is_dir())
+        .ok_or("the file was not swapped")?;
+    let entries = frame_entries(&frames)?;
+    let last = std::fs::read_to_string(entries.last().ok_or("no frames dumped")?.path())?;
+    let row = (last.lines())
+        .map(|row| row.trim_matches(|c: char| c != '.' && !c.is_alphanumeric()))
+        .find(|row| row.starts_with("Yi could not save this session"));
+    let path = file.display();
+    let expected = format!(
+        "Yi could not save this session: Storage error: Failed to append session {path}: Is a directory (os error 21). The run stopped: this session could not save an entry at {path}; reopen it to continue from what was saved."
+    );
+    assert_eq!(row, Some(expected.as_str()), "{last}");
     Ok(())
 }
