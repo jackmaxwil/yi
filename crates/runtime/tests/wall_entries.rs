@@ -57,3 +57,18 @@ fn a_url_prefix_matches_its_scheme_and_host_in_any_case() -> Result<(), Box<dyn 
     );
     Ok(())
 }
+
+/// Dies with a `deny_write` inside `.git` accepted where the sandbox only grants (Linux): `.git`
+/// is then granted one child at a time and git can create no `index.lock`, so every contained
+/// `git commit` fails unexplained. Seatbelt denies the entry alone, so macOS keeps it.
+#[test]
+fn a_deny_write_inside_git_is_refused_only_where_the_sandbox_grants() {
+    let git_dir = yi_runtime::wall::walls_git_dir;
+    for inside in ["/repo/.git", "/repo/.git/hooks", "/repo/sub/.git/config"] {
+        assert!(git_dir(Path::new(inside), true), "{inside} on Linux");
+        assert!(!git_dir(Path::new(inside), false), "{inside} on macOS");
+    }
+    for outside in ["/repo/docs", "/repo/.github", "/repo/.gitignore", "/repo"] {
+        assert!(!git_dir(Path::new(outside), true), "{outside}");
+    }
+}

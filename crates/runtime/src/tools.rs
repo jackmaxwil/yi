@@ -166,6 +166,7 @@ pub(crate) fn host_gate(
         let spared: Vec<PathBuf> = own.iter().flat_map(|own| own(None)).collect();
         let rules = rules();
         let rules = rules.as_deref().map(|rules| (rules, scan));
+        let wall = wall.clone().everywhere(None);
         host_wall(command, rules, &wall, (&roots, &spared), &cwd).or_else(|| {
             let asking = crate::kernel::client::asking_id();
             refuse_armed(command, contained, broker.as_deref(), &asking)
@@ -480,7 +481,8 @@ impl ToolAdapter {
     ) -> yi_loop::ProgramFuture<'a> {
         let tool = Arc::clone(&self.tool);
         let args = unsent_empties(&tool.schema(), args);
-        let walled_roots = walled_roots(&self.wall, self.permission.as_deref());
+        let wall = self.wall.clone().everywhere(None);
+        let walled_roots = walled_roots(&wall, self.permission.as_deref());
         let spills = self.spills.clone();
         let store = (self.transcript.as_ref()).and_then(|store| store());
         let (selector, ledger, spills_dir) =
@@ -505,7 +507,7 @@ impl ToolAdapter {
         };
         let hooks = self.hooks.clone();
         let spared: Vec<PathBuf> = (spills.iter().chain(&transcript))
-            .filter(|dir| !walled_roots.is_empty() && unwalled(&self.wall, dir))
+            .filter(|dir| !walled_roots.is_empty() && unwalled(&wall, dir))
             .cloned()
             .collect();
         let mut context = ToolContext {
@@ -516,9 +518,9 @@ impl ToolAdapter {
             transcript,
             auto_background: self.auto_background,
             sandbox: None,
-            deny_read: [self.wall.deny_read.as_slice(), &walled_roots].concat(),
-            deny_write: self.wall.deny_write.clone(),
-            container: self.wall.container.clone(),
+            deny_read: [wall.deny_read.as_slice(), &walled_roots].concat(),
+            deny_write: wall.deny_write.clone(),
+            container: wall.container.clone(),
             call_id: tool_call_id.to_owned(),
             job_owner: self.job_owner,
             waits: self.waits,
@@ -528,7 +530,6 @@ impl ToolAdapter {
         };
         let permission = self.permission.clone();
         let rules = self.rules.clone();
-        let wall = self.wall.clone();
         let ext = self.ext.clone();
         let call_id = tool_call_id.to_owned();
         Box::pin(async move {
@@ -669,11 +670,17 @@ impl ToolAdapter {
             let contained = permission
                 .as_deref()
                 .is_some_and(PermissionBroker::contains);
+            let scoped = (permission.as_deref()).is_some_and(PermissionBroker::holds_scope);
             let network = yi_tools::Sandbox::confines_network();
             if let Some(denial) = (wall.table.gate(row, tool.name(), &wall, lift))
                 .or_else(|| {
                     wall.table
                         .unconfined(row, (&wall, contained, network), lift)
+                })
+                .or_else(|| {
+                    (wall.table)
+                        .scope_unconfined(row, contained)
+                        .filter(|_| scoped)
                 })
                 .or_else(|| wall.check(tool.name(), kind, &args, &context.cwd))
             {
@@ -717,10 +724,21 @@ impl ToolAdapter {
                 .await;
                 // A hook's allow never widens what the sandbox lets an in-process write reach.
                 let ran = outcome.as_ref().is_ok_and(|outcome| outcome.allowed);
-                let profile = (reporter.sandbox_for(&context.cwd, &wall, &reporter.kept_writes()))
-                    .filter(|_| ran && allowed_by_hook && tool.name() != "bash");
+                let writes = tool.kind_for(&args) == yi_tools::ToolKind::Write;
+                let judged = ran && allowed_by_hook && writes && tool.name() != "bash";
+                let kept = reporter.kept_writes();
+                let profile = judged.then(|| reporter.sandbox_for(&context.cwd, &wall, &kept));
+                let profile = match profile.transpose() {
+                    Ok(profile) => profile.flatten(),
+                    Err(why) => return refuse(denied(&why)),
+                };
+                // The gate judged this write against the scope's globs, finer than its folders.
+                let profile = profile.map(|profile| yi_tools::Sandbox {
+                    scope: None,
+                    ..profile
+                });
                 let escapes = (profile.as_ref()).and_then(|profile| {
-                    let written = (tool.kind_for(&args) == yi_tools::ToolKind::Write).then(|| {
+                    let written = writes.then(|| {
                         crate::permission::extract_targets(tool.name(), &args, &context.cwd)
                     });
                     written
@@ -738,16 +756,18 @@ impl ToolAdapter {
                 match outcome {
                     Ok(outcome) if outcome.allowed => {
                         if let Containment::Contained { widen, .. } = &outcome.containment {
-                            context.sandbox =
-                                (reporter.sandbox_for(&context.cwd, &wall, widen.as_slice())).map(
-                                    |mut sandbox| {
-                                        sandbox.deny_read.extend_from_slice(&walled_roots);
-                                        sandbox.spared.clone_from(&spared);
-                                        sandbox
-                                    },
-                                );
+                            let built = reporter.sandbox_for(&context.cwd, &wall, widen.as_slice());
+                            context.sandbox = match built {
+                                Ok(built) => built.map(|mut sandbox| {
+                                    sandbox.deny_read.extend_from_slice(&walled_roots);
+                                    sandbox.spared.clone_from(&spared);
+                                    sandbox
+                                }),
+                                Err(why) => return refuse(denied(&why)),
+                            };
                             context.spawn =
                                 Some(reporter.spawn_hook(wall.clone(), context.cwd.clone()));
+                            outside = reporter.outside_notice(tool.name(), &args, &outcome);
                             contained = context.sandbox.as_ref().map(|_| reporter);
                         } else if wall.container.is_none() {
                             outside = reporter.outside_notice(tool.name(), &args, &outcome);

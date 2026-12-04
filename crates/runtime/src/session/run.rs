@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
+use std::sync::atomic::Ordering::SeqCst;
 use yi_loop::{LoopConfig, LoopContext, run_loop};
 use yi_types::event::AgentEvent;
 use yi_types::mail::Delivery;
@@ -25,6 +26,7 @@ pub(super) struct Queued {
     wakes: bool,
     news: Option<StillNews>,
     intake: Intake,
+    pub(super) tag: Option<String>,
 }
 
 /// How an entry came in: a schema prompt shares a run with no other session prompt.
@@ -45,6 +47,7 @@ impl Queued {
             wakes,
             news,
             intake: Intake::Note,
+            tag: None,
         }
     }
 
@@ -112,18 +115,45 @@ impl super::AgentSession {
     }
 
     pub fn submit_message(&self, prompt: AgentMessage) -> Result<Option<usize>, SessionError> {
-        self.submit_queued(prompt, false)
+        self.submit_queued(prompt, false, None)
     }
 
     /// As [`Self::submit_message`], for a prompt whose run takes in no other prompt.
     pub fn submit_alone(&self, prompt: AgentMessage) -> Result<Option<usize>, SessionError> {
-        self.submit_queued(prompt, true)
+        self.submit_queued(prompt, true, None)
+    }
+
+    /// As [`Self::submit_alone`], tagged so [`Self::unqueue`] can take it back before it starts.
+    pub fn submit_queued_alone(
+        &self,
+        prompt: AgentMessage,
+        tag: String,
+    ) -> Result<Option<usize>, SessionError> {
+        self.submit_queued(prompt, true, Some(tag))
+    }
+
+    /// Takes back the tagged prompts not yet started, the one tagged `tag` or every one; their
+    /// tags, in queue order.
+    pub fn unqueue(&self, tag: Option<&str>) -> Vec<String> {
+        let Ok(mut queue) = self.shared.follow_up.lock() else {
+            return Vec::new();
+        };
+        let mut taken = Vec::new();
+        queue.retain(|held| match held.tag.as_deref() {
+            Some(held_tag) if tag.is_none_or(|tag| tag == held_tag) => {
+                taken.push(held_tag.to_owned());
+                false
+            }
+            _ => true,
+        });
+        taken
     }
 
     fn submit_queued(
         &self,
         prompt: AgentMessage,
         alone: bool,
+        tag: Option<String>,
     ) -> Result<Option<usize>, SessionError> {
         if self.status() == Status::Idle {
             super::start_ext(&self.shared, &super::prompt::prompt_text(&prompt));
@@ -131,6 +161,7 @@ impl super::AgentSession {
         let intake = if alone { Intake::Alone } else { Intake::Prompt };
         let queued = Queued {
             intake,
+            tag,
             ..Queued::new(prompt, false, None)
         };
         submit(self.parts(), queued)
@@ -263,33 +294,37 @@ fn with_pointers(shared: &Shared, messages: Vec<AgentMessage>) -> Vec<AgentMessa
 
 /// The prompt a waking entry or a follow-up is owed, taken under the status lock enqueue takes.
 /// `ended_clean` is true only where a run settles undisturbed: only then is a user steer owed a turn.
-fn owed(shared: &Shared, follow_ups: bool, ended_clean: bool) -> Option<AgentMessage> {
-    if shared.winding_down() || shared.held.load(std::sync::atomic::Ordering::SeqCst) {
+type Next = (AgentMessage, Option<String>);
+
+fn owed(shared: &Shared, follow_ups: bool, ended_clean: bool) -> Option<Next> {
+    if shared.winding_down() || shared.held.load(SeqCst) {
         return None;
     }
-    if let Ok(mut queue) = shared.steer.lock() {
-        queue.retain(Queued::current);
-        // Incident: a user steer sent after the loop's last read waited behind the next prompt.
-        let waking = |queued: &Queued| {
-            queued.wakes || (ended_clean && queued.message.attribution() == Attribution::User)
-        };
-        if queue.iter().any(waking) {
-            let next = queue.pop_front()?;
-            (shared.alone).store(
-                next.intake == Intake::Alone,
-                std::sync::atomic::Ordering::SeqCst,
-            );
-            return Some(next.message);
+    // Invariant: paused, only a tagged prompt starts, the checked loop's own, from either queue.
+    let paused = shared.paused.load(SeqCst);
+    let tagged = |queued: &Queued| queued.tag.is_some();
+    let next = 'pick: {
+        if let Ok(mut queue) = shared.steer.lock() {
+            queue.retain(Queued::current);
+            // Incident: a user steer sent after the loop's last read waited behind the next prompt.
+            let waking = |queued: &Queued| {
+                queued.wakes || (ended_clean && queued.message.attribution() == Attribution::User)
+            };
+            let at = match paused {
+                true => queue.iter().position(tagged),
+                false => queue.iter().any(waking).then_some(0),
+            };
+            if let Some(next) = at.and_then(|at| queue.remove(at)) {
+                break 'pick next;
+            }
         }
-    }
-    let mut follow = shared.follow_up.lock().ok()?;
-    follow.retain(Queued::current);
-    let next = (follow_ups && !follow.is_empty()).then(|| follow.remove(0))?;
-    (shared.alone).store(
-        next.intake == Intake::Alone,
-        std::sync::atomic::Ordering::SeqCst,
-    );
-    Some(next.message)
+        let mut follow = shared.follow_up.lock().ok()?;
+        follow.retain(Queued::current);
+        let at = follow.iter().position(|queued| !paused || tagged(queued));
+        follow.remove(at.filter(|_| follow_ups)?)
+    };
+    (shared.alone).store(next.intake == Intake::Alone, SeqCst);
+    Some((next.message, next.tag))
 }
 
 /// The answer is what happened, decided under the lock a run's end takes to go idle.
@@ -385,7 +420,7 @@ fn submit(parts: RunParts, prompt: Queued) -> Result<Option<usize>, SessionError
         let alone = prompt.intake == Intake::Alone;
         (parts.shared.alone).store(alone, std::sync::atomic::Ordering::SeqCst);
     }
-    if launch(parts, prompt.message, None) {
+    if launch(parts, (prompt.message, prompt.tag), None) {
         Ok(None)
     } else {
         Err(SessionError::Detached)
@@ -401,13 +436,13 @@ pub(super) fn spawn_run(
         let Ok(mut status) = parts.shared.status.lock() else {
             return Err(SessionError::Busy);
         };
-        if *status == Status::Running {
+        if *status == Status::Running || parts.shared.paused.load(SeqCst) {
             return Err(SessionError::Busy);
         }
         admit(&parts.shared, &mut status);
         (parts.shared.alone).store(false, std::sync::atomic::Ordering::SeqCst);
     }
-    if launch(parts, prompt, requested) {
+    if launch(parts, (prompt, None), requested) {
         Ok(())
     } else {
         Err(SessionError::Detached)
@@ -425,7 +460,7 @@ fn admit(shared: &Shared, status: &mut Status) {
 
 /// Incident: an admit that never spawned left Running and a spent run count, so later
 /// prompts saw Busy while the dropped message was gone.
-fn abandon_admit(shared: &Shared, prompt: AgentMessage) {
+fn abandon_admit(shared: &Shared, (prompt, tag): Next) {
     if let Ok(mut status) = shared.status.lock() {
         *status = Status::Idle;
     }
@@ -441,6 +476,7 @@ fn abandon_admit(shared: &Shared, prompt: AgentMessage) {
         let intake = if alone { Intake::Alone } else { Intake::Note };
         queue.push_front(Queued {
             intake,
+            tag,
             ..Queued::new(prompt, true, None)
         });
     }
@@ -459,16 +495,16 @@ pub(super) fn reactor(shared: &Shared) -> Option<tokio::runtime::Handle> {
     shared.reactor.lock().ok().and_then(|slot| slot.clone())
 }
 
-fn launch(parts: RunParts, prompt: AgentMessage, requested: Option<u64>) -> bool {
+fn launch(parts: RunParts, next: Next, requested: Option<u64>) -> bool {
     // Incident: nothing cleared the session-wide signal, so the first abort aborted every
     // later turn. Reading the epoch at admission still stops one hit before the spawn.
     let admitted_epoch = requested.unwrap_or_else(|| parts.shared.signal.epoch());
     let Some(handle) = reactor(&parts.shared) else {
-        abandon_admit(&parts.shared, prompt);
+        abandon_admit(&parts.shared, next);
         return false;
     };
     handle.spawn(async move {
-        let ended_clean = run_once(&parts, prompt, admitted_epoch).await;
+        let ended_clean = run_once(&parts, next.0, admitted_epoch).await;
         settle(parts, ended_clean).await;
     });
     true
@@ -496,10 +532,7 @@ async fn settle(parts: RunParts, ended_clean: bool) {
 
 /// Invariant: the owed prompt is admitted under the status lock that decides it; with none
 /// owed the session goes idle and its waiters wake.
-fn release(
-    shared: &Shared,
-    next_owed: impl FnOnce() -> Option<AgentMessage>,
-) -> Option<AgentMessage> {
+fn release(shared: &Shared, next_owed: impl FnOnce() -> Option<Next>) -> Option<Next> {
     let next = match shared.status.lock() {
         Ok(mut status) => {
             let next = next_owed();
@@ -674,6 +707,7 @@ async fn run_once(parts: &RunParts, prompt: AgentMessage, admitted_epoch: u64) -
         return false;
     }
     shared.signal.reset_if_epoch(admitted_epoch);
+    shared.hold_spent_lease();
     let armed = provider.armed(context.tools.clone(), tool_cwd);
     run_loop(
         &mut context,
@@ -706,6 +740,7 @@ fn emit_event(
     let failed = Arc::clone(failed);
     move |event: AgentEvent| {
         shared.time_turn(&event);
+        shared.lease_event(&event);
         if let AgentEvent::ToolExecutionEnd {
             tool_call_id,
             result,
@@ -973,7 +1008,7 @@ mod tests {
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-    fn session(replies: usize) -> AgentSession {
+    pub(super) fn session(replies: usize) -> AgentSession {
         let provider = Arc::new(ProviderStream::new(None));
         provider.queue_faux(
             (0..replies)
@@ -1004,7 +1039,7 @@ mod tests {
         Ok(parts)
     }
 
-    fn user_texts(session: &AgentSession) -> Vec<String> {
+    pub(super) fn user_texts(session: &AgentSession) -> Vec<String> {
         session
             .messages()
             .into_iter()
@@ -1099,7 +1134,7 @@ mod tests {
         shared
             .alone
             .store(true, std::sync::atomic::Ordering::SeqCst);
-        abandon_admit(&shared, user_input("schema"));
+        abandon_admit(&shared, (user_input("schema"), None));
         shared
             .alone
             .store(false, std::sync::atomic::Ordering::SeqCst);
@@ -1111,3 +1146,7 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/session_check.rs"]
+mod check_tests;

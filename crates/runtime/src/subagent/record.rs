@@ -91,6 +91,22 @@ pub(crate) struct Billing {
     pub(crate) crossed: bool,
 }
 
+impl Billing {
+    pub(crate) fn charge(&mut self, fresh: u64, cap: Option<u64>) -> bool {
+        self.tokens = self.tokens.saturating_add(fresh);
+        self.cross(cap)
+    }
+
+    /// Invariant: true once, at the fold that passes `cap`; a fold of exactly `cap` runs on.
+    pub(crate) fn cross(&mut self, cap: Option<u64>) -> bool {
+        if self.crossed || cap.is_none_or(|cap| self.tokens <= cap) {
+            return false;
+        }
+        self.crossed = true;
+        true
+    }
+}
+
 pub(crate) struct ChildRows {
     session_id: Option<String>,
     role: String,
@@ -127,16 +143,15 @@ impl ChildRecord {
 
     /// Invariant: a child is stopped at the reply that crosses its lease, so no turn runs unpriced.
     pub(super) fn charge(&mut self, usage: &yi_types::message::Usage) {
-        self.spent.tokens = self.spent.tokens.saturating_add(usage.fresh());
-        self.enforce();
+        if self.spent.charge(usage.fresh(), self.lease.tokens) {
+            self.session.abort();
+        }
     }
 
     pub(super) fn enforce(&mut self) {
-        if self.spent.crossed || self.lease.tokens.is_none_or(|cap| self.spent.tokens <= cap) {
-            return;
+        if self.spent.cross(self.lease.tokens) {
+            self.session.abort();
         }
-        self.spent.crossed = true;
-        self.session.abort();
     }
 
     pub(crate) fn finish(&mut self) {

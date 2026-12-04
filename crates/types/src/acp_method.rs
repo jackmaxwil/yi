@@ -102,6 +102,18 @@ pub struct AcpRewindResult {
     pub extra: Map<String, Value>,
 }
 
+/// `_yi/unqueue` params: the `_yi/queue` prompt, by the message id its reply named, to drop.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpUnqueueParams {
+    #[serde(default, deserialize_with = "text")]
+    pub session_id: String,
+    #[serde(default, deserialize_with = "text")]
+    pub message_id: String,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
 /// `_yi/child_replay` and `_yi/child_abort` params.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -164,6 +176,13 @@ pub struct AcpKernelExecuteParams {
     pub session_id: String,
     #[serde(default, deserialize_with = "text")]
     pub code: String,
+    /// A client's own name for the cell, carried back on the ask about it as `_meta.yi.cell`.
+    #[serde(
+        default,
+        deserialize_with = "some_text",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub token: Option<String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -372,10 +391,60 @@ pub struct AcpRequestYiMeta {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub turns: bool,
+    /// On `session/resume`: `_yi/replay` frames of the active branch after this entry id, a
+    /// cursor offsets cannot be; an id off that branch refuses the resume.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replay_after: Option<String>,
     /// A prompt's JSON schema: its instruction rides that prompt's own message, the prompt runs
     /// alone, and that run's record, for this prompt's client only, names its checked answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schema: Option<Value>,
+    /// A prompt's check commands, the launcher's and never the model's: each reruns after the
+    /// prompt's run until it exits 0, the run re-prompted with the red one's evidence.
+    #[serde(
+        default,
+        deserialize_with = "strings",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub check: Vec<String>,
+    /// On `session/new`: that one session's [`AcpLaunchWords`], kept raw here so a word of the
+    /// wrong shape refuses the session instead of reading as absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch: Option<Value>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// The words a `session/new` binds to that one session as `yi acp`'s launch flags bind its root;
+/// a daemon's worker holds many sessions, so a flag would bind them all. Unknown keys refuse.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpLaunchWords {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scope: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deny_write: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deny_read: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deny_url: Vec<String>,
+    /// `permissions.allow` entries, `TOOL PATTERN`, for this session only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<crate::plan::doc::TokenBudget>,
+    /// The session's wall clock in whole seconds from each build of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deadline_s: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub here: bool,
+    /// `none` or `worktree`, as `--isolation` takes them for a root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isolation: Option<String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -390,7 +459,10 @@ impl Default for AcpRequestYiMeta {
             shows: false,
             replay_updates: true,
             turns: false,
+            replay_after: None,
             schema: None,
+            check: Vec::new(),
+            launch: None,
             extra: Map::new(),
         }
     }
@@ -419,6 +491,88 @@ pub struct AcpSessionParams {
 /// A `_meta` that is not an object reads as none.
 fn meta<'de, D: Deserializer<'de>>(deserializer: D) -> Result<AcpRequestMeta, D::Error> {
     Ok(serde_json::from_value(Value::deserialize(deserializer)?).unwrap_or_default())
+}
+
+/// A request's `_meta.yi` read whole, or the field that does not read: [`AcpSessionParams`] reads a
+/// malformed one as none, which on `session/new` would open a session without its launch words.
+pub fn request_meta(params: &Value) -> Result<AcpRequestYiMeta, String> {
+    let yi = match params.get("_meta") {
+        None | Some(Value::Null) => return Ok(AcpRequestYiMeta::default()),
+        Some(Value::Object(meta)) => meta.get("yi"),
+        Some(other) => return Err(format!("_meta is {other}, not an object")),
+    };
+    let fields = match yi {
+        None | Some(Value::Null) => return Ok(AcpRequestYiMeta::default()),
+        Some(Value::Object(fields)) => fields,
+        Some(other) => return Err(format!("_meta.yi is {other}, not an object")),
+    };
+    for (key, value) in fields {
+        let alone = Value::Object(Map::from_iter([(key.clone(), value.clone())]));
+        if let Err(why) = serde_json::from_value::<AcpRequestYiMeta>(alone) {
+            return Err(format!("_meta.yi.{key} does not read: {why}"));
+        }
+    }
+    serde_json::from_value(Value::Object(fields.clone())).map_err(|why| format!("_meta.yi: {why}"))
+}
+
+/// The first key one object of `json` names twice: a reader keeps the last copy and drops the
+/// first unseen, so a request that repeats a key is refused rather than read either way.
+pub fn duplicated_key(json: &str) -> Option<String> {
+    serde_json::from_str::<Twice>(json).ok()?.0
+}
+
+struct Twice(Option<String>);
+
+impl<'de> Deserialize<'de> for Twice {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(TwiceVisitor)
+    }
+}
+
+struct TwiceVisitor;
+
+impl<'de> serde::de::Visitor<'de> for TwiceVisitor {
+    type Value = Twice;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+        formatter.write_str("JSON")
+    }
+    fn visit_bool<E>(self, _: bool) -> Result<Twice, E> {
+        Ok(Twice(None))
+    }
+    fn visit_i64<E>(self, _: i64) -> Result<Twice, E> {
+        Ok(Twice(None))
+    }
+    fn visit_u64<E>(self, _: u64) -> Result<Twice, E> {
+        Ok(Twice(None))
+    }
+    fn visit_f64<E>(self, _: f64) -> Result<Twice, E> {
+        Ok(Twice(None))
+    }
+    fn visit_str<E>(self, _: &str) -> Result<Twice, E> {
+        Ok(Twice(None))
+    }
+    fn visit_unit<E>(self) -> Result<Twice, E> {
+        Ok(Twice(None))
+    }
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Twice, A::Error> {
+        let mut found = None;
+        while let Some(Twice(inner)) = seq.next_element()? {
+            found = found.or(inner);
+        }
+        Ok(Twice(found))
+    }
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Twice, A::Error> {
+        let (mut keys, mut found) = (std::collections::HashSet::new(), None);
+        while let Some(key) = map.next_key::<String>()? {
+            let Twice(inner) = map.next_value()?;
+            found = found.or(inner);
+            if !keys.insert(key.clone()) {
+                found = found.or(Some(key));
+            }
+        }
+        Ok(Twice(found))
+    }
 }
 
 /// `session/list` result as a worker answers it.

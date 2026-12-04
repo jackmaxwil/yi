@@ -21,7 +21,7 @@ mod forge;
 mod hooked;
 pub(crate) use hooked::claude_dir;
 mod kept;
-pub(crate) use kept::protected;
+pub(crate) use kept::{job_sandbox, protected, rescoped};
 mod late;
 use late::{Answered, Late, stop_released};
 
@@ -56,6 +56,8 @@ pub struct PermissionBroker {
     prompts_close_on_settle: std::sync::atomic::AtomicBool,
     /// A walled holder's retry never leaves the sandbox for a protected dir.
     walled: bool,
+    /// A root launched with a wall: its calls stay in the sandbox, as a walled child's do.
+    launched: bool,
     /// Nobody is attached to answer a question, so a root's `ask_user` cannot end the run.
     unattended: bool,
     /// Loaded once from the root's tree and shared down: a lane child reads the root's project.
@@ -183,6 +185,7 @@ impl PermissionBroker {
             agent: std::sync::OnceLock::new(),
             prompts_close_on_settle: std::sync::atomic::AtomicBool::new(false),
             walled: false,
+            launched: false,
             unattended: false,
             claude_hooks: std::sync::OnceLock::new(),
             egress: egress::Named::default(),
@@ -242,6 +245,12 @@ impl PermissionBroker {
     #[must_use]
     pub fn with_unattended(mut self, unattended: bool) -> Self {
         self.unattended = unattended;
+        self
+    }
+
+    #[must_use]
+    pub fn with_wall(mut self, wall: &crate::wall::Wall) -> Self {
+        self.launched = !wall.is_empty();
         self
     }
 
@@ -306,6 +315,13 @@ impl PermissionBroker {
             return Ok(outside(reason));
         }
         match leaves_sandbox(command, &self.context) {
+            Some((why, _)) if self.kept_inside() => {
+                return Ok(CallOutcome {
+                    allowed: true,
+                    reason: format!("{reason}; {}", crate::gate::held_inside(why)),
+                    containment: self.containment_with(None),
+                });
+            }
             Some((why, true)) => {
                 return Ok(outside(format!(
                     "{reason}; it runs outside the sandbox ({why})"
@@ -348,6 +364,10 @@ impl PermissionBroker {
             (Containment::Uncontained, note)
         };
         if let Some((why, _)) = leaves_sandbox(command, &self.context) {
+            if self.kept_inside() {
+                let note = format!("; {}", crate::gate::held_inside(why));
+                return (self.containment_with(None), note);
+            }
             return outside(why);
         }
         match refusal {
@@ -372,9 +392,11 @@ impl PermissionBroker {
         cwd: &Path,
         wall: &crate::wall::Wall,
         widen: &[PathBuf],
-    ) -> Option<yi_tools::Sandbox> {
-        let base = self.sandbox.as_ref()?;
-        let mut profile = match std::env::var_os("HOME").filter(|_| cwd != self.cwd) {
+    ) -> Result<Option<yi_tools::Sandbox>, String> {
+        let Some(base) = self.sandbox.as_ref() else {
+            return Ok(None);
+        };
+        let profile = match std::env::var_os("HOME").filter(|_| cwd != self.cwd) {
             Some(home) => yi_tools::Sandbox {
                 deny_read: base.deny_read.clone(),
                 host_owned: base.host_owned.clone(),
@@ -383,12 +405,12 @@ impl PermissionBroker {
             },
             None => base.clone(),
         };
+        let mut profile = self.scoped(profile, cwd)?;
         profile.writable.extend_from_slice(widen);
-        profile.deny_write.extend_from_slice(&wall.deny_write);
+        wall.clone().everywhere(None).fence(&mut profile)?;
         profile.deny_write.extend(claude_dir(Some(self)));
-        profile.deny_read.extend_from_slice(&wall.deny_read);
         narrow_loopback(&mut profile, wall);
-        Some(profile)
+        Ok(Some(profile))
     }
 
     /// A question with no tool call behind it, asked once and answered once: an allow-always
@@ -664,8 +686,8 @@ impl PermissionBroker {
         }
     }
 
-    /// The line an allowed bash call's result carries when it ran outside a sandbox that exists:
-    /// the tool text promises containment, so leaving it is said where the model reads.
+    /// The line an allowed bash call's result carries when it ran outside a sandbox that exists, or
+    /// stayed in it, needing to leave, because a wall or a scope holds it: said where the model reads.
     pub fn outside_notice(
         &self,
         tool_name: &str,
@@ -674,9 +696,14 @@ impl PermissionBroker {
     ) -> Option<String> {
         let outside = outcome.allowed && outcome.containment == Containment::Uncontained;
         // A `job=N` wait or kill runs no command, so it ran nowhere.
-        let ran = tool_name == "bash" && args.get("command").and_then(Value::as_str).is_some();
-        let promised = ran && self.sandbox.is_some() && self.mode() != PermissionMode::Yolo;
-        (outside && promised).then(|| format!("sandbox: {}", outcome.reason))
+        let command = (args.get("command").and_then(Value::as_str)).filter(|_| tool_name == "bash");
+        let promised = command.is_some() && self.contains();
+        if outside && promised {
+            return Some(format!("sandbox: {}", outcome.reason));
+        }
+        let leaving = command.and_then(|command| leaves_sandbox(command, &self.context));
+        let held = leaving.filter(|_| outcome.allowed && self.kept_inside());
+        held.map(|(why, _)| format!("sandbox: {}", crate::gate::held_inside(why)))
     }
 
     fn keeps(&self, grant: &yi_permission::Grant) -> bool {

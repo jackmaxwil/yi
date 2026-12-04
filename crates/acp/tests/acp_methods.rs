@@ -138,7 +138,7 @@ fn every_recorded_reply_is_what_the_worker_writes() -> TestResult {
         let code = yi_acp::cells::cell_code(params);
         let old = old_text(params, "code");
         match (code, result!(Value, reply)) {
-            (Ok(code), Some((reply, _))) => {
+            (Ok((code, _)), Some((reply, _))) => {
                 assert_eq!(code, old);
                 let call_id = reply["callId"].as_str().ok_or("no callId")?.to_owned();
                 Ok(Some(method::kernel_execute(call_id)))

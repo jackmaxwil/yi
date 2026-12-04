@@ -56,5 +56,6 @@ fn pathed_row(line: &str, sep: char) -> Option<(&str, &str, &str)> {
 pub(crate) fn counted(digest: &str) -> Option<(&str, &str)> {
     let (count, noun) = digest.split_once(' ')?;
     let numeric = !count.is_empty() && count.bytes().all(|b| b.is_ascii_digit());
-    (numeric && !noun.is_empty() && !noun.contains(' ')).then_some((count, noun))
+    let word = !noun.is_empty() && noun.bytes().all(|b| b.is_ascii_alphabetic());
+    (numeric && word).then_some((count, noun))
 }

@@ -54,6 +54,38 @@ with yi.session() as s:
     print(a.usage.total_tokens, a.events_dropped, s.stats().total_tokens)
 ```
 
+## Fix it until the check passes
+
+```python
+a = yi.ask("Make the failing test pass.", check="cargo test")   # or check=[...], or s.prompt(..., check=)
+print(a.final, a.check.kind, a.check.reprompts)    # "check_red" when the stop was not green; kind says why
+```
+
+`check=` reruns each command after the run until it exits 0, re-prompting the same session with the
+red one's output, at most 3 times (`a.check.cap`). `a.check` is the `check` line `yi ask --check
+--json` prints (`green`, `cap`, `deadline`, `ended`, `spawn`, `timeout`); `a.check.cut` names the
+rerun when the failure ran past the 20 lines `a.check.evidence` keeps. A command that cannot start raises
+`yi.Failed` before any model call; `cancel()` kills the running check and the answer reads `cancelled`.
+While the check loop runs, any other prompt or `queue()` to that session raises `yi.Failed` naming the check. The commands are yours, run as
+`yi ask --check` runs them: on the host, or in the sandbox when the session was launched walled.
+
+## Queue and catch up
+
+```python
+with yi.session() as s:
+    turn = s.start("Refactor the parser")
+    docs = turn.queue("Then update the docs")      # its own run after this one; s.steer(...) joins this one
+    print(turn.result().text, docs.result().text)  # yi.Busy once 8 wait; a cancel or close drops the queue
+    for stored in s.events(since=0):               # yi.Stored(id, entry): the store, then each new entry
+        cursor = stored.id                         # pass to events(since=cursor) after a reconnect
+        break
+```
+
+`docs.cancel()` before its run starts drops that one alone. `since=` follows the active branch at
+entry granularity (deltas are live only); `yi.EntriesCut` carries `cursor` when a live
+commit's ancestry was capped, and `events(since=cut.cursor)` gets the rest. On a daemon session the
+replay goes to this client alone.
+
 ## Approvals and questions
 
 Fail closed: with no `approve`, every permission request is refused and listed in `answer.denied`.
@@ -199,24 +231,60 @@ not prompted.
 ## Narrowing a session
 
 `scope=` (a glob relative to the tree; a write inside it that no scope names is refused in every
-mode) and the launch wall, `deny_write=`, `deny_read=` (paths) and `deny_url=` (URL prefixes), each a
+mode, and in the sandbox, in every mode, a shell, a cell or a check writes in the tree only under
+a real folder a glob names whole, never `.git`, and never the shared package caches, so a scoped
+shell cannot `git commit` or download a dependency) and the launch wall, `deny_write=`, `deny_read=` (paths) and `deny_url=` (URL prefixes), each a
 string or a list, are `yi ask`'s `--scope` and `--deny-*` flags on the private session. They only
 narrow. A wall git cannot hold (a `deny_read` file git already tracks or stores, a non-ASCII host)
 raises `yi.WallRefused` before any model call. With a wall, shell commands run only in the sandbox:
 with none, or under `approve="yolo"`, the session runs no shell, and on Linux a web `deny_url`
-costs the shell too. A reopen that walls less than the session was launched with raises
-`yi.WallRefused`; pass the same words again. Another name for a walled host is not stopped.
+costs the shell too. A reopen keeps the wall and scope the session was launched with, so the
+words need not be repeated; a reopen's `scope=` may only narrow, and a wider one raises
+`yi.WallRefused`. Another name for a walled host is not stopped.
 
 ```python
 yi.ask("Fix the eval harness.", scope="evals/**", deny_write=["secrets"], deny_url="https://")
 ```
 
+## Rules, a name and a token limit for the root
+
+`allow=` (a rule or a list, each a `permissions.allow` entry: `TOOL PATTERN`, the glob matched
+against the call as Yi shows it, so a write is `write write docs/**` and a command
+`bash git status*`) lets what it names run unasked, as an approval would: it never gets past a
+deny rule, `scope=`, the wall or a protected path, and with a wall or a scope an allowed command runs
+inside the sandbox; with neither, where an approved one would (outside for the network or a
+credential store). `name=` stores a new session under that title, which
+`yi.session(name)` finds from any later process (a reopen takes no `name=`). `tokens=` caps the
+root's fresh tokens: a reply that passes the limit keeps a finished answer (`stop`) but runs none
+of its tool calls (`lease_spent`), and no model request past the limit is sent, so every later
+prompt of that session ends `lease_spent`. A name another stored session already lists under is refused. A rule or name Yi refuses
+raises `yi.Failed` with Yi's reason before any model call. `testing.faux` replies take a
+`"tokens"` key to test a limit offline.
+
+```python
+yi.ask("Tidy the docs.", allow=["write write docs/**", "bash git status*"], name="Docs tidy", tokens=200_000)
+```
+
+Where a root works: by default a lane (a git worktree of its own) when `lanes.enabled` allows and the
+directory is a repository, else here; `here=True` (or `isolation="none"`) is this directory, and
+`isolation="worktree"` is a lane even with lanes off in config or a faux model. Both at once are
+refused at launch (`yi.Failed`, exit 2). The wall and scope hold in the lane, each deny entry in both trees.
+`isolation="container:<image>"` is a lane whose every command (bash, checks, `spec`, a cell's `bash()`)
+and every child's runs in one container of that image; the kernel stays here, and `here=True`, the
+deny words and `scope=` are refused with it at launch, since nothing in the container enforces them.
+
+## Launch words on a daemon session
+
+`yi.connect(sock).session(cwd=..., scope=..., deny_read=..., system=..., tokens=...)` sends every other
+launch word on that session's `session/new`: the daemon's shared worker binds them to that session
+alone, any client that joins meets the narrowing, and a reopen keeps it. A daemon too old for them
+gets its new session deleted and the program a `yi.Failed` naming the words.
+
 ## NotYet
 
 A word whose door the wire lacks raises `yi.NotYet` naming the issue; nothing is faked. Today:
-`role=` and `partition=` on a root (a child takes them), `allow=`, `check=`,
-`tokens=`, `isolation=`, `name=`; `system=`, `here=`, `session_dir=`, `deadline_s=`, `unattended=`, `scope=` and
-`deny_write=`/`deny_read=`/`deny_url=` on any daemon session; and
+`role=` and `partition=` on a root (a child takes them); `isolation="container:<image>"`, `session_dir=`,
+`unattended=` and a prompt's `check=` on any daemon session; and
 on a joined one a mode word for `approve=`, `model=` and `thinking=`. The table in `docs/sdk.md` is current; read it before reaching
 past the five stable names. An older `yi` that does not speak ACP 2 fails at open with `yi.Failed`.
 

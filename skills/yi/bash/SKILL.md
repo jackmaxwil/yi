@@ -31,7 +31,9 @@ a sandbox exists, every command runs contained, a proven-safe one too. A
 destructive command and git fetch/pull/push ask. A command needing the
 network, an install or a credential store runs outside the sandbox without
 asking, and its result says so; a compound mixing that with other work, or
-one Yi cannot parse, asks. In ask mode every bash call asks.
+one Yi cannot parse, asks. In ask mode every bash call asks. A session with
+a wall or a write scope runs every command inside the sandbox, whatever a
+rule or an approval says; one needing a credential store is refused.
 
 So keep inspection pure and separate from work:
 

@@ -632,7 +632,7 @@ TUI | `input::a_double_slash_and_a_slash_path_are_prompts`
 TUI | `input::a_double_slash_typed_in_the_popup_is_a_prompt`
 TUI | `tui_drive::a_chord_in_the_keys_config_stops_the_drive_naming_it` (T2)
 TUI | `tui_unit::a_chord_in_the_keys_config_is_refused_naming_it` (T0)
-TUI | `toolcells::every_tool_a_recorded_session_calls_has_its_own_glyph_and_hue`
+TUI | `toolcells::every_tool_a_recorded_session_calls_has_its_own_glyph`
 TUI | `cards::a_mail_body_keeps_its_angle_brackets_and_an_advisory_loses_only_its_tags` (T0)
 console right-click menu and pane close mark | `sessions::the_sidebar_lists_pins_then_each_workspace_need_first` (T0)
 console right-click menu and pane close mark | `drive::pin_from_the_menu_moves_a_session_under_pinned`
@@ -822,3 +822,15 @@ todo tool + loop coupling | `todo_drive::an_edit_in_a_root_session_adds_one_driv
 todo tool + loop coupling | `todo_drive::a_drive_rows_done_is_held_until_printed_output_and_a_picture`
 todo tool + loop coupling | `todo_drive::the_stop_ladder_names_what_closes_a_running_drive_row`
 todo tool + loop coupling | `ask_drive::an_ask_that_edits_gets_a_drive_row_and_its_early_stop_is_sent_back`
+`yi ask --check CMD` | `launch_wall::a_launch_walled_asks_check_reads_and_writes_nothing_its_flags_wall`
+ACP v2 server | `acp_check::a_check_red_once_reprompts_once_and_its_one_record_says_green`
+ACP v2 server | `acp_check::a_launch_walled_sessions_check_reaches_nothing_its_wall_names`
+ACP v2 server | `acp_host::a_clients_cell_is_asked_as_the_models_and_a_rejection_runs_nothing`
+ACP v2 server | `acp_host::a_daemon_worker_asks_about_a_clients_cell_and_a_rejection_runs_nothing` (T2)
+ACP v2 server | `acp_host::a_hook_a_clients_cell_left_meets_the_ask_the_models_call_gets` (T2)
+todo tool + loop coupling | `ask_drive::commands_that_change_no_file_earn_no_nudge_and_no_drive_row`
+todo tool + loop coupling | `ask_drive::commands_that_write_files_earn_the_first_list_nudge_and_a_drive_row`
+TUI | `resume::a_recorded_planned_turn_draws_the_same_step_lines_live_and_resumed`
+TUI | `resume::only_the_prose_that_ends_the_work_gets_the_answers_rule`
+TUI | `tui_unit::a_thought_before_a_step_lands_under_the_steps_own_line`
+TUI | `hud_todos::a_seen_list_folds_to_one_row_naming_the_item_in_hand_and_the_next`

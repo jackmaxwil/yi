@@ -159,8 +159,8 @@ pub use yi_tools::set_wrapper as set_sandbox_wrapper;
 static IDENTITY: std::sync::LazyLock<String> = crate::packed::packed!("identity");
 static DOCTRINE: std::sync::LazyLock<String> = crate::packed::packed!("doctrine");
 static DELEGATION: std::sync::LazyLock<String> = crate::packed::packed!("delegation");
+static MEMORY_DOCTRINE: std::sync::LazyLock<String> = crate::packed::packed!("memory");
 static UNATTENDED: std::sync::LazyLock<String> = crate::packed::packed!("unattended");
-
 pub fn identity_fragment() -> &'static str {
     IDENTITY.as_str()
 }
@@ -173,6 +173,10 @@ pub fn doctrine_fragment() -> &'static str {
 /// Attached only where [`ext::ExtOptions::can_delegate`]: a leaf never reads it.
 pub fn delegation_fragment() -> &'static str {
     DELEGATION.as_str()
+}
+
+pub fn memory_doctrine_fragment() -> &'static str {
+    MEMORY_DOCTRINE.as_str()
 }
 
 /// Rides the system prompt only when no asker is wired, so no person can answer.

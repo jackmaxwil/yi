@@ -118,6 +118,7 @@ pub struct KernelService {
     /// The plugin directories the live kernel's PATH currently leads with.
     kernel_path: Mutex<Vec<PathBuf>>,
     own_paths: Option<crate::wiring::OwnPathsFn>,
+    fence: Option<crate::wall::Fence>,
     user_cells: std::sync::atomic::AtomicUsize,
     pub(crate) cell_calls: std::sync::OnceLock<Arc<dyn yi_tools::CellCalls>>,
     pub(crate) running_cell: Mutex<Option<String>>,
@@ -166,11 +167,32 @@ impl KernelService {
             waited: Mutex::new(None),
             kernel_path: Mutex::new(Vec::new()),
             own_paths: None,
+            fence: None,
             user_cells: std::sync::atomic::AtomicUsize::new(0),
             cell_calls: std::sync::OnceLock::new(),
             running_cell: Mutex::new(None),
             events: std::sync::OnceLock::new(),
         }
+    }
+
+    /// The session's wall and scope, put into the kernel's profile at each boot.
+    #[must_use]
+    pub(crate) fn with_fence(self, fence: crate::wall::Fence) -> Self {
+        Self {
+            fence: Some(fence),
+            ..self
+        }
+    }
+
+    /// The kernel's profile as this boot builds it; refused, naming why, when the fence cannot be.
+    pub(crate) fn profile(&self) -> Result<Option<yi_tools::Sandbox>, String> {
+        let Some(mut profile) = self.options.sandbox.clone() else {
+            return Ok(None);
+        };
+        if let Some(fence) = &self.fence {
+            fence(&mut profile)?;
+        }
+        Ok(Some(profile))
     }
 
     /// A walled session's own paths, read again under its profile, which it never boots without.
@@ -379,7 +401,8 @@ impl KernelService {
         let state = self.options.session_dir.as_deref().and_then(|dir| {
             crate::kernel_state::state_dir(dir, self.options.per_session_state, key.as_deref())
         });
-        let wrap = self.kernel_wrap(self.options.sandbox.as_ref(), state.as_deref());
+        let profile = self.profile()?;
+        let wrap = self.kernel_wrap(profile.as_ref(), state.as_deref());
         if let Some(dir) = state.as_deref() {
             // A sys.path entry missing at boot is cached as absent, and the install never imports.
             let _a_failed_install_says_so = std::fs::create_dir_all(dir.join("site"));
@@ -437,7 +460,7 @@ impl KernelService {
                 yi_tools::private_dir(&self.connection_dir).map_err(|error| error.to_string())?;
                 (
                     Some(python),
-                    self.kernel_wrap(self.options.sandbox.as_ref(), state.as_deref()),
+                    self.kernel_wrap(profile.as_ref(), state.as_deref()),
                 )
             }
             None => (None, None),
@@ -593,8 +616,7 @@ impl KernelService {
     }
 
     pub async fn execute_user_cell(&self, code: &str, cancelled: &CancelFlag) -> ToolOutput {
-        let _held = client::ClientHold::new(&self.user_cells);
-        match self.execute_async(code, cancelled, None, None).await {
+        match self.client_cell(code, cancelled, None).await {
             Ok(outcome) => yi_tools::cell_output(code, outcome, None),
             Err(message) => yi_tools::error_output(message),
         }
@@ -1069,6 +1091,8 @@ mod tests {
             sealed: Vec::new(),
             host_owned: Vec::new(),
             spared: Vec::new(),
+            walled: Vec::new(),
+            scope: None,
             loopback: None,
         };
         let (_, prefix) = service
@@ -1172,7 +1196,7 @@ mod tests {
 
     fn exec_registry() -> HostRegistry {
         let mut registry = HostRegistry::default();
-        registry.register_exec((std::env::temp_dir(), None), || None);
+        registry.register_exec((std::env::temp_dir(), None), || Ok(None));
         registry
     }
 

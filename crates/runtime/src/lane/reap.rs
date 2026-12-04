@@ -153,8 +153,16 @@ pub struct Uncommitted {
 
 impl Uncommitted {
     pub(crate) fn read(tree: &Path, home: Option<&Path>) -> Result<Self, LaneError> {
+        Self::read_until(tree, home, None)
+    }
+
+    pub(crate) fn read_until(
+        tree: &Path,
+        home: Option<&Path>,
+        until: Option<std::time::Instant>,
+    ) -> Result<Self, LaneError> {
         let status = git_capture(tree, &STATUS, &[], None, yi_tools::OUTPUT_CAP)?;
-        Ok(Self::counted(&status).with_submodules(tree, home, None))
+        Ok(Self::counted(&status).with_submodules(tree, home, until))
     }
 
     /// Invariant: host git never enters a submodule, whose config it cannot trust, so `status` is

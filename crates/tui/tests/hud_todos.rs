@@ -72,9 +72,9 @@ fn text(line: &ratatui::text::Line<'_>) -> String {
         .collect()
 }
 
-fn rows(list: &TodoList, full: bool) -> Result<(String, Vec<String>), Box<dyn Error>> {
+fn rows(list: &TodoList) -> Result<(String, Vec<String>), Box<dyn Error>> {
     let (title, rows) =
-        todo_rows(Some(list), full, true, &[], &theme()).ok_or("open work must render")?;
+        todo_rows(Some(list), true, &[], &theme()).ok_or("open work must render")?;
     Ok((title, rows.iter().map(text).collect()))
 }
 
@@ -93,7 +93,7 @@ fn the_block_numbers_open_work_and_hides_a_finished_list() -> TestResult {
         blocked,
     ])?;
     open.for_each_mut(|row| row.id = yi_types::todo::TodoId::parse("t9"));
-    let (title, rows) = rows(&open, true)?;
+    let (title, rows) = rows(&open)?;
     assert_eq!(title, "Todos 1/3 · 1 blocked");
     assert_eq!(
         rows,
@@ -105,10 +105,10 @@ fn the_block_numbers_open_work_and_hides_a_finished_list() -> TestResult {
     );
     let finished = list(vec![item("read", TodoStateName::Done)?])?;
     assert!(
-        todo_rows(Some(&finished), true, true, &[], &theme()).is_none(),
+        todo_rows(Some(&finished), true, &[], &theme()).is_none(),
         "a finished list leaves the HUD alone"
     );
-    assert!(todo_rows(None, true, true, &[], &theme()).is_none());
+    assert!(todo_rows(None, true, &[], &theme()).is_none());
     Ok(())
 }
 
@@ -129,7 +129,7 @@ fn the_full_view_shows_every_phase_and_child() -> TestResult {
         ],
         ..TodoList::default()
     };
-    let (_, full) = rows(&two, true)?;
+    let (_, full) = rows(&two)?;
     assert_eq!(
         full,
         vec![
@@ -140,57 +140,39 @@ fn the_full_view_shows_every_phase_and_child() -> TestResult {
             "    3. ○ parser",
         ]
     );
-    let (_, compact) = rows(&two, false)?;
+    Ok(())
+}
+
+/// Once seen, the list folds to one row: where the item in hand sits, beads for the list,
+/// the item, and the one after it. Dies with a fold that says less than the list did.
+#[test]
+fn a_seen_list_folds_to_one_row_naming_the_item_in_hand_and_the_next() -> TestResult {
+    let folded = |list: TodoList| -> Vec<String> {
+        let input = yi_tui::hud::HudInput {
+            todos: Some(list),
+            live: true,
+            ..yi_tui::hud::HudInput::default()
+        };
+        (yi_tui::hud::render(&input, &theme()).iter().map(text)).collect()
+    };
     assert_eq!(
-        compact,
-        vec!["1. ▶ read the code", "2. ○ write the fix", "  3. ○ parser"],
-        "the compact view drops the phase headings"
+        folded(ten(5)?),
+        vec![" Plan 6 of 10  ●━●━●━●━●━◉─○─○─○─○   ▶ item 6   next  item 7"]
     );
-    Ok(())
-}
-
-/// Once seen, the list folds to the step behind, the step in flight, and two ahead.
-#[test]
-fn the_compact_view_is_last_current_and_next_two() -> TestResult {
-    let (_, compact) = rows(&ten(5)?, false)?;
     assert_eq!(
-        compact,
-        vec!["5. ✓ item 5", "6. ▶ item 6", "7. ○ item 7", "8. ○ item 8",]
+        folded(ten(9)?),
+        vec![" Plan 10 of 10  ●━●━●━●━●━●━●━●━●━◉   ▶ item 10"],
+        "the last item has no next"
     );
-    let (_, full) = rows(&ten(5)?, true)?;
-    assert_eq!(full.len(), 10, "the full view folds nothing: {full:?}");
-    Ok(())
-}
-
-/// Nothing done means nothing behind: the current step and the three after it.
-#[test]
-fn a_fresh_list_folds_to_current_and_next_three() -> TestResult {
-    let (_, compact) = rows(&ten(0)?, false)?;
-    assert_eq!(
-        compact,
-        vec!["1. ▶ item 1", "2. ○ item 2", "3. ○ item 3", "4. ○ item 4",]
-    );
-    Ok(())
-}
-
-/// The window never runs past the list: the last step shows with the one behind it.
-#[test]
-fn the_compact_view_stops_at_the_end_of_the_list() -> TestResult {
-    let (_, compact) = rows(&ten(9)?, false)?;
-    assert_eq!(compact, vec!["9. ✓ item 9", "10. ▶ item 10"]);
-    Ok(())
-}
-
-/// With nothing running, the first open item is the current one.
-#[test]
-fn the_first_open_item_is_current_when_none_runs() -> TestResult {
-    let open = list(vec![
+    let waiting = list(vec![
         item("read", TodoStateName::Done)?,
         item("write", TodoStateName::Pending)?,
-        item("ship", TodoStateName::Pending)?,
     ])?;
-    let (_, compact) = rows(&open, false)?;
-    assert_eq!(compact, vec!["1. ✓ read", "2. ○ write", "3. ○ ship"]);
+    assert_eq!(
+        folded(waiting),
+        vec![" Plan 1 of 2 done  ●━◉"],
+        "with nothing in hand the row counts what is done"
+    );
     Ok(())
 }
 
@@ -240,21 +222,34 @@ fn under_a_goal_the_items_sit_beneath_their_title() -> TestResult {
             token_budget: None,
         }),
         todos: Some(ten(0)?),
+        todo_full: true,
         ..yi_tui::hud::HudInput::default()
     };
-    let lines: Vec<String> = yi_tui::hud::render(&input, &theme())
-        .iter()
-        .map(text)
-        .collect();
-    let indent = |needle: &str| {
-        lines
+    let render = |input: &yi_tui::hud::HudInput| -> Vec<String> {
+        yi_tui::hud::render(input, &theme())
             .iter()
-            .find(|line| line.contains(needle))
-            .map(|line| line.len() - line.trim_start().len())
+            .map(text)
+            .collect()
     };
-    let title = indent("Todos 0/10").ok_or(format!("{lines:?}"))?;
-    let first = indent("item 1").ok_or(format!("{lines:?}"))?;
+    let indent = |lines: &[String], needle: &str| {
+        (lines.iter().find(|line| line.contains(needle)))
+            .map(|line| line.len() - line.trim_start().len())
+            .ok_or(format!("no {needle:?}: {lines:#?}"))
+    };
+    let lines = render(&input);
+    let title = indent(&lines, "Todos 0/10")?;
+    let first = indent(&lines, "item 1")?;
     assert_eq!(first, title + 2, "{lines:#?}");
+    // Once the list is no longer new it folds to its one pinned row, still beneath the goal.
+    let lines = render(&yi_tui::hud::HudInput {
+        todo_full: false,
+        ..input
+    });
+    let goal = indent(&lines, "Goal ship")?;
+    let plan = indent(&lines, "Plan 1 of 10")?;
+    let below = |needle: &str| lines.iter().position(|line| line.contains(needle));
+    assert!(below("Goal ship") < below("Plan 1 of 10"), "{lines:#?}");
+    assert_eq!(plan, goal + 2, "{lines:#?}");
     Ok(())
 }
 
@@ -262,7 +257,7 @@ fn under_a_goal_the_items_sit_beneath_their_title() -> TestResult {
 /// `▶` on the step and `now:` on the plan, as though work were under way.
 #[test]
 fn a_step_left_running_reads_as_paused_once_the_turn_ends() -> TestResult {
-    let (_, idle) = todo_rows(Some(&ten(0)?), true, false, &[], &theme()).ok_or("open work")?;
+    let (_, idle) = todo_rows(Some(&ten(0)?), false, &[], &theme()).ok_or("open work")?;
     let first = idle.first().map(text).ok_or("no rows")?;
     assert_eq!(first, "1. ▷ item 1");
     let plan = yi_tui::hud::PlanProgress {
@@ -294,7 +289,7 @@ fn a_done_row_whose_evidence_nothing_checks_says_claimed() -> TestResult {
             observed: None,
         },
     ];
-    let (title, rows) = todo_rows(Some(&open), true, true, &claims, &theme()).ok_or("open")?;
+    let (title, rows) = todo_rows(Some(&open), true, &claims, &theme()).ok_or("open")?;
     let rows: Vec<String> = rows.iter().map(text).collect();
     assert_eq!(title, "Todos 2/3 · 1 observed · 1 claimed");
     assert_eq!(
@@ -315,7 +310,7 @@ fn a_question_to_the_user_lists_its_options_one_per_row() -> TestResult {
     let record: yi_types::todo::TodoRecord = serde_json::from_str(include_str!(
         "../../types/tests/fixtures/todo-record-ask-v1.json"
     ))?;
-    let (_, shown) = rows(&record.list, true)?;
+    let (_, shown) = rows(&record.list)?;
     assert_eq!(
         shown,
         [
@@ -328,7 +323,7 @@ fn a_question_to_the_user_lists_its_options_one_per_row() -> TestResult {
     );
     let mut answered = record.list;
     answered.for_each_mut(|row| row.state = TodoState::Pending);
-    let (_, shown) = rows(&answered, true)?;
+    let (_, shown) = rows(&answered)?;
     assert_eq!(shown, ["land-the-page", "  1. ○ hero style"]);
     Ok(())
 }
@@ -345,7 +340,7 @@ fn a_preview_longer_than_its_row_says_how_many_lines_it_hides() -> TestResult {
             option.preview = Some("graph TD\n  Hero-->CTA\n  CTA-->Footer".to_owned());
         }
     });
-    let (_, shown) = rows(&list, true)?;
+    let (_, shown) = rows(&list)?;
     assert_eq!(
         shown.get(3).map(String::as_str),
         Some("       2. Bold · graph TD (+2 lines)")
@@ -384,14 +379,12 @@ fn before_and_after() -> Result<String, Box<dyn Error>> {
         let list = serde_json::from_value::<yi_types::todo::TodoRecord>(data)?.list;
         out.push(format!("== {source} #{index}"));
         out.push(yi_runtime::todo::text::render(&list));
-        for full in [true, false] {
-            match todo_rows(Some(&list), full, true, &[], &theme()) {
-                Some((title, rows)) => {
-                    out.push(format!("-- hud full={full}: {title}"));
-                    out.extend(rows.iter().map(text));
-                }
-                None => out.push(format!("-- hud full={full}: hidden")),
+        match todo_rows(Some(&list), true, &[], &theme()) {
+            Some((title, rows)) => {
+                out.push(format!("-- hud full=true: {title}"));
+                out.extend(rows.iter().map(text));
             }
+            None => out.push("-- hud full=true: hidden".to_owned()),
         }
     }
     Ok(out.join("\n") + "\n")
@@ -402,8 +395,24 @@ fn before_and_after() -> Result<String, Box<dyn Error>> {
 #[test]
 fn old_session_lists_read_as_they_did_before_the_merge() -> TestResult {
     let now = before_and_after()?;
-    assert_eq!(now, hinted(include_str!("fixtures/todo-before.txt")));
+    assert_eq!(
+        now,
+        hinted(&unfolded(include_str!("fixtures/todo-before.txt")))
+    );
     Ok(())
+}
+
+/// The reference without its folded-list sections: the fold is one pinned row now, which
+/// [`a_seen_list_folds_to_one_row_naming_the_item_in_hand_and_the_next`] holds.
+fn unfolded(text: &str) -> String {
+    let mut folded = false;
+    let kept = text.lines().filter(|line| {
+        if line.starts_with("-- ") || line.starts_with("== ") {
+            folded = line.starts_with("-- hud full=false");
+        }
+        !folded
+    });
+    kept.collect::<Vec<_>>().join("\n") + "\n"
 }
 
 /// Seen in the console: a model blocked a todo with its own label as the reason, and the row
@@ -416,7 +425,7 @@ fn a_block_reason_that_repeats_the_label_shows_once() -> TestResult {
         on: BlockedOn::User,
         note: label.to_owned(),
     };
-    let (_, shown) = rows(&list(vec![blocked])?, false)?;
+    let (_, shown) = rows(&list(vec![blocked])?)?;
     let row = shown.first().ok_or("one row")?;
     assert_eq!(row.matches("Put a check").count(), 1, "{row}");
     assert!(row.ends_with("(blocked on user)"), "{row}");
@@ -425,7 +434,7 @@ fn a_block_reason_that_repeats_the_label_shows_once() -> TestResult {
         on: BlockedOn::User,
         note: "needs the forge".to_owned(),
     };
-    let (_, shown) = rows(&list(vec![other])?, false)?;
+    let (_, shown) = rows(&list(vec![other])?)?;
     assert_eq!(
         shown.first().map(String::as_str),
         Some("1. ! ship it (blocked on user: needs the forge)")

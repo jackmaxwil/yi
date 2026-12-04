@@ -81,6 +81,15 @@ impl SubagentHost {
         Ok(())
     }
 
+    /// The checker for `name`'s result: in the child's own container when it has one.
+    fn child_checker(&self, name: &str) -> crate::goal::Checker {
+        let children = self.children.lock();
+        let children = children.as_deref().ok();
+        let record = children.and_then(|all| all.get(&Self::key_of(all, name).ok()?));
+        let own = record.and_then(|record| record.container.as_ref());
+        own.map_or_else(|| self.checker(), |own| self.checker().placed_in(own))
+    }
+
     /// A result's check on the child's tree as it stands: a fork's in a warm directory, so what it
     /// ignored stays out; a child with no tree of its own, in place.
     pub(crate) fn child_check(&self, name: &str, check: &str) -> Result<(), String> {
@@ -88,7 +97,7 @@ impl SubagentHost {
         let cwd = self
             .cwd_of(name)
             .unwrap_or_else(|| self.options.cwd.clone());
-        let checker = self.checker();
+        let checker = self.child_checker(name);
         if !cwd.starts_with(super::fork::forks_dir(&self.options.home)) {
             return crate::goal::run_check(check, &cwd, timeout, &checker);
         }

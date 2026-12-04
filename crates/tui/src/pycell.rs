@@ -461,9 +461,7 @@ pub fn lines(
         Span::styled(lead.to_owned(), theme.accent_style()),
         Span::styled(
             name.to_owned(),
-            Style::default()
-                .fg(crate::card::tool_hue(theme, "ipython"))
-                .add_modifier(Modifier::BOLD),
+            Style::default().fg(theme.text).add_modifier(Modifier::BOLD),
         ),
     ];
     if !rest.is_empty() {
@@ -478,7 +476,7 @@ pub fn lines(
             body,
             width,
             theme,
-            cell.status,
+            (cell.status, usize::MAX),
         )
     };
     if !expanded && !failed {

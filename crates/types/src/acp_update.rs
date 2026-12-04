@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize, Serializer};
 use serde_json::{Map, Value};
 
 use crate::acp::AcpCommitted;
-use crate::ask_close::FinalKind;
+use crate::ask_close::{CheckLine, FinalKind};
 use crate::config::RewriteLength;
 use crate::entry::Entry;
 use crate::event::{AgentEvent, RunEnd};
@@ -200,6 +200,7 @@ pub struct AcpReplay<'a> {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub child_id: Option<ChildId>,
     pub context_window: u64,
+    /// A `replayAfter` resume's frames keep only the active branch's entries of their range.
     #[serde(serialize_with = "or_null")]
     pub entries: Cow<'a, [Entry]>,
     pub from: u64,
@@ -450,6 +451,10 @@ pub struct AcpTurn {
     /// them at that instant; absent when none is.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub leftovers: Vec<HostSubagent>,
+    /// How a prompt's `check` loop ended; the record then spans every run the loop prompted,
+    /// `usage` their sum, and comes once, after the last check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<CheckLine>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }

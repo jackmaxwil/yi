@@ -1,7 +1,7 @@
 """Use cases 14 and 19 against a real `yi serve` the test starts on its own socket and home, its
 model a loopback endpoint (gateway.py): one session, more than one client. Run by
 crates/cli/tests/python_sdk.rs, like live_sdk.py."""
-import asyncio, time, unittest
+import asyncio, json, time, unittest
 
 import yi_sdk as yi
 import record
@@ -124,6 +124,27 @@ class Attach(Served):
         self.assertEqual((a.final, a.text, a.value), ("stop", "ran", None))
         self.assertEqual((b.final, b.value, b.text), ("stop", {"n": 1}, '{"n": 1}'))
 
+    def test_a_daemon_queue_answers_its_own_run_a_persons_cancel_drops_it_and_a_cursor_catches_up(self):
+        with self.client().session(cwd=self.repo, approve="yolo") as program:
+            first = program.start("run until [ -f go ]; do sleep 0.05; done")
+            next(e for e in first if isinstance(e, yi.ToolStart))
+            queued = first.queue("say after")
+            waiting = queued._state.queued
+            (self.repo / "go").write_text("")
+            a, b = first.result(timeout=30), queued.result(timeout=30)
+            first_entry = next(program.events(since=0))
+            (self.repo / "go").unlink()
+            held = program.start("run until [ -f go ]; do sleep 0.05; done")
+            next(e for e in held if isinstance(e, yi.ToolStart))
+            queued = [held.queue("say never"), held.queue("say nor this")]
+            person = self.joins(program.id)
+            person.send({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": program.id}})
+            cancelled = [t.result(timeout=30).final for t in (held, *queued)]
+            (self.repo / "go").write_text("")
+        self.assertEqual((waiting, a.text, b.text, b.final), (True, "ran", "after", "stop"))
+        self.assertIsInstance(first_entry, yi.Stored)
+        self.assertEqual(cancelled, ["cancelled", "dropped", "dropped"], "a person's cancel drops the program's queue")
+
     def test_the_persons_ask_is_never_judged_and_the_programs_own_ask_is(self):
         calls = []
         with self.client().session(cwd=self.repo, approve=lambda c: calls.append(c) or yi.DENY) as program:
@@ -191,6 +212,20 @@ class Attach(Served):
         ends = [update(e["frame"])["event"].get("reason") for e in person.log if e["dir"] == "in"
                 and (update(e["frame"]).get("event") or {}).get("type") == "agent_end"]
         self.assertEqual(ends[0], "stop", "the queued turn's cancel reached the person's run")
+
+    def test_a_created_sessions_wall_holds_for_a_person_who_joins_and_no_other_session(self):
+        # Dies with a program's deny_read lost to the person who joins, or spilled onto their own session.
+        (self.repo / "secret.txt").write_text("SECRET\n")
+        said = lambda person: "".join(json.dumps(e["frame"]) for e in person.log if e["dir"] == "in")
+        with self.client().session(cwd=self.repo, deny_read="secret.txt", approve="yolo") as program:
+            person = self.joins(program.id)
+            person.ask(program.id, "run cat secret.txt")
+            person.until(lambda f: update(f).get("state") == "idle")
+        beside, sid = self.person(mode="yolo")
+        beside.ask(sid, "run cat secret.txt")
+        beside.until(lambda f: update(f).get("state") == "idle")
+        self.assertNotIn("SECRET", said(person))
+        self.assertIn("SECRET", said(beside), "the attack never reached the file")
 
     def test_words_that_change_a_session_and_cwd_with_an_id_are_refused_on_a_join(self):
         person, sid = self.person()

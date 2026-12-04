@@ -17,6 +17,8 @@ mod deadline;
 mod hooks;
 mod prompt;
 pub mod run;
+mod save;
+use save::{failed_save, persist_message};
 mod toolset;
 
 pub(crate) use answer::{AnswerHandle, FINISH, StatusLine, headed};
@@ -76,6 +78,8 @@ struct Shared {
     store: Mutex<Option<yi_session::SharedSession>>,
     screen: crate::classifier::Screeners,
     store_error: Mutex<Option<String>>,
+    /// A failed save of the conversation, the one store error the surfaces show.
+    save_failure: Mutex<Option<String>>,
     events: broadcast::Sender<AgentEvent>,
     tree_generation: Arc<std::sync::atomic::AtomicU64>,
     idle: tokio::sync::Notify,
@@ -97,10 +101,13 @@ struct Shared {
     rules: Mutex<Option<Arc<crate::rules::RuleEngine>>>,
     deadline: OnceLock<Deadline>,
     turn_cap: Mutex<Option<u32>>,
+    lease: Mutex<(Option<u64>, crate::subagent::Billing, bool)>,
     shape: OnceLock<RequestShape>,
     turn_time: Mutex<(Option<std::time::Instant>, Option<Duration>)>,
     cancelled: std::sync::atomic::AtomicBool,
     held: std::sync::atomic::AtomicBool,
+    /// A checked loop is open: nothing but its own tagged prompt starts a run.
+    paused: std::sync::atomic::AtomicBool,
     /// The running run took a prompt that runs on its own.
     alone: std::sync::atomic::AtomicBool,
     runs: std::sync::atomic::AtomicU64,
@@ -125,23 +132,6 @@ pub struct TurnCoupling {
 pub type TurnHook = dyn Fn() + Send + Sync;
 
 pub type EnvironmentFn = dyn Fn() -> Option<String> + Send + Sync;
-
-fn persist_message(shared: &Shared, message: &AgentMessage, terminate: Option<bool>) {
-    let store = shared
-        .store
-        .lock()
-        .map(|handle| handle.clone())
-        .unwrap_or_default();
-    if let Some(store) = store
-        && let Err(error) = yi_session::lock_session(&store).append_message_with_terminate(
-            "main",
-            message.clone(),
-            terminate,
-        )
-    {
-        record_store_error(shared, &error);
-    }
-}
 
 fn take_ended(shared: &Shared, tool_call_id: &str) -> Option<bool> {
     shared
@@ -235,6 +225,7 @@ impl AgentSession {
                 store: Mutex::new(None),
                 screen: crate::classifier::Screeners::default(),
                 store_error: Mutex::new(None),
+                save_failure: Mutex::new(None),
                 events,
                 tree_generation: Arc::default(),
                 idle: tokio::sync::Notify::new(),
@@ -256,10 +247,12 @@ impl AgentSession {
                 waits: Mutex::new(None),
                 deadline: OnceLock::new(),
                 turn_cap: Mutex::new(None),
+                lease: Mutex::default(),
                 shape: OnceLock::new(),
                 turn_time: Mutex::new((None, None)),
                 cancelled: false.into(),
                 held: false.into(),
+                paused: false.into(),
                 alone: false.into(),
                 runs: 0.into(),
                 job_owner: yi_tools::jobs::JobOwner::mint(),
@@ -322,26 +315,6 @@ impl AgentSession {
         let shared = Arc::clone(&self.shared);
         let fallback = self.config.system_prompt.clone();
         Arc::new(move || assembled_prompt(&shared, &fallback, Host::system_prompt))
-    }
-
-    pub(crate) fn set_deadline(&self, total: Duration) {
-        self.shared.deadline.get_or_init(|| Deadline::new(total));
-    }
-
-    pub fn set_turn_cap(&self, turns: u32) {
-        self.restore_turn_cap(Some(turns));
-    }
-
-    pub(crate) fn turn_cap(&self) -> Option<u32> {
-        self.shared.turn_cap.lock().ok().and_then(|cap| *cap)
-    }
-
-    pub(crate) fn restore_turn_cap(&self, turns: Option<u32>) {
-        *self
-            .shared
-            .turn_cap
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = turns;
     }
 
     pub fn set_request_shape(&self, shape: RequestShape) {
@@ -641,7 +614,10 @@ impl AgentSession {
                 &yi_session::BranchBounds::default(),
             )?
         };
-        let launch = crate::wall::journal(&self.wall(), &entries)?;
+        let launch = {
+            let whole = yi_session::lock_session(&store);
+            crate::wall::journal(&self.wall(), whole.entries())?
+        };
         let loaded = yi_context::project(&entries);
         let count = loaded.len();
         *self
@@ -696,6 +672,11 @@ impl AgentSession {
 
     pub fn store(&self) -> Option<yi_session::SharedSession> {
         store_of(&self.shared)
+    }
+
+    /// The save failure a surface has not yet shown, taken so it is shown once.
+    pub fn take_save_failure(&self) -> Option<String> {
+        self.shared.save_failure.lock().ok()?.take()
     }
 
     pub fn store_error(&self) -> Option<String> {
@@ -765,7 +746,7 @@ impl AgentSession {
             _ => return,
         }
         if let Err(error) = session.append_entry(entry, "main") {
-            record_store_error(&self.shared, &error);
+            failed_save(&self.shared, &mut session, &error, false);
         }
     }
 
@@ -780,6 +761,9 @@ impl AgentSession {
             *store = None;
         }
         if let Ok(mut slot) = self.shared.store_error.lock() {
+            *slot = None;
+        }
+        if let Ok(mut slot) = self.shared.save_failure.lock() {
             *slot = None;
         }
     }

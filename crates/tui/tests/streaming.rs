@@ -322,9 +322,14 @@ fn prose_then_a_tool_card_is_spaced_the_same_in_the_rebuild() {
         .iter()
         .position(|row| row.contains("With a second paragraph."))
         .unwrap_or(0);
+    let parting = rows.get(prose + 1).map(String::as_str).unwrap_or_default();
+    assert!(
+        parting.is_empty(),
+        "one blank parts the card from the prose, and no rule: {rows:?}"
+    );
     assert_eq!(
-        rows.get(prose + 1).map(String::as_str),
-        Some(""),
+        rows.get(prose + 2).map(String::as_str),
+        Some("$ cargo test"),
         "{rows:?}"
     );
 }
@@ -465,8 +470,19 @@ fn a_thought_sliced_then_collapsed_counts_once() {
         message: assistant(vec![thinking(whole), text("Done.")], StopReason::Stop),
     });
     let rows = flat(&app.reflowed(2_000));
-    let counts = rows.iter().filter(|row| row.contains("thought ·")).count();
-    assert_eq!(counts, 1, "{rows:?}");
+    let counts: Vec<String> = rows.iter().filter_map(|row| thought_size(row)).collect();
+    assert_eq!(counts, ["47 chars"], "{rows:?}");
+}
+
+/// The size a folded thought's `∴` note carries, on the first row of the call it led to, on
+/// the answer's rule or on a row of its own: `$ ls   ∴ 24s · 338 chars  2 lines` reads `338 chars`.
+fn thought_size(row: &str) -> Option<String> {
+    let (_, note) = row.split_once('∴')?;
+    let note = note.split("  ").next().unwrap_or_default();
+    let note = note.trim_end().trim_end_matches('─').trim_end();
+    (note.split(" · ").map(str::trim))
+        .find(|part| part.ends_with(" chars") || part.ends_with(" char"))
+        .map(str::to_owned)
 }
 
 // Round two: the refute pass over the first fixes.
@@ -978,16 +994,21 @@ fn a_live_thought_window_never_outgrows_its_rows_below_a_viewport_offset() -> Te
     app.reduce_agent(AgentEvent::MessageEnd {
         message: assistant(vec![thinking(&thought)], StopReason::Stop),
     });
+    // A folded thought is held for what it led to; the turn's end lands it.
+    app.reduce_agent(AgentEvent::AgentEnd {
+        messages: Vec::new(),
+        reason: None,
+    });
     yi_tui::render::draw(&mut app, &mut terminal, None);
     let transcript = terminal.backend().transcript();
     let folds: Vec<&String> = (transcript.iter())
-        .filter(|row| row.starts_with("  thought · "))
+        .filter(|row| row.contains('∴'))
         .collect();
     assert_eq!(folds.len(), 1, "one fold row: {transcript:#?}");
     assert!(
         folds
             .iter()
-            .all(|row| row.trim_end() == "  thought · 45s · 1.2k chars · ctrl+o"),
+            .all(|row| row.trim() == "∴ thought · 45s · 1.2k chars"),
         "{folds:?}"
     );
     assert!(
@@ -1000,7 +1021,7 @@ fn a_live_thought_window_never_outgrows_its_rows_below_a_viewport_offset() -> Te
 }
 
 /// A recorded session's twelve thoughts, 72 to 2,954 characters, replayed through the reducer:
-/// each commits as one row, sized from the session's own text, and no reasoning body commits.
+/// each is counted once in a `∴` note, sized from the session's text, and no body commits.
 #[test]
 fn every_recorded_thought_settles_as_one_counted_row() -> TestResult {
     let path = concat!(
@@ -1022,21 +1043,33 @@ fn every_recorded_thought_settles_as_one_counted_row() -> TestResult {
     let mut app = app(40);
     common::replay_stream(&mut app, std::path::Path::new(path))?;
     let rows = flat(&app.take_commits());
-    let folds: Vec<&String> = rows
-        .iter()
-        .filter(|row| row.starts_with("  thought · "))
-        .collect();
-    assert_eq!(folds.len(), thoughts.len(), "{folds:#?}");
-    for (fold, thought) in folds.iter().zip(&thoughts) {
-        let chars = thought.chars().count();
-        let size = match chars {
-            0..1000 => format!(" · {chars} chars · ctrl+o"),
-            _ => format!(" · {}.{}k chars · ctrl+o", chars / 1000, chars % 1000 / 100),
-        };
-        assert!(
-            fold.ends_with(&size),
-            "{fold:?} for a thought of {chars} chars"
-        );
+    let folds: Vec<String> = rows.iter().filter_map(|row| thought_size(row)).collect();
+    let size = |chars: usize| match chars {
+        0..1000 => format!("{chars} chars"),
+        _ => format!("{}.{}k chars", chars / 1000, chars % 1000 / 100),
+    };
+    // Each note counts one run of thoughts in order, a run with no card between them summed as
+    // one joined text; the notes together count every thought exactly once.
+    let mut reach = vec![0];
+    for fold in &folds {
+        let mut next = Vec::new();
+        for &from in &reach {
+            for to in from + 1..=thoughts.len() {
+                let run = thoughts.get(from..to).ok_or("run in range")?;
+                if size(run.join("\n\n").chars().count()) == *fold && !next.contains(&to) {
+                    next.push(to);
+                }
+            }
+        }
+        reach = next;
+    }
+    assert!(
+        reach.contains(&thoughts.len()),
+        "the notes {folds:?} do not count the {} thoughts once each",
+        thoughts.len()
+    );
+    assert!(folds.len() > 1, "{folds:?}");
+    for thought in &thoughts {
         let opening: String = thought.chars().take(40).collect();
         assert!(
             !rows.iter().any(|row| row.contains(opening.trim())),
@@ -1044,10 +1077,8 @@ fn every_recorded_thought_settles_as_one_counted_row() -> TestResult {
         );
     }
     assert!(
-        folds
-            .iter()
-            .any(|row| row.ends_with(" · 2.9k chars · ctrl+o")),
-        "{folds:#?}"
+        folds.iter().any(|fold| fold.ends_with("k chars")),
+        "the 2,954-char thought is counted in thousands: {folds:#?}"
     );
     Ok(())
 }

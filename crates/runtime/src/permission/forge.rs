@@ -83,7 +83,7 @@ impl PermissionBroker {
         let command = command?;
         if self.mode() == yi_permission::PermissionMode::Yolo
             || self.sandbox.is_none()
-            || self.confines_walled()
+            || self.kept_inside()
         {
             return None;
         }

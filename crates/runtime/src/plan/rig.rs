@@ -44,7 +44,7 @@ pub(in crate::plan) fn scripted(script: Vec<AgentMessage>) -> AgentSession {
     )
 }
 
-pub(in crate::plan) fn faux_session(replies: &[&str]) -> AgentSession {
+pub(crate) fn faux_session(replies: &[&str]) -> AgentSession {
     scripted(replies.iter().map(|text| reply(text)).collect())
 }
 
