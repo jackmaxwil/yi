@@ -64,7 +64,8 @@ def once(binary):
     env = dict(os.environ, HOME=str(home))
     real = Path(os.environ.get("HOME", str(Path.home())))
     env.setdefault("UV_CACHE_DIR", str(real / ".cache" / "uv"))
-    with tempfile.TemporaryDirectory() as scratch:
+    # Under target/, not /tmp: a run's checkpointer adds its whole cwd to git.
+    with tempfile.TemporaryDirectory(dir=ROOT / "target") as scratch:
         project = Path(scratch)
         subprocess.run(["git", "init", "-q", str(project)], check=True)
         tape = project / "script.jsonl"

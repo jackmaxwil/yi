@@ -285,6 +285,7 @@ async fn a_kernel_boot_reports_its_steps_then_closes() -> Result<(), Box<dyn Err
 /// Incident: the daemon ran the prewarm before the session's store attached, so it booted a
 /// kernel with no snapshot and the first cell disposed it and booted a second.
 #[tokio::test]
+#[ignore = "tier-2 journey: `just journeys`"]
 async fn a_prewarmed_kernel_is_the_one_the_first_cell_runs_on() -> Result<(), Box<dyn Error>> {
     let root = crate::scratch::Scratch::new("yi-prewarm-attach")?;
     let provider = Arc::new(ProviderStream::new(None));
@@ -309,22 +310,38 @@ async fn a_prewarmed_kernel_is_the_one_the_first_cell_runs_on() -> Result<(), Bo
     let service = session
         .kernel_service()
         .ok_or("the wiring installs a kernel")?;
+    let mut boots = 0;
+    let mut count = |events: &mut tokio::sync::broadcast::Receiver<AgentEvent>| {
+        while let Ok(event) = events.try_recv() {
+            if let AgentEvent::Wait {
+                wait: Some(yi_types::event::Wait::KernelBoot { step }),
+            } = event
+                && step == "starting the kernel"
+            {
+                boots += 1;
+            }
+        }
+        boots
+    };
+    let mut prewarmed = 0;
+    for _ in 0..200 {
+        prewarmed = count(&mut events);
+        if prewarmed > 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(prewarmed, 1, "the store's attach must start the prewarm");
     let cancelled: yi_tools::CancelFlag = Arc::new(|| false);
     let output = service.execute_user_cell("print('ran')", &cancelled).await;
     service.dispose().await;
     let text = yi_types::message::join_text(&output.result.content, "\n");
     assert!(text.contains("ran"), "{text}");
-    let mut boots = 0;
-    while let Ok(event) = events.try_recv() {
-        if let AgentEvent::Wait {
-            wait: Some(yi_types::event::Wait::KernelBoot { step }),
-        } = event
-            && step == "starting the kernel"
-        {
-            boots += 1;
-        }
-    }
-    assert_eq!(boots, 1, "the first cell must run on the prewarmed kernel");
+    assert_eq!(
+        count(&mut events),
+        1,
+        "the first cell must run on the prewarmed kernel"
+    );
     Ok(())
 }
 

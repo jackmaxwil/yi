@@ -369,27 +369,13 @@ finally:
 }
 
 /// Marker-line list of live user-defined names, filtered like the snapshot.
-/// Never raises.
 pub fn build_list_names_code() -> String {
     let marker = py_str(RESULT_MARKER);
-    let skip = always_skip();
+    let names = live_names();
     format!(
         r#"def _yi_list_state_names():
     import builtins as _b, json
-    ip = None
-    try:
-        ip = get_ipython()  # noqa: F821 (injected by IPython)
-    except _b.Exception:
-        ip = None
-    ns = ip.user_ns if ip is not None else _b.globals()
-    hidden = _b.set(_b.getattr(ip, "user_ns_hidden", {{}}) or {{}}) if ip is not None else _b.set()
-    always_skip = _b.set({skip})
-    names = []
-    for name in _b.list(ns.keys()):
-        if name.startswith("_") or name in hidden or name in always_skip:
-            continue
-        names.append(name)
-    _b.print({marker} + json.dumps({{"names": _b.sorted(names)}}))
+    _b.print({marker} + json.dumps({{"names": {names}}}))
 
 
 try:
@@ -399,11 +385,20 @@ finally:
     )
 }
 
+/// The one live-name filter, read by the listing cell and a user cell's own reply. Builtins and
+/// the shell come by import, since a cell may rebind `sorted`, `set` or `get_ipython`.
+fn live_names() -> String {
+    format!(
+        r#"(lambda _b: (lambda ip, skip: _b.sorted(n for n in _b.list(ip.user_ns) if not n.startswith("_") and n not in ip.user_ns_hidden and n not in skip))(_b.__import__("IPython").get_ipython(), _b.set({})))(__import__("builtins"))"#,
+        always_skip()
+    )
+}
+
 const NAMES_EXPRESSION: &str = "_yi_names";
 /// How long a user cell's names wait on its `execute_reply` after its idle status arrived.
 const REPLY_WAIT_MS: u64 = 1_000;
 
-/// The names a user cell's own `execute_reply` carried; `done` once that reply arrived.
+/// The names a user cell's own `execute_reply` carried; [`CellReply::done`] once it arrived.
 #[derive(Default)]
 pub(crate) struct CellReply {
     request: String,
@@ -417,10 +412,7 @@ pub(crate) fn user_expressions(internal: bool) -> serde_json::Value {
     if internal {
         return serde_json::json!({});
     }
-    let expression = format!(
-        "__import__('IPython').display.JSON((lambda ip, skip: sorted(n for n in ip.user_ns if not n.startswith('_') and n not in ip.user_ns_hidden and n not in skip))(get_ipython(), set({})))",
-        always_skip()
-    );
+    let expression = format!("__import__('IPython').display.JSON({})", live_names());
     serde_json::json!({ NAMES_EXPRESSION: expression })
 }
 

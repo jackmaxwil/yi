@@ -368,6 +368,7 @@ async fn the_kernel_keeps_no_ipython_history() -> TestResult {
 
 /// A user cell's names came from a second listing cell after it, a round trip per call.
 #[tokio::test]
+#[ignore = "tier-2 journey: `just journeys`"]
 async fn names_ride_the_cell() -> TestResult {
     let kernel = manager()?;
     let counter = "_runs = [0]\nget_ipython().events.register('pre_run_cell', lambda info: _runs.__setitem__(0, _runs[0] + 1))";

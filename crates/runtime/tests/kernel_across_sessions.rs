@@ -205,6 +205,7 @@ async fn a_walled_worker_naming_ipython_keeps_the_kernel_boundary() -> TestResul
 
 /// A root child's first cell waited out a whole kernel boot because only the root prewarmed.
 #[tokio::test]
+#[ignore = "tier-2 journey: `just journeys`"]
 async fn a_root_childs_kernel_boots_before_its_first_cell() -> TestResult {
     let root = Scratch::new("yi-child-prewarm")?;
     let provider = Arc::new(ProviderStream::new(None));
