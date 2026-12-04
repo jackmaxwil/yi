@@ -2663,6 +2663,8 @@ fn subagent_rows_render_under_parent() -> TestResult {
     )
 }
 
+/// Dies with a resumed session's children missing from the pane: the console replays the child
+/// trail through the reducer the solo screen runs, and draws the one row that reducer lands.
 #[test]
 fn replayed_child_rows_render_in_the_shared_console_reducer() -> TestResult {
     let frame = run_frames(
@@ -2676,29 +2678,18 @@ fn replayed_child_rows_render_in_the_shared_console_reducer() -> TestResult {
         ],
         "wait-frame 5000 s-alpha\n\
          key enter\n\
-         wait-frame 5000 · reader · Inspect replay ordering\n\
-         wait-frame 5000 · done · 0ms · 0 tokens · start sub-5c90b1bb\n\
+         wait-frame 5000 Scout\n\
          quit\n",
     )?;
-    let start = frame
-        .find("· reader · Inspect replay ordering")
-        .ok_or("no start")?;
-    let end = frame
-        .find("· done · 0ms · 0 tokens · start sub-5c90b1bb")
-        .ok_or("no end")?;
-    assert!(start < end, "{frame}");
-    assert_eq!(
-        frame.matches("· reader · Inspect replay ordering").count(),
-        1,
-        "{frame}"
-    );
-    assert_eq!(
-        frame
-            .matches("· done · 0ms · 0 tokens · start sub-5c90b1bb")
-            .count(),
-        1,
-        "{frame}"
-    );
+    let rows: Vec<&str> = frame.lines().filter(|row| row.contains("Scout")).collect();
+    let [row] = rows.as_slice() else {
+        return Err(format!("one row for the one recorded child: {frame}").into());
+    };
+    let (_, pane) = row
+        .split_once('●')
+        .ok_or_else(|| format!("no mark: {row}"))?;
+    let said: Vec<&str> = pane.split_whitespace().take(5).collect();
+    assert_eq!(said, ["Scout", "Done", "The", "child", "has"], "{frame}");
     Ok(())
 }
 
@@ -4435,8 +4426,7 @@ fn a_todo_update_paints_the_block_above_the_composer() -> TestResult {
         "wait-frame 5000 s-alpha\n\
          key enter\n\
          wait-frame 5000 replayed world\n\
-         wait-frame 5000 Todos 1/2\n\
-         wait-frame 5000 2. ▷ write the plan\n\
+         wait-frame 5000 Plan  1 of 2 done  ●◉   ▶ write the plan\n\
          quit\n",
     )
 }

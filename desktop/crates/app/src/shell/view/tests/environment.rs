@@ -194,18 +194,28 @@ fn outputs_list_the_edited_files_newest_first_and_open_one_in_code() -> Check {
 }
 
 #[test]
-fn background_lists_the_running_children_and_opens_one_in_agents() -> Check {
+fn background_counts_the_children_by_state_and_a_press_opens_agents() -> Check {
     let (mut runtime, key) = opened()?;
-    let child = format!("{key}.environment.child.agent-1");
-    assert!(said(&runtime, &child)?.starts_with("agent 1"));
-    tap(&mut runtime, &child)?;
-    let hub = runtime.state.hub.try_borrow()?;
-    let grid = &hub.model.grid;
-    let agents = grid.panes.iter().find(|pane| pane.kind == PaneKind::Agents);
-    let agents = agents.ok_or("no Agents pane opened")?.id;
-    let lists = hub.panes.get::<yd_ui::list::state::Lists>(Some(agents));
-    let open = lists.and_then(|lists| lists.list("").and_then(|list| list.open().cloned()));
-    assert_eq!(open.as_ref().map(|id| id.as_str()), Some("agent-1"));
+    let working = format!("{key}.environment.agents.working");
+    // The shell's recording tells of six children, each running.
+    assert_eq!(said(&runtime, &working)?, "Working 6");
+    assert!(
+        !live(&runtime, &format!("{key}.environment.child.agent-1")),
+        "no child is listed by name"
+    );
+    // Everything draws an Agents pane already: the press puts it in front.
+    let front = |runtime: &Runtime<Win>| {
+        let hub = runtime.state.hub.try_borrow().ok()?;
+        let pane = yd_ui::grid_view::view::focused(&hub, root::MAIN)?;
+        hub.model.grid.kind(pane)
+    };
+    assert_eq!(
+        front(&runtime),
+        Some(PaneKind::Chat),
+        "the press on the bar"
+    );
+    tap(&mut runtime, &working)?;
+    assert_eq!(front(&runtime), Some(PaneKind::Agents));
     Ok(())
 }
 

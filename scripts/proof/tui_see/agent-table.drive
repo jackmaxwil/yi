@@ -1,0 +1,8 @@
+#! solo --size 140x36 --faux scripts/proof/tui_see/agent-table.jsonl
+wait-frame 5000 faux-1
+type show the agent table
+key enter
+wait-frame 30000 Three children ran
+wait-idle 30000
+snap done
+quit

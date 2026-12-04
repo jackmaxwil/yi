@@ -461,10 +461,10 @@ fn review_note(state: &crate::model::ConsoleState, session: &SessionId) -> Strin
         .filter(|claim| claim.observed.is_some())
         .count();
     if !claims.is_empty() {
-        note.push_str(&format!(" · {observed} observed"));
+        note.push_str(&format!(" · {observed} checked"));
     }
     if claims.len() > observed {
-        note.push_str(&format!(" · {} claimed", claims.len() - observed));
+        note.push_str(&format!(" · {} unchecked", claims.len() - observed));
     }
     if let Some(landing) = chat.app.landing_line() {
         note.push_str(&format!(" · {landing}"));

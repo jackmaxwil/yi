@@ -219,7 +219,10 @@ pub(super) fn apply(tool: &PlanTool, args: &Map<String, Value>) -> Result<String
                     .filter_map(|line| line.strip_prefix("note: "))
                     .map(|note| format!("{label}: {note}")),
             ),
-            Err(error) => conditions.push(format!("{label}: {error}")),
+            Err(error) => {
+                tool.refused(&error, op.as_object().unwrap_or(&Map::new()));
+                conditions.push(format!("{label}: {error}"));
+            }
         }
     }
     let mut view = Map::new();

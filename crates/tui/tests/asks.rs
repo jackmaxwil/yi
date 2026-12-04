@@ -7,7 +7,6 @@ use std::sync::Arc;
 
 use common::test_model;
 use serde_json::{Map, json};
-use yi_runtime::mailbox::CUT_ROW;
 use yi_runtime::{AgentSession, ProviderStream, SessionConfig, SubagentHost};
 use yi_tui::app::{App, TuiOptions};
 use yi_tui::colors::{ColorTier, Theme};
@@ -57,27 +56,42 @@ fn update(status: ChildStatus, flag: Option<ChildFlag>) -> ChildUpdate {
         elapsed_ms: None,
     }
 }
-/// Dies with the card reading only the child's status: a child blocked on a question drew as a
-/// plain running card, a stalled one the same, and a woken one stayed `done` in scrollback.
+/// The live row that names `child`, and the rows under it.
+fn child_row<'a>(rows: &'a [String], child: &str) -> Result<&'a [String], String> {
+    let at = rows.iter().position(|row| row.contains(child));
+    at.and_then(|at| rows.get(at..))
+        .ok_or_else(|| format!("no row for {child}: {rows:#?}"))
+}
+
+/// Dies with the row reading only the child's status: a child blocked on a question drew as a
+/// plain running row, a stalled one the same, and a woken one stayed `Done` in the live block.
 #[test]
-fn a_card_shows_the_question_the_stall_and_a_second_run() -> TestResult {
+fn a_row_shows_the_question_the_stall_and_a_second_run() -> TestResult {
     let mut app = app();
     app.adopt(&update(ChildStatus::Running, None), None, None);
-    let note = "asks writer-1: Which file name? notes.md or hello.txt";
     let asking = Some(ChildFlag::NeedsYou {
-        note: note.to_owned(),
+        note: "asks writer-1: Which file name? notes.md or hello.txt".to_owned(),
     });
     app.reduce_child_update(&update(ChildStatus::Running, asking));
     let rows = common::live_rows(&mut app)?;
-    let row = |needle: &str| rows.iter().find(|row| row.contains(needle)).cloned();
-    let title = row("Writer").ok_or(format!("no card: {rows:#?}"))?;
-    assert!(title.contains("? Writer · needs you"), "{title:?}");
-    assert!(
-        row(note).is_some(),
-        "the question is on the card: {rows:#?}"
+    let block = child_row(&rows, "Writer")?;
+    let [row, wrapped, more, hint, ..] = block else {
+        return Err(format!("the question, its wrapped rows and the hint: {rows:#?}").into());
+    };
+    let said: Vec<&str> = row.split_whitespace().take(7).collect();
+    assert_eq!(
+        said,
+        ["?", "Writer", "Asks", "you", "Which", "file", "name?"],
+        "the mark, the name, the state and the question, with no sender id: {rows:#?}"
     );
-    assert!(
-        row(yi_tui::cell::REPLY_HINT).is_some(),
+    assert_eq!(
+        format!("{} {}", wrapped.trim(), more.trim()),
+        "notes.md or hello.txt",
+        "the question wraps under itself: {rows:#?}"
+    );
+    assert_eq!(
+        hint.trim(),
+        yi_tui::roster::REPLY_HINT,
         "and how to answer it: {rows:#?}"
     );
 
@@ -86,78 +100,82 @@ fn a_card_shows_the_question_the_stall_and_a_second_run() -> TestResult {
     });
     app.reduce_child_update(&update(ChildStatus::Running, stalled));
     let rows = common::live_rows(&mut app)?;
-    let title = rows.iter().find(|row| row.contains("Writer")).cloned();
+    let row = child_row(&rows, "Writer")?.first().cloned();
+    let said: Vec<&str> = (row.iter().flat_map(|row| row.split_whitespace()))
+        .take(5)
+        .collect();
+    assert_eq!(said, ["!", "Writer", "Stuck", "Idle", "312s"], "{rows:#?}");
     assert!(
-        title.is_some_and(|title| title.contains("! Writer · stuck")),
-        "{rows:#?}"
-    );
-    assert!(
-        rows.iter().any(|row| row.contains("idle 312s")),
-        "{rows:#?}"
+        !rows
+            .iter()
+            .any(|row| row.contains(yi_tui::roster::REPLY_HINT)),
+        "nothing asks, so nothing says how to answer: {rows:#?}"
     );
 
     app.reduce_child_update(&update(ChildStatus::Completed, None));
     let first = flat(&app.take_commits());
-    assert!(
-        first
-            .iter()
-            .any(|line| line.contains("subagent writer (sub-writer) · done")),
-        "{first:?}"
-    );
+    let landed = |rows: &[String]| -> Vec<String> {
+        let table = common::agent_rows(rows);
+        let said = |row: &Vec<String>| row.iter().take(3).cloned().collect::<Vec<_>>().join(" ");
+        table.iter().map(said).collect()
+    };
+    assert_eq!(landed(&first), ["● Writer Done"], "{first:?}");
     app.reduce_child_update(&update(ChildStatus::Running, None));
     let rows = common::live_rows(&mut app)?;
-    let title = rows.iter().find(|row| row.contains("Writer")).cloned();
-    assert!(
-        title.is_some_and(|title| !title.contains("done") && title.contains("waiting")),
-        "a woken child's card runs again: {rows:#?}"
+    let row = child_row(&rows, "Writer")?.first().cloned();
+    let said: Vec<&str> = (row.iter().flat_map(|row| row.split_whitespace()))
+        .take(3)
+        .collect();
+    assert_eq!(
+        said,
+        ["◐", "Writer", "Waiting"],
+        "a woken child's row runs again: {rows:#?}"
     );
     app.reduce_child_update(&update(ChildStatus::Completed, None));
     let second = flat(&app.take_commits());
-    assert!(
-        second
-            .iter()
-            .any(|line| line.contains("subagent writer (sub-writer) · done")),
-        "its second run commits a second end row: {second:?}"
+    assert_eq!(
+        landed(&second),
+        ["● Writer Done"],
+        "its second run lands a second row: {second:?}"
     );
     Ok(())
 }
 
-/// Dies with a cut preview replacing the answer a card is streaming: the preview ends in the
-/// runtime's cut row, no part of the answer, so its head must still be found. Dies the other way
-/// with a `… [` inside an uncut preview ending the match early, so a stream that lost events is
-/// never repaired by the preview that holds the words it missed.
+/// Dies with a stream that lost events never repaired: the record's preview holds the words the
+/// fold missed, and a finished child's row went on reading the short text the stream left.
 #[test]
-fn a_card_keeps_its_streamed_answer_unless_the_preview_holds_more() -> TestResult {
-    let long = format!("{}and its closing words", "r\u{e9}ponse ".repeat(50));
-    let head: String = long.chars().take(240).collect();
-    let total = long.chars().count();
-    let cut = format!(
-        "{head}{CUT_ROW}240 of {total} chars · cap PREVIEW_CHARS = 240 · read history://writer]"
-    );
-    let natural = "Done… [see notes] and the closing words";
-    for (streamed, preview) in [(long.as_str(), cut.as_str()), ("Done", natural)] {
-        let mut app = app();
-        app.adopt(&update(ChildStatus::Running, None), None, None);
-        app.reduce_child("sub-writer", AgentEvent::MessageStart { message: said("") });
-        app.reduce_child(
-            "sub-writer",
-            AgentEvent::MessageUpdate {
-                assistant_message_event: AssistantMessageEvent::TextDelta {
-                    content_index: 0,
-                    delta: streamed.to_owned(),
-                },
+fn a_finished_row_reads_the_preview_when_it_holds_more_than_the_stream() -> TestResult {
+    let mut app = app();
+    app.reduce_agent(AgentEvent::ToolExecutionStart {
+        tool_call_id: "cell-1".to_owned(),
+        tool_name: "ipython".to_owned(),
+        args: json!({"code": "h = await rlm.run()"}),
+    });
+    let running = update(ChildStatus::Running, None);
+    app.adopt(&running, None, Some("cell-1"));
+    app.reduce_child("sub-writer", AgentEvent::MessageStart { message: said("") });
+    app.reduce_child(
+        "sub-writer",
+        AgentEvent::MessageUpdate {
+            assistant_message_event: AssistantMessageEvent::TextDelta {
+                content_index: 0,
+                delta: "Wrote".to_owned(),
             },
-        );
-        let mut next = update(ChildStatus::Running, None);
-        next.token_count += 50;
-        next.answer_preview = Some(preview.to_owned());
-        app.reduce_child_update(&next);
-        let rows = common::live_rows(&mut app)?;
-        assert!(
-            rows.iter().any(|row| row.contains("closing words")),
-            "the card holds the closing words of the answer streamed as {streamed:.12}…: {rows:#?}"
-        );
-    }
+        },
+    );
+    let mut done = update(ChildStatus::Completed, None);
+    done.answer_preview = Some("Wrote… [see] two".to_owned());
+    app.reduce_child_update(&done);
+    let rows = common::live_rows(&mut app)?;
+    let row = child_row(&rows, "Writer")?.first().cloned();
+    let said: Vec<&str> = (row.iter().flat_map(|row| row.split_whitespace()))
+        .take(6)
+        .collect();
+    assert_eq!(
+        said,
+        ["●", "Writer", "Done", "Wrote…", "[see]", "two"],
+        "{rows:#?}"
+    );
     Ok(())
 }
 
@@ -344,7 +362,7 @@ fn the_reply_box_answers_a_childs_question() -> TestResult {
     }
     let frames = dir.join("frames");
     let script = yi_tui::parse_script(
-        "wait-frame 10000 needs you\nkey alt-down\nwait-frame 5000 reply to writer\ntype notes.md\nkey enter\nwait-frame 10000 you → writer (answering writer-1): notes.md\nwait-frame 10000 · done\nquit\n",
+        "wait-frame 10000 Asks you\nkey alt-down\nwait-frame 5000 reply to writer\ntype notes.md\nkey enter\nwait-frame 10000 you → writer (answering writer-1): notes.md\nwait-frame 10000 Writer                   Done\nquit\n",
     )?;
     let (_ask_tx, ask_rx) = std::sync::mpsc::channel();
     let code = yi_tui::run_headless(
@@ -382,12 +400,18 @@ fn the_reply_box_answers_a_childs_question() -> TestResult {
         .collect::<Result<_, _>>()?;
     let asked = screens
         .iter()
-        .find(|screen| screen.contains("needs you"))
+        .find(|screen| screen.contains("Asks you"))
         .ok_or("no frame showed the question")?;
+    assert!(
+        asked.lines().any(|row| {
+            row.contains("Writer") && row.contains("Asks you") && row.contains("Which file name?")
+        }),
+        "the child's own row carries its question: {asked}"
+    );
     assert!(
         asked
             .lines()
-            .any(|row| row.contains("asks ") && row.contains("Which file name?")),
+            .any(|row| row.trim_matches('"').trim() == yi_tui::roster::REPLY_HINT),
         "{asked}"
     );
     let boxed = screens

@@ -300,16 +300,16 @@ TUI | `toolcells::a_source_wider_than_the_row_is_cut_with_an_ellipsis` (T0)
 TUI child cards | `tui_e2e::a_card_lands_under_the_cell_its_record_names` (T0)
 TUI child cards | `tui_e2e::a_card_whose_record_names_no_cell_waits_on_none` (T0)
 TUI child cards | `kernel_cell::a_cell_hands_its_call_id_to_the_kernel` (T0)
-TUI child cards | `cards::a_cached_card_draws_the_rows_the_uncached_card_drew` (T0)
-TUI child cards | `cards::a_cached_card_redraws_when_the_width_or_theme_moves` (T0)
+TUI child cards | `roster::two_children_get_a_headline_a_header_and_a_frame_of_one_width` (T0)
+TUI child cards | `roster::past_eight_children_the_calm_ones_become_dots_and_the_count_is_exact` (T0)
 TUI child cards | `tui_e2e::a_dropped_cards_late_mail_stays_quiet` (T0)
-TUI child cards | `cards::a_running_card_at_its_cap_draws_its_newest_rows_and_leaves_its_sibling_alone` (T0)
+TUI child cards | `roster::a_long_question_wraps_inside_its_column_and_is_cut_at_three_rows` (T0)
 TUI child cards | `tui_e2e::a_new_session_and_a_rewind_drop_the_old_cards` (T0)
 TUI child cards | `tui_e2e::the_thirty_third_finished_card_drops_the_oldest_and_says_so` (T0)
 TUI child cards | `recursion_e2e::rlm_run_round_trips_through_a_real_kernel` (T0)
 TUI child cards | `lease::a_spawn_line_names_its_cell_and_an_older_line_still_decodes` (T0)
-TUI child cards | `child_rows::an_early_end_waits_for_its_cell_then_follows_its_start` (T0)
-TUI child cards | `child_rows::a_running_update_rearms_only_the_end_and_a_new_session_gets_a_new_start` (T0)
+TUI child cards | `child_rows::an_early_end_waits_for_the_cell_it_was_born_under` (T0)
+TUI child cards | `child_rows::a_child_that_runs_again_lands_again_in_a_later_table` (T0)
 TUI child cards | `child_rows::eviction_and_roster_ticks_never_duplicate_committed_rows` (T0)
 TUI child cards | `child_rows::replay_builds_enriched_and_reduced_legacy_rows` (T0)
 TUI child cards | `child_rows::replayed_rows_match_live_bytes_in_every_mode_and_after_resize` (T0)
@@ -597,7 +597,7 @@ daemon (ACP-router supervisor + worker/root) | `serve_daemon::a_pin_survives_its
 daemon (ACP-router supervisor + worker/root) | `wire_roundtrip::daemon_ledger_with_a_pin_round_trips` (T0)
 TUI | `states::a_change_waits_for_the_next_exit_then_lands_on_the_entry_pose` (T0)
 TUI | `tui_e2e::the_working_orb_is_ten_by_five_with_the_label_on_its_middle_row` (T0)
-TUI | `tui_e2e::a_reader_that_finishes_first_stays_one_blank_above_its_running_sibling` (T0)
+TUI | `tui_e2e::a_reader_that_finishes_first_stays_in_the_live_table_until_its_sibling_ends` (T0)
 TUI | `tui_e2e::each_kind_of_work_puts_its_own_state_on_the_orb` (T0)
 TUI | `waits::each_wait_names_its_cause_and_puts_its_own_state_on_the_orb` (T0)
 TUI | `tui_drive::plan_and_undo_answer_for_the_session_the_turn_ran_in` (T2)
@@ -616,8 +616,8 @@ TUI | `tui_e2e::a_blank_row_is_never_adopted_without_the_ink_below_it` (T0)
 TUI | `tui_drive::the_at_picker_over_101_files_reaches_the_last_by_typing_its_name` (T2)
 TUI | `input::a_name_typed_into_the_picker_reaches_a_file_past_its_first_hundred`
 TUI | `input::a_picker_names_its_cap_one_file_past_five_thousand`
-TUI | `cards::a_child_answer_past_sixteen_kilobytes_names_the_head_it_dropped`
-TUI | `cards::a_feedless_childs_long_answer_keeps_its_tail_when_the_preview_arrives`
+TUI | `roster::a_kept_answer_is_the_head_of_the_report_cut_at_the_cap_on_a_character`
+TUI | `roster::a_finished_childs_row_shows_the_prose_under_a_markdown_heading`
 TUI | `review::the_review_names_the_files_its_file_cap_dropped`
 TUI | `review::the_review_names_the_files_its_byte_cap_dropped`
 TUI | `review::a_turns_review_counts_only_the_files_its_own_turn_lost`
@@ -834,3 +834,12 @@ TUI | `resume::a_recorded_planned_turn_draws_the_same_step_lines_live_and_resume
 TUI | `resume::only_the_prose_that_ends_the_work_gets_the_answers_rule`
 TUI | `tui_unit::a_thought_before_a_step_lands_under_the_steps_own_line`
 TUI | `hud_todos::a_seen_list_folds_to_one_row_naming_the_item_in_hand_and_the_next`
+TUI child cards | `roster::past_eight_children_the_calm_ones_become_dots_and_the_count_is_exact` (T0)
+TUI child cards | `child_rows::a_child_that_ends_first_waits_for_its_sibling_and_both_land_in_one_table` (T0)
+TUI child cards | `pick::enter_on_a_child_that_asks_binds_the_composer_to_its_question` (T0)
+TUI child cards | `chain::a_recorded_plan_reads_as_its_phases_in_order_with_the_running_one_lit` (T0)
+TUI | `plan_rows::a_recorded_plan_draws_the_same_rows_live_and_resumed` (T0)
+TUI | `plan_rows::two_refusals_of_one_move_on_one_step_are_one_block` (T0)
+TUI | `plan_panel::eight_groups_keep_their_shape_in_six_rows` (T0)
+TUI | `plan_panel::a_list_mirroring_a_plan_counts_only_the_plans_rows` (T0)
+plan ledger: op stream, `yi plan`, `yi why` | `plan_rows::a_refused_done_carries_each_check_and_a_drifted_contract_says_its_checks_changed` (T0)
