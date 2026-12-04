@@ -292,7 +292,7 @@ impl CodeView {
         self.slots
             .iter()
             .for_each(|slot| slot.name.hash(&mut version));
-        let drawn = self.doc.widest().min(MAX_LINE_CHARS.saturating_add(48));
+        let drawn = self.doc.widest().min(MAX_LINE_CHARS.saturating_mul(4).saturating_add(96));
         let wide = drawn.saturating_add(self.marks.widest());
         let width = self.geo.code_x + cells(wide.saturating_add(2)) * self.geo.adv.code;
         let count = row_count(lines, self.slots.len());
