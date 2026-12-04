@@ -7,6 +7,7 @@ decision: A session weighs the children it holds, not itself, against the family
 cut: crates/runtime/src/admission.rs | return refuse(Resource::Cpu, load, load_cap, live); | the gate reports a loaded host to the spawner instead of refusing it
 cut: crates/cli/tests/acp_host.rs | let refusal = reply["error"]["message"].as_str().unwrap_or_default(); | the drive reads the notice in the reply, so there is no refusal message left
 cut: crates/runtime/src/subagent.rs | fn note_next(reply: &mut Map<String, Value>, line: &str) { | moved verbatim to subagent/report.rs, which now owns the reply's shape
+shares: #2660 it rewires the rule engine inside attach_runtime; this branch adds RuntimeWiring::own_name beside owns_plan, so the two hunks never meet
 ---
 
 A spawn no longer dies because the machine is busy. The gate keeps what a child cannot start without, free memory and free disk, and the reply now carries the load average, so the model sees a busy host and keeps its own fan-out small instead of losing the turn to a refusal.
