@@ -822,8 +822,14 @@ fn a_clean_submodule_frees_its_lane_and_an_edit_in_it_keeps_it() -> TestResult {
     std::fs::write(sub.join("file.txt"), "edited\n")?;
     assert_eq!(lane.release()?.to_string(), "1 uncommitted path");
     let back = pool.claim("s-one", ClaimBase::Main)?;
-    std::fs::write(back.path().join("sub/file.txt"), "one\n")?;
+    let slow = back.path().join("sub");
+    // Incident: on a loaded machine the clean read outran the claim's three-second scan budget and
+    // the release kept the lane as "1 uncommitted path"; a filter makes the read that slow here.
+    git(&slow, &["config", "filter.slow.clean", "sleep 4; cat"])?;
+    std::fs::write(slow.join(".git/info/attributes"), "* filter=slow\n")?;
+    std::fs::write(slow.join("file.txt"), "one\n")?;
     assert_eq!(back.release()?.to_string(), "0 uncommitted paths");
+    git(&slow, &["config", "--unset", "filter.slow.clean"])?;
     let again = pool.claim("s-one", ClaimBase::Main)?;
     let sub = again.path().join("sub");
     // The incident the parent's own status read names: a config that hides new files reads clean.

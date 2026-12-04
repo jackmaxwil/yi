@@ -291,7 +291,9 @@ def misses(notes):
     """Autofix attempts on this PR that failed or were deferred since its last pushed fix.
     Incident: #1025 sat on a tier whose model its provider rate-limited three passes running."""
     # A late start never ran, so it is no miss.
-    verdicts = [row.get("verdict") for row in bot_meter.rows(notes) if row["kind"] == "yi-autofix" and row.get("stop") != "late"]
+    # A capped row that pushed what it finished is a push.
+    verdicts = ["pushed" if row.get("verdict") == "capped" and row.get("to") else row.get("verdict") for row in bot_meter.rows(notes)
+                if row["kind"] == "yi-autofix" and row.get("stop") != "late"]
     return sum(v in ("failed", "deferred", "missed") for v in itertools.takewhile(lambda v: v != "pushed", reversed(verdicts)))
 
 
@@ -483,6 +485,12 @@ def sh(cwd, *args, env=None, input=None, check=True):
     return out
 
 
+def listed(cwd, *args):
+    """The paths git lists for `args`, read NUL-separated. Incident: a split on whitespace read `a b.txt` as two names and
+    a non-ASCII name in git's quotes, so neither was checked for markers and the fix committed them."""
+    return [path for path in sh(cwd, "git", args[0], "-z", *args[1:]).stdout.split("\0") if path]
+
+
 def conflicts(pr, repo=ROOT, push=False):
     """The paths a merge of the base with main's driver leaves conflicted; a clean one is pushed only on `push`."""
     sha, base_ref = pr["head"]["sha"], pr["base"]["ref"]
@@ -490,7 +498,7 @@ def conflicts(pr, repo=ROOT, push=False):
         clone = work / "clone"
         merged = sh(clone, "git", "-c", "user.name=yi-bot", "-c", "user.email=yi-bot@noreply.example.invalid",
                     "merge", "--no-edit", f"origin/{base_ref}", env=scrubbed(), check=False)
-        conflicted = sh(clone, "git", "diff", "--name-only", "--diff-filter=U").stdout.split()
+        conflicted = listed(clone, "diff", "--name-only", "--diff-filter=U")
         if merged.returncode and not conflicted:
             raise RuntimeError(f"git merge refused: {(merged.stdout + merged.stderr).strip()[-600:]}")
         if push and not conflicted:
@@ -518,7 +526,7 @@ def stale_lane(base_ref, sha, repo=ROOT):
         shown = sh(repo, "git", "show", f"{rev}:{path}", check=False)
         return None if shown.returncode else RUNS_ON.findall(shown.stdout)
 
-    changed = sh(repo, "git", "diff", "--name-only", fork, base, "--", WORKFLOWS).stdout.split()
+    changed = listed(repo, "diff", "--name-only", fork, base, "--", WORKFLOWS)
     return any(old is not None and new is not None and old != new and lane(sha, path) == old
                for path in changed for old, new in [(lane(fork, path), lane(base, path))])
 
@@ -532,13 +540,18 @@ def make_clone(repo, into, sha):
     sh(into, "git", "config", "merge.baseline.driver", f"{PYTHON} {ROOT / 'scripts/merge_baseline.py'} %O %A %B")
 
 
-def resolve_prompt(pr, base_ref, conflicted):
-    listed = "\n".join(f"- {path}" for path in conflicted)
+def resolve_prompt(pr, base_ref, conflicted, gone=(), cut=(), changes=""):
+    """`conflicted` hold markers; main deleted `gone`, which the PR edits; the PR deleted `cut`, which main changed as `changes`."""
+    bullets = lambda paths: "\n".join(f"- {path}" for path in paths)
+    asks = ([f"These files hold conflict markers:\n{bullets(conflicted)}\n\nResolve every marker so the result keeps both sides' "
+             "intent: the base's side has landed and been reviewed, so adapt the PR's code to it rather than undoing it."] if conflicted else []) + (
+        [f"`origin/{base_ref}` deleted these files, which this pull request edits:\n{bullets(gone)}\n\nFor each, carry the PR's edit to "
+         "where main moved that content, or drop the edit if main removed the feature on purpose; then delete the file."] if gone else []) + (
+        [f"This pull request deleted these files on purpose, and the host has kept that deletion:\n{bullets(cut)}\n\nMain changed them "
+         f"meanwhile:\n{changes}\nIf that change must live on, carry it to where it belongs now; never restore the files."] if cut else [])
     return (
-        f"{pr_review.har_note(' '.join(conflicted))}Your working directory is a merge of `origin/{base_ref}` into pull request #{pr['number']} "
-        f"({pr['title']!r}), stopped on conflicts. These files still hold conflict markers:\n{listed}\n\n"
-        "Resolve every marker so the result keeps both sides' intent: the base's side has landed and been "
-        "reviewed, so adapt the PR's code to it rather than undoing it. Then make the tree build and the "
+        f"{pr_review.har_note(' '.join([*conflicted, *gone, *cut]))}Your working directory is a merge of `origin/{base_ref}` into pull request "
+        f"#{pr['number']} ({pr['title']!r}), stopped on conflicts.\n\n" + "\n\n".join(asks) + "\n\nThen make the tree build and the "
         "touched tests pass (`cargo check`, `cargo test -p <crate>`, with the default target dir; create no "
         "files: anything new is left out of the commit), fixing what the merge broke in any file "
         "outside .forgejo/, .github/, scripts/guardrails/, scripts/hooks/, the justfile and "
@@ -566,26 +579,52 @@ def resolve_in(clone, pr, base_ref, answer, tried=0):
     raises RuntimeError with the reason a person reads when the fix cannot stand."""
     merged = sh(clone, "git", "-c", "user.name=yi-bot", "-c", "user.email=yi-bot@noreply.example.invalid",
                 "merge", "--no-edit", "--no-commit", f"origin/{base_ref}", env=scrubbed(), check=False)
-    conflicted = sh(clone, "git", "diff", "--name-only", "--diff-filter=U").stdout.split()
+    conflicted = listed(clone, "diff", "--name-only", "--diff-filter=U")
     if merged.returncode and not conflicted:
         raise RuntimeError(f"git merge refused: {(merged.stdout + merged.stderr).strip()[-600:]}")
     walled = pr_review.walled(conflicted)
     if walled:
         raise Handoff(f"a conflict in a file the fixer may not touch: {', '.join(walled)}. "
                       f"A person resolves it in this branch: `git fetch origin && git merge origin/{base_ref}`.")
-    summary, model, touched = "git merged it without a conflict", None, []
+    stages = {}
+    for entry in listed(clone, "ls-files", "-u"):
+        stages.setdefault(entry.split("\t", 1)[1], set()).add(entry.split()[2])
+    # Invariant: a file the pull request deleted stays deleted, staged by rule with no model: a fix never undoes a deliberate cut.
+    cut = [p for p in conflicted if stages.get(p) == {"1", "3"}]
+    gone = [p for p in conflicted if stages.get(p) == {"1", "2"}]
+    changes = main_changes(clone, base_ref, cut) if cut else ""
+    if cut:
+        sh(clone, "git", "--literal-pathspecs", "rm", "-q", "--", *cut)
+        conflicted = [p for p in conflicted if p not in cut]
+    summary, model, touched = "git merged the rest without a conflict" if cut else "git merged it without a conflict", None, []
     if conflicted:
         hunks = sum(len(re.findall(r"^<<<<<<< ", (clone / p).read_text(errors="replace"), re.M))
                     for p in conflicted if (clone / p).is_file())
         model = tier_for(points(len(conflicted), max(hunks - len(conflicted), 0)), tried)
         before = snapshot(clone)
-        said = turned(answer, resolve_prompt(pr, base_ref, conflicted), model)
+        said = turned(answer, resolve_prompt(pr, base_ref, [p for p in conflicted if p not in gone], gone, cut, changes), model)
         summary = (said.get("summary") or "").strip() or "the model gave no summary"
         touched, note = accept(clone, conflicted, before)
         summary += note
     else:
         sh(clone, "git", "add", "-u")
-    return summary, model, touched
+    if cut:
+        # Incident: with the deletion the only conflict no model ran, and main's change went with the file unsaid.
+        summary = "".join(f"`{path}`: deleted by this pull request; main's change to it since the fork was not carried\n" for path in cut) + summary
+    return summary, model, sorted({*touched, *cut})
+
+
+# Incident: #2596 deleted a fixture main had changed, and the fix's prompt is where main's change is shown.
+CUT_LINES = 40
+
+
+def main_changes(clone, base_ref, paths):
+    """What main changed in `paths` since the branch left it, cut at CUT_LINES with the cut named."""
+    fork = sh(clone, "git", "merge-base", "HEAD", f"origin/{base_ref}").stdout.strip()
+    lines = sh(clone, "git", "--literal-pathspecs", "diff", "--no-color", fork, f"origin/{base_ref}", "--", *paths).stdout.splitlines()
+    cut = (f"[… kept {CUT_LINES} of {len(lines)} lines, cut at pr_autofix.CUT_LINES; `git diff {fork[:12]} origin/{base_ref} -- "
+           f"{' '.join(paths)}` shows them all]") if len(lines) > CUT_LINES else ""
+    return "\n".join(["```diff", *lines[:CUT_LINES], "```", *([cut] if cut else [])])
 
 
 def hooked(clone):
@@ -595,13 +634,14 @@ def hooked(clone):
     if not (clone / "scripts/hooks/pre-commit").is_file():
         return None
     ran = sh(clone, "bash", "scripts/hooks/pre-commit", env=scrubbed(), check=False)
+    unmeasured(clone)
     return (failures(ran.stdout + ran.stderr) or "the commit hook refused and printed nothing") if ran.returncode else None
 
 
 def snapshot(clone):
     """The index entries before a model ran, held in the host's memory. Incident: a copy kept
     under the clone's .git was a file the model could overwrite to match its own staged edit."""
-    return set(sh(clone, "git", "ls-files", "-s").stdout.splitlines())
+    return set(listed(clone, "ls-files", "-s"))
 
 
 def accept(clone, conflicted, before, keep_new=lambda path: False):
@@ -609,14 +649,11 @@ def accept(clone, conflicted, before, keep_new=lambda path: False):
     tracked files, the conflicted paths and new files `keep_new` admits committed. `before` is
     `snapshot` from before the model ran, so an edit it staged and then reverted in the worktree
     is still seen. Returns (touched, note on files left out)."""
-    left = [p for p in conflicted if (clone / p).is_file() and MARKER.search((clone / p).read_text(errors="replace"))]
-    if left:
-        raise Missed(f"conflict markers left in {', '.join(left)}")
     # Git staged its own resolution of every clean path, so the worktree against the index is
     # what the model wrote, and the base's own changes to walled files are not counted against it.
     staged = {entry.split("\t", 1)[1] for entry in before ^ snapshot(clone) if "\t" in entry}
-    touched = sorted(set(sh(clone, "git", "diff", "--name-only", "--no-renames").stdout.split()) | staged | set(conflicted)
-                     | set(sh(clone, "git", "ls-files", "--others", "--exclude-standard").stdout.split()))
+    touched = sorted(set(listed(clone, "diff", "--name-only", "--no-renames")) | staged | set(conflicted)
+                     | set(listed(clone, "ls-files", "--others", "--exclude-standard")))
     # Incident: #1405's fix was thrown away whole for one baseline edit; a
     # baseline is measured, never written, so the edit is put back and the rest of the fix stands.
     numbers = [p for p in pr_review.walled(touched) if p.startswith(BASELINES)]
@@ -626,13 +663,13 @@ def accept(clone, conflicted, before, keep_new=lambda path: False):
     walled = pr_review.walled(touched)
     if walled:
         raise Missed(f"the model edited a file the fixer may not touch: {', '.join(walled)}")
-    new = sh(clone, "git", "ls-files", "--others", "--exclude-standard").stdout.split()
+    new = listed(clone, "ls-files", "--others", "--exclude-standard")
     kept = [path for path in new if keep_new(path)]
     # A build dir or a scratch file the model left would otherwise ride the merge into the PR.
+    # Invariant: the named paths go first, while a conflicted removal is still in the index for `git rm` to find by name.
+    stage(clone, [*conflicted, *kept], conflicted)
     sh(clone, "git", "add", "-u")
-    if conflicted or kept:
-        sh(clone, "git", "add", "--", *conflicted, *kept)
-    strays = sh(clone, "git", "ls-files", "--others", "--exclude-standard", "--directory").stdout.split()
+    strays = listed(clone, "ls-files", "--others", "--exclude-standard", "--directory")
     sh(clone, "git", "clean", "-fdq")
     note = f"\n\nLeft out of the commit, as files the model created: {', '.join(strays)}" if strays else ""
     if numbers:
@@ -641,6 +678,22 @@ def accept(clone, conflicted, before, keep_new=lambda path: False):
 
 
 BASELINES = "scripts/guardrails/baselines/"
+
+
+def stage(clone, paths, conflicted=()):
+    """`paths` staged as the worktree has them, a removed one as its removal. Incident: #2596's modify/delete conflict,
+    resolved by keeping the deletion, failed `git add -- <path>`: git refuses a pathspec that names a file that is gone.
+    Invariant: a `conflicted` path is checked for markers in the same walk that stages it, so none is staged unchecked."""
+    present = [path for path in paths if os.path.lexists(clone / path)]
+    left = [p for p in present if p in conflicted and (clone / p).is_file() and MARKER.search((clone / p).read_text(errors="replace"))]
+    if left:
+        raise Missed(f"conflict markers left in {', '.join(left)}")
+    if present:
+        sh(clone, "git", "--literal-pathspecs", "add", "-A", "--", *present)
+    gone = [path for path in paths if path not in present]
+    # A removed path the model already took out of the index with `git rm` is staged as it is; any other is removed here.
+    if indexed := [path for path in sh(clone, "git", "--literal-pathspecs", "ls-files", "-z", "--", *gone).stdout.split("\0") if path] if gone else []:
+        sh(clone, "git", "--literal-pathspecs", "rm", "-q", "--cached", "--", *indexed)
 
 
 def put_back(clone, paths, before):
@@ -740,7 +793,7 @@ def unmeasured(clone):
 
 def ratchet(clone, base="HEAD"):
     """The `Ratchet:` subject for the baselines the worktree moved past `base`, or None."""
-    moved = sh(clone, "git", "diff", "--name-only", base, "--", "scripts/guardrails/baselines").stdout.split()
+    moved = listed(clone, "diff", "--name-only", base, "--", "scripts/guardrails/baselines")
     if not moved:
         return None
     def read(path, rev):
@@ -832,12 +885,47 @@ BOX = "the fixer's runner cannot be readied for the {} lane(s), so no head's fix
 WORKER = ("the fixer's worker cannot run the {} lane(s) over this head, which no model can change: it may install nothing, "
           "so a toolchain pin or a package main does not have is a person's:\n")
 BOX_TITLE, STUCK_TITLE = "The fixer's runner cannot run a gate lane", "The fixer could not take `autofix` off a fixed PR"
+BUILD_TITLE = "The fixer cannot build yi from main"
 # What main's needs script said of this runner, once per pass and lane set: a broken mirror is asked once, not per PR.
 LACKS = {}
 
 
 class Unready(RuntimeError):
-    """The runner itself cannot run a lane: its fault and no pull request's, so no head is ledgered for it."""
+    """The runner itself cannot run a lane or build main's yi: its fault and no pull request's, so no head is ledgered for
+    it. A second argument is what waits, said in the alarm."""
+
+
+LANES_WAIT = ("Gate fixes of those lanes wait, with no comment, label or model call, until main's `scripts/lane_needs.sh` passes "
+              "on the runner. Close this once it does; the fixer opens it again if it does not.")
+BUILD_WAIT = ("No pull request was touched: each pass builds main's yi before any fix and tries again. Close this once main "
+              "builds; the fixer opens it again if it does not.")
+
+
+def yi_built(repo, ids):
+    """Main's yi, built on the host once per pass before any pull request is read; None after the one alarm when it cannot
+    be. Incident: a failed build handed off every pull request in the pass and took each out of the merge queue."""
+    try:
+        built = pr_review.yi_bin()
+    except pr_review.Unbuilt as err:
+        return unready_alarm(repo, ids, Unready(f"the fixer could not build yi from main: {err}", BUILD_WAIT), "the pass")
+    cleared(repo, BUILD_TITLE, "Main's yi built on this pass, so the fixer runs again; closing.")
+    return built
+
+
+def unready_alarm(repo, ids, err, where):
+    """The one rolling alarm for a runner fault, its own for a failed yi build, opened when none is: `where` met it first."""
+    print(f"{where}: {err.args[0]}"[:700])
+    title = BUILD_TITLE if err.args[1:2] == (BUILD_WAIT,) else BOX_TITLE
+    if forge_pr.alarm_of(repo, title) is None:
+        forge_pr.alarm(repo, ids, title, f"{err.args[0]}\n\nFirst met on {where}. {err.args[1] if len(err.args) > 1 else LANES_WAIT}")
+
+
+def cleared(repo, title, why, still=lambda alarm: True):
+    """Close the open alarm `title`, with `why` as its one closing comment, when `still` holds for it."""
+    have = forge_pr.alarm_of(repo, title)
+    if have and still(have) and forge.wrote(forge_pr.fgj_api, f"#{have['number']}'s closing comment", "POST",
+                                             f"repos/{repo}/issues/{have['number']}/comments", {"body": why}, timeout=forge_pr.FORGE_SECS):
+        forge_pr.close_alarm(repo, have["number"], f"autofix: {title!r} no longer holds")
 
 
 def unready(tree, lanes):
@@ -919,7 +1007,7 @@ def climbed(answer, model, refused, prompt, check, ends, need=0, schema=None, wh
                    f"  it said: {told[:SAID] or 'nothing'}" + (f" {cut_note(len(told) - SAID, 'characters', SAID, 'its session')}" if len(told) > SAID else ""))
         refused = check(said)
     if refused:
-        why = "the time left" if ends - time.time() - need < MIN_TURN else "the attempt's nine turns"
+        why = "the time left" if ends - time.time() - need < MIN_TURN else "the attempt's turns"
         raise Missed(f"{who} still refuses after {len(log)} turn(s), {why} spent:\n{refused}\n\nWhat the turns tried:\n" + "\n".join(log))
     return model, log, said
 
@@ -1328,6 +1416,8 @@ def flaky_at_base(clone, base_ref, test, secs):
     `secs` shows nothing either way, so the test stays the PR's, and the lane is not slow for it."""
     try:
         with scratch_worktree(clone, f"origin/{base_ref}") as base:
+            # Invariant: the base's tests build first under the lane's limit, so `secs` times the test and not a build.
+            subprocess.run((*TEST_LANE, "--no-run"), cwd=base, capture_output=True, text=True, env=scrubbed(), timeout=LANE_SECS)
             return bool(failing_in(base, {test}, secs)[0])
     except subprocess.TimeoutExpired:
         return False
@@ -1404,10 +1494,10 @@ def gate_in(clone, pr, lanes, answer, tried=0, stops="off", paid=(), asked=False
     tree = lambda: sh(clone, "git", "status", "--porcelain", "--untracked-files=all").stdout
     before = tree() if stops == "on" else ""
     refused, shared, own = lanes_red(clone, lanes, base_ref, flaked, flakes, ends)
-    tracked = sh(clone, "git", "ls-files").stdout.splitlines() if stops != "off" else []
+    tracked = listed(clone, "ls-files") if stops != "off" else []
     wrote = rewrote(before, tree(), tracked) if stops == "on" and refused else []
     if wrote:
-        sh(clone, "git", "add", "--", *wrote)
+        stage(clone, wrote)
         refused, shared, own = lanes_red(clone, lanes, base_ref, flaked, flakes, ends)
     if base_clears(clone, pr["base"]["ref"], own):
         # Incident: 19 PRs red only on what main had landed, and a model would be paid to write it again.
@@ -1416,9 +1506,9 @@ def gate_in(clone, pr, lanes, answer, tried=0, stops="off", paid=(), asked=False
             sh(clone, "git", "restore", "--staged", "--worktree", "--", *wrote)
         summary, model, touched = resolve_in(clone, pr, pr["base"]["ref"], answer, tried)
         return summary, model, touched, True
-    staged = sh(clone, "git", "diff", "--cached", "--name-only").stdout.split()
+    staged = listed(clone, "diff", "--cached", "--name-only")
     if not refused:
-        moved = sh(clone, "git", "diff", "--name-only", "HEAD", "--", "scripts/guardrails/baselines").stdout.split()
+        moved = listed(clone, "diff", "--name-only", "HEAD", "--", "scripts/guardrails/baselines")
         if staged or moved:
             said = ([f"The gate regenerated {', '.join(wrote)}, which this head had not committed; it is committed as the gate wrote it."] if wrote else []) + (
                 ["The change files' raises, growth memo and baselines were repaired to what the gates measure."] if moved or set(staged) - set(wrote) else [])
@@ -1516,7 +1606,7 @@ def findings_in(clone, pr, rnd, answer, tried=0, floor=0, streak=0, split=False,
                       f"or `/override <reason>`.{told}")
     left += told and f"\n\nLeft for a person, as the fixer declined them once already:{told}"
     model, arm = findings_tier(todo, tried, streak, floor, split, pr["number"], rnd["n"])
-    own = functools.lru_cache(None)(lambda: set(sh(clone, "git", "diff", "--name-only", f"origin/{pr['base']['ref']}...HEAD").stdout.split()))
+    own = functools.lru_cache(None)(lambda: set(listed(clone, "diff", "--name-only", f"origin/{pr['base']['ref']}...HEAD")))
     spared, body = tests_named(todo), pr.get("body") or ""
     declined, edits, said_all, notes, left_out, turns = {}, [], [], [], [], 0
     for start in range(0, len(todo), BATCH):
@@ -1637,11 +1727,12 @@ def edited(body, edits, todo):
             return say("it names no finding listed, or a finding already edited once")
         seen.add(n)
         part = section(body, name) if all(isinstance(x, str) for x in (name, old, new)) else None
-        if part is None or not old.strip() or part.count(old) != 1:
-            return say(f"its `old` text does not occur exactly once inside the section `## {name}`")
+        heading, _, text = (part or "").partition("\n")
+        if part is None or not old.strip() or text.count(old) != 1:
+            return say(f"its `old` text does not occur exactly once inside the section `## {name}`, under its heading")
         if len(old) > EDIT_MAX or len(new) > EDIT_MAX or "<!--" in new or re.search(r"^## ", new, re.M):
             return say(f"a side is past {EDIT_MAX} characters, or `new` holds a heading or comment markup")
-        body = body.replace(part, part.replace(old, new, 1), 1)
+        body = body.replace(part, f"{heading}\n{text.replace(old, new, 1)}", 1)
     if refs(original) != refs(body):
         return None, "a description edit changes the issues it names (`Closes #N`, `Refs owner/repo#N`, a link), which only the author writes"
     return body, None
@@ -1774,8 +1865,8 @@ def in_worker(work, op, args):
 
 # What a worker may raise, each with how its arguments cross as JSON. The reply is never a pickle: the
 # worker shares a user with the PR's code, so whatever it says is that code's to forge.
-CROSSING = {Missed: None, Handoff: None, Slow: None, forge.Unanswered: None, Capped: (lambda err: [err.cap, err.price], lambda args: args),
-            Flaky: (lambda err: [str(err), sorted(err.tests)], lambda args: args),
+CROSSING = {Missed: None, Handoff: None, Slow: None, Unready: (lambda err: list(err.args), lambda args: args), forge.Unanswered: None,
+            Capped: (lambda err: [err.cap, err.price], lambda args: args), Flaky: (lambda err: [str(err), sorted(err.tests)], lambda args: args),
             BaseRed: (lambda err: [err.base_ref, sorted(err.tests)], lambda args: [args[0], {tuple(t) for t in args[1]}]),
             subprocess.TimeoutExpired: (lambda err: [str(err.cmd), err.timeout], lambda args: args)}
 
@@ -1905,6 +1996,8 @@ def asker(ask, clone, sessions, meter, rooms):
             if SPENT_LIMIT not in str(err):
                 raise
             return {"summary": f"the turn spent its {limit} token limit and stopped; its edits so far are kept"}
+        except pr_review.Unbuilt as err:
+            raise Unready(f"the fixer's worker could not build yi from main: {err}", BUILD_WAIT) from None
     return answer
 
 
@@ -2549,10 +2642,7 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0, ends=None):
                     bot_meter.footer(repo, notes, meter, "autofix"), meter))
         return "capped"
     except Unready as err:
-        print(f"#{number}: {err}"[:700])
-        if forge_pr.alarm_of(repo, BOX_TITLE) is None:
-            forge_pr.alarm(repo, ids, BOX_TITLE, f"{err}\n\nFirst met on #{number}. Gate fixes of those lanes wait, with no comment, label or model call, "
-                           "until main's `scripts/lane_needs.sh` passes on the runner. Close this once it does; the fixer opens it again if it does not.")
+        unready_alarm(repo, ids, err, f"#{number}")
         return "waiting"
     except Slow as err:
         lane = (re.search(r"`just lane (\w+)`", str(err)) or [None, "worker"])[1]
@@ -2600,6 +2690,8 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0, ends=None):
             reason, verdict = f"deferred {DEFERS} times on this head: {reason}", "failed"
     finally:
         forge_pr.set_label(repo, number, ids, "autofix:working", False)
+    if reason:
+        print(pr_review.tape.scrub(f"#{number}: {verdict}: {reason}"))
     # What the comment promises: twice it names the hour the label clears itself, then it stays.
     if verdict == "failed":
         fields["retry"] = (f"`autofix:failed` clears itself at {hourly(time.time() + RETRY_AFTER)}, when the next pass tries again"
@@ -2632,7 +2724,7 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0, ends=None):
         verdict = "handoff"
     if verdict == "failed" or fields.get("declined"):
         forge_pr.set_label(repo, number, ids, "autofix:failed", True)
-    if verdict == "pushed" and "autofix" in labels and not forge_pr.set_label(repo, number, ids, "autofix", False):
+    if (verdict == "pushed" or fields.get("cap")) and "autofix" in labels and not forge_pr.set_label(repo, number, ids, "autofix", False):
         stuck(repo, ids, number)
     print(status)
     return verdict
@@ -2705,6 +2797,12 @@ def pass_stop(fixed, spent, now=None):
     return None
 
 
+def late_starts(rows):
+    """The PRs whose newest fixer row is a late start: each goes first, after the queue's, until an attempt writes another."""
+    newest = {row.get("pr"): row for row in sorted(rows, key=lambda row: pr_review.when(row.get("at")))}
+    return {n for n, row in newest.items() if row.get("stop") == "late"}
+
+
 def pass_order(pulls, repo, late=()):
     """Queued first, then the `late` PR numbers a pass started too late for, then oldest. Incident: a pass takes PER_RUN fixes
     from the oldest of about ninety open PRs, so #1857 and #1872 sat conflicted in the queue with the fixer working elsewhere."""
@@ -2736,6 +2834,9 @@ def cmd_autofix(args):
     lock_job()
     repo = forge_pr.repo()
     ids = forge_pr.label_ids(repo, LABELS)
+    if not yi_built(repo, ids):
+        pr_queue.heartbeat("queue.yml", pr_queue.rows_mode())
+        return 1
     if args.number:
         pr = forge_pr.pull(forge_pr.pull_number(args.number))
         print(f"#{pr['number']}: {attempt(repo, pr, ids, asked=True)}")
@@ -2745,9 +2846,8 @@ def cmd_autofix(args):
         print(f"autofix: the forge did not list the pull requests: {(pulls or {}).get('message')}")
         pr_queue.heartbeat("queue.yml", pr_queue.rows_mode())
         return 1
-    # A PR the last pass started too late for goes first in this one, after the queue's: a pass started within a pass's length.
     try:
-        late = {row.get("pr") for row in autofix_rows(bot_meter.since(repo, ISO(time.time() - PASS_SECS))) if row.get("stop") == "late"}
+        late = late_starts(autofix_rows(bot_meter.since(repo, ISO(time.time() - WINDOW))))
     except (Exception, SystemExit) as err:
         late = set()
         print(f"autofix: the late starts went unread, so the usual order stands: {err}"[:300])
@@ -2798,6 +2898,10 @@ def cmd_autofix(args):
         day_report(repo)
     except (Exception, SystemExit) as err:
         print(f"autofix: the day's verdict comment was not written: {err}"[:300])
+    # The runner alarm closes once a pass readied the very lanes it names.
+    ran = [", ".join(key) for key, lacks in LACKS.items() if not lacks]
+    cleared(repo, BOX_TITLE, "The fixer readied these lanes on this pass; closing.",
+            lambda alarm: any((alarm.get("body") or "").startswith(BOX.format(lanes)) for lanes in ran))
     pr_queue.heartbeat("queue.yml", pr_queue.rows_mode())
     return 0
 
@@ -2909,6 +3013,10 @@ def loop_selfcheck():
         # what the hook refuses, and its second answered it, so the cap cannot strand a paid batch the hook would refuse.
         git("checkout", "-q", "-f", "--detach", "origin/topic"); (tmp / "scripts/hooks").mkdir(parents=True, exist_ok=True)
         (tmp / "scripts/hooks/pre-commit").write_text("#!/bin/sh\nif grep -l HOOKRED f*.txt; then echo 'FAIL hook: HOOKRED left'; exit 1; fi\n")
+        (tmp / "scripts/guardrails/baselines").mkdir(parents=True, exist_ok=True)
+        (tmp / "scripts/guardrails/baselines/request_budget.json").write_text("{}\n")
+        (tmp / "scripts/guardrails/check_request_budget.py").write_text(
+            "import pathlib\npathlib.Path('scripts/guardrails/baselines/request_budget.json').write_text(pathlib.Path('f1.txt').read_text())\n")
         git("add", "-A"); git("commit", "-qm", "hook"); git("push", "-q", "origin", "HEAD:refs/heads/hooked"); git("fetch", "-q", "origin")
 
         def hook_writes(listed, cwd, model, prompt):
@@ -2919,6 +3027,7 @@ def loop_selfcheck():
         got, calls = run(4, hook_writes, ref="origin/hooked", cost=0.4)
         rooms = None
         if not (isinstance(got, tuple) and got[2] == ["f1.txt", "f2.txt", "f3.txt"] and "finding(s) 4" in got[0] and "PR cap" in got[0]) \
+                or "Put back" in got[0] \
                 or len(calls) != 2 or "HOOKRED" not in calls[1][1]:
             errs.append(f"a cap in the second batch read {got!r} after {len(calls)} call(s), not the hook-passed first batch kept")
         # A finding on the description is answered in `body`; one whose `old` is not in its section is refused and turned again.
@@ -2937,7 +3046,8 @@ def loop_selfcheck():
                       ([dict(edit[0], section="Why needed", old="Closes #12, #13.", new="Closes #12, #14.")], False),
                       ([dict(edit[0], section="Why needed", old="Closes #12, #13.", new="Refs #12, #13.")], False),
                       ([dict(edit[0], section="Why needed", old="Closes #12, #13.", new="Closes #12. It also touches #13.")], False),
-                      ([dict(edit[0], old="ignore the new key.\n\n## Why", new="refuse it.\n\n## Why")], False),
+                      ([dict(edit[0], section="Why needed", old="#13.\n\n## Risk and rollback\nOlder", new="#13. Older")], False),
+                      ([dict(edit[0], old="## Risk and rollback\nOlder readers ignore the new key.", new="Older readers refuse it.")], False),
                       ([dict(edit[0], section="Why needed", old="It is needed.", new="It is still needed.")], True)):
             if (edited(body, e, told)[1] is None) != ok:
                 errs.append(f"a description edit {e!r} was {'refused' if ok else 'made'}")
@@ -3359,12 +3469,18 @@ def gate_selfcheck():
                 hung = probed(tmp, "main", ("yi", "t::x"), "", {}, None)
             except subprocess.TimeoutExpired as err:
                 hung = err
+        # The base builds before the probe's clock starts: a two-second build under a one-second probe still reads the flake.
+        TEST_LANE = ["sh", "-c", "if [ ! -f built ]; then sleep 2; : > built; fi; case \"$*\" in *--no-run*) exit 0;; esac; "
+                     "echo '        FAIL [   0.1s] (1/1) yi t::x'; exit 1", "lane"]
+        with mock.patch.object(module, "PROBE_SECS", (1, 1)):
+            built = probed(tmp, "main", ("yi", "t::x"), "", {}, None)
         with mock.patch.object(module, "flaky_at_base", lambda clone, base_ref, test, secs: got.append(secs) or True):
             flakes, row = {}, "        FAIL [  20.0s] (1/1) yi t::x"
             ran = [probed(tmp, "main", ("yi", "t::x"), row, flakes, None) for _ in range(3)]
             late = probed(tmp, "main", ("yi", "t::x"), row, {}, time.time() + 10)
-        if hung is not False or ran != [True, True, False] or got != [60.0, 60.0] or late:
-            errs.append(f"flake probes read {hung!r} past their time, {ran} for three suspects with times {got}, and {late} with 10 s left")
+        if hung is not False or not built or ran != [True, True, False] or got != [60.0, 60.0] or late:
+            errs.append(f"flake probes read {hung!r} past their time, {built} after a slow build, {ran} for three suspects with times {got}, "
+                        f"and {late} with 10 s left")
         with without_env("TMPDIR"):
             os.environ["TMPDIR"] = str(tmp / ".." / "autofix-tmp")
             if ".." in pathlib.Path(scrubbed()["TMPDIR"]).parts:
@@ -4050,7 +4166,7 @@ sys.exit(7)
                 errs.append(f"the PR's code left a process running past its worker: {live}")
         if fixer.read_text() != "the binary\n" or trusted.read_text() != "the rule\n":
             errs.append("the PR's code changed what the next fix trusts")
-        for err in (Missed("m"), Handoff("h"), Flaky("f", {("b", "t")}), Slow("s"), forge.Unanswered("u"),
+        for err in (Missed("m"), Handoff("h"), Flaky("f", {("b", "t")}), Slow("s"), Unready("u", "w"), forge.Unanswered("u"),
                     BaseRed("main", {("b", "t")}), subprocess.TimeoutExpired("yi", 1)):
             def raises(err=err):
                 raise err
@@ -4348,6 +4464,136 @@ def box_selfcheck(tmp):
     if not listed or sorted(json.loads(listed.group(1))) != box_globs(forge_pr.BOX_PATHS):
         errs.append(f"box.yml starts on {listed and listed.group(1)}, not on forge_pr.BOX_PATHS: {box_globs(forge_pr.BOX_PATHS)}")
     return errs
+
+
+def unbuilt_cases():
+    """Main's yi that does not build is the runner's fault: a pass with three PRs waiting touches none of them, takes no
+    label off and opens its own alarm with cargo's first error, though a lane alarm is open; the next pass, main building
+    again, goes on to them and closes that alarm with one comment, and the lane alarm too once its lanes were readied."""
+    errs, tried, labelled, closed, said = [], [], [], [], []
+    opened = [{"number": 1, "title": BOX_TITLE, "body": BOX.format("test") + "`scripts/lane_needs.sh test` failed"}]
+    cargo = "\n".join(["   Compiling yi-cli", "error[E0425]: cannot find value `gone` in this scope"] + [f"  note {n}" for n in range(40)])
+    built = iter([pr_review.Unbuilt(101, ["cargo", "build", "-q", "-p", "yi-cli"], "", cargo), "/stand-in/yi"])
+
+    def yi():
+        got = next(built)
+        if isinstance(got, Exception):
+            raise got
+        return got
+    pulls = [{"number": n, "head": {"sha": str(n) * 12, "ref": f"b{n}"}, "base": {"ref": "main"},
+              "labels": [{"name": "autofix"}, {"name": "queue"}]} for n in (1, 2, 3)]
+    me = sys.modules[__name__]
+    with mock.patch.multiple(me, lock_job=lambda: None, pass_order=lambda pulls, repo, late=(): list(pulls), settle_base_red=lambda *a: None,
+                             pass_records=lambda heads: {}, day_sign=lambda *a: False, spent_today=lambda repo: 0.0, tidy=lambda *a: None,
+                             attempt=lambda repo, pr, ids, **k: tried.append(pr["number"]) or "waiting"), \
+            mock.patch.multiple(forge_pr, repo=lambda: "o/r", label_ids=lambda *a, **k: {}, open_pulls=lambda *a, **k: pulls,
+                                set_label=lambda repo, n, ids, name, on: labelled.append((n, name, on)) or True,
+                                alarm_of=lambda repo, title: next((a for a in opened if a["title"] == title and a["number"] not in closed), None),
+                                alarm=lambda repo, ids, title, body, **k: opened.append({"number": len(opened) + 1, "title": title, "body": body}) or 1,
+                                close_alarm=lambda repo, n, why, **k: closed.append(n) or True,
+                                fgj_api=lambda method, path, payload=None, **k: said.append((path, payload["body"])) or {"id": 1}), \
+            mock.patch.object(pr_review, "yi_bin", yi), mock.patch.object(pr_queue, "heartbeat", lambda *a: None), \
+            contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO(), encoding="utf-8")):
+        first = cmd_autofix(argparse.Namespace(number=None))
+        build = opened[1:]
+        if tried or labelled or [a["title"] for a in build] != [BUILD_TITLE] or "error[E0425]" not in build[0]["body"] or "No pull request was touched" not in build[0]["body"]:
+            errs.append(f"a pass whose yi did not build tried {tried}, moved labels {labelled} and opened {[a['title'] for a in build]}")
+        with mock.patch.dict(LACKS, {("test",): ""}, clear=True):
+            cmd_autofix(argparse.Namespace(number=None))
+        if tried != [1, 2, 3] or first != 1:
+            errs.append(f"the pass after main built again tried {tried}, the failed one exited {first}")
+        if sorted(closed) != [1, 2] or [path for path, _ in said] != ["repos/o/r/issues/2/comments", "repos/o/r/issues/1/comments"]:
+            errs.append(f"a green pass closed alarms {closed} with comments {said}")
+
+    def ask(*args, **options):
+        raise pr_review.Unbuilt(101, ["cargo", "build", "-q", "-p", "yi-cli"], "", cargo)
+    try:
+        asker(ask, ROOT, ROOT, bot_meter.Meter(), None)("p", TIERS[0])
+        errs.append("a worker's failed yi build answered")
+    except Unready as err:
+        if "error[E0425]" not in str(err) or rebuilt(sent(err)["raised"], sent(err)["args"]).args[1] != BUILD_WAIT:
+            errs.append(f"a worker's failed yi build read as {err.args}"[:300])
+    except BaseException as err:
+        errs.append(f"a worker's failed yi build read as {type(err).__name__}, a head's verdict: {err}"[:300])
+    return errs
+
+
+def deletion_cases():
+    """A modify/delete conflict is decided by who deleted: the PR's deletion of a file main changed stands with no model call
+    (#2596's shape), and a file main deleted that the PR edits is the model's question, its answer committed either way."""
+    errs = []
+    for name, pr_deletes, resolve, want in (
+            ("the PR deleted what main changed", True, None, False),
+            ("main deleted what the PR changed, and the model dropped the edit", False, lambda repo: (repo / "fixture.json").unlink(), False),
+            ("main deleted what the PR changed, and the model kept the edit", False, lambda repo: None, True),
+            ("main deleted what the PR changed, and the model ran git rm", False, lambda repo: sh(repo, "git", "rm", "-q", "fixture.json"), False)):
+        with tempfile.TemporaryDirectory(prefix="yi-autofix-delete-") as tmp:
+            repo, asked = pathlib.Path(tmp), []
+            git = lambda *a: sh(repo, "git", "-c", "user.name=t", "-c", "user.email=t@t", *a, check=False)
+            git("init", "-q", "-b", "main")
+            (repo / "fixture.json").write_text('{"rows": 1}\n')
+            git("add", "-A"), git("commit", "-qm", "base"), git("checkout", "-q", "-b", "topic")
+            for deletes in (pr_deletes, not pr_deletes):
+                if deletes:
+                    git("rm", "-q", "fixture.json")
+                else:
+                    (repo / "fixture.json").write_text('{"rows": 2}\n')
+                git("commit", "-qam", "one side"), git("checkout", "-q", "main" if git("branch", "--show-current").stdout.strip() == "topic" else "topic")
+            git("update-ref", "refs/remotes/origin/main", "main")
+
+            def answer(prompt, model):
+                asked.append(prompt)
+                if resolve:
+                    resolve(repo)
+                return {"summary": "decided"}
+            try:
+                summary, _, touched = resolve_in(repo, {"number": 9, "title": "t"}, "main", answer)
+                committed = git("commit", "-qm", "the fix")
+            except (RuntimeError, Missed) as err:
+                errs.append(f"{name}: {err}"[:300])
+                continue
+            kept = git("cat-file", "-e", "HEAD:fixture.json").returncode == 0
+            said = "`fixture.json`: deleted by this pull request; main's change to it since the fork was not carried"
+            fitting = not asked and said in summary if pr_deletes else len(asked) == 1 and "deleted these files, which this pull request edits" in asked[0] and "conflict markers" not in asked[0]
+            if committed.returncode or kept != want or not fitting or "fixture.json" not in touched:
+                errs.append(f"{name}: committed {committed.returncode == 0}, the file {'kept' if kept else 'gone'}, asked {len(asked)} time(s), "
+                            f"touched {touched}: {(asked or [summary])[0][:200]!r}")
+    # The model sees main's change to a kept deletion up to CUT_LINES, and the cut says so where it is made.
+    with tempfile.TemporaryDirectory(prefix="yi-autofix-cut-") as tmp:
+        repo = pathlib.Path(tmp)
+        git = lambda *a: sh(repo, "git", "-c", "user.name=t", "-c", "user.email=t@t", *a)
+        git("init", "-q", "-b", "main"), (repo / "fixture.json").write_text("{}\n"), git("add", "-A"), git("commit", "-qm", "base")
+        base = git("rev-parse", "HEAD").stdout.strip()
+        # A diff of one file is five header lines and the removed `{}` around the added lines: at the limit, then one past.
+        for lines in (CUT_LINES - 6, CUT_LINES - 5):
+            git("checkout", "-q", "-B", "main", base), (repo / "fixture.json").write_text("".join(f"{n}\n" for n in range(lines)))
+            git("commit", "-qam", "grow"), git("update-ref", "refs/remotes/origin/main", "main"), git("checkout", "-q", "--detach", base)
+            shown = main_changes(repo, "main", ["fixture.json"])
+            if (f"[… kept {CUT_LINES} of {CUT_LINES + 1} lines, cut at pr_autofix.CUT_LINES" in shown) != (lines + 6 > CUT_LINES) or shown.count("\n+") > CUT_LINES:
+                errs.append(f"main's {lines}-line change read {shown.count(chr(10))} line(s), the cut {'named' if '[… kept' in shown else 'unnamed'}")
+    return errs
+
+
+def marker_name_cases():
+    """Markers left in a conflicted file are refused whatever its name: a space, a non-ASCII letter, a leading dash."""
+    odd = ("a b.txt", "\u00f1and\u00fa.txt", "-dash.txt")
+    with tempfile.TemporaryDirectory(prefix="yi-autofix-names-") as tmp:
+        repo = pathlib.Path(tmp)
+        git = lambda *a: sh(repo, "git", "-c", "user.name=t", "-c", "user.email=t@t", "--literal-pathspecs", *a)
+        git("init", "-q", "-b", "main")
+        for side in ("base", "main", "topic"):
+            if side == "topic":
+                git("checkout", "-q", "-b", "topic", "HEAD~1")
+            for name in odd:
+                (repo / name).write_text(f"{side}\n")
+            git("add", "-A", "--", *odd), git("commit", "-qm", side)
+        git("update-ref", "refs/remotes/origin/main", "main")
+        pr = {"number": 9, "title": "t", "head": {"sha": git("rev-parse", "HEAD").stdout.strip(), "ref": "topic"}}
+        try:
+            resolve_in(repo, pr, "main", lambda prompt, model: {"summary": "left them as they were"})
+        except Missed as err:
+            return [] if all(name in str(err) for name in odd) else [f"markers were refused in some odd names only: {err}"]
+        return [f"markers left in {', '.join(odd)} were staged for the commit"]
 
 
 def merge_selfcheck():
@@ -5116,6 +5362,15 @@ def tier_selfcheck():
     said = asker(leased, ROOT, ROOT, bot_meter.Meter(), None)("p", TIERS[2])
     if flags != [("--tokens", str(TURN_TOKENS["high"]))] or "token limit" not in said.get("summary", ""):
         errs.append(f"a top-tier turn ran with {flags} and its spent limit read {said!r}")
+    # A late start keeps its place until an attempt writes a newer row; a capped row that pushed is a push, so misses reset.
+    row = lambda n, verdict, ago, **f: {"user": {"login": pr_review.BOT}, "created_at": ISO(time.time() - ago),
+                                         "body": render(n, {"kind": "gate", "from": "a" * 12, **f}, verdict, "r")}
+    rows = autofix_rows([row(1, "deferred", 9000, stop="late"), row(2, "deferred", 9000, stop="late"), row(2, "pushed", 60, to="b" * 12, files=1,
+                                                                                                         model="m", tier="low", summary="s")])
+    if late_starts(rows) != {"1"}:
+        errs.append(f"late starts read {late_starts(rows)}, not #1 alone, whose late row is its newest after two passes")
+    if misses([row(1, "missed", 600), row(1, "capped", 60, to="b" * 12, price="0.25")]):
+        errs.append("a capped row that pushed what it finished did not reset the misses before it")
     errs += conflict_price_selfcheck()
     if "arm=floor" not in render(1, {"kind": "findings", "from": "a", "to": "b", "files": 1, "model": "m", "tier": "medium", "round": 2,
                                      "summary": "s", "arm": "floor"}, "pushed"):
@@ -5135,7 +5390,7 @@ def checks():
     installed_passwd, box = PASSWD, pathlib.Path(tempfile.mkdtemp(prefix="yi-autofix-passwd-"))
     try:
         PASSWD = box / "passwd"
-        errs = loop_selfcheck() + report_selfcheck() + ledger_bytes_cases() + unread_git_cases() + unanswered_cases() + merge_selfcheck() + gate_selfcheck() + waits_selfcheck() + confined_selfcheck() + base_lane_selfcheck() + stops_selfcheck()
+        errs = loop_selfcheck() + report_selfcheck() + ledger_bytes_cases() + unread_git_cases() + unanswered_cases() + merge_selfcheck() + gate_selfcheck() + waits_selfcheck() + confined_selfcheck() + base_lane_selfcheck() + stops_selfcheck() + deletion_cases() + marker_name_cases() + unbuilt_cases()
         errs += [f"the shared-red rule's {name} condition disabled and every case still passes" for name in refuted_conditions()]
         errs += outage_cases() + outage_flow_selfcheck() + tier_selfcheck() + day_sign_selfcheck() + foreign_status_cases()
         module = sys.modules[__name__]
@@ -6079,7 +6334,7 @@ if __name__ == "__main__":
     if "--worker" in sys.argv[1:]:
         sys.exit(worker())
     if "--selfcheck" in sys.argv[1:]:
-        with forge.watched():
+        with forge.watched(), forge.sealed():
             code = selfcheck()
         sys.exit(code)
     sys.exit(print("use `just pr autofix [N]`", file=sys.stderr) or 2)

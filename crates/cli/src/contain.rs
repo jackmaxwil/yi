@@ -3,6 +3,11 @@
 
 /// Before anything else in `main`: the hidden verbs, and the wrapper every later spawn names.
 pub fn early() {
+    // Incident: a command the model ran read the provider key in this process's /proc environ;
+    // undumpable, its environ and mem are root's until an exec, which a child's own resets.
+    #[cfg(target_os = "linux")]
+    let _a_kernel_refusing_leaves_it_as_before =
+        rustix::process::set_dumpable_behavior(rustix::process::DumpableBehavior::NotDumpable);
     if std::env::args_os().nth(1).is_some_and(|arg| arg == "__fds") {
         let args: Vec<std::ffi::OsString> = std::env::args_os().skip(2).collect();
         eprintln!("error: __fds: {}", yi_browser::exec_on_pipe_fds(&args));
