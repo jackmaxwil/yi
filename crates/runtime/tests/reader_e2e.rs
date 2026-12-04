@@ -108,6 +108,7 @@ pub(crate) fn family_with(
     let (cwd, home) = (workspace.clone(), root.join("home"));
     yi_runtime::admission::fix_roomy_sample();
     let host = SubagentHost::new(SubagentHostOptions {
+        own_name: "main".to_owned(),
         depth: 0,
         max_depth: 1,
         max_children,
@@ -467,6 +468,51 @@ async fn spawn_refuses_a_host_that_lacks_memory() -> TestResult {
     assert!(
         family.host.states().is_empty(),
         "a refused child was recorded"
+    );
+    Ok(())
+}
+
+/// Incident: the root's own kernel sat in the family map, so admission counted it as a live child
+/// and a loaded host refused the first spawn; what a spawn hears is the children it holds.
+#[tokio::test]
+async fn a_spawn_tells_admission_the_child_count_and_reports_a_loaded_host() -> TestResult {
+    let heard: Arc<Mutex<Vec<usize>>> = Arc::default();
+    let sink = Arc::clone(&heard);
+    let admission: Arc<yi_runtime::subagent::AdmissionFn> = Arc::new(move |_, live| {
+        if let Ok(mut heard) = sink.lock() {
+            heard.push(live);
+        }
+        Ok(Some(yi_runtime::admission::Load {
+            milli: 40_000,
+            cpus: std::num::NonZeroUsize::MIN.saturating_add(7),
+        }))
+    });
+    let family = family_with(
+        4,
+        Arc::default(),
+        Setup {
+            admission: Some(admission),
+            ..Setup::default()
+        },
+    )?;
+    let reply = family.host.spawn(
+        "ask".to_owned(),
+        kwargs(json!({"name": "r1", "role": "reader"})),
+    )?;
+    let next = reply
+        .get("next")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    assert!(next.contains("load average x1000"), "{next}");
+    family.host.spawn(
+        "ask".to_owned(),
+        kwargs(json!({"name": "r2", "role": "reader"})),
+    )?;
+    let heard = heard.lock().map(|heard| heard.clone()).unwrap_or_default();
+    assert_eq!(
+        heard,
+        vec![0, 1],
+        "a spawn hears the children it holds, never itself"
     );
     Ok(())
 }

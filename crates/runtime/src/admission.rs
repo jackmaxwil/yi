@@ -18,7 +18,6 @@ pub struct HostSample {
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Resource {
-    Cpu,
     Memory,
     Disk,
 }
@@ -37,14 +36,43 @@ pub enum Admission {
     Refuse(Refusal),
 }
 
+/// A reading of the machine's own load, reported to a spawner and never refused on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Load {
+    pub milli: u64,
+    pub cpus: NonZeroUsize,
+}
+
+impl Load {
+    pub fn cap_milli(&self) -> u64 {
+        u64::try_from(self.cpus.get())
+            .unwrap_or(u64::MAX)
+            .saturating_mul(LOAD_PER_CPU_MILLI)
+    }
+
+    fn heavy(&self) -> bool {
+        self.milli > self.cap_milli()
+    }
+}
+
+impl fmt::Display for Load {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let cores = match self.cpus.get() {
+            1 => "1 processor".to_owned(),
+            many => format!("{many} processors"),
+        };
+        write!(
+            f,
+            "load average x1000 (1 minute) is {} on {cores}, over the {} the host is sized for",
+            self.milli,
+            self.cap_milli()
+        )
+    }
+}
+
 impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (what, have, need) = match self.resource {
-            Resource::Cpu => (
-                "load average x1000 (1 minute)",
-                self.have.to_string(),
-                format!("at most {}", self.need),
-            ),
             Resource::Memory => (
                 "free memory KiB",
                 self.have.to_string(),
@@ -65,15 +93,6 @@ impl fmt::Display for Refusal {
 }
 
 pub fn admit(sample: &HostSample, live: usize) -> Admission {
-    let load_cap = u64::try_from(sample.cpus.get())
-        .unwrap_or(u64::MAX)
-        .saturating_mul(LOAD_PER_CPU_MILLI);
-    if let Some(load) = sample.load1_milli
-        && live > 0
-        && load > load_cap
-    {
-        return refuse(Resource::Cpu, load, load_cap, live);
-    }
     let mem_need = MEM_FLOOR_KIB.saturating_add(
         u64::try_from(live)
             .unwrap_or(u64::MAX)
@@ -171,15 +190,29 @@ pub fn pinned(text: &str) -> Option<HostSample> {
     Some(host)
 }
 
-pub fn check(lanes_volume: &Path, live: usize) -> Result<(), Refusal> {
-    let set = || std::env::var(yi_types::HOST_SAMPLE_VAR).ok();
-    let host = (FIXED.get().copied())
-        .or_else(|| set().as_deref().and_then(pinned))
-        .unwrap_or_else(|| sample(lanes_volume));
+pub fn check(lanes_volume: &Path, live: usize) -> Result<Option<Load>, Refusal> {
+    let host = host(lanes_volume);
     match admit(&host, live) {
-        Admission::Admit => Ok(()),
         Admission::Refuse(refusal) => Err(refusal),
+        Admission::Admit => Ok(load_of(&host)),
     }
+}
+
+/// Incident: a loaded Mac refused children on a box with capacity, and the load average counts
+/// every job on the machine, so a high reading rides the spawn's reply while memory and disk refuse.
+fn host(lanes_volume: &Path) -> HostSample {
+    let set = || std::env::var(yi_types::HOST_SAMPLE_VAR).ok();
+    (FIXED.get().copied())
+        .or_else(|| set().as_deref().and_then(pinned))
+        .unwrap_or_else(|| sample(lanes_volume))
+}
+
+fn load_of(host: &HostSample) -> Option<Load> {
+    let load = Load {
+        milli: host.load1_milli?,
+        cpus: host.cpus,
+    };
+    load.heavy().then_some(load)
 }
 
 /// Incident: a CI job held to 3 of its machine's 12 processors weighed the whole machine's load of 18
@@ -268,18 +301,24 @@ mod tests {
     }
 
     #[test]
-    fn adaptive_refuses_on_load_and_names_the_numbers() -> Result<(), Box<dyn std::error::Error>> {
+    fn a_loaded_host_is_reported_to_the_spawner_and_still_admitted()
+    -> Result<(), Box<dyn std::error::Error>> {
         let sample = HostSample {
             load1_milli: Some(40_000),
             ..roomy()
         };
-        let Admission::Refuse(refusal) = admit(&sample, 3) else {
-            return Err("expected a refusal".into());
+        assert_eq!(admit(&sample, 3), Admission::Admit);
+        let Some(load) = load_of(&sample) else {
+            return Err("expected a load report".into());
         };
-        assert_eq!(refusal.resource, Resource::Cpu);
-        assert_eq!((refusal.have, refusal.need), (40_000, 32_000));
-        let text = refusal.to_string();
-        assert!(text.contains("40000") && text.contains("32000") && text.contains("3 live"));
+        assert_eq!((load.milli, load.cap_milli()), (40_000, 32_000));
+        let text = load.to_string();
+        assert!(text.contains("40000") && text.contains("32000"), "{text}");
+        let calm = HostSample {
+            load1_milli: Some(1_000),
+            ..roomy()
+        };
+        assert_eq!(load_of(&calm), None, "a calm host says nothing");
         Ok(())
     }
 
@@ -304,12 +343,14 @@ mod tests {
     }
 
     #[test]
-    fn adaptive_first_child_ignores_load_so_work_can_always_start() {
+    fn a_loaded_host_never_keeps_work_from_starting() {
         let sample = HostSample {
             load1_milli: Some(900_000),
             ..roomy()
         };
-        assert_eq!(admit(&sample, 0), Admission::Admit);
+        for live in [0, 1, 9] {
+            assert_eq!(admit(&sample, live), Admission::Admit, "live {live}");
+        }
     }
 
     #[test]
