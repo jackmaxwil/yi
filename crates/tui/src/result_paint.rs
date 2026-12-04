@@ -4,6 +4,27 @@ use ratatui::text::{Line, Span};
 use crate::colors::Theme;
 use crate::highlight::{self, Lang};
 
+type CachedCommand = (String, String, u64, Style, Vec<Span<'static>>);
+
+#[derive(Default)]
+pub(crate) struct CommandCache {
+    pub(crate) summary: Option<CachedCommand>,
+    printed: Option<(String, Option<Lang>)>,
+}
+
+impl CommandCache {
+    pub(crate) fn printed(&mut self, name: &str, subject: &str, theme: &Theme) -> Option<&Lang> {
+        if name != "bash" || !theme.result_color {
+            return None;
+        }
+        let command = subject.strip_prefix("$ ").unwrap_or(subject);
+        if self.printed.as_ref().is_none_or(|(old, _)| old != command) {
+            self.printed = Some((command.to_owned(), printed(command)));
+        }
+        self.printed.as_ref().and_then(|(_, lang)| lang.as_ref())
+    }
+}
+
 /// `show_controls` stores ESC as its control picture, so colour codes stay inert until decoded.
 const ESC: char = '\u{241b}';
 const BEL: char = '\u{2407}';
@@ -13,8 +34,9 @@ const BEL: char = '\u{2407}';
 pub struct Painter {
     pristine: Option<Lang>,
     live: Option<Lang>,
-    /// Set on a grey card, and true where its rows are a program's output rather than a file's.
-    quiet: Option<bool>,
+    /// True where the rows are a program's output rather than a file's.
+    output: bool,
+    grey: bool,
 }
 
 impl Painter {
@@ -22,14 +44,16 @@ impl Painter {
         Self {
             live: lang.clone(),
             pristine: lang,
-            quiet: None,
+            output: false,
+            grey: false,
         }
     }
 
-    pub(crate) fn card(lang: Option<Lang>, theme: &Theme, output: bool) -> Self {
+    pub fn card(lang: Option<Lang>, theme: &Theme, output: bool) -> Self {
         Self {
-            quiet: (!theme.tool_color).then_some(output),
-            ..Self::new(lang.filter(|_| theme.tool_color))
+            output,
+            grey: !theme.result_color,
+            ..Self::new(lang.filter(|_| theme.result_color))
         }
     }
 
@@ -37,16 +61,30 @@ impl Painter {
         self.live.clone_from(&self.pristine);
     }
 
+    fn plain(&self, row: &str, theme: &Theme, base: Style) -> Vec<Span<'static>> {
+        if self.grey {
+            grey(row, base)
+        } else {
+            text_spans(row, theme, base)
+        }
+    }
+
     pub fn row(&mut self, row: &str, theme: &Theme, base: Style) -> Vec<Span<'static>> {
-        if let Some(output) = self.quiet {
-            return quiet(row, theme, base, output);
+        if self.grey {
+            return grey(row, base);
         }
         if row.starts_with('\u{2026}') || row.contains(ESC) {
             self.restart();
             return text_spans(row, theme, base);
         }
         let Some(lang) = self.live.as_mut() else {
-            return text_spans(row, theme, base);
+            let lead = self.output.then(|| verdict(row, theme)).flatten();
+            let (mut out, rest) = match lead {
+                Some((word, rest)) => (vec![word], rest),
+                None => (Vec::new(), row),
+            };
+            out.extend(text_spans(rest, theme, base));
+            return out;
         };
         let spans = highlight::spans(row, lang, theme, base);
         if lang.poisoned() || row.ends_with('\u{2026}') {
@@ -96,15 +134,103 @@ fn verdict<'a>(row: &'a str, theme: &Theme) -> Option<(Span<'static>, &'a str)> 
     })
 }
 
-fn quiet(row: &str, theme: &Theme, tone: Style, output: bool) -> Vec<Span<'static>> {
-    let row = strip_escapes(row);
-    let lead = output.then(|| verdict(&row, theme)).flatten();
-    let (mut out, rest) = match lead {
-        Some((word, rest)) => (vec![word], rest),
-        None => (Vec::new(), row.as_str()),
-    };
-    out.extend(crate::markdown::words::marked_words(rest, tone, theme));
-    out
+/// Invariant: a grey card holds no colour at all, its own or the program's, so the setting has
+/// two sides and no mix. The owner: "if config off, grey, no highlights".
+fn grey(row: &str, tone: Style) -> Vec<Span<'static>> {
+    vec![Span::styled(strip_escapes(row), tone)]
+}
+
+fn file_lang(word: &str) -> Option<Lang> {
+    let name = word.rsplit('/').next().unwrap_or(word);
+    highlight::lang_for(word).filter(|_| name.contains('.'))
+}
+
+/// ponytail: one language per command, the one most of its printed files are written in; a
+/// chain that prints two paints the fewer in the other's grammar. Per-stage output needs a marker.
+pub(crate) fn printed(command: &str) -> Option<Lang> {
+    let mut tally: Vec<(&str, usize)> = Vec::new();
+    let chain = command.replace("&&", ";").replace("||", ";");
+    for stage in chain.split([';', '\n']) {
+        let mut words = stage.split('|').next().unwrap_or(stage).split_whitespace();
+        let program = words.next().unwrap_or_default();
+        // Incident: `sed -i` rewrites its file and prints nothing; read as a printer it painted
+        // a gate's `FAIL` row in the grammar of the Markdown file the chain had edited.
+        let rewrites = program == "sed" && words.clone().any(|word| word.starts_with("-i"));
+        if !(yi_types::VIEW_VERBS.contains(&program)
+            || ["nl", "bat", "egrep", "fgrep"].contains(&program))
+            || rewrites
+        {
+            continue;
+        }
+        let explicit_pattern = words.clone().any(|word| {
+            (word.starts_with("-e") || word.starts_with("-f")) && word.len() > 2
+                || word.starts_with("--regexp=")
+                || word.starts_with("--file=")
+        });
+        let mut skip_pattern =
+            matches!(program, "grep" | "egrep" | "fgrep" | "rg") && !explicit_pattern;
+        let mut quote: Option<char> = None;
+        for word in words {
+            // Invariant: a quoted span is one argument, so no word of `"see README.md"` is a file.
+            if let Some(open) = quote {
+                quote = (!word.ends_with(open)).then_some(open);
+                continue;
+            }
+            if let Some(open) = word.chars().next().filter(|c| matches!(c, '"' | '\''))
+                && (word.len() == 1 || !word.ends_with(open))
+            {
+                quote = Some(open);
+                skip_pattern = false;
+                continue;
+            }
+            if word.starts_with(['-', '<', '>']) {
+                continue;
+            }
+            if skip_pattern {
+                skip_pattern = false;
+                continue;
+            }
+            let word = word.trim_matches(['"', '\'']);
+            let kind = word.rsplit('.').next().unwrap_or(word);
+            match tally.iter_mut().find(|(seen, _)| *seen == kind) {
+                Some((_, count)) => *count = count.saturating_add(1),
+                None if file_lang(word).is_some() => tally.push((kind, 1)),
+                None => {}
+            }
+        }
+    }
+    let (kind, _) = tally.iter().rev().max_by_key(|(_, count)| *count)?;
+    highlight::lang_for(kind)
+}
+
+/// A row a search printed into a shell result: `path:12:text`, `path-12-text`, or `12:text`
+/// with one file searched. Gives where its text starts, whether it names a file, and the grammar.
+fn shell_hit(raw: &str, printed: Option<&Lang>) -> Option<(usize, bool, Lang)> {
+    let pathed = crate::rows::grep_row(raw)
+        .map(|hit| (hit, true))
+        .or_else(|| crate::rows::grep_context_row(raw).map(|hit| (hit, false)));
+    if let Some(((path, _, text), hit)) = pathed {
+        let lang = file_lang(path).filter(|_| !path.contains(char::is_whitespace))?;
+        let column = crate::rows::numbered(text).filter(|_| hit);
+        let text = column.map_or(text, |(_, rest)| rest);
+        return Some((raw.len().saturating_sub(text.len()), true, lang));
+    }
+    let (_, text) = crate::rows::numbered(raw).or_else(|| crate::rows::context_numbered(raw))?;
+    Some((
+        raw.len().saturating_sub(text.len()),
+        false,
+        printed?.clone(),
+    ))
+}
+
+/// A row Yi wrote into a result, `[grep answers this: ...]`: prose, so no grammar reads it.
+fn noted(raw: &str) -> bool {
+    let inner = raw
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'));
+    inner.is_some_and(|inner| {
+        inner.contains(' ') && inner.starts_with(|c: char| c.is_lowercase() || c == '\u{2026}')
+    })
 }
 
 pub fn sniff(rows: &[String]) -> Option<Lang> {
@@ -288,18 +414,20 @@ pub(crate) fn body(
     preview: &[String],
     running: bool,
     theme: &Theme,
+    printed: Option<&Lang>,
 ) -> Vec<Line<'static>> {
     let dim = theme.dim_style();
     let text = theme.tool_text();
     let searchy = name == "grep";
     let anchored = matches!(name, "read" | "edit");
     let streamed = running && matches!(name, "write" | "ipython");
+    let shell = name == "bash" && theme.result_color;
     let lang = match name {
         "ipython" if streamed => highlight::lang_for("py"),
         _ if anchored || streamed => highlight::lang_for(subject)
             .filter(|_| !subject.is_empty())
             .or_else(|| sniff(&bodies(preview))),
-        _ if theme.tool_color => sniff(preview),
+        _ if theme.result_color => printed.cloned().or_else(|| sniff(preview)),
         _ => None,
     };
     let mut painter = Painter::card(lang, theme, !anchored && !searchy);
@@ -307,7 +435,7 @@ pub(crate) fn body(
     let mut out = Vec::new();
     let mut file: Option<&str> = None;
     let open = |path: &str, out: &mut Vec<Line<'static>>, painter: &mut Painter| {
-        out.push(Line::from(text_spans(path, theme, dim)));
+        out.push(Line::from(painter.plain(path, theme, dim)));
         *painter = Painter::card(highlight::lang_for(path), theme, false);
     };
     for raw in preview {
@@ -343,6 +471,24 @@ pub(crate) fn body(
             out.push(Line::from(spans));
             continue;
         }
+        let hit = shell.then(|| shell_hit(raw, printed)).flatten();
+        if let Some((at, pathed, mut lang)) = hit
+            && let Some((head, row)) = raw.split_at_checked(at)
+        {
+            painter.restart();
+            let cut = head.len().saturating_sub(1);
+            let (location, sep) = head.split_at_checked(cut).unwrap_or((head, ""));
+            let mut spans = match pathed {
+                true => vec![
+                    Span::styled(location.to_owned(), text.fg(theme.cyan)),
+                    Span::styled(sep.to_owned(), dim),
+                ],
+                false => vec![Span::styled(head.to_owned(), dim)],
+            };
+            spans.extend(highlight::spans(row, &mut lang, theme, text));
+            out.push(Line::from(spans));
+            continue;
+        }
         let numbered = crate::rows::numbered(raw)
             .map(|(number, row)| (number, ':', row))
             .or_else(|| {
@@ -374,9 +520,9 @@ pub(crate) fn body(
         if anchored {
             continue;
         }
-        if searchy {
+        if searchy || (shell && noted(raw)) {
             painter.restart();
-            out.push(Line::from(text_spans(raw, theme, dim)));
+            out.push(Line::from(painter.plain(raw, theme, dim)));
             continue;
         }
         out.push(Line::from(painter.row(raw, theme, text)));

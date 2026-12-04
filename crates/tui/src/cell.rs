@@ -7,6 +7,7 @@ use crate::callout::callout;
 use crate::colors::{Theme, name_accent};
 use crate::diffview;
 use crate::markdown;
+use crate::result_paint::CommandCache;
 use crate::wrap::{capped, clipped, wrap_line};
 use yi_types::status_mark::StatusMark;
 use yi_types::subagent::{ChildActivity, ChildFlag};
@@ -80,11 +81,6 @@ pub struct ToolCell {
     /// merged from the call's arguments and its result.
     pub details: Value,
 }
-
-type CachedCommand = (String, String, u64, Style, Vec<Span<'static>>);
-
-#[derive(Default)]
-pub(crate) struct CommandCache(Option<CachedCommand>);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskStatus {
@@ -283,7 +279,7 @@ pub(crate) fn subject_spans(
 ) -> Vec<Span<'static>> {
     let plain = style.fg == Some(theme.text);
     let hue = match tool {
-        "grep" if plain => Some(theme.orange),
+        "grep" if plain && theme.call_color => Some(theme.orange),
         _ => None,
     };
     if let Some(hue) = hue {
@@ -370,7 +366,7 @@ impl ToolCell {
             if mode != TranscriptMode::Thinking || self.patch().is_some() || self.name == "todo" {
                 (Vec::new(), false)
             } else {
-                let body = self.body(theme);
+                let body = self.body(theme, cache);
                 let keep = crate::budget::shown_rows(budget, body.len());
                 let cut = keep < body.len();
                 let elision = |row: &Line| {
@@ -441,7 +437,7 @@ impl ToolCell {
                 body.extend(capped(&row, inner, "  ", theme, ELIDED_ROWS));
             }
         } else if expanded {
-            for line in self.body(theme) {
+            for line in self.body(theme, cache) {
                 body.extend(capped(&line, inner, "     ", theme, revealed));
             }
         } else {
@@ -538,7 +534,7 @@ impl ToolCell {
         self.details.get("patch")?.as_str()
     }
 
-    /// A shell command is code whatever the card colour: a dim `$`, then the command highlighted.
+    /// A dim `$`, then the command: highlighted on a coloured card, one tone on a grey one.
     fn summary_spans(
         &self,
         summary: &str,
@@ -568,7 +564,7 @@ impl ToolCell {
         let source = self.details.get("command").and_then(Value::as_str);
         let source = source.unwrap_or(command);
         let palette = theme.palette();
-        if let Some((old_source, old_command, old_palette, old_style, spans)) = &cache.0
+        if let Some((old_source, old_command, old_palette, old_style, spans)) = &cache.summary
             && old_source == source
             && old_command == command
             && *old_palette == palette
@@ -577,14 +573,14 @@ impl ToolCell {
             return spans.clone();
         }
         let mut spans = vec![Span::styled("$ ".to_owned(), theme.muted_style())];
-        if let Some(mut lang) = crate::highlight::lang_for("bash") {
+        if let Some(mut lang) = crate::highlight::lang_for("bash").filter(|_| theme.call_color) {
             spans.extend(crate::highlight::flat_spans(
                 source, command, &mut lang, theme, style,
             ));
         } else {
             spans.push(Span::styled(command.to_owned(), style));
         }
-        cache.0 = Some((
+        cache.summary = Some((
             source.to_owned(),
             command.to_owned(),
             palette,
@@ -596,10 +592,11 @@ impl ToolCell {
 
     /// Typed, not a raw dump: a read hangs off a line-number gutter and a search
     /// groups hits under each path rather than repeating it ten times.
-    fn body(&self, theme: &Theme) -> Vec<Line<'static>> {
+    fn body(&self, theme: &Theme, cache: &mut CommandCache) -> Vec<Line<'static>> {
         let running = self.status == ToolStatus::Running;
         let subject = subject_of(&self.name, &self.summary);
-        crate::result_paint::body(&self.name, subject, &self.preview, running, theme)
+        let printed = cache.printed(&self.name, subject, theme);
+        crate::result_paint::body(&self.name, subject, &self.preview, running, theme, printed)
     }
 
     pub fn summary_of(name: &str, argument: &str) -> String {

@@ -379,6 +379,7 @@ fn the_reply_box_answers_a_childs_question() -> TestResult {
             deadline_secs: 60,
             width: 100,
             height: 30,
+            theme: None,
         },
     );
     assert_eq!(code, 0, "the drive script ran clean");
