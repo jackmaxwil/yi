@@ -69,10 +69,10 @@ pub(super) fn apply_notebook(
         }
         (Some(cell), _) => {
             if let Some(details) = raw_output.value() {
-                cell.stdout = details
+                (cell.stdout, cell.stdout_capped) = details
                     .get("stdout")
                     .and_then(Value::as_str)
-                    .map(|text| clamp_bytes(text, TEXT_CAP).0)
+                    .map(|text| clamp_bytes(text, TEXT_CAP))
                     .unwrap_or_default();
                 let result = details
                     .get("result")
@@ -947,6 +947,98 @@ mod tests {
             result_mime: mime.map(str::to_owned),
             ..NbCell::default()
         }
+    }
+
+    /// A recorded cell prints a markdown file it wrote. Dies with the print drawn raw (the
+    /// heading keeps its `#`, the table its pipes) or with plain text taken for markdown.
+    #[test]
+    fn untagged_markdown_text_is_drawn_as_markdown() -> TestResult {
+        let cells = replay(include_str!(
+            "../../../tui/tests/fixtures/sessions/01a2401e.jsonl"
+        ))?;
+        let printed = rows(&cells, WIDTH, true);
+        let row = |needle: &str| printed.iter().find(|row| row.contains(needle));
+        assert!(
+            printed.iter().any(|row| row.trim() == "Tide notes, autumn"),
+            "{printed:#?}"
+        );
+        assert!(
+            !printed.iter().any(|row| row.contains("# Tide")),
+            "{printed:#?}"
+        );
+        let bold = row("Some bold words").ok_or(format!("{printed:#?}"))?;
+        assert!(!bold.contains("**") && !bold.contains('`'), "{bold:?}");
+        assert!(row("# install deps").is_some(), "{printed:#?}");
+        assert!(
+            row("Station").is_some_and(|row| !row.contains('|')),
+            "{printed:#?}"
+        );
+        let source = "# Tide\n\nSome **bold** words\n\n- one\n- two";
+        let untagged = rows(&[kind_cell(None, source)], 72, true).join("\n");
+        assert!(
+            !untagged.contains("# Tide") && !untagged.contains("**"),
+            "{untagged}"
+        );
+        let comment = rows(&[kind_cell(None, "# a python comment\nx = 1")], 72, true).join("\n");
+        assert!(comment.contains("# a python comment"), "{comment}");
+        let tagged = rows(&[kind_cell(Some("text/plain"), source)], 72, true).join("\n");
+        assert!(tagged.contains("# Tide"), "{tagged}");
+        Ok(())
+    }
+
+    /// Dies with the byte-cap notice drawn inside a printed markdown fence, or with a printed YAML
+    /// file or Python source taken for markdown and its lines joined.
+    #[test]
+    fn printed_markdown_keeps_its_cap_row_and_plain_text_stays_plain() -> TestResult {
+        let fenced = |size: usize| {
+            let mut text = String::from("# Depths\n\n**Neap** tides, one per row:\n\n```text\n");
+            while text.len() < size {
+                text.push_str("neap 12\n");
+            }
+            text.get(..size).map(str::to_owned).unwrap_or(text)
+        };
+        let theme = Theme::new(ColorTier::TrueColor, true);
+        for (size, capped) in [(8192, false), (8193, true)] {
+            let lines =
+                notebook_lines(&one_cell(json!({"stdout": fenced(size)})), 72, true, &theme);
+            let drawn: Vec<String> = lines.iter().map(Line::to_string).collect();
+            assert!(
+                !drawn.iter().any(|row| row.contains("# Depths")),
+                "{drawn:#?}"
+            );
+            let cap = lines
+                .iter()
+                .find(|line| line.to_string().contains("bytes kept"));
+            assert_eq!(cap.is_some(), capped, "{size}: {drawn:#?}");
+            if let Some(cap) = cap {
+                assert_eq!(
+                    cap.style,
+                    theme.muted_style(),
+                    "drawn inside the fence: {cap:?}"
+                );
+            }
+        }
+        let long = (1..=60)
+            .map(|n| format!("- item {n}\n"))
+            .collect::<String>();
+        let cut = rows(
+            &one_cell(json!({"stdout": format!("**Items**\n\n{long}")})),
+            72,
+            false,
+        );
+        assert!(cut.iter().any(|row| row.contains("[…")), "{cut:#?}");
+        for plain in [
+            "# config\nname: tide\ndepths:\n- 12\n- 14",
+            "# merge\nboth = dict(**a, **b)\n- x",
+        ] {
+            let drawn = rows(&one_cell(json!({"stdout": plain})), 72, true).join("\n");
+            assert!(
+                drawn.contains("name: tide") || drawn.contains("dict(**a, **b)"),
+                "{drawn}"
+            );
+            assert!(drawn.contains("# "), "{drawn}");
+        }
+        Ok(())
     }
 
     /// Dies with a markdown result drawn raw: the heading keeps its `#`, the table its pipes,

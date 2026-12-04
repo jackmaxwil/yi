@@ -384,6 +384,35 @@ fn a_headless_drive_renders_at_the_size_it_is_given() -> TestResult {
     Ok(())
 }
 
+/// Dies with a solo start that says nothing about the helper roles left unset: the next-prompt
+/// suggester shipped and never appeared because `models.suggester` was unset and no row said so.
+#[test]
+fn a_solo_start_names_each_model_role_left_unset() -> TestResult {
+    let dir = Scratch::new("yi-tui-roles")?;
+    let keys = dir.join("keys");
+    std::fs::write(&keys, "wait-frame 5000 faux-1\nquit\n")?;
+    let frames = dir.join("frames");
+    let output = drive(&dir, &keys, &frames)?
+        .args(["--size", "250x30"])
+        .output()?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let entries = frame_entries(&frames)?;
+    let last = std::fs::read_to_string(entries.last().ok_or("no frames dumped")?.path())?;
+    let row = "· model roles not set: advisor (no review of the work), selector (cut bash output \
+               is not narrowed), rewriter (drafts are sent as typed), suggester (no next-prompt \
+               line) · set them in yi console under Settings > Models";
+    assert!(
+        last.lines()
+            .any(|line| line.trim_matches('"').trim() == row),
+        "{last}"
+    );
+    Ok(())
+}
+
 /// A scene names the moment it wants seen: each `snap` keeps the frame drawn at its own step, as
 /// text and as a still cast, not whatever the script ended on.
 #[test]
