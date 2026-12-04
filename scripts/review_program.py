@@ -515,7 +515,8 @@ def workflow_cases():
         base = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "RUNNER_TEMP": str(tmp), "HOME": str(tmp)}
         for event, shadow_on in (("pull_request_target", True), ("schedule", True), ("pull_request_target", False)):
             git("checkout", "-q", "--detach", heads[0])
-            git("config", "http.https://forge.example/.extraheader", "AUTHORIZATION: basic SECRET")
+            if qs.persists(workflow):
+                git("config", "http.https://forge.example/.extraheader", "AUTHORIZATION: basic SECRET")
             pathlib.Path(tmp, "ran").write_text("")
             for leftover in tmp.glob("review-*"):
                 leftover.unlink()

@@ -52,10 +52,13 @@ jobs:
           [ "$newer" = 0 ] || echo "autofix: skipped, $newer newer pass(es) queued"
       # Main's tree: the PR's code and the model run only in a worker under a throwaway uid.
       - if: steps.queue.outputs.newer == '0'
-        uses: https://git.example.invalid/the image registry/actions-checkout@v4 # zizmor: ignore[unpinned-uses,artipacked] Mirror SHA is unverified offline; the fixer fetches PR heads with the checkout's scoped token.
+        uses: https://git.example.invalid/the image registry/actions-checkout@v4 # zizmor: ignore[unpinned-uses] Mirror SHA is unverified offline.
         with:
           ref: main
           fetch-depth: 0
+          # The worker's clone shares this git dir, so a header kept here is PR code's to read; fetch and push
+          # carry the token in their own environment instead (forge_pr.forge_env).
+          persist-credentials: false
       # A job's HOME starts with no skills, and this copy is main's, not the PR's tree.
       # The worker gets a copy; this one stays root's (pr_autofix.in_worker).
       - if: steps.queue.outputs.newer == '0'

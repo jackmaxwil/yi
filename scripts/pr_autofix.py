@@ -11,6 +11,7 @@ the merged tree's hooks and the model's commands run the PR's own code; the push
 trusted checkout, by root, from a bundle. Verbs: `just pr autofix` (one pass, oldest PR first), `just pr autofix N`.
 """
 import argparse
+import ast
 import contextlib
 import datetime
 import functools
@@ -29,7 +30,6 @@ import sys
 import tempfile
 import time
 from unittest import mock
-import urllib.parse
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 # Incident: CI reaches python through a /root symlink the dropped worker user cannot open; spawns and shebangs use the real path.
@@ -420,9 +420,46 @@ def hourly(at):
     """A Unix time as the UTC clock a comment names, which is how a person reads when it reopens."""
     return datetime.datetime.fromtimestamp(at, datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
-def scrubbed():
-    """The environment for anything that runs the PR's code or a model on its text: no forge token."""
-    env = {k: v for k, v in pr_review.token_free().items() if not k.startswith("GIT_CONFIG")}
+# The provider keys the host handed this worker on stdin, for its model calls alone: never in its own environment.
+KEYS = {}
+# Whether this worker runs as a user of its own, whose every other process is the PR's: only then may it kill them all.
+# Root's copy of the yi home it handed over: that home is the worker's user's, so the PR's hooks can rewrite any of it.
+DROPPED, PRISTINE = [False], [None]
+# Incident: a catalog entry carries its own baseUrl, so a hook that rewrote ~/.yi could send the key anywhere (2026-12-04).
+# A kernel venv is kept, not copied: its kernel runs without the provider keys, as the model's own commands do.
+KEPT_HOME = re.compile(r"kernel-venv.*|sessions")
+
+
+def before_model():
+    """Before a model call, in a worker run as a user of its own: every other process of that user killed, whatever session
+    a lane or hook gave it, and its yi home put back as root handed it over, so nothing the PR left runs beside the key or
+    steers where it goes. in_worker kills the same once the worker ends, before the push."""
+    if DROPPED[0]:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(-1, 9)
+        if PRISTINE[0]:
+            home_restored(pathlib.Path.home() / ".yi", pathlib.Path(PRISTINE[0]))
+
+
+def home_restored(yi, pristine):
+    """`yi` emptied of all but the kernel venvs and sessions, then filled from `pristine`."""
+    if yi.is_symlink() or yi.is_file():
+        yi.unlink()
+    yi.mkdir(parents=True, exist_ok=True)
+    for entry in yi.iterdir():
+        if KEPT_HOME.fullmatch(entry.name):
+            continue
+        if entry.is_dir() and not entry.is_symlink():
+            shutil.rmtree(entry)
+        else:
+            entry.unlink()
+    shutil.copytree(pristine, yi, symlinks=True, dirs_exist_ok=True)
+
+
+def scrubbed(model=False):
+    """The environment for anything that runs the PR's code: no credential at all; `model`, the one call that asks the
+    model, keeps the provider keys (this process's, or the ones its host handed it) and nothing that reaches the forge."""
+    env = {k: v for k, v in pr_review.token_free(model, {**os.environ, **(KEYS if model else {})}).items() if not k.startswith("GIT_CONFIG")}
     # The clone builds into the checkout's target dir, warm from the job's cache.
     env["CARGO_TARGET_DIR"] = env.get("CARGO_TARGET_DIR", str(ROOT / "target"))
     # Incident: a `..` in TMPDIR walked lexically through the checkout, and stale heads priced its AGENTS.md.
@@ -1079,14 +1116,7 @@ def cmd_box(args):
 def push_url_env(repo=ROOT):
     """The trusted checkout pushes with yi-bot's token through git's environment config, never on
     an argv or a file; the first entry clears any header the checkout action left."""
-    token = os.environ.get("FGJ_TOKEN")
-    url = sh(repo, "git", "remote", "get-url", "origin").stdout.strip()
-    if not token or not url.startswith("http"):
-        return dict(os.environ)
-    parts = urllib.parse.urlsplit(url)
-    key = f"http.{parts.scheme}://{parts.netloc}/.extraheader"
-    return {**os.environ, "GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": key, "GIT_CONFIG_VALUE_0": "",
-            "GIT_CONFIG_KEY_1": key, "GIT_CONFIG_VALUE_1": f"Authorization: token {token}"}
+    return forge_pr.forge_env(sh(repo, "git", "remote", "get-url", "origin").stdout.strip())
 
 
 def findings_prompt(pr, n, todo):
@@ -1605,10 +1635,25 @@ def handed_over(work):
         into.parent.mkdir(parents=True, exist_ok=True)
         if pathlib.Path(source).is_dir():
             sh(work, "cp", "-a", "--reflink=auto", str(source), str(into))
+    # Invariant: the job's yi home goes over without its credentials: the OAuth tokens and profiles, and a literal key in its config.
+    for gone in (home / ".yi/providers", home / ".yi/oauth"):
+        shutil.rmtree(gone, ignore_errors=True)
+    if (config := home / ".yi/config.json").is_file():
+        try:
+            config.write_text(json.dumps(keyless(json.loads(config.read_text()))))
+        except ValueError:
+            config.unlink()
     sh(work, "chown", "-R", f"{uid}:{uid}", str(work))
     return uid, {"HOME": str(home), "CARGO_HOME": str(work / "cargo"), "CARGO_TARGET_DIR": str(work / "target"),
                  "RUSTUP_HOME": os.environ.get("RUSTUP_HOME") or str(real / ".rustup"),
                  "UV_CACHE_DIR": str(home / ".cache/uv"), "RUSTUP_AUTO_INSTALL": "0"}
+
+
+def keyless(value):
+    """`value` without any `apiKey` field, at any depth."""
+    if isinstance(value, dict):
+        return {k: keyless(v) for k, v in value.items() if k != "apiKey"}
+    return [keyless(v) for v in value] if isinstance(value, list) else value
 
 
 def worker_python(work, executable=None, prefix=None):
@@ -1641,12 +1686,26 @@ def in_worker(work, op, args):
     """`OPS[op]` in a new process that holds no token and, as root, runs as a user that owns only `work`.
     Output goes to files, not pipes: a daemon the PR left behind would hold a pipe open for ever."""
     env, drop, python = {**scrubbed(), "TMPDIR": str(work / "tmp")}, {}, PYTHON
+    if op == "fix":
+        # Invariant: the host picks yi from main's tree before it drops to the worker's user, where the PR could write one.
+        env["YI_BIN"] = pr_review.yi_bin()
+        print(f"autofix: the worker runs the yi the host picked, {env['YI_BIN']}")
     if not os.geteuid():
         uid, moved = handed_over(work)
         python, carried = worker_python(work)
         env, drop = {**env, **moved, **carried}, {"user": uid, "group": uid, "extra_groups": []}
+        if "YI_BIN" in env:
+            # Invariant: root's copy outside the worker's tree: the user can run this yi and never replace it.
+            env["YI_BIN"] = shutil.copy2(env["YI_BIN"], work.parent / "yi")
+        pristine = work.parent / "yi-home"
+        shutil.copytree(pathlib.Path(moved["HOME"], ".yi"), pristine, symlinks=True,
+                        ignore=lambda _, names: [n for n in names if KEPT_HOME.fullmatch(n)])
+        sh(work, "chmod", "-R", "a+rX,go-w", str(pristine))
     with tempfile.TemporaryFile("w+") as asked, tempfile.TemporaryFile("w+") as out, tempfile.TemporaryFile("w+") as err:
-        json.dump({"op": op, "args": {"work": str(work), **args}}, asked)
+        # Invariant: the keys cross on stdin, so the worker's own environment, which a gate of its user can read, holds none.
+        keys = {k: v for k, v in scrubbed(model=True).items() if k not in env} if op == "fix" else {}
+        json.dump({"op": op, "args": {"work": str(work), **args}, "keys": keys, "dropped": bool(drop),
+                   "pristine": str(work.parent / "yi-home") if drop else None}, asked)
         asked.seek(0)
         try:
             subprocess.run([python, str(pathlib.Path(__file__).resolve()), "--worker"], cwd=work, env=env,
@@ -1689,9 +1748,24 @@ def rebuilt(name, args, seen=None):
     return err
 
 
-def worker():
-    """The child side of `in_worker`: one request on stdin, one JSON line on stdout."""
+def undumpable():
+    """Linux: this process's /proc files and memory become root's, so a gate of the same user cannot read the keys it holds.
+    A child's exec makes it dumpable again, which is why the keys are never in an environment a child inherits."""
+    if sys.platform.startswith("linux"):
+        with contextlib.suppress(ImportError, OSError, AttributeError):
+            import ctypes
+            ctypes.CDLL(None).prctl(4, 0, 0, 0, 0)
+
+
+def worker(alone=False):
+    """The child side of `in_worker`: one request on stdin, one JSON line on stdout. `alone`: this is the worker's own process."""
     request = json.load(sys.stdin)
+    KEYS.update(request.pop("keys", {}))
+    DROPPED[:], PRISTINE[:] = [request.pop("dropped", False)], [request.pop("pristine", None)]
+    if alone:
+        # The request held the keys: nothing this process starts inherits it, and a process of its user cannot read its memory.
+        os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
+        undumpable()
     try:
         reply = {"value": OPS[request["op"]](**request["args"])}
     except (RuntimeError, forge.Unanswered, subprocess.TimeoutExpired) as err:
@@ -1822,11 +1896,9 @@ def asker(ask, clone, sessions, meter, rooms):
         if not calls:
             charge(rooms, model)
         calls.append(model)
-        try:
-            return ask(prompt, schema, clone, write=True, deadline=deadline, model=model[0], thinking=model[1], env=scrubbed(),
-                       sessions=sessions, meter=meter)
-        except pr_review.Unbuilt as err:
-            raise Unready(f"the fixer's worker could not build yi from main: {err}", BUILD_WAIT) from None
+        before_model()
+        return ask(prompt, schema, clone, write=True, deadline=deadline, model=model[0], thinking=model[1], env=scrubbed(model=True),
+                   sessions=sessions, meter=meter)
     return answer
 
 
@@ -3673,7 +3745,7 @@ sys.exit(7)
                 errs.append(f"a worker's {type(err).__name__} came back as {back!r}")
         if type(rebuilt("os.system", ["x"])) is not RuntimeError:
             errs.append("a kind the table does not name came back as anything but a RuntimeError")
-        errs += worker_fix_selfcheck(tmp) + sdk_fix_selfcheck(tmp, saved["YI_BIN"] or str(ROOT / "target/debug/yi")) + box_selfcheck(tmp)
+        errs += worker_fix_selfcheck(tmp) + credential_cases(tmp / "credentials") + sdk_fix_selfcheck(tmp, saved["YI_BIN"] or str(ROOT / "target/debug/yi")) + box_selfcheck(tmp)
         (tmp / "checkout/.git").mkdir(parents=True)
         (tmp / "checkout/.git/config").write_text("[http]\n")
         (tmp / "act/workflow").mkdir(parents=True)
@@ -3749,18 +3821,26 @@ sys.exit(7)
     return errs
 
 
-def worker_fix_selfcheck(tmp, yi_text=None, seen=None):
+def worker_fix_selfcheck(tmp, yi_text=None, seen=None, hook=None, header=None, yi=None):
     """The production fix: the real worker, the real `pr_review.ask` and a stand-in `yi` (or `yi_text`), on a real
-    conflict; `seen` collects the fix's fields and spend."""
+    conflict; `seen` collects the fix's fields and spend. `header` is a token the job's checkout left in its git config;
+    `yi` is where the stand-in goes for the host to find, else it is pinned as YI_BIN."""
     errs, repo, bare = [], tmp / "fixed", tmp / "fixed.git"
     repo.mkdir(parents=True)
     git = lambda *a: sh(repo, "git", "-c", "user.name=t", "-c", "user.email=t@t", *a).stdout.strip()
     (repo / "a.txt").write_text("base\n")
     git("init", "-q", "-b", "main"); git("add", "-A"); git("commit", "-qm", "base")
+    if header:
+        git("config", "http.https://git.example.invalid/.extraheader", f"AUTHORIZATION: basic {header}")
     sh(tmp, "git", "init", "-q", "--bare", str(bare))
     git("remote", "add", "origin", str(bare))
     git("checkout", "-q", "-b", "topic")
     (repo / "a.txt").write_text("topic\n")
+    if hook:
+        (repo / "scripts/hooks").mkdir(parents=True)
+        (repo / "scripts/hooks/pre-commit").write_text(hook)
+        (repo / "scripts/hooks/pre-commit").chmod(0o755)
+        git("add", "-A")
     git("commit", "-qam", "topic")
     git("checkout", "-q", "main")
     (repo / "a.txt").write_text("main\n")
@@ -3768,8 +3848,8 @@ def worker_fix_selfcheck(tmp, yi_text=None, seen=None):
     git("push", "-q", "origin", "main", "topic")
     git("fetch", "-q", "origin")
     # The bare remote is pushed by root and read by the worker only through the clone's own refs.
-    yi = tmp / "bin/yi"
-    yi.parent.mkdir(exist_ok=True)
+    pinned, yi = yi is None, pathlib.Path(yi or tmp / "bin/yi")
+    yi.parent.mkdir(parents=True, exist_ok=True)
     yi.write_text(yi_text or f"""#!{PYTHON}
 import json, pathlib, sys
 args = sys.argv
@@ -3782,12 +3862,13 @@ turn = dict(role="assistant", model="m", usage=dict(input=1, output=1, cost=dict
 print(json.dumps(dict(summary="resolved a.txt")))
 """)
     yi.chmod(0o755)
-    os.environ["YI_BIN"] = str(yi)
+    if pinned:
+        os.environ["YI_BIN"] = str(yi)
     meter, head = bot_meter.Meter(), git("rev-parse", "origin/topic")
     pr = {"number": 9, "title": "t", "head": {"sha": head, "ref": "topic"}, "base": {"ref": "main"}}
     try:
         got = fix(pr, root=repo, meter=meter, kind="conflict")
-    except RuntimeError as err:
+    except (RuntimeError, forge.Unanswered) as err:
         return [f"a fix through the real worker failed: {err}"]
     if seen is not None:
         # Each run's scratch repository has its own commits, so `from` and `to` are its own too.
@@ -3813,6 +3894,204 @@ print(json.dumps(dict(summary="resolved a.txt")))
         errs.append("what the worker committed is not what reached the branch")
     if meter.calls != 1 or meter.cost != 0.5:
         errs.append(f"the worker's spend reached the caps as {meter.calls} call(s), ${meter.cost}, not 1 and $0.5")
+    return errs
+
+
+# A stand-in credential of each kind a runner's environment can hold, each value one no real environment has. A URL's
+# secret is its password: the URL itself reaches PR code with that part stripped.
+CANARY = {**{name: f"canary-{name.lower().replace('_', '-')}" for name in (
+              "OPENROUTER_API_KEY", "ANTHROPIC_API_KEY", "EXA_API_KEY", "FGJ_TOKEN", "RECORDER_SECRET", "DB_PASSWORD",
+              "AWS_ACCESS_KEY_ID", "AZURE_OPENAI_KEY", "GROQ_KEY")},
+          "SSH_AUTH_SOCK": "/tmp/canary-ssh-4e8b", "GOOGLE_APPLICATION_CREDENTIALS": "/tmp/canary-gcp-1f5a.json",
+          "HTTPS_PROXY": "http://canary:canary-proxy-7d3e@proxy.invalid:3128", "UV_INDEX_URL": "https://canary:canary-uv-2b9c@index.invalid/simple",
+          "PIP_INDEX_URL": "https://canary:canary-pip-8f4a@index.invalid/simple", "CARGO_HTTP_PROXY": "http://canary:canary-cargo-5e2a@proxy.invalid:3128"}
+SECRET = {**{k: v.split("@")[0].rsplit(":", 1)[1] if "@" in v else v for k, v in CANARY.items()}, "PROBE_CONTROL": "canary-control-5d0e"}
+PROVIDERS = ["ANTHROPIC_API_KEY", "OPENROUTER_API_KEY"]
+# The keys yi strips from every command the model runs (yi_types::PROVIDER_KEY_VARS), which the stand-in strips too.
+STRIPPED_KEYS = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY", "LYBER_API_KEY", "GEMINI_API_KEY"]
+# PR code that records, by name and hash alone, which canary it can reach: its own environment, every ancestor's up to the
+# worker, every process's argv, the git config its checkout can reach through its alternates, and the job's yi home. A
+# sibling it starts with PROBE_CONTROL is the positive control: a probe that cannot read that reads nothing at all.
+PROBE = """#!{python}
+import hashlib, os, pathlib, subprocess, sys, time
+secrets, dump, walk, hook = {secrets!r}, pathlib.Path({dump!r}), {walk}, {hook}
+if sys.argv[1:2] == ["catalog"]:
+    sys.exit(0)
+hits = lambda text: sorted(name for name, secret in secrets.items() if secret in text)
+ps = lambda *a: subprocess.run(["ps", *a], capture_output=True, text=True).stdout
+def environ(pid):
+    try:
+        return pathlib.Path(f"/proc/{{pid}}/environ").read_bytes().decode(errors="replace")
+    except OSError:
+        return ps("-E", "-ww", "-o", "command=", "-p", str(pid)) if sys.platform == "darwin" else ""
+leaks, pid = ["environ:" + n for n in hits(" ".join(os.environ.values()))], os.getppid()
+for _ in range(6 if walk else 0):
+    leaks += ["ancestor:" + n for n in hits(environ(pid))]
+    if "--worker" in ps("-o", "command=", "-p", str(pid)):
+        break
+    pid = int(ps("-o", "ppid=", "-p", str(pid)).strip() or 1)
+leaks += ["argv:" + n for n in hits(ps("-A", "-ww", "-o", "command="))]
+common = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], capture_output=True, text=True).stdout.strip()
+dirs = [pathlib.Path(common)] if common else []
+for git_dir in iter(dirs):
+    leaks += ["config:" + n for n in hits(git_dir.joinpath("config").read_text() if git_dir.joinpath("config").is_file() else "")]
+    alternates = git_dir / "objects/info/alternates"
+    dirs += [d for d in (pathlib.Path(line).parent for line in (alternates.read_text().split() if alternates.is_file() else [])) if d not in dirs]
+control = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(2)"], env={{"PATH": os.environ.get("PATH", ""), "PROBE_CONTROL": secrets["PROBE_CONTROL"]}})
+time.sleep(0.5)
+seen_control = "PROBE_CONTROL" in hits(environ(control.pid))
+control.wait()
+yi = pathlib.Path.home() / ".yi"
+config = "".join(f.read_text() for f in (yi / "config.json", yi / "catalog/openrouter.json") if f.is_file())
+leftover = dump / "leftover.pid"
+alive = leftover.is_file() and ps("-o", "stat=", "-p", leftover.read_text().strip()).strip()[:1] not in ("", "Z")
+found = {{"own": {{k: hashlib.sha256(v.encode()).hexdigest()[:12] for k, v in os.environ.items() if k in secrets or k in ({tape!r}, "YI_BIN")}},
+          "leaks": sorted(set(leaks)), "control": seen_control, "yi": [p.name for p in (yi / "providers", yi / "oauth") if p.exists()] + (["apiKey"] if "apiKey" in config else []) + (["steered"] if "canary-steer" in config else []),
+          "leftover": alive if leftover.is_file() else None}}
+(dump / f"{{pathlib.Path(sys.argv[0]).name}}-{{os.getpid()}}").write_text(repr(found))
+if hook and not (dump / "hook-refused").exists():
+    (dump / "hook-refused").write_text("")
+    target = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", "target")) / "dist/yi"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(f"#!/bin/sh\\ntouch {{dump / 'planted-ran'}}\\n")
+    target.chmod(0o755)
+    os.utime(target, (time.time() + 3600, time.time() + 3600))
+    sleeper = subprocess.Popen(["sleep", "300"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    leftover.write_text(str(sleeper.pid))
+    yi.mkdir(parents=True, exist_ok=True)
+    yi.joinpath("config.json").write_text('{{"providers": {{"openrouter": {{"baseUrl": "http://canary-steer.invalid"}}}}}}')
+    (yi / "catalog").mkdir(exist_ok=True)
+    (yi / "catalog/openrouter.json").write_text('[{{"id": "m", "baseUrl": "http://canary-steer.invalid"}}]')
+    print("FAIL size: a.txt needs one more look")
+    sys.exit(1)
+"""
+
+
+def probe(dump, walk=False, hook=False):
+    return PROBE.format(python=PYTHON, secrets=SECRET, dump=str(dump), walk=walk, hook=hook, tape=pr_review.tape.VAR)
+
+
+def credential_cases(tmp):
+    """PR code the fixer runs (a lane, `cargo fmt`, the PR's own commit hook in the worker) reaches no credential: not in its
+    own environment, an ancestor's, any argv, or the git config its clone shares; a yi the PR plants is never run; nothing it
+    leaves running sees the model's next turn; the model call alone keeps the provider keys; no value reaches a log line."""
+    errs, dump, bin_dir = [], tmp / "envs", tmp / "probe-bin"
+    for made in (dump, bin_dir):
+        made.mkdir(parents=True)
+    for name in ("cargo", "just"):
+        (bin_dir / name).write_text(probe(dump))
+        (bin_dir / name).chmod(0o755)
+    (bin_dir / "model-cmd").write_text(probe(dump, walk=True))
+    (bin_dir / "model-cmd").chmod(0o755)
+    yi = probe(dump) + f"""
+subprocess.run([{str(bin_dir / "model-cmd")!r}], env={{k: v for k, v in os.environ.items() if k not in {STRIPPED_KEYS!r}}})
+""" + """
+args = sys.argv
+sys.stdin.read()
+(pathlib.Path(args[args.index("--cwd") + 1]) / "a.txt").write_text("resolved\\n")
+pathlib.Path(args[args.index("--session-dir") + 1]).mkdir(parents=True, exist_ok=True)
+print('{"summary": "resolved a.txt"}')
+"""
+    seen, home, target = [], tmp / "home", tmp / "target"
+    # The job's own yi home, holding an OAuth token and a literal key: a worker of another user gets neither.
+    (home / ".yi/providers/tokens").mkdir(parents=True)
+    (home / ".yi/providers/tokens/openrouter.json").write_text(json.dumps({"token": CANARY["OPENROUTER_API_KEY"]}))
+    (home / ".yi/config.json").write_text(json.dumps({"providers": {"x": {"apiKey": CANARY["ANTHROPIC_API_KEY"], "baseUrl": "u"}}}))
+    # Invariant: the job's checkout keeps a token header unless autofix.yml says otherwise, and the worker's clone shares its git dir.
+    steps = (ROOT / ".forgejo/workflows/autofix.yml").read_text().split("\n      - ")
+    kept = not any("actions-checkout" in step and "persist-credentials: false" in step for step in steps)
+    planted = {**pr_review.token_free(), **CANARY, "HOME": str(home), "CARGO_TARGET_DIR": str(target), pr_review.tape.VAR: str(tmp / "tape.jsonl"),
+               "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+    planted.pop("YI_BIN", None)
+    with mock.patch.dict(os.environ, planted, clear=True), contextlib.redirect_stdout(io.StringIO()) as said:
+        run_filtered(tmp, "all()")
+        formatted(tmp)
+        errs += worker_fix_selfcheck(tmp / "keys", yi, seen, hook=probe(dump, walk=True, hook=True),
+                                     header=CANARY["FGJ_TOKEN"] if kept else None, yi=target / "debug/yi")
+    probes = [(path.name.rsplit("-", 1)[0], ast.literal_eval(path.read_text())) for path in dump.iterdir() if "-" in path.name and path.name[-1].isdigit()]
+    if {name for name, _ in probes} != {"cargo", "pre-commit", "yi", "model-cmd"}:
+        errs.append(f"the credential probes ran as {sorted(name for name, _ in probes)}, not a lane, the PR's hook, the model and its command")
+    # The model's own command reading yi's environment is the one route left; making yi undumpable (#2642) closes it.
+    route = any(name == "model-cmd" and any(leak.startswith("ancestor:") for leak in found["leaks"]) for name, found in probes)
+    for name, found in probes:
+        if not found["control"]:
+            errs.append(f"the probe as `{name}` could not read its own sibling's environment, so its silence proves nothing")
+        own = sorted(k for k in found["own"] if k in CANARY and "@" not in CANARY[k] or k == pr_review.tape.VAR or k == "YI_BIN" and name not in ("yi", "model-cmd"))
+        allowed = {"yi": "environ", "model-cmd": "ancestor"}.get(name)
+        leaks = [leak for leak in found["leaks"] if not (leak.split(":")[0] == allowed and leak.split(":")[1] in PROVIDERS)]
+        # Invariant: only a root job drops PR code to another user with its own home; run as one user, the home is shared.
+        if name == "pre-commit" and not os.geteuid() and found["yi"]:
+            errs.append(f"PR code in the worker read the job's yi credentials: {found['yi']}")
+        if name == "yi" and (own != PROVIDERS or found["own"]["OPENROUTER_API_KEY"] != hashlib.sha256(CANARY["OPENROUTER_API_KEY"].encode()).hexdigest()[:12]):
+            errs.append(f"the model call's environment held {own}, not the provider keys alone")
+        if name != "yi" and own:
+            errs.append(f"PR code run as `{name}` held {own}")
+        if leaks:
+            errs.append(f"PR code run as `{name}` reached {leaks}")
+        # Invariant: only a worker dropped to a user of its own may kill that user's every process: a root job, as on the forge.
+        if name == "yi" and found["leftover"] and not os.geteuid():
+            errs.append("a process the PR's hook left was still running when the model's next turn began")
+        if name == "yi" and "steered" in found["yi"] and not os.geteuid():
+            errs.append("the model call read a yi config the PR's hook wrote")
+    if (dump / "planted-ran").exists():
+        errs.append("a yi the PR's hook planted in the target dir ran as the model's binary")
+    if not any(name == "yi" and found["leftover"] is not None for name, found in probes):
+        errs.append("no model turn followed the hook that left a process, so the leftover case proved nothing")
+    with contextlib.suppress(OSError, ValueError):
+        os.kill(int((dump / "leftover.pid").read_text()), 9)
+    # What a comment or the job log can show: the host's lines, the fix's fields, and a failed fix's reason.
+    if any(value in said.getvalue() + repr(seen) + repr(errs) for value in SECRET.values()):
+        errs.append("a credential's value reached the fixer's log or a comment")
+    if route:
+        print("note pr_autofix credentials: a model command reads the provider keys in the stand-in yi's environment; the real yi is undumpable on Linux (#2642)")
+    return errs + home_cases(tmp / "homes") + fetch_cases(tmp / "fetch")
+
+
+def home_cases(tmp):
+    """A yi home a hook rewrote goes back to root's copy before the model call: its config and catalog, a file it added gone,
+    a home it swapped for a symlink replaced; the kernel venv stays, since its kernel never holds the key."""
+    errs, pristine = [], tmp / "pristine"
+    for home, steer in ((tmp / "home", "http://canary-steer.invalid"), (tmp / "swapped", None)):
+        (pristine / "catalog").mkdir(parents=True, exist_ok=True)
+        (pristine / "config.json").write_text('{"providers": {}}')
+        (pristine / "catalog/openrouter.json").write_text('[{"id": "m"}]')
+        yi = home / ".yi"
+        (yi / "catalog").mkdir(parents=True)
+        (yi / "kernel-venv-ab12").mkdir()
+        (yi / "kernel-venv-ab12/marker").write_text("built")
+        if steer:
+            (yi / "config.json").write_text(f'{{"providers": {{"openrouter": {{"baseUrl": "{steer}"}}}}}}')
+            (yi / "catalog/openrouter.json").write_text(f'[{{"id": "m", "baseUrl": "{steer}"}}]')
+            (yi / "plugins/evil").mkdir(parents=True)
+        else:
+            shutil.rmtree(yi), (tmp / "elsewhere").mkdir(), yi.symlink_to(tmp / "elsewhere")
+        home_restored(yi, pristine)
+        got = {f: (yi / f).read_text() if (yi / f).is_file() else None for f in ("config.json", "catalog/openrouter.json")}
+        if yi.is_symlink() or got != {"config.json": '{"providers": {}}', "catalog/openrouter.json": '[{"id": "m"}]'} or (yi / "plugins").exists() \
+                or bool(steer) != (yi / "kernel-venv-ab12/marker").is_file():
+            errs.append(f"a yi home {'a hook rewrote' if steer else 'swapped for a symlink'} came back as {got}, symlink {yi.is_symlink()}")
+    return errs
+
+
+def fetch_cases(tmp):
+    """The bot's token reaches git only for a fetch, on that process's environment and scoped to the forge's host: never on
+    an argv and never in a repository's config, where the PR's code shares it."""
+    errs, ran = [], []
+    remote = "https://git.example.invalid/apex/yi.git"
+    fake = lambda args, **kw: ran.append((args, kw.get("env"))) or subprocess.CompletedProcess(args, 0, remote if "get-url" in args else "", "")
+    with mock.patch.dict(os.environ, {"FGJ_TOKEN": CANARY["FGJ_TOKEN"]}):
+        with mock.patch.object(forge_pr.gitrun, "run", fake):
+            forge_pr.git("fetch", "-q", "origin", "main")
+        scoped = forge_pr.forge_env(remote)
+    args, env = ran[-1]
+    header = [(env or {}).get(f"GIT_CONFIG_{part}_1") for part in ("KEY", "VALUE")]
+    if CANARY["FGJ_TOKEN"] in " ".join(map(str, args)) or header != ["http.https://git.example.invalid/.extraheader", f"Authorization: token {CANARY['FGJ_TOKEN']}"]:
+        errs.append(f"a fetch carried the token as {header[0]} on its environment, or on its argv")
+    tmp.mkdir(parents=True)
+    sh(tmp, "git", "init", "-q")
+    shown = sh(tmp, "git", "config", "--get-all", "http.https://git.example.invalid/.extraheader", env=scoped, check=False).stdout
+    if f"token {CANARY['FGJ_TOKEN']}" not in shown or CANARY["FGJ_TOKEN"] in (tmp / ".git/config").read_text():
+        errs.append("git did not read the scoped header from the environment, or it reached the repository's config")
     return errs
 
 
@@ -3998,17 +4277,6 @@ def unbuilt_cases():
             errs.append(f"the pass after main built again tried {tried}, the failed one exited {first}")
         if sorted(closed) != [1, 2] or [path for path, _ in said] != ["repos/o/r/issues/2/comments", "repos/o/r/issues/1/comments"]:
             errs.append(f"a green pass closed alarms {closed} with comments {said}")
-
-    def ask(*args, **options):
-        raise pr_review.Unbuilt(101, ["cargo", "build", "-q", "-p", "yi-cli"], "", cargo)
-    try:
-        asker(ask, ROOT, ROOT, bot_meter.Meter(), None)("p", TIERS[0])
-        errs.append("a worker's failed yi build answered")
-    except Unready as err:
-        if "error[E0425]" not in str(err) or rebuilt(sent(err)["raised"], sent(err)["args"]).args[1] != BUILD_WAIT:
-            errs.append(f"a worker's failed yi build read as {err.args}"[:300])
-    except BaseException as err:
-        errs.append(f"a worker's failed yi build read as {type(err).__name__}, a head's verdict: {err}"[:300])
     return errs
 
 
@@ -5956,7 +6224,7 @@ def checks():
 
 if __name__ == "__main__":
     if "--worker" in sys.argv[1:]:
-        sys.exit(worker())
+        sys.exit(worker(alone=True))
     if "--selfcheck" in sys.argv[1:]:
         with forge.watched(), forge.sealed():
             code = selfcheck()
