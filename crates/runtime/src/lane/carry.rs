@@ -89,7 +89,7 @@ pub enum Carried {
 
 /// The hashes of every unit a package in this tree built, by the dep-info under `profile`: a
 /// run-build-script unit has no dep-info, so one bad unit drops its whole package. `Err` past a cap.
-fn in_tree_units(profile: &Path, source: &Path) -> Result<HashSet<String>, String> {
+fn in_tree_units(profile: &Path, source: &Path, cap: usize) -> Result<HashSet<String>, String> {
     let mut bad = HashSet::new();
     let mut seen = 0usize;
     let build = std::fs::read_dir(profile.join("build"))
@@ -104,9 +104,9 @@ fn in_tree_units(profile: &Path, source: &Path) -> Result<HashSet<String>, Strin
                 continue;
             }
             seen = seen.saturating_add(1);
-            if seen > DEP_INFO_FILES_MAX {
+            if seen > cap {
                 return Err(format!(
-                    "[cargo units not carried: past {DEP_INFO_FILES_MAX} dep-info files (fork.depinfo_files {DEP_INFO_FILES_MAX}); the child rebuilds them]"
+                    "[cargo units not carried: past {cap} dep-info files (fork.depinfo_files {cap}); the child rebuilds them]"
                 ));
             }
             let mut bytes = Vec::new();
@@ -147,11 +147,15 @@ fn in_tree_units(profile: &Path, source: &Path) -> Result<HashSet<String>, Strin
 /// Into `target.tmp-<id>`, `.fingerprint` first so a racing parent reads stale rather than fresh, then
 /// renamed whole. A unit whose fingerprint directory is gone rebuilds, so a partial carry is safe.
 pub fn carry_cargo(source: &Path, tree: &Path, id: &str) -> Carried {
+    carry_within(source, tree, id, DEP_INFO_FILES_MAX)
+}
+
+fn carry_within(source: &Path, tree: &Path, id: &str, cap: usize) -> Carried {
     let profile = source.join("target/debug");
     if !tree.join("Cargo.lock").is_file() || tree.join("target").exists() || !profile.is_dir() {
         return Carried::Nothing;
     }
-    let dropped = match in_tree_units(&profile, source) {
+    let dropped = match in_tree_units(&profile, source, cap) {
         Ok(dropped) => dropped,
         Err(row) => return Carried::Refused(row),
     };
@@ -399,7 +403,36 @@ pub fn carry_includes(
 
 #[cfg(test)]
 mod tests {
-    use super::matcher;
+    use super::{Carried, carry_within, matcher};
+
+    /// Dies with the dep-info count carrying past its limit or refusing at it. Incident: the same
+    /// test at the real 65,536 files ran past the test timeout on a loaded machine.
+    #[test]
+    fn the_dep_info_count_holds_at_its_limit_and_refuses_one_past()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!("yi-carry-cap-{}", std::process::id()));
+        let (source, tree) = (root.join("source"), root.join("tree"));
+        let deps = source.join("target/debug/deps");
+        std::fs::create_dir_all(&deps)?;
+        std::fs::create_dir_all(&tree)?;
+        std::fs::write(tree.join("Cargo.lock"), "")?;
+        for n in 0..3 {
+            std::fs::write(deps.join(format!("n{n}.d")), "")?;
+        }
+        let at = carry_within(&source, &tree, "c1", 3);
+        std::fs::remove_dir_all(tree.join("target"))?;
+        std::fs::write(deps.join("one-more.d"), "")?;
+        let past = carry_within(&source, &tree, "c2", 3);
+        let left = tree.join("target").exists();
+        std::fs::remove_dir_all(&root)?;
+        assert!(matches!(at, Carried::Units(_)), "{at:?}");
+        let Carried::Refused(row) = past else {
+            return Err(format!("one past the count carried: {past:?}").into());
+        };
+        assert!(row.contains("fork.depinfo_files 3"), "{row}");
+        assert!(!left, "a refused carry left a target behind");
+        Ok(())
+    }
 
     /// Dies with a matcher that reads `!keep.txt` as a file name: the exclusion matched nothing,
     /// no row said so, and a file the person meant to leave behind was never mentioned.

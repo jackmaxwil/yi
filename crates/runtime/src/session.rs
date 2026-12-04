@@ -17,6 +17,8 @@ mod deadline;
 mod hooks;
 mod prompt;
 pub mod run;
+mod save;
+use save::{failed_save, persist_message};
 mod toolset;
 
 pub(crate) use answer::{AnswerHandle, FINISH, StatusLine, headed};
@@ -76,6 +78,8 @@ struct Shared {
     store: Mutex<Option<yi_session::SharedSession>>,
     screen: crate::classifier::Screeners,
     store_error: Mutex<Option<String>>,
+    /// A failed save of the conversation, the one store error the surfaces show.
+    save_failure: Mutex<Option<String>>,
     events: broadcast::Sender<AgentEvent>,
     tree_generation: Arc<std::sync::atomic::AtomicU64>,
     idle: tokio::sync::Notify,
@@ -130,23 +134,6 @@ pub struct TurnCoupling {
 pub type TurnHook = dyn Fn() + Send + Sync;
 
 pub type EnvironmentFn = dyn Fn() -> Option<String> + Send + Sync;
-
-fn persist_message(shared: &Shared, message: &AgentMessage, terminate: Option<bool>) {
-    let store = shared
-        .store
-        .lock()
-        .map(|handle| handle.clone())
-        .unwrap_or_default();
-    if let Some(store) = store
-        && let Err(error) = yi_session::lock_session(&store).append_message_with_terminate(
-            "main",
-            message.clone(),
-            terminate,
-        )
-    {
-        record_store_error(shared, &error);
-    }
-}
 
 fn take_ended(shared: &Shared, tool_call_id: &str) -> Option<bool> {
     shared
@@ -240,6 +227,7 @@ impl AgentSession {
                 store: Mutex::new(None),
                 screen: crate::classifier::Screeners::default(),
                 store_error: Mutex::new(None),
+                save_failure: Mutex::new(None),
                 events,
                 tree_generation: Arc::default(),
                 idle: tokio::sync::Notify::new(),
@@ -689,6 +677,11 @@ impl AgentSession {
         store_of(&self.shared)
     }
 
+    /// The save failure a surface has not yet shown, taken so it is shown once.
+    pub fn take_save_failure(&self) -> Option<String> {
+        self.shared.save_failure.lock().ok()?.take()
+    }
+
     pub fn store_error(&self) -> Option<String> {
         self.shared
             .store_error
@@ -756,7 +749,7 @@ impl AgentSession {
             _ => return,
         }
         if let Err(error) = session.append_entry(entry, "main") {
-            record_store_error(&self.shared, &error);
+            failed_save(&self.shared, &mut session, &error, false);
         }
     }
 
@@ -771,6 +764,9 @@ impl AgentSession {
             *store = None;
         }
         if let Ok(mut slot) = self.shared.store_error.lock() {
+            *slot = None;
+        }
+        if let Ok(mut slot) = self.shared.save_failure.lock() {
             *slot = None;
         }
     }
