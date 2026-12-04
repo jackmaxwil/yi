@@ -3038,7 +3038,7 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0):
 
 
 def launched(pr, kind, rnd, tried, stopped, lanes, split, rooms, trial, mode, paid, asked):
-    """A fix's launch row: what the host hands the worker, which the tier it picks is read from; never a prompt or a file."""
+    """A fix's launch row: what the host hands the worker, from which it picks its tier; never a prompt or a file."""
     gate = mode != "off" and kind == "gate"
     return {"pr": pr["number"], "head": pr["head"]["sha"], "what": f"{kind} fix", "tried": tried, "since": f"{stopped:.0f}", "round": rnd["n"] if rnd and kind == "findings" else "",
             "lanes": ",".join(lanes), "split": split, "rooms": ",".join(f"{cap}={left:.2f}" for cap, left in sorted(rooms.items())),
@@ -3220,6 +3220,8 @@ def cmd_autofix(args):
             ours.pop(0)
     # The runner alarm closes once a pass readied the very lanes it names.
     ran = [", ".join(key) for key, lacks in LACKS.items() if not lacks]
+    # A fact the shadow reads and cannot make: which lanes the pass's fixes readied, inside the worker it never starts.
+    tape.mark("readied", ["readied"], lanes=ran)
     cleared(repo, BOX_TITLE, "The fixer readied these lanes on this pass; closing.",
             lambda alarm: any((alarm.get("body") or "").startswith(BOX.format(lanes)) for lanes in ran))
     pr_queue.heartbeat("queue.yml", pr_queue.rows_mode())

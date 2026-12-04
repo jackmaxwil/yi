@@ -21,7 +21,6 @@ import bot_meter, forge, forge_pr, gitrun, pr_autofix as a, pr_queue, pr_review 
 DECISIONS = {"fork": "skip", "clean": "skip", "merged": "skip", "hold": "hold", "queued": "hold", "stopped": "stop",
              "recent": "defer", "wait": "defer", "waiting": "defer", "capped": "defer", "day-capped": "defer", "unread": "defer",
              "shared": "defer", "base-red": "defer", "rerun": "defer", "handoff": "defer", "moved": "defer", "error": "defer"}
-FACTS = ("conflicts", "ran", "said")
 
 
 class Refused(BaseException):
@@ -114,10 +113,11 @@ class Desk(tape.Replay):
         rows = [row for row in self.rows if row["seam"] == "git" and "push" in row["command"] and row["command"][-1].endswith(f":refs/heads/{ref}")]
         n = self.served.get(("push", ref), 0)
         self.served["push", ref] = n + 1
+        if not rows:
+            # The live pass refused before pushing (a moved branch, a head not built on its base): no push to make.
+            raise LookupError(f"the live pass pushed nothing to {ref}")
         if not self.muted:
             self.acts.append(("push", f"refs/heads/{ref}"))
-        if not rows:
-            return subprocess.CompletedProcess(("git", "push"), 0, "", "")
         row = rows[min(n, len(rows) - 1)]
         self.clock = max(self.clock, row["at"])
         return subprocess.CompletedProcess(("git", "push"), row.get("exit", 0), row.get("stdout") or "", row.get("stderr") or "")
@@ -176,6 +176,13 @@ def over(desk):
             desk.muted = False
             return desk.fact("said", pr["number"])["said"]
 
+    def ran(work, op, args):
+        # A filter the live pass could not run taped no answer, and its pass read that as a failure it moved past.
+        row = desk.nth("ran", ["ran", filtering[0]], None)
+        if row is None:
+            raise RuntimeError("the live filter left no answer")
+        return row["code"]
+
     def built():
         # A tape from before the pass taped its build reads as one that built.
         row = desk.nth("built", ["built"], None) or {"ok": True}
@@ -188,12 +195,14 @@ def over(desk):
         desk.launch(fields)
     stand = {(forge, "fgj"): desk.fgj, (gitrun, "run"): desk.run, (a, "fix"): fix, (a, "conflicts"): conflicts, (r, "yi_bin"): built, (a, "attempt"): attempt,
              (a, "workspace"): lambda root, sha: contextlib.nullcontext(pathlib.Path("/nonexistent")), (a, "lock_job"): lambda root=None: None,
-             (a, "in_worker"): lambda work, op, args: desk.fact("ran", filtering[0])["code"], (tape, "launch"): launch,
+             (a, "in_worker"): ran, (tape, "launch"): launch,
              (tape, "mark"): lambda *args, **fields: None, (time, "time"): lambda: desk.clock, (time, "monotonic"): lambda: desk.clock,
              (a, "datetime"): clocked(lambda: desk.clock), (bot_meter, "datetime"): clocked(lambda: desk.clock)}
+    readied = desk.nth("readied", ["readied"], None) or {"lanes": []}
     with no_launch(), contextlib.ExitStack() as stack:
         for (owner, name), value in stand.items():
             stack.enter_context(mock.patch.object(owner, name, value))
+        stack.enter_context(mock.patch.dict(a.LACKS, {tuple(lanes.split(", ")): "" for lanes in readied["lanes"]}, clear=True))
         yield
 
 
@@ -203,7 +212,7 @@ def program(desk):
     with over(desk), contextlib.redirect_stdout(said):
         try:
             a.cmd_autofix(argparse.Namespace(number=None))
-        except (Exception, SystemExit) as err:
+        except (Exception, SystemExit, Refused) as err:
             print(f"the pass ended early: {err}"[:300])
     said.seek(0)
     return said.buffer.getvalue().decode(errors="replace")
@@ -629,6 +638,37 @@ def clock_cases():
     return bad
 
 
+def seam_cases():
+    """What the live pass did inside seams the shadow never runs is read from its tape: the lanes its fixes readied, a push
+    it refused before making, a filter that left no answer; and a launch the shadow reaches is a row, never a crash."""
+    bad = []
+    with tempfile.TemporaryDirectory(prefix="yi-fixer-seams-") as tmp:
+        path = pathlib.Path(tmp, "tape.jsonl")
+        path.write_text(json.dumps({"at": 1.0, "seam": "readied", "command": ["readied"], "input": None, "lanes": ["test"]}) + "\n")
+        desk = Desk(path)
+        with over(desk):
+            if dict(a.LACKS) != {("test",): ""}:
+                bad.append(f"the program met the lanes the live pass readied as {dict(a.LACKS)}")
+            try:
+                a.in_worker(pathlib.Path(tmp), "filter", {})
+                bad.append("a filter the live pass left no answer to answered in the program")
+            except RuntimeError:
+                pass
+        try:
+            desk.pushed("topic")
+            bad.append("a push the live pass never made answered as made")
+        except LookupError:
+            if desk.acts:
+                bad.append(f"a push the live pass never made was recorded as the program's: {desk.acts}")
+        with mock.patch.object(a, "cmd_autofix", lambda args: (_ for _ in ()).throw(Refused("the fixer shadow reached a launch"))):
+            try:
+                if "the pass ended early" not in program(Desk(path)):
+                    bad.append("a launch the shadow reached said nothing")
+            except Refused:
+                bad.append("a launch the shadow reached crashed the compare, which then wrote no result")
+    return bad
+
+
 def fence_cases(shim):
     """The whole selfcheck is fenced: a live pass with no stand-in forge is refused, and the `fgj` on PATH is the fence's."""
     bad = []
@@ -655,7 +695,7 @@ def selfcheck():
     today = clocked(lambda: time.time())
     with forge.fenced() as shim, mock.patch.object(time, "time", lambda: FIXED_NOW), mock.patch.object(a, "PASS_SECS", float("inf")), \
             mock.patch.object(a, "datetime", today), mock.patch.object(bot_meter, "datetime", today):
-        for case in (functools.partial(fence_cases, shim), guard_cases, bench_cases, recorded_cases, workflow_cases, clock_cases, stepped_cases):
+        for case in (functools.partial(fence_cases, shim), guard_cases, seam_cases, bench_cases, recorded_cases, workflow_cases, clock_cases, stepped_cases):
             with contextlib.redirect_stdout(io.StringIO()):
                 try:
                     found = case()

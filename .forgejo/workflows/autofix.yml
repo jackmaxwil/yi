@@ -29,6 +29,8 @@ jobs:
     # runner's own cap (the infra repository CI_RUNNER_JOB_TIMEOUT, 120m) bounds it.
     timeout-minutes: 90
     steps:
+      # Seconds into the job, which the shadow steps read to stay inside its limit: first, before any download.
+      - run: date +%s > "$RUNNER_TEMP/fixer-job-start"
       - name: install fgj
         run: |
           set -euo pipefail
@@ -45,8 +47,6 @@ jobs:
         env:
           FGJ_TOKEN: ${{ secrets.REVIEW_BOT_TOKEN }}
         run: |
-          # Seconds into the job, which the shadow steps read to stay inside its limit (#2546).
-          date +%s > "$RUNNER_TEMP/fixer-job-start" || true
           newer=$(fgj api --hostname git.example.invalid "repos/${{ github.repository }}/actions/runs?status=waiting" \
             | python3 -c 'import json,sys; print(sum(r["workflow_id"] == "autofix.yml" and r["id"] > ${{ github.run_id }} for r in json.load(sys.stdin)["workflow_runs"]))' \
             || echo 0)
@@ -124,7 +124,7 @@ jobs:
         continue-on-error: true
         timeout-minutes: 1
         env:
-          # No token in the env, and the checkout's is taken out of .git/config below: the program reads the tape alone.
+          # No token in the env, and the checkout keeps none in .git/config: the program reads the tape alone.
           MERGE_QUEUE: ${{ vars.MERGE_QUEUE }}
           QUEUE_ROWS: ${{ vars.QUEUE_ROWS }}
           FIXER_TIER_SPLIT: ${{ vars.FIXER_TIER_SPLIT }}
