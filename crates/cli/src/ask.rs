@@ -161,7 +161,7 @@ pub(super) fn run(args: &Args) -> i32 {
                 crate::print_json(serde_json::to_string(&AskLine::Leftovers(line)));
             }
         }
-        (outcome.code, Some(outcome.line))
+        (outcome.code.max(unsaved(&session)), Some(outcome.line))
     });
     let shutdown = || {
         crate::end_host(runtime, &closing, left(deadline));
@@ -172,6 +172,15 @@ pub(super) fn run(args: &Args) -> i32 {
         crate::print_json(serde_json::to_string(&AskLine::Final(line)));
     }
     code
+}
+
+/// A save the session failed is said once, and the run exits nonzero for it.
+fn unsaved(session: &yi_runtime::AgentSession) -> i32 {
+    let error = session.take_store_error();
+    if let Some(error) = &error {
+        eprintln!("error: Yi could not save this session: {error}");
+    }
+    i32::from(error.is_some())
 }
 
 /// Invariant: the run's usage is summed only once every row it can still bill has landed:

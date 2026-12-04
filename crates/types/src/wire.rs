@@ -75,10 +75,6 @@ impl UnknownMutation {
     pub fn seq(&self) -> Option<u64> {
         field_u64(&self.0, "seq")
     }
-
-    pub fn set_seq(&mut self, seq: u64) {
-        self.0.insert("seq".to_owned(), Value::from(seq));
-    }
 }
 
 impl<'de> Deserialize<'de> for UnknownMutation {
@@ -165,13 +161,13 @@ pub enum Mutation {
 }
 
 impl Mutation {
-    /// A load's own number for a line written out of sequence; the file keeps the written one.
+    /// A new number for a known line; an unknown one keeps its bytes, so it is left as it is.
     pub fn set_seq(&mut self, new: u64) {
         match self {
             Self::Entry { entry, .. } => entry.set_seq(new),
             Self::Record { record } => record.set_seq(new),
             Self::Lane { seq, .. } | Self::Fact { seq, .. } => *seq = new,
-            Self::Other(unknown) => unknown.set_seq(new),
+            Self::Other(_) => {}
         }
     }
 

@@ -158,7 +158,15 @@ fn take_ended(shared: &Shared, tool_call_id: &str) -> Option<bool> {
         .map(|_| true)
 }
 
+/// Invariant: a run whose conversation cannot be saved stops; carrying on would lose every later
+/// turn with nothing said. The surfaces show the error from [`AgentSession::take_store_error`].
 fn record_store_error(shared: &Shared, error: &yi_session::SessionError) {
+    note_store_error(shared, error);
+    shared.signal.fire();
+}
+
+/// A failed save that loses nothing (a compaction left unapplied) is shown, not stopped for.
+fn note_store_error(shared: &Shared, error: &yi_session::SessionError) {
     if let Ok(mut slot) = shared.store_error.lock() {
         *slot = Some(error.to_string());
     }
@@ -684,6 +692,11 @@ impl AgentSession {
 
     pub fn store(&self) -> Option<yi_session::SharedSession> {
         store_of(&self.shared)
+    }
+
+    /// The save error a surface has not yet shown, taken so it is shown once.
+    pub fn take_store_error(&self) -> Option<String> {
+        self.shared.store_error.lock().ok()?.take()
     }
 
     pub fn store_error(&self) -> Option<String> {

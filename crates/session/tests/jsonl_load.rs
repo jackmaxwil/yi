@@ -34,18 +34,31 @@ fn loads_a_pi_generated_v4_session_file() -> TestResult {
     Ok(())
 }
 
+/// Dies with a reader rewriting the file: a load leaves a torn tail as it is, and the writer's
+/// next append cuts it under its lock.
 #[test]
 fn repairs_a_torn_tail_by_dropping_the_partial_line() -> TestResult {
     let dir = Scratch::new("yi-session-jsonl")?;
     let path = dir.join("torn.jsonl");
     let header = r#"{"kind":"header","version":4,"id":"torn","createdAt":1,"cwd":"/tmp"}"#;
     let entry = r#"{"kind":"entry","lane":"main","type":"custom","id":"e1","customType":"note","parentId":null,"seq":1,"timestamp":1}"#;
-    fs::write(&path, format!("{header}\n{entry}\n{{\"kind\":\"ent"))?;
+    let torn = format!("{header}\n{entry}\n{{\"kind\":\"ent");
+    fs::write(&path, &torn)?;
 
-    let store = load_session(&path)?;
+    let mut store = load_session(&path)?;
     assert_eq!(store.find_entries(&EntryQuery::default())?.len(), 1);
+    assert_eq!(
+        fs::read_to_string(&path)?,
+        torn,
+        "a reader rewrote the file"
+    );
+    store.set_name(Some("after".to_owned()))?;
     let repaired = fs::read_to_string(&path)?;
-    assert_eq!(repaired, format!("{header}\n{entry}\n"));
+    assert!(
+        repaired.starts_with(&format!("{header}\n{entry}\n{{\"kind\":\"fact\"")),
+        "{repaired}"
+    );
+    assert_eq!(load_session(&path)?.name().as_deref(), Some("after"));
     Ok(())
 }
 
@@ -70,7 +83,8 @@ fn loads_repairing_one_torn_file_at_once_all_succeed() -> TestResult {
     }
     assert_eq!(
         fs::read_to_string(&path)?,
-        fs::read_to_string(golden_fixture())?
+        torn,
+        "a reader rewrote the file"
     );
     Ok(())
 }
@@ -83,10 +97,18 @@ fn reterminates_a_file_missing_its_trailing_newline() -> TestResult {
     let entry = r#"{"kind":"entry","lane":"main","type":"custom","id":"e1","customType":"note","parentId":null,"seq":1,"timestamp":1}"#;
     fs::write(&path, format!("{header}\n{entry}"))?;
 
-    let store = load_session(&path)?;
-    assert_eq!(store.find_entries(&EntryQuery::default())?.len(), 1);
+    let mut store = load_session(&path)?;
+    assert_eq!(store.find_entries(&EntryQuery::default())?.len(), 0);
+    assert_eq!(fs::read_to_string(&path)?, format!("{header}\n{entry}"));
+    store.set_name(Some("after".to_owned()))?;
     let repaired = fs::read_to_string(&path)?;
-    assert!(repaired.ends_with('\n'));
+    assert!(
+        repaired.starts_with(&format!("{header}\n{entry}\n")),
+        "{repaired}"
+    );
+    let reloaded = load_session(&path)?;
+    assert_eq!(reloaded.find_entries(&EntryQuery::default())?.len(), 1);
+    assert_eq!(reloaded.name().as_deref(), Some("after"));
     Ok(())
 }
 
@@ -173,7 +195,10 @@ fn a_long_session_loads_in_order_across_parse_chunks() -> TestResult {
     let ids: Vec<String> = entries.iter().map(|entry| entry.id().to_owned()).collect();
     let expected: Vec<String> = (1..=3000).map(|seq| format!("e{seq}")).collect();
     assert_eq!(ids, expected);
-    assert_eq!(fs::read_to_string(&path)?, format!("{body}\n"));
+    assert_eq!(
+        fs::read_to_string(&path)?,
+        format!("{body}\n{{\"kind\":\"ent")
+    );
 
     let corrupt = body.replacen("\"id\":\"e2500\"", "\"id\":", 1);
     fs::write(&path, format!("{corrupt}\n"))?;
@@ -463,83 +488,281 @@ fn a_forked_store_is_the_store_its_file_loads_as() -> TestResult {
     Ok(())
 }
 
-/// Dies with a session a late title wrote into through a stale handle refused whole on the next
-/// load. The fixture is that damage as `yi acp` wrote it (a title held back 600 ms at the model,
-/// landing after the session was evicted and reloaded): seq 18 and 19 appear twice.
+fn roles(store: &SessionStore) -> Result<Vec<String>, Box<dyn Error>> {
+    let entries = store.find_entries(&EntryQuery::default())?;
+    Ok((entries.iter())
+        .filter_map(|entry| match entry {
+            yi_types::entry::Entry::Message { message, .. } => serde_json::to_value(message)
+                .ok()?["role"]
+                .as_str()
+                .map(str::to_owned),
+            _ => None,
+        })
+        .collect())
+}
+
+fn damaged(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name)
+}
+
+/// Dies with a file two writers appended to at once refused whole on the next load. Both
+/// fixtures are that damage as the binary wrote it: a title landing through an evicted handle
+/// (a title held back 600 ms at the model), and `yi ask --session` beside a live `yi acp` on
+/// main before this change. Every message is kept, the bytes are not touched, and a new append
+/// numbers past what was read.
 #[test]
-fn a_session_a_stale_writer_appended_to_loads_whole_and_says_so() -> TestResult {
-    let dir = Scratch::new("yi-session-stale")?;
-    let path = dir.join("stale.jsonl");
-    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/v4-stale-title-duplicate-seq.jsonl");
-    fs::copy(fixture, &path)?;
-    let before = fs::read_to_string(&path)?;
-    let mut store = load_session(&path)?;
-    let lines = (store.take_resequenced_lines()).ok_or("the stale lines were not counted")?;
-    assert_eq!((lines.count, lines.first_line), (2, 23));
-    assert!(
-        lines.resequenced_note().contains("2 lines"),
-        "{}",
-        lines.resequenced_note()
-    );
-    let roles = |store: &SessionStore| -> Result<Vec<String>, Box<dyn Error>> {
-        let entries = store.find_entries(&EntryQuery::default())?;
-        Ok((entries.iter())
-            .filter_map(|entry| match entry {
-                yi_types::entry::Entry::Message { message, .. } => serde_json::to_value(message)
-                    .ok()?["role"]
-                    .as_str()
-                    .map(str::to_owned),
-                _ => None,
-            })
-            .collect())
-    };
-    let mut held = roles(&store)?;
-    held.sort();
-    assert_eq!(held, [["assistant"; 3], ["user"; 3]].concat());
-    assert_eq!(store.name().as_deref(), Some("ran"));
-    let message = yi_types::message::AgentMessage::User {
-        content: yi_types::message::UserContent::Text("resumed".to_owned()),
-        timestamp: 1,
-        attribution: Default::default(),
-    };
-    store.append_message("main", message)?;
-    assert!(
-        fs::read_to_string(&path)?.starts_with(&before),
-        "the damaged lines were rewritten"
-    );
-    let reloaded = load_session(&path)?;
-    assert_eq!(roles(&reloaded)?.len(), 7);
+fn a_session_two_writers_appended_to_loads_whole_and_says_so() -> TestResult {
+    for (name, counted, from, messages) in [
+        ("v4-stale-title-duplicate-seq.jsonl", 5, 23, 6),
+        ("v4-second-process-duplicate-seq.jsonl", 11, 12, 6),
+    ] {
+        let dir = Scratch::new("yi-session-two-writers")?;
+        let path = dir.join(name);
+        fs::copy(damaged(name), &path)?;
+        let before = fs::read_to_string(&path)?;
+        let mut store = load_session(&path)?;
+        let lines =
+            (store.take_resequenced_lines()).ok_or("the renumbered lines were not counted")?;
+        assert_eq!((lines.count, lines.first_line), (counted, from), "{name}");
+        let note = lines.resequenced_note();
+        assert!(
+            note.contains("Two writers appended") && note.contains(&format!("from line {from}")),
+            "{note}"
+        );
+        let mut held = roles(&store)?;
+        held.sort();
+        assert_eq!(held.len(), messages, "{name}: {held:?}");
+        let message = yi_types::message::AgentMessage::User {
+            content: yi_types::message::UserContent::Text("resumed".to_owned()),
+            timestamp: 1,
+            attribution: Default::default(),
+        };
+        store.append_message("main", message)?;
+        assert_eq!(
+            fs::read_to_string(&path)?
+                .strip_prefix(&before)
+                .map(|rest| rest.lines().count()),
+            Some(1),
+            "{name}"
+        );
+        let reloaded = load_session(&path)?;
+        assert_eq!(roles(&reloaded)?.len(), messages + 1, "{name}");
+        let log = reloaded.log(&LogOptions::default())?;
+        let seqs: Vec<u64> = log
+            .iter()
+            .filter_map(yi_types::wire::Mutation::seq)
+            .collect();
+        assert!(
+            seqs.windows(2).all(|pair| pair[0] < pair[1]),
+            "{name}: {seqs:?}"
+        );
+    }
     Ok(())
 }
 
-/// Dies with two handles on one file both appending: the second's sequence numbers are taken,
-/// so its write is refused, and a retired handle writes nothing at all.
+/// Dies with a cursor naming a sequence number meaning another line on the next load of a
+/// recovered file: the renumbering is the same each time, so a cursor taken from one load
+/// returns the same later lines from another.
 #[test]
-fn a_handle_behind_the_file_or_retired_writes_nothing() -> TestResult {
+fn a_cursor_into_a_recovered_file_names_the_same_lines_on_every_load() -> TestResult {
+    let dir = Scratch::new("yi-session-cursor")?;
+    let path = dir.join("two.jsonl");
+    fs::copy(damaged("v4-second-process-duplicate-seq.jsonl"), &path)?;
+    let after = |store: &SessionStore| -> Result<Vec<String>, Box<dyn Error>> {
+        let options = LogOptions {
+            after_seq: Some(11),
+            ..LogOptions::default()
+        };
+        Ok((store.log(&options)?.iter())
+            .map(|m| serde_json::to_string(m).unwrap_or_default())
+            .collect())
+    };
+    let first = after(&load_session(&path)?)?;
+    assert!(!first.is_empty());
+    assert_eq!(after(&load_session(&path)?)?, first);
+    Ok(())
+}
+
+/// Dies with recovery reading more than a second writer's damage: a line numbered 0 at line 3,
+/// or a gap, is refused as before.
+#[test]
+fn a_line_far_out_of_sequence_is_still_refused() -> TestResult {
+    let dir = Scratch::new("yi-session-out-of-place")?;
+    let header = r#"{"kind":"header","version":4,"id":"odd","createdAt":1,"cwd":"/tmp"}"#;
+    let entry = |id: &str, parent: &str, seq: u64| {
+        format!(
+            r#"{{"kind":"entry","lane":"main","type":"custom","id":"{id}","customType":"note","parentId":{parent},"seq":{seq},"timestamp":1}}"#
+        )
+    };
+    for (name, second) in [
+        ("zero", entry("e2", "\"e1\"", 0)),
+        ("gap", entry("e2", "\"e1\"", 5)),
+    ] {
+        let path = dir.join(format!("{name}.jsonl"));
+        fs::write(
+            &path,
+            format!("{header}\n{}\n{second}\n", entry("e1", "null", 1)),
+        )?;
+        let refused = load_session(&path)
+            .err()
+            .ok_or("an out-of-place line loaded")?;
+        assert!(refused.to_string().contains("line 3"), "{name}: {refused}");
+    }
+    Ok(())
+}
+
+/// Dies with a fork of a recovered file writing an unknown line other than as read: every field
+/// but the number the fork gives it comes out byte for byte, with none added.
+#[test]
+fn a_fork_of_a_recovered_file_re_emits_an_unknown_line_as_read() -> TestResult {
+    let dir = Scratch::new("yi-session-fork-unknown")?;
+    let mut repo = JsonlRepo::new(dir.join("sessions"), "/w");
+    let made = repo.create(CreateOptions::default())?;
+    let id = lock_session(&made).metadata().id.clone();
+    let path = lock_session(&made).file_path().cloned().ok_or("no file")?;
+    drop(made);
+    let damage = fs::read_to_string(damaged("v4-stale-title-duplicate-seq.jsonl"))?;
+    let body: Vec<&str> = damage.lines().skip(1).collect();
+    let mut text = fs::read_to_string(&path)?;
+    for line in &body {
+        text.push_str(line);
+        text.push('\n');
+    }
+    let leaf = load_session_text(&path, &text)?;
+    let unknown = format!(
+        r#"{{"kind":"entry","lane":"main","type":"future_note","id":"u1","parentId":"{leaf}","seq":{},"timestamp":7,"zeta":{{"b":1,"a":[2,3]}},"alpha":"kept"}}"#,
+        body.len() + 1
+    );
+    text.push_str(&unknown);
+    text.push('\n');
+    fs::write(&path, &text)?;
+    let message = yi_types::message::AgentMessage::User {
+        content: yi_types::message::UserContent::Text("after".to_owned()),
+        timestamp: 1,
+        attribution: Default::default(),
+    };
+    load_session(&path)?.append_message("main", message)?;
+    let fork = repo.fork(&id, &ForkScope::default(), CreateOptions::default())?;
+    let forked = fs::read_to_string(lock_session(&fork).file_path().ok_or("no fork file")?)?;
+    let line = (forked.lines())
+        .find(|line| line.contains("\"u1\""))
+        .ok_or("the unknown line was not forked")?;
+    // The fork writes its own number and keeps the lane in its pointer, as main's forks do.
+    let cut = |line: &str| -> String {
+        let line = line.replacen(r#""lane":"main","#, "", 1);
+        match line.split_once(r#""seq":"#) {
+            Some((head, tail)) => format!(
+                "{head}{}",
+                tail.split_once(',').map_or("", |(_, rest)| rest)
+            ),
+            None => line,
+        }
+    };
+    assert_eq!(cut(line), cut(&unknown));
+    Ok(())
+}
+
+/// The lane leaf a file's text ends on, read as a load reads it.
+fn load_session_text(path: &std::path::Path, text: &str) -> Result<String, Box<dyn Error>> {
+    fs::write(path, text)?;
+    let store = load_session(path)?;
+    Ok(store.leaf_id("main")?.ok_or("no leaf")?)
+}
+
+/// Dies with two handles on one file numbering a line the other already wrote, or one of them
+/// refused: each reads what the other appended before it writes, and a retired one writes nothing.
+#[test]
+fn two_handles_on_one_file_interleave_and_a_retired_one_writes_nothing() -> TestResult {
     let dir = Scratch::new("yi-session-handles")?;
     let mut repo = JsonlRepo::new(dir.join("sessions"), "/w");
-    let owner = repo.create(CreateOptions::default())?;
-    let id = lock_session(&owner).metadata().id.clone();
-    let stale = repo.open(&id)?;
-    lock_session(&owner).set_name(Some("owner".to_owned()))?;
-    let refused = lock_session(&stale).set_name(Some("late".to_owned()));
-    assert!(
-        matches!(refused, Err(yi_session::SessionError::Stale(_))),
-        "{refused:?}"
+    let one = repo.create(CreateOptions::default())?;
+    let id = lock_session(&one).metadata().id.clone();
+    let two = repo.open(&id)?;
+    for turn in 0..3 {
+        for (who, store) in [("one", &one), ("two", &two)] {
+            let message = yi_types::message::AgentMessage::User {
+                content: yi_types::message::UserContent::Text(format!("{who} {turn}")),
+                timestamp: 1,
+                attribution: Default::default(),
+            };
+            lock_session(store).append_message("main", message)?;
+        }
+    }
+    let mut reread = load_session(lock_session(&one).file_path().ok_or("no file")?)?;
+    assert_eq!(
+        reread.take_resequenced_lines(),
+        None,
+        "two writers under the lock left damage"
     );
-    lock_session(&owner).retire();
-    let retired = lock_session(&owner).set_name(Some("after".to_owned()));
+    assert_eq!(roles(&reread)?.len(), 6);
+    lock_session(&one).retire();
+    let retired = lock_session(&one).set_name(Some("after".to_owned()));
     assert!(
         matches!(retired, Err(yi_session::SessionError::Stale(_))),
         "{retired:?}"
     );
-    let current = repo.open(&id)?;
-    assert_eq!(lock_session(&current).name().as_deref(), Some("owner"));
-    lock_session(&current).set_name(Some("next".to_owned()))?;
+    lock_session(&two).set_name(Some("two".to_owned()))?;
     assert_eq!(
         lock_session(&repo.open(&id)?).name().as_deref(),
-        Some("next")
+        Some("two")
     );
+    Ok(())
+}
+
+/// Dies with a reader replacing a file a writer is mid-way through: a load that met a large line
+/// not yet ended renamed a cut copy over the file, and the writer's line landed in a file
+/// nobody reads. The reader leaves the file as it is, and the writer finishes and saves on.
+#[test]
+fn a_reader_during_a_half_written_line_leaves_the_file_and_the_writer_saves_on() -> TestResult {
+    use std::io::Write;
+    use std::os::unix::fs::MetadataExt;
+    let dir = Scratch::new("yi-session-half-line")?;
+    let mut repo = JsonlRepo::new(dir.join("sessions"), "/w");
+    let writer = repo.create(CreateOptions::default())?;
+    let path = lock_session(&writer)
+        .file_path()
+        .cloned()
+        .ok_or("no file")?;
+    let message = |text: &str| yi_types::message::AgentMessage::User {
+        content: yi_types::message::UserContent::Text(text.to_owned()),
+        timestamp: 1,
+        attribution: Default::default(),
+    };
+    lock_session(&writer).append_message("main", message("first"))?;
+    let inode = fs::metadata(&path)?.ino();
+    let large = "x".repeat(256 * 1024);
+    let line = {
+        let mut probe = load_session(&path)?;
+        probe.append_message("main", message(&large))?;
+        let text = fs::read_to_string(&path)?;
+        let last = text.lines().last().ok_or("no line")?.to_owned();
+        let shorter = text
+            .strip_suffix(&format!("{last}\n"))
+            .ok_or("no tail")?
+            .to_owned();
+        fs::write(&path, shorter)?;
+        last
+    };
+    let (head, tail) = line
+        .split_at_checked(line.len() / 2)
+        .ok_or("not a boundary")?;
+    let file = fs::OpenOptions::new().append(true).open(&path)?;
+    file.lock()?;
+    (&file).write_all(head.as_bytes())?;
+    let read = load_session(&path)?;
+    assert_eq!(roles(&read)?.len(), 1, "the reader read the half line");
+    assert_eq!(
+        fs::metadata(&path)?.ino(),
+        inode,
+        "a reader replaced the file"
+    );
+    (&file).write_all(format!("{tail}\n").as_bytes())?;
+    file.unlock()?;
+    drop(file);
+    lock_session(&writer).append_message("main", message("third"))?;
+    let after = load_session(&path)?;
+    assert_eq!(roles(&after)?.len(), 3);
     Ok(())
 }

@@ -131,11 +131,19 @@ impl SessionState {
     }
 
     pub fn apply_mutation(&mut self, mutation: Mutation) -> Result<(), SessionError> {
+        let Some(seq) = mutation.seq() else {
+            return Err(SessionError::InvalidEntry(
+                "Invalid session mutation: has no seq".to_owned(),
+            ));
+        };
+        self.apply_as(mutation, seq)
+    }
+
+    /// Applies `mutation` as sequence number `seq`, which a load's recovery may give a line
+    /// whose own number is taken; an unknown line's bytes are never edited to carry it.
+    pub fn apply_as(&mut self, mutation: Mutation, seq: u64) -> Result<(), SessionError> {
         let invalid = |message: String| {
             SessionError::InvalidEntry(format!("Invalid session mutation: {message}"))
-        };
-        let Some(seq) = mutation.seq() else {
-            return Err(invalid("has no seq".to_owned()));
         };
         if seq != self.next_sequence() {
             return Err(invalid(format!("has non-consecutive seq {seq}")));

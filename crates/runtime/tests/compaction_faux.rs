@@ -276,13 +276,14 @@ async fn a_compaction_that_fails_to_write_is_not_applied() -> Result<(), Box<dyn
         .is_ok_and(|outcome| outcome.applied());
     let live = session.messages();
     let error = session.store_error().unwrap_or_default();
-    session.prompt("next ask")?;
-    session.wait_idle().await;
+    // The file is back before the next turn: a turn whose own save fails stops (a separate test).
     std::fs::remove_dir(&path)?;
     std::fs::rename(&aside, &path)?;
-
     let resumed = session_for_compaction(Arc::new(ProviderStream::new(None)));
     resumed.attach_store(repo.open("unsaved")?)?;
+    session.prompt("next ask")?;
+    session.wait_idle().await;
+
     assert_eq!(
         live,
         resumed.messages(),

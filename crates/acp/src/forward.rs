@@ -373,6 +373,12 @@ impl Parent {
                 {
                     self.watch_claims();
                 }
+                if let Some(error) = self.session.take_store_error() {
+                    let said = format!(
+                        "Yi could not save this session: {error}. A run stops at a failed save of the conversation; the next prompt tries to save again."
+                    );
+                    self.forward.emit(notice(said));
+                }
                 if matches!(event, AgentEvent::AgentEnd { .. }) {
                     (self.last_active).store(crate::daemon::now_ms(), Ordering::Relaxed);
                     self.title();

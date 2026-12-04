@@ -1003,3 +1003,90 @@ fn a_title_in_flight_at_a_worker_swap_leaves_the_session_whole() -> TestResult {
     assert!(resumed.get("error").is_none(), "{resumed}");
     Ok(())
 }
+
+/// Each line's sequence number in the session file holding `id`, in file order.
+fn seqs_of(rig: &Rig, id: &str) -> Result<Vec<u64>, Box<dyn Error>> {
+    let text = rig.journal(id)?;
+    let lines = text.lines().skip(1).map(serde_json::from_str::<Value>);
+    Ok((lines.collect::<Result<Vec<_>, _>>()?.iter())
+        .filter_map(|line| line["seq"].as_u64())
+        .collect())
+}
+
+/// Dies with two processes writing one session numbering the same line twice, or one of them
+/// refused: a live `yi acp` and a `yi ask --session` run at once, and the file holds every
+/// prompt under consecutive numbers.
+#[test]
+fn a_live_acp_and_a_second_process_append_to_one_session_in_sequence() -> TestResult {
+    let rig = rig("yi-two-processes")?;
+    let mut acp = private(&rig)(&["--here"])?;
+    acp.request("i", "initialize", json!({"protocolVersion": 2}))?;
+    let id = id_of(&rig.open(&mut acp, None)?)?;
+    run(&mut acp, &id, "first")?;
+    let params = json!({"sessionId": id, "prompt": [{"type": "text", "text": "live"}]});
+    acp.frame(&json!({"jsonrpc": "2.0", "id": "p", "method": "session/prompt", "params": params}))?;
+    let file = (rig.sessions()?.into_iter())
+        .find(|f| f.to_string_lossy().contains(&id))
+        .ok_or("no session file")?;
+    let store = file
+        .parent()
+        .and_then(Path::parent)
+        .ok_or("no session dir")?;
+    let mut ask = crate::yi_bin::yi_command(&rig.dir.join("home"));
+    ask.current_dir(&rig.root)
+        .args(["ask", "--model", "loop/m1", "--here", "--session-dir"]);
+    ask.arg(store).args(["--session", &id, "beside"]);
+    let asked = ask.output()?;
+    assert!(
+        asked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&asked.stderr)
+    );
+    acp.until(&|f| f["params"]["update"]["state"] == "idle" && f["params"]["sessionId"] == id)?;
+    run(&mut acp, &id, "after")?;
+    acp.finish()?;
+    let seqs = seqs_of(&rig, &id)?;
+    let consecutive: Vec<u64> = (1..=seqs.len() as u64).collect();
+    assert_eq!(seqs, consecutive, "a number was written twice or skipped");
+    let journal = rig.journal(&id)?;
+    for said in ["first", "live", "beside", "after"] {
+        assert!(
+            journal.contains(&format!("\"text\":\"{said}\""))
+                || journal.contains(&format!("\"content\":\"{said}\"")),
+            "{said} was not saved"
+        );
+    }
+    Ok(())
+}
+
+/// Dies with a save that fails going unsaid: the session's file stops taking writes, and the
+/// person is told why and where before the run stops; the next prompt saves again.
+#[test]
+fn a_failed_save_is_shown_and_the_next_prompt_saves_again() -> TestResult {
+    let rig = rig("yi-failed-save")?;
+    let mut acp = private(&rig)(&["--here"])?;
+    acp.request("i", "initialize", json!({"protocolVersion": 2}))?;
+    let id = id_of(&rig.open(&mut acp, None)?)?;
+    run(&mut acp, &id, "first")?;
+    let file = (rig.sessions()?.into_iter())
+        .find(|f| f.to_string_lossy().contains(&id))
+        .ok_or("no session file")?;
+    // A path swap, not a chmod: CI runs as root, and a directory refuses the append (EISDIR).
+    let aside = file.with_extension("aside");
+    std::fs::rename(&file, &aside)?;
+    std::fs::create_dir(&file)?;
+    let ran = run(&mut acp, &id, "unsaved");
+    std::fs::remove_dir(&file)?;
+    std::fs::rename(&aside, &file)?;
+    let ran = ran?;
+    let shown =
+        ran.contains("could not save this session") && ran.contains(&file.display().to_string());
+    assert!(shown, "the failed save was not shown: {ran}");
+    run(&mut acp, &id, "saved again")?;
+    acp.finish()?;
+    assert!(
+        rig.journal(&id)?.contains("saved again"),
+        "the next prompt was not saved"
+    );
+    Ok(())
+}
