@@ -231,12 +231,11 @@ skills: catalog ladder, `$name`, Yi's triggered skills | `request_budget::every_
 skills: catalog ladder, `$name`, Yi's triggered skills | `skills_e2e::the_catalog_ladder_keeps_every_name_and_clips_descriptions_first`
 skills: catalog ladder, `$name`, Yi's triggered skills | `journeys::a_typed_dollar_name_points_at_the_skill_before_the_first_reply`
 skills: catalog ladder, `$name`, Yi's triggered skills | `journeys::the_agents_own_words_fire_no_skill` (T2)
-skill classifier | `classifier_e2e::below_the_threshold_a_decision_is_recorded_and_nothing_fires`
-skill classifier | `session_faux::an_unset_classifier_threshold_points_at_0_9_through_attach`
-skill classifier | `classifier_e2e::a_dead_sidecar_trips_the_breaker_and_says_so_once` (T1)
-skill classifier | `classifier_e2e::a_page_at_the_cut_is_flagged_and_a_clean_one_journals_nothing` (T1)
-skill classifier | `classifier_e2e::a_flagged_page_reaches_the_prompt_marked_and_keeps_its_line` (T1)
-skill classifier | `web_search::a_child_spawned_by_a_screened_root_marks_and_journals_its_own_page` (T1)
+classifier approvals and injection screening | `session_faux::an_armed_classifier_never_selects_a_skill` (T1)
+classifier approvals and injection screening | `classifier_e2e::a_dead_sidecar_trips_the_breaker_and_says_so_once` (T1)
+classifier approvals and injection screening | `classifier_e2e::a_page_at_the_cut_is_flagged_and_a_clean_one_journals_nothing` (T1)
+classifier approvals and injection screening | `classifier_e2e::a_flagged_page_reaches_the_prompt_marked_and_keeps_its_line` (T1)
+classifier approvals and injection screening | `web_search::a_child_spawned_by_a_screened_root_marks_and_journals_its_own_page` (T1)
 runtime facts on the tools: bash contract, chain-stop note, reducer ranges, `ask_user` where someone answers | `tools::a_stopped_chain_says_so_beside_the_exit_code`
 runtime facts on the tools: bash contract, chain-stop note, reducer ranges, `ask_user` where someone answers | `ask_user::a_question_ends_the_turn_and_lists_its_options` (T0)
 session mining: deterministic signals + the prompt drift gate | `extract.py --selfcheck` (run by `check_guardrails.sh`)
@@ -666,7 +665,7 @@ todo tool + loop coupling | `todo_coupling::an_impossibility_is_a_phrase_of_its_
 todo tool + loop coupling | `todo_e2e::a_done_with_no_target_keeps_blocked_rows_and_names_them` (T0)
 permission modes/rules/holds, deterministic auto | `gate::tests::a_headless_refusal_names_the_model_remedies_and_never_a_persons_flag`
 permission modes/rules/holds, deterministic auto | `cli_surfaces::a_headless_denial_names_the_call_exits_4_and_prints_an_entry_that_runs_it`
-skill classifier | `session_faux::three_approval_failures_deliver_one_breaker_notice`
+classifier approvals and injection screening | `session_faux::three_approval_failures_deliver_one_breaker_notice`
 kernel + ipython + rlm() subagents | `kernel_bootstrap::tests::the_note_points_at_help_on_one_name`
 skills: catalog ladder, `$name`, Yi's triggered skills | `skills_e2e::every_skill_file_the_binary_ships_is_under_a_skill_root`
 custom providers | `custom_providers::a_declared_provider_streams_through_its_own_base_url_and_key` (T2)

@@ -40,7 +40,6 @@ Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `p
 | `sandbox.hostRecipes` | a call and the paths pinned to the trunk on origin, under which it runs outside the sandbox; edit in config.json. | next session |
 | `classifier.url` | the sidecar's address; unset, the daemon starts one. | daemon restart |
 | `classifier.timeoutMs` | one decision's deadline. | next session |
-| `classifier.threshold` | the confidence it acts on; unset is 0.9, 1 records without pointing. | next session |
 | `classifier.approve` | before approval existed: false waits for the user. | next session |
 | `classifier.approval` | when it answers an auto-mode ask; unset is instant. One of `instant`, `after-delay`, `wait-for-user`. | next session |
 | `classifier.allowAt` | confidence at which it allows a command. | next session |

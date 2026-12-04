@@ -177,7 +177,6 @@ fn leaves() -> Vec<String> {
             fields!(ClassifierConfig {
                 url,
                 timeout_ms,
-                threshold,
                 approve,
                 approval,
                 allow_at,
@@ -330,12 +329,6 @@ fn a_value_past_a_bound_or_of_the_wrong_type_is_refused_with_the_rule() -> Resul
     assert_eq!(
         refusal(depth, &json!(1.5)).as_deref(),
         Some("rlm.maxDepth takes a whole number")
-    );
-    let threshold = find("classifier.threshold")?;
-    assert_eq!(refusal(threshold, &json!(0.85)), None);
-    assert_eq!(
-        refusal(threshold, &json!(-0.1)).as_deref(),
-        Some("classifier.threshold takes at least 0")
     );
     let mode = find("permissions.mode")?;
     assert_eq!(

@@ -347,7 +347,6 @@ pub struct RuleEngine {
     state: Mutex<FireState>,
     deliver: Mutex<Option<DeliverFn>>,
     fetch: Mutex<Option<Arc<FetchLog>>>,
-    classifier: Mutex<Option<Arc<crate::classifier::SkillClassifier>>>,
     repeats: Mutex<Option<BTreeMap<String, u32>>>,
 }
 
@@ -455,7 +454,6 @@ impl RuleEngine {
             state: Mutex::new(FireState::default()),
             deliver: Mutex::new(None),
             fetch: Mutex::new(None),
-            classifier: Mutex::new(None),
             repeats: Mutex::new(None),
         }
     }
@@ -485,12 +483,6 @@ impl RuleEngine {
         }
     }
 
-    pub fn set_classifier(&self, classifier: Arc<crate::classifier::SkillClassifier>) {
-        if let Ok(mut slot) = self.classifier.lock() {
-            *slot = Some(classifier);
-        }
-    }
-
     pub fn set_fetch(&self, log: Arc<FetchLog>) {
         if let Ok(mut slot) = self.fetch.lock() {
             *slot = Some(log);
@@ -501,11 +493,6 @@ impl RuleEngine {
     pub fn rearm(&self) {
         if let Ok(mut state) = self.state.lock() {
             state.rearm();
-        }
-        if let Ok(slot) = self.classifier.lock()
-            && let Some(classifier) = slot.as_ref()
-        {
-            classifier.rearm();
         }
     }
 
@@ -674,13 +661,6 @@ impl RuleEngine {
             return Vec::new();
         };
         let mut texts = Vec::new();
-        let classifier = self.classifier.lock().ok().and_then(|slot| slot.clone());
-        let mut pointed: Vec<String> = rules
-            .iter()
-            .filter(|rule| self.skill_already_loaded(&state, rule))
-            .filter_map(skill_name)
-            .map(str::to_owned)
-            .collect();
         let mut counted = 0_usize;
         let mut dropped = Vec::new();
         for rule in &rules {
@@ -700,31 +680,19 @@ impl RuleEngine {
             if self.skill_already_loaded(&state, rule) {
                 continue;
             }
-            if !named && classifier.as_ref().is_some_and(|c| c.has_pointed(name)) {
-                continue;
-            }
             if !named {
                 // A dropped pointer is not latched, so the next message that matches it delivers.
                 if counted >= POINTER_CAP {
                     dropped.push(format!("{SKILL_ADDRESS}{name}"));
                     continue;
                 }
-                if classifier.as_ref().is_some_and(|c| !c.claim(name)) {
-                    continue;
-                }
                 counted += 1;
-            } else if let Some(classifier) = &classifier {
-                classifier.claim(name);
             }
             state.mark(&evidence);
-            pointed.push(name.to_owned());
             let shown = if named { mention.as_str() } else { needle };
             texts.push(self.render_reminder(rule, shown));
         }
         drop(state);
-        if let Some(classifier) = classifier {
-            classifier.consult(&text, pointed);
-        }
         if let Some(last) = texts.last_mut()
             && !dropped.is_empty()
         {

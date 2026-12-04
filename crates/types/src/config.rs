@@ -581,14 +581,13 @@ pub enum ModeName {
     Yolo,
 }
 
-/// `classifier`: the endpoint's URL, one decision's deadline, and the confidence it points at
-/// (0.9 when unset). The bearer is the OpenRouter key.
+/// `classifier`: the endpoint's URL, one decision's deadline, and approval and screening cuts.
+/// The bearer is the OpenRouter key.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ClassifierConfig {
     pub url: Option<String>,
     pub timeout_ms: Option<u64>,
-    pub threshold: Option<serde_json::Number>,
     /// Before `approval` existed: `false` is `wait-for-user`, `true` is `instant`.
     pub approve: Option<bool>,
     /// When the classifier answers an auto-mode approval; unset is `instant`.
@@ -657,6 +656,10 @@ const REMOVED: &[(&str, &str)] = &[
     (
         "models.autoReview",
         "the model auto-reviewer was removed; an ask the classifier does not settle goes to you",
+    ),
+    (
+        "classifier.threshold",
+        "skill selection is local and uses no remote threshold",
     ),
 ];
 
