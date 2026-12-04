@@ -49,6 +49,7 @@ mod console_drive;
 mod container_root;
 mod custom_providers;
 mod daemon_words;
+mod fireworks_login;
 mod install_script;
 mod journeys;
 mod kimi_login;

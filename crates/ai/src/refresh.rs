@@ -30,8 +30,21 @@ fn adapter(provider: &str) -> Option<(&'static str, &'static str, Value)> {
             "https://openrouter.ai/api/v1",
             json!({"off": null}),
         ),
+        "fireworks" => (
+            "openai-completions",
+            "https://api.fireworks.ai/inference/v1",
+            json!({"off": null, "minimal": "low", "xhigh": "max", "max": "max"}),
+        ),
         _ => return None,
     })
+}
+
+/// Invariant: models.dev keys Fireworks as `fireworks-ai`, so a lookup by Yi's id misses it.
+fn models_dev_key(provider: &str) -> &str {
+    match provider {
+        "fireworks" => "fireworks-ai",
+        other => other,
+    }
 }
 
 pub fn list_url(provider: &str) -> Option<String> {
@@ -40,7 +53,7 @@ pub fn list_url(provider: &str) -> Option<String> {
             "anthropic" => "https://api.anthropic.com/v1/models",
             "openai" => "https://api.openai.com/v1/models",
             "openrouter" => "https://openrouter.ai/api/v1/models",
-            "cursor" => crate::cursor::MODELS_URL,
+            "fireworks" => "https://api.fireworks.ai/inference/v1/models",
             "kimi" => return crate::kimi::api_base().map(|base| format!("{base}/models")),
             _ => return None,
         }
@@ -138,7 +151,7 @@ pub fn catalog_from(
 ) -> Value {
     let mut by_id: Map<String, Value> = Map::new();
     let entries = models_dev
-        .get(provider)
+        .get(models_dev_key(provider))
         .and_then(|p| p.get("models"))
         .and_then(Value::as_object);
     for (id, entry) in entries.into_iter().flatten() {
