@@ -7,7 +7,7 @@ use crate::callout::callout;
 use crate::colors::{ColorTier, Theme, name_accent};
 use crate::diffview;
 use crate::markdown;
-pub(crate) use crate::result_paint::CommandCache;
+use crate::result_paint::CommandCache;
 use crate::wrap::{capped, clipped, wrap_line};
 use yi_types::status_mark::StatusMark;
 use yi_types::subagent::{ChildActivity, ChildFlag};

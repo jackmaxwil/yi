@@ -2671,7 +2671,6 @@ def gate_selfcheck():
     return errs
 
 
-@without_env("FIXER_STOPS")
 def waits_selfcheck():
     """attempt() over stand-ins: a red base and a hand-off post one comment, set no label, and wait."""
     errs, module, bot = [], sys.modules[__name__], {"user": {"login": pr_review.BOT}}

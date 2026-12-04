@@ -204,7 +204,7 @@ fn live_lines(app: &mut App, spinner: usize, theme: &crate::colors::Theme) -> Ve
         };
         live_lines.extend(rows);
     } else {
-        app.pen_command_cache = crate::cell::CommandCache::default();
+        app.pen_command_cache = crate::result_paint::CommandCache::default();
     }
     for tool in &app.live_tools {
         let since = app.tool_started.get(&tool.call_id);

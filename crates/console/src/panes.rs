@@ -633,8 +633,7 @@ fn trace_rows(
         Some(_) => 0..cap.min(total),
         None => 0..total,
     };
-    let mut lang =
-        yi_tui::highlight::lang_for(yi_tui::pycell::chip(code)).filter(|_| theme.result_color);
+    let mut lang = yi_tui::highlight::lang_for(yi_tui::pycell::chip(code));
     let mut out: Vec<Line<'static>> = Vec::new();
     for (at, (kind, line)) in rows.iter().enumerate().skip(kept.start).take(kept.len()) {
         let mut spans = vec![if at == mark {
@@ -681,7 +680,7 @@ fn capped(
         Some(language) => yi_tui::highlight::lang_for(language),
         None => yi_tui::result_paint::sniff(&clean),
     };
-    let mut painter = yi_tui::result_paint::Painter::card(lang, theme, true);
+    let mut painter = yi_tui::result_paint::Painter::new(lang);
     let rows =
         yi_tui::result_paint::paint_rows(&clean, &mut painter, lead, style, width, &indent, theme);
     cap_rows(rows, (cap, tail, full), noun, theme)
@@ -775,8 +774,7 @@ fn code_rows(code: &str, width: usize, full: bool, theme: &Theme) -> Vec<Line<'s
     } else {
         lines.len().min(CODE_ROWS)
     };
-    let mut lang =
-        yi_tui::highlight::lang_for(yi_tui::pycell::chip(code)).filter(|_| theme.call_color);
+    let mut lang = yi_tui::highlight::lang_for(yi_tui::pycell::chip(code));
     let base = Style::default().fg(theme.text);
     let mut out = Vec::new();
     for (index, line) in lines.iter().take(shown).enumerate() {

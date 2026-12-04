@@ -206,6 +206,15 @@ fn line_slice(path: &str, line: &str, symbol: Option<String>, role: &str) -> Con
     }
 }
 
+fn split_path_line(at: &str) -> (&str, &str) {
+    match at.rsplit_once(':') {
+        Some((path, line)) if line.chars().all(|c| c.is_ascii_digit()) && !line.is_empty() => {
+            (path, line)
+        }
+        _ => (at, ""),
+    }
+}
+
 /// Incident: a path-qualified name missed; ripwire takes `name` or `Type::name`.
 fn bare(symbol: &str) -> String {
     let mut parts = symbol.rsplit("::");
@@ -367,7 +376,7 @@ fn neighborhood_one(symbol: &str, repo_root: &Path, context: &ToolContext) -> Re
         let mut shown = 0_usize;
         for row in rows {
             let at = field(row, "p");
-            let (path, line) = yi_types::split_path_line(&at).unwrap_or((at.as_str(), ""));
+            let (path, line) = split_path_line(&at);
             if is_walled(repo_root, path, context) {
                 walled_hidden = walled_hidden.saturating_add(1);
                 continue;
@@ -483,7 +492,7 @@ fn uses_of(
     for hit in &hits {
         let at = attr(hit, "p");
         let role = attr(hit, "role");
-        let (path, line) = yi_types::split_path_line(&at).unwrap_or((at.as_str(), ""));
+        let (path, line) = split_path_line(&at);
         if is_walled(repo_root, path, context) {
             walled_hidden = walled_hidden.saturating_add(1);
             continue;

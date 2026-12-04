@@ -488,7 +488,11 @@ pub fn lines(
     }
     let raw_stdout = string(&cell.details, "stdout");
     let (stdout, trailing) = split_traceback(&raw_stdout);
-    let (plain, error) = (theme.tool_text(), Style::default().fg(theme.error));
+    let plain = theme.tool_text();
+    let error = match theme.result_color {
+        true => Style::default().fg(theme.error),
+        false => plain,
+    };
     for (text, style) in [
         (stdout.to_owned(), plain),
         (string(&cell.details, "result"), plain),

@@ -169,7 +169,23 @@ pub(crate) fn printed(command: &str) -> Option<Lang> {
         });
         let mut skip_pattern =
             matches!(program, "grep" | "egrep" | "fgrep" | "rg") && !explicit_pattern;
-        for word in words.filter(|word| !word.starts_with(['-', '<', '>'])) {
+        let mut quote: Option<char> = None;
+        for word in words {
+            // Invariant: a quoted span is one argument, so no word of `"see README.md"` is a file.
+            if let Some(open) = quote {
+                quote = (!word.ends_with(open)).then_some(open);
+                continue;
+            }
+            if let Some(open) = word.chars().next().filter(|c| matches!(c, '"' | '\''))
+                && (word.len() == 1 || !word.ends_with(open))
+            {
+                quote = Some(open);
+                skip_pattern = false;
+                continue;
+            }
+            if word.starts_with(['-', '<', '>']) {
+                continue;
+            }
             if skip_pattern {
                 skip_pattern = false;
                 continue;

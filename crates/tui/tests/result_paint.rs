@@ -190,7 +190,13 @@ fn a_shell_result_colours_the_code_its_command_printed() {
 #[test]
 fn grep_pattern_is_not_a_printed_file() {
     for program in ["grep", "egrep", "fgrep", "rg"] {
-        for args in ["-n \"README.md\"", "--regexp=README.md", "-eREADME.md"] {
+        for args in [
+            "-n \"README.md\"",
+            "-n \"see README.md\"",
+            "-n 'see the README.md here'",
+            "--regexp=README.md",
+            "-eREADME.md",
+        ] {
             let command = format!("{program} {args} src/lib.rs");
             let spans = done("bash", &command, &["35:use std::io;"]);
             assert!(
@@ -575,6 +581,20 @@ fn a_grey_card_colours_nothing_it_ran_and_a_coloured_one_all_of_it() {
         (ToolStatus::Done, ran.clone()),
     );
     assert!(!carries(&cell, "import", Token::Keyword), "{cell:?}");
+    let raised =
+        json!({ "code": "1/0", "error": { "traceback": ["ZeroDivisionError: division by zero"] } });
+    let cell = card_in(
+        &grey(),
+        "ipython",
+        "x",
+        &[],
+        (ToolStatus::Failed, raised.clone()),
+    );
+    let raised_in = |cell: &Spans, fg| {
+        cell.iter()
+            .any(|(t, s)| t.contains("ZeroDivisionError") && s.fg == fg)
+    };
+    assert!(raised_in(&cell, tone), "{cell:?}");
 
     let spans = card_in(&theme(), "bash", command, &rows, done);
     assert!(carries(&spans, "\"^FAIL\"", Token::Str), "{spans:?}");
@@ -590,6 +610,8 @@ fn a_grey_card_colours_nothing_it_ran_and_a_coloured_one_all_of_it() {
     );
     let cell = card_in(&theme(), "ipython", "x", &[], (ToolStatus::Done, ran));
     assert!(carries(&cell, "import", Token::Keyword), "{cell:?}");
+    let cell = card_in(&theme(), "ipython", "x", &[], (ToolStatus::Failed, raised));
+    assert!(raised_in(&cell, Some(theme().error)), "{cell:?}");
 }
 
 #[test]

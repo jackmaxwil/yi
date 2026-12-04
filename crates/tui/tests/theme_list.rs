@@ -125,21 +125,23 @@ fn a_new_palette_leaves_a_scrolled_pane_where_it_was() {
 
 #[test]
 fn a_new_palette_keeps_the_tool_color_setting() {
-    let mut coloured = yi_tui::colors::Theme::new(yi_tui::colors::ColorTier::TrueColor, true);
-    coloured.call_color = false;
-    let mut app = App::new(
-        common::options(),
-        coloured,
-        yi_tui::keymap::default_keymap(),
-        80,
-    );
-    let light = yi_tui::colors::Theme::new(yi_tui::colors::ColorTier::TrueColor, false);
-    app.set_theme(light);
-    assert_eq!(
-        app.card_colours(),
-        (false, true),
-        "a palette change reset the tool card settings"
-    );
+    for switches in [(false, true), (true, false)] {
+        let mut coloured = yi_tui::colors::Theme::new(yi_tui::colors::ColorTier::TrueColor, true);
+        (coloured.call_color, coloured.result_color) = switches;
+        let mut app = App::new(
+            common::options(),
+            coloured,
+            yi_tui::keymap::default_keymap(),
+            80,
+        );
+        let light = yi_tui::colors::Theme::new(yi_tui::colors::ColorTier::TrueColor, false);
+        app.set_theme(light);
+        assert_eq!(
+            app.card_colours(),
+            switches,
+            "a palette change reset the tool card settings"
+        );
+    }
 }
 
 #[test]
