@@ -936,14 +936,14 @@ fn a_rebuild_inside_one_launch_keeps_the_budgets_count() -> TestResult {
     Ok(())
 }
 
-/// Dies with the served worker's mark reaching a process the worker started: a `yi acp` its
-/// bash ran would read itself as served and keep a journaled deadline.
+/// Dies with the served worker's mark or the pinned host reading reaching a process the worker
+/// started: a `yi acp` its bash ran would read itself as served, or admit past the host's load.
 #[test]
 fn a_served_workers_bash_holds_no_served_mark() -> TestResult {
     let rig = rig("yi-words-mark")?;
     let mut client = rig.client()?;
     let id = id_of(&rig.open(&mut client, None)?)?;
-    let probe = r#"call bash {"command":"printenv YI_SERVED_WORKER || echo absent-$((6*7))"}"#;
+    let probe = r#"call bash {"command":"printenv YI_SERVED_WORKER || printenv YI_HOST_SAMPLE || echo absent-$((6*7))"}"#;
     let ran = run(&mut client, &id, probe)?;
     // The sum is the shell's, so the prompt's own text cannot pass for the answer.
     assert!(rig.journal(&id)?.contains("absent-42"), "{ran}");
