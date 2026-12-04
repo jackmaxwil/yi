@@ -1,8 +1,9 @@
 ---
 name: theme
 description: >
-  Look of the chat: tool cards grey or coloured (`theme.toolColor`), and the
-  palette for a dark or a light terminal (`theme.dark`, `theme.light`). Use when
+  Look of the chat: tool calls and their results grey or coloured (`theme.callColor`,
+  `theme.resultColor`), and the palette for a dark or a light terminal (`theme.dark`,
+  `theme.light`). Use when
   asked to colour tool calls and their results, to make them grey again, or to
   change or write a theme.
 ---
@@ -11,32 +12,42 @@ description: >
 
 Config in `~/.yi/config.json`; all of it is optional.
 
-    "theme": { "toolColor": true|false,   unset or false: every tool result is one quiet tone
+    "theme": { "callColor": true|false,   the code a tool call ran; unset or true: coloured
+               "resultColor": true|false, a tool call's result; unset or true: coloured
                "dark":  "<name>",         the palette on a dark terminal; unset, built in
                "light": "<name>" }        the palette on a light terminal; unset, built in
 
 ## Grey or coloured tool cards
 
-`theme.toolColor` decides every tool result at once: the rows of a read, an edit or a search,
-shell output, and a notebook cell's output. The code a call ran, a shell command or a notebook
-cell, is highlighted whatever it says.
+A tool card has two sides and a switch for each. Both are on unless set to `false`.
 
-- Unset or `false`: all of it is one quiet tone on the plain ground. No language colour and no
-  colour a program printed. Three marks stay: a word such as `FAIL`, `error`, `warning` or `ok`
-  at the start of an output row, the tint on a file path, and a read's dim line numbers. The
-  rail, a failed call's red, an edit's added and removed rows and the tool's own label keep
-  their colour too.
-- `true`: all of it is coloured. Files by their language, shell output by what it holds (JSON,
-  a diff, a script), a program's own colour codes as colour, file paths in the path tint.
+- `theme.callColor`: the code a call ran, a shell command or a notebook cell. On, it is
+  highlighted by its language. Off, it is one tone.
+- `theme.resultColor`: what came back, the rows of a read, an edit or a search, shell output and
+  a notebook cell's output. On, all of it is coloured: files by their language, a program's own
+  colour codes as colour, file paths in the path tint, and a word such as `FAIL`, `error`,
+  `warning` or `ok` at the start of an output row. Shell output is coloured by the files its
+  command printed (`cat`, `sed`, `head`, `tail`, `grep`), each search hit by its own file, and
+  otherwise by what it holds (JSON, a diff, a script). Off, all of it is grey, one quiet tone on
+  the plain ground: no language colour, no path tint, no coloured word and no colour a program
+  printed. A read's line numbers are dimmer than its code.
 
-There is no setting per tool. Asked for "colour only on reads", say so and offer the one switch.
+Neither side mixes: a side that is off holds no colour, a side that is on has no grey code. The
+rail, a failed call's red, an edit's added and removed rows and the tool's own label are the
+card's frame and stay as they are.
 
-A person can flip it in the console's settings pane, Interface tab, row "Tool card colour". Either
-way it takes effect when the console or the solo chat next starts.
+`theme.toolColor` is the older single switch. It is read wherever `callColor` or `resultColor` is
+unset, so `"toolColor": false` alone still turns the whole card grey.
+
+There is no setting per tool. Asked for "colour only on reads", say so and offer the two switches.
+
+A person can flip them in the console's settings pane, Interface tab, rows "Tool call colour" and
+"Tool result colour". Either way a change takes effect when the console or the solo chat next
+starts.
 
 ## Palettes
 
 `theme.dark` and `theme.light` each name a shipped theme or `~/.yi/themes/<name>.json`. The
 console's settings pane and solo `/theme` list them, preview one as the list moves and save it
 on Enter. A theme file's `colors` keys replace the roles Yi paints; a theme never changes
-`theme.toolColor`.
+the two tool card switches.

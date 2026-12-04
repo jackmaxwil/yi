@@ -97,6 +97,7 @@ pub fn run_tui_command(args: &Args, initial_prompt: Option<String>) -> i32 {
             deadline_secs: common.deadline_secs,
             width: common.width,
             height: common.height,
+            theme: config().theme.clone(),
         };
         let session = std::sync::Arc::new(session);
         let code = yi_tui::run_headless(

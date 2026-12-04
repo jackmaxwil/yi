@@ -201,7 +201,7 @@ That is every default written out; an empty file does the same. `model` has no d
 | `models.summarizer`, `.advisor` | main, off | compaction, titles; a second model that reviews the work |
 | `models.rewriter`, `.suggester` | off | restate your draft before it is sent; suggest the next prompt |
 | `models.classifier` | off | TypeSafe's Jev through OpenRouter (`typesafe/jev-1.13`) as the permission and skill classifier; typed messages and judged commands leave the machine |
-| `theme.dark`, `.light`, `.toolColor` | built in, off | one of 104 shipped themes or `~/.yi/themes/<name>.json`; colour tool results |
+| `theme.dark`, `.light`, `.callColor`, `.resultColor` | built in, on, on | one of 104 shipped themes or `~/.yi/themes/<name>.json`; colour a tool call, and its result, or draw either grey |
 | `permissions.mode`, `permissions.allow` | `auto`, none | `ask`, `auto` or `yolo`; calls that run unasked |
 | `routing` | none | OpenRouter's `provider` object |
 | `tui.pace` | 100 | reveal speed, percent |
