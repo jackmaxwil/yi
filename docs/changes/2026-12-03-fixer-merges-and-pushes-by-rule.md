@@ -2,6 +2,7 @@
 issue: Refs #2546
 cut: none scripts/pr_autofix.py
 shares: #2640 both change scripts/pr_autofix.py; that pull request settles change files in reprice, accept and fixed, this one types the merge and push refusals and widens hopeless, and the two meet on the crossing table and beside the hook's hand-off
+shares: #2641 both change scripts/pr_autofix.py; that pull request keeps the fixer turning on a refusal and owns the hand-off lines that call hopeless, this one widens hopeless itself and leaves those lines alone
 shares: #2638 both change scripts/pr_autofix.py; that pull request stages a resolved deletion and seals the selfchecks, this one types the merge and push refusals
 shares: #2636 both change scripts/pr_autofix.py; that pull request keeps credentials out of the worker, this one types the merge and push refusals
 shares: #2635 both change scripts/pr_autofix.py; that pull request runs the fixer as a program in shadow, this one types the merge and push refusals

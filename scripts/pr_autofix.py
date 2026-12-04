@@ -1316,7 +1316,7 @@ def gate_in(clone, pr, lanes, answer, tried=0, stops="off", paid=(), asked=False
         seen.update({"shadow": "bought" if again else "unknown"} if again or not names else {})
     for turn in range(2):
         if hopeless(refused):
-            raise Handoff(f"the gate refused what no model can change: {hopeless(refused)}:\n" + refused)
+            raise Handoff("the gate refused what no model can change:\n" + refused)
         unmeasured(clone)
         before = snapshot(clone)
         said = answer(gate_prompt(pr, lanes, refused), model, deadline=FIX_SECS if turn == 0 else REPAIR_SECS)
@@ -1518,10 +1518,13 @@ def in_worker(work, op, args):
 
 # What a worker may raise, each with how its arguments cross as JSON. The reply is never a pickle: the
 # worker shares a user with the PR's code, so whatever it says is that code's to forge.
-CROSSING = {Missed: None, Handoff: None, Refused: None, Flaky: None, forge.Unanswered: None, Capped: (lambda err: [err.cap, err.price], lambda args: args),
+CROSSING = {Missed: None, Handoff: None, Flaky: None, forge.Unanswered: None, Capped: (lambda err: [err.cap, err.price], lambda args: args),
             Declined: (lambda err: [str(err), err.highs], lambda args: args),
             BaseRed: (lambda err: [err.base_ref, sorted(err.tests)], lambda args: [args[0], {tuple(t) for t in args[1]}]),
             subprocess.TimeoutExpired: (lambda err: [str(err.cmd), err.timeout], lambda args: args)}
+
+
+CROSSING[Refused] = None
 
 
 def sent(err):
@@ -1687,7 +1690,7 @@ def fixed(work, pr, ask, meter, kind, rnd, tried, stopped, lanes, split=False, r
         # cap; a hook's FAIL lines are a task the model can do, so it gets one turn at them.
         refused = failures(committed.stdout + committed.stderr)
         if hopeless(refused):
-            raise Handoff(f"the commit hook refused what no model can change: {hopeless(refused)}:\n" + refused)
+            raise Handoff("the commit hook refused what no model can change:\n" + refused)
         if kind != "conflict":
             unmeasured(clone)
         before = snapshot(clone)
@@ -4533,7 +4536,8 @@ def refusal_cases():
             errs.append(f"a push the forge never answered read {got!r} after {tries.read_text().count('try') if tries.exists() else 0} tries, not a blip retried once")
         # A refusal no model edit cures is handed off with who resolves it, after one turn and not two.
         got, turns = pushed("t-hook")
-        if not (isinstance(got, Handoff) and "baselines/env_vars.json, which a person adds" in str(got)) or len(turns) != 1:
+        if not (isinstance(got, Handoff) and "undeclared env var" in str(got)) or len(turns) != 1 \
+                or "baselines/env_vars.json, which a person adds" not in hopeless(str(got)):
             errs.append(f"an undeclared env var in the hook read {type(got).__name__} {str(got)[:200]!r} after {len(turns)} turn(s)")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
