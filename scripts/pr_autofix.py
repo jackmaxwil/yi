@@ -1562,8 +1562,11 @@ def asker(ask, clone, sessions, meter, rooms):
         if not calls:
             charge(rooms, model)
         calls.append(model)
-        return ask(prompt, schema, clone, write=True, deadline=deadline, model=model[0], thinking=model[1], env=scrubbed(),
-                   sessions=sessions, meter=meter)
+        try:
+            return ask(prompt, schema, clone, write=True, deadline=deadline, model=model[0], thinking=model[1], env=scrubbed(),
+                       sessions=sessions, meter=meter)
+        except pr_review.Unbuilt as err:
+            raise Handoff(f"the fixer's worker could not build yi from main, which no model or pull request can change: {err}") from None
     return answer
 
 
@@ -2181,6 +2184,8 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0):
             reason, verdict = f"deferred {DEFERS} times on this head: {reason}", "failed"
     finally:
         forge_pr.set_label(repo, number, ids, "autofix:working", False)
+    if reason:
+        print(pr_review.tape.scrub(f"#{number}: {verdict}: {reason}"))
     # What the comment promises: twice it names the hour the label clears itself, then it stays.
     if verdict == "failed":
         fields["retry"] = (f"`autofix:failed` clears itself at {hourly(time.time() + RETRY_AFTER)}, when the next pass tries again"
@@ -3652,6 +3657,19 @@ def box_selfcheck(tmp):
     return errs
 
 
+def unbuilt_cases():
+    """A worker that cannot build yi hands off in cargo's own words, which no model or pull request can change."""
+    def ask(*args, **options):
+        raise pr_review.Unbuilt(101, ["cargo", "build", "-q", "-p", "yi-cli"], "", "error[E0425]: cannot find value `gone` in this scope")
+    try:
+        asker(ask, ROOT, ROOT, bot_meter.Meter(), None)("p", TIERS[0])
+    except Handoff as err:
+        return [] if "error[E0425]" in str(err) and "could not build yi from main" in str(err) else [f"a failed yi build handed off as {err}"]
+    except BaseException as err:
+        return [f"a failed yi build read as {type(err).__name__}: {err}"[:300]]
+    return ["a failed yi build answered"]
+
+
 def deletion_cases():
     """A fix stages and commits what it resolved, a deletion included: #2596's modify/delete conflict resolved by keeping
     the branch's deletion, the same conflict resolved by keeping main's edit, and a findings fix that deletes a file."""
@@ -4405,7 +4423,7 @@ def checks():
     installed_passwd, box = PASSWD, pathlib.Path(tempfile.mkdtemp(prefix="yi-autofix-passwd-"))
     try:
         PASSWD = box / "passwd"
-        errs = ledger_bytes_cases() + unread_git_cases() + unanswered_cases() + merge_selfcheck() + gate_selfcheck() + waits_selfcheck() + confined_selfcheck() + base_lane_selfcheck() + stops_selfcheck() + deletion_cases()
+        errs = ledger_bytes_cases() + unread_git_cases() + unanswered_cases() + merge_selfcheck() + gate_selfcheck() + waits_selfcheck() + confined_selfcheck() + base_lane_selfcheck() + stops_selfcheck() + deletion_cases() + unbuilt_cases()
         errs += [f"the shared-red rule's {name} condition disabled and every case still passes" for name in refuted_conditions()]
         errs += outage_cases() + outage_flow_selfcheck() + tier_selfcheck() + day_sign_selfcheck() + foreign_status_cases()
         module = sys.modules[__name__]
