@@ -22,6 +22,10 @@ pub fn wire(
         wiring.family_dir.clone(),
         wiring.session_sandbox(),
     );
+    if let Some(name) = &wiring.wall.container {
+        let _one_wall_per_store = store.container.set(name.clone());
+    }
+    store.set_fence(wiring.session_fence());
     session.set_spec(Arc::clone(&store));
     tools.push(Arc::new(tool::SpecTool::new(store)));
 }
@@ -102,6 +106,10 @@ pub struct SpecStore {
     family_cache: crate::file_cache::Slot<Spec>,
     /// What a model-written check runs under: the same profile `bash` gets.
     sandbox: Option<yi_tools::Sandbox>,
+    /// The session's container, which every check runs in when set.
+    pub(crate) container: std::sync::OnceLock<String>,
+    /// The session's wall and scope, put into `sandbox` as each check starts.
+    fence: std::sync::OnceLock<crate::wall::Fence>,
 }
 
 impl SpecStore {
@@ -124,6 +132,8 @@ impl SpecStore {
             family,
             family_cache: crate::file_cache::Slot::default(),
             sandbox,
+            container: std::sync::OnceLock::new(),
+            fence: std::sync::OnceLock::new(),
         });
         this.rehydrate();
         this
@@ -173,8 +183,19 @@ impl SpecStore {
         &self.cwd
     }
 
-    pub(crate) fn sandbox(&self) -> Option<&yi_tools::Sandbox> {
-        self.sandbox.as_ref()
+    /// The profile a check runs under, its fence built now; refused, naming why, when it cannot be.
+    pub(crate) fn sandbox(&self) -> Result<Option<yi_tools::Sandbox>, String> {
+        let Some(mut profile) = self.sandbox.clone() else {
+            return Ok(None);
+        };
+        if let Some(fence) = self.fence.get() {
+            fence(&mut profile)?;
+        }
+        Ok(Some(profile))
+    }
+
+    pub(crate) fn set_fence(&self, fence: crate::wall::Fence) {
+        let _wired_once = self.fence.set(fence);
     }
 
     pub fn last_run(&self) -> Option<Run> {
@@ -298,7 +319,11 @@ impl SpecStore {
             &self.cwd,
             CHECK_TIMEOUT_MAX,
             RunKind::Baseline,
-            self.sandbox.as_ref(),
+            self.sandbox()
+                .as_ref()
+                .map(Option::as_ref)
+                .map_err(String::as_str),
+            self.container.get().map(String::as_str),
         );
         self.record_run(&baseline);
         let mut facts = Vec::new();
@@ -378,7 +403,11 @@ impl SpecStore {
             &self.cwd,
             frozen.timeout,
             kind,
-            self.sandbox.as_ref(),
+            self.sandbox()
+                .as_ref()
+                .map(Option::as_ref)
+                .map_err(String::as_str),
+            self.container.get().map(String::as_str),
         );
         self.record_run(&run);
         {

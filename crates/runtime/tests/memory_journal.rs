@@ -73,8 +73,10 @@ fn fifty_thousand_record_chain(
     grow(store, 50_000)?;
     before_large()?;
     let large = fastest_read(store, "fgj-forge-cli")?;
+    // Incident: a 3x bound failed at 4x on a loaded runner (5.0 ms against 1.3 ms); a replay of
+    // the 50,000 records costs hundreds of times the tail read, so 10x still catches one.
     assert!(
-        large <= small.saturating_mul(3),
+        large <= small.saturating_mul(10),
         "a read at 50,000 records took {large:?}, at 1,000 {small:?}"
     );
     records(store)

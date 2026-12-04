@@ -2,9 +2,9 @@
 
 Host-written notes that outlive a session: one markdown file per fact, an index file, and a usage
 counter per store. The model requests a write or a read through kernel verbs; the host validates,
-renders and writes every file. The only part that reaches a prompt is one untrusted yard block
-ranked by the first typed prompt, with the bodies that prompt earns. `§N` refers to
-[YI_DESIGN.md](YI_DESIGN.md).
+renders and writes every file. The prompt carries a trusted `# Memory` write doctrine as a system
+slot, and one untrusted yard block ranked by the first typed prompt, with the bodies that prompt
+earns. `§N` refers to [YI_DESIGN.md](YI_DESIGN.md).
 
 Invariants:
 - Only the root session keeps memory. A child session (depth > 0) gets no focused block, and every
@@ -37,9 +37,9 @@ Invariants:
 - Replies never carry a filesystem path; the kernel sandbox cannot read `~/.yi`.
 
 Owner: [`crates/runtime/src/memory/`](../crates/runtime/src/memory/mod.rs) (`mod.rs` verbs,
-`doc.rs` note format, `store.rs` files, `ext.rs` session start and focused block),
-[`python/skills/memory/`](../python/skills/memory/src/memory/__init__.py) (kernel verbs),
-[`crates/cli/src/memory.rs`](../crates/cli/src/memory.rs) (CLI).
+`doc.rs` note format, `store.rs` files, `ext.rs` the trusted write doctrine, session start and
+focused block), [`python/skills/memory/`](../python/skills/memory/src/memory/__init__.py) (kernel
+verbs), [`crates/cli/src/memory.rs`](../crates/cli/src/memory.rs) (CLI).
 
 State:
 - `MemoryType { User, Feedback, Project, Reference }` and `Scope { Repo, Global }`
@@ -122,9 +122,11 @@ resumed, it imports the Claude Code memories (above) while `memory.importClaude`
 reconciles each store's `MEMORY.md`: drops lines whose note is gone or duplicated,
 appends a line per unindexed note, keeps every other line and the order, and journals hand edits.
 It emits the summary to the activity feed, and a fresh start increments the repo store's
-`sessions`. It does not attach a memory block: the first typed prompt renders the only block a
-request carries. A resumed session keeps a ranked block restored from its snapshot; one whose
-snapshot has no memory block earns it at the first prompt, as a fresh session does.
+`sessions`. It attaches the trusted `# Memory` write doctrine as a `Rank::Doctrine` slot, so the
+instruction to save is not fenced as untrusted data. It does not attach the note index: the first
+typed prompt renders the only untrusted block a request carries. A resumed session keeps a ranked
+block restored from its snapshot; one whose snapshot has no memory block earns it at the first
+prompt, as a fresh session does.
 
 
 ## The first prompt
@@ -136,15 +138,21 @@ had:
 
 1. Every note is scored by `memory::rank`'s BM25 over its name, hook and body, weighted by type:
    `feedback` 1.5, `project` 1.4, `user` 1.25, `reference` 1.0, untyped 1.1.
+1. Every note is scored by `memory::rank`'s BM25 over its name, hook and body, weighted by type:
+   `feedback` 1.5, `project` 1.4, `user` 1.25, `reference` 1.0, untyped 1.1.
 2. A note whose hook restates a higher-ranked note's hook (token Jaccard ≥ 0.7) keeps its index
    row but earns no body, so near-identical saves earn one body.
-3. The bodies of at most 3 scored notes, each cut at 1,200 bytes, come first; the notes left
-   over print as index lines in rank order, the unscored ones after them, at most 8.
-4. The budget is the unranked index's row bytes, never under two body caps and never past 6,000,
-   so one real body fits a small store; rows, then bodies, are dropped until the text fits it.
+3. The bodies of at most 6 scored notes, each cut at 1,000 bytes, come first; a note earns a body
+   only when its score is at least a quarter of the best match's, so a weak word overlap stays a
+   row. The notes left over print as index lines in rank order, the unscored ones after them, at
+   most 8.
+4. The budget is the unranked index's row bytes, never under three body caps and never past 12,000,
+   so real bodies fit a small store; rows, then bodies, are dropped until the text fits it.
 5. A cut names what it dropped and how to get it: `[… K of T notes (the index budget N, or FOCUS_ROWS 8); the rest: await
-   memory.search("words")]`, a `[… body cut at 1200 B of N · the rest: await memory.read("name")]`
+   memory.search("words")]`, a `[… body cut at 1000 B of N · the rest: await memory.read("name")]`
    row per truncated body, and `[no note shares a word with this request · …]` when nothing
+   matched. A store that failed to load and a store past its load cap are named. A failed store
+   also counts as one not-loaded entry in the focused cut's total.
    matched. A store that failed to load and a store past its load cap are named. A failed store
    also counts as one not-loaded entry in the focused cut's total.
 

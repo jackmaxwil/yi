@@ -1394,3 +1394,27 @@ fn continuations_an_older_build_recorded_are_superseded_too() -> TestResult {
     );
     Ok(())
 }
+
+/// Dies with a client settling or replacing a goal the model set: `_yi/goal` runs as a client's
+/// request, so the model's live goal is out of its reach.
+#[test]
+fn a_client_over_yi_goal_settles_no_goal_the_model_set() -> TestResult {
+    let (_plans, (service, _store, _delivered)) = service_with_plans()?;
+    service.create("the model's", None, None, None)?;
+    let asked = |action: serde_json::Value| -> serde_json::Map<String, serde_json::Value> {
+        serde_json::from_value(action).unwrap_or_default()
+    };
+    let attempts = [
+        json!({"action": "update", "status": "blocked"}),
+        json!({"action": "update", "status": "complete"}),
+        json!({"action": "create", "objective": "mine"}),
+    ];
+    for attempt in attempts {
+        let refused = service.act_for_client(&asked(attempt.clone())).err();
+        assert!(
+            refused.is_some_and(|why| why.contains("not by a client")),
+            "{attempt} reached the model's goal"
+        );
+    }
+    Ok(())
+}
