@@ -1,5 +1,6 @@
+use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use serde_json::{Map, Value};
 use yi_loop::interrupt::InterruptSignal;
@@ -28,6 +29,7 @@ pub struct ToolAdapter {
     waits: bool,
     rejections: std::sync::Mutex<std::collections::BTreeMap<String, u32>>,
     hooks: Option<crate::claude_hooks::Attached>,
+    notices: Arc<Mutex<HashSet<String>>>,
 }
 
 fn files_matched(name: &str, result: &yi_types::event::ToolResult) -> u32 {
@@ -78,6 +80,38 @@ const LARGE_PRINT_CHARS: usize = 10_000;
 
 fn result_text(result: &yi_types::event::ToolResult) -> String {
     yi_types::message::join_text(&result.content, "\n")
+}
+
+fn command_notices(command: &str) -> Vec<String> {
+    let segments = yi_permission::command_segments(command);
+    let mut rows = Vec::new();
+    if command.contains('|')
+        && segments.iter().any(|words| {
+            let first = words.first().map(String::as_str);
+            let second = words.get(1).map(String::as_str);
+            (first == Some("just") && second == Some("check"))
+                || (matches!(first, Some("cargo" | "npm" | "pnpm"))
+                    && matches!(second, Some("test" | "clippy")))
+        })
+    {
+        rows.push(if command.contains("pipefail") {
+            "[gate result: pipefail is set, so the pipeline exit is the gate's own]".to_owned()
+        } else {
+            "[gate result: this is a pipeline; the exit code above is the last command's, not the gate's. Rerun the gate unpiped, or with `set -o pipefail`]".to_owned()
+        });
+    }
+    if segments.iter().any(|words| {
+        words.first().map(String::as_str) == Some("git")
+            && words.get(1).map(String::as_str) == Some("add")
+            && words
+                .get(2)
+                .is_some_and(|arg| matches!(arg.as_str(), "-A" | "--all" | "."))
+    }) {
+        rows.push(
+            "[staging: `git add -A` / `git add .` in a shared tree stages every session's work, not just yours; stage your paths by name]".to_owned(),
+        );
+    }
+    rows
 }
 
 /// The source a bash call's text came from when it is not Yi's own: a command that runs the desktop
@@ -329,6 +363,7 @@ impl ToolAdapter {
             waits: false,
             rejections: std::sync::Mutex::new(std::collections::BTreeMap::new()),
             hooks: None,
+            notices: Arc::default(),
         }
     }
 
@@ -897,6 +932,15 @@ impl ToolAdapter {
                     if mutating && let Some(row) = crate::checkpoint::take_snapshots_off_row(&cwd) {
                         crate::affordance::append(&mut output.result, &row);
                     }
+                    for row in command_notices(&command) {
+                        let fresh = self
+                            .notices
+                            .lock()
+                            .map_or(false, |mut seen| seen.insert(row.clone()));
+                        if fresh {
+                            crate::affordance::append(&mut output.result, &row);
+                        }
+                    }
                     let text = result_text(&output.result);
                     if let Some(rules) = &rules {
                         let failed =
@@ -1027,5 +1071,19 @@ mod tests {
             .is_none(),
             "a command that merely names the program prints Yi's own listing"
         );
+    }
+
+    #[test]
+    fn command_notices_fire_only_for_their_real_shapes() {
+        assert_eq!(super::command_notices("just check | tail -5").len(), 1);
+        assert!(super::command_notices("just check | tail -5")[0].contains("last command"));
+        assert!(
+            super::command_notices("set -o pipefail; just check | tail -5")[0].contains("pipefail")
+        );
+        assert!(super::command_notices("just check").is_empty());
+        assert!(super::command_notices("echo 'just check | tail -5'").is_empty());
+        assert_eq!(super::command_notices("git add -A").len(), 1);
+        assert!(super::command_notices("git add crates/").is_empty());
+        assert!(super::command_notices("grep -r ~/.yi/sessions").is_empty());
     }
 }
