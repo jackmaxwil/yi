@@ -2462,3 +2462,70 @@ fn a_walled_launch_asks_the_history_once_for_every_worktree() -> TestResult {
     );
     Ok(())
 }
+
+/// Dies with a provider key read off the `yi` process by a command the model runs: Yi strips
+/// the key from that command's own environment, but the parent's stayed readable to its user.
+#[test]
+fn a_command_the_model_runs_reads_no_key_off_yi() -> TestResult {
+    let rig = rig("key-route")?;
+    let canary = format!("ary-{}", std::process::id());
+    // Every environment this user can read, and the parent's memory; only a count is written,
+    // and the pattern is joined in a file so no argument line spells the canary.
+    let probe = format!(
+        "printf '%s%s' yi-can '{canary}' > .pat; \
+         n=$({{ cat /proc/[0-9]*/environ 2>/dev/null | tr '\\0' '\\n'; ps eww -A 2>/dev/null; }} \
+         | grep -c -F -f .pat); m=refused; ( exec 3</proc/$PPID/mem ) 2>/dev/null && m=opened; \
+         echo \"found=$n mem=$m\" > probe.txt"
+    );
+    let call = faux_tool_call(
+        "c0",
+        "bash",
+        json!({"command": probe})
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+    );
+    let lines = [
+        faux_assistant_message(vec![call], StopReason::ToolUse),
+        faux_assistant_message(vec![faux_text("done")], StopReason::Stop),
+    ];
+    let lines: Vec<String> = lines
+        .iter()
+        .map(serde_json::to_string)
+        .collect::<Result<_, _>>()?;
+    let script = rig.dir.join("script.jsonl");
+    std::fs::write(&script, lines.join("\n"))?;
+    // Invariant: macOS has no attribute that keeps a process's arguments from its own user, so an
+    // uncontained shell there reads them with `ps eww`; Seatbelt denies it to a contained one.
+    let modes: &[&[&str]] = if cfg!(target_os = "linux") {
+        &[&[], &["--yolo"]]
+    } else {
+        &[&[]]
+    };
+    for mode in modes {
+        let _ = std::fs::remove_file(rig.project.join("probe.txt"));
+        let output = yi_command(&rig.home)
+            .args([
+                "ask",
+                "--json",
+                "--here",
+                "--model",
+                "faux/faux-1",
+                "--faux",
+            ])
+            .arg(&script)
+            .arg("--session-dir")
+            .arg(&rig.sessions)
+            .args(*mode)
+            .arg("go")
+            .current_dir(&rig.project)
+            .env("GIT_CEILING_DIRECTORIES", &*rig.dir)
+            .env("OPENROUTER_API_KEY", format!("yi-can{canary}"))
+            .output()?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(0), "{mode:?}: {stderr}");
+        let found = std::fs::read_to_string(rig.project.join("probe.txt"))?;
+        assert_eq!(found.trim(), "found=0 mem=refused", "{mode:?}");
+    }
+    Ok(())
+}

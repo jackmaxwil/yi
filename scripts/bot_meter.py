@@ -334,7 +334,7 @@ def selfcheck():
 
 if __name__ == "__main__":
     if "--selfcheck" in sys.argv[1:]:
-        with forge.watched():
+        with forge.watched(), forge.sealed():
             code = selfcheck()
         sys.exit(code)
     sys.exit(print("use `just pr spend`", file=sys.stderr) or 2)

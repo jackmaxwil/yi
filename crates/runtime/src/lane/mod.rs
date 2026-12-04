@@ -938,7 +938,11 @@ impl Lane {
     pub fn release(self) -> Result<Uncommitted, LaneError> {
         let mut lane = self;
         lane.released = true;
-        let kept = Uncommitted::read(&lane.path, Some(lane.pool.home()))?;
+        // Incident: a clean submodule read slower than the claim's scan budget was kept as one
+        // uncommitted path; a release stalls no spawn, so it waits as long as any other git.
+        let until =
+            std::time::Instant::now().checked_add(std::time::Duration::from_millis(GIT_TIMEOUT_MS));
+        let kept = Uncommitted::read_until(&lane.path, Some(lane.pool.home()), until)?;
         if !kept.is_empty() {
             return Ok(kept);
         }

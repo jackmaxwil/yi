@@ -416,7 +416,10 @@ pub fn hook(
                 let _span = yi_types::trace::span("env.compact_status");
                 status()
             })
-            .map(|s| format!("{} of {} used", tokens(s.tokens), tokens(s.context_window)));
+            .map(|s| {
+                let (used, window) = (tokens(s.tokens), tokens(s.context_window));
+                format!("{used} of {window} used (auto-compacts, not a hard cap)")
+            });
         if let Some(last) = usage() {
             let read = last
                 .input

@@ -146,8 +146,36 @@ pub fn fix_roomy_sample() {
     let _first_wins = FIXED.set(ROOMY);
 }
 
+/// The reading [`yi_types::HOST_SAMPLE_VAR`] pins, a part it leaves out unread; `None` when the
+/// text names an unknown part or a number that does not parse, so a typo reads the live host.
+pub fn pinned(text: &str) -> Option<HostSample> {
+    let mut host = HostSample {
+        cpus: NonZeroUsize::MIN,
+        load1_milli: None,
+        mem_free_kib: None,
+        disk_free_kib: None,
+        disk_size_kib: None,
+    };
+    for part in text.split_whitespace() {
+        let (name, value) = part.split_once('=')?;
+        let value: u64 = value.parse().ok()?;
+        match name {
+            "cpus" => host.cpus = NonZeroUsize::new(usize::try_from(value).ok()?)?,
+            "load" => host.load1_milli = Some(value),
+            "mem" => host.mem_free_kib = Some(value),
+            "disk" => host.disk_free_kib = Some(value),
+            "disk_size" => host.disk_size_kib = Some(value),
+            _ => return None,
+        }
+    }
+    Some(host)
+}
+
 pub fn check(lanes_volume: &Path, live: usize) -> Result<(), Refusal> {
-    let host = FIXED.get().copied().unwrap_or_else(|| sample(lanes_volume));
+    let set = || std::env::var(yi_types::HOST_SAMPLE_VAR).ok();
+    let host = (FIXED.get().copied())
+        .or_else(|| set().as_deref().and_then(pinned))
+        .unwrap_or_else(|| sample(lanes_volume));
     match admit(&host, live) {
         Admission::Admit => Ok(()),
         Admission::Refuse(refusal) => Err(refusal),
@@ -331,6 +359,16 @@ mod tests {
             (Resource::Disk, DISK_FLOOR_KIB / 10)
         );
         Ok(())
+    }
+
+    /// Dies with a misspelt pin read as a roomy host: a typo must leave the live reading in force.
+    #[test]
+    fn a_pinned_reading_names_known_parts_or_pins_nothing() {
+        let pinned = super::pinned("cpus=1 load=4001");
+        assert_eq!(pinned.map(|host| host.load1_milli), Some(Some(4001)));
+        for typo in ["cpus=1 loads=1", "cpus=0", "load=high", "cpus"] {
+            assert_eq!(super::pinned(typo), None, "{typo}");
+        }
     }
 
     #[test]

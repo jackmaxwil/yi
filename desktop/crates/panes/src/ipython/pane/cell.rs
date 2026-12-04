@@ -4,9 +4,11 @@ use std::cell::RefCell;
 use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
 
-use rune::{Color, Cursor, El, Image, ImageCache, Span, SurfaceFit, Tx, col, el, rich, row, text};
+use rune::{
+    Color, Cursor, El, Image, ImageCache, Span, SurfaceFit, Tx, col, el, memo, rich, row, text,
+};
 use rune_kit::{Markdown, MarkdownStyle};
-use yd_core::ids::PaneId;
+use yd_core::ids::{Millis, PaneId};
 use yd_core::reduce::cells::{Mime, Output, Picture};
 use yd_core::reduce::turns::{ToolCall, ToolState};
 use yd_core::tokens::{Rgba, Tokens};
@@ -24,6 +26,8 @@ use super::Notebook;
 const PROMPT_W: f32 = 38.0;
 /// Characters one output draws, its first ones; the rest is named in a notice where it is cut.
 pub const MAX_OUTPUT: usize = 20_000;
+/// Lines of a cell's code drawn, its first ones; the rest is named in a notice where it is cut.
+pub const MAX_INPUT_LINES: usize = 500;
 /// Pictures kept decoded for the view to draw again.
 const KEPT: usize = 32;
 /// Bytes of a picture decoded on the UI thread before it is drawn, a millisecond or two, so the
@@ -40,6 +44,8 @@ pub struct Drawn<'a> {
     /// The cell and output of the one html or svg display drawn live.
     pub live: Option<(yd_core::reduce::turns::CallId, usize)>,
     pub screen: Option<&'a yd_ui::screen::surface::Screen>,
+    /// The theme's stamp: what a kept input is drawn again for.
+    pub stamp: u64,
 }
 
 /// The live display's height in points; its width is the pane's.
@@ -113,10 +119,26 @@ impl Drawn<'_> {
             .child(col().grow(1.0).min_w(0.0).child(body))
     }
 
+    /// Incident: a 2,000-line cell was lexed and built again on every view run, 21 ms each.
+    /// An input is kept until its code, its state or the theme change.
     fn input(&self, key: &str, call: &ToolCall) -> El {
-        let tokens = self.tokens;
         let code = call.code();
-        let doc = Doc::new(code, Lang::PYTHON, 0);
+        let running = call.state == ToolState::Running;
+        let took = call.duration().filter(|_| !running);
+        let version = (code, running, took, self.stamp);
+        memo(format!("{key}.input"), version, || {
+            self.source(key, code, running, took)
+        })
+    }
+
+    fn source(&self, key: &str, code: &str, running: bool, took: Option<Millis>) -> El {
+        let tokens = self.tokens;
+        let total = code.lines().count();
+        let end = code
+            .match_indices('\n')
+            .nth(MAX_INPUT_LINES.saturating_sub(1));
+        let head = end.and_then(|(at, _)| code.get(..at)).unwrap_or(code);
+        let doc = Doc::new(head, Lang::PYTHON, 0);
         let colours = Colours::of(&doc);
         let fg = colour(tokens.fg);
         let lines = (0..doc.lines()).map(|index| {
@@ -129,6 +151,12 @@ impl Drawn<'_> {
             let shown = if line.is_empty() { " " } else { line };
             rich(shown, runs.collect()).font(CODE_LINE).color(fg)
         });
+        let cut = (total > MAX_INPUT_LINES).then(|| {
+            let words = format!(
+                "[…] {MAX_INPUT_LINES} of {total} lines shown (the input cap, {MAX_INPUT_LINES}); press here to copy all {total}"
+            );
+            cut_notice(format!("{key}.input.cut"), words, code, tokens.faint)
+        });
         let source = col()
             .grow(1.0)
             .min_w(0.0)
@@ -136,10 +164,10 @@ impl Drawn<'_> {
             .py(3.0)
             .radius(RADIUS_CHIP.of(tokens))
             .fill(colour(CONSOLE.of(tokens)))
-            .children(lines);
-        let running = call.state == ToolState::Running;
+            .children(lines)
+            .children(cut);
         let words = if running { "In [*]" } else { "In" };
-        let took = call.duration().filter(|_| !running).map(|took| {
+        let took = took.map(|took| {
             let seconds = Duration(took.0);
             text(seconds.to_string())
                 .font(META)
@@ -259,15 +287,7 @@ impl Drawn<'_> {
             let words = format!(
                 "[…] {MAX_OUTPUT} of {total} characters shown (the output cap, {MAX_OUTPUT}); press here to copy all {total}"
             );
-            let whole = said.to_owned();
-            text(words.clone())
-                .key(format!("{key}.cut"))
-                .font(META)
-                .color(colour(tokens.faint))
-                .wrap()
-                .cursor(Cursor::Pointer)
-                .label(words)
-                .on_press_tx(move |_: &mut Win, tx: &mut Tx| tx.copy(whole.clone()))
+            cut_notice(format!("{key}.cut"), words, said, tokens.faint)
         });
         col()
             .key(key.to_owned())
@@ -384,4 +404,17 @@ fn load(key: &str, picture: &Picture<'_>) -> Option<(Image, (u32, u32))> {
         });
         Some((image, side))
     })
+}
+
+/// A cap's notice, `words` in faint ink; a press copies `whole`, the text before the cap cut it.
+fn cut_notice(key: String, words: String, whole: &str, faint: Rgba) -> El {
+    let whole = whole.to_owned();
+    text(words.clone())
+        .key(key)
+        .font(META)
+        .color(colour(faint))
+        .wrap()
+        .cursor(Cursor::Pointer)
+        .label(words)
+        .on_press_tx(move |_: &mut Win, tx: &mut Tx| tx.copy(whole.clone()))
 }

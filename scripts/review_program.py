@@ -639,7 +639,8 @@ def selfcheck():
 if __name__ == "__main__":
     args = sys.argv[1:]
     if args == ["--selfcheck"]:
-        sys.exit(selfcheck())
+        with forge.sealed():
+            sys.exit(selfcheck())
     if len(args) >= 4 and args[0] == "compare" and (args[3:] == ["sweep"] or len(args) == 5 and args[3] == "review" and args[4].isdigit()):
         sys.exit(qs.run_compare(args[1], args[2], "review", lambda path: compare(path, tuple(args[3:]))))
     sys.exit(2)

@@ -683,3 +683,19 @@ async fn a_contained_sessions_block_says_where_its_commands_run() -> TestResult 
     );
     Ok(())
 }
+
+/// Dies with a bare fill meter: the model read the window as a hard cap and rationed reads.
+#[tokio::test]
+async fn the_context_line_says_the_window_compacts_on_its_own() -> TestResult {
+    let root = Scratch::new("yi-env-context")?;
+    let block = wired_block(&root, yi_runtime::Wall::default()).ok_or("no block")?;
+    let line = block
+        .lines()
+        .find(|line| line.starts_with("context: "))
+        .ok_or(block.clone())?;
+    assert!(
+        line.ends_with(" of 128K used (auto-compacts, not a hard cap)"),
+        "{line}"
+    );
+    Ok(())
+}

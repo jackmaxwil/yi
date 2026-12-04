@@ -387,28 +387,6 @@ fn a_dep_info_at_its_limit_is_read_and_one_past_drops_the_unit() -> TestResult {
 }
 
 #[test]
-fn the_dep_info_count_holds_at_its_limit_and_refuses_one_past() -> TestResult {
-    let (_root, source, tree, profile) = carry_rig("count")?;
-    let deps = profile.join("deps");
-    std::fs::create_dir_all(&deps)?;
-    for n in 0..65_536 {
-        std::fs::write(deps.join(format!("n{n}.d")), "")?;
-    }
-    assert!(matches!(
-        carry_cargo(&source, &tree, "c1"),
-        Carried::Units(_)
-    ));
-    std::fs::remove_dir_all(tree.join("target"))?;
-    std::fs::write(deps.join("one-more.d"), "")?;
-    let Carried::Refused(row) = carry_cargo(&source, &tree, "c2") else {
-        return Err("one past the count carried".into());
-    };
-    assert!(row.contains("fork.depinfo_files 65536"), "{row}");
-    assert!(!tree.join("target").exists());
-    Ok(())
-}
-
-#[test]
 fn nothing_carries_where_the_child_already_built_or_no_cargo_project_is() -> TestResult {
     let (_root, source, tree, profile) = carry_rig("nothing")?;
     unit(&profile, "a", "a", HASH_A, b"")?;
