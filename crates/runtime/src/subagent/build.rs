@@ -244,6 +244,15 @@ impl SubagentHost {
             super::Isolation::None => None,
             super::Isolation::Worktree => Some((Effect::Fork, "isolation=worktree".to_owned())),
             super::Isolation::Container(image) => {
+                // Invariant: a scope binds only a sandbox, and a container child's commands meet
+                // none, so a scoped session starts no container child, as no root holds both.
+                let scope = self.checker().scope_globs();
+                if !scope.is_empty() {
+                    return Err(format!(
+                        "isolation=container:{image} cannot hold this session's write scope ({}): a command in the container writes anywhere in its tree, and nothing there reads a scope; spawn with isolation=\"worktree\"",
+                        scope.join(", ")
+                    ));
+                }
                 Some((Effect::Container, format!("isolation=container:{image}")))
             }
         };
@@ -252,6 +261,9 @@ impl SubagentHost {
                 .effect(effect, &shown, &wall, crate::wall::table::SPAWNED)?;
         }
         wall.isolated |= *isolation != super::Isolation::None;
+        if let super::Isolation::Container(image) = isolation {
+            wall.image = Some(image.clone());
+        }
         let reader = super::reader::parse(kwargs)?;
         Ok((model, thinking.unwrap_or(parent_effort), wall, reader))
     }
@@ -439,7 +451,15 @@ pub enum Fork {
 pub enum Isolation {
     None,
     Worktree,
-    Container(String),
+    Container(crate::node::Image),
+}
+
+/// Invariant: a fork lies outside a contained parent's mount, so it gets the same image.
+pub(super) fn under_image(isolation: Isolation, image: Option<crate::node::Image>) -> Isolation {
+    match (isolation, image) {
+        (Isolation::Worktree, Some(image)) => Isolation::Container(image),
+        (isolation, _) => isolation,
+    }
 }
 
 pub(super) fn parse_isolation(kwargs: &Map<String, Value>) -> Result<Isolation, String> {
@@ -452,7 +472,7 @@ pub(super) fn parse_isolation(kwargs: &Map<String, Value>) -> Result<Isolation, 
             "none" => Ok(Isolation::None),
             "worktree" => Ok(Isolation::Worktree),
             other => match crate::node::image_of(other) {
-                Some(image) => Ok(Isolation::Container(image?.to_owned())),
+                Some(image) => Ok(Isolation::Container(image?)),
                 None => Err(format!(
                     "rlm.run isolation must be \"none\", \"worktree\" or \"container:<image>\", got {other}"
                 )),

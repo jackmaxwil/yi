@@ -3,6 +3,8 @@ pub(crate) struct CheckShell {
     pub(crate) command: std::process::Command,
     pub(super) lease: Option<crate::egress::Lease>,
     pub(super) sweep: Option<String>,
+    /// A one-shot container is removed after every run, a green one too, not only a killed one.
+    pub(super) removes: bool,
 }
 
 /// Runs a check to its capture, holding its lease until then. Invariant: a check past its deadline
@@ -18,7 +20,7 @@ pub(crate) fn captured(
         .lease
         .map(crate::egress::Lease::revoke)
         .unwrap_or_default();
-    if let (true, Some(sweep)) = (capture.cancelled, &shell.sweep) {
+    if let (true, Some(sweep)) = (capture.cancelled || shell.removes, &shell.sweep) {
         match yi_tools::jobs::run_sweep_within(sweep, Some(yi_tools::jobs::SWEEP_BOUND)) {
             yi_tools::jobs::SweepOutcome::Completed => {}
             yi_tools::jobs::SweepOutcome::TimedOut => capture.rows.push(

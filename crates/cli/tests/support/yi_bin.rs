@@ -4,6 +4,7 @@ use std::path::Path;
 use std::process::Command;
 
 const BIN: &str = env!("CARGO_BIN_EXE_yi");
+pub const ROOMY_HOST: &str = "cpus=8 load=200";
 
 pub fn bin() -> &'static Path {
     Path::new(BIN)
@@ -16,6 +17,9 @@ pub fn bin() -> &'static Path {
 pub fn yi_command(home: &Path) -> Command {
     let mut command = Command::new(BIN);
     command.env("HOME", home);
+    // Incident: a busy machine refused a test's session by its live load; only admission's own
+    // test sets another reading.
+    command.env(yi_types::HOST_SAMPLE_VAR, ROOMY_HOST);
     for (_, key) in yi_types::PROVIDER_KEY_VARS {
         command.env_remove(key);
     }

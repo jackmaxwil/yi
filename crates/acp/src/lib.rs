@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::string_slice)]
 
+mod asked;
 mod attach;
 pub mod cells;
 mod check;
@@ -9,6 +10,8 @@ pub mod daemon;
 mod fork;
 mod forward;
 pub mod host;
+mod launch;
+pub use launch::{Admit, Admitted};
 pub mod method;
 mod quota;
 pub mod replay;
@@ -30,16 +33,13 @@ use std::sync::{Arc, Mutex};
 use agent_client_protocol_schema::v2 as acp;
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
-use yi_runtime::session_store::{
-    CreateOptions, JsonlRepo, SessionRepo, SharedSession, lock_session,
-};
+use yi_runtime::session_store::{JsonlRepo, SessionRepo, SharedSession, lock_session};
 use yi_runtime::{AgentSession, Asker, Shower, SubagentHost, pickable_models, select_model};
 use yi_types::acp::AcpMeta;
 use yi_types::acp_method::{
-    AcpChildAnswerParams, AcpChildParams, AcpGoalParams, AcpHeartbeatParams, AcpPlanParams,
-    AcpRewindParams, AcpSessionParams, AcpSlashParams, AcpTrackedParams,
+    AcpChildAnswerParams, AcpChildParams, AcpHeartbeatParams, AcpRewindParams, AcpSessionParams,
+    AcpSlashParams, AcpTrackedParams,
 };
-use yi_types::event::AgentEvent;
 use yi_types::subagent::ChildId;
 
 use crate::forward::{Forward, Parent, forward_parent, session_name};
@@ -61,6 +61,7 @@ pub type SessionBuilder = Arc<
             Option<Asker>,
             Option<Shower>,
             Option<&str>,
+            Option<&yi_types::acp_method::AcpLaunchWords>,
         ) -> Result<(AgentSession, Arc<SubagentHost>), String>
         + Send
         + Sync,
@@ -74,6 +75,7 @@ pub struct AcpOptions {
     pub session_dir: PathBuf,
     pub cwd: PathBuf,
     pub build: SessionBuilder,
+    pub admit: Admit,
     pub agent_version: String,
     pub name: Option<String>,
     /// Asked once per new session, so a default saved since the worker started is the one shown.
@@ -149,6 +151,11 @@ struct AcpState {
     wake: tokio::sync::mpsc::WeakUnboundedSender<attach::Incoming>,
     defaults: Arc<dyn Fn() -> Option<SessionDefaults> + Send + Sync>,
     build: SessionBuilder,
+    admit: Admit,
+    /// Each session's launch words, held for this worker's life so every rebuild takes them.
+    launched: HashMap<String, yi_types::acp_method::AcpLaunchWords>,
+    /// The id of the `session/resume` being answered, which its replay frames carry.
+    replay_to: Option<Value>,
     sink: LineSink,
     pending: PendingAsks,
     agent_version: String,
@@ -224,7 +231,13 @@ impl AcpState {
         );
         let built = {
             let _span = yi_types::trace::span("acp.build_session");
-            (self.build)(Some(asker), self.shower(&session_id), Some(&session_id))
+            let words = self.launched.get(&session_id);
+            (self.build)(
+                Some(asker),
+                self.shower(&session_id),
+                Some(&session_id),
+                words,
+            )
         };
         self.adopt(store, built)
     }
@@ -289,45 +302,6 @@ impl AcpState {
         Ok(session_id)
     }
 
-    fn spawn_user_cell(
-        &mut self,
-        session_id: String,
-        service: Arc<yi_runtime::kernel::KernelService>,
-        events: tokio::sync::broadcast::Sender<AgentEvent>,
-        code: String,
-    ) -> Result<Value, (i64, String)> {
-        let call_id = self.user_cells.admit(&session_id)?;
-        let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let flag: Arc<dyn Fn() -> bool + Send + Sync> = {
-            let cancelled = Arc::clone(&cancelled);
-            Arc::new(move || cancelled.load(std::sync::atomic::Ordering::SeqCst))
-        };
-        let start = AgentEvent::ToolExecutionStart {
-            tool_call_id: call_id.clone(),
-            tool_name: "ipython".to_owned(),
-            args: json!({ "code": code }),
-        };
-        if events.send(start).is_err() {
-            return Err((INTERNAL_ERROR, "the session is closed".to_owned()));
-        }
-        let id = call_id.clone();
-        let task = tokio::spawn(async move {
-            let output = service.execute_user_cell(&code, &flag).await;
-            let end = AgentEvent::ToolExecutionEnd {
-                tool_call_id: id.clone(),
-                tool_name: "ipython".to_owned(),
-                result: output.result,
-                is_error: output.is_error,
-            };
-            if events.send(end).is_err() {
-                eprintln!("user cell {id}: the session closed before its output");
-            }
-        });
-        self.user_cells
-            .track(&session_id, crate::cells::UserCell { cancelled, task });
-        Ok(method::kernel_execute(call_id))
-    }
-
     fn session(&self, params: &Value) -> Result<(&SessionHandle, String), (i64, String)> {
         let id = Self::session_id(params)?;
         if let Some(error) = self.failed.get(&id) {
@@ -357,6 +331,7 @@ impl AcpState {
             .sessions
             .get(session_id)
             .is_some_and(|handle| handle.running.load(Ordering::SeqCst));
+        meta.yi.launched = self.launched.contains_key(session_id);
         meta
     }
 
@@ -388,11 +363,6 @@ impl AcpState {
             handle.session.rewriter().map(|rewriter| rewriter.start()),
             Some(self.suggester_on(session_id)),
         );
-        (self.sink)(&update_notification(session_id, update));
-    }
-
-    fn emit_goal(&self, session_id: &str, goal: &Value) {
-        let update = crate::update::goal_update(goal.clone());
         (self.sink)(&update_notification(session_id, update));
     }
 
@@ -478,44 +448,8 @@ impl AcpState {
         }
         match method {
             "initialize" => self.initialize(params),
-            "session/new" => {
-                let lent = client_tools::declared(params)?;
-                self.name_free()?;
-                let creating = yi_types::trace::span("acp.repo_create");
-                let store = self
-                    .repo
-                    .create(CreateOptions::default())
-                    .map_err(|error| (INTERNAL_ERROR, error.to_string()))?;
-                drop(creating);
-                self.named(Some(&store))?;
-                self.note_shows(&lock_session(&store).metadata().id.clone(), params);
-                let Some(defaults) = (self.defaults)() else {
-                    let session_id = self
-                        .attach(&store)
-                        .map_err(|error| (INTERNAL_ERROR, error))?;
-                    self.lend_new(&session_id, lent)?;
-                    self.emit_servers_notice(&session_id, params);
-                    return Ok(json!(self.session_result(&session_id)));
-                };
-                let options = options_for(
-                    &defaults.model,
-                    defaults.model.clamp_effort(defaults.effort),
-                    mode_value(Some(defaults.mode)),
-                );
-                let session_id = self.attach_later(&store);
-                self.lend_new(&session_id, lent)?;
-                self.emit_servers_notice(&session_id, params);
-                let mut result = self.session_result(&session_id);
-                result.config_options = options;
-                Ok(json!(result))
-            }
-            "session/cancel" => {
-                self.unqueue(params, None)?;
-                let (handle, id) = self.session(params)?;
-                handle.checks.cancel(&handle.session);
-                self.host_requests.cancel(&id, &self.sink);
-                Ok(json!({}))
-            }
+            "session/new" => self.new_session(params),
+            "session/cancel" => self.cancel(params),
             "session/list" => {
                 let _listing = yi_types::trace::span("acp.repo_list");
                 let listed =
@@ -596,6 +530,7 @@ impl AcpState {
                 }
                 crate::resident::forget(&id);
                 let _left = yi_runtime::discard_session_forks(&id);
+                self.launched.remove(&id);
                 self.closed.insert(id.clone());
                 self.repo
                     .delete(&id)
@@ -662,9 +597,6 @@ impl AcpState {
                     .session
                     .plan_service()
                     .ok_or((INTERNAL_ERROR, "no plan service is attached".to_owned()))?;
-                if method::parse::<AcpPlanParams>(params).action == "submit" {
-                    return submit_plan(&service, params);
-                }
                 let plan = service
                     .read_plan()
                     .map_err(|error| (INVALID_PARAMS, error.to_string()))?;
@@ -713,12 +645,11 @@ impl AcpState {
         match method {
             "_yi/kernel_execute" => {
                 let (session, session_id) = found?;
-                let code = crate::cells::cell_code(params)?;
-                let service = session
-                    .kernel_service()
-                    .ok_or((INTERNAL_ERROR, "no kernel is attached".to_owned()))?;
-                let events = session.events_sender();
-                self.spawn_user_cell(session_id, service, events, code)
+                let cell = crate::cells::cell_code(params)?;
+                if session.kernel_service().is_none() {
+                    return Err((INTERNAL_ERROR, "no kernel is attached".to_owned()));
+                }
+                self.spawn_user_cell(session_id, session, cell)
             }
             "_yi/tracked" => {
                 let asked: AcpTrackedParams = method::parse(params);
@@ -782,24 +713,6 @@ impl AcpState {
                     Err(error) => Err((INVALID_PARAMS, error)),
                 }
             }
-            "_yi/goal" => {
-                let (session, session_id) = found?;
-                let service = session
-                    .goal_service()
-                    .ok_or((INTERNAL_ERROR, "no goal service is attached".to_owned()))?;
-                // Blocks dispatch up to the check timeout — same class as
-                // the ACP permission bridge's synchronous wait.
-                let outcome = service.act(params.as_object().unwrap_or(&serde_json::Map::new()));
-                match outcome {
-                    Ok(goal) => {
-                        if method::parse::<AcpGoalParams>(params).action != "get" {
-                            self.emit_goal(&session_id, &goal);
-                        }
-                        Ok(method::goal(goal))
-                    }
-                    Err(error) => Err((INVALID_PARAMS, error)),
-                }
-            }
             other => Err((METHOD_NOT_FOUND, format!("unknown method {other}"))),
         }
     }
@@ -830,17 +743,6 @@ impl AcpState {
 
 /// Invariant: the daemon fans this worker's asks out to every attached client, so a submit
 /// carries no principal and is never confirmed here: an administrative op is `NoConfirmer`.
-fn submit_plan(
-    service: &yi_runtime::plan::PlanService,
-    params: &Value,
-) -> Result<Value, (i64, String)> {
-    let payload = params
-        .as_object()
-        .ok_or((INVALID_PARAMS, "params must be an object".to_owned()))?;
-    yi_runtime::plan::authority::submit_request(service, payload, None)
-        .map_err(|error| (INVALID_PARAMS, error))
-}
-
 pub(crate) fn meta_map(meta: &AcpMeta) -> acp::Meta {
     match serde_json::to_value(meta) {
         Ok(Value::Object(map)) => map,
@@ -880,6 +782,9 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
         wake: line_tx.downgrade(),
         defaults: options.defaults,
         build: options.build,
+        admit: options.admit,
+        launched: HashMap::new(),
+        replay_to: None,
         sink: Arc::clone(&sink),
         pending: Arc::clone(&pending),
         agent_version: options.agent_version,
@@ -956,6 +861,10 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
                 .filter(|id| !id.is_null());
             match id {
                 Some(id) => {
+                    if let Some(refused) = launch::refused_request(&method, &line, &params) {
+                        respond(&sink, id, Err((INVALID_PARAMS, refused)));
+                        continue;
+                    }
                     let _span = yi_types::trace::span(format!("acp {method}"));
                     // The worker keeps serving after a prepared answer: the supervisor retires it by
                     // closing stdin, so a refusal it already sent stays true.
@@ -968,6 +877,8 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
                         "_yi/suggest" => state.suggest(id.clone(), &params),
                         "_yi/slash" => state.slash(id.clone(), &params),
                         "_yi/host" => state.host(id.clone(), &params),
+                        "_yi/goal" | "_yi/plan" => state.asked(id.clone(), &method, &params),
+                        "session/resume" => Some(state.resume_for(&id, &params)),
                         _ => Some(state.handle(&method, &params)),
                     };
                     if let Some(outcome) = outcome {
@@ -988,6 +899,9 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
         }
         for handle in state.sessions.values() {
             handle.session.abort();
+            if let Some(lane) = handle.session.lane() {
+                lane.teardown();
+            }
         }
         0
     })

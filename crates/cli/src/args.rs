@@ -1,5 +1,6 @@
 use crate::user_config::{config, configured_mode, configured_model};
 use crate::{debug, stats};
+use yi_runtime::wall::table::Effect;
 use yi_types::model::{Effort, UnknownEffort};
 
 #[derive(Clone)]
@@ -36,6 +37,8 @@ pub(crate) struct Args {
     pub(crate) here: bool,
     /// `--isolation worktree`: a lane is claimed whatever `lanes.enabled` says, or the run refused.
     pub(crate) worktree: bool,
+    /// `--isolation container:<image>`: a lane whose every command runs in a container of it.
+    pub(crate) container: Option<yi_runtime::node::Image>,
     pub(crate) fix: bool,
     /// `worker replace --binary`: the built binary the root serves from now on.
     pub(crate) binary: Option<String>,
@@ -80,6 +83,12 @@ impl Args {
             class: yi_types::telemetry::ErrorClass::RefusalConfig,
         };
         let scope = self.repo_scope(checkout);
+        if let (Some(image), false) = (&self.container, scope.is_empty()) {
+            return Err(refused(format!(
+                "--scope {} cannot hold with --isolation container:{image}: a command in the container writes anywhere in its lane, and nothing there reads a scope; drop one",
+                scope.join(", ")
+            )));
+        }
         if self.deny.is_empty() && self.reopen.deny.is_empty() {
             self.reopen.note.iter().for_each(|note| eprintln!("{note}"));
             return Ok(yi_runtime::Wall::default().journaling(scope));
@@ -104,6 +113,13 @@ impl Args {
         let roots = [top(checkout), top(work)];
         let wall = wall.launched_across(&roots);
         let wall = wall.map_err(|why| refused(why.to_string()))?;
+        if let Some(image) = &self.container {
+            let (shown, effect) = (format!("--isolation container:{image}"), Effect::Container);
+            let lift = "Nothing in a container enforces a deny word: drop the --deny flags or the container.";
+            wall.table
+                .effect(effect, &shown, &wall, lift)
+                .map_err(refused)?;
+        }
         self.reopen.note.iter().for_each(|note| eprintln!("{note}"));
         Ok(wall.journaling(scope))
     }
@@ -143,13 +159,7 @@ impl Args {
             reason: format!("scope: {reason}"),
             class: yi_types::telemetry::ErrorClass::RefusalConfig,
         };
-        // Incident: from a folder, `/abs/**` was re-based to `sub//abs/**` and journaled.
-        let climbs = |glob: &&String| glob.split(['/', ',', '{', '}']).any(|part| part == "..");
-        if let Some(glob) = (self.scope.iter()).find(|glob| glob.starts_with('/') || climbs(glob)) {
-            return Err(refused(format!(
-                "{glob:?} is not relative to the working directory, or climbs out of it with `..`"
-            )));
-        }
+        self.scope_typed()?;
         let scope = self.repo_scope(checkout);
         let place = if scope.is_empty() {
             String::new()
@@ -174,12 +184,130 @@ impl Args {
         Ok(())
     }
 
+    pub(crate) fn scope_typed(&self) -> Result<(), crate::Refused> {
+        // Incident: from a folder, `/abs/**` was re-based to `sub//abs/**` and journaled.
+        let climbs = |glob: &&String| glob.split(['/', ',', '{', '}']).any(|part| part == "..");
+        match (self.scope.iter()).find(|glob| glob.starts_with('/') || climbs(glob)) {
+            Some(glob) => Err(crate::Refused {
+                code: 2,
+                reason: format!(
+                    "scope: {glob:?} is not relative to the working directory, or climbs out of it with `..`"
+                ),
+                class: yi_types::telemetry::ErrorClass::RefusalConfig,
+            }),
+            None => Ok(()),
+        }
+    }
+
+    pub(crate) fn admit(
+        &self,
+        words: Option<&yi_types::acp_method::AcpLaunchWords>,
+    ) -> Result<yi_acp::Admitted, String> {
+        let configured = (config().permissions.as_ref()).and_then(|p| p.allow.clone());
+        let args = match words {
+            Some(words) => self.with_words(words).map_err(|refused| refused.reason)?,
+            None => self.clone(),
+        };
+        let cwd = crate::effective_cwd(&args);
+        let said = |refused: crate::Refused| refused.reason;
+        let wall = args.wall(&cwd, &cwd).map_err(said)?;
+        // The process's own flags were judged at its launch; a scope of its own refuses at the build.
+        if words.is_some() {
+            (args.allow_rules(&configured.unwrap_or_default())).map_err(said)?;
+            args.launch_name().map_err(said)?;
+            args.scope_typed().map_err(said)?;
+        }
+        // A launcher's own `--deadline` is that launch's, never journaled; a session's words are,
+        // and a word and the flag beside it hold as the smaller.
+        let deadline_ms = (words.and_then(|words| words.deadline_s))
+            .map(|secs| now_ms().saturating_add(secs.saturating_mul(1000)))
+            .map(|at| self.reopen.deadline_at.map_or(at, |given| given.min(at)));
+        let word = words.and_then(|words| words.tokens.map(|tokens| tokens.0));
+        let tokens =
+            (word.into_iter().chain(args.tokens).min()).map(yi_types::plan::doc::TokenBudget);
+        let limits = (tokens.is_some() || deadline_ms.is_some()).then(|| {
+            yi_types::permission::LaunchLimitsRecord {
+                tokens,
+                deadline_ms,
+                extra: std::collections::BTreeMap::new(),
+            }
+        });
+        let wall = yi_runtime::wall::launch_record_now(&wall);
+        Ok(yi_acp::Admitted { wall, limits })
+    }
+
+    /// This `yi acp` process as its sessions' builds read it: served or not, when it started,
+    /// and its `--deadline` as one instant, so a rebuild in it keeps the clock.
+    pub(crate) fn acp_launch(&self) -> Self {
+        let mut args = self.clone();
+        let now = now_ms();
+        args.reopen.served = yi_acp::daemon::served_worker();
+        args.reopen.started = Some(now);
+        args.reopen.deadline_at =
+            (self.deadline).map(|secs| now.saturating_add(secs.saturating_mul(1000)));
+        args
+    }
+
+    /// One daemon session's launch words over the worker's own flags, each as its flag reads.
+    pub(crate) fn with_words(
+        &self,
+        words: &yi_types::acp_method::AcpLaunchWords,
+    ) -> Result<Self, crate::Refused> {
+        let refused = |reason: String| crate::Refused {
+            code: 2,
+            reason,
+            class: yi_types::telemetry::ErrorClass::RefusalConfig,
+        };
+        let mut args = self.clone();
+        // Invariant: words only narrow, so their scope must nest inside the process's own.
+        args.scope = yi_runtime::wall::kept_scope(&self.scope, &words.scope).map_err(|_| {
+            let (held, given) = (self.scope.join(", "), words.scope.join(", "));
+            refused(format!("scope: {given} is not inside this worker's own --scope {held}; a session's words only narrow it"))
+        })?;
+        let walls = [
+            ("deny-write", &words.deny_write),
+            ("deny-read", &words.deny_read),
+            ("deny-url", &words.deny_url),
+        ];
+        for (flag, values) in walls {
+            (args.deny).extend(values.iter().map(|value| (flag.to_owned(), value.clone())));
+        }
+        args.allow.extend(words.allow.iter().cloned());
+        args.name = words.name.clone().or(args.name);
+        // The limits are journaled at `session/new` and every build reads them from there.
+        if let Some(tokens) = words.tokens {
+            parse_tokens(&tokens.0.to_string()).map_err(|e| refused(e.to_string()))?;
+        }
+        if words.deadline_s == Some(0) {
+            return Err(refused(
+                "deadline_s takes a number of seconds, 1 or more".to_owned(),
+            ));
+        }
+        if let Some(system) = &words.system {
+            args.system = system.clone();
+        }
+        if words.here || words.isolation.is_some() {
+            let placed = where_to_work(words.isolation.clone(), words.here, false, false);
+            let (here, worktree, image) = placed.map_err(|e| refused(e.to_string()))?;
+            if let Some(image) = image {
+                return Err(refused(format!(
+                    "isolation container:{image}: a daemon session takes no container; open a private session for it"
+                )));
+            }
+            (args.here, args.worktree) = (here, worktree);
+        }
+        Ok(args)
+    }
+
     /// Invariant: `yi ask` and `yi acp` reopen session `id` with the narrowing it journaled: its
     /// deny entries join the flags, judged again by [`Args::wall`], and its scope only narrows.
     pub(crate) fn kept(&self, id: Option<&str>) -> Result<Self, crate::Refused> {
         use yi_runtime::session_store::{SessionRepo, lock_session};
         use yi_runtime::wall::{flags, kept_scope, launch_record, unheld};
         let mut args = self.clone();
+        if let Some(at) = self.reopen.deadline_at {
+            args.deadline = Some(at.saturating_sub(now_ms()).div_ceil(1000));
+        }
         let Some(Ok(store)) = id.map(|id| crate::session_repo(self).open(id)) else {
             return Ok(args);
         };
@@ -188,11 +316,29 @@ impl Args {
             reason: format!("the launch wall: {why}"),
             class: yi_types::telemetry::ErrorClass::RefusalConfig,
         };
+        let limited = keep_limits(&mut args, lock_session(&store).entries());
+        limited.map_err(|why| crate::Refused {
+            reason: format!("the launch limits: {why}"),
+            ..refused(String::new())
+        })?;
         let Some(record) = launch_record(lock_session(&store).entries()).map_err(refused)? else {
             return Ok(args);
         };
+        if let Some(image) = &record.container {
+            // Incident: a record edited to `--privileged` reached docker's flags on a reopen.
+            let file = lock_session(&store)
+                .file_path()
+                .cloned()
+                .unwrap_or_default();
+            let image = yi_runtime::node::Image::new(image).map_err(|why| {
+                format!("session file {} holds a container that is not an image ({why}), so it is refused rather than given to docker", file.display())
+            });
+            args.keep_container(image.map_err(refused)?)
+                .map_err(refused)?;
+        }
         let cwd = crate::effective_cwd(self);
-        let given = yi_runtime::Wall::from_kwargs(&self.deny_words(), &cwd).unwrap_or_default();
+        let mut given = yi_runtime::Wall::from_kwargs(&self.deny_words(), &cwd).unwrap_or_default();
+        given.image.clone_from(&self.container);
         let typed = self.repo_scope(&cwd);
         let unheld = unheld(&record, &given.across(&[top(&cwd)]), &typed);
         args.reopen.scope = Some(kept_scope(&record.scope, &typed).map_err(refused)?);
@@ -202,11 +348,36 @@ impl Args {
                 "note: this reopen keeps the session's narrowing its words did not name: {kept}"
             )
         });
-        let walls = unheld.into_iter().filter(|(flag, _)| *flag != "scope");
+        let walls =
+            (unheld.into_iter()).filter(|(flag, _)| !matches!(*flag, "scope" | "isolation"));
         args.reopen.deny = walls
             .map(|(flag, value)| (flag.to_owned(), value))
             .collect();
         Ok(args)
+    }
+
+    /// Invariant: a session journaled in a container reopens in a container of that image; a
+    /// reopen naming another place is refused, since the place is part of what was launched.
+    fn keep_container(&mut self, image: yi_runtime::node::Image) -> Result<(), String> {
+        let asked = match (
+            &self.container,
+            self.flags.iter().any(|flag| flag == "here"),
+        ) {
+            (Some(given), _) if *given == image => return Ok(()),
+            (Some(other), _) => format!("--isolation container:{other}"),
+            (None, true) => "--here".to_owned(),
+            (None, false) if self.worktree => "--isolation worktree".to_owned(),
+            (None, false) if self.flags.iter().any(|flag| flag == "isolation") => {
+                "--isolation none".to_owned()
+            }
+            (None, false) => {
+                (self.container, self.worktree, self.here) = (Some(image), true, false);
+                return Ok(());
+            }
+        };
+        Err(format!(
+            "this session runs in --isolation container:{image}, and this reopen asks for {asked}; a session keeps its place for its life: reopen it with --isolation container:{image} or with no place"
+        ))
     }
 
     /// The deny flags as `rlm.run`'s keyword map, unjudged.
@@ -288,6 +459,71 @@ impl Args {
     }
 }
 
+/// Invariant: a build runs under the session's newest limits record, counted from it, unless a
+/// launcher's own `--tokens` outranks a record of an earlier launch: then it counts this launch's.
+fn keep_limits<'a>(
+    args: &mut Args,
+    entries: impl IntoIterator<Item = &'a yi_types::entry::Entry>,
+) -> Result<(), String> {
+    use yi_types::entry::{CustomRecord, Entry};
+    use yi_types::message::AgentMessage;
+    use yi_types::permission::LaunchLimitsRecord;
+    let started = args.reopen.started;
+    let own = |at: u64| started.is_some_and(|started| at >= started);
+    let raised = args.tokens.filter(|_| !args.reopen.served);
+    let (mut held, mut ours, mut spent, mut launched) = (None, false, 0u64, 0u64);
+    for entry in entries {
+        match entry {
+            Entry::Custom {
+                id,
+                custom_type,
+                data,
+                timestamp,
+                ..
+            } if custom_type == LaunchLimitsRecord::TYPE => {
+                let read =
+                    serde_json::from_value::<LaunchLimitsRecord>(data.clone().unwrap_or_default());
+                let record = read.map_err(|why| {
+                    format!("this session holds a limits record that does not read (entry {id}: {why}), so it is refused rather than reopened without it")
+                })?;
+                if let Some(field) = record.extra.keys().next() {
+                    return Err(format!(
+                        "this session holds a limits record with a field this build does not know (`{field}`, entry {id}), so it is refused rather than reopened without it"
+                    ));
+                }
+                if let Some(tokens) = record.tokens {
+                    (held, ours, spent) = (Some(tokens.0), own(*timestamp), 0);
+                }
+                if let Some(at) =
+                    (record.deadline_ms).filter(|_| args.reopen.served || own(*timestamp))
+                {
+                    let left = at.saturating_sub(now_ms()).div_ceil(1000);
+                    args.deadline = Some(args.deadline.map_or(left, |given| given.min(left)));
+                }
+            }
+            Entry::Message {
+                message: AgentMessage::Assistant { usage, .. },
+                timestamp,
+                ..
+            } => {
+                spent = spent.saturating_add(usage.fresh());
+                if own(*timestamp) {
+                    launched = launched.saturating_add(usage.fresh());
+                }
+            }
+            _ => {}
+        }
+    }
+    (args.tokens, args.reopen.spent) = match (raised, held) {
+        (Some(raised), _) if !ours => (Some(raised), launched),
+        (_, Some(held)) => (Some(held), spent),
+        (given, None) => (given, 0),
+    };
+    Ok(())
+}
+
+use yi_runtime::session_store::now_ms;
+
 fn top(dir: &std::path::Path) -> std::path::PathBuf {
     yi_runtime::lane::tree::top(dir)
 }
@@ -300,7 +536,7 @@ fn place(dir: &std::path::Path) -> String {
     inside.unwrap_or_default().to_string_lossy().into_owned()
 }
 
-/// What a reopen keeps from the session's journal.
+/// What a reopen keeps from the session's journal, and the launch it reopens in.
 #[derive(Clone, Default)]
 pub(crate) struct Reopen {
     /// Deny entries, one entry each, never read as a comma list.
@@ -309,6 +545,16 @@ pub(crate) struct Reopen {
     pub(crate) note: Option<String>,
     /// The scope, relative to the repository's top as the journal holds it.
     pub(crate) scope: Option<Vec<String>>,
+    /// The fresh tokens the stored replies spent under the journaled token limit.
+    pub(crate) spent: u64,
+    /// `--deadline` as the Unix millisecond this launch's clock runs out, so a rebuild in it
+    /// keeps the clock; set once by `yi acp`.
+    pub(crate) deadline_at: Option<u64>,
+    /// A worker `yi serve` started: a session's journaled deadline holds in every rebuild, since
+    /// no client asked for one; a launcher's reopen sets its own.
+    pub(crate) served: bool,
+    /// Unix milliseconds this `yi acp` started: a record or reply written since is this launch's.
+    pub(crate) started: Option<u64>,
 }
 
 /// Which session file `yi ask` writes to (§17.1 `--continue` / `--session`).
@@ -350,14 +596,12 @@ pub(super) fn parse_from(
     let (mut allow_write, mut scope, mut deny) = (Vec::new(), Vec::new(), Vec::new());
     let (mut allow, mut name, mut tokens) = (Vec::new(), None, None);
     let (mut session_dir, mut cwd, mut here, mut fix) = (None, None, false, false);
-    let (mut binary, mut if_running, mut isolation) = (None, false, None);
-    let mut socket = None;
+    let (mut binary, mut if_running, mut isolation, mut socket) = (None, false, None, None);
     let (mut headless, mut lanes, mut solo) = (false, false, false);
     let (mut keys, mut control, mut frames, mut faux) = (None, None, None, None);
     let (mut record, mut snap, mut size) = (None, None, None);
     let (mut eval, mut deadline) = (false, None);
-    let mut continue_leaf = false;
-    let mut session = None;
+    let (mut continue_leaf, mut session) = (false, None);
     let mut schema = None;
     let mut check = Vec::new();
     let mut stats_flags = stats::Flags::default();
@@ -432,7 +676,8 @@ pub(super) fn parse_from(
     }
     yi_browser::install_from_env(yi_runtime::rollup::now_ms().saturating_mul(1_000));
     yi_types::trace::init(debug::process_label(&command));
-    let (here, worktree) = where_to_work(isolation, here, lanes, headless || faux.is_some())?;
+    let (here, worktree, container) =
+        where_to_work(isolation, here, lanes, headless || faux.is_some())?;
     let args = Args {
         command,
         help,
@@ -458,6 +703,7 @@ pub(super) fn parse_from(
         cwd,
         here,
         worktree,
+        container,
         fix,
         binary,
         if_running,
@@ -484,13 +730,13 @@ pub(super) fn parse_from(
     Ok(args)
 }
 
-/// `--isolation`, a child's `rlm.run` word given to a root, as `(here, worktree)`.
+/// `--isolation`, a child's `rlm.run` word given to a root, as `(here, worktree, image)`.
 fn where_to_work(
     word: Option<String>,
     here: bool,
     lanes: bool,
     harness: bool,
-) -> Result<(bool, bool), lexopt::Error> {
+) -> Result<(bool, bool, Option<yi_runtime::node::Image>), lexopt::Error> {
     let refused = |why: &str| {
         let word = word.as_deref().unwrap_or_default();
         Err(lexopt::Error::Custom(
@@ -500,21 +746,23 @@ fn where_to_work(
     match word.as_deref() {
         // A drive is a harness: it claims no lane unless the scenario is about lanes.
         // A cassette run is a harness too: a claim would fetch origin (#943).
-        None => Ok((here || (harness && !lanes), false)),
+        None => Ok((here || (harness && !lanes), false, None)),
         Some("worktree") if here => {
             refused("--here works in this directory and claims no lane; give one")
         }
-        Some("worktree") => Ok((false, true)),
+        Some("worktree") => Ok((false, true, None)),
         Some("none") if lanes => {
             refused("--lanes claims a lane, and none works in this directory; give one")
         }
-        Some("none") => Ok((true, false)),
-        Some(word) if word.starts_with("container:") => refused(
-            "a root's tools do not run in a container yet: only bash moves into one, and a child \
-             the root starts without isolation would run its bash on the host; a child takes it \
-             (rlm.run isolation=)",
-        ),
-        Some(_) => refused("takes none, worktree or container:<image>"),
+        Some("none") => Ok((true, false, None)),
+        Some(tag) => match yi_runtime::node::image_of(tag) {
+            None => refused("takes none, worktree or container:<image>"),
+            Some(Err(why)) => refused(&why),
+            Some(Ok(_)) if here => refused(
+                "a container runs over a lane, and --here works in this directory; give one",
+            ),
+            Some(Ok(image)) => Ok((false, true, Some(image))),
+        },
     }
 }
 

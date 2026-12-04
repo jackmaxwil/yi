@@ -43,8 +43,13 @@ pub(crate) fn claim_lane(
     let pool = match Pool::open(home, &effective_cwd(args), lane_slots()) {
         Ok(pool) => pool,
         Err(LaneError::NotARepo(dir)) if args.worktree => {
+            let image = args
+                .container
+                .as_ref()
+                .map(|image| format!("container:{image}"));
             return Err(format!(
-                "--isolation worktree: {} is in no git repository, so there is no worktree to claim",
+                "--isolation {}: {} is in no git repository, so there is no worktree to claim",
+                image.as_deref().unwrap_or("worktree"),
                 dir.display()
             ));
         }
@@ -144,6 +149,40 @@ fn offer_left_slot(pool: &yi_runtime::lane::Pool) -> Result<(), String> {
         .map_err(|error| error.to_string())?;
     eprintln!("{note}");
     Ok(())
+}
+
+fn placing(reason: String) -> crate::Refused {
+    crate::Refused {
+        code: 1,
+        reason: format!("container: {reason}"),
+        class: yi_types::telemetry::ErrorClass::RefusalLane,
+    }
+}
+
+/// Refused before a lane is claimed: a node whose card lacks `container` places nothing.
+pub(crate) fn placeable(args: &Args, home: &std::path::Path) -> Result<(), crate::Refused> {
+    let image = args.container.as_ref();
+    image.map_or(Ok(()), |image| {
+        yi_runtime::node::placeable(home, image).map_err(placing)
+    })
+}
+
+/// `--isolation container:<image>`: one container over the root's lane, named on its wall.
+pub(crate) fn contain(
+    args: &Args,
+    lane: Option<&yi_runtime::lane::Lane>,
+    wall: &mut yi_runtime::Wall,
+) -> Result<Option<yi_runtime::node::Container>, crate::Refused> {
+    let Some(image) = &args.container else {
+        return Ok(None);
+    };
+    let lane = lane.ok_or_else(|| placing("no lane was claimed to run it over".to_owned()))?;
+    let notice = |text: &str| eprintln!("{text}");
+    let up = yi_runtime::node::Container::up(image, lane.path(), &notice);
+    let marker = yi_runtime::lane::land::container_marker(lane);
+    let up = up.and_then(|up| up.marked(marker)).map_err(placing)?;
+    (wall.container, wall.image) = (Some(up.name().to_owned()), Some(image.clone()));
+    Ok(Some(up))
 }
 
 pub(crate) fn release_lane(lane: Option<&yi_runtime::lane::land::LaneHandle>) {

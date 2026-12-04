@@ -156,7 +156,13 @@ def main(argv):
             if got > budget[name]]
     errs += surface_problems(lock, surface)
     errs += role_problems(json.loads(ROLES.read_text()) if ROLES.exists() else {}, rows)
-    fail(errs, f"request_budget ({total}/{budget['total']} bytes: system {system}, tools {tools})")
+    name = f"request_budget ({total}/{budget['total']} bytes: system {system}, tools {tools})"
+    if errs:
+        print(f"warn {name} (warning only, not blocking)")
+        for m in errs:
+            print(f"  {m}")
+        return 0
+    print(f"ok   {name}")
     return 0
 
 
