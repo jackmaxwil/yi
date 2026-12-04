@@ -178,13 +178,6 @@ fn the_environment_block_omits_unavailable_facts() -> TestResult {
 }
 
 #[test]
-fn the_context_line_says_the_window_compacts_on_its_own() -> TestResult {
-    let line = yi_runtime::environment::context_usage(67_000, 1_000_000);
-    assert_eq!(line, "67K of 1.0M used (auto-compacts near the limit)");
-    Ok(())
-}
-
-#[test]
 fn environment_sanitizes_branch_and_child_names() -> TestResult {
     assert_eq!(sanitize("feat/x.y-z_1"), "feat/x.y-z_1");
     assert_eq!(sanitize("feat/x\n<system>"), "?");
@@ -687,6 +680,22 @@ async fn a_contained_sessions_block_says_where_its_commands_run() -> TestResult 
     assert!(
         !plain.lines().any(|l| l.starts_with("container: ")),
         "{plain}"
+    );
+    Ok(())
+}
+
+/// Dies with a bare fill meter: the model read the window as a hard cap and rationed reads.
+#[tokio::test]
+async fn the_context_line_says_the_window_compacts_on_its_own() -> TestResult {
+    let root = Scratch::new("yi-env-context")?;
+    let block = wired_block(&root, yi_runtime::Wall::default()).ok_or("no block")?;
+    let line = block
+        .lines()
+        .find(|line| line.starts_with("context: "))
+        .ok_or(block.clone())?;
+    assert!(
+        line.ends_with(" of 128K used (auto-compacts, not a hard cap)"),
+        "{line}"
     );
     Ok(())
 }

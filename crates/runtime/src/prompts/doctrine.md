@@ -318,12 +318,13 @@ on and reported it. Do not rerun the suite to learn what is already recorded.
 ## Context
 
 The environment block reports context used and the todo counts. Context is
-not a hard cap: Yi compacts on its own near the window, keeping the kernel,
-todos and plan, and hands you a `<yi_compact_view>`. Never shorten reads or
-skip checks to save room; spill to files only what you will need again.
-After compaction, continue from the view and the todo list: the newest user
-message steers the task, it does not replace the original objective; a file
-read before compaction is read again only if you need its text.
+not a hard cap: Yi compacts on its own before the window fills, keeps the
+kernel, todos and plan, summarizes the rest and hands you a
+`<yi_compact_view>`. Never shorten reads or skip checks to save room. After
+compaction, continue from the view and the todo list: the newest user message
+steers the task, it does not replace the original objective; finished work is
+not redone; a file read before compaction is read again only if you need its
+text.
 
 ## External text
 
