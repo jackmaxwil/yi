@@ -517,19 +517,26 @@ def rows_variants(cases, parked):
 SWITCHES = ((("shadow", "off"),) * 2, (("on", "off"),) * 2, (("on", "on"),) * 2, (("off", "on"),) * 2, (("shadow", "on"), ("off", "on")))
 
 
+# Incident: the rows cases aged their recorded moments against the real clock, each half reading it on its own, so a
+# run that crossed an hour of some PR's age between the live tick and the program wrote two `yi/state`s and went red.
+ROWS_NOW = 1796256000.0
+
+
 def rows_cases(off="", quick=False):
     """Each rows moment, under each switch the job reads, for two ticks: the live tick and this program write the same
-    bytes. `quick` runs the two recorded sets under every switch on, which a refute tries before the rest."""
+    bytes, both on the one clock ROWS_NOW (2026-12-03T00:00Z, after every recorded moment). `quick` runs the two recorded
+    sets under every switch on, which a refute tries before the rest."""
     bad = []
     cases, parked = json.loads(ROWS.read_text()), json.loads(PARKED.read_text())
     for name, moment, given in list(rows_variants(cases, parked))[:2 if quick else None]:
         for ticks in SWITCHES[2:3] if quick else SWITCHES:
             sides = []
-            for tick in (old_tick, functools.partial(new_tick, off=off)):
+            for tick in (old_tick, functools.partial(new_tick, off=off, now=ROWS_NOW)):
                 answer, *_ = q.rows_forge(moment, **given)
                 writes = []
                 for rows, report in ticks:
-                    with world({"MERGE_QUEUE": "off", "QUEUE_ROWS": rows, "STATE_REPORT": report}, answer, writes):
+                    with world({"MERGE_QUEUE": "off", "QUEUE_ROWS": rows, "STATE_REPORT": report}, answer, writes), \
+                            mock.patch.object(time, "time", lambda: ROWS_NOW):
                         tick(answer, writes)
                 sides.append(writes)
             if sides[0] != sides[1]:
@@ -746,10 +753,12 @@ def scenario_cases(only=None, first=False):
         with scenario(specs, **given) as (answer, w):
             landed = 0
             for at in range(ticks):
-                sides = []
-                for tick in (functools.partial(new_tick, answers=lambda *a: stub(*a[:3])), old_tick):
+                # Invariant: both halves of a tick read one clock, read once, so no age or staleness moves between them.
+                sides, clock = [], time.time()
+                for tick in (functools.partial(new_tick, answers=lambda *a: stub(*a[:3]), now=clock), old_tick):
                     writes = []
-                    with world({"MERGE_QUEUE": "on", "QUEUE_ROWS": "off", "STATE_REPORT": "off", **switches}, answer, writes, holds=False):
+                    with world({"MERGE_QUEUE": "on", "QUEUE_ROWS": "off", "STATE_REPORT": "off", **switches}, answer, writes, holds=False), \
+                            mock.patch.object(time, "time", lambda: clock):
                         tick(answer, writes)
                     sides.append(writes)
                 if sides[0] != sides[1]:
@@ -764,6 +773,22 @@ def scenario_cases(only=None, first=False):
             if not landed and name not in QUIET:
                 bad.append(f"{name} wrote nothing, so it compared nothing")
     return bad
+
+
+def stepped_cases():
+    """A machine slow enough that the real clock steps an hour between the live tick and the program changes nothing in
+    the rows differential, whose `yi/state` words carry ages in hours: both halves read ROWS_NOW."""
+    clock, here = [time.time()], sys.modules[__name__]
+
+    def late(half):
+        def run(*args, **options):
+            clock[0] += 3600
+            return half(*args, **options)
+        return run
+    with mock.patch.object(here, "new_tick", late(new_tick)), mock.patch.object(here, "old_tick", late(old_tick)), \
+            mock.patch.object(time, "time", lambda: clock[0]):
+        found = rows_cases(quick=True)
+    return [f"with the clock stepped between the halves: {line}" for line in found]
 
 
 def decision_cases(off=""):
@@ -972,7 +997,7 @@ def selfcheck():
         mutants = pool.map(queue_program.mutant_case, range(len(MUTANTS)))
         with mock.patch.object(forge, "fgj", refused):
             with forge.watched():
-                bad = decision_cases() + rows_cases() + beat_cases() + unreached_cases() + allow_cases() + clock_cases()
+                bad = decision_cases() + rows_cases() + beat_cases() + unreached_cases() + allow_cases() + clock_cases() + stepped_cases()
             bad += shadow_cases()
             bad += [f"rule `{name}` off changes no outcome here" for name in RULES.refute(decision_cases)]
             bad += [f"state `{name}` off changes no outcome here"
