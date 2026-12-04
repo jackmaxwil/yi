@@ -487,6 +487,11 @@ fn every_local_engine_leaf_has_its_settings_row() {
 }
 
 #[test]
+fn providers_with_secrets_are_not_editable_in_the_pane() {
+    assert!(!yi_types::settings::pane_edits("providers"));
+}
+
+#[test]
 fn the_unset_roles_notice_names_each_role_and_what_stays_off_and_is_silent_when_none() {
     use yi_types::settings::unset_roles_notice;
     assert_eq!(unset_roles_notice(&[]), None);

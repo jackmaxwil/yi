@@ -8,7 +8,9 @@ use ratatui::text::{Line, Span};
 use serde_json::Value;
 use yi_tui::colors::Theme;
 use yi_tui::theme_file::{BUILT_IN, ground_id, is_theme_row};
-use yi_types::settings::{SettingKind, SettingRow, TABS, off_when_unset, pane_edits};
+use yi_types::settings::{
+    SettingKind, SettingRow, TABS, off_when_unset, pane_edits, primary_model_id,
+};
 
 use crate::model::SessionId;
 
@@ -170,8 +172,8 @@ fn primary_over<'a>(settings: &Settings, id: &'a str) -> &'a str {
         .iter()
         .flatten()
         .any(|row| row.id == "models.primary" && !row.value.is_null());
-    if id == "model" && primary {
-        "models.primary"
+    if id == "model" {
+        primary_model_id(primary)
     } else {
         id
     }
@@ -1149,6 +1151,7 @@ mod tests {
                 .ok_or("no tab")?
                 + 1;
             let mut settings = Settings::new(None, tab);
+            settings.advanced = true;
             settings.rows = Some(rows);
             settings.cursor = settings
                 .tab_rows()
@@ -1171,10 +1174,18 @@ mod tests {
                     .collect::<String>()
             })
             .ok_or("no hint")?;
-            assert_eq!(
-                hint, " ↑↓ move · ←→ tab · enter config.json",
-                "{id} advertises an editor it cannot open"
-            );
+            if tab_name(tab) == "Models" {
+                assert_eq!(
+                    hint.trim_end(),
+                    "  ↑↓ move · ⏎ open config.json · a hide advanced · ←→ tab",
+                    "{id} advertises an editor it cannot open"
+                );
+            } else {
+                assert_eq!(
+                    hint, " ↑↓ move · ←→ tab · enter config.json",
+                    "{id} advertises an editor it cannot open"
+                );
+            }
             let opened = key(&mut settings, press(KeyCode::Enter), &[]);
             let unset = key(&mut settings, press(KeyCode::Char('u')), &[]);
             assert!(matches!(opened, Intent::Note(_)), "{id} opens an editor");
@@ -1182,7 +1193,8 @@ mod tests {
             assert!(matches!(unset, Intent::Note(_)), "{id} unsets");
             Ok(())
         }
-        not_edited("keys", Value::Null)
+        not_edited("keys", Value::Null)?;
+        not_edited("providers", serde_json::json!(1))
     }
 }
 

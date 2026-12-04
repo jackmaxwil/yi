@@ -109,7 +109,6 @@ pub fn pane_edits(id: &str) -> bool {
             | "console.titleWeights"
             | "console.projectOrder"
             | "open"
-            | "providers"
             | "local.splash.args"
             | "local.llamaCpp.args"
             | "local.mlx.args"
@@ -207,4 +206,12 @@ pub fn lookup<'a>(config: &'a Value, id: &str) -> &'a Value {
     id.split('.')
         .try_fold(config, |at, key| at.get(key))
         .unwrap_or(&Value::Null)
+}
+
+pub fn primary_model_id(primary_set: bool) -> &'static str {
+    if primary_set {
+        "models.primary"
+    } else {
+        "model"
+    }
 }

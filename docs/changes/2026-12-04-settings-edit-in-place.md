@@ -1,6 +1,6 @@
 ---
 ledger~: console settings pane | a tab per group of every `config.json` leaf served by the daemon | that tab now edits a list or a json row in place (a comma list or JSON, refused on save) except keys, which stays redacted, and every engine leaf (model, port, args) has its own row
-raise: crate console +60, crate runtime +28, crate types +19, tests +92, comments +1
+raise: crate console +72, crate runtime +39, crate types +26, tests +116, comments +1
 cut: none crates/console/src/settings.rs
 cut: none crates/runtime/src/settings.rs
 cut: none crates/types/src/settings.json
