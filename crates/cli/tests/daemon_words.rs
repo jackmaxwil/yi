@@ -90,10 +90,11 @@ fn rig_with(tag: &str, lanes: bool, titles: std::time::Duration) -> Result<Rig, 
                 if body["tools"].as_array().is_none_or(Vec::is_empty) {
                     std::thread::sleep(titles);
                 }
-                let _ = reader.get_mut().write_all(reply.as_bytes());
+                // Counted before it is answered, so a run that went idle has every request it made.
                 if let Ok(mut all) = kept.lock() {
                     all.push(body);
                 }
+                let _ = reader.get_mut().write_all(reply.as_bytes());
             });
         }
     });
@@ -160,8 +161,17 @@ impl Rig {
             .collect())
     }
 
+    /// The session turns' model requests: a request with tools. Incident: a neighbour session's
+    /// title, a side call no budget holds, landed mid-run and read as the reload asking past it.
     fn asked(&self) -> usize {
-        self.bodies.lock().map_or(0, |all| all.len())
+        let turn = |body: &&Value| {
+            body["tools"]
+                .as_array()
+                .is_some_and(|tools| !tools.is_empty())
+        };
+        self.bodies
+            .lock()
+            .map_or(0, |all| all.iter().filter(turn).count())
     }
 
     fn journal(&self, session: &str) -> Result<String, Box<dyn Error>> {
@@ -1054,6 +1064,53 @@ fn a_failed_save_is_shown_and_the_session_takes_no_prompt_until_reopened() -> Te
         ("after reopening", true),
     ] {
         assert_eq!(journal.contains(said), kept, "{said}");
+    }
+    Ok(())
+}
+
+/// Dies with a client's cell on a daemon session escaping that session's own launch words: a cell
+/// the person allowed writing outside its `scope`, or into its `denyWrite`. Boots the kernel.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn a_daemon_sessions_launch_words_hold_a_clients_cell() -> TestResult {
+    let rig = rig("yi-words-cell")?;
+    let mut daemon = rig.client()?;
+    let words = [
+        ("scoped-cell.txt", json!({"scope": ["notes/**"]})),
+        ("walled-cell.txt", json!({"denyWrite": ["walled-cell.txt"]})),
+    ];
+    for (n, (name, launch)) in words.into_iter().enumerate() {
+        let id = id_of(&rig.open(&mut daemon, Some(launch.clone()))?)?;
+        let target = rig.root.join(name);
+        let code = format!("open({:?}, 'w').write('x')", target.display().to_string());
+        let rid = format!("k{n}");
+        let params = json!({"sessionId": id, "code": code});
+        daemon.frame(
+            &json!({"jsonrpc": "2.0", "id": rid, "method": "_yi/kernel_execute", "params": params}),
+        )?;
+        let mut call = None::<String>;
+        let settled = loop {
+            let seen = daemon.until(&|f| {
+                let update = &f["params"]["update"];
+                f["id"] == rid.as_str()
+                    || asks(f)
+                    || (update["sessionUpdate"] == "tool_call_update"
+                        && update["status"] != "in_progress")
+            })?;
+            let last = seen.last().cloned().ok_or("no frame")?;
+            if last["id"] == rid.as_str() {
+                call = last["result"]["callId"].as_str().map(str::to_owned);
+            } else if asks(&last) {
+                let allow = json!({"outcome": {"outcome": "selected", "optionId": "allow_once"}});
+                daemon.respond(&last["id"], allow)?;
+            } else if call.as_deref() == last["params"]["update"]["toolCallId"].as_str() {
+                break last;
+            }
+        };
+        assert!(
+            !target.exists(),
+            "{launch}: the cell wrote {name}: {settled}"
+        );
     }
     Ok(())
 }

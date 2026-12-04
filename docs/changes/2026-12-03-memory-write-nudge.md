@@ -1,4 +1,5 @@
 ---
+version: 0.1263.0
 issue: Closes #2619
 raise: tests +84, crate runtime +80
 ledger+: host-written memory (one file per fact, hook index) | `# Memory` is a trusted slot from session start, and the first prompt spends at least three body caps on up to six strong matches

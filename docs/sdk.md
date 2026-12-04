@@ -423,7 +423,8 @@ with yi.session() as s:
 
 A session's child verbs are the kernel's own, sent as data over `_yi/host` with the authority of a
 cell this program typed into the session's kernel and no more: the same wall, leases, family cap
-and permission asks. They keep the kernel's names and keywords:
+and permission asks. The cell itself is judged first, as the model's `ipython` call is, ask
+included; a `_yi/host` request skips that step and meets its verb's own gates instead. They keep the kernel's names and keywords:
 
 | Inside Yi's kernel | On a session | Returns |
 |---|---|---|
@@ -1108,9 +1109,9 @@ The session journals its wall and its scope, and a reopen (by id, by name, `last
 record it ever journaled, folded: the union of the deny entries and the narrowest scope any of them
 set, entries as the launch gave them (resolved against the folder the launch ran in; a lane's copy
 is derived again at each open, by the entry's place in the repository, never recorded) and the
-scope relative to the repository's top. At each open the checkout's copy and this run's own
-lane's copy are judged and walled, so a `deny_read` file that lane's index holds refuses the launch
-as the checkout's would. A reopen in a folder the held scope lies outside is refused, naming the
+scope relative to the repository's top. At each open every working copy of the repository is
+judged and walled (the checkout, each lane slot, each fork tree and any other worktree git lists),
+so a `deny_read` file any copy's index holds refuses the launch as the checkout's would. A reopen in a folder the held scope lies outside is refused, naming the
 glob; one the held scope covers (a held `**` reopened in `sub/`) is granted that whole folder. A
 scope given from a folder is refused, as from the top, when it is absolute or climbs out with `..`. A reopen walls
 the held entries and any new ones, and once the wall is judged says on stderr what it kept that its
@@ -1133,10 +1134,28 @@ Limit: a Yi from before this change ignores the scope. Its own reopen of a scope
 unscoped, and the record it writes carries no scope; the scope comes back only on the next open
 by a build that has this change, which folds the earlier record back in.
 
-Limit: only the checkout and this run's own lane are walled. Another lane slot of the same
-repository is neither judged nor walled, so a file there, staged or not, is readable from a walled
-run by its path, by `git -C <slot>`, and by the read tool; a reopen that takes a different slot
-meets the same (apex/yi#2589).
+An entry is walled at its place in every working copy of the repository, read off the disk each
+time a call is gated or a contained command's profile is built, so a lane slot claimed or a child's
+fork tree made after launch is walled for the tools and the shell, for both words, on a reopen and
+in a fork, and a scope holds the same way at the session folder's place in each copy (apex/yi#2589).
+Limit: the kernel's own profile is built once, when it boots. It walls every slot the lane pool can
+hold, made or not, and each worktree that exists then; a worktree made later outside the pool is
+walled for its `bash()` jobs, which build their profile as each starts, but not for a cell's own
+file opens. Limit: a copy is judged against git's store only when a session opens, so a `deny_read`
+file staged in another slot after that is refused at the next open, not before. Limit (Linux): a
+folder holding a walled copy is granted child by child, so where the sandbox may write a copy, a new
+direct child of that folder is refused until the next command's profile is built. The copies come
+from git's own list (`<git dir>/worktrees`, a relative entry read from its own folder, a file such
+as `.DS_Store` beside the entries skipped); a launch whose list cannot be read is refused, and so is
+every call gated, command run, spec check run or kernel booted while it cannot be read, each naming
+the list, and the next one after it reads again is walled. A launch asks git about each `deny_read`
+path's history once for the whole repository and its index and bytes once per copy, four copies at
+a time, and refuses the launch, naming how many copies it judged, if that runs past
+`STORE_CHECK_SECS` (60 s), a bound each git run is given too. Cost: one `deny_read` entry present in
+each copy of a 150-worktree repository adds about 1.4 s to a launch on an Apple M-series Mac. Limit (Linux): when a wall's copies put more than `grant.walk_max` (4,096)
+entries in one folder the sandbox reads through, the rest of that folder is unreadable to a contained
+command, every walled path still unread, and every shell result says so in a `[…]` row. Only
+Linux's sandbox walks a folder this way, so the cut and its row exist on Linux alone.
 
 The session directory is the host's: no write tool or contained command writes under it, whether
 it is `~/.yi/sessions` or a `session_dir=` (`--session-dir`), named relative, absolute or through a link, by any of those spellings or its real path; a hard link made beforehand is not covered. A session
@@ -1150,8 +1169,19 @@ wildcard DNS, a name resolving to its address), since the proxy compares names; 
 content fetched through an allowed one (a mirror, a cache, an archive); a local service named by
 this machine's own host name; an ssh config alias for a walled origin; the person's own `/land`,
 the trunk fetch a lane makes as the session starts, and hook commands, which are the person's; and a
-cell the program itself runs with `_yi/kernel_execute`, which is the program's own code and is not judged
-(apex/yi#2518): it runs in the walled kernel's sandbox, which on Linux leaves the network open.
+kernel cell, the model's or one the program sends with `_yi/kernel_execute`, past the gate that judges
+it: it runs in the walled kernel's sandbox, which on Linux leaves the network open.
+
+A cell the program sends with `_yi/kernel_execute` is judged exactly as the model's own `ipython` call
+is: the same mode, allow and gate rules, launch wall and scope, and the same ask, which comes to this
+program's `approve=` as a `session/request_permission` about an `ipython` call (apex/yi#2518). The
+request's `token` comes back on that ask as `_meta.yi.cell`, and yi-sdk answers only the asks
+carrying a token it sent. A rejected cell runs nothing and settles as failed with `Permission
+denied: …`; `session/cancel` takes back a cell's open ask and ends it as cancelled. A cancel is per
+session, not per cell or per client: on a daemon it stops every client's cells and the model's run. The host requests
+a cell makes run as the model's cell's would, except `yi.tools` calls, which only the model's cell makes.
+A cell can leave code in the kernel, a hook, a thread or a patched function, that later acts with
+the model's authority, so send cells only to a session you would let the model run code in.
 
 ### Rules, a name and a token limit for the root
 

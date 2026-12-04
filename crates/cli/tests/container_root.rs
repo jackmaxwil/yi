@@ -338,6 +338,28 @@ fn a_contained_roots_acp_check_runs_in_its_container() -> TestResult {
     Ok(())
 }
 
+/// Dies with a client's goal check over `_yi/goal` armed in a contained session: it would run
+/// later on the host, so it is refused as the model's is, before any ask, and nothing runs.
+#[test]
+fn a_clients_goal_check_in_a_contained_session_is_refused_unrun() -> TestResult {
+    let rig = rig("acp-goal")?;
+    let (mut client, session) = acp(&rig)?;
+    let ask = json!({"sessionId": session, "configId": "mode", "type": "id", "value": "ask"});
+    client.request("mode", "session/set_config_option", ask)?;
+    let create =
+        json!({"sessionId": session, "action": "create", "objective": "o", "check": CHECK_RUN});
+    let (asked, refused) = crate::acp_host::goal_answered(&mut client, "g0", create, "allow_once")?;
+    client.finish()?;
+    let message = refused["error"]["message"].as_str().unwrap_or_default();
+    assert!(message.contains("run in a container"), "{refused}");
+    assert!(
+        asked.is_empty(),
+        "a refused check was asked about: {asked:?}"
+    );
+    assert!(ran(&rig.slot()?.0).is_empty() && check_execs(&rig.calls()?) == 0);
+    Ok(())
+}
+
 /// Dies with a `yi acp` session's lane settled under a live container: on `session/close` and on
 /// the client hanging up, docker removes the container before the hand-back's git runs.
 #[test]

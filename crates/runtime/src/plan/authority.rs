@@ -112,6 +112,55 @@ pub fn submit_request(
     }))
 }
 
+/// An ACP client's `_yi/plan` submit answers as the same op through `_yi/host` `plan.op` does:
+/// the one client path judges ownership, the caps and every command before anything is stored.
+pub fn submit_for_client(
+    service: &super::PlanService,
+    payload: &Map<String, Value>,
+    beat: Option<&crate::schedule::HeartbeatService>,
+) -> Result<Value, String> {
+    static MINTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    if payload.contains_key("actor") {
+        return Err(ArgError::ActorArg.to_string());
+    }
+    let (engine, actor) = service
+        .engine()
+        .ok_or_else(|| "no plan engine is attached".to_owned())?;
+    let submission = submission_of(payload)?;
+    request(&actor, &submission.args).map_err(|error| error.to_string())?;
+    let minted = MINTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let request_id = (submission.request_id.as_ref()).map_or_else(
+        || format!("acp-plan-{}-{minted}", yi_session::now_ms()),
+        |id| id.as_str().to_owned(),
+    );
+    let sent = super::request::Payload {
+        request_id,
+        expected_revision: submission.expected_revision.map(|touched| touched.0),
+        args: submission.args,
+        artifacts: Vec::new(),
+    };
+    let gate = beat.and_then(crate::schedule::HeartbeatService::gate);
+    let reply = crate::kernel::client::as_client(Some("_yi/plan".to_owned()), || {
+        super::request::answer(&engine, &actor, (gate.as_deref(), beat), sent)
+    });
+    if reply.get("ok") != Some(&Value::Bool(true)) {
+        let refusal = reply
+            .get("refusal")
+            .and_then(|refusal| refusal.get("message"));
+        return Err(refusal
+            .and_then(Value::as_str)
+            .unwrap_or("plan submit refused")
+            .to_owned());
+    }
+    let field = |key: &str| reply.get(key).cloned().unwrap_or(Value::Null);
+    Ok(serde_json::json!({
+        "plan": field("plan").get("plan").cloned().unwrap_or(Value::Null),
+        "revision": field("revision"),
+        "text": field("text"),
+        "notices": field("notices"),
+    }))
+}
+
 /// A submission by a principal that may apply the op runs as that principal; one the owner may
 /// not apply is confirmed by the human, or refused when no prompt can reach one.
 pub fn submit(
