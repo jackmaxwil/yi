@@ -892,7 +892,7 @@ HOPELESS = {
 }
 
 
-def fail_blocks(refused):
+def refusal_blocks(refused):
     """{gate: its detail lines} for each FAIL block, and whether anything else (a test, a crash) failed beside them."""
     blocks, gate, other = {}, None, False
     for line in refused.splitlines():
@@ -909,7 +909,7 @@ def fail_blocks(refused):
 def hopeless(refused):
     """Who cures `refused` when no model edit can, one sentence per gate; "" when any failure in it is a model's to fix,
     since then a model turn still has work, unless the branch's own subjects refuse every commit anyway."""
-    blocks, other = fail_blocks(refused)
+    blocks, other = refusal_blocks(refused)
     cured = {gate: HOPELESS.get(gate) for gate in blocks}
     # Invariant: a subject already in the branch's history fails every commit the fixer could make, whatever else is red.
     if "commit_style" in blocks:
@@ -922,7 +922,7 @@ def hopeless(refused):
 
 def ratcheted_down(clone, refused):
     """A behavior case that now passes lowers its ceiling, which the gate's own `--update` writes for the `Ratchet:` commit."""
-    blocks, _ = fail_blocks(refused)
+    blocks, _ = refusal_blocks(refused)
     lines = blocks.get("behavior") or []
     if not lines or not all("now passes — ratchet it with --update" in line for line in lines):
         return False
@@ -1630,7 +1630,8 @@ def bundle_in(work):
 UNANSWERED = re.compile(r"Could not resolve host|Connection (reset|refused|timed out)|RPC failed|early EOF|unexpected disconnect"
                         r"|hung up unexpectedly|returned error: 50[0234]|Operation timed out|Failed to connect|Internal Server Error", re.I)
 # The forge refusing the fixer's own token, by its status line: no pull request's fault, and every push would meet it.
-UNAUTHORIZED = re.compile(r"Authentication failed for|could not read Username|returned error: 40[13]\b|Permission denied \(publickey", re.I)
+# A 403 is the forge's answer on one ref (a protected or archived branch), not on the token, so it is no fleet alarm.
+UNAUTHORIZED = re.compile(r"Authentication failed for|could not read Username|returned error: 401\b|Permission denied \(publickey", re.I)
 CRED_TITLE = "The forge refuses the fixer's push token"
 BOT_EMAIL = "yi-bot@noreply.example.invalid"
 # A fix pushes at most its code commit, a merge's commit and a `Ratchet:` commit.
@@ -1669,7 +1670,9 @@ def push_head(root, ref, new, old=None):
         # Invariant: a branch that is gone or elsewhere is never pushed to, so a deleted one is not made again; only one
         # deleted between this read and the push itself can be, which is the price of never forcing.
         at = sh(root, "git", "ls-remote", "origin", f"refs/heads/{ref}", env=push_url_env(root), check=False)
-        if not at.returncode and at.stdout.split()[:1] != [old]:
+        if at.returncode:
+            raise RuntimeError(f"the forge did not answer the push's head check, so nothing was pushed: {(at.stdout + at.stderr).strip()[-300:]}")
+        if at.stdout.split()[:1] != [old]:
             raise LookupError(f"refs/heads/{ref} is {(at.stdout.split() or ['gone'])[0][:12]}, not the head {old[:12]} the fix was made on")
     for _ in range(2):
         pushed = sh(root, "git", "push", "-q", "origin", f"{new}:refs/heads/{ref}", env=push_url_env(root), check=False)
@@ -1686,9 +1689,11 @@ def push_head(root, ref, new, old=None):
     if UNAUTHORIZED.search(said):
         raise Alarm(f"the forge refused the fixer's push token, so no fix can land: a forge admin renews `FGJ_TOKEN` in the autofix "
                     f"job's secrets, and passes stop paying until then: {said}", CRED_TITLE, halt=True)
-    if re.search(r"protected branch|hook declined|pre-receive|remote rejected", said, re.I):
-        raise Refused(f"the forge refused the push for the branch's protection or a server hook: the branch's owner lifts the "
-                      f"protection or a forge admin fixes the hook, then `just pr autofix N` tries again: {said}")
+    if re.search(r"protected branch|hook declined|pre-receive|remote rejected|returned error: 403\b|not allowed to push|"
+                 r"permission denied for writing", said, re.I):
+        raise Refused(f"the forge refused the push for the branch's protection, its permissions or a server hook: the branch's owner "
+                      f"lifts the protection or grants the fixer push, or a forge admin fixes the hook, then `just pr autofix N` tries "
+                      f"again: {said}")
     raise Refused(f"the forge refused the push for a reason the fixer has no rule for: a person pushes the fix by hand or asks the "
                   f"fixer's maintainer to add the rule, from the forge's words: {said}")
 
@@ -2527,6 +2532,10 @@ def cmd_autofix(args):
     seen = pass_records({p["head"].get("sha"): p["number"] for p in ours})
     today = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
     capped = day_sign(repo, ids, today)
+    # Incident: the token alarm said passes stop paying, yet each later pass paid for one fix before its push met the token.
+    if ours and forge_pr.alarm_of(repo, CRED_TITLE):
+        print(f"autofix: the alarm {CRED_TITLE!r} is open, so no fix is paid until a forge admin renews the token and closes it")
+        ours = []
     while ours:
         pr = ours[0]
         if not room(time.monotonic() - started):
@@ -4716,6 +4725,18 @@ def refusal_cases():
         hook.unlink()
         if not (isinstance(got, Alarm) and got.halt and got.title == CRED_TITLE):
             errs.append(f"a refused push token read {got!r}, not one alarm that halts the pass")
+        # A 403 is the forge's word on one branch (protected, archived), so that PR's hand-off names who acts; no fleet alarm.
+        got, _ = pushed("t-text", lambda: (hook.write_text("#!/bin/sh\necho \"fatal: unable to access 'https://git.example/apex/yi.git/': "
+                                                           "The requested URL returned error: 403\"\nexit 1\n"), hook.chmod(0o755)))
+        hook.unlink()
+        if not (isinstance(got, Refused) and "grants the fixer push" in str(got)):
+            errs.append(f"a push the forge refused with a 403 on its branch read {got!r}, not that PR's hand-off")
+        # A head check the forge did not answer is a blip: deferred, and nothing is pushed on a head nobody read.
+        gone = bare.with_name(bare.name + "-away")
+        got, _ = pushed("t-text", lambda: bare.rename(gone))
+        gone.rename(bare)
+        if not (isinstance(got, RuntimeError) and TRANSIENT.search(str(got)) and "head check" in str(got)):
+            errs.append(f"a push whose head check the forge did not answer read {got!r}, not a deferral")
         # A forge that does not answer (git's own words for a 503) is a blip, retried once and then deferred; the
         # selfcheck may reach no host, so a server hook says them. Each push writes one line to `tries`.
         tries = tmp / "tries"
@@ -4783,7 +4804,10 @@ def refusal_cases():
 def selfcheck():
     # Invariant: every stand-in forge here is repository o/r; the bots rule reads a PR's files through forge_pr.repo().
     # The stand-in `yi`s speak `yi ask`, so the job's BOT_ASK decides no case; sdk_fix_selfcheck sets it for its own.
-    with mock.patch.object(forge_pr, "repo", lambda: "o/r"), mock.patch.dict(os.environ, {"BOT_ASK": "cli"}):
+    # Invariant: rustup finds its toolchain under HOME, so a run under a temporary HOME formats with the account's own.
+    rustup = pathlib.Path(pwd.getpwuid(os.getuid()).pw_dir) / ".rustup"
+    toolchain = {"RUSTUP_HOME": str(rustup)} if "RUSTUP_HOME" not in os.environ and rustup.is_dir() else {}
+    with mock.patch.object(forge_pr, "repo", lambda: "o/r"), mock.patch.dict(os.environ, {"BOT_ASK": "cli", **toolchain}):
         return checks()
 
 
@@ -5630,6 +5654,12 @@ def checks():
             cmd_autofix(type("A", (), {"number": None})())
             if reached != list(range(10, 10 + PER_RUN + 3)) or set(days) != {CAP_DAY} or opened != ["repos/o/r/issues"]:
                 errs.append(f"a pass opening past the day cap reached {reached} with day spends {days}, opening {opened}")
+            # An open token alarm stops the pass before it pays for a fix whose push would meet the same token.
+            days, opened, reached[:] = [], [], []
+            with mock.patch.object(forge_pr, "alarm_of", lambda repo, title, *a, **k: {"number": 61} if title == CRED_TITLE else None):
+                cmd_autofix(type("A", (), {"number": None})())
+            if reached:
+                errs.append(f"a pass under an open token alarm reached {reached}")
     finally:
         forge_pr.fgj_api, forge_pr.repo, forge_pr.label_ids = keep_api, keep_repo, keep_ids
         for name, value in keep.items():
