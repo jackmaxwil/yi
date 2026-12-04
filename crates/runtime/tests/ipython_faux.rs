@@ -282,6 +282,52 @@ async fn a_kernel_boot_reports_its_steps_then_closes() -> Result<(), Box<dyn Err
     Ok(())
 }
 
+/// Incident: the daemon ran the prewarm before the session's store attached, so it booted a
+/// kernel with no snapshot and the first cell disposed it and booted a second.
+#[tokio::test]
+async fn a_prewarmed_kernel_is_the_one_the_first_cell_runs_on() -> Result<(), Box<dyn Error>> {
+    let root = crate::scratch::Scratch::new("yi-prewarm-attach")?;
+    let provider = Arc::new(ProviderStream::new(None));
+    let mut session = session(Arc::clone(&provider));
+    let mut events = session.subscribe();
+    let sessions = root.join("sessions");
+    let _host = yi_runtime::attach_runtime(
+        &mut session,
+        yi_runtime::RuntimeWiring {
+            kernel_prewarm: true,
+            sessions_dir: Some(sessions.clone()),
+            home: home(),
+            ..crate::wiring::root_wiring(provider, &root)
+        },
+    );
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+    let store =
+        JsonlRepo::new(sessions, root.display().to_string()).create(CreateOptions::default())?;
+    session.attach_store(store)?;
+    let service = session
+        .kernel_service()
+        .ok_or("the wiring installs a kernel")?;
+    let cancelled: yi_tools::CancelFlag = Arc::new(|| false);
+    let output = service.execute_user_cell("print('ran')", &cancelled).await;
+    service.dispose().await;
+    let text = yi_types::message::join_text(&output.result.content, "\n");
+    assert!(text.contains("ran"), "{text}");
+    let mut boots = 0;
+    while let Ok(event) = events.try_recv() {
+        if let AgentEvent::Wait {
+            wait: Some(yi_types::event::Wait::KernelBoot { step }),
+        } = event
+            && step == "starting the kernel"
+        {
+            boots += 1;
+        }
+    }
+    assert_eq!(boots, 1, "the first cell must run on the prewarmed kernel");
+    Ok(())
+}
+
 /// The cell a reclaim placeholder names for an aged image puts the picture back when run as
 /// the model would; the kernel attaches by a path relative to a cwd that is not the host's.
 #[tokio::test]

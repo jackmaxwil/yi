@@ -399,6 +399,72 @@ finally:
     )
 }
 
+const NAMES_EXPRESSION: &str = "_yi_names";
+/// How long a user cell's names wait on its `execute_reply` after its idle status arrived.
+const REPLY_WAIT_MS: u64 = 1_000;
+
+/// The names a user cell's own `execute_reply` carried; `done` once that reply arrived.
+#[derive(Default)]
+pub(crate) struct CellReply {
+    request: String,
+    names: Option<Vec<String>>,
+    done: bool,
+}
+
+/// A user cell asks for its names in its own request, so no listing cell follows it; ipykernel
+/// evaluates user expressions only when the cell succeeded.
+pub(crate) fn user_expressions(internal: bool) -> serde_json::Value {
+    if internal {
+        return serde_json::json!({});
+    }
+    let expression = format!(
+        "__import__('IPython').display.JSON((lambda ip, skip: sorted(n for n in ip.user_ns if not n.startswith('_') and n not in ip.user_ns_hidden and n not in skip))(get_ipython(), set({})))",
+        always_skip()
+    );
+    serde_json::json!({ NAMES_EXPRESSION: expression })
+}
+
+impl crate::client::Inner {
+    pub(crate) fn expect_reply(&self, request: &str, internal: bool) {
+        if !internal {
+            self.cell_reply.send_replace(CellReply {
+                request: request.to_owned(),
+                ..CellReply::default()
+            });
+        }
+    }
+
+    pub(crate) fn take_reply(&self, reply: &yi_types::kernel::JupyterMessage) {
+        if reply.header.msg_type != "execute_reply" {
+            return;
+        }
+        let Some(parent) = crate::reduce::parent_msg_id(reply) else {
+            return;
+        };
+        let names = (reply.content.get("user_expressions"))
+            .and_then(|found| {
+                found
+                    .get(NAMES_EXPRESSION)?
+                    .get("data")?
+                    .get("application/json")
+            })
+            .and_then(serde_json::Value::as_array)
+            .map(|names| {
+                (names.iter())
+                    .filter_map(|name| name.as_str().map(str::to_owned))
+                    .collect()
+            });
+        self.cell_reply.send_if_modified(|held| {
+            let ours = held.request == parent && !held.done;
+            if ours {
+                held.names = names;
+                held.done = true;
+            }
+            ours
+        });
+    }
+}
+
 fn marker_line(stdout: &str) -> Option<&str> {
     let index = stdout.rfind(RESULT_MARKER)?;
     let rest = stdout.get(index.saturating_add(RESULT_MARKER.len())..)?;
@@ -625,10 +691,20 @@ impl KernelManager {
         self.list_namespace_within(LISTING_ATTEMPTS).await
     }
 
-    /// One attempt only: the listing paid inline after a user cell, where a retry would
-    /// double the stall that cell's result waits on.
-    pub async fn list_namespace_names_once(&self) -> Option<Vec<String>> {
-        self.list_namespace_within(1).await
+    /// The names the last user cell's reply carried; past a failed cell or a reply that never
+    /// came, one listing attempt, since a retry would double the stall the cell's result waits on.
+    pub async fn names_after_cell(&self) -> Option<Vec<String>> {
+        let mut reply = self.inner.cell_reply.subscribe();
+        let wait = std::time::Duration::from_millis(REPLY_WAIT_MS);
+        let carried = tokio::time::timeout(wait, reply.wait_for(|held| held.done))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .and_then(|held| held.names.clone());
+        match carried {
+            Some(names) => Some(names),
+            None => self.list_namespace_within(1).await,
+        }
     }
 
     async fn list_namespace_within(&self, attempts: u32) -> Option<Vec<String>> {

@@ -8,7 +8,6 @@ use std::sync::{Arc, Mutex, OnceLock};
 use serde_json::{Map, Value, json};
 use tokio::sync::{Notify, mpsc, oneshot};
 use yi_types::kernel::{ConnectionInfo, ExecuteResult, ExecuteStatus, JupyterMessage};
-use zeromq::ZmqMessage;
 
 use crate::bootstrap::{BootstrapOptions, ProgressFn, ensure_kernel_python};
 use crate::connection::{has_resolved_ports, make_connection, random_hex, read_connection_info};
@@ -175,6 +174,7 @@ pub(crate) struct Inner {
     pub(crate) wrap: Option<(String, Vec<String>)>,
     /// A lock the kernel process holds for as long as it lives, a node slot (D285).
     pub(crate) held: Mutex<Option<std::fs::File>>,
+    pub(crate) cell_reply: tokio::sync::watch::Sender<crate::snapshot::CellReply>,
 }
 
 pub struct KernelManager {
@@ -280,26 +280,6 @@ fn spawn_kernel_process(
     command
         .spawn()
         .map_err(|error| format!("failed to spawn ipykernel: {error}"))
-}
-
-pub(crate) fn zmq_message(frames: Vec<Vec<u8>>) -> Option<ZmqMessage> {
-    let mut iter = frames.into_iter();
-    let mut message = ZmqMessage::from(iter.next()?);
-    for frame in iter {
-        let tail = ZmqMessage::from(frame);
-        let mut swapped = tail;
-        swapped.prepend(&message);
-        message = swapped;
-    }
-    Some(message)
-}
-
-pub(crate) fn frames_of(message: ZmqMessage) -> Vec<Vec<u8>> {
-    message
-        .into_vec()
-        .into_iter()
-        .map(|frame| frame.as_ref().to_vec())
-        .collect()
 }
 
 impl Inner {
@@ -514,6 +494,7 @@ impl KernelManager {
                 checkpoints: crate::snapshot::Checkpoints::default(),
                 wrap: options.wrap,
                 held: Mutex::new(None),
+                cell_reply: tokio::sync::watch::Sender::new(crate::snapshot::CellReply::default()),
             }),
         })
     }
@@ -647,7 +628,7 @@ impl KernelManager {
         }
         tasks.push(crate::pump::spawn_iopub_task(inner, iopub));
 
-        tasks.push(crate::pump::spawn_shell_task(shell, shell_rx));
+        tasks.push(crate::pump::spawn_shell_task(inner, shell, shell_rx));
         if let Ok(mut slot) = inner.channels.lock() {
             *slot = Some(Channels {
                 shell_tx,
@@ -830,7 +811,7 @@ impl KernelManager {
             "code": code,
             "silent": false,
             "store_history": !options.internal,
-            "user_expressions": {},
+            "user_expressions": crate::snapshot::user_expressions(options.internal),
             "allow_stdin": false,
             // The kernel aborts every request queued behind a failed one; Yi's own cell, left
             // running under an abort, must not take the user's next cell with it.
@@ -861,6 +842,7 @@ impl KernelManager {
         if let Some(on_request) = options.on_request {
             on_request(&request_id);
         }
+        inner.expect_reply(&request_id, options.internal);
 
         let internal = options.internal;
         let abort_task = options.abort.clone().map(|abort| {

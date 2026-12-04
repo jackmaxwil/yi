@@ -54,8 +54,8 @@ pub struct RuntimeWiring {
     pub exits_idle: bool,
     /// `--deadline`: the run's wall clock, counted down in the environment block and enforced.
     pub deadline: Option<std::time::Duration>,
-    /// `kernel.prewarm` (default true): boot the kernel in the background at
-    /// session open. Children never prewarm — they spawn to run a cell now.
+    /// `kernel.prewarm` (default true): boot the kernel in the background once the store
+    /// attaches. A root child inherits it; a reader, worker or supervisor never prewarms.
     pub kernel_prewarm: bool,
     /// Invariant: only yi-cli may see yi-mcp-cli, so `mcp://` reaches a server through a
     /// reader the root supplies; absent, the scheme refuses rather than opening a socket.
@@ -792,8 +792,7 @@ pub fn attach_runtime(session: &mut AgentSession, mut wiring: RuntimeWiring) -> 
     host.attach_kernel(&service);
     crate::advisor::wire::attach(session, &wiring);
     if wiring.kernel_prewarm {
-        let warm = Arc::clone(&service);
-        tokio::spawn(async move { warm.prewarm().await });
+        crate::kernel_bootstrap::prewarm_on_attach(session, &service);
     }
 
     let mut tools = (wiring.tools)();
