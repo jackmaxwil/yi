@@ -2,6 +2,9 @@
 issue: Refs #2535
 raise: comments +2, crate runtime +38, crate types +4, tests +43
 shares: #2547 both edit crates/cli/tests/acp_host.rs (#2547 one line near 1512, this `spawn` near 29 and a test appended at the end); whichever lands second merges main
+shares: #2631 #2609 both edit crates/cli/tests/daemon_words.rs (each appends tests after `a_served_workers_bash_holds_no_served_mark` near 934; this edits that test's probe and doc); whichever lands second merges main
+shares: #2609 also edits crates/cli/tests/acp_host.rs (imports near 9, tests near 3167 and appended near 4508; this `spawn` near 29 and a test appended at the end); whichever lands second merges main
+shares: #2594 #2596 #2599 #2625 #2626 edit crates/types/src/lib.rs (module lines near 44, 56 and 80, and consts after `USER_AGENT` near 33; this the host-only variables near 20); whichever lands second merges main
 ---
 Tests that start a session or a child through the real binary are no longer refused because the machine running them is busy. Admission still judges each new child or lane by the host's load, memory and disk; a test now hands it the reading instead of letting it read the live host.
 
