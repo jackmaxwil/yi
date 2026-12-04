@@ -8,6 +8,7 @@ cut: none scripts/queue_program.py
 cut: none scripts/queue_shadow.py
 cut: none scripts/review_program.py
 cut: none scripts/guardrails/check_guardrails.sh
+cut: none scripts/bot_meter.py
 shares: #2626 it edits pr_autofix.py elsewhere; this changes how a fix stages and how a worker's failed build reads
 shares: #2607 it edits pr_autofix.py elsewhere; this changes how a fix stages and how a worker's failed build reads
 shares: #2603 it edits pr_autofix.py elsewhere; this changes how a fix stages and how a worker's failed build reads
@@ -18,10 +19,10 @@ shares: #2363 it edits check_guardrails.sh elsewhere; this runs the bots' selfch
 shares: #2635 it adds the fixer's tape rows; this lands first and that one merges main after
 shares: #2636 it changes the environment the fixer hands its processes; the two touch different functions
 ---
-This change fixes three faults in the fixer.
+This change fixes the fixer's faults found behind #2596.
 
-The bots' selfchecks no longer read the switches their job sets. `FIXER_STOPS=shadow`, set on the forge, reached the fixer's commit hook, whose selfcheck then failed. That refused every fix for a day. Every bot's selfcheck now starts with each such switch removed. The guardrails run them with every switch the forge can set turned on, so the shadow switches set today are proven harmless to the hook.
+The bots' selfchecks no longer read the switches their job sets. `FIXER_STOPS=shadow`, set on the forge, reached the fixer's commit hook, whose selfcheck then refused every fix for a day. Every bot's selfcheck now starts with each switch the bots' jobs set removed, the round authors, review model, `YI_BIN`, `CI` and `GITHUB_ACTIONS` among them, and a selfcheck fails if a job sets a name the seal does not clear. The guardrails run the bots' selfchecks once at each documented value of every switch and once with every value misspelled.
 
-A fix can now record a deletion. #2596's modify/delete conflict, resolved by keeping the branch's deletion, failed when the fixer staged it, because `git add` refuses a path that is gone. A removed path is now staged as a removal.
+A modify/delete conflict is decided by who deleted. A file the pull request deleted stays deleted, with no model call, so a fix never undoes a deliberate cut; #2596's conflict now resolves this way and its merge passes the commit hook. A file main deleted that the pull request edits is the model's question, asked in those words. Every conflicted path is now read from git NUL-separated, so a name with a space, a non-ASCII letter or a leading dash is checked for conflict markers in the same walk that stages it.
 
-A worker that cannot build yi now says what cargo said: its last lines, with the cut named and anything token-shaped scrubbed. The pull request is handed to a person, as the runner's fault rather than its own, and the reason also goes in the job log.
+A main whose yi does not build is the runner's fault. Each pass builds yi once before it reads any pull request; when that fails, it opens one alarm with cargo's first error and last lines, touches no pull request and takes no label off, and the next pass tries again.
