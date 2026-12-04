@@ -478,19 +478,48 @@ def merged_base(clone, base_ref, commit=False):
         if "unrelated histories" in said:
             raise Refused(f"this branch shares no history with origin/{base_ref}, so no merge exists for a model to finish; "
                           f"a person rebuilds the branch on the base: {said}")
-        raise Refused(f"git refused to merge origin/{base_ref} for a reason the fixer has no rule for, which no model answers: {said}")
+        raise Refused(f"git refused to merge origin/{base_ref} for a reason the fixer has no rule for: a person merges it by hand "
+                      f"(`git fetch origin && git merge origin/{base_ref}`) or asks the fixer's maintainer to add the rule: {said}")
     if commit:
         return conflicted
-    binary = [path for path in conflicted if any(b"\0" in subprocess.run(("git", "show", f":{stage}:{path}"), cwd=clone, capture_output=True,
-                                                                          timeout=forge_pr.GIT_SECS).stdout for stage in (2, 3))]
-    if binary:
-        raise Refused(f"{', '.join(binary)}: a binary file both sides changed; no model merges bytes, so a person keeps one side")
-    # A baseline its merge driver left conflicted takes the base's numbers; `remeasure` writes the merged tree's after.
-    numbers = [path for path in conflicted if path.startswith(BASELINES)]
-    for path in numbers:
-        sh(clone, "git", "checkout", "--theirs", "--", path)
+    settled = []
+    for path in conflicted:
+        stage = {n: staged_bytes(clone, n, path) for n in (1, 2, 3)}
+        if path.startswith(BASELINES):
+            # A baseline its merge driver could not merge: each side's own move kept, a shrink of the PR's among them.
+            (clone / path).write_text(merge_baseline.layout(three_way(*(json.loads(stage[n] or b"{}") for n in (1, 2, 3)))))
+        elif stage[2] is not None and stage[2] == stage[3]:
+            (clone / path).write_bytes(stage[2])
+        elif stage[2] is None and stage[3] is not None and b"\0" in stage[3]:
+            # The PR deleted a binary main changed: the deletion stands, as for any file the PR removed.
+            sh(clone, "git", "rm", "-q", "--", path)
+            settled.append(path)
+            continue
+        elif stage[2] is not None and stage[3] is not None and b"\0" in stage[2] + stage[3]:
+            raise Refused(f"{path} is a binary file this PR and origin/{base_ref} both changed, and no model merges bytes: the PR's "
+                          "author keeps one side and commits the merge, then `just pr autofix N` tries again")
+        else:
+            continue
         sh(clone, "git", "add", "--", path)
-    return [path for path in conflicted if path not in numbers]
+        settled.append(path)
+    return [path for path in conflicted if path not in settled]
+
+
+def staged_bytes(clone, stage, path):
+    shown = subprocess.run(("git", "show", f":{stage}:{path}"), cwd=clone, capture_output=True, timeout=forge_pr.GIT_SECS)
+    return None if shown.returncode else shown.stdout
+
+
+def three_way(base, ours, theirs):
+    """A baseline from both sides' moves off `base`: a number takes the base's side plus the PR's own move, so a PR's
+    shrink is kept and nothing passes main's number but by the PR's own committed raise; anything else as the driver merges."""
+    if isinstance(ours, dict) and isinstance(theirs, dict):
+        base = base if isinstance(base, dict) else {}
+        return {key: three_way(base.get(key), ours.get(key), theirs.get(key)) for key in sorted(set(ours) | set(theirs))}
+    number = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
+    if number(ours) and number(theirs) and number(base):
+        return theirs + (ours - base)
+    return merge_baseline.merge(ours, theirs, base)
 
 
 WORKFLOWS = ".forgejo/workflows"
@@ -735,6 +764,9 @@ def ratchet(clone, base="HEAD"):
         old, new = read(path, base), read(path, None)
         if path.endswith("request_budget.json"):
             parts.append(f"request budget {old.get('total', 0)} -> {new.get('total', 0)}")
+        elif path.endswith("behavior_baseline.json"):
+            failing = lambda cases: sum(state == "fail" for state in (cases.get("cases") or {}).values())
+            parts.append(f"behavior failing {failing(old)} -> {failing(new)}")
         elif path.endswith("schemas.lock"):
             parts.append(f"schemas {len(old)} -> {len(new)} shapes")
         else:
@@ -844,27 +876,58 @@ def ready(lanes):
         raise Unready(BOX.format(", ".join(lanes)) + LACKS[key])
 
 
-# Refusals no model edit can cure, each with who resolves it. Incident: #1702 climbed tiers on a commit named `seed`.
-HOPELESS = (
-    (re.compile(r"^FAIL commit_style", re.M), "the branch's own commit subjects fail the style gate; the fixer never rewrites history, so a person recreates the branch"),
-    (re.compile(r"was edited in place; the canonical copy|is not locked; run `just sync-skills`|is locked but gone"),
-     "the har skills are a copy of a source outside this repository; a person runs `just sync-skills`"),
-    (re.compile(r"^\s+\.forgejo/workflows/", re.M), "a workflow is behind the fixer's wall; a person fixes it"),
-    (re.compile(r"undeclared env var|declared env var \S+ is read nowhere|env surface \d+ > hard cap"),
-     "an env var is a row in baselines/env_vars.json, which a person adds or drops in its own commit"),
-    (re.compile(r"(direct|transitive) deps \d+ > \d+"), "a dependency is a person's call: its §18.3 row and the deps budget"),
-    (re.compile(r"bytes > \d+ \(allowlist:"), "a blob past the size cap is a person's call: drop it or allowlist it"),
-    (re.compile(r"not in boundaries\.toml|undeclared internal (dev-)?deps|boundaries\.toml.*stale"),
-     "a crate edge is declared in scripts/guardrails/boundaries.toml, behind the fixer's wall; a person declares it"),
-    (re.compile(r"undeclared features|allowlisted features"), "a cargo feature is allowlisted in a guardrail, behind the fixer's wall; a person allowlists it"),
-    (re.compile(r"new case not locked; --update|now passes — ratchet it with --update"),
-     "the behavior baseline moves only by its own `--update` commit, which a person makes"),
-)
+# Per gate, the detail lines no model edit can cure (None: every line) and who cures them. A refusal is hopeless only
+# when every failure in it is one of these. Incident: #1702 climbed tiers on a commit named `seed`.
+HOPELESS = {
+    "commit_style": (None, "the branch's own commit subjects fail the style gate and the fixer never rewrites history: the PR's author recreates the branch with good subjects"),
+    "skills_sync": (None, "the har skills are a copy of a source outside this repository: a person runs `just sync-skills`"),
+    "workflows": (re.compile(r"^\.forgejo/workflows/[^:\s]+(:\d+)?: "), "a workflow is behind the fixer's wall: a person fixes it"),
+    "env_surface": (re.compile(r"^undeclared env var |^declared env var \S+ is read nowhere|^env surface \d+ > hard cap"),
+                    "an env var is a row in baselines/env_vars.json: a person adds or drops the row in its own commit"),
+    "deps": (re.compile(r"^(direct|transitive) deps \d+ > \d+"), "a dependency is over its budget: a person adds its §18.3 row and raises the budget, or drops it"),
+    "blob_size": (re.compile(r"bytes > \d+ \(allowlist: "), "a file is past the blob cap: a person drops it or adds it to the allowlist"),
+    "boundaries": (None, "a crate edge is declared in scripts/guardrails/boundaries.toml, behind the fixer's wall: a person declares it"),
+    "manifests": (re.compile(r": (undeclared|allowlisted) features "), "a cargo feature is allowlisted in a guardrail behind the fixer's wall: a person allowlists it"),
+    "behavior": (re.compile(r": new case not locked; --update"), "a new behavior case enters its baseline only by a person's own `--update` commit"),
+}
+
+
+def fail_blocks(refused):
+    """{gate: its detail lines} for each FAIL block, and whether anything else (a test, a crash) failed beside them."""
+    blocks, gate, other = {}, None, False
+    for line in refused.splitlines():
+        if line.startswith("FAIL "):
+            gate = line.split()[1]
+            blocks.setdefault(gate, [])
+        elif line.startswith((" ", "\t")) and gate:
+            blocks[gate].append(line.strip())
+        elif line.strip() and not re.fullmatch(r"`just lane \S+` failed:", line.strip()):
+            gate, other = None, True
+    return blocks, other
 
 
 def hopeless(refused):
-    """Who resolves each refusal in `refused` that no model edit can cure, one sentence each; "" when a model may."""
-    return "; ".join(why for rule, why in HOPELESS if rule.search(refused))
+    """Who cures `refused` when no model edit can, one sentence per gate; "" when any failure in it is a model's to fix,
+    since then a model turn still has work, unless the branch's own subjects refuse every commit anyway."""
+    blocks, other = fail_blocks(refused)
+    cured = {gate: HOPELESS.get(gate) for gate in blocks}
+    # Invariant: a subject already in the branch's history fails every commit the fixer could make, whatever else is red.
+    if "commit_style" in blocks:
+        return HOPELESS["commit_style"][1]
+    if other or not blocks or any(rule is None or rule[0] and not all(rule[0].search(line) for line in blocks[gate])
+                                  for gate, rule in cured.items()):
+        return ""
+    return "; ".join(rule[1] for rule in cured.values())
+
+
+def ratcheted_down(clone, refused):
+    """A behavior case that now passes lowers its ceiling, which the gate's own `--update` writes for the `Ratchet:` commit."""
+    blocks, _ = fail_blocks(refused)
+    lines = blocks.get("behavior") or []
+    if not lines or not all("now passes — ratchet it with --update" in line for line in lines):
+        return False
+    sh(clone, sys.executable, "scripts/guardrails/check_behavior.py", "--update", env=scrubbed(), check=False)
+    return True
 
 
 SLOW = "`just lane {}` did not finish in the {} seconds a fix gives it, so no fix of that lane can be judged"
@@ -1286,6 +1349,8 @@ def gate_in(clone, pr, lanes, answer, tried=0, stops="off", paid=(), asked=False
     if wrote:
         sh(clone, "git", "add", "--", *wrote)
         refused, shared, own = lane_failures(clone, lanes, pr["base"]["ref"])
+    if ratcheted_down(clone, refused):
+        refused, shared, own = lane_failures(clone, lanes, pr["base"]["ref"])
     if base_clears(clone, pr["base"]["ref"], own):
         # Incident: 19 PRs red only on what main had landed, and a model would be paid to write it again.
         if wrote:
@@ -1561,32 +1626,71 @@ def bundle_in(work):
     return bundle
 
 
+# A forge that did not answer, by its status line or git's transport words: retried, never anyone's fault.
 UNANSWERED = re.compile(r"Could not resolve host|Connection (reset|refused|timed out)|RPC failed|early EOF|unexpected disconnect"
-                        r"|hung up unexpectedly|returned error: 50[234]|Operation timed out|Failed to connect", re.I)
+                        r"|hung up unexpectedly|returned error: 50[0234]|Operation timed out|Failed to connect|Internal Server Error", re.I)
+# The forge refusing the fixer's own token, by its status line: no pull request's fault, and every push would meet it.
+UNAUTHORIZED = re.compile(r"Authentication failed for|could not read Username|returned error: 40[13]\b|Permission denied \(publickey", re.I)
+CRED_TITLE = "The forge refuses the fixer's push token"
+BOT_EMAIL = "yi-bot@noreply.example.invalid"
+# A fix pushes at most its code commit, a merge's commit and a `Ratchet:` commit.
+FIX_COMMITS = 3
+
+
+class Alarm(RuntimeError):
+    """What no pull request caused and every pass would meet again: one alarm issue, and `halt` stops the pass paying."""
+
+    def __init__(self, message, title, halt=False):
+        super().__init__(message)
+        self.title, self.halt = title, halt
+
+
+def built_on(root, old, new):
+    """Raise Alarm unless `new` is `old` plus at most FIX_COMMITS first-parent commits the fixer made: the worker that wrote
+    `new` shares a user with the PR's code, so its bundle is checked here, where the push is made."""
+    chain = sh(root, "git", "rev-list", "--first-parent", "--format=%an%x09%ae%x09%cn%x09%ce", f"{old}..{new}").stdout
+    rows = [row for row in chain.splitlines() if not row.startswith("commit ")]
+    descends = sh(root, "git", "merge-base", "--is-ancestor", old, new, check=(0, 1)).returncode == 0
+    ours = all(row == f"{pr_review.BOT}\t{BOT_EMAIL}\t{pr_review.BOT}\t{BOT_EMAIL}" for row in rows)
+    if not descends or not ours or len(rows) > FIX_COMMITS:
+        raise Alarm(f"the fixer's worker returned {new[:12]}, which does not build on the head {old[:12]} with the fixer's own commits alone "
+                    f"({len(rows)} commit(s), descends: {descends}); nothing was pushed, and the PR waits under `autofix:hold` until a "
+                    "person reads why its code could write that", "The fixer's worker returned a commit that does not build on its head")
 
 
 def push_head(root, ref, new, old=None):
-    """Push a commit through the trusted checkout onto the head it was made from, `old`: a branch that moved or went
-    (the PR merged or closed meanwhile) is the next pass's work, a blip is retried once, and a refusal is typed."""
-    # Invariant: the lease updates the branch only while it still points at `old`; a deleted branch is never recreated.
-    lease = (f"--force-with-lease=refs/heads/{ref}:{old}",) if old else ()
+    """Push a fix onto the head it was made from, `old`, with a plain push the forge refuses unless it fast-forwards: a
+    branch that moved or went (the PR merged or closed meanwhile) is the next pass's, a blip is retried once, and every
+    other refusal is typed with who resolves it."""
+    if old == new:
+        return
+    if old:
+        built_on(root, old, new)
+        # Invariant: a branch that is gone or elsewhere is never pushed to, so a deleted one is not made again; only one
+        # deleted between this read and the push itself can be, which is the price of never forcing.
+        at = sh(root, "git", "ls-remote", "origin", f"refs/heads/{ref}", env=push_url_env(root), check=False)
+        if not at.returncode and at.stdout.split()[:1] != [old]:
+            raise LookupError(f"refs/heads/{ref} is {(at.stdout.split() or ['gone'])[0][:12]}, not the head {old[:12]} the fix was made on")
     for _ in range(2):
-        pushed = sh(root, "git", "push", "-q", *lease, "origin", f"{new}:refs/heads/{ref}", env=push_url_env(root), check=False)
+        pushed = sh(root, "git", "push", "-q", "origin", f"{new}:refs/heads/{ref}", env=push_url_env(root), check=False)
         said = (pushed.stdout + pushed.stderr).strip()[-600:]
         if not pushed.returncode or not UNANSWERED.search(said):
             break
         time.sleep(2)
     if not pushed.returncode:
         return
-    if re.search(r"stale info|non-fast-forward|fetch first", said):
+    if re.search(r"non-fast-forward|fetch first", said):
         raise LookupError(said)
     if UNANSWERED.search(said):
         raise RuntimeError(f"the forge did not answer the push, twice: {said}")
+    if UNAUTHORIZED.search(said):
+        raise Alarm(f"the forge refused the fixer's push token, so no fix can land: a forge admin renews `FGJ_TOKEN` in the autofix "
+                    f"job's secrets, and passes stop paying until then: {said}", CRED_TITLE, halt=True)
     if re.search(r"protected branch|hook declined|pre-receive|remote rejected", said, re.I):
-        raise Refused(f"the forge refused the push, so a person or the branch's own settings resolve it: {said}")
-    if re.search(r"Authentication failed|Permission denied|could not read Username|403|not authorized", said, re.I):
-        raise Refused(f"the forge refused the fixer's credentials, which the runner's token and not this PR resolves: {said}")
-    raise Refused(f"the forge refused the push for a reason the fixer has no rule for, which no model answers: {said}")
+        raise Refused(f"the forge refused the push for the branch's protection or a server hook: the branch's owner lifts the "
+                      f"protection or a forge admin fixes the hook, then `just pr autofix N` tries again: {said}")
+    raise Refused(f"the forge refused the push for a reason the fixer has no rule for: a person pushes the fix by hand or asks the "
+                  f"fixer's maintainer to add the rule, from the forge's words: {said}")
 
 
 def fix(pr, ask=None, root=ROOT, kind="conflict", rnd=None, tried=0, meter=None, stopped=0.0, lanes=(), split=False, rooms=None,
@@ -2086,6 +2190,13 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0):
     except LookupError as err:
         print(f"#{number}: the clean-merge push was refused, the branch moved: {err}")
         return "moved"
+    except Alarm as err:
+        return alarmed(repo, ids, number, err)
+    except RuntimeError as err:
+        # The clean merge's push met a typed refusal or a blip: the fix's own merge and push meet it again, and that path
+        # comments, labels and counts it like any other.
+        print(f"#{number}: the clean-merge push did not land, so the fix path takes it: {err}"[:700])
+        conflicted = [f"origin/{pr['base']['ref']}"]
     if retired and not conflicted:
         return "merged"
     if conflicted:
@@ -2199,6 +2310,8 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0):
         post(render(number, {"from": sha[:12], "price": f"{err.price:.2f}"}, "capped", cap_reason(spent, reopens, err.price),
                     bot_meter.footer(repo, notes, meter, "autofix"), meter))
         return "capped"
+    except Alarm as err:
+        return alarmed(repo, ids, number, err)
     except Unready as err:
         print(f"#{number}: {err}"[:700])
         if forge_pr.alarm_of(repo, BOX_TITLE) is None:
@@ -2283,6 +2396,17 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0):
         stuck(repo, ids, number)
     print(status)
     return verdict
+
+
+def alarmed(repo, ids, number, err):
+    """One alarm issue for what no PR caused; a halting one stops the pass, any other holds this PR for a person."""
+    print(f"#{number}: {err}"[:700])
+    if forge_pr.alarm_of(repo, err.title) is None:
+        forge_pr.alarm(repo, ids, err.title, f"{err}\n\nFirst met on #{number}. Close this once it is resolved; the fixer opens it again if not.")
+    if err.halt:
+        return "halted"
+    forge_pr.set_label(repo, number, ids, "autofix:hold", True)
+    return "held"
 
 
 def stuck(repo, ids, number):
@@ -2432,6 +2556,9 @@ def cmd_autofix(args):
         # filled every pass's quota with skips and no other PR was tried for a day.
         fixed += said in ("pushed", "failed", "missed", "moved", "declined", "error", "day-capped")
         print(f"#{pr['number']}: {said}")
+        if said == "halted":
+            print("autofix: an alarm stops this pass; the rest wait for it")
+            break
         # A missed tier climbs in this pass, not 15 minutes and a queue later: #1187 took four passes.
         if said != "missed":
             ours.pop(0)
@@ -3197,6 +3324,18 @@ def waits_selfcheck():
         wire = json.loads(json.dumps(sent(stop)))
         if getattr(rebuilt(wire["raised"], wire["args"], wire.get("seen")), "seen", None) != stop.seen:
             errs.append(f"a stop's evidence did not cross the worker's reply: {wire}")
+        # A clean merge whose push met a typed refusal goes the fix's way: one comment, no "error" every pass.
+        notes[:], labelled[:], count = [], [], len(posted)
+        forge_pr.ancestor, merged_asked = (lambda *a: False), []
+        module.conflicts = lambda pr, push=False: merged_asked.append(push) or (_ for _ in ()).throw(Refused("the forge refused the push for the branch's protection"))
+        module.fix = raising(Refused("the forge refused the push for the branch's protection"))
+        try:
+            said = attempt("o/r", dict(pr, labels=[{"name": "autofix"}]), AREA)
+        except Exception as err:
+            said = f"raised {err!r}"
+        if said != "handoff" or len(posted) != count + 1 or not merged_asked:
+            errs.append(f"a clean merge's refused push read {said} with {len(posted) - count} comment(s)")
+        module.conflicts = lambda pr, push=False: []
     finally:
         for (mod, name), value in zip(stub, saved):
             setattr(mod, name, value)
@@ -4430,7 +4569,46 @@ def refusals_selfcheck():
         # Sealed from the job: its switches and a queue candidate's GITHUB_REF decide no case here.
         for name in ("FIXER_STOPS", "BOT_ASK", "QUEUE_ROWS", "QUEUE_SHADOW", "REVIEW_SHADOW", "STATE_REPORT", "GITHUB_REF", "FGJ_TOKEN"):
             os.environ.pop(name, None)
-        return refusal_cases()
+        return refusal_cases() + ratchet_down_case()
+
+
+def ratchet_down_case():
+    """A behavior case that now passes lowers its baseline by the gate's own `--update`, in a `Ratchet:` commit and with no
+    model: a ceiling going down has one right answer. The gate is a stand-in printing the real gate's line."""
+    errs, tmp, module = [], pathlib.Path(tempfile.mkdtemp(prefix="yi-autofix-down-")), sys.modules[__name__]
+    repo, bare, base = tmp / "repo", tmp / "remote.git", "scripts/guardrails/baselines/behavior_baseline.json"
+    git = lambda *a: sh(repo, "git", "-c", "user.name=t", "-c", "user.email=t@t", *a)
+    gate = ("import json, pathlib, sys\np = pathlib.Path('" + base + "')\n"
+            "if '--update' in sys.argv:\n    p.write_text(json.dumps({'cases': {'c': 'pass'}}, indent=2) + '\\n')\n    sys.exit(0)\n"
+            "if json.loads(p.read_text())['cases']['c'] == 'fail':\n"
+            "    print('FAIL behavior (1 cases, 1 failing)')\n    print('  case c now passes — ratchet it with --update in its own commit')\n    sys.exit(1)\n"
+            "print('ok   behavior')\n")
+    try:
+        repo.mkdir(parents=True)
+        for path, text in {"justfile": f"lane name:\n    {sys.executable} scripts/guardrails/check_behavior.py\n",
+                           "scripts/guardrails/check_behavior.py": gate, base: merge_baseline.layout({"cases": {"c": "fail"}}),
+                           "needs.sh": "exit 0\n", "a.txt": "a\n"}.items():
+            (repo / path).parent.mkdir(parents=True, exist_ok=True)
+            (repo / path).write_text(text)
+        git("init", "-q", "-b", "main"), git("add", "-A"), git("commit", "-qm", "seed")
+        git("checkout", "-q", "-b", "topic"), (repo / "a.txt").write_text("b\n"), git("commit", "-qam", "topic")
+        sh(tmp, "git", "init", "-q", "--bare", str(bare))
+        git("remote", "add", "origin", str(bare)), git("push", "-q", "origin", "main", "topic"), git("fetch", "-q", "origin")
+        asked = []
+        head = sh(repo, "git", "rev-parse", "topic").stdout.strip()
+        with mock.patch.object(module, "NEEDS", repo / "needs.sh"):
+            try:
+                got = fix({"number": 6, "title": "t", "head": {"sha": head, "ref": "topic"}, "base": {"ref": "main"}},
+                          ask=lambda *a, **k: asked.append(a) or {"summary": "nothing"}, root=repo, kind="gate", lanes=["guardrails"])
+            except RuntimeError as err:
+                got = err
+        git("fetch", "-q", "origin")
+        said = sh(repo, "git", "log", "-1", "--format=%s", "origin/topic").stdout.strip()
+        if not isinstance(got, dict) or asked or said != "Ratchet: behavior failing 1 -> 0":
+            errs.append(f"a behavior case that now passes read {got!r} after {len(asked)} model call(s), landing {said!r}")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return errs
 
 
 def refusal_cases():
@@ -4450,11 +4628,12 @@ def refusal_cases():
         git("add", "-A"), git("commit", "-qm", "seed")
         for name, files in (("t-clean", {"c.txt": "topic\n"}), ("t-bin", {"b.bin": b"\0topic"}),
                             ("t-base", {"scripts/guardrails/baselines/b.json": '{"n": 3}\n'}), ("t-text", {"a.txt": "topic\n"}),
+                            ("t-shrink", {"scripts/guardrails/baselines/b.json": '{"n": 0}\n'}), ("t-bin-gone", {"b.bin": None}),
                             ("t-hook", {"a.txt": "topic\n", "scripts/hooks/pre-commit": "#!/bin/sh\necho 'FAIL env_surface (1 used / 0 declared)'\n"
                                         "echo '  undeclared env var YI_\x58 in crates/a/src/lib.rs (add to baselines/env_vars.json)'\nexit 1\n"})):
             git("checkout", "-q", "-b", name, "main")
             for path, body in files.items():
-                write(path, body)
+                (repo / path).unlink() if body is None else write(path, body)
             git("add", "-A")
             if name == "t-hook":
                 git("update-index", "--chmod=+x", "scripts/hooks/pre-commit")
@@ -4490,11 +4669,16 @@ def refusal_cases():
         if not (isinstance(got, Refused) and "no history" in str(got)):
             errs.append(f"a branch with no history in common read {got!r}")
         got, asked = merge("t-bin")
-        if not (isinstance(got, Refused) and "b.bin" in str(got)) or asked:
+        if not (isinstance(got, Refused) and "b.bin" in str(got) and "author keeps one side" in str(got)) or asked:
             errs.append(f"a binary conflict read {got!r} after {len(asked)} model call(s)")
-        got, asked = merge("t-base")
-        if not isinstance(got, tuple) or asked or (repo / "scripts/guardrails/baselines/b.json").read_text() != '{"n": 2}\n':
-            errs.append(f"a baseline its driver left conflicted read {got!r} after {len(asked)} model call(s)")
+        got, asked = merge("t-bin-gone")
+        if not isinstance(got, tuple) or asked or (repo / "b.bin").exists():
+            errs.append(f"a binary the PR deleted and main changed read {got!r} after {len(asked)} model call(s), not the deletion standing")
+        # Each side's own move off the fork is kept: the PR's raise to 3 and main's to 2 make 4, its shrink to 0 makes 1.
+        for branch, want in (("t-base", {"n": 4}), ("t-shrink", {"n": 1})):
+            got, asked = merge(branch)
+            if not isinstance(got, tuple) or asked or (repo / "scripts/guardrails/baselines/b.json").read_text() != merge_baseline.layout(want):
+                errs.append(f"a baseline its driver left conflicted on {branch} read {got!r}: {(repo / 'scripts/guardrails/baselines/b.json').read_text()!r}")
         sh(repo, "git", "merge", "--abort", check=False)
         git("checkout", "-q", "-f", "main")
 
@@ -4524,20 +4708,72 @@ def refusal_cases():
         hook = bare / "hooks/pre-receive"
         got, _ = pushed("t-text", lambda: (hook.write_text("#!/bin/sh\necho 'protected branch: pushes refused'\nexit 1\n"), hook.chmod(0o755)))
         hook.unlink()
-        if not (isinstance(got, Refused) and "protected branch" in str(got)):
+        if not (isinstance(got, Refused) and "the branch's owner lifts the protection" in str(got)):
             errs.append(f"a push the server's hook refused read {got!r}")
+        # The forge refusing the fixer's own token is no PR's fault: one alarm that stops the pass, not a hand-off each.
+        got, _ = pushed("t-text", lambda: (hook.write_text("#!/bin/sh\necho \"fatal: Authentication failed for 'https://git.example/apex/yi.git/'\"\nexit 1\n"),
+                                           hook.chmod(0o755)))
+        hook.unlink()
+        if not (isinstance(got, Alarm) and got.halt and got.title == CRED_TITLE):
+            errs.append(f"a refused push token read {got!r}, not one alarm that halts the pass")
         # A forge that does not answer (git's own words for a 503) is a blip, retried once and then deferred; the
         # selfcheck may reach no host, so a server hook says them. Each push writes one line to `tries`.
         tries = tmp / "tries"
-        busy = f"#!/bin/sh\necho try >> {tries}\necho 'error: RPC failed; HTTP 503 curl 22 The requested URL returned error: 503'\nexit 1\n"
-        got, _ = pushed("t-text", lambda: (hook.write_text(busy), hook.chmod(0o755)))
-        hook.unlink()
-        if not (isinstance(got, RuntimeError) and TRANSIENT.search(str(got))) or tries.read_text().count("try") != 2:
-            errs.append(f"a push the forge never answered read {got!r} after {tries.read_text().count('try') if tries.exists() else 0} tries, not a blip retried once")
+        for answer in ("fatal: unable to access the forge: The requested URL returned error: 500", "Internal Server Error"):
+            tries.unlink(missing_ok=True)
+            busy = f"#!/bin/sh\necho try >> {tries}\necho '{answer}'\nexit 1\n"
+            got, _ = pushed("t-text", lambda: (hook.write_text(busy), hook.chmod(0o755)))
+            hook.unlink()
+            if not (isinstance(got, RuntimeError) and TRANSIENT.search(str(got))) or tries.read_text().count("try") != 2:
+                errs.append(f"a push the forge answered {answer!r} read {got!r} after {tries.read_text().count('try') if tries.exists() else 0} tries, not a blip retried once")
+        # The bundle comes from a worker that shares a user with the PR's code: only the fixer's own commits on the head land.
+        bot = {f"GIT_{who}_{what}": value for who in ("AUTHOR", "COMMITTER") for what, value in (("NAME", pr_review.BOT), ("EMAIL", BOT_EMAIL))}
+        git("checkout", "-q", "-f", "t-text"), git("push", "-q", "-f", "origin", "t-text:t-text")
+        old = sh(repo, "git", "rev-parse", "HEAD").stdout.strip()
+        commit = lambda *args, env=None: (sh(repo, "git", "commit", "-q", "--allow-empty", *args, env={**os.environ, **(env or {})}),
+                                         sh(repo, "git", "rev-parse", "HEAD").stdout.strip())[1]
+        def lands(new):
+            try:
+                push_head(repo, "t-text", new, old)
+            except (RuntimeError, LookupError) as err:
+                return err
+            finally:
+                git("checkout", "-q", "-f", old)
+            return "pushed"
+        git("checkout", "-q", "--orphan", "unrelated"), git("rm", "-rqf", "."), write("u.txt", "u\n"), git("add", "-A")
+        forged = {"an unrelated commit": commit("-m", "x", env=bot)}
+        git("checkout", "-q", "-f", old)
+        forged["a rewrite of the head with its tree"] = commit("--amend", "-m", "rewritten", env=bot)
+        git("checkout", "-q", "-f", old)
+        forged["a commit someone else made"] = commit("-m", "mine", env={f"GIT_{who}_{what}": "t" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")})
+        git("checkout", "-q", "-f", old)
+        many = [commit("-m", f"fix {n}", env=bot) for n in range(FIX_COMMITS + 1)][-1]
+        forged["more commits than a fix makes"] = many
+        for why, new in forged.items():
+            got = lands(new)
+            if not isinstance(got, Alarm) or sh(bare, "git", "rev-parse", "refs/heads/t-text").stdout.strip() != old:
+                errs.append(f"{why} from the worker read {got!r}, and the branch is {sh(bare, 'git', 'rev-parse', 'refs/heads/t-text').stdout.strip()[:12]}")
+        git("checkout", "-q", "-f", old)
+        own = commit("-m", "the fix", env=bot)
+        theirs = git("commit-tree", "-p", old, "-m", "a person's push", f"{old}^{{tree}}").stdout.strip()
+        git("push", "-q", "-f", "origin", f"{theirs}:refs/heads/t-text")
+        got = lands(own)
+        if not isinstance(got, LookupError) or sh(bare, "git", "rev-parse", "refs/heads/t-text").stdout.strip() != theirs:
+            errs.append(f"a person's push while the fixer worked read {got!r}, not the next pass's")
+        git("push", "-q", "-f", "origin", f"{old}:refs/heads/t-text")
+        if lands(own) != "pushed" or sh(bare, "git", "rev-parse", "refs/heads/t-text").stdout.strip() != own:
+            errs.append("the fixer's own commit on the head it was made from did not land")
+        # Hopeless only when every failure is one no edit cures; a workflow path inside another gate's lines is not one.
+        env_line = "FAIL env_surface (1 used / 0 declared)\n  undeclared env var YI_\x58 in a.rs (add to baselines/env_vars.json)\n"
+        for text, want in ((env_line, True), (env_line + "FAIL file_size\n  crates/a/src/lib.rs: 1203 production lines > 1200\n", False),
+                           ("FAIL comments\n  .forgejo/workflows/a.yml: a comment run\n", False),
+                           ("`just lane guardrails` failed:\nFAIL workflows\n  .forgejo/workflows/review.yml:3: `uses: x` is fetched from off the forge\n", True)):
+            if bool(hopeless(text)) != want:
+                errs.append(f"hopeless read {hopeless(text)!r} for {text!r}")
         # A refusal no model edit cures is handed off with who resolves it, after one turn and not two.
         got, turns = pushed("t-hook")
         if not (isinstance(got, Handoff) and "undeclared env var" in str(got)) or len(turns) != 1 \
-                or "baselines/env_vars.json, which a person adds" not in hopeless(str(got)):
+                or "a person adds or drops the row" not in hopeless(str(got).split("\n", 1)[-1]):
             errs.append(f"an undeclared env var in the hook read {type(got).__name__} {str(got)[:200]!r} after {len(turns)} turn(s)")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
