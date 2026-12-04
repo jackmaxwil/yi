@@ -1,6 +1,7 @@
 ---
 issue: Refs #2535
 raise: crate runtime +33
+shares: #2614 both edit crates/runtime/tests/lanes.rs (#2614 adds a test near 259, this two config lines near 4898); whichever lands second merges main
 cut: crates/runtime/tests/permission_scope.rs | fn race( | the timed race of up to 20,000 calls is replaced by a swap at each open through the gate's seam, which outlived no timeout
 cut: crates/runtime/tests/child_forks.rs | fn the_dep_info_count_holds_at_its_limit_and_refuses_one_past() -> TestResult { | moved to a unit test in lane/carry.rs at a cap of 3; 65,536 files outlived the timeout under load
 ---
