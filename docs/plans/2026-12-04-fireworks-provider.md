@@ -264,7 +264,9 @@ included) and every ratchet pass. One test is red, and it is red on the fork poi
 `just baseline` reports `baseline exit 100, head exit 100` for it. It touches no file this change
 does.
 
-The live half of §7 is pending the owner's key: offline, `yi ask --model
-fireworks/accounts/fireworks/models/glm-5p3-flash` resolves the entry and refuses with `no
-credential for provider fireworks (run: yi login fireworks or export FIREWORKS_API_KEY)`, and `yi
-catalog` lists `fireworks    bundled only`.
+Live, 2026-12-04, with the owner's key stored. `yi ask --model
+fireworks/accounts/fireworks/models/glm-5p3-flash "Reply with exactly: Paris."` answered `Paris.`,
+and a tool turn read `README.md` and replied with its first line, which is a second request with
+`reasoning_content` replayed and no refusal. `yi catalog refresh fireworks` narrowed the floor to
+`fireworks    29 models`. Nothing those turns showed needs a per-entry `read_timeout_secs` or
+`strictTools`, so §11's two questions stay open with no evidence against them, not closed.
