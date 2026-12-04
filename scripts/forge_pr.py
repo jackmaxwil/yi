@@ -21,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
@@ -61,10 +62,27 @@ MERGE_SECS = GIT_SECS
 HOOK_SECS = 2 * 3600
 
 
+def forge_env(remote, token=None):
+    """This process's environment with `token` (the bot's by default) as an Authorization header for `remote`'s host alone,
+    through git's environment config: never on an argv, never in a repository's config, where a pull request's code reads it."""
+    token = token or os.environ.get("FGJ_TOKEN")
+    if not token or not remote.startswith("http"):
+        return dict(os.environ)
+    parts = urllib.parse.urlsplit(remote)
+    key = f"http.{parts.scheme}://{parts.netloc}/.extraheader"
+    return {**os.environ, "GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": key, "GIT_CONFIG_VALUE_0": "",
+            "GIT_CONFIG_KEY_1": key, "GIT_CONFIG_VALUE_1": f"Authorization: token {token}"}
+
+
 def git(*args, check=False, timeout=None, quiet=False):
     """git in this checkout, its stdout stripped. A nonzero exit is SystemExit under `check` (a person's verb), the output
-    as it stands under `quiet` (the caller reads a failure as an answer and says why), else gitrun.Failed."""
-    out = gitrun.run(("git", "-C", str(ROOT)) + args, timeout=timeout or GIT_SECS, text=True, errors="replace")
+    as it stands under `quiet` (the caller reads a failure as an answer and says why), else gitrun.Failed. A fetch alone
+    carries the token, for that one process, since the job's checkout keeps none (autofix.yml: persist-credentials)."""
+    env = None
+    if args[:1] == ("fetch",) and os.environ.get("FGJ_TOKEN"):
+        remote = gitrun.run(("git", "-C", str(ROOT), "remote", "get-url", "origin"), timeout=GIT_SECS, text=True, errors="replace").stdout.strip()
+        env = forge_env(remote)
+    out = gitrun.run(("git", "-C", str(ROOT)) + args, timeout=timeout or GIT_SECS, text=True, errors="replace", env=env)
     if check and out.returncode != 0:
         raise SystemExit(f"git {' '.join(args)}: {out.stderr.strip()}")
     if out.returncode and not quiet:

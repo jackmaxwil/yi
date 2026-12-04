@@ -47,17 +47,20 @@ jobs:
           ref=$(fgj api --hostname git.example.invalid "repos/${{ github.repository }}/branches/queue%2Fcandidate" >/dev/null 2>&1 && echo 1 || echo 0)
           [ "$labelled$ref" = "00" ] && [ "$STATE_REPORT" != on ] && [ "$QUEUE_ROWS" != on ] && [ "$QUEUE_ROWS" != shadow ] && echo "run=no" >> "$GITHUB_OUTPUT" || echo "run=yes" >> "$GITHUB_OUTPUT"
       - if: steps.work.outputs.run == 'yes'
-        uses: https://git.example.invalid/the image registry/actions-checkout@v4 # zizmor: ignore[unpinned-uses,artipacked] Mirror SHA is unverified offline; the tick pushes candidates and main with the checkout's token.
+        uses: https://git.example.invalid/the image registry/actions-checkout@v4 # zizmor: ignore[unpinned-uses] Mirror SHA is unverified offline.
         with:
           ref: main
           fetch-depth: 0
-          token: ${{ secrets.RECORDER_TOKEN }}
+          # A candidate's build runs in this checkout, so no token is kept in its git config.
+          persist-credentials: false
       - name: tick
         if: steps.work.outputs.run == 'yes'
         env:
           # Incident: the first tick died reading comments, since the recorder's token only pushes. The
           # API goes as yi-bot, which already comments and labels for the fixer; git goes as the recorder.
           FGJ_TOKEN: ${{ secrets.REVIEW_BOT_TOKEN }}
+          # The tick's fetches and pushes carry it in their own environment alone (pr_queue.git).
+          RECORDER_TOKEN: ${{ secrets.RECORDER_TOKEN }}
           MERGE_QUEUE: ${{ vars.MERGE_QUEUE }}
           # `on` writes one `yi/state` status per open head; nothing reads it to decide.
           STATE_REPORT: ${{ vars.STATE_REPORT }}
@@ -82,7 +85,7 @@ jobs:
         continue-on-error: true
         timeout-minutes: 2
         env:
-          # No token in the env, and the recorder's below is taken out of .git/config: the program reads the tape alone.
+          # No token in the env, and the checkout keeps none in .git/config: the program reads the tape alone.
           MERGE_QUEUE: ${{ vars.MERGE_QUEUE }}
           STATE_REPORT: ${{ vars.STATE_REPORT }}
           QUEUE_ROWS: ${{ vars.QUEUE_ROWS }}
@@ -98,7 +101,6 @@ jobs:
             echo "queue shadow: skipped, the job's own head could not be checked out again"
             exit 0
           fi
-          git config --local --name-only --get-regexp '^http\..*\.extraheader$' | while read -r key; do git config --local --unset-all "$key"; done || true
           touch "$RUNNER_TEMP/queue-shadow-ran"
           timeout -k 5 90 python3 scripts/queue_shadow.py compare "$RUNNER_TEMP/queue-tape.jsonl" "$RUNNER_TEMP/queue-shadow.json" || true
       - name: shadow report
