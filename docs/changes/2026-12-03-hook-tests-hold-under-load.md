@@ -1,5 +1,6 @@
 ---
 issue: Refs #2535
+cut: none python/yi_runtime/tests/test_recipes_write.py
 ---
 Three kernel-side Python tests that the commit hook runs no longer fail on a busy machine, which turned away builders' commits and the fixer's (#2609: "the commit hook refused the fix … FAILED (errors=2)"). Each waited a fixed time for something that only takes that long on a quiet machine; each now waits on the state it needs. No product code changes: in each case the code under test does what it says, and the test's clock was the fault.
 
