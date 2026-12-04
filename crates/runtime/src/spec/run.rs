@@ -58,10 +58,29 @@ pub fn run_check(
     cwd: &Path,
     timeout: Duration,
     kind: RunKind,
-    sandbox: Option<&yi_tools::Sandbox>,
+    sandbox: Result<Option<&yi_tools::Sandbox>, &str>,
     container: Option<&str>,
 ) -> Run {
     let started = Instant::now();
+    // A profile that could not be built refuses the run; it never runs the check unconfined.
+    let sandbox = match (sandbox, container) {
+        (Err(why), None) => {
+            let error = why.to_owned();
+            let (at, outcome) = (
+                yi_session::now_ms(),
+                Outcome::NotRun(NotRun::Spawn { error }),
+            );
+            let duration = started.elapsed();
+            return Run {
+                at,
+                kind,
+                duration,
+                tail: String::new(),
+                outcome,
+            };
+        }
+        (sandbox, _) => sandbox.ok().flatten(),
+    };
     // Invariant: a contained session's check runs in its container, as a todo check does.
     let placed = container.map(|name| yi_tools::jobs::in_container(name, cwd, check.as_str()));
     let mut command = match &placed {
