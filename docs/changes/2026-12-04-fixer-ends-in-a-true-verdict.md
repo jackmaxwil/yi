@@ -1,6 +1,12 @@
 ---
 issue: Refs #2546
 cut: none scripts/pr_autofix.py
+shares: #2626 it edits a few lines in waits_selfcheck of scripts/pr_autofix.py; this changes the fix flow and adds cases elsewhere, so whichever lands second merges main
+shares: #2607 it edits a few lines in waits_selfcheck of scripts/pr_autofix.py; this changes the fix flow and adds cases elsewhere, so whichever lands second merges main
+shares: #2603 it edits lines in gate_selfcheck's tail and waits_selfcheck of scripts/pr_autofix.py; this changes the fix flow and adds cases elsewhere, so whichever lands second merges main
+shares: #2600 it edits one line in tier_selfcheck of scripts/pr_autofix.py; this changes the fix flow and adds cases elsewhere, so whichever lands second merges main
+shares: #2599 it edits a few lines in waits_selfcheck of scripts/pr_autofix.py; this changes the fix flow and adds cases elsewhere, so whichever lands second merges main
+shares: #2594 it edits one line in gate_selfcheck's tail of scripts/pr_autofix.py; this changes the fix flow and adds cases elsewhere, so whichever lands second merges main
 decision: A refusal (the commit hook's, the gate lanes', the fixer's own checks, a turn that changed nothing) goes back to the model verbatim in a loop: three turns a tier, then the same attempt climbs one tier with every earlier turn's account, until the pass's own time is spent; only then is it `missed` | one repair turn and a dearer tier a pass later ended 9 of the 42 census results, and the next pass starts again without what was tried | set TIER_TURNS to 1 and drop the climb in `climbed`
 decision: A climb is priced like a new attempt: each tier's first call is charged its mean against what each cap allows less what the attempt already spent; later turns at a tier stay unpriced as before | every existing cap holds, and a climb cannot buy a tier the cap no longer allows | charge only the attempt's first call again
 decision: A findings round is fixed three findings at a time, each batch with its own loop; a batch the pass's time does not reach is named for the next round and the batches done are pushed | #2594's nine and #2600's six findings were answered "not enough time" whole | BATCH = a large number
