@@ -781,3 +781,20 @@ async fn a_watcher_whose_ticks_are_held_says_so_in_its_row() -> TestResult {
     assert!(row.contains("ticks skipped since its last probe"), "{row}");
     Ok(())
 }
+
+/// A silent non-zero probe, `test -f` on a file not there yet, is the ordinary shape of a
+/// wait still waiting, and no count of it ends the watch.
+#[test]
+fn a_silent_probe_failing_every_time_keeps_watching() -> TestResult {
+    let dir = Scratch::new("watcher-silent")?;
+    let checker = Checker::default();
+    let mut job = WatcherJob::new(slow("test -f /nonexistent/yi-watch.flag"), 1_000);
+    for round in 0..=REPEAT_FAILURES_LIMIT {
+        let woke = probe_once(&mut job, &dir, &checker, 60_000 * (round + 2));
+        assert!(
+            woke.is_none(),
+            "probe {round} ended a silent watch: {woke:?}"
+        );
+    }
+    Ok(())
+}

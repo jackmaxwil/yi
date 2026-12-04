@@ -3,9 +3,9 @@ issue: Refs #2606, Refs #2608
 shares: #2596 three added lines in crates/tui/src/app.rs and app/stream.rs for the armed-wait flag, which that agents-table change does not read or write
 shares: #2599 three added lines in crates/tui/src/app.rs and app/stream.rs for the armed-wait flag, which that desktop agents-table change does not read or write
 raise: crate runtime +40
-raise: crate tui +9
+raise: crate tui +12
 raise: crate types +5
-raise: tests +224
+raise: tests +241
 raise: comments +2
 decision: a probe failing the same way ends its watch only after at least five default intervals of it, whatever the watch's own interval, and the wake's reason names the exit code while the error itself rides in the fenced probe output | a count alone ended a 1 s watch on a file that appears half a minute later after 5 s, and stderr in the unfenced reason put shell output beside the wake's own words | drop the interval floor in `watcher::probe_once` and put the stderr line back in the reason
 ledger+: TUI | after a `wait` arms a watcher, job or clock and ends the turn, the kitty orb stays in its Waiting state, with no Esc hint, until the next turn, a later call or a fresh session; a wait that failed to arm leaves it at rest (`waits::an_armed_wait_keeps_the_orb_live_until_the_next_turn`, `waits::a_wait_that_failed_to_arm_leaves_the_orb_at_rest`, `waits::an_armed_orb_offers_no_interrupt_and_rests_once_the_session_moves_on`, T0)

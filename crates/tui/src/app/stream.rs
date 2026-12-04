@@ -926,8 +926,7 @@ impl App {
         self.count_kind(&tool_name);
         self.last_tool = Some(tool_name.clone());
         if tool_name == "wait" {
-            self.armed_wait =
-                !is_error && result.details.get("detached") == Some(&serde_json::Value::Bool(true));
+            self.armed_wait = !is_error && crate::waitcard::flag_set(&result.details, "detached");
         }
         let elapsed = self
             .tool_started
