@@ -560,7 +560,8 @@ def resolve_in(clone, pr, base_ref, answer, tried=0):
     else:
         sh(clone, "git", "add", "-u")
     if cut:
-        summary = f"Kept this branch's deletion of {', '.join(cut)}; main's later change to it goes with it. {summary}"
+        # Incident: with the deletion the only conflict no model ran, and main's change went with the file unsaid.
+        summary = "".join(f"`{path}`: deleted by this pull request; main's change to it since the fork was not carried\n" for path in cut) + summary
     return summary, model, sorted({*touched, *cut})
 
 
@@ -629,8 +630,10 @@ def stage(clone, paths, conflicted=()):
         raise Missed(f"conflict markers left in {', '.join(left)}")
     if present:
         sh(clone, "git", "--literal-pathspecs", "add", "-A", "--", *present)
-    if gone := [path for path in paths if path not in present]:
-        sh(clone, "git", "--literal-pathspecs", "rm", "-q", "--cached", "--", *gone)
+    gone = [path for path in paths if path not in present]
+    # A removed path the model already took out of the index with `git rm` is staged as it is; any other is removed here.
+    if indexed := [path for path in sh(clone, "git", "--literal-pathspecs", "ls-files", "-z", "--", *gone).stdout.split("\0") if path] if gone else []:
+        sh(clone, "git", "--literal-pathspecs", "rm", "-q", "--cached", "--", *indexed)
 
 
 def put_back(clone, paths, before):
@@ -822,6 +825,7 @@ BOX = "the fixer's runner cannot be readied for the {} lane(s), so no head's fix
 WORKER = ("the fixer's worker cannot run the {} lane(s) over this head, which no model can change: it may install nothing, "
           "so a toolchain pin or a package main does not have is a person's:\n")
 BOX_TITLE, STUCK_TITLE = "The fixer's runner cannot run a gate lane", "The fixer could not take `autofix` off a fixed PR"
+BUILD_TITLE = "The fixer cannot build yi from main"
 # What main's needs script said of this runner, once per pass and lane set: a broken mirror is asked once, not per PR.
 LACKS = {}
 
@@ -841,16 +845,27 @@ def yi_built(repo, ids):
     """Main's yi, built on the host once per pass before any pull request is read; None after the one alarm when it cannot
     be. Incident: a failed build handed off every pull request in the pass and took each out of the merge queue."""
     try:
-        return pr_review.yi_bin()
+        built = pr_review.yi_bin()
     except pr_review.Unbuilt as err:
         return unready_alarm(repo, ids, Unready(f"the fixer could not build yi from main: {err}", BUILD_WAIT), "the pass")
+    cleared(repo, BUILD_TITLE, "Main's yi built on this pass, so the fixer runs again; closing.")
+    return built
 
 
 def unready_alarm(repo, ids, err, where):
-    """The one rolling alarm for a runner fault, opened when none is: `where` met it first."""
+    """The one rolling alarm for a runner fault, its own for a failed yi build, opened when none is: `where` met it first."""
     print(f"{where}: {err.args[0]}"[:700])
-    if forge_pr.alarm_of(repo, BOX_TITLE) is None:
-        forge_pr.alarm(repo, ids, BOX_TITLE, f"{err.args[0]}\n\nFirst met on {where}. {err.args[1] if len(err.args) > 1 else LANES_WAIT}")
+    title = BUILD_TITLE if err.args[1:2] == (BUILD_WAIT,) else BOX_TITLE
+    if forge_pr.alarm_of(repo, title) is None:
+        forge_pr.alarm(repo, ids, title, f"{err.args[0]}\n\nFirst met on {where}. {err.args[1] if len(err.args) > 1 else LANES_WAIT}")
+
+
+def cleared(repo, title, why, still=lambda alarm: True):
+    """Close the open alarm `title`, with `why` as its one closing comment, when `still` holds for it."""
+    have = forge_pr.alarm_of(repo, title)
+    if have and still(have) and forge.wrote(forge_pr.fgj_api, f"#{have['number']}'s closing comment", "POST",
+                                             f"repos/{repo}/issues/{have['number']}/comments", {"body": why}, timeout=forge_pr.FORGE_SECS):
+        forge_pr.close_alarm(repo, have["number"], f"autofix: {title!r} no longer holds")
 
 
 def unready(tree, lanes):
@@ -2435,6 +2450,10 @@ def cmd_autofix(args):
         # A missed tier climbs in this pass, not 15 minutes and a queue later: #1187 took four passes.
         if said != "missed":
             ours.pop(0)
+    # The runner alarm closes once a pass readied the very lanes it names.
+    ran = [", ".join(key) for key, lacks in LACKS.items() if not lacks]
+    cleared(repo, BOX_TITLE, "The fixer readied these lanes on this pass; closing.",
+            lambda alarm: any((alarm.get("body") or "").startswith(BOX.format(lanes)) for lanes in ran))
     pr_queue.heartbeat("queue.yml", pr_queue.rows_mode())
     return 0
 
@@ -3720,8 +3739,10 @@ def box_selfcheck(tmp):
 
 def unbuilt_cases():
     """Main's yi that does not build is the runner's fault: a pass with three PRs waiting touches none of them, takes no
-    label off and opens one alarm with cargo's first error; the next pass, main building again, goes on to them."""
-    errs, tried, labelled, opened = [], [], [], []
+    label off and opens its own alarm with cargo's first error, though a lane alarm is open; the next pass, main building
+    again, goes on to them and closes that alarm with one comment, and the lane alarm too once its lanes were readied."""
+    errs, tried, labelled, closed, said = [], [], [], [], []
+    opened = [{"number": 1, "title": BOX_TITLE, "body": BOX.format("test") + "`scripts/lane_needs.sh test` failed"}]
     cargo = "\n".join(["   Compiling yi-cli", "error[E0425]: cannot find value `gone` in this scope"] + [f"  note {n}" for n in range(40)])
     built = iter([pr_review.Unbuilt(101, ["cargo", "build", "-q", "-p", "yi-cli"], "", cargo), "/stand-in/yi"])
 
@@ -3738,16 +3759,22 @@ def unbuilt_cases():
                              attempt=lambda repo, pr, ids, **k: tried.append(pr["number"]) or "waiting"), \
             mock.patch.multiple(forge_pr, repo=lambda: "o/r", label_ids=lambda *a, **k: {}, open_pulls=lambda *a, **k: pulls,
                                 set_label=lambda repo, n, ids, name, on: labelled.append((n, name, on)) or True,
-                                alarm_of=lambda repo, title: next((a for a in opened if a["title"] == title), None),
-                                alarm=lambda repo, ids, title, body, **k: opened.append({"title": title, "body": body}) or 1), \
+                                alarm_of=lambda repo, title: next((a for a in opened if a["title"] == title and a["number"] not in closed), None),
+                                alarm=lambda repo, ids, title, body, **k: opened.append({"number": len(opened) + 1, "title": title, "body": body}) or 1,
+                                close_alarm=lambda repo, n, why, **k: closed.append(n) or True,
+                                fgj_api=lambda method, path, payload=None, **k: said.append((path, payload["body"])) or {"id": 1}), \
             mock.patch.object(pr_review, "yi_bin", yi), mock.patch.object(pr_queue, "heartbeat", lambda *a: None), \
             contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO(), encoding="utf-8")):
         first = cmd_autofix(argparse.Namespace(number=None))
-        if tried or labelled or len(opened) != 1 or "error[E0425]" not in opened[0]["body"] or "No pull request was touched" not in opened[0]["body"]:
-            errs.append(f"a pass whose yi did not build tried {tried}, moved labels {labelled} and opened {len(opened)} alarm(s)")
-        cmd_autofix(argparse.Namespace(number=None))
+        build = opened[1:]
+        if tried or labelled or [a["title"] for a in build] != [BUILD_TITLE] or "error[E0425]" not in build[0]["body"] or "No pull request was touched" not in build[0]["body"]:
+            errs.append(f"a pass whose yi did not build tried {tried}, moved labels {labelled} and opened {[a['title'] for a in build]}")
+        with mock.patch.dict(LACKS, {("test",): ""}, clear=True):
+            cmd_autofix(argparse.Namespace(number=None))
         if tried != [1, 2, 3] or first != 1:
             errs.append(f"the pass after main built again tried {tried}, the failed one exited {first}")
+        if sorted(closed) != [1, 2] or [path for path, _ in said] != ["repos/o/r/issues/2/comments", "repos/o/r/issues/1/comments"]:
+            errs.append(f"a green pass closed alarms {closed} with comments {said}")
 
     def ask(*args, **options):
         raise pr_review.Unbuilt(101, ["cargo", "build", "-q", "-p", "yi-cli"], "", cargo)
@@ -3769,7 +3796,8 @@ def deletion_cases():
     for name, pr_deletes, resolve, want in (
             ("the PR deleted what main changed", True, None, False),
             ("main deleted what the PR changed, and the model dropped the edit", False, lambda repo: (repo / "fixture.json").unlink(), False),
-            ("main deleted what the PR changed, and the model kept the edit", False, lambda repo: None, True)):
+            ("main deleted what the PR changed, and the model kept the edit", False, lambda repo: None, True),
+            ("main deleted what the PR changed, and the model ran git rm", False, lambda repo: sh(repo, "git", "rm", "-q", "fixture.json"), False)):
         with tempfile.TemporaryDirectory(prefix="yi-autofix-delete-") as tmp:
             repo, asked = pathlib.Path(tmp), []
             git = lambda *a: sh(repo, "git", "-c", "user.name=t", "-c", "user.email=t@t", *a, check=False)
@@ -3796,7 +3824,8 @@ def deletion_cases():
                 errs.append(f"{name}: {err}"[:300])
                 continue
             kept = git("cat-file", "-e", "HEAD:fixture.json").returncode == 0
-            fitting = not asked if pr_deletes else len(asked) == 1 and "deleted these files, which this pull request edits" in asked[0] and "conflict markers" not in asked[0]
+            said = "`fixture.json`: deleted by this pull request; main's change to it since the fork was not carried"
+            fitting = not asked and said in summary if pr_deletes else len(asked) == 1 and "deleted these files, which this pull request edits" in asked[0] and "conflict markers" not in asked[0]
             if committed.returncode or kept != want or not fitting or "fixture.json" not in touched:
                 errs.append(f"{name}: committed {committed.returncode == 0}, the file {'kept' if kept else 'gone'}, asked {len(asked)} time(s), "
                             f"touched {touched}: {(asked or [summary])[0][:200]!r}")
