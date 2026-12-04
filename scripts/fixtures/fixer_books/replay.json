@@ -1,0 +1,271 @@
+{
+ "2439": {
+  "kind": "findings",
+  "body": "",
+  "before": {
+   "grew": {
+    "tests": 5
+   },
+   "delta": 0,
+   "declared": {
+    "tests": 5
+   },
+   "memo": 0,
+   "decided": false,
+   "refused": {}
+  },
+  "after": {
+   "grew": {
+    "crate tui": 1,
+    "tests": 5
+   },
+   "delta": 1
+  },
+  "texts": [
+   [
+    "2026-11-28-tool-card-call-colour.md",
+    "---\nraise: tests +5\n---\n(prose elided)\n"
+   ]
+  ],
+  "refused": "FAIL crate_size\n  crate tui 24687 > 24686 (fork 24686); a change file here says `raise: crate tui +1`\n"
+ },
+ "2442": {
+  "kind": "gate",
+  "body": "Closes #1",
+  "before": {
+   "grew": {
+    "crate cli": 5,
+    "crate runtime": 432,
+    "crate types": 12,
+    "tests": 948,
+    "comments": 18
+   },
+   "delta": 449,
+   "declared": {
+    "crate cli": 5,
+    "crate runtime": 432,
+    "crate types": 12,
+    "tests": 948,
+    "comments": 18
+   },
+   "memo": 268,
+   "decided": true,
+   "refused": {
+    "growth: the change files say `growth: N` but the measurement is N": "the change files say `growth: +268` but the measurement is +449",
+    "growth: a memo may trail the measured number by the free band N, not by more": "a memo may trail the measured number by the free band +150, not by more"
+   }
+  },
+  "after": {
+   "grew": {
+    "crate cli": 5,
+    "crate runtime": 433,
+    "crate types": 12,
+    "tests": 948,
+    "comments": 18
+   },
+   "delta": 450
+  },
+  "texts": [
+   [
+    "2026-11-26-recipes-atoms.md",
+    "---\nissue: Closes #2416\ndecision: A whole piece of work is a recipe built from bounded steps, each closed, checked by code and all or nothing, and no recipe or step takes a token count, a time limit or a retry count | half of the commits on the last sixty merged pull requests answered a review round, a gate refusal or late paperwork one round trip at a time, and a budget a model has to forecast is a number it cannot know | delete `yi/recipes/atoms.py` and the three recipes in `yi/recipes/tasks.py`; they are kernel Python over existing verbs and no host code depends on them\ncut: none python/yi_runtime/src/yi/recipes/tasks.py\nledger~: kernel + ipython + rlm() subagents | and `t.absent` proves a name gone (`recipes::both_proves_red_then_green_and_absent_names_what_is_left`, T2) | and `t.absent` proves a name gone (`recipes::both_proves_red_then_green_and_absent_names_what_is_left`, T2); `yi.recipes.fix` plans a test and a change with one tool-less reader, lands the test only when its own command is red and the change only when it turns green, each written by a worker in its own copy of a fork, and merges nothing (`recipes::fix_lands_a_test_seen_red_then_the_change_in_a_fork_and_merges_nothing`, T2); `unblock` repairs a red gate from its rows until it is green or a round fixes nothing; `answer_review` judges each finding real or settled before it edits and returns one reply a finding\n---\n(prose elided)\n"
+   ],
+   [
+    "2026-11-26-recipes-bisect-refute.md",
+    "---\nissue: Closes #2414\ncut: none python/yi_runtime/src/yi/recipes/__init__.py\nledger~: kernel + ipython + rlm() subagents | and a seat where it could spawn nothing | and a seat where it could spawn nothing; `yi.recipes.bisect(check, good)` halves the first-parent history between a good commit and the head, one discarded fork and one check a step, and names the commit that broke the check and what it changed (`recipes::bisect_names_the_commit_that_broke_a_check_and_leaves_no_fork`, T2); `yi.recipes.refute(tree, check)` takes one hunk of a change back out at a time in a fork and returns the hunks no test noticed, with a row for each it could not try (`recipes::refute_returns_only_the_hunk_the_check_does_not_notice`, T2); neither calls a model\n---\n(prose elided)\n"
+   ],
+   [
+    "2026-11-26-recipes-do.md",
+    "---\nissue: Refs #2422\ncut: none python/yi_runtime/src/yi/recipes/tasks.py\nledger~: kernel + ipython + rlm() subagents | and answers from the quotes found on their lines (`recipes::investigate_answers_from_a_quote_the_host_finds_on_its_line`, T2) | and answers from the quotes found on their lines (`recipes::investigate_answers_from_a_quote_the_host_finds_on_its_line`, T2); `yi.recipes.do` picks a recipe from what it is given: a question is investigated, a list is findings answered on a tree, a tree has its gate repaired, and any other task is classed by one tool-less call as a fix, a sweep, a removal or a feature; `sweep` changes one site, gates it, then the rest with that patch as the example, and proves the old form gone (`recipes::sweep_changes_one_site_first_then_the_rest_and_proves_the_old_form_gone`, T2); `remove` plans from every use and proves the names gone; `feature` narrows, plans, writes, gates and returns a reviewer's quoted findings\n---\n(prose elided)\n"
+   ],
+   [
+    "2026-11-26-recipes-first-runs.md",
+    "---\nissue: Refs #2422\ncut: python/yi_runtime/src/yi/recipes/tasks.py |     if red := await gates(fork): | a rename is red by construction until every site has moved, so gating the first site alone stopped every sweep a real model started; the gate now runs once, after the last site\n---\n(prose elided)\n"
+   ],
+   [
+    "2026-11-26-recipes-hint.md",
+    "---\nissue: Closes #2422\nledger~: kernel + ipython + rlm() subagents | names `yi.recipes.do` as the call for a whole piece of work | names `yi.recipes.do` as the call for a whole piece of work, and the third read or search of a root session carries that pointer once, in its own result\n---\n(prose elided)\n"
+   ],
+   [
+    "2026-11-26-recipes-outlive.md",
+    "---\nissue: Closes #2420\ndecision: A recipe begun by `yi.recipes.do` goes on after the cell that began it returns, and its end starts a turn on an idle session the way a finished job does | a whole piece of work does not fit the 600 s a cell has, and the alternative was a model forecasting a duration it cannot know or splitting one program across cells by hand | delete `crates/runtime/src/wake.rs`'s `register_program` and the hand-back in `yi/recipes/tasks.py::do`; the job wake it sits beside is unchanged\ncut: none crates/runtime/src/wiring.rs\ncut: none python/yi_runtime/src/yi/recipes/tasks.py\nledger~: kernel + ipython + rlm() subagents | `feature` narrows, plans, writes, gates and returns a reviewer's quoted findings | `feature` narrows, plans, writes, gates and returns a reviewer's quoted findings; a recipe not done as its cell's time runs out hands back a name and goes on, reaching children and trees but never the session's tools, and its end wakes an idle session with its summary (`recipes::do_goes_on_after_its_cell_returns_and_tells_the_host_when_it_ends`, T2; `wake::tests::a_program_that_ends_wakes_an_idle_session_with_its_summary_cut_at_the_cap`); every tool-less step of a recipe is remembered, so a run started again pays only for what did not finish\ngrowth: +109 the program wake: one host verb of thirty lines, the cap on its summary, and its unit test, which sits in `src` because the verb is crate-private and is fifty of the lines. Weighed and left out: a second wake path of its own (it rides the job report hook), a new guard on what a detached program may call (the existing cell-token refusal already holds it), and a lever for the summary cap\n---\n(prose elided)\n"
+   ],
+   [
+    "2026-11-26-recipes-slice.md",
+    "---\nissue: Closes #2418\ncut: none python/yi_runtime/src/yi/recipes/tasks.py\nledger~: kernel + ipython + rlm() subagents | `answer_review` judges each finding real or settled before it edits and returns one reply a finding | `answer_review` judges each finding real or settled before it edits and returns one reply a finding; a `yi.slice.Slice` is a set of addresses with join, subtract, by file and shards that each fit one child's brief counted as the host counts it; `yi.recipes.investigate` reads only what no round has read, one tool-less reader a shard, and answers from the quotes found on their lines (`recipes::investigate_answers_from_a_quote_the_host_finds_on_its_line`, T2)\n---\n(prose elided)\n"
+   ],
+   [
+    "2026-11-26-recipes-teach.md",
+    "---\nissue: Refs #2422\ncut: crates/runtime/src/prompts/doctrine.md | ## Bash or the kernel | the section is replaced by \"One program, not many calls\", which keeps its rule (bash for one command read once, the kernel for anything with state) and adds the recipes\ncut: crates/runtime/src/prompts/doctrine.md | `h = rlm.bash(\"cargo build\")` to overlap a long command with the cell. | the ipython skill teaches it; the prompt section now spends those bytes on the one call for a whole piece of work\nledger~: kernel + ipython + rlm() subagents | every tool-less step of a recipe is remembered, so a run started again pays only for what did not finish | every tool-less step of a recipe is remembered, so a run started again pays only for what did not finish; the prompt's \"One program, not many calls\" section names `yi.recipes.do` as the call for a whole piece of work (`prompt_drift::a_leaf_is_taught_no_delegation_and_the_root_all_of_it`)\n---\n(prose elided)\n"
+   ],
+   [
+    "2026-11-26-recipes-unrunnable-proof.md",
+    "---\nissue: Refs #2416\ncut: none python/yi_runtime/src/yi/recipes/atoms.py\n---\n(prose elided)\n"
+   ],
+   [
+    "2026-11-26-recipes-verbs.md",
+    "---\nissue: Closes #2415\ndecision: A project names its own gate in config as `check.gate`, with `check.gateBudgetS`, and a tree check with no command runs it | a recipe that cannot find the project's gate cannot say a change is done, the gate lived only in a per-repository skill as prose, and a tree check was cut at 600 s while a real gate runs longer | delete `CheckConfig`, `SubagentHost::gate_with`, the `gates` map and the no-command arm of `tree_check`; a named check never changed\ncut: none crates/runtime/src/subagent/tree.rs\ncut: none python/yi_runtime/src/rlm/__init__.py\nledger~: kernel + ipython + rlm() subagents | neither calls a model | neither calls a model; `rlm.map` asks one brief of many items or runs one function over them, answers in order, a failed item a record in its place, an item the host has no room for waiting on one of its own; `rlm.rounds` is a loop the host caps and says so; a fork is an `async with` block that discards itself; a red `t.check` carries `rows` of `{path, line, text}` and `t.check()` with no command runs `check.gate` under `check.gateBudgetS` (`tree_verbs::a_check_with_no_command_runs_the_configured_gate_under_its_own_budget`); `t.both` proves tests red without the change and green with it and `t.absent` proves a name gone (`recipes::both_proves_red_then_green_and_absent_names_what_is_left`, T2)\n---\n(prose elided)\n"
+   ],
+   [
+    "2026-11-26-remembered-answers.md",
+    "---\nissue: Closes #2419\ngrowth: +159 the two host verbs `rlm.recall` and `rlm.remember` in `subagent/memo.rs`, the digest newtype that keeps a key a safe file name, and `own_dir` lifted out of `children_dir` so both read one rule for the session's directory. Weighed and left out: a second brief assembler (the digest runs the spawn's own `reader::brief`), an index or eviction (the store is a cache per session, losing it costs a re-ask), and a lock (each store stages under a unique name and renames, through `yi_session::replace_file`)\ndecision: A tool-less reader's answer is remembered per session, keyed by the SHA-256 of its assembled brief with the resolved model and thinking, the role, the turn cap, the schema and the parent context, when `rlm.ask(..., tools=[], remember=True)` asks for it; a child with tools is never remembered | a reader with `read` or `grep` can look past its brief, so only a child that sees nothing but its brief has an exact key, and a rerun program pays for no answer it already holds | delete `subagent/memo.rs` and the `remember=` argument; nothing stored is read by anything else\ncut: none crates/runtime/src/subagent/trail.rs\nledger~: kernel + ipython + rlm() subagents | it refuses `fork`, `isolation`, `check`, `tools` and a seat where it could spawn nothing | it refuses `fork`, `isolation`, `check`, `tools` and a seat where it could spawn nothing; `rlm.ask(..., tools=[], remember=True)` returns the answer this session already kept for the same assembled brief (the partition's current text, the question, the model, the schema and the turn cap) without spawning, keeps an answer only after it passed its schema and only up to the 65,536-byte memo entry cap, saying so in a printed row past it, and raises for a child with tools (`memo::a_stored_answer_is_recalled_for_the_same_brief`, T1; `memo::a_kernel_cell_asks_twice_and_the_second_answer_is_the_kept_one`, T2)\n---\n(prose elided)\n"
+   ],
+   [
+    "2026-11-27-recipes-summary.md",
+    "---\nissue: Refs #2413\ndecision: a recipe called in a plain folder starts a git repository there | a recipe's fork, diff and merge are git's, so outside a repository every recipe stopped before any change: 6 of 7 calls on a Terminal Bench v4 slice | delete the folder's `.git`\nshares: #2434 this branch adds one config section (`check.gate`, `check.gateBudgetS`), its two settings rows, five lines that hand the gate to the host and one `mod wake;` line; additive beside that PR's own config key\nshares: #2406 five lines in one test of reader_e2e.rs read the partition cap's text from a shared vector file; no line that PR changes\nshares: #2372 two lines in subagent.rs declare and register the memo module; additive beside that PR's own lines\n---\n(prose elided)\n"
+   ],
+   [
+    "2026-11-30-recipes-review.md",
+    "---\nissue: Refs #2416, Refs #2422\ncut: none python/yi_runtime/src/yi/recipes/atoms.py\ncut: none python/yi_runtime/src/yi/recipes/tasks.py\nraise: crate cli +5, crate runtime +432, crate types +12, tests +948, comments +18\n---\n(prose elided)\n"
+   ]
+  ],
+  "refused": "FAIL crate_size\n  crate runtime 89411 > 89410 (fork 88978); a change file here says `raise: crate runtime +433`\n\nFAIL growth\n  the change files say `growth: +268` but the measurement is +450\n  a memo may trail the measured number by the free band +150, not by more\n"
+ },
+ "2526": {
+  "kind": "conflict",
+  "body": "Closes #1",
+  "before": {
+   "grew": {
+    "crate types": 25,
+    "tests": 21
+   },
+   "delta": 12,
+   "declared": {},
+   "memo": 0,
+   "decided": false,
+   "refused": {
+    "changes: docs/changes/NNN-wait-card.md: main holds this change file; add a new one instead": "docs/changes/2026-12-01-wait-card.md: main holds this change file; add a new one instead",
+    "crate_size: crate types N > N (fork N); a change file here says `raise: crate types N`": "crate types 15561 > 15536 (fork 15536); a change file here says `raise: crate types +25`",
+    "test_size: tests N > N (fork N); a change file here says `raise: tests N`": "tests 226192 > 226171 (fork 226171); a change file here says `raise: tests +21`"
+   }
+  },
+  "after": {
+   "grew": {
+    "crate types": 25,
+    "tests": 21
+   },
+   "delta": 13
+  },
+  "texts": [],
+  "refused": "FAIL crate_size\n  crate types 15654 > 15629 (fork 15629); a change file here says `raise: crate types +25`\n\nFAIL test_size\n  tests 227415 > 227394 (fork 227394); a change file here says `raise: tests +21`\n",
+  "held": [
+   "---\nversion: 0.1223.0\ndecisions: D666\nissue: Closes #2525\ndecision: a call about a background job, which is the command that became one, a wait on it, a stop and a result that arrived on its own, draws as a wait card in the TUI and as a job step in the desktop app, read from the records the bash tool already writes (`backgrounded`, `running`, `exitCode`, the headline) by one vocabulary in yi-types that both share; the card is a titled rule in the one colour of how the job stands, the command in the text colour, a bar with a bead where the job changed, one timeline row and a thin closing rule, and a wait names the command of the job it waits on, looked up from the call that became it (revises a job call drawing as an ordinary tool card: the model's instructions as the result of the command that became a job, a wait as `$ Bash`, an arrival as a note of `<async_result>` markup) | the owner: \"Give watchers/waiting/polling dedicated tool call chrome in TUI and Desktop\"; of the card, picked from renders, \"A beads\", \"love it\" of three tones, \"B, two rules\"; and of the build order \"Yes, build stage 1\" | reversible by having `ToolCell::lines`, `port::user_cell` and the desktop `tools::step` skip the job reading\nledger+: TUI | a command that became a job, a wait on it and its result draw as one subject between two rules, with a bar, a bead and how the job stands in one colour, and a wait names its command (`waits::a_job_is_one_subject_from_its_command_through_the_wait_to_its_exit`, T0)\nledger+: desktop app | a job call is a step that names the job's command and how it stands with its measure under it, a result that arrived on its own is a row, and the Background section lists the jobs still running (`chat::pane::tests::a_job_is_named_at_every_call_about_it_and_listed_while_it_runs`, T0)\ngrowth: +476 the card is one reader of four records (a command that became a job, a wait, a stop, an arrival) and one drawer of a titled rule, a bar with a bead, a timeline row and a tail of output; the reading (how a job stands, the wait that ran, an arrival's parts, how many rows a headline takes) is 99 lines in yi-types so the desktop app does not write it again; weighed and kept: a stopped job apart from a killed one (six lines; one is the model's choice and one is a limit), and the lookup of a job's command from the call that became it (fifteen lines; without it a wait says only a job number and a heredoc's script is drawn as the output of the job that ran it); nothing was found to delete: the ordinary card still draws every other call\ncut: none desktop/crates/panes/src/chat/tools.rs\nraise: crate tui +406, crate types +118, tests +330, comments +19\n---\n(prose elided)\n",
+   "---\nissue: Closes #2525\ndecision: a call about a background job, which is the command that became one, a wait on it, a stop and a result that arrived on its own, draws as a wait card in the TUI and as a job step in the desktop app, read from the records the bash tool already writes (`backgrounded`, `running`, `exitCode`, the headline) by one vocabulary in yi-types that both share; the card is a titled rule in the one colour of how the job stands, the command in the text colour, a bar with a bead where the job changed, one timeline row and a thin closing rule, and a wait names the command of the job it waits on, looked up from the call that became it (revises a job call drawing as an ordinary tool card: the model's instructions as the result of the command that became a job, a wait as `$ Bash`, an arrival as a note of `<async_result>` markup) | the owner: \"Give watchers/waiting/polling dedicated tool call chrome in TUI and Desktop\"; of the card, picked from renders, \"A beads\", \"love it\" of three tones, \"B, two rules\"; and of the build order \"Yes, build stage 1\" | reversible by having `ToolCell::lines`, `port::user_cell` and the desktop `tools::step` skip the job reading\nledger+: TUI | a command that became a job, a wait on it and its result draw as one subject between two rules, with a bar, a bead and how the job stands in one colour, and a wait names its command (`waits::a_job_is_one_subject_from_its_command_through_the_wait_to_its_exit`, T0)\nledger+: desktop app | a job call is a step that names the job's command and how it stands with its measure under it, a result that arrived on its own is a row, and the Background section lists the jobs still running (`chat::pane::tests::a_job_is_named_at_every_call_about_it_and_listed_while_it_runs`, T0)\ngrowth: +536 the card is one reader of four records (a command that became a job, a wait, a stop, an arrival) and one drawer of a titled rule, a bar with a bead, a timeline row and a tail of output; the reading (how a job stands, the wait that ran, an arrival's parts, how many rows a headline takes) is 99 lines in yi-types so the desktop app does not write it again; weighed and kept: a stopped job apart from a killed one (six lines; one is the model's choice and one is a limit), and the lookup of a job's command from the call that became it (fifteen lines; without it a wait says only a job number and a heredoc's script is drawn as the output of the job that ran it); nothing was found to delete: the ordinary card still draws every other call\ncut: none desktop/crates/panes/src/chat/tools.rs\nraise: crate tui +393, crate types +143, tests +351, comments +16\n---\n(prose elided)\n"
+  ]
+ },
+ "2529": {
+  "kind": "findings",
+  "body": "Closes #1",
+  "before": {
+   "grew": {
+    "crate runtime": 31,
+    "crate tools": 103,
+    "crate tui": 479,
+    "crate types": 167,
+    "tests": 499,
+    "comments": 32
+   },
+   "delta": 780,
+   "declared": {
+    "crate runtime": 31,
+    "crate tools": 103,
+    "crate tui": 479,
+    "crate types": 167,
+    "tests": 499,
+    "comments": 32
+   },
+   "memo": 780,
+   "decided": true,
+   "refused": {}
+  },
+  "after": {
+   "grew": {
+    "crate runtime": 34,
+    "crate tools": 103,
+    "crate tui": 479,
+    "crate types": 167,
+    "tests": 499,
+    "comments": 32
+   },
+   "delta": 783
+  },
+  "texts": [
+   [
+    "2026-12-01-wait-card.md",
+    "---\nissue: Closes #2525\ndecision: a call about a background job, which is the command that became one, a wait on it, a stop and a result that arrived on its own, draws as a wait card in the TUI and as a job step in the desktop app, read from the records the bash tool already writes (`backgrounded`, `running`, `exitCode`, the headline) by one vocabulary in yi-types that both share; the card is a titled rule in the one colour of how the job stands, the command in the text colour, a bar with a bead where the job changed, one timeline row and a thin closing rule, and a wait names the command of the job it waits on, looked up from the call that became it (revises a job call drawing as an ordinary tool card: the model's instructions as the result of the command that became a job, a wait as `$ Bash`, an arrival as a note of `<async_result>` markup) | the owner: \"Give watchers/waiting/polling dedicated tool call chrome in TUI and Desktop\"; of the card, picked from renders, \"A beads\", \"love it\" of three tones, \"B, two rules\"; and of the build order \"Yes, build stage 1\" | reversible by having `ToolCell::lines`, `port::user_cell` and the desktop `tools::step` skip the job reading\nledger+: TUI | a command that became a job, a wait on it and its result draw as one subject between two rules, with a bar, a bead and how the job stands in one colour, and a wait names its command (`waits::a_job_is_one_subject_from_its_command_through_the_wait_to_its_exit`, T0)\nledger+: desktop app | a job call is a step that names the job's command and how it stands with its measure under it, a result that arrived on its own is a row, and the Background section lists the jobs still running (`chat::pane::tests::a_job_is_named_at_every_call_about_it_and_listed_while_it_runs`, T0)\ngrowth: +464 the card is one reader of four records (a command that became a job, a wait, a stop, an arrival) and one drawer of a titled rule, a bar with a bead, a timeline row and a tail of output; the reading (how a job stands, the wait that ran, an arrival's parts, how many rows a headline takes) is 99 lines in yi-types so the desktop app does not write it again; weighed and kept: a stopped job apart from a killed one (six lines; one is the model's choice and one is a limit), and the lookup of a job's command from the call that became it (fifteen lines; without it a wait says only a job number and a heredoc's script is drawn as the output of the job that ran it); nothing was found to delete: the ordinary card still draws every other call\ncut: none desktop/crates/panes/src/chat/tools.rs\n---\n(prose elided)\n"
+   ],
+   [
+    "2026-12-01-wait-record.md",
+    "---\nissue: Closes #2527\ndecision: a background job records when its command began, the limit its watchdog kills it at and when it became a job, and says them on every result about it (`ranMs`, `timeoutSecs`, `afterMs`) and on the tag of the result that reaches the session on its own (`ran`, `limit`, `after`, in seconds); a durable watcher keeps each time what its probe saw changed, the latest 32 with a count of all, and its wake is a shown message that carries the record it ended on; the wait card and the desktop step read both, measuring a job by its own run against its own limit and drawing a watcher's wake as its changes and how it ended (extends D261's waits to what a session waits on across turns without a new `Wait` kind, amends D305's job record and D359's wake text, and revises a watcher's wake being the model's alone) | the owner, of the waits proposal's four stages: \"COmplete all remaining stages\"; the proposal's stage 2 reads \"Start time, deadline and state on job and watcher results and on wakes; a watcher's wake is shown\" | reversible by dropping the three keys and the tag's attributes, `WatcherJob.changes`, and returning the wake to `display: false`\nledger+: heartbeats: clock subscriptions | a durable watcher keeps when what its probe saw changed and wakes with a shown record, and a background job's results and wake say how long it ran, its limit and when it became a job (`watcher_e2e::a_watcher_keeps_when_what_it_saw_changed_and_its_wake_is_shown`, T0)\nledger+: TUI | a finished job's card measures the job's own run against its limit with a bead where it became a job and where it ended, and a watcher's wake is a card of each change it saw and how it ended (`waits::a_finished_job_is_measured_by_its_own_run_against_its_own_limit`, T0)\ngrowth: +316 a job's clock is three fields, one setter and a reader that stamps three keys on a result and three attributes on a wake's tag (103 lines with their test's helpers in yi-tools); the shared reading gains the job's times and their two readers (68 lines in yi-types); the watcher keeps its changes and its wake carries its record (31 lines in yi-runtime); the card gains the watcher's drawing and the frame both cards share (115 lines in yi-tui); weighed and kept: the times on the wake's tag, which the model reads as well as the card, over a second message kind; nothing was found to delete, and a new `Wait` kind on the event was cut before it was written, since an older reader fails to decode it\ncut: none crates/runtime/src/schedule/clock.rs\nshares: #2524 it widens the visibility of two functions in the scheduler's clock file and touches nothing else there; this change edits the fired outcome and the wake message, on other lines\nraise: crate runtime +31, crate tools +103, crate tui +479, crate types +167, tests +499, comments +32\n---\n(prose elided)\n"
+   ]
+  ],
+  "refused": "FAIL crate_size\n  crate runtime 94024 > 94021 (fork 93990); a change file here says `raise: crate runtime +34`\n"
+ },
+ "2572": {
+  "kind": "conflict",
+  "body": "Closes #1",
+  "before": {
+   "grew": {
+    "crate runtime": 3
+   },
+   "delta": -2,
+   "declared": {},
+   "memo": 0,
+   "decided": false,
+   "refused": {
+    "changes: docs/changes/NNN-transcript-rules-and-plan-steps.md: main holds this change file; add a new one instead": "docs/changes/2026-12-02-transcript-rules-and-plan-steps.md: main holds this change file; add a new one instead",
+    "crate_size: crate runtime N > N (fork N); a change file here says `raise: crate runtime N`": "crate runtime 96529 > 96526 (fork 96526); a change file here says `raise: crate runtime +3`"
+   }
+  },
+  "after": {
+   "grew": {
+    "crate runtime": 3
+   },
+   "delta": 3
+  },
+  "texts": [],
+  "refused": "FAIL crate_size\n  crate runtime 97045 > 97042 (fork 97042); a change file here says `raise: crate runtime +3`\n",
+  "held": [
+   "---\nversion: 0.1251.0\ndecisions: D715\nissue: Closes #2562\ndecision: the plan is drawn in the transcript and its steps part it: a tool call's head has no rail and its output sits beside one, a folded thought is one row (`\u2234 thought \u00b7 24s \u00b7 338 chars`) that leads the call or the answer it led to, with the gap above it and none under, held until then so a step's own lines land above it, and opened where it stands by a press, a plan step opens with a blank row and a heavy line carrying its place, name and beads and closes with a thin rule carrying its name, the line it was closed on and how long it ran, the first prose after a call in a message that calls no further tool opens under a titled `Answer` rule carrying the call count and the time, the turn's receipt is a thin rule, and the gap between turns is one blank row; step lines are read from what each call's result says moved (the `[todo: \u2026]` row the runtime writes, or a `todo` call's own listing) and never from the list, so a resumed session draws what the live one drew, timed on the entries' own clock; folded, the HUD's list is one pinned row (place, beads, the item in hand, the next) and the list itself shows only while it is new or while an item asks the user; every tool head is one tone with colour left for state, a command head folds after two rows, an exit code is said once on the head, and a written file's diff stops at the row budget; Yi Desktop draws the same structure in its own idiom: a finished step is one line that opens on a press, the step in hand stays open over its rows, a plan row sits above the composer and the side column lists the items; one reader of the row and of the listing lives in `yi_types::todo_row` for the runtime, the terminal and Desktop; an answer that names its running item done closes that item before the answer's own gate reads the list, on the answer's summary where no call landed under it, and a label that names a finished item leaves it finished (revises D204, whose folded list was a four-row window; revises the rule that a todo step is the HUD's alone and leaves no row; revises D201's card rail, which now runs beside the body only, and a rule joins it as chrome a copy drops;) | the owner asked for the todos to show in the terminal and Desktop, for \"those lines in between sections on scrollback, just like how we added lines for the watcher/polling tool\", and for \"anything else you see that could be improved visually\", then chose from options drawn on his own session: \"I actually think 3 Ruled is easiest to read at a glance\", and of the step variants \"3D is best\"; on the built console he cut the rule above every call, \"the line between tool calls is too much\", and chose \"Steps\": rules at plan steps and the answer only; and of a thought said only as a count on its call's row, \"i still want to see expandable thinking in the scrollback\"; in that turn of 29 calls and 447 rows there were 23 thought rows, one dim row for the whole plan, and 17 of 22 commands wrapped past one row | reversible per part in `crates/tui/src/section.rs` and `app/steps.rs` (drop the `Section` cells and the hold) and `desktop/crates/panes/src/chat/plan.rs`; nothing stored changed shape\nledger+: TUI | a tool call's output sits beside a rail and its head has none, a folded thought is one row that leads the call it led to and opens on a press, a plan step opens with a heavy line and closes with a thin one read from the calls' own results so a resumed session draws the same lines, the answer opens under a rule that counts the turn's calls, and the folded plan is one pinned row (`resume::a_recorded_planned_turn_draws_the_same_step_lines_live_and_resumed`, `resume::only_the_prose_that_ends_the_work_gets_the_answers_rule`, `tui_unit::a_thought_before_a_step_lands_under_the_steps_own_line`, `hud_todos::a_seen_list_folds_to_one_row_naming_the_item_in_hand_and_the_next`, `pane_scroll::a_thoughts_row_leads_the_call_under_it`, T1)\ngrowth: +637 measured as console +12, runtime +51, tui +467, types +118. The terminal's share is the new section lines (`section.rs`: the rule, the four marks, the beads and the pinned row), the step reader and the thought hold (`app/steps.rs`), less what they replaced. Weighed for deletion and deleted: the rail's per-status colours, the per-tool hue table, the HUD's four-row fold window with its four tests (the pinned row replaced it, and nothing but tests still reached it), the `todo_finished` dim row, and the terminal's own two parsers of the todo row and listing (now the shared one in yi-types). Weighed and kept: `thought::head`, still the live thinking window's first row; the HUD's full list, which shows a new list and holds a question's options; the wait card's own two rules, which this design was modelled on\ncut: crates/tui/src/card.rs | pub fn tool_hue(theme: &Theme, name: &str) -> Color { | every tool head is one tone and colour is left for state; the owner found \"the mix of grey text, white text, and colored text is hard to glance at\"\ncut: crates/tui/src/hud.rs | const TODO_COMPACT: usize = 4; | folded, the list is one pinned row; the four-row window is gone and must not come back beside it\ncut: crates/tui/src/transcript.rs | pub(crate) fn todo_finished(text: &str) -> Option<String> { | a finished list is said by its steps' closing lines and the receipt, not by a dim row at the end\ncut: none crates/tui/src/app.rs\ncut: none crates/tui/src/cell.rs\ncut: none crates/tui/src/app/stream.rs\ncut: none crates/console/tests/copy.rs\ncut: none crates/console/tests/drive.rs\ncut: none crates/runtime/src/ride.rs\ncut: none crates/tui/src/diffview.rs\ncut: none crates/tui/tests/cards.rs\ncut: none crates/tui/tests/hud_todos.rs\ncut: none crates/tui/tests/streaming.rs\ncut: none crates/tui/tests/toolcells.rs\ncut: none crates/tui/tests/tui_e2e.rs\ncut: none crates/tui/tests/tui_unit.rs\ncut: none desktop/crates/panes/src/chat/messages.rs\nraise: crate console +12, crate runtime +159, crate tui +462, crate types +118, tests +913, comments +43\n---\n(prose elided)\n",
+   "---\nissue: Closes #2562\ndecision: the plan is drawn in the transcript and its steps part it: a tool call's head has no rail and its output sits beside one, a folded thought is one row (`\u2234 thought \u00b7 24s \u00b7 338 chars`) that leads the call or the answer it led to, with the gap above it and none under, held until then so a step's own lines land above it, and opened where it stands by a press, a plan step opens with a blank row and a heavy line carrying its place, name and beads and closes with a thin rule carrying its name, the line it was closed on and how long it ran, the first prose after a call in a message that calls no further tool opens under a titled `Answer` rule carrying the call count and the time, the turn's receipt is a thin rule, and the gap between turns is one blank row; step lines are read from what each call's result says moved (the `[todo: \u2026]` row the runtime writes, or a `todo` call's own listing) and never from the list, so a resumed session draws what the live one drew, timed on the entries' own clock; folded, the HUD's list is one pinned row (place, beads, the item in hand, the next) and the list itself shows only while it is new or while an item asks the user; every tool head is one tone with colour left for state, a command head folds after two rows, an exit code is said once on the head, and a written file's diff stops at the row budget; Yi Desktop draws the same structure in its own idiom: a finished step is one line that opens on a press, the step in hand stays open over its rows, a plan row sits above the composer and the side column lists the items; one reader of the row and of the listing lives in `yi_types::todo_row` for the runtime, the terminal and Desktop; an answer that names its running item done closes that item before the answer's own gate reads the list, on the answer's summary where no call landed under it, and a label that names a finished item leaves it finished (revises D204, whose folded list was a four-row window; revises the rule that a todo step is the HUD's alone and leaves no row; revises D201's card rail, which now runs beside the body only, and a rule joins it as chrome a copy drops;) | the owner asked for the todos to show in the terminal and Desktop, for \"those lines in between sections on scrollback, just like how we added lines for the watcher/polling tool\", and for \"anything else you see that could be improved visually\", then chose from options drawn on his own session: \"I actually think 3 Ruled is easiest to read at a glance\", and of the step variants \"3D is best\"; on the built console he cut the rule above every call, \"the line between tool calls is too much\", and chose \"Steps\": rules at plan steps and the answer only; and of a thought said only as a count on its call's row, \"i still want to see expandable thinking in the scrollback\"; in that turn of 29 calls and 447 rows there were 23 thought rows, one dim row for the whole plan, and 17 of 22 commands wrapped past one row | reversible per part in `crates/tui/src/section.rs` and `app/steps.rs` (drop the `Section` cells and the hold) and `desktop/crates/panes/src/chat/plan.rs`; nothing stored changed shape\nledger+: TUI | a tool call's output sits beside a rail and its head has none, a folded thought is one row that leads the call it led to and opens on a press, a plan step opens with a heavy line and closes with a thin one read from the calls' own results so a resumed session draws the same lines, the answer opens under a rule that counts the turn's calls, and the folded plan is one pinned row (`resume::a_recorded_planned_turn_draws_the_same_step_lines_live_and_resumed`, `resume::only_the_prose_that_ends_the_work_gets_the_answers_rule`, `tui_unit::a_thought_before_a_step_lands_under_the_steps_own_line`, `hud_todos::a_seen_list_folds_to_one_row_naming_the_item_in_hand_and_the_next`, `pane_scroll::a_thoughts_row_leads_the_call_under_it`, T1)\ngrowth: +646 measured as console +12, runtime +51, tui +467, types +118. The terminal's share is the new section lines (`section.rs`: the rule, the four marks, the beads and the pinned row), the step reader and the thought hold (`app/steps.rs`), less what they replaced. Weighed for deletion and deleted: the rail's per-status colours, the per-tool hue table, the HUD's four-row fold window with its four tests (the pinned row replaced it, and nothing but tests still reached it), the `todo_finished` dim row, and the terminal's own two parsers of the todo row and listing (now the shared one in yi-types). Weighed and kept: `thought::head`, still the live thinking window's first row; the HUD's full list, which shows a new list and holds a question's options; the wait card's own two rules, which this design was modelled on\ncut: crates/tui/src/card.rs | pub fn tool_hue(theme: &Theme, name: &str) -> Color { | every tool head is one tone and colour is left for state; the owner found \"the mix of grey text, white text, and colored text is hard to glance at\"\ncut: crates/tui/src/hud.rs | const TODO_COMPACT: usize = 4; | folded, the list is one pinned row; the four-row window is gone and must not come back beside it\ncut: crates/tui/src/transcript.rs | pub(crate) fn todo_finished(text: &str) -> Option<String> { | a finished list is said by its steps' closing lines and the receipt, not by a dim row at the end\ncut: none crates/tui/src/app.rs\ncut: none crates/tui/src/cell.rs\ncut: none crates/tui/src/app/stream.rs\ncut: none crates/console/tests/copy.rs\ncut: none crates/console/tests/drive.rs\ncut: none crates/runtime/src/ride.rs\ncut: none crates/tui/src/diffview.rs\ncut: none crates/tui/tests/cards.rs\ncut: none crates/tui/tests/hud_todos.rs\ncut: none crates/tui/tests/streaming.rs\ncut: none crates/tui/tests/toolcells.rs\ncut: none crates/tui/tests/tui_e2e.rs\ncut: none crates/tui/tests/tui_unit.rs\ncut: none desktop/crates/panes/src/chat/messages.rs\nraise: crate console +12, crate runtime +54, crate tui +462, crate types +118, tests +743, comments +31\n---\n(prose elided)\n"
+  ]
+ },
+ "2603": {
+  "kind": "findings",
+  "body": "Closes #1",
+  "before": {
+   "grew": {
+    "crate console": 51,
+    "crate tui": 28,
+    "tests": 39,
+    "comments": 4
+   },
+   "delta": 79,
+   "declared": {
+    "comments": 4,
+    "tests": 39,
+    "crate console": 51,
+    "crate tui": 28
+   },
+   "memo": 0,
+   "decided": false,
+   "refused": {}
+  },
+  "after": {
+   "grew": {
+    "crate console": 52,
+    "crate tui": 28,
+    "tests": 39,
+    "comments": 4
+   },
+   "delta": 80
+  },
+  "texts": [
+   [
+    "2026-12-03-render-markdown-notebook-and-edits.md",
+    "---\nraise: comments +4, tests +39, crate console +51, crate tui +28\n---\n(prose elided)\n"
+   ]
+  ],
+  "refused": "FAIL crate_size\n  crate console 25141 > 25140 (fork 25089); a change file here says `raise: crate console +52`\n"
+ }
+}
