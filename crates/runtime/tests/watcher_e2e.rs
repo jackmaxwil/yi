@@ -767,3 +767,25 @@ async fn a_watcher_whose_ticks_are_held_says_so_in_its_row() -> TestResult {
     );
     Ok(())
 }
+
+/// Dies with a watch on a file test that fails silently: a probe exiting non-zero with no
+/// output reset its repeat count, so the watch polled to its limit without a word.
+#[test]
+fn a_silent_probe_failing_the_same_way_every_time_ends_the_watch() -> TestResult {
+    let dir = Scratch::new("watcher-silent")?;
+    let checker = Checker::default();
+    let mut job = WatcherJob::new(spec("test -f /nonexistent/yi-watch.flag"), 1_000);
+    for round in 1..REPEAT_FAILURES_LIMIT {
+        let woke = probe_once(&mut job, &dir, &checker, 1_000 * (round + 1));
+        assert!(
+            woke.is_none(),
+            "probe {round} ended the watch early: {woke:?}"
+        );
+    }
+    let woke = probe_once(&mut job, &dir, &checker, 60_000);
+    assert_eq!(woke, Some(WatcherTrigger::Failed));
+    let reason = job.trigger_reason.as_deref().unwrap_or_default();
+    assert!(reason.contains("exit 1"), "{reason}");
+    assert!(reason.contains("in a row"), "{reason}");
+    Ok(())
+}

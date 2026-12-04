@@ -287,10 +287,22 @@ pub fn probe_once(
         return Some(finish(watcher, WatcherTrigger::Failed, reason, bounded));
     }
 
-    let stderr_line = capture.stderr.lines().find(|line| !line.trim().is_empty());
-    match (capture.exit_code, stderr_line) {
-        (Some(code), Some(line)) if code != 0 && capture.stdout.trim().is_empty() => {
-            let seen = format!("exit {code}: {}", line.trim());
+    let stderr_line = capture
+        .stderr
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .map(|line| {
+            line.trim()
+                .chars()
+                .take(MAX_PROGRESS_CHARS)
+                .collect::<String>()
+        });
+    match (capture.exit_code, capture.stdout.trim().is_empty()) {
+        (Some(code), true) if code != 0 => {
+            let seen = match stderr_line {
+                Some(line) => format!("exit {code}: {line}"),
+                None => format!("exit {code}"),
+            };
             let again = watcher.last_error.as_deref() == Some(seen.as_str());
             watcher.repeat_failures = if again {
                 watcher.repeat_failures.saturating_add(1)
@@ -510,9 +522,8 @@ pub fn render_wake(
     };
     let elapsed = format_duration_ms(now_ms.saturating_sub(job.created_at));
     let mut meta = format!(
-        "trigger={} · reason={} · elapsed={} · probes={}",
+        "trigger={} · elapsed={} · probes={}",
         trigger.as_str(),
-        watcher.trigger_reason.as_deref().unwrap_or_default(),
         elapsed,
         watcher.probe_count
     );
@@ -523,9 +534,10 @@ pub fn render_wake(
         ));
     }
     let output = watcher.last_output.as_deref().unwrap_or_default();
+    let reason = watcher.trigger_reason.as_deref().unwrap_or_default();
     let body = match &watcher.last_progress {
-        Some(progress) => format!("last_progress: {progress}\n{output}"),
-        None => output.to_owned(),
+        Some(progress) => format!("reason: {reason}\nlast_progress: {progress}\n{output}"),
+        None => format!("reason: {reason}\n{output}"),
     };
     let output_block = if body.trim().is_empty() {
         String::new()
