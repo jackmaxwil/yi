@@ -100,7 +100,7 @@ fn detail(app: &App, id: &SessionId, row: &SessionRow, now: u64) -> (String, boo
             claims.iter().filter(|c| c.observed.is_none()).count()
         });
     if claimed > 0 {
-        parts.push(format!("{claimed} claimed"));
+        parts.push(format!("{claimed} unchecked"));
         news = true;
     }
     let then = row.recency();

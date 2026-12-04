@@ -782,9 +782,17 @@ fn undo_without_a_turn_end_restores_unscoped_and_says_so() -> TestResult {
     let sessions = workspace.0.join("home/sessions");
     let file = first_session_file(&sessions)?;
     let log = std::fs::read_to_string(&file)?;
-    let (kept, last) = log.trim_end().rsplit_once('\n').ok_or("one-line session")?;
-    assert!(last.contains(r#""at":"turnEnd""#), "{last}");
-    std::fs::write(&file, format!("{kept}\n"))?;
+    // Incident: a call's background tree snapshot can land after the turn end, so the turn end is
+    // found, not assumed last; a process that died before it wrote nothing after it either.
+    let end = (log.lines())
+        .position(|line| line.contains(r#""at":"turnEnd""#))
+        .ok_or("no turn end")?;
+    let kept: String = log
+        .lines()
+        .take(end)
+        .map(|line| format!("{line}\n"))
+        .collect();
+    std::fs::write(&file, kept)?;
 
     let undone = workspace.yi(&["undo"])?;
     if git_missing(&undone) {

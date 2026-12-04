@@ -144,6 +144,10 @@ pub struct Frame<'a> {
     pub page: Option<&'a yd_ui::screen::surface::Screen>,
     /// The newest html or svg fence: its message, kind and body.
     pub live: Option<(usize, &'static str, String)>,
+    /// The field an asking child's row answers from.
+    pub asked: crate::chat::pane::agents::Asked<'a>,
+    /// Every plan call of the transcript, read once a frame however many turns hold one.
+    pub plan_calls: std::cell::OnceCell<crate::chat::plan::Plans>,
 }
 
 impl Frame<'_> {
@@ -180,6 +184,7 @@ impl Frame<'_> {
             )));
         }
         self.range(open, first..all.len(), skip, &mut out);
+        out.extend(spawned(self, None));
         self.noted(open.map_or(Millis(0), |turn| turn.started), &mut out);
         out
     }
@@ -205,6 +210,7 @@ impl Frame<'_> {
         for (index, (message, said)) in messages.iter().zip(&read).enumerate().skip(skip) {
             let at = range.start.saturating_add(index);
             if let Some((job, printed)) = self.transcript.arrival(message) {
+                plan.said(self, &mut steps);
                 flush(&mut steps, out);
                 close(&mut told, at, out);
                 let key = format!("{}.arrived.{at}", self.key);
@@ -212,6 +218,7 @@ impl Frame<'_> {
                 continue;
             }
             if let Some(watch) = message.watched() {
+                plan.said(self, &mut steps);
                 flush(&mut steps, out);
                 close(&mut told, at, out);
                 let key = format!("{}.watched.{at}", self.key);
@@ -219,6 +226,7 @@ impl Frame<'_> {
                 continue;
             }
             if let Some(notice) = message.notice() {
+                plan.said(self, &mut steps);
                 flush(&mut steps, out);
                 let key = format!("{}.notice.{at}", self.key);
                 if notice.level == Level::Model {
@@ -346,11 +354,13 @@ impl Frame<'_> {
     ) {
         let key = format!("{}.message.{}", self.key, place.at);
         if said.user {
+            plan.said(self, steps);
             flush(steps, out);
             out.extend(self.user(&key, message, said));
             return;
         }
         if said.stopped {
+            plan.said(self, steps);
             flush(steps, out);
             out.push(
                 text("Stopped")
@@ -362,6 +372,7 @@ impl Frame<'_> {
         for block in &said.blocks {
             match block {
                 Block::Text(words) => {
+                    plan.said(self, steps);
                     flush(steps, out);
                     out.push(self.answer(&key, words, message.done.is_none()));
                     if let (Some(screen), Some((at, mime, body))) = (self.page, &self.live)
@@ -394,7 +405,7 @@ impl Frame<'_> {
                     if let Some(call) = self.transcript.tools.get(id.as_str()) {
                         plan.call(self, call, steps, out);
                     }
-                    let children = spawned(self.key, self.tokens, self.thread, id);
+                    let children = spawned(self, Some(id.as_str()));
                     let children: Vec<El> = children.into_iter().collect();
                     if !children.is_empty() {
                         plan.hold();

@@ -524,7 +524,9 @@ def check_lens_runs_without_tools_and_repairs_prose() -> None:
         def communicate(self, text=None, timeout=None):
             return answers[len(calls) - 1], ""
 
-    with unittest.mock.patch.dict(os.environ, {"YI_BIN": "yi-stub", "FGJ_TOKEN": "forge-token"}), unittest.mock.patch("subprocess.Popen", FakePopen):
+    # A given YI_BIN is run as it is, so it names a file; Popen is faked, so the file never runs.
+    with tempfile.NamedTemporaryFile() as stub, unittest.mock.patch.dict(os.environ, {"YI_BIN": stub.name, "FGJ_TOKEN": "forge-token"}), \
+            unittest.mock.patch("subprocess.Popen", FakePopen):
         assert bridge.default_lens("diff") == {"refusals": []}
     assert len(calls) == 2 and "--continue" in calls[1][0]
     assert all("--no-tools" in command and "FGJ_TOKEN" not in env for command, env in calls)

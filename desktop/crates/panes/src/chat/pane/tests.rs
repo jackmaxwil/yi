@@ -10,7 +10,9 @@ use yd_ui::win::{Hub, Win};
 
 use super::{DEF, scenes};
 
+mod agents;
 mod composer;
+mod plan;
 
 fn root(win: &Win, cx: &mut rune::Cx<Win>) -> rune::El {
     let Ok(hub) = win.hub.try_borrow() else {
@@ -870,17 +872,17 @@ fn the_step_in_hand_stays_open_over_its_rows() -> Result<(), Box<dyn Error>> {
 }
 
 #[test]
-fn the_plan_row_above_the_composer_says_the_item_in_hand_and_goes_with_the_list()
+fn the_plan_panel_above_the_composer_says_the_step_in_hand_and_goes_with_the_list()
 -> Result<(), Box<dyn Error>> {
     let rt = draw(scenes::planning, (560.0, 900.0))?;
-    let row = inside(&rt.elements(), "chat-0.plan-row")?;
+    let panel = inside(&rt.elements(), "chat-0.plan-panel")?;
     assert!(
-        row.contains("Plan 2 of 4") && row.contains("Commit the note"),
-        "it says where the list stands and what is in hand: {row:?}"
+        panel.starts_with("Plan 1 of 4 done") && panel.contains("Commit the note"),
+        "it counts the list and names the step in hand: {panel:?}"
     );
     assert!(
-        row.contains("next  Report what landed"),
-        "and what is next: {row:?}"
+        panel.contains("next  Report what landed"),
+        "and what is next, which fits whole here: {panel:?}"
     );
     let wide = draw(scenes::planning, (1100.0, 900.0))?;
     let side: Vec<String> = (0..4)
@@ -898,10 +900,15 @@ fn the_plan_row_above_the_composer_says_the_item_in_hand_and_goes_with_the_list(
         "the side column lists the items with their marks: {side:?}"
     );
     assert_eq!(side.len(), 4, "every item of the list is there: {side:?}");
+    let count = inside(&wide.elements(), "chat-0.environment.plan")?;
+    assert_eq!(
+        count, "Plan 1 of 4 done",
+        "the side column counts as the panel does"
+    );
     let none = draw(scenes::mockup, (560.0, 900.0))?;
     assert!(
-        inside(&none.elements(), "chat-0.plan-row").is_err(),
-        "a thread with no list has no row"
+        inside(&none.elements(), "chat-0.plan-panel").is_err(),
+        "a thread with no list has no panel"
     );
     Ok(())
 }

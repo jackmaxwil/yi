@@ -802,6 +802,12 @@ def runner_cases():
     return bad
 
 
+def persists(workflow):
+    """Whether `workflow`'s checkout leaves its token in the job's git config, as the checkout action does unless told not to."""
+    steps_ = pathlib.Path(workflow).read_text().split("\n      - ")
+    return not any("actions-checkout" in step and "persist-credentials: false" in step for step in steps_)
+
+
 def workflow_cases():
     """queue.yml's own tick and shadow steps, run by bash as the runner runs them, in a checkout the tick moves to its
     candidate: past the tick's budget both shadow steps skip, saying so, and the tape goes; inside it each runs its script
@@ -828,7 +834,9 @@ def workflow_cases():
         step = step_runner(workflow, ("tick", "shadow", "shadow report"), tmp, path=[bin_dir])
         for ago, ran in ((budget + 60, False), (0, True)):
             git("checkout", "-q", "--detach", heads[0])
-            git("config", "http.https://forge.example/.extraheader", "AUTHORIZATION: basic SECRET")
+            # Invariant: the job's git config holds what its checkout leaves there, and every step after it reads that.
+            if persists(workflow):
+                git("config", "http.https://forge.example/.extraheader", "AUTHORIZATION: basic SECRET")
             pathlib.Path(tmp, "ran").write_text("")
             bash = lambda name: step(name, {"QUEUE_SHADOW": "on"}, cwd=repo).stdout
             bash("tick")
@@ -961,7 +969,8 @@ def selfcheck():
 if __name__ == "__main__":
     args = sys.argv[1:]
     if args == ["--selfcheck"]:
-        sys.exit(selfcheck())
+        with forge.sealed():
+            sys.exit(selfcheck())
     if len(args) == 3 and args[0] in ("compare", "post") or len(args) == 4 and args[0] == "post":
         sys.exit((run_compare if args[0] == "compare" else post)(*args[1:]))
     sys.exit(2)

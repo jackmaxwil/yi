@@ -132,7 +132,9 @@ fn leaves() -> Vec<String> {
             fields!(ThemeConfig {
                 dark,
                 light,
-                tool_color
+                tool_color,
+                call_color,
+                result_color
             }),
         ),
         (
@@ -456,4 +458,26 @@ fn every_local_engine_has_its_settings_row() {
         .map(|(name, _)| *name)
         .collect();
     assert_eq!(engines, named);
+}
+
+#[test]
+fn the_unset_roles_notice_names_each_role_and_what_stays_off_and_is_silent_when_none() {
+    use yi_types::settings::unset_roles_notice;
+    assert_eq!(unset_roles_notice(&[]), None);
+    let said = unset_roles_notice(&["models.suggester", "models.advisor"]).unwrap_or_default();
+    assert!(said.contains("suggester (no next-prompt line)"), "{said}");
+    assert!(said.contains("advisor (no review of the work)"), "{said}");
+    assert!(said.contains("Settings > Models"), "{said}");
+}
+
+#[test]
+fn every_role_the_page_flags_is_a_model_row() {
+    let all = rows();
+    for (id, _) in yi_types::settings::OFF_WHEN_UNSET {
+        let row = all.iter().find(|row| row.id == id);
+        assert!(
+            row.is_some_and(|row| row.kind == SettingKind::Model),
+            "{id} is not a model row"
+        );
+    }
 }

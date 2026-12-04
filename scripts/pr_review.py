@@ -727,10 +727,44 @@ _BUILT = threading.Lock()
 _REFRESHED = []
 
 
-def token_free():
-    """The environment for a model or the PR's code: every variable named like a credential is out, and the tape's path,
-    so a model's own command cannot write rows onto the tape the shadow decides from."""
-    return {k: v for k, v in os.environ.items() if not re.search("TOKEN|SECRET", k) and k != tape.VAR}
+# Incident: the fixer's worker ran a pull request's lanes and hooks with OPENROUTER_API_KEY in their environment (2026-12-03),
+# and a deny-list then still passed AWS_ACCESS_KEY_ID and a proxy's user:pass: what runs PR code keeps only these names.
+URLS = re.compile(r"(?i:https?_proxy|all_proxy|no_proxy)|(?:UV|PIP)_(?:EXTRA_)?INDEX_URL")
+KEPT = re.compile(r"PATH|HOME|TMPDIR|USER|LOGNAME|SHELL|TERM|LANG|LC_\w+|TZ|CI|GITHUB_ACTIONS|NO_COLOR|CARGO_\w+|RUSTUP_\w+|RUST\w*|UV_CACHE_DIR|"
+                  r"PYTHON\w*|SSL_CERT_(?:FILE|DIR)|YI_\w+|BOT_ASK|FIXER_\w+|GIT_(?:AUTHOR|COMMITTER)_\w+|" + URLS.pattern)
+CREDENTIAL = re.compile(r"TOKEN|SECRET|PASSW|CREDENTIAL|AUTH|_KEY(?:_ID)?$", re.I)
+# Exactly the keys yi strips from the model's own commands (yi_types::PROVIDER_KEY_VARS): any other would reach them.
+PROVIDER = re.compile(r"(?:ANTHROPIC|OPENAI|OPENROUTER|LYBER|GEMINI)_API_KEY")
+
+
+def token_free(model=False, source=None):
+    """The one rule for what a process's environment keeps: the names KEPT allows and no credential among them, any URL in
+    a value without its `user:pass@`; `model`, the one process that calls the model, adds the provider keys and YI_BIN.
+    Never the tape's path, so a model's own command cannot write rows onto the tape the shadow decides from."""
+    source = os.environ if source is None else source
+    kept = {k: re.sub(r"://[^/@\s]*@", "://", v) for k, v in source.items()
+            if KEPT.fullmatch(k) and not CREDENTIAL.search(k) and (model or k != "YI_BIN")}
+    return {**kept, **({k: v for k, v in source.items() if PROVIDER.fullmatch(k)} if model else {})}
+
+
+class Unpicked(RuntimeError):
+    """The yi a worker was handed (YI_BIN) is not there; a worker never builds or searches for one of its own."""
+
+
+# Incident: #2609's fix died on `cargo build` exit 101 and its comment held a traceback alone: cargo's own words were lost.
+BUILD_LINES = 30
+
+
+class Unbuilt(subprocess.CalledProcessError):
+    """yi did not build from the checkout; it reads as cargo's own last lines, scrubbed, with the cut named."""
+
+    def __str__(self):
+        lines = (self.stderr or "").strip().splitlines()
+        cut = (f"[… the last {BUILD_LINES} of {len(lines)} lines, cut at pr_review.BUILD_LINES; `cargo build -p yi-cli` on that "
+               "checkout prints them all]\n") if len(lines) > BUILD_LINES else ""
+        first = next((line for line in lines[:-BUILD_LINES] if line.startswith("error")), None)
+        lead = f"cargo's first error, above the lines below: {first}\n" if first else ""
+        return tape.scrub(f"`{' '.join(self.cmd)}` in {ROOT} exited {self.returncode}; {lead}cargo said:\n{cut}" + "\n".join(lines[-BUILD_LINES:]))
 
 
 def yi_bin():
@@ -745,15 +779,22 @@ def yi_bin():
         path_yi = shutil.which("yi")
         debug = target / "debug/yi"
         candidates = [target / "dist/yi", target / "release/yi", debug, *([pathlib.Path(path_yi)] if path_yi else [])]
-        found = os.environ.get("YI_BIN") or next(
-            (str(p) for p in candidates if p.exists() and p.stat().st_mtime >= newest), None)
+        # Invariant: a given YI_BIN is the only yi, never a search: in the fixer's worker every other place is the PR's to write.
+        if (given := os.environ.get("YI_BIN")) and not os.path.isfile(given):
+            raise Unpicked(f"YI_BIN names {given}, which is no file")
+        found = given or next((str(p) for p in candidates if p.exists() and p.stat().st_mtime >= newest), None)
         if not found:
-            subprocess.run(["cargo", "build", "-q", "-p", "yi-cli"], cwd=ROOT, check=True, env=token_free())
+            built = subprocess.run(["cargo", "build", "-q", "-p", "yi-cli"], cwd=ROOT, capture_output=True, text=True, errors="replace", env=token_free())
+            if built.returncode:
+                raise Unbuilt(built.returncode, built.args, built.stdout, (built.stderr or "") + (built.stdout or ""))
             found = str(debug)
-        if not _REFRESHED and not os.environ.get("YI_BIN"):
-            # Incident: the bundled catalog lags OpenRouter, so a fresh runner refused the reviewer's
-            # model as unknown; a failed refresh falls back to the bundle, and a pinned YI_BIN is left alone.
-            _REFRESHED.append(subprocess.run([found, "catalog", "refresh", "openrouter"], capture_output=True, check=False, timeout=forge_pr.FORGE_SECS))  # nosemgrep: dangerous-subprocess-use-tainted-env-args Direct argv exec of the selected Yi binary, no shell.
+        if not _REFRESHED:
+            # Incident: the bundled catalog lags OpenRouter, so a fresh runner refused the reviewer's model as unknown. A pinned
+            # YI_BIN is left alone: the fixer's host refreshed with the key before it pinned one for a worker that has none.
+            _REFRESHED.append(given or subprocess.run([found, "catalog", "refresh", "openrouter"], capture_output=True, check=False, timeout=forge_pr.FORGE_SECS, env=token_free(model=True)))  # nosemgrep: dangerous-subprocess-use-tainted-env-args Direct argv exec of the selected Yi binary, no shell.
+            code = getattr(_REFRESHED[-1], "returncode", 0)
+            print("yi: catalog not refreshed here: YI_BIN pins this yi" if given else
+                  f"yi: catalog refresh {f'exited {code}; the bundled catalog stands' if code else 'done'}")
         return found
 
 
@@ -901,7 +942,7 @@ def ask(prompt, schema, cwd, *, write=False, deadline=900, model=None, thinking=
     # Measured: 2 of the first 10 replayed rounds lost a lens to two malformed answers in a row,
     # and a forge round lost one to a host that closed mid-answer (exit 1, 503 provider_overloaded).
     # A lens reads PR text; the forge token it never needs stays out of its reach.
-    token_free_env = token_free()
+    token_free_env = token_free(model=True)
     sdk = sdk_call(command[0], schema, cwd, write, model, thinking, env if env is not None else token_free_env, sessions,
                    flags) if path == "sdk" else None
     # Incident: a fix that timed out was retried with a fresh window, and the runner killed the
@@ -2486,6 +2527,7 @@ def selfcheck():
             out = pathlib.Path(cwd) / os.environ.get("CARGO_TARGET_DIR", "target") / "debug"
             out.mkdir(parents=True, exist_ok=True)
             (out / "yi").write_text("")
+        return subprocess.CompletedProcess(argv, 0, "", "")
 
     subprocess.run, shutil.which, globals()["ROOT"] = build, (lambda name: None), root
     try:
@@ -2515,6 +2557,29 @@ def selfcheck():
         _REFRESHED.clear()
         os.utime(stale, (time.time() + 60, time.time() + 60))
         assert yi_bin() == str(stale) and not any(b[0] == "cargo" for b in builds), "a binary newer than the source is run as it is"
+        # A build that fails says what cargo said: its last lines, the cut named, a token-shaped word scrubbed.
+        said = [f"   Compiling crate{n} v0.1.0" for n in range(40)] + ["error[E0425]: cannot find value `gone` in this scope", "token: hunter2hunter2"]
+        subprocess.run = lambda argv, **_: subprocess.CompletedProcess(argv, 101, "", "\n".join(said))
+        stale.unlink()
+        (root / "target/debug/yi").unlink()
+        shutil.which = lambda name: None
+        try:
+            yi_bin()
+            raise AssertionError("a failed build of yi returned a binary")
+        except Unbuilt as err:
+            assert "error[E0425]" in str(err) and "exited 101" in str(err) and f"of {len(said)} lines" in str(err) and "hunter2" not in str(err), str(err)
+        # Incident: the fixer's worker searched the target its PR writes, so a planted newer dist/yi got the key (2026-12-03).
+        given, builds[:], _REFRESHED[:] = root / "given-yi", [], []
+        given.write_text("")
+        os.environ["YI_BIN"] = str(given)
+        assert yi_bin() == str(given) and not builds, ("a given YI_BIN is run, never a newer planted one, built or refreshed", builds)
+        given.unlink()
+        _REFRESHED.clear()
+        try:
+            yi_bin()
+            raise AssertionError("a missing YI_BIN fell back to a search or a build")
+        except Unpicked:
+            assert not builds, ("a missing YI_BIN built one", builds)
     finally:
         _REFRESHED.clear()
         subprocess.run, shutil.which, globals()["ROOT"] = keep[:3]
@@ -3154,7 +3219,9 @@ def selfcheck():
 
 if __name__ == "__main__":
     if "--selfcheck" in sys.argv[1:]:
-        with forge.watched():
+        with forge.watched(), forge.sealed():
+            # Invariant: the job's clock was read at import, before the seal took REVIEW_JOB_STARTED out; the cases run on a fresh one.
+            JOB_ENDS = time.monotonic() + forge_pr.job_secs("review") - POST_SECS
             selfcheck()
         sys.exit(0)
     print("use `just pr review|fix|sweep`", file=sys.stderr)

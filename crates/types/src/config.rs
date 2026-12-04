@@ -767,8 +767,12 @@ pub enum CompleteEngine {
 pub struct ThemeConfig {
     pub dark: Option<String>,
     pub light: Option<String>,
-    /// `theme.toolColor`: colour every tool card's result; unset, one quiet tone. The command is highlighted either way.
+    /// `theme.toolColor`: the older switch for both sides of a tool card, read where `callColor` or `resultColor` is unset; on unless false.
     pub tool_color: Option<bool>,
+    /// `theme.callColor`: colour the code a tool call ran; false draws it in one tone.
+    pub call_color: Option<bool>,
+    /// `theme.resultColor`: colour a tool call's result; false draws it in one grey tone.
+    pub result_color: Option<bool>,
 }
 
 /// `telemetry.enabled`: write one span per request, tool call, turn and compaction to

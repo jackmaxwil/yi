@@ -211,18 +211,6 @@ fi
 # A baseline edit that rides beside code is how growth hid before the ratchets had their own
 # commits; the deletion carve-out is a rule over file statuses, so only this flag proves it.
 run "$PY" scripts/guardrails/check_commit_style.py --selfcheck
-run "$PY" scripts/pr_queue.py --selfcheck
-run "$PY" scripts/queue_program.py --selfcheck
-run "$PY" scripts/queue_shadow.py --selfcheck
-run "$PY" scripts/review_program.py --selfcheck
-run "$PY" scripts/fixer_program.py --selfcheck
-# The landing verbs decide from the forge's answers — behind, failed, ready — and a
-# decision read wrong retries a refusal forever; only this flag walks the table.
-run "$PY" scripts/forge_pr.py --selfcheck
-# A review round is posted from model answers the script cannot trust, so the host's own
-# decisions are the gate: the quote check, the refute tally, the marker's author, the
-# delta range and the fixer's wall; only this flag walks them without a forge or a model.
-run "$PY" scripts/pr_review.py --selfcheck
 run "$PY" scripts/intake/bridge.py --selfcheck
 # Incident: the journey ran only after merge, so it sat broken on main for weeks and then took a
 # broken change no pull-request check could see. It runs here as a root container does: no identity.
@@ -230,13 +218,31 @@ mkdir -p "$OUT/bare-home"
 run env -u GIT_AUTHOR_NAME -u GIT_AUTHOR_EMAIL -u GIT_COMMITTER_NAME -u GIT_COMMITTER_EMAIL \
   HOME="$OUT/bare-home" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null \
   GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.useConfigOnly GIT_CONFIG_VALUE_0=true "$PY" scripts/intake/journey.py
-# The autofixer pushes to people's branches, so its table, its wall and its marker check are
-# proved here on a scratch merge with a stand-in model, never a forge.
-run "$PY" scripts/pr_autofix.py --selfcheck
 run "$PY" scripts/owners.py --selfcheck
 run "$PY" scripts/checkout_guard.py --selfcheck
-# Every bot comment's spend is read back from its meta line, so the parse and the totals are proved here.
-run "$PY" scripts/bot_meter.py --selfcheck
+# Incident: FIXER_STOPS=shadow on the forge reached the fixer's commit hook and its selfcheck refused every fix for a day.
+# Each round sets every switch the forge can set to one documented value, the last misspells them all (forge.switched).
+KIT='import sys; sys.path.insert(0, "python/yi_sdk/src/yi_sdk/kit"); import forge'
+for ROUND in $(seq 0 $((FAST ? 0 : $("$PY" -c "$KIT; print(forge.ROUNDS - 1)")))); do
+  SWITCHED=(env $("$PY" -c "$KIT; print(*forge.switched(int(sys.argv[1]), sys.argv[2]))" "$ROUND" "$OUT"))
+  run "${SWITCHED[@]}" "$PY" scripts/pr_queue.py --selfcheck
+  run "${SWITCHED[@]}" "$PY" scripts/queue_program.py --selfcheck
+  run "${SWITCHED[@]}" "$PY" scripts/queue_shadow.py --selfcheck
+  run "${SWITCHED[@]}" "$PY" scripts/review_program.py --selfcheck
+  run "${SWITCHED[@]}" "$PY" scripts/fixer_program.py --selfcheck
+  # The landing verbs decide from the forge's answers — behind, failed, ready — and a
+  # decision read wrong retries a refusal forever; only this flag walks the table.
+  run "${SWITCHED[@]}" "$PY" scripts/forge_pr.py --selfcheck
+  # A review round is posted from model answers the script cannot trust, so the host's own
+  # decisions are the gate: the quote check, the refute tally, the marker's author, the
+  # delta range and the fixer's wall; only this flag walks them without a forge or a model.
+  run "${SWITCHED[@]}" "$PY" scripts/pr_review.py --selfcheck
+  # The autofixer pushes to people's branches, so its table, its wall and its marker check are
+  # proved here on a scratch merge with a stand-in model, never a forge.
+  run "${SWITCHED[@]}" "$PY" scripts/pr_autofix.py --selfcheck
+  # Every bot comment's spend is read back from its meta line, so the parse and the totals are proved here.
+  run "${SWITCHED[@]}" "$PY" scripts/bot_meter.py --selfcheck
+done
 # The orphan scans are heuristics over text, so the flag is where they are proved to
 # judge anything at all: each scan is disabled in turn and the selfcheck must fail
 # for that scan's own reason (D109).

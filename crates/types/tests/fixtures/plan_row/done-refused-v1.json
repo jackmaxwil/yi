@@ -1,0 +1,1 @@
+{"plan":"ship-the-release","done":0,"total":5,"changes":[{"label":"build","at":1,"of":5,"from":"running","to":"running","refused":{"wanted":"done","kind":"check_failed","detail":"done refused for \"build\": fail (score 500, coverage 1000)\n- built: fail: exit 1: \n- always: pass","checks":[{"id":"built","passed":false,"detail":"exit 1: "},{"id":"always","passed":true}]}}]}

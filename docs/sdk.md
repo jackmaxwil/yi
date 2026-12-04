@@ -296,6 +296,9 @@ commit carries the whole new active branch as its ancestors. A reader on `since=
 comes once), but the entries of that branch older than its cursor that it never saw arrive, and on
 a long branch the commit can pass the frame cap and end the stream with `yi.EntriesCut`.
 
+A second limit: a session file that two writers numbered alike loads with a note, and a cursor
+taken before that reload should be discarded.
+
 The store keeps entries, not the event stream: text deltas and tool progress are live only, so
 `since=` is at entry granularity, and an entry's stored form (the whole message, the tool's result)
 is the authoritative one. A live entry arrives when the next message commits; an entry that is not
@@ -420,7 +423,8 @@ with yi.session() as s:
 
 A session's child verbs are the kernel's own, sent as data over `_yi/host` with the authority of a
 cell this program typed into the session's kernel and no more: the same wall, leases, family cap
-and permission asks. They keep the kernel's names and keywords:
+and permission asks. The cell itself is judged first, as the model's `ipython` call is, ask
+included; a `_yi/host` request skips that step and meets its verb's own gates instead. They keep the kernel's names and keywords:
 
 | Inside Yi's kernel | On a session | Returns |
 |---|---|---|
@@ -1165,8 +1169,19 @@ wildcard DNS, a name resolving to its address), since the proxy compares names; 
 content fetched through an allowed one (a mirror, a cache, an archive); a local service named by
 this machine's own host name; an ssh config alias for a walled origin; the person's own `/land`,
 the trunk fetch a lane makes as the session starts, and hook commands, which are the person's; and a
-cell the program itself runs with `_yi/kernel_execute`, which is the program's own code and is not judged
-(apex/yi#2518): it runs in the walled kernel's sandbox, which on Linux leaves the network open.
+kernel cell, the model's or one the program sends with `_yi/kernel_execute`, past the gate that judges
+it: it runs in the walled kernel's sandbox, which on Linux leaves the network open.
+
+A cell the program sends with `_yi/kernel_execute` is judged exactly as the model's own `ipython` call
+is: the same mode, allow and gate rules, launch wall and scope, and the same ask, which comes to this
+program's `approve=` as a `session/request_permission` about an `ipython` call (apex/yi#2518). The
+request's `token` comes back on that ask as `_meta.yi.cell`, and yi-sdk answers only the asks
+carrying a token it sent. A rejected cell runs nothing and settles as failed with `Permission
+denied: …`; `session/cancel` takes back a cell's open ask and ends it as cancelled. A cancel is per
+session, not per cell or per client: on a daemon it stops every client's cells and the model's run. The host requests
+a cell makes run as the model's cell's would, except `yi.tools` calls, which only the model's cell makes.
+A cell can leave code in the kernel, a hook, a thread or a patched function, that later acts with
+the model's authority, so send cells only to a session you would let the model run code in.
 
 ### Rules, a name and a token limit for the root
 

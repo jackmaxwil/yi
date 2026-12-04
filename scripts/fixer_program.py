@@ -176,10 +176,17 @@ def over(desk):
             desk.muted = False
             return desk.fact("said", pr["number"])["said"]
 
+    def built():
+        # A tape from before the pass taped its build reads as one that built.
+        row = desk.nth("built", ["built"], None) or {"ok": True}
+        if not row["ok"]:
+            raise r.Unbuilt(101, ["cargo", "build", "-q", "-p", "yi-cli"], "", row.get("stderr") or "")
+        return "/nonexistent/yi"
+
     def launch(fields):
         filtering[0] = fields.get("pr", "") if " filter on " in str(fields.get("what", "")) else filtering[0]
         desk.launch(fields)
-    stand = {(forge, "fgj"): desk.fgj, (gitrun, "run"): desk.run, (a, "fix"): fix, (a, "conflicts"): conflicts, (a, "attempt"): attempt,
+    stand = {(forge, "fgj"): desk.fgj, (gitrun, "run"): desk.run, (a, "fix"): fix, (a, "conflicts"): conflicts, (r, "yi_bin"): built, (a, "attempt"): attempt,
              (a, "workspace"): lambda root, sha: contextlib.nullcontext(pathlib.Path("/nonexistent")), (a, "lock_job"): lambda root=None: None,
              (a, "in_worker"): lambda work, op, args: desk.fact("ran", filtering[0])["code"], (tape, "launch"): launch,
              (tape, "mark"): lambda *args, **fields: None, (time, "time"): lambda: desk.clock, (time, "monotonic"): lambda: desk.clock,
@@ -411,11 +418,17 @@ def worker_stand_in(work, op, args):
 MISSED = []
 
 
-def live_pass(tmp, name, stops="off"):
-    """One live `just pr autofix` on the bench, taped as `name`: a stand-in worker, no lane readied."""
+def live_pass(tmp, name, stops="off", builds=True):
+    """One live `just pr autofix` on the bench, taped as `name`: a stand-in worker, no lane readied, and a stand-in for the
+    yi build that succeeds or, not `builds`, fails as cargo does; never a real build or catalog refresh."""
     os.environ[tape.VAR] = str(tmp / name)
     MISSED.clear()
-    with mock.patch.dict(os.environ, {"FIXER_STOPS": stops}), mock.patch.object(a, "in_worker", worker_stand_in), \
+
+    def yi():
+        if not builds:
+            raise r.Unbuilt(101, ["cargo", "build", "-q", "-p", "yi-cli"], "", "error[E0425]: cannot find value `gone` in this scope")
+        return "/nonexistent/yi"
+    with mock.patch.dict(os.environ, {"FIXER_STOPS": stops}), mock.patch.object(a, "in_worker", worker_stand_in), mock.patch.object(r, "yi_bin", yi), \
             mock.patch.object(a, "ready", lambda lanes: None), mock.patch.object(a, "lock_job", lambda root=a.ROOT: None), \
             contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO(), write_through=True)) as said, contextlib.suppress(Exception, SystemExit):
         a.cmd_autofix(argparse.Namespace(number=None))
@@ -454,6 +467,12 @@ def bench_cases():
                 bad.append(f"FIXER_STOPS={stops}: the program over the live pass's tape read {verdict}: {rows}"[:900])
             if stops == "off":
                 bad += planted_cases(tmp, path.read_text().splitlines())
+    # A main whose yi does not build stops the pass at its alarm; the program over that tape stops there too.
+    with bench() as (tmp, sent):
+        path, said = live_pass(tmp, "unbuilt.jsonl", builds=False)
+        verdict, rows = shadow_of(path)
+        if verdict != "matched" or any(is_fix(json.loads(line).get("launch", {})) for line in path.read_text().splitlines()):
+            bad.append(f"a pass whose yi did not build read {verdict} under the program, or launched a fix: {rows}"[:900])
     return bad
 
 
@@ -556,7 +575,8 @@ def workflow_cases():
         tape_path = f"{tmp}/fixer-tape.jsonl"
         for shadow_on in (True, False):
             git("checkout", "-q", "--detach", heads[0])
-            git("config", "http.https://forge.example/.extraheader", "AUTHORIZATION: basic SECRET")
+            if qs.persists(workflow):
+                git("config", "http.https://forge.example/.extraheader", "AUTHORIZATION: basic SECRET")
             pathlib.Path(tmp, "ran").write_text("")
             for leftover in tmp.glob("fixer-*"):
                 leftover.unlink()
@@ -654,7 +674,8 @@ def selfcheck():
 if __name__ == "__main__":
     args = sys.argv[1:]
     if args == ["--selfcheck"]:
-        sys.exit(selfcheck())
+        with forge.sealed():
+            sys.exit(selfcheck())
     if len(args) == 3 and args[0] == "compare":
         sys.exit(qs.run_compare(args[1], args[2], "fixer", lambda path: compare(path)))
     sys.exit(2)

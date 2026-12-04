@@ -601,6 +601,8 @@ pub struct PlanTool {
     engine: Arc<PlanEngine>,
     actor: Actor,
     confirming: Option<super::authority::Confirming>,
+    /// Invariant: one call's refusals only; ledger calls run in order, never two at once.
+    tried: std::sync::Mutex<Vec<super::rows::Tried>>,
 }
 
 impl PlanTool {
@@ -609,6 +611,7 @@ impl PlanTool {
             engine,
             actor,
             confirming: None,
+            tried: std::sync::Mutex::default(),
         }
     }
 
@@ -633,6 +636,7 @@ impl PlanTool {
             match self.apply(block) {
                 Ok(reply) => text = reply,
                 Err(err) => {
+                    self.refused(&err, block);
                     return Err(ArgError::Declared(format!("{text}\nblock refused: {err}")).into());
                 }
             }
@@ -645,6 +649,18 @@ impl PlanTool {
 
     pub(super) fn actor(&self) -> &Actor {
         &self.actor
+    }
+
+    /// Keeps a refusal the call turns into a note or an error, for the call's typed record.
+    pub(super) fn refused(&self, error: &PlanToolError, args: &Map<String, Value>) {
+        if let (Some(tried), Ok(mut held)) = (super::rows::tried(error, args), self.tried.lock()) {
+            held.push(tried);
+        }
+    }
+
+    fn viewed(&self, input: &Map<String, Value>) -> Option<yi_types::plan::doc::Plan> {
+        let plan = (input.get("plan")).and_then(|plan| serde_json::from_value(plan.clone()).ok());
+        (self.engine.apply(view_request(&self.actor, plan)).ok()).map(|seen| seen.plan)
     }
 
     pub(super) fn engine(&self) -> &PlanEngine {
@@ -857,15 +873,36 @@ impl Tool for PlanTool {
     }
 
     fn execute(&self, input: Map<String, Value>, context: &ToolContext) -> ToolOutput {
-        let mut output = match self.run(&input) {
-            Ok(text) => text_output(text),
-            Err(error) => return error_output_kind(error.to_string(), error.kind()),
+        if let Ok(mut held) = self.tried.lock() {
+            held.clear();
+        }
+        let before = self.viewed(&input);
+        let (mut output, ok) = match self.run(&input) {
+            Ok(text) => (text_output(text), true),
+            Err(error) => {
+                self.refused(&error, &input);
+                (error_output_kind(error.to_string(), error.kind()), false)
+            }
         };
-        let plan = (input.get("plan")).and_then(|plan| serde_json::from_value(plan.clone()).ok());
-        let seen = (context.program).then(|| self.engine.apply(view_request(&self.actor, plan)));
-        output.value = seen
-            .and_then(Result::ok)
-            .and_then(|seen| serde_json::to_value(seen.plan).ok());
+        let Some(after) = self.viewed(&input) else {
+            return output;
+        };
+        let tried = self.tried.lock().map(|mut held| held.drain(..).collect());
+        let call = super::rows::call(
+            &self.engine,
+            &input,
+            before.as_ref(),
+            &after,
+            tried.unwrap_or_default(),
+        );
+        if let (Value::Object(details), Ok(call)) =
+            (&mut output.result.details, serde_json::to_value(call))
+        {
+            details.insert(yi_types::plan_row::KEY.to_owned(), call);
+        }
+        if ok && context.program {
+            output.value = serde_json::to_value(after).ok();
+        }
         output
     }
 }

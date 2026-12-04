@@ -65,11 +65,12 @@ struct Rig {
 }
 
 fn rig(tag: &str) -> Result<Rig, Box<dyn Error>> {
-    rig_with(tag, false)
+    rig_with(tag, false, std::time::Duration::ZERO)
 }
 
 /// A daemon in ask mode over a stand-in model, its root a repository holding an untracked secret.
-fn rig_with(tag: &str, lanes: bool) -> Result<Rig, Box<dyn Error>> {
+/// The model answers a request with no tools (a title) `titles` late, each on its own thread.
+fn rig_with(tag: &str, lanes: bool, titles: std::time::Duration) -> Result<Rig, Box<dyn Error>> {
     let dir = Scratch::new(tag)?;
     let (home, root) = (dir.home()?, dir.join("repo"));
     crate::repo::init_repo(&root)?;
@@ -80,15 +81,21 @@ fn rig_with(tag: &str, lanes: bool) -> Result<Rig, Box<dyn Error>> {
     let kept = std::sync::Arc::clone(&bodies);
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
-            let mut reader = BufReader::new(stream);
-            let request = crate::loopback::read_request(&mut reader);
-            let body = crate::loopback::json_body(&request).unwrap_or(Value::Null);
-            let reply = crate::loopback::reply("200 OK", "text/event-stream", &answer(&body));
-            // Counted before it is answered, so a run that went idle has every request it made.
-            if let Ok(mut all) = kept.lock() {
-                all.push(body);
-            }
-            let _ = reader.get_mut().write_all(reply.as_bytes());
+            let kept = std::sync::Arc::clone(&kept);
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(stream);
+                let request = crate::loopback::read_request(&mut reader);
+                let body = crate::loopback::json_body(&request).unwrap_or(Value::Null);
+                let reply = crate::loopback::reply("200 OK", "text/event-stream", &answer(&body));
+                if body["tools"].as_array().is_none_or(Vec::is_empty) {
+                    std::thread::sleep(titles);
+                }
+                // Counted before it is answered, so a run that went idle has every request it made.
+                if let Ok(mut all) = kept.lock() {
+                    all.push(body);
+                }
+                let _ = reader.get_mut().write_all(reply.as_bytes());
+            });
         }
     });
     let provider = json!({"baseUrl": format!("http://127.0.0.1:{port}/v1"), "apiKey": "loopback",
@@ -829,7 +836,7 @@ fn every_launch_word_takes_effect_on_a_private_host_and_a_daemon() -> TestResult
 /// the root, and the one beside it without the word does not.
 #[test]
 fn the_here_word_keeps_a_session_in_the_root_where_its_host_claims_a_lane() -> TestResult {
-    let rig = rig_with("yi-words-here", true)?;
+    let rig = rig_with("yi-words-here", true, std::time::Duration::ZERO)?;
     let mut daemon = rig.client()?;
     let mut acp = private(&rig)(&[])?;
     acp.request("i", "initialize", json!({"protocolVersion": 2}))?;
@@ -929,16 +936,181 @@ fn a_rebuild_inside_one_launch_keeps_the_budgets_count() -> TestResult {
     Ok(())
 }
 
-/// Dies with the served worker's mark reaching a process the worker started: a `yi acp` its
-/// bash ran would read itself as served and keep a journaled deadline.
+/// Dies with the served worker's mark or the pinned host reading reaching a process the worker
+/// started: a `yi acp` its bash ran would read itself as served, or admit past the host's load.
 #[test]
 fn a_served_workers_bash_holds_no_served_mark() -> TestResult {
     let rig = rig("yi-words-mark")?;
     let mut client = rig.client()?;
     let id = id_of(&rig.open(&mut client, None)?)?;
-    let probe = r#"call bash {"command":"printenv YI_SERVED_WORKER || echo absent-$((6*7))"}"#;
+    let probe = r#"call bash {"command":"printenv YI_SERVED_WORKER || printenv YI_HOST_SAMPLE || echo absent-$((6*7))"}"#;
     let ran = run(&mut client, &id, probe)?;
     // The sum is the shell's, so the prompt's own text cannot pass for the answer.
     assert!(rig.journal(&id)?.contains("absent-42"), "{ran}");
+    Ok(())
+}
+
+/// Each session file under the rig, with any sequence number it holds twice.
+fn duplicated_seqs(rig: &Rig) -> Result<Vec<(PathBuf, u64)>, Box<dyn Error>> {
+    let mut found = Vec::new();
+    for file in rig.sessions()? {
+        let mut seen = std::collections::HashSet::new();
+        for line in std::fs::read_to_string(&file)?.lines().skip(1) {
+            let seq = serde_json::from_str::<Value>(line)?["seq"]
+                .as_u64()
+                .unwrap_or_default();
+            if !seen.insert(seq) {
+                found.push((file.clone(), seq));
+            }
+        }
+    }
+    Ok(found)
+}
+
+const LATE: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Dies with a title that lands after its session was evicted and reloaded appending through
+/// the evicted handle: the file holds a sequence number twice and a new process cannot reopen it.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn a_title_landing_after_eviction_leaves_the_session_whole() -> TestResult {
+    let rig = rig_with("yi-late-title", false, LATE)?;
+    let mut acp = private(&rig)(&["--here"])?;
+    acp.request("i", "initialize", json!({"protocolVersion": 2}))?;
+    let first = id_of(&rig.open(&mut acp, None)?)?;
+    run(&mut acp, &first, "hello")?;
+    for _ in 0..8 {
+        let other = id_of(&rig.open(&mut acp, None)?)?;
+        run(&mut acp, &other, "hello")?;
+    }
+    let loaded = crate::acp_protocol::attached(&mut acp, "l")?;
+    assert!(!loaded.contains(&first), "the session stayed loaded");
+    run(&mut acp, &first, "again")?;
+    std::thread::sleep(LATE + LATE / 2);
+    acp.finish()?;
+    assert_eq!(duplicated_seqs(&rig)?, [], "a stale handle appended");
+    let (ran, asked) = reopened(&rig, &[], &first)?;
+    assert!(asked, "the session did not reopen: {ran}");
+    Ok(())
+}
+
+/// Dies with a title asked for by the worker a swap replaced landing in the file the new worker
+/// now writes: the same session is whole and reopens after the swap.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn a_title_in_flight_at_a_worker_swap_leaves_the_session_whole() -> TestResult {
+    let rig = rig_with("yi-swap-title", false, LATE)?;
+    let mut client = rig.client()?;
+    let id = id_of(&rig.open(&mut client, None)?)?;
+    run(&mut client, &id, "hello")?;
+    rig.swap(&mut client)?;
+    client.request("r", "session/resume", json!({"sessionId": id}))?;
+    run(&mut client, &id, "again")?;
+    std::thread::sleep(LATE + LATE / 2);
+    assert_eq!(duplicated_seqs(&rig)?, [], "the old worker appended");
+    let mut fresh = rig.client()?;
+    let resumed = fresh.request("r2", "session/resume", json!({"sessionId": id}))?;
+    assert!(resumed.get("error").is_none(), "{resumed}");
+    Ok(())
+}
+
+/// Dies with a save that fails going unsaid, or a session that writes on past the hole: the
+/// person is told why and where, the next prompt is refused in plain words, and a reopen
+/// continues from the file, which holds what ran up to the failure.
+#[test]
+fn a_failed_save_is_shown_and_the_session_takes_no_prompt_until_reopened() -> TestResult {
+    let rig = rig("yi-failed-save")?;
+    let mut acp = private(&rig)(&["--here"])?;
+    acp.request("i", "initialize", json!({"protocolVersion": 2}))?;
+    let id = id_of(&rig.open(&mut acp, None)?)?;
+    run(&mut acp, &id, "first")?;
+    let file = (rig.sessions()?.into_iter())
+        .find(|f| f.to_string_lossy().contains(&id))
+        .ok_or("no session file")?;
+    // A path swap, not a chmod: CI runs as root, and a directory refuses the append (EISDIR).
+    let aside = file.with_extension("aside");
+    std::fs::rename(&file, &aside)?;
+    std::fs::create_dir(&file)?;
+    let ran = run(&mut acp, &id, "unsaved");
+    std::fs::remove_dir(&file)?;
+    std::fs::rename(&aside, &file)?;
+    let ran = ran?;
+    let path = file.display().to_string();
+    let notices = ran.matches("could not save this session").count();
+    assert_eq!(notices, 1, "the failed save was not shown once: {ran}");
+    assert!(ran.contains(&path), "{ran}");
+    assert!(!ran.contains("Yi refused"), "{ran}");
+    let refused = run(&mut acp, &id, "refused")?;
+    let words = format!("this session could not save an entry at {path}; reopen it to continue");
+    assert!(
+        refused.contains(&words),
+        "the next prompt was not refused: {refused}"
+    );
+    acp.request("c", "session/close", json!({"sessionId": id}))?;
+    let cwd = rig.root.display().to_string();
+    let params = json!({"sessionId": id, "cwd": cwd, "mcpServers": []});
+    let resumed = acp.request("r", "session/resume", params)?;
+    assert!(
+        resumed.last().is_some_and(|f| f.get("error").is_none()),
+        "{resumed:?}"
+    );
+    run(&mut acp, &id, "after reopening")?;
+    acp.finish()?;
+    let journal = rig.journal(&id)?;
+    for (said, kept) in [
+        ("first", true),
+        ("unsaved", false),
+        ("refused", false),
+        ("after reopening", true),
+    ] {
+        assert_eq!(journal.contains(said), kept, "{said}");
+    }
+    Ok(())
+}
+
+/// Dies with a client's cell on a daemon session escaping that session's own launch words: a cell
+/// the person allowed writing outside its `scope`, or into its `denyWrite`. Boots the kernel.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn a_daemon_sessions_launch_words_hold_a_clients_cell() -> TestResult {
+    let rig = rig("yi-words-cell")?;
+    let mut daemon = rig.client()?;
+    let words = [
+        ("scoped-cell.txt", json!({"scope": ["notes/**"]})),
+        ("walled-cell.txt", json!({"denyWrite": ["walled-cell.txt"]})),
+    ];
+    for (n, (name, launch)) in words.into_iter().enumerate() {
+        let id = id_of(&rig.open(&mut daemon, Some(launch.clone()))?)?;
+        let target = rig.root.join(name);
+        let code = format!("open({:?}, 'w').write('x')", target.display().to_string());
+        let rid = format!("k{n}");
+        let params = json!({"sessionId": id, "code": code});
+        daemon.frame(
+            &json!({"jsonrpc": "2.0", "id": rid, "method": "_yi/kernel_execute", "params": params}),
+        )?;
+        let mut call = None::<String>;
+        let settled = loop {
+            let seen = daemon.until(&|f| {
+                let update = &f["params"]["update"];
+                f["id"] == rid.as_str()
+                    || asks(f)
+                    || (update["sessionUpdate"] == "tool_call_update"
+                        && update["status"] != "in_progress")
+            })?;
+            let last = seen.last().cloned().ok_or("no frame")?;
+            if last["id"] == rid.as_str() {
+                call = last["result"]["callId"].as_str().map(str::to_owned);
+            } else if asks(&last) {
+                let allow = json!({"outcome": {"outcome": "selected", "optionId": "allow_once"}});
+                daemon.respond(&last["id"], allow)?;
+            } else if call.as_deref() == last["params"]["update"]["toolCallId"].as_str() {
+                break last;
+            }
+        };
+        assert!(
+            !target.exists(),
+            "{launch}: the cell wrote {name}: {settled}"
+        );
+    }
     Ok(())
 }

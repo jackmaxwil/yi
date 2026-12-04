@@ -1,5 +1,6 @@
 //! Chat pane: the conversation, the approval card and the composer.
 
+pub mod agents;
 pub mod child;
 pub mod environment;
 mod finder;
@@ -88,6 +89,36 @@ pub const DEF: PaneDef = PaneDef {
             setup: scenes::planning,
         },
         Scene {
+            name: "chat/plan-made",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::plan_made,
+        },
+        Scene {
+            name: "chat/plan-needs-you",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::plan_needs_you,
+        },
+        Scene {
+            name: "chat/plan-refused",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::plan_refused,
+        },
+        Scene {
+            name: "chat/plan-finished",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::plan_finished,
+        },
+        Scene {
+            name: "chat/plan-dropped",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::plan_dropped,
+        },
+        Scene {
+            name: "chat/plan-groups",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::plan_groups,
+        },
+        Scene {
             name: "chat/notices",
             stage: Stage::Pane(PaneKind::Chat),
             setup: scenes::notices,
@@ -111,6 +142,26 @@ pub const DEF: PaneDef = PaneDef {
             name: "chat/environment",
             stage: Stage::Pane(PaneKind::Chat),
             setup: environment::scene,
+        },
+        Scene {
+            name: "chat/agents-one",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::agents::one,
+        },
+        Scene {
+            name: "chat/agents-five",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::agents::five,
+        },
+        Scene {
+            name: "chat/agents-fifty",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::agents::fifty,
+        },
+        Scene {
+            name: "chat/agents-swarm",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::agents::swarm_128,
         },
         Scene {
             name: "chat/empty",
@@ -258,6 +309,8 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
             names: RefCell::default(),
             page,
             live,
+            asked: agents::Asked::of(pane),
+            plan_calls: std::cell::OnceCell::new(),
         }
         .conversation(),
         (Some(_), None) => vec![child::missing(&key, tokens, agent)],
@@ -306,10 +359,9 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
             .child(header)
             .children(child::replay(&key, thread, bound))
     });
-    // The thread's own list, above its composer; a child agent's pane shows the child alone.
+    // The thread's own plan, above its composer; a child agent's pane shows the child alone.
     let pinned = thread.filter(|_| bound.is_none());
-    let pinned = pinned.and_then(|thread| thread.work.pinned());
-    let pinned = pinned.map(|plan| crate::chat::plan::pinned(tokens, &key, &plan));
+    let pinned = pinned.and_then(|thread| crate::chat::plan::panel(tokens, &key, thread, id));
     let foot = match bound {
         Some(bound) => child::foot(pane, &key, bound, agent),
         None => composer(pane, &key, thread),

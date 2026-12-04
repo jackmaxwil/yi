@@ -584,7 +584,7 @@ fn a_submit_over_the_worker_cannot_confirm_an_administrative_op() -> TestResult 
     assert!(
         refused["error"]["message"]
             .as_str()
-            .is_some_and(|message| message.contains("confirmation")),
+            .is_some_and(|message| message.contains("only the plan owner")),
         "{refused}"
     );
     let mut recorded = String::new();
@@ -1277,6 +1277,46 @@ fn a_resume_mid_turn_says_the_turn_is_running() -> TestResult {
         running("after", &mut client)?,
         Value::Null,
         "an idle resume says nothing"
+    );
+    client.finish()
+}
+
+/// Dies with a plain `session/cancel` starting the steer as a run of its own, or with one carrying
+/// `_meta.yi.sendQueued` that only aborts, leaving the steer the user meant to send unanswered.
+#[test]
+fn only_a_cancel_with_send_queued_runs_the_steer_as_its_own_turn() -> TestResult {
+    let dir = temp_dir("send-queued")?;
+    let (_go, wait) = blocking_tool(&dir);
+    let tool = json!({"tool": "bash", "args": {"command": wait}});
+    let script = faux_script(&dir, &[tool.clone(), tool, json!({"text": "sent now"})])?;
+    let mut client = AcpClient::spawn_with(&dir, &["--model", "faux/faux-1", "--faux", &script])?;
+    let session_id = strict_session(&mut client, &dir)?;
+    let mut frames = Vec::new();
+    let rounds = [
+        ("wait", "keep this", false),
+        ("wait again", "do this instead", true),
+    ];
+    for (n, (asked, steered, send_queued)) in rounds.into_iter().enumerate() {
+        let blocks = json!([{"type": "text", "text": asked}]);
+        prompt(&mut client, &format!("p{n}"), &session_id, blocks)?;
+        frames.extend(until_a_tool_runs(&mut client)?);
+        let steer = json!({"sessionId": session_id, "text": steered});
+        frames.extend(client.request(&format!("s{n}"), "_yi/steer", steer)?);
+        let meta = json!({"yi": {"sendQueued": send_queued}});
+        let cancel = json!({"sessionId": session_id, "_meta": meta});
+        client.send(&json!({"jsonrpc": "2.0", "method": "session/cancel", "params": cancel}))?;
+        frames.extend(read_allowing(&mut client, is_idle)?);
+    }
+    frames.extend(read_allowing(&mut client, |frame| {
+        frame["params"]["update"]["content"]["text"] == "sent now"
+    })?);
+    let asked: Vec<&str> = updates_of(&frames, "user_message")
+        .iter()
+        .filter_map(|frame| frame["params"]["update"]["content"][0]["text"].as_str())
+        .collect();
+    assert_eq!(
+        asked,
+        ["wait", "keep this", "wait again", "do this instead"]
     );
     client.finish()
 }

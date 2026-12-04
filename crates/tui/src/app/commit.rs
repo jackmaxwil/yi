@@ -11,9 +11,13 @@ impl App {
         if !matches!(cell, Cell::Section(mark) if mark.leads()) {
             self.release_thought();
         }
+        if self.hold_plan(cell) {
+            return;
+        }
         if let Cell::Tool(tool) = cell {
             self.command_cache.remove(&tool.call_id);
             if tool.status == ToolStatus::Done && crate::cell::explore_verb(&tool.name).is_some() {
+                self.flush_plan();
                 self.explored.push(tool.clone());
                 self.scheduler.request();
                 return;
@@ -25,6 +29,12 @@ impl App {
 
     /// A run of read-only calls closes when anything else is said.
     pub(crate) fn flush_explored(&mut self) {
+        self.flush_plan();
+        self.flush_reads();
+    }
+
+    /// Reasoning ends a run of reads but not a run of refusals, which it may sit between.
+    pub(crate) fn flush_reads(&mut self) {
         if self.explored.is_empty() {
             return;
         }

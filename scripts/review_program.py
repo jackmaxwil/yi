@@ -516,7 +516,8 @@ def workflow_cases():
         base = {"RUNNER_TEMP": str(tmp), "HOME": str(tmp)}
         for event, shadow_on in (("pull_request_target", True), ("schedule", True), ("pull_request_target", False)):
             git("checkout", "-q", "--detach", heads[0])
-            git("config", "http.https://forge.example/.extraheader", "AUTHORIZATION: basic SECRET")
+            if qs.persists(workflow):
+                git("config", "http.https://forge.example/.extraheader", "AUTHORIZATION: basic SECRET")
             pathlib.Path(tmp, "ran").write_text("")
             for leftover in tmp.glob("review-*"):
                 leftover.unlink()
@@ -637,7 +638,8 @@ def selfcheck():
 if __name__ == "__main__":
     args = sys.argv[1:]
     if args == ["--selfcheck"]:
-        sys.exit(selfcheck())
+        with forge.sealed():
+            sys.exit(selfcheck())
     if len(args) >= 4 and args[0] == "compare" and (args[3:] == ["sweep"] or len(args) == 5 and args[3] == "review" and args[4].isdigit()):
         sys.exit(qs.run_compare(args[1], args[2], "review", lambda path: compare(path, tuple(args[3:]))))
     sys.exit(2)

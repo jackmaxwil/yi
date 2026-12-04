@@ -3,7 +3,7 @@ use std::path::Path;
 use std::process::Command;
 
 use crate::scratch::Scratch;
-use crate::session_files::{frame_entries, frames_text, session_files};
+use crate::session_files::{frame_entries, frames_text, session_files, swap_command};
 use crate::yi_bin::yi_command;
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -381,6 +381,35 @@ fn a_headless_drive_renders_at_the_size_it_is_given() -> TestResult {
             "{refused} is refused, not clamped"
         );
     }
+    Ok(())
+}
+
+/// Dies with a solo start that says nothing about the helper roles left unset: the next-prompt
+/// suggester shipped and never appeared because `models.suggester` was unset and no row said so.
+#[test]
+fn a_solo_start_names_each_model_role_left_unset() -> TestResult {
+    let dir = Scratch::new("yi-tui-roles")?;
+    let keys = dir.join("keys");
+    std::fs::write(&keys, "wait-frame 5000 faux-1\nquit\n")?;
+    let frames = dir.join("frames");
+    let output = drive(&dir, &keys, &frames)?
+        .args(["--size", "250x30"])
+        .output()?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let entries = frame_entries(&frames)?;
+    let last = std::fs::read_to_string(entries.last().ok_or("no frames dumped")?.path())?;
+    let row = "· model roles not set: advisor (no review of the work), selector (cut bash output \
+               is not narrowed), rewriter (drafts are sent as typed), suggester (no next-prompt \
+               line) · set them in yi console under Settings > Models";
+    assert!(
+        last.lines()
+            .any(|line| line.trim_matches('"').trim() == row),
+        "{last}"
+    );
     Ok(())
 }
 
@@ -764,9 +793,9 @@ fn a_cassette_run_with_a_routed_model_stays_offline() -> TestResult {
 }
 
 /// Seen in the console: a blocked todo's row ran off the right edge mid-word. Through the real
-/// draw path at 60 columns it now ends in `…` on the screen's last column.
+/// draw path at 60 columns the panel wraps its title and its question whole: nothing is cut.
 #[test]
-fn a_todo_row_wider_than_the_screen_ends_in_an_ellipsis_at_the_edge() -> TestResult {
+fn a_todo_wider_than_the_screen_wraps_whole_above_the_composer() -> TestResult {
     let dir = Scratch::new("yi-tui-hud-fit")?;
     let label = "Put a check that cannot run here to the classifier via accepted_by_user";
     let cassette = dir.join("cassette.jsonl");
@@ -804,13 +833,28 @@ fn a_todo_row_wider_than_the_screen_ends_in_an_ellipsis_at_the_edge() -> TestRes
     let entries = frame_entries(&frames)?;
     let last = entries.last().ok_or("no frame")?;
     let screen = std::fs::read_to_string(last.path())?;
-    let row = screen
-        .lines()
-        .map(|line| line.trim_matches('"'))
-        .find(|row| row.contains("1. ! Put a check"))
-        .ok_or_else(|| format!("no blocked todo row:\n{screen}"))?;
-    assert_eq!(row.chars().count(), 60, "{row:?}");
-    assert!(row.ends_with('…'), "the cut is marked at the edge: {row:?}");
+    let rows: Vec<&str> = screen.lines().map(|line| line.trim_matches('"')).collect();
+    let top = (rows.iter().position(|row| row.starts_with(" Plan  ")))
+        .ok_or_else(|| format!("no panel:\n{screen}"))?;
+    let panel: Vec<&str> = (rows.iter().skip(top).copied())
+        .take_while(|row| !row.trim_start().starts_with('╭'))
+        .collect();
+    for row in &panel {
+        assert!(
+            row.chars().count() <= 60,
+            "a row runs past the edge: {row:?}"
+        );
+        assert!(!row.trim_end().ends_with('…'), "a row is cut: {row:?}");
+    }
+    let said = panel.join(" ");
+    let said = said.split_whitespace().collect::<Vec<_>>().join(" ");
+    for whole in [
+        "? Needs you",
+        label,
+        "the forge is not reachable from this sandbox",
+    ] {
+        assert!(said.contains(whole), "{whole:?} is not whole in {panel:#?}");
+    }
     Ok(())
 }
 
@@ -1301,7 +1345,7 @@ fn a_pasted_control_character_is_dropped_behind_a_slash_command() -> TestResult 
 }
 
 /// A long bash call backgrounds at the unattended default in the drive: the turn ends
-/// while the command still runs, and the "still running after" announcement is on screen.
+/// while the command still runs, and its wait card says it became a job.
 #[test]
 #[ignore = "tier-2 journey: `just journeys`"]
 fn a_long_bash_call_backgrounds_in_the_tui_drive_at_the_default() -> TestResult {
@@ -1312,7 +1356,7 @@ fn a_long_bash_call_backgrounds_in_the_tui_drive_at_the_default() -> TestResult 
     let keys = dir.join("keys");
     std::fs::write(
         &keys,
-        "wait-frame 5000 faux-1\ntype run a long command\nkey enter\nwait-frame 90000 still running\nquit\n",
+        "wait-frame 5000 faux-1\ntype run a long command\nkey enter\nwait-frame 90000 became a job\nquit\n",
     )?;
     let frames = dir.join("frames");
     let output = drive(&dir, &keys, &frames)?
@@ -1326,8 +1370,8 @@ fn a_long_bash_call_backgrounds_in_the_tui_drive_at_the_default() -> TestResult 
     );
     let all_frames = frames_text(&frames)?;
     assert!(
-        all_frames.contains("still running after"),
-        "no backgrounding announcement in any frame: the bash call ran in the turn instead"
+        all_frames.contains("1m 0s  became a job"),
+        "no frame says the call became a job at its minute: it ran in the turn instead"
     );
     Ok(())
 }
@@ -1494,5 +1538,44 @@ fn a_failed_wait_frame_never_runs_the_steps_after_it() -> TestResult {
         !transcript.contains("hello"),
         "the failed wait must stop before Enter submits a prompt"
     );
+    Ok(())
+}
+
+/// Dies with a failed save the TUI never shows: a call swaps the session file for a directory
+/// mid-run, and one whole row says the save failed, where, and that the session must be reopened.
+#[test]
+fn a_failed_save_is_shown_as_a_row() -> TestResult {
+    let dir = Scratch::new("yi-tui-swapped")?;
+    let sessions = dir.join("sessions");
+    let swap = swap_command(&sessions);
+    let cassette = dir.join("cassette.jsonl");
+    let calls = [("bash", serde_json::json!({ "command": swap }))];
+    std::fs::write(&cassette, cassette_lines(&calls, "unsaid"))?;
+    let keys = dir.join("script.keys");
+    std::fs::write(&keys, "wait-frame 30000 reopen it to continue\nquit\n")?;
+    let frames = dir.join("frames");
+    let output = drive(&dir, &keys, &frames)?
+        .args(["--yolo", "--size", "900x40", "--cwd"])
+        .arg(&*dir)
+        .arg("--faux")
+        .arg(&cassette)
+        .arg("swap it")
+        .output()?;
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{said}");
+    let file = (session_files(&sessions)?.into_iter())
+        .find(|file| file.is_dir())
+        .ok_or("the file was not swapped")?;
+    let entries = frame_entries(&frames)?;
+    let last = std::fs::read_to_string(entries.last().ok_or("no frames dumped")?.path())?;
+    let rows: Vec<&str> = (last.lines())
+        .map(|row| row.trim_matches(|c: char| c != '.' && !c.is_alphanumeric()))
+        .filter(|row| row.starts_with("Yi could not save") || row.starts_with("Yi refused"))
+        .collect();
+    let path = file.display();
+    let expected = format!(
+        "Yi could not save this session: Storage error: Failed to append session {path}: Is a directory (os error 21). The run stopped: this session could not save an entry at {path}; reopen it to continue from what was saved."
+    );
+    assert_eq!(rows, [expected.as_str()], "{last}");
     Ok(())
 }

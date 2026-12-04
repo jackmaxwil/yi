@@ -20,6 +20,7 @@ mod lease;
 mod mail;
 mod oauth_files;
 mod plan_doc;
+mod plan_row;
 mod scratch_drop;
 mod session_output;
 mod settings;

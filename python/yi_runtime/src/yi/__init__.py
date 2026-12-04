@@ -27,7 +27,7 @@ source is recorded in the plan before its first effect and is never run again.
 """
 from .contract import cmd, contract, example, schema
 from .plan import Plan, PlanError, Refused, Run, RunActive, SpecDrift, Stale, Todo, in_order
-from . import browser, mail, recipes, shapes, tools, watch
+from . import bang, browser, mail, recipes, shapes, tools, watch
 from .mail import HopLimit
 from .recipes.review_pod import review_pod
 from .roles import Reader, Writer, verify_quotes

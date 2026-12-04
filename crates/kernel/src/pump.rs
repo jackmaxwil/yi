@@ -6,8 +6,8 @@ use tokio::sync::mpsc;
 use yi_types::kernel::{ConnectionInfo, JupyterMessage};
 use zeromq::{Socket, SocketRecv, SocketSend};
 
-use crate::client::{ExecuteError, Inner, Lifecycle, frames_of, zmq_message};
-use crate::framing::{decode, encode};
+use crate::client::{ExecuteError, Inner, Lifecycle};
+use crate::framing::{decode, encode, frames_of, zmq_message};
 use crate::reduce::{Reduction, StreamChunk, parent_msg_id, reduce};
 use crate::{HOST_COMM_TARGET, IOPUB_PROBE_RESEND_MS, READY_TIMEOUT_MS};
 
@@ -254,12 +254,14 @@ pub(crate) fn spawn_iopub_task(
     })
 }
 
-// Shell replies are never read by callers; drain them in a background task or
-// the receive queue grows unboundedly (design §9).
+/// Shell replies are drained here or the receive queue grows unboundedly (design §9); a user
+/// cell's own reply carries its names.
 pub(crate) fn spawn_shell_task(
+    inner: &Arc<Inner>,
     mut shell: zeromq::DealerSocket,
     mut shell_rx: mpsc::UnboundedReceiver<Vec<Vec<u8>>>,
 ) -> tokio::task::JoinHandle<()> {
+    let inner = Arc::clone(inner);
     tokio::spawn(async move {
         loop {
             tokio::select! {
@@ -271,8 +273,9 @@ pub(crate) fn spawn_shell_task(
                         }
                 }
                 incoming = shell.recv() => {
-                    if incoming.is_err() {
-                        break;
+                    let Ok(message) = incoming else { break };
+                    if let Some(reply) = decode(&frames_of(message)) {
+                        inner.take_reply(&reply);
                     }
                 }
             }

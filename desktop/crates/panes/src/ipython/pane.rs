@@ -2,6 +2,8 @@
 
 mod cell;
 mod scenes;
+#[cfg(test)]
+mod tests;
 
 use std::collections::BTreeSet;
 
@@ -41,6 +43,11 @@ pub const DEF: PaneDef = PaneDef {
             name: "ipython/picture",
             stage: Stage::Pane(PaneKind::IPython),
             setup: scenes::picture,
+        },
+        Scene {
+            name: "ipython/long-cell",
+            stage: Stage::Pane(PaneKind::IPython),
+            setup: scenes::long_cell,
         },
     ],
     commands: &[],
@@ -165,6 +172,7 @@ fn notebook(pane: &PaneCx<'_>, key: &str, thread: &Thread) -> El {
         screen: pane
             .state::<crate::live_page::Page>()
             .map(|page| &page.screen),
+        stamp: yd_ui::theme::look::stamp(tokens),
     };
     let left_out = cells.len().saturating_sub(MAX_CELLS);
     let notice = (left_out > 0).then(|| {

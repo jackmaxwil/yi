@@ -40,15 +40,18 @@ jobs:
       - run: echo "REVIEW_JOB_STARTED=$(date +%s)" >> "$GITHUB_ENV" # zizmor: ignore[github-env] The value is a local timestamp, not event input.
       # Main's tree, never the PR's: this job holds yi-bot's token, whose comments count as rounds,
       # so a PR's own justfile, scripts or probes would judge themselves. The PR is read as data.
-      - uses: https://git.example.invalid/the image registry/actions-checkout@v4 # zizmor: ignore[unpinned-uses,artipacked] Mirror SHA is unverified offline; the review scripts fetch PR heads with the checkout's scoped token.
+      - uses: https://git.example.invalid/the image registry/actions-checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: main
           fetch-depth: 0
+          # Lenses read PR text in worktrees sharing this git dir, so no token is kept here; a fetch carries
+          # it in its own environment (forge_pr.forge_env).
+          persist-credentials: false
       # A job's HOME starts with no skills, and this copy is main's, not the PR's tree.
       - run: just install-skills
       - run: rustup show
       # The same dev build the live job reads from postmerge's `test` cache.
-      - uses: https://git.example.invalid/the image registry/swatinem-rust-cache@v2 # zizmor: ignore[unpinned-uses] Forgejo mirror SHA is unverified offline.
+      - uses: https://git.example.invalid/the image registry/swatinem-rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           shared-key: test
           cache-on-failure: true
@@ -118,7 +121,7 @@ jobs:
         continue-on-error: true
         timeout-minutes: 1
         env:
-          # No token in the env, and the checkout's is taken out of .git/config below: the program reads the tapes alone.
+          # No token in the env, and the checkout keeps none in .git/config: the program reads the tapes alone.
           YI_REVIEW_MODEL: openrouter/anthropic/claude-haiku-5.5
           YI_ROUND_AUTHORS: yi-bot,jack
           REVIEW_CAP: ${{ vars.REVIEW_CAP }}
@@ -133,7 +136,6 @@ jobs:
             echo "review shadow: skipped, the job's own head could not be checked out again"
             exit 0
           fi
-          git config --local --name-only --get-regexp '^http\..*\.extraheader$' | while read -r key; do git config --local --unset-all "$key"; done || true
           touch "$RUNNER_TEMP/review-shadow-ran"
           while read -r name call; do
             timeout -k 3 25 python3 scripts/review_program.py compare "$RUNNER_TEMP/review-tape-$name.jsonl" "$RUNNER_TEMP/review-shadow-$name.json" $call || true

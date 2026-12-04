@@ -456,8 +456,13 @@ def last_tick(now):
 
 
 def git(*args, cwd=None, check=True):
+    """git in `cwd`; a fetch, push or ls-remote carries the recorder's token in its own environment, since the checkout keeps none."""
     cwd = ROOT if cwd is None else cwd
-    out = gitrun.run(("git", "-C", str(cwd), *args), text=True, errors="replace", timeout=forge_pr.GIT_SECS)
+    env = None
+    if {"fetch", "push", "ls-remote"} & set(args) and os.environ.get("RECORDER_TOKEN"):
+        remote = gitrun.run(("git", "-C", str(cwd), "remote", "get-url", "origin"), text=True, errors="replace", timeout=forge_pr.GIT_SECS).stdout.strip()
+        env = forge_pr.forge_env(remote, os.environ["RECORDER_TOKEN"])
+    out = gitrun.run(("git", "-C", str(cwd), *args), text=True, errors="replace", timeout=forge_pr.GIT_SECS, env=env)
     if check and out.returncode:
         raise SystemExit(f"queue: git {' '.join(args)}: {out.stderr.strip()}")
     return out
@@ -483,7 +488,7 @@ def merge_member(cwd, number, head, title, branch, body=""):
     done = git(*IDENTITY, "merge", "--no-ff", "-m", message, head, cwd=cwd, check=False)
     if done.returncode == 0:
         return []
-    left = git("diff", "--name-only", "--diff-filter=U", cwd=cwd).stdout.split()
+    left = [path for path in git("diff", "-z", "--name-only", "--diff-filter=U", cwd=cwd).stdout.split("\0") if path]
     git("merge", "--abort", cwd=cwd, check=False)
     return left or [done.stderr.strip()[:200]]
 
@@ -717,7 +722,8 @@ def record_docs(tree):
     """Run `tree`'s recorder under `tree` and list the docs paths it wrote; None when it refused."""
     if subprocess.run((sys.executable, str(tree / "scripts/record_changes.py")), cwd=tree, check=False).returncode:
         return None
-    return [line[3:] for line in git("status", "--porcelain", "docs", cwd=tree).stdout.splitlines()]
+    # Incident: porcelain lines split on newlines kept git's quotes around a non-ASCII name; NUL-separated names are exact.
+    return [path for path in git("ls-files", "-z", "--modified", "--others", "--exclude-standard", "--", "docs", cwd=tree).stdout.split("\0") if path]
 
 
 def commit_record(identity, author, root=ROOT):
@@ -1040,6 +1046,20 @@ def rule_cases(off=""):
         if (action, why) != (want, name):
             bad.append(f"{name}: {change} read {action} ({why}), not {want}")
     return bad
+
+
+def recorder_cases():
+    """The tick's fetch and push carry the recorder's token on their own environment, scoped to the forge's host, and
+    never on an argv; its local git calls carry none."""
+    ran, token = [], "recorder-canary-6a1f"
+    fake = lambda args, **kw: ran.append((args, kw.get("env"))) or subprocess.CompletedProcess(args, 0, "https://git.example.invalid/apex/yi.git", "")
+    with mock.patch.dict(os.environ, {"RECORDER_TOKEN": token}), mock.patch.object(gitrun, "run", fake):
+        git("push", "-q", "origin", "HEAD:main"), git("rev-parse", "HEAD")
+    pushed, local = [env for args, env in ran if "push" in args], [env for args, env in ran if "rev-parse" in args]
+    scoped = (pushed[0] or {}).get("GIT_CONFIG_KEY_1"), (pushed[0] or {}).get("GIT_CONFIG_VALUE_1")
+    if scoped != ("http.https://git.example.invalid/.extraheader", f"Authorization: token {token}") or local != [None] or any(token in " ".join(a) for a, _ in ran):
+        return [f"the tick's push carried {scoped[0]} and its local git {local}, or the token rode an argv"]
+    return []
 
 
 def git_cases():
@@ -1377,6 +1397,17 @@ def temp_origin(prefix):
 
 
 RECORDER = "import pathlib\nwith pathlib.Path('docs/r.txt').open('a') as f:\n    f.write('rë\\n')\n"
+
+
+def record_name_cases():
+    """The recorder's writes are named exactly, a space or a non-ASCII letter in the name included."""
+    with tempfile.TemporaryDirectory(prefix="yi-record-names-") as tmp:
+        tree = pathlib.Path(tmp)
+        git("init", "-q", cwd=tree)
+        (tree / "scripts").mkdir()
+        (tree / "scripts/record_changes.py").write_text("import pathlib\npathlib.Path('docs').mkdir()\npathlib.Path('docs/r\u00e9sum\u00e9 one.md').write_text('x')\n")
+        got = record_docs(tree)
+    return [] if got == ["docs/r\u00e9sum\u00e9 one.md"] else [f"the recorder's write read as {got}"]
 
 
 def record_cases():
@@ -2317,7 +2348,7 @@ def merge_now_cases():
 def offline_cases():
     """Every case with the forge's read failing: one that reaches it is a gate `just check` cannot run, since
     the guardrails lane installs no fgj."""
-    cases = (rule_cases, git_cases, driver_cases, build_cases, record_cases, landing_cases, shadow_cases, forge_cases, queue_verb_cases,
+    cases = (rule_cases, recorder_cases, record_name_cases, git_cases, driver_cases, build_cases, record_cases, landing_cases, shadow_cases, forge_cases, queue_verb_cases,
              batch_cases, conflict_cases, green_cases, candidate_gate_cases, state_cases, report_cases, neutral_cases,
              tick_call_cases, parked_cases, rows_cases, consent_cases, heartbeat_cases, switch_cases, merge_now_cases)
     bad = []
@@ -2459,7 +2490,7 @@ def selfcheck():
 
 def main(argv):
     if "--selfcheck" in argv:
-        with forge.watched():
+        with forge.watched(), forge.sealed():
             return selfcheck()
     mode, rows = os.environ.get("MERGE_QUEUE", "off"), rows_mode()
     try:

@@ -59,7 +59,83 @@ impl Drop for ClientHold<'_> {
     }
 }
 
+/// Runs a judged cell as a client's: it names no model cell, so its `tool.call`s are refused and
+/// a child it spawns names no spawner.
+struct ClientBridge(Arc<KernelService>);
+
+impl yi_tools::KernelBridge for ClientBridge {
+    fn execute_cell(
+        &self,
+        code: &str,
+        _call_id: &str,
+        cancelled: &yi_tools::CancelFlag,
+        recovery_dir: Option<&std::path::Path>,
+    ) -> Result<yi_tools::KernelCellOutcome, String> {
+        let handle = tokio::runtime::Handle::try_current()
+            .map_err(|_| "ipython requires a tokio runtime".to_owned())?;
+        handle.block_on(self.0.client_cell(code, cancelled, recovery_dir))
+    }
+}
+
+/// The `ipython` tool a client's cell is judged as, by the session's own adapter (#2518).
+pub(crate) fn cell_tool(service: Arc<KernelService>) -> Arc<dyn yi_tools::Tool> {
+    Arc::new(ClientCell(yi_tools::IpythonTool {
+        contained: service.contained(),
+        bridge: Arc::new(ClientBridge(service)),
+        calls: None,
+    }))
+}
+
+/// Judged as the model's `ipython`, but its ask carries the code: no model turn shows the call,
+/// and the client ties the ask to the cell it sent by it.
+struct ClientCell(yi_tools::IpythonTool);
+
+impl yi_tools::Tool for ClientCell {
+    fn name(&self) -> &str {
+        self.0.name()
+    }
+
+    fn description(&self) -> &str {
+        self.0.description()
+    }
+
+    fn schema(&self) -> Value {
+        self.0.schema()
+    }
+
+    fn kind(&self) -> yi_tools::ToolKind {
+        self.0.kind()
+    }
+
+    fn irreversible(&self, input: &Map<String, Value>) -> bool {
+        self.0.irreversible(input)
+    }
+
+    fn preview(&self, input: &Map<String, Value>, _cwd: &std::path::Path) -> Option<String> {
+        input.get("code").and_then(Value::as_str).map(str::to_owned)
+    }
+
+    fn execute(
+        &self,
+        input: Map<String, Value>,
+        context: &yi_tools::ToolContext,
+    ) -> yi_tools::ToolOutput {
+        self.0.execute(input, context)
+    }
+}
+
 impl KernelService {
+    pub(crate) async fn client_cell(
+        &self,
+        code: &str,
+        cancelled: &yi_tools::CancelFlag,
+        recovery_dir: Option<&std::path::Path>,
+    ) -> Result<yi_tools::KernelCellOutcome, String> {
+        let _held = ClientHold::new(&self.user_cells);
+        self.execute_async(code, cancelled, recovery_dir, None)
+            .await
+    }
+
     /// A host request a client sent as data, dispatched as one from its own cell: counted as a
     /// client's cell while it runs, and a child it spawns names no model cell as its spawner.
     pub fn client_request(
@@ -73,5 +149,16 @@ impl KernelService {
             let _held = ClientHold::new(&service.user_cells);
             future.await
         })))
+    }
+}
+
+impl crate::goal::GoalService {
+    /// An ACP client's `_yi/goal`: a client's goal, whose check meets the gate a `_yi/host`
+    /// request's does (#2518).
+    pub fn act_for_client(
+        &self,
+        params: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<serde_json::Value, String> {
+        as_client(Some("_yi/goal".to_owned()), || self.act(params))
     }
 }
