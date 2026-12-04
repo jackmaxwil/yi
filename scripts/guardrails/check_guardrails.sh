@@ -211,17 +211,21 @@ fi
 # A baseline edit that rides beside code is how growth hid before the ratchets had their own
 # commits; the deletion carve-out is a rule over file statuses, so only this flag proves it.
 run "$PY" scripts/guardrails/check_commit_style.py --selfcheck
-run "$PY" scripts/pr_queue.py --selfcheck
-run "$PY" scripts/queue_program.py --selfcheck
-run "$PY" scripts/queue_shadow.py --selfcheck
-run "$PY" scripts/review_program.py --selfcheck
+# Incident: FIXER_STOPS=shadow on the forge reached the fixer's commit hook and its selfcheck refused every fix for a day;
+# the bots' selfchecks run with every switch the forge can set turned on, so one that reads its job's environment fails.
+SWITCHED=(env FIXER_STOPS=shadow FIXER_TIER_SPLIT=on FIXER_SHADOW=on BOT_ASK=sdk QUEUE_ROWS=on QUEUE_SHADOW=on REVIEW_SHADOW=on STATE_REPORT=on
+  MERGE_QUEUE=on RECORD_CHANGES=on REVIEW_CAP=on QUEUE_TAPE="$OUT/switched.tape" REVIEW_JOB_STARTED=1)
+run "${SWITCHED[@]}" "$PY" scripts/pr_queue.py --selfcheck
+run "${SWITCHED[@]}" "$PY" scripts/queue_program.py --selfcheck
+run "${SWITCHED[@]}" "$PY" scripts/queue_shadow.py --selfcheck
+run "${SWITCHED[@]}" "$PY" scripts/review_program.py --selfcheck
 # The landing verbs decide from the forge's answers — behind, failed, ready — and a
 # decision read wrong retries a refusal forever; only this flag walks the table.
-run "$PY" scripts/forge_pr.py --selfcheck
+run "${SWITCHED[@]}" "$PY" scripts/forge_pr.py --selfcheck
 # A review round is posted from model answers the script cannot trust, so the host's own
 # decisions are the gate: the quote check, the refute tally, the marker's author, the
 # delta range and the fixer's wall; only this flag walks them without a forge or a model.
-run "$PY" scripts/pr_review.py --selfcheck
+run "${SWITCHED[@]}" "$PY" scripts/pr_review.py --selfcheck
 run "$PY" scripts/intake/bridge.py --selfcheck
 # Incident: the journey ran only after merge, so it sat broken on main for weeks and then took a
 # broken change no pull-request check could see. It runs here as a root container does: no identity.
@@ -231,7 +235,7 @@ run env -u GIT_AUTHOR_NAME -u GIT_AUTHOR_EMAIL -u GIT_COMMITTER_NAME -u GIT_COMM
   GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.useConfigOnly GIT_CONFIG_VALUE_0=true "$PY" scripts/intake/journey.py
 # The autofixer pushes to people's branches, so its table, its wall and its marker check are
 # proved here on a scratch merge with a stand-in model, never a forge.
-run "$PY" scripts/pr_autofix.py --selfcheck
+run "${SWITCHED[@]}" "$PY" scripts/pr_autofix.py --selfcheck
 run "$PY" scripts/owners.py --selfcheck
 run "$PY" scripts/checkout_guard.py --selfcheck
 # Every bot comment's spend is read back from its meta line, so the parse and the totals are proved here.

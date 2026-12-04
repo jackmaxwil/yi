@@ -2459,7 +2459,7 @@ def selfcheck():
 
 def main(argv):
     if "--selfcheck" in argv:
-        with forge.watched():
+        with forge.watched(), forge.sealed():
             return selfcheck()
     mode, rows = os.environ.get("MERGE_QUEUE", "off"), rows_mode()
     try:

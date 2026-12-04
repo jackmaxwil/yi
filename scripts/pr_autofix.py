@@ -5273,7 +5273,7 @@ if __name__ == "__main__":
     if "--worker" in sys.argv[1:]:
         sys.exit(worker())
     if "--selfcheck" in sys.argv[1:]:
-        with forge.watched():
+        with forge.watched(), forge.sealed():
             code = selfcheck()
         sys.exit(code)
     sys.exit(print("use `just pr autofix [N]`", file=sys.stderr) or 2)

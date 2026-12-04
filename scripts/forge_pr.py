@@ -1935,7 +1935,7 @@ def build_parser():
 
 def main(argv):
     if "--selfcheck" in argv:
-        with forge.watched():
+        with forge.watched(), forge.sealed():
             assert not (bad := helper_cases(bots)), bad
             # Invariant: a case's stand-in forge serves no file list, so the box rule's read of one answers "none" unless the case says.
             with __import__("unittest.mock").mock.patch.object(sys.modules[__name__], "bots", lambda number, among=None: False):

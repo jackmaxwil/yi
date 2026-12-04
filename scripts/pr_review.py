@@ -3154,7 +3154,9 @@ def selfcheck():
 
 if __name__ == "__main__":
     if "--selfcheck" in sys.argv[1:]:
-        with forge.watched():
+        with forge.watched(), forge.sealed():
+            # Invariant: the job's clock was read at import, before the seal took REVIEW_JOB_STARTED out; the cases run on a fresh one.
+            JOB_ENDS = time.monotonic() + forge_pr.job_secs("review") - POST_SECS
             selfcheck()
         sys.exit(0)
     print("use `just pr review|fix|sweep`", file=sys.stderr)

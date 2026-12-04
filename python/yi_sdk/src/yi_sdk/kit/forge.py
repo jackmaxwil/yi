@@ -182,6 +182,22 @@ def watched():
 
 # Every `fgj` a fenced selfcheck tried that no case's stand-in served; a selfcheck with any here has a hole to the forge.
 FENCED = []
+# Incident: FIXER_STOPS=shadow, set on the forge, reached the fixer's commit hook, whose selfcheck then refused every fix
+# for a day (2026-12-03). The switches a bot reads from its job; a selfcheck starts with none and sets what a case names.
+SWITCHES = ("FIXER_STOPS", "FIXER_TIER_SPLIT", "FIXER_SHADOW", "BOT_ASK", "QUEUE_ROWS", "QUEUE_SHADOW", "REVIEW_SHADOW", "STATE_REPORT",
+            "MERGE_QUEUE", "RECORD_CHANGES", "REVIEW_CAP", "QUEUE_TAPE", "REVIEW_JOB_STARTED")
+
+
+@contextlib.contextmanager
+def sealed():
+    """Around a whole selfcheck: every switch in SWITCHES out of the environment, put back however it ends."""
+    import os
+
+    saved = {name: os.environ.pop(name) for name in SWITCHES if name in os.environ}
+    try:
+        yield
+    finally:
+        os.environ.update(saved)
 
 
 class Fenced(Exception):
