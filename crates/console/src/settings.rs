@@ -8,7 +8,7 @@ use ratatui::text::{Line, Span};
 use serde_json::Value;
 use yi_tui::colors::Theme;
 use yi_tui::theme_file::{BUILT_IN, ground_id, is_theme_row};
-use yi_types::settings::{SettingKind, SettingRow, TABS, pane_edits_list};
+use yi_types::settings::{SettingKind, SettingRow, TABS, pane_edits};
 
 use crate::model::SessionId;
 
@@ -184,15 +184,30 @@ fn typed(kind: &SettingKind, text: &str) -> Result<Value, String> {
         SettingKind::Number { .. } => serde_json::from_str::<serde_json::Number>(text.trim())
             .map(Value::Number)
             .map_err(|_| format!("{text:?} is not a number")),
-        SettingKind::List => {
-            let items = yi_types::settings::comma_list(text);
-            Ok(if items.is_empty() {
-                Value::Null
-            } else {
-                Value::Array(items.into_iter().map(Value::String).collect())
-            })
-        }
+        SettingKind::List => Ok(listed_value(text)),
+        SettingKind::Json => serde_json::from_str::<Value>(text.trim())
+            .map_err(|error| format!("{text:?} is not JSON: {error}")),
         _ => Ok(Value::String(text.to_owned())),
+    }
+}
+
+fn listed_value(text: &str) -> Value {
+    if let Ok(Value::Array(items)) = serde_json::from_str::<Value>(text.trim()) {
+        return Value::Array(items);
+    }
+    let items = yi_types::settings::comma_list(text);
+    if items.is_empty() {
+        Value::Null
+    } else {
+        Value::Array(items.into_iter().map(Value::String).collect())
+    }
+}
+
+fn listed_text(value: &Value) -> String {
+    match value.as_array() {
+        Some(items) if items.iter().all(Value::is_string) => shown_value(value),
+        _ if value.is_null() => String::new(),
+        _ => value.to_string(),
     }
 }
 
@@ -438,10 +453,14 @@ fn begin(settings: &mut Settings, options: &[acp::SessionConfigOption], how: How
             Intent::None
         }
         Control::Edit => {
-            let text = if row.value.is_null() {
-                String::new()
+            let value = if row.value.is_null() {
+                &row.default
             } else {
-                shown_value(&row.value)
+                &row.value
+            };
+            let text = match &row.kind {
+                SettingKind::List | SettingKind::Json if pane_edits(&row.id) => listed_text(value),
+                _ => shown_value(value),
             };
             settings.edit = Some(Edit::Type(text));
             Intent::None
@@ -500,16 +519,14 @@ fn commit_typed(settings: &Settings, options: &[acp::SessionConfigOption], text:
 }
 
 fn shown(row: &SettingRow) -> String {
-    let entries = match &row.kind {
-        SettingKind::Json => true,
-        SettingKind::List => !pane_edits_list(&row.id),
-        _ => false,
-    };
+    let entries =
+        matches!(&row.kind, SettingKind::List | SettingKind::Json) && !pane_edits(&row.id);
     match (&row.value, &row.default) {
         (Value::Number(count), _) if entries => format!("{count} entries"),
-        (Value::Null, Value::Bool(true)) => "on (default)".to_owned(),
-        (Value::Null, Value::Bool(false)) => "off (default)".to_owned(),
         (Value::Null, _) if is_theme_row(&row.id) => BUILT_IN.to_owned(),
+        (Value::Null, default) if !default.is_null() => {
+            format!("{} (default)", shown_value(default))
+        }
         (value, _) => shown_value(value),
     }
 }
@@ -549,16 +566,7 @@ fn control(row: &SettingRow) -> Control<'_> {
         SettingKind::Toggle => Control::Step,
         SettingKind::Choice { options } => Control::Pick(options),
         SettingKind::Number { .. } | SettingKind::Text | SettingKind::Model => Control::Edit,
-        SettingKind::List
-            if pane_edits_list(&row.id)
-                && (row.value.is_null()
-                    || row
-                        .value
-                        .as_array()
-                        .is_some_and(|items| items.iter().all(Value::is_string))) =>
-        {
-            Control::Edit
-        }
+        SettingKind::List | SettingKind::Json if pane_edits(&row.id) => Control::Edit,
         SettingKind::List | SettingKind::Json | SettingKind::Other(_) => Control::Note,
     }
 }
@@ -985,6 +993,60 @@ mod tests {
     use super::*;
     use yi_tui::colors::ColorTier;
 
+    fn a_row(id: &str, kind: SettingKind, value: Value) -> SettingRow {
+        SettingRow {
+            id: id.to_owned(),
+            label: id.to_owned(),
+            tab: "Tools".to_owned(),
+            help: String::new(),
+            kind,
+            applies: yi_types::settings::Applies::Live,
+            value,
+            default: Value::Null,
+        }
+    }
+
+    /// A row the pane cannot edit points at config.json: its value must not leave the daemon.
+    #[test]
+    fn a_list_or_json_row_is_edited_unless_its_value_must_not_leave_the_daemon() {
+        let edited = |id: &str, kind: SettingKind| {
+            matches!(control(&a_row(id, kind, Value::Null)), Control::Edit)
+        };
+        assert!(edited("permissions.allow", SettingKind::List));
+        assert!(edited("open", SettingKind::Json));
+        assert!(!edited("keys", SettingKind::Json));
+        assert!(!edited("local.splash", SettingKind::Json));
+    }
+
+    /// The box a person opens on a row they never set is the value in effect, not an empty one.
+    #[test]
+    fn an_edit_opens_on_the_default_when_nothing_is_stored() {
+        use ratatui::crossterm::event::{KeyCode, KeyModifiers};
+        let rows = yi_types::settings::rows();
+        let at = rows
+            .iter()
+            .position(|row| row.id == "classifier.threshold")
+            .unwrap_or(0);
+        let tab = TABS
+            .iter()
+            .position(|tab| *tab == rows[at].tab)
+            .unwrap_or(0)
+            + 1;
+        let mut settings = Settings::new(None, tab);
+        settings.rows = Some(rows);
+        settings.cursor = settings
+            .tab_rows()
+            .iter()
+            .position(|row| row.id == "classifier.threshold")
+            .unwrap_or(0);
+        key(
+            &mut settings,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &[],
+        );
+        assert!(matches!(&settings.edit, Some(Edit::Type(text)) if text == "0.9"));
+    }
+
     fn strip(tab: usize, width: usize) -> String {
         let theme = Theme::new(ColorTier::TrueColor, true);
         let line = tab_bar(&Settings::new(None, tab), width, &theme);
@@ -1076,8 +1138,8 @@ mod tests {
         ));
     }
 
-    /// A list row the daemon redacted to its entry count (`skills.global`, `lanes.land`) must
-    /// not open the comma editor on that count: Enter and `u` both point at config.json.
+    /// A row the daemon redacts (`keys`) must not open the comma editor on its entry count:
+    /// Enter and `u` both point at config.json.
     #[test]
     fn a_redacted_list_row_points_at_config_json() -> Result<(), Box<dyn std::error::Error>> {
         use ratatui::crossterm::event::KeyModifiers;
@@ -1125,8 +1187,6 @@ mod tests {
             assert!(matches!(unset, Intent::Note(_)), "{id} unsets");
             Ok(())
         }
-        not_edited("skills.global", serde_json::json!(2))?;
-        not_edited("lanes.land", Value::Null)?;
         not_edited("keys", Value::Null)
     }
 }

@@ -117,8 +117,17 @@ Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `p
 |---|---|---|
 | `local.autoStart` | start a local engine when a session picks one of its models and nothing answers; unset is on. | at once |
 | `local.splash` | model, port and extra flags `yi local start splash` serves; set from /local or yi local. | at once |
+| `local.splash.model` | owner/repo[:variant] or a local path. | daemon restart |
+| `local.splash.port` | the loopback port splash listens on, unset a free one. | daemon restart |
+| `local.splash.args` | flags passed to splash after Yi's own. | daemon restart |
 | `local.llamaCpp` | model, port and extra flags `yi local start llama-cpp` serves; set from /local or yi local. | at once |
+| `local.llamaCpp.model` | owner/repo[:variant] or a local path. | daemon restart |
+| `local.llamaCpp.port` | the loopback port llama.cpp listens on, unset a free one. | daemon restart |
+| `local.llamaCpp.args` | flags passed to llama.cpp after Yi's own. | daemon restart |
 | `local.mlx` | model, port and extra flags `yi local start mlx` serves; set from /local or yi local. | at once |
+| `local.mlx.model` | owner/repo[:variant] or a local path. | daemon restart |
+| `local.mlx.port` | the loopback port MLX listens on, unset a free one. | daemon restart |
+| `local.mlx.args` | flags passed to MLX after Yi's own. | daemon restart |
 
 ## Keys
 

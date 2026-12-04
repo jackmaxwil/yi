@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Map, Value};
-use yi_types::settings::{SettingKind, SettingRow, lookup, pane_edits_list, refusal, rows};
+use yi_types::settings::{SettingKind, SettingRow, lookup, pane_edits, refusal, rows};
 
 pub fn config_path(home: &Path) -> PathBuf {
     home.join(".yi/config.json")
@@ -34,16 +34,30 @@ pub fn current(home: &Path) -> Result<Vec<SettingRow>, String> {
         .into_iter()
         .map(|mut row| {
             row.value = shown(&row, lookup(&config, &row.id));
+            if row.value.is_null() {
+                row.value = inherited(&config, &row.id).unwrap_or(Value::Null);
+            }
             row
         })
         .collect())
 }
 
+/// The model an unset role row runs on: the primary role, then `model`.
+fn inherited(config: &Value, id: &str) -> Option<Value> {
+    if !matches!(id, "model" | "models.primary" | "models.summarizer") {
+        return None;
+    }
+    let text = |path: &str| lookup(config, path).as_str().map(str::to_owned);
+    text("models.primary")
+        .or_else(|| text("model"))
+        .map(Value::String)
+}
+
 /// Incident: the owner once kept an API key under `keys`; a JSON value leaves this process as
-/// its entry count, and a list keeps it too unless the pane edits it (the routing rows).
+/// its entry count, and a list keeps it too unless the pane edits it.
 fn shown(row: &SettingRow, value: &Value) -> Value {
     match (&row.kind, value) {
-        (SettingKind::List, _) if pane_edits_list(&row.id) => value.clone(),
+        (SettingKind::List | SettingKind::Json, _) if pane_edits(&row.id) => value.clone(),
         (SettingKind::List | SettingKind::Json, Value::Array(items)) => Value::from(items.len()),
         (SettingKind::List | SettingKind::Json, Value::Object(fields)) => Value::from(fields.len()),
         (SettingKind::List | SettingKind::Json, Value::Null) => Value::Null,
@@ -236,6 +250,26 @@ mod tests {
         Ok(())
     }
 
+    /// A role row nobody set runs on the primary model, so the pane shows the model in effect
+    /// rather than a blank beside a row that works.
+    #[test]
+    fn a_role_row_nobody_set_carries_the_primary_model() -> Result<(), Box<dyn std::error::Error>> {
+        let home = Scratch::new("yi-settings-inherited")?;
+        let path = config_path(&home);
+        std::fs::create_dir_all(path.parent().ok_or("no parent")?)?;
+        std::fs::write(
+            &path,
+            "{\"models\":{\"primary\":\"anthropic/claude-sonnet-4.5\"}}\n",
+        )?;
+        let rows = current(&home)?;
+        let summarizer = rows
+            .iter()
+            .find(|row| row.id == "models.summarizer")
+            .ok_or("no models.summarizer row")?;
+        assert_eq!(summarizer.value, json!("anthropic/claude-sonnet-4.5"));
+        Ok(())
+    }
+
     /// Two consoles save through one daemon: without the lock a read-edit-rename lost the
     /// other key. Eight threads saving eight keys must leave all eight.
     #[test]
@@ -296,8 +330,7 @@ mod tests {
         let home = Scratch::new("yi-settings-redacts")?;
         let path = config_path(&home);
         std::fs::create_dir_all(path.parent().ok_or("no parent")?)?;
-        let config =
-            r#"{"keys": {"openrouter": "sk-or-v1-abc"}, "skills": {"global": ["a", "b"]}}"#;
+        let config = r#"{"keys": {"openrouter": "sk-or-v1-abc"}}"#;
         std::fs::write(&path, config)?;
         let rows = current(&home)?;
         let wire = serde_json::to_string(&rows)?;
@@ -307,11 +340,6 @@ mod tests {
             .find(|row| row.id == "keys")
             .ok_or("no keys row")?;
         assert_eq!(keys.value, json!(1));
-        let skills = rows
-            .iter()
-            .find(|row| row.id == "skills.global")
-            .ok_or("no skills row")?;
-        assert_eq!(skills.value, json!(2));
         Ok(())
     }
 

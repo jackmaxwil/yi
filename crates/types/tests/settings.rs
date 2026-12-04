@@ -266,11 +266,17 @@ fn set(config: &mut Value, id: &str, value: Value) {
     }
 }
 
-/// The page shows everything in the config: a leaf with no row is a setting nobody can find.
+/// The page shows everything in the config: a leaf with no row is a setting nobody can find, and
+/// an engine block's own fields are leaves too, so each has its row.
 #[test]
 fn every_config_leaf_has_exactly_one_row() {
     let mut ids: Vec<String> = rows().into_iter().map(|row| row.id).collect();
     let mut want = leaves();
+    for (_, key) in yi_types::config::LOCAL_ENGINES {
+        for field in ["model", "port", "args"] {
+            want.push(format!("local.{key}.{field}"));
+        }
+    }
     ids.sort();
     want.sort();
     assert_eq!(ids, want);
@@ -456,4 +462,24 @@ fn every_local_engine_has_its_settings_row() {
         .map(|(name, _)| *name)
         .collect();
     assert_eq!(engines, named);
+}
+
+/// Every leaf of an engine's block has its own row: a port or a flag reachable only from
+/// config.json is a setting the settings page cannot change.
+#[test]
+fn every_local_engine_leaf_has_its_settings_row() {
+    let ids: Vec<String> = yi_types::settings::rows()
+        .into_iter()
+        .map(|row| row.id)
+        .collect();
+    let mut missing = Vec::new();
+    for (_, key) in yi_types::config::LOCAL_ENGINES {
+        for field in ["model", "port", "args"] {
+            let id = format!("local.{key}.{field}");
+            if !ids.contains(&id) {
+                missing.push(id);
+            }
+        }
+    }
+    assert!(missing.is_empty(), "no row for {missing:?}");
 }

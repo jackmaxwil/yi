@@ -92,9 +92,28 @@ pub fn comma_list(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// The list rows the settings pane edits; every other list row points at config.json.
-pub fn pane_edits_list(id: &str) -> bool {
-    matches!(id, "routing.order" | "routing.only")
+/// The list and JSON rows the pane edits. Every other one points at config.json: its value must
+/// not leave the daemon (a key), or another control owns it (a local engine).
+pub fn pane_edits(id: &str) -> bool {
+    matches!(
+        id,
+        "routing.order"
+            | "routing.only"
+            | "permissions.allowWrite"
+            | "permissions.allow"
+            | "sandbox.egress"
+            | "sandbox.hostRecipes"
+            | "skills.global"
+            | "node.isolation"
+            | "lanes.land"
+            | "console.titleWeights"
+            | "console.projectOrder"
+            | "open"
+            | "providers"
+            | "local.splash.args"
+            | "local.llamaCpp.args"
+            | "local.mlx.args"
+    )
 }
 
 /// Why `value` cannot be saved under `row`; `null` (unset) always can.
