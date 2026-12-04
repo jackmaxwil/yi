@@ -231,3 +231,90 @@ fn a_markdown_files_diff_rows_are_drawn_as_markdown() -> TestResult {
     assert!(code.contains("**bold**"), "{code}");
     Ok(())
 }
+
+#[test]
+fn markdown_fenced_diff_preserves_code() -> TestResult {
+    let theme = Theme::new(ColorTier::TrueColor, true);
+    for (path, fence) in [("guide.md", "```"), ("guide.markdown", "~~~")] {
+        let patch = format!(
+            "--- a/{path}\n+++ b/{path}\n@@ -1,5 +1,5 @@\n {fence}sh\n-# old comment\n+# install deps\n+echo **/*.py\n {fence}\n after **bold**\n"
+        );
+        let lines = text(&render(&patch, 80, &theme, DiffBudget::FULL));
+        assert!(
+            lines.iter().any(|line| line.contains("# old comment")),
+            "{lines:?}"
+        );
+        assert!(
+            lines.iter().any(|line| line.contains("# install deps")),
+            "{lines:?}"
+        );
+        assert!(
+            lines.iter().any(|line| line.contains("echo **/*.py")),
+            "{lines:?}"
+        );
+        assert!(
+            lines.iter().any(|line| line.contains("after bold")),
+            "{lines:?}"
+        );
+        assert!(!lines.iter().any(|line| line.contains(fence)), "{lines:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn markdown_diff_renders_multiline_tables() -> TestResult {
+    let theme = Theme::new(ColorTier::TrueColor, true);
+    let patch = "--- a/a.md\n+++ b/a.md\n@@ -1,4 +1,4 @@\n | Name | Count |\n | --- | ---: |\n-| old | 1 |\n+| new | 2 |\n | next | 3 |\n";
+    let lines = text(&render(patch, 80, &theme, DiffBudget::FULL));
+    assert!(lines.iter().any(|line| line.contains('┌')), "{lines:?}");
+    assert!(lines.iter().any(|line| line.contains('┬')), "{lines:?}");
+    assert!(lines.iter().any(|line| line.contains('┼')), "{lines:?}");
+    assert!(lines.iter().any(|line| line.contains('└')), "{lines:?}");
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains('-') && line.contains("old") && line.contains('1')),
+        "{lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains('+') && line.contains("new") && line.contains('2')),
+        "{lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("next") && line.contains('3')),
+        "{lines:?}"
+    );
+    assert!(!lines.iter().any(|line| line.contains('|')), "{lines:?}");
+    Ok(())
+}
+
+#[test]
+fn markdown_diff_avoids_word_and_syntax_highlighting() -> TestResult {
+    let theme = Theme::new(ColorTier::TrueColor, true);
+    for path in ["README.md", "README.markdown"] {
+        let patch = format!(
+            "--- a/{path}\n+++ b/{path}\n@@ -1,1 +1,1 @@\n-Prefix **old** suffix\n+Prefix **new** suffix\n"
+        );
+        let lines = render(&patch, 80, &theme, DiffBudget::FULL);
+        let added = lines.get(1).ok_or("missing replacement")?;
+        assert!(
+            !added
+                .spans
+                .iter()
+                .any(|span| span.style.add_modifier.contains(Modifier::REVERSED)),
+            "{added:?}"
+        );
+        let word = added
+            .spans
+            .iter()
+            .find(|span| span.content.contains("new"))
+            .ok_or("missing replacement word")?;
+        assert_eq!(word.style.fg, Some(theme.text), "{word:?}");
+        assert!(word.style.add_modifier.contains(Modifier::BOLD), "{word:?}");
+    }
+    Ok(())
+}

@@ -1,3 +1,4 @@
+use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr;
@@ -270,12 +271,16 @@ fn row_lines(
     width: usize,
     theme: &Theme,
     mut lang: Option<&mut Lang>,
-    prose: bool,
+    blocks: Option<&[Option<Vec<Line<'static>>>]>,
 ) -> Vec<Line<'static>> {
     let Some(row) = rows.get(index) else {
         return Vec::new();
     };
     let emphasis = emphasis_for(rows, index);
+    let prose = blocks.is_some();
+    let visual = blocks
+        .and_then(|rows| rows.get(index))
+        .and_then(Option::as_deref);
     let style = theme.diff_row(row.kind);
     let gutter = if repeats_previous(rows, index) {
         " ".repeat(gutter_width)
@@ -283,10 +288,15 @@ fn row_lines(
         format!("{:>width$}", row.number, width = gutter_width)
     };
     let mut out = Vec::new();
-    for (chunk_no, chunk) in split_width(&row.text, content_width(gutter_width, width))
-        .into_iter()
-        .enumerate()
-    {
+    let chunks = match visual {
+        Some([]) => vec![Line::default()],
+        Some(lines) => lines.to_vec(),
+        None => split_width(&row.text, content_width(gutter_width, width))
+            .into_iter()
+            .map(Line::raw)
+            .collect(),
+    };
+    for (chunk_no, chunk) in chunks.into_iter().enumerate() {
         let first = chunk_no == 0;
         let mut spans = vec![
             Span::raw(INDENT.to_owned()),
@@ -308,22 +318,32 @@ fn row_lines(
             ),
             Span::styled(" │ ".to_owned(), style.gutter),
         ];
-        match (emphasis.filter(|_| first && !prose), lang.as_deref_mut()) {
-            (None, _) if prose => spans.extend(prose_spans(&chunk, theme, style.content)),
-            (Some((start, end)), _) => {
-                spans.extend(emphasized(&row.text, &chunk, start, end, &style));
+        if visual.is_some() {
+            spans.extend(
+                chunk
+                    .spans
+                    .into_iter()
+                    .map(|span| Span::styled(span.content, style.content.patch(span.style))),
+            );
+        } else {
+            let chunk = chunk.to_string();
+            match (emphasis.filter(|_| first && !prose), lang.as_deref_mut()) {
+                (None, _) if prose => spans.extend(prose_spans(&chunk, theme, style.content)),
+                (Some((start, end)), _) => {
+                    spans.extend(emphasized(&row.text, &chunk, start, end, &style));
+                }
+                // A deletion keeps its syntax colours dimmed, so the polarity still
+                // reads when both sides are highlighted.
+                (None, Some(lang)) => {
+                    let base = if row.kind == DiffRowKind::Removed {
+                        style.content.add_modifier(Modifier::DIM)
+                    } else {
+                        style.content
+                    };
+                    spans.extend(highlight::spans(&chunk, lang, theme, base));
+                }
+                (None, None) => spans.push(Span::styled(chunk, style.content)),
             }
-            // A deletion keeps its syntax colours dimmed, so the polarity still
-            // reads when both sides are highlighted.
-            (None, Some(lang)) => {
-                let base = if row.kind == DiffRowKind::Removed {
-                    style.content.add_modifier(Modifier::DIM)
-                } else {
-                    style.content
-                };
-                spans.extend(highlight::spans(&chunk, lang, theme, base));
-            }
-            (None, None) => spans.push(Span::styled(chunk, style.content)),
         }
         pad(&mut spans, width, &style);
         out.push(Line::from(spans));
@@ -435,6 +455,85 @@ fn widest(files: &[FileDiff]) -> usize {
     max.to_string().len().max(GUTTER_MIN)
 }
 
+fn markdown_blocks(rows: &[Row], width: usize, theme: &Theme) -> Vec<Option<Vec<Line<'static>>>> {
+    let mut result = vec![None; rows.len()];
+    for old in [true, false] {
+        let mut source = String::new();
+        let mut selected = Vec::new();
+        let mut starts = Vec::new();
+        for (index, row) in rows.iter().enumerate() {
+            if (old && row.kind == DiffRowKind::Added) || (!old && row.kind == DiffRowKind::Removed)
+            {
+                continue;
+            }
+            selected.push(index);
+            starts.push(source.len());
+            source.push_str(&row.text);
+            source.push('\n');
+        }
+        for (event, range) in Parser::new_ext(&source, Options::ENABLE_TABLES).into_offset_iter() {
+            let first = starts.partition_point(|start| {
+                *start < crate::markdown::line_start(&source, range.start)
+            });
+            let end = starts.partition_point(|start| *start < range.end);
+            let Some(indices) = selected.get(first..end) else {
+                continue;
+            };
+            match event {
+                Event::Start(Tag::Table(_)) => {
+                    let Some(table) = source.get(range) else {
+                        continue;
+                    };
+                    for (position, lines) in crate::markdown::render_diff_table(table, width, theme)
+                    {
+                        let Some(&index) = indices.get(position) else {
+                            continue;
+                        };
+                        if (!old
+                            || rows
+                                .get(index)
+                                .is_some_and(|row| row.kind == DiffRowKind::Removed))
+                            && let Some(slot) = result.get_mut(index)
+                        {
+                            *slot = Some(lines);
+                        }
+                    }
+                }
+                Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(_))) => {
+                    let Some(&opening) = indices.first() else {
+                        continue;
+                    };
+                    let Some(opener) = rows.get(opening).map(|row| row.text.trim_start()) else {
+                        continue;
+                    };
+                    let Some(marker) = opener.chars().next() else {
+                        continue;
+                    };
+                    let count = opener.chars().take_while(|ch| *ch == marker).count();
+                    for (position, &index) in indices.iter().enumerate().skip(1) {
+                        let Some(row) = rows.get(index) else { continue };
+                        let closing = position.saturating_add(1) == indices.len()
+                            && row.text.trim().chars().count() >= count
+                            && row.text.trim().chars().all(|ch| ch == marker);
+                        if closing || (old && row.kind != DiffRowKind::Removed) {
+                            continue;
+                        }
+                        let lines = split_width(&row.text, width)
+                            .into_iter()
+                            .map(Line::raw)
+                            .collect();
+                        if let Some(slot) = result.get_mut(index) {
+                            *slot = Some(lines);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    result
+}
+
 /// Renders a unified patch as transcript rows. `budget` decides how much of a
 /// long change survives; the footer names what it dropped.
 pub fn render(patch: &str, width: usize, theme: &Theme, budget: DiffBudget) -> Vec<Line<'static>> {
@@ -450,7 +549,7 @@ pub fn render(patch: &str, width: usize, theme: &Theme, budget: DiffBudget) -> V
         let prose = [".md", ".markdown"]
             .iter()
             .any(|ext| file.path.to_ascii_lowercase().ends_with(ext));
-        let mut lang = highlight::lang_for(&file.path).filter(|_| !prose);
+        let mut lang = highlight::lang_for(&file.path);
         if named {
             out.push(Line::from(Span::styled(
                 format!("{INDENT}{}", file.path),
@@ -464,6 +563,8 @@ pub fn render(patch: &str, width: usize, theme: &Theme, budget: DiffBudget) -> V
                     theme.dim_style(),
                 )));
             }
+            let blocks = prose
+                .then(|| markdown_blocks(&hunk.rows, content_width(gutter_width, width), theme));
             for position in 0..hunk.rows.len() {
                 out.extend(row_lines(
                     &hunk.rows,
@@ -472,7 +573,7 @@ pub fn render(patch: &str, width: usize, theme: &Theme, budget: DiffBudget) -> V
                     width,
                     theme,
                     lang.as_mut(),
-                    prose,
+                    blocks.as_deref(),
                 ));
             }
         }

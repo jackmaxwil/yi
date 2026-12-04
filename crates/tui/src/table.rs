@@ -374,7 +374,7 @@ fn render_records(
     available: usize,
     label_style: Style,
     separator_style: Style,
-) -> Vec<Line<'static>> {
+) -> Vec<Vec<Line<'static>>> {
     let label_width = header
         .iter()
         .map(|h| h.plain_text().width())
@@ -388,6 +388,7 @@ fn render_records(
     let aligned = FIELD_LEADING_PADDING + label_width + FIELD_GAP + minimum_value <= available;
     let mut out = Vec::new();
     for (row_index, row) in rows.iter().enumerate() {
+        let mut record = Vec::new();
         for (head, value) in header.iter().zip(row) {
             if aligned {
                 let indent = FIELD_LEADING_PADDING + label_width + FIELD_GAP;
@@ -407,7 +408,7 @@ fn render_records(
                         spans.push(Span::raw(" ".repeat(indent)));
                     }
                     spans.extend(value_line.spans);
-                    out.push(Line::from(spans));
+                    record.push(Line::from(spans));
                 }
             } else {
                 let label = Line::from(Span::styled(head.plain_text(), label_style));
@@ -418,24 +419,25 @@ fn render_records(
                 ) {
                     let mut spans = vec![Span::raw(" ".repeat(FIELD_LEADING_PADDING))];
                     spans.extend(label_line.spans);
-                    out.push(Line::from(spans));
+                    record.push(Line::from(spans));
                 }
                 let value_width = available.saturating_sub(STACKED_VALUE_INDENT).max(1);
                 for value_line in wrap_cell(value, value_width) {
                     let mut spans = vec![Span::raw(" ".repeat(STACKED_VALUE_INDENT))];
                     spans.extend(value_line.spans);
-                    out.push(Line::from(spans));
+                    record.push(Line::from(spans));
                 }
             }
         }
         if row_index + 1 < rows.len() {
-            out.push(Line::from(Span::styled(
+            record.push(Line::from(Span::styled(
                 TABLE_BODY_SEPARATOR_CHAR
                     .to_string()
                     .repeat(available.min(60)),
                 separator_style,
             )));
         }
+        out.push(record);
     }
     out
 }
@@ -447,20 +449,34 @@ pub fn render(
     available: usize,
     theme: &Theme,
 ) -> Vec<Line<'static>> {
+    render_grouped(header, body, alignments, available, theme)
+        .into_iter()
+        .flat_map(|(_, lines)| lines)
+        .collect()
+}
+
+pub(crate) fn render_grouped(
+    mut header: Vec<TableCell>,
+    body: Vec<Vec<TableCell>>,
+    alignments: &[Alignment],
+    available: usize,
+    theme: &Theme,
+) -> Vec<(usize, Vec<Line<'static>>)> {
     let columns = alignments.len().max(header.len());
     if columns == 0 {
         return Vec::new();
     }
-    let mut spillover: Vec<TableCell> = Vec::new();
+    let mut spillover: Vec<(usize, TableCell)> = Vec::new();
     let mut rows: Vec<Vec<TableCell>> = Vec::new();
-    for row in body {
+    let mut indices = Vec::new();
+    for (index, row) in body.into_iter().enumerate() {
         if columns > 1 && row.len() == 1 {
-            spillover.extend(row);
+            spillover.extend(row.into_iter().map(|cell| (index, cell)));
         } else {
+            indices.push(index);
             rows.push(row);
         }
     }
-    let mut header = header;
     header.resize(columns, TableCell::default());
     for row in &mut rows {
         row.truncate(columns);
@@ -479,40 +495,47 @@ pub fn render(
     let mut out = Vec::new();
     match compute_column_widths(&metrics, content_budget) {
         Some(widths) => {
-            out.push(rule(&widths, BOX_TOP, separator_style));
-            out.extend(render_row(
+            let mut head = vec![rule(&widths, BOX_TOP, separator_style)];
+            head.extend(render_row(
                 &header,
                 &widths,
                 alignments,
                 header_style,
                 separator_style,
             ));
-            out.push(rule(&widths, BOX_MID, separator_style));
-            for row in &rows {
-                out.extend(render_row(
-                    row,
-                    &widths,
-                    alignments,
-                    Style::default(),
-                    separator_style,
+            out.push((0, head));
+            out.push((1, vec![rule(&widths, BOX_MID, separator_style)]));
+            for (index, row) in indices.iter().copied().zip(&rows) {
+                out.push((
+                    index.saturating_add(2),
+                    render_row(row, &widths, alignments, Style::default(), separator_style),
                 ));
             }
-            out.push(rule(&widths, BOX_BOTTOM, separator_style));
+            if let Some((_, lines)) = out.last_mut() {
+                lines.push(rule(&widths, BOX_BOTTOM, separator_style));
+            }
         }
         _ => {
-            out.extend(render_records(
-                &header,
-                &rows,
-                &metrics,
-                available,
-                header_style,
-                separator_style,
-            ));
+            out.extend(
+                indices
+                    .iter()
+                    .copied()
+                    .zip(render_records(
+                        &header,
+                        &rows,
+                        &metrics,
+                        available,
+                        header_style,
+                        separator_style,
+                    ))
+                    .map(|(index, lines)| (index.saturating_add(2), lines)),
+            );
         }
     }
-    for cell in spillover {
-        out.push(Line::default());
-        out.extend(cell.lines);
+    for (index, cell) in spillover {
+        let mut lines = vec![Line::default()];
+        lines.extend(cell.lines);
+        out.push((index.saturating_add(2), lines));
     }
     out
 }
