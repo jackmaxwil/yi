@@ -1,6 +1,8 @@
-use std::fs::OpenOptions;
+use std::collections::{HashMap, HashSet};
+use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde_json::Value;
 use yi_types::entry::{CustomRecord, Entry};
@@ -30,9 +32,46 @@ pub struct SessionStore {
     /// Lines read so far, the header included, so a note names a line by its number.
     lines: usize,
     /// Every sequence number the file holds as written, for the second-writer recovery.
-    written_seqs: std::collections::HashSet<u64>,
+    written_seqs: HashSet<u64>,
+    /// Bytes of a last line with no newline that a load read as a whole entry.
+    tail: u64,
+    /// Per lane, the leaf this writer last had in context: what its next entry parents on.
+    own: HashMap<String, Option<String>>,
+    torn: Option<UnreadLines>,
+    branched: Option<Branched>,
+    unlocked: Option<bool>,
+    /// Invariant: nothing is dropped. A mutation whose write failed waits here in order, and
+    /// every later write first writes these, so none lands ahead of one that failed.
+    held: std::collections::VecDeque<Mutation>,
     retired: bool,
 }
+
+/// Lines another writer started on a lane from a point this one had moved past.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Branched {
+    pub lane: String,
+    pub from: Option<String>,
+    pub line: usize,
+}
+
+impl Branched {
+    pub fn note(&self) -> String {
+        let from = (self.from.as_ref()).map_or("the start of the session".to_owned(), |id| {
+            format!("entry {id}")
+        });
+        format!(
+            "Two writers added turns to lane {} from the same point, {from}; the turns from line {} of the file sit on a branch, and the session continues from the last entry or lane move written to that lane, as with any branch.",
+            self.lane, self.line
+        )
+    }
+}
+
+/// Incident: a writer that met another's half-written line cut it, and an older writer still in
+/// the middle of that line lost it. Now the line is waited on this long, then closed and kept.
+const TAIL_WAITS: u32 = 5;
+const TAIL_PAUSE: Duration = Duration::from_millis(20);
+/// A writer holding the lock longer than this is stuck; the save fails and is retried later.
+const LOCK_WAIT: Duration = Duration::from_secs(3);
 
 /// Lines a load kept as written because this build cannot read them; `first_line` is 1-based.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +85,14 @@ impl UnreadLines {
         let lines = if self.count == 1 { "line" } else { "lines" };
         format!(
             "Two writers appended to this session at once; {} {lines} from line {} were renumbered as they were read, in file order, and the file is unchanged.",
+            self.count, self.first_line
+        )
+    }
+
+    pub fn torn_note(self) -> String {
+        let lines = if self.count == 1 { "line" } else { "lines" };
+        format!(
+            "This session's file holds {} {lines} a writer left half-written, the first at line {}; they are kept as written and skipped.",
             self.count, self.first_line
         )
     }
@@ -85,33 +132,31 @@ fn encode_line(mutation: &Mutation) -> Result<String, SessionError> {
 
 impl SessionStore {
     pub fn in_memory(metadata: SessionMetadata) -> Self {
-        Self {
-            metadata,
-            state: SessionState::new(),
-            file: None,
-            ids: IdGenerator::new(),
-            unread: None,
-            resequenced: None,
-            written: 0,
-            identity: None,
-            lines: 1,
-            written_seqs: std::collections::HashSet::new(),
-            retired: false,
-        }
+        Self::with_file(metadata, None)
     }
 
     pub fn file_backed(metadata: SessionMetadata, path: PathBuf) -> Self {
+        Self::with_file(metadata, Some(path))
+    }
+
+    fn with_file(metadata: SessionMetadata, file: Option<PathBuf>) -> Self {
         Self {
             metadata,
             state: SessionState::new(),
-            file: Some(path),
+            file,
             ids: IdGenerator::new(),
             unread: None,
             resequenced: None,
             written: 0,
             identity: None,
             lines: 1,
-            written_seqs: std::collections::HashSet::new(),
+            written_seqs: HashSet::new(),
+            tail: 0,
+            own: HashMap::new(),
+            torn: None,
+            branched: None,
+            unlocked: None,
+            held: std::collections::VecDeque::new(),
             retired: false,
         }
     }
@@ -141,23 +186,70 @@ impl SessionStore {
         self.retired
     }
 
-    /// Reads the complete lines of `text`, the file's bytes after those already read.
-    pub(crate) fn consume(&mut self, text: &str) -> Result<u64, SessionError> {
+    /// Reads the newline-ended lines of `bytes`, the file's bytes after those already read.
+    pub(crate) fn consume(&mut self, bytes: &[u8]) -> Result<u64, SessionError> {
         let path = self.file.clone().unwrap_or_default();
         let mut used = 0u64;
-        for (mutation, bytes) in crate::jsonl::complete_lines(&path, text, self.lines + 1)? {
+        for (mutation, size) in crate::jsonl::complete_lines(&path, bytes, self.lines + 1)? {
             let line = self.lines + 1;
-            self.replay_loaded(mutation, line)
-                .map_err(|error| crate::jsonl::invalid_line(&path, line, error))?;
+            match mutation {
+                Some(mutation) => self
+                    .replay_loaded(mutation, line)
+                    .map_err(|error| crate::jsonl::invalid_line(&path, line, error))?,
+                None => count(&mut self.torn, line),
+            }
             self.lines = line;
-            used = used.saturating_add(bytes);
+            used = used.saturating_add(size);
         }
         self.written = self.written.saturating_add(used);
         Ok(used)
     }
 
-    /// Invariant: a load recovers only a second writer's damage: a line one past a number read
-    /// takes the next, an entry off its lane's leaf chains to it; in memory, bytes untouched.
+    /// A last line with no newline is read when it parses whole; its bytes stay past `written`
+    /// until a newline ends them, so a catch-up does not read it twice.
+    pub(crate) fn read_tail(&mut self, bytes: &[u8]) -> Result<(), SessionError> {
+        let Ok(mutation) = serde_json::from_slice::<Mutation>(bytes) else {
+            return Ok(());
+        };
+        let line = self.lines + 1;
+        let path = self.file.clone().unwrap_or_default();
+        self.replay_loaded(mutation, line)
+            .map_err(|error| crate::jsonl::invalid_line(&path, line, error))?;
+        self.lines = line;
+        self.tail = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        Ok(())
+    }
+
+    /// Invariant: all or nothing. A line that fails to apply leaves the store as it was, so the
+    /// next append reads the same lines again instead of failing on the half it applied.
+    fn catch_up(&mut self, bytes: &[u8]) -> Result<u64, SessionError> {
+        let kept = (
+            self.state.clone(),
+            self.lines,
+            self.written_seqs.clone(),
+            self.resequenced,
+            self.unread,
+            self.torn,
+            self.branched.clone(),
+        );
+        let read = self.consume(bytes);
+        if read.is_err() {
+            (
+                self.state,
+                self.lines,
+                self.written_seqs,
+                self.resequenced,
+                self.unread,
+                self.torn,
+                self.branched,
+            ) = kept;
+            self.sync_name();
+        }
+        read
+    }
+
+    /// Invariant: a load recovers only a second writer's damage. A number at least 1 that
+    /// continues one the file already used is read as the next; 0 or a gap is refused.
     fn replay_loaded(&mut self, mut mutation: Mutation, line: usize) -> Result<(), SessionError> {
         let Some(seq) = mutation.seq() else {
             return self.replay(mutation, line);
@@ -169,26 +261,25 @@ impl SessionStore {
         if seq == next || !follows_read {
             return self.replay(mutation, line);
         }
-        let seen = self.resequenced.get_or_insert(UnreadLines {
-            count: 0,
-            first_line: line,
-        });
-        seen.count = seen.count.saturating_add(1);
-        if let Mutation::Entry {
-            lane: Some(lane),
-            entry,
-        } = &mut mutation
-        {
-            let leaf = self.state.require_lane(lane)?;
-            let parent_read = (entry.parent_id())
-                .is_none_or(|parent| self.state.validate_target(Some(parent)).is_ok());
-            if entry.parent_id() != leaf.as_deref() && parent_read {
-                let at = entry.timestamp();
-                entry.assign(leaf, next, at);
-            }
-        }
+        count(&mut self.resequenced, line);
         mutation.set_seq(next);
         self.replay_as(mutation, line, next)
+    }
+
+    pub fn take_torn_lines(&mut self) -> Option<UnreadLines> {
+        self.torn.take()
+    }
+
+    pub fn take_branched(&mut self) -> Option<Branched> {
+        self.branched.take()
+    }
+
+    pub fn take_unlocked(&mut self) -> bool {
+        let first = self.unlocked == Some(false);
+        if first {
+            self.unlocked = Some(true);
+        }
+        first
     }
 
     pub fn take_resequenced_lines(&mut self) -> Option<UnreadLines> {
@@ -202,15 +293,25 @@ impl SessionStore {
 
     fn replay_as(&mut self, mutation: Mutation, line: usize, seq: u64) -> Result<(), SessionError> {
         let unread = mutation.is_unread();
+        let split = match &mutation {
+            Mutation::Entry {
+                lane: Some(lane),
+                entry,
+            } if self.branched.is_none() => (self.state.require_lane(lane).ok())
+                .filter(|leaf| leaf.as_deref() != entry.parent_id())
+                .map(|_| Branched {
+                    lane: lane.clone(),
+                    from: entry.parent_id().map(str::to_owned),
+                    line,
+                }),
+            _ => None,
+        };
         self.state.apply_as(mutation, seq)?;
         self.sync_name();
         if unread {
-            let seen = self.unread.get_or_insert(UnreadLines {
-                count: 0,
-                first_line: line,
-            });
-            seen.count = seen.count.saturating_add(1);
+            count(&mut self.unread, line);
         }
+        self.branched = self.branched.take().or(split);
         Ok(())
     }
 
@@ -225,19 +326,53 @@ impl SessionStore {
     }
 
     fn commit(&mut self, mutation: Mutation) -> Result<Mutation, SessionError> {
+        self.commit_as(mutation, true)
+    }
+
+    /// With `hold`, a write that fails on the file is kept and written first by the next one;
+    /// without it (a compaction, applied only if written) the failure is the caller's.
+    fn commit_as(&mut self, mutation: Mutation, hold: bool) -> Result<Mutation, SessionError> {
         if self.retired {
             return Err(SessionError::Stale(format!(
                 "session {} was evicted or closed in this process; a late write through its old handle is dropped",
                 self.metadata.id
             )));
         }
+        let written = self.flush().and_then(|()| self.write(mutation.clone()));
+        if hold && let Err(SessionError::Storage(_)) = written {
+            self.held.push_back(mutation);
+        }
+        written
+    }
+
+    pub fn flush(&mut self) -> Result<(), SessionError> {
+        while let Some(next) = self.held.front().cloned() {
+            self.write(next)?;
+            self.held.pop_front();
+        }
+        Ok(())
+    }
+
+    pub fn held(&self) -> usize {
+        self.held.len()
+    }
+
+    fn write(&mut self, mutation: Mutation) -> Result<Mutation, SessionError> {
         let mutation = match self.file.clone() {
             Some(path) => self.append_locked(&path, mutation)?,
-            None => mutation,
+            None => self.stamp(mutation)?,
         };
         if let Some(seq) = mutation.seq() {
             self.written_seqs.insert(seq);
         }
+        match &mutation {
+            Mutation::Entry {
+                lane: Some(lane),
+                entry,
+            } => self.own.insert(lane.clone(), Some(entry.id().to_owned())),
+            Mutation::Lane { lane, leaf_id, .. } => self.own.insert(lane.clone(), leaf_id.clone()),
+            _ => None,
+        };
         self.state.apply_mutation(mutation.clone())?;
         self.sync_name();
         Ok(mutation)
@@ -246,53 +381,35 @@ impl SessionStore {
     /// Invariant: one append at a time per file, across processes: under an exclusive lock this
     /// store first reads what others appended since it last read, then numbers its own line.
     fn append_locked(&mut self, path: &Path, mutation: Mutation) -> Result<Mutation, SessionError> {
-        use std::io::{Read, Seek, SeekFrom};
         use std::os::unix::fs::{FileExt, MetadataExt};
-        let failed = |error: std::io::Error| {
-            SessionError::Storage(format!(
-                "Failed to append session {}: {error}",
-                path.display()
-            ))
-        };
+        let failed = |error| io_failed(path, error);
         let file = OpenOptions::new()
             .read(true)
             .append(true)
             .open(path)
             .map_err(failed)?;
-        file.lock().map_err(failed)?;
-        let meta = file.metadata().map_err(failed)?;
-        let identity = (meta.dev(), meta.ino());
-        if self.identity.is_some_and(|held| held != identity) || meta.len() < self.written {
-            let mut content = String::new();
-            (&file).read_to_string(&mut content).map_err(failed)?;
-            let retired = self.retired;
-            *self = crate::jsonl::store_from(path, &content)?;
-            self.retired = retired;
-        } else if meta.len() > self.written {
-            let mut since = Vec::new();
-            (&file)
-                .seek(SeekFrom::Start(self.written))
-                .map_err(failed)?;
-            (&file).read_to_end(&mut since).map_err(failed)?;
-            self.consume(&String::from_utf8_lossy(&since))?;
+        if !lock_bounded(&file).map_err(failed)? {
+            self.unlocked.get_or_insert(false);
         }
-        self.identity = Some(identity);
-        // Invariant: under the lock no writer is mid-line, so what is past the last complete
-        // line is a whole line missing its newline, which gets one, or a torn write, cut.
-        if file.metadata().map_err(failed)?.len() > self.written {
-            let mut rest = Vec::new();
-            (&file)
-                .seek(SeekFrom::Start(self.written))
-                .map_err(failed)?;
-            (&file).read_to_end(&mut rest).map_err(failed)?;
-            let rest = String::from_utf8_lossy(&rest).into_owned();
-            if serde_json::from_str::<Mutation>(&rest).is_ok() {
-                (&file).write_all(b"\n").map_err(failed)?;
-                self.consume(&format!("{rest}\n"))?;
-            } else {
-                file.set_len(self.written).map_err(failed)?;
+        let meta = file.metadata().map_err(failed)?;
+        if meta.len() != self.written {
+            for pointer in self.state.lanes() {
+                self.own.entry(pointer.lane).or_insert(pointer.leaf_id);
             }
         }
+        let identity = (meta.dev(), meta.ino());
+        let held = self.written.saturating_add(self.tail);
+        if self.identity.is_some_and(|held| held != identity) || meta.len() < held {
+            let content = std::fs::read(path).map_err(failed)?;
+            let mut fresh = crate::jsonl::store_from(path, &content)?;
+            fresh.retired = self.retired;
+            fresh.unlocked = self.unlocked;
+            fresh.own = std::mem::take(&mut self.own);
+            fresh.held = std::mem::take(&mut self.held);
+            *self = fresh;
+        }
+        self.identity = Some(identity);
+        self.settle(&file, path)?;
         let mut last = [b'\n'];
         if self.written > 0 {
             file.read_exact_at(&mut last, self.written.saturating_sub(1))
@@ -312,32 +429,101 @@ impl SessionStore {
         Ok(mutation)
     }
 
-    /// The mutation numbered and, for an entry, chained after whatever was just read.
+    /// Invariant: no line is cut. Reads what others appended, then ends the file on a newline,
+    /// closing one still unended after the waits and keeping it.
+    fn settle(&mut self, file: &File, path: &Path) -> Result<(), SessionError> {
+        use std::os::unix::fs::FileExt;
+        let failed = |error| io_failed(path, error);
+        let mut waits = 0;
+        loop {
+            let len = file.metadata().map_err(failed)?.len();
+            let mut rest = vec![0; usize::try_from(len.saturating_sub(self.written)).unwrap_or(0)];
+            file.read_exact_at(&mut rest, self.written)
+                .map_err(failed)?;
+            let tail = usize::try_from(self.tail).unwrap_or(usize::MAX);
+            if self.tail > 0 && rest.get(tail) == Some(&b'\n') {
+                self.written = self.written.saturating_add(self.tail).saturating_add(1);
+                self.tail = 0;
+                continue;
+            }
+            let used = self.catch_up(&rest)?;
+            let left = rest.get(usize::try_from(used).unwrap_or(usize::MAX)..);
+            let left = left.unwrap_or_default();
+            if left.is_empty() {
+                return Ok(());
+            }
+            if waits < TAIL_WAITS {
+                waits += 1;
+                std::thread::sleep(TAIL_PAUSE);
+                continue;
+            }
+            (&*file).write_all(b"\n").map_err(failed)?;
+            if self.tail > 0 {
+                self.written = self.written.saturating_add(self.tail).saturating_add(1);
+                self.tail = 0;
+                return Ok(());
+            }
+            let torn = self.torn;
+            self.catch_up(&[left, b"\n"].concat())?;
+            if self.torn != torn {
+                eprintln!(
+                    "yi: {}: line {} was left half-written by another writer; closed it with a newline and kept it",
+                    path.display(),
+                    self.lines
+                );
+            }
+            return Ok(());
+        }
+    }
+
+    /// The mutation numbered past everything read, its target checked against it too; an entry
+    /// parents on what this writer had.
     fn stamp(&self, mut mutation: Mutation) -> Result<Mutation, SessionError> {
         let next = self.state.next_sequence();
+        match &mut mutation {
+            Mutation::Lane { leaf_id, .. } => self.state.validate_target(leaf_id.as_deref())?,
+            Mutation::Fact {
+                fact: Fact::Label { target_id, .. },
+                ..
+            } => self.state.validate_target(Some(target_id))?,
+            _ => {}
+        }
         match &mut mutation {
             Mutation::Entry {
                 lane: Some(lane),
                 entry,
             } => {
                 let leaf = self.state.require_lane(lane)?;
+                let had = (self.own.get(lane.as_str()).cloned()).filter(|had| {
+                    (had.as_deref()).is_none_or(|id| self.state.validate_target(Some(id)).is_ok())
+                });
                 self.state.validate_unused_id(entry.id())?;
                 let at = entry.timestamp();
-                entry.assign(leaf, next, at);
+                entry.assign(had.unwrap_or(leaf), next, at);
             }
             other => other.set_seq(next),
         }
         Ok(mutation)
     }
 
-    pub fn append_entry(&mut self, mut entry: Entry, lane: &str) -> Result<Entry, SessionError> {
+    pub fn append_entry(&mut self, entry: Entry, lane: &str) -> Result<Entry, SessionError> {
+        self.append_entry_as(entry, lane, true)
+    }
+
+    fn append_entry_as(
+        &mut self,
+        mut entry: Entry,
+        lane: &str,
+        hold: bool,
+    ) -> Result<Entry, SessionError> {
         let parent_id = self.state.require_lane(lane)?;
         self.state.validate_unused_id(entry.id())?;
         entry.assign(parent_id, self.state.next_sequence(), now_ms());
-        match self.commit(Mutation::Entry {
+        let mutation = Mutation::Entry {
             lane: Some(lane.to_owned()),
             entry,
-        })? {
+        };
+        match self.commit_as(mutation, hold)? {
             Mutation::Entry { entry, .. } => Ok(entry),
             _ => Err(SessionError::Storage(
                 "an entry committed as another kind".to_owned(),
@@ -416,7 +602,7 @@ impl SessionStore {
             seq: 0,
             timestamp: 0,
         };
-        self.append_entry(entry, lane)?;
+        self.append_entry_as(entry, lane, false)?;
         Ok(id)
     }
 
@@ -496,7 +682,6 @@ impl SessionStore {
 
     pub fn create_lane(&mut self, lane: &str, at: Option<&str>) -> Result<(), SessionError> {
         self.state.validate_new_lane(lane)?;
-        self.state.validate_target(at)?;
         self.commit(Mutation::Lane {
             seq: self.state.next_sequence(),
             lane: lane.to_owned(),
@@ -507,7 +692,6 @@ impl SessionStore {
 
     pub fn move_lane(&mut self, lane: &str, to: Option<&str>) -> Result<(), SessionError> {
         self.state.require_lane(lane)?;
-        self.state.validate_target(to)?;
         self.commit(Mutation::Lane {
             seq: self.state.next_sequence(),
             lane: lane.to_owned(),
@@ -541,7 +725,6 @@ impl SessionStore {
         target_id: &str,
         label: Option<String>,
     ) -> Result<(), SessionError> {
-        self.state.validate_target(Some(target_id))?;
         self.commit(Mutation::Fact {
             seq: self.state.next_sequence(),
             fact: Fact::Label {
@@ -701,6 +884,48 @@ impl SessionStore {
 
     pub fn fork_mutations(&self, scope: &ForkScope) -> Result<Vec<Mutation>, SessionError> {
         self.state.fork_mutations(scope)
+    }
+}
+
+fn count(seen: &mut Option<UnreadLines>, line: usize) {
+    let seen = seen.get_or_insert(UnreadLines {
+        count: 0,
+        first_line: line,
+    });
+    seen.count = seen.count.saturating_add(1);
+}
+
+fn io_failed(path: &Path, error: std::io::Error) -> SessionError {
+    SessionError::Storage(format!(
+        "Failed to append session {}: {error}",
+        path.display()
+    ))
+}
+
+/// Ok(false) when the file system has no locks (some network mounts): the append goes on
+/// unlocked, as before locks. A lock held past [`LOCK_WAIT`] fails the save.
+fn lock_bounded(file: &File) -> std::io::Result<bool> {
+    let deadline = std::time::Instant::now() + LOCK_WAIT;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(true),
+            Err(std::fs::TryLockError::Error(error))
+                if error.kind() == std::io::ErrorKind::Unsupported =>
+            {
+                return Ok(false);
+            }
+            Err(std::fs::TryLockError::Error(error)) => return Err(error),
+            Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() >= deadline => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    format!(
+                        "another writer held the file's lock past {} s",
+                        LOCK_WAIT.as_secs()
+                    ),
+                ));
+            }
+            Err(std::fs::TryLockError::WouldBlock) => std::thread::sleep(TAIL_PAUSE),
+        }
     }
 }
 

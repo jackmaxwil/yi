@@ -73,10 +73,10 @@ fn parse_header(line: &str, path: &Path) -> Result<JsonlV4Header, SessionError> 
     Ok(header)
 }
 
-/// Invariant: a load reads and never writes; an incomplete last line (a write in progress, or
-/// one a crash cut) is left as it is for the next writer, which repairs it under its lock.
+/// Invariant: a load reads and never writes. A last line with no newline is read when it is a
+/// whole entry and skipped when not, as a write in progress or one a crash cut.
 pub fn load_session(path: &Path) -> Result<SessionStore, SessionError> {
-    let content = fs::read_to_string(path).map_err(|error| {
+    let content = fs::read(path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
             SessionError::NotFound(format!("Session not found: {}", path.display()))
         } else {
@@ -86,52 +86,57 @@ pub fn load_session(path: &Path) -> Result<SessionStore, SessionError> {
     store_from(path, &content)
 }
 
-pub(crate) fn store_from(path: &Path, content: &str) -> Result<SessionStore, SessionError> {
-    let (first, rest) = content.split_once('\n').unwrap_or((content, ""));
+pub(crate) fn store_from(path: &Path, content: &[u8]) -> Result<SessionStore, SessionError> {
+    let (first, rest) = match content.iter().position(|byte| *byte == b'\n') {
+        Some(end) => content.split_at(end.saturating_add(1)),
+        None => (content, &[][..]),
+    };
+    let first = String::from_utf8_lossy(first);
+    let first = first.trim_end_matches('\n');
     if first.is_empty() {
         return Err(invalid_file(path, 1, "is missing a header"));
     }
     let header = parse_header(first, path)?;
     let mut store = SessionStore::file_backed(metadata_from_header(&header), path.to_path_buf());
-    let header_len = byte_len(first).saturating_add(u64::from(content.contains('\n')));
-    store.saw(header_len, fs::metadata(path).ok().as_ref());
-    store.consume(rest)?;
+    store.saw(
+        byte_len(content).saturating_sub(byte_len(rest)),
+        fs::metadata(path).ok().as_ref(),
+    );
+    let used = store.consume(rest)?;
+    let tail = rest.get(usize::try_from(used).unwrap_or(usize::MAX)..);
+    store.read_tail(tail.unwrap_or_default())?;
     Ok(store)
 }
 
-/// The lines of `text` a load may read: each ends in a newline, and a last one that does not
-/// parse is a torn write left for the writer; any earlier line that does not parse refuses.
+/// The newline-ended lines of `bytes`, each read, or `None` for one a writer left half-written
+/// (it parses up to its end); any other line that does not parse refuses the file.
 pub(crate) fn complete_lines(
     path: &Path,
-    text: &str,
+    bytes: &[u8],
     first_line: usize,
-) -> Result<Vec<(Mutation, u64)>, SessionError> {
-    let parts: Vec<&str> = text
-        .split_inclusive('\n')
-        .filter(|part| part.ends_with('\n'))
+) -> Result<Vec<(Option<Mutation>, u64)>, SessionError> {
+    let parts: Vec<&[u8]> = bytes
+        .split_inclusive(|byte| *byte == b'\n')
+        .filter(|part| part.ends_with(b"\n"))
         .collect();
-    let bodies: Vec<&str> = parts
+    let bodies: Vec<std::borrow::Cow<'_, str>> = parts
         .iter()
-        .map(|part| part.trim_end_matches('\n'))
+        .map(|part| String::from_utf8_lossy(part.strip_suffix(b"\n").unwrap_or(part)))
         .collect();
+    let bodies: Vec<&str> = bodies.iter().map(AsRef::as_ref).collect();
     let mut read = Vec::new();
     for (index, (parsed, part)) in parse_lines(&bodies).into_iter().zip(&parts).enumerate() {
         match parsed {
-            Ok(mutation) => read.push((mutation, byte_len(part))),
-            Err(error)
-                if index + 1 == parts.len()
-                    && matches!(error.classify(), Category::Syntax | Category::Eof) =>
-            {
-                break;
-            }
+            Ok(mutation) => read.push((Some(mutation), byte_len(part))),
+            Err(error) if error.classify() == Category::Eof => read.push((None, byte_len(part))),
             Err(error) => return Err(invalid_file(path, first_line + index, error)),
         }
     }
     Ok(read)
 }
 
-fn byte_len(text: &str) -> u64 {
-    u64::try_from(text.len()).unwrap_or(u64::MAX)
+fn byte_len(bytes: impl AsRef<[u8]>) -> u64 {
+    u64::try_from(bytes.as_ref().len()).unwrap_or(u64::MAX)
 }
 
 fn parse_lines(lines: &[&str]) -> Vec<serde_json::Result<Mutation>> {

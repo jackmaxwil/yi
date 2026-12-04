@@ -136,11 +136,25 @@ The file is Pi's v4 session JSONL format, a byte-level contract: a header, then 
   tagged `kind`: `entry` (optional `lane`, flattened `Entry`), `record` (`LaneRecord`), `lane`
   (`seq, lane, leafId`) or `fact` (`seq` + `name|label|goal|plan`).
 - The store stamps `parentId`, `seq`, `timestamp`, appends the line, then applies it; no fsync.
+  Each append holds an exclusive advisory lock on the file, waited for at most 3 s (past that
+  the save fails): under it the store reads what other writers appended since it last read,
+  numbers its line after everything in the file, and parents an entry on the last entry it
+  had in context on that lane, so another writer's turns form a branch from where it loaded.
+  A file system without locks is written unlocked, with one notice. On Linux NFS the lock is
+  per process (the kernel maps `flock` to a byte-range lock), so it orders processes, not two
+  handles in one process.
+- A write that fails on the file is held, in order, and every later write puts the held ones
+  down first; a run whose save fails stops before its next request and says so once per run.
+  A compaction is not held: it is applied only once written.
+- A lane's leaf is the last entry or lane move written to it, in file order. An entry whose
+  parent is not that leaf starts a branch, and the load's note names the entry it branches from.
 - Lanes are named leaf pointers, `main` first; fork, rewind and navigate create or move a lane,
   never copy or delete. `LaneRecord`s are preserved; Yi keeps no operation log. Goal and plan are
   facts outside the entry tree, so compaction cannot drop them.
-- A last line failing as JSON syntax or EOF is a torn write: the file is atomically rewritten to
-  its valid prefix. Any other bad line fails the load.
+- No writer deletes a line, and a load never writes. A newline-ended line that ends mid-JSON is a
+  half-written one: loads skip it and name it in a note; any other bad line fails the load. A
+  last line with no newline is read when it parses whole and skipped when not; a writer meeting
+  one waits up to 100 ms for its writer, then ends it with a newline, keeps it, and appends after.
 - `pi_v4_fixtures_roundtrip_byte_identical` re-serializes every line and whole file of
   `crates/types/tests/fixtures/v4-*.jsonl` byte-identically; `JsonlRepo` and `MemRepo` pass one
   suite, `crates/session/tests/conformance.rs`. Ids are validated before any path join.

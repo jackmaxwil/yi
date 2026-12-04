@@ -26,6 +26,7 @@ pub struct LogMark(usize);
 /// Run ends kept for a reader that lags behind the runs: past this many, the oldest goes.
 const RUN_ENDS: usize = 64;
 
+#[derive(Clone)]
 pub struct SessionState {
     sequence: u64,
     used_ids: HashSet<String>,
@@ -153,13 +154,10 @@ impl SessionState {
                 if self.used_ids.contains(entry.id()) {
                     return Err(invalid(format!("contains duplicate id {}", entry.id())));
                 }
-                if let Some(lane) = lane {
-                    let leaf = self
-                        .lane_leaf(lane)
-                        .ok_or_else(|| invalid(format!("references missing lane {lane}")))?;
-                    if entry.parent_id() != leaf.as_deref() {
-                        return Err(invalid("does not chain to the lane leaf".to_owned()));
-                    }
+                if let Some(lane) = lane
+                    && self.lane_leaf(lane).is_none()
+                {
+                    return Err(invalid(format!("references missing lane {lane}")));
                 }
                 if let Some(parent) = entry.parent_id()
                     && !self.entries_by_id.contains_key(parent)
