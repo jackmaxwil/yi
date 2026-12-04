@@ -4896,6 +4896,10 @@ fn an_orphan_whose_branch_squash_merged_is_a_free_slot() -> TestResult {
 fn a_question_git_could_not_answer_keeps_the_branch_and_says_why() -> TestResult {
     let rig = ladder("rung-kept")?;
     let pool = rig.pool(1)?;
+    // Incident: these 257 commits set off git's background gc, whose repack raced the reap's
+    // diff ("Could not read <commit>"), and the branch was kept for that reason instead.
+    git(&rig.repo, &["config", "gc.auto", "0"])?;
+    git(&rig.repo, &["config", "maintenance.auto", "false"])?;
     let lane = pool.claim("s-long", ClaimBase::Main)?;
     let slot = lane.slot();
     let branch = lane.branch().as_str().to_owned();
