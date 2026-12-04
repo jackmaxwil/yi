@@ -153,6 +153,14 @@ impl Checker {
         }
     }
 
+    /// This checker's gates in `container` and its image: a child's result check runs in the
+    /// child's own container, never the parent's, which does not mount the child's tree.
+    pub(crate) fn placed_in(mut self, container: &crate::node::Container) -> Self {
+        self.wall.container = Some(container.name().to_owned());
+        self.wall.image = Some(container.image().clone());
+        self
+    }
+
     /// Hooks with no sandbox, as a session with no broker has.
     pub fn from_hooks(hooks: Option<Arc<crate::claude_hooks::Hooks>>) -> Self {
         Self::new(hooks, None, crate::wall::Wall::default())
@@ -175,7 +183,8 @@ impl Checker {
     /// the sandbox the same command met in bash. Yolo contains nothing, but under a launch wall.
     fn profile(&self, cwd: &std::path::Path) -> Option<yi_tools::Sandbox> {
         let broker = self.broker.as_ref()?;
-        if broker.mode() == yi_permission::PermissionMode::Yolo && !self.wall.binding() {
+        let held = self.wall.binding() || broker.holds_scope();
+        if broker.mode() == yi_permission::PermissionMode::Yolo && !held {
             return None;
         }
         broker.sandbox_for(cwd, &self.wall, &broker.kept_writes())
@@ -185,8 +194,14 @@ impl Checker {
     /// with that spawn's proxy lease. Past a failed lease a check has no network, as its output says.
     pub(crate) fn shell(&self, shell: &str, script: &str, cwd: &std::path::Path) -> CheckShell {
         // Invariant: a container child's commands never run on the host, a check included.
-        let placed = (self.wall.container.as_deref())
-            .map(|container| yi_tools::jobs::in_container(container, cwd, script));
+        // Invariant: a tree its container does not mount (a warm copy) gets a one-shot container.
+        let once = (self.wall.container.as_deref())
+            .is_some_and(|container| !crate::node::mounts(container, cwd));
+        let placed =
+            (self.wall.container.as_deref()).map(|container| match (&self.wall.image, once) {
+                (Some(image), true) => crate::node::run_once(image, cwd, script),
+                _ => yi_tools::jobs::in_container(container, cwd, script),
+            });
         let (run, sweep) = placed.map_or((None, None), |(run, sweep)| (Some(run), Some(sweep)));
         let profile = run.is_none().then(|| self.profile(cwd)).flatten();
         let lease = (profile.as_ref().and(self.broker.as_ref()))
@@ -203,7 +218,15 @@ impl Checker {
             command,
             lease,
             sweep,
+            removes: once,
         }
+    }
+
+    /// The write scope of the holder this checker answers for, empty with none.
+    pub(crate) fn scope_globs(&self) -> Vec<String> {
+        (self.broker.iter())
+            .flat_map(|broker| broker.scope_globs())
+            .collect()
     }
 
     /// A launch wall's refusal of a check no sandbox profile holds, or none holds the network of.
@@ -214,7 +237,10 @@ impl Checker {
         );
         let effect = crate::wall::table::Effect::Check.name();
         let lift = crate::wall::table::LAUNCHED;
-        (self.wall.table).unconfined(effect, (&self.wall, contained, network), lift)
+        let scoped = (self.broker.as_ref()).is_some_and(|broker| broker.holds_scope());
+        (self.wall.table)
+            .unconfined(effect, (&self.wall, contained, network), lift)
+            .or_else(|| (self.wall.table.scope_unconfined(effect, contained)).filter(|_| scoped))
     }
 
     /// What the sandbox stopped in this run, in the words a contained bash failure gets.
@@ -1195,6 +1221,7 @@ mod sweep_tests {
             command,
             lease: None,
             sweep: Some(format!("touch '{}'", marker.display())),
+            removes: false,
         };
         let cancelled: yi_tools::CancelFlag = Arc::new(|| true);
         let capture = captured(shell, None, &cancelled)?;
@@ -1217,6 +1244,7 @@ mod sweep_tests {
             command,
             lease: None,
             sweep: Some("exit 23".to_owned()),
+            removes: false,
         };
         let cancelled: yi_tools::CancelFlag = Arc::new(|| true);
         let capture = captured(shell, None, &cancelled)?;

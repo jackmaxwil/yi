@@ -33,6 +33,7 @@ impl AcpState {
         );
         let shower = self.shower(&session_id);
         let (build, wake) = (Arc::clone(&self.build), self.wake.upgrade());
+        let words = self.launched.get(&session_id).cloned();
         let (done_tx, done) = std::sync::mpsc::channel();
         let id = session_id.clone();
         let spawned = std::thread::Builder::new()
@@ -41,7 +42,7 @@ impl AcpState {
                 yi_types::trace::name_thread("attach");
                 let built = {
                     let _span = yi_types::trace::span("acp.build_session").arg("session", &*id);
-                    build(Some(asker), shower, Some(&id))
+                    build(Some(asker), shower, Some(&id), words.as_ref())
                 };
                 let _ = done_tx.send(built);
                 if let Some(wake) = wake {

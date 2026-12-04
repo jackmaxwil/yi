@@ -20,6 +20,8 @@ pub struct HostRegistry {
     handles: Arc<Mutex<Vec<yi_tools::JobId>>>,
     wall: crate::wall::Wall,
     trees: Arc<std::sync::OnceLock<Arc<TreeLookup>>>,
+    /// The wall's container, read as `exec.spawn` runs, since the wall is set after it registers.
+    container: Arc<std::sync::OnceLock<String>>,
 }
 
 impl HostRegistry {
@@ -34,6 +36,9 @@ impl HostRegistry {
     pub fn with_wall(mut self, wall: crate::wall::Wall) -> Self {
         if wall.binding() {
             let _a_host_lookup_set_first_stands = self.trees.set(Arc::new(|_: &str| None));
+        }
+        if let Some(name) = &wall.container {
+            let _one_wall_per_registry = self.container.set(name.clone());
         }
         self.wall = wall;
         self
@@ -60,8 +65,10 @@ impl HostRegistry {
         sandbox: impl Fn() -> Option<yi_tools::Sandbox> + Send + Sync + 'static,
     ) {
         let (spawned, trees) = (Arc::clone(&self.handles), Arc::clone(&self.trees));
+        let container = Arc::clone(&self.container);
         self.register("exec.spawn", move |payload| {
             let (cwd, trees) = (cwd.clone(), trees.get().cloned());
+            let container = container.get().cloned();
             let sandbox = sandbox();
             let spawn = spawn.clone();
             let spawned = Arc::clone(&spawned);
@@ -77,6 +84,14 @@ impl HostRegistry {
                 let command = command.to_owned();
                 let tree = payload.str_of("tree").map(str::to_owned);
                 let id = tokio::task::spawn_blocking(move || {
+                    // Invariant: a contained session's cell starts no command on the host (D286).
+                    if let Some(container) = &container {
+                        if tree.is_some() {
+                            return Err("exec.spawn tree= runs in a child's fork, outside this session's container: run bash in the child".to_owned());
+                        }
+                        let (run, sweep) = yi_tools::jobs::in_container(container, &cwd, &command);
+                        return yi_tools::jobs::spawn_placed_job(&command, &cwd, &cancelled, (&run, &sweep));
+                    }
                     let Some(name) = tree else {
                         let (sandbox, spawn) = (sandbox.as_ref(), spawn.as_ref());
                         return yi_tools::jobs::spawn_job(
@@ -96,7 +111,8 @@ impl HostRegistry {
                         sandbox.deny_read.extend(read);
                         sandbox.walled.extend(write.iter().cloned());
                         sandbox.deny_write.extend(write);
-                        sandbox
+                        let globs = (sandbox.scope.as_ref()).map(|scope| scope.globs.clone());
+                        sandbox.scoped(&at, &globs.unwrap_or_default())
                     });
                     yi_tools::jobs::spawn_job(&command, &at, &cancelled, sandbox.as_ref(), None)
                 })

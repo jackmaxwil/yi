@@ -1,0 +1,4 @@
+[
+  {"denyWrite": [], "denyRead": [], "denyUrl": [], "container": "alpine:3.20"},
+  {"denyWrite": [], "denyRead": ["/repo/.env"], "denyUrl": []}
+]
