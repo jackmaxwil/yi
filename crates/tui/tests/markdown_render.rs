@@ -326,3 +326,15 @@ fn a_thought_renders_code_plain_and_reads_the_same() -> TestResult {
     assert_eq!(thought, expected);
     Ok(())
 }
+
+#[test]
+fn every_body_row_of_a_table_is_ruled_off_from_the_next() -> TestResult {
+    let table = rows("| a | b |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |\n| 5 | 6 |", 30);
+    println!("{}", table.join("\n"));
+    let rules = table.iter().filter(|row| row.starts_with('├')).count();
+    assert_eq!(
+        rules, 3,
+        "header rule plus one between each body row: {table:?}"
+    );
+    Ok(())
+}

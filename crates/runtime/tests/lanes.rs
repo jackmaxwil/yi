@@ -822,8 +822,14 @@ fn a_clean_submodule_frees_its_lane_and_an_edit_in_it_keeps_it() -> TestResult {
     std::fs::write(sub.join("file.txt"), "edited\n")?;
     assert_eq!(lane.release()?.to_string(), "1 uncommitted path");
     let back = pool.claim("s-one", ClaimBase::Main)?;
-    std::fs::write(back.path().join("sub/file.txt"), "one\n")?;
+    let slow = back.path().join("sub");
+    // Incident: on a loaded machine the clean read outran the claim's three-second scan budget and
+    // the release kept the lane as "1 uncommitted path"; a filter makes the read that slow here.
+    git(&slow, &["config", "filter.slow.clean", "sleep 4; cat"])?;
+    std::fs::write(slow.join(".git/info/attributes"), "* filter=slow\n")?;
+    std::fs::write(slow.join("file.txt"), "one\n")?;
     assert_eq!(back.release()?.to_string(), "0 uncommitted paths");
+    git(&slow, &["config", "--unset", "filter.slow.clean"])?;
     let again = pool.claim("s-one", ClaimBase::Main)?;
     let sub = again.path().join("sub");
     // The incident the parent's own status read names: a config that hides new files reads clean.
@@ -4141,7 +4147,7 @@ fn a_failed_sync_starts_the_session_with_a_notice() -> TestResult {
     git(&rig.repo, &["add", "uv.lock"])?;
     git(&rig.repo, &["commit", "-qm", "lock"])?;
     let pool = rig.pool(1)?;
-    let (lane, notice) = yi_runtime::lane::land::claim_root(&pool, "s-soft")?;
+    let (lane, notice) = yi_runtime::lane::land::claim_root(&pool, "s-soft", &[])?;
     let notice = notice.ok_or("a failed sync said nothing")?;
     assert!(
         notice.starts_with(&format!("lane {}: toolchain sync failed", lane.slot())),
@@ -4152,6 +4158,21 @@ fn a_failed_sync_starts_the_session_with_a_notice() -> TestResult {
         "{notice}"
     );
     assert!(!notice.contains('\n'), "one line: {notice}");
+    Ok(())
+}
+
+/// Dies with a kept lane re-synced outside the scope of the session that reclaims it.
+#[test]
+fn a_scoped_claim_syncs_under_the_holders_scope() -> TestResult {
+    let rig = Rig::new("scoped-sync")?;
+    std::fs::write(rig.repo.join("uv.lock"), "not a lockfile\n")?;
+    git(&rig.repo, &["add", "uv.lock"])?;
+    git(&rig.repo, &["commit", "-qm", "lock"])?;
+    let pool = rig.pool(1)?;
+    let scope = ["docs/**".to_owned()];
+    let (_, notice) = yi_runtime::lane::land::claim_root(&pool, "s-scoped", &scope)?;
+    let notice = notice.ok_or("a failed sync said nothing")?;
+    assert!(notice.contains("write scope (docs/**)"), "{notice}");
     Ok(())
 }
 
@@ -4881,6 +4902,10 @@ fn an_orphan_whose_branch_squash_merged_is_a_free_slot() -> TestResult {
 fn a_question_git_could_not_answer_keeps_the_branch_and_says_why() -> TestResult {
     let rig = ladder("rung-kept")?;
     let pool = rig.pool(1)?;
+    // Incident: these 257 commits set off git's background gc, whose repack raced the reap's
+    // diff ("Could not read <commit>"), and the branch was kept for that reason instead.
+    git(&rig.repo, &["config", "gc.auto", "0"])?;
+    git(&rig.repo, &["config", "maintenance.auto", "false"])?;
     let lane = pool.claim("s-long", ClaimBase::Main)?;
     let slot = lane.slot();
     let branch = lane.branch().as_str().to_owned();

@@ -199,6 +199,7 @@ fn build_session(
     if faux {
         yi_runtime::lane::forbid_fetch();
     }
+    lanes::placeable(args, &home)?;
     let claiming = yi_types::trace::span("build_session.claim_lane");
     let claimed = claim_lane(args, &home, session_id);
     drop(claiming);
@@ -219,8 +220,10 @@ fn build_session(
     args.launch_name()?;
     if let Some(tokens) = args.tokens {
         session.set_token_lease(yi_types::plan::doc::TokenBudget(tokens));
+        session.charge_token_lease(args.reopen.spent);
     }
-    let wall = args.wall(&cwd, &work)?;
+    let mut wall = args.wall(&cwd, &work)?;
+    let container = lanes::contain(args, lane.as_ref(), &mut wall)?;
     let broker = std::sync::Arc::new(
         yi_runtime::PermissionBroker::new(
             args.mode,
@@ -359,13 +362,15 @@ fn build_session(
         eprintln!("warning: {why}");
     }
     yi_runtime::cache_miss::attach(&session);
-    session.set_lane(yi_runtime::lane::land::LaneHandle::new(
+    let lane = yi_runtime::lane::land::LaneHandle::new(
         lane,
         pool,
         configured_lanes().land,
         session.events_sender(),
         session.heartbeat_hook(),
-    ));
+    );
+    lane.hold_container(container);
+    session.set_lane(lane);
     Ok((session, host))
 }
 
@@ -933,15 +938,17 @@ fn run_acp(args: &Args) -> i32 {
         Ok(runtime) => runtime,
         Err(code) => return code,
     };
-    let build_args = args.clone();
+    let build_args = args.acp_launch();
     let defaults_args = args.clone();
+    let admit_args = build_args.clone();
     let build: yi_acp::SessionBuilder = {
         let runtime_handle = runtime.handle().clone();
-        std::sync::Arc::new(move |asker, shower, session| {
+        std::sync::Arc::new(move |asker, shower, session, words| {
             let _guard = runtime_handle.enter();
             let kind = acp_session_kind(build_args.headless);
             let shown = |refused: Refused| format!("{} [{}]", refused.reason, refused.class);
-            let args = build_args.kept(session).map_err(shown)?;
+            let given = words.map_or_else(|| Ok(build_args.clone()), |w| build_args.with_words(w));
+            let args = given.and_then(|args| args.kept(session)).map_err(shown)?;
             build_session(&args, asker, shower, session, false, kind).map_err(shown)
         })
     };
@@ -949,6 +956,7 @@ fn run_acp(args: &Args) -> i32 {
         session_dir: default_session_dir(args),
         cwd: effective_cwd(args),
         build,
+        admit: std::sync::Arc::new(move |words| admit_args.admit(words)),
         agent_version: env!("ARCHITECTURE_VERSION").to_owned(),
         name,
         defaults: std::sync::Arc::new(move || {

@@ -140,6 +140,14 @@ impl super::AgentSession {
         }
     }
 
+    /// What a reopened session's stored replies already spent under the limit it restored.
+    pub fn charge_token_lease(&self, fresh: u64) {
+        if let Ok(mut lease) = self.shared.lease.lock() {
+            let cap = lease.0;
+            lease.1.charge(fresh, cap);
+        }
+    }
+
     pub fn lease_spent(&self) -> Option<yi_types::plan::doc::TokenBudget> {
         let lease = self.shared.lease.lock().ok()?;
         let spent = lease.0.filter(|_| lease.2);
