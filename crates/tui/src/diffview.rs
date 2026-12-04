@@ -1,4 +1,4 @@
-use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag};
+use pulldown_cmark::{Event, Options, Parser, Tag};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr;
@@ -39,6 +39,8 @@ struct Row {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 struct Hunk {
     rows: Vec<Row>,
+    /// Invariant: only a hunk read from line one knows which of its rows sit in a fence.
+    top: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,7 +82,10 @@ fn parse(patch: &str) -> Vec<FileDiff> {
             if let Some((old, new)) = hunk_starts(line) {
                 old_no = old;
                 new_no = new;
-                file.hunks.push(Hunk::default());
+                file.hunks.push(Hunk {
+                    rows: Vec::new(),
+                    top: old <= 1 && new <= 1,
+                });
             }
             continue;
         }
@@ -271,16 +276,16 @@ fn row_lines(
     width: usize,
     theme: &Theme,
     mut lang: Option<&mut Lang>,
-    blocks: Option<&[Option<Vec<Line<'static>>>]>,
+    prose: bool,
 ) -> Vec<Line<'static>> {
     let Some(row) = rows.get(index) else {
         return Vec::new();
     };
     let emphasis = emphasis_for(rows, index);
-    let prose = blocks.is_some();
-    let visual = blocks
-        .and_then(|rows| rows.get(index))
-        .and_then(Option::as_deref);
+    let width_left = content_width(gutter_width, width);
+    let drawn = prose
+        .then(|| prose_lines(&row.text, width_left, theme))
+        .filter(|lines| !lines.is_empty());
     let style = theme.diff_row(row.kind);
     let gutter = if repeats_previous(rows, index) {
         " ".repeat(gutter_width)
@@ -288,14 +293,13 @@ fn row_lines(
         format!("{:>width$}", row.number, width = gutter_width)
     };
     let mut out = Vec::new();
-    let chunks = match visual {
-        Some([]) => vec![Line::default()],
-        Some(lines) => lines.to_vec(),
-        None => split_width(&row.text, content_width(gutter_width, width))
+    let markdown = drawn.is_some();
+    let chunks = drawn.unwrap_or_else(|| {
+        split_width(&row.text, width_left)
             .into_iter()
             .map(Line::raw)
-            .collect(),
-    };
+            .collect()
+    });
     for (chunk_no, chunk) in chunks.into_iter().enumerate() {
         let first = chunk_no == 0;
         let mut spans = vec![
@@ -318,17 +322,20 @@ fn row_lines(
             ),
             Span::styled(" │ ".to_owned(), style.gutter),
         ];
-        if visual.is_some() {
+        if markdown {
+            let base = if row.kind == DiffRowKind::Removed {
+                style.content.add_modifier(Modifier::DIM)
+            } else {
+                style.content
+            };
+            // The row's own colour wins, so polarity still reads where no fill is drawn.
             spans.extend(
-                chunk
-                    .spans
-                    .into_iter()
-                    .map(|span| Span::styled(span.content, style.content.patch(span.style))),
+                (chunk.spans.into_iter())
+                    .map(|span| Span::styled(span.content, span.style.patch(base))),
             );
         } else {
             let chunk = chunk.to_string();
-            match (emphasis.filter(|_| first && !prose), lang.as_deref_mut()) {
-                (None, _) if prose => spans.extend(prose_spans(&chunk, theme, style.content)),
+            match (emphasis.filter(|_| first), lang.as_deref_mut()) {
                 (Some((start, end)), _) => {
                     spans.extend(emphasized(&row.text, &chunk, start, end, &style));
                 }
@@ -351,26 +358,19 @@ fn row_lines(
     out
 }
 
-/// A markdown row drawn as the chat draws it, on the row's own fill: its first rendered line,
-/// since a heading's rule and a block's blank rows belong to a whole document, not one row.
-fn prose_spans(chunk: &str, theme: &Theme, base: Style) -> Vec<Span<'static>> {
-    let indent = chunk.len() - chunk.trim_start().len();
-    let rendered = if indent < 4 {
-        crate::markdown::render(chunk, chunk.chars().count().max(20), theme)
-    } else {
-        Vec::new()
-    };
-    let first = rendered
-        .into_iter()
-        .find(|line| line.spans.iter().any(|s| !s.content.trim().is_empty()));
-    match first {
-        Some(line) => line
-            .spans
-            .into_iter()
-            .map(|span| Span::styled(span.content, base.patch(span.style)))
-            .collect(),
-        None => vec![Span::styled(chunk.to_owned(), base)],
+/// A markdown row drawn as the chat draws it, less a heading's rule and the blank rows around
+/// it; an indented row's meaning (nesting, continuation, code) is its neighbours', so it stays.
+fn prose_lines(text: &str, width: usize, theme: &Theme) -> Vec<Line<'static>> {
+    if text.starts_with(char::is_whitespace) {
+        return Vec::new();
     }
+    crate::markdown::render(text, width, theme)
+        .into_iter()
+        .filter(|line| {
+            let shown = line.to_string();
+            !shown.trim().is_empty() && !shown.trim().chars().all(|ch| ch == '━')
+        })
+        .collect()
 }
 
 /// The range is over the whole row, so a wrapped row carries it on the first
@@ -455,83 +455,45 @@ fn widest(files: &[FileDiff]) -> usize {
     max.to_string().len().max(GUTTER_MIN)
 }
 
-fn markdown_blocks(rows: &[Row], width: usize, theme: &Theme) -> Vec<Option<Vec<Line<'static>>>> {
-    let mut result = vec![None; rows.len()];
-    for old in [true, false] {
-        let mut source = String::new();
-        let mut selected = Vec::new();
-        let mut starts = Vec::new();
-        for (index, row) in rows.iter().enumerate() {
-            if (old && row.kind == DiffRowKind::Added) || (!old && row.kind == DiffRowKind::Removed)
-            {
-                continue;
-            }
-            selected.push(index);
+/// Rows of a markdown hunk kept as source: a fence, a table, html, front matter or a two-row
+/// heading, whose one row alone renders as something it is not. Each side parses as its own file.
+fn markdown_raw(rows: &[Row]) -> Vec<bool> {
+    let mut raw = vec![false; rows.len()];
+    for skipped in [DiffRowKind::Added, DiffRowKind::Removed] {
+        let (mut source, mut starts, mut kept) = (String::new(), Vec::new(), Vec::new());
+        for (index, row) in rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| row.kind != skipped)
+        {
+            kept.push(index);
             starts.push(source.len());
             source.push_str(&row.text);
             source.push('\n');
         }
-        for (event, range) in Parser::new_ext(&source, Options::ENABLE_TABLES).into_offset_iter() {
-            let first = starts.partition_point(|start| {
-                *start < crate::markdown::line_start(&source, range.start)
-            });
+        let options = Options::ENABLE_TABLES | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS;
+        for (event, range) in Parser::new_ext(&source, options).into_offset_iter() {
+            let line = crate::markdown::line_start(&source, range.start);
+            let first = starts.partition_point(|start| *start < line);
             let end = starts.partition_point(|start| *start < range.end);
-            let Some(indices) = selected.get(first..end) else {
-                continue;
+            let whole = match event {
+                Event::Start(Tag::Heading { .. }) => end.saturating_sub(first) > 1,
+                Event::Start(
+                    Tag::CodeBlock(_) | Tag::Table(_) | Tag::HtmlBlock | Tag::MetadataBlock(_),
+                ) => true,
+                _ => false,
             };
-            match event {
-                Event::Start(Tag::Table(_)) => {
-                    let Some(table) = source.get(range) else {
-                        continue;
-                    };
-                    for (position, lines) in crate::markdown::render_diff_table(table, width, theme)
-                    {
-                        let Some(&index) = indices.get(position) else {
-                            continue;
-                        };
-                        if (!old
-                            || rows
-                                .get(index)
-                                .is_some_and(|row| row.kind == DiffRowKind::Removed))
-                            && let Some(slot) = result.get_mut(index)
-                        {
-                            *slot = Some(lines);
-                        }
-                    }
+            if !whole {
+                continue;
+            }
+            for &index in kept.get(first..end).unwrap_or_default() {
+                if let Some(slot) = raw.get_mut(index) {
+                    *slot = true;
                 }
-                Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(_))) => {
-                    let Some(&opening) = indices.first() else {
-                        continue;
-                    };
-                    let Some(opener) = rows.get(opening).map(|row| row.text.trim_start()) else {
-                        continue;
-                    };
-                    let Some(marker) = opener.chars().next() else {
-                        continue;
-                    };
-                    let count = opener.chars().take_while(|ch| *ch == marker).count();
-                    for (position, &index) in indices.iter().enumerate().skip(1) {
-                        let Some(row) = rows.get(index) else { continue };
-                        let closing = position.saturating_add(1) == indices.len()
-                            && row.text.trim().chars().count() >= count
-                            && row.text.trim().chars().all(|ch| ch == marker);
-                        if closing || (old && row.kind != DiffRowKind::Removed) {
-                            continue;
-                        }
-                        let lines = split_width(&row.text, width)
-                            .into_iter()
-                            .map(Line::raw)
-                            .collect();
-                        if let Some(slot) = result.get_mut(index) {
-                            *slot = Some(lines);
-                        }
-                    }
-                }
-                _ => {}
             }
         }
     }
-    result
+    raw
 }
 
 /// Renders a unified patch as transcript rows. `budget` decides how much of a
@@ -563,8 +525,7 @@ pub fn render(patch: &str, width: usize, theme: &Theme, budget: DiffBudget) -> V
                     theme.dim_style(),
                 )));
             }
-            let blocks = prose
-                .then(|| markdown_blocks(&hunk.rows, content_width(gutter_width, width), theme));
+            let raw = (prose && hunk.top).then(|| markdown_raw(&hunk.rows));
             for position in 0..hunk.rows.len() {
                 out.extend(row_lines(
                     &hunk.rows,
@@ -573,7 +534,8 @@ pub fn render(patch: &str, width: usize, theme: &Theme, budget: DiffBudget) -> V
                     width,
                     theme,
                     lang.as_mut(),
-                    blocks.as_deref(),
+                    raw.as_ref()
+                        .is_some_and(|raw| raw.get(position) == Some(&false)),
                 ));
             }
         }

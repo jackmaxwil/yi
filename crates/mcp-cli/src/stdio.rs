@@ -31,6 +31,9 @@ impl StdioTransport {
         )]
         let mut builder = Command::new(command);
         builder.args(args).current_dir(&cwd);
+        for variable in yi_types::HOST_ONLY_VARS {
+            builder.env_remove(variable);
+        }
         for (key, value) in env {
             if let Some(text) = value.as_str() {
                 builder.env(key, text);

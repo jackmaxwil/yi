@@ -692,17 +692,28 @@ class Writes(unittest.IsolatedAsyncioTestCase):
         world.plans = []
         self.assertEqual((await do("rename the thing"), len(called[-1][1][1])), ("_feature", 0), "a task no file matches is built, and no call is spent classing it")
 
-    def slow_route(self, seconds: float, fails: bool = False):
+    def held_route(self, room: float, fails: bool = False) -> asyncio.Event:
+        """A recipe that ends when the returned event is set; a test waits on that, never on a
+        duration, which on a loaded machine woke before the end was reported and failed commits."""
+        release = asyncio.Event()
+
         async def route(task, area=(), tree=None):
-            await asyncio.sleep(seconds)
+            await release.wait()
             if fails:
                 raise RuntimeError("the gate's lane was lost")
             return await tasks.outcome(None, [{"claim": "c"}], [])
 
-        for name, value in (("_route", route), ("ROOM", 0.02)):
+        for name, value in (("_route", route), ("ROOM", room)):
             patch = mock.patch.object(tasks, name, value)
             patch.start()
             self.addCleanup(patch.stop)
+        return release
+
+    async def woken(self, world: "World") -> None:
+        async def ended() -> None:
+            while not world.ended:
+                await asyncio.sleep(0.01)
+        await asyncio.wait_for(ended(), 60)
 
     async def test_do_that_fails_in_time_asks_for_hand_work_in_one_row_instead_of_raising(self) -> None:
         world = self.world()
@@ -728,17 +739,18 @@ class Writes(unittest.IsolatedAsyncioTestCase):
 
     async def test_do_that_ends_in_time_returns_the_outcome_and_wakes_no_one(self) -> None:
         world = self.world()
-        self.slow_route(0)
+        self.held_route(60).set()
         done = await do("anything")
         self.assertEqual((done.summary, world.ended), ("1 proven by tests, 0 left\nproven: c", []))
 
     async def test_do_past_its_cell_hands_back_a_name_goes_on_and_reports_its_end(self) -> None:
         world = self.world()
-        self.slow_route(0.08)
+        release = self.held_route(0.02)
         handed = await do("anything")
         self.assertIn("you are woken when it ends", handed.summary)
         self.assertEqual((await result(handed.running)).running, handed.running, "asked early, it says it is still working")
-        await asyncio.sleep(0.15)
+        release.set()
+        await self.woken(world)
         self.assertEqual(world.ended, [{"name": handed.running, "summary": "1 proven by tests, 0 left"}])
         self.assertEqual((await result()).claims, [{"claim": "c"}], "the newest run is the default")
         with self.assertRaisesRegex(KeyError, "no recipe ran as 'nope'"):
@@ -746,9 +758,10 @@ class Writes(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_recipe_that_fails_past_its_cell_says_so_in_its_wake_and_raises_when_read(self) -> None:
         world = self.world()
-        self.slow_route(0.05, fails=True)
+        release = self.held_route(0.02, fails=True)
         handed = await do("anything")
-        await asyncio.sleep(0.12)
+        release.set()
+        await self.woken(world)
         self.assertIn("it failed: RuntimeError(\"the gate's lane was lost\")", world.ended[0]["summary"])
         with self.assertRaisesRegex(RuntimeError, "lane was lost"):
             await result(handed.running)

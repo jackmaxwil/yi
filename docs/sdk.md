@@ -296,15 +296,22 @@ commit carries the whole new active branch as its ancestors. A reader on `since=
 comes once), but the entries of that branch older than its cursor that it never saw arrive, and on
 a long branch the commit can pass the frame cap and end the stream with `yi.EntriesCut`.
 
+A second limit: a session file that two writers numbered alike loads with a note, and a cursor
+taken before that reload should be discarded.
+
 The store keeps entries, not the event stream: text deltas and tool progress are live only, so
 `since=` is at entry granularity, and an entry's stored form (the whole message, the tool's result)
 is the authoritative one. A live entry arrives when the next message commits; an entry that is not
 a message rides with it. When one commit's ancestry passes the replay frame's cap (512 entries or
 8 MiB), the stream stops with `yi.EntriesCut` at the gap: its message is Yi's own row (`[…] kept K
 of N committed ancestors …`), and it carries `kept`, `total` and `cursor`, the last entry yielded;
-`events(since=cut.cursor)` replays the rest uncapped. On a daemon session `since=` raises `NotYet`:
-the daemon fans a resume's replay out to every client attached to the session, so one program's
-catch-up would replay the transcript into each person's view.
+`events(since=cut.cursor)` replays the rest uncapped. On a daemon session the replay is this
+client's alone: Yi tags each replay frame with the id of the resume that asked for it, and the
+daemon sends the frame only to that client, so a person attached to the session sees none of a
+program's catch-up. A daemon or worker too old to route the replay sends it to every attached
+client; the SDK then raises `yi.Failed` (`events(since=): this daemon (<version>) did not send the
+replay to this client alone …`), after the fact. Since this change every resume's replay goes only
+to the client that asked, a console's included.
 
 ### Watch it work (`examples/stream.py`)
 
@@ -416,7 +423,8 @@ with yi.session() as s:
 
 A session's child verbs are the kernel's own, sent as data over `_yi/host` with the authority of a
 cell this program typed into the session's kernel and no more: the same wall, leases, family cap
-and permission asks. They keep the kernel's names and keywords:
+and permission asks. The cell itself is judged first, as the model's `ipython` call is, ask
+included; a `_yi/host` request skips that step and meets its verb's own gates instead. They keep the kernel's names and keywords:
 
 | Inside Yi's kernel | On a session | Returns |
 |---|---|---|
@@ -804,7 +812,7 @@ one turn at a time: a second `start()` waits for the first's answer.
 | `Turn.steer`, `Turn.cancel` | its own turn, once that turn's prompt has started; `Failed`, sending nothing, while it waits behind another run | the same |
 | `Session.steer`, `Session.cancel` | its own running turn, as on a private session | its own running turn, else the run in flight, whoever started it |
 | `queue` | yes | yes |
-| `events()`, `pending()`, `stats()` | yes | yes; `events(since=)` is `NotYet` (see Not built yet) |
+| `events()`, `pending()`, `stats()` | yes; `events(since=)` replays to this client alone | the same |
 | `approve=` | a function judges only asks raised in this program's own runs; a mode word sets the session's mode | a function, as on a created session; a mode word is `NotYet` |
 | `model=`, `thinking=` | set the session's model and thinking level | `NotYet`: they would change the person's session |
 | `on_ask=` | as on a private session | the same |
@@ -828,6 +836,59 @@ still queued then ends `dropped`); `timeout=` is the way out of those. When the 
 lines behind, as it does to one that stops reading), every wait raises `Failed` saying so.
 
 Every daemon example takes the socket as its first argument and prints its usage without one.
+
+### Launch words on a daemon session
+
+`Daemon.session(cwd=...)` takes a private session's launch words: `scope=`, `deny_write=`,
+`deny_read=`, `deny_url=`, `allow=`, `name=`, `tokens=`, `deadline_s=`, `system=`, `here=` and
+`isolation=` (`"none"` or `"worktree"`; a container is refused, below). They ride the new session's `session/new` as
+`_meta.yi.launch`, and the daemon's worker, which serves every session of that directory, gives
+them to that one session: a session another client opens in the same worker gets none of them.
+Each is read by the code that reads its `yi acp` flag, and a word the worker cannot hold refuses
+the `session/new` before any session exists: a wall it cannot launch raises `yi.WallRefused`, and
+a word of the wrong shape, one the worker does not know, an absolute or climbing scope,
+`here=True` with `isolation="worktree"`, a name another session holds, or a `scope=` that is not
+inside the worker's own `--scope` (words only narrow) raises `yi.Failed`. So does a word past its
+cap, named with its value: at most 64 entries in each list word (`LAUNCH_LIST_MAX`), 1,024 bytes in
+each entry (`LAUNCH_ENTRY_BYTES_MAX`), 32,768 bytes of `system=` (`LAUNCH_SYSTEM_BYTES_MAX`), and a
+name of at most 48 characters. A `session/new` whose `_meta.yi` does not read whole (a field of
+the wrong type beside the words), or that names any key twice, is refused naming the field rather
+than read as one without words; `session/resume`, `session/prompt` and `_yi/queue` refuse a
+`_meta.yi` that does not read whole the same way.
+
+```python
+with yi.connect(sys.argv[1]).session(cwd=".", deny_read=".env", scope="docs/**", system="Be terse.") as s:
+    s.prompt("Tidy the docs.")
+```
+
+Every client that joins the session meets its narrowing. The session journals its wall, its scope,
+its token limit and its deadline (as the instant it runs out) before `session/new` answers, on a
+private `yi acp` as on a daemon. A word and the host's own flag beside it (`yi acp --tokens` or
+`--deadline`) hold as the smaller, and the journal records that one. Three rules then hold. A rebuild no client asked for (a worker swap, a daemon restart, a worker reloading
+an idle session) keeps both limits exactly: the same instant, and the budget with the replies
+stored since it was set counted. A launcher's reopen (`yi ask --continue` or `--session`, `yi acp
+--session`, `yi.session(id)`) runs with the deadline it gives, or none, never one a past launch
+set; it keeps the session's token budget, stored replies counted, unless it gives its own
+`tokens=` (`--tokens`), which is a fresh count for that launch, as before budgets were journaled,
+that no rebuild inside the launch starts again; a fork inherits the session's budget and the replies
+spent before its fork point; and a spent budget's refusal says to reopen with `--tokens N` (`tokens=N`) to give it more. The
+narrowing words are kept on every reopen and never widened. The other words are that worker's for its
+life: a worker started again (the daemon restarted, or the root's worker replaced) reopens the
+session with its narrowing, its limits and its name and without `allow=`, `system=` or the lane
+choice, as a private session reopened by a new process keeps only what it journaled. `system=` is
+the session's from its creation and is not yet recorded with it (apex/yi#2469). A reopen
+(`session/resume`) carrying launch words is refused: they name a new session.
+
+`allow=` widens what runs unasked; a daemon session takes it because any client of the daemon may
+already set the session it opened to `yolo`, which allows every call that a rule could.
+
+A daemon that predates these words opens the session without them. The SDK then deletes that
+session and raises `yi.Failed` naming the words, the binary's version and the session's id (`deny_read:
+this yi (<version>) opened session <id> without them: it ignores `_meta.yi.launch` …; the session
+was deleted`), so a program never holds a session wider than it asked for. When that delete fails
+too, the error says so instead: the session still exists WITHOUT the words, and it names
+`yi sessions rm <id>` to remove it. Such a session holds no prompt, so no title finds it by name,
+and a daemon client's `last=True` opens a new session rather than reopening it.
 
 ### List the daemon's sessions (`examples/daemon_list.py`)
 
@@ -898,14 +959,15 @@ level set on a created session outlasts `close()`.
 `model=` (`"provider/id"` or a `testing.faux` model), `thinking=`, `cwd=`, `here=`
 (work in this directory, not a lane), `isolation=` (where the root works, below), `system=` (extra system text), `approve=`, `on_ask=`,
 `tools=` (`@yi.tool` functions), `session_dir=` (where the session's files are written, `--session-dir`),
-`deadline_s=` (the session's wall clock in seconds from its open, `--deadline`, which Yi counts down to the
+`deadline_s=` (the session's wall clock in seconds from its launch, `--deadline`, which Yi counts down to the
 model and enforces; under 1 second raises `ValueError`), `unattended=True` (`--headless`: the session is built as
 headless `yi ask` builds one, for nobody to attend: Yi's unattended system text, a question the model asks
 answered with its own default so the turn goes on instead of ending `asked`, and no command moved to the
 background after 60 s), and on the module functions `home=`, `bin=` and `env=` (a `Yi` for that one call). One `yi acp` process holds one
 root session, so these launch flags are that session's own; `--system` was checked to reach an
-ACP session's system text. On a daemon session, see the section above; `system=`, `here=`,
-`session_dir=`, `deadline_s=`, `unattended=`, `isolation=`, `allow=`, `name=` and `tokens=` raise `NotYet` there, and so does a `testing.faux` model, since `yi serve` refuses `--faux`.
+ACP session's system text. A daemon session takes them on its `session/new` instead (see
+[Launch words on a daemon session](#launch-words-on-a-daemon-session)), except `session_dir=` and
+`unattended=`, which raise `NotYet` there, and so does a `testing.faux` model, since `yi serve` refuses `--faux`.
 
 Where the root works is `here=` and `isolation=` together, passed as `--here` and `--isolation`,
 which `yi ask` takes too and means the same. `isolation=` is the word a child takes from
@@ -918,7 +980,26 @@ which `yi ask` takes too and means the same. `isolation=` is the word a child ta
 | unset | `"none"` | this directory, as `here=True` |
 | unset | `"worktree"` | a lane, even with `lanes.enabled: false` in config and with a `testing.faux` model; outside a repository the session does not open (`Failed`, `yi ask` exits 1: `--isolation worktree: <dir> is in no git repository`), nor in a repository with no commit yet (`<dir> has no commit yet, and a lane starts from one`) or one whose git folder is not the `.git` of a work tree around it (`… so no lane can be claimed for it: work here (--here, or --isolation none)`) |
 | `True` | `"worktree"` | refused at launch, exit 2, no model call: `--isolation worktree: --here works in this directory and claims no lane; give one` |
-| any | `"container:<image>"` | `NotYet`: a root's tools do not run in a container yet (only `bash` moves into one, and a child the root starts without isolation would run its `bash` on the host); a child takes it |
+| unset | `"container:<image>"` | a lane, as `"worktree"`, with every command the session starts run in one container of the image over it (see below) |
+| `True` | `"container:<image>"` | refused at launch, exit 2, no model call: `--isolation container:<image>: a container runs over a lane, and --here works in this directory; give one` |
+
+`isolation="container:<image>"` (`--isolation container:<image>`) starts one container of the image
+over the session's lane, the lane mounted at its own path with its git folders read-only, and runs
+every command the session starts in it: `bash`, a todo, goal or `check=` check, a `spec` check,
+and a cell's `bash()` job. Every child runs its commands in a container too: one started with no
+isolation shares the root's, one asked for `"worktree"` gets its own container of the same image,
+and one asked for another image gets that image. A missing image is pulled once, with a notice on
+stderr; a machine without docker refuses at launch (`Failed`, exit 1, `container: …`). The
+container is removed when the session closes, before its lane is settled, and a root that died
+with one running has it removed by the next session that claims that slot. The session's journal
+holds the image, so `yi.session(id)` or `--session` reopens it in a container of the same image,
+and a reopen asking for another place (`here=True`, `"none"`, `"worktree"`, another image) is
+refused naming it. Its limits: the kernel stays on this machine under the session's sandbox, so
+Python a cell runs itself (not through `bash()`) runs here; `deny_write=`, `deny_read=`,
+`deny_url=` and `scope=` are refused at launch, exit 2, since nothing in the container enforces
+them; and a command in the container has the image's network. Lent tools, user programs, MCP and
+the browser run on this machine, as in any session. A container is an environment (the image's
+toolchain), not a wall: the session's sandbox does not reach inside it.
 
 A lane is cut from `main` (or `origin/main`, else `HEAD`), not from this directory's uncommitted
 work, and when the session closes Yi keeps whatever it left uncommitted there and says so on stderr
@@ -947,16 +1028,31 @@ yi.ask("Fix the eval harness.", scope="evals/**", deny_write=["secrets"], deny_r
 ```
 
 `scope=` (`--scope`) is a glob relative to the working tree: a write inside the tree that no
-scope names is refused in every mode, `yolo` included. Scope is judged on the call itself (a
-`write` or `edit` path, a `grep` apply, a shell command's redirects), not by a sandbox, so a
-program that writes a file its own way (`python -c "open('x', 'w')"`, `curl -o docs/x`) is not
-stopped by it. Where a sandbox exists, outside `yolo`, a scoped session's shell commands all run
-inside it, whatever an allow rule or an approval says: the sandbox holds writes outside the tree (its
-temporary and cache folders aside) and to git's hooks and config, not the scope inside the tree;
-one needing a credential store is refused. A scope alone does not hold what runs on the host: a
-client's lent tool, a program from `~/.yi/tools`, an MCP server and the browser run as without one;
-only a wall's entries refuse them.
-With no sandbox (Linux without one, or `yolo`) a scope is only the call's text. An
+scope names is refused in every mode, `yolo` included. A tool's call is judged on its own words (a
+`write` or `edit` path, a `grep` apply, a shell command's redirects). A scoped session's shell
+commands, kernel cells and `check=` commands run only inside the sandbox, whatever the mode, an
+allow rule or an approval says, and the sandbox holds the scope too: in the tree they write only
+under a folder a glob names whole (`docs`, `docs/`, `docs/**`) that exists as a real directory,
+reached through no link, when the command starts. A program that writes its own way (`python -c
+"open('x', 'w')"`, `curl -o notes/x`) is refused elsewhere in the tree, and the refusal names the
+scope. So a folder the scope names but that does not exist yet takes no shell write until the
+session's `write` tool creates it. A kernel cell meets the folders as they stood when the kernel
+started, so a folder made later takes no cell write until the kernel restarts; a kernel `bash()`
+job, like a shell command, is judged as it starts. A glob naming no whole folder (`src/*.rs`), or a spelling the
+write tool's check matches nothing with (`.`, `docs/..`), opens no folder to them; `**` names
+everything, for the write tool and the shell alike, so the shell writes as with no scope. A
+build's output folder in the tree (`target/`) takes no write unless a glob names it, and git's own
+files are outside every scope, so a scoped shell runs `git status` and `git diff` but not `git
+add` or `git commit`. Outside the tree the temporary folder takes writes, but the shared package
+caches (cargo's registry, uv, npm, pnpm, pip, bun) are read-only, since a build on the host runs
+what they hold: a scoped build cannot download a new dependency. On Linux a folder holding a
+`deny_write` entry takes no new direct child down to that entry, as under any wall, and a tree
+inside the temporary folder costs that folder its new direct children. One needing a credential
+store is refused. A scope alone does not hold what runs on the host: a client's lent tool, a
+program from `~/.yi/tools`, an MCP server and the browser run as without one; only a wall's
+entries refuse them. With no sandbox to hold them (Linux without one, or `yolo`), a scoped
+session runs no shell command and no kernel cell, as a walled one does, and a `check=` command
+runs in the sandbox where one exists, `yolo` included. An
 absolute glob is refused as `yi ask` refuses it, and since `yi acp` builds a session at its first
 prompt, that turn ends `error` with `scope: "/abs/**" is not relative to the working directory`
 and nothing runs.
@@ -1013,9 +1109,9 @@ The session journals its wall and its scope, and a reopen (by id, by name, `last
 record it ever journaled, folded: the union of the deny entries and the narrowest scope any of them
 set, entries as the launch gave them (resolved against the folder the launch ran in; a lane's copy
 is derived again at each open, by the entry's place in the repository, never recorded) and the
-scope relative to the repository's top. At each open the checkout's copy and this run's own
-lane's copy are judged and walled, so a `deny_read` file that lane's index holds refuses the launch
-as the checkout's would. A reopen in a folder the held scope lies outside is refused, naming the
+scope relative to the repository's top. At each open every working copy of the repository is
+judged and walled (the checkout, each lane slot, each fork tree and any other worktree git lists),
+so a `deny_read` file any copy's index holds refuses the launch as the checkout's would. A reopen in a folder the held scope lies outside is refused, naming the
 glob; one the held scope covers (a held `**` reopened in `sub/`) is granted that whole folder. A
 scope given from a folder is refused, as from the top, when it is absolute or climbs out with `..`. A reopen walls
 the held entries and any new ones, and once the wall is judged says on stderr what it kept that its
@@ -1038,33 +1134,62 @@ Limit: a Yi from before this change ignores the scope. Its own reopen of a scope
 unscoped, and the record it writes carries no scope; the scope comes back only on the next open
 by a build that has this change, which folds the earlier record back in.
 
-Limit: only the checkout and this run's own lane are walled. Another lane slot of the same
-repository is neither judged nor walled, so a file there, staged or not, is readable from a walled
-run by its path, by `git -C <slot>`, and by the read tool; a reopen that takes a different slot
-meets the same (apex/yi#2589).
+An entry is walled at its place in every working copy of the repository, read off the disk each
+time a call is gated or a contained command's profile is built, so a lane slot claimed or a child's
+fork tree made after launch is walled for the tools and the shell, for both words, on a reopen and
+in a fork, and a scope holds the same way at the session folder's place in each copy (apex/yi#2589).
+Limit: the kernel's own profile is built once, when it boots. It walls every slot the lane pool can
+hold, made or not, and each worktree that exists then; a worktree made later outside the pool is
+walled for its `bash()` jobs, which build their profile as each starts, but not for a cell's own
+file opens. Limit: a copy is judged against git's store only when a session opens, so a `deny_read`
+file staged in another slot after that is refused at the next open, not before. Limit (Linux): a
+folder holding a walled copy is granted child by child, so where the sandbox may write a copy, a new
+direct child of that folder is refused until the next command's profile is built. The copies come
+from git's own list (`<git dir>/worktrees`, a relative entry read from its own folder, a file such
+as `.DS_Store` beside the entries skipped); a launch whose list cannot be read is refused, and so is
+every call gated, command run, spec check run or kernel booted while it cannot be read, each naming
+the list, and the next one after it reads again is walled. A launch asks git about each `deny_read`
+path's history once for the whole repository and its index and bytes once per copy, four copies at
+a time, and refuses the launch, naming how many copies it judged, if that runs past
+`STORE_CHECK_SECS` (60 s), a bound each git run is given too. Cost: one `deny_read` entry present in
+each copy of a 150-worktree repository adds about 1.4 s to a launch on an Apple M-series Mac. Limit (Linux): when a wall's copies put more than `grant.walk_max` (4,096)
+entries in one folder the sandbox reads through, the rest of that folder is unreadable to a contained
+command, every walled path still unread, and every shell result says so in a `[…]` row. Only
+Linux's sandbox walks a folder this way, so the cut and its row exist on Linux alone.
 
 The session directory is the host's: no write tool or contained command writes under it, whether
 it is `~/.yi/sessions` or a `session_dir=` (`--session-dir`), named relative, absolute or through a link, by any of those spellings or its real path; a hard link made beforehand is not covered. A session
 launched with another session directory does not know this one, so keep a walled session's
 directory out of reach of sessions launched elsewhere: the default store is protected in every
-session. A daemon session refuses all four words with `NotYet`: its workers launch with the
-daemon's own flags.
+session. A session a program creates on a daemon takes all four words for itself alone (see
+[Launch words on a daemon session](#launch-words-on-a-daemon-session)).
 
 What a launch wall does not stop: another name for a walled host (a second domain, a CNAME,
 wildcard DNS, a name resolving to its address), since the proxy compares names; a walled site's
 content fetched through an allowed one (a mirror, a cache, an archive); a local service named by
 this machine's own host name; an ssh config alias for a walled origin; the person's own `/land`,
 the trunk fetch a lane makes as the session starts, and hook commands, which are the person's; and a
-cell the program itself runs with `_yi/kernel_execute`, which is the program's own code and is not judged
-(apex/yi#2518): it runs in the walled kernel's sandbox, which on Linux leaves the network open.
+kernel cell, the model's or one the program sends with `_yi/kernel_execute`, past the gate that judges
+it: it runs in the walled kernel's sandbox, which on Linux leaves the network open.
+
+A cell the program sends with `_yi/kernel_execute` is judged exactly as the model's own `ipython` call
+is: the same mode, allow and gate rules, launch wall and scope, and the same ask, which comes to this
+program's `approve=` as a `session/request_permission` about an `ipython` call (apex/yi#2518). The
+request's `token` comes back on that ask as `_meta.yi.cell`, and yi-sdk answers only the asks
+carrying a token it sent. A rejected cell runs nothing and settles as failed with `Permission
+denied: …`; `session/cancel` takes back a cell's open ask and ends it as cancelled. A cancel is per
+session, not per cell or per client: on a daemon it stops every client's cells and the model's run. The host requests
+a cell makes run as the model's cell's would, except `yi.tools` calls, which only the model's cell makes.
+A cell can leave code in the kernel, a hook, a thread or a patched function, that later acts with
+the model's authority, so send cells only to a session you would let the model run code in.
 
 ### Rules, a name and a token limit for the root
 
 Three more launch words are `yi ask`'s and `yi acp`'s flags on the private session, read by the
 same code as the config or the child's word they mirror. A word Yi refuses is refused at launch,
 with no model call: `Session` and `ask` raise `yi.Failed` carrying `yi acp`'s reason, and `yi ask`
-exits 2 with it on stderr. A daemon session refuses all three with `NotYet`: its workers launch
-with the daemon's own flags.
+exits 2 with it on stderr. A session a program creates on a daemon takes all three for itself
+alone (see [Launch words on a daemon session](#launch-words-on-a-daemon-session)).
 
 `allow=` (`--allow`, `examples/allow.py`) is a rule or a list of them, each exactly a
 `permissions.allow` entry: `TOOL PATTERN`, the pattern a glob over the call as Yi shows it, which
@@ -1080,8 +1205,7 @@ A rule lets a call run that would have asked, as an approval would, and nothing 
 configured deny rule, `scope=`'s check on the call, the launch wall and a protected path refuse it
 first in every mode. In a session with a wall or a scope, a command a rule allows runs inside the
 sandbox, even one that needs the network (through the egress proxy) or would otherwise be run
-outside, and one needing a credential store is refused, as the two sections above say; a scope
-still does not hold a shell's writes inside the tree. With neither, a rule runs a command where
+outside, and one needing a credential store is refused, as the two sections above say. With neither, a rule runs a command where
 an approval would: in the sandbox, or outside it when it needs the network or a credential store. An entry with no space, a blank tool or pattern,
 spaces around either, or a pattern that is not a glob, is refused (``--allow: "x" is not `TOOL
 PATTERN` ``); a config file still accepts spaces around a part, as it always has, and such an entry
@@ -1110,8 +1234,11 @@ passes it is judged by what it is: a finished answer (no tool calls) is kept, an
 `stop` with its text; a reply with tool calls ends the run before any of them runs, `lease_spent`.
 Either way no model request is sent past the limit: a later request in the same run, or any later
 prompt of the session, ends `lease_spent` without a model call. A `lease_spent` answer carries
-`answer.error` naming the limit, and `yi ask` exits 4 with a `final` line of kind `lease_spent`.
-The count is this process's: it starts at zero on a reopen, and children and Yi's own side calls
+`answer.error` naming the limit and the remedy (`reopen it with --tokens N`), and `yi ask` exits 4 with a `final` line of kind `lease_spent`.
+A session opened through `yi acp` (a private session or a daemon one) journals its limit: a reopen
+that names no `--tokens` keeps it, with the replies stored since it was set counted against it, and
+a reopen that names one starts a fresh count at that limit, which may be larger. Children and Yi's
+own side calls
 (a title, a compaction) are not in it, since a child has its own lease. A budgeted child differs on
 the finished answer: one whose last reply passes its lease ends failed (`lease_spent`) with that
 reply's text kept as its preview.
@@ -1163,8 +1290,6 @@ A word or verb whose door the wire lacks raises `yi.NotYet` naming the door; not
 |---|---|---|
 | `ask`, worktree merges, an adapter subscription, the plan scheduler (`plan.run`) on a session | `role=`, `partition=` on a root (a child takes them: `Session.run`) | C: `_yi/host` offers the child, mail, tree, memory and plan verbs, standing work, and tree checks |
 | Changing a joined session's mode, model or thinking | `approve="auto"` and the other mode words, `model=`, `thinking=` | not planned: they would change the person's session |
-| System text on a daemon session | `system=` with `connect()` | apex/yi#2469: `yi serve` refuses `--system` and `session/new` takes none |
-| The lane choice on a daemon session | `here=`, `isolation=` with `connect()` | the daemon's workers take no `--here` or `--isolation`; `lanes.enabled` in its config decides |
-| `events(since=)` on a daemon session | `since=` with `connect()` | the daemon fans a resume's replay out to every attached client |
+| A daemon session's own session directory, or an unattended one | `session_dir=`, `unattended=` with `connect()` | the daemon stores sessions where it does, and its workers take no `--headless`; `session/new` carries neither word |
+| A container daemon session | `isolation="container:<image>"` with `connect()` | not built: the daemon's worker claims no container for one session; the session's `session/new` refuses it too |
 | Check loops on a daemon session | `check=` with `connect()` | not planned: the worker would run a client's command with the daemon's authority, outside its permission gate |
-| A root in a container | `isolation="container:<image>"` | only a child's `bash` moves into a container (D286), and `Wall::under` hands no container down, so a root's unisolated child would run its `bash` on the host; a child takes it: `Session.run(prompt, isolation="container:<image>")` |

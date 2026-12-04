@@ -161,6 +161,16 @@ pub enum Mutation {
 }
 
 impl Mutation {
+    /// A new number for a known line; an unknown one keeps its bytes, so it is left as it is.
+    pub fn set_seq(&mut self, new: u64) {
+        match self {
+            Self::Entry { entry, .. } => entry.set_seq(new),
+            Self::Record { record } => record.set_seq(new),
+            Self::Lane { seq, .. } | Self::Fact { seq, .. } => *seq = new,
+            Self::Other(_) => {}
+        }
+    }
+
     pub fn seq(&self) -> Option<u64> {
         match self {
             Self::Entry { entry, .. } => Some(entry.seq()),

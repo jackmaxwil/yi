@@ -69,6 +69,8 @@ fn parse_header(line: &str, path: &Path) -> Result<JsonlV4Header, SessionError> 
     Ok(header)
 }
 
+/// Invariant: a load reads and never writes. An unended last line is read when it parses whole
+/// and skipped when torn; a store attached to write repairs it ([`SessionStore::prepare_to_write`]).
 pub fn load_session(path: &Path) -> Result<SessionStore, SessionError> {
     let content = fs::read_to_string(path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
@@ -92,23 +94,18 @@ pub fn load_session(path: &Path) -> Result<SessionStore, SessionError> {
         match parsed {
             Ok(mutation) => {
                 store
-                    .replay(mutation, index + 1)
+                    .replay_loaded(mutation, index + 1)
                     .map_err(|error| invalid_file(path, index + 1, error))?;
             }
             Err(error) => {
                 let torn_tail = index == lines.len() - 1
                     && matches!(error.classify(), Category::Syntax | Category::Eof);
                 if torn_tail {
-                    let valid_prefix = format!("{}\n", lines[..index].join("\n"));
-                    publish_atomically(path, valid_prefix.as_bytes())?;
                     return Ok(store);
                 }
                 return Err(invalid_file(path, index + 1, error));
             }
         }
-    }
-    if !content.ends_with('\n') && !content.is_empty() {
-        append_bytes(path, b"\n")?;
     }
     Ok(store)
 }
@@ -135,6 +132,24 @@ fn parse_lines(lines: &[&str]) -> Vec<serde_json::Result<Mutation>> {
             .flat_map(|(chunk, parsing)| parsing.join().unwrap_or_else(|_| parse(chunk)))
             .collect()
     })
+}
+
+/// A torn last line is cut back to the valid prefix and a whole one missing its newline gets
+/// one: the repair a load made on main, now made only by a store about to write.
+pub(crate) fn repair_tail(path: &Path) -> Result<(), SessionError> {
+    let content = fs::read_to_string(path)
+        .map_err(|error| storage_error("Failed to read session", path, error))?;
+    let body = content.strip_suffix('\n').unwrap_or(&content);
+    if let Some((prefix, last)) = body.rsplit_once('\n')
+        && serde_json::from_str::<Mutation>(last)
+            .is_err_and(|error| matches!(error.classify(), Category::Syntax | Category::Eof))
+    {
+        return publish_atomically(path, format!("{prefix}\n").as_bytes());
+    }
+    if !content.ends_with('\n') && !content.is_empty() {
+        append_bytes(path, b"\n")?;
+    }
+    Ok(())
 }
 
 fn append_bytes(path: &Path, bytes: &[u8]) -> Result<(), SessionError> {

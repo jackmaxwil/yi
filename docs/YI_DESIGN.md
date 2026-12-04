@@ -17,7 +17,7 @@ D-rows in [ARCHITECTURE.md](ARCHITECTURE.md) that settle it.
 | MCP | A one-shot CLI (`yi mcp`), compiled into every build, refused unless `mcp.enabled` is true; the agent reaches it through `bash` and the kernel, never a registered tool (§7.6) | D36, D71 |
 | Python | A Jupyter kernel over ZeroMQ, its package embedded in the binary, its toolchain a pinned, verified uv (§9) | D156, D238 |
 | Permission | Modes and rules, a per-segment command classifier, a catastrophic denylist, Seatbelt containment on macOS (§8) | D81, D205 |
-| Worktrees and node | Resource admission: a root session claims a git worktree slot unless `--here`, `lanes.enabled: false` or no repository (§14); one machine is a node card, `~/.yi/node.json`, and with `node.slots` set every live kernel on it takes one of that many slots or shares its family's, unset none waits (§9); a child may run its bash in a local container (§11) | D119, D203, D285, D286 |
+| Worktrees and node | Resource admission: a root session claims a git worktree slot unless `--here`, `lanes.enabled: false` or no repository (§14); one machine is a node card, `~/.yi/node.json`, and with `node.slots` set every live kernel on it takes one of that many slots or shares its family's, unset none waits (§9); a root or a child may run its commands in a local container (§11, §14) | D119, D203, D285, D286 |
 | ACP | v2 only; a lower `protocolVersion` gets a version-mismatch error; the wire is hand-rolled and held to a vendored upstream schema tag (§17.2) | D1, D40, D328 |
 | Workspace | `yi serve` owns sessions; `yi console` is an ACP client over its socket; bare `yi` on a terminal opens the console, `--solo` the TUI (§17) | D95, D118 |
 
@@ -39,7 +39,7 @@ encoding in the console (a terminal pane's PTY is the console's own, §17.4) · 
 Tape pane, a session's ledger over wall time (left when the terminal pane entered) · a keys overlay beside the settings page (the keys are its tab) · a scheduled job that puts its own text in front of the model or runs saved code
 (a tick creates a todo, §15.2) · a polling probe ladder (an `External` probe is an `exec`
 channel wait, D287) · channel consumer groups and a channel home on another machine · placement on another machine, a VM or a
-cloud, and a kernel or agent loop inside a container (a container child's kernel stays on the
+cloud, and a kernel or agent loop inside a container (a contained session's kernel stays on the
 host, D286) · a local model server Yi starts or installs (the Laya classifier sidecar left when
 the classifier moved to Jev through OpenRouter) · a model that reviews an auto-mode ask before the
 user (`models.autoReview`, left for `desktop/`, #2257: the classifier settles what it can and the user
@@ -139,8 +139,9 @@ The file is Pi's v4 session JSONL format, a byte-level contract: a header, then 
 - Lanes are named leaf pointers, `main` first; fork, rewind and navigate create or move a lane,
   never copy or delete. `LaneRecord`s are preserved; Yi keeps no operation log. Goal and plan are
   facts outside the entry tree, so compaction cannot drop them.
-- A last line failing as JSON syntax or EOF is a torn write: the file is atomically rewritten to
-  its valid prefix. Any other bad line fails the load.
+- A load never writes. A last line failing as JSON syntax or EOF is a torn write: the load skips
+  it, and the store's first write atomically rewrites the file to its valid prefix (a whole last
+  line missing its newline is read and gets one). Any other bad line fails the load.
 - `pi_v4_fixtures_roundtrip_byte_identical` re-serializes every line and whole file of
   `crates/types/tests/fixtures/v4-*.jsonl` byte-identically; `JsonlRepo` and `MemRepo` pass one
   suite, `crates/session/tests/conformance.rs`. Ids are validated before any path join.
@@ -961,7 +962,10 @@ A detached `AgentSession` admitted by `SubagentHost` under a lease, a wall and a
   call's processes in the container are killed before its job settles. It is removed when the child's record
   drops (reap, repossession, a failed spawn) and by name at the next spawn on that lane. A node
   whose card lacks `container` refuses before a lane is claimed; a missing image is pulled once
-  with a notice.
+  with a notice. `Wall::under` hands a container and its image to every descendant: a `none`
+  child shares it, a `worktree` child becomes a container child of the same image, and a kernel
+  cell's `exec.spawn` (`bash()`) and a `spec` check run in it. The kernel, and the Python a cell
+  runs itself, stay on the host under the session's sandbox.
 - Admission refuses at lever `family.cap` (16, an eval run's levers raise it to 128) live sessions,
   at depth `rlm.maxDepth` (1, clamped 1..=3), at `family.max_children` (8, up to
   128) workers, and on a taken name (D346).
@@ -1156,7 +1160,15 @@ A lane is a git worktree slot, leased from a per-repository pool and handed back
 - A root session claims one unless `--here`, `lanes.enabled: false`, a cwd outside a repository,
   or `--headless` without `--lanes`. `--isolation worktree` (yi-sdk's `isolation="worktree"`)
   claims one whatever `lanes.enabled` says, refuses a cwd outside a repository, and with `--here`
-  is refused at launch; `--isolation none` is `--here`; `container:` stays a child's.
+  is refused at launch; `--isolation none` is `--here`. `--isolation container:<image>` is a
+  worktree claim plus one container of the image over the lane, journaled in the launch record so
+  a reopen keeps it and refuses another place; with `--here`, a deny word or `--scope` it is
+  refused at launch. The container goes before the lane settles, and `<n>.container` beside the
+  slot lets the next claim remove one a dead root left. A check over a folder that container does
+  not mount runs in a one-shot `docker run --rm` of the image, removed after every run; one a
+  killed `yi` leaves is swept by nothing and lives until its command ends.
+  A scoped session starts no container child, since only a sandbox reads a scope, and a daemon
+  session's `session/new` refuses a container word.
 - The pool is `~/.yi/lanes/<hash>/<n>`, keyed by the common git dir; `pool.lock` serializes
   claims; a slot is live iff a process holds its `.held` flock.
 - A claim resets the slot to `origin/main` (else `main`, `HEAD`, or a given commit), checks out
@@ -1336,7 +1348,7 @@ an unknown method −32601, bad JSON −32700.
 |---|---|---|
 | `initialize`, `session/new`, `session/resume{replayFrom?}`, `session/list` | both | The daemon routes new/resume by cwd and lists from its ledger without a cwd |
 | `session/prompt`, `session/cancel`, `session/close`, `session/delete`, `session/set_config_option` | worker | A prompt is answered `{messageId}` once it is inserted, the id its `user_message` carries; a busy session queues it as a follow-up (§4.3) under the same lock that decides whether to start, so queue order is send order, and answers at once with `{messageId, queuePlace}` (1 is next after the running turn), a close then drops it unrun without a second answer; text and `resource_link` blocks reach the model; config writes carry `type: "id"`, config ids `mode`, `model`, `thought_level` |
-| `_yi/kernel_execute`, `_yi/tracked`, `_yi/branch_diff`, `_yi/why`, `_yi/slash` | worker | Kernel code (§9); tracked paths (≤ 64); the lane's diff against its base; a hunk's blame chain; a session slash verb |
+| `_yi/kernel_execute`, `_yi/tracked`, `_yi/branch_diff`, `_yi/why`, `_yi/slash` | worker | Kernel code (§9), judged as the model's `ipython` call is, ask included; tracked paths (≤ 64); the lane's diff against its base; a hunk's blame chain; a session slash verb |
 | `_yi/heartbeat`, `_yi/goal`, `_yi/steer`, `_yi/rewind`, `_yi/todo`, `_yi/plan`, `_yi/child_answer`, `_yi/child_replay`, `_yi/child_abort` | worker | Solo verbs over the wire (§4, §11, §13, §15) |
 | `_yi/fork{entryId, position}` | worker | A new session branched `before` an entry (answered with the prompt to ask again in `_meta.yi.prefill`) or `at` it, attached beside the source, which keeps its own branch; any other position is refused by name (`AcpForkParams`) |
 | `_yi/shutdown`, `_yi/seen` | daemon | Stop; clear a session's unseen count |
@@ -1578,7 +1590,7 @@ what §18.6 measures: `inherits = "release"`, `opt-level = "z"` (also for
 | `pulldown-cmark` | — | tui | Markdown rendering | — |
 | `syntect` | `parsing`, `regex-fancy`, `dump-load` | tui | syntax highlighting on the pure-Rust regex engine, over bat's grammars cut at build time; `vendor/syntect` patches its manifest to four Unicode tables | `onig` (C engine, banned) |
 | `unicode-width` | — | tui | terminal cell width | — |
-| `rustix` | `fs`, `std`, `stdio`; `pty`, `termios`, `process` in console; `process` in browser (`geteuid`, `test_kill_process`) | permission, browser, console, runtime | `unlinkat` through the parent the read gate opened with no link on its path, so a parent swapped to a link after the judgement deletes nothing behind it (#964); the terminal pane's PTY pair, its window size, `setsid` and `TIOCSCTTY` in the `yi __pty` shim, and the SIGHUP to a closed pane's process group (#1378); `dup2` in `yi __fds`, which puts Chrome's CDP pipe on fds 3 and 4 without a `pre_exec` (#1379); 0.38, the version crossterm already links | an `unsafe` libc call (breaks `forbid(unsafe_code)`); `/dev/fd/N/name` (macOS resolves no name under a directory descriptor); `chdir` into the parent (process-wide); `portable-pty` (wraps libc in unsafe and spawns through `pre_exec`) |
+| `rustix` | `fs`, `std`, `stdio`; `pty`, `termios`, `process` in console; `process` in browser (`geteuid`, `test_kill_process`) and cli (`set_dumpable_behavior`, Linux) | permission, browser, console, runtime, cli | `unlinkat` through the parent the read gate opened with no link on its path, so a parent swapped to a link after the judgement deletes nothing behind it (#964); the terminal pane's PTY pair, its window size, `setsid` and `TIOCSCTTY` in the `yi __pty` shim, and the SIGHUP to a closed pane's process group (#1378); `dup2` in `yi __fds`, which puts Chrome's CDP pipe on fds 3 and 4 without a `pre_exec` (#1379); `PR_SET_DUMPABLE` 0 at `yi`'s start on Linux, so a command the model runs cannot read the provider key from `/proc/<yi>/environ` or `mem`; 0.38, the version crossterm already links | an `unsafe` libc call (breaks `forbid(unsafe_code)`); `/dev/fd/N/name` (macOS resolves no name under a directory descriptor); `chdir` into the parent (process-wide); `portable-pty` (wraps libc in unsafe and spawns through `pre_exec`) |
 | `landlock` | — | cli, Linux only | a contained command restricts itself through the kernel's ruleset calls and execs, with no `unsafe` in Yi: `rustix` has no Landlock calls, and doing them by hand needs `syscall` | hand-written syscalls under `#![forbid(unsafe_code)]`: refused; bubblewrap: a setuid or user-namespace helper CI containers lack |
 | `vt100` | — | console (tui: dev) | the terminal pane's screen: a parsed cell grid with attributes, scrollback, DECCKM and bracketed-paste state (#1378) | `alacritty_terminal` (an event loop and a larger tree); a hand-rolled VT parser |
 

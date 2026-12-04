@@ -182,6 +182,7 @@ fn confined_to(project: &Path) -> Sandbox {
         host_owned: Vec::new(),
         spared: Vec::new(),
         walled: Vec::new(),
+        scope: None,
         loopback: None,
     }
 }
@@ -896,22 +897,33 @@ async fn a_walled_command_reads_its_familys_spill_and_no_dir_made_while_it_runs(
     Ok(())
 }
 
+/// The quickest of three walled echoes with `dirs` other sessions' spill dirs on disk.
+async fn quickest_echo(dirs: usize) -> Result<std::time::Duration, Box<dyn Error>> {
+    let root = Scratch::new(&format!("yi-seam-spill-scale-{dirs}"))?;
+    for index in 0..dirs {
+        std::fs::create_dir_all(root.join(format!("home/.yi/spills/s{index}")))?;
+    }
+    let mut quickest = std::time::Duration::MAX;
+    for _ in 0..3 {
+        let started = std::time::Instant::now();
+        let (results, _) = run_walled_juror(&root, &["echo contained-ok"]).await?;
+        quickest = quickest.min(started.elapsed());
+        assert!(results[0].contains("contained-ok"), "{}", results[0]);
+    }
+    Ok(quickest)
+}
+
 /// #888 review: a profile listing every other session's dir took 7.2 s per command at 600 dirs
 /// and failed to compile near 1000; walling the root costs the same at any count.
 #[tokio::test]
 async fn a_thousand_spill_dirs_leave_a_contained_command_fast() -> TestResult {
     seatbelt()?;
-    let root = Scratch::new("yi-seam-spill-scale")?;
-    for index in 0..1000 {
-        std::fs::create_dir_all(root.join(format!("home/.yi/spills/s{index}")))?;
-    }
-    let started = std::time::Instant::now();
-    let (results, _) = run_walled_juror(&root, &["echo contained-ok"]).await?;
-    let took = started.elapsed();
-    assert!(results[0].contains("contained-ok"), "{}", results[0]);
+    // Incident: a fixed 200 ms bound failed at 202 and 260 ms on loaded machines; the same echo
+    // with no other dirs, timed in this run, is the yardstick, and 10x it still catches a list.
+    let (none, thousand) = (quickest_echo(0).await?, quickest_echo(1000).await?);
     assert!(
-        took < std::time::Duration::from_millis(200),
-        "one echo took {took:?}"
+        thousand <= none.saturating_mul(10),
+        "one echo took {thousand:?} beside 1,000 spill dirs and {none:?} beside none"
     );
     Ok(())
 }

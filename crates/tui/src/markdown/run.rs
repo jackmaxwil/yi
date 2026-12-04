@@ -38,38 +38,6 @@ pub fn render_answer(source: &str, width: usize, theme: &Theme) -> Vec<Line<'sta
     paint(source, width, theme, false, &mut None, false, theme.run)
 }
 
-pub fn render(source: &str, width: usize, theme: &Theme) -> Vec<Line<'static>> {
-    let quiet = quiet(theme);
-    paint(source, width, &quiet, false, &mut None, false, false)
-}
-
-/// Uncoloured code for thoughts, which restyle every span: a 300-line fence spent 47 ms here.
-pub fn render_plain(source: &str, width: usize, theme: &Theme) -> Vec<Line<'static>> {
-    let quiet = quiet(theme);
-    paint(source, width, &quiet, false, &mut None, true, false)
-}
-
-pub(crate) fn render_diff_table(
-    source: &str,
-    width: usize,
-    theme: &Theme,
-) -> Vec<(usize, Vec<Line<'static>>)> {
-    let quiet = quiet(theme);
-    super::paint_grouped(source, width, &quiet, false, &mut None, (true, false), true).1
-}
-
-/// `continued` reopens a fence already on screen: its rail header is drawn once
-/// per block, and `lang` carries the syntax parse state across the commit seam.
-pub fn render_stream(
-    source: &str,
-    width: usize,
-    theme: &Theme,
-    continued: bool,
-    lang: &mut Option<crate::highlight::Lang>,
-) -> Vec<Line<'static>> {
-    paint(source, width, theme, continued, lang, false, false)
-}
-
 /// Ends a fence's header row in its chip when the fence is a shell's or a page's.
 pub(super) fn offer(head: &mut Line<'static>, info: &str, theme: &Theme) {
     let chip = match (is_shell(info), visual(info)) {

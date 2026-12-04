@@ -552,8 +552,8 @@ fn renderer_for(mime: Option<&str>) -> Renderer {
         .map_or(Renderer::Text, |(_, renderer)| *renderer)
 }
 
-/// Untagged text is markdown when at least two different markdown marks show in it: a lone `#`
-/// line is as often a Python comment, a lone `-` line a bullet of plain prose.
+/// Untagged text is markdown when it shows two different marks, one of them a fence, a table
+/// rule or bold: a `#` comment and a `- ` line alone are as often YAML, Python or plain prose.
 fn looks_markdown(text: &str) -> bool {
     let lines = || text.lines().map(str::trim_start);
     let heading = lines().any(|l| {
@@ -563,17 +563,16 @@ fn looks_markdown(text: &str) -> bool {
     let fence = lines().any(|l| l.starts_with("```"));
     let table = lines()
         .any(|l| l.starts_with('|') && l.contains("---") && l.chars().all(|c| "|-: ".contains(c)));
-    let bold = text.matches("**").count() >= 2;
-    let list = lines().any(|l| {
-        l.strip_prefix("- ")
-            .or_else(|| l.strip_prefix("* "))
-            .is_some()
+    let bold = lines().any(|l| {
+        l.matches("**").count() >= 2
+            && l.split("**").skip(1).step_by(2).any(|inner| {
+                inner.starts_with(|c: char| !c.is_whitespace())
+                    && inner.ends_with(|c: char| !c.is_whitespace())
+            })
     });
-    [heading, fence, table, bold, list]
-        .into_iter()
-        .filter(|mark| *mark)
-        .count()
-        >= 2
+    let list = lines().any(|l| l.starts_with("- ") || l.starts_with("* "));
+    let marks = [heading, fence, table, bold, list];
+    (fence || table || bold) && marks.into_iter().filter(|mark| *mark).count() >= 2
 }
 
 fn cap_row(what: &str, cap: &str, next: &str, theme: &Theme) -> Line<'static> {
@@ -695,9 +694,6 @@ fn capped(
     noun: &str,
     theme: &Theme,
 ) -> Vec<Line<'static>> {
-    if language.is_none() && looks_markdown(text) {
-        return markdown_rows(text, &lead, (width, cap, tail, full), noun, theme);
-    }
     let indent = " ".repeat(lead.width());
     let clean: Vec<String> = text
         .lines()
@@ -736,6 +732,20 @@ fn markdown_rows(
     cap_rows(rows, (cap, tail, full), noun, theme)
 }
 
+fn noticed_markdown(
+    text: &str,
+    byte_capped: bool,
+    lead: &Span<'static>,
+    shape: (usize, usize, bool, bool),
+    noun: &str,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
+    let (body, notice) = split_notice(text, byte_capped);
+    let mut rows = markdown_rows(body, lead, shape, noun, theme);
+    rows.extend(notice.map(|row| Line::styled(format!("  {row}"), theme.muted_style())));
+    rows
+}
+
 /// Incident: the notebook's byte-cap notice rode inside a markdown table or fence and drew as a
 /// cell or as code; only a result the cell says was byte-capped has its notice peeled off.
 fn split_notice(result: &str, byte_capped: bool) -> (&str, Option<&str>) {
@@ -762,12 +772,7 @@ fn result_rows(
         (renderer, _) => renderer,
     };
     match renderer {
-        Renderer::Markdown => {
-            let (body, notice) = split_notice(result, byte_capped);
-            let mut rows = markdown_rows(body, &lead, shape, "result", theme);
-            rows.extend(notice.map(|row| Line::styled(format!("  {row}"), theme.muted_style())));
-            rows
-        }
+        Renderer::Markdown => noticed_markdown(result, byte_capped, &lead, shape, "result", theme),
         Renderer::Json => match serde_json::from_str::<serde_json::Value>(result) {
             Ok(value) => {
                 let pretty =
@@ -886,15 +891,27 @@ pub fn notebook_lines(
         let shape = |cap, tail| (width, cap, tail, full);
         let pad = Span::raw("  ");
         let warn = Style::default().fg(theme.warning);
-        out.extend(capped(
-            &cell.stdout,
-            pad.clone(),
-            text,
-            None,
-            shape(STREAM_ROWS, false),
-            "stdout",
-            theme,
-        ));
+        out.extend(if looks_markdown(&cell.stdout) {
+            let shape = shape(STREAM_ROWS, false);
+            noticed_markdown(
+                &cell.stdout,
+                cell.stdout_capped,
+                &pad,
+                shape,
+                "stdout",
+                theme,
+            )
+        } else {
+            capped(
+                &cell.stdout,
+                pad.clone(),
+                text,
+                None,
+                shape(STREAM_ROWS, false),
+                "stdout",
+                theme,
+            )
+        });
         out.extend(capped(
             &cell.stderr,
             pad,

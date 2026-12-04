@@ -86,13 +86,13 @@ pub fn bridge_asker(session_id: String, sink: LineSink, pending: PendingAsks) ->
             let n = *counter;
             format!("perm_{session_id}_{n}")
         };
-        let meta = ask.agent.map(|name| {
-            let mut meta = AcpMeta::default();
-            meta.yi.asker = Some(AcpAsker {
-                child_id: name.to_owned(),
-            });
-            crate::meta_map(&meta)
+        let mut meta = AcpMeta::default();
+        meta.yi.asker = ask.agent.map(|name| AcpAsker {
+            child_id: name.to_owned(),
         });
+        meta.yi.cell = ask.tool_call_id.and_then(crate::cells::token_of);
+        let meta =
+            (meta.yi.asker.is_some() || meta.yi.cell.is_some()).then(|| crate::meta_map(&meta));
         let params = acp::RequestPermissionRequest::new(
             session_id.as_str(),
             ask.title,

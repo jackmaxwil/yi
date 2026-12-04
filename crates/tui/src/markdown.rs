@@ -10,10 +10,8 @@ use words::{code_hue, marked_words};
 mod run;
 mod settled;
 pub(crate) mod words;
-pub use run::{
-    Block, VISUAL_ROWS, chip_blocks, render, render_answer, render_plain, render_stream, run_chip,
-};
-pub(crate) use run::{holds, quiet, render_diff_table, unquote, visual};
+pub use run::{Block, VISUAL_ROWS, chip_blocks, render_answer, run_chip};
+pub(crate) use run::{holds, quiet, unquote, visual};
 pub use settled::Settled;
 
 const CODE_RAIL_INDENT: &str = "│ ";
@@ -377,8 +375,6 @@ struct Builder<'t> {
     visual_from: Option<usize>,
     /// An html or svg fence's mime, what it draws as, and its body while it is read.
     visual_body: Option<(&'static str, run::Shown, String)>,
-    table_groups: Vec<(usize, Vec<Line<'static>>)>,
-    group_tables: bool,
 }
 
 struct ListLevel {
@@ -775,28 +771,45 @@ fn reduce_table(b: &mut Builder, event: &Event) -> bool {
             if let Some(table) = b.table.take() {
                 let prefix = b.prefix();
                 let available = b.width.saturating_sub(prefix.width());
-                let rendered = crate::table::render_grouped(
+                let rendered = crate::table::render(
                     table.header,
                     table.rows,
                     &table.alignments,
                     available,
                     b.theme,
                 );
-                for (index, mut lines) in rendered {
-                    for line in &mut lines {
-                        line.spans.insert(0, Span::raw(prefix.clone()));
-                    }
-                    if b.group_tables {
-                        b.table_groups.push((index, lines));
-                    } else {
-                        b.out.extend(lines);
-                    }
+                for mut line in rendered {
+                    line.spans.insert(0, Span::raw(prefix.clone()));
+                    b.out.push(line);
                 }
             }
         }
         _ => return false,
     }
     true
+}
+
+pub fn render(source: &str, width: usize, theme: &Theme) -> Vec<Line<'static>> {
+    let quiet = run::quiet(theme);
+    paint(source, width, &quiet, false, &mut None, false, false)
+}
+
+/// Uncoloured code for thoughts, which restyle every span: a 300-line fence spent 47 ms here.
+pub fn render_plain(source: &str, width: usize, theme: &Theme) -> Vec<Line<'static>> {
+    let quiet = run::quiet(theme);
+    paint(source, width, &quiet, false, &mut None, true, false)
+}
+
+/// `continued` reopens a fence already on screen: its rail header is drawn once
+/// per block, and `lang` carries the syntax parse state across the commit seam.
+pub fn render_stream(
+    source: &str,
+    width: usize,
+    theme: &Theme,
+    continued: bool,
+    lang: &mut Option<crate::highlight::Lang>,
+) -> Vec<Line<'static>> {
+    paint(source, width, theme, continued, lang, false, false)
 }
 
 fn paint(
@@ -808,19 +821,6 @@ fn paint(
     plain: bool,
     run: bool,
 ) -> Vec<Line<'static>> {
-    paint_grouped(source, width, theme, continued, lang, (plain, run), false).0
-}
-
-fn paint_grouped(
-    source: &str,
-    width: usize,
-    theme: &Theme,
-    continued: bool,
-    lang: &mut Option<crate::highlight::Lang>,
-    mode: (bool, bool),
-    group_tables: bool,
-) -> (Vec<Line<'static>>, Vec<(usize, Vec<Line<'static>>)>) {
-    let (plain, run) = mode;
     count(0, source.len());
     let width = width.max(4);
     let mut b = Builder {
@@ -844,8 +844,6 @@ fn paint_grouped(
         item_gap: None,
         visual_from: None,
         visual_body: None,
-        table_groups: Vec::new(),
-        group_tables,
     };
     for (event, range) in Parser::new_ext(source, OPTIONS).into_offset_iter() {
         // Incident: list looseness, decided by text yet to arrive, re-spaced committed items; an item
@@ -987,5 +985,5 @@ fn paint_grouped(
     while b.out.last().is_some_and(|l| l.spans.is_empty()) {
         b.out.pop();
     }
-    (b.out, b.table_groups)
+    b.out
 }
