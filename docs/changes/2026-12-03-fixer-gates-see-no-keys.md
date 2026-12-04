@@ -15,6 +15,8 @@ shares: #2600 it edits pr_autofix.py elsewhere; this changes the environment the
 shares: #2599 it edits pr_autofix.py elsewhere; this changes the environment the fixer hands its processes
 shares: #2594 it edits pr_autofix.py elsewhere; this changes the environment the fixer hands its processes
 shares: #2635 it adds the fixer's tape rows to pr_autofix.py; this lands first and that one merges main after
+shares: #2641 it edits pr_autofix.py and pr_queue.py elsewhere; this changes the environment the fixer and the queue hand their processes
+shares: #2636 this replaces it whole on a history the secret scan reads clean; #2636 is closed once this one is open
 decision: One allow-list decides what a process that runs a pull request's code may hold: build, locale and path names only, index and proxy URLs without their user:pass, and a provider key only in the one process that calls the model | the fixer's worker ran a pull request's lanes, hooks and guardrail scripts with OPENROUTER_API_KEY in their environment, and a deny-list then still passed AWS_ACCESS_KEY_ID and a proxy's password | go back to a deny-list in `pr_review.token_free`
 ---
 A pull request's code no longer runs beside the model key. The fixer's worker used to run a pull request's gate lanes, its commit hooks and its guardrail scripts with `OPENROUTER_API_KEY` in their environment, so a test or a build script could read the key. The worker process held the key in its own environment too, where any process of the same user can read it.
