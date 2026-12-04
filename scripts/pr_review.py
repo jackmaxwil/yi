@@ -733,6 +733,22 @@ def token_free():
     return {k: v for k, v in os.environ.items() if not re.search("TOKEN|SECRET", k) and k != tape.VAR}
 
 
+# Incident: #2609's fix died on `cargo build` exit 101 and its comment held a traceback alone: cargo's own words were lost.
+BUILD_LINES = 30
+
+
+class Unbuilt(subprocess.CalledProcessError):
+    """yi did not build from the checkout; it reads as cargo's own last lines, scrubbed, with the cut named."""
+
+    def __str__(self):
+        lines = (self.stderr or "").strip().splitlines()
+        cut = (f"[… the last {BUILD_LINES} of {len(lines)} lines, cut at pr_review.BUILD_LINES; `cargo build -p yi-cli` on that "
+               "checkout prints them all]\n") if len(lines) > BUILD_LINES else ""
+        first = next((line for line in lines[:-BUILD_LINES] if line.startswith("error")), None)
+        lead = f"cargo's first error, above the lines below: {first}\n" if first else ""
+        return tape.scrub(f"`{' '.join(self.cmd)}` in {ROOT} exited {self.returncode}; {lead}cargo said:\n{cut}" + "\n".join(lines[-BUILD_LINES:]))
+
+
 def yi_bin():
     """The yi a model call runs; with none built and none on PATH, the first call builds it.
     Incident: 91 of 217 review jobs on 2026-10-12 built yi for 3 minutes, then had nothing to read.
@@ -748,7 +764,9 @@ def yi_bin():
         found = os.environ.get("YI_BIN") or next(
             (str(p) for p in candidates if p.exists() and p.stat().st_mtime >= newest), None)
         if not found:
-            subprocess.run(["cargo", "build", "-q", "-p", "yi-cli"], cwd=ROOT, check=True, env=token_free())
+            built = subprocess.run(["cargo", "build", "-q", "-p", "yi-cli"], cwd=ROOT, capture_output=True, text=True, errors="replace", env=token_free())
+            if built.returncode:
+                raise Unbuilt(built.returncode, built.args, built.stdout, (built.stderr or "") + (built.stdout or ""))
             found = str(debug)
         if not _REFRESHED and not os.environ.get("YI_BIN"):
             # Incident: the bundled catalog lags OpenRouter, so a fresh runner refused the reviewer's
@@ -2486,6 +2504,7 @@ def selfcheck():
             out = pathlib.Path(cwd) / os.environ.get("CARGO_TARGET_DIR", "target") / "debug"
             out.mkdir(parents=True, exist_ok=True)
             (out / "yi").write_text("")
+        return subprocess.CompletedProcess(argv, 0, "", "")
 
     subprocess.run, shutil.which, globals()["ROOT"] = build, (lambda name: None), root
     try:
@@ -2515,6 +2534,17 @@ def selfcheck():
         _REFRESHED.clear()
         os.utime(stale, (time.time() + 60, time.time() + 60))
         assert yi_bin() == str(stale) and not any(b[0] == "cargo" for b in builds), "a binary newer than the source is run as it is"
+        # A build that fails says what cargo said: its last lines, the cut named, a token-shaped word scrubbed.
+        said = [f"   Compiling crate{n} v0.1.0" for n in range(40)] + ["error[E0425]: cannot find value `gone` in this scope", "token: hunter2hunter2"]
+        subprocess.run = lambda argv, **_: subprocess.CompletedProcess(argv, 101, "", "\n".join(said))
+        stale.unlink()
+        (root / "target/debug/yi").unlink()
+        shutil.which = lambda name: None
+        try:
+            yi_bin()
+            raise AssertionError("a failed build of yi returned a binary")
+        except Unbuilt as err:
+            assert "error[E0425]" in str(err) and "exited 101" in str(err) and f"of {len(said)} lines" in str(err) and "hunter2" not in str(err), str(err)
     finally:
         _REFRESHED.clear()
         subprocess.run, shutil.which, globals()["ROOT"] = keep[:3]
@@ -3154,7 +3184,9 @@ def selfcheck():
 
 if __name__ == "__main__":
     if "--selfcheck" in sys.argv[1:]:
-        with forge.watched():
+        with forge.watched(), forge.sealed():
+            # Invariant: the job's clock was read at import, before the seal took REVIEW_JOB_STARTED out; the cases run on a fresh one.
+            JOB_ENDS = time.monotonic() + forge_pr.job_secs("review") - POST_SECS
             selfcheck()
         sys.exit(0)
     print("use `just pr review|fix|sweep`", file=sys.stderr)
