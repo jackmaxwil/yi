@@ -7,7 +7,7 @@ use yi_types::lane::SlotState;
 
 use reap::{Uncommitted, Wiped};
 
-pub(crate) use hostgit::{PLUMBING_CAP, capture, capture_named, git, git_capture, git_fed};
+pub(crate) use hostgit::{PLUMBING_CAP, capture, capture_named, git, git_by, git_capture, git_fed};
 pub use names::{BranchName, Head, Sha};
 
 pub mod carry;
@@ -402,6 +402,16 @@ fn located(cwd: &Path) -> Result<PathBuf, LaneError> {
     }
     remember_repo(cwd, &repo);
     Ok(repo)
+}
+
+/// The repository `cwd` is in and every slot folder its lane pool may hold, made or not, so a
+/// profile built now walls a slot claimed later.
+pub(crate) fn slot_folders(home: &Path, cwd: &Path, slots: u8) -> Option<(PathBuf, Vec<PathBuf>)> {
+    let pool = Pool::open(home, cwd, slots).ok()?;
+    let folders = (0..pool.slots)
+        .map(|slot| pool.slot_path(SlotIndex(slot)))
+        .collect();
+    Some((pool.repo.clone(), folders))
 }
 
 impl Pool {

@@ -103,6 +103,18 @@ impl Table {
         if !wall.binding() || wall.is_empty() {
             return None;
         }
+        if let Some(why) = wall.unlisted() {
+            let reach = format!(
+                "any working copy of this repository, since git's list of them could not be read ({why}) and no call is judged against part of it"
+            );
+            let kinds = kinds(wall, name).into_iter().filter(|(_, has)| *has);
+            return Some(refusal(
+                shown,
+                &reach,
+                &kinds.map(|(kind, _)| kind).collect::<Vec<_>>(),
+                lift,
+            ));
+        }
         if let Some(entry) = wall.unjudged() {
             let why = "no check ever asked git's store about it";
             let reach = format!(
