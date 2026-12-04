@@ -74,21 +74,21 @@
   "notebook_long_cells_rerun_ms": {
    "unit": "ms",
    "budget": 8.3,
-   "measured": 1.374,
+   "measured": 2.049,
    "basis": "docs/rune-notes.md: a frame is 8.3 ms",
    "what": "p95 of 20 view reruns of scene ipython/long-cell, every cell's code 2,000 lines of Python"
   },
   "code_long_lines_open_ms": {
    "unit": "ms",
    "budget": 16.6,
-   "measured": 7.576,
+   "measured": 7.171,
    "basis": "two frames of 8.3 ms (docs/rune-notes.md)",
    "what": "first frame of scene code/mockup after its file becomes 40 lines of 50,000 characters"
   },
   "colour_on_ui_thread_ms": {
    "unit": "ms",
    "budget": 4.2,
-   "measured": 0.828,
+   "measured": 0.743,
    "basis": "half a frame of 8.3 ms, the aim the INLINE_MAX comment states",
    "what": "median of five Colours::of on a Rust text of INLINE_MAX bytes, the most coloured on the UI thread"
   }
