@@ -17,7 +17,7 @@ use yd_core::tokens::Tokens;
 use super::colour::Pending;
 use super::doc::{Cols, Doc, LineNo};
 use super::line::ink::{dots, wave};
-use super::line::{Advance, MAX_LINE_CHARS, Put, Shown, word_at};
+use super::line::{Advance, Put, Shown, word_at};
 use super::marks::{Glyph, GutterMark, LineMarks, Marks, Tint};
 use super::pointer::{CodeEvent, Token};
 use super::rows::{Lines, Row, line_key, line_of, row_at, row_count};
@@ -292,8 +292,7 @@ impl CodeView {
         self.slots
             .iter()
             .for_each(|slot| slot.name.hash(&mut version));
-        let drawn = self.doc.widest().min(MAX_LINE_CHARS.saturating_add(48));
-        let wide = drawn.saturating_add(self.marks.widest());
+        let wide = self.doc.widest().saturating_add(self.marks.widest());
         let width = self.geo.code_x + cells(wide.saturating_add(2)) * self.geo.adv.code;
         let count = row_count(lines, self.slots.len());
         let view = Rc::new(self);

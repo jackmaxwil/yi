@@ -9,13 +9,13 @@ use std::time::Instant;
 use rune::{Key, KeyEvent, Mods, Runtime};
 use support::scene::{WINDOW, runtime, timed};
 use yd_core::command::table::{FLIP_CHAT, Route, Run};
-use yd_core::feed::{ASSETS, FILES, FeedEvent};
+use yd_core::feed::{ASSETS, FeedEvent};
 use yd_core::ids::Millis;
 use yd_core::msg::{Msg, step};
 use yd_core::row::{Row, rows_from_json};
 use yd_core::wire::replay::play;
 use yd_ui::win::{Win, dispatch};
-use yi_desktop::root;
+use yi_desktop::{root, scenes};
 
 type Check = Result<(), Box<dyn Error>>;
 
@@ -210,33 +210,22 @@ fn an_idle_window_draws_nothing() -> Check {
     Ok(())
 }
 
-/// The scene's IPython cells, each with `lines` lines of Python as its code.
-fn long_cells(lines: usize) -> Result<Runtime<Win>, Box<dyn Error>> {
-    let mut rt = window("ipython/cells")?;
-    let code: String = (0..lines)
-        .map(|i| format!("value_{i} = compute({i}, 'text', [1, 2, 3])  # note {i}\n"))
-        .collect();
-    rt.update(move |win: &mut Win, _| {
-        let Ok(mut hub) = win.hub.try_borrow_mut() else {
-            return;
-        };
-        let calls = hub.model.wire.threads.values_mut();
-        let calls = calls.flat_map(|thread| thread.transcript.tools.values_mut());
-        for call in calls.filter(|call| call.name == "ipython") {
-            if let Some(args) = call.args.as_object_mut() {
-                args.insert("code".into(), code.clone().into());
-            }
-        }
-    });
-    for _ in 0..30 {
-        rt.frame(FRAME);
-    }
-    Ok(rt)
+/// Scene `name`'s setup run again on an open window: the next frame draws what it changed.
+fn set_up(rt: &mut Runtime<Win>, name: &str) -> Check {
+    let all = scenes::all();
+    let scene = all.iter().find(|scene| scene.name == name);
+    let setup = scene.ok_or_else(|| format!("no scene {name:?}"))?.setup;
+    setup(&mut *rt.state.hub.try_borrow_mut()?);
+    rt.update(|_, _| {});
+    Ok(())
 }
 
 #[test]
 fn a_notebook_of_long_cells_runs_its_view_again() -> Check {
-    let mut rt = long_cells(2_000)?;
+    let mut rt = window("ipython/long-cell")?;
+    for _ in 0..30 {
+        rt.frame(FRAME);
+    }
     let mut frames = Vec::new();
     for _ in 0..20 {
         rt.update(|_, _| {});
@@ -253,12 +242,7 @@ fn a_notebook_of_long_cells_runs_its_view_again() -> Check {
 #[test]
 fn opening_a_file_of_long_lines() -> Check {
     let mut rt = window("code/mockup")?;
-    let line = format!("{{\"k\": \"{}\"}}\n", "abcdefgh, ".repeat(5_000));
-    let read = Row::new("file:src/middleware/rate_limit.rs")
-        .text("path", "src/middleware/rate_limit.rs")
-        .text("text", line.repeat(40))
-        .text("lines", "40");
-    rt.update(move |win: &mut Win, _| dispatch(win, Msg::Feed(FILES, FeedEvent::Upsert(read))));
+    set_up(&mut rt, "code/long-lines")?;
     report("code_long_lines_open_ms", timed(&mut rt, FRAME));
     Ok(())
 }

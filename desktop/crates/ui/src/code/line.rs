@@ -17,9 +17,14 @@ pub enum Put {
     Cut,
 }
 
-/// Characters of one line drawn. Incident: a 50,000-character line took 23 ms to shape, so a
-/// minified file of 40 of them opened in 214 ms.
+/// Incident: a 50,000-character line took 23 ms to shape, so a minified file of 40 of them
+/// opened in 214 ms. Characters of one line drawn.
 pub const MAX_LINE_CHARS: usize = 2_000;
+
+/// What the line cap draws in place of a line's last `more` characters.
+pub(crate) fn cut_notice(more: usize) -> String {
+    format!(" […] {more} more characters (the line cap, {MAX_LINE_CHARS})")
+}
 
 /// The width of one character cell in the code's face and in the hint's, in points.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -37,6 +42,8 @@ pub struct Shown {
     cells: bool,
     /// Source bytes drawn: the whole line unless the line cap cut it.
     kept: usize,
+    /// Source bytes in the line, drawn or not.
+    len: usize,
 }
 
 impl Shown {
@@ -52,6 +59,7 @@ impl Shown {
             puts: Vec::new(),
             cells: true,
             kept,
+            len: source.len(),
         };
         let mut hints = hints.iter().peekable();
         let mut col = 0usize;
@@ -87,10 +95,7 @@ impl Shown {
         }
         if let Some(rest) = source.get(kept..).filter(|rest| !rest.is_empty()) {
             let start = out.text.len();
-            let more = rest.chars().count();
-            out.text.push_str(&format!(
-                " […] {more} more characters (the line cap, {MAX_LINE_CHARS})"
-            ));
+            out.text.push_str(&cut_notice(rest.chars().count()));
             out.cells = false;
             out.puts.push((start..out.text.len(), Put::Cut));
         }
@@ -132,8 +137,15 @@ impl Shown {
     }
 
     /// How many source bytes are drawn before byte `at`: where a selection that starts or ends
-    /// there starts or ends in the source.
+    /// there starts or ends in the source. Inside or past the line cap's notice, the whole line.
     pub fn source_before(&self, at: usize) -> usize {
+        if self
+            .puts
+            .iter()
+            .any(|(r, put)| *put == Put::Cut && r.start < at)
+        {
+            return self.len;
+        }
         let put: usize = self
             .puts
             .iter()
@@ -364,8 +376,11 @@ mod tests {
         assert_eq!(shown.text(), format!("{whole}{notice}"));
         let end = whole.len();
         assert_eq!(shown.puts(), [(end..end + notice.len(), Put::Cut)]);
-        // A selection ending in the notice copies up to the cut; the notice is never hit.
-        assert_eq!(shown.source_before(shown.text().len()), end);
+        // A selection ending in the notice copies the whole line; one ending at the cut stops
+        // there; the notice is never hit.
+        assert_eq!(shown.source_before(shown.text().len()), longer.len());
+        assert_eq!(shown.source_before(end + 1), longer.len());
+        assert_eq!(shown.source_before(end), end);
         assert_eq!(shown.to_source(end + 3), None);
         // A coloured run past the cut is not drawn; one across it stops at it.
         assert_eq!(shown.drawn(&longer, end..longer.len()), None);

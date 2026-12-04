@@ -155,15 +155,7 @@ impl Drawn<'_> {
             let words = format!(
                 "[…] {MAX_INPUT_LINES} of {total} lines shown (the input cap, {MAX_INPUT_LINES}); press here to copy all {total}"
             );
-            let whole = code.to_owned();
-            text(words.clone())
-                .key(format!("{key}.input.cut"))
-                .font(META)
-                .color(colour(tokens.faint))
-                .wrap()
-                .cursor(Cursor::Pointer)
-                .label(words)
-                .on_press_tx(move |_: &mut Win, tx: &mut Tx| tx.copy(whole.clone()))
+            cut_notice(format!("{key}.input.cut"), words, code, tokens.faint)
         });
         let source = col()
             .grow(1.0)
@@ -295,15 +287,7 @@ impl Drawn<'_> {
             let words = format!(
                 "[…] {MAX_OUTPUT} of {total} characters shown (the output cap, {MAX_OUTPUT}); press here to copy all {total}"
             );
-            let whole = said.to_owned();
-            text(words.clone())
-                .key(format!("{key}.cut"))
-                .font(META)
-                .color(colour(tokens.faint))
-                .wrap()
-                .cursor(Cursor::Pointer)
-                .label(words)
-                .on_press_tx(move |_: &mut Win, tx: &mut Tx| tx.copy(whole.clone()))
+            cut_notice(format!("{key}.cut"), words, said, tokens.faint)
         });
         col()
             .key(key.to_owned())
@@ -420,4 +404,17 @@ fn load(key: &str, picture: &Picture<'_>) -> Option<(Image, (u32, u32))> {
         });
         Some((image, side))
     })
+}
+
+/// A cap's notice, `words` in faint ink; a press copies `whole`, the text before the cap cut it.
+fn cut_notice(key: String, words: String, whole: &str, faint: Rgba) -> El {
+    let whole = whole.to_owned();
+    text(words.clone())
+        .key(key)
+        .font(META)
+        .color(colour(faint))
+        .wrap()
+        .cursor(Cursor::Pointer)
+        .label(words)
+        .on_press_tx(move |_: &mut Win, tx: &mut Tx| tx.copy(whole.clone()))
 }

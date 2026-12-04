@@ -32,13 +32,7 @@ fn cells_of(lines: usize) -> Result<(Window, String), Box<dyn Error>> {
         let mut hub = hub.try_borrow_mut()?;
         hub.stage = Stage::Pane(PaneKind::IPython);
         scenes::cells(&mut hub);
-        let calls = hub.model.wire.threads.values_mut();
-        let calls = calls.flat_map(|thread| thread.transcript.tools.values_mut());
-        for call in calls.filter(|call| call.name == "ipython") {
-            if let Some(args) = call.args.as_object_mut() {
-                args.insert("code".into(), code.clone().into());
-            }
-        }
+        scenes::with_code(&mut hub, &code);
     }
     let mut rt = Runtime::new(
         Win::new(hub, WindowId(0)),

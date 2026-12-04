@@ -18,8 +18,8 @@ const RUNE_CAP: usize = 128 * 1024;
 /// any comment or string the cut fell in before its output is used.
 const OVERLAPS: [usize; 3] = [48, 192, 768];
 
-/// Bytes coloured on the UI thread. Incident: 512 KiB took 18.6 ms in a release build, two
-/// frames; this much is about 2 ms. A longer text draws plain until a worker has coloured it.
+/// Incident: 512 KiB took 18.6 ms to colour in a release build, two frames. Bytes coloured on
+/// the UI thread; a longer text draws plain until a worker has coloured it.
 pub const INLINE_MAX: usize = 64 * 1024;
 
 /// Texts kept ready to draw: the open files of a few panes.
