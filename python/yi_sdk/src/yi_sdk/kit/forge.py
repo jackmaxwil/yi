@@ -184,8 +184,21 @@ def watched():
 FENCED = []
 # Incident: FIXER_STOPS=shadow, set on the forge, reached the fixer's commit hook, whose selfcheck then refused every fix
 # for a day (2026-12-03). The switches a bot reads from its job; a selfcheck starts with none and sets what a case names.
-SWITCHES = ("FIXER_STOPS", "FIXER_TIER_SPLIT", "FIXER_SHADOW", "BOT_ASK", "QUEUE_ROWS", "QUEUE_SHADOW", "REVIEW_SHADOW", "STATE_REPORT",
-            "MERGE_QUEUE", "RECORD_CHANGES", "REVIEW_CAP", "QUEUE_TAPE", "REVIEW_JOB_STARTED")
+# Each with the values the workflows document for it; None is a path or a clock the guardrail fills in (`switched`).
+SWITCHES = {"FIXER_STOPS": ("shadow", "on"), "FIXER_TIER_SPLIT": ("on",), "FIXER_SHADOW": ("on",), "BOT_ASK": ("cli", "sdk"),
+            "QUEUE_ROWS": ("shadow", "on"), "QUEUE_SHADOW": ("on",), "REVIEW_SHADOW": ("on",), "STATE_REPORT": ("on",),
+            "MERGE_QUEUE": ("shadow", "on"), "RECORD_CHANGES": ("on",), "REVIEW_CAP": ("on",), "QUEUE_TAPE": None,
+            "REVIEW_JOB_STARTED": None, "YI_ROUND_AUTHORS": ("yi-bot,jack",), "YI_REVIEW_MODEL": ("openrouter/anthropic/claude-haiku-5.5",),
+            "YI_BIN": None, "CI": ("true",), "GITHUB_ACTIONS": ("true",)}
+ROUNDS = 1 + max(len(values or ()) for values in SWITCHES.values())
+
+
+def switched(n, out):
+    """The NAME=value words of guardrail round `n`: every switch at its n-th documented value (its last once they run
+    out), and in the final round each misspelled, so a selfcheck that reads any value of any switch fails somewhere."""
+    fill = {"QUEUE_TAPE": f"{out}/switched-{n}.tape", "REVIEW_JOB_STARTED": "1", "YI_BIN": f"{out}/switched-{n}-yi"}
+    return [f"{name}={fill[name] if values is None else values[min(n, len(values) - 1)][::-1 if n == ROUNDS - 1 else 1]}"
+            for name, values in SWITCHES.items()]
 
 
 @contextlib.contextmanager
