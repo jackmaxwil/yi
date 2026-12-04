@@ -7,7 +7,7 @@ use yi_types::lane::SlotState;
 
 use reap::{Uncommitted, Wiped};
 
-pub(crate) use hostgit::{PLUMBING_CAP, capture, capture_named, git, git_capture, git_fed};
+pub(crate) use hostgit::{PLUMBING_CAP, capture, capture_named, git, git_by, git_capture, git_fed};
 pub use names::{BranchName, Head, Sha};
 
 pub mod carry;
@@ -402,6 +402,16 @@ fn located(cwd: &Path) -> Result<PathBuf, LaneError> {
     }
     remember_repo(cwd, &repo);
     Ok(repo)
+}
+
+/// The repository `cwd` is in and every slot folder its lane pool may hold, made or not, so a
+/// profile built now walls a slot claimed later.
+pub(crate) fn slot_folders(home: &Path, cwd: &Path, slots: u8) -> Option<(PathBuf, Vec<PathBuf>)> {
+    let pool = Pool::open(home, cwd, slots).ok()?;
+    let folders = (0..pool.slots)
+        .map(|slot| pool.slot_path(SlotIndex(slot)))
+        .collect();
+    Some((pool.repo.clone(), folders))
 }
 
 impl Pool {
@@ -928,7 +938,11 @@ impl Lane {
     pub fn release(self) -> Result<Uncommitted, LaneError> {
         let mut lane = self;
         lane.released = true;
-        let kept = Uncommitted::read(&lane.path, Some(lane.pool.home()))?;
+        // Incident: a clean submodule read slower than the claim's scan budget was kept as one
+        // uncommitted path; a release stalls no spawn, so it waits as long as any other git.
+        let until =
+            std::time::Instant::now().checked_add(std::time::Duration::from_millis(GIT_TIMEOUT_MS));
+        let kept = Uncommitted::read_until(&lane.path, Some(lane.pool.home()), until)?;
         if !kept.is_empty() {
             return Ok(kept);
         }

@@ -30,12 +30,12 @@ const ARTIFACTS_MAX: usize = 2 * yi_types::plan::contract::ITEMS_MAX + 2;
 const ARTIFACT_MAX_BYTES: usize = 1024 * 1024;
 
 /// A top-level `plan` merges into `args`; the guard reads the plan back from the parsed request.
-struct Payload {
-    request_id: String,
-    expected_revision: Option<u64>,
-    args: Map<String, Value>,
+pub(super) struct Payload {
+    pub(super) request_id: String,
+    pub(super) expected_revision: Option<u64>,
+    pub(super) args: Map<String, Value>,
     /// `(media_type, text)` blobs the op's args name by digest, stored before the op applies.
-    artifacts: Vec<(String, String)>,
+    pub(super) artifacts: Vec<(String, String)>,
 }
 
 fn parse_artifacts(payload: &Map<String, Value>) -> Result<Vec<(String, String)>, String> {
@@ -258,7 +258,7 @@ pub(super) fn armed(args: &Map<String, Value>) -> Vec<String> {
     commands
 }
 
-fn answer(
+pub(super) fn answer(
     engine: &PlanEngine,
     actor: &Actor,
     (gate, beat): (Option<&GateFn>, Option<&HeartbeatService>),

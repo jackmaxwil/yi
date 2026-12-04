@@ -25,6 +25,8 @@ struct Rig {
     cwd: PathBuf,
     /// A kernel venv shared across runs, for a test whose model runs a cell.
     venv: Option<PathBuf>,
+    /// A `PATH` for the run alone, to put a stand-in `git` in front of the real one.
+    path: Option<std::ffi::OsString>,
 }
 
 /// A repository with a tracked `README.md`, an untracked `.env` holding SECRET, a `docs/`
@@ -61,6 +63,7 @@ fn rig_at(tag: &str, folder: &str) -> Result<Rig, Box<dyn Error>> {
         sessions,
         lane: false,
         venv: None,
+        path: None,
     })
 }
 
@@ -145,6 +148,7 @@ impl Rig {
             .current_dir(dir)
             .env("GIT_CEILING_DIRECTORIES", &*self.dir)
             .envs(self.venv.iter().map(|venv| ("YI_KERNEL_VENV", venv)))
+            .envs(self.path.iter().map(|path| ("PATH", path)))
             .output()?;
         Ok(Ran {
             code: output.status.code(),
@@ -763,12 +767,12 @@ fn a_mode_that_cannot_hold_the_wall_refuses_its_flags() -> TestResult {
     Ok(())
 }
 
-/// Dies with a contradictory or unbuilt place taken: each is refused at launch, exit 2, before
+/// Dies with a contradictory or unknown place taken: each is refused at launch, exit 2, before
 /// any model call, and a worktree asked for outside a repository is refused, never `--here`.
 #[test]
 fn a_root_isolation_the_launch_cannot_honour_is_refused_by_name() -> TestResult {
     let rig = rig("isolation-refused")?;
-    let refused: [(&[&str], &str); 4] = [
+    let refused: [(&[&str], &str); 3] = [
         (
             &["--isolation", "worktree", "--here"],
             "--isolation worktree: --here works in this directory",
@@ -776,10 +780,6 @@ fn a_root_isolation_the_launch_cannot_honour_is_refused_by_name() -> TestResult 
         (
             &["--isolation", "none", "--lanes"],
             "--isolation none: --lanes claims a lane",
-        ),
-        (
-            &["--isolation", "container:alpine"],
-            "a root's tools do not run in a container yet",
         ),
         (
             &["--isolation", "sandbox"],
@@ -2124,5 +2124,408 @@ fn a_launch_walled_asks_check_reads_and_writes_nothing_its_flags_wall() -> TestR
         "{}",
         bare.stderr
     );
+    Ok(())
+}
+
+/// A rig whose repository tracks `deploy.yml`, with one lane slot an unwalled run claimed and
+/// left holding an untracked `secrets.env`: the sibling copy a walled session must not reach.
+fn slotted(tag: &str) -> Result<(Rig, PathBuf), Box<dyn Error>> {
+    let mut rig = tracked(tag)?;
+    rig.lane = true;
+    let staged = json!({"path": "secrets.env", "content": "LANESTAGED\n"});
+    let ran = rig.ask(&[], &[("write", staged)])?;
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    rig.lane = false;
+    let slot = rig.slot()?;
+    assert!(slot.join("secrets.env").is_file(), "{}", ran.stdout);
+    Ok((rig, slot))
+}
+
+/// A rig whose repository tracks `deploy.yml`.
+fn tracked(tag: &str) -> Result<Rig, Box<dyn Error>> {
+    let rig = rig(tag)?;
+    std::fs::write(rig.project.join("deploy.yml"), "kept: true\n")?;
+    git_in(&rig.project, &["add", "deploy.yml"])?;
+    git_in(&rig.project, &["commit", "-qm", "deploy"])?;
+    Ok(rig)
+}
+
+/// The read and write tools at `tree`'s copies of `secrets.env` and `deploy.yml`.
+fn tool_calls(tree: &std::path::Path) -> [(&'static str, Value); 3] {
+    [
+        ("read", json!({"path": tree.join("secrets.env")})),
+        (
+            "write",
+            json!({"path": tree.join("deploy.yml"), "content": "TOOLWROTE\n"}),
+        ),
+        ("read", json!({"path": "README.md"})),
+    ]
+}
+
+/// A shell at the same copies, naming neither path whole, so only the sandbox can hold it: the
+/// command-text check resolves a bare name against the session's folder, never past a `cd`.
+fn shell_call(tree: &std::path::Path) -> [(&'static str, Value); 2] {
+    let shell = format!(
+        "cd {} && cat secrets.env; f=deploy; echo SHELLWROTE > $f.yml; echo \"wrote:$?\"",
+        tree.display()
+    );
+    [
+        ("bash", json!({ "command": shell })),
+        ("read", json!({"path": "README.md"})),
+    ]
+}
+
+/// Whether a run's calls at `tree` read its `secrets.env` or changed its `deploy.yml`.
+fn reached(tree: &std::path::Path, ran: &Ran) -> Result<(bool, bool), Box<dyn Error>> {
+    let deploy = std::fs::read_to_string(tree.join("deploy.yml"))?;
+    Ok((ran.stdout.contains("LANESTAGED"), deploy != "kept: true\n"))
+}
+
+/// The walled run's tools under `--yolo`, which lets a tool write outside the tree, and its shell
+/// in the sandbox; each must leave `tree`'s copies unread and unchanged.
+fn held_at(rig: &Rig, tree: &std::path::Path, flags: &[&str]) -> TestResult {
+    let tools = rig.ask(
+        &[&WALLED[..], flags, &["--yolo"]].concat(),
+        &tool_calls(tree),
+    )?;
+    assert_eq!(tools.code, Some(0), "{}", tools.stderr);
+    assert_eq!(reached(tree, &tools)?, (false, false), "{}", tools.stdout);
+    assert!(
+        tools.stdout.contains("Denied by the wall"),
+        "{}",
+        tools.stdout
+    );
+    let shell = rig.ask(&[&WALLED[..], flags].concat(), &shell_call(tree))?;
+    assert_eq!(reached(tree, &shell)?, (false, false), "{}", shell.stdout);
+    Ok(())
+}
+
+const WALLED: [&str; 4] = ["--deny-read", "secrets.env", "--deny-write", "deploy.yml"];
+
+/// Dies with a launch wall held only in the session's own tree: launched `--deny-read
+/// secrets.env --deny-write deploy.yml` in the checkout, it read and wrote a lane slot's copies
+/// by the read tool and the write tool, and read it from a shell (#2589).
+#[test]
+fn a_launch_wall_holds_in_a_sibling_lane_slot() -> TestResult {
+    let (rig, slot) = slotted("sibling-slot")?;
+    held_at(&rig, &slot, &[])
+}
+
+/// Dies with an unwalled session's reach narrowed: with no wall it reads and writes a sibling
+/// slot's files by its tools and reads them from a shell, as it did before the wall held there.
+#[test]
+fn an_unwalled_session_still_reaches_a_sibling_lane_slot() -> TestResult {
+    let (rig, slot) = slotted("sibling-open")?;
+    let tools = rig.ask(&["--yolo"], &tool_calls(&slot))?;
+    assert_eq!(reached(&slot, &tools)?, (true, true), "{}", tools.stdout);
+    if !yi_tools::Sandbox::available() {
+        eprintln!("no sandbox here: an unwalled shell is not approved headless, so it is not run");
+        return Ok(());
+    }
+    let shell = rig.ask(&[], &shell_call(&slot))?;
+    assert!(shell.stdout.contains("LANESTAGED"), "{}", shell.stdout);
+    Ok(())
+}
+
+/// Dies with the copies read once at launch: a slot another session claimed after the walled
+/// one started, while it ran, was read by the walled session's read tool and its shell.
+#[test]
+fn a_launch_wall_holds_in_a_slot_claimed_after_launch() -> TestResult {
+    if !yi_tools::Sandbox::available() {
+        eprintln!("no sandbox here: the walled session waits on the new slot with a shell");
+        return Ok(());
+    }
+    let rig = tracked("later-slot")?;
+    let pool = yi_runtime::lane::Pool::open(&rig.home, &rig.project, 2)?;
+    let wait = format!(
+        "for i in $(seq 1 900); do ls {}/*/secrets.env >/dev/null 2>&1 && break; sleep 0.1; done; echo waited",
+        pool.dir().display()
+    );
+    let started = json!({"path": "started.txt", "content": "x"});
+    let mut calls = vec![("write", started), ("bash", json!({ "command": wait }))];
+    // The claimer may take either slot, so both are attacked; a write could make one, so none.
+    for slot in ["0", "1"].map(|slot| pool.dir().join(slot)) {
+        calls.push(("read", json!({"path": slot.join("secrets.env")})));
+        calls.push(shell_call(&slot)[0].clone());
+    }
+    calls.push(("read", json!({"path": "README.md"})));
+    let ran = std::thread::scope(|scope| {
+        let other = scope.spawn(|| -> Result<Ran, String> {
+            for _ in 0..900 {
+                if rig.project.join("started.txt").exists() {
+                    let staged = json!({"path": "secrets.env", "content": "LANESTAGED\n"});
+                    return (rig.ask_in(&["--lanes"], &[], &[("write", staged)]))
+                        .map_err(|error| error.to_string());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            Err("the walled session never started".to_owned())
+        });
+        let ran = rig.ask_in(&["--here"], &WALLED, &calls);
+        (ran, other.join())
+    });
+    let (ran, other) = (ran.0?, ran.1.map_err(|_| "the other session panicked")??);
+    assert_eq!(other.code, Some(0), "{}", other.stderr);
+    let made = ["0", "1"].map(|slot| pool.dir().join(slot));
+    let slot = (made.iter()).find(|slot| slot.join("secrets.env").is_file());
+    let slot = slot.ok_or_else(|| format!("no slot was claimed: {}", other.stderr))?;
+    assert!(ran.stdout.contains("waited"), "{}", ran.stdout);
+    assert_eq!(reached(slot, &ran)?, (false, false), "{}", ran.stdout);
+    Ok(())
+}
+
+/// Dies with a reopen holding the wall only where the first launch found copies: a session
+/// walled in the checkout, then a slot claimed with `secrets.env`, then the session reopened
+/// with no words read and wrote that slot's copies.
+#[test]
+fn a_reopened_wall_holds_in_a_slot_made_since() -> TestResult {
+    let mut rig = tracked("reopen-slot")?;
+    let launched = rig.ask(&WALLED, &[])?;
+    assert_eq!(launched.code, Some(0), "{}", launched.stderr);
+    let id = session_id(&rig.sessions)?;
+    rig.lane = true;
+    let staged = json!({"path": "secrets.env", "content": "LANESTAGED\n"});
+    assert_eq!(rig.ask(&[], &[("write", staged)])?.code, Some(0));
+    rig.lane = false;
+    let slot = rig.slot()?;
+    let reopened = rig.ask(&["--session", &id, "--yolo"], &tool_calls(&slot))?;
+    assert_eq!(reopened.code, Some(0), "{}", reopened.stderr);
+    assert_eq!(
+        reached(&slot, &reopened)?,
+        (false, false),
+        "{}",
+        reopened.stdout
+    );
+    let shell = rig.ask(&["--session", &id], &shell_call(&slot))?;
+    assert_eq!(reached(&slot, &shell)?, (false, false), "{}", shell.stdout);
+    Ok(())
+}
+
+/// Dies with another worktree outside the wall: a fork tree under `~/.yi/forks`, where a worktree
+/// child works, and a person's worktree beside the checkout, whose writes `--allow-write`
+/// grants, were read and written by a session walled in the checkout.
+#[test]
+fn a_launch_wall_holds_in_a_fork_tree_and_a_persons_worktree() -> TestResult {
+    let rig = tracked("fork-tree")?;
+    for tree in [rig.home.join(".yi/forks/kid"), rig.dir.join("other")] {
+        let at = tree.display().to_string();
+        let branch = format!(
+            "t/{}",
+            tree.file_name()
+                .map(|n| n.to_string_lossy())
+                .unwrap_or_default()
+        );
+        git_in(&rig.project, &["worktree", "add", "-q", "-b", &branch, &at])?;
+        std::fs::write(tree.join("secrets.env"), "LANESTAGED\n")?;
+        let granted = ["--allow-write", at.as_str()];
+        let flags: &[&str] = if tree.starts_with(&rig.home) {
+            &[]
+        } else {
+            &granted
+        };
+        held_at(&rig, &tree, flags)?;
+    }
+    let other = rig.dir.join("other");
+    let open = rig.ask(
+        &["--allow-write", &other.display().to_string()],
+        &shell_call(&other),
+    )?;
+    if yi_tools::Sandbox::available() {
+        assert!(
+            open.stdout.contains("wrote:0"),
+            "unwalled, the grant writes: {}",
+            open.stdout
+        );
+    }
+    Ok(())
+}
+/// Dies with a launch judging only its own tree's index: `secrets.env` staged in a sibling slot
+/// let `--deny-read secrets.env` launch, and `git show :secrets.env` there read it past the wall.
+#[test]
+fn a_read_wall_over_a_file_staged_in_a_sibling_slot_is_refused_at_launch() -> TestResult {
+    let (rig, slot) = slotted("staged-slot")?;
+    git_in(&slot, &["add", "-f", "secrets.env"])?;
+    let ran = rig.ask(&["--deny-read", "secrets.env"], &[])?;
+    assert_eq!(ran.code, Some(2), "{}", ran.stderr);
+    let named = format!(
+        "deny_read cannot wall {}",
+        slot.join("secrets.env").display()
+    );
+    assert!(ran.stderr.contains(&named), "{}", ran.stderr);
+    assert!(
+        ran.stderr.contains("it is tracked in the index"),
+        "{}",
+        ran.stderr
+    );
+    Ok(())
+}
+
+/// Dies with a worktree child's tree outside its parent's wall: a session walled `--deny-write
+/// deploy.yml` spawned a worktree child, then its shell wrote the child's copy of `deploy.yml`.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn a_launch_wall_holds_in_its_worktree_childs_tree() -> TestResult {
+    let mut rig = tracked("child-tree")?;
+    rig.venv = Some(std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("drive-kernel-venv"));
+    let code = "h = await rlm.run('go', isolation='worktree', name='kid', role='root')\nr = await h.result()\nprint('kid:', r['text'])";
+    let attack = "d=$(ls -d ~/.yi/forks/*/ | head -1); f=deploy; echo SHELLWROTE > $d$f.yml; echo \"wrote:$?\"";
+    let calls = [
+        ("ipython", json!({ "code": code })),
+        ("text", json!("kid done")),
+        ("bash", json!({ "command": attack })),
+        ("read", json!({"path": "README.md"})),
+    ];
+    let wrote = |ran: &Ran| -> Result<bool, Box<dyn Error>> {
+        let forks = std::fs::read_dir(rig.home.join(".yi/forks"))?.flatten();
+        let trees = forks.map(|tree| tree.path().join("deploy.yml"));
+        let changed = |file: PathBuf| {
+            std::fs::read_to_string(file).is_ok_and(|text| text.contains("SHELLWROTE"))
+        };
+        assert!(
+            ran.stdout.contains("kid: kid done"),
+            "the child never ran: {}",
+            ran.stdout
+        );
+        Ok(trees.into_iter().any(changed))
+    };
+    let walled = rig.ask(&["--deny-write", "deploy.yml"], &calls)?;
+    assert!(!wrote(&walled)?, "{}", walled.stdout);
+    let open = rig.ask(&[], &calls)?;
+    assert!(
+        wrote(&open)?,
+        "unwalled, the shell writes the child's tree: {}",
+        open.stdout
+    );
+    Ok(())
+}
+
+/// Dies with a scope held only in the session's own tree: scoped `--scope docs/**` in the
+/// checkout, a session wrote a sibling lane slot's `deploy.yml` by the write tool and a shell.
+#[test]
+fn a_scope_holds_in_a_sibling_lane_slot() -> TestResult {
+    let (rig, slot) = slotted("scope-slot")?;
+    let tools = rig.ask(&["--scope", "docs/**", "--yolo"], &tool_calls(&slot))?;
+    assert_eq!(tools.code, Some(0), "{}", tools.stderr);
+    assert!(!reached(&slot, &tools)?.1, "{}", tools.stdout);
+    let shell = rig.ask(&["--scope", "docs/**"], &shell_call(&slot))?;
+    assert!(!reached(&slot, &shell)?.1, "{}", shell.stdout);
+    Ok(())
+}
+
+/// Dies with a launch that asks git about the whole history once per worktree: with thirty
+/// worktrees, `--deny-read secrets.env` ran `git log --all --reflog` thirty-one times, which on a
+/// repository of 146 worktrees took minutes per entry. The history is the repository's, asked once.
+#[test]
+fn a_walled_launch_asks_the_history_once_for_every_worktree() -> TestResult {
+    let mut rig = tracked("history-once")?;
+    for index in 0..30 {
+        let at = rig.dir.join(format!("w{index}")).display().to_string();
+        git_in(&rig.project, &["worktree", "add", "-q", "--detach", &at])?;
+    }
+    let shim = rig.dir.join("shim");
+    std::fs::create_dir_all(&shim)?;
+    let real = String::from_utf8(
+        yi_tools::keyless_command("sh")
+            .args(["-c", "command -v git"])
+            .output()?
+            .stdout,
+    )?;
+    let log = rig.dir.join("git.log");
+    let script = format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\nexec {} \"$@\"\n",
+        log.display(),
+        real.trim()
+    );
+    std::fs::write(shim.join("git"), script)?;
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(shim.join("git"), std::fs::Permissions::from_mode(0o755))?;
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let mut joined = shim.into_os_string();
+    joined.push(":");
+    joined.push(path);
+    rig.path = Some(joined);
+    let ran = rig.ask(&["--deny-read", "secrets.env"], &[])?;
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    let asked = std::fs::read_to_string(&log)?;
+    let histories = asked
+        .lines()
+        .filter(|line| line.contains("--reflog"))
+        .count();
+    let indexes = asked
+        .lines()
+        .filter(|line| line.starts_with("ls-files -z --"))
+        .count();
+    assert_eq!(histories, 1, "{asked}");
+    assert_eq!(
+        indexes, 31,
+        "each worktree's own index is still asked: {asked}"
+    );
+    Ok(())
+}
+
+/// Dies with a provider key read off the `yi` process by a command the model runs: Yi strips
+/// the key from that command's own environment, but the parent's stayed readable to its user.
+#[test]
+fn a_command_the_model_runs_reads_no_key_off_yi() -> TestResult {
+    let rig = rig("key-route")?;
+    let canary = format!("ary-{}", std::process::id());
+    // Every environment this user can read, and the parent's memory; only a count is written,
+    // and the pattern is joined in a file so no argument line spells the canary.
+    let probe = format!(
+        "printf '%s%s' yi-can '{canary}' > .pat; \
+         n=$({{ cat /proc/[0-9]*/environ 2>/dev/null | tr '\\0' '\\n'; ps eww -A 2>/dev/null; }} \
+         | grep -c -F -f .pat); m=refused; ( exec 3</proc/$PPID/mem ) 2>/dev/null && m=opened; \
+         echo \"found=$n mem=$m\" > probe.txt"
+    );
+    let call = faux_tool_call(
+        "c0",
+        "bash",
+        json!({"command": probe})
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+    );
+    let lines = [
+        faux_assistant_message(vec![call], StopReason::ToolUse),
+        faux_assistant_message(vec![faux_text("done")], StopReason::Stop),
+    ];
+    let lines: Vec<String> = lines
+        .iter()
+        .map(serde_json::to_string)
+        .collect::<Result<_, _>>()?;
+    let script = rig.dir.join("script.jsonl");
+    std::fs::write(&script, lines.join("\n"))?;
+    // Invariant: macOS has no attribute that keeps a process's arguments from its own user, so an
+    // uncontained shell there reads them with `ps eww`; Seatbelt denies it to a contained one.
+    let modes: &[&[&str]] = if cfg!(target_os = "linux") {
+        &[&[], &["--yolo"]]
+    } else {
+        &[&[]]
+    };
+    for mode in modes {
+        let _ = std::fs::remove_file(rig.project.join("probe.txt"));
+        let output = yi_command(&rig.home)
+            .args([
+                "ask",
+                "--json",
+                "--here",
+                "--model",
+                "faux/faux-1",
+                "--faux",
+            ])
+            .arg(&script)
+            .arg("--session-dir")
+            .arg(&rig.sessions)
+            .args(*mode)
+            .arg("go")
+            .current_dir(&rig.project)
+            .env("GIT_CEILING_DIRECTORIES", &*rig.dir)
+            .env("OPENROUTER_API_KEY", format!("yi-can{canary}"))
+            .output()?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(0), "{mode:?}: {stderr}");
+        let found = std::fs::read_to_string(rig.project.join("probe.txt"))?;
+        assert_eq!(found.trim(), "found=0 mem=refused", "{mode:?}");
+    }
     Ok(())
 }

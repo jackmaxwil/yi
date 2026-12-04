@@ -131,6 +131,14 @@ impl AcpState {
             // Incident: the turn and its queued follow-ups ran on after a close told the client
             // they were cancelled.
             handle.session.stop();
+            // Incident: a title that landed after eviction appended through this handle with
+            // sequence numbers the reload had taken, and the next load refused the session.
+            if let Some(store) = handle.session.store() {
+                yi_runtime::session_store::lock_session(&store).retire();
+            }
+            if let Some(lane) = handle.session.lane() {
+                lane.teardown();
+            }
             let closed = "the session closed before this prompt was inserted";
             refuse(
                 &self.sink,
