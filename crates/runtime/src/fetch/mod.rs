@@ -738,7 +738,10 @@ impl Resolver {
     /// serves a host file judges by this, so no spelling or link reaches a transcript.
     pub(super) fn wall(&self) -> Wall {
         let stores = self.session_stores.iter().filter(|_| !self.wall.is_empty());
-        self.wall.clone().reading_none_of(stores.cloned())
+        self.wall
+            .clone()
+            .everywhere(None)
+            .reading_none_of(stores.cloned())
     }
 
     pub(super) fn plans_dir(&self) -> &std::path::Path {

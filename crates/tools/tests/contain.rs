@@ -294,6 +294,43 @@ fn a_grant_walk_past_its_limit_says_so_and_one_at_it_does_not() -> TestResult {
     Ok(())
 }
 
+/// Dies with the read grant walk's limit cutting silently: a wall copied into every worktree
+/// of a big repository puts thousands of read entries in one folder, and past 4,096 entries the
+/// rest of what it held went unread with no row in any result.
+#[test]
+fn a_read_walk_past_its_limit_says_so_on_every_result_and_one_at_it_does_not() -> TestResult {
+    for (files, cut) in [(4_094, false), (4_095, true)] {
+        let root = Scratch::new(&format!("yi-contain-read-walk-{files}"))?;
+        std::fs::create_dir_all(root.join("walled"))?;
+        for index in 0..files {
+            std::fs::write(root.join(format!("f{index}")), "")?;
+        }
+        let mut sandbox = plain(vec![root.to_path_buf()]);
+        sandbox.deny_read = vec![root.join("walled")];
+        let notice = sandbox.read_walk_notice();
+        assert_eq!(notice.is_some(), cut, "{files} files: {notice:?}");
+        assert_eq!(
+            yi_tools::read_walk_row(&sandbox, true),
+            notice,
+            "{files} files"
+        );
+        assert_eq!(
+            yi_tools::read_walk_row(&sandbox, false),
+            None,
+            "{files} files"
+        );
+        if let Some(notice) = notice {
+            assert!(notice.starts_with("[… granted "), "{notice}");
+            assert!(notice.contains("grant.walk_max 4096"), "{notice}");
+            assert!(
+                notice.contains("every walled path stays unread"),
+                "{notice}"
+            );
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn a_link_to_a_store_is_no_way_around_it() -> TestResult {
     let root = Scratch::new("yi-contain-link")?;

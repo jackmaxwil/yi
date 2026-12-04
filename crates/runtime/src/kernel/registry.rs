@@ -62,7 +62,7 @@ impl HostRegistry {
     pub fn register_exec(
         &mut self,
         (cwd, spawn): (PathBuf, Option<yi_tools::SpawnFn>),
-        sandbox: impl Fn() -> Option<yi_tools::Sandbox> + Send + Sync + 'static,
+        sandbox: impl Fn() -> Result<Option<yi_tools::Sandbox>, String> + Send + Sync + 'static,
     ) {
         let (spawned, trees) = (Arc::clone(&self.handles), Arc::clone(&self.trees));
         let container = Arc::clone(&self.container);
@@ -73,6 +73,7 @@ impl HostRegistry {
             let spawn = spawn.clone();
             let spawned = Arc::clone(&spawned);
             Box::pin(async move {
+                let sandbox = sandbox?;
                 let command = payload
                     .str_of("command")
                     .filter(|command| !command.trim().is_empty())
