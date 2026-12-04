@@ -2670,10 +2670,7 @@ fn prose_marks_its_paths_and_urls() -> TestResult {
 /// Incident: the space after a call's name kept its subject from ever reading as a path.
 #[test]
 fn a_call_head_splits_its_path_into_context_and_name() -> TestResult {
-    let theme = Theme {
-        tool_color: true,
-        ..theme()
-    };
+    let theme = theme();
     let cell = ToolCell {
         name: "read".to_owned(),
         call_id: "t1".to_owned(),

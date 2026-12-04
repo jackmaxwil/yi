@@ -204,7 +204,7 @@ fn live_lines(app: &mut App, spinner: usize, theme: &crate::colors::Theme) -> Ve
         };
         live_lines.extend(rows);
     } else {
-        app.pen_command_cache = crate::cell::CommandCache::default();
+        app.pen_command_cache = crate::result_paint::CommandCache::default();
     }
     for tool in &app.live_tools {
         let since = app.tool_started.get(&tool.call_id);
@@ -372,15 +372,15 @@ pub fn layout_chat(
         if let (Some(mid), Some(label)) =
             (rows.get_mut(usize::from(ORB_ROWS / 2)), app.working_label())
         {
-            let hint = if esc_armed {
-                "esc again to interrupt"
-            } else {
-                "[esc] interrupt"
+            let hint = match (app.running, esc_armed) {
+                (false, _) => "",
+                (true, true) => "  esc again to interrupt",
+                (true, false) => "  [esc] interrupt",
             };
             *mid = Line::from(vec![
                 Span::raw(" ".repeat(usize::from(ORB_COLS) + 2)),
                 Span::styled(label, ratatui::style::Style::default().fg(theme.text)),
-                Span::styled(format!("  {hint}"), theme.dim_style()),
+                Span::styled(hint, theme.dim_style()),
             ]);
         }
         rows

@@ -366,6 +366,30 @@ async fn the_kernel_keeps_no_ipython_history() -> TestResult {
     Ok(())
 }
 
+/// A user cell's names came from a second listing cell after it, a round trip per call.
+#[tokio::test]
+#[ignore = "tier-2 journey: `just journeys`"]
+async fn names_ride_the_cell() -> TestResult {
+    let kernel = manager()?;
+    let counter = "_runs = [0]\nget_ipython().events.register('pre_run_cell', lambda info: _runs.__setitem__(0, _runs[0] + 1))";
+    kernel.execute(counter, ExecuteOptions::default()).await?;
+    kernel
+        .execute("answer = 42", ExecuteOptions::default())
+        .await?;
+    let names = kernel.names_after_cell().await.unwrap_or_default();
+    let runs = kernel
+        .execute("print(_runs[0])", ExecuteOptions::default())
+        .await?;
+    kernel.dispose().await;
+    assert!(names.iter().any(|name| name == "answer"), "{names:?}");
+    assert_eq!(
+        runs.stdout.trim(),
+        "2",
+        "a listing cell ran after the user cell"
+    );
+    Ok(())
+}
+
 /// Incident (#817): kernel code displayed an "image" whose data ended the kitty escape the
 /// console writes it into and made the terminal write the clipboard; the provider then
 /// refused it on every later request. A Pillow PNG through the same display still attaches.

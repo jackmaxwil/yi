@@ -198,11 +198,12 @@ impl App {
     pub(crate) fn reset_transcript(&mut self) {
         self.history.clear();
         self.pending_commit.clear();
+        self.armed_wait = false;
         self.reset_live();
         self.answer = super::AnswerTrack::default();
         self.live_tools.clear();
         self.command_cache.clear();
-        self.pen_command_cache = crate::cell::CommandCache::default();
+        self.pen_command_cache = crate::result_paint::CommandCache::default();
         self.user_turns = 0;
         self.retired_tasks.extend(self.task_order.drain(..));
         self.tasks.clear();

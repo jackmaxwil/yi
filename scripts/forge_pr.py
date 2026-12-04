@@ -984,6 +984,12 @@ def cmd_land(args):
 
 
 def selfcheck():
+    # Incident: FIXER_STOPS, set by the fixer's job, reached a selfcheck there (2026-12-03): every name the bots' jobs set
+    # but a secret is one forge.sealed clears, except the build's own tuning.
+    texts = [(ROOT / f".forgejo/workflows/{job}.yml").read_text() for job in ("autofix", "review", "queue")]
+    set_ = {name for text in texts for name in re.findall(r"^\s+([A-Z][A-Z0-9_]*): (?!\$\{\{ secrets\.)", text, re.M)
+            + re.findall(r'echo "([A-Z][A-Z0-9_]*)=[^"]*" >> "\$GITHUB_ENV"', text)}
+    assert not (loose := set_ - set(forge.SWITCHES) - {"CARGO_BUILD_JOBS"}), f"the bots' jobs set {sorted(loose)}, which no seal clears"
     # The bots' budgets read the workflows' own limit; a workflow that loses it fails here, not mid-run.
     assert job_secs("review") > 0 and job_secs("autofix") > 0
     try:
@@ -1342,8 +1348,9 @@ def selfcheck():
         globals()["bots"] = real_bots
         globals().update(fgj_api=saved_forge[0], repo=saved_forge[1])
     real_measure, _ = fake_measure(([], [], 0, ([], [])))
-    body_file = pathlib.Path(tempfile.gettempdir()) / "forge_pr_selfcheck_body.md"
-    body_file.write_text("## Summary\n\nwords\n")
+    with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as handle:
+        handle.write("## Summary\n\nwords\n")
+    body_file = pathlib.Path(handle.name)
     globals()["pull"] = lambda n: {"number": n, "title": "Keep the gate"}
     try:
         with contextlib.redirect_stdout(io.StringIO()) as seen:
@@ -1364,8 +1371,9 @@ def selfcheck():
     gate.measure = lambda: (([], [], 200, ([], [])), None)
     prefill = "## UI changes\n\nNone.\n"
     unlisted = "".join(f"## {title}\n\nwords\n\n" for title in gate.REQUIRED if title != "UI changes")
-    body_file = pathlib.Path(tempfile.gettempdir()) / "forge_pr_selfcheck_check.md"
-    body_file.write_text(unlisted)
+    with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as handle:
+        handle.write(unlisted)
+    body_file = pathlib.Path(handle.name)
     issue_ok, judged, real_check, real_run = gate.issue_problems, [], check_problems, subprocess.run
     gate.issue_problems = lambda *a: []
     globals()["check_problems"] = lambda title, body: judged.append(body) or real_check(title, body)
@@ -1935,7 +1943,7 @@ def build_parser():
 
 def main(argv):
     if "--selfcheck" in argv:
-        with forge.watched():
+        with forge.watched(), forge.sealed():
             assert not (bad := helper_cases(bots)), bad
             # Invariant: a case's stand-in forge serves no file list, so the box rule's read of one answers "none" unless the case says.
             with __import__("unittest.mock").mock.patch.object(sys.modules[__name__], "bots", lambda number, among=None: False):

@@ -22,10 +22,12 @@ BIN = ROOT / "target/release/yi-desktop"
 ROUNDS = 3
 
 
-def in_process():
+def in_process(only=None):
     """The numbers the in-process tests print: the budgets, then the long conversation's."""
     got = {}
     for test in ("budgets", "feel"):
+        if only and only in got:
+            break
         run = subprocess.run(
             ["cargo", "test", "--release", "-p", "yi-desktop", "--features", "tooling", "--test", test, "--",
              "--test-threads=1", "--nocapture"],
@@ -48,19 +50,27 @@ def first_frame():
 
 def main():
     (ROOT / "target/budgets").mkdir(parents=True, exist_ok=True)
-    # The first run of a newly linked binary pays the Mac's one-time check of it (161 ms where
-    # the next six took 44 to 51): it is recorded beside the rounds and never judged.
-    first_exec = first_frame()
+    only = sys.argv[sys.argv.index("--only") + 1] if "--only" in sys.argv[:-1] else None
     rounds = []
-    for _ in range(ROUNDS):
-        got = in_process()
-        got["start_to_first_frame_ms"] = first_frame()
-        rounds.append(got)
+    if only:
+        first_exec = None
+        rounds = [in_process(only) for _ in range(ROUNDS)]
+    else:
+        # The first run of a newly linked binary pays the Mac's one-time check of it (161 ms where
+        # the next six took 44 to 51): it is recorded beside the rounds and never judged.
+        first_exec = first_frame()
+        for _ in range(ROUNDS):
+            got = in_process()
+            got["start_to_first_frame_ms"] = first_frame()
+            rounds.append(got)
     worst = {k: max(r[k] for r in rounds) for k in rounds[0]}
-    LAST.write_text(json.dumps({**worst, "first_exec_ms": first_exec}, indent=1, sort_keys=True) + "\n")
+    if not only:
+        LAST.write_text(json.dumps({**worst, "first_exec_ms": first_exec}, indent=1, sort_keys=True) + "\n")
     table = json.loads(TABLE.read_text())
     failed = []
     for name, row in table["budgets"].items():
+        if only and name != only:
+            continue
         number = worst.get(name)
         if number is None:
             failed.append(f"{name}: not measured")

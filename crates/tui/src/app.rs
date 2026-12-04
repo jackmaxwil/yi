@@ -122,8 +122,8 @@ pub struct App {
     pub(crate) segment: usize,
     pub(crate) pacing: stream::Pacing,
     pub(crate) live_tools: Vec<ToolCell>,
-    pub(crate) command_cache: HashMap<String, crate::cell::CommandCache>,
-    pub(crate) pen_command_cache: crate::cell::CommandCache,
+    pub(crate) command_cache: HashMap<String, crate::result_paint::CommandCache>,
+    pub(crate) pen_command_cache: crate::result_paint::CommandCache,
     /// Finished read-only calls waiting to commit as one `Explored` cell.
     pub(crate) explored: Vec<ToolCell>,
     pub(crate) last_commit_rows: usize,
@@ -184,6 +184,7 @@ pub struct App {
     turn_started: Instant,
     turn_tools: u64,
     pub(crate) last_tool: Option<String>,
+    pub(crate) armed_wait: bool,
     pub(crate) wait: Option<(yi_types::event::Wait, Instant)>,
     pub(crate) claims: Vec<yi_types::todo::Claim>,
     claims_before: Vec<String>,
@@ -282,7 +283,7 @@ impl App {
             pacing: stream::Pacing::new(options.pace),
             live_tools: Vec::new(),
             command_cache: HashMap::new(),
-            pen_command_cache: crate::cell::CommandCache::default(),
+            pen_command_cache: crate::result_paint::CommandCache::default(),
             explored: Vec::new(),
             last_commit_rows: 0,
             last_commit_blank: false,
@@ -334,6 +335,7 @@ impl App {
             turn_started: Instant::now(),
             turn_tools: 0,
             last_tool: None,
+            armed_wait: false,
             wait: None,
             claims: Vec::new(),
             claims_before: Vec::new(),
@@ -554,7 +556,7 @@ impl App {
                 self.steering.clear();
                 self.live_tools.clear();
                 self.command_cache.clear();
-                self.pen_command_cache = crate::cell::CommandCache::default();
+                self.pen_command_cache = crate::result_paint::CommandCache::default();
                 self.flush_explored();
                 self.release_child_rows();
                 self.commit_turn_footer();
@@ -646,6 +648,7 @@ impl App {
                 args,
             } => {
                 self.note_question(&tool_name, &args);
+                self.armed_wait = false;
                 if tool_name == crate::transcript::ANSWER_TOOL {
                     return;
                 }
@@ -774,6 +777,7 @@ impl App {
         self.model_ms = 0;
         self.model_since = None;
         self.last_tool = None;
+        self.armed_wait = false;
         self.turn_tokens = crate::status::TokenTally::default();
         self.turn_spent = crate::status::Money::default();
     }

@@ -1330,7 +1330,7 @@ fn a_pasted_control_character_is_dropped_behind_a_slash_command() -> TestResult 
 }
 
 /// A long bash call backgrounds at the unattended default in the drive: the turn ends
-/// while the command still runs, and the "still running after" announcement is on screen.
+/// while the command still runs, and its wait card says it became a job.
 #[test]
 #[ignore = "tier-2 journey: `just journeys`"]
 fn a_long_bash_call_backgrounds_in_the_tui_drive_at_the_default() -> TestResult {
@@ -1341,7 +1341,7 @@ fn a_long_bash_call_backgrounds_in_the_tui_drive_at_the_default() -> TestResult 
     let keys = dir.join("keys");
     std::fs::write(
         &keys,
-        "wait-frame 5000 faux-1\ntype run a long command\nkey enter\nwait-frame 90000 still running\nquit\n",
+        "wait-frame 5000 faux-1\ntype run a long command\nkey enter\nwait-frame 90000 became a job\nquit\n",
     )?;
     let frames = dir.join("frames");
     let output = drive(&dir, &keys, &frames)?
@@ -1355,8 +1355,8 @@ fn a_long_bash_call_backgrounds_in_the_tui_drive_at_the_default() -> TestResult 
     );
     let all_frames = frames_text(&frames)?;
     assert!(
-        all_frames.contains("still running after"),
-        "no backgrounding announcement in any frame: the bash call ran in the turn instead"
+        all_frames.contains("1m 0s  became a job"),
+        "no frame says the call became a job at its minute: it ran in the turn instead"
     );
     Ok(())
 }
