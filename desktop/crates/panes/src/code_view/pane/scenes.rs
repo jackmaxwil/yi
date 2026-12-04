@@ -51,6 +51,11 @@ pub(super) const SCENES: &[Scene] = &[
         setup: file,
     },
     Scene {
+        name: "code/long-lines",
+        stage: STAGE,
+        setup: long_lines,
+    },
+    Scene {
         name: "code/marks",
         stage: STAGE,
         setup: marks,
@@ -220,4 +225,15 @@ fn references(hub: &Hub, _: PaneId) -> El {
         .border(1.0, colour(tokens.context.alpha(0.3)))
         .child(head)
         .children(files.into_iter().map(group))
+}
+
+/// The mockup's file as 40 lines of 50,000 characters, a minified file: past the line cap.
+fn long_lines(hub: &mut Hub) {
+    file(hub);
+    let line = format!("{{\"k\": \"{}\"}}\n", "abcdefgh, ".repeat(5_000));
+    let read = Row::new(format!("file:{FILE}"))
+        .text("path", FILE)
+        .text("text", line.repeat(40))
+        .text("lines", "40");
+    step(&mut hub.model, Msg::Feed(FILES, FeedEvent::Upsert(read)));
 }
