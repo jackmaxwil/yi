@@ -26,12 +26,12 @@ pub(super) const REQUEST_DEADLINE: Duration = Duration::from_secs(10);
 const LIST_POLL: Duration = Duration::from_secs(5);
 const FLASH: Duration = Duration::from_secs(2);
 const SPLIT_ANIM: Duration = Duration::from_millis(140);
+const SPLIT_FROM: f32 = 0.88;
 const QUIT_WINDOW: Duration = Duration::from_secs(1);
 
 struct Anim {
     tab: usize,
     path: Vec<bool>,
-    from: f32,
     to: f32,
     start: Instant,
 }
@@ -313,7 +313,7 @@ impl App {
             let elapsed = now.saturating_duration_since(anim.start);
             let t = elapsed.as_secs_f32() / SPLIT_ANIM.as_secs_f32();
             let inverse = 1.0 - t.clamp(0.0, 1.0);
-            let ratio = anim.from + (anim.to - anim.from) * (1.0 - inverse * inverse * inverse);
+            let ratio = SPLIT_FROM + (anim.to - SPLIT_FROM) * (1.0 - inverse * inverse * inverse);
             let tab = anim.tab;
             let path = anim.path.clone();
             if let Some(tab) = self.state.tabs.get_mut(tab) {
@@ -812,7 +812,7 @@ impl App {
     }
 
     fn split_share(&mut self, direction: Direction, to: f32) {
-        let start = if self.animate { 0.88 } else { to };
+        let start = if self.animate { SPLIT_FROM } else { to };
         let Some(path) = self.state.split_focused_at(direction, start) else {
             return;
         };
@@ -820,7 +820,6 @@ impl App {
             self.animations.push(Anim {
                 tab: self.state.active_tab,
                 path,
-                from: start,
                 to,
                 start: self.clock.now(),
             });
