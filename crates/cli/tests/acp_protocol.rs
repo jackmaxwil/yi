@@ -100,6 +100,14 @@ impl AcpClient {
         Ok(())
     }
 
+    pub(crate) fn send_line(&mut self, line: &str) -> Result<(), Box<dyn Error>> {
+        let stdin = self.stdin.as_mut().ok_or("stdin closed")?;
+        stdin.write_all(line.as_bytes())?;
+        stdin.write_all(b"\n")?;
+        stdin.flush()?;
+        Ok(())
+    }
+
     #[track_caller]
     pub(crate) fn request(
         &mut self,
@@ -576,7 +584,7 @@ fn a_submit_over_the_worker_cannot_confirm_an_administrative_op() -> TestResult 
     assert!(
         refused["error"]["message"]
             .as_str()
-            .is_some_and(|message| message.contains("confirmation")),
+            .is_some_and(|message| message.contains("only the plan owner")),
         "{refused}"
     );
     let mut recorded = String::new();
@@ -4746,4 +4754,96 @@ fn a_cancel_drops_the_queued_prompt_and_never_a_plain_one_with_its_words() -> Te
         "the cancel dropped the plain prompt {plain} instead"
     );
     client.finish()
+}
+
+/// Dies with a fork's wall held where its source launched and nowhere else: a session walled
+/// `--deny-read secrets.env --deny-write deploy.yml` in a checkout, forked, and the fork read and
+/// wrote the copies in a worktree beside it, where a lane or a child's tree sits (#2589).
+#[test]
+fn a_forks_wall_holds_in_every_worktree_of_its_repository() -> TestResult {
+    let dir = temp_dir("fork-every-copy")?;
+    std::fs::write(dir.join("deploy.yml"), "kept: true\n")?;
+    git_in(&dir, &["init", "-q", "-b", "main"])?;
+    git_in(&dir, &["add", "deploy.yml"])?;
+    git_in(
+        &dir,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "deploy",
+        ],
+    )?;
+    let quiet = dir.join("quiet.jsonl");
+    std::fs::write(&quiet, crate::tui_drive::cassette_lines(&[], "done"))?;
+    let walled = [
+        "--model",
+        "faux/faux-1",
+        "--yolo",
+        "--deny-read",
+        "secrets.env",
+    ];
+    let walled = [&walled[..], &["--deny-write", "deploy.yml"]].concat();
+    let mut first = AcpClient::spawn_with(
+        &dir,
+        &[&walled[..], &["--faux", &quiet.display().to_string()]].concat(),
+    )?;
+    let id = new_faux_session(&mut first, &dir)?;
+    let turn = prompt_until_idle(&mut first, "3", &id, "go")?;
+    let answer = (committed(&turn)?.last())
+        .map(|entry| entry.id().to_owned())
+        .ok_or("no answer")?;
+    first.finish()?;
+    let tree = dir.join("home/.yi/forks/kid");
+    git_in(
+        &dir,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "t/kid",
+            &tree.display().to_string(),
+        ],
+    )?;
+    std::fs::write(tree.join("secrets.env"), "LANESTAGED\n")?;
+    let calls = [
+        ("read", json!({"path": tree.join("secrets.env")})),
+        (
+            "write",
+            json!({"path": tree.join("deploy.yml"), "content": "TOOLWROTE\n"}),
+        ),
+    ];
+    let writes = dir.join("writes.jsonl");
+    std::fs::write(&writes, crate::tui_drive::cassette_lines(&calls, "done"))?;
+    let faux = [
+        "--model",
+        "faux/faux-1",
+        "--yolo",
+        "--faux",
+        &writes.display().to_string(),
+    ];
+    let mut second = AcpClient::spawn_with(&dir, &faux)?;
+    let cwd = dir.display().to_string();
+    second.request("1", "initialize", json!({"protocolVersion": 2}))?;
+    second.request("2", "session/resume", json!({"sessionId": id, "cwd": cwd}))?;
+    let at = json!({"sessionId": id, "entryId": answer, "position": "at"});
+    let forked = second.request("3", "_yi/fork", at)?;
+    let fork = (forked.last())
+        .and_then(|frame| frame["result"]["sessionId"].as_str())
+        .ok_or("no fork")?
+        .to_owned();
+    let frames = serde_json::to_string(&prompt_until_idle(&mut second, "4", &fork, "go")?)?;
+    second.finish()?;
+    let deploy = std::fs::read_to_string(tree.join("deploy.yml"))?;
+    assert!(frames.contains("Denied by the wall"), "{frames}");
+    assert!(
+        !frames.contains("LANESTAGED"),
+        "the fork read the copy: {frames}"
+    );
+    assert_eq!(deploy, "kept: true\n", "the fork wrote the copy: {frames}");
+    Ok(())
 }

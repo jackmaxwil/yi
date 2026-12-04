@@ -37,6 +37,7 @@ sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "python/yi_sdk/src/yi_sdk/kit"
 sys.path.insert(0, str(ROOT / "scripts/guardrails"))
 import forge  # noqa: E402
 import gitrun  # noqa: E402
+import tape  # noqa: E402
 import checkout_guard  # noqa: E402
 import check_pr_metadata as gate  # noqa: E402
 from check_pr_metadata import DRAFT  # noqa: E402
@@ -155,7 +156,7 @@ def head_lanes(jobs, lanes=GATE_LANES):
 
 
 BOT_PATHS = (".forgejo/workflows/", "scripts/hooks/", "scripts/pr_review.py", "scripts/pr_autofix.py", "scripts/pr_queue.py",
-             "scripts/queue_program.py", "scripts/queue_shadow.py", "python/yi_sdk/src/yi_sdk/kit/", "scripts/forge_pr.py", "scripts/forge_tracking.py", "scripts/forgejo_pr_comment.py", "scripts/runner_retry.py", "scripts/bot_meter.py",
+             "scripts/queue_program.py", "scripts/queue_shadow.py", "scripts/review_program.py", "python/yi_sdk/src/yi_sdk/kit/", "scripts/forge_pr.py", "scripts/forge_tracking.py", "scripts/forgejo_pr_comment.py", "scripts/runner_retry.py", "scripts/bot_meter.py",
              "scripts/lane_needs.sh")
 # What the fixer's worker runs or is built from: a change to any of these is proven in that worker before it lands (box.yml).
 BOX_PATHS = (*BOT_PATHS, "justfile", "desktop/justfile", "rust-toolchain.toml", "desktop/rust-toolchain.toml")
@@ -1950,4 +1951,13 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    code = 1
+    try:
+        code = main(sys.argv[1:])
+    except SystemExit as err:
+        code = err.code
+        raise
+    finally:
+        # Invariant: the call's exit is the review check's colour, which a shadow of the review compares.
+        tape.ended(code)
+    sys.exit(code)

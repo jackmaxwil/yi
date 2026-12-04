@@ -95,7 +95,7 @@ pub fn leased(line: FinalLine, spent: Option<yi_types::plan::doc::TokenBudget>) 
     };
     FinalLine {
         message: Some(format!(
-            "it spent its {} token limit (--tokens): no tool call or model request past it runs",
+            "it spent its {} token limit (--tokens): no tool call or model request past it runs; reopen it with --tokens N (yi-sdk: tokens=N) to give it more",
             cap.0
         )),
         ..FinalLine::new(FinalKind::LeaseSpent)

@@ -84,7 +84,7 @@ mod seatbelt {
     /// Whether `nc`, contained by the profile a bash call under `wall` gets, connects to `port`.
     fn reaches(root: &Path, wall: &Wall, port: u16) -> Result<bool, Box<dyn Error>> {
         let profile = broker(root, &root.join("home")).sandbox_for(root, wall, &[]);
-        let profile = profile.ok_or("no profile")?;
+        let profile = profile?.ok_or("no profile")?;
         let port = port.to_string();
         let (launcher, args) = profile.wrap("/usr/bin/nc", &["-z", "-G", "2", "127.0.0.1", &port]);
         let out = yi_tools::keyless_command(&launcher).args(&args).output()?;

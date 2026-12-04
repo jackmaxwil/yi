@@ -392,8 +392,10 @@ impl PermissionBroker {
         cwd: &Path,
         wall: &crate::wall::Wall,
         widen: &[PathBuf],
-    ) -> Option<yi_tools::Sandbox> {
-        let base = self.sandbox.as_ref()?;
+    ) -> Result<Option<yi_tools::Sandbox>, String> {
+        let Some(base) = self.sandbox.as_ref() else {
+            return Ok(None);
+        };
         let profile = match std::env::var_os("HOME").filter(|_| cwd != self.cwd) {
             Some(home) => yi_tools::Sandbox {
                 deny_read: base.deny_read.clone(),
@@ -403,14 +405,12 @@ impl PermissionBroker {
             },
             None => base.clone(),
         };
-        let mut profile = self.scoped(profile, cwd);
+        let mut profile = self.scoped(profile, cwd)?;
         profile.writable.extend_from_slice(widen);
-        profile.deny_write.extend_from_slice(&wall.deny_write);
-        profile.walled.extend_from_slice(&wall.deny_write);
+        wall.clone().everywhere(None).fence(&mut profile)?;
         profile.deny_write.extend(claude_dir(Some(self)));
-        profile.deny_read.extend_from_slice(&wall.deny_read);
         narrow_loopback(&mut profile, wall);
-        Some(profile)
+        Ok(Some(profile))
     }
 
     /// A question with no tool call behind it, asked once and answered once: an allow-always

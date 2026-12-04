@@ -60,7 +60,8 @@ impl AcpState {
 
     /// The session a resume names, closed no longer, with its client's word on showing noted.
     pub(crate) fn reopened(&mut self, params: &Value) -> Result<String, (i64, String)> {
-        self.named(None)?;
+        self.named(None, None)?;
+        crate::launch::refused_on_reopen(params)?;
         let id = Self::session_id(params)?;
         self.closed.remove(&id);
         self.note_shows(&id, params);

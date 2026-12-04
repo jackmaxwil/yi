@@ -262,7 +262,7 @@ fn spawn_kernel_process(
     if let Some(cwd) = &inner.cwd {
         command.current_dir(cwd);
     }
-    for (_, variable) in yi_types::PROVIDER_KEY_VARS {
+    for variable in yi_types::child_dropped_vars() {
         command.env_remove(variable);
     }
     for (key, value) in &inner.env {
