@@ -556,4 +556,59 @@ mod tests {
         );
         Ok(())
     }
+
+    /// Dies with a kept write grant judged against the wall as launched: a grant inside a
+    /// worktree made after launch, under a folder the wall closes there, was still admitted.
+    #[test]
+    fn a_kept_grant_in_a_worktree_made_after_launch_meets_the_wall_there()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let made = std::env::temp_dir().join(format!("yi-kept-copy-{}", std::process::id()));
+        let repo = made.join("project");
+        std::fs::create_dir_all(repo.join("deploy"))?;
+        let (made, repo) = (made.canonicalize()?, repo.canonicalize()?);
+        let git = |args: &[&str]| {
+            let who = ["-c", "user.name=t", "-c", "user.email=t@t"];
+            crate::lane::git(&repo, &[&who[..], args].concat())
+        };
+        std::fs::write(repo.join("deploy/keep"), "k\n")?;
+        git(&["init", "-q", "-b", "main"])?;
+        git(&["add", "deploy"])?;
+        git(&["commit", "-qm", "first"])?;
+        let given = serde_json::json!({"deny_write": ["deploy"]});
+        let wall = crate::wall::Wall::from_kwargs(given.as_object().ok_or("object")?, &repo)?;
+        let wall = wall.launched()?;
+        let later = made.join("later");
+        git(&[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            &later.display().to_string(),
+        ])?;
+        let grant = yi_permission::write_grant(&later.join("deploy"));
+        let rule = serde_json::json!({
+            "id": 1, "kind": "command", "canonical": grant.canonical,
+            "displayIdentity": grant.label, "decision": "allow", "generation": 1
+        });
+        let rule: yi_types::permission::SessionPermissionRule = serde_json::from_value(rule)?;
+        let sandbox = yi_tools::Sandbox::for_workspace(&repo, &made.join("home"), None);
+        let events = tokio::sync::broadcast::channel(4).0;
+        let broker = super::PermissionBroker::new(
+            crate::PermissionMode::Auto,
+            repo.clone(),
+            Vec::new(),
+            None,
+            events,
+        )
+        .with_sandbox(Some(sandbox));
+        let admitted = broker.admits(&rule, &wall);
+        let open = broker.admits(&rule, &crate::wall::Wall::default());
+        std::fs::remove_dir_all(&made)?;
+        assert!(
+            !admitted,
+            "a grant the wall closes in a later worktree was kept"
+        );
+        assert!(open, "with no wall the grant holds");
+        Ok(())
+    }
 }
