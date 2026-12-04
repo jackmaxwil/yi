@@ -23,5 +23,6 @@ pub enum Command {
         text: String,
     },
     Abort,
+    InterruptToSend,
     Shutdown,
 }

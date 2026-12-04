@@ -302,7 +302,7 @@ fn ended(call: &ToolCall) -> String {
 
 /// What an opened step shows: its whole command, folder, end and time, and what it printed,
 /// the last [`MAX_OPEN`] characters of it with a notice where the rest was cut.
-fn opened(frame: &Frame, key: &str, call: &ToolCall) -> El {
+pub(crate) fn opened(frame: &Frame, key: &str, call: &ToolCall) -> El {
     let tokens = frame.tokens;
     let aimed = shown_aim(call).map(|(aimed, read)| {
         let (whole, total) = clean(&aimed, MAX_OPEN);

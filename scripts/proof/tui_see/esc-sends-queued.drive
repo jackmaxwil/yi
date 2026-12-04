@@ -1,0 +1,16 @@
+#! solo --size 80x24 --faux scripts/proof/tui_see/citations.jsonl
+# A turn held mid-stream with a message queued behind it: one Esc interrupts and sends the message.
+wait-frame 5000 faux-1
+tick 1
+hold toolcall_start 9
+type which config files shape a turn
+key enter
+wait-frame 30000 justfile
+type do this instead
+key enter
+wait-frame 5000 Steering
+snap queued
+key esc
+wait-frame 15000 !Steering
+snap sent
+quit

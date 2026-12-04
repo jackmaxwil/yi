@@ -361,7 +361,16 @@ fn highlighted_label(
     let hit_style = base
         .fg(theme.accent)
         .add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
+    highlighted_spans(label, indices, cap, base, hit_style)
+}
 
+pub fn highlighted_spans(
+    label: &str,
+    indices: &[usize],
+    cap: usize,
+    base: Style,
+    hit_style: Style,
+) -> Vec<Span<'static>> {
     let mut spans = Vec::new();
     let mut buf = String::new();
     let mut cur_hit = false;

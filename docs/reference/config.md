@@ -107,7 +107,9 @@ Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `p
 | `tui.autocorrect` | on space, replace the word just typed with the Mac's correction for it. | console restart |
 | `theme.dark` | a shipped theme or ~/.yi/themes/<name>.json for a dark terminal; on one, moving through the list previews it and Enter saves; elsewhere Enter only saves; pane chrome keeps its session colour. | at once |
 | `theme.light` | a shipped theme or ~/.yi/themes/<name>.json for a light terminal; on one, moving through the list previews it and Enter saves; elsewhere Enter only saves; pane chrome keeps its session colour. | at once |
-| `theme.toolColor` | colour every tool call's result; off draws results in one quiet tone that keeps a failing word, a path and line numbers. The command is highlighted either way. | console restart |
+| `theme.callColor` | colour the code a tool call ran, a shell command or a notebook cell; off draws it in one tone. | console restart |
+| `theme.resultColor` | colour a tool call's result: code by language, search hits, failing words and paths; off draws it in one grey tone with no colour at all. | console restart |
+| `theme.toolColor` | the older single switch: sets the call and the result together wherever the two rows above are unset. | console restart |
 | `keys` | the solo TUI's key bindings; edit in config.json. | next solo chat |
 | `open` | a name and a command per app, `{path}` standing for the message saved as markdown; edit in config.json. | console restart |
 

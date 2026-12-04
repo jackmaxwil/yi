@@ -190,12 +190,6 @@ impl Checks {
         Some((crate::INVALID_PARAMS, why))
     }
 
-    /// A cancel halts the open loop for good, then aborts the run in flight.
-    pub(crate) fn cancel(&self, session: &AgentSession) {
-        self.halt(None);
-        session.abort();
-    }
-
     /// A cancel, or a refusal of the checked prompt itself, stops its loop for good.
     pub(crate) fn halt(&self, message_id: Option<&str>) {
         if let Some(open) = self.now().as_ref()

@@ -1,0 +1,5 @@
+#! solo --size 120x60 --seed scripts/proof/tui_see/plan-rows.jsonl
+# Harvested from 01a23e00.jsonl: a plan made, asked, started, refused three times, finished, a step dropped.
+wait-frame 5000 faux-1
+snap end
+quit

@@ -415,12 +415,11 @@ def selfcheck(off="", fixtures=None):
                 errors.append(f"{tool} fixture {path} produced no {rule} finding")
             if any(pathlib.Path(path).name in clean_names for _, _, path, _ in findings):
                 errors.append(f"{tool} clean fixture produced a finding")
+    # The fixer and the review carry their token in each fetch's own environment (forge_pr.forge_env), not the checkout's.
     origin_jobs = {
-        ("autofix.yml", "autofix"),
         ("mirror.yml", "mirror"),
         ("pr.yml", "title"),
         ("pr.yml", "live"),
-        ("review.yml", "review"),
     }
     if off == "credentials":
         origin_jobs = {("probe.yml", "probe")}

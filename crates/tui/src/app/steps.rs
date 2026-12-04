@@ -45,6 +45,9 @@ impl App {
         while cell.preview.last().is_some_and(|row| row.trim().is_empty()) {
             cell.preview.pop();
         }
+        if cell.name == "plan" && done {
+            self.note_plan(&mut cell);
+        }
         if said.closed.is_some() {
             self.close_step(said.proof.clone());
         }
@@ -62,7 +65,7 @@ impl App {
         }
     }
 
-    fn stamp(&self) -> Since {
+    pub(super) fn stamp(&self) -> Since {
         match self.steps.saved {
             Some(at) => Since::Saved(at),
             None => Since::Live(self.clock.now()),

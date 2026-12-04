@@ -488,7 +488,7 @@ impl App {
             .to_owned();
         if !slice.trim().is_empty() {
             // Invariant: a held run of reads commits above the reasoning that follows it.
-            self.flush_explored();
+            self.flush_reads();
             let took = self.thought_elapsed();
             let (folded, extends) = (
                 self.mode != TranscriptMode::Verbose,
@@ -890,7 +890,7 @@ pub(super) fn fold_child(
         } => {
             fold(&mut state.streaming, assistant_message_event);
             if let Some(AgentMessage::Assistant { content, .. }) = &state.streaming {
-                state.cell.keep_answer(crate::transcript::text_of(content));
+                state.cell.keep_answer(&crate::transcript::text_of(content));
                 return true;
             }
             false
@@ -925,6 +925,9 @@ impl App {
         }
         self.count_kind(&tool_name);
         self.last_tool = Some(tool_name.clone());
+        if tool_name == "wait" {
+            self.armed_wait = !is_error && crate::waitcard::flag_set(&result.details, "detached");
+        }
         let elapsed = self
             .tool_started
             .remove(&tool_call_id)

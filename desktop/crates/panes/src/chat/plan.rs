@@ -1,9 +1,16 @@
 //! The plan in the conversation: a step the agent finished folds to one line, the step in hand
-//! stays open over its rows, and one row above the composer says where the list stands.
+//! stays open over its rows, a plan call is a row a change, and a panel sits over the composer.
+
+mod panel;
+mod rows;
+
+pub(crate) use rows::Plans;
+
+pub use panel::view as panel;
 
 use rune::{Cursor, El, row, text};
 use yd_core::ids::Millis;
-use yd_core::reduce::todos::{Pinned, Placed};
+use yd_core::reduce::todos::Placed;
 use yd_core::reduce::turns::ToolCall;
 use yd_core::tokens::Tokens;
 use yd_ui::theme::look::{BODY, META, colour};
@@ -14,7 +21,7 @@ use crate::chat::pane::chat_mut;
 use crate::chat::tools;
 
 /// Beads past this many say nothing a count does not.
-const BEADS_MAX: usize = 16;
+pub(super) const BEADS_MAX: usize = 16;
 const LABEL: usize = 120;
 const PROOF: usize = 80;
 
@@ -33,15 +40,28 @@ struct Open {
 pub struct Track {
     turn: u32,
     open: Option<Open>,
+    rows: rows::Rows,
 }
 
 impl Track {
     pub fn new(turn: u32) -> Self {
-        Self { turn, open: None }
+        Self {
+            turn,
+            open: None,
+            rows: rows::Rows::default(),
+        }
+    }
+
+    /// Lands the plan calls held as one run: something other than a thought came after them.
+    pub fn said(&mut self, frame: &Frame, steps: &mut Vec<El>) {
+        self.rows.flush(frame, steps);
     }
 
     /// One call's row, under the step its result says it ran in.
     pub fn call(&mut self, frame: &Frame, call: &ToolCall, steps: &mut Vec<El>, out: &mut Vec<El>) {
+        if !self.rows.continues(frame, call) {
+            self.rows.flush(frame, steps);
+        }
         let under = self.open.as_ref().map(|open| open.step.id.as_str());
         let moved = call.moved(under);
         if moved.closed.is_some() {
@@ -60,7 +80,9 @@ impl Track {
             open.calls = open.calls.saturating_add(1);
             open.ended = call.ended.or(open.ended);
         }
-        steps.push(tools::step(frame, call));
+        if !self.rows.take(frame, call, steps) {
+            steps.push(tools::step(frame, call));
+        }
         if moved.ticked.is_some() {
             self.close(frame, None, steps, out);
             self.enter(moved.open.as_ref());
@@ -121,6 +143,7 @@ impl Track {
 
     /// The turn's rows are all drawn: a step still in hand stays open over its own.
     pub fn end(&mut self, frame: &Frame, steps: &mut Vec<El>, out: &mut Vec<El>) {
+        self.rows.flush(frame, steps);
         let Some(open) = self.open.take() else {
             return;
         };
@@ -241,48 +264,4 @@ fn done(frame: &Frame, key: String, open: &Open, proof: Option<&str>, shown: boo
                 .grow(1.0)
                 .min_w(0.0),
         )
-}
-
-/// The list as one row above the composer: beads, the item in hand, and what is next.
-pub fn pinned(tokens: &Tokens, key: &str, plan: &Pinned) -> El {
-    let key = format!("{key}.plan-row");
-    let count = match plan.at {
-        Some(at) => format!("{at} of {}", plan.of),
-        None => format!("{} of {} done", plan.done, plan.of),
-    };
-    let said = |name: &str, words: String, ink| {
-        text(words)
-            .key(format!("{key}.{name}"))
-            .font(BODY)
-            .color(colour(ink))
-            .truncate()
-            .min_w(0.0)
-    };
-    let done = plan.at.map_or(plan.done, |at| at.saturating_sub(1));
-    let mut out = row()
-        .key(key.clone())
-        .w_full()
-        .h(20.0)
-        .gap(6.0)
-        .center_y()
-        .child(text("Plan").font(BODY).color(colour(tokens.dim)))
-        .child(said("count", count, tokens.dim))
-        .children(beads(tokens, &key, done, plan.of, plan.at.is_some()));
-    match (&plan.running, &plan.blocked) {
-        (Some(label), _) => {
-            out = out
-                .child(text("▶").font(META).color(colour(tokens.accent)))
-                .child(said("running", line(label, LABEL), tokens.fg).shrink());
-            if let Some(next) = &plan.next {
-                let next = format!("next  {}", line(next, LABEL));
-                out = out.child(said("next", next, tokens.faint).grow(1.0));
-            }
-        }
-        (None, Some(label)) => {
-            let blocked = format!("{} · blocked", line(label, LABEL));
-            out = out.child(said("blocked", blocked, tokens.warn).grow(1.0));
-        }
-        (None, None) => {}
-    }
-    out
 }

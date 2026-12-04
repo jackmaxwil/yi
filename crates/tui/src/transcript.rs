@@ -143,7 +143,11 @@ fn patch_targets(patch: &str) -> String {
 /// Incident: a command drawn on one row was coloured from that row, so a heredoc's Python read
 /// as shell; a cell keeps the lines it was called with, as it keeps a notebook cell's code.
 pub(crate) fn card_source(args: &Value) -> Value {
-    serde_json::json!({ "code": args.get("code"), "command": args.get("command") })
+    serde_json::json!({
+        "code": args.get("code"),
+        "command": args.get("command"),
+        "todo": args.get("todo"),
+    })
 }
 
 /// A result's own record replaces the call's; the command it ran, and what a job call asked

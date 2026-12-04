@@ -202,7 +202,7 @@ fn push_log(state: &mut AdvisorState, message: AgentMessage) -> String {
 /// over the session's event stream.
 pub struct AdvisorRuntime {
     state: Mutex<AdvisorState>,
-    config: AdvisorConfig,
+    pub(crate) config: AdvisorConfig,
     deliver: Arc<dyn Fn(AgentMessage) + Send + Sync>,
     hold_sink: Option<HoldSink>,
 }

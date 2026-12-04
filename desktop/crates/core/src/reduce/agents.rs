@@ -4,8 +4,13 @@ use yi_types::subagent::{
     ChildActivity, ChildExit, ChildFlag, ChildId, ChildStatus, ChildTrail, ChildUpdate,
 };
 
+use yi_types::agent_row::Run;
+pub use yi_types::agent_row::{Facts, ROWS, Standing, sentence, split};
+use yi_types::status_mark::StatusMark;
+
 use crate::ids::{AgentId, Millis};
 use crate::reduce::turns::{CallId, Transcript};
+use crate::row::Dot;
 
 /// Child agents one thread keeps; past it a new one is not added.
 pub const MAX_AGENTS: usize = 1024;
@@ -49,7 +54,46 @@ pub enum Flag {
     Other,
 }
 
+/// The dot a standing's mark is drawn as: asking is the hollow ring, stuck the filled need.
+pub fn dot(standing: Standing) -> Dot {
+    match standing.mark() {
+        StatusMark::NeedsYou => Dot::Ask,
+        StatusMark::Stuck => Dot::Need,
+        StatusMark::Failed => Dot::Fail,
+        StatusMark::Working => Dot::Work,
+        StatusMark::DoneUnseen => Dot::Done,
+        StatusMark::Idle | StatusMark::Unknown => Dot::Idle,
+    }
+}
+
 impl Agent {
+    /// What its table row is read from; `last_call` is its latest call as one line.
+    pub fn facts<'a>(&'a self, last_call: Option<&'a str>) -> Facts<'a> {
+        let said = &self.update;
+        let run = match (&said.exit, &said.status) {
+            (Some(ChildExit::Completed), _) | (None, ChildStatus::Completed) => Run::Done,
+            (None, ChildStatus::Running) => Run::Running,
+            (Some(_), _) | (None, ChildStatus::Error | ChildStatus::Other(_)) => Run::Failed,
+        };
+        let outcome = match said.exit {
+            Some(ChildExit::Interrupted) => Some("stopped"),
+            Some(ChildExit::Reaped) => Some("reaped"),
+            Some(ChildExit::Repossessed) => Some("revoked"),
+            Some(ChildExit::Completed | ChildExit::Failed { .. } | ChildExit::Other) | None => None,
+        };
+        Facts {
+            name: &said.name,
+            run,
+            flag: said.flag.as_ref(),
+            activity: &said.activity,
+            begun: said.tool_use_count > 0 || said.token_count > 0,
+            last_call,
+            answer: said.answer_preview.as_deref(),
+            error: said.error.as_deref(),
+            outcome,
+        }
+    }
+
     pub fn doing(&self) -> Doing {
         match self.update.activity {
             ChildActivity::Waiting => Doing::Waiting,

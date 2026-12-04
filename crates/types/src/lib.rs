@@ -47,6 +47,8 @@ pub const CATALOG_PROVIDERS: [&str; 8] = [
 /// Every provider, catalog and login request names Yi; ureq's default named the HTTP library.
 pub const USER_AGENT: &str = concat!("yi/", env!("CARGO_PKG_VERSION"));
 
+pub const VIEW_VERBS: [&str; 6] = ["cat", "head", "tail", "sed", "rg", "grep"];
+
 /// A key written as `null` is present: `Some(null)`, never folded into an absent key.
 fn present<'de, T: serde::Deserialize<'de>, D: serde::Deserializer<'de>>(
     deserializer: D,
@@ -58,6 +60,7 @@ pub mod acp;
 pub mod acp_method;
 pub mod acp_update;
 pub mod advisor;
+pub mod agent_row;
 pub mod ask_close;
 pub mod backoff;
 pub mod cdp;
@@ -94,6 +97,7 @@ pub mod notice;
 pub mod oauth;
 pub mod permission;
 pub mod plan;
+pub mod plan_row;
 pub mod reclaim;
 pub mod record;
 pub mod schedule;
