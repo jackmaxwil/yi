@@ -50,7 +50,6 @@ One model can hold two tags; that means it is both the cheapest and the best rat
 ## Applying a pick
 
 Name the pick and its arithmetic, then let the user decide. When they agree, the role is a key in
-Name the pick and its arithmetic, then let the user decide. When they agree, the role is a key in
 `~/.yi/config.json` under `models` (`models.advisor`, `models.summarizer`, ...), and its value is
 the row's id as printed (`openrouter/<id>`).
 

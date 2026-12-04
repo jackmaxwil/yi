@@ -10,10 +10,10 @@ use crate::popup::{BottomMouse, BottomView, PopupResult};
 
 const DEFAULT_VISIBLE: usize = 8;
 const MORE: &str = "↑ More reasoning…";
-const RECENT: usize = 8;
+const MRU_LEN: usize = 8;
 /// Invariant: recency lifts a match by at most one word-boundary bonus, so a clearly better
 /// match (a longer run, an exact id) still outranks a model picked a moment ago.
-const RECENT_BONUS: i32 = 8;
+const MRU_BONUS: i32 = 8;
 
 /// The advanced tiers are reachable only from the picker's [`MORE`] row, so no
 /// keystroke can bill the top tier by accident.
@@ -61,15 +61,21 @@ fn selector(model: &Model) -> String {
     format!("{}/{}", model.provider, model.id)
 }
 
-fn recent_order(session: &[String]) -> Vec<String> {
+fn mru_order(session: &[String]) -> Vec<String> {
     let mut order = session.to_vec();
     for key in remembered() {
         if !order.contains(&key) {
             order.push(key);
         }
     }
-    order.truncate(RECENT);
+    order.truncate(MRU_LEN);
     order
+}
+
+fn promote(list: &mut Vec<String>, key: String) {
+    list.retain(|seen| *seen != key);
+    list.insert(0, key);
+    list.truncate(MRU_LEN);
 }
 
 fn remembered() -> Vec<String> {
@@ -84,13 +90,8 @@ fn remembered() -> Vec<String> {
 
 /// Best effort: an unwritable config keeps this session's picks and loses only the next one's.
 fn remember(key: &str) {
-    let mut order = vec![key.to_owned()];
-    for seen in remembered() {
-        if !order.contains(&seen) {
-            order.push(seen);
-        }
-    }
-    order.truncate(RECENT);
+    let mut order = mru_order(&[]);
+    promote(&mut order, key.to_owned());
     let Some(home) = crate::theme_file::home() else {
         return;
     };
@@ -201,7 +202,7 @@ impl ModelPopup {
             .enumerate()
             .filter_map(|(ord, model)| {
                 let sel = selector(model);
-                let bonus = self.recent_bonus(&sel);
+                let bonus = self.mru_bonus(&sel);
                 let haystack = if model.name.is_empty() || model.name == model.id {
                     sel
                 } else {
@@ -218,11 +219,11 @@ impl ModelPopup {
             .collect();
     }
 
-    fn recent_bonus(&self, key: &str) -> i32 {
+    fn mru_bonus(&self, key: &str) -> i32 {
         let Some(rank) = self.mru.iter().position(|seen| seen == key) else {
             return 0;
         };
-        RECENT_BONUS.saturating_sub(i32::try_from(rank).unwrap_or(RECENT_BONUS))
+        MRU_BONUS.saturating_sub(i32::try_from(rank).unwrap_or(MRU_BONUS))
     }
 
     fn filtered_hits(&self) -> impl Iterator<Item = (&Model, &[usize])> {
@@ -725,9 +726,7 @@ impl Selection {
 
     pub fn select(&mut self, model: Model, effort: Effort) {
         let key = selector(&model);
-        self.mru.retain(|seen| *seen != key);
-        self.mru.insert(0, key);
-        self.mru.truncate(8);
+        promote(&mut self.mru, key);
         self.model = model.clone();
         self.effort = effort;
         self.pending = Some((model, effort));
@@ -782,7 +781,7 @@ impl App {
             yi_runtime::pickable_models(&self.selection.model),
             &self.selection.model,
             self.selection.effort,
-            &recent_order(&self.selection.mru),
+            &mru_order(&self.selection.mru),
             self.kitty,
         );
         popup.set_max_visible((self.rows / 2).clamp(4, 12));

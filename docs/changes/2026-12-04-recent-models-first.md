@@ -1,6 +1,6 @@
 ---
-growth: +62 src lines the picker's own order, one config leaf and one bounded bonus term
-raise: crate tui +55, crate types +4, tests +132, comments +3
+growth: +61 src lines the picker's own order, one config leaf and one bounded bonus term
+raise: crate tui +54, crate types +4, tests +132, comments +3
 shares: #2656 it appends one row to the settings table and regenerates the reference, lines #2656 leaves alone
 ---
 `/model` now recommends the models you picked last. Each pick is written to `models.recent`, newest first and at most eight, and the next session's picker lists them above the rest of the catalog. A typed query ranks a recent model by up to one word-boundary bonus, so a near tie goes to the model used a moment ago and a clearly better match still wins. Before this the picker's order was the session's own picks only, and the fuzzy score ignored them, so a fresh session offered the catalog alphabetically.
