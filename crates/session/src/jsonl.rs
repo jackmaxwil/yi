@@ -87,12 +87,13 @@ pub fn load_session(path: &Path) -> Result<SessionStore, SessionError> {
     let header = parse_header(first, path)?;
     let mut store = SessionStore::file_backed(metadata_from_header(&header), path.to_path_buf());
     let parsed = parse_lines(lines.get(1..).unwrap_or_default());
+    let mut newest = 0;
     for (index, parsed) in parsed.into_iter().enumerate() {
         let index = index + 1;
         match parsed {
             Ok(mutation) => {
                 store
-                    .replay(mutation, index + 1)
+                    .replay_loaded(mutation, index + 1, &mut newest)
                     .map_err(|error| invalid_file(path, index + 1, error))?;
             }
             Err(error) => {
@@ -101,16 +102,24 @@ pub fn load_session(path: &Path) -> Result<SessionStore, SessionError> {
                 if torn_tail {
                     let valid_prefix = format!("{}\n", lines[..index].join("\n"));
                     publish_atomically(path, valid_prefix.as_bytes())?;
+                    store.saw(byte_len(&valid_prefix));
                     return Ok(store);
                 }
                 return Err(invalid_file(path, index + 1, error));
             }
         }
     }
+    let mut len = byte_len(&content);
     if !content.ends_with('\n') && !content.is_empty() {
         append_bytes(path, b"\n")?;
+        len = len.saturating_add(1);
     }
+    store.saw(len);
     Ok(store)
+}
+
+fn byte_len(text: &str) -> u64 {
+    u64::try_from(text.len()).unwrap_or(u64::MAX)
 }
 
 fn parse_lines(lines: &[&str]) -> Vec<serde_json::Result<Mutation>> {
@@ -305,9 +314,10 @@ impl SessionRepo for JsonlRepo {
     fn create(&mut self, options: CreateOptions) -> Result<SharedSession, SessionError> {
         let (header, path) = self.prepare_create(&options)?;
         let line = encode_header(&header)?;
-        fs::write(&path, line)
+        fs::write(&path, &line)
             .map_err(|error| storage_error("Failed to initialize session", &path, error))?;
-        let store = SessionStore::file_backed(metadata_from_header(&header), path);
+        let mut store = SessionStore::file_backed(metadata_from_header(&header), path);
+        store.saw(byte_len(&line));
         Ok(Arc::new(Mutex::new(store)))
     }
 
@@ -367,6 +377,7 @@ impl SessionRepo for JsonlRepo {
         }
         publish_atomically(&path, staged.as_bytes())?;
         let mut store = SessionStore::file_backed(metadata_from_header(&header), path.clone());
+        store.saw(byte_len(&staged));
         for (index, mutation) in mutations.into_iter().enumerate() {
             store
                 .replay(mutation, index + 2)

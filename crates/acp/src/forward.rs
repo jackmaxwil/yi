@@ -286,6 +286,15 @@ impl Parent {
             let update = match yi_runtime::title::title_session(&session).await {
                 Ok(Some(name)) => crate::update::name_update(name),
                 Ok(None) => return,
+                // The session was handed on while its title was asked for: the new owner titles it.
+                Err(error)
+                    if session
+                        .store()
+                        .is_some_and(|s| lock_session(&s).is_retired()) =>
+                {
+                    eprintln!("worker: a late title dropped: {error}");
+                    return;
+                }
                 Err(error) => notice(format!("session title: {error}")),
             };
             forward.emit(update);

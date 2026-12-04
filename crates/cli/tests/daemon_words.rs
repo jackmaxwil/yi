@@ -65,11 +65,12 @@ struct Rig {
 }
 
 fn rig(tag: &str) -> Result<Rig, Box<dyn Error>> {
-    rig_with(tag, false)
+    rig_with(tag, false, std::time::Duration::ZERO)
 }
 
 /// A daemon in ask mode over a stand-in model, its root a repository holding an untracked secret.
-fn rig_with(tag: &str, lanes: bool) -> Result<Rig, Box<dyn Error>> {
+/// The model answers a request with no tools (a title) `titles` late, each on its own thread.
+fn rig_with(tag: &str, lanes: bool, titles: std::time::Duration) -> Result<Rig, Box<dyn Error>> {
     let dir = Scratch::new(tag)?;
     let (home, root) = (dir.home()?, dir.join("repo"));
     crate::repo::init_repo(&root)?;
@@ -80,14 +81,20 @@ fn rig_with(tag: &str, lanes: bool) -> Result<Rig, Box<dyn Error>> {
     let kept = std::sync::Arc::clone(&bodies);
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
-            let mut reader = BufReader::new(stream);
-            let request = crate::loopback::read_request(&mut reader);
-            let body = crate::loopback::json_body(&request).unwrap_or(Value::Null);
-            let reply = crate::loopback::reply("200 OK", "text/event-stream", &answer(&body));
-            let _ = reader.get_mut().write_all(reply.as_bytes());
-            if let Ok(mut all) = kept.lock() {
-                all.push(body);
-            }
+            let kept = std::sync::Arc::clone(&kept);
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(stream);
+                let request = crate::loopback::read_request(&mut reader);
+                let body = crate::loopback::json_body(&request).unwrap_or(Value::Null);
+                let reply = crate::loopback::reply("200 OK", "text/event-stream", &answer(&body));
+                if body["tools"].as_array().is_none_or(Vec::is_empty) {
+                    std::thread::sleep(titles);
+                }
+                let _ = reader.get_mut().write_all(reply.as_bytes());
+                if let Ok(mut all) = kept.lock() {
+                    all.push(body);
+                }
+            });
         }
     });
     let provider = json!({"baseUrl": format!("http://127.0.0.1:{port}/v1"), "apiKey": "loopback",
@@ -819,7 +826,7 @@ fn every_launch_word_takes_effect_on_a_private_host_and_a_daemon() -> TestResult
 /// the root, and the one beside it without the word does not.
 #[test]
 fn the_here_word_keeps_a_session_in_the_root_where_its_host_claims_a_lane() -> TestResult {
-    let rig = rig_with("yi-words-here", true)?;
+    let rig = rig_with("yi-words-here", true, std::time::Duration::ZERO)?;
     let mut daemon = rig.client()?;
     let mut acp = private(&rig)(&[])?;
     acp.request("i", "initialize", json!({"protocolVersion": 2}))?;
@@ -930,5 +937,69 @@ fn a_served_workers_bash_holds_no_served_mark() -> TestResult {
     let ran = run(&mut client, &id, probe)?;
     // The sum is the shell's, so the prompt's own text cannot pass for the answer.
     assert!(rig.journal(&id)?.contains("absent-42"), "{ran}");
+    Ok(())
+}
+
+/// Each session file under the rig, with any sequence number it holds twice.
+fn duplicated_seqs(rig: &Rig) -> Result<Vec<(PathBuf, u64)>, Box<dyn Error>> {
+    let mut found = Vec::new();
+    for file in rig.sessions()? {
+        let mut seen = std::collections::HashSet::new();
+        for line in std::fs::read_to_string(&file)?.lines().skip(1) {
+            let seq = serde_json::from_str::<Value>(line)?["seq"]
+                .as_u64()
+                .unwrap_or_default();
+            if !seen.insert(seq) {
+                found.push((file.clone(), seq));
+            }
+        }
+    }
+    Ok(found)
+}
+
+const LATE: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Dies with a title that lands after its session was evicted and reloaded appending through
+/// the evicted handle: the file holds a sequence number twice and a new process cannot reopen it.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn a_title_landing_after_eviction_leaves_the_session_whole() -> TestResult {
+    let rig = rig_with("yi-late-title", false, LATE)?;
+    let mut acp = private(&rig)(&["--here"])?;
+    acp.request("i", "initialize", json!({"protocolVersion": 2}))?;
+    let first = id_of(&rig.open(&mut acp, None)?)?;
+    run(&mut acp, &first, "hello")?;
+    for _ in 0..8 {
+        let other = id_of(&rig.open(&mut acp, None)?)?;
+        run(&mut acp, &other, "hello")?;
+    }
+    let loaded = crate::acp_protocol::attached(&mut acp, "l")?;
+    assert!(!loaded.contains(&first), "the session stayed loaded");
+    run(&mut acp, &first, "again")?;
+    std::thread::sleep(LATE + LATE / 2);
+    acp.finish()?;
+    assert_eq!(duplicated_seqs(&rig)?, [], "a stale handle appended");
+    let (ran, asked) = reopened(&rig, &[], &first)?;
+    assert!(asked, "the session did not reopen: {ran}");
+    Ok(())
+}
+
+/// Dies with a title asked for by the worker a swap replaced landing in the file the new worker
+/// now writes: the same session is whole and reopens after the swap.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn a_title_in_flight_at_a_worker_swap_leaves_the_session_whole() -> TestResult {
+    let rig = rig_with("yi-swap-title", false, LATE)?;
+    let mut client = rig.client()?;
+    let id = id_of(&rig.open(&mut client, None)?)?;
+    run(&mut client, &id, "hello")?;
+    rig.swap(&mut client)?;
+    client.request("r", "session/resume", json!({"sessionId": id}))?;
+    run(&mut client, &id, "again")?;
+    std::thread::sleep(LATE + LATE / 2);
+    assert_eq!(duplicated_seqs(&rig)?, [], "the old worker appended");
+    let mut fresh = rig.client()?;
+    let resumed = fresh.request("r2", "session/resume", json!({"sessionId": id}))?;
+    assert!(resumed.get("error").is_none(), "{resumed}");
     Ok(())
 }

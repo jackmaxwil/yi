@@ -393,9 +393,17 @@ pub(crate) fn resumed(
     entries: &[yi_types::entry::Entry],
 ) -> Vec<AgentMessage> {
     let mut queued = unread(entries);
-    if let Some(lines) = yi_session::lock_session(store).take_unread_lines() {
-        let source = yi_types::message::HostSource::Restore;
+    let mut session = yi_session::lock_session(store);
+    let source = yi_types::message::HostSource::Restore;
+    if let Some(lines) = session.take_unread_lines() {
         queued.push(AgentMessage::host_text(source, &lines.note(), 0));
+    }
+    if let Some(lines) = session.take_resequenced_lines() {
+        queued.push(AgentMessage::host_text(
+            source,
+            &lines.resequenced_note(),
+            0,
+        ));
     }
     queued
 }

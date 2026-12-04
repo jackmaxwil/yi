@@ -462,3 +462,84 @@ fn a_forked_store_is_the_store_its_file_loads_as() -> TestResult {
     }
     Ok(())
 }
+
+/// Dies with a session a late title wrote into through a stale handle refused whole on the next
+/// load. The fixture is that damage as `yi acp` wrote it (a title held back 600 ms at the model,
+/// landing after the session was evicted and reloaded): seq 18 and 19 appear twice.
+#[test]
+fn a_session_a_stale_writer_appended_to_loads_whole_and_says_so() -> TestResult {
+    let dir = Scratch::new("yi-session-stale")?;
+    let path = dir.join("stale.jsonl");
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/v4-stale-title-duplicate-seq.jsonl");
+    fs::copy(fixture, &path)?;
+    let before = fs::read_to_string(&path)?;
+    let mut store = load_session(&path)?;
+    let lines = (store.take_resequenced_lines()).ok_or("the stale lines were not counted")?;
+    assert_eq!((lines.count, lines.first_line), (2, 23));
+    assert!(
+        lines.resequenced_note().contains("2 lines"),
+        "{}",
+        lines.resequenced_note()
+    );
+    let roles = |store: &SessionStore| -> Result<Vec<String>, Box<dyn Error>> {
+        let entries = store.find_entries(&EntryQuery::default())?;
+        Ok((entries.iter())
+            .filter_map(|entry| match entry {
+                yi_types::entry::Entry::Message { message, .. } => serde_json::to_value(message)
+                    .ok()?["role"]
+                    .as_str()
+                    .map(str::to_owned),
+                _ => None,
+            })
+            .collect())
+    };
+    let mut held = roles(&store)?;
+    held.sort();
+    assert_eq!(held, [["assistant"; 3], ["user"; 3]].concat());
+    assert_eq!(store.name().as_deref(), Some("ran"));
+    let message = yi_types::message::AgentMessage::User {
+        content: yi_types::message::UserContent::Text("resumed".to_owned()),
+        timestamp: 1,
+        attribution: Default::default(),
+    };
+    store.append_message("main", message)?;
+    assert!(
+        fs::read_to_string(&path)?.starts_with(&before),
+        "the damaged lines were rewritten"
+    );
+    let reloaded = load_session(&path)?;
+    assert_eq!(roles(&reloaded)?.len(), 7);
+    Ok(())
+}
+
+/// Dies with two handles on one file both appending: the second's sequence numbers are taken,
+/// so its write is refused, and a retired handle writes nothing at all.
+#[test]
+fn a_handle_behind_the_file_or_retired_writes_nothing() -> TestResult {
+    let dir = Scratch::new("yi-session-handles")?;
+    let mut repo = JsonlRepo::new(dir.join("sessions"), "/w");
+    let owner = repo.create(CreateOptions::default())?;
+    let id = lock_session(&owner).metadata().id.clone();
+    let stale = repo.open(&id)?;
+    lock_session(&owner).set_name(Some("owner".to_owned()))?;
+    let refused = lock_session(&stale).set_name(Some("late".to_owned()));
+    assert!(
+        matches!(refused, Err(yi_session::SessionError::Stale(_))),
+        "{refused:?}"
+    );
+    lock_session(&owner).retire();
+    let retired = lock_session(&owner).set_name(Some("after".to_owned()));
+    assert!(
+        matches!(retired, Err(yi_session::SessionError::Stale(_))),
+        "{retired:?}"
+    );
+    let current = repo.open(&id)?;
+    assert_eq!(lock_session(&current).name().as_deref(), Some("owner"));
+    lock_session(&current).set_name(Some("next".to_owned()))?;
+    assert_eq!(
+        lock_session(&repo.open(&id)?).name().as_deref(),
+        Some("next")
+    );
+    Ok(())
+}

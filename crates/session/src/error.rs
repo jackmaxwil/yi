@@ -22,6 +22,9 @@ pub enum SessionError {
     /// A reopen this session's own record refuses, the sentence naming what to pass instead.
     #[error("{0}")]
     Refused(String),
+    /// A write through a handle that no longer owns the file: evicted, or behind another's append.
+    #[error("Stale handle: {0}")]
+    Stale(String),
 }
 
 impl SessionError {
@@ -36,6 +39,7 @@ impl SessionError {
             Self::InvalidForkTarget(_) => "invalid_fork_target",
             Self::Storage(_) => "storage",
             Self::Refused(_) => "refused",
+            Self::Stale(_) => "stale",
         }
     }
 }

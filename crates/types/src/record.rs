@@ -243,6 +243,20 @@ impl LaneRecord {
         }
     }
 
+    pub fn set_seq(&mut self, new_seq: u64) {
+        match self {
+            Self::OperationStarted { seq, .. }
+            | Self::AbortRequested { seq, .. }
+            | Self::OperationFinished { seq, .. }
+            | Self::StepAttempt { seq, .. }
+            | Self::ToolStarted { seq, .. }
+            | Self::QueueEnqueued { seq, .. }
+            | Self::QueueCancelled { seq, .. }
+            | Self::WriteDeferred { seq, .. }
+            | Self::Usage { seq, .. } => *seq = new_seq,
+        }
+    }
+
     pub fn assign(&mut self, new_seq: u64, new_timestamp: u64) {
         match self {
             Self::OperationStarted { seq, timestamp, .. }

@@ -22,6 +22,11 @@ pub struct SessionStore {
     file: Option<PathBuf>,
     ids: IdGenerator,
     unread: Option<UnreadLines>,
+    resequenced: Option<UnreadLines>,
+    /// The file's length as this store last read or wrote it; any other length means another
+    /// handle appended, and this one's sequence numbers are stale.
+    written: Option<u64>,
+    retired: bool,
 }
 
 /// Lines a load kept as written because this build cannot read them; `first_line` is 1-based.
@@ -32,6 +37,14 @@ pub struct UnreadLines {
 }
 
 impl UnreadLines {
+    pub fn resequenced_note(self) -> String {
+        let lines = if self.count == 1 { "line" } else { "lines" };
+        format!(
+            "This session holds {} {lines} a stale writer appended out of sequence, the first at line {}; they are kept as written and read in file order.",
+            self.count, self.first_line
+        )
+    }
+
     pub fn note(self) -> String {
         let lines = if self.count == 1 { "line" } else { "lines" };
         format!(
@@ -57,7 +70,9 @@ pub fn append_line(
     Ok(())
 }
 
-fn append_to(path: &Path, line: &str) -> Result<(), SessionError> {
+/// Invariant: a handle that did not see the file's last append writes nothing, since the
+/// sequence number it would assign is already taken; it returns the file's new length.
+fn append_to(path: &Path, line: &str, seen: Option<u64>) -> Result<u64, SessionError> {
     let failed = |error: std::io::Error| {
         SessionError::Storage(format!(
             "Failed to append session {}: {error}",
@@ -66,7 +81,14 @@ fn append_to(path: &Path, line: &str) -> Result<(), SessionError> {
     };
     let file = OpenOptions::new().append(true).open(path).map_err(failed)?;
     let at = file.metadata().map_err(failed)?.len();
-    append_line(&mut &file, at, line.as_bytes(), |len| file.set_len(len)).map_err(failed)
+    if seen.is_some_and(|seen| seen != at) {
+        return Err(SessionError::Stale(format!(
+            "{} was appended by another handle since this one read it; this write is dropped rather than given a taken sequence number",
+            path.display()
+        )));
+    }
+    append_line(&mut &file, at, line.as_bytes(), |len| file.set_len(len)).map_err(failed)?;
+    Ok(at.saturating_add(u64::try_from(line.len()).unwrap_or(u64::MAX)))
 }
 
 fn encode_line(mutation: &Mutation) -> Result<String, SessionError> {
@@ -85,6 +107,9 @@ impl SessionStore {
             file: None,
             ids: IdGenerator::new(),
             unread: None,
+            resequenced: None,
+            written: None,
+            retired: false,
         }
     }
 
@@ -95,6 +120,9 @@ impl SessionStore {
             file: Some(path),
             ids: IdGenerator::new(),
             unread: None,
+            resequenced: None,
+            written: None,
+            retired: false,
         }
     }
 
@@ -104,6 +132,51 @@ impl SessionStore {
 
     pub fn file_path(&self) -> Option<&PathBuf> {
         self.file.as_ref()
+    }
+
+    /// The file's length after the load or create that built this store.
+    pub(crate) fn saw(&mut self, len: u64) {
+        self.written = Some(len);
+    }
+
+    /// Hands the session on (evicted, closed, rebuilt elsewhere): a write through this store
+    /// after it, a late side call's result, is refused instead of appended out of sequence.
+    pub fn retire(&mut self) {
+        self.retired = true;
+    }
+
+    pub fn is_retired(&self) -> bool {
+        self.retired
+    }
+
+    /// Invariant: a line a stale writer appended with a taken sequence number is read in file
+    /// order under the next number, never refusing the session; the file keeps its bytes.
+    pub(crate) fn replay_loaded(
+        &mut self,
+        mut mutation: Mutation,
+        line: usize,
+        newest: &mut u64,
+    ) -> Result<(), SessionError> {
+        let seq = mutation.seq().unwrap_or_default();
+        let next = self.state.next_sequence();
+        // A gap is not this damage: it stays refused, as before.
+        let stale = seq <= *newest;
+        if seq != next && (stale || seq == newest.saturating_add(1)) {
+            if stale {
+                let seen = self.resequenced.get_or_insert(UnreadLines {
+                    count: 0,
+                    first_line: line,
+                });
+                seen.count = seen.count.saturating_add(1);
+            }
+            mutation.set_seq(next);
+        }
+        *newest = (*newest).max(seq);
+        self.replay(mutation, line)
+    }
+
+    pub fn take_resequenced_lines(&mut self) -> Option<UnreadLines> {
+        self.resequenced.take()
     }
 
     pub(crate) fn replay(&mut self, mutation: Mutation, line: usize) -> Result<(), SessionError> {
@@ -131,8 +204,14 @@ impl SessionStore {
     }
 
     fn commit(&mut self, mutation: Mutation) -> Result<(), SessionError> {
+        if self.retired {
+            return Err(SessionError::Stale(format!(
+                "session {} was handed on (evicted, closed or rebuilt); a late write through its old handle is dropped",
+                self.metadata.id
+            )));
+        }
         if let Some(path) = &self.file {
-            append_to(path, &encode_line(&mutation)?)?;
+            self.written = Some(append_to(path, &encode_line(&mutation)?, self.written)?);
         }
         self.state.apply_mutation(mutation)?;
         self.sync_name();
