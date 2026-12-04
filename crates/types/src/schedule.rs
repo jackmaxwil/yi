@@ -224,6 +224,10 @@ pub struct WatcherJob {
     pub probe_count: u64,
     #[serde(default)]
     pub transient_errors: u64,
+    /// Probes in a row that exited non-zero with the same words on stderr, which a watch for a
+    /// file or a command that does not exist repeats until its limit.
+    #[serde(default, skip_serializing_if = "none")]
+    pub repeat_failures: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub triggered: Option<WatcherTrigger>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -268,6 +272,7 @@ impl WatcherJob {
             last_error: None,
             probe_count: 0,
             transient_errors: 0,
+            repeat_failures: 0,
             triggered: None,
             trigger_reason: None,
             changes: Vec::new(),

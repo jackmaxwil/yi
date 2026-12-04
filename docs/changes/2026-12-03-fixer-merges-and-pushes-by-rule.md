@@ -1,4 +1,6 @@
 ---
+version: 0.1278.0
+decisions: D767, D768
 issue: Refs #2546
 cut: none scripts/pr_autofix.py
 shares: #2640 both change scripts/pr_autofix.py; that pull request settles change files in reprice, accept and fixed, this one types the merge and push refusals and widens hopeless, and the two meet on the crossing table and beside the hook's hand-off

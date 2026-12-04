@@ -1,4 +1,5 @@
 ---
+version: 0.1279.0
 issue: Closes #2617
 cut: none desktop/crates/panes/src/ipython/pane/cell.rs
 ---

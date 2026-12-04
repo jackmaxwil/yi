@@ -473,6 +473,35 @@ mod tests {
         );
     }
 
+    /// Owner report: the notebook opened full-window, then shrank to the side panel. Every frame
+    /// of its split draws it no wider than the 41 columns it settles at, growing toward them.
+    #[test]
+    fn a_new_notebook_grows_in_and_never_passes_its_width() -> Result<(), String> {
+        let (mut app, session) = app_with_session();
+        app.animate = true;
+        app.clock = yi_tui::motion::Clock::Fixed(std::time::Instant::now());
+        app.maybe_open_side(&session, SideKind::Notebook);
+        let area = ratatui::layout::Rect::new(0, 0, 100, 30);
+        let width = |app: &App| {
+            let tab = app.state.tab()?;
+            tab.layout.panes(area).last().map(|pane| pane.rect.width)
+        };
+        let mut last = 0;
+        for frame in 0..=10 {
+            if frame > 0 {
+                app.clock.advance(super::super::SPLIT_ANIM / 8);
+                app.tick_animations(app.clock.now());
+            }
+            let now = width(&app).ok_or("no notebook pane")?;
+            assert!(now >= last && now <= 41, "frame {frame}: {now} columns");
+            assert!(frame > 0 || now < 20, "the first frame is a sliver: {now}");
+            last = now;
+        }
+        assert_eq!(last, 41, "settles at two fifths");
+        assert!(app.animations.is_empty());
+        Ok(())
+    }
+
     #[test]
     fn the_review_side_keeps_the_half_split() {
         let (mut app, session) = app_with_session();
