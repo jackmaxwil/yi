@@ -84,10 +84,11 @@ fn rig_with(tag: &str, lanes: bool) -> Result<Rig, Box<dyn Error>> {
             let request = crate::loopback::read_request(&mut reader);
             let body = crate::loopback::json_body(&request).unwrap_or(Value::Null);
             let reply = crate::loopback::reply("200 OK", "text/event-stream", &answer(&body));
-            let _ = reader.get_mut().write_all(reply.as_bytes());
+            // Counted before it is answered, so a run that went idle has every request it made.
             if let Ok(mut all) = kept.lock() {
                 all.push(body);
             }
+            let _ = reader.get_mut().write_all(reply.as_bytes());
         }
     });
     let provider = json!({"baseUrl": format!("http://127.0.0.1:{port}/v1"), "apiKey": "loopback",
@@ -153,8 +154,17 @@ impl Rig {
             .collect())
     }
 
+    /// The session turns' model requests: a request with tools. Incident: a neighbour session's
+    /// title, a side call no budget holds, landed mid-run and read as the reload asking past it.
     fn asked(&self) -> usize {
-        self.bodies.lock().map_or(0, |all| all.len())
+        let turn = |body: &&Value| {
+            body["tools"]
+                .as_array()
+                .is_some_and(|tools| !tools.is_empty())
+        };
+        self.bodies
+            .lock()
+            .map_or(0, |all| all.iter().filter(turn).count())
     }
 
     fn journal(&self, session: &str) -> Result<String, Box<dyn Error>> {
