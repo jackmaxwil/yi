@@ -40,7 +40,7 @@ jobs:
       - run: echo "REVIEW_JOB_STARTED=$(date +%s)" >> "$GITHUB_ENV" # zizmor: ignore[github-env] The value is a local timestamp, not event input.
       # Main's tree, never the PR's: this job holds yi-bot's token, whose comments count as rounds,
       # so a PR's own justfile, scripts or probes would judge themselves. The PR is read as data.
-      - uses: https://git.example.invalid/the image registry/actions-checkout@v4 # zizmor: ignore[unpinned-uses] Mirror SHA is unverified offline.
+      - uses: https://git.example.invalid/the image registry/actions-checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: main
           fetch-depth: 0
