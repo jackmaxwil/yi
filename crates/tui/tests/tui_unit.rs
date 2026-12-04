@@ -1057,8 +1057,8 @@ fn markdown_tables_render_as_grids_not_raw_pipes() -> TestResult {
     );
     assert_eq!(
         text.iter().filter(|l| l.starts_with('├')).count(),
-        1,
-        "one rule under the header, none between body rows: {text:?}"
+        2,
+        "one rule under the header and one between the two body rows: {text:?}"
     );
     assert!(
         !text.iter().any(|l| l.contains("|---|")),

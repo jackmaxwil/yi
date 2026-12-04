@@ -177,7 +177,7 @@ fn service() -> Arc<KernelService> {
 }
 
 fn service_with(mut registry: HostRegistry) -> Arc<KernelService> {
-    registry.register_exec((std::env::temp_dir(), None), || None);
+    registry.register_exec((std::env::temp_dir(), None), || Ok(None));
     Arc::new(KernelService::new(KernelServiceOptions {
         cwd: std::env::temp_dir(),
         home: std::env::var_os("HOME")

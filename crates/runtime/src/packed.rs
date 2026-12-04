@@ -36,7 +36,7 @@ mod tests {
     /// Each blob must reach its accessor through [`crate::packed::inflate`]; wrong stems fail too.
     #[test]
     fn every_packed_prompt_reads_as_its_own_file() {
-        let rows: [(&str, &LazyLock<String>, &[u8], &str); 15] = [
+        let rows: [(&str, &LazyLock<String>, &[u8], &str); 16] = [
             (
                 "identity",
                 &crate::IDENTITY,
@@ -48,6 +48,12 @@ mod tests {
                 &crate::DOCTRINE,
                 include_bytes!(concat!(env!("OUT_DIR"), "/doctrine.zz")),
                 include_str!("prompts/doctrine.md"),
+            ),
+            (
+                "memory",
+                &crate::MEMORY_DOCTRINE,
+                include_bytes!(concat!(env!("OUT_DIR"), "/memory.zz")),
+                include_str!("prompts/memory.md"),
             ),
             (
                 "delegation",

@@ -3921,37 +3921,46 @@ fn wired_scripted(
     )
     .with_sandbox(sandbox);
     yi_runtime::admission::fix_roomy_sample();
-    let host = yi_runtime::attach_runtime(
-        &mut session,
-        yi_runtime::RuntimeWiring {
-            provider: Arc::clone(&provider),
-            system_prompt: String::new(),
-            tool_execution: ExecutionMode::Sequential,
-            cwd: root.join("project"),
-            home: root.join("home"),
-            lane_slots: 1,
-            broker: Some(Arc::new(broker)),
-            tools: Arc::new(yi_tools::builtin_tools),
-            depth,
-            max_depth,
-            rlm_dir: root.join("rlm"),
-            family_dir: None,
-            summarizer: None,
-            exits_idle: false,
-            advisor: None,
-            plan_stale_turns: None,
-            plans_dir: Some(root.join("plans")),
-            parent_link: None,
-            wall,
-            auto_background: None,
-            deadline: None,
-            kernel_prewarm: false,
-            mcp_read: None,
-            sessions_dir: None,
-            kernels: yi_runtime::fetch::KernelServiceMap::new(),
-        },
-    );
+    let mut wiring = root_wiring(root, Arc::clone(&provider), wall, (depth, max_depth));
+    wiring.broker = Some(Arc::new(broker));
+    let host = yi_runtime::attach_runtime(&mut session, wiring);
     (session, provider, host)
+}
+
+/// A root's wiring over `root/project` with no broker, at `depth` of `max_depth`.
+pub(crate) fn root_wiring(
+    root: &std::path::Path,
+    provider: Arc<ProviderStream>,
+    wall: yi_runtime::Wall,
+    (depth, max_depth): (u8, u8),
+) -> yi_runtime::RuntimeWiring {
+    yi_runtime::RuntimeWiring {
+        provider,
+        system_prompt: String::new(),
+        tool_execution: ExecutionMode::Sequential,
+        cwd: root.join("project"),
+        home: root.join("home"),
+        lane_slots: 1,
+        broker: None,
+        tools: Arc::new(yi_tools::builtin_tools),
+        depth,
+        max_depth,
+        rlm_dir: root.join("rlm"),
+        family_dir: None,
+        summarizer: None,
+        exits_idle: false,
+        advisor: None,
+        plan_stale_turns: None,
+        plans_dir: Some(root.join("plans")),
+        parent_link: None,
+        wall,
+        auto_background: None,
+        deadline: None,
+        kernel_prewarm: false,
+        mcp_read: None,
+        sessions_dir: None,
+        kernels: yi_runtime::fetch::KernelServiceMap::new(),
+    }
 }
 
 fn gate_rule_root(label: &str, rule: Option<&str>) -> Result<Scratch, Box<dyn Error>> {
@@ -4125,6 +4134,7 @@ async fn a_sandboxed_session_admits_a_check_it_would_only_contain() -> TestResul
         host_owned: Vec::new(),
         spared: Vec::new(),
         walled: Vec::new(),
+        scope: None,
         loopback: None,
     };
     let (_session, _provider, host) = wired_root(&root, yi_runtime::Wall::default(), Some(sandbox));
@@ -4168,6 +4178,7 @@ async fn a_wired_sessions_check_runs_in_its_sandbox_under_its_wall() -> TestResu
         host_owned: Vec::new(),
         spared: Vec::new(),
         walled: Vec::new(),
+        scope: None,
         loopback: None,
     };
     let wall = yi_runtime::Wall {
@@ -4259,6 +4270,7 @@ async fn a_merge_check_the_gate_refuses_never_runs() -> TestResult {
         host_owned: Vec::new(),
         spared: Vec::new(),
         walled: Vec::new(),
+        scope: None,
         loopback: None,
     };
     let (_session, _provider, host) = wired_root(&root, yi_runtime::Wall::default(), Some(sandbox));

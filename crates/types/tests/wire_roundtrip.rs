@@ -559,6 +559,21 @@ fn launch_wall_records_from_two_builds_round_trip() -> Result<(), Box<dyn std::e
     Ok(())
 }
 
+/// Two records as real builds wrote them: `yi ask --isolation container:alpine:3.20`'s, then one
+/// from a build before root containers, with no image. Each reads back and re-emits as written.
+#[test]
+fn launch_wall_records_keep_their_image() -> Result<(), Box<dyn std::error::Error>> {
+    use yi_types::permission::LaunchWallRecord;
+    let stored: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/launch-wall-record-v4.json"))?;
+    let records: Vec<LaunchWallRecord> = serde_json::from_value(stored.clone())?;
+    let images: Vec<Option<&str>> = records.iter().map(|r| r.container.as_deref()).collect();
+    assert_eq!(images, [Some("alpine:3.20"), None]);
+    assert!(records.iter().all(|record| record.extra.is_empty()));
+    assert_eq!(serde_json::to_value(&records)?, stored);
+    Ok(())
+}
+
 /// A stream reader reads a lost-event gap by its type: the line's bytes are the contract.
 #[test]
 fn an_event_gap_line_round_trips_byte_for_byte() -> Result<(), Box<dyn std::error::Error>> {

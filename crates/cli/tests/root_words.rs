@@ -500,7 +500,7 @@ fn a_named_root_is_found_by_its_name_from_a_second_process() -> TestResult {
 #[test]
 fn a_token_limit_stops_the_calls_past_it_and_keeps_a_finished_answer() -> TestResult {
     let rig = rig("tokens")?;
-    let said = "it spent its 99 token limit (--tokens): no tool call or model request past it runs";
+    let said = "it spent its 99 token limit (--tokens): no tool call or model request past it runs; reopen it with --tokens N (yi-sdk: tokens=N) to give it more";
     let write = reply("write", json!({"path": "note.txt", "content": "x\n"}), 50)?;
     let done = reply("", json!({}), 0)?;
     let answer = reply("", json!({}), 50)?;

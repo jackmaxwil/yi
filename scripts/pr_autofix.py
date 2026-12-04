@@ -3058,7 +3058,8 @@ def waits_selfcheck():
             errs.append(f"a head's last failure under the stops promises {posted[-1][:260]!r}")
         # With the switch unset nothing a worker says it saw is told to a fix or written to a row.
         stop.seen, notes[:] = {"ev": "0" * 12, "tier": "high", "shadow": "bought"}, []
-        attempt("o/r", pr, AREA)
+        with mock.patch.dict(os.environ, {"FIXER_STOPS": "off"}):
+            attempt("o/r", pr, AREA)
         if "stops" in got[-1] or "paid" in got[-1] or "ev=" in posted[-1] or "tier=" in posted[-1]:
             errs.append(f"with FIXER_STOPS unset the fix was told {sorted(got[-1])} and its row reads {posted[-1].splitlines()[1]!r}")
         # A worker's answer is the PR's code's to forge: a field that is not one word of the meta line is left out of it.
@@ -3073,7 +3074,8 @@ def waits_selfcheck():
                 errs.append(f"an answer forged as {forged or answer['ev']!r} reached the ledger as {rows}")
         # With the switch unset a pushed answer's own word for what it saw reaches no row either.
         module.fix, notes[:] = (lambda pr, **kw: dict(answer, ev="0" * 12, shadow="bought")), []
-        attempt("o/r", pr, AREA)
+        with mock.patch.dict(os.environ, {"FIXER_STOPS": "off"}):
+            attempt("o/r", pr, AREA)
         if "ev=" in posted[-1].splitlines()[1] or "shadow=" in posted[-1].splitlines()[1]:
             errs.append(f"with FIXER_STOPS unset a pushed answer's forged evidence reached its row: {posted[-1].splitlines()[1]!r}")
         # A fix that pushed its edits and declined a high says so in its row, which is what holds the head it pushed.

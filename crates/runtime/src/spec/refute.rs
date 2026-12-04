@@ -208,7 +208,12 @@ pub fn refute(store: &SpecStore, frozen: &Frozen) -> Result<RefuteRecord, SpecEr
                 store.cwd(),
                 frozen.timeout,
                 RunKind::Refute(mutant),
-                store.sandbox(),
+                store
+                    .sandbox()
+                    .as_ref()
+                    .map(Option::as_ref)
+                    .map_err(String::as_str),
+                store.container.get().map(String::as_str),
             )
         });
         aside.restore()?;
