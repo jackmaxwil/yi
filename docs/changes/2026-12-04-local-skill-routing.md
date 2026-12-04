@@ -18,6 +18,9 @@ cut: none crates/types/tests/settings.rs
 cut: none docs/YI_DESIGN.md
 cut: none docs/ledger-journeys.txt
 cut: none evals/selftest.py
+shares: #2656 independent skills.routing settings fields; this branch does not alter its settings work
+shares: #2657 independent skills.routing config shape; this branch does not alter its config work
+shares: #2635 unique forge selfcheck temporary names; this branch does not alter its review flow
 ---
 
 Discover Ruler skills, bind skill authority to the exact manifest revision, and provide a local rare-anchor/BM25F matcher with bounded intent profiles and explicit rival exclusions. `yi debug skills --match` explains proposals and `--replay` replays distinct messages without injecting bodies.
