@@ -1,4 +1,5 @@
 ---
+version: 0.1270.0
 issue: Refs #2535
 raise: comments +2, crate runtime +38, crate types +4, tests +43
 shares: #2547 both edit crates/cli/tests/acp_host.rs (#2547 one line near 1512, this `spawn` near 29 and a test appended at the end); whichever lands second merges main
