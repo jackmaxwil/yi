@@ -164,16 +164,16 @@ pub fn carry(engine: std::sync::Weak<PlanEngine>) -> Arc<super::CarryFn> {
                     }
                     match apply(unblock.clone(), Some(read.touched)) {
                         Ok(rendered) => break Ok(rendered),
-                        Err(PlanOpError::StaleRevision { .. })
-                            if std::time::Instant::now() < deadline =>
-                        {
-                            std::thread::sleep(pace());
-                        }
+                        // Invariant: the budget is judged after the nap, so no attempt starts
+                        // past it; one judged before the nap let a late attempt unblock the row.
                         Err(PlanOpError::StaleRevision { .. }) => {
-                            break Err(format!(
-                                "todo {label} still waits on {address}, but the plan kept \
-                                 changing for {WAIT_BUDGET:?}"
-                            ));
+                            std::thread::sleep(pace());
+                            if std::time::Instant::now() >= deadline {
+                                break Err(format!(
+                                    "todo {label} still waits on {address}, but the plan kept \
+                                     changing for {WAIT_BUDGET:?}"
+                                ));
+                            }
                         }
                         Err(error) => break Err(error.to_string()),
                     }

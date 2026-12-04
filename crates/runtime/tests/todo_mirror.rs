@@ -974,19 +974,23 @@ fn a_wait_under_constant_plan_churn_never_unblocks_after_the_budget() -> TestRes
     let plan = engine.store().read(&engine.store().roots()?[0])?;
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let (wrote, first_writes) = std::sync::mpsc::channel();
-    let churners: Vec<_> = (0..16)
-        .map(|round| {
-            let engine = Arc::clone(&engine);
-            let row = TodoLabel::new(format!("churn-{round}"))?;
-            engine.apply(owner(Op::Append {
-                todos: vec![spec(&format!("churn-{round}"), false)?],
-                for_task: None,
-            }))?;
-            Ok::<_, Box<dyn Error>>(churn(engine, row, Arc::clone(&stop), wrote.clone()))
-        })
-        .collect::<Result<_, Box<dyn Error>>>()?;
+    // Incident: a row appended while earlier churners held the store's lease starved past its
+    // wait on a loaded runner (`LeaseHeld`), so every row is in before any churner starts.
+    let rows = (0..16)
+        .map(|round| TodoLabel::new(format!("churn-{round}")))
+        .collect::<Result<Vec<_>, _>>()?;
+    for row in &rows {
+        engine.apply(owner(Op::Append {
+            todos: vec![spec(row.as_str(), false)?],
+            for_task: None,
+        }))?;
+    }
+    let churners: Vec<_> = (rows.into_iter())
+        .map(|row| churn(Arc::clone(&engine), row, Arc::clone(&stop), wrote.clone()))
+        .collect();
+    drop(wrote);
     for _ in &churners {
-        first_writes.recv_timeout(std::time::Duration::from_secs(5))?;
+        first_writes.recv()?;
     }
     let timer = Arc::clone(&stop);
     std::thread::spawn(move || {
@@ -1049,7 +1053,7 @@ fn a_wait_unblocks_once_the_plan_churn_stops() -> TestResult {
         Arc::clone(&stop),
         wrote,
     );
-    first_write.recv_timeout(std::time::Duration::from_secs(5))?;
+    first_write.recv()?;
     let timer = {
         let stop = Arc::clone(&stop);
         std::thread::spawn(move || {
