@@ -1,6 +1,10 @@
 ---
 issue: Refs #2546
 cut: none scripts/pr_autofix.py
+shares: #2640 it settles change files before the hook and touches hook_prompt, findings_prompt, Flaky and gate_in, which this also rewrites (the repair loop); the same lines, so whichever lands second merges main and keeps both rules
+shares: #2638 it stages resolved deletions in accept and touches asker, gate_in and pr_queue's selfcheck, which this also edits (the climb's price, the loop, the fixer-pass stand-in); whichever lands second merges main
+shares: #2636 it keeps credentials out of the worker and touches asker, which this prices per tier; whichever lands second merges main
+shares: #2635 it runs the fixer as a program in shadow and touches attempt and cmd_autofix, which this gives the pass's end time; whichever lands second merges main
 shares: #2626 it edits a few lines in waits_selfcheck of scripts/pr_autofix.py; this changes the fix flow and adds cases elsewhere, so whichever lands second merges main
 shares: #2607 it edits a few lines in waits_selfcheck of scripts/pr_autofix.py; this changes the fix flow and adds cases elsewhere, so whichever lands second merges main
 shares: #2603 it edits lines in gate_selfcheck's tail and waits_selfcheck of scripts/pr_autofix.py; this changes the fix flow and adds cases elsewhere, so whichever lands second merges main
