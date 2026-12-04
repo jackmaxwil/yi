@@ -1,4 +1,5 @@
 ---
+version: 0.1277.0
 issue: Refs #2546
 cut: none scripts/pr_autofix.py
 cut: none scripts/pr_review.py
