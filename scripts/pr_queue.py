@@ -1741,6 +1741,16 @@ def forge_double(statuses, refuse=(), pulls=(), hang=(), tasks=()):
     return answer, calls
 
 
+def on_clock(case):
+    """`case` run on OFF_NOW, every clock read inside it included, so its ages are the same on every run and machine."""
+    @functools.wraps(case)
+    def run(*args, **options):
+        with mock.patch.object(time, "time", lambda: OFF_NOW):
+            return case(*args, **options)
+    return run
+
+
+@on_clock
 def report_cases():
     """The report writes one success status per head, again only on a change, past one PR's error, and only when on."""
     bad, now = [], time.time()
@@ -1785,6 +1795,7 @@ def aged(n, sha, hours, now, labels=()):
             "updated_at": datetime.datetime.fromtimestamp(now - hours * 3600, datetime.timezone.utc).isoformat()}
 
 
+@on_clock
 def tick_call_cases():
     """A tick reads a queued PR's comments once with the report on or off, and off it reads nothing else of an
     unqueued one; under MERGE_QUEUE off the report alone runs, and with both off nothing is asked."""
@@ -1843,6 +1854,7 @@ def bot_labelled(answer, calls):
     return labelled, calls
 
 
+@on_clock
 def parked_cases():
     """`just pr parked` prints the PRs past their clock, oldest first, and never one within it; it writes nothing."""
     now = time.time()
@@ -2201,6 +2213,7 @@ def heartbeat_cases():
     return bad + heartbeat_order_cases()
 
 
+@on_clock
 def heartbeat_order_cases():
     """Each job watches the other after its own work, under the mode its environment names, asking the forge nothing for it."""
     import pr_autofix

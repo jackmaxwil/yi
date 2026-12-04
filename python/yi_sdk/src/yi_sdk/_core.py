@@ -19,9 +19,6 @@ NOT_YET = {
 NARROWING = {"scope": "--scope", "deny_write": "--deny-write", "deny_read": "--deny-read", "deny_url": "--deny-url"}
 WORDS = {"model", "thinking", "cwd", "here", "isolation", "system", "approve", "on_ask", "tools", "session_dir",
          "deadline_s", "unattended", "allow", "name", "tokens", *NARROWING}
-CONTAINED_ROOT = ("isolation=\"container:...\": a root's tools do not run in a container yet: only bash moves into "
-                  "one, and a child the root starts without isolation would run its bash on the host; a child takes "
-                  "it: Session.run(prompt, isolation=\"container:<image>\")")
 SESSION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE)
 # How many sessions a refused name lists before its cut row.
 NAMES_SHOWN = 8
@@ -699,10 +696,10 @@ def check(options, attached):
     isolation = options.get("isolation")
     if isolation is not None and not isinstance(isolation, str):
         raise TypeError(f"isolation= takes \"none\", \"worktree\" or \"container:<image>\", not {isolation!r}")
-    if isinstance(isolation, str) and isolation.startswith("container:"):
-        raise NotYet(CONTAINED_ROOT)
-    if isolation not in (None, "none", "worktree"):
+    if isolation not in (None, "none", "worktree") and not isolation.startswith("container:"):
         raise ValueError(f"isolation= takes \"none\", \"worktree\" or \"container:<image>\", not {isolation!r}")
+    if attached and isolation and isolation.startswith("container:"):
+        raise NotYet(f"isolation={isolation}: a daemon session takes no container; open a private session for it")
     if attached and hasattr(options.get("model"), "flags"):
         raise NotYet("model=: a cassette is a launch flag, and `yi serve` refuses `--faux`; name a model id")
     for word in (*NARROWING, "allow"):
@@ -827,6 +824,9 @@ class Core:
         self.replies, self.forget, self.serial, self.children, self.info = {}, set(), 0, {}, {}
         # The `_yi/host` requests in flight: an ask about a command one carries names its id.
         self.hosting = set()
+        # The token of each cell this program sent with `_yi/kernel_execute`, which its ask carries,
+        # by request id until the reply names the cell, then by call id until the cell ends.
+        self.cells, self.cell_calls = {}, {}
         cwd = options.get("cwd") or (None if attached else os.getcwd())
         self.cwd = cwd and os.path.abspath(os.fspath(cwd))
         # Every run on the session, any client's: `events()` and `pending()` read it.
@@ -838,6 +838,9 @@ class Core:
         rid = f"sdk{self.serial}"
         if forget:
             self.forget.add(rid)
+        if method == "_yi/kernel_execute":
+            params = {**params, "token": params.get("token") or uuid.uuid4().hex}
+            self.cells[rid] = params["token"]
         frame = {"jsonrpc": "2.0", "method": method, "params": params, "id": rid}
         self.dead = self.dead or not (yield ("send", json.dumps(frame)))
         return rid
@@ -1043,17 +1046,22 @@ class Core:
         return (yield from self.host("goal.update", {"status": status}, "Goal"))
 
     def hosted(self, params):
-        """The ask one of this program's `_yi/host` requests in flight brought, as a `bash` call,
-        or None: Yi names the request as `_yi/host:<id>` and puts the command in the patch."""
+        """The ask one of this program's `_yi/host` requests in flight brought, as a `bash` call, or
+        one of its `_yi/kernel_execute` cells brought, as an `ipython` call; else None. Yi names the
+        request as `_yi/host:<id>` and puts the command in the patch; a cell's ask carries the token
+        this program sent it with as `_meta.yi.cell` and its code in the patch."""
         subject = (params.get("subject") or {}).get("toolCall") or {}
         diff = next((c for c in subject.get("content") or () if c.get("type") == "diff"), {})
         patch = (diff.get("patch") or {}).get("text")
         asker = str(subject.get("toolCallId") or "")
-        if patch is None or not asker.startswith("_yi/host:") or asker[len("_yi/host:"):] not in self.hosting:
-            return None
         rules = tuple(o.get("name", "") for o in params.get("options") or () if o.get("kind") == "allow_always")
-        return ToolCall("bash", {"command": patch}, "", params.get("title", ""), params.get("description", ""),
-                        rules, None, patch)
+        said = (params.get("title", ""), params.get("description", ""), rules, None, patch)
+        if patch is not None and asker.startswith("_yi/host:") and asker[len("_yi/host:"):] in self.hosting:
+            return ToolCall("bash", {"command": patch}, "", *said)
+        cell = ((params.get("_meta") or {}).get("yi") or {}).get("cell")
+        if cell is not None and cell in (*self.cells.values(), *self.cell_calls.values()):
+            return ToolCall("ipython", {"code": patch or ""}, asker, *said)
+        return None
 
     def plan_op(self, op, args, plan, request_id, expected_revision, artifacts=None):
         """The kernel's `plan_op`: a minted `request_id` unless one is given; `artifacts` are the
@@ -1076,6 +1084,8 @@ class Core:
         frame = yield ("read",)
         if frame is None:
             self.dead = True
+            self.cells.clear()
+            self.cell_calls.clear()
             return
         if not isinstance(frame, dict):
             return
@@ -1092,6 +1102,9 @@ class Core:
                 else:
                     turn.replied(frame.get("result") or {})
             else:
+                call, token = (frame.get("result") or {}).get("callId"), self.cells.pop(rid, None)
+                if call is not None and token is not None:
+                    self.cell_calls[call] = token
                 self.replies[rid] = frame
         elif method == "session/request_permission" and rid is not None:
             yield from self.permission(rid, frame.get("params") or {})
@@ -1102,6 +1115,8 @@ class Core:
                                        "error": {"code": -32601, "message": f"{method}: not served by yi-sdk"}}))
         elif method == "session/update" and (frame.get("params") or {}).get("sessionId") == self.sid:
             update = frame["params"].get("update") or {}
+            if update.get("sessionUpdate") == "tool_call_update" and update.get("status") in ("completed", "failed", "cancelled"):
+                self.cell_calls.pop(update.get("toolCallId"), None)
             for turn in turns:
                 turn.feed(update)
             to = ((frame["params"].get("_meta") or {}).get("yi") or {}).get("replayTo")
@@ -1162,8 +1177,8 @@ class Core:
             raise raised
 
     def host_ask(self, rid, call):
-        """An ask about a command this program's `_yi/host` request carries goes to `approve` as a
-        `bash` call; with no callable it is refused."""
+        """An ask about a command this program's `_yi/host` request carries, or about a cell it sent,
+        goes to `approve` as a `bash` or `ipython` call; with no callable it is refused."""
         approve = self.options.get("approve", None if self.attached else "auto")
         option, raised = "reject_once", None
         if callable(approve) and not self.closing:
@@ -1474,6 +1489,8 @@ class Core:
     def close(self):
         """Attached, closing only detaches: the session, its worker and any run go on."""
         self.closing = True
+        self.cells.clear()
+        self.cell_calls.clear()
         if self.attached:
             return
         held = [t for t in (self.turn, *self.queued) if t and t.answer is None]

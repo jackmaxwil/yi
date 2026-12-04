@@ -4,6 +4,7 @@ mod check;
 pub(crate) use check::{CheckShell, captured};
 
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -153,6 +154,14 @@ impl Checker {
         }
     }
 
+    /// This checker's gates in `container` and its image: a child's result check runs in the
+    /// child's own container, never the parent's, which does not mount the child's tree.
+    pub(crate) fn placed_in(mut self, container: &crate::node::Container) -> Self {
+        self.wall.container = Some(container.name().to_owned());
+        self.wall.image = Some(container.image().clone());
+        self
+    }
+
     /// Hooks with no sandbox, as a session with no broker has.
     pub fn from_hooks(hooks: Option<Arc<crate::claude_hooks::Hooks>>) -> Self {
         Self::new(hooks, None, crate::wall::Wall::default())
@@ -173,38 +182,48 @@ impl Checker {
 
     /// Incident: a check ran on the host, so `cargo test` as one ran a child's `build.rs` outside
     /// the sandbox the same command met in bash. Yolo contains nothing, but under a launch wall.
-    fn profile(&self, cwd: &std::path::Path) -> Option<yi_tools::Sandbox> {
-        let broker = self.broker.as_ref()?;
+    fn profile(&self, cwd: &std::path::Path) -> Result<Option<yi_tools::Sandbox>, String> {
+        let Some(broker) = self.broker.as_ref() else {
+            return Ok(None);
+        };
         let held = self.wall.binding() || broker.holds_scope();
         if broker.mode() == yi_permission::PermissionMode::Yolo && !held {
-            return None;
+            return Ok(None);
         }
         broker.sandbox_for(cwd, &self.wall, &broker.kept_writes())
     }
 
-    /// `shell -c script` in `cwd`: in the session's container, else in the sandbox where one holds,
+    /// `sh -c script` in `cwd`: in the session's container, else in the sandbox where one holds,
     /// with that spawn's proxy lease. Past a failed lease a check has no network, as its output says.
-    pub(crate) fn shell(&self, shell: &str, script: &str, cwd: &std::path::Path) -> CheckShell {
+    pub(crate) fn shell(&self, sh: &str, script: &str, cwd: &Path) -> Result<CheckShell, String> {
         // Invariant: a container child's commands never run on the host, a check included.
-        let placed = (self.wall.container.as_deref())
-            .map(|container| yi_tools::jobs::in_container(container, cwd, script));
+        // Invariant: a tree its container does not mount (a warm copy) gets a one-shot container.
+        let once = (self.wall.container.as_deref())
+            .is_some_and(|container| !crate::node::mounts(container, cwd));
+        let placed =
+            (self.wall.container.as_deref()).map(|container| match (&self.wall.image, once) {
+                (Some(image), true) => crate::node::run_once(image, cwd, script),
+                _ => yi_tools::jobs::in_container(container, cwd, script),
+            });
         let (run, sweep) = placed.map_or((None, None), |(run, sweep)| (Some(run), Some(sweep)));
-        let profile = run.is_none().then(|| self.profile(cwd)).flatten();
+        let profile = run.is_none().then(|| self.profile(cwd));
+        let profile = profile.transpose()?.flatten();
         let lease = (profile.as_ref().and(self.broker.as_ref()))
             .and_then(|broker| broker.egress_lease(self.wall.clone()).ok());
         let (program, args) = match (run, profile) {
-            (Some(run), _) => (shell.to_owned(), vec!["-c".to_owned(), run]),
-            (None, Some(sandbox)) => sandbox.wrap(shell, &["-c", script]),
-            (None, None) => (shell.to_owned(), vec!["-c".to_owned(), script.to_owned()]),
+            (Some(run), _) => (sh.to_owned(), vec!["-c".to_owned(), run]),
+            (None, Some(sandbox)) => sandbox.wrap(sh, &["-c", script]),
+            (None, None) => (sh.to_owned(), vec!["-c".to_owned(), script.to_owned()]),
         };
         let mut command = yi_tools::keyless_command(program);
         command.args(args).current_dir(cwd);
         command.envs(lease_env(lease.as_ref()));
-        CheckShell {
+        Ok(CheckShell {
             command,
             lease,
             sweep,
-        }
+            removes: once,
+        })
     }
 
     /// The write scope of the holder this checker answers for, empty with none.
@@ -216,10 +235,11 @@ impl Checker {
 
     /// A launch wall's refusal of a check no sandbox profile holds, or none holds the network of.
     pub(crate) fn unconfined(&self, cwd: &std::path::Path) -> Option<String> {
-        let (contained, network) = (
-            self.profile(cwd).is_some(),
-            yi_tools::Sandbox::confines_network(),
-        );
+        let contained = match self.profile(cwd) {
+            Ok(profile) => profile.is_some(),
+            Err(why) => return Some(why),
+        };
+        let network = yi_tools::Sandbox::confines_network();
         let effect = crate::wall::table::Effect::Check.name();
         let lift = crate::wall::table::LAUNCHED;
         let scoped = (self.broker.as_ref()).is_some_and(|broker| broker.holds_scope());
@@ -235,7 +255,7 @@ impl Checker {
         script: &str,
         capture: &yi_tools::CommandCapture,
     ) -> Option<String> {
-        let sandbox = self.profile(cwd)?;
+        let sandbox = self.profile(cwd).ok().flatten()?;
         let output = format!("{}{}", capture.stdout, capture.stderr);
         let refusal = yi_tools::sandbox_refusal(&sandbox, cwd, capture.exit_code, &output, script)?;
         Some(yi_tools::refusal_rows(Some(&refusal), Some(&sandbox)).join("\n"))
@@ -1065,7 +1085,7 @@ mod checker_tests {
     /// same mode is refused: the table lets the check be armed, so the checker must contain it.
     #[test]
     fn a_launch_walled_check_stays_in_the_sandbox_under_yolo()
-    -> Result<(), crate::wall::Unlaunchable> {
+    -> Result<(), Box<dyn std::error::Error>> {
         let launch = crate::wall::Wall {
             deny_write: vec![std::path::PathBuf::from("/work/secrets")],
             ..crate::wall::Wall::default()
@@ -1087,13 +1107,13 @@ mod checker_tests {
             Checker::new(None, Some(std::sync::Arc::new(broker)), wall)
         };
         let work = std::path::Path::new("/work");
-        let launched = checker(launch.clone().launched()?).shell("sh", "cargo test", work);
+        let launched = checker(launch.clone().launched()?).shell("sh", "cargo test", work)?;
         assert_ne!(
             launched.command.get_program(),
             "sh",
             "the check ran on the host"
         );
-        let model = checker(launch).shell("sh", "cargo test", work);
+        let model = checker(launch).shell("sh", "cargo test", work)?;
         assert_eq!(
             model.command.get_program(),
             "sh",
@@ -1104,13 +1124,13 @@ mod checker_tests {
 
     /// Dies with a container child's check running on the host, which that child's wall forbids.
     #[test]
-    fn a_container_childs_check_runs_in_its_container() {
+    fn a_container_childs_check_runs_in_its_container() -> Result<(), String> {
         let wall = crate::wall::Wall {
             container: Some("yi-child".to_owned()),
             ..crate::wall::Wall::default()
         };
         let checker = Checker::new(None, None, wall);
-        let shell = checker.shell("sh", "cargo test", std::path::Path::new("/work"));
+        let shell = checker.shell("sh", "cargo test", std::path::Path::new("/work"))?;
         assert!(shell.lease.is_none());
         assert!(shell.sweep.is_some(), "a killed check must be swept");
         let args: Vec<String> = (shell.command.get_args())
@@ -1122,6 +1142,7 @@ mod checker_tests {
             "{run}"
         );
         assert!(run.contains("cargo test"), "{run}");
+        Ok(())
     }
 
     /// Dies with a check running on the host: `cargo test` as one ran a child's `build.rs` outside
@@ -1206,6 +1227,7 @@ mod sweep_tests {
             command,
             lease: None,
             sweep: Some(format!("touch '{}'", marker.display())),
+            removes: false,
         };
         let cancelled: yi_tools::CancelFlag = Arc::new(|| true);
         let capture = captured(shell, None, &cancelled)?;
@@ -1228,6 +1250,7 @@ mod sweep_tests {
             command,
             lease: None,
             sweep: Some("exit 23".to_owned()),
+            removes: false,
         };
         let cancelled: yi_tools::CancelFlag = Arc::new(|| true);
         let capture = captured(shell, None, &cancelled)?;

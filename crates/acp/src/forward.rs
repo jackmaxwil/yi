@@ -286,6 +286,11 @@ impl Parent {
             let update = match yi_runtime::title::title_session(&session).await {
                 Ok(Some(name)) => crate::update::name_update(name),
                 Ok(None) => return,
+                // The session was handed on while its title was asked for: the new owner titles it.
+                Err(error) if (session.store()).is_some_and(|s| lock_session(&s).is_retired()) => {
+                    eprintln!("worker: a late title dropped: {error}");
+                    return;
+                }
                 Err(error) => notice(format!("session title: {error}")),
             };
             forward.emit(update);
@@ -363,6 +368,9 @@ impl Parent {
                 if matches!(event, AgentEvent::ToolExecutionEnd { tool_name, .. } if tool_name == "todo")
                 {
                     self.watch_claims();
+                }
+                if let Some(said) = self.session.take_save_failure() {
+                    self.forward.emit(notice(said));
                 }
                 if matches!(event, AgentEvent::AgentEnd { .. }) {
                     (self.last_active).store(crate::daemon::now_ms(), Ordering::Relaxed);

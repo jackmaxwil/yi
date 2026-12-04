@@ -224,6 +224,9 @@ pub struct AcpYiMeta {
     /// The child that raised a `session/request_permission`; absent for the root session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asker: Option<AcpAsker>,
+    /// The `token` a `_yi/kernel_execute` request carried, on the ask about that cell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cell: Option<String>,
     /// Present when the session has a rewriter model: the length its composer control starts at.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rewriter: Option<crate::config::RewriteLength>,

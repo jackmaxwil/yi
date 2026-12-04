@@ -118,11 +118,12 @@ pub struct Chase {
 
 impl Chase {
     /// Invariant: a launch-walled or scoped session's checks run under its wall and scope in its
-    /// sandbox; any other's run on the host with no hook, the authority `yi ask --check` gave them.
+    /// sandbox, a contained one's in its container; any other's run on the host with no hook.
     pub fn new(session: &crate::AgentSession, commands: Vec<String>, dir: PathBuf) -> Self {
         let wall = session.wall();
         let scoped = (session.permission_broker()).is_some_and(|broker| broker.holds_scope());
-        let checker = match wall.binding() && !wall.is_empty() || scoped {
+        let contained = wall.container.is_some();
+        let checker = match wall.binding() && !wall.is_empty() || scoped || contained {
             true => Checker::new(None, session.permission_broker(), wall),
             false => Checker::default(),
         };
