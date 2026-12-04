@@ -963,13 +963,12 @@ fn a_plan_row_waiting_on_the_clock_is_unblocked_in_the_plan() -> TestResult {
     Ok(())
 }
 /// A quiet revision window before 2s may unblock; otherwise churn exhausts the budget and the
-/// blocked row stays blocked. A success after the budget is the pre-fix infinite retry.
+/// blocked row stays blocked. Incident: an attempt began after the budget and unblocked at 2.03s.
 #[test]
 fn a_wait_under_constant_plan_churn_never_unblocks_after_the_budget() -> TestResult {
     let dir = Scratch::new("yi-todo-mirror-budget")?;
-    let (_session, todos, engine) = mirrored(&dir)?;
+    let (_session, _todos, engine) = mirrored(&dir)?;
     let engine = Arc::new(engine);
-    todos.set_carry(yi_runtime::todo::mirror::carry(Arc::downgrade(&engine)));
     let (gate, address) = blocked_gate(&engine)?;
     let plan = engine.store().read(&engine.store().roots()?[0])?;
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -998,7 +997,8 @@ fn a_wait_under_constant_plan_churn_never_unblocks_after_the_budget() -> TestRes
         timer.store(true, std::sync::atomic::Ordering::Relaxed);
     });
     let started = std::time::Instant::now();
-    let carried = todos.unblock_in(&plan.id, &gate, &address);
+    let (carried, last_attempt) =
+        yi_runtime::todo::mirror::unblock_waiting(&engine, &plan.id, &gate, &address);
     let elapsed = started.elapsed();
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
     churners
@@ -1010,13 +1010,15 @@ fn a_wait_under_constant_plan_churn_never_unblocks_after_the_budget() -> TestRes
         })
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| error.to_string())?;
+    let budget = std::time::Duration::from_secs(2);
+    assert!(
+        last_attempt < budget,
+        "an attempt began {last_attempt:?} into the wait"
+    );
     let blocked = match carried {
-        Ok(_) => {
-            assert!(elapsed < std::time::Duration::from_secs(2), "{elapsed:?}");
-            false
-        }
+        Ok(_) => false,
         Err(error) => {
-            assert!(elapsed >= std::time::Duration::from_secs(2), "{elapsed:?}");
+            assert!(elapsed >= budget, "{elapsed:?}");
             assert!(
                 error.contains("still waits on clock://at 2026-09-29T09:00Z")
                     && error.contains("the plan kept changing for 2s"),

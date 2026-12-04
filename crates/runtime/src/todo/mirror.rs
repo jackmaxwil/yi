@@ -108,28 +108,10 @@ pub fn carry(engine: std::sync::Weak<PlanEngine>) -> Arc<super::CarryFn> {
             super::Carried::Wait { plan, .. } => Some(plan.clone()),
             _ => None,
         };
-        let apply = |op: Op, expected_revision| {
-            let request = OpRequest {
-                plan: plan.clone(),
-                actor: if matches!(op, Op::Unblock { .. }) {
-                    Actor::Host
-                } else {
-                    Actor::Owner
-                },
-                op: op.clone(),
-                request_id: None,
-                expected_revision,
-            };
-            engine
-                .apply(request)
-                .map(|outcome| Some(crate::plan::render::render_outcome(&op, &outcome)))
-        };
+        let apply =
+            |op: Op, expected_revision| applied(&engine, plan.clone(), op, expected_revision);
         let start = Op::Start {
             label: label.clone(),
-        };
-        let unblock = Op::Unblock {
-            label: label.clone(),
-            answer: None,
         };
         let pending = match carried {
             super::Carried::Start => return apply(start, None).map_err(|error| error.to_string()),
@@ -147,37 +129,7 @@ pub fn carry(engine: std::sync::Weak<PlanEngine>) -> Arc<super::CarryFn> {
                 .map_err(|error| error.to_string());
             }
             super::Carried::Wait { plan, address } => {
-                let mut pace = yi_types::backoff::backoff(WAIT_RETRY_NAP);
-                let deadline = std::time::Instant::now() + WAIT_BUDGET;
-                return loop {
-                    let read = engine
-                        .store()
-                        .read(&plan)
-                        .map_err(|error| error.to_string())?;
-                    let waits = read.todos.iter().any(|todo| {
-                        todo.label == *label
-                            && matches!(&todo.state, doc::TodoState::Blocked { on, .. }
-                                if crate::schedule::clock::waits_on(&address, on))
-                    });
-                    if !waits {
-                        break Ok(None);
-                    }
-                    match apply(unblock.clone(), Some(read.touched)) {
-                        Ok(rendered) => break Ok(rendered),
-                        // Invariant: the budget is judged after the nap, so no attempt starts
-                        // past it; one judged before the nap let a late attempt unblock the row.
-                        Err(PlanOpError::StaleRevision { .. }) => {
-                            std::thread::sleep(pace());
-                            if std::time::Instant::now() >= deadline {
-                                break Err(format!(
-                                    "todo {label} still waits on {address}, but the plan kept \
-                                     changing for {WAIT_BUDGET:?}"
-                                ));
-                            }
-                        }
-                        Err(error) => break Err(error.to_string()),
-                    }
-                };
+                return unblock_waiting(&engine, &plan, label, &address).0;
             }
             super::Carried::Done { pending } => pending,
         };
@@ -193,6 +145,81 @@ pub fn carry(engine: std::sync::Weak<PlanEngine>) -> Arc<super::CarryFn> {
         )
         .map_err(|error| error.to_string())
     })
+}
+
+fn applied(
+    engine: &PlanEngine,
+    plan: Option<doc::PlanId>,
+    op: Op,
+    expected_revision: Option<doc::TouchCount>,
+) -> Result<Option<String>, PlanOpError> {
+    let actor = match op {
+        Op::Unblock { .. } => Actor::Host,
+        _ => Actor::Owner,
+    };
+    let request = OpRequest {
+        plan,
+        actor,
+        op: op.clone(),
+        request_id: None,
+        expected_revision,
+    };
+    let outcome = engine.apply(request)?;
+    Ok(Some(crate::plan::render::render_outcome(&op, &outcome)))
+}
+
+/// A clock wait's unblock of `label` in `plan`, retried on a stale revision for two seconds,
+/// with when its last attempt began after the wait did: the budget bounds starts, not returns.
+pub fn unblock_waiting(
+    engine: &PlanEngine,
+    plan: &doc::PlanId,
+    label: &doc::TodoLabel,
+    address: &str,
+) -> (Result<Option<String>, String>, std::time::Duration) {
+    let mut pace = yi_types::backoff::backoff(WAIT_RETRY_NAP);
+    let began = std::time::Instant::now();
+    let deadline = began + WAIT_BUDGET;
+    let unblock = Op::Unblock {
+        label: label.clone(),
+        answer: None,
+    };
+    loop {
+        let attempt = began.elapsed();
+        let read = match engine.store().read(plan) {
+            Ok(read) => read,
+            Err(error) => return (Err(error.to_string()), attempt),
+        };
+        let waits = read.todos.iter().any(|todo| {
+            todo.label == *label
+                && matches!(&todo.state, doc::TodoState::Blocked { on, .. }
+                    if crate::schedule::clock::waits_on(address, on))
+        });
+        if !waits {
+            return (Ok(None), attempt);
+        }
+        let outcome = applied(
+            engine,
+            Some(plan.clone()),
+            unblock.clone(),
+            Some(read.touched),
+        );
+        match outcome {
+            Ok(rendered) => return (Ok(rendered), attempt),
+            // Invariant: the budget is judged after the nap, so no attempt starts past it; one
+            // judged before the nap let a late attempt unblock the row.
+            Err(PlanOpError::StaleRevision { .. }) => {
+                std::thread::sleep(pace());
+                if std::time::Instant::now() >= deadline {
+                    let why = format!(
+                        "todo {label} still waits on {address}, but the plan kept changing for \
+                         {WAIT_BUDGET:?}"
+                    );
+                    return (Err(why), attempt);
+                }
+            }
+            Err(error) => return (Err(error.to_string()), attempt),
+        }
+    }
 }
 
 pub fn projected(plan: &Plan, current: &TodoList) -> TodoList {
