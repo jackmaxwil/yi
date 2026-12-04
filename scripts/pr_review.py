@@ -744,7 +744,9 @@ class Unbuilt(subprocess.CalledProcessError):
         lines = (self.stderr or "").strip().splitlines()
         cut = (f"[… the last {BUILD_LINES} of {len(lines)} lines, cut at pr_review.BUILD_LINES; `cargo build -p yi-cli` on that "
                "checkout prints them all]\n") if len(lines) > BUILD_LINES else ""
-        return tape.scrub(f"`{' '.join(self.cmd)}` in {ROOT} exited {self.returncode}; cargo said:\n{cut}" + "\n".join(lines[-BUILD_LINES:]))
+        first = next((line for line in lines[:-BUILD_LINES] if line.startswith("error")), None)
+        lead = f"cargo's first error, above the lines below: {first}\n" if first else ""
+        return tape.scrub(f"`{' '.join(self.cmd)}` in {ROOT} exited {self.returncode}; {lead}cargo said:\n{cut}" + "\n".join(lines[-BUILD_LINES:]))
 
 
 def yi_bin():

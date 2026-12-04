@@ -797,7 +797,30 @@ LACKS = {}
 
 
 class Unready(RuntimeError):
-    """The runner itself cannot run a lane: its fault and no pull request's, so no head is ledgered for it."""
+    """The runner itself cannot run a lane or build main's yi: its fault and no pull request's, so no head is ledgered for
+    it. A second argument is what waits, said in the alarm."""
+
+
+LANES_WAIT = ("Gate fixes of those lanes wait, with no comment, label or model call, until main's `scripts/lane_needs.sh` passes "
+              "on the runner. Close this once it does; the fixer opens it again if it does not.")
+BUILD_WAIT = ("No pull request was touched: each pass builds main's yi before any fix and tries again. Close this once main "
+              "builds; the fixer opens it again if it does not.")
+
+
+def yi_built(repo, ids):
+    """Main's yi, built on the host once per pass before any pull request is read; None after the one alarm when it cannot
+    be. Incident: a failed build handed off every pull request in the pass and took each out of the merge queue."""
+    try:
+        return pr_review.yi_bin()
+    except pr_review.Unbuilt as err:
+        return unready_alarm(repo, ids, Unready(f"the fixer could not build yi from main: {err}", BUILD_WAIT), "the pass")
+
+
+def unready_alarm(repo, ids, err, where):
+    """The one rolling alarm for a runner fault, opened when none is: `where` met it first."""
+    print(f"{where}: {err.args[0]}"[:700])
+    if forge_pr.alarm_of(repo, BOX_TITLE) is None:
+        forge_pr.alarm(repo, ids, BOX_TITLE, f"{err.args[0]}\n\nFirst met on {where}. {err.args[1] if len(err.args) > 1 else LANES_WAIT}")
 
 
 def unready(tree, lanes):
@@ -1481,7 +1504,7 @@ def in_worker(work, op, args):
 
 # What a worker may raise, each with how its arguments cross as JSON. The reply is never a pickle: the
 # worker shares a user with the PR's code, so whatever it says is that code's to forge.
-CROSSING = {Missed: None, Handoff: None, Flaky: None, forge.Unanswered: None, Capped: (lambda err: [err.cap, err.price], lambda args: args),
+CROSSING = {Missed: None, Handoff: None, Flaky: None, Unready: (lambda err: list(err.args), lambda args: args), forge.Unanswered: None, Capped: (lambda err: [err.cap, err.price], lambda args: args),
             Declined: (lambda err: [str(err), err.highs], lambda args: args),
             BaseRed: (lambda err: [err.base_ref, sorted(err.tests)], lambda args: [args[0], {tuple(t) for t in args[1]}]),
             subprocess.TimeoutExpired: (lambda err: [str(err.cmd), err.timeout], lambda args: args)}
@@ -1574,7 +1597,7 @@ def asker(ask, clone, sessions, meter, rooms):
             return ask(prompt, schema, clone, write=True, deadline=deadline, model=model[0], thinking=model[1], env=scrubbed(),
                        sessions=sessions, meter=meter)
         except pr_review.Unbuilt as err:
-            raise Handoff(f"the fixer's worker could not build yi from main, which no model or pull request can change: {err}") from None
+            raise Unready(f"the fixer's worker could not build yi from main: {err}", BUILD_WAIT) from None
     return answer
 
 
@@ -2145,10 +2168,7 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0):
                     bot_meter.footer(repo, notes, meter, "autofix"), meter))
         return "capped"
     except Unready as err:
-        print(f"#{number}: {err}"[:700])
-        if forge_pr.alarm_of(repo, BOX_TITLE) is None:
-            forge_pr.alarm(repo, ids, BOX_TITLE, f"{err}\n\nFirst met on #{number}. Gate fixes of those lanes wait, with no comment, label or model call, "
-                           "until main's `scripts/lane_needs.sh` passes on the runner. Close this once it does; the fixer opens it again if it does not.")
+        unready_alarm(repo, ids, err, f"#{number}")
         return "waiting"
     except (Flaky, BaseRed) as err:
         # One rerun per head: a lane that fails again on the same head is a person's to read. A base that keeps
@@ -2330,6 +2350,9 @@ def cmd_autofix(args):
     lock_job()
     repo = forge_pr.repo()
     ids = forge_pr.label_ids(repo, LABELS)
+    if not yi_built(repo, ids):
+        pr_queue.heartbeat("queue.yml", pr_queue.rows_mode())
+        return 1
     if args.number:
         pr = forge_pr.pull(forge_pr.pull_number(args.number))
         print(f"#{pr['number']}: {attempt(repo, pr, ids, asked=True)}")
@@ -3365,7 +3388,7 @@ sys.exit(7)
                 errs.append(f"the PR's code left a process running past its worker: {live}")
         if fixer.read_text() != "the binary\n" or trusted.read_text() != "the rule\n":
             errs.append("the PR's code changed what the next fix trusts")
-        for err in (Missed("m"), Handoff("h"), Flaky("f"), forge.Unanswered("u"), Declined("r", [[1, "f", "w"]]),
+        for err in (Missed("m"), Handoff("h"), Flaky("f"), Unready("u", "w"), forge.Unanswered("u"), Declined("r", [[1, "f", "w"]]),
                     BaseRed("main", {("b", "t")}), subprocess.TimeoutExpired("yi", 1)):
             def raises(err=err):
                 raise err
@@ -3666,16 +3689,47 @@ def box_selfcheck(tmp):
 
 
 def unbuilt_cases():
-    """A worker that cannot build yi hands off in cargo's own words, which no model or pull request can change."""
+    """Main's yi that does not build is the runner's fault: a pass with three PRs waiting touches none of them, takes no
+    label off and opens one alarm with cargo's first error; the next pass, main building again, goes on to them."""
+    errs, tried, labelled, opened = [], [], [], []
+    cargo = "\n".join(["   Compiling yi-cli", "error[E0425]: cannot find value `gone` in this scope"] + [f"  note {n}" for n in range(40)])
+    built = iter([pr_review.Unbuilt(101, ["cargo", "build", "-q", "-p", "yi-cli"], "", cargo), "/stand-in/yi"])
+
+    def yi():
+        got = next(built)
+        if isinstance(got, Exception):
+            raise got
+        return got
+    pulls = [{"number": n, "head": {"sha": str(n) * 12, "ref": f"b{n}"}, "base": {"ref": "main"},
+              "labels": [{"name": "autofix"}, {"name": "queue"}]} for n in (1, 2, 3)]
+    me = sys.modules[__name__]
+    with mock.patch.multiple(me, lock_job=lambda: None, pass_order=lambda pulls, repo: list(pulls), settle_base_red=lambda *a: None,
+                             pass_records=lambda heads: {}, day_sign=lambda *a: False, spent_today=lambda repo: 0.0, tidy=lambda *a: None,
+                             attempt=lambda repo, pr, ids, **k: tried.append(pr["number"]) or "waiting"), \
+            mock.patch.multiple(forge_pr, repo=lambda: "o/r", label_ids=lambda *a, **k: {}, open_pulls=lambda *a, **k: pulls,
+                                set_label=lambda repo, n, ids, name, on: labelled.append((n, name, on)) or True,
+                                alarm_of=lambda repo, title: next((a for a in opened if a["title"] == title), None),
+                                alarm=lambda repo, ids, title, body, **k: opened.append({"title": title, "body": body}) or 1), \
+            mock.patch.object(pr_review, "yi_bin", yi), mock.patch.object(pr_queue, "heartbeat", lambda *a: None), \
+            contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO(), encoding="utf-8")):
+        first = cmd_autofix(argparse.Namespace(number=None))
+        if tried or labelled or len(opened) != 1 or "error[E0425]" not in opened[0]["body"] or "No pull request was touched" not in opened[0]["body"]:
+            errs.append(f"a pass whose yi did not build tried {tried}, moved labels {labelled} and opened {len(opened)} alarm(s)")
+        cmd_autofix(argparse.Namespace(number=None))
+        if tried != [1, 2, 3] or first != 1:
+            errs.append(f"the pass after main built again tried {tried}, the failed one exited {first}")
+
     def ask(*args, **options):
-        raise pr_review.Unbuilt(101, ["cargo", "build", "-q", "-p", "yi-cli"], "", "error[E0425]: cannot find value `gone` in this scope")
+        raise pr_review.Unbuilt(101, ["cargo", "build", "-q", "-p", "yi-cli"], "", cargo)
     try:
         asker(ask, ROOT, ROOT, bot_meter.Meter(), None)("p", TIERS[0])
-    except Handoff as err:
-        return [] if "error[E0425]" in str(err) and "could not build yi from main" in str(err) else [f"a failed yi build handed off as {err}"]
+        errs.append("a worker's failed yi build answered")
+    except Unready as err:
+        if "error[E0425]" not in str(err) or rebuilt(sent(err)["raised"], sent(err)["args"]).args[1] != BUILD_WAIT:
+            errs.append(f"a worker's failed yi build read as {err.args}"[:300])
     except BaseException as err:
-        return [f"a failed yi build read as {type(err).__name__}: {err}"[:300]]
-    return ["a failed yi build answered"]
+        errs.append(f"a worker's failed yi build read as {type(err).__name__}, a head's verdict: {err}"[:300])
+    return errs
 
 
 def deletion_cases():
