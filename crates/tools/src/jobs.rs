@@ -782,6 +782,26 @@ pub fn spawn_job(
     .map(|(id, _)| id)
 }
 
+/// [`spawn_job`] that runs `placed`, an [`in_container`] pair, in the command's stead.
+pub fn spawn_placed_job(
+    shell_command: &str,
+    cwd: &Path,
+    cancelled: &CancelFlag,
+    placed: (&str, &str),
+) -> Result<JobId, String> {
+    let placed = Some(placed);
+    start(
+        shell_command,
+        cwd,
+        cancelled,
+        None,
+        Reaper::Handle,
+        placed,
+        None,
+    )
+    .map(|(id, _)| id)
+}
+
 /// Past `background_after` (a call's `wait`, else `bash.autoBackgroundMs`; `None` holds the turn)
 /// a command keeps running as a job, killed at an interrupt or `timeout`; `placed` runs in its stead.
 pub fn run_or_background(

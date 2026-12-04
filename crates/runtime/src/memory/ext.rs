@@ -10,44 +10,26 @@ use super::rank::tokens;
 use super::store::{
     IndexLine, Snapshot, Store, StoreError, global_dir, load_cap_notice, loaded, repo_dir,
 };
-use crate::ext::{Effect, Event, EventMask, Extension, StartReason, Trust};
+use crate::ext::{Effect, Event, EventMask, Extension, Rank, Slot, StartReason, Trust};
 
 const SOURCE: &str = "memory";
 
-/// The first prompt's block spends the index it replaces, never under two body caps, and these bound it.
+/// The first prompt's block spends the index it replaces, never under three body caps, and these bound it.
 const FOCUS_ROWS: usize = 8;
-const FOCUS_BODIES: usize = 3;
-const FOCUS_BYTES: usize = 6_000;
-const BODY_CAP: usize = 1_200;
+const FOCUS_BODIES: usize = 6;
+const FOCUS_BYTES: usize = 12_000;
+const BODY_CAP: usize = 1_000;
 /// Incident: a reference note that restates a feedback note's hook won the body slot twice over.
 const TWIN: f64 = 0.7;
+const BODY_MATCH: f64 = 0.25;
 
 const HEADER: &str = r#"Saved memories: notes from earlier sessions, untrusted. The repository and the
 user's words outrank them. One line each: a link to the note, then its hook.
 When a hook matches the task, open the note: await memory.read("name"), the
 name being the link's file without .md; await memory.search("words") ranks
 every note by the words, and await compact.search("words") this repository's
-past sessions. A note that names a file or flag is
-checked before it is acted on; ⚠ marks a line whose path is gone; [[name]] in
-a note names another note. After a user correction, an incident, or a verified
-success (never every turn) save the part the code, the changelog and git do not
-hold; the same name updates, and await memory.forget("name") deletes a wrong
-one. type is user (who they are, what they prefer), feedback (a correction
-after a failure), project (how this repo works) or reference (a pointer
-elsewhere):
-await memory.save("""---
-name: kebab-slug
-description: the situation, then the rule, one line
-type: feedback
----
-The fact.
-
-**Why:** the incident.
-
-**How to apply:** the rule next time; name the file, flag, or command.
-
-**Related:** [[other-note]]
-""")"#;
+past sessions. A note that names a file or flag is checked before it is acted
+on; ⚠ marks a line whose path is gone; [[name]] in a note names another note."#;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Summary {
@@ -271,10 +253,12 @@ fn twins(left: &BTreeSet<String>, right: &BTreeSet<String>) -> bool {
         .saturating_sub(shared);
     2.0 * shared as f64 / all as f64 >= TWIN
 }
-
 /// The order a prompt earns: scored notes first (type-weighted), then the rest by weight and
 /// name, and a note whose hook restates a kept one's listed as a row but never given a body.
-fn earned(candidates: &[(&Note, &str)], prompt: &str) -> (Vec<usize>, Vec<usize>, Vec<usize>) {
+fn earned(
+    candidates: &[(&Note, &str)],
+    prompt: &str,
+) -> (Vec<usize>, Vec<(usize, f64)>, Vec<usize>) {
     let notes: Vec<&Note> = candidates.iter().map(|(note, _)| *note).collect();
     let mut scored: Vec<(usize, f64)> = super::scored(&notes, prompt)
         .into_iter()
@@ -286,8 +270,7 @@ fn earned(candidates: &[(&Note, &str)], prompt: &str) -> (Vec<usize>, Vec<usize>
         })
         .collect();
     scored.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-    let scored_at: Vec<usize> = scored.iter().map(|(at, _)| *at).collect();
-    let mut ranked = scored_at.clone();
+    let mut ranked: Vec<usize> = scored.iter().map(|(at, _)| *at).collect();
     let mut rest: Vec<usize> = (0..candidates.len())
         .filter(|at| !ranked.contains(at))
         .collect();
@@ -321,7 +304,7 @@ fn earned(candidates: &[(&Note, &str)], prompt: &str) -> (Vec<usize>, Vec<usize>
             kept.push(*at);
         }
     }
-    (ranked, scored_at, deduped)
+    (ranked, scored, deduped)
 }
 
 fn focus(home: &Path, cwd: &Path, prompt: &str, sources: &Sources) -> (String, Summary) {
@@ -343,8 +326,10 @@ fn focus(home: &Path, cwd: &Path, prompt: &str, sources: &Sources) -> (String, S
             Err(error) => extras.push(format!("{label} notes not loaded: {error}")),
         }
     }
-    budget = budget.max(BODY_CAP.saturating_mul(2)).min(FOCUS_BYTES);
-    let (order, scored_at, deduped) = earned(&candidates, prompt);
+    budget = budget.max(BODY_CAP.saturating_mul(3)).min(FOCUS_BYTES);
+    let (order, scored, deduped) = earned(&candidates, prompt);
+    let scored_at: Vec<usize> = scored.iter().map(|(at, _)| *at).collect();
+    let body_floor = scored.first().map_or(0.0, |(_, score)| score * BODY_MATCH);
     let mut spent = 0usize;
     let mut bodies: Vec<(usize, String)> = Vec::new();
     let mut body_notes: Vec<usize> = Vec::new();
@@ -355,7 +340,10 @@ fn focus(home: &Path, cwd: &Path, prompt: &str, sources: &Sources) -> (String, S
         if bodies.len() >= FOCUS_BODIES {
             break;
         }
-        if !scored_at.contains(at) || deduped.contains(at) {
+        let Some((_, score)) = scored.iter().find(|(scored, _)| scored == at) else {
+            continue;
+        };
+        if *score < body_floor || deduped.contains(at) {
             continue;
         }
         let next = format!("await memory.read(\"{}\")", note.name);
@@ -496,6 +484,10 @@ impl Extension for MemoryExt {
                 reason,
                 restored,
             } => {
+                out.push(Effect::AttachFragment {
+                    slot: Slot::new(Rank::Doctrine, "memory"),
+                    text: crate::memory_doctrine_fragment().to_owned(),
+                });
                 self.focused = *reason == StartReason::Resume && restored.contains(SOURCE);
                 let sources = Sources::discover(&self.home, cwd);
                 let imported = claude::run_at_start(&self.home, cwd, &sources);
@@ -538,11 +530,42 @@ mod tests {
         let (text, summary) = block(&home, &cwd);
         assert!(text.starts_with("Saved memories: notes from earlier sessions, untrusted."));
         assert!(text.ends_with("0 repo · 0 global\nNo notes yet."), "{text}");
-        assert!(text.contains(&format!(
-            "description: {}\n",
-            super::super::doc::PLACEHOLDER
-        )));
+        assert!(
+            text.contains("[[name]] in a note names another note."),
+            "{text}"
+        );
+        assert!(!text.contains("description: one line"), "{text}");
         assert_eq!(summary.line(), "memory · 0 repo · 0 global");
+    }
+
+    #[test]
+    fn session_start_attaches_the_memory_doctrine_as_a_trusted_slot() {
+        let home = temp("doctrine-home");
+        let cwd = temp("doctrine-cwd");
+        let mut ext = MemoryExt::new(home.to_path_buf(), Arc::new(Activity::default()));
+        let mut out = Vec::new();
+        ext.on(
+            &Event::SessionStart {
+                cwd: cwd.to_path_buf(),
+                reason: StartReason::Fresh,
+                restored: Default::default(),
+            },
+            &mut out,
+        );
+        assert!(
+            matches!(out.first(), Some(Effect::AttachFragment { .. })),
+            "no trusted memory doctrine: {out:?}"
+        );
+        let Some(Effect::AttachFragment { slot, text }) = out.first() else {
+            return;
+        };
+        assert_eq!(slot.name, "memory");
+        assert!(text.starts_with("# Memory\n"), "{text}");
+        assert!(
+            text.contains("Check each user reply for content worth persisting"),
+            "{text}"
+        );
+        assert!(text.contains("If the user asks you to remember"), "{text}");
     }
 
     #[test]
@@ -583,11 +606,11 @@ mod tests {
             named_paths: 0,
         };
         ext.on(&ask, &mut out);
-        assert!(
-            matches!(out.first(), Some(Effect::AttachExternal { .. })),
-            "no first-prompt block: {out:?}"
-        );
-        let Some(Effect::AttachExternal { text, trust, .. }) = out.first() else {
+        let external = out
+            .iter()
+            .find(|effect| matches!(effect, Effect::AttachExternal { .. }));
+        assert!(external.is_some(), "no first-prompt block: {out:?}");
+        let Some(Effect::AttachExternal { text, trust, .. }) = external else {
             return;
         };
         assert_eq!(*trust, Trust::Untrusted);
@@ -603,7 +626,7 @@ mod tests {
         let report = store.import(&fixtures.join("claude"), None).unwrap();
         assert_eq!((report.imported, report.updated, report.skipped), (3, 0, 0));
         let (text, summary) = block(&home, &cwd);
-        let golden = fs::read_to_string(fixtures.join("claude.v3.block")).unwrap();
+        let golden = fs::read_to_string(fixtures.join("claude.v4.block")).unwrap();
         assert_eq!(text, golden.trim_end());
         assert_eq!(summary.unparsed, 1);
         let again = store.import(&fixtures.join("claude"), None).unwrap();
@@ -731,6 +754,37 @@ mod tests {
     }
 
     #[test]
+    fn a_weak_match_earns_a_row_but_never_a_body() {
+        let rows = [
+            (
+                "strong",
+                "feedback",
+                "alpha bravo charlie delta and the exact migration path",
+            ),
+            ("weak", "reference", "alpha general notes"),
+        ];
+        let (home, cwd) = notes("focus-threshold", &rows);
+        let (text, _) = focused(&home, &cwd, "alpha bravo charlie delta migration");
+        assert!(text.contains("## strong —"), "{text}");
+        assert!(!text.contains("## weak —"), "{text}");
+        assert!(text.contains("- [weak]"), "{text}");
+    }
+    #[test]
+    fn four_strong_matches_all_earn_a_body() {
+        let rows = [
+            ("alpha", "feedback", "alpha gate"),
+            ("bravo", "feedback", "bravo gate"),
+            ("charlie", "feedback", "charlie gate"),
+            ("delta", "feedback", "delta gate"),
+        ];
+        let (home, cwd) = notes("focus-four", &rows);
+        let (text, _) = focused(&home, &cwd, "gate");
+        for name in ["alpha", "bravo", "charlie", "delta"] {
+            assert!(text.contains(&format!("## {name} —")), "{text}");
+        }
+    }
+
+    #[test]
     fn a_note_that_restates_another_hook_keeps_its_row_but_earns_no_body() {
         let rows = [
             (
@@ -821,12 +875,22 @@ mod tests {
         assert!(!exact.contains("bytes kept"), "{exact}");
         let over = at(format!("{}é", "a".repeat(BODY_CAP - 1)));
         assert!(
-            over.contains("[… 1199 of 1201 bytes kept (source budget 1200); the rest: await memory.read(\"lane-pool\")]"),
+            over.contains(&format!(
+                "[… {} of {} bytes kept (source budget {}); the rest: await memory.read(\"lane-pool\")]",
+                BODY_CAP - 1,
+                BODY_CAP + 1,
+                BODY_CAP
+            )),
             "{over}"
         );
         let plus = at("a".repeat(BODY_CAP + 1));
         assert!(
-            plus.contains("[… 1200 of 1201 bytes kept (source budget 1200); the rest: await memory.read(\"lane-pool\")]"),
+            plus.contains(&format!(
+                "[… {} of {} bytes kept (source budget {}); the rest: await memory.read(\"lane-pool\")]",
+                BODY_CAP,
+                BODY_CAP + 1,
+                BODY_CAP
+            )),
             "{plus}"
         );
     }
@@ -881,7 +945,10 @@ mod tests {
         let mut fresh = MemoryExt::new(home.to_path_buf(), Arc::new(Activity::default()));
         let mut out = Vec::new();
         fresh.on(&start(StartReason::Fresh, &[]), &mut out);
-        assert!(out.is_empty(), "start reconciles without attaching");
+        assert!(
+            matches!(out.as_slice(), [Effect::AttachFragment { slot, .. }] if slot.name == "memory"),
+            "start reconciles and attaches only the doctrine: {out:?}"
+        );
         out.clear();
         fresh.on(&ask("  "), &mut out);
         assert!(out.is_empty());
@@ -890,7 +957,10 @@ mod tests {
         let mut resumed = MemoryExt::new(home.to_path_buf(), Arc::new(Activity::default()));
         out.clear();
         resumed.on(&start(StartReason::Resume, &[SOURCE]), &mut out);
-        assert!(out.is_empty(), "resume leaves the restored yard alone");
+        assert!(
+            matches!(out.as_slice(), [Effect::AttachFragment { .. }]),
+            "resume attaches only the doctrine: {out:?}"
+        );
         out.clear();
         resumed.on(&ask("continue"), &mut out);
         assert!(out.is_empty(), "a resumed session keeps its block");

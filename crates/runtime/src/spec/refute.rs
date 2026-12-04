@@ -209,6 +209,7 @@ pub fn refute(store: &SpecStore, frozen: &Frozen) -> Result<RefuteRecord, SpecEr
                 frozen.timeout,
                 RunKind::Refute(mutant),
                 store.sandbox(),
+                store.container.get().map(String::as_str),
             )
         });
         aside.restore()?;

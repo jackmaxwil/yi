@@ -716,5 +716,8 @@ edited by hand.
 - [D743](adr/d743.md) - a daemon session takes `allow=`
 - [D744](adr/d744.md) - every resume's replay frames (`_yi/replay`, and the standard updates of...
 - [D745](adr/d745.md) - `system=` on a daemon session is that session's from its creation for its...
+- [D746](adr/d746.md) - a root runs in a container
+- [D747](adr/d747.md) - a check runs where its directory is mounted
+- [D748](adr/d748.md) - `Wall
 
 D36-D51, D72, D73 and D74 have no ADR yet; ARCHITECTURE.md is the record for those rows.
