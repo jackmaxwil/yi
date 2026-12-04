@@ -82,9 +82,15 @@ TIER_NAMES = ("low", "medium", "high")
 # 2026-09-20..10-01 fell. `just pr spend` shows the split each tier really took.
 TIER_AT = (10, 15)
 # Incident: the caps were read before an attempt but not its price, so an Opus fix overshot them. Every turn is checked at
-# its tier's price before it starts: the tier's mean dollars per attempt (bot-audit B section 5, 10-20..11-24) or the largest
-# attempt the 11-29..12-03 census holds at that tier, whichever is more. Nine turns cost at most 3 x (0.25 + 1.87 + 1.29).
+# its tier's price before it starts. Measured 2026-12-03 from the fixer's own ledger rows: the larger of the tier's mean
+# dollars per attempt over 2026-10-20..11-24 (bot-audit B section 5) and its largest attempt over 2026-11-29..12-03.
+# Medium sits above high on purpose: Terra at high thinking read more and ran longer per attempt than Opus did, and a
+# price is that tier's measured cost, not its rank. Nine turns cost at most 3 x (0.25 + 1.87 + 1.29) before overshoot.
 PRICE = {"low": 0.25, "medium": 1.87, "high": 1.29}
+# A turn's `yi ask --tokens` limit: its price over the tier's dearest rate per fresh token, output (0.5, 5 and 20 dollars a
+# million, the catalog's of 2026-12-03), so the tokens a turn's lease counts cost at most its price.
+TURN_TOKENS = {"low": 500_000, "medium": 374_000, "high": 64_500}
+SPENT_LIMIT = "token limit (--tokens)"
 MARKER = re.compile(r"^(<<<<<<<|>>>>>>>)( |$)", re.M)
 RAISE = re.compile(r"says `raise: ([^`]+)`")
 RESOLVE_SCHEMA = {"type": "object", "required": ["summary"], "properties": {"summary": {"type": "string"}}}
@@ -111,12 +117,10 @@ LANE_SECS = 900
 # Incident: the desktop lane's own gate job took 1,060 s cold, so in the fixer's worker it never finished inside
 # 900: the box job's first run (#2448) timed out there, and every desktop gate fix before it could only fail.
 LANE_LIMITS = {"desktop": 1800}
-# What each lane takes, p90 of its gate job's successful runs 2026-11-20..12-03 (484 desktop, 599 test, 769 lint, 655
-# guardrails): what a loop's turn leaves room for after it, and what a gate attempt must fit twice before it starts.
+# What each lane takes: measured 2026-12-03, the p90 of the gate job's successful runs 2026-11-20..12-03 in the forge's
+# actions/tasks listing (484 desktop, 599 test, 769 lint, 655 guardrails runs): what a loop's turn leaves room for after
+# it, and what a gate attempt must fit twice before it starts.
 LANE_P90 = {"desktop": 1151, "test": 841, "lint": 182, "guardrails": 284}
-
-
-PATCH_MAX, SAVED = 50_000, "```diff saved"
 
 
 def alarm_row(repo, ids, title, row, about):
@@ -128,9 +132,8 @@ def alarm_row(repo, ids, title, row, about):
 
 
 def too_late(lanes, left):
-    """Whether `left` seconds cannot hold `lanes` run twice, by their p90, and one turn: a start that could only miss. Lanes a
-    whole pass cannot hold twice start at the top of one, which is the most time any attempt gets."""
-    return left < min(2 * lanes_need(lanes) + MIN_TURN, PASS_SECS - 180)
+    """Whether `left` seconds cannot hold the red `lanes` run twice, by their p90, and one turn: a start that could only miss."""
+    return left < 2 * lanes_need(lanes) + MIN_TURN
 
 
 def slow_waits(notes, sha, now):
@@ -143,15 +146,6 @@ def slow_run(notes, sha):
     """How many of this head's newest rows in a row are `slow`."""
     rows = sorted((r for r in autofix_rows(notes) if r.get("from") == sha[:12]), key=lambda r: pr_review.when(r.get("at")))
     return sum(1 for _ in itertools.takewhile(lambda r: r.get("verdict") == "slow", reversed(rows)))
-
-
-def saved_patch(notes, sha):
-    """The patch the newest `slow` row of this head kept, or ""; only the fixer's own comments are read."""
-    for c in reversed(notes):
-        if any(r.get("verdict") == "slow" and r.get("from") == sha[:12] for r in autofix_rows([c])):
-            found = re.search(re.escape(SAVED) + r"\n(.*?)```", c.get("body") or "", re.S)
-            return found.group(1) if found else ""
-    return ""
 
 
 def lanes_need(lanes):
@@ -585,13 +579,23 @@ def resolve_in(clone, pr, base_ref, answer, tried=0):
                     for p in conflicted if (clone / p).is_file())
         model = tier_for(points(len(conflicted), max(hunks - len(conflicted), 0)), tried)
         before = snapshot(clone)
-        said = answer(resolve_prompt(pr, base_ref, conflicted), model)
+        said = turned(answer, resolve_prompt(pr, base_ref, conflicted), model)
         summary = (said.get("summary") or "").strip() or "the model gave no summary"
         touched, note = accept(clone, conflicted, before)
         summary += note
     else:
         sh(clone, "git", "add", "-u")
     return summary, model, touched
+
+
+def hooked(clone):
+    """The commit hook's FAIL lines for what is staged once formatted and re-measured as the commit will be, or None."""
+    formatted(clone)
+    measured(clone)
+    if not (clone / "scripts/hooks/pre-commit").is_file():
+        return None
+    ran = sh(clone, "bash", "scripts/hooks/pre-commit", env=scrubbed(), check=False)
+    return (failures(ran.stdout + ran.stderr) or "the commit hook refused and printed nothing") if ran.returncode else None
 
 
 def snapshot(clone):
@@ -879,32 +883,45 @@ def budget_note(left, log):
             + ("\n\nEarlier turns on this fix, each with what refused it:\n" + "\n".join(cut + tried) if log else ""))
 
 
-def climbed(answer, model, refused, prompt, check, ends, need=0, schema=None, who="the gate", first=False, at=0):
-    """Hand each refusal back to the model verbatim until `check(answer)` returns none: TIER_TURNS turns a tier, then a
-    tier up with the turns before it, while the attempt's time lasts (`ends`, a Unix time, less `need` for what follows a
-    turn); `at` is the turns the first tier already took in this attempt. Returns (model, the turns' accounts, the last answer,
-    the turns taken at that model's tier); raises Missed naming each turn once that runs out, and lets a cap's Capped through."""
+def tier_up(answer, model):
+    """`model`, or the tier above once this attempt spent TIER_TURNS turns on it; None once the top tier's are spent too."""
+    used = answer.__dict__.get("used", Counter())
+    while used[model] >= TIER_TURNS:
+        if model == TIERS[-1]:
+            return None
+        model = TIERS[TIERS.index(model) + 1]
+    return model
+
+
+def turned(answer, prompt, model, *rest):
+    """One model turn, counted on `answer`.
+    Invariant: one count per attempt, so fix turns, batches and hook repairs share TIER_TURNS a tier, nine in all."""
+    answer.__dict__.setdefault("used", Counter())[model] += 1
+    return answer(prompt, model, *rest)
+
+
+def climbed(answer, model, refused, prompt, check, ends, need=0, schema=None, who="the gate", first=False):
+    """Hand each refusal back to the model verbatim until `check(answer)` returns none, at the tier `tier_up` names, while the
+    attempt's time lasts (`ends`, a Unix time, less `need` for what follows a turn). Returns (model, the turns' accounts, the
+    last answer); raises Missed naming each turn once the attempt's turns or time run out, and lets a cap's Capped through."""
     log, said = [], {}
     while refused:
         if hopeless(refused):
             raise Handoff(f"{who} refused what no model can change:\n" + refused)
-        if at >= TIER_TURNS and model != TIERS[-1]:
-            model, at = TIERS[TIERS.index(model) + 1], 0
-        left = ends - time.time() - need
-        if at >= TIER_TURNS or left < MIN_TURN:
+        left, up = ends - time.time() - need, tier_up(answer, model)
+        if up is None or left < MIN_TURN:
             break
+        model = up
         secs = max(min(FIX_SECS if first and not log else REPAIR_SECS, int(left) - 120), 60)
-        # Invariant: a cap's refusal is the cap's verdict, never a miss, so Capped leaves the loop as it is.
-        said = answer(prompt(refused) + budget_note(left, log), model, schema or RESOLVE_SCHEMA, secs)
+        said = turned(answer, prompt(refused) + budget_note(left, log), model, schema or RESOLVE_SCHEMA, secs)
         told = (said.get("summary") or "").strip()
         log.append(f"turn {len(log) + 1}, {TIER_NAMES[TIERS.index(model)]} tier, refused by: {refused.splitlines()[0][:SCAN]}\n"
                    f"  it said: {told[:SAID] or 'nothing'}" + (f" {cut_note(len(told) - SAID, 'characters', SAID, 'its session')}" if len(told) > SAID else ""))
-        at += 1
         refused = check(said)
     if refused:
-        why = "the time left" if ends - time.time() - need < MIN_TURN else "every tier's turns"
+        why = "the time left" if ends - time.time() - need < MIN_TURN else "the attempt's nine turns"
         raise Missed(f"{who} still refuses after {len(log)} turn(s), {why} spent:\n{refused}\n\nWhat the turns tried:\n" + "\n".join(log))
-    return model, log, said, at
+    return model, log, said
 
 
 SLOW = "`just lane {}` did not finish in the {} seconds a fix gives it, so no fix of that lane can be judged"
@@ -1191,9 +1208,9 @@ def failed_tests(output):
     return {m.groups() for line in output.splitlines() if (m := pr_review.NEXTEST_FAIL.search(line))}
 
 
-def run_filtered(cwd, expr):
+def run_filtered(cwd, expr, secs=LANE_SECS):
     """The test lane over a nextest filter, in the environment the fixer's runs have."""
-    return subprocess.run((*TEST_LANE, "-E", expr), cwd=cwd, capture_output=True, text=True, env=scrubbed(), timeout=LANE_SECS)
+    return subprocess.run((*TEST_LANE, "-E", expr), cwd=cwd, capture_output=True, text=True, env=scrubbed(), timeout=secs)
 
 
 @contextlib.contextmanager
@@ -1219,9 +1236,9 @@ def filter_of(pairs):
     return " | ".join(f"(binary_id({b}) & test(={t}))" for b, t in sorted(pairs))
 
 
-def failing_in(cwd, pairs):
+def failing_in(cwd, pairs, secs=LANE_SECS):
     """Which of these (binary, test) pairs fail when run alone in `cwd`, and that run's exit code."""
-    ran = run_filtered(cwd, filter_of(pairs))
+    ran = run_filtered(cwd, filter_of(pairs), secs)
     return pairs & failed_tests(ran.stdout + ran.stderr), ran.returncode
 
 
@@ -1301,25 +1318,52 @@ SUITE = ("{} test(s) fail in the suite and pass run alone here, and nothing show
          "this PR's: look for shared state or ordering between tests: {}")
 
 
-def flaky_at_base(clone, base_ref, test, runs=3):
-    """Whether `test` fails at least once in `runs` lone runs at the base: evidence it is flaky and not the PR's."""
-    with scratch_worktree(clone, f"origin/{base_ref}") as base:
-        return any(failing_in(base, {test})[0] for _ in range(runs))
+# A flake probe: one lone run at the base, given the test's own time in its lane times PROBE_TIMES, within PROBE_SECS,
+# for at most PROBES tests an attempt. Incident: three runs a suspect, each with the whole lane's limit, had no bound.
+PROBE_TIMES, PROBE_SECS, PROBES = 3, (30, 180), 2
 
 
-def lanes_red(clone, lanes, base_ref, flaked, flakes=None):
+def flaky_at_base(clone, base_ref, test, secs):
+    """Whether `test` fails one lone run at the base within `secs`: evidence it is flaky and not the PR's. A probe past
+    `secs` shows nothing either way, so the test stays the PR's, and the lane is not slow for it."""
+    try:
+        with scratch_worktree(clone, f"origin/{base_ref}") as base:
+            return bool(failing_in(base, {test}, secs)[0])
+    except subprocess.TimeoutExpired:
+        return False
+
+
+def probed(clone, base_ref, test, refused, flakes, ends):
+    """`flaky_at_base` within the attempt's bounds: past PROBES tests, or with less than the probe's time left before `ends`,
+    no probe runs and the test is the PR's, the safe direction."""
+    took = re.search(rf"FAIL \[\s*([\d.]+)s\].*\s{re.escape(test[1])}\s*$", refused, re.M)
+    secs = min(max(PROBE_TIMES * float(took[1]) if took else 0, PROBE_SECS[0]), PROBE_SECS[1])
+    if flakes.get("probes", 0) >= PROBES or ends is not None and ends - time.time() < secs:
+        return False
+    flakes["probes"] = flakes.get("probes", 0) + 1
+    return flaky_at_base(clone, base_ref, test, secs)
+
+
+def lanes_red(clone, lanes, base_ref, flaked, flakes=None, ends=None, again=False):
     """`lane_failures` a lane at a time, a lane past its limit raised as Slow. A test that fails in its lane and passes run
     alone is a flake, added to `flaked` and not counted, only with evidence it is not this PR's: it fails a lone run at the
     base, or the flake issue holds it from another PR (`flakes["known"]`); and only once per PR (`flakes["reran"]`, digests).
-    Incident: #2532 paid a model twice for a wall-clock test; a suite-order bug a PR brings passes alone too."""
-    flakes = flakes or {}
+    Incident: #2532 paid a model twice for a wall-clock test; a suite-order bug a PR brings passes alone too.
+    Probes stop at `ends`, the attempt's end; `again`, after a paid fix, a lane past its limit runs once more while it fits."""
+    flakes = flakes if flakes is not None else {}
     found, shared, own = [], set(), set()
     for lane in lanes:
         try:
-            refused, theirs, mine = lane_failures(clone, [lane], base_ref)
+            try:
+                refused, theirs, mine = lane_failures(clone, [lane], base_ref)
+            except subprocess.TimeoutExpired:
+                if not again or "slow" in flakes or ends - time.time() < lane_secs(lane):
+                    raise
+                flakes["slow"] = lane
+                refused, theirs, mine = lane_failures(clone, [lane], base_ref)
             alone = mine - failing_in(clone, mine)[0] if mine else set()
             shown = {t for t in alone if digest(list(t)) not in flakes.get("reran", ()) and (
-                     t in flakes.get("known", ()) or flaky_at_base(clone, base_ref, t))}
+                     t in flakes.get("known", ()) or probed(clone, base_ref, t, refused, flakes, ends))}
             if mine and shown == mine:
                 flaked |= mine
                 refused, mine = "", set()
@@ -1352,13 +1396,6 @@ def gate_in(clone, pr, lanes, answer, tried=0, stops="off", paid=(), asked=False
     clears them: that merge is made here, on the clone this gate already built. Under FIXER_STOPS `seen` takes the
     evidence the lanes gave and its tier, and `paid` is what this head already bought. `flaked` takes the flakes met."""
     seen, flaked, base_ref = {} if seen is None else seen, set() if flaked is None else flaked, pr["base"]["ref"]
-    if (flakes or {}).get("patch"):
-        # The fix a timed-out attempt paid for, judged again first: green, it lands with no model call.
-        applied = sh(clone, "git", "apply", "--index", "--binary", "-", input=flakes["patch"], check=False)
-        if not applied.returncode and not lanes_red(clone, lanes, base_ref, flaked, flakes)[0]:
-            return ("The fix an earlier attempt paid for, whose lanes then outran their limit, passes them now; it lands as it was "
-                    "written, with no model call.", None, sh(clone, "git", "diff", "--cached", "--name-only").stdout.split(), False)
-        sh(clone, "git", "read-tree", "-u", "--reset", "HEAD")
     lacking = unready(clone, lanes)
     if lacking:
         raise Handoff(WORKER.format(", ".join(lanes)) + lacking)
@@ -1366,12 +1403,12 @@ def gate_in(clone, pr, lanes, answer, tried=0, stops="off", paid=(), asked=False
     measured(clone)
     tree = lambda: sh(clone, "git", "status", "--porcelain", "--untracked-files=all").stdout
     before = tree() if stops == "on" else ""
-    refused, shared, own = lanes_red(clone, lanes, base_ref, flaked, flakes)
+    refused, shared, own = lanes_red(clone, lanes, base_ref, flaked, flakes, ends)
     tracked = sh(clone, "git", "ls-files").stdout.splitlines() if stops != "off" else []
     wrote = rewrote(before, tree(), tracked) if stops == "on" and refused else []
     if wrote:
         sh(clone, "git", "add", "--", *wrote)
-        refused, shared, own = lanes_red(clone, lanes, base_ref, flaked, flakes)
+        refused, shared, own = lanes_red(clone, lanes, base_ref, flaked, flakes, ends)
     if base_clears(clone, pr["base"]["ref"], own):
         # Incident: 19 PRs red only on what main had landed, and a model would be paid to write it again.
         if wrote:
@@ -1418,17 +1455,9 @@ def gate_in(clone, pr, lanes, answer, tried=0, stops="off", paid=(), asked=False
         formatted(clone)
         reprice(clone, f"origin/{base_ref}")
         measured(clone)
-        return lanes_red(clone, lanes, base_ref, flaked, flakes)[0]
+        return lanes_red(clone, lanes, base_ref, flaked, flakes, ends or time.time() + PASS_SECS, again=True)[0]
 
-    try:
-        model, log, said, _ = climbed(answer, model, refused, turn, check, ends or time.time() + PASS_SECS,
-                                      need=lanes_need(lanes), first=True)
-    except Slow:
-        # Invariant: a fix the lanes never judged is not pushed; its patch is kept so the next attempt judges it with no model.
-        diff = sh(clone, "git", "diff", "--cached", "--binary", "HEAD").stdout
-        if diff and len(diff) <= PATCH_MAX:
-            (clone.parent / "saved.patch").write_text(diff)
-        raise
+    model, log, said = climbed(answer, model, refused, turn, check, ends or time.time() + PASS_SECS, need=lanes_need(lanes), first=True)
     summary = ((said.get("summary") or "").strip() or "the model gave no summary") + "".join(notes)
     if len(log) > 1:
         summary += "\n\nThe lanes refused earlier turns:\n" + "\n".join(log[:-1])
@@ -1438,20 +1467,25 @@ def gate_in(clone, pr, lanes, answer, tried=0, stops="off", paid=(), asked=False
 
 
 def identity(finding):
-    """A finding's name across rounds: a carried finding keeps its lens, path and claim, while its line moves."""
-    return digest([finding.get("lens") or "", finding.get("path") or "", finding.get("claim") or ""])
+    """A finding's name across rounds for the once-only decline: its lens, path and line, never its claim's wording, which a
+    reviewer rewords from round to round."""
+    return digest([finding.get("lens") or "", finding.get("path") or "", str(finding.get("line") or "")])
 
 
-DECLINED_ROW = re.compile(r"^Declined \d+ \((?:high|medium)\): (.*)$", re.M)
+# The line under a fixer row's meta line that carries what it declined, {identity: reason}, as JSON the host wrote.
+DECLINED_MARK = "<!-- yi-autofix-declined "
 
 
 def declined_before(notes):
-    """{finding identity: the fixer's reason} for every finding this PR's fixes declined, from their rows and comments."""
+    """{finding identity: the fixer's reason} for every finding this PR's fixes declined, read from the block under each
+    fixer row's meta line, never from the comment's prose, which carries the model's own words."""
     out = {}
     for c in notes:
-        for row in autofix_rows([c]):
-            out.update(zip((row.get("dec") or "").split(","), DECLINED_ROW.findall(c.get("body") or "")))
-    out.pop("", None)
+        lines = (c.get("body") or "").splitlines()
+        if autofix_rows([c]) and len(lines) > 2 and lines[2].startswith(DECLINED_MARK) and lines[2].endswith(" -->"):
+            with contextlib.suppress(ValueError):
+                got = json.loads(lines[2][len(DECLINED_MARK):-4])
+                out.update({k: v for k, v in got.items() if isinstance(v, str)} if isinstance(got, dict) else {})
     return out
 
 
@@ -1484,13 +1518,11 @@ def findings_in(clone, pr, rnd, answer, tried=0, floor=0, streak=0, split=False,
     model, arm = findings_tier(todo, tried, streak, floor, split, pr["number"], rnd["n"])
     own = functools.lru_cache(None)(lambda: set(sh(clone, "git", "diff", "--name-only", f"origin/{pr['base']['ref']}...HEAD").stdout.split()))
     spared, body = tests_named(todo), pr.get("body") or ""
-    declined, edits, said_all, notes, left_out, turns, at = {}, [], [], [], [], 0, 0
+    declined, edits, said_all, notes, left_out, turns = {}, [], [], [], [], 0
     for start in range(0, len(todo), BATCH):
         batch = range(start + 1, min(start + BATCH, len(todo)) + 1)
-        # Invariant: batches share one attempt's turns, TIER_TURNS a tier, so a batch never restarts a tier's count.
-        if at >= TIER_TURNS and model != TIERS[-1]:
-            model, at = TIERS[TIERS.index(model) + 1], 0
-        if start and (ends - time.time() < 2 * MIN_TURN or at >= TIER_TURNS):
+        up = tier_up(answer, model)
+        if start and (ends - time.time() < 2 * MIN_TURN or up is None):
             left_out = list(range(start + 1, len(todo) + 1))
             break
         tree, before, got = sh(clone, "git", "write-tree").stdout.strip(), snapshot(clone), {"declined": {}, "body": []}
@@ -1518,18 +1550,22 @@ def findings_in(clone, pr, rnd, answer, tried=0, floor=0, streak=0, split=False,
                 strays = sorted(set(got["declined"]) - set(batch), key=str)
                 return NOTHING.format(", ".join(map(str, sorted(set(batch) - settled)))) + "".join(
                     f"; your decline {n!r} names no finding listed here" for n in strays)
-            return None
+            # Invariant: a batch is kept only as the commit hook passes it, so a cap or refusal in a later batch still pushes it.
+            return hooked(clone) if len(todo) > BATCH else None
 
         secs = ends - time.time()
         try:
-            first = answer(ask_() + budget_note(secs, []), model, FINDINGS_SCHEMA, max(min(FIX_SECS, int(secs) - 120), 60))
-            model, log, said, at = climbed(answer, model, check(first), ask_, check, ends, schema=FINDINGS_SCHEMA, who="the fixer's checks", at=at + 1)
+            model = up or model
+            first = turned(answer, ask_() + budget_note(secs, []), model, FINDINGS_SCHEMA, max(min(FIX_SECS, int(secs) - 120), 60))
+            model, log, said = climbed(answer, model, check(first), ask_, check, ends, schema=FINDINGS_SCHEMA, who="the fixer's checks")
         except (Missed, Capped) as err:
             if not start:
                 raise
             sh(clone, "git", "read-tree", "-u", "--reset", tree)
             left_out = list(range(start + 1, len(todo) + 1))
             why = str(err) if isinstance(err, Capped) else "they did not pass the fixer's checks in the turns and time left"
+            if isinstance(err, Capped):
+                answer.capped = err
             notes.append(f"\n\nFindings {batch[0]} to {batch[-1]} were undone and left for the next round: {why}.")
             break
         turns += len(log)
@@ -1559,7 +1595,7 @@ def findings_in(clone, pr, rnd, answer, tried=0, floor=0, streak=0, split=False,
     else:
         raise Missed(f"the fixer changed nothing of the {len(todo)} finding(s) listed; it said "
                      f"'{summary[:600]}'")
-    dec = ",".join(identity(todo[d["n"] - 1]) for d in valid)
+    dec = {identity(todo[d["n"] - 1]): str(d.get("reason"))[:300] for d in valid}
     return summary, model, sorted(sh(clone, "git", "diff", "--cached", "--name-only").stdout.split()), declined_highs, arm, edits, whole, dec
 
 
@@ -1567,8 +1603,16 @@ NOTHING = ("you changed nothing for finding(s) {}: fix each one, or decline in `
            "naming the file:line that shows why; changing nothing is no answer while time remains")
 
 
-# A closing keyword and the issue it names, in the forms the title gate reads, a full URL included.
-CLOSING = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs)\s*:?\s+(?:#\d+|https?://\S+/(?:issues|pulls)/\d+)", re.I)
+# An issue reference in every form the forge links: `#N`, `owner/repo#N` and an issue or pull URL; and a closing keyword's
+# list of them, `Closes #1, #2 and #3` naming all three.
+REF = r"(?:[\w.-]+/[\w.-]+)?#\d+\b|https?://[^\s)>\]]+/(?:issues|pulls)/\d+"
+CLOSING = re.compile(rf"\b(close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs)\s*:?\s+((?:{REF})(?:\s*(?:,|and)\s*(?:{REF}))*)", re.I)
+
+
+def refs(body):
+    """Every issue reference in `body`, each with the closing keyword that names it, or "" when bare."""
+    named = {(m[1].lower(), r.lower()) for m in CLOSING.finditer(body) for r in re.findall(REF, m[2])}
+    return named | {("", m[0].lower()) for m in re.finditer(REF, body)}
 EDIT_MAX = 1500
 
 
@@ -1582,9 +1626,9 @@ def section(body, name):
 
 
 def edited(body, edits, todo):
-    """(the description with `edits` applied, None), or (None, why one cannot be). Each edit replaces text found once inside
-    the one template section its finding names, at most one edit a finding, EDIT_MAX characters a side, no new heading or
-    comment markup, and every closing line stays byte for byte: the description is the PR author's, and the title gate reads it."""
+    """(the description with `edits` applied, None), or (None, why one cannot be). Each edit replaces text found once between
+    its section's `## ` heading and the next, at most one edit a finding, EDIT_MAX characters a side, no new heading or comment
+    markup, and the issues the description names stay as they were: it is the PR author's, and the title gate reads it."""
     seen, original = set(), body
     for e in edits:
         n, name, old, new = e.get("n"), e.get("section"), e.get("old"), e.get("new")
@@ -1592,16 +1636,14 @@ def edited(body, edits, todo):
         if not (isinstance(n, int) and 0 < n <= len(todo)) or n in seen:
             return say("it names no finding listed, or a finding already edited once")
         seen.add(n)
-        if not all(isinstance(x, str) for x in (name, old, new)) or name.lower() not in todo[n - 1].get("claim", "").lower():
-            return say("its `section` is not the description section the finding names")
-        part = section(body, name)
+        part = section(body, name) if all(isinstance(x, str) for x in (name, old, new)) else None
         if part is None or not old.strip() or part.count(old) != 1:
             return say(f"its `old` text does not occur exactly once inside the section `## {name}`")
         if len(old) > EDIT_MAX or len(new) > EDIT_MAX or "<!--" in new or re.search(r"^## ", new, re.M):
             return say(f"a side is past {EDIT_MAX} characters, or `new` holds a heading or comment markup")
         body = body.replace(part, part.replace(old, new, 1), 1)
-    if sorted(CLOSING.findall(original)) != sorted(CLOSING.findall(body)):
-        return None, "a description edit changes a closing line (`Closes #N`, `Refs #N` and the like), which only the author writes"
+    if refs(original) != refs(body):
+        return None, "a description edit changes the issues it names (`Closes #N`, `Refs owner/repo#N`, a link), which only the author writes"
     return body, None
 
 
@@ -1783,7 +1825,7 @@ def push_head(root, ref, new):
 
 
 def fix(pr, ask=None, root=ROOT, kind="conflict", rnd=None, tried=0, meter=None, stopped=0.0, lanes=(), split=False, rooms=None,
-        stops="off", paid=(), asked=False, ends=None, decs=None, known=(), reran=(), patch=""):
+        stops="off", paid=(), asked=False, ends=None, decs=None, known=(), reran=()):
     """One attempt on one PR, a model and the PR's code in a worker; root takes back a bundle, makes the description edits
     the worker asked for, which only it holds a token for, and pushes. `ask` stands in for the model, in-process, in the
     selfcheck. Returns the ledger fields."""
@@ -1791,18 +1833,13 @@ def fix(pr, ask=None, root=ROOT, kind="conflict", rnd=None, tried=0, meter=None,
     meter = meter or bot_meter.Meter()
     job = {"kind": kind, "rnd": rnd, "tried": tried, "stopped": stopped, "lanes": list(lanes), "split": split, "rooms": rooms,
            "stops": stops, "paid": list(paid), "asked": asked, "ends": ends or time.time() + PASS_SECS, "decs": decs or {},
-           "known": [list(t) for t in known], "reran": list(reran), "patch": patch}
+           "known": [list(t) for t in known], "reran": list(reran)}
     # Invariant: only this side may install what a lane needs, so it readies the box before the worker, which cannot.
     if kind == "gate" and not ask:
         ready(lanes)
     with workspace(root, sha) as work:
         try:
             fields = attempt_fix(work, pr, ask, meter, **job) if ask else in_worker(work, "fix", {"pr": pr, **job})
-        except Slow as err:
-            # The patch file is the PR user's, so only a regular file is read, as data, within PATCH_MAX.
-            kept = work / "saved.patch"
-            err.patch = kept.read_text(errors="replace")[:PATCH_MAX] if kept.is_file() and not kept.is_symlink() else ""
-            raise
         finally:
             for call in () if ask else (work / "sessions").iterdir():
                 meter.add_sessions(call)
@@ -1859,8 +1896,15 @@ def asker(ask, clone, sessions, meter, rooms):
     def answer(prompt, model, schema=RESOLVE_SCHEMA, deadline=FIX_SECS):
         if rooms:
             charge(rooms, model, spent())
-        return ask(prompt, schema, clone, write=True, deadline=deadline, model=model[0], thinking=model[1], env=scrubbed(),
-                   sessions=sessions, meter=meter)
+        limit = TURN_TOKENS[TIER_NAMES[TIERS.index(model)]]
+        try:
+            return ask(prompt, schema, clone, write=True, deadline=deadline, model=model[0], thinking=model[1], env=scrubbed(),
+                       sessions=sessions, meter=meter, flags=("--tokens", str(limit)))
+        except forge.Unanswered as err:
+            # A turn stopped at its token limit kept its edits, so the checks judge them like any finished turn's.
+            if SPENT_LIMIT not in str(err):
+                raise
+            return {"summary": f"the turn spent its {limit} token limit and stopped; its edits so far are kept"}
     return answer
 
 
@@ -1875,14 +1919,14 @@ def attempt_fix(work, pr, ask, meter, **job):
 
 
 def fixed(work, pr, ask, meter, kind, rnd, tried, stopped, lanes, split=False, rooms=None, stops="off", paid=(), asked=False, seen=None,
-          ends=None, decs=None, known=(), reran=(), patch=""):
+          ends=None, decs=None, known=(), reran=()):
     """A conflict with the base, or the findings of a round that blocked the head, answered in `work`'s
     clone; a commit leaves as `work`/fix.bundle. `ends` is the Unix time the attempt's model turns stop by. Raises
     RuntimeError with the reason a person reads."""
     sha, base_ref, ends = pr["head"]["sha"], pr["base"]["ref"], ends or time.time() + PASS_SECS
     clone, sessions = work / "clone", work / "sessions"
     answer = asker(ask, clone, sessions, meter, rooms)
-    declined_highs, arm, edits, whole, flaked, dec = [], "", [], "", set(), ""
+    declined_highs, arm, edits, whole, flaked, dec = [], "", [], "", set(), {}
     if kind == "conflict":
         summary, model, touched = resolve_in(clone, pr, base_ref, answer, tried)
         subject, signed = f"Merge {base_ref} into this branch and resolve its conflicts", ""
@@ -1890,7 +1934,7 @@ def fixed(work, pr, ask, meter, kind, rnd, tried, stopped, lanes, split=False, r
         if prior_fixes(clone, sha, stopped, GATE_SIGNED) >= GATE_STREAK:
             raise Handoff(f"{GATE_STREAK} fixes in a row did not clear the gate")
         summary, model, touched, merged = gate_in(clone, pr, lanes, answer, tried, stops, paid, asked, seen, ends, flaked,
-                                                  {"known": {tuple(t) for t in known}, "reran": set(reran), "patch": patch})
+                                                  {"known": {tuple(t) for t in known}, "reran": set(reran)})
         if merged:
             kind, rnd = "conflict", None
             subject, signed = f"Merge {base_ref} into this branch and resolve its conflicts", ""
@@ -1960,7 +2004,8 @@ def fixed(work, pr, ask, meter, kind, rnd, tried, stopped, lanes, split=False, r
     return {"kind": kind, "from": sha[:12], "base": base_ref, "model": model[0] if model else "none",
             "tier": TIER_NAMES[TIERS.index(model)] if model else "none",
             "round": rnd["n"] if rnd else "", "arm": arm, "files": len(touched), "summary": summary, "touched": touched,
-            "declined": declined_highs, "answer": whole, "body": edits, "flaked": sorted(flaked), "dec": dec}
+            "declined": declined_highs, "answer": whole, "body": edits, "flaked": sorted(flaked), "dec": dec,
+            **({"cap": answer.capped.cap, "price": f"{answer.capped.price:.2f}"} if getattr(answer, "capped", None) else {})}
 
 
 OPS = {"fix": lambda work, pr, **job: attempt_fix(pathlib.Path(work), pr, pr_review.ask, bot_meter.Meter(), **job),
@@ -1975,9 +2020,11 @@ def render(n, fields, verdict, reason="", status="", meter=None):
     meter = bot_meter.meta((meter or bot_meter.Meter()).fields())
     # Invariant: a field is one word of the meta line or it is left out: a worker's answer is the PR's code's to forge, and a
     # space or a newline in one would write fields, or a whole row, of its own.
-    head = " ".join(f"{k}={fields[k]}" for k in ("kind", "from", "to", "base", "stop", "model", "tier", "round", "arm", "lanes", "price", "ev", "shadow", "owed", "dec", "flk")
+    head = " ".join(f"{k}={fields[k]}" for k in ("kind", "from", "to", "base", "stop", "model", "tier", "round", "arm", "lanes", "price", "ev", "shadow", "owed", "flk")
                     if fields.get(k) not in (None, "") and WORD.fullmatch(str(fields[k])))
     lines = [ledger.head("yi-autofix"), ledger.line("yi-autofix", f"pr={n}", head, meter, f"verdict={verdict}")]
+    if isinstance(fields.get("dec"), dict) and fields["dec"]:
+        lines.append(DECLINED_MARK + json.dumps(fields["dec"]).replace("-->", "--\\u003e") + " -->")
     if verdict == "pushed" and fields["kind"] == "conflict":
         lines += [f"**Autofix** merged `origin/{fields['base']}` into this branch: `{fields['from'][:8]}` → "
                   f"`{fields['to'][:8]}`, {fields['files']} file(s) resolved"
@@ -2461,8 +2508,14 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0, ends=None):
     # lanes twice and a turn waits for the next pass, which serves it first.
     attempt_ends = min(ends or time.time() + PASS_SECS, time.time() + max(ATTEMPT_SECS, 2 * lanes_need(lanes) + 2 * MIN_TURN))
     if kind == "gate" and too_late(lanes, attempt_ends - time.time()):
-        post(render(number, {"kind": "gate", "from": sha[:12], "stop": "late"}, "deferred", f"this pass had {int(attempt_ends - time.time())} s left, "
-                    f"and the {', '.join(lanes)} lane(s) take about {lanes_need(lanes)} s a run (p90), twice, beside a turn; the next pass takes this PR first"))
+        need = 2 * lanes_need(lanes) + MIN_TURN
+        # Invariant: one comment a head; lanes no whole pass holds are one alarm row, and the PR hears nothing more.
+        if too_late(lanes, PASS_SECS - 120):
+            alarm_row(repo, ids, BOX_TITLE, f"- `{', '.join(lanes)}` need {need} s (twice their p90 and a turn), past the {PASS_SECS - 120} s "
+                      f"a pass holds, so #{number}'s gate is never fixed", "Gate lanes the fixer's runner cannot finish in time.\n")
+        elif not any(r.get("stop") == "late" for r in head_rows(notes, sha, "deferred")):
+            post(render(number, {"kind": "gate", "from": sha[:12], "stop": "late"}, "deferred", f"this pass had {int(attempt_ends - time.time())} s left, "
+                        f"and the {', '.join(lanes)} lane(s) take about {lanes_need(lanes)} s a run (p90), twice, beside a turn; the next pass takes this PR first"))
         return "late"
     if not forge_pr.set_label(repo, number, ids, "autofix:working", True):
         print(f"#{number}: `autofix:working` did not go on, so the queue could land this mid-fix; it waits for the next pass")
@@ -2474,10 +2527,14 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0, ends=None):
                      ends=attempt_ends, decs=declined_before(notes) if kind == "findings" else None,
                      known=known_flakes(repo, number) if kind == "gate" else (),
                      reran=[d for row in autofix_rows(notes) for d in (row.get("flk") or "").split(",") if d],
-                     patch=saved_patch(notes, sha) if kind == "gate" else "", **({"stops": mode, "paid": bought(notes, sha), "asked": person()} if mode != "off" and kind == "gate" else {}))
+                     **({"stops": mode, "paid": bought(notes, sha), "asked": person()} if mode != "off" and kind == "gate" else {}))
         fields = {**{k: v for k, v in fields.items() if k not in ("ev", "shadow", "owed")}, **{k: v for k, v in saw(fields).items() if k != "tier"},
                   **({"owed": len(fields["declined"])} if fields.get("declined") else {})}
         verdict = "declined" if fields.get("answer") == "declined" else "pushed"
+        if fields.get("cap"):
+            # Invariant: the batches finished before a cap refused the next are pushed, and the cap's row names what waits.
+            verdict, reason = "capped", (f"It pushed what it finished, `{fields['from'][:8]}` → `{fields['to'][:8]}`; the {fields['cap']} "
+                                         f"cap refused the next batch's model call, priced at ${fields['price']}.\n\n{fields['summary']}")
         flakes(repo, ids, fields.get("flaked"), number)
     except Capped as err:
         if err.cap == "day":
@@ -2500,8 +2557,6 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0, ends=None):
     except Slow as err:
         lane = (re.search(r"`just lane (\w+)`", str(err)) or [None, "worker"])[1]
         fields, verdict, reason = {"kind": "gate", "from": sha[:12], "stop": "slow", "lanes": lane}, "slow", str(err)
-        if getattr(err, "patch", ""):
-            reason += f"\n\nThe fix this attempt paid for is kept below, so the next attempt judges it with no model call:\n{SAVED}\n{err.patch}```"
         if slow_run(notes, sha) + 1 >= 3:
             reason += f"\n\nThis is the third time in a row; the alarm {BOX_TITLE!r} names the lane for a person."
             alarm_row(repo, ids, BOX_TITLE, f"- `{lane}` outran its limit three passes in a row on #{number}", "Gate lanes the fixer's runner cannot finish in time.\n")
@@ -2650,11 +2705,11 @@ def pass_stop(fixed, spent, now=None):
     return None
 
 
-def pass_order(pulls, repo):
-    """Queued first, then oldest. Incident: a pass takes PER_RUN fixes from the oldest of about ninety
-    open PRs, so #1857 and #1872 sat conflicted in the queue with the fixer working elsewhere."""
+def pass_order(pulls, repo, late=()):
+    """Queued first, then the `late` PR numbers a pass started too late for, then oldest. Incident: a pass takes PER_RUN fixes
+    from the oldest of about ninety open PRs, so #1857 and #1872 sat conflicted in the queue with the fixer working elsewhere."""
     queued = lambda p: any(label["name"] == "queue" for label in p.get("labels") or [])
-    return sorted((p for p in pulls if p["head"]["repo"]["full_name"] == repo), key=lambda p: (not queued(p), p["number"]))
+    return sorted((p for p in pulls if p["head"]["repo"]["full_name"] == repo), key=lambda p: (not queued(p), str(p["number"]) not in late, p["number"]))
 
 
 DAY_TITLE = "The fixer's day cap is spent"
@@ -2690,13 +2745,13 @@ def cmd_autofix(args):
         print(f"autofix: the forge did not list the pull requests: {(pulls or {}).get('message')}")
         pr_queue.heartbeat("queue.yml", pr_queue.rows_mode())
         return 1
-    ours = pass_order(pulls, repo)
-    # A PR a pass started too late for goes first in the next.
+    # A PR the last pass started too late for goes first in this one, after the queue's: a pass started within a pass's length.
     try:
-        late = {row.get("pr") for row in autofix_rows(bot_meter.since(repo, ISO(time.time() - 2 * 3600))) if row.get("stop") == "late"}
-        ours.sort(key=lambda p: str(p["number"]) not in late)
+        late = {row.get("pr") for row in autofix_rows(bot_meter.since(repo, ISO(time.time() - PASS_SECS))) if row.get("stop") == "late"}
     except (Exception, SystemExit) as err:
+        late = set()
         print(f"autofix: the late starts went unread, so the usual order stands: {err}"[:300])
+    ours = pass_order(pulls, repo, late)
     # One pass at a time (the workflow's concurrency group), so a working label left here is a dead run's.
     for pr in ours:
         if any(label["name"] == "autofix:working" for label in pr.get("labels") or []):
@@ -2791,7 +2846,7 @@ def loop_selfcheck():
     errs, tmp, module = [], pathlib.Path(tempfile.mkdtemp(prefix="yi-autofix-loop-")), sys.modules[__name__]
     bare = tmp.parent / (tmp.name + "-remote.git")
     git = lambda *a: sh(tmp, "git", "-c", "user.name=t", "-c", "user.email=t@t", *a)
-    body = "## Why needed\nCloses #12.\n\n## Risk and rollback\nOlder readers ignore the new key.\n"
+    body = "## Why needed\nIt is needed. Closes #12, #13.\n\n## Risk and rollback\nOlder readers ignore the new key.\n"
     edit = [{"n": 1, "section": "Risk and rollback", "old": "Older readers ignore the new key.", "new": "Older readers refuse the new key."}]
     told = [{"lens": "intent", "severity": "high", "claim": "Risk and rollback says older readers ignore the key", "path": "x.md", "line": 1}]
     rooms = None
@@ -2804,14 +2859,15 @@ def loop_selfcheck():
         git("push", "-q", "origin", "main", "main:topic"); git("fetch", "-q", "origin")
         found = lambda k: [{"lens": "correctness", "severity": "high", "claim": f"claim {i}", "path": f"f{i}.txt", "line": 1} for i in range(1, k + 1)]
 
-        def run(k, behave, ends=None, findings=None, before=None):
+        def run(k, behave, ends=None, findings=None, before=None, ref="origin/topic", cost=0.0):
             calls = []
 
             def stand_in(prompt, schema, cwd, **kw):
                 calls.append((kw["model"], prompt))
+                kw["meter"].cost += cost
                 listed = [int(n) for n in re.findall(r"^(\d+)\. \[", prompt, re.M)]
                 return behave(listed, pathlib.Path(cwd), kw["model"], prompt) or {"summary": "nothing", "declined": []}
-            git("checkout", "-q", "-f", "--detach", "origin/topic"); git("clean", "-qfdx")
+            git("checkout", "-q", "-f", "--detach", ref); git("clean", "-qfdx")
             try:
                 got = findings_in(tmp, {"number": 7, "title": "t", "body": body, "base": {"ref": "main"}},
                                   {"n": 3, "verdict": "blocked", "findings": findings or found(k)}, asker(stand_in, tmp, tmp, bot_meter.Meter(), rooms),
@@ -2849,6 +2905,22 @@ def loop_selfcheck():
                              ends=clock[0] + 3 * MIN_TURN)
         if not (isinstance(got, tuple) and got[2] == ["f1.txt", "f2.txt", "f3.txt"] and "finding(s) 4, 5, 6" in got[0]) or len(calls) != 1:
             errs.append(f"a pass out of time after one batch read {got!r} after {len(calls)} call(s), not three kept and three named")
+        # A cap met in the second batch keeps the first, which the commit hook passed before it was kept: its first turn left
+        # what the hook refuses, and its second answered it, so the cap cannot strand a paid batch the hook would refuse.
+        git("checkout", "-q", "-f", "--detach", "origin/topic"); (tmp / "scripts/hooks").mkdir(parents=True, exist_ok=True)
+        (tmp / "scripts/hooks/pre-commit").write_text("#!/bin/sh\nif grep -l HOOKRED f*.txt; then echo 'FAIL hook: HOOKRED left'; exit 1; fi\n")
+        git("add", "-A"); git("commit", "-qm", "hook"); git("push", "-q", "origin", "HEAD:refs/heads/hooked"); git("fetch", "-q", "origin")
+
+        def hook_writes(listed, cwd, model, prompt):
+            for n in listed:
+                (cwd / f"f{n}.txt").write_text("fixed\n" if "HOOKRED" in prompt else "fixed HOOKRED\n")
+            return {"summary": f"fixed {listed}", "declined": []}
+        rooms = {"PR": 2.5}
+        got, calls = run(4, hook_writes, ref="origin/hooked", cost=0.4)
+        rooms = None
+        if not (isinstance(got, tuple) and got[2] == ["f1.txt", "f2.txt", "f3.txt"] and "finding(s) 4" in got[0] and "PR cap" in got[0]) \
+                or len(calls) != 2 or "HOOKRED" not in calls[1][1]:
+            errs.append(f"a cap in the second batch read {got!r} after {len(calls)} call(s), not the hook-passed first batch kept")
         # A finding on the description is answered in `body`; one whose `old` is not in its section is refused and turned again.
         tries = iter([[dict(edit[0], old="ignored by older readers, it says")], edit])
         got, calls = run(1, lambda listed, cwd, model, prompt: {"summary": "the description was wrong", "declined": [], "body": next(tries, edit)}, findings=told)
@@ -2858,15 +2930,26 @@ def loop_selfcheck():
         # The description is the author's: an edit outside the named section, past the length, twice for one finding, or one
         # that loses a closing line is refused; one at the length limit is made.
         for e, ok in (([dict(edit[0], new="x" * EDIT_MAX)], True), ([dict(edit[0], new="x" * (EDIT_MAX + 1))], False),
-                      ([dict(edit[0], section="Why needed", old="Closes #12.", new="Nothing.")], False),
+                      ([dict(edit[0], section="Why needed", old="Closes #12, #13.", new="Nothing.")], False),
                       ([dict(edit[0], new="Older readers refuse it. Closes #99.")], False), ([edit[0], edit[0]], False),
-                      ([dict(edit[0], new="## Summary\nx")], False)):
+                      ([dict(edit[0], new="## Summary\nx")], False),
+                      ([dict(edit[0], new="Older readers refuse it, as apex/yi#7 says.")], False),
+                      ([dict(edit[0], section="Why needed", old="Closes #12, #13.", new="Closes #12, #14.")], False),
+                      ([dict(edit[0], section="Why needed", old="Closes #12, #13.", new="Refs #12, #13.")], False),
+                      ([dict(edit[0], section="Why needed", old="Closes #12, #13.", new="Closes #12. It also touches #13.")], False),
+                      ([dict(edit[0], old="ignore the new key.\n\n## Why", new="refuse it.\n\n## Why")], False),
+                      ([dict(edit[0], section="Why needed", old="It is needed.", new="It is still needed.")], True)):
             if (edited(body, e, told)[1] is None) != ok:
                 errs.append(f"a description edit {e!r} was {'refused' if ok else 'made'}")
-        # A finding the fixer declined once is not answered again: raised again, it is a person's, with both sides said.
-        got, calls = run(1, writes, findings=told, before={identity(told[0]): "the change file already says it"})
-        if calls or not (isinstance(got, Handoff) and "older readers ignore" in str(got) and "already says it" in str(got)):
-            errs.append(f"a finding declined once and raised again read {got!r} after {len(calls)} call(s)")
+        # A finding the fixer declined once is not answered again, reworded or not: raised again, it is a person's, with both
+        # sides said. The reasons ride the row's own block, so the model's prose cannot shift which reason goes with which.
+        said = "Declined 1 (high): a reason the model wrote for another finding"
+        row = dict(user={"login": pr_review.BOT}, created_at=ISO(time.time()), body=render(1, {"kind": "findings", "from": "a" * 12, "round": 2, "summary": said,
+                                                                      "dec": {identity(told[0]): "the change file already says it"}}, "declined", said))
+        again = [dict(told[0], claim="Risk and rollback still claims old readers ignore the key")]
+        got, calls = run(1, writes, findings=again, before=declined_before([row]))
+        if calls or not (isinstance(got, Handoff) and "old readers ignore" in str(got) and "already says it" in str(got)):
+            errs.append(f"a finding declined once and raised again reworded read {got!r} after {len(calls)} call(s)")
         # A cap met in a climb is the cap's verdict, never a miss: the cheap tier's three $0.25 turns fit $1, the climb does not.
         rooms = {"PR": 1.0}
         got, calls = run(1, lambda listed, cwd, model, prompt: None)
@@ -3254,18 +3337,34 @@ def gate_selfcheck():
         row = {"user": {"login": pr_review.BOT}, "created_at": ISO(time.time()), "body": render(7, {"kind": "gate", "from": "a", "stop": "slow"}, "slow", str(slow))}
         if asked or not isinstance(slow, Slow) or "`just lane lint` did not finish in the 1 seconds" not in str(slow) or misses([row, row]):
             errs.append(f"a lane past its limit asked {len(asked)} model turn(s), read {slow!r} and counted {misses([row, row])} miss(es)")
-        # The fix a timed-out attempt paid for is judged again first and lands with no model call when its lanes pass; a patch
-        # that does not apply goes the usual way.
-        TEST_LANE = ["sh", "lane.sh"]
-        git("checkout", "-q", "-f", "-b", "patched", "origin/main"); (tmp / "a.txt").write_text("bug\n")
-        (tmp / "lane.sh").write_text("if grep -q bug a.txt; then echo 'error: a.txt holds a bug'; echo '  --> a.txt:1:1'; exit 1; fi\n")
-        git("add", "-A"); git("commit", "-qm", "patched"); git("push", "-q", "origin", "patched"); git("fetch", "-q", "origin")
-        saved = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-bug\n+ok\n"
-        for patch, turns in ((saved.replace("-bug", "-nope"), full), (saved, 0)):
+        # A lane that outran its limit after a paid fix runs once more: a second run that finishes pushes the fix, one more
+        # timeout is `slow`, and no patch rides any comment.
+        mark = tmp.parent / (tmp.name + "-timed")
+        for ref, sleep, want in (("timed", f"if [ ! -f {mark} ]; then : > {mark}; sleep 3; fi", dict), ("timedout", "sleep 3", Slow)):
+            git("checkout", "-q", "-f", "-b", ref, "origin/main"); (tmp / "a.txt").write_text("bug\n")
+            (tmp / "lane.sh").write_text(f"if grep -q bug a.txt; then echo 'error: a.txt holds a bug'; echo '  --> a.txt:1:1'; exit 1; fi; {sleep}\n")
+            git("add", "-A"); git("commit", "-qm", ref); git("push", "-q", "origin", ref); git("fetch", "-q", "origin")
             asked.clear()
-            got = run("patched", "bug still\n", ["lint"], patch=patch)
-            if len(asked) != turns or (not turns and not (isinstance(got, dict) and got["model"] == "none" and "no model call" in got["summary"])):
-                errs.append(f"a saved patch {'that applies' if not turns else 'that does not apply'} asked {len(asked)} turn(s) and read {got!r}")
+            with mock.patch.dict(LANE_LIMITS, {"lint": 1}):
+                got = run(ref, "ok\n", ["lint"])
+            if len(asked) != 1 or not isinstance(got, want) or want is Slow and "diff" in str(got):
+                errs.append(f"a paid fix whose lane outran its limit {'once' if want is dict else 'twice'} asked {len(asked)} turn(s) and read {got!r}")
+        mark.unlink(missing_ok=True)
+        # A flake probe is one lone run at the base: given the test's lane time three times over, it reads a run past that
+        # as undetermined, never slow, so the test stays the PR's; past two suspects or the attempt's time, none runs.
+        module, got = sys.modules[__name__], []
+        TEST_LANE = ["sh", "-c", "sleep 3"]
+        with mock.patch.object(module, "PROBE_SECS", (1, 1)):
+            try:
+                hung = probed(tmp, "main", ("yi", "t::x"), "", {}, None)
+            except subprocess.TimeoutExpired as err:
+                hung = err
+        with mock.patch.object(module, "flaky_at_base", lambda clone, base_ref, test, secs: got.append(secs) or True):
+            flakes, row = {}, "        FAIL [  20.0s] (1/1) yi t::x"
+            ran = [probed(tmp, "main", ("yi", "t::x"), row, flakes, None) for _ in range(3)]
+            late = probed(tmp, "main", ("yi", "t::x"), row, {}, time.time() + 10)
+        if hung is not False or ran != [True, True, False] or got != [60.0, 60.0] or late:
+            errs.append(f"flake probes read {hung!r} past their time, {ran} for three suspects with times {got}, and {late} with 10 s left")
         with without_env("TMPDIR"):
             os.environ["TMPDIR"] = str(tmp / ".." / "autofix-tmp")
             if ".." in pathlib.Path(scrubbed()["TMPDIR"]).parts:
@@ -4552,6 +4651,7 @@ def outage_flow_selfcheck():
 
     def fixing(pr, **kw):
         # A stand-in attempt: a model call, which the caps price, unless the attempt is the host's alone.
+        kw["meter"].cost += forge.get("paid", 0.0)
         if not forge.get("free"):
             charge(kw["rooms"], TIERS[0])
         calls.append(kw["kind"])
@@ -4789,6 +4889,26 @@ def outage_flow_selfcheck():
         calls[:], notes[:] = [], []
         if pass_attempt(pr, None, CAP_DAY) != "day-capped" or calls:
             errs.append(f"a day whose cap a model call met paid another: {calls}")
+        # Turns paid before the day cap refused the next are a ledger row, so the PR's and the day's sums count them.
+        forge["paid"], count = 1.5, len(posted)
+        said = pass_attempt(pr, None, CAP_DAY - PRICE["low"])
+        forge.pop("paid")
+        if said != "day-capped" or len(posted) != count + 1 or "verdict=capped" not in posted[-1] or "$1.50" not in posted[-1]:
+            errs.append(f"turns paid before the day cap read {said} and posted {posted[count:]}, not one capped row naming $1.50")
+        # A gate start too late for its red lanes says so once a head; lanes no whole pass holds are one alarm row and no comment.
+        notes[:], count, module.red_lanes = [], len(posted), (lambda repo, sha: ["desktop"])
+        late = lambda: attempt("o/r", pr, AREA, False, None, 0.0, time.time() + 600)
+        first, said = late(), len(posted) - count
+        notes[:] = [row()]
+        again, twice = late(), len(posted) - count
+        module.red_lanes, notes[:] = (lambda repo, sha: ["desktop", "test", "lint", "guardrails"]), []
+        never = late()
+        boxed = [i for i in issues if i.get("title") == BOX_TITLE]
+        if (first, again, never) != ("late", "late", "late") or (said, twice) != (1, 1) or len(posted) - count != 1 or calls \
+                or len(boxed) != 1 or "desktop, test, lint, guardrails" not in boxed[0].get("body", ""):
+            errs.append(f"late gate starts read {first}, {again}, {never}, posted {len(posted) - count} comment(s), alarms {boxed}")
+        issues[:] = [i for i in issues if i.get("title") != BOX_TITLE]
+        module.red_lanes = lambda repo, sha: ["guardrails"]
         blocked = [{"n": 2, "sha": head, "verdict": "blocked", "findings": [{"severity": "high", "lens": "correctness", "path": "a.rs", "claim": "c", "line": 1}]}]
         with mock.patch.object(pr_review, "rounds_of", lambda *a: blocked), mock.patch.object(module, "fix", lambda pr, **kw: calls.append(kw["kind"])):
             if pass_attempt(pr, None, CAP_DAY) != "capped" or calls:
@@ -4987,6 +5107,15 @@ def tier_selfcheck():
             pass
         if len(ran) != want or want == 9 and round(meter.cost, 2) != round(3 * sum(PRICE.values()), 2):
             errs.append(f"turns under a ${room:.2f} room ran {len(ran)}, not {want}, and spent ${meter.cost:.2f}")
+    # Each turn carries its tier's token limit, and a turn stopped at it is a finished turn whose edits the checks judge.
+    flags = []
+
+    def leased(*a, **k):
+        flags.append(k.get("flags"))
+        raise forge.Unanswered(f"yi ask exited 4: error: it spent its {TURN_TOKENS['high']} {SPENT_LIMIT}: no tool call runs")
+    said = asker(leased, ROOT, ROOT, bot_meter.Meter(), None)("p", TIERS[2])
+    if flags != [("--tokens", str(TURN_TOKENS["high"]))] or "token limit" not in said.get("summary", ""):
+        errs.append(f"a top-tier turn ran with {flags} and its spent limit read {said!r}")
     errs += conflict_price_selfcheck()
     if "arm=floor" not in render(1, {"kind": "findings", "from": "a", "to": "b", "files": 1, "model": "m", "tier": "medium", "round": 2,
                                      "summary": "s", "arm": "floor"}, "pushed"):
@@ -5133,8 +5262,8 @@ def checks():
                                                  f"<!-- yi-autofix-meta pr=1 cost={cost:.4f} verdict={verdict} -->\n")
     pass_of = lambda n, *labels: {"number": n, "head": {"repo": {"full_name": "o/r"}}, "labels": [{"name": x} for x in labels]}
     fork = {"number": 1, "head": {"repo": {"full_name": "fork/r"}}, "labels": [{"name": "queue"}]}
-    if [p["number"] for p in pass_order([pass_of(9), pass_of(2), fork, pass_of(1857, "queue"), pass_of(1872, "autofix", "queue")], "o/r")] != [1857, 1872, 2, 9]:
-        errs.append("a queued PR did not come first in the pass, oldest first after it, forks out")
+    if [p["number"] for p in pass_order([pass_of(9), pass_of(2), fork, pass_of(1857, "queue"), pass_of(1872, "autofix", "queue")], "o/r", {"9"})] != [1857, 1872, 9, 2]:
+        errs.append("a queued PR did not come first in the pass, then one started too late before, oldest first after them, forks out")
     if pass_stop(PER_RUN - 1, 0.0, now) is not None or pass_stop(PER_RUN, 0.0, now) is None:
         errs.append(f"a pass stops after {PER_RUN} fixes but not after {PER_RUN - 1}")
     day, over = pass_stop(0, CAP_DAY - 0.01, now), pass_stop(0, CAP_DAY, now)
@@ -5312,6 +5441,25 @@ def checks():
                 errs.append(f"the merge carried the request budget {budget!r}, not the merged tree's measure")
         except RuntimeError as err:
             errs.append(f"a hook refusal the repair turn fixes still failed the fix: {err}")
+        # One attempt's nine turns, fix turns and hook repairs together: six cheap and medium turns change nothing, the
+        # seventh fixes the finding and the hook refuses it, and the repair gets the two top-tier turns left, not three more.
+        sh(tmp, "git", "fetch", "-q", "origin")
+        turns.clear()
+
+        def nine(prompt, schema, cwd, **_):
+            turns.append(prompt)
+            if len(turns) > 2 * TIER_TURNS:
+                (pathlib.Path(cwd) / "a.txt").write_text("fixed TOO_LONG\n")
+            return {"summary": f"turn {len(turns)}", "declined": []}
+        head = sh(tmp, "git", "rev-parse", "origin/topic").stdout.strip()
+        one = {"n": 5, "verdict": "blocked", "findings": [{"lens": "correctness", "severity": "high", "claim": "a bug", "path": "a.txt", "line": 1}]}
+        try:
+            got = fix({"number": 7, "title": "t", "head": {"sha": head, "ref": "topic"}, "base": {"ref": "main"}}, ask=nine, root=tmp,
+                      kind="findings", rnd=one)
+        except RuntimeError as err:
+            got = err
+        if not isinstance(got, Missed) or len(turns) != TIER_TURNS * len(TIERS) or "FAIL file_size" not in turns[-1]:
+            errs.append(f"a fix whose hook repair followed seven turns ran {len(turns)} turns in all and read {got!r}")
         # A blocked round answered end to end: signed, pushed, a declined high carried to the owner,
         # and the cheap fixes refused.
         sh(tmp, "git", "fetch", "-q", "origin")
@@ -5624,6 +5772,13 @@ def checks():
         draft = {"number": 1, "title": forge_pr.DRAFT + "t", "labels": [{"name": "autofix"}],
                  "head": {"sha": "abc", "repo": {"full_name": "o/r"}}, "base": {"ref": "main"}}
         forge_pr.fgj_api = lambda method, path, body=None, **k: method == "POST" and posted.append((body or {}).get("body", "")) or ([] if "/files?" in path else {})
+        # A cap met in a later batch pushes the batches before it, and its row is the cap's, naming what waits and its price.
+        module.fix, posted[:] = (lambda pr, **kw: {"kind": "findings", "from": "abc", "to": "def", "round": 2, "model": "m", "tier": "low",
+                                                   "files": 3, "touched": ["f1"], "summary": "Left for the next round: finding(s) 4", "cap": "PR",
+                                                   "price": "0.25"}), []
+        said = attempt("o/r", draft, {})
+        if said != "capped" or not any("verdict=capped" in b and "to=def" in b and "price=0.25" in b and "finding(s) 4" in b for b in posted):
+            errs.append(f"a fix capped after its first batch read {said} and posted {posted}")
         high = (1, {"claim": "a false alarm", "path": "a.rs", "line": 3}, "already fixed at a.rs:3")
         for highs in ([], [high]):
             def all_declined(pr, highs=highs, **kw):
