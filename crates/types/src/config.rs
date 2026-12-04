@@ -581,8 +581,7 @@ pub enum ModeName {
     Yolo,
 }
 
-/// `classifier`: the endpoint's URL, one decision's deadline, and approval and screening cuts.
-/// The bearer is the OpenRouter key.
+/// `classifier`: the endpoint's URL, one decision's deadline, and the confidence it points at
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ClassifierConfig {
@@ -788,10 +787,20 @@ pub struct TelemetryConfig {
 
 /// `skills.global`: the skills under the home roots (`~/.yi`, `~/.agents`, `~/.pi`, `~/.claude`)
 /// that the root session's catalog lists; absent, it lists only the repository's own.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillRouting {
+    #[default]
+    Pointers,
+    Preview,
+    Auto,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SkillsConfig {
     pub global: Option<Vec<String>>,
+    pub routing: Option<SkillRouting>,
 }
 
 /// `catalog.refreshHours`: how old `~/.yi/catalog/<provider>.json` may be before a session

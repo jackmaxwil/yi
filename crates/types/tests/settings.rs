@@ -17,6 +17,13 @@ macro_rules! fields {
     }};
 }
 
+macro_rules! fields_open {
+    ($ty:ident { $($field:ident),* $(,)? }) => {{
+        let $ty { $($field: _),*, .. } = $ty::default();
+        vec![$(stringify!($field)),*]
+    }};
+}
+
 fn camel(snake: &str) -> String {
     let mut parts = snake.split('_');
     let head = parts.next().unwrap_or_default().to_owned();
@@ -171,10 +178,10 @@ fn leaves() -> Vec<String> {
         ),
         ("compaction", fields!(CompactionConfig { at })),
         ("node", fields!(NodeConfig { slots, isolation })),
-        ("skills", fields!(SkillsConfig { global })),
+        ("skills", fields!(SkillsConfig { global, routing })),
         (
             "classifier",
-            fields!(ClassifierConfig {
+            fields_open!(ClassifierConfig {
                 url,
                 timeout_ms,
                 approve,

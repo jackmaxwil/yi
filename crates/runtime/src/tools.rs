@@ -1,6 +1,5 @@
-use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use serde_json::{Map, Value};
 use yi_loop::interrupt::InterruptSignal;
@@ -28,8 +27,42 @@ pub struct ToolAdapter {
     job_owner: Option<yi_tools::jobs::JobOwner>,
     waits: bool,
     rejections: std::sync::Mutex<std::collections::BTreeMap<String, u32>>,
+    notices: std::sync::Mutex<std::collections::BTreeSet<&'static str>>,
     hooks: Option<crate::claude_hooks::Attached>,
-    notices: Arc<Mutex<HashSet<String>>>,
+}
+
+fn command_notices(command: &str) -> Vec<&'static str> {
+    let segments = yi_permission::command_segments(command);
+    let mut notices = Vec::new();
+    if segments.iter().any(|arguments| {
+        arguments.first().map(String::as_str) == Some("git")
+            && arguments.get(1).map(String::as_str) == Some("add")
+            && arguments
+                .iter()
+                .skip(2)
+                .any(|argument| matches!(argument.as_str(), "-A" | "--all" | "."))
+    }) {
+        notices.push("git add -A stages everything; stage the paths you changed by name.");
+    }
+    let gate = segments.iter().any(|arguments| {
+        (arguments.first().map(String::as_str) == Some("just")
+            && arguments.get(1).map(String::as_str) == Some("check"))
+            || (arguments.first().map(String::as_str) == Some("cargo")
+                && matches!(
+                    arguments.get(1).map(String::as_str),
+                    Some("test" | "nextest")
+                ))
+    });
+    if gate && command.contains('|') {
+        if command.contains("pipefail") {
+            notices.push(
+                "pipefail is set here; check the gate's own status before reading the pipeline's.",
+            );
+        } else {
+            notices.push("a piped gate reports the last command's exit code; run the gate alone and read its exit code.");
+        }
+    }
+    notices
 }
 
 fn files_matched(name: &str, result: &yi_types::event::ToolResult) -> u32 {
@@ -80,38 +113,6 @@ const LARGE_PRINT_CHARS: usize = 10_000;
 
 fn result_text(result: &yi_types::event::ToolResult) -> String {
     yi_types::message::join_text(&result.content, "\n")
-}
-
-fn command_notices(command: &str) -> Vec<String> {
-    let segments = yi_permission::command_segments(command);
-    let mut rows = Vec::new();
-    if command.contains('|')
-        && segments.iter().any(|words| {
-            let first = words.first().map(String::as_str);
-            let second = words.get(1).map(String::as_str);
-            (first == Some("just") && second == Some("check"))
-                || (matches!(first, Some("cargo" | "npm" | "pnpm"))
-                    && matches!(second, Some("test" | "clippy")))
-        })
-    {
-        rows.push(if command.contains("pipefail") {
-            "[gate result: pipefail is set, so the pipeline exit is the gate's own]".to_owned()
-        } else {
-            "[gate result: this is a pipeline; the exit code above is the last command's, not the gate's. Rerun the gate unpiped, or with `set -o pipefail`]".to_owned()
-        });
-    }
-    if segments.iter().any(|words| {
-        words.first().map(String::as_str) == Some("git")
-            && words.get(1).map(String::as_str) == Some("add")
-            && words
-                .get(2)
-                .is_some_and(|arg| matches!(arg.as_str(), "-A" | "--all" | "."))
-    }) {
-        rows.push(
-            "[staging: `git add -A` / `git add .` in a shared tree stages every session's work, not just yours; stage your paths by name]".to_owned(),
-        );
-    }
-    rows
 }
 
 /// The source a bash call's text came from when it is not Yi's own: a command that runs the desktop
@@ -362,8 +363,8 @@ impl ToolAdapter {
             job_owner: None,
             waits: false,
             rejections: std::sync::Mutex::new(std::collections::BTreeMap::new()),
+            notices: std::sync::Mutex::new(std::collections::BTreeSet::new()),
             hooks: None,
-            notices: Arc::default(),
         }
     }
 
@@ -932,13 +933,13 @@ impl ToolAdapter {
                     if mutating && let Some(row) = crate::checkpoint::take_snapshots_off_row(&cwd) {
                         crate::affordance::append(&mut output.result, &row);
                     }
-                    for row in command_notices(&command) {
-                        let fresh = self
-                            .notices
-                            .lock()
-                            .map_or(false, |mut seen| seen.insert(row.clone()));
-                        if fresh {
-                            crate::affordance::append(&mut output.result, &row);
+                    if name == "bash"
+                        && let Ok(mut seen) = self.notices.lock()
+                    {
+                        for notice in command_notices(&command) {
+                            if seen.insert(notice) {
+                                crate::affordance::append(&mut output.result, notice);
+                            }
                         }
                     }
                     let text = result_text(&output.result);

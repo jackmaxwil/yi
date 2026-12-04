@@ -342,12 +342,76 @@ impl FireState {
 }
 
 /// Literal substring matcher: a user's rule reads tool text and prose, a skill only typed input.
+struct SkillRouter {
+    cwd: PathBuf,
+    home: PathBuf,
+    matcher: Mutex<Option<crate::skills::matching::Matcher>>,
+    routing: yi_types::config::SkillRouting,
+}
+
+impl SkillRouter {
+    fn observe(&self, text: &str) -> (Vec<AgentMessage>, Vec<String>) {
+        let mut messages = Vec::new();
+        let mut loaded = Vec::new();
+        let mut suggestions = 0_usize;
+        let Ok(mut slot) = self.matcher.lock() else {
+            return (messages, loaded);
+        };
+        let matcher = slot.get_or_insert_with(|| {
+            crate::skills::matching::Matcher::new(crate::skills::discover(&self.cwd, &self.home))
+        });
+        for proposal in matcher.proposals(text) {
+            let skill = &proposal.skill;
+            let manual = skill
+                .frontmatter
+                .get("disable-model-invocation")
+                .is_some_and(|v| v == "true");
+            let reviewed = skill
+                .frontmatter
+                .get("auto-load")
+                .is_some_and(|v| v == "true");
+            let may_load = proposal.decision == crate::skills::matching::Decision::Load
+                && (proposal.explicit
+                    || (self.routing == yi_types::config::SkillRouting::Auto
+                        && reviewed
+                        && !manual));
+            if may_load
+                && let Ok(body) = crate::skills::authorized_body(&self.cwd, &self.home, skill)
+            {
+                let envelope = format!("Loaded skill: {}\n\n{}", skill.name, body);
+                if envelope.len() <= 8192 {
+                    loaded.push(skill.name.clone());
+                    messages.push(AgentMessage::host_note(
+                        "skill",
+                        envelope,
+                        yi_session::now_ms(),
+                    ));
+                    continue;
+                }
+            }
+            if proposal.decision == crate::skills::matching::Decision::Silent
+                || suggestions >= POINTER_CAP
+                || loaded.contains(&skill.name)
+            {
+                continue;
+            }
+            suggestions = suggestions.saturating_add(1);
+            messages.push(reminder(format!(
+                "Relevant: {SKILL_ADDRESS}{} (local suggestion)",
+                skill.name
+            )));
+        }
+        (messages, loaded)
+    }
+}
+
 pub struct RuleEngine {
     rules: std::sync::RwLock<Vec<RuleDoc>>,
     state: Mutex<FireState>,
     deliver: Mutex<Option<DeliverFn>>,
     fetch: Mutex<Option<Arc<FetchLog>>>,
     repeats: Mutex<Option<BTreeMap<String, u32>>>,
+    router: Mutex<Option<SkillRouter>>,
 }
 
 fn matches(rule: &RuleDoc, haystack: &str) -> bool {
@@ -447,6 +511,17 @@ pub(crate) fn reminder(text: String) -> AgentMessage {
     AgentMessage::host_note("reminder", text, yi_session::now_ms())
 }
 
+pub fn skill_engine(
+    rules: Vec<RuleDoc>,
+    cwd: &Path,
+    home: &Path,
+    fetch_log: Arc<FetchLog>,
+) -> Arc<RuleEngine> {
+    let engine = Arc::new(RuleEngine::new_with_skills(rules, cwd, home));
+    engine.set_fetch(fetch_log);
+    engine
+}
+
 impl RuleEngine {
     pub fn new(rules: Vec<RuleDoc>) -> Self {
         Self {
@@ -455,6 +530,34 @@ impl RuleEngine {
             deliver: Mutex::new(None),
             fetch: Mutex::new(None),
             repeats: Mutex::new(None),
+            router: Mutex::new(None),
+        }
+    }
+
+    pub fn new_with_skills(rules: Vec<RuleDoc>, cwd: &Path, home: &Path) -> Self {
+        let engine = Self::new(rules);
+        let routing = crate::settings::user_config(home)
+            .and_then(|config| config.skills)
+            .and_then(|skills| skills.routing)
+            .unwrap_or_default();
+        engine.configure_skills(cwd, home, routing);
+        engine
+    }
+
+    pub fn configure_skills(
+        &self,
+        cwd: &Path,
+        home: &Path,
+        routing: yi_types::config::SkillRouting,
+    ) {
+        let matcher = Mutex::new(None);
+        if let Ok(mut slot) = self.router.lock() {
+            *slot = Some(SkillRouter {
+                cwd: cwd.to_path_buf(),
+                home: home.to_path_buf(),
+                matcher,
+                routing,
+            });
         }
     }
 
@@ -655,12 +758,29 @@ impl RuleEngine {
         let Some(text) = typed_text(message) else {
             return Vec::new();
         };
+        if let Ok(slot) = self.router.lock()
+            && let Some(router) = slot.as_ref()
+            && router.routing != yi_types::config::SkillRouting::Pointers
+        {
+            let (messages, loaded) = router.observe(&text);
+            drop(slot);
+            if let Ok(mut state) = self.state.lock() {
+                state.loaded.extend(loaded);
+            }
+            return messages;
+        }
         let folded = text.to_ascii_lowercase();
         let rules = self.snapshot();
         let Ok(mut state) = self.state.lock() else {
             return Vec::new();
         };
         let mut texts = Vec::new();
+        let mut pointed: Vec<String> = rules
+            .iter()
+            .filter(|rule| self.skill_already_loaded(&state, rule))
+            .filter_map(skill_name)
+            .map(str::to_owned)
+            .collect();
         let mut counted = 0_usize;
         let mut dropped = Vec::new();
         for rule in &rules {
@@ -689,6 +809,7 @@ impl RuleEngine {
                 counted += 1;
             }
             state.mark(&evidence);
+            pointed.push(name.to_owned());
             let shown = if named { mention.as_str() } else { needle };
             texts.push(self.render_reminder(rule, shown));
         }

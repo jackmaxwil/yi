@@ -531,24 +531,40 @@ preview) or `yi gc --fix`, one `kept of found, removed, trimmed` line per store.
   Settled by: D248.
 
 ### 7.8 Skills
-Roots `{.yi,.agents,.pi,.claude}/skills` under cwd, then home; first root wins a name;
-`<name>/SKILL.md` walked 2 levels. The catalog lists every repository skill and every
-`~/.yi/skills` skill, but another home-root skill only when config `skills.global` names it.
-A child is sent no catalog: one line points it at `read("yi://skills")`, and a second names each
-skill its parent read through `yi://skills/<name>`; a reader with no `read` is sent neither.
-Frontmatter at discovery; the catalog clips each description at 60 chars, `read("yi://skills")`
-serves every listed skill with its whole description (32 KiB, then names past a cut row), and the
-whole skill is `read("yi://skills/<name>")`; `$name` or a `trigger:` needle in a message the
-user typed points at it as `Relevant: yi://skills/<name>`. Bundled: `skills/yi` (`just install-skills`), and Python skills `attach-image`,
-`compact`, `goal`, `memory` shipped in the binary for the kernel venv.
-A plugin's skills (`yi plugin add`, §17.1) are read the same way but never listed: one Yi skill
-points at them (`skills/yi/ripwire`), and its `requires: ripwire` lists it only while that
-plugin's skills are installed. A skill written for one repository says `within: <path>` and is
-listed, triggered, classified and read only where the repository holds that path (`gate`,
-`land`, `pr-review` name Yi's own scripts). `read("yi://skills/<name>/<file>")` serves a file beside a skill's
-`SKILL.md`; a path that would leave the skill's directory is refused.
+Roots `{.yi,.ruler,.agents,.pi,.claude}/skills` under cwd, then home; an applicable project
+skill shadows a home one, and an inapplicable override does not hide it. `<name>/SKILL.md` is
+walked 2 levels. The catalog lists every repository skill and every `~/.yi/skills` skill, but
+another home-root skill only when config `skills.global` names it; `read("yi://skills")` uses
+that same configuration and the actor's read wall. A child is sent no catalog: one line points it
+at `read("yi://skills")`, and a second names each skill its parent read; a reader with no `read`
+is sent neither.
 
-- Owner: [`skills.rs`](../crates/runtime/src/skills.rs). Settled by: D139, D290, D292.
+Frontmatter is read at discovery. `trigger:` supplies literal directive evidence, and the optional
+`match_phrases:` block supplies grouped recall phrases, never permission. The local matcher uses
+rare-anchor token matching, punctuation-preserving diagnostic prefixes and fielded BM25F over the
+name, description, headings and body. `skills.routing` defaults to `pointers`; `preview` loads a
+complete authorized body for an explicit `$name`, while `auto` additionally permits a reviewed
+profile or exact directive only when the manifest carries `auto-load: true`. `debug` and `assess`
+are the initial bounded profiles; publishing directives load `land` but never authorize a side
+effect. An inferred load requires a positive witness and an explicit exclusion for every rival.
+Bodies fit within 8192 bytes including their envelope, and authority is checked again at delivery.
+`yi debug skills --match` explains a proposal and `--replay` evaluates distinct messages without
+injecting bodies.
+
+The catalog clips each description at 60 chars, `read("yi://skills")` serves every listed skill
+with its whole description (32 KiB, then names past a cut row), and `read("yi://skills/<name>")`
+serves the manifest. Bundled skills are authorized by their release digest. A home or project
+skill needs a grant for its exact manifest revision through `yi trust skill <name>`; revoke it
+with `yi trust revoke-skill <name>`. The rewriter uses the same authorized-body path. Bundled:
+`skills/yi` (`just install-skills`), and Python skills `attach-image`, `compact`, `goal`, `memory`
+shipped in the binary for the kernel venv. A plugin's skills (`yi plugin add`, §17.1) are read the
+same way but never listed: one Yi skill points at them (`skills/yi/ripwire`), and its `requires:
+ripwire` lists it only while that plugin's skills are installed. A skill written for one
+repository says `within: <path>` and is listed, matched and read only where the repository holds
+that path. `read("yi://skills/<name>/<file>")` serves a file beside a skill's `SKILL.md`; a path
+that would leave the skill's directory is refused.
+
+- Owner: [`skills.rs`](../crates/runtime/src/skills.rs), [`matching.rs`](../crates/runtime/src/skills/matching.rs), [`rules.rs`](../crates/runtime/src/rules.rs). Settled by: D139, D290, D292.
 
 ### 7.9 Claude Code hooks
 With `YI_CLAUDE_HOOKS=1`, Yi runs the `PreToolUse`, `PostToolUse` and `PostToolUseFailure` command

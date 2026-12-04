@@ -1,6 +1,5 @@
 ---
 issue: Refs #1908
-raise: crate types +3
 decision: skill selection is local only and never calls the remote classifier; command approval and injection screening keep their configured classifier (amends D297, D497 and D518) | the owner selected local-only skill routing, and the deployed skill consumer fired 14 times while erroring 2,978 times | restore SkillClassifier, its RuleEngine slot and its attach branch
 ledger-: skill classifier
 ledger=: classifier approvals and injection screening | 6, 5 | gated `models.classifier` | M | M | TypeSafe's Jev (`typesafe/jev-1.13`) through OpenRouter answers command approvals and marks outside text that addresses the agent; judged commands, the working directory and screened outside text leave the machine; every decision is journaled as `classify`, approval uses its configured timing and thresholds, and screening marks rather than withholds outside text (`session_faux::an_armed_classifier_never_selects_a_skill`, `classifier_e2e::a_flagged_page_reaches_the_prompt_marked_and_keeps_its_line`)

@@ -996,6 +996,125 @@ fn index(cwd: &std::path::Path, home: &std::path::Path) -> Result<String, Box<dy
 }
 
 #[test]
+fn the_ruler_skill_source_is_discovered_and_readable() -> TestResult {
+    let root = Scratch::new("yi-skills-ruler")?;
+    let (home, project) = (root.join("home"), root.join("project"));
+    skill_dir(
+        &project.join(".ruler/skills"),
+        "yi-ideate",
+        "---\nname: yi-ideate\ndescription: Grill a design before building it.\n---\nUse the ideation loop.\n",
+    )?;
+    let (_, project_skills) = yi_runtime::skills::discover_split(&project, &home);
+    assert_eq!(project_skills.len(), 1);
+    assert_eq!(project_skills[0].name, "yi-ideate");
+    assert!(read_skill(&project, &home, "yi-ideate")?.contains("Use the ideation loop."));
+    Ok(())
+}
+
+#[test]
+fn an_inapplicable_project_override_does_not_hide_the_home_skill() -> TestResult {
+    let root = Scratch::new("yi-skills-applicable-shadow")?;
+    let (home, project) = (root.join("home"), root.join("project"));
+    let text = |description: &str, within: &str| {
+        format!("---\nname: shared\ndescription: {description}\nwithin: {within}\n---\nbody\n")
+    };
+    skill_dir(&home.join(".yi/skills"), "shared", &text("Home.", ""))?;
+    skill_dir(
+        &project.join(".ruler/skills"),
+        "shared",
+        &text("Project.", "scripts/missing"),
+    )?;
+    std::fs::create_dir_all(&project)?;
+    let found = yi_runtime::skills::discover(&project, &home);
+    let shared = found
+        .iter()
+        .find(|skill| skill.name == "shared")
+        .ok_or("no shared skill")?;
+    assert_eq!(shared.description, "Home.");
+    let (global, project_skills) = yi_runtime::skills::discover_split(&project, &home);
+    assert_eq!(global.len(), 1);
+    assert!(project_skills.is_empty());
+    std::fs::create_dir_all(project.join("scripts"))?;
+    std::fs::write(project.join("scripts/missing"), "")?;
+    let found = yi_runtime::skills::discover(&project, &home);
+    let shared = found
+        .iter()
+        .find(|skill| skill.name == "shared")
+        .ok_or("no shared skill")?;
+    assert_eq!(shared.description, "Project.");
+    Ok(())
+}
+
+#[test]
+fn a_project_override_does_not_inherit_a_home_skill_grant() -> TestResult {
+    let root = Scratch::new("yi-skills-revision-trust")?;
+    let (home, project) = (root.join("home"), root.join("project"));
+    let source = "---\nname: guided\ndescription: Guide a rewrite.\n---\nhome instructions\n";
+    skill_dir(&home.join(".agents/skills"), "guided", source)?;
+    skill_dir(
+        &project.join(".ruler/skills"),
+        "guided",
+        "---\nname: guided\ndescription: Guide a rewrite.\n---\nproject instructions\n",
+    )?;
+    std::fs::create_dir_all(&project)?;
+    let gate = yi_runtime::TrustGate::new(&home);
+    gate.grant_skill(&home, "guided", source)?;
+    let project_skill = (yi_runtime::skills::discover(&project, &home).into_iter())
+        .find(|skill| skill.name == "guided")
+        .ok_or("no guided skill")?;
+    let error = yi_runtime::skills::authorized_body(&project, &home, &project_skill)
+        .expect_err("a project override must not inherit the home grant");
+    assert!(error.contains("not trusted"), "{error}");
+    std::fs::remove_dir_all(project.join(".ruler"))?;
+    let home_skill = (yi_runtime::skills::discover(&project, &home).into_iter())
+        .find(|skill| skill.name == "guided")
+        .ok_or("no home skill")?;
+    assert_eq!(
+        yi_runtime::skills::authorized_body(&project, &home, &home_skill)?,
+        "home instructions\n"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_bundled_skill_must_match_its_release_digest() -> TestResult {
+    let root = Scratch::new("yi-skills-bundled-digest")?;
+    let (home, project) = (root.join("home"), root.join("project"));
+    let manifest =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/yi/search/SKILL.md");
+    let source = std::fs::read_to_string(manifest)?;
+    std::fs::create_dir_all(&project)?;
+    skill_dir(&home.join(".yi/skills/yi"), "search", &source)?;
+    let skill = (yi_runtime::skills::discover(&project, &home).into_iter())
+        .find(|skill| skill.name == "search")
+        .ok_or("no bundled search skill")?;
+    assert!(yi_runtime::skills::authorized_body(&project, &home, &skill)?.contains("# Search"));
+    std::fs::write(&skill.path, source.replace("# Search", "# Changed"))?;
+    assert!(yi_runtime::skills::authorized_body(&project, &home, &skill).is_err());
+    Ok(())
+}
+
+#[test]
+fn the_index_honors_the_same_global_skill_configuration_as_the_catalog() -> TestResult {
+    let root = Scratch::new("yi-skills-index-global")?;
+    let (home, project) = (root.join("home"), root.join("project"));
+    std::fs::create_dir_all(&project)?;
+    skill_dir(
+        &home.join(".agents/skills"),
+        "foreign",
+        "---\nname: foreign\ndescription: Configured globally.\n---\nbody\n",
+    )?;
+    assert!(!index(&project, &home)?.contains("foreign"));
+    std::fs::create_dir_all(home.join(".yi"))?;
+    std::fs::write(
+        home.join(".yi/config.json"),
+        r#"{"skills":{"global":["foreign"]}}"#,
+    )?;
+    assert!(index(&project, &home)?.contains("- foreign: Configured globally."));
+    Ok(())
+}
+
+#[test]
 fn the_index_names_only_what_the_catalog_lists_and_the_wall_admits() -> TestResult {
     let root = Scratch::new("yi-skills-index-rule")?;
     let (home, project) = (root.join("home"), root.join("project"));

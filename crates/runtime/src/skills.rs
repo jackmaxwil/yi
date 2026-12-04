@@ -1,3 +1,5 @@
+pub mod matching;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -23,18 +25,69 @@ fn within(skill: &Skill, root: &Path) -> bool {
     (skill.frontmatter.get("within")).is_none_or(|path| root.join(path).exists())
 }
 
+mod bundled {
+    include!(concat!(env!("OUT_DIR"), "/bundled_skills.rs"));
+}
+
+pub fn body(source: &str) -> &str {
+    crate::plan::import::split_frontmatter(source).map_or(source, |(_, body)| body)
+}
+
+pub fn trust_root(cwd: &Path, home: &Path, skill: &Skill) -> PathBuf {
+    if skill.path.starts_with(home) {
+        home.to_path_buf()
+    } else {
+        crate::ext::git_root(cwd).unwrap_or_else(|| cwd.to_path_buf())
+    }
+}
+
+pub fn authorized_body(cwd: &Path, home: &Path, skill: &Skill) -> Result<String, String> {
+    let source = std::fs::read_to_string(&skill.path).map_err(|error| error.to_string())?;
+    let bundled = (skill.path.strip_prefix(home.join(".yi/skills/yi")))
+        .ok()
+        .map(|path| path.to_string_lossy())
+        .is_some_and(|relative| {
+            let digest = crate::ext::content_hash(&source);
+            (bundled::BUNDLED_SKILL_HASHES.iter())
+                .any(|(path, hash)| *path == relative && *hash == digest)
+        });
+    let trusted = bundled || {
+        let root = trust_root(cwd, home, skill);
+        (crate::ext::TrustGate::new(home).trust_skill(&root, &skill.name, &source))
+            == crate::ext::Trust::Granted
+    };
+    if !trusted {
+        return Err(format!(
+            "skill `{}` at {} is not trusted for this revision; run `yi trust skill {}`",
+            skill.name,
+            skill.path.display(),
+            skill.name
+        ));
+    }
+    Ok(body(&source).to_owned())
+}
+
 /// Every skill a read can reach: the listed ones, then those a `requires:` holds back, then each
 /// installed plugin's, which are reached only through a pointer and never listed.
 pub fn discover(cwd: &Path, home: &Path) -> Vec<Skill> {
     let root = crate::ext::git_root(cwd).unwrap_or_else(|| cwd.to_path_buf());
-    let (mut global, project) = scan_split(cwd, home);
-    global.extend(project);
-    for root in (yi_tools::plugin::PLUGINS.iter()).filter_map(|plugin| plugin.skill_root(home)) {
-        global.extend(scan(&root));
-    }
+    let (global, project) = scan_split(cwd, home);
     let mut found: BTreeMap<String, Skill> = BTreeMap::new();
-    for skill in global.into_iter().filter(|skill| within(skill, &root)) {
-        found.entry(skill.name.clone()).or_insert(skill);
+    let mut insert = |skill: Skill| {
+        if within(&skill, &root) {
+            found.insert(skill.name.clone(), skill);
+        }
+    };
+    for skill in global {
+        insert(skill);
+    }
+    for root in (yi_tools::plugin::PLUGINS.iter()).filter_map(|plugin| plugin.skill_root(home)) {
+        for skill in scan(&root) {
+            insert(skill);
+        }
+    }
+    for skill in project {
+        insert(skill);
     }
     found.into_values().collect()
 }
@@ -42,7 +95,7 @@ pub fn discover(cwd: &Path, home: &Path) -> Vec<Skill> {
 /// The user's own roots and the repository's, kept apart: a repository author writes the second
 /// set's descriptions, so they render in the yard; a `requires:` unmet by an install leaves both.
 pub fn discover_split(cwd: &Path, home: &Path) -> (Vec<Skill>, Vec<Skill>) {
-    let (global, project) = scan_split(cwd, home);
+    let (mut global, mut project) = scan_split(cwd, home);
     let root = crate::ext::git_root(cwd).unwrap_or_else(|| cwd.to_path_buf());
     let present = |skill: &Skill| {
         let plugin = skill.frontmatter.get("requires").is_none_or(|name| {
@@ -53,10 +106,12 @@ pub fn discover_split(cwd: &Path, home: &Path) -> (Vec<Skill>, Vec<Skill>) {
         });
         plugin && within(skill, &root)
     };
-    (
-        global.into_iter().filter(present).collect(),
-        project.into_iter().filter(present).collect(),
-    )
+    global.retain(present);
+    project.retain(present);
+    for name in project.iter().map(|skill| skill.name.clone()) {
+        global.retain(|skill| skill.name != name);
+    }
+    (global, project)
 }
 
 fn scan_split(cwd: &Path, home: &Path) -> (Vec<Skill>, Vec<Skill>) {
@@ -71,9 +126,6 @@ fn scan_split(cwd: &Path, home: &Path) -> (Vec<Skill>, Vec<Skill>) {
         for skill in scan(&root) {
             target.entry(skill.name.clone()).or_insert(skill);
         }
-    }
-    for name in project.keys() {
-        global.remove(name);
     }
     (
         global.into_values().collect(),
@@ -90,16 +142,22 @@ pub fn skills_catalog(cwd: &Path, home: &Path, budget: Bytes) -> Option<Truncate
 /// Judged as the catalog and a skill read are: a global skill lists only from `~/.yi/skills`,
 /// and a skill whose manifest the reader's `deny_read` covers is not named at all.
 pub fn index_text(cwd: &Path, home: &Path, deny: &[PathBuf]) -> String {
+    let named = std::fs::read_to_string(home.join(".yi/config.json"))
+        .ok()
+        .and_then(|raw| yi_types::config::parse(&raw).ok())
+        .and_then(|(config, _)| config.skills)
+        .and_then(|skills| skills.global)
+        .unwrap_or_default();
     let (global, project) = discover_split(cwd, home);
     let mut skills: Vec<Skill> = (global.into_iter())
-        .filter(|skill| crate::ext::project::listed(skill, home, &[]))
+        .filter(|skill| crate::ext::project::listed(skill, home, &named))
         .chain(project)
         .filter(|skill| !yi_tools::walled(deny, &skill.path))
         .collect();
     skills.sort_by(|a, b| a.name.cmp(&b.name));
     match fitted(&skills, CATALOG_CEILING, View::Index) {
         Some(index) => index.text,
-        None => "No skills found: a skill is <root>/<name>/SKILL.md under .yi, .agents, .pi or .claude/skills, in the repository or the home directory.".to_owned(),
+        None => "No skills found: a skill is <root>/<name>/SKILL.md under .yi, .ruler, .agents, .pi or .claude/skills, in the repository or the home directory.".to_owned(),
     }
 }
 

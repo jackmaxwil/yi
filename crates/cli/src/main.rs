@@ -23,6 +23,7 @@ mod setup;
 mod stats;
 mod todo;
 mod tool_import;
+mod trust;
 mod tty;
 mod update;
 mod user_config;
@@ -479,58 +480,6 @@ fn run_plan(args: &Args) -> i32 {
         json: args.json,
     };
     plan::run(&args.prompt, &options)
-}
-
-fn run_trust(args: &Args) -> i32 {
-    let cwd = effective_cwd(args);
-    let root = yi_runtime::ext::git_root(&cwd).unwrap_or(cwd.clone());
-    let gate = yi_runtime::TrustGate::new(home());
-    match args.prompt.trim() {
-        "list" => {
-            for (root, count) in gate.grants() {
-                println!("{root}  ({count} sources)");
-            }
-            0
-        }
-        "revoke" => match gate.revoke(&root) {
-            Ok(()) => {
-                println!("revoked trust for {}", root.display());
-                0
-            }
-            Err(error) => {
-                eprintln!("error: {error}");
-                1
-            }
-        },
-        "" => {
-            let sources = yi_runtime::ext::contributions(&root, home());
-            if sources.is_empty() {
-                println!("{} contributes no instructions or packs", root.display());
-                return 0;
-            }
-            for (source, _) in &sources {
-                println!("grant {source}");
-            }
-            match gate.grant(&root, &sources) {
-                Ok(()) => {
-                    println!(
-                        "{} is trusted; its text reads as configuration until it changes",
-                        root.display()
-                    );
-                    0
-                }
-                Err(error) => {
-                    eprintln!("error: {error}");
-                    1
-                }
-            }
-        }
-        other => {
-            eprintln!("usage: yi trust [list|revoke] (no argument grants the current repository)");
-            eprintln!("error: unknown argument {other}");
-            2
-        }
-    }
 }
 
 /// Would this run, and why. The same `decide()` the tool seam calls, so the

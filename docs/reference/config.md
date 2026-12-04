@@ -59,6 +59,7 @@ Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `p
 | `mcp.tokenStore` | where MCP OAuth tokens are kept. | next session |
 | `kernel.prewarm` | boot the Python kernel at session open; unset is on. | next session |
 | `skills.global` | home-root skills the catalog lists; edit in config.json. | next session |
+| `skills.routing` | pointers, preview or auto; unset is pointers. One of `pointers`, `preview`, `auto`. | next session |
 | `plan.staleReminderTurns` | turns before an untouched plan is mentioned. | next session |
 | `plans.dir` | relative to the workspace; unset is .yi/plans. | next session |
 | `browser.engine` | the engine every page runs on: moli, fetched and verified on first use, or chrome, the optional plugin. One of `moli`, `chrome`. | console restart |

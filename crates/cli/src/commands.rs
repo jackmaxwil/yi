@@ -1,8 +1,7 @@
 use crate::{
     Args, catalog, debug, doctor, fetch, lanes, memory, models, run_acp, run_ask,
     run_console_command, run_gate, run_gc, run_plan, run_rpc, run_serve_command, run_sessions,
-    run_stats, run_trust, run_tui, run_undo, run_version, run_why, todo, tool_import, watch,
-    worker,
+    run_stats, run_tui, run_undo, run_version, run_why, todo, tool_import, trust, watch, worker,
 };
 
 pub(crate) enum Route {
@@ -39,7 +38,7 @@ const VERBS: &[Verb] = &[
     Verb { name: "acp", route: Run(run_acp), words: Only(&[]), summary: "speak ACP v2 on stdio" },
     Verb { name: "undo", route: Run(run_undo), words: Only(&["list"]), summary: "restore the files the last turn changed" },
     Verb { name: "lanes", route: Run(lanes::run_lanes), words: Any, summary: "list the lane slots, or reap one" },
-    Verb { name: "trust", route: Run(run_trust), words: Any, summary: "trust this repository, or list or revoke" },
+    Verb { name: "trust", route: Run(trust::run), words: Any, summary: "trust this repository, or list or revoke" },
     Verb { name: "gate", route: Run(run_gate), words: Any, summary: "say whether a command would run, and why" },
     Verb { name: "fetch", route: Run(fetch::run), words: Any, summary: "resolve one URL through the wall" },
     Verb { name: "catalog", route: Run(catalog::run), words: Any, summary: "show or refresh the model catalog" },
@@ -114,6 +113,8 @@ const FLAGS: &[Flag] = &[
     Flag { name: "session", value: Some("id"), summary: "resume this session" },
     Flag { name: "schema", value: Some("schema"), summary: "answer JSON valid against this schema" },
     Flag { name: "check", value: Some("command"), summary: "after ask: probe, then re-prompt until this command exits 0" },
+    Flag { name: "match", value: Some("text"), summary: "with debug skills: explain local skill selection" },
+    Flag { name: "replay", value: Some("file"), summary: "with debug skills: replay distinct messages without loading bodies" },
     Flag { name: "since", value: Some("span"), summary: "after stats: fold the sessions of this window" },
     Flag { name: "by", value: Some("axis"), summary: "after stats: group by model, upstream, day, prices, plan or skills" },
     Flag { name: "top", value: Some("n"), summary: "after stats: list the n costliest sessions" },

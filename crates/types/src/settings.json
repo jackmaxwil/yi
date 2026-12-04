@@ -38,6 +38,7 @@
 {"id": "mcp.tokenStore", "label": "MCP token store", "tab": "Tools", "help": "where MCP OAuth tokens are kept", "kind": {"type": "text"}, "applies": "nextSession"},
 {"id": "kernel.prewarm", "label": "Prewarm kernel", "tab": "Tools", "help": "boot the Python kernel at session open; unset is on", "kind": {"type": "toggle"}, "applies": "nextSession", "default": true},
 {"id": "skills.global", "label": "Global skills", "tab": "Tools", "help": "home-root skills the catalog lists; edit in config.json", "kind": {"type": "list"}, "applies": "nextSession"},
+{"id": "skills.routing", "label": "Skill routing", "tab": "Tools", "help": "pointers, preview or auto; unset is pointers", "kind": {"type": "choice", "options": ["pointers", "preview", "auto"]}, "applies": "nextSession", "default": "pointers"},
 {"id": "plan.staleReminderTurns", "label": "Stale plan reminder", "tab": "Tools", "help": "turns before an untouched plan is mentioned", "kind": {"type": "number", "integer": true, "min": 1, "max": 1000}, "applies": "nextSession"},
 {"id": "plans.dir", "label": "Plans directory", "tab": "Tools", "help": "relative to the workspace; unset is .yi/plans", "kind": {"type": "text"}, "applies": "nextSession"},
 {"id": "browser.engine", "label": "Browser engine", "tab": "Tools", "help": "the engine every page runs on: moli, fetched and verified on first use, or chrome, the optional plugin", "kind": {"type": "choice", "options": ["moli", "chrome"]}, "applies": "consoleRestart", "default": "moli"},

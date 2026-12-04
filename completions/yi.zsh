@@ -81,6 +81,8 @@ _yi() {
         '--session[resume this session]:id:'
         '--schema[answer JSON valid against this schema]:schema:_files'
         '--check[after ask: probe, then re-prompt until this command exits 0]:command:_command_names -e'
+        '--match[with debug skills: explain local skill selection]:text:'
+        '--replay[with debug skills: replay distinct messages without loading bodies]:file:_files'
         '--since[after stats: fold the sessions of this window]:span:'
         '--by[after stats: group by model, upstream, day, prices, plan or skills]:axis:'
         '--top[after stats: list the n costliest sessions]:n:'

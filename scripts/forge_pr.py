@@ -1366,7 +1366,9 @@ def selfcheck():
         globals()["bots"] = real_bots
         globals().update(fgj_api=saved_forge[0], repo=saved_forge[1])
     real_measure, _ = fake_measure(([], [], 0, ([], [])))
-    with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as handle:
+    with tempfile.NamedTemporaryFile(
+        "w", prefix="forge_pr_selfcheck_body-", suffix=".md", delete=False
+    ) as handle:
         handle.write("## Summary\n\nwords\n")
     body_file = pathlib.Path(handle.name)
     globals()["pull"] = lambda n: {"number": n, "title": "Keep the gate"}
@@ -1389,7 +1391,9 @@ def selfcheck():
     gate.measure = lambda: (([], [], 200, ([], [])), None)
     prefill = "## UI changes\n\nNone.\n"
     unlisted = "".join(f"## {title}\n\nwords\n\n" for title in gate.REQUIRED if title != "UI changes")
-    with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as handle:
+    with tempfile.NamedTemporaryFile(
+        "w", prefix="forge_pr_selfcheck_check-", suffix=".md", delete=False
+    ) as handle:
         handle.write(unlisted)
     body_file = pathlib.Path(handle.name)
     issue_ok, judged, real_check, real_run = gate.issue_problems, [], check_problems, subprocess.run
