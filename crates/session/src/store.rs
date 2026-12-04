@@ -22,6 +22,14 @@ pub struct SessionStore {
     file: Option<PathBuf>,
     ids: IdGenerator,
     unread: Option<UnreadLines>,
+    resequenced: Option<UnreadLines>,
+    /// Every sequence number the file holds as written, for the second-writer recovery.
+    written_seqs: std::collections::HashSet<u64>,
+    /// The last line was repaired before this store's first write.
+    prepared: bool,
+    /// Why every write through this store is refused: it was handed on, or a save failed.
+    refusal: Option<String>,
+    retired: bool,
 }
 
 /// Lines a load kept as written because this build cannot read them; `first_line` is 1-based.
@@ -32,8 +40,20 @@ pub struct UnreadLines {
 }
 
 impl UnreadLines {
+    fn lines(self) -> &'static str {
+        if self.count == 1 { "line" } else { "lines" }
+    }
+
+    pub fn resequenced_note(self) -> String {
+        let lines = self.lines();
+        format!(
+            "Two writers appended to this session at once; {} {lines} from line {} reused a number already taken and were renumbered as they were read, in file order. The file is unchanged, and each writer's turns follow what it had loaded, so the second writer's sit on a branch.",
+            self.count, self.first_line
+        )
+    }
+
     pub fn note(self) -> String {
-        let lines = if self.count == 1 { "line" } else { "lines" };
+        let lines = self.lines();
         format!(
             "This session holds {} {lines} this build cannot read, the first at line {}; they are kept as written and left out of the context.",
             self.count, self.first_line
@@ -85,6 +105,11 @@ impl SessionStore {
             file: None,
             ids: IdGenerator::new(),
             unread: None,
+            resequenced: None,
+            written_seqs: std::collections::HashSet::new(),
+            prepared: false,
+            refusal: None,
+            retired: false,
         }
     }
 
@@ -95,6 +120,11 @@ impl SessionStore {
             file: Some(path),
             ids: IdGenerator::new(),
             unread: None,
+            resequenced: None,
+            written_seqs: std::collections::HashSet::new(),
+            prepared: false,
+            refusal: None,
+            retired: false,
         }
     }
 
@@ -106,9 +136,88 @@ impl SessionStore {
         self.file.as_ref()
     }
 
+    /// Invariant: a load never writes, so a store about to write repairs the last line first,
+    /// with the repair a load on main made; a retired or closed store writes nothing.
+    fn prepare_to_write(&mut self) -> Result<(), SessionError> {
+        match &self.file {
+            Some(path) if self.refusal.is_none() && !self.prepared => {
+                crate::jsonl::repair_tail(path)?;
+                self.prepared = true;
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Hands the session on (evicted or closed): a write through this store after it, a late
+    /// side call's result, is refused instead of landing beside the next owner's.
+    pub fn retire(&mut self) {
+        self.retired = true;
+        let id = &self.metadata.id;
+        self.refuse(format!(
+            "session {id} was evicted or closed in this process; a late write through its old handle is dropped"
+        ));
+    }
+
+    /// Every later write through this store is refused with `why`; the first refusal stands.
+    pub fn refuse(&mut self, why: String) {
+        self.refusal.get_or_insert(why);
+    }
+
+    pub fn refusal(&self) -> Option<&str> {
+        self.refusal.as_deref()
+    }
+
+    pub fn is_retired(&self) -> bool {
+        self.retired
+    }
+
+    /// Invariant: a load recovers only a second writer's damage. A number n >= 1 whose n - 1 an
+    /// earlier line used is read as the next; 0 or a gap is refused, as no second writer leaves one.
+    pub(crate) fn replay_loaded(
+        &mut self,
+        mut mutation: Mutation,
+        line: usize,
+    ) -> Result<(), SessionError> {
+        let Some(seq) = mutation.seq() else {
+            return self.replay(mutation, line);
+        };
+        let next = self.state.next_sequence();
+        let follows_read = (seq.checked_sub(1))
+            .is_some_and(|before| before == 0 || self.written_seqs.contains(&before));
+        self.written_seqs.insert(seq);
+        if seq == next || !follows_read {
+            return self.replay(mutation, line);
+        }
+        let seen = self.resequenced.get_or_insert(UnreadLines {
+            count: 0,
+            first_line: line,
+        });
+        seen.count = seen.count.saturating_add(1);
+        mutation.set_seq(next);
+        self.replay_as(mutation, line, Some(next))
+    }
+
+    pub fn take_resequenced_lines(&mut self) -> Option<UnreadLines> {
+        self.resequenced.take()
+    }
+
     pub(crate) fn replay(&mut self, mutation: Mutation, line: usize) -> Result<(), SessionError> {
+        self.replay_as(mutation, line, None)
+    }
+
+    /// `renumbered` is the number a load gave a line whose own was taken.
+    fn replay_as(
+        &mut self,
+        mutation: Mutation,
+        line: usize,
+        renumbered: Option<u64>,
+    ) -> Result<(), SessionError> {
         let unread = mutation.is_unread();
-        self.state.apply_mutation(mutation)?;
+        match renumbered {
+            Some(seq) => self.state.apply_renumbered(mutation, seq)?,
+            None => self.state.apply_mutation(mutation)?,
+        }
         self.sync_name();
         if unread {
             let seen = self.unread.get_or_insert(UnreadLines {
@@ -131,6 +240,10 @@ impl SessionStore {
     }
 
     fn commit(&mut self, mutation: Mutation) -> Result<(), SessionError> {
+        if let Some(why) = &self.refusal {
+            return Err(SessionError::Refused(why.clone()));
+        }
+        self.prepare_to_write()?;
         if let Some(path) = &self.file {
             append_to(path, &encode_line(&mutation)?)?;
         }

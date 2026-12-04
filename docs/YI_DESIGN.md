@@ -139,8 +139,9 @@ The file is Pi's v4 session JSONL format, a byte-level contract: a header, then 
 - Lanes are named leaf pointers, `main` first; fork, rewind and navigate create or move a lane,
   never copy or delete. `LaneRecord`s are preserved; Yi keeps no operation log. Goal and plan are
   facts outside the entry tree, so compaction cannot drop them.
-- A last line failing as JSON syntax or EOF is a torn write: the file is atomically rewritten to
-  its valid prefix. Any other bad line fails the load.
+- A load never writes. A last line failing as JSON syntax or EOF is a torn write: the load skips
+  it, and the store's first write atomically rewrites the file to its valid prefix (a whole last
+  line missing its newline is read and gets one). Any other bad line fails the load.
 - `pi_v4_fixtures_roundtrip_byte_identical` re-serializes every line and whole file of
   `crates/types/tests/fixtures/v4-*.jsonl` byte-identically; `JsonlRepo` and `MemRepo` pass one
   suite, `crates/session/tests/conformance.rs`. Ids are validated before any path join.

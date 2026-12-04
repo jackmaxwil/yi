@@ -1,4 +1,6 @@
 ---
+version: 0.1268.0
+decisions: D756, D757, D758, D759
 issue: Refs #2546
 cut: none scripts/queue_shadow.py
 cut: none scripts/pr_review.py
