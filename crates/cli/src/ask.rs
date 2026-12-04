@@ -176,7 +176,7 @@ pub(super) fn run(args: &Args) -> i32 {
 
 /// A save the session failed is said once, and the run exits nonzero for it.
 fn unsaved(session: &yi_runtime::AgentSession) -> i32 {
-    let said = session.take_store_error();
+    let said = session.take_save_failure();
     if let Some(said) = &said {
         eprintln!("yi: {said}");
     }

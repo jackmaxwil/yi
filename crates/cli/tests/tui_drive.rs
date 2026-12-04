@@ -1528,13 +1528,14 @@ fn a_failed_save_is_shown_as_a_row() -> TestResult {
         .ok_or("the file was not swapped")?;
     let entries = frame_entries(&frames)?;
     let last = std::fs::read_to_string(entries.last().ok_or("no frames dumped")?.path())?;
-    let row = (last.lines())
+    let rows: Vec<&str> = (last.lines())
         .map(|row| row.trim_matches(|c: char| c != '.' && !c.is_alphanumeric()))
-        .find(|row| row.starts_with("Yi could not save this session"));
+        .filter(|row| row.starts_with("Yi could not save") || row.starts_with("Yi refused"))
+        .collect();
     let path = file.display();
     let expected = format!(
         "Yi could not save this session: Storage error: Failed to append session {path}: Is a directory (os error 21). The run stopped: this session could not save an entry at {path}; reopen it to continue from what was saved."
     );
-    assert_eq!(row, Some(expected.as_str()), "{last}");
+    assert_eq!(rows, [expected.as_str()], "{last}");
     Ok(())
 }

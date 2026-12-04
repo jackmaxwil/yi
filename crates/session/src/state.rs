@@ -136,12 +136,16 @@ impl SessionState {
                 "Invalid session mutation: has no seq".to_owned(),
             ));
         };
-        self.apply_as(mutation, seq)
+        self.apply(mutation, seq, true)
     }
 
-    /// Applies `mutation` as sequence number `seq`, which a load's recovery may give a line
-    /// whose own number is taken; an unknown line's bytes are never edited to carry it.
-    pub fn apply_as(&mut self, mutation: Mutation, seq: u64) -> Result<(), SessionError> {
+    /// A line a load renumbered is a second writer's, chained to what that writer loaded rather
+    /// than to this lane's leaf; an unknown line's bytes are never edited to carry `seq`.
+    pub fn apply_renumbered(&mut self, mutation: Mutation, seq: u64) -> Result<(), SessionError> {
+        self.apply(mutation, seq, false)
+    }
+
+    fn apply(&mut self, mutation: Mutation, seq: u64, chained: bool) -> Result<(), SessionError> {
         let invalid = |message: String| {
             SessionError::InvalidEntry(format!("Invalid session mutation: {message}"))
         };
@@ -153,10 +157,13 @@ impl SessionState {
                 if self.used_ids.contains(entry.id()) {
                     return Err(invalid(format!("contains duplicate id {}", entry.id())));
                 }
-                if let Some(lane) = lane
-                    && self.lane_leaf(lane).is_none()
-                {
-                    return Err(invalid(format!("references missing lane {lane}")));
+                if let Some(lane) = lane {
+                    let leaf = self
+                        .lane_leaf(lane)
+                        .ok_or_else(|| invalid(format!("references missing lane {lane}")))?;
+                    if chained && entry.parent_id() != leaf.as_deref() {
+                        return Err(invalid("does not chain to the lane leaf".to_owned()));
+                    }
                 }
                 if let Some(parent) = entry.parent_id()
                     && !self.entries_by_id.contains_key(parent)
@@ -658,4 +665,37 @@ fn matches_record_query(record: &LaneRecord, query: &RecordQuery) -> bool {
         })
         && (query.operation_kind.is_none() || record.operation_kind() == query.operation_kind)
         && query.after_seq.is_none_or(|after| record.seq() > after)
+}
+
+#[cfg(test)]
+mod tests {
+    use yi_types::entry::Entry;
+    use yi_types::wire::Mutation;
+
+    /// Dies with a live write chained off its lane's leaf being applied: only a line a load
+    /// renumbered may branch, so a commit with a wrong parent is refused as before.
+    #[test]
+    fn a_live_entry_off_its_lanes_leaf_is_refused() -> Result<(), Box<dyn std::error::Error>> {
+        let entry = |id: &str, parent: Option<&str>, seq: u64| Mutation::Entry {
+            lane: Some("main".to_owned()),
+            entry: Entry::Custom {
+                id: id.to_owned(),
+                custom_type: "note".to_owned(),
+                data: None,
+                parent_id: parent.map(str::to_owned),
+                seq,
+                timestamp: 1,
+            },
+        };
+        let mut state = super::SessionState::new();
+        state.apply_mutation(entry("e1", None, 1))?;
+        state.apply_mutation(entry("e2", Some("e1"), 2))?;
+        let refused = state.apply_mutation(entry("e3", Some("e1"), 3));
+        assert!(
+            refused.is_err_and(|error| error.to_string().contains("does not chain")),
+            "a live entry off the leaf was applied"
+        );
+        state.apply_renumbered(entry("e3", Some("e1"), 3), 3)?;
+        Ok(())
+    }
 }

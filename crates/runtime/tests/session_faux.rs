@@ -2295,24 +2295,39 @@ async fn a_failed_save_stops_the_session_until_it_is_reopened() -> Result<(), Bo
         ),
         faux_assistant_message(vec![faux_text("after")], StopReason::Stop),
     ]);
-    let session = session(provider);
+    let session = session(Arc::clone(&provider));
     session.set_tools(vec![Arc::new(Breaks(path.clone()))]);
     session.attach_store(Arc::clone(&store))?;
     session.prompt("go")?;
     session.wait_idle().await;
-    let failed = session.take_store_error().unwrap_or_default();
+    let failed = session.take_save_failure().unwrap_or_default();
+    let mut other = faux_model(64_000);
+    other.id = "faux-2".to_owned();
+    session.set_model(other);
+    let told_again = session.take_save_failure();
+    let idle = session.status() == Status::Idle;
     let ran = session.messages();
     std::fs::remove_dir(&path)?;
     std::fs::rename(path.with_extension("aside"), &path)?;
     session.prompt("next")?;
     session.wait_idle().await;
-    let refused = session.take_store_error().unwrap_or_default();
+    let refused = session.take_save_failure().unwrap_or_default();
 
     assert!(failed.contains("could not save this session"), "{failed}");
+    assert_eq!(told_again, None, "the failed save was told twice");
+    assert!(idle, "the run did not stop");
     let words = format!("this session could not save an entry at {}", path.display());
     assert!(refused.contains(&words), "{refused}");
-    let reopened = session_with_reply("unused");
+    let reopened = self::session(provider);
     reopened.attach_store(repo.open("unsaved")?)?;
     assert_eq!(reopened.messages(), ran.get(..2).unwrap_or_default());
+    reopened.prompt("again")?;
+    reopened.wait_idle().await;
+    let answer = reopened.messages().last().map(AgentMessage::plain_text);
+    assert_eq!(
+        answer.as_deref(),
+        Some("after"),
+        "a request went out after the failure"
+    );
     Ok(())
 }

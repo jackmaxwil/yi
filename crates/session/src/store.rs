@@ -25,9 +25,8 @@ pub struct SessionStore {
     resequenced: Option<UnreadLines>,
     /// Every sequence number the file holds as written, for the second-writer recovery.
     written_seqs: std::collections::HashSet<u64>,
-    /// A last line a load left unended or torn: the file's length then, and the valid prefix to
-    /// cut back to (none: the line was whole and only needs its newline).
-    repair: Option<(u64, Option<u64>)>,
+    /// The last line was repaired before this store's first write.
+    prepared: bool,
     /// Why every write through this store is refused: it was handed on, or a save failed.
     refusal: Option<String>,
 }
@@ -73,23 +72,6 @@ pub fn append_line(
     Ok(())
 }
 
-/// Invariant: a load never writes, so the first write repairs the last line it left, as a load
-/// on main did; a file another writer has grown since is not this load's to cut.
-fn repair_tail(path: &Path, (seen, cut): (u64, Option<u64>)) -> Result<(), SessionError> {
-    let failed = |error| crate::jsonl::storage_error("Failed to repair session", path, error);
-    if std::fs::metadata(path).map_err(failed)?.len() != seen {
-        return Ok(());
-    }
-    match cut {
-        Some(len) => {
-            let bytes = std::fs::read(path).map_err(failed)?;
-            let prefix = bytes.get(..usize::try_from(len).unwrap_or(usize::MAX));
-            crate::jsonl::publish_atomically(path, prefix.unwrap_or_default())
-        }
-        None => append_to(path, "\n"),
-    }
-}
-
 fn append_to(path: &Path, line: &str) -> Result<(), SessionError> {
     let failed = |error: std::io::Error| {
         SessionError::Storage(format!(
@@ -120,7 +102,7 @@ impl SessionStore {
             unread: None,
             resequenced: None,
             written_seqs: std::collections::HashSet::new(),
-            repair: None,
+            prepared: false,
             refusal: None,
         }
     }
@@ -134,7 +116,7 @@ impl SessionStore {
             unread: None,
             resequenced: None,
             written_seqs: std::collections::HashSet::new(),
-            repair: None,
+            prepared: false,
             refusal: None,
         }
     }
@@ -147,8 +129,17 @@ impl SessionStore {
         self.file.as_ref()
     }
 
-    pub(crate) fn leave_tail(&mut self, seen: u64, cut: Option<u64>) {
-        self.repair = Some((seen, cut));
+    /// Invariant: a load never writes, so a store about to write repairs the last line first,
+    /// with the repair a load on main made; a retired or closed store writes nothing.
+    pub fn prepare_to_write(&mut self) -> Result<(), SessionError> {
+        match &self.file {
+            Some(path) if self.refusal.is_none() && !self.prepared => {
+                crate::jsonl::repair_tail(path)?;
+                self.prepared = true;
+                Ok(())
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Hands the session on (evicted or closed): a write through this store after it, a late
@@ -192,7 +183,7 @@ impl SessionStore {
         });
         seen.count = seen.count.saturating_add(1);
         mutation.set_seq(next);
-        self.replay_as(mutation, line, next)
+        self.replay_as(mutation, line, Some(next))
     }
 
     pub fn take_resequenced_lines(&mut self) -> Option<UnreadLines> {
@@ -200,13 +191,21 @@ impl SessionStore {
     }
 
     pub(crate) fn replay(&mut self, mutation: Mutation, line: usize) -> Result<(), SessionError> {
-        let seq = mutation.seq().unwrap_or_default();
-        self.replay_as(mutation, line, seq)
+        self.replay_as(mutation, line, None)
     }
 
-    fn replay_as(&mut self, mutation: Mutation, line: usize, seq: u64) -> Result<(), SessionError> {
+    /// `renumbered` is the number a load gave a line whose own was taken.
+    fn replay_as(
+        &mut self,
+        mutation: Mutation,
+        line: usize,
+        renumbered: Option<u64>,
+    ) -> Result<(), SessionError> {
         let unread = mutation.is_unread();
-        self.state.apply_as(mutation, seq)?;
+        match renumbered {
+            Some(seq) => self.state.apply_renumbered(mutation, seq)?,
+            None => self.state.apply_mutation(mutation)?,
+        }
         self.sync_name();
         if unread {
             let seen = self.unread.get_or_insert(UnreadLines {
@@ -232,10 +231,8 @@ impl SessionStore {
         if let Some(why) = &self.refusal {
             return Err(SessionError::Refused(why.clone()));
         }
+        self.prepare_to_write()?;
         if let Some(path) = &self.file {
-            if let Some(tail) = self.repair.take() {
-                repair_tail(path, tail)?;
-            }
             append_to(path, &encode_line(&mutation)?)?;
         }
         self.state.apply_mutation(mutation)?;

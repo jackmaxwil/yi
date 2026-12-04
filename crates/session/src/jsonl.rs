@@ -11,11 +11,7 @@ use crate::query::{CreateOptions, ForkScope, SessionMetadata};
 use crate::repo::{SessionRepo, SharedSession, lock_session};
 use crate::store::SessionStore;
 
-pub(crate) fn storage_error(
-    context: &str,
-    path: &Path,
-    error: impl std::fmt::Display,
-) -> SessionError {
+fn storage_error(context: &str, path: &Path, error: impl std::fmt::Display) -> SessionError {
     SessionError::Storage(format!("{context} {}: {error}", path.display()))
 }
 
@@ -74,7 +70,7 @@ fn parse_header(line: &str, path: &Path) -> Result<JsonlV4Header, SessionError> 
 }
 
 /// Invariant: a load reads and never writes. An unended last line is read when it parses whole
-/// and skipped when torn; either way the store's first write repairs it (see `leave_tail`).
+/// and skipped when torn; a store attached to write repairs it ([`SessionStore::prepare_to_write`]).
 pub fn load_session(path: &Path) -> Result<SessionStore, SessionError> {
     let content = fs::read_to_string(path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
@@ -105,16 +101,11 @@ pub fn load_session(path: &Path) -> Result<SessionStore, SessionError> {
                 let torn_tail = index == lines.len() - 1
                     && matches!(error.classify(), Category::Syntax | Category::Eof);
                 if torn_tail {
-                    let valid_prefix = lines[..index].join("\n").len().saturating_add(1);
-                    store.leave_tail(byte_len(content.len()), Some(byte_len(valid_prefix)));
                     return Ok(store);
                 }
                 return Err(invalid_file(path, index + 1, error));
             }
         }
-    }
-    if !content.ends_with('\n') && !content.is_empty() {
-        store.leave_tail(byte_len(content.len()), None);
     }
     Ok(store)
 }
@@ -143,11 +134,35 @@ fn parse_lines(lines: &[&str]) -> Vec<serde_json::Result<Mutation>> {
     })
 }
 
-fn byte_len(len: usize) -> u64 {
-    u64::try_from(len).unwrap_or(u64::MAX)
+/// A torn last line is cut back to the valid prefix and a whole one missing its newline gets
+/// one: the repair a load made on main, now made only by a store about to write.
+pub(crate) fn repair_tail(path: &Path) -> Result<(), SessionError> {
+    let content = fs::read_to_string(path)
+        .map_err(|error| storage_error("Failed to read session", path, error))?;
+    let body = content.strip_suffix('\n').unwrap_or(&content);
+    if let Some((prefix, last)) = body.rsplit_once('\n')
+        && serde_json::from_str::<Mutation>(last)
+            .is_err_and(|error| matches!(error.classify(), Category::Syntax | Category::Eof))
+    {
+        return publish_atomically(path, format!("{prefix}\n").as_bytes());
+    }
+    if !content.ends_with('\n') && !content.is_empty() {
+        append_bytes(path, b"\n")?;
+    }
+    Ok(())
 }
 
-pub(crate) fn publish_atomically(path: &Path, bytes: &[u8]) -> Result<(), SessionError> {
+fn append_bytes(path: &Path, bytes: &[u8]) -> Result<(), SessionError> {
+    use std::io::Write;
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .open(path)
+        .map_err(|error| storage_error("Failed to append session", path, error))?;
+    file.write_all(bytes)
+        .map_err(|error| storage_error("Failed to append session", path, error))
+}
+
+fn publish_atomically(path: &Path, bytes: &[u8]) -> Result<(), SessionError> {
     replace_file(path, bytes)
         .map_err(|error| storage_error("Failed to publish staged file", path, error))
 }

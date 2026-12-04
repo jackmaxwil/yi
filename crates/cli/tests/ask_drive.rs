@@ -223,9 +223,63 @@ fn an_ask_whose_save_fails_says_so_and_fails() -> TestResult {
         .output()?;
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(), "{stderr}");
-    let named = (stderr.lines()).any(|line| {
+    let named = (stderr.lines()).filter(|line| {
         line.starts_with("yi: Yi could not save this session: ") && line.contains("reopen it")
     });
-    assert!(named, "{stderr}");
+    assert_eq!(named.count(), 1, "{stderr}");
+    assert!(!stderr.contains("Yi refused"), "{stderr}");
+    Ok(())
+}
+
+/// Dies with a ledger that names a model the catalog no longer has failing the run: nothing
+/// failed to save, so `yi ask --session` exits as on main and says nothing about saving.
+#[test]
+fn a_session_whose_ledger_names_a_gone_model_resumes_quietly() -> TestResult {
+    let dir = Scratch::new("yi-ask-gone-model")?;
+    let (project, sessions, home) = (dir.join("shop"), dir.join("sessions"), dir.home()?);
+    std::fs::create_dir_all(&project)?;
+    let ask = |prompt: &str, session: Option<&str>| {
+        let mut command = yi_command(&home);
+        command.args(["ask", "--model", "faux/faux-1", "--session-dir"]);
+        command.arg(&sessions).arg("--cwd").arg(&project);
+        command.args(session.map(|id| ["--session", id]).unwrap_or_default());
+        command.arg(prompt).current_dir(&project).output()
+    };
+    assert!(ask("first", None)?.status.success());
+    let mut dirs = std::fs::read_dir(&sessions)?.filter_map(Result::ok);
+    let file = (dirs.find_map(|entry| {
+        let files = std::fs::read_dir(entry.path()).ok()?;
+        files
+            .filter_map(Result::ok)
+            .map(|f| f.path())
+            .find(|f| f.extension().is_some_and(|e| e == "jsonl"))
+    }))
+    .ok_or("no session file")?;
+    let text = std::fs::read_to_string(&file)?;
+    let lines: Vec<Value> = text
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect();
+    let id = lines
+        .first()
+        .and_then(|header| header["id"].as_str())
+        .ok_or("no id")?
+        .to_owned();
+    let seq = lines
+        .iter()
+        .filter_map(|line| line["seq"].as_u64())
+        .max()
+        .unwrap_or_default();
+    let leaf = (lines.iter().rev())
+        .find(|line| line["kind"] == "entry" && line["lane"] == "main")
+        .and_then(|line| line["id"].as_str())
+        .ok_or("no leaf")?;
+    let gone = json!({"kind": "entry", "lane": "main", "type": "model_change", "id": "gone-1",
+        "provider": "nowhere", "modelId": "gone", "parentId": leaf, "seq": seq + 1, "timestamp": 1});
+    std::fs::write(&file, format!("{text}{gone}\n"))?;
+    let resumed = ask("again", Some(&id))?;
+    let stderr = String::from_utf8_lossy(&resumed.stderr);
+    assert!(resumed.status.success(), "{stderr}");
+    assert!(!stderr.contains("yi: "), "{stderr}");
     Ok(())
 }

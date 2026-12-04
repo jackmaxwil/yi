@@ -44,7 +44,7 @@ pub async fn forward(
         }
         if let Some(said) = saves
             .as_ref()
-            .and_then(|session| session.take_store_error())
+            .and_then(|session| session.take_save_failure())
             && ui
                 .send(UiEvent::Reply(crate::port::Reply::Notice(said)))
                 .is_err()

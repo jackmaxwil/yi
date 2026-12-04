@@ -62,6 +62,27 @@ fn repairs_a_torn_tail_by_dropping_the_partial_line() -> TestResult {
     Ok(())
 }
 
+/// Dies with torn bytes left mid-file: the tail grew after the load (its writer went on), and
+/// a store attached to write still cuts it to the valid prefix before its own line.
+#[test]
+fn a_store_attached_to_write_repairs_a_tail_that_grew_after_the_load() -> TestResult {
+    use std::io::Write;
+    let dir = Scratch::new("yi-session-grew")?;
+    let path = dir.join("grew.jsonl");
+    let header = r#"{"kind":"header","version":4,"id":"grew","createdAt":1,"cwd":"/tmp"}"#;
+    fs::write(&path, format!("{header}\n{{\"kind\":\"ent"))?;
+    let mut store = load_session(&path)?;
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&path)?
+        .write_all(b"ry\",\"la")?;
+    store.prepare_to_write()?;
+    assert_eq!(fs::read_to_string(&path)?, format!("{header}\n"));
+    store.set_name(Some("after".to_owned()))?;
+    assert_eq!(load_session(&path)?.name().as_deref(), Some("after"));
+    Ok(())
+}
+
 /// Dies with one shared staging name: two loads repairing the same torn file wrote one temp
 /// file, and the rename that lost found it gone.
 #[test]
@@ -617,6 +638,31 @@ fn a_line_far_out_of_sequence_is_still_refused() -> TestResult {
             .ok_or("an out-of-place line loaded")?;
         assert!(refused.to_string().contains("line 3"), "{name}: {refused}");
     }
+    Ok(())
+}
+
+/// Dies with any mis-chained file loading: an entry off its lane's leaf with a number of its
+/// own, which no second writer leaves, is refused as before.
+#[test]
+fn a_file_chained_off_its_lanes_leaf_is_still_refused() -> TestResult {
+    let dir = Scratch::new("yi-session-mis-chained")?;
+    let path = dir.join("chain.jsonl");
+    let header = r#"{"kind":"header","version":4,"id":"chain","createdAt":1,"cwd":"/tmp"}"#;
+    let entry = |id: &str, parent: &str, seq: u64| {
+        format!(
+            r#"{{"kind":"entry","lane":"main","type":"custom","id":"{id}","customType":"note","parentId":{parent},"seq":{seq},"timestamp":1}}"#
+        )
+    };
+    let lines = [
+        entry("e1", "null", 1),
+        entry("e2", "\"e1\"", 2),
+        entry("e3", "\"e1\"", 3),
+    ];
+    fs::write(&path, format!("{header}\n{}\n", lines.join("\n")))?;
+    let refused = load_session(&path)
+        .err()
+        .ok_or("a mis-chained file loaded")?;
+    assert!(refused.to_string().contains("line 4"), "{refused}");
     Ok(())
 }
 

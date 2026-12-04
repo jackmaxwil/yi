@@ -371,7 +371,7 @@ impl Parent {
                 {
                     self.watch_claims();
                 }
-                if let Some(said) = self.session.take_store_error() {
+                if let Some(said) = self.session.take_save_failure() {
                     self.forward.emit(notice(said));
                 }
                 if matches!(event, AgentEvent::AgentEnd { .. }) {

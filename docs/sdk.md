@@ -296,6 +296,9 @@ commit carries the whole new active branch as its ancestors. A reader on `since=
 comes once), but the entries of that branch older than its cursor that it never saw arrive, and on
 a long branch the commit can pass the frame cap and end the stream with `yi.EntriesCut`.
 
+A second limit: a session file that two writers numbered alike loads with a note, and a cursor
+taken before that reload should be discarded.
+
 The store keeps entries, not the event stream: text deltas and tool progress are live only, so
 `since=` is at entry granularity, and an entry's stored form (the whole message, the tool's result)
 is the authoritative one. A live entry arrives when the next message commits; an entry that is not

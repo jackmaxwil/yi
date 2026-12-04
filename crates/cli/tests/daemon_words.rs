@@ -1026,8 +1026,10 @@ fn a_failed_save_is_shown_and_the_session_takes_no_prompt_until_reopened() -> Te
     std::fs::rename(&aside, &file)?;
     let ran = ran?;
     let path = file.display().to_string();
-    let shown = ran.contains("could not save this session") && ran.contains(&path);
-    assert!(shown, "the failed save was not shown: {ran}");
+    let notices = ran.matches("could not save this session").count();
+    assert_eq!(notices, 1, "the failed save was not shown once: {ran}");
+    assert!(ran.contains(&path), "{ran}");
+    assert!(!ran.contains("Yi refused"), "{ran}");
     let refused = run(&mut acp, &id, "refused")?;
     let words = format!("this session could not save an entry at {path}; reopen it to continue");
     assert!(

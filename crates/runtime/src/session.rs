@@ -78,6 +78,8 @@ struct Shared {
     store: Mutex<Option<yi_session::SharedSession>>,
     screen: crate::classifier::Screeners,
     store_error: Mutex<Option<String>>,
+    /// A failed save of the conversation, the one store error the surfaces show.
+    save_failure: Mutex<Option<String>>,
     events: broadcast::Sender<AgentEvent>,
     tree_generation: Arc<std::sync::atomic::AtomicU64>,
     idle: tokio::sync::Notify,
@@ -223,6 +225,7 @@ impl AgentSession {
                 store: Mutex::new(None),
                 screen: crate::classifier::Screeners::default(),
                 store_error: Mutex::new(None),
+                save_failure: Mutex::new(None),
                 events,
                 tree_generation: Arc::default(),
                 idle: tokio::sync::Notify::new(),
@@ -593,6 +596,7 @@ impl AgentSession {
         &self,
         store: yi_session::SharedSession,
     ) -> Result<usize, yi_session::SessionError> {
+        yi_session::lock_session(&store).prepare_to_write()?;
         let sidecar = {
             let session = yi_session::lock_session(&store);
             session
@@ -672,8 +676,8 @@ impl AgentSession {
     }
 
     /// The save failure a surface has not yet shown, taken so it is shown once.
-    pub fn take_store_error(&self) -> Option<String> {
-        self.shared.store_error.lock().ok()?.take()
+    pub fn take_save_failure(&self) -> Option<String> {
+        self.shared.save_failure.lock().ok()?.take()
     }
 
     pub fn store_error(&self) -> Option<String> {
@@ -743,7 +747,7 @@ impl AgentSession {
             _ => return,
         }
         if let Err(error) = session.append_entry(entry, "main") {
-            failed_save(&self.shared, &mut session, &error);
+            failed_save(&self.shared, &mut session, &error, false);
         }
     }
 
@@ -758,6 +762,9 @@ impl AgentSession {
             *store = None;
         }
         if let Ok(mut slot) = self.shared.store_error.lock() {
+            *slot = None;
+        }
+        if let Ok(mut slot) = self.shared.save_failure.lock() {
             *slot = None;
         }
     }
