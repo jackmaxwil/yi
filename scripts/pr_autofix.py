@@ -573,8 +573,7 @@ def accept(clone, conflicted, before, keep_new=lambda path: False):
     kept = [path for path in new if keep_new(path)]
     # A build dir or a scratch file the model left would otherwise ride the merge into the PR.
     sh(clone, "git", "add", "-u")
-    if conflicted or kept:
-        sh(clone, "git", "add", "--", *conflicted, *kept)
+    stage(clone, [*conflicted, *kept])
     strays = sh(clone, "git", "ls-files", "--others", "--exclude-standard", "--directory").stdout.split()
     sh(clone, "git", "clean", "-fdq")
     note = f"\n\nLeft out of the commit, as files the model created: {', '.join(strays)}" if strays else ""
@@ -584,6 +583,16 @@ def accept(clone, conflicted, before, keep_new=lambda path: False):
 
 
 BASELINES = "scripts/guardrails/baselines/"
+
+
+def stage(clone, paths):
+    """`paths` staged as the worktree has them, a removed one as its removal. Incident: #2596's modify/delete conflict,
+    resolved by keeping the deletion, failed `git add -- <path>`: git refuses a pathspec that names a file that is gone."""
+    present = [path for path in paths if os.path.lexists(clone / path)]
+    if present:
+        sh(clone, "git", "add", "-A", "--", *present)
+    if gone := [path for path in paths if path not in present]:
+        sh(clone, "git", "rm", "-q", "--cached", "--ignore-unmatch", "--", *gone)
 
 
 def put_back(clone, paths, before):
@@ -1230,7 +1239,7 @@ def gate_in(clone, pr, lanes, answer, tried=0, stops="off", paid=(), asked=False
     tracked = sh(clone, "git", "ls-files").stdout.splitlines() if stops != "off" else []
     wrote = rewrote(before, tree(), tracked) if stops == "on" and refused else []
     if wrote:
-        sh(clone, "git", "add", "--", *wrote)
+        stage(clone, wrote)
         refused, shared, own = lane_failures(clone, lanes, pr["base"]["ref"])
     if base_clears(clone, pr["base"]["ref"], own):
         # Incident: 19 PRs red only on what main had landed, and a model would be paid to write it again.
@@ -3643,6 +3652,40 @@ def box_selfcheck(tmp):
     return errs
 
 
+def deletion_cases():
+    """A fix stages and commits what it resolved, a deletion included: #2596's modify/delete conflict resolved by keeping
+    the branch's deletion, the same conflict resolved by keeping main's edit, and a findings fix that deletes a file."""
+    errs = []
+    for name, resolve, want in (("a modify/delete conflict resolved by deleting", lambda repo: (repo / "fixture.json").unlink(), False),
+                                ("a modify/delete conflict resolved by keeping the edit", lambda repo: None, True),
+                                ("a fix that deletes a file outright", None, False)):
+        with tempfile.TemporaryDirectory(prefix="yi-autofix-delete-") as tmp:
+            repo = pathlib.Path(tmp)
+            git = lambda *a: sh(repo, "git", "-c", "user.name=t", "-c", "user.email=t@t", *a, check=False)
+            git("init", "-q", "-b", "main")
+            (repo / "fixture.json").write_text('{"rows": 1}\n')
+            git("add", "-A"), git("commit", "-qm", "base")
+            conflicted = []
+            if resolve:
+                git("checkout", "-q", "-b", "topic"), git("rm", "-q", "fixture.json"), git("commit", "-qm", "delete it")
+                git("checkout", "-q", "main")
+                (repo / "fixture.json").write_text('{"rows": 2}\n')
+                git("commit", "-qam", "edit it"), git("checkout", "-q", "topic"), git("merge", "-q", "main")
+                conflicted = git("diff", "--name-only", "--diff-filter=U").stdout.split()
+            before = snapshot(repo)
+            (resolve or (lambda repo: (repo / "fixture.json").unlink()))(repo)
+            try:
+                accept(repo, conflicted, before)
+                committed = git("commit", "-qm", "the fix")
+            except (RuntimeError, Missed) as err:
+                errs.append(f"{name}: {err}"[:300])
+                continue
+            kept = git("cat-file", "-e", "HEAD:fixture.json").returncode == 0
+            if committed.returncode or kept != want or (resolve and conflicted != ["fixture.json"]):
+                errs.append(f"{name}: committed {committed.returncode == 0}, the file {'kept' if kept else 'gone'}, conflicted {conflicted}")
+    return errs
+
+
 def merge_selfcheck():
     """A baseline-only clash is no conflict and a text clash is one, named in the fixer's brief; neither is pushed."""
     errs = []
@@ -4362,7 +4405,7 @@ def checks():
     installed_passwd, box = PASSWD, pathlib.Path(tempfile.mkdtemp(prefix="yi-autofix-passwd-"))
     try:
         PASSWD = box / "passwd"
-        errs = ledger_bytes_cases() + unread_git_cases() + unanswered_cases() + merge_selfcheck() + gate_selfcheck() + waits_selfcheck() + confined_selfcheck() + base_lane_selfcheck() + stops_selfcheck()
+        errs = ledger_bytes_cases() + unread_git_cases() + unanswered_cases() + merge_selfcheck() + gate_selfcheck() + waits_selfcheck() + confined_selfcheck() + base_lane_selfcheck() + stops_selfcheck() + deletion_cases()
         errs += [f"the shared-red rule's {name} condition disabled and every case still passes" for name in refuted_conditions()]
         errs += outage_cases() + outage_flow_selfcheck() + tier_selfcheck() + day_sign_selfcheck() + foreign_status_cases()
         module = sys.modules[__name__]
