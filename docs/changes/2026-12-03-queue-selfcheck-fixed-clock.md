@@ -2,6 +2,7 @@
 issue: Refs #2546
 cut: none scripts/queue_program.py
 cut: none scripts/pr_queue.py
+shares: #2621 main's gates go red at random until this lands, and #2621 waits on the forge; the two touch different selfcheck cases
 ---
 The queue program's selfcheck no longer fails at random on main's gates. Its rows differential runs each recorded moment through the live tick and then through the program and compares their writes; the `yi/state` status both write names each pull request's age in hours, and each half read the real clock on its own. A run in which some pull request's age crossed a whole hour between the two halves wrote `296 h` on one side and `297 h` on the other and failed, which turned two unrelated pull requests red within an hour ("a raced label", "a parent closed unmerged"). With some two hundred distinct recorded minutes, an hour boundary falls every seventeen seconds or so, so a run lasting a few seconds on a loaded runner hit one often.
 
