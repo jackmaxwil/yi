@@ -81,15 +81,12 @@ TIER_AT = (10, 15)
 PRICE = {"low": 0.13, "medium": 1.87, "high": 1.29}
 MARKER = re.compile(r"^(<<<<<<<|>>>>>>>)( |$)", re.M)
 RAISE = re.compile(r"says `raise: ([^`]+)`")
-# `lines`: change-file header lines a fix needs (a ledger or decision edit), which the host adds to the PR's own file.
-LINES = {"type": "array", "items": {"type": "string"}}
-RESOLVE_SCHEMA = {"type": "object", "required": ["summary"], "properties": {"summary": {"type": "string"}, "lines": LINES}}
+RESOLVE_SCHEMA = {"type": "object", "required": ["summary"], "properties": {"summary": {"type": "string"}}}
 FINDINGS_SCHEMA = {
     "type": "object",
     "required": ["summary", "declined"],
     "properties": {
         "summary": {"type": "string"},
-        "lines": LINES,
         "declined": {"type": "array", "items": {"type": "object", "required": ["n", "reason"],
                                                 "properties": {"n": {"type": "integer"}, "reason": {"type": "string"}}}},
     },
@@ -302,10 +299,10 @@ def held(rows, now):
     return bool(newest) and (len(rows) > RETRIES or pr_review.when(newest.get("at")) + RETRY_AFTER > now)
 
 
-def handed_off(notes, sha, stop, now, round_=""):
-    """Whether this head waits on its hand-off of this kind of fix: until a new head, a new round, or
-    the window its comment named, twice per head. A streak is a limit, and a limit only delays."""
-    return held(held_rows(notes, sha, stop, round_), now)
+def handed_off(notes, sha, stop, round_=""):
+    """Whether this head waits on its hand-off of this kind of fix: until a new head or a new round. A hand-off is said
+    once per head; a retry on the same head paid another turn and posted the same comment again."""
+    return bool(held_rows(notes, sha, stop, round_))
 
 
 def person_asked(number, labels):
@@ -590,6 +587,8 @@ def accept(clone, conflicted, before, keep_new=lambda path: False):
         put_back(clone, numbers, before)
         touched = [p for p in touched if p not in numbers]
     views = views_kept(clone, before) if {"docs/ARCHITECTURE.md", "docs/CHANGELOG.md"} & set(touched) else []
+    if "docs/ARCHITECTURE.md" in views:
+        raise Handoff("the fix needs a feature-ledger or decision-log line, which only the PR's author writes, in a change file")
     mended = kept_books(clone, [p for p in touched if p.startswith(f"{CHANGES}/")], before)
     touched = [p for p in touched if p not in mended or (clone / p).exists()]
     walled = pr_review.walled(touched)
@@ -643,7 +642,7 @@ def rows_back(was, now):
 def views_kept(clone, before):
     """Put the recorder's views back as they stood before the model ran (in a merge, as the base has them): the version
     line, ledger and decision log of docs/ARCHITECTURE.md and the version rows of docs/CHANGELOG.md. Returns the paths
-    it put back. A line a fix needs is a change-file line in its answer's `lines`."""
+    it put back."""
     back = []
     for path, restore in (("docs/ARCHITECTURE.md", views_back), ("docs/CHANGELOG.md", rows_back)):
         blob = next((entry.split()[1] for entry in before if entry.endswith(f"\t{path}") and entry.split()[2] == "0"), None)
@@ -696,12 +695,47 @@ def shown(clone, rev, path):
     return None if out.returncode else out.stdout
 
 
+def held_diff(was, now):
+    """What `now`, the branch's copy of a change file the fork holds as `was`, declares beyond it: ({key: n}, memo n, the
+    branch's memo words). That difference is the author's own price, which no gate reads in a held file."""
+    (old, bad), (new, worse) = check_changes.parse(was), check_changes.parse(now)
+    if bad or worse:
+        return {}, 0, ""
+    raises = {k: n - old["raise"].get(k, 0) for k, n in new["raise"].items() if n > old["raise"].get(k, 0)}
+    mine, theirs = (check_changes.GROWTH.match(f.get("growth") or "") for f in (new, old))
+    memo = max(int(mine.group(1)) - (int(theirs.group(1)) if theirs else 0), 0) if mine else 0
+    return raises, memo, new["growth"].partition(" ")[2] if memo else ""
+
+
+def held_numbers(clone, fork):
+    """`held_diff` summed over every change file the fork holds that the worktree changed."""
+    raises, memo, words = {}, 0, ""
+    for path in sh(clone, "git", "diff", "--name-only", "--no-renames", fork, "--", CHANGES).stdout.split():
+        was = shown(clone, fork, path)
+        if was is not None and (clone / path).is_file():
+            more, n, said = held_diff(was, (clone / path).read_text())
+            raises = {k: raises.get(k, 0) + more.get(k, 0) for k in {*raises, *more}}
+            memo, words = memo + n, said or words
+    return raises, memo, words
+
+
+def capped(held, memo, words, measured, said, said_memo):
+    """The held numbers as far as the gates measure growth past what the PR's own files declare, since a raise past the
+    measure is refused as surely as one short of it; the carried `raise:` and `growth:` lines."""
+    raises = {k: min(n, measured["grew"].get(k, 0) - said.get(k, 0)) for k, n in held.items()}
+    raises = {k: n for k, n in raises.items() if n > 0}
+    memo = min(memo, measured["delta"] - said_memo)
+    return ([f"raise: {', '.join(f'{k} +{n}' for k, n in sorted(raises.items()))}"] if raises else []) + (
+        [f"growth: +{memo} {words}".rstrip()] if memo > 0 else [])
+
+
 def held_back(clone, fork):
     """Every change file the fork holds, back to the fork's bytes: main's recorder stamped it, and the gate
-    refuses any edit. Returns the intent lines and prose the branch had added to them, which its own file carries; its
-    numbers are measured from a fork main has since moved, so they stay its author's to write again. A decision main
+    refuses any edit. Returns the lines and prose the branch had added to them, which its own file carries: its intent
+    lines as written, and of its numbers only what it declares beyond main's record (`held_numbers`). A decision main
     recorded is known by its first cell, however its other cells were worded.
     Incident: #2526 and #2572 merged main over their own change file, which main had recorded meanwhile."""
+    numbers = held_numbers(clone, fork)
     carried, prose = [], []
     first = lambda line: line.partition("|")[0].strip()
     for path in sh(clone, "git", "diff", "--name-only", "--no-renames", fork, "--", CHANGES).stdout.split():
@@ -716,7 +750,7 @@ def held_back(clone, fork):
         prose += [line for line in body.splitlines() if line.strip() and line not in old_body.splitlines()]
         (clone / path).write_text(was)
         sh(clone, "git", "add", "--", path)
-    return carried, prose
+    return carried, prose, numbers
 
 
 def gate_says(clone, gate):
@@ -742,34 +776,7 @@ def kept_books(clone, paths, before):
     return back
 
 
-def noted(answer):
-    """`answer`, keeping every change-file line a model returns in `lines`; `dropped` holds the ones refused, never retried."""
-    def call(*args, **kw):
-        said = answer(*args, **kw)
-        call.lines += [line for line in (said.get("lines") or []) if isinstance(line, str)] if isinstance(said, dict) else []
-        return said
-    call.lines, call.dropped = [], []
-    return call
-
-
-# What a model may ask the host to add for it: a ledger clause or a decision, never the author's intent lines or numbers.
-ASKED = ("ledger+", "ledger~", "decision")
 SIZES = ("crate_size", "test_size", "comments")
-
-
-def asked_lines(clone, asked, dropped):
-    """The lines a model asked for that are one physical header line of an allowed key, parse, and apply to the ledger;
-    every other one joins `dropped` once and is never offered again."""
-    arch = (clone / "docs/ARCHITECTURE.md").read_text() if (clone / "docs/ARCHITECTURE.md").is_file() else ""
-    kept = []
-    for line in dict.fromkeys(asked):
-        if line in dropped or line in kept:
-            continue
-        fields, errs = check_changes.parse(f"---\n{line}\n---\nx\n")
-        ok = (not re.search(r"[\r\n]|---", line) and line.partition(":")[0].strip() in ASKED and not errs
-              and not (fields["ledger"] and check_changes.apply_ledger(arch, fields["ledger"])[1]))
-        (kept if ok else dropped).append(line)
-    return kept
 
 
 def own_files(clone, fork):
@@ -815,6 +822,9 @@ def measure(clone, fork):
         for p, data in saved.items():
             p.write_bytes(data)
     said, memo, decided = declared(data.decode(errors="replace") for data in saved.values())
+    held = capped(*held_numbers(clone, fork), {"grew": grew, "delta": int(found.group(1)) if found else 0}, said, memo)
+    more, extra, _ = declared([f"---\n{chr(10).join(held)}\n---\nx\n"] if held else [])
+    said, memo = {k: said.get(k, 0) + more.get(k, 0) for k in {*said, *more}}, memo + extra
     return {"grew": grew, "delta": int(found.group(1)) if found else 0, "declared": said, "memo": memo, "decided": decided,
             "refused": refused}
 
@@ -861,20 +871,31 @@ def priced(texts, before, after):
     the fix's delta and only where its author already declared it; a gap that was there before the fix is left as found.
     Returns (texts, owed {key: n} the fix pushed past an undeclared ceiling, crossed [why] a threshold the fix crossed)."""
     texts = list(texts)
-    owed, crossed = {}, []
+    owed, crossed, unpaid = {}, [], {}
     # Each pass moves a number to the head's own plus the fix's delta, so a second pass after a repair turn adds nothing twice.
     now, memo, _ = declared(text for _, text in texts)
+    # Invariant: the crates' raises together grow by no more than the fix's net src growth, so lines moved from a crate the
+    # PR left unpriced into one it priced raise nothing. Tests and comments are one key each, so their delta is already net.
+    budget = max(after["delta"] - before["delta"], 0)
     for key in sorted(set(before["grew"]) | set(after["grew"])):
         d = after["grew"].get(key, 0) - before["grew"].get(key, 0)
         holders = [i for i, (_, text) in enumerate(texts) if check_changes.parse(text)[0]["raise"].get(key) is not None]
-        move = before["declared"].get(key, 0) + d - now.get(key, 0)
+        fresh = not holders and before["grew"].get(key, 0) <= before["declared"].get(key, 0)
+        pay = min(d, budget) if d > 0 and key.startswith("crate ") and (holders or fresh) else d
+        budget -= max(pay, 0) if key.startswith("crate ") else 0
+        if pay < d:
+            unpaid[key] = d - pay
+        move = before["declared"].get(key, 0) + pay - now.get(key, 0)
         if move and holders:
             name, text = texts[holders[-1]]
             texts[holders[-1]] = (name, nudged(text, raise_pattern(key), move))
-        elif d > 0 and not holders and before["grew"].get(key, 0) <= before["declared"].get(key, 0):
-            owed[key] = after["grew"][key]
+        elif pay > 0 and fresh:
+            owed[key] = pay
+    if unpaid:
+        crossed.append("the fix grows " + ", ".join(f"{k} by {n}" for k, n in unpaid.items()) + f" but the src lines by only "
+                       f"{after['delta'] - before['delta']:+d}: moving lines between crates raises nothing")
     if owed.pop("over-cap", 0):
-        crossed.append(f"the fix adds comment runs past the two-line cap, which only the PR's author may price")
+        crossed.append("the fix adds comment runs past the two-line cap, which only the PR's author may price")
     d = after["delta"] - before["delta"]
     memos = [i for i, (_, text) in enumerate(texts) if check_changes.GROWTH.match(check_changes.parse(text)[0].get("growth") or "")]
     if before["memo"] + d != memo and memos:
@@ -900,7 +921,7 @@ def with_raise(text, key, n):
     return text[:end] + ("\n" if head[0] else "") + f"raise: {key} +{n}" + text[end:]
 
 
-def reprice(clone, base="MERGE_HEAD", pr=None, asked=None, books=None, final=False):
+def reprice(clone, base="MERGE_HEAD", pr=None, books=None, final=False):
     """Settle the change files by code before the hook, from `books` (`measure` of the head as the fixer found it): a file
     the fork holds is the fork's, docs/reference is rendered again, a model's allowed lines are added, and each declared
     number moves by the fix's own delta in place. On the `final` pass a raise the fix still owes is priced for exactly
@@ -908,20 +929,19 @@ def reprice(clone, base="MERGE_HEAD", pr=None, asked=None, books=None, final=Fal
     # Incident: a base git did not hold read every change file as the branch's, and #1025's fix rewrote main's.
     sh(clone, "git", "rev-parse", "--verify", "-q", f"{base}^{{commit}}")
     fork = base if base == "MERGE_HEAD" else sh(clone, "git", "merge-base", base, "HEAD").stdout.strip()
-    carried, prose = held_back(clone, fork)
+    carried, prose, numbers = held_back(clone, fork)
     # The pages docs/reference renders from the source; a model's edit to one was put back, so the source writes it.
     if (clone / "docs/reference").is_dir() and (clone / "scripts/guardrails/check_docs_reference.py").is_file():
         sh(clone, sys.executable, "scripts/guardrails/check_docs_reference.py", "--write", env=scrubbed(), check=False)
         sh(clone, "git", "add", "--", "docs/reference")
-    dropped = asked.dropped if asked is not None else []
-    gone = len(dropped)
-    carried += asked_lines(clone, asked.lines if asked is not None else [], dropped)
     files = own_files(clone, fork)
     texts = [(p, p.read_text()) for p in files]
     after = measure(clone, fork) if books else None
     owed, crossed = {}, []
     if books:
         texts, owed, crossed = priced(texts, books, after)
+        said, memo, _ = declared(text for _, text in texts)
+        carried = capped(*numbers, after, said, memo) + carried
     if not texts and (carried or final and owed and not crossed):
         cite = _common_cite(pr)
         if cite:
@@ -943,8 +963,17 @@ def reprice(clone, base="MERGE_HEAD", pr=None, asked=None, books=None, final=Fal
         head = split_header(text)
         end = 4 + len("\n".join(head[0]))
         have = {line.partition(":")[0] for line in head[0]}
-        extra = [line for line in carried if line not in head[0] and line.partition(":")[0] not in have & {"issue", "growth"}]
-        if extra:
+        for line in carried:
+            fields = check_changes.parse(f"---\n{line}\n---\nx\n")[0]
+            for key, n in fields["raise"].items():
+                text = nudged(text, raise_pattern(key), n) or with_raise(text, key, n)
+            found = check_changes.GROWTH.match(fields.get("growth") or "")
+            if found and "growth" in have:
+                text = nudged(text, r"^growth: \+(\d+) ", int(found.group(1))) or text
+        head = split_header(text)
+        end = 4 + len("\n".join(head[0]))
+        extra = [line for line in carried if line not in head[0] and line.partition(":")[0] not in have & {"issue", "growth"} | {"raise"}]
+        if extra or text != texts[-1][1]:
             texts[-1] = (name, text[:end] + "".join("\n" + line for line in extra) + text[end:])
     unhoused = [line for line in carried if not texts]
     for path, text in texts:
@@ -953,9 +982,6 @@ def reprice(clone, base="MERGE_HEAD", pr=None, asked=None, books=None, final=Fal
             path.write_text(text)
             sh(clone, "git", "add", "--", str(path.relative_to(clone)))
     note = []
-    if len(dropped) > gone:
-        note.append("The host dropped these change-file lines you returned, which are not one allowed line that applies (only "
-                    "`ledger+:`, `ledger~:` and `decision:`): " + "; ".join(dropped[gone:]))
     if owed:
         note.append("The fix itself grew " + ", ".join(f"{k} by {n}" for k, n in owed.items()) + " past a ceiling this PR's change "
                     "file does not raise: make the fix fit without that growth (delete or simplify what it added). Only if it cannot "
@@ -1034,10 +1060,8 @@ BOOKS_NOTE = (f"The `raise:` and `growth:` numbers in {CHANGES}/*.md are the PR 
               "fix itself adds: never change one. A change file you leave that does not parse is put back. Do not edit the version "
               "rows of docs/CHANGELOG.md, docs/solutions/adr/, docs/archive/, docs/reference/ (rendered from the source), the "
               "measured baselines of the guardrails, or the version line, feature ledger and decision log of docs/ARCHITECTURE.md: "
-              "the recorder or a gate writes them, and an edit is put back. When the fix needs a ledger row or a decision changed, "
-              "return the change-file line in `lines`, one line each (`ledger~: <feature> | <old text> | <new text>`, "
-              "`ledger+: <feature> | <clause>`, `decision: <decision> | <why> | <reversible via>`), and the host adds it to this "
-              "PR's change file when it applies.\n")
+              "the recorder or a gate writes them, and an edit is put back. A fix that needs a ledger row or a decision written "
+              "is handed to the PR's author, who alone writes change-file lines.\n")
 
 
 ROLES = BASELINES + "role_prefix.json"
@@ -1631,7 +1655,7 @@ def gate_in(clone, pr, lanes, answer, tried=0, stops="off", paid=(), asked=False
     if lacking:
         raise Handoff(WORKER.format(", ".join(lanes)) + lacking)
     books = getattr(answer, "books", None)
-    settled = reprice(clone, f"origin/{pr['base']['ref']}", pr, answer if hasattr(answer, "lines") else None, books)
+    settled = reprice(clone, f"origin/{pr['base']['ref']}", pr, books)
     measured(clone)
     tree = lambda: sh(clone, "git", "status", "--porcelain", "--untracked-files=all").stdout
     before = tree() if stops == "on" else ""
@@ -1686,7 +1710,7 @@ def gate_in(clone, pr, lanes, answer, tried=0, stops="off", paid=(), asked=False
         if cut:
             raise Missed(cut)
         formatted(clone)
-        settled = reprice(clone, f"origin/{pr['base']['ref']}", pr, answer if hasattr(answer, "lines") else None, books, final=turn == 1)
+        settled = reprice(clone, f"origin/{pr['base']['ref']}", pr, books, final=turn == 1)
         if turn == 1 and settled["crossed"]:
             raise Handoff("the fix's own growth crosses what only the PR's author may price: " + "; ".join(settled["crossed"]))
         measured(clone)
@@ -1990,7 +2014,7 @@ def fixed(work, pr, ask, meter, kind, rnd, tried, stopped, lanes, split=False, r
     clone; a commit leaves as `work`/fix.bundle. Raises RuntimeError with the reason a person reads."""
     sha, base_ref = pr["head"]["sha"], pr["base"]["ref"]
     clone, sessions = work / "clone", work / "sessions"
-    answer = noted(asker(ask, clone, sessions, meter, rooms))
+    answer = asker(ask, clone, sessions, meter, rooms)
     # The head as found, measured before any edit: the fixer prices only the growth its own fix adds.
     answer.books = measure(clone, sh(clone, "git", "merge-base", f"origin/{base_ref}", "HEAD").stdout.strip())
     declined_highs, arm = [], ""
@@ -2026,7 +2050,7 @@ def fixed(work, pr, ask, meter, kind, rnd, tried, stopped, lanes, split=False, r
     # Incident: #2529's fix was priced before `cargo fmt` grew the crate 14 lines, so the hook refused its raise.
     formatted(clone)
     books = answer.books
-    settled = reprice(clone, "MERGE_HEAD" if kind == "conflict" else f"origin/{base_ref}", pr, answer, books)
+    settled = reprice(clone, "MERGE_HEAD" if kind == "conflict" else f"origin/{base_ref}", pr, books)
     settle(clone)
     # A gate repair that only re-measured has nothing for a code commit; its Ratchet carries it.
     bare = kind == "gate" and not sh(clone, "git", "diff", "--cached", "--name-only").stdout.strip()
@@ -2052,7 +2076,7 @@ def fixed(work, pr, ask, meter, kind, rnd, tried, stopped, lanes, split=False, r
         summary += ("\n\nThe commit hook refused the first attempt; one more turn: "
                     + ((said.get("summary") or "").strip() or "no summary") + note)
         formatted(clone)
-        settled = reprice(clone, "MERGE_HEAD" if kind == "conflict" else f"origin/{base_ref}", pr, answer, books, final=True)
+        settled = reprice(clone, "MERGE_HEAD" if kind == "conflict" else f"origin/{base_ref}", pr, books, final=True)
         if settled["crossed"]:
             raise Handoff("the fix's own growth crosses what only the PR's author may price: " + "; ".join(settled["crossed"]))
         summary += f"\n\n{settled['priced'][0].upper()}{settled['priced'][1:]}." if settled["priced"] else ""
@@ -2509,7 +2533,7 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0):
     # Invariant: only a person's ask passes a failed head's hold; the label is a person's when the forge says who added it.
     if failed_on(notes, sha, time.time()) and not person():
         return "waiting"
-    if not now_asked and handed_off(notes, sha, kind, time.time(), rnd["n"] if rnd and kind == "findings" else ""):
+    if not now_asked and handed_off(notes, sha, kind, rnd["n"] if rnd and kind == "findings" else ""):
         return "waiting"
     # Invariant: a PR that edits the bots deploys them the moment it lands, so no bot answers it (the owner, 2026-11-24).
     try:
@@ -2613,9 +2637,7 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0):
                                if len(head_rows(notes, sha, "failed")) < RETRIES
                                else "`autofix:failed` stays on this head: no more automatic retries, a person or a new head is next")
     if verdict == "handoff":
-        fields["retry"] = (f"the fixer tries again at {hourly(time.time() + RETRY_AFTER)} or on a new head"
-                           if len(held_rows(notes, sha, fields["stop"], fields.get("round", ""))) < RETRIES
-                           else "the fixer waits for a new head")
+        fields["retry"] = "the fixer waits for a new head"
     # Incident: the queue re-adds `autofix` to a PR it still cannot merge, which skips the hand-off's hold
     # and, with queued PRs first in the pass, would pay for the same stop in every pass.
     if verdict == "handoff" and "queue" in labels and forge_pr.set_label(repo, number, ids, "queue", False):
@@ -3356,7 +3378,7 @@ def waits_selfcheck():
         notes[:] = []
         module.fix = raising(Handoff("6 fixes in a row did not clear the review"))
         said = attempt("o/r", dict(pr, labels=[{"name": "autofix"}]), AREA)
-        if said != "handoff" or ("autofix:failed", True) in labelled or "Autofix failed" in posted[-1] or "tries again at" not in posted[-1]:
+        if said != "handoff" or ("autofix:failed", True) in labelled or "Autofix failed" in posted[-1] or "waits for a new head" not in posted[-1]:
             errs.append(f"a hand-off read {said} with labels {labelled}: {posted[-1][:160]!r}")
         if ("autofix", False) not in labelled or "just pr autofix N" not in posted[-1] or "stop=gate" not in posted[-1]:
             errs.append(f"a hand-off kept the label that asked for it, or names no way to retry: {labelled}, {posted[-1][:160]!r}")
@@ -3369,7 +3391,7 @@ def waits_selfcheck():
             errs.append(f"a queued PR handed off stayed in the queue, which would ask the fixer again: {labelled}, {posted[-1][:160]!r}")
         gate = " stop=gate"
         for rows, want, why in (([meta(now - 60, "handoff", extra=gate)], "waiting", "inside its window"),
-                                ([meta(now - RETRY_AFTER - 60, "handoff", extra=gate)], "handoff", "past its window"),
+                                ([meta(now - RETRY_AFTER - 60, "handoff", extra=gate)], "waiting", "a day later on the same head"),
                                 ([meta(now - 60, "handoff", "b" * 12, gate)], "handoff", "on a new head"),
                                 ([meta(now - 60, "handoff", extra=" stop=findings")], "handoff", "of another kind of fix"),
                                 ([meta(now - RETRY_AFTER - 60, "handoff", extra=gate)] * 3, "waiting", "after its retries")):
@@ -3379,24 +3401,10 @@ def waits_selfcheck():
         notes[:] = [meta(now - 60, "handoff", extra=gate)]
         if attempt("o/r", dict(pr, labels=[{"name": "autofix"}]), AREA) != "handoff":
             errs.append("the `autofix` label did not ask a held hand-off to try now")
-        # The sentence counts this kind's hand-offs, the ones that hold it, not the head's others.
-        notes[:] = [meta(now - RETRY_AFTER - 60, "handoff", extra=" stop=findings round=3")] * RETRIES
-        attempt("o/r", pr, AREA)
-        if "tries again at" not in posted[-1] or "waits for a new head" in posted[-1]:
-            errs.append(f"a gate's first hand-off beside findings' two promised {posted[-1][:160]!r}")
-        notes[:] = [meta(now - RETRY_AFTER - 60, "handoff", extra=gate)] * RETRIES
-        attempt("o/r", pr, AREA)
-        if "waits for a new head" not in posted[-1]:
-            errs.append(f"a gate's last hand-off promised {posted[-1][:160]!r}")
-        if not handed_off([meta(now - 60, "handoff", extra=" stop=findings round=3")], "a" * 40, "findings", now, 3):
+        if not handed_off([meta(now - 60, "handoff", extra=" stop=findings round=3")], "a" * 40, "findings", 3):
             errs.append("a hand-off of round 3 did not hold round 3")
-        if handed_off([meta(now - 60, "handoff", extra=" stop=findings round=3")], "a" * 40, "findings", now, 4):
+        if handed_off([meta(now - 60, "handoff", extra=" stop=findings round=3")], "a" * 40, "findings", 4):
             errs.append("a hand-off of round 3 held a new round")
-        notes[:] = [meta(now - RETRY_AFTER - 60, "handoff", extra=gate)]
-        calls.clear()
-        attempt("o/r", pr, AREA)
-        if not (calls and calls[0][1] > 0):
-            errs.append("a hand-off does not restart the streak it stopped")
         notes[:] = [meta(now - RETRY_AFTER - 60, "handoff", "c" * 12, gate)] * 3
         calls.clear()
         attempt("o/r", pr, AREA)
@@ -3466,7 +3474,7 @@ def waits_selfcheck():
         notes[:], forge["issues"][:] = [meta(old, "failed", extra=" tier=high ev=" + "1" * 12 + paid), meta(old, "missed", extra=" tier=low ev=" + "2" * 12 + paid),
                                         meta(old, "missed", extra=" tier=low" + paid), meta(old, "failed", "b" * 12, " tier=high ev=" + "3" * 12 + paid),
                                         meta(old, "missed", extra=" tier=medium ev=" + "4" * 12 + " cost=0.0000"),
-                                        meta(old, "handoff", extra=" stop=gate tier=high ev=" + "5" * 12 + paid),
+                                        meta(old, "handoff", extra=" stop=findings round=3 tier=high ev=" + "5" * 12 + paid),
                                         meta(old, "deferred", extra=" tier=high ev=" + "6" * 12 + paid)], []
         with mock.patch.dict(os.environ, {"FIXER_STOPS": "shadow"}):
             attempt("o/r", pr, AREA)
@@ -4791,25 +4799,36 @@ REPLAY = ROOT / "scripts/fixtures/fixer_books/replay.json"
 
 
 def replay_cases():
-    """The six census heads as recorded (scratchpad record_books.py): each head's own measure, the measure after a stand-in
-    fix (one line, or `cargo fmt`'s three, or the merge), its change-file headers and the gates' refusal after that fix."""
+    """The six census heads as recorded: each head's own measure, the measure after a stand-in fix (one line, or `cargo
+    fmt`'s three, or the merge), its change-file headers, a held file's two copies, and the gates' refusal after the fix."""
     errs = []
-    # (numbers moved in place, raise owed for the fix, the hand-off's gap) the new rules give each head.
-    want = {"2439": ({}, {"crate tui": 1}, None),
-            "2442": ({"crate runtime": 433, "memo": 269}, {}, "src lines by +449 and its memo says +268"),
-            "2526": ({}, {}, "crate types by 25 and its change file prices 0; tests by 21 and its change file prices 0"),
-            "2529": ({"crate runtime": 34, "memo": 783}, {}, None),
-            "2572": ({}, {}, "crate runtime by 3 and its change file prices 0"),
-            "2603": ({"crate console": 52}, {}, None)}
+    # (numbers moved in place, raise owed for the fix, numbers carried out of a held file, what the PR still grows unpriced).
+    want = {"2439": ({}, {"crate tui": 1}, [], {}),
+            "2442": ({"crate runtime": 433, "memo": 269}, {}, [], {"src": 181}),
+            "2526": ({}, {}, ["raise: crate types +25, tests +21", "growth: +13"], {}),
+            "2529": ({"crate runtime": 34, "memo": 783}, {}, [], {}),
+            "2572": ({}, {}, ["growth: +3"], {"crate runtime": 3}),
+            "2603": ({"crate console": 52}, {}, [], {})}
     for number, shape in json.loads(REPLAY.read_text()).items():
-        texts, owed, crossed = priced(shape["texts"], shape["before"], shape["after"])
+        before, after, held = shape["before"], shape["after"], held_diff(*shape.get("held", ("", "")))
+        # What `measure` counts of the held copy on the head as found, beside the PR's own files.
+        lines = capped(*held, before, before["declared"], before["memo"])
+        more, extra, _ = declared([f"---\n{chr(10).join(lines)}\n---\nx\n"] if lines else [])
+        before = {**before, "declared": {k: before["declared"].get(k, 0) + more.get(k, 0) for k in {*before["declared"], *more}},
+                  "memo": before["memo"] + extra}
+        texts, owed, crossed = priced(shape["texts"], before, after)
         (was, memo, _), (now, memo_now, _) = declared(t for _, t in shape["texts"]), declared(t for _, t in texts)
         moved = {k: n for k, n in now.items() if n != was.get(k)} | ({"memo": memo_now} if memo_now != memo else {})
-        bugs = unsettled(shape["refused"], shape["before"], {**owed, **moved})
-        gap = unpriced(shape["refused"], shape["before"])
-        got = (moved, owed, gap and str(gap).split("grows ", 1)[1].split(": its author", 1)[0])
-        if crossed or bugs or got != want[number]:
-            errs.append(f"#{number}'s recorded head priced {got}, crossing {crossed} and leaving {bugs}, not {want[number]}")
+        carried = capped(*held, after, now, memo_now)
+        more, extra, _ = declared([f"---\n{chr(10).join(carried)}\n---\nx\n"] if carried else [])
+        short = {k: g - now.get(k, 0) - more.get(k, 0) - owed.get(k, 0) for k, g in after["grew"].items()}
+        short = {k: n for k, n in short.items() if n > 0}
+        priced_memo = memo_now + extra
+        if after["delta"] > _common.FREE_BAND and after["delta"] - priced_memo > _common.FREE_BAND:
+            short["src"] = after["delta"] - priced_memo
+        got = (moved, owed, [line.partition(" ")[0] + " " + line.split()[1] if line.startswith("growth") else line for line in carried], short)
+        if crossed or got != want[number]:
+            errs.append(f"#{number}'s recorded head priced {got}, crossing {crossed}, not {want[number]}")
     return errs
 
 
@@ -4927,12 +4946,13 @@ def books_cases():
             if not isinstance(got, Handoff) or "past the free band of +150" not in str(got) or len(turns) != 2 or "Shrink the fix" not in turns[1]:
                 errs.append(f"a fix past the free band read {type(got).__name__} {str(got)[:300]!r} after {len(turns)} turn(s)")
             # #2526, #2572: main recorded the branch's own change file while it waited, and the merge conflicts on it. Its intent
-            # lines ride a file under the PR's citation; its numbers, measured from the old fork, do not, and the decision main
-            # recorded, reworded, is known by its first cell.
-            branch("held", {"crates/a/src/lib.rs": "pub fn a() {}\n" + fns("h", 200),
-                            "docs/changes/2026-01-02-held.md": "---\nissue: Refs #3\ngrowth: +200 the branch's memo\nraise: crate a +200\n"
+            # lines and what it declares beyond main's record ride a file under the PR's citation; a decision main recorded,
+            # reworded, is known by its first cell.
+            branch("held", {"crates/a/src/lib.rs": "pub fn a() {}\n" + fns("h", 200), "crates/a/src/x.rs": fns("x", 10),
+                            "docs/changes/2026-01-02-held.md": "---\nissue: Refs #3\ngrowth: +210 the branch's memo\nraise: crate a +210\n"
                                                                "decision: settle by code | the census | revert\nledger+: one | held\n---\nHeld.\n"})
-            stamped = "---\nversion: 0.2.0\nissue: Refs #3\ngrowth: +190 the branch's memo\ndecision: settle by code | the census, said again | revert\n---\nHeld.\n"
+            stamped = ("---\nversion: 0.2.0\nissue: Refs #3\ngrowth: +200 the branch's memo\nraise: crate a +200\n"
+                       "decision: settle by code | the census, said again | revert\n---\nHeld.\n")
             branch("main", {"docs/changes/2026-01-02-held.md": stamped, "crates/a/src/lib.rs": "pub fn a() {}\n" + fns("h", 200),
                             "crates/a/tests/t.rs": "#[test]\nfn t() {}\n#[test]\nfn u() {}\n"})
             # The census's model kept the branch's side of the file, which the gate refuses as main's.
@@ -4940,27 +4960,41 @@ def books_cases():
                 shown(cwd, ":2", "docs/changes/2026-01-02-held.md") or (cwd / "docs/changes/2026-01-02-held.md").read_text())
             got, turns = attempt("held", ours, kind="conflict")
             mine = [text for name, text in books("held").items() if name.endswith("-pr-9.md")]
-            if not pushed(got, turns, 0) or landed("held", "docs/changes/2026-01-02-held.md") != stamped \
-                    or mine != ["---\nissue: Closes #41\nledger+: one | held\n---\nDraw the thing.\n"]:
+            if not pushed(got, turns, 0) or landed("held", "docs/changes/2026-01-02-held.md") != stamped or mine != [
+                    "---\nissue: Closes #41\nraise: crate a +10\ngrowth: +10 the branch's memo\nledger+: one | held\n---\nDraw the thing.\n"]:
                 errs.append(f"a merge over a change file main holds read {str(got)[:300]!r} after {len(turns)} turn(s), carrying {mine}")
-            # What a tool writes is put back whole, the recorder's rows are put back and the prose beside them stands, and of
-            # the lines the model asks for only the one allowed line that applies is added.
+            # What a tool writes is put back whole, the changelog's rows are put back and the prose beside them stands, and front
+            # matter the model's answer carries changes no change file.
             branch("views", {"docs/changes/2026-01-02-views.md": "---\nissue: Refs #6\n---\nViews.\n"}, "origin/main")
             def views(cwd, n):
                 (cwd / "crates/a/src/lib.rs").write_text((cwd / "crates/a/src/lib.rs").read_text().replace("fn a()", "fn v()"))
-                (cwd / "docs/ARCHITECTURE.md").write_text(arch.replace("first core |", "first core; more |").replace("| D1 | a | b | c |", "| D1 | a | b | c |\n| D2 | x | y | z |"))
                 (cwd / "docs/CHANGELOG.md").write_text(log.replace("# Changelog", "# Changelog, kept by hand").replace("|---|---|---|\n", "|---|---|---|\n| 0.2.0 | d | mine |\n")
                                                        .replace("| d | first |", "| d | first, said again |"))
                 (cwd / "docs/reference/cli.md").write_text("# CLI, by hand\n")
                 (cwd / "docs/solutions/adr").mkdir(parents=True, exist_ok=True)
                 (cwd / "docs/solutions/adr/D2.md").write_text("# D2\n")
-            got, turns = attempt("views", views, body="", lines=["ledger+: one | more", "owner: me", "ledger+: one | more\n---", "ledger~: nobody | a | b",
-                                                                 "decision: half"])
-            owned = {path: landed("views", path) for path in ("docs/ARCHITECTURE.md", "docs/CHANGELOG.md", "docs/reference/cli.md", "docs/solutions/adr/D2.md")}
-            if not pushed(got, turns) or owned != {"docs/ARCHITECTURE.md": arch, "docs/CHANGELOG.md": log.replace("# Changelog", "# Changelog, kept by hand"),
+            got, turns = attempt("views", views, body="", lines=["ledger+: one | more\u2028raise: crate a +500", "decision: a | b | c"])
+            owned = {path: landed("views", path) for path in ("docs/CHANGELOG.md", "docs/reference/cli.md", "docs/solutions/adr/D2.md")}
+            if not pushed(got, turns) or owned != {"docs/CHANGELOG.md": log.replace("# Changelog", "# Changelog, kept by hand"),
                                                    "docs/reference/cli.md": "# CLI\n", "docs/solutions/adr/D2.md": None} \
-                    or landed("views", "docs/changes/2026-01-02-views.md") != "---\nissue: Refs #6\nledger+: one | more\n---\nViews.\n":
+                    or landed("views", "docs/changes/2026-01-02-views.md") != "---\nissue: Refs #6\n---\nViews.\n":
                 errs.append(f"a fix that wrote the recorder's files read {str(got)[:400]!r}: {owned}, {landed('views', 'docs/changes/2026-01-02-views.md')!r}")
+            # A fix that writes the ledger itself needs a line only the author writes: the edit is put back and it hands off.
+            got, turns = attempt("views", lambda cwd, n: (views(cwd, n), (cwd / "docs/ARCHITECTURE.md").write_text(arch.replace("first core |", "first core; more |"))))
+            if not isinstance(got, Handoff) or "feature-ledger or decision-log line" not in str(got):
+                errs.append(f"a fix that wrote the feature ledger read {type(got).__name__} {str(got)[:300]!r}")
+            # The reviewer's probe: crate a grew 100 lines its PR never priced, and the fix moves them into crate b, which is
+            # priced. Its net src growth is zero, so it raises nothing: one turn to fit, then its author.
+            branch("moved", {"crates/a/src/lib.rs": "pub fn a() {}\n" + fns("p", 100), "crates/b/src/lib.rs": fns("q", 20),
+                             "docs/changes/2026-01-02-moved.md": "---\nissue: Refs #10\nraise: crate b +20\n---\nMoved.\n"}, "origin/main")
+            def move(cwd, n):
+                if n == 1:
+                    (cwd / "crates/a/src/lib.rs").write_text("pub fn a() {}\n")
+                    (cwd / "crates/b/src/lib.rs").write_text(fns("q", 20) + fns("p", 100))
+            got, turns = attempt("moved", move)
+            if not isinstance(got, Handoff) or "moving lines between crates raises nothing" not in str(got) \
+                    or landed("moved", "docs/changes/2026-01-02-moved.md") != "---\nissue: Refs #10\nraise: crate b +20\n---\nMoved.\n":
+                errs.append(f"lines moved from an unpriced crate into a priced one read {type(got).__name__} {str(got)[:300]!r}")
             # With the settle step off, a refusal the head did not have is the fixer's bug, said with its gate, no repair turn paid.
             with mock.patch.object(module, "reprice", lambda *a, **k: {"owed": {}, "crossed": [], "note": "", "priced": "", "after": None}):
                 got, turns = attempt("bare-raise", grow("crates/a/src/lib.rs", "pub fn d() {}\n"))
