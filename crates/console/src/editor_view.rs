@@ -387,11 +387,10 @@ pub(crate) fn view(
         stale: editor.stale,
     };
     let palette = theme.palette();
-    let rows = match editor.drawn.take() {
-        Some((at, painted, rows)) if at == key && painted == palette => rows,
-        _ => body(editor, inner, theme),
-    };
-    editor.drawn = Some((key, palette, rows.clone()));
+    let mut drawn = editor.drawn.take();
+    let rows =
+        crate::panes::cached(&mut drawn, key, palette, || body(editor, inner, theme)).clone();
+    editor.drawn = drawn;
     let mark = if editor.dirty { " ●" } else { "" };
     let extent = (total > height).then_some((total, editor.scroll_top));
     let title = format!("✎ {}{mark}", crate::render::short_path(&editor.path));

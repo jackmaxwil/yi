@@ -1,7 +1,7 @@
 ---
 issue: Refs #2663
-growth: +403 the checkpoint type, the editor's own model file and seven tests; weighed deleting the rows cache (worth 2,595 µs a frame) and folding the two seek tests into one, and kept both
-raise: crate console +403
+growth: +396 the checkpoint type, the editor's own model file and seven tests; weighed deleting the rows cache (worth 2,595 µs a frame) and folding the two seek tests into one, and kept both
+raise: crate console +396
 raise: tests +289
 raise: comments +11
 cut: crates/console/src/model.rs | pub primed: Option<(usize, yi_tui::highlight::Lang)>, | replaced by the parse checkpoints in primes.rs; Editor itself moved to editor_model.rs, re-exported from model

@@ -49,12 +49,6 @@ impl Primes {
             lang = state.clone();
         }
         while at < row {
-            let ahead = self.points.partition_point(|(before, _)| *before <= at);
-            if let Some((next, state)) = self.points.get(ahead).filter(|(next, _)| *next <= row) {
-                at = *next;
-                lang = state.clone();
-                continue;
-            }
             let Some(line) = rows.get(at) else {
                 break;
             };
