@@ -847,4 +847,4 @@ fireworks provider | `fireworks::the_bundled_flash_entry_carries_its_route_limit
 fireworks provider | `fireworks::the_generated_catalog_matches_the_bundled_floor` (T0)
 fireworks provider | `fireworks::a_fireworks_turn_sends_max_tokens_effort_and_the_session_cache_key` (T0)
 fireworks provider | `fireworks::a_fireworks_assistant_turn_carries_reasoning_content_back` (T0)
-fireworks provider | `fireworks_login::the_login_list_names_fireworks_and_a_piped_key_reaches_the_store` (T2)
+fireworks provider | `cli_surfaces::login_logout_round_trip` (T2)

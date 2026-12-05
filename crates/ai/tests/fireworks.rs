@@ -6,7 +6,7 @@ use std::error::Error;
 use serde_json::{Value, json};
 use yi_ai::catalog::{Catalog, calculate_cost};
 use yi_ai::openai::{OpenAiOptions, build_params};
-use yi_ai::refresh::catalog_from;
+use yi_ai::refresh::{catalog_from, list_url};
 use yi_types::model::{Effort, Model};
 
 use crate::openrouter::history_context;
@@ -17,6 +17,7 @@ type TestResult = Result<(), Box<dyn Error>>;
 /// with its flash model and one router.
 const MODELS_DEV: &str = include_str!("fixtures/models_dev_2026-12-04.json");
 const FLASH: &str = "accounts/fireworks/models/glm-5p3-flash";
+const MODELS_URL: &str = "https://api.fireworks.ai/inference/v1/models";
 
 fn bundled(id: &str) -> Result<Model, Box<dyn Error>> {
     (Catalog::bundled().get("fireworks", id).cloned())
@@ -94,4 +95,23 @@ fn a_fireworks_assistant_turn_carries_reasoning_content_back() -> TestResult {
     assert!(thinking["messages"][2].get("reasoning_content").is_some());
     assert!(thinking.get("reasoning_effort").is_none());
     Ok(())
+}
+
+/// A refresh reads this URL and `yi catalog` checks it at the wall: with the arm deleted, a
+/// refresh reports no adapter and the row reads `bundled only`, and cursor's own endpoint stops
+/// being named at all.
+#[test]
+fn the_providers_with_a_model_list_name_their_urls() {
+    assert_eq!(list_url("fireworks").as_deref(), Some(MODELS_URL));
+    assert_eq!(
+        list_url("cursor").as_deref(),
+        Some(yi_ai::cursor::MODELS_URL)
+    );
+}
+
+/// The other half of `yi login fireworks`: deleting the row leaves an exported key resolving to
+/// nothing, so every Fireworks turn refuses while the variable is set.
+#[test]
+fn a_fireworks_key_has_its_environment_variable() {
+    assert!(yi_types::PROVIDER_KEY_VARS.contains(&("fireworks", "FIREWORKS_API_KEY")));
 }

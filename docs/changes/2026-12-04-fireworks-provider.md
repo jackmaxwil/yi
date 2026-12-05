@@ -1,7 +1,7 @@
 ---
 issue: Closes #2661
 shares: #2660 this branch's two YI_DESIGN lines name Fireworks among the `openai-completions` providers and in the credential list, while #2660's design-doc edit is the skill router's
-raise: crate ai +26, crate oauth +7, crate types +2, tests +153, comments +3
+raise: crate ai +27, crate oauth +7, crate types +2, tests +124, comments +3
 ledger=: fireworks provider | 5 | core | M | M | `fireworks` is a shipped provider: 44 bundled entries generated from models.dev (19 models and 25 routers, cost and limits included), `yi login fireworks` storing a pasted key or `FIREWORKS_API_KEY`, `openai-completions` on `https://api.fireworks.ai/inference/v1`, `reasoning_content` replayed in history, the session id on `prompt_cache_key`, an effort ladder of low/high/max, and a refresh that maps Yi's `fireworks` id to models.dev's `fireworks-ai`; a thinking-off turn sends no effort, so Fireworks runs its own default
 ---
 Fireworks speaks the OpenAI chat-completions API, so it needs no new wire: `yi ask --model

@@ -53,6 +53,7 @@ pub fn list_url(provider: &str) -> Option<String> {
             "anthropic" => "https://api.anthropic.com/v1/models",
             "openai" => "https://api.openai.com/v1/models",
             "openrouter" => "https://openrouter.ai/api/v1/models",
+            "cursor" => crate::cursor::MODELS_URL,
             "fireworks" => "https://api.fireworks.ai/inference/v1/models",
             "kimi" => return crate::kimi::api_base().map(|base| format!("{base}/models")),
             _ => return None,
