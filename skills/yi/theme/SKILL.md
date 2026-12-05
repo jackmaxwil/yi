@@ -13,13 +13,14 @@ description: >
 Config in `~/.yi/config.json`; all of it is optional.
 
     "theme": { "callColor": true|false,   the code a tool call ran; unset or true: coloured
-               "resultColor": true|false, a tool call's result; unset or true: coloured
+               "resultColor": true|false, a tool call's result; unset or false: one grey tone
                "dark":  "<name>",         the palette on a dark terminal; unset, built in
                "light": "<name>" }        the palette on a light terminal; unset, built in
 
 ## Grey or coloured tool cards
 
-A tool card has two sides and a switch for each. Both are on unless set to `false`.
+A tool card has two sides and a switch for each. The call is on unless set to `false`; the
+result is off unless set to `true`, so a result is grey out of the box.
 
 - `theme.callColor`: the code a call ran, a shell command or a notebook cell. On, it is
   highlighted by its language. Off, it is one tone.

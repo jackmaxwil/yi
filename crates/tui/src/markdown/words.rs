@@ -27,16 +27,16 @@ fn is_path(word: &str) -> bool {
         }
     }
     let name = bare.rsplit('/').next().unwrap_or(bare);
-    let extension = name.rsplit_once('.').is_some_and(|(stem, ext)| {
+    let known = name.rsplit_once('.').is_some_and(|(stem, ext)| {
         let product = ext == "js" && RUNTIMES.contains(&stem);
         (stem.contains(char::is_alphabetic) || ext.len() > 1)
             && !product
             && stem
                 .chars()
                 .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
-            && KNOWN_EXTENSIONS.contains(&ext)
+            && (crate::highlight::names_grammar(ext) || ASSETS.contains(&ext))
     });
-    rooted || extension
+    rooted || known
 }
 
 fn line_suffix(word: &str) -> Option<&str> {
@@ -56,11 +56,9 @@ fn located(word: &str) -> Option<&str> {
 
 const RUNTIMES: [&str; 6] = ["Node", "Next", "Nuxt", "React", "Vue", "Three"];
 
-const KNOWN_EXTENSIONS: [&str; 44] = [
-    "c", "cc", "cfg", "cpp", "css", "csv", "go", "h", "hpp", "html", "ini", "java", "jpg", "js",
-    "json", "jsonl", "jsx", "kt", "lock", "log", "lua", "md", "mjs", "patch", "pdf", "php", "png",
-    "py", "pyi", "rb", "rs", "scss", "sh", "sql", "svg", "swift", "toml", "ts", "tsx", "txt",
-    "xml", "yaml", "yml", "zsh",
+/// Files a reader names that no grammar draws: the hue says "this is a path", not "code".
+const ASSETS: [&str; 11] = [
+    "png", "jpg", "jpeg", "gif", "webp", "svg", "pdf", "txt", "csv", "lock", "log",
 ];
 
 pub(crate) fn marked_words(text: &str, style: Style, theme: &Theme) -> Vec<Span<'static>> {

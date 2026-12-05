@@ -125,16 +125,17 @@ pub fn startup(config: Option<&yi_types::config::ThemeConfig>) -> Theme {
 }
 
 impl Theme {
-    /// Invariant: the call's switch and the result's each fall back to `theme.toolColor`, the
-    /// older switch for both, and every one of the three is on unless set to false.
+    /// Invariant: each side falls back to `theme.toolColor`, the older switch for both. Unset, a
+    /// call is coloured and a result is one grey tone, because a result is output, not source.
     #[must_use]
     pub fn carded(self, config: Option<&yi_types::config::ThemeConfig>) -> Self {
-        let both = config.and_then(|config| config.tool_color) != Some(false);
+        let side = |set: Option<bool>, shipped: bool| {
+            set.or(config.and_then(|config| config.tool_color))
+                .unwrap_or(shipped)
+        };
         Self {
-            call_color: config.and_then(|config| config.call_color).unwrap_or(both),
-            result_color: config
-                .and_then(|config| config.result_color)
-                .unwrap_or(both),
+            call_color: side(config.and_then(|config| config.call_color), true),
+            result_color: side(config.and_then(|config| config.result_color), false),
             ..self
         }
     }

@@ -10,7 +10,7 @@ use yi_runtime::{AgentSession, SubagentHost};
 
 use crate::app::{App, Command, TuiOptions, UiEvent};
 use crate::approval::AskRequest;
-use crate::capture::{RecordingBackend, write_still};
+use crate::capture::{RecordingBackend, write_still, write_styles};
 use crate::colors::Theme;
 use crate::keymap::{KeyCodeValue, SingleKey, default_keymap};
 
@@ -165,6 +165,14 @@ pub fn keep_frame(
             let path = dir.join(format!("{index:04}.txt"));
             // A dump that silently failed to land reads downstream as a frame that never differed.
             std::fs::write(&path, &frame).map_err(|e| format!("frame {}: {e}", path.display()))?;
+            let styles_dir = styles_dir(dir);
+            std::fs::create_dir_all(&styles_dir)
+                .map_err(|e| format!("frame styles {}: {e}", styles_dir.display()))?;
+            write_styles(
+                &styles_dir.join(format!("{index:04}.styles.jsonl")),
+                backend.buffer(),
+            )
+            .map_err(|e| format!("frame styles {}: {e}", styles_dir.display()))?;
             *index = index.saturating_add(1);
             *last = frame;
         }
@@ -182,7 +190,20 @@ fn write_snap(dir: Option<&Path>, name: &str, backend: &RecordingBackend) -> Res
     let still = dir.join(format!("snap-{name}.cast"));
     write_still(&still, backend.buffer()).map_err(|e| format!("snap {}: {e}", still.display()))?;
     let text = dir.join(format!("snap-{name}.txt"));
-    std::fs::write(&text, backend.screen()).map_err(|e| format!("snap {}: {e}", text.display()))
+    std::fs::write(&text, backend.screen()).map_err(|e| format!("snap {}: {e}", text.display()))?;
+    let styles_dir = styles_dir(dir);
+    std::fs::create_dir_all(&styles_dir)
+        .map_err(|e| format!("snap styles {}: {e}", styles_dir.display()))?;
+    let styles = styles_dir.join(format!("snap-{name}.styles.jsonl"));
+    write_styles(&styles, backend.buffer()).map_err(|e| format!("snap {}: {e}", styles.display()))
+}
+
+/// Frame styles and the paint counts live beside the frames dir, never in it: a frame reader
+/// walks every entry there, and a sidecar or a subdirectory would be read as a frame.
+fn styles_dir(frames: &Path) -> PathBuf {
+    frames
+        .parent()
+        .map_or_else(|| PathBuf::from("styles"), |parent| parent.join("styles"))
 }
 
 pub fn frame_matches(backend: &RecordingBackend, text: &str, whole_row: bool) -> bool {
@@ -696,6 +717,14 @@ pub fn run_headless(
     {
         eprintln!("error: snap {}: {error}", path.display());
         exit_code = 1;
+    }
+    if let Some(dir) = &drive.frames_dir {
+        let styles = styles_dir(dir);
+        if let Err(error) = std::fs::create_dir_all(&styles)
+            .and_then(|()| crate::metrics::snapshot().write(&styles.join("paint.json")))
+        {
+            eprintln!("error: paint counts: {error}");
+        }
     }
     // The cast is buffered; an unflushed tail is a truncated recording.
     if let Err(error) = std::io::Write::flush(terminal.backend_mut()) {

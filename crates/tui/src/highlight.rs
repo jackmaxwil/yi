@@ -1,14 +1,15 @@
+use std::str::FromStr;
 use std::sync::OnceLock;
 
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Span;
-use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet};
+use syntect::parsing::{MatchPower, ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet};
 
 use crate::colors::{ColorTier, Over, Theme};
 
-/// A line longer than this is generated, not written, and colouring it costs
-/// more than reading it is worth.
-const LINE_CAP: usize = 4_096;
+/// A line longer than this is generated, not written, and the parse is the cost, not the spans:
+/// syntect pays for every byte it reads, so a line past the cap is not parsed at all.
+const LINE_CAP: usize = 16_384;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Token {
@@ -33,7 +34,6 @@ pub struct Lang {
     /// A parse error leaves the incremental state no longer describing the text, so colour
     /// stops for the rest of the block rather than painting the wrong words as keywords.
     poisoned: bool,
-    infer: bool,
     shell: bool,
 }
 
@@ -43,7 +43,6 @@ impl Lang {
             state: ParseState::new(syntax),
             stack: ScopeStack::new(),
             poisoned: false,
-            infer: INFERRED.contains(&syntax.name.as_str()),
             shell: syntax.scope.build_string().starts_with("source.shell"),
         }
     }
@@ -53,32 +52,41 @@ impl Lang {
     }
 }
 
-const INFERRED: [&str; 15] = [
-    "Rust",
-    "Go",
-    "Java",
-    "Kotlin",
-    "Swift",
-    "JavaScript",
-    "TypeScript",
-    "TypeScriptReact",
-    "C",
-    "C++",
-    "C#",
-    "Python",
-    "Scala",
-    "Groovy",
-    "Objective-C",
-];
+/// The grammars `build.rs` cut from bat's set, since syntect's own has no TOML or TypeScript.
+const PACK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/grammars.packdump"));
 
-/// bat's set as `build.rs` cut it, since syntect's has no TOML or TypeScript; inflated off startup.
+/// Why the pack did not decode, kept for the one notice a session says about it.
+static PACK_FAILURE: OnceLock<String> = OnceLock::new();
+
+/// The embedded pack, or an empty set: a pack that stops decoding loses the colour, never the frame.
 fn syntaxes() -> &'static SyntaxSet {
     static SET: OnceLock<SyntaxSet> = OnceLock::new();
     SET.get_or_init(|| {
         let _span = yi_types::trace::span("tui.load_syntaxes");
-        let dump: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/grammars.packdump"));
-        syntect::dumps::from_reader(dump).unwrap_or_default()
+        match decode(PACK) {
+            Ok(set) => set,
+            Err(reason) => {
+                let _ = PACK_FAILURE.set(reason);
+                SyntaxSet::new()
+            }
+        }
     })
+}
+
+/// Decodes a packed set; public so a pack that stops decoding is a tested failure, not a default.
+pub fn decode(dump: &[u8]) -> Result<SyntaxSet, String> {
+    syntect::dumps::from_reader(dump).map_err(|error| error.to_string())
+}
+
+/// The one line a session start says when the pack did not decode; none when it did.
+pub fn pack_notice() -> Option<String> {
+    let _ = syntaxes();
+    PACK_FAILURE.get().map(|reason| pack_notice_for(reason))
+}
+
+/// Invariant: a colour that silently stops is a lie about the file, so the reason names the effect.
+pub fn pack_notice_for(reason: &str) -> String {
+    format!("code colour is off: the grammar pack did not decode ({reason})")
 }
 
 /// Loads common grammars off-thread: syntect's first line of one cost 55-370 ms in a frame.
@@ -122,32 +130,25 @@ pub fn prewarm() {
         });
 }
 
-/// Scope prefixes, most specific first. `storage.type.numeric` is a literal's suffix and
-/// belongs to its number; every other `storage` is a keyword, as Rust scopes `let` and `usize`.
-fn scope_table() -> &'static [(Scope, Token)] {
-    static TABLE: OnceLock<Vec<(Scope, Token)>> = OnceLock::new();
+/// Scope selectors per kind. `ScopeStack::does_match` scores a stack by depth and by length, so
+/// the deepest and longest match wins: the ordering a hand table kept by row position.
+fn selectors() -> &'static [(Token, ScopeStack)] {
+    static TABLE: OnceLock<Vec<(Token, ScopeStack)>> = OnceLock::new();
     TABLE.get_or_init(|| {
         [
             ("comment", Token::Comment),
-            ("markup.inserted", Token::Str),
             ("markup.deleted", Token::Deleted),
-            ("meta.diff.range", Token::Function),
-            ("meta.diff.header", Token::Keyword),
-            ("markup.heading", Token::Type),
+            ("markup.inserted", Token::Str),
             ("markup.raw", Token::Str),
             ("string", Token::Str),
             ("constant.character.escape", Token::Str),
-            (
-                "constant.numeric.integer.decimal.file-descriptor",
-                Token::Operator,
-            ),
             ("constant.numeric", Token::Number),
             ("storage.type.numeric", Token::Number),
-            ("constant", Token::Keyword),
+            ("keyword.operator.word", Token::Keyword),
             ("keyword.operator", Token::Operator),
-            ("keyword.control.regexp", Token::Operator),
             ("keyword", Token::Keyword),
             ("storage", Token::Keyword),
+            ("constant", Token::Keyword),
             ("entity.name.function", Token::Function),
             ("support.function", Token::Function),
             ("support.macro", Token::Function),
@@ -155,7 +156,9 @@ fn scope_table() -> &'static [(Scope, Token)] {
             ("variable.annotation", Token::Function),
             ("meta.annotation", Token::Function),
             ("entity.other.attribute-name", Token::Function),
-            // JS and TS scope every plain identifier a variable: a wall of magenta.
+            ("variable.parameter.option", Token::Flag),
+            // The JavaScript and TypeScript grammars scope every identifier a variable, which
+            // reads as a wall of magenta; these rows keep those plain and nothing else.
             ("variable.other.readwrite.js", Token::Plain),
             ("variable.other.readwrite.ts", Token::Plain),
             ("variable.other.readwrite.tsx", Token::Plain),
@@ -163,16 +166,18 @@ fn scope_table() -> &'static [(Scope, Token)] {
             ("variable.other.property", Token::Plain),
             ("variable.other.constant.ts", Token::Plain),
             ("variable.other.constant.tsx", Token::Plain),
-            ("variable.parameter.option", Token::Flag),
             ("meta.group.expansion.command", Token::Plain),
             ("variable", Token::Variable),
+            ("markup.heading", Token::Type),
             ("entity.other.inherited-class", Token::Type),
             ("entity.name", Token::Type),
             ("support.type", Token::Type),
             ("support.class", Token::Type),
+            ("meta.diff.range", Token::Function),
+            ("meta.diff.header", Token::Keyword),
         ]
         .iter()
-        .filter_map(|(text, token)| Scope::new(text).ok().map(|scope| (scope, *token)))
+        .filter_map(|(text, token)| ScopeStack::from_str(text).ok().map(|stack| (*token, stack)))
         .collect()
     })
 }
@@ -184,31 +189,43 @@ fn tilde() -> Option<Scope> {
 }
 
 fn token_for(stack: &ScopeStack) -> Token {
-    for scope in stack.as_slice().iter().rev() {
-        if tilde().is_some_and(|tilde| tilde.is_prefix_of(*scope)) {
-            continue;
+    let scopes = stack.as_slice();
+    match tilde() {
+        Some(tilde) if scopes.iter().any(|scope| tilde.is_prefix_of(*scope)) => {
+            let kept: Vec<Scope> = scopes
+                .iter()
+                .copied()
+                .filter(|scope| !tilde.is_prefix_of(*scope))
+                .collect();
+            best_match(&kept)
         }
-        if let Some((_, token)) = scope_table()
-            .iter()
-            .find(|(prefix, _)| prefix.is_prefix_of(*scope))
-        {
-            return *token;
-        }
+        _ => best_match(scopes),
     }
-    Token::Plain
 }
 
-/// A word operator such as Python's `and` reads as a keyword, and a shell's function is its command.
-fn refined(token: Token, text: Option<&str>, shell: bool) -> Token {
-    let wordy = || text.is_some_and(|text| text.trim_start().starts_with(char::is_alphabetic));
+fn best_match(scopes: &[Scope]) -> Token {
+    let mut best: Option<(MatchPower, Token)> = None;
+    for (token, selector) in selectors() {
+        let Some(power) = selector.does_match(scopes) else {
+            continue;
+        };
+        if best.as_ref().is_none_or(|(seen, _)| power > *seen) {
+            best = Some((power, *token));
+        }
+    }
+    best.map_or(Token::Plain, |(_, token)| token)
+}
+
+/// A shell's function scope is the command it names.
+fn shell_command(token: Token, shell: bool) -> Token {
     match token {
-        Token::Operator if wordy() => Token::Keyword,
         Token::Function if shell => Token::Command,
         other => other,
     }
 }
 
-/// Fence names models write that no grammar answers to by name or extension.
+/// Fence names models write that no grammar answers to, and the dotfile stems a reader names by
+/// habit: `bashrc` is the shell, not an extension.
 fn alias(name: &str) -> &str {
     match name {
         "shell" => "sh",
@@ -220,22 +237,46 @@ fn alias(name: &str) -> &str {
         "golang" => "go",
         "csharp" => "cs",
         "containerfile" => "dockerfile",
+        "bashrc" | "zshrc" | "zprofile" | "profile" | "bash_profile" | "bash_aliases" => "sh",
         other => other,
     }
 }
 
+/// Whether the pack answers this extension or name at all, asked for a word that looks like a file.
+pub fn names_grammar(token: &str) -> bool {
+    !token.is_empty() && syntaxes().find_syntax_by_token(token).is_some()
+}
+
+/// Whether the pack names this file: `Makefile` is a file by its name, `go` is only an extension.
+pub fn named_grammar(name: &str) -> bool {
+    syntaxes()
+        .syntaxes()
+        .iter()
+        .any(|syntax| syntax.name == name)
+}
+
 pub fn lang_for(name: &str) -> Option<Lang> {
     let set = syntaxes();
-    let name = name
-        .rsplit(['.', '/'])
-        .next()
-        .unwrap_or(name)
-        .to_ascii_lowercase();
-    let name = alias(&name);
-    let syntax = set
-        .find_syntax_by_token(name)
-        .or_else(|| set.find_syntax_by_extension(name))?;
-    Some(Lang::new(syntax))
+    let name = name.rsplit(['.', '/']).next().unwrap_or(name);
+    if name.is_empty() {
+        return None;
+    }
+    let lower = name.to_ascii_lowercase();
+    set.find_syntax_by_token(alias(&lower)).map(Lang::new)
+}
+
+/// The names of every grammar the pack ships, so a test walks the pack rather than a hand list.
+pub fn shipped() -> Vec<&'static str> {
+    syntaxes()
+        .syntaxes()
+        .iter()
+        .map(|syntax| syntax.name.as_str())
+        .collect()
+}
+
+/// A grammar by its own name: a table test names languages, not file extensions.
+pub fn lang_named(name: &str) -> Option<Lang> {
+    syntaxes().find_syntax_by_name(name).map(Lang::new)
 }
 
 pub fn lang_for_first_line(line: &str) -> Option<Lang> {
@@ -279,12 +320,18 @@ impl Theme {
     }
 }
 
-/// Advances the parse, so the next line resumes where this one left off. The cap drops a
-/// generated line's runs, never its parse, or a later line resumes from a stale state.
+/// Advances the parse, so the next line resumes where this one left off. A line past the cap is
+/// not parsed at all: it draws plain and the state resets, which one row costs and no more.
 pub fn tokens(line: &str, lang: &mut Lang) -> Vec<(usize, usize, Token)> {
     if lang.poisoned {
         return Vec::new();
     }
+    if line.len() > LINE_CAP {
+        lang.poisoned = true;
+        crate::metrics::capped_line();
+        return Vec::new();
+    }
+    crate::metrics::parsed();
     let owned = format!("{line}\n");
     let parsing = yi_types::trace::span("tui.highlight_line");
     let parsed = lang.state.parse_line(&owned, syntaxes());
@@ -298,7 +345,7 @@ pub fn tokens(line: &str, lang: &mut Lang) -> Vec<(usize, usize, Token)> {
     for (offset, op) in ops {
         let end = offset.min(line.len());
         if end > cursor {
-            let token = refined(token_for(&lang.stack), line.get(cursor..end), lang.shell);
+            let token = shell_command(token_for(&lang.stack), lang.shell);
             if token != Token::Plain {
                 out.push((cursor, end, token));
             }
@@ -310,63 +357,12 @@ pub fn tokens(line: &str, lang: &mut Lang) -> Vec<(usize, usize, Token)> {
         }
     }
     if cursor < line.len() {
-        let token = refined(token_for(&lang.stack), line.get(cursor..), lang.shell);
+        let token = shell_command(token_for(&lang.stack), lang.shell);
         if token != Token::Plain {
             out.push((cursor, line.len(), token));
         }
     }
-    if line.len() > LINE_CAP {
-        return Vec::new();
-    }
-    if lang.infer {
-        out = with_inferred(line, out);
-    }
     merge(out)
-}
-
-fn with_inferred(line: &str, runs: Vec<(usize, usize, Token)>) -> Vec<(usize, usize, Token)> {
-    let mut out = Vec::with_capacity(runs.len());
-    let mut cursor = 0_usize;
-    for run in runs
-        .into_iter()
-        .chain(std::iter::once((line.len(), line.len(), Token::Plain)))
-    {
-        let bytes = line.as_bytes();
-        let mut at = cursor;
-        while at < run.0 {
-            let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || !b.is_ascii();
-            let starts = bytes
-                .get(at)
-                .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_' || !b.is_ascii())
-                && (at == 0 || !bytes.get(at - 1).copied().is_some_and(word));
-            if !starts {
-                at += 1;
-                continue;
-            }
-            let end = (at..run.0)
-                .find(|index| !bytes.get(*index).copied().is_some_and(word))
-                .unwrap_or(run.0);
-            let text = line.get(at..end).unwrap_or_default();
-            let token = if bytes.get(end) == Some(&b'(') {
-                Token::Function
-            } else if text.starts_with(|c: char| c.is_ascii_uppercase())
-                && text.contains(|c: char| c.is_ascii_lowercase())
-            {
-                Token::Type
-            } else {
-                Token::Plain
-            };
-            if token != Token::Plain {
-                out.push((at, end, token));
-            }
-            at = end;
-        }
-        if run.0 < run.1 {
-            out.push(run);
-        }
-        cursor = cursor.max(run.1);
-    }
-    out
 }
 
 /// Adjacent runs of one kind are one span: the grammar splits an identifier

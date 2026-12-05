@@ -376,6 +376,7 @@ impl ToolCell {
                     span.content.starts_with("… ") && span.content.ends_with(" more lines")
                 };
                 let marker = body.iter().position(elision);
+                crate::metrics::cut_card();
                 match crate::budget::cut_ends(keep, body.len(), marker, failed) {
                     Some((head, tail)) => {
                         let real = head.saturating_add(tail);
@@ -594,9 +595,20 @@ impl ToolCell {
     /// groups hits under each path rather than repeating it ten times.
     fn body(&self, theme: &Theme, cache: &mut CommandCache) -> Vec<Line<'static>> {
         let running = self.status == ToolStatus::Running;
+        let key = (theme.palette(), self.preview.len(), running);
+        match cache.painted(key) {
+            Some(rows) => {
+                crate::metrics::cache(true);
+                return rows;
+            }
+            None => crate::metrics::cache(false),
+        }
         let subject = subject_of(&self.name, &self.summary);
         let printed = cache.printed(&self.name, subject, theme);
-        crate::result_paint::body(&self.name, subject, &self.preview, running, theme, printed)
+        let rows =
+            crate::result_paint::body(&self.name, subject, &self.preview, running, theme, printed);
+        cache.keep_painted(key, rows.clone());
+        rows
     }
 
     pub fn summary_of(name: &str, argument: &str) -> String {
@@ -790,5 +802,95 @@ impl Cell {
                 vec![crate::section::named(text, name_accent(accent_name), width)]
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::colors::ColorTier;
+
+    fn read_cell() -> ToolCell {
+        ToolCell {
+            name: "read".to_owned(),
+            call_id: String::new(),
+            status: ToolStatus::Done,
+            summary: ToolCell::summary_of("read", "crates/tui/src/lib.rs"),
+            digest: None,
+            preview: vec!["4:pub fn main() {".to_owned(), "5:}".to_owned()],
+            elapsed_ms: 0,
+            calls: 1,
+            details: serde_json::json!({}),
+        }
+    }
+
+    /// Dies with a card re-parsing every row on every frame, which is what a redraw cost before
+    /// the cache: one syntect parse a row.
+    #[test]
+    fn a_second_paint_of_one_card_parses_nothing() {
+        let theme = Theme::new(ColorTier::TrueColor, true);
+        let cell = read_cell();
+        let mut cache = crate::result_paint::CommandCache::default();
+        let first = cell.body(&theme, &mut cache);
+        let parsed = crate::metrics::snapshot().parses;
+        assert!(parsed > 0, "the first paint reads the rows");
+        let second = cell.body(&theme, &mut cache);
+        assert_eq!(second.len(), first.len());
+        assert_eq!(
+            crate::metrics::snapshot().parses,
+            parsed,
+            "the cache paints the same rows"
+        );
+    }
+
+    /// Dies with a paint nothing measures: a grammar row and a prose row would read the same.
+    #[test]
+    fn a_colour_report_counts_rows_by_grammar_and_prose() {
+        crate::metrics::reset();
+        let theme = Theme::new(ColorTier::TrueColor, true);
+        let cell = read_cell();
+        let mut cache = crate::result_paint::CommandCache::default();
+        let first = cell.body(&theme, &mut cache).len();
+        assert!(first > 0);
+        let _ = cell.body(&theme, &mut cache);
+        let counts = crate::metrics::snapshot();
+        assert!(counts.grammar_rows >= 2, "{counts:?}");
+        assert_eq!(counts.prose_rows, 0, "{counts:?}");
+        assert_eq!(counts.cache_misses, 1, "{counts:?}");
+        assert_eq!(counts.cache_hits, 1, "{counts:?}");
+    }
+
+    /// Dies with the counts reaching no file, which is what a report has to read.
+    #[test]
+    fn a_paint_snapshot_is_written_beside_the_frames() -> std::io::Result<()> {
+        crate::metrics::reset();
+        crate::metrics::grammar_row();
+        crate::metrics::prose_row();
+        let dir = std::env::temp_dir().join(format!("yi-paint-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        crate::metrics::snapshot().write(&dir.join("paint.json"))?;
+        let raw = std::fs::read(dir.join("paint.json"))?;
+        let read: serde_json::Value = serde_json::from_slice(&raw)?;
+        assert_eq!(read["grammarRows"], 1, "{read}");
+        assert_eq!(read["proseRows"], 1, "{read}");
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    /// Dies with the two quiet losses silent: a line past the cap and a row the card folded.
+    #[test]
+    fn the_caps_count_themselves() -> Result<(), Box<dyn std::error::Error>> {
+        crate::metrics::reset();
+        let mut lang = crate::highlight::lang_for("rust").ok_or("no rust grammar")?;
+        let long = format!("\"{}\"", "a".repeat(20_000));
+        assert!(crate::highlight::tokens(&long, &mut lang).is_empty());
+        let theme = Theme::new(ColorTier::TrueColor, true);
+        let mut cell = read_cell();
+        cell.preview = vec![format!("4:let line = \"{}\";", "word ".repeat(400))];
+        let _ = Cell::Tool(cell).lines(30, &theme, TranscriptMode::Verbose, 0);
+        let counts = crate::metrics::snapshot();
+        assert_eq!(counts.capped_lines, 1, "{counts:?}");
+        assert!(counts.folded_rows > 0, "{counts:?}");
+        Ok(())
     }
 }

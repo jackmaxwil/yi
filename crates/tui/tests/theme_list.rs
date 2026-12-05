@@ -194,13 +194,15 @@ fn a_launch_paints_the_theme_config_names_for_its_ground() -> TestResult {
     assert_eq!(painted, [dark, light], "a dark then a light terminal");
     // (toolColor, callColor, resultColor) as config.json holds them, and what a card then wears.
     for (set, want) in [
-        ((None, None, None), (true, true)),
+        ((None, None, None), (true, false)),
         ((Some(false), None, None), (false, false)),
-        ((None, Some(false), None), (false, true)),
+        ((None, Some(false), None), (false, false)),
         ((None, None, Some(false)), (true, false)),
+        ((None, None, Some(true)), (true, true)),
         ((Some(false), Some(true), None), (true, false)),
         ((Some(false), None, Some(true)), (false, true)),
         ((Some(true), Some(false), Some(false)), (false, false)),
+        ((Some(true), None, None), (true, true)),
     ] {
         let config = yi_types::config::ThemeConfig {
             tool_color: set.0,

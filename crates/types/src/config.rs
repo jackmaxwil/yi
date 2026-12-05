@@ -767,11 +767,11 @@ pub enum CompleteEngine {
 pub struct ThemeConfig {
     pub dark: Option<String>,
     pub light: Option<String>,
-    /// `theme.toolColor`: the older switch for both sides of a tool card, read where `callColor` or `resultColor` is unset; on unless false.
+    /// `theme.toolColor`: the older switch for both sides of a tool card, read where `callColor` or `resultColor` is unset; off unless true.
     pub tool_color: Option<bool>,
     /// `theme.callColor`: colour the code a tool call ran; false draws it in one tone.
     pub call_color: Option<bool>,
-    /// `theme.resultColor`: colour a tool call's result; false draws it in one grey tone.
+    /// `theme.resultColor`: colour a tool call's result; off unless true, so a result is one grey tone.
     pub result_color: Option<bool>,
 }
 
