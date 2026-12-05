@@ -416,8 +416,7 @@ pub(crate) fn render(report: &BriefReport, name: &str) -> String {
     lines.join("\n")
 }
 
-/// Appends a line to a spawn reply's `next`, the field a model reads as what to do next.
-pub(super) fn note(reply: &mut Map<String, Value>, line: &str) {
+pub(super) fn note(reply: &mut Map<String, Value>, line: &str, first: bool) {
     let existing = reply
         .get("next")
         .and_then(Value::as_str)
@@ -425,6 +424,7 @@ pub(super) fn note(reply: &mut Map<String, Value>, line: &str) {
         .trim_end();
     let text = match existing {
         "" => line.to_owned(),
+        existing if first => format!("{line}\n{existing}"),
         existing => format!("{existing}\n{line}"),
     };
     reply.insert("next".to_owned(), text.into());

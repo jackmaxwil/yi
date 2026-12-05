@@ -614,10 +614,10 @@ impl SubagentHost {
         let mut reply = service::handle(&child_id, &session_name, spawn_dir.path(), &model);
         if let Some(left_out) = left_out {
             (self.options.notice)(&format!("{session_name}: {left_out}"), None);
-            note(&mut reply, &left_out);
+            note(&mut reply, &left_out, true);
         }
         if let Some(text) = loaded {
-            note(&mut reply, &text);
+            note(&mut reply, &text, false);
         }
         Ok(reply)
     }

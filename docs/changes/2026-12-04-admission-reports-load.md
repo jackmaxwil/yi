@@ -1,8 +1,8 @@
 ---
 decision: A spawn is refused only on memory or disk, and a loaded host rides the spawn's reply | the load average counts every job on the machine, so a browser, another lane's dist build and a guardrail scan refused child fan-out on a box with idle capacity, and every refusal incident recorded beside the gate was a false one | restore the load branch in admission::admit and drop note_next's host line from SubagentHost::spawn
-raise: comments +7
+raise: comments +6
 raise: crate runtime +68
-raise: tests +116
+raise: tests +114
 decision: A session weighs the children it holds, not itself, against the family cap and the host gate | the root's own kernel is filed in the same family map as its children's, so a session with no children read as one live, the first-child carve-out could never apply, and reaping a child could never lift the count to zero | count KernelServiceMap::live instead of children in SubagentHost::spawn and drop the own-name field
 cut: crates/runtime/src/admission.rs | return refuse(Resource::Cpu, load, load_cap, live); | the gate reports a loaded host to the spawner instead of refusing it
 cut: crates/cli/tests/acp_host.rs | let refusal = reply["error"]["message"].as_str().unwrap_or_default(); | the drive reads the notice in the reply, so there is no refusal message left
