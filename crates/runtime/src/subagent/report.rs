@@ -430,16 +430,6 @@ pub(super) fn note(reply: &mut Map<String, Value>, line: &str) {
     reply.insert("next".to_owned(), text.into());
 }
 
-/// A loaded host rides the reply, because the gate refuses only what a child cannot start without.
-pub(super) fn note_host(reply: &mut Map<String, Value>, load: Option<crate::admission::Load>) {
-    if let Some(load) = load {
-        note(
-            reply,
-            &format!("the host is loaded ({load}); children run slowly, so keep the fan-out small"),
-        );
-    }
-}
-
 pub(super) fn child_entry(child_id: &str, record: &ChildRecord) -> Value {
     json!({
         "rlm_child_id": child_id,

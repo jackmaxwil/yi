@@ -175,9 +175,8 @@ pub type ChildFactory = dyn Fn(ChildBuild<'_>) -> Result<AgentSession, String> +
 pub type NoticeFn = dyn Fn(&str, Option<crate::session::StillNews>) + Send + Sync;
 pub type AttributeFn = dyn Fn(&Usage) + Send + Sync;
 pub type FinishFn = dyn Fn(String, ChildExit, Option<String>) -> bool + Send + Sync;
-pub type AdmissionFn = dyn Fn(&Path, usize) -> Result<Option<crate::admission::Load>, crate::admission::Refusal>
-    + Send
-    + Sync;
+pub type AdmissionFn =
+    dyn Fn(&Path, usize) -> Result<Option<String>, crate::admission::Refusal> + Send + Sync;
 
 pub struct SubagentHostOptions {
     pub depth: u8,
@@ -617,7 +616,9 @@ impl SubagentHost {
             (self.options.notice)(&format!("{session_name}: {left_out}"), None);
             note(&mut reply, &left_out);
         }
-        report::note_host(&mut reply, loaded);
+        if let Some(text) = loaded {
+            note(&mut reply, &text);
+        }
         Ok(reply)
     }
 

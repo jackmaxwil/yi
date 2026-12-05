@@ -36,40 +36,6 @@ pub enum Admission {
     Refuse(Refusal),
 }
 
-/// A reading of the machine's own load, reported to a spawner and never refused on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Load {
-    pub milli: u64,
-    pub cpus: NonZeroUsize,
-}
-
-impl Load {
-    pub fn cap_milli(&self) -> u64 {
-        u64::try_from(self.cpus.get())
-            .unwrap_or(u64::MAX)
-            .saturating_mul(LOAD_PER_CPU_MILLI)
-    }
-
-    fn heavy(&self) -> bool {
-        self.milli > self.cap_milli()
-    }
-}
-
-impl fmt::Display for Load {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let cores = match self.cpus.get() {
-            1 => "1 processor".to_owned(),
-            many => format!("{many} processors"),
-        };
-        write!(
-            f,
-            "load average x1000 (1 minute) is {} on {cores}, over the {} the host is sized for",
-            self.milli,
-            self.cap_milli()
-        )
-    }
-}
-
 impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (what, have, need) = match self.resource {
@@ -190,11 +156,11 @@ pub fn pinned(text: &str) -> Option<HostSample> {
     Some(host)
 }
 
-pub fn check(lanes_volume: &Path, live: usize) -> Result<Option<Load>, Refusal> {
+pub fn check(lanes_volume: &Path, live: usize) -> Result<Option<String>, Refusal> {
     let host = host(lanes_volume);
     match admit(&host, live) {
         Admission::Refuse(refusal) => Err(refusal),
-        Admission::Admit => Ok(load_of(&host)),
+        Admission::Admit => Ok(loaded_notice(&host)),
     }
 }
 
@@ -207,12 +173,21 @@ fn host(lanes_volume: &Path) -> HostSample {
         .unwrap_or_else(|| sample(lanes_volume))
 }
 
-fn load_of(host: &HostSample) -> Option<Load> {
-    let load = Load {
-        milli: host.load1_milli?,
-        cpus: host.cpus,
-    };
-    load.heavy().then_some(load)
+fn loaded_notice(host: &HostSample) -> Option<String> {
+    let milli = host.load1_milli?;
+    let cpus = host.cpus.get();
+    let cap = u64::try_from(cpus)
+        .unwrap_or(u64::MAX)
+        .saturating_mul(LOAD_PER_CPU_MILLI);
+    (milli > cap).then(|| {
+        let cores = match cpus {
+            1 => "1 processor".to_owned(),
+            many => format!("{many} processors"),
+        };
+        format!(
+            "the host is loaded (load average x1000 (1 minute) is {milli} on {cores}, over the {cap} the host is sized for); children run slowly, so keep the fan-out small"
+        )
+    })
 }
 
 /// Incident: a CI job held to 3 of its machine's 12 processors weighed the whole machine's load of 18
@@ -308,17 +283,16 @@ mod tests {
             ..roomy()
         };
         assert_eq!(admit(&sample, 3), Admission::Admit);
-        let Some(load) = load_of(&sample) else {
+        let Some(text) = loaded_notice(&sample) else {
             return Err("expected a load report".into());
         };
-        assert_eq!((load.milli, load.cap_milli()), (40_000, 32_000));
-        let text = load.to_string();
+        assert!(text.starts_with("the host is loaded"), "{text}");
         assert!(text.contains("40000") && text.contains("32000"), "{text}");
         let calm = HostSample {
             load1_milli: Some(1_000),
             ..roomy()
         };
-        assert_eq!(load_of(&calm), None, "a calm host says nothing");
+        assert_eq!(loaded_notice(&calm), None, "a calm host says nothing");
         Ok(())
     }
 

@@ -40,6 +40,7 @@ pub(crate) struct Setup {
     pub(crate) resolver: Option<Arc<yi_runtime::fetch::Resolver>>,
     pub(crate) kernel: Option<Hook>,
     pub(crate) admission: Option<Arc<yi_runtime::subagent::AdmissionFn>>,
+    pub(crate) family_live: Option<Arc<yi_runtime::fetch::KernelServiceMap>>,
     /// The parent's history as a fork is seeded from it.
     pub(crate) history: Script,
 }
@@ -57,6 +58,7 @@ impl Default for Setup {
             resolver: None,
             kernel: None,
             admission: None,
+            family_live: None,
             history: Script::default(),
         }
     }
@@ -83,6 +85,7 @@ pub(crate) fn family_with(
         resolver,
         kernel,
         admission,
+        family_live,
         history,
     } = setup;
     let model = model.unwrap_or_else(|| faux_model(window));
@@ -180,7 +183,7 @@ pub(crate) fn family_with(
         attribute: Arc::new(|_| {}),
         store: Arc::new(move || parent.clone()),
         plans_dir: root.join("plans"),
-        family_live: yi_runtime::fetch::KernelServiceMap::new(),
+        family_live: family_live.unwrap_or_else(yi_runtime::fetch::KernelServiceMap::new),
     });
     let host = Arc::new(host);
     if let Some(admission) = admission {
@@ -482,16 +485,33 @@ async fn a_spawn_tells_admission_the_child_count_and_reports_a_loaded_host() -> 
         if let Ok(mut heard) = sink.lock() {
             heard.push(live);
         }
-        Ok(Some(yi_runtime::admission::Load {
-            milli: 40_000,
-            cpus: std::num::NonZeroUsize::MIN.saturating_add(7),
-        }))
+        Ok(Some(
+            "the host is loaded (load average x1000 is 40000)".to_owned(),
+        ))
     });
+    let map = yi_runtime::fetch::KernelServiceMap::new();
+    let kernel = Arc::new(yi_runtime::KernelService::new(
+        yi_runtime::KernelServiceOptions {
+            cwd: std::env::temp_dir(),
+            home: std::env::temp_dir(),
+            session_dir: None,
+            family_dir: None,
+            host: Arc::new(yi_runtime::HostRegistry::default()),
+            on_restore: None,
+            on_boot: None,
+            sandbox: None,
+            snapshot_key: None,
+            cell_ceiling: None,
+            per_session_state: false,
+        },
+    ));
+    map.insert("main", &kernel);
     let family = family_with(
         4,
         Arc::default(),
         Setup {
             admission: Some(admission),
+            family_live: Some(Arc::clone(&map)),
             ..Setup::default()
         },
     )?;
@@ -514,6 +534,7 @@ async fn a_spawn_tells_admission_the_child_count_and_reports_a_loaded_host() -> 
         vec![0, 1],
         "a spawn hears the children it holds, never itself"
     );
+    drop(kernel);
     Ok(())
 }
 

@@ -339,10 +339,7 @@ fn wire_fetch(
         &wiring.cwd,
     );
     let transcripts = Arc::new(transcripts.walled_by(&wiring.wall));
-    let agent = wiring
-        .parent_link
-        .as_ref()
-        .map_or_else(|| "main".to_owned(), |link| link.child_name.clone());
+    let agent = wiring.own_name();
     let mut resolver = crate::fetch::Resolver::for_child(
         wiring.cwd.clone(),
         wiring.wall.clone(),
@@ -436,10 +433,7 @@ fn wire_plan_request(
         deliver,
         log,
     ));
-    let todo_actor = wiring
-        .parent_link
-        .as_ref()
-        .map_or_else(|| "main".to_owned(), |link| link.child_name.clone());
+    let todo_actor = wiring.own_name();
     let todos = crate::todo::TodoStore::new(session.store_handle(), todo_actor);
     let mut ops: Arc<dyn crate::plan::ops::OpSink> =
         Arc::new(crate::plan::ledger::SessionOpSink(session.store_handle()));
