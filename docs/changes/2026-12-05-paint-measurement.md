@@ -1,4 +1,5 @@
 ---
+issue: #2667
 decision: a paint counts itself in eight always-on counters and a headless run writes them beside its frames as `paint.json`, which `just colour-report` prints; nothing about a colour claim is argued from a screenshot again | the audit found no number anywhere for how much of a view carries a grammar, and the first run of the report showed the figure was zero of 4,413 rows in the tool-highlight scene | reversible by deleting the counters and the recipe, which nothing else reads
 raise: crate tui +168, tests +35, comments +6
 ledger+: TUI | a headless run writes what its paint did beside its frames, and `just colour-report <frames>` prints rows by grammar against rows by prose, parses, cache hits and misses, lines past the cap, folded rows and cards cut by the budget (`cell::tests::a_colour_report_counts_rows_by_grammar_and_prose`, T0)
