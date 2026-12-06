@@ -2147,9 +2147,13 @@ def in_worker(work, op, args):
         if "YI_BIN" in env:
             # Invariant: root's copy outside the worker's tree: the user can run this yi and never replace it.
             env["YI_BIN"] = shutil.copy2(env["YI_BIN"], work.parent / "yi")
-        pristine = work.parent / "yi-home"
-        shutil.copytree(pathlib.Path(moved["HOME"], ".yi"), pristine, symlinks=True,
-                        ignore=lambda _, names: [n for n in names if KEPT_HOME.fullmatch(n)])
+        pristine, home = work.parent / "yi-home", pathlib.Path(moved["HOME"], ".yi")
+        # Incident: the box job's HOME holds no yi home, and copying the missing one failed every PR's box gate.
+        shutil.rmtree(pristine, ignore_errors=True)
+        if home.is_dir():
+            shutil.copytree(home, pristine, symlinks=True, ignore=lambda _, names: [n for n in names if KEPT_HOME.fullmatch(n)])
+        else:
+            pristine.mkdir()
         sh(work, "chmod", "-R", "a+rX,go-w", str(pristine))
     with tempfile.TemporaryFile("w+") as asked, tempfile.TemporaryFile("w+") as out, tempfile.TemporaryFile("w+") as err:
         # Invariant: the keys cross on stdin, so the worker's own environment, which a gate of its user can read, holds none.
@@ -4427,6 +4431,8 @@ def credential_cases(tmp):
     errs, dump, bin_dir = [], tmp / "envs", tmp / "probe-bin"
     for made in (dump, bin_dir):
         made.mkdir(parents=True)
+    # Incident: as root the worker drops PR code to another user, whose probes could not write here, so every gate went red.
+    dump.chmod(0o1777)
     for name in ("cargo", "just"):
         (bin_dir / name).write_text(probe(dump))
         (bin_dir / name).chmod(0o755)
