@@ -700,6 +700,22 @@ impl AcpState {
                 }
                 Ok(method::text(reply))
             }
+            "_yi/secret" => {
+                let (session, _) = found?;
+                let name = params
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let value = params
+                    .get("value")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let (ok, text) = match session.keep_secret(name, value) {
+                    Ok(note) => (true, note),
+                    Err(reason) => (false, reason),
+                };
+                Ok(json!({ "ok": ok, "text": text }))
+            }
             "_yi/heartbeat" => {
                 let (session, session_id) = found?;
                 let service = session
