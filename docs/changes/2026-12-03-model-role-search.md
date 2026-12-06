@@ -1,4 +1,6 @@
 ---
+version: 0.1291.0
+decisions: D778
 ledger~: console settings pane | a typed row opens its editor | a typed row opens its editor, the Models tab is cards grouped by job (Chat, Helpers, Search) with a sentence each, Main model merging `model` and `models.primary`, a role picked by fuzzy search over the models the daemon lists in `_yi/settings` and the tuning rows folded under Advanced (`a`), and a helper left unset (advisor, selector, rewriter, suggester) flagged on the page and named in a solo session's start notice
 issue: Closes #2597
 decision: Enter in a model search saves the model the list highlights; a typed `provider/id` is saved only when no listed model matches it | typing `openai/` to narrow the list and pressing Enter saved `openai/`, a model that does not exist, while the screen highlighted a real one | reversible by letting `search::key` in yi-console prefer a whole typed route again

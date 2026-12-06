@@ -1,4 +1,5 @@
 ---
+version: 0.1298.0
 issue: Closes #2648
 shares: #2635 it adds a job-start step and shadow steps to autofix.yml, in lines this branch does not touch; this changes only the checkout line
 ---

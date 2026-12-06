@@ -1,4 +1,6 @@
 ---
+version: 0.1293.0
+decisions: D780
 issue: Refs #2546
 cut: none scripts/pr_review.py
 cut: none scripts/pr_autofix.py

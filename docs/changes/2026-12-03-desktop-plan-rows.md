@@ -1,4 +1,5 @@
 ---
+version: 0.1296.0
 issue: Refs #2616
 ledger+: desktop app | a `plan` call in the chat is drawn from the record on its result (`yi_types::plan_row`, as the terminal UI reads it): a row a change with its mark, word, step and title, the reason, question or note wrapped under it, `Not finished`, `Can't start`, `Failed` and `Needs you` in a filled chip, an answer button an option while the step still waits on the user, a run of the same refusal folded to one block, a step keeping the number it was listed with, and the whole list when the plan is made; the row above the composer is a panel with a row a group that counts the open plan, and the side column says the same count (`chat::pane::tests::plan`, the `chat/plan-*` scenes, T0)
 cut: desktop/crates/panes/src/chat/plan.rs | pub fn pinned(tokens: &Tokens, key: &str, plan: &Pinned) -> El { | the one row above the composer is the panel now; it counted a place in every list the session made
