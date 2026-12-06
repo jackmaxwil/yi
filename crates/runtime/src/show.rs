@@ -4,9 +4,36 @@ use serde_json::{Map, Value, json};
 use yi_tools::{Tool, ToolContext, ToolKind, ToolOutput, error_output, text_output};
 use yi_types::acp::{AcpShowOutcome, AcpShowResult, AcpShowStrength};
 
+use crate::MAX_FENCE;
+
 /// Invariant: an address names a thing and is never the thing's text, so a longer one is a
 /// mistake, refused with this cap named before it reaches the client.
 const ADDRESS_MAX_BYTES: usize = 1024;
+
+pub(crate) fn guide() -> String {
+    format!(
+        "# show\n\n\
+A sentence about a page the user cannot see asks them to imagine it. Show them instead.\n\n\
+## Picture or show\n\n\
+- A fence draws live under the reply, and a press opens it in the browser pane. A fence that \
+throws or draws nothing comes back to you once before the turn ends.\n\
+- A file worth reading (the line you changed, the failing test, the setting that decides): `show` \
+it at that line, and say in the reply what they are looking at.\n\
+- Both, when the reply is about a change to something visible: the file at the line that made it.\n\n\
+## Fences that draw\n\n\
+- Self-contained: inline styles and scripts. A script from a CDN loads; a file beside the reply \
+does not, since the page is served alone.\n\
+- SVG over canvas: canvas charts (Chart.js) draw blank in the page engine; SVG ones (d3) draw.\n\
+- At most {MAX_FENCE} characters; a longer fence is not drawn. Write it to a `.html` \
+file and `show` that file.\n\n\
+## When it is not shown\n\n\
+- `That session is not on screen.`: the user is looking at another session. Name the file in the \
+reply instead.\n\
+- `... shows files; this address is not one.`: only files are shown today. Draw the thing as a \
+fence, or give its address in the reply.\n\
+- `No display answered`: carry on; the reply names the file."
+    )
+}
 
 /// One thing the model points at for the attached client to show.
 pub struct ShowAsk<'a> {
@@ -86,7 +113,7 @@ impl Tool for ShowTool {
     }
 
     fn description(&self) -> &str {
-        "Put a file in front of the user on their display, optionally at a line. `peek` and `tab` never interrupt them; `front` comes forward only if they are idle, else it waits as a tab. The result says which happened. Point at what you want read; do not show every file you touch."
+        "The user watches this session on a display: bring them along. When your work has something to see (a page, a UI, a chart, a diagram), draw it in your reply as an `html` or `svg` fenced block. This tool puts a file in front of them, optionally at a line. `peek` and `tab` never interrupt them; `front` comes forward only if they are idle, else it waits as a tab. The result says which happened. Point at what you want read; do not show every file you touch. Guide: read(\"yi://tools/show\")."
     }
 
     fn schema(&self) -> Value {
@@ -232,5 +259,14 @@ mod tests {
         );
         assert_eq!(asked.lock().map_err(|error| error.to_string())?.len(), 1);
         Ok(())
+    }
+
+    /// The picture rule is taught in the description the model reads every turn and in the
+    /// guide it reads on demand, and a picture is a fence in both.
+    #[test]
+    fn the_description_and_guide_teach_a_picture_as_a_fence() {
+        let (shown, _) = display(None);
+        assert!(shown.description().contains("`html` or `svg` fenced block"));
+        assert!(guide().contains("A fence draws live under the reply"));
     }
 }

@@ -223,7 +223,6 @@ fn listed_value(text: &str) -> Value {
 fn listed_text(value: &Value) -> String {
     match value.as_array() {
         Some(items) if items.iter().all(Value::is_string) => shown_value(value),
-        _ if value.is_null() => String::new(),
         _ => value.to_string(),
     }
 }
@@ -495,6 +494,7 @@ fn begin(settings: &mut Settings, options: &[acp::SessionConfigOption], how: How
                 &row.value
             };
             let text = match &row.kind {
+                _ if value.is_null() => String::new(),
                 SettingKind::List | SettingKind::Json if pane_edits(&row.id) => listed_text(value),
                 _ => shown_value(value),
             };
