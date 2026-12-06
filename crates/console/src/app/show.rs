@@ -21,15 +21,10 @@ const REFUSED_KIND: &str = "The console shows files, pages (an http or https add
     html, svg, png or jpg file) and the notebook (a kernel:// address); this address is none.";
 
 #[derive(Debug, PartialEq)]
-enum Page {
-    Web(String),
-    File(PathBuf),
-}
-
-#[derive(Debug, PartialEq)]
 enum Shown {
     File(PathBuf, Option<usize>),
-    Page(Page),
+    Web(String),
+    PageFile(PathBuf),
     Notebook,
 }
 
@@ -41,7 +36,7 @@ fn target(address: &str, cwd: &str) -> Option<Shown> {
         .iter()
         .any(|web| lower.starts_with(web))
     {
-        return Some(Shown::Page(Page::Web(address.to_owned())));
+        return Some(Shown::Web(address.to_owned()));
     }
     if lower.starts_with("kernel://") {
         return Some(Shown::Notebook);
@@ -64,7 +59,7 @@ fn target(address: &str, cwd: &str) -> Option<Shown> {
     let page = line.is_none()
         && extension.is_some_and(|ext| PAGE_FILES.contains(&ext.to_ascii_lowercase().as_str()));
     Some(match page {
-        true => Shown::Page(Page::File(path)),
+        true => Shown::PageFile(path),
         false => Shown::File(path, line),
     })
 }
@@ -156,12 +151,18 @@ impl App {
                 let name = path.rsplit('/').next().unwrap_or(path);
                 (format!("added {name} as a tab"), "it waits as a tab")
             }
-            Shown::Page(page) => {
-                let url = match self.show_page(&page, front) {
-                    Ok(url) => url,
+            Shown::Web(url) => match self.show_page(url, front) {
+                Ok(url) => (format!("opened {url} beside you"), "it opened beside them"),
+                Err(error) => return refused(&error),
+            },
+            Shown::PageFile(path) => {
+                if !path.is_file() {
+                    return refused(&format!("No such file: {}.", path.display()));
+                }
+                match self.show_page(file_url(&path), front) {
+                    Ok(url) => (format!("opened {url} beside you"), "it opened beside them"),
                     Err(error) => return refused(&error),
-                };
-                (format!("opened {url} beside you"), "it opened beside them")
+                }
             }
             Shown::Notebook => {
                 if let Err(error) = self.show_notebook(&session, front) {
@@ -202,16 +203,7 @@ impl App {
         (ids.into_iter()).find(|id| panes.get(id).is_some_and(|pane| wanted(&pane.content)))
     }
 
-    fn show_page(&mut self, page: &Page, front: bool) -> Result<String, String> {
-        let url = match page {
-            Page::Web(url) => url.clone(),
-            Page::File(path) => {
-                if !path.is_file() {
-                    return Err(format!("No such file: {}.", path.display()));
-                }
-                file_url(path)
-            }
-        };
+    fn show_page(&mut self, url: String, front: bool) -> Result<String, String> {
         let open = self
             .tab_pane(|content| matches!(content, PaneContent::Browser(page) if page.url() == url));
         match open {
@@ -379,8 +371,8 @@ mod tests {
     fn an_address_names_a_file_a_page_or_the_notebook() {
         let at = |address| target(address, "/repo");
         let file = |path: &str, line| Some(Shown::File(PathBuf::from(path), line));
-        let web = |url: &str| Some(Shown::Page(Page::Web(url.to_owned())));
-        let page_file = |path: &str| Some(Shown::Page(Page::File(PathBuf::from(path))));
+        let web = |url: &str| Some(Shown::Web(url.to_owned()));
+        let page_file = |path: &str| Some(Shown::PageFile(PathBuf::from(path)));
         assert_eq!(at("src/a.rs"), file("/repo/src/a.rs", None));
         assert_eq!(at("src/a.rs:7"), file("/repo/src/a.rs", Some(7)));
         assert_eq!(at("yi://file/src/a.rs#L7"), file("/repo/src/a.rs", Some(7)));
@@ -410,6 +402,7 @@ mod tests {
         assert_eq!(at("out/shot.gif"), file("/repo/out/shot.gif", None));
         assert_eq!(at("out/shot.gif"), file("/repo/out/shot.gif", None));
         assert_eq!(at("kernel://self/df"), Some(Shown::Notebook));
+        assert_eq!(at("KERNEL://self/df"), Some(Shown::Notebook));
         assert_eq!(at("yi://thread/t1"), None);
     }
 
