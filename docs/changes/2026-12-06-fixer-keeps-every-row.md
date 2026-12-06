@@ -1,7 +1,7 @@
 ---
 issue: Refs #2546
 cut: none scripts/pr_autofix.py
-shares: #2641 this is cut from its tip and edits the same attempt, loop and selfcheck lines; it lands after #2641, which it shows until then
+shares: #2635 it runs the fixer as a program in shadow beside the live pass this hardens; whichever lands second merges main and keeps both sides
 decision: A worker past its attempt's deadline and a grace minute is killed with its process group and ends `slow` naming its last lines, and a pass starts by taking a stale `autofix:working` off every PR | a worker that never answered held the pass and left the label on, so the queue skipped the PR until a person looked | drop the deadline in `in_worker`
 decision: What the fixer's own checks refuse in a turn (markers named by file and line, an edit inside the wall put back, a Ratchet commit the hook refuses left out by rule) goes back to the model as the next turn's task, and a refused description edit is said as its typed reason | each ended the attempt `missed` after the first turn | raise Missed again in `stage` and `accept`
 decision: Deferrals never become `failed`: past eight on one head the PR waits an hour, doubling to twelve, and is one row in an alarm; a late start counts as none | eight busy-provider deferrals labelled a PR failed for the provider's fault | count deferrals toward `failed` again
