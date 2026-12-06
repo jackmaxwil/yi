@@ -1,4 +1,6 @@
 ---
+version: 0.1318.0
+decisions: D807
 issue: Refs #2675
 raise: crate console +303, crate runtime +5, tests +224
 growth: +332 the console's show answers pages and the notebook (+95 lines of code, of which the kind table and the two openers are new and the file path is reused) and their unit tests inside the module (+102), plus stage one's teaching text (+24); weighed for deletion: the file-only refusal (folded into the kind table), a second focus-restore (the file path's own quiet split is reused), and a tab concept for the browser pane (not added: a page opens beside the user instead)
