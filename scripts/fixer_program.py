@@ -9,7 +9,7 @@ instead of made, so a shadow compares them with the live pass's on its tape.
 It decides with pr_autofix's own code (`attempt`, `decide`, the stops, the shared-red table, the tier inputs) and copies
 none of it. It runs nowhere live: in shadow it never launches a model, a worker, a gate or a checkout of pull request
 code, never pushes and never writes to the forge (#2546). autofix.yml runs it under FIXER_SHADOW=on."""
-import argparse, contextlib, datetime, functools, io, json, os, pathlib, re, subprocess, sys, tempfile, time, types
+import argparse, collections, contextlib, datetime, functools, io, json, os, pathlib, re, subprocess, sys, tempfile, time, types
 from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -95,7 +95,7 @@ class Desk(tape.Replay):
     def answer(self, seam, command, given, options):
         found = write_row(seam, command, tape.scrub(tape.as_text(given)[0], options.get("env")))
         row = self.nth(seam, command, given, options.get("env"))
-        if found and not self.muted:
+        if found and not self.muted and found not in self.acts[-1:]:
             self.acts.append(found)
         if found and row is None:
             return subprocess.CompletedProcess(command, 0, json.dumps({"id": 1, "number": 1}) if seam == "fgj" else "", "")
@@ -108,19 +108,12 @@ class Desk(tape.Replay):
             raise tape.Untaped(f"the tape holds no {seam} for {' '.join(map(str, key))}")
         return row
 
-    def pushed(self, ref):
-        """The live pass's answer to its push of `ref`, the n-th for the n-th, recorded as the program's push."""
-        rows = [row for row in self.rows if row["seam"] == "git" and "push" in row["command"] and row["command"][-1].endswith(f":refs/heads/{ref}")]
-        n = self.served.get(("push", ref), 0)
-        self.served["push", ref] = n + 1
-        if not rows:
-            # The live pass refused before pushing (a moved branch, a head not built on its base): no push to make.
-            raise LookupError(f"the live pass pushed nothing to {ref}")
-        if not self.muted:
-            self.acts.append(("push", f"refs/heads/{ref}"))
-        row = rows[min(n, len(rows) - 1)]
-        self.clock = max(self.clock, row["at"])
-        return subprocess.CompletedProcess(("git", "push"), row.get("exit", 0), row.get("stdout") or "", row.get("stderr") or "")
+    def caught_up(self, said):
+        """Each kind of call stands where the live pass's did at its word `said`: the reads made after a fix's launch, its
+        cost footer and alarms among them, were the live pass's alone, and a later read is answered as its next was."""
+        upto = next(i for i, row in enumerate(self.rows) if row is said)
+        for at, n in collections.Counter(tape.key(row["seam"], row["command"], row.get("input")) for row in self.rows[:upto]).items():
+            self.served[at] = max(self.served.get(at, 0), n)
 
     def launch(self, fields):
         if not self.muted:
@@ -154,7 +147,7 @@ def clocked(now):
 def over(desk):
     """The program's world: every forge and git call answered by the desk, the clock the live pass's, and each launch
     seam the desk's stand-in, inside `no_launch` so a seam left out still refuses."""
-    real_attempt, filtering = a.attempt, [""]
+    real_attempt, real_push, filtering = a.attempt, a.push_head, [""]
 
     def fix(*args, **options):
         raise Launched()
@@ -162,11 +155,8 @@ def over(desk):
     def conflicts(pr, repo=None, push=False):
         paths = desk.fact("conflicts", pr["number"], pr["head"]["sha"])["paths"]
         if push and not paths:
-            pushed = desk.pushed(pr["head"]["ref"])
-            if pushed.returncode and re.search(r"non-fast-forward|fetch first|rejected", pushed.stderr or ""):
-                raise LookupError(pushed.stderr)
-            if pushed.returncode:
-                raise RuntimeError(f"git push refused: {pushed.stderr}")
+            # The merge's sha is the live clone's; its push is replayed whole, so each refusal sorts as the live one did.
+            real_push(a.ROOT, pr["head"]["ref"], a.sh(a.ROOT, "git", "rev-parse", "FETCH_HEAD").stdout.strip(), pr["head"]["sha"])
         return paths
 
     def attempt(repo, pr, *args, **options):
@@ -174,7 +164,9 @@ def over(desk):
             return real_attempt(repo, pr, *args, **options)
         except Launched:
             desk.muted = False
-            return desk.fact("said", pr["number"])["said"]
+            said = desk.fact("said", pr["number"])
+            desk.caught_up(said)
+            return said["said"]
 
     def ran(work, op, args):
         # A filter the live pass could not run taped no answer, and its pass read that as a failure it moved past.
@@ -197,6 +189,7 @@ def over(desk):
              (a, "workspace"): lambda root, sha: contextlib.nullcontext(pathlib.Path("/nonexistent")), (a, "lock_job"): lambda root=None: None,
              (a, "in_worker"): ran, (tape, "launch"): launch,
              (tape, "mark"): lambda *args, **fields: None, (time, "time"): lambda: desk.clock, (time, "monotonic"): lambda: desk.clock,
+             (time, "sleep"): lambda secs: setattr(desk, "clock", desk.clock + secs),
              (a, "datetime"): clocked(lambda: desk.clock), (bot_meter, "datetime"): clocked(lambda: desk.clock)}
     readied = desk.nth("readied", ["readied"], None) or {"lanes": []}
     with no_launch(), contextlib.ExitStack() as stack:
@@ -638,9 +631,13 @@ def clock_cases():
     return bad
 
 
+def fix_stand_in(*args, **options):
+    raise Launched()
+
+
 def seam_cases():
-    """What the live pass did inside seams the shadow never runs is read from its tape: the lanes its fixes readied, a push
-    it refused before making, a filter that left no answer; and a launch the shadow reaches is a row, never a crash."""
+    """What the live pass did inside seams the shadow never runs is read from its tape: the lanes its fixes readied, a filter
+    that left no answer, the reads it made inside a fix; and a launch the shadow reaches is a row, never a crash."""
     bad = []
     with tempfile.TemporaryDirectory(prefix="yi-fixer-seams-") as tmp:
         path = pathlib.Path(tmp, "tape.jsonl")
@@ -654,12 +651,34 @@ def seam_cases():
                 bad.append("a filter the live pass left no answer to answered in the program")
             except RuntimeError:
                 pass
-        try:
-            desk.pushed("topic")
-            bad.append("a push the live pass never made answered as made")
-        except LookupError:
-            if desk.acts:
-                bad.append(f"a push the live pass never made was recorded as the program's: {desk.acts}")
+        read = lambda at, out: {"at": at, "seam": "fgj", "command": ["fgj", "api", "notes"], "input": None, "exit": 0, "stdout": out, "stderr": ""}
+        path.write_text("".join(json.dumps(row) + "\n" for row in (read(1.0, "before"), read(2.0, "after the launch"),
+                                                                  {"at": 3.0, "seam": "said", "command": ["said", "1"], "input": None, "said": "pushed"},
+                                                                  read(4.0, "after the word"))))
+        desk = Desk(path)
+        with mock.patch.object(a, "attempt", fix_stand_in), over(desk):
+            desk.nth("fgj", ["fgj", "api", "notes"], None)
+            a.attempt(None, {"number": 1})
+            if (desk.nth("fgj", ["fgj", "api", "notes"], None) or {}).get("stdout") != "after the word":
+                bad.append("a read after a fix's word was answered as one the live pass made inside the fix")
+        old, new, ref = "a" * 40, "b" * 40, "topic"
+        git = lambda at, *cmd, out="", code=0: {"at": at, "seam": "git", "command": ["git", *cmd], "input": tape.as_text(None)[0], "bytes": False,
+                                                "stdout": out, "stderr": "" if not code else "fatal: unable to access the forge: Could not resolve host: forge.example", "exit": code}
+        me = f"{r.BOT}\t{a.BOT_EMAIL}\t{r.BOT}\t{a.BOT_EMAIL}"
+        path.write_text("".join(json.dumps(row) + "\n" for row in (
+            {"at": 1.0, "seam": "conflicts", "command": ["conflicts", "1", old], "input": None, "paths": []},
+            git(2.0, "rev-parse", "FETCH_HEAD", out=new + "\n"), git(3.0, "remote", "get-url", "origin", out="https://forge.example/apex/yi.git\n"),
+            git(4.0, "rev-list", "--first-parent", "--format=%an%x09%ae%x09%cn%x09%ce", f"{old}..{new}", out=f"commit {new}\n{me}\n"),
+            git(5.0, "merge-base", "--is-ancestor", old, new), git(6.0, "ls-remote", "origin", f"refs/heads/{ref}", out=f"{old}\trefs/heads/{ref}\n"),
+            git(7.0, "push", "-q", "origin", f"{new}:refs/heads/{ref}", code=128), git(8.0, "push", "-q", "origin", f"{new}:refs/heads/{ref}"))))
+        desk = Desk(path)
+        with over(desk):
+            try:
+                a.conflicts({"number": 1, "head": {"sha": old, "ref": ref}, "base": {"ref": "main"}}, push=True)
+                if desk.acts != [("push", f"refs/heads/{ref}")]:
+                    bad.append(f"a clean merge pushed after one blip was recorded as {desk.acts}")
+            except Exception as err:
+                bad.append(f"a clean merge's push the live pass retried past a blip raised in the program: {err!r}"[:300])
         with mock.patch.object(a, "cmd_autofix", lambda args: (_ for _ in ()).throw(Refused("the fixer shadow reached a launch"))):
             try:
                 if "the pass ended early" not in program(Desk(path)):
