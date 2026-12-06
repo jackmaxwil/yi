@@ -1614,7 +1614,9 @@ Only `yi-cli` declares features: `default = ["tui"]`, `tui = ["dep:yi-tui", "dep
 | `yi --version` | 5.0 ms | minimum of 50 `hyperfine -N` runs after 10 warmups on the dist binary | `check_startup.py`, `baselines/startup_ms_budget.json` |
 | `yi ask --model faux/faux-1 hi` | 178.0 ms | the same, under a scratch HOME (kernel prewarm off) in an empty cwd under `target/` with `GIT_CEILING_DIRECTORIES` above it, so no lane is claimed | same; `--selfcheck` proves each entry can fail on a stand-in binary |
 
-The startup gate runs only after a dist build; a failed build fails it. Under `--fast` both are
+The startup gate runs only after a dist build; a failed build fails it. A reading over budget prints
+`warn startup (…) (warning only, not blocking)` and passes, since machine load decides it; missing
+hyperfine, a hyperfine error or a missing or unknown budget entry still fails. Under `--fast` both are
 skipped by a printed line. When `CI` is set, startup and the dist build are skipped because a
 shared runner cannot resolve the wall-clock budget (D68). Local full guardrails build the dist
 binary and measure startup.
