@@ -848,3 +848,5 @@ model show tool | `drive::a_kernel_show_opens_the_notebook_beside_the_chat_and_i
 chat picture links | `run_chip::an_image_link_to_a_page_or_picture_gets_a_view_chip_and_its_rows` (T0)
 background command watch | `drive::a_shown_job_is_drawn_from_its_output_until_it_exits` (T0)
 model show tool | `drive::a_shown_job_is_drawn_from_its_output_until_it_exits` (T0)
+TUI | `model_picker::a_pick_is_remembered_for_the_next_session` (T0)
+TUI | `model_picker::recency_lifts_a_worse_match_over_a_stranger` (T0)
