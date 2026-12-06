@@ -1,6 +1,7 @@
 ---
 issue: Closes #2699
 cut: none scripts/guardrails/check_guardrails.sh
+shares: #2363 #2363 signs the Mac release and touches another part of check_guardrails.sh; this adds a guard before the bot selfcheck rounds
 decision: A pull request that changes no script, workflow or kit skips the bot programs' selfchecks in its guardrails lane; the desktop lane caches its build under its own key, saved on main; the box job runs only on a ready head and on the title edit that readies it | the five shared runners were saturated and a queue candidate took 50 minutes: the fixer's selfcheck stretched guardrails from 4 to 10 minutes, the desktop lane built cold in 12-22 minutes, and box held 27% of the busy runners on draft pushes | drop the `BOTS` guard in check_guardrails.sh, the desktop `workspaces` key, and box.yml's draft condition
 ---
 
