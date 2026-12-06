@@ -37,8 +37,8 @@ use crate::scratch;
 use crate::support;
 use scratch::Scratch;
 
-use std::error::Error;
 use std::path::{Path, PathBuf};
+use std::{error::Error, sync::Arc};
 
 use yi_runtime::lane::handback::Held;
 use yi_runtime::lane::land::{
@@ -4210,9 +4210,12 @@ fn a_scoped_claim_syncs_under_the_holders_scope() -> TestResult {
     Ok(())
 }
 
-async fn spawn_reply(rig: &Rig) -> Result<(String, Vec<String>), Box<dyn Error>> {
+async fn spawn_reply(rig: &Rig, loaded: bool) -> Result<(String, Vec<String>), Box<dyn Error>> {
     let store = support::memory_store("lanes-base");
     let family = support::family(rig.root.to_path_buf(), rig.repo.clone(), store, None);
+    let host = &family.host;
+    host.admit_with(Arc::new(move |_, _| Ok(loaded.then(|| "loaded".into()))));
+
     let mut asked = serde_json::Map::new();
     asked.insert("name".to_owned(), "kid".into());
     asked.insert("role".to_owned(), "root".into());
@@ -4230,21 +4233,18 @@ async fn a_worktree_spawn_names_the_edits_its_child_starts_without() -> TestResu
     let dirty = Rig::new("base-dirty")?;
     std::fs::write(dirty.repo.join("README.md"), "edited\n")?;
     let head = git(&dirty.repo, &["rev-parse", "--short=8", "HEAD"])?;
-    let (next, notices) = spawn_reply(&dirty).await?;
-    let row = format!("the child starts at HEAD {head}, without 1 uncommitted path");
-    assert!(next.starts_with(&row), "{next}");
-    assert!(
-        notices.iter().any(|notice| notice.contains(&row)),
-        "{notices:?}"
-    );
+    for loaded in [true, false] {
+        let (next, notices) = spawn_reply(&dirty, loaded).await?;
+        let row = format!("the child starts at HEAD {head}, without 1 uncommitted path");
+        assert_eq!(next.contains("loaded"), loaded, "{next}");
+        assert!(next.starts_with(&row), "{next}");
+        assert!(notices.iter().any(|n| n.contains(&row)), "{notices:?}");
+    }
 
     let clean = Rig::new("base-clean")?;
-    let (next, notices) = spawn_reply(&clean).await?;
+    let (next, notices) = spawn_reply(&clean, false).await?;
     assert!(!next.contains("uncommitted"), "{next}");
-    assert!(
-        !notices.iter().any(|notice| notice.contains("uncommitted")),
-        "{notices:?}"
-    );
+    assert!(!notices.join("\n").contains("uncommitted"), "{notices:?}");
     Ok(())
 }
 
@@ -4254,7 +4254,7 @@ async fn a_worktree_spawn_whose_status_fails_still_names_the_head() -> TestResul
     let rig = Rig::new("base-unread")?;
     std::fs::write(rig.repo.join(".git/index"), "not an index\n")?;
     let head = git(&rig.repo, &["rev-parse", "--short=8", "HEAD"])?;
-    let (next, _) = spawn_reply(&rig).await?;
+    let (next, _) = spawn_reply(&rig, false).await?;
     let row = format!("the child starts at HEAD {head}; uncommitted paths not counted: git status");
     assert!(next.starts_with(&row), "{next}");
     assert!(next.contains("index"), "git's own cause is dropped: {next}");

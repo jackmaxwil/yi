@@ -49,6 +49,7 @@ fn host(root: &Scratch) -> (Arc<SubagentHost>, Bus) {
 fn host_with(root: &Scratch, gate: Arc<dyn Fn() + Send + Sync>) -> (Arc<SubagentHost>, Bus) {
     let (events, bus) = tokio::sync::broadcast::channel(1024);
     let host = Arc::new(SubagentHost::new(SubagentHostOptions {
+        own_name: "main".to_owned(),
         provider: Arc::new(ProviderStream::new(None)),
         depth: 0,
         max_depth: 1,

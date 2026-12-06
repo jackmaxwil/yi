@@ -92,6 +92,12 @@ fn login_logout_round_trip() -> TestResult {
         );
     }
 
+    // A shipped provider with no profile of its own takes the same pasted key.
+    assert!(stdout(&listed).contains("fireworks"), "{}", stdout(&listed));
+    let fireworks = login(&["login", "fireworks"], "fw_test_key\n")?;
+    assert_eq!(fireworks.status.code(), Some(0), "{:?}", fireworks);
+    assert!(home.join(".yi/providers/tokens/fireworks.json").exists());
+
     // A token whose profile was never written still logs out.
     std::fs::write(
         home.join(".yi/providers/tokens/lonely.json"),

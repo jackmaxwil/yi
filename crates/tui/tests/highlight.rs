@@ -246,10 +246,49 @@ fn highlighting_keeps_the_background_the_caller_set() -> TestResult {
 #[test]
 fn an_absurdly_long_line_is_left_plain() -> TestResult {
     let mut lang = lang_for("json").ok_or("json missing")?;
-    let long = format!("\"{}\"", "a".repeat(8_000));
+    let long = format!("\"{}\"", "a".repeat(20_000));
     assert!(tokens(&long, &mut lang).is_empty());
     let rendered = spans(&long, &mut lang, &theme(), Style::default());
     assert_eq!(rendered.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn colour_continues_after_a_capped_line() -> TestResult {
+    let mut lang = lang_for("rust").ok_or("rust missing")?;
+    let long = "a".repeat(16_385);
+    assert!(tokens(&long, &mut lang).is_empty());
+    assert!(
+        tokens("let x = 1;", &mut lang)
+            .iter()
+            .any(|run| run.2 == Token::Keyword)
+    );
+
+    let mut lang = lang_for("rust").ok_or("rust missing")?;
+    assert!(
+        tokens("/* comment", &mut lang)
+            .iter()
+            .any(|run| run.2 == Token::Comment)
+    );
+    assert!(tokens(&long, &mut lang).is_empty());
+    assert!(
+        tokens("still comment", &mut lang)
+            .iter()
+            .any(|run| run.2 == Token::Comment)
+    );
+    Ok(())
+}
+
+#[test]
+fn line_cap_keeps_its_exact_boundary() -> TestResult {
+    for len in [8_000, 16_384, 16_385] {
+        let mut lang = lang_for("json").ok_or("json missing")?;
+        let line = format!("\"{}\"", "a".repeat(len - 2));
+        let coloured = tokens(&line, &mut lang)
+            .iter()
+            .any(|run| run.2 == Token::Str);
+        assert_eq!(coloured, len <= 16_384, "{len} bytes");
+    }
     Ok(())
 }
 
@@ -584,21 +623,22 @@ fn a_diff_fence_colours_what_it_adds_and_removes() -> TestResult {
 
 /// Rust's grammar leaves type names and most calls unscoped; their shape still names them.
 #[test]
-fn an_unscoped_type_and_call_colour_by_shape() -> TestResult {
+fn an_unscoped_name_is_a_word() -> TestResult {
     let found = kinds("    let v: Vec<u8> = Self::bar(MAX);", "rust");
     assert!(
         found.contains(&("Vec".to_owned(), Token::Type)),
         "{found:?}"
     );
+    // The pack scopes neither `bar` nor `MAX`, and a shape is not a scope.
     assert!(
-        found.contains(&("bar".to_owned(), Token::Function)),
+        !found.contains(&("bar".to_owned(), Token::Function)),
         "{found:?}"
     );
     assert!(
         !found.contains(&("MAX".to_owned(), Token::Type)),
         "{found:?}"
     );
-    // Plain text has no shapes to read: a capitalised word is only a word.
+    // Plain text has no scopes to read: every word is a word.
     assert!(kinds("Hello World(", "txt").is_empty());
     Ok(())
 }
@@ -715,4 +755,176 @@ fn the_built_in_code_colours_stay_apart_and_clear_of_the_ground() -> TestResult 
         "{operator:?}"
     );
     Ok(())
+}
+
+/// Dies with a read of a Nix, Terraform or Zig file drawing no colour, which the 44-entry
+/// extension list did to every language it had never heard of.
+#[test]
+fn the_pack_names_the_files_a_reader_names() {
+    for name in [
+        "flake.nix",
+        "main.tf",
+        "x.proto",
+        "x.zig",
+        "Main.hs",
+        "a.ex",
+        "a.dart",
+        "Makefile",
+        "Dockerfile",
+        ".bashrc",
+        ".gitignore",
+        "Cargo.toml",
+        "src/lib.rs",
+    ] {
+        assert!(lang_for(name).is_some(), "{name} has no grammar");
+    }
+    assert!(yi_tui::highlight::named_grammar("Makefile"), "a name");
+    assert!(!yi_tui::highlight::named_grammar("go"), "an extension only");
+}
+
+/// Dies with a pack that stops decoding drawing plain results and saying nothing about it.
+#[test]
+fn a_pack_that_does_not_decode_is_an_error_not_a_default() {
+    assert!(
+        yi_tui::highlight::decode(b"not a pack").is_err(),
+        "a bad dump is an error"
+    );
+    assert!(
+        yi_tui::highlight::pack_notice().is_none(),
+        "the shipped pack decodes, so a session says nothing"
+    );
+    assert_eq!(
+        yi_tui::highlight::pack_notice_for("bad magic"),
+        "code colour is off: the grammar pack did not decode (bad magic)"
+    );
+}
+
+/// One case per grammar the pack ships, keyed by the pack's own name. A grammar nobody wrote a
+/// case for is a language whose colour is unverified, which is how eleven of them shipped broken.
+const SNIPPETS: &[(&str, &str)] = &[
+    ("Rust", "// c\npub fn main() { let n: u32 = 1; }"),
+    ("Go", "// c\nfunc main() { n := 1 }"),
+    ("Java", "// c\nclass A { int n = 1; }"),
+    ("Kotlin", "// c\nfun main() { val n = 1 }"),
+    ("Swift", "// c\nfunc main() { let n = 1 }"),
+    ("JavaScript", "// c\nconst n = 1;"),
+    ("TypeScript", "// c\nconst n: number = 1;"),
+    ("TypeScriptReact", "// c\nconst A = () => <div>{1}</div>;"),
+    ("C", "/* c */\nint main(void) { return 1; }"),
+    ("C++", "// c\nint main() { return 1; }"),
+    ("C#", "// c\nclass A { int N = 1; }"),
+    ("Python", "# c\ndef main():\n    n = 1"),
+    ("Scala", "// c\nobject A { val n = 1 }"),
+    ("Groovy", "// c\ndef n = 1"),
+    ("Objective-C", "// c\nint main() { return 1; }"),
+    ("Ruby", "# c\ndef main\n  n = 1\nend"),
+    ("PHP", "<?php\n// c\n$n = 1;"),
+    ("Bash", "# c\nn=1\necho \"$n\""),
+    ("JSON", "{\n  \"n\": 1\n}"),
+    ("YAML", "# c\nn: 1"),
+    ("TOML", "# c\nn = 1"),
+    ("Markdown", "# Title\n\n`code` and **bold**\n"),
+    ("HTML", "<!-- c -->\n<div id=\"a\">1</div>"),
+    ("CSS", "/* c */\na { color: red; }"),
+    ("SQL", "-- c\nSELECT 1 FROM t;"),
+    ("Dockerfile", "# c\nFROM rust:1\nRUN echo 1"),
+    ("Makefile", "# c\nn = 1\nall:\n\\techo $(n)"),
+    ("Diff", "--- a/x.rs\n+++ b/x.rs\n@@ -1 +1 @@\n-old\n+new"),
+    ("Lua", "-- c\nlocal n = 1"),
+    ("Zig", "// c\npub fn main() void { const n = 1; }"),
+    ("XML", "<!-- c -->\n<a n=\"1\"/>"),
+    ("INI", "; c\n[main]\nn = 1"),
+    ("Protocol Buffer", "// c\nmessage A { int32 n = 1; }"),
+    ("GraphQL", "# c\ntype A { n: Int }"),
+    ("Nix", "# c\n{ n = 1; }"),
+    ("CMake", "# c\nset(N 1)"),
+    ("Terraform", "# c\nresource \"a\" \"b\" { n = 1 }"),
+    ("DotENV", "# c\nN=1"),
+    ("Git Config", "# c\n[user]\n\\tname = x"),
+    ("Git Ignore", "# c\n*.rs"),
+    ("Haskell", "-- c\nmain = do\n  let n = 1"),
+    ("Elixir", "# c\ndefmodule A do\n  def main, do: 1\nend"),
+    ("Dart", "// c\nvoid main() { var n = 1; }"),
+    ("Git Common", "# c\n[user]\n	name = x"),
+    ("Graphviz (DOT)", "// c\ndigraph { a -> b }"),
+    ("Javadoc", "/**\n * @param n the count\n */"),
+    ("Regular Expressions (Javascript)", "^a+\\d{2}$"),
+    ("Objective-C++", "// c\nint main() { return 1; }"),
+    ("PHP Source", "<?php\n// c\n$n = 1;"),
+    ("Regular Expressions (PHP)", "^a+\\d{2}$"),
+    ("Regular Expressions (Python)", "^a+\\d{2}$"),
+    ("R", "# c\nn <- 1"),
+    ("Regular Expression", "^a+\\d{2}$"),
+    ("Bourne Again Shell (bash)", "# c\nn=1\necho \"$n\""),
+    ("Shell-Unix-Generic", "# c\nn=1\necho \"$n\""),
+    ("commands-builtin-shell-bash", "# c\nn=1\necho \"$n\""),
+    ("CMakeCommands", "message(STATUS \"n\")"),
+    ("Protocol Buffer (TEXT)", "n: 1"),
+    ("Puppet", "# c\nclass a { $n = 1 }"),
+    ("Plain Text", "just words, no code"),
+];
+
+#[test]
+fn every_grammar_the_pack_ships_colours_something() {
+    let names = yi_tui::highlight::shipped();
+    println!("{} grammars in the pack", names.len());
+    let mut missing = Vec::new();
+    let mut dead = Vec::new();
+    let mut thin = Vec::new();
+    for name in &names {
+        let Some((_, snippet)) = SNIPPETS.iter().find(|(lang, _)| lang == name) else {
+            missing.push(*name);
+            continue;
+        };
+        let Some(mut lang) = yi_tui::highlight::lang_named(name) else {
+            missing.push(*name);
+            continue;
+        };
+        let mut found: Vec<Token> = Vec::new();
+        for line in snippet.lines() {
+            found.extend(
+                tokens(line, &mut lang)
+                    .into_iter()
+                    .map(|(_, _, token)| token),
+            );
+        }
+        // Plain Text and the embedded git helper carry no scopes of their own: a grammar that
+        // joins that list without being one of these two has lost its colour.
+        if ["Plain Text", "Git Common"].contains(name) {
+            assert!(found.is_empty(), "{name} is not code: {found:?}");
+            continue;
+        }
+        if found.is_empty() {
+            dead.push(*name);
+        }
+        found.sort_by_key(|token| format!("{token:?}"));
+        found.dedup();
+        if found.len() < 2 {
+            thin.push((*name, found));
+        }
+    }
+    assert!(missing.is_empty(), "no case for {missing:?}");
+    assert!(dead.is_empty(), "no token at all in {dead:?}");
+    assert!(thin.is_empty(), "one token kind at most in {thin:?}");
+}
+
+/// Dies with a keyword and a string sharing a colour, which is what a 16-colour fallback risks.
+#[test]
+fn a_kind_keeps_a_distinct_colour_on_every_tier() {
+    for (name, tier) in [
+        ("truecolor", ColorTier::TrueColor),
+        ("ansi256", ColorTier::Ansi256),
+        ("ansi16", ColorTier::Ansi16),
+    ] {
+        let theme = Theme::new(tier, true);
+        let keyword = theme.syntax_style(Token::Keyword).fg;
+        let string = theme.syntax_style(Token::Str).fg;
+        let comment = theme.syntax_style(Token::Comment).fg;
+        assert_ne!(keyword, string, "{name}");
+        assert_ne!(keyword, comment, "{name}");
+        assert_ne!(string, comment, "{name}");
+        for kind in [Token::Type, Token::Function, Token::Number, Token::Operator] {
+            assert!(theme.syntax_style(kind).fg.is_some(), "{name} {kind:?}");
+        }
+    }
 }

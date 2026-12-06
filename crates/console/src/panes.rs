@@ -673,18 +673,6 @@ fn trace_rows(
     }
 }
 
-fn highlight_line(
-    line: &str,
-    lang: Option<&mut yi_tui::highlight::Lang>,
-    theme: &Theme,
-    base: Style,
-) -> Vec<Span<'static>> {
-    match lang {
-        Some(lang) => yi_tui::highlight::spans(line, lang, theme, base),
-        None => vec![Span::styled(line.to_owned(), base)],
-    }
-}
-
 fn capped(
     text: &str,
     lead: Span<'static>,
@@ -814,7 +802,10 @@ fn code_rows(code: &str, width: usize, full: bool, theme: &Theme) -> Vec<Line<'s
     let base = Style::default().fg(theme.text);
     let mut out = Vec::new();
     for (index, line) in lines.iter().take(shown).enumerate() {
-        let spans = highlight_line(line, lang.as_mut(), theme, base);
+        let spans = match lang.as_mut() {
+            Some(lang) => yi_tui::highlight::spans(line, lang, theme, base),
+            None => vec![Span::styled(line.to_owned(), base)],
+        };
         let depth = line.chars().take_while(|c| c.is_whitespace()).count();
         let hang = " ".repeat(depth.min(width / 2).saturating_add(4));
         let body = width.saturating_sub(gutter.saturating_add(1));
@@ -999,5 +990,45 @@ mod tests {
                 "{mime} draws as flat text"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod painter_tests {
+    use super::*;
+    use yi_tui::colors::ColorTier;
+
+    /// Dies with a notebook code cell and a tool card disagreeing about a grammar: one word was
+    /// blue in a card and plain in a notebook, which is what a second painter does.
+    #[test]
+    fn one_painter_draws_a_block_the_same_everywhere() -> Result<(), Box<dyn std::error::Error>> {
+        let theme = Theme::new(ColorTier::TrueColor, true);
+        let code = "def main():\n    n = 1";
+        let mut lang = yi_tui::highlight::lang_for(yi_tui::pycell::chip(code))
+            .ok_or("the notebook's chip names no grammar")?;
+        let base = Style::default().fg(theme.text);
+        let direct = yi_tui::highlight::spans("    n = 1", &mut lang, &theme, base);
+        let rendered = code_rows(code, 60, true, &theme);
+        let notebook: Vec<(String, Option<ratatui::style::Color>)> = rendered
+            .iter()
+            .flat_map(|line| line.spans.iter())
+            .map(|span| (span.content.to_string(), span.style.fg))
+            .collect();
+        let mut checked: usize = 0;
+        for span in &direct {
+            let text = span.content.trim();
+            if text.is_empty() {
+                continue;
+            }
+            checked = checked.saturating_add(1);
+            assert!(
+                notebook
+                    .iter()
+                    .any(|(row, fg)| row.trim() == text && *fg == span.style.fg),
+                "the notebook lost the card's colour on {text:?}: {notebook:?}"
+            );
+        }
+        assert!(checked > 0, "the fixture has nothing coloured to compare");
+        Ok(())
     }
 }
