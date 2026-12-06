@@ -473,10 +473,10 @@ def scrubbed(model=False):
     return {**env, **({"TMPDIR": os.path.realpath(env["TMPDIR"])} if env.get("TMPDIR") else {})}
 
 
-def sh(cwd, *args, env=None, input=None, check=True):
+def sh(cwd, *args, env=None, input=None, check=True, timeout=None):
     """`check` raises on a nonzero exit; a tuple names the exits that are answers, for a git whose exit 1 says something."""
     if args[0] == "git":
-        out = gitrun.run(args, cwd=cwd, text=True, env=env, input=input, timeout=forge_pr.GIT_SECS)
+        out = gitrun.run(args, cwd=cwd, text=True, env=env, input=input, timeout=timeout or forge_pr.GIT_SECS)
     else:
         out = subprocess.run(args, cwd=cwd, capture_output=True, text=True, env=env, input=input)
     if check and out.returncode not in (check if isinstance(check, tuple) else (0,)):
@@ -2398,8 +2398,9 @@ def fixed(work, pr, ask, meter, kind, rnd, tried, stopped, lanes, split=False, r
     # which beat `-c user.name`, and prior_fixes counts the bot's commits by author.
     bot = {f"GIT_{who}_{what}": value for who in ("AUTHOR", "COMMITTER")
            for what, value in (("NAME", pr_review.BOT), ("EMAIL", "yi-bot@noreply.example.invalid"))}
+    # Incident: #2666's fix was lost when its commit hook, which builds the workspace, outran git's 300 s under load.
     commit = lambda text: sh(clone, "git", "-c", "core.hooksPath=scripts/hooks", "commit", "-q", "-F", "-",
-                             input=text, env={**scrubbed(), **bot}, check=False)
+                             input=text, env={**scrubbed(), **bot}, check=False, timeout=FIX_SECS)
     # Incident: #2529's fix was priced before `cargo fmt` grew the crate 14 lines, so the hook refused its raise.
     formatted(clone)
     books = answer.books
