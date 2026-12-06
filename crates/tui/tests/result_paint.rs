@@ -804,6 +804,19 @@ fn a_fresh_config_colours_a_call_and_greys_its_result() {
     assert!(!theme.result_color, "a result is grey unset");
 }
 
+/// Dies with the older single switch greying the call too, which left a user who set it for grey
+/// results with a grey call that the settings row said was on.
+#[test]
+fn the_old_single_switch_leaves_the_call_coloured() {
+    let config = yi_types::config::ThemeConfig {
+        tool_color: Some(false),
+        ..yi_types::config::ThemeConfig::default()
+    };
+    let theme = yi_tui::theme_file::startup(Some(&config));
+    assert!(theme.call_color, "a call keeps its own colour");
+    assert!(!theme.result_color, "the result stays grey");
+}
+
 /// Dies with a hit on a Makefile printing as prose, its location grey too, which is what the dot
 /// test did to every file the pack knows by name and has no extension for.
 #[test]

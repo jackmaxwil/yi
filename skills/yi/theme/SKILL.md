@@ -37,8 +37,8 @@ Neither side mixes: a side that is off holds no colour, a side that is on has no
 rail, a failed call's red, an edit's added and removed rows and the tool's own label are the
 card's frame and stay as they are.
 
-`theme.toolColor` is the older single switch. It is read wherever `callColor` or `resultColor` is
-unset, so `"toolColor": false` alone still turns the whole card grey.
+`theme.toolColor` is the older single switch. It is read for the result wherever `resultColor` is
+unset, and on it colours the call as well, so `"toolColor": false` leaves the call its own colour.
 
 There is no setting per tool. Asked for "colour only on reads", say so and offer the two switches.
 

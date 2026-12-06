@@ -195,12 +195,12 @@ fn a_launch_paints_the_theme_config_names_for_its_ground() -> TestResult {
     // (toolColor, callColor, resultColor) as config.json holds them, and what a card then wears.
     for (set, want) in [
         ((None, None, None), (true, false)),
-        ((Some(false), None, None), (false, false)),
+        ((Some(false), None, None), (true, false)),
         ((None, Some(false), None), (false, false)),
         ((None, None, Some(false)), (true, false)),
         ((None, None, Some(true)), (true, true)),
         ((Some(false), Some(true), None), (true, false)),
-        ((Some(false), None, Some(true)), (false, true)),
+        ((Some(false), None, Some(true)), (true, true)),
         ((Some(true), Some(false), Some(false)), (false, false)),
         ((Some(true), None, None), (true, true)),
     ] {
