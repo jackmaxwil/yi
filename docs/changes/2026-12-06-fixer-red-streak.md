@@ -1,4 +1,5 @@
 ---
+version: 0.1302.0
 issue: Closes #2684
 shares: #2672 both edit scripts/pr_autofix.py on different lines; whichever lands second merges main
 shares: #2635 both edit scripts/pr_autofix.py: this branch adds the red-streak rule beside the gate hand-off, #2635 edits other functions; whichever lands second merges main
