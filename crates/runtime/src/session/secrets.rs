@@ -1,5 +1,5 @@
 use super::{AgentSession, Arc};
-use yi_types::secret::Custody;
+use yi_types::secret::{Custody, SecretName};
 
 impl AgentSession {
     pub fn set_secret_broker(&self, broker: crate::secret::SecretBroker) {
@@ -97,12 +97,14 @@ impl AgentSession {
         Ok(broker)
     }
 
-    /// A value typed into a masked field: the broker takes it, the keychain keeps it, and the
+    /// A value from the secret card: the broker takes it, the keychain keeps it, and the
     /// caller gets one line naming the name, its size and where it may go.
     pub fn keep_secret(&self, name: &str, value: &str) -> Result<String, String> {
-        let (name, value) = (name.trim(), value.trim());
-        if name.is_empty() || value.is_empty() {
-            return Err("a secret needs a name and a value".to_owned());
+        let name = SecretName::parse(name)?;
+        let name = name.as_str();
+        let value = value.trim();
+        if value.is_empty() {
+            return Err("a secret needs a value".to_owned());
         }
         let broker = self.secret_broker().map_err(|err| err.to_string())?;
         broker.put(name, value).map_err(|err| err.to_string())?;

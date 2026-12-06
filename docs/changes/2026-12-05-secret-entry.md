@@ -8,7 +8,7 @@ raise: crate permission +48
 raise: crate runtime +193
 raise: crate tui +61
 raise: tests +154
-raise: comments +12
+raise: comments +7
 cut: crates/cli/tests/ask_drive.rs | swap_command | the helper swapped the session file for a directory before the run had one, so the save never failed for the reason the test named; the run now starts, waits for its session file and swaps it under a live run
 cut: crates/permission/src/decide.rs | outside_notice for a credential read | a credential read is denied in every mode, so the uncontained branch it described is unreachable and the notice would name a path that no longer exists
 cut: crates/runtime/tests/permission_scope.rs | an_allowed_credential_read_runs_outside_and_says_so | it asserted the posture this change replaces; the test that replaces it asserts the deny, in yolo and outside it

@@ -18,9 +18,14 @@ fn home() -> Result<PathBuf, String> {
 }
 
 fn add(name: Option<&str>) -> i32 {
-    let Some(name) = name.map(str::trim).filter(|name| !name.is_empty()) else {
-        return fail("usage: yi secret add <name>");
+    let Some(name) = name else {
+        return fail("usage: yi secret add <name>, for example github.token");
     };
+    let name = match yi_types::secret::SecretName::parse(name) {
+        Ok(name) => name,
+        Err(reason) => return fail(&reason),
+    };
+    let name = name.as_str();
     let value = match read_value() {
         Ok(value) if !value.trim().is_empty() => value.trim().to_owned(),
         Ok(_) => return fail("the value is empty"),
@@ -73,9 +78,14 @@ fn list() -> i32 {
 }
 
 fn remove(name: Option<&str>) -> i32 {
-    let Some(name) = name.map(str::trim).filter(|name| !name.is_empty()) else {
+    let Some(name) = name else {
         return fail("usage: yi secret rm <name>");
     };
+    let name = match yi_types::secret::SecretName::parse(name) {
+        Ok(name) => name,
+        Err(reason) => return fail(&reason),
+    };
+    let name = name.as_str();
     let Ok(home) = home() else {
         return fail("HOME is not set");
     };

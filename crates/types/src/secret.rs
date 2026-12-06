@@ -5,7 +5,46 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
+/// A name a person types into `/secret` or `yi secret add`, never a raw `String` at a boundary.
 pub struct SecretName(pub String);
+
+impl SecretName {
+    /// Only flat names: one becomes a placeholder and a registry key, so path characters
+    /// must not reach it.
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        let name = raw.trim();
+        if name.is_empty() {
+            return Err("a secret needs a name".to_owned());
+        }
+        if !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ':'))
+        {
+            return Err(
+                "a name may only use letters, digits, dots, dashes, underscores and colons"
+                    .to_owned(),
+            );
+        }
+        if name.contains("..") || name.starts_with('.') || name.ends_with('.') {
+            return Err("a name may not start or end with a dot, or repeat one".to_owned());
+        }
+        if !name
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric())
+        {
+            return Err("a name must start with a letter or digit".to_owned());
+        }
+        if name.chars().count() > 64 {
+            return Err("a name may be at most 64 characters".to_owned());
+        }
+        Ok(Self(name.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
 
 impl fmt::Debug for SecretName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -18,8 +57,24 @@ impl fmt::Debug for SecretName {
 pub struct SecretValue(pub String);
 
 impl SecretValue {
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
     pub fn expose(&self) -> &str {
         &self.0
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn push(&mut self, c: char) {
+        self.0.push(c);
+    }
+
+    pub fn pop(&mut self) -> Option<char> {
+        self.0.pop()
     }
 }
 
