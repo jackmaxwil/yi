@@ -40,6 +40,7 @@ fn host_with_providers(
     let (events, _keep) = tokio::sync::broadcast::channel(64);
     let spawned = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let host = Arc::new(SubagentHost::new(SubagentHostOptions {
+        own_name: "main".to_owned(),
         provider: Arc::new(ProviderStream::new(None)),
         depth,
         max_depth: depth.saturating_add(1),

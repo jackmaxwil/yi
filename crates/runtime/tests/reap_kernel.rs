@@ -50,6 +50,7 @@ async fn a_reaped_childs_booted_kernel_process_is_gone() -> TestResult {
     let factory_slot = Arc::clone(&kernel_slot);
     let (events, _keep) = tokio::sync::broadcast::channel(64);
     let host = Arc::new(SubagentHost::new(SubagentHostOptions {
+        own_name: "main".to_owned(),
         provider: Arc::new(ProviderStream::new(None)),
         depth: 0,
         max_depth: 1,

@@ -1,7 +1,7 @@
 # Yi — Architecture Map
 
 ```
-version: 0.1310.0         # the recorder bumps it once per change file in docs/changes/
+version: 0.1311.0         # the recorder bumps it once per change file in docs/changes/
 design:  YI_DESIGN.md   # the law; § refs below point into it
 status:  a Rust coding agent: one `yi` binary and a Python kernel beside it; open work is forge issues
 ```
@@ -364,6 +364,8 @@ Rows D1–D199 are archived verbatim in [archive/decisions-D1-to-D199.md](archiv
 
 | id | decision | why | reversible via |
 |---|---|---|---|
+| D789 | A session weighs the children it holds, not itself, against the family cap and the host gate | the root's own kernel is filed in the same family map as its children's, so a session with no children read as one live, the first-child carve-out could never apply, and reaping a child could never lift the count to zero | count KernelServiceMap::live instead of children in SubagentHost::spawn and drop the own-name field |
+| D788 | A spawn is refused only on memory or disk, and a loaded host rides the spawn's reply | the load average counts every job on the machine, so a browser, another lane's dist build and a guardrail scan refused child fan-out on a box with idle capacity, and every refusal incident recorded beside the gate was a false one | restore the load branch in admission::admit and drop note_next's host line from SubagentHost::spawn |
 | D787 | `theme.toolColor` is the older switch for the result, and for the call only when it is on: off, it leaves the call its own colour and the result grey, which is what a config written under the one-switch UI meant | a config with `"toolColor": false` came out of this branch with a grey call under a settings row that said "Tool call colour on (default)", and the default flip was invisible because the old switch had already made the result grey | reversible by putting `theme.toolColor` back as the call's fallback in `Theme::carded`, one line |
 | D786 | a paint counts itself in eight always-on counters and a headless run writes them beside its frames as `paint.json`, which `just colour-report` prints; nothing about a colour claim is argued from a screenshot again | the audit found no number anywhere for how much of a view carries a grammar, and the first run of the report showed the figure was zero of 4,413 rows in the tool-highlight scene | reversible by deleting the counters and the recipe, which nothing else reads |
 | D785 | a frame's colour is test data, a grammar table walks the pack itself, a paint has a measured budget, and a result row's shape is one enum rather than nine branches | the audit showed no gate could see colour, eleven grammar names had no case, and a paint cost could not be argued with a number | reversible by deleting the sidecar writer, the counters, the shape enum and the budget test, one commit |

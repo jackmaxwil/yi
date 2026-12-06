@@ -4504,10 +4504,11 @@ fn each_plan_op_answers_host_and_cell_alike() -> TestResult {
 }
 
 /// Dies with a child admitted past the host's load or refused at it: one processor holds a load
-/// average of 4.000, so a reading of 4000 admits the session's first child and 4001 refuses it.
+/// The gate reports a loaded host instead of refusing it: the cap is 4000 at one processor, so a
+/// reading of 4001 rides the reply's next and 4000 says nothing.
 #[test]
-fn a_childs_admission_holds_at_the_load_limit_and_refuses_one_past() -> TestResult {
-    for (load, admitted) in [(4000, true), (4001, false)] {
+fn a_childs_admission_reports_a_load_it_once_refused() -> TestResult {
+    for (load, reported) in [(4000, false), (4001, true)] {
         let dir = scratch_repo("yi-host-admit")?;
         let script = faux_script(&dir, &[json!({"text": "hi"})])?;
         let flags = ["--model", "faux/faux-1", "--faux", &script];
@@ -4516,11 +4517,10 @@ fn a_childs_admission_holds_at_the_load_limit_and_refuses_one_past() -> TestResu
         let owner = new_faux_session(&mut client, &dir)?;
         let run = json!({"prompt": "say hi", "kwargs": {"name": "kid"}});
         let reply = host(&mut client, "run", &owner, "rlm.run", run)?;
-        let refusal = reply["error"]["message"].as_str().unwrap_or_default();
-        let judged =
-            format!("load average x1000 (1 minute) is {load}, needs at most 4000 with 1 live");
-        assert_eq!(reply.get("result").is_some(), admitted, "{load}: {reply}");
-        assert_eq!(refusal.contains(&judged), !admitted, "{load}: {refusal}");
+        assert!(reply.get("result").is_some(), "{load}: {reply}");
+        let next = reply["result"]["next"].as_str().unwrap_or_default();
+        let judged = format!("load average x1000 (1 minute) is {load}");
+        assert_eq!(next.contains(&judged), reported, "{load}: {next}");
         client.finish()?;
     }
     Ok(())
