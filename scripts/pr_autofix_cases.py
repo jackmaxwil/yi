@@ -107,7 +107,8 @@ def loop_selfcheck(m):
                       ([dict(edit[0], section="Why needed", old="Closes #12, #13.", new="Closes #12. It also touches #13.")], False),
                       ([dict(edit[0], section="Why needed", old="#13.\n\n## Risk and rollback\nOlder", new="#13. Older")], False),
                       ([dict(edit[0], old="## Risk and rollback\nOlder readers ignore the new key.", new="Older readers refuse it.")], False),
-                      ([dict(edit[0], section="Why needed", old="It is needed.", new="It is still needed.")], True)):
+                      ([dict(edit[0], section="Why needed", old="It is needed.", new="It is still needed.")], True),
+                      ([dict(edit[0], section="## Risk and rollback")], True)):
             if (m.edited(body, e, told)[1] is None) != ok:
                 errs.append(f"a description edit {e!r} was {'refused' if ok else 'made'}")
         # A finding the fixer declined once is not answered again, reworded or not: raised again, it is a person's, with both
