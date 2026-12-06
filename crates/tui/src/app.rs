@@ -93,6 +93,8 @@ pub struct App {
     pub(crate) pane: bool,
     /// §17.3: the `Yi` mark at rest and one looping pose per agent state; one orb, never two.
     pub(crate) orb: yi_orb::Orb,
+    /// Set by `/secret <name>`: the composer draws dots and Enter keeps the value, never sends it.
+    pub(crate) secret_name: Option<String>,
     pub(crate) history: crate::history::History,
     pub(crate) reflow: crate::reflow::ReflowState,
     pub(crate) streaming: Option<AgentMessage>,
@@ -267,6 +269,7 @@ impl App {
             pane: false,
             orb: yi_orb::Orb::default(),
             history: crate::history::History::default(),
+            secret_name: None,
             reflow: crate::reflow::ReflowState::default(),
             streaming: None,
             live_markdown: String::new(),
@@ -935,4 +938,27 @@ pub fn run_tui(
     drop(guard);
     let _ = runtime_thread.join();
     0
+}
+
+impl App {
+    pub(crate) fn begin_secret(&mut self, name: String) {
+        let _ = self.composer.take_message();
+        self.secret_name = Some(name.clone());
+        self.composer.set_masked(true);
+        self.commit_cell(&crate::cell::Cell::Notice {
+            text: format!("secret {name} · type the value, Enter keeps it, Esc cancels"),
+        });
+    }
+
+    pub(crate) fn cancel_secret(&mut self) {
+        self.secret_name = None;
+        self.composer.set_masked(false);
+        let _ = self.composer.take_message();
+    }
+
+    pub(crate) fn take_secret(&mut self) -> Option<String> {
+        let name = self.secret_name.take()?;
+        self.composer.set_masked(false);
+        Some(name)
+    }
 }

@@ -35,6 +35,7 @@ pub struct Composer {
     foot_at: std::cell::Cell<Option<(u16, u16)>>,
     pub(crate) rewrite: crate::rewrite::Rewrite,
     pub(crate) suggest: crate::suggest::Suggest,
+    masked: bool,
 }
 
 /// A replacement's textarea steps, whether undo or redo takes them next, the lines they left
@@ -68,15 +69,12 @@ impl Default for Composer {
             foot_at: std::cell::Cell::new(None),
             rewrite: crate::rewrite::Rewrite::default(),
             suggest: crate::suggest::Suggest::default(),
+            masked: false,
         }
     }
 }
 
-/// Invariant: a paste reaches the model as typed, tabs and escapes included, so only line
-/// endings change here; the box draws the rest through [`show_controls`].
-pub fn normalize_newlines(text: &str) -> String {
-    text.replace("\r\n", "\n").replace('\r', "\n")
-}
+pub use crate::compose_text::normalize_newlines;
 
 const MARKER_LINES: usize = 10;
 const MARKER_CHARS: usize = 1000;
@@ -130,6 +128,10 @@ impl Composer {
         self.foot = foot;
     }
 
+    /// One glyph per character, so a secret's length is visible and its text is not.
+    pub fn set_masked(&mut self, on: bool) {
+        self.masked = on;
+    }
     pub fn set_typo_style(&mut self, style: ratatui::style::Style) {
         self.assist.set_styles(style, self.assist.dim_style());
     }
@@ -721,7 +723,9 @@ impl Composer {
                 }
                 let mut utf8 = [0; 4];
                 let plain = &*ch.encode_utf8(&mut utf8);
-                let shown = if ch.is_control() {
+                let shown = if self.masked {
+                    Cow::Borrowed("•")
+                } else if ch.is_control() {
                     Cow::Owned(show_controls(plain))
                 } else {
                     Cow::Borrowed(plain)

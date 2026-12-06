@@ -346,6 +346,10 @@ pub(crate) fn submit_line(
     text: String,
     images: Vec<crate::clipboard::ClipImage>,
 ) {
+    if let Some(name) = app.take_secret() {
+        let _ = cmd_tx.send(Command::KeepSecret { name, value: text });
+        return;
+    }
     let text = match slash_line(text) {
         Slash::Command(command) => match yi_runtime::slash::split(&command) {
             ("learn", focus) => format!("{} {focus}", yi_runtime::slash::LEARN),
@@ -397,6 +401,10 @@ pub(crate) fn handle_action(
     cmd_tx: &tokio::sync::mpsc::UnboundedSender<Command>,
     action: Action,
 ) {
+    if app.secret_name.is_some() && matches!(action, Action::Abort) {
+        app.cancel_secret();
+        return;
+    }
     match action {
         Action::Submit => {
             if app.composer.search_active() {
@@ -513,6 +521,10 @@ pub(crate) fn handle_slash(app: &mut App, line: &str) {
         "quota" => app.open_quota(args),
         "model" => app.open_model_picker(),
         "theme" => app.open_theme_list(),
+        "secret" if args.is_empty() => app.commit_cell(&Cell::Notice {
+            text: "usage: /secret <name>, for example /secret github.token".to_owned(),
+        }),
+        "secret" => app.begin_secret(args.trim().to_owned()),
         "advisor" | "plan" | "goal" | "permissions" | "sessions" | "heartbeat" | "watch"
         | "todo" => {
             app.pending_command = Some(if args.is_empty() {

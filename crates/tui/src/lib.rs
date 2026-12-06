@@ -16,6 +16,7 @@ pub mod citations;
 pub mod clipboard;
 pub mod colors;
 pub mod commands;
+pub mod compose_text;
 pub mod composer;
 pub mod diffview;
 pub mod drive;

@@ -1,8 +1,8 @@
 use crate::{
     Args, catalog, debug, doctor, fetch, lanes, memory, models, run_acp, run_ask,
     run_console_command, run_gate, run_gc, run_plan, run_rpc, run_serve_command, run_sessions,
-    run_stats, run_trust, run_tui, run_undo, run_version, run_why, todo, tool_import, watch,
-    worker,
+    run_stats, run_trust, run_tui, run_undo, run_version, run_why, secret_cmd, todo, tool_import,
+    watch, worker,
 };
 
 pub(crate) enum Route {
@@ -52,6 +52,7 @@ const VERBS: &[Verb] = &[
     Verb { name: "todo", route: Run(todo::run), words: Any, summary: "print the newest todo list" },
     Verb { name: "watch", route: Run(watch::run), words: Any, summary: "list, inspect, probe, or cancel durable watchers" },
     Verb { name: "memory", route: Run(memory::run), words: Any, summary: "list, search, import or forget memories" },
+    Verb { name: "secret", route: Run(secret_cmd::run), words: Any, summary: "add, list or remove a stored secret" },
     Verb { name: "sessions", route: Run(run_sessions), words: Any, summary: "list, show, or remove stored sessions" },
     Verb { name: "stats", route: Run(run_stats), words: Any, summary: "tools and tokens of a session, or a rollup" },
     Verb { name: "serve", route: Run(run_serve_command), words: Only(&[]), summary: "run the session daemon" },
@@ -98,6 +99,7 @@ const FLAGS: &[Flag] = &[
     Flag { name: "if-running", value: None, summary: "with worker replace: no daemon is a success" },
     Flag { name: "fix", value: None, summary: "let doctor or gc change what it reports" },
     Flag { name: "socket", value: Some("path"), summary: "daemon socket path" },
+    Flag { name: "tls-host", value: Some("host[:port]"), summary: "with doctor: probe the negotiated key-exchange group" },
     Flag { name: "headless", value: None, summary: "drive the tui or console without a terminal; acp: sessions nobody attends" },
     Flag { name: "lanes", value: None, summary: "claim a lane in a headless or cassette run" },
     Flag { name: "solo", value: None, summary: "bare yi opens the tui, not the console" },

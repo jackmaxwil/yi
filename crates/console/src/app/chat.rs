@@ -804,8 +804,9 @@ impl App {
                 "_yi/child_answer",
                 json!({"sessionId": id, "childId": child_id, "questionId": question, "text": text}),
             ),
-            // The worker summarises what it rewound; shutdown is the console's own.
-            Command::SummarizeBranch(_) | Command::Shutdown => {}
+            // The worker summarises what it rewound; shutdown is the console's own, and only
+            // the TUI's `/secret` field builds a keep, so the console has none to send.
+            Command::SummarizeBranch(_) | Command::Shutdown | Command::KeepSecret { .. } => {}
         }
     }
 

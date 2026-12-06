@@ -790,3 +790,27 @@ fn enter_on_an_empty_composer_sends_nothing_and_asks_no_rewrite() -> TestResult 
     assert!(rx.try_recv().is_err(), "empty Enter sent a command");
     Ok(())
 }
+
+#[test]
+fn the_secret_field_keeps_the_value_instead_of_prompting() -> TestResult {
+    let mut app = app();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    type_text(&mut app, &tx, "/secret github.token");
+    press(&mut app, &tx, KeyCode::Enter, KeyModifiers::NONE);
+    type_text(&mut app, &tx, "ghp_abc");
+    press(&mut app, &tx, KeyCode::Enter, KeyModifiers::NONE);
+    let mut seen = Vec::new();
+    while let Ok(command) = rx.try_recv() {
+        seen.push(match command {
+            Command::KeepSecret { name, value } => format!("keep {name} {value}"),
+            Command::Prompt(text) => format!("prompt {text}"),
+            _ => "other".to_owned(),
+        });
+    }
+    assert_eq!(
+        seen,
+        vec!["keep github.token ghp_abc".to_owned()],
+        "{seen:?}"
+    );
+    Ok(())
+}

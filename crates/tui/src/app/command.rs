@@ -24,5 +24,11 @@ pub enum Command {
     },
     Abort,
     InterruptToSend,
+    /// A value typed into the masked `/secret` field: the broker takes it and the
+    /// keychain keeps it, so the render thread never holds it past the send.
+    KeepSecret {
+        name: String,
+        value: String,
+    },
     Shutdown,
 }

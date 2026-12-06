@@ -7,7 +7,7 @@ use yi_loop::ExecutionMode;
 use yi_loop::interrupt::InterruptSignal;
 use yi_types::entry::Entry;
 use yi_types::event::AgentEvent;
-use yi_types::message::{AgentMessage, Usage, UserContent};
+use yi_types::message::{AgentMessage, Attribution, Usage, UserContent};
 use yi_types::model::{Effort, Model};
 
 use crate::ext::Host;
@@ -16,8 +16,10 @@ mod answer;
 mod deadline;
 mod hooks;
 mod prompt;
+mod prompting;
 pub mod run;
 mod save;
+mod secrets;
 use save::{failed_save, persist_message};
 mod toolset;
 
@@ -189,6 +191,7 @@ pub struct AgentSession {
     pub(crate) selector: Mutex<Option<Arc<crate::select::Selector>>>,
     pub(crate) front: crate::show::FrontEnd,
     kernel: Arc<Mutex<Option<Arc<crate::kernel::KernelService>>>>,
+    secret_broker: Mutex<Option<Arc<crate::secret::SecretBroker>>>,
     on_attach: Mutex<Vec<Box<hooks::LedgerFold>>>,
 }
 
@@ -281,6 +284,10 @@ impl AgentSession {
             selector: Mutex::new(None),
             front: crate::show::FrontEnd::default(),
             kernel: Arc::new(Mutex::new(None)),
+            secret_broker: Mutex::new(
+                yi_tools::plugin::home()
+                    .and_then(|home| crate::secret::SecretBroker::spawn(&home).ok().map(Arc::new)),
+            ),
             on_attach: Mutex::new(Vec::new()),
         };
         session
@@ -751,66 +758,6 @@ impl AgentSession {
         }
         if let Err(error) = session.append_entry(entry, "main") {
             failed_save(&self.shared, &mut session, &error, false);
-        }
-    }
-
-    pub fn reset(&self) {
-        if let Some(broker) = self.permission_broker() {
-            broker.forget_rules();
-        }
-        if let Ok(mut messages) = self.shared.messages.lock() {
-            messages.clear();
-        }
-        if let Ok(mut store) = self.shared.store.lock() {
-            *store = None;
-        }
-        if let Ok(mut slot) = self.shared.store_error.lock() {
-            *slot = None;
-        }
-        if let Ok(mut slot) = self.shared.save_failure.lock() {
-            *slot = None;
-        }
-    }
-
-    pub(crate) fn runs(&self) -> (u64, u64) {
-        let running = self
-            .shared
-            .status
-            .lock()
-            .is_ok_and(|status| *status == Status::Running);
-        let started = self.shared.runs.load(std::sync::atomic::Ordering::SeqCst);
-        (started, started.saturating_sub(u64::from(running)))
-    }
-
-    pub fn prompt(&self, text: &str) -> Result<(), SessionError> {
-        self.prompt_message(task(text))
-    }
-
-    pub fn prompt_message(&self, prompt: AgentMessage) -> Result<(), SessionError> {
-        self.prompt_requested(prompt, None)
-    }
-
-    pub fn prompt_requested(
-        &self,
-        prompt: AgentMessage,
-        requested: Option<u64>,
-    ) -> Result<(), SessionError> {
-        if self.status() == Status::Idle {
-            start_ext(&self.shared, &prompt_text(&prompt));
-        }
-        run::spawn_run(self.parts(), prompt, requested)
-    }
-
-    fn parts(&self) -> RunParts {
-        RunParts {
-            shared: Arc::clone(&self.shared),
-            provider: Arc::clone(&self.provider),
-            system_prompt: self.prompt_source(),
-            tool_execution: self.config.tool_execution,
-            compactor: self.compactor.clone(),
-            on_compacted: self.on_compacted.lock().ok().and_then(|slot| slot.clone()),
-            tool_cwd: self.tool_cwd.lock().ok().and_then(|slot| slot.clone()),
-            wall: self.wall(),
         }
     }
 

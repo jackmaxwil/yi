@@ -101,6 +101,7 @@ pub mod plan_row;
 pub mod reclaim;
 pub mod record;
 pub mod schedule;
+pub mod secret;
 pub mod settings;
 pub mod spec;
 pub mod status_mark;

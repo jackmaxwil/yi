@@ -334,13 +334,7 @@ fn local_agent() -> Result<ureq::Agent, String> {
     #[cfg(not(target_os = "macos"))]
     let pem = yi_runtime::roots::system_pem()?;
     let roots = yi_runtime::roots::root_store(&pem)?;
-    let config = ureq::rustls::ClientConfig::builder_with_provider(
-        ureq::rustls::crypto::ring::default_provider().into(),
-    )
-    .with_protocol_versions(&[&ureq::rustls::version::TLS12, &ureq::rustls::version::TLS13])
-    .map_err(|error| error.to_string())?
-    .with_root_certificates(roots)
-    .with_no_client_auth();
+    let config = yi_runtime::tls::client_config(roots)?;
     Ok(tarball::agent()
         .tls_config(std::sync::Arc::new(config))
         .build())

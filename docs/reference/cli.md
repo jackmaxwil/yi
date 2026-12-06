@@ -24,6 +24,7 @@ Rendered from `crates/cli/src/commands.rs` by `python3 scripts/guardrails/check_
 | `yi todo` | print the newest todo list |
 | `yi watch` | list, inspect, probe, or cancel durable watchers |
 | `yi memory` | list, search, import or forget memories |
+| `yi secret` | add, list or remove a stored secret |
 | `yi sessions` | list, show, or remove stored sessions |
 | `yi stats` | tools and tokens of a session, or a rollup |
 | `yi serve` | run the session daemon |
@@ -69,6 +70,7 @@ Rendered from `crates/cli/src/commands.rs` by `python3 scripts/guardrails/check_
 | `--if-running` | with worker replace: no daemon is a success |
 | `--fix` | let doctor or gc change what it reports |
 | `--socket <path>` | daemon socket path |
+| `--tls-host <host[:port]>` | with doctor: probe the negotiated key-exchange group |
 | `--headless` | drive the tui or console without a terminal; acp: sessions nobody attends |
 | `--lanes` | claim a lane in a headless or cassette run |
 | `--solo` | bare yi opens the tui, not the console |

@@ -23,6 +23,7 @@ pub(crate) struct Args {
     pub(crate) no_tools: bool,
     pub(crate) mode: yi_runtime::PermissionMode,
     pub(crate) mode_pinned: bool,
+    pub(crate) tls_host: Option<String>,
     pub(crate) allow_write: Vec<String>,
     pub(crate) scope: Vec<String>,
     /// `--deny-write`, `--deny-read`, `--deny-url`: the root's launch wall, flag and value.
@@ -584,14 +585,12 @@ pub(super) fn parse_from(
 ) -> Result<Args, lexopt::Error> {
     use lexopt::prelude::*;
     let mut command = String::new();
-    let mut help = false;
-    let mut given = Vec::new();
+    let (mut help, mut given) = (false, Vec::new());
     let mut model = None;
     let mut system = String::new();
     let mut thinking = None;
-    let mut json = false;
-    let mut no_deltas = false;
-    let mut no_tools = false;
+    let (mut json, mut no_deltas) = (false, false);
+    let (mut no_tools, mut tls_host) = (false, Option::<String>::None);
     let mut mode = None;
     let (mut allow_write, mut scope, mut deny) = (Vec::new(), Vec::new(), Vec::new());
     let (mut allow, mut name, mut tokens) = (Vec::new(), None, None);
@@ -624,6 +623,7 @@ pub(super) fn parse_from(
             Long("json") => json = true,
             Long("no-deltas") => no_deltas = true,
             Long("no-tools") => no_tools = true,
+            Long("tls-host") => tls_host = Some(parser.value()?.string()?),
             Long("yolo") => mode = Some(yi_runtime::PermissionMode::Yolo),
             Long("auto") => mode = Some(yi_runtime::PermissionMode::Auto),
             Long("confirm") => mode = Some(yi_runtime::PermissionMode::Ask),
@@ -692,6 +692,7 @@ pub(super) fn parse_from(
         no_tools,
         mode: mode.unwrap_or_else(configured_mode),
         mode_pinned: mode.is_some(),
+        tls_host,
         allow_write,
         scope,
         deny,

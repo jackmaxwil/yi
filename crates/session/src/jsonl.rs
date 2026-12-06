@@ -158,6 +158,7 @@ fn append_bytes(path: &Path, bytes: &[u8]) -> Result<(), SessionError> {
         .append(true)
         .open(path)
         .map_err(|error| storage_error("Failed to append session", path, error))?;
+    tighten_owner_only(path);
     file.write_all(bytes)
         .map_err(|error| storage_error("Failed to append session", path, error))
 }
@@ -173,7 +174,7 @@ pub fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let temp = path.with_file_name(format!(".{name}.{}.tmp", crate::id::nonce()));
-    let staged = fs::File::create_new(&temp)
+    let staged = create_staged(&temp)
         .and_then(|mut file| file.write_all(bytes).and_then(|()| file.sync_data()))
         .and_then(|()| fs::rename(&temp, path));
     if staged.is_err() {
@@ -299,7 +300,7 @@ impl JsonlRepo {
         }
         let created_at = now_ms();
         let dir = self.session_dir();
-        fs::create_dir_all(&dir)
+        create_owner_only_dir(&dir)
             .map_err(|error| storage_error("Failed to create sessions directory", &dir, error))?;
         let path = dir.join(session_file_name(created_at, &id));
         let header = JsonlV4Header {
@@ -320,7 +321,7 @@ impl SessionRepo for JsonlRepo {
     fn create(&mut self, options: CreateOptions) -> Result<SharedSession, SessionError> {
         let (header, path) = self.prepare_create(&options)?;
         let line = encode_header(&header)?;
-        fs::write(&path, line)
+        write_owner_only(&path, line.as_bytes())
             .map_err(|error| storage_error("Failed to initialize session", &path, error))?;
         let store = SessionStore::file_backed(metadata_from_header(&header), path);
         Ok(Arc::new(Mutex::new(store)))
@@ -390,3 +391,54 @@ impl SessionRepo for JsonlRepo {
         Ok(Arc::new(Mutex::new(store)))
     }
 }
+
+fn create_staged(temp: &Path) -> std::io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(temp)
+}
+
+#[cfg(unix)]
+fn create_owner_only_dir(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(path)
+}
+
+#[cfg(not(unix))]
+fn create_owner_only_dir(path: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(path)
+}
+
+#[cfg(unix)]
+fn write_owner_only(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
+    file.write_all(bytes)
+}
+
+#[cfg(not(unix))]
+fn write_owner_only(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    fs::write(path, bytes)
+}
+
+#[cfg(unix)]
+fn tighten_owner_only(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+}
+
+#[cfg(not(unix))]
+fn tighten_owner_only(_: &Path) {}
