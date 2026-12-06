@@ -1,4 +1,6 @@
 ---
+version: 0.1284.0
+decisions: D769
 issue: Refs #2606, Refs #2608
 shares: #2596 three added lines in crates/tui/src/app.rs and app/stream.rs for the armed-wait flag, which that agents-table change does not read or write
 shares: #2599 three added lines in crates/tui/src/app.rs and app/stream.rs for the armed-wait flag, which that desktop agents-table change does not read or write

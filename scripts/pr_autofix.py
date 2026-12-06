@@ -522,10 +522,10 @@ def scrubbed(model=False):
     return {**env, **({"TMPDIR": os.path.realpath(env["TMPDIR"])} if env.get("TMPDIR") else {})}
 
 
-def sh(cwd, *args, env=None, input=None, check=True):
+def sh(cwd, *args, env=None, input=None, check=True, timeout=None):
     """`check` raises on a nonzero exit; a tuple names the exits that are answers, for a git whose exit 1 says something."""
     if args[0] == "git":
-        out = gitrun.run(args, cwd=cwd, text=True, env=env, input=input, timeout=forge_pr.GIT_SECS)
+        out = gitrun.run(args, cwd=cwd, text=True, env=env, input=input, timeout=timeout or forge_pr.GIT_SECS)
     else:
         out = subprocess.run(args, cwd=cwd, capture_output=True, text=True, env=env, input=input)
     if check and out.returncode not in (check if isinstance(check, tuple) else (0,)):
@@ -1873,6 +1873,28 @@ def shared_red(records, heads, head, lane, base=None):
             "jobs": len(f["swept"]), "passed": CONDITIONS["passed"](f)}
 
 
+# Incident: a fixer change red only as root failed guardrails on 20 PR heads in a row for 30 hours, each lane passing in the
+# fixer's clone, and the fixer handed five PRs to a person. Five heads red in a row, none green between, is a fault no PR made.
+STREAK_HEADS = 5
+STREAK_TITLE = "A gate lane is red on every pull request and passes in the fixer's clone"
+
+
+def red_streak(records, head, lane):
+    """The heads whose `gate (lane)` failed in an unbroken run of that lane's finished records ending at `head`'s newest red,
+    and when a run of it next went green on another commit after that red (None: not yet); (set(), None) with no red record."""
+    job, when = f"gate ({lane})", pr_review.when
+    runs = sorted((r for r in records if r.get("name") == job and r.get("status") in ("success", "failure")), key=lambda r: r["updated_at"])
+    mine = max((r for r in runs if r["status"] == "failure" and r.get("head_sha") == head), key=lambda r: r["updated_at"], default=None)
+    if mine is None:
+        return set(), None
+    heads = set()
+    for r in reversed(runs[:runs.index(mine) + 1]):
+        if r["status"] == "success":
+            break
+        heads.add(r["head_sha"])
+    return heads, lane_back(records, head, lane, when(mine["updated_at"]))
+
+
 # The test lane as `just lane test` runs it, without stopping at the first failure, so one run
 # names every failing test and the base can be asked about all of them at once.
 TEST_LANE = ["cargo", "nextest", "run", "--workspace", "--no-fail-fast"]
@@ -2467,9 +2489,13 @@ def in_worker(work, op, args):
         if "YI_BIN" in env:
             # Invariant: root's copy outside the worker's tree: the user can run this yi and never replace it.
             env["YI_BIN"] = shutil.copy2(env["YI_BIN"], work.parent / "yi")
-        pristine = work.parent / "yi-home"
-        shutil.copytree(pathlib.Path(moved["HOME"], ".yi"), pristine, symlinks=True,
-                        ignore=lambda _, names: [n for n in names if KEPT_HOME.fullmatch(n)])
+        pristine, home = work.parent / "yi-home", pathlib.Path(moved["HOME"], ".yi")
+        # Incident: the box job's HOME holds no yi home, and copying the missing one failed every PR's box gate.
+        shutil.rmtree(pristine, ignore_errors=True)
+        if home.is_dir():
+            shutil.copytree(home, pristine, symlinks=True, ignore=lambda _, names: [n for n in names if KEPT_HOME.fullmatch(n)])
+        else:
+            pristine.mkdir()
         sh(work, "chmod", "-R", "a+rX,go-w", str(pristine))
     with tempfile.TemporaryFile("w+") as asked, tempfile.TemporaryFile("w+") as out, tempfile.TemporaryFile("w+") as err:
         # Invariant: the keys cross on stdin, so the worker's own environment, which a gate of its user can read, holds none.
@@ -2762,8 +2788,9 @@ def fixed(work, pr, ask, meter, kind, rnd, tried, stopped, lanes, split=False, r
     bot = {f"GIT_{who}_{what}": value for who in ("AUTHOR", "COMMITTER")
            for what, value in (("NAME", pr_review.BOT), ("EMAIL", "yi-bot@noreply.example.invalid"))}
     # A round answered by declines or the description alone is still answered by a commit, so the review reads it again.
+    # Incident: #2666's fix was lost when its commit hook, which builds the workspace, outran git's 300 s under load.
     commit = lambda text: sh(clone, "git", "-c", "core.hooksPath=scripts/hooks", "commit", "-q", *(["--allow-empty"] if whole else []),
-                             "-F", "-", input=text, env={**scrubbed(), **bot}, check=False)
+                             "-F", "-", input=text, env={**scrubbed(), **bot}, check=False, timeout=FIX_SECS)
     # Incident: #2529's fix was priced before `cargo fmt` grew the crate 14 lines, so the hook refused its raise.
     formatted(clone)
     books = answer.books
@@ -3409,6 +3436,10 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0, ends=None):
             if not issue:
                 return "waiting"
             fields, verdict, reason = {"kind": "gate", "from": short}, "base-red", f"{err}; #{issue} tracks it."
+        elif head_rows(notes, sha, "rerun") and (fleet := fleet_red(repo, ids, pr, notes, lanes, seen, err)):
+            if fleet == "waiting":
+                return "waiting"
+            fields, verdict, reason, rerun = {"kind": "gate", "from": short}, "rerun", fleet, True
         elif head_rows(notes, sha, "rerun"):
             fields, verdict, reason = {"kind": "gate", "from": short, "stop": "gate"}, "handoff", f"{why}, and its rerun failed again; the job log says why"
         else:
@@ -3466,6 +3497,36 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0, ends=None):
         stuck(repo, ids, number)
     print(status)
     return verdict
+
+
+def fleet_red(repo, ids, pr, notes, lanes, seen, err):
+    """For a head whose lanes pass in the fixer's clone and stayed red on its rerun: None when that red is its own; "waiting",
+    under one alarm, while each red lane is red on STREAK_HEADS heads in a row; once the lane ran green elsewhere after the
+    head's rerun, the reason for one more rerun, so the head is judged against a gate that passes again."""
+    if not isinstance(err, Flaky) or not seen:
+        return None
+    found = {lane: red_streak(seen["records"], pr["head"]["sha"], lane) for lane in lanes}
+    # Invariant: the pass lists six hours of records, and an outage outlives them; the open alarm carries a lane it named.
+    have = forge_pr.alarm_of(repo, STREAK_TITLE)
+    told = (have or {}).get("body") or ""
+    if not all(heads and (len(heads) >= STREAK_HEADS or f"`gate ({lane})`" in told) for lane, (heads, _) in found.items()):
+        return None
+    backs = [back for _, back in found.values()]
+    if any(back is None for back in backs):
+        if have is None:
+            forge_pr.alarm(repo, ids, STREAK_TITLE, "; ".join(f"`gate ({lane})` failed on {len(heads)} heads in a row"
+                                                              for lane, (heads, _) in found.items())
+                           + f", each passing in the fixer's clone, first met on #{pr['number']}. The fixer holds those PRs, with no "
+                           "comment or model call, and reruns each once after the lane runs green again; main or the runners need a fix.")
+        return "waiting"
+    cleared(repo, STREAK_TITLE, "The lane ran green on another head again, so the held PRs rerun once each; closing.")
+    last = max((pr_review.when(row["at"]) for row in head_rows(notes, pr["head"]["sha"], "rerun") if row.get("at")), default=0.0)
+    if last >= max(backs):
+        return None
+    if forge_pr.rerun_waits(pr):
+        return "waiting"
+    return (", ".join(f"`gate ({lane})`" for lane in lanes) + f" failed on {STREAK_HEADS} or more heads in a row, this one's rerun "
+            "among them, and passes in the fixer's clone; it has run green elsewhere since, so this head reruns once more")
 
 
 def alarmed(repo, ids, number, err):
@@ -4615,6 +4676,8 @@ def credential_cases(tmp):
     errs, dump, bin_dir = [], tmp / "envs", tmp / "probe-bin"
     for made in (dump, bin_dir):
         made.mkdir(parents=True)
+    # Incident: as root the worker drops PR code to another user, whose probes could not write here, so every gate went red.
+    dump.chmod(0o1777)
     for name in ("cargo", "just"):
         (bin_dir / name).write_text(probe(dump))
         (bin_dir / name).chmod(0o755)
@@ -5237,6 +5300,59 @@ def outage_cases():
     records, _ = recorded("skipped-11-06", "2026-11-06T23:30:00Z")
     if lane_back(records, "27bbb568", "guardrails", when("2026-11-06T22:41:33Z")) is not None:
         bad.append("main's skipped guardrails run counted as that lane running green")
+    return bad
+
+
+def streak_cases():
+    """The red-streak rule over #2653's recorded outage: where five heads in a row starts, where the six-hour listing loses
+    it and the open alarm keeps it, and the one more rerun once the lane is green elsewhere."""
+    bad, module, guard = [], sys.modules[__name__], "`gate (guardrails)` failed on 20 heads in a row"
+    for name, piece, at, prefix, want in (("#2657's second red, twelve heads in", "streak-12-05", "2026-12-05T00:10:00Z", "69726210", 12),
+                                          ("#2659's first red, two heads in after #2656's green", "streak-12-05", "2026-12-04T20:00:00Z", "177da49f", 2),
+                                          ("#2662's red, the fifth head", "streak-12-05", "2026-12-04T21:30:00Z", "617739df", 5),
+                                          ("#2656's second red, the fourth head", "streak-12-05", "2026-12-04T21:05:00Z", "72040f83", 4)):
+        records, heads = recorded(piece, at)
+        got, back = red_streak(records, next(sha for sha in heads if sha.startswith(prefix)), "guardrails")
+        if len(got) != want or back is not None:
+            bad.append(f"{name}: {len(got)} heads, back {back}, not {want} and none")
+    # A stand-in moved from #2657's recorded red to before #2656's green, which the streak must stop at.
+    first = next(r for r in json.loads((OUTAGE / "tasks.json").read_text())["slices"]["streak-12-05"]
+                 if r["name"] == "gate (guardrails)" and r["status"] == "failure")
+    records, heads = recorded("streak-12-05", "2026-12-04T20:00:00Z", [dict(first, id=1, head_sha="f" * 40, created_at="2026-12-04T18:20:00Z",
+                                                                            updated_at="2026-12-04T18:30:00Z")])
+    if len(red_streak(records, next(sha for sha in heads if sha.startswith("177da49f")), "guardrails")[0]) != 2:
+        bad.append("a red before #2656's green guardrails counted into the streak after it")
+    rows, opened, closed, waits = [], [], [], []
+    stubs = {"alarm_of": lambda repo, title: {"number": 5, "body": guard} if opened else None,
+             "alarm": lambda repo, ids, title, body: opened.append(body), "rerun_waits": lambda pr: waits}
+    saved = {k: getattr(forge_pr, k) for k in stubs}
+    try:
+        forge_pr.__dict__.update(stubs)
+        with mock.patch.object(module, "head_rows", lambda notes, sha, verdict: rows if verdict == "rerun" else []), \
+                mock.patch.object(module, "cleared", lambda repo, title, why, still=None: closed.append(title)):
+            ask = lambda piece, at, prefix, err=Flaky("x"): fleet_red("o/r", {}, {"number": 1, "head": {"sha": next(
+                sha for sha in recorded(piece, at)[1] if sha.startswith(prefix))}}, [], ["guardrails"],
+                dict(zip(("records", "heads"), recorded(piece, at))), err)
+            if ask("streak-12-05", "2026-12-04T21:05:00Z", "72040f83") is not None or opened:
+                bad.append("four heads red in a row held a PR or opened the alarm")
+            if ask("streak-12-05", "2026-12-04T21:30:00Z", "617739df", BaseRed("main", set())) is not None:
+                bad.append("a red the fixer's clone fails too read as the streak's")
+            if ask("streak-12-05", "2026-12-04T21:30:00Z", "617739df") != "waiting" or len(opened) != 1:
+                bad.append(f"the fifth head red in a row was not held under one alarm: {opened}")
+            if ask("streak-heal-12-06", "2026-12-06T02:10:00Z", "3e17993c") != "waiting" or len(opened) != 1:
+                bad.append("#2668's red, past the six-hour listing, was not held by the open alarm")
+            rows[:] = [{"at": "2026-12-06T02:00:00Z"}]
+            said = ask("streak-heal-12-06", "2026-12-06T07:00:00Z", "3e17993c")
+            if not (said or "").endswith("reruns once more") or closed != [STREAK_TITLE]:
+                bad.append(f"#2668 was not rerun once after #2671's green guardrails: {said!r}, closed {closed}")
+            waits.append("gate (test)")
+            if ask("streak-heal-12-06", "2026-12-06T07:00:00Z", "3e17993c") != "waiting":
+                bad.append("a rerun owed while the gate's jobs were pending was handed off")
+            rows[:] = [{"at": "2026-12-06T07:00:00Z"}]
+            if ask("streak-heal-12-06", "2026-12-06T07:30:00Z", "3e17993c") is not None:
+                bad.append("a head rerun after the green was rerun again rather than taking today's path")
+    finally:
+        forge_pr.__dict__.update(saved)
     return bad
 
 
@@ -6161,7 +6277,7 @@ def checks():
         PASSWD = box / "passwd"
         errs = pr_autofix_cases.loop_selfcheck(sys.modules[__name__]) + pr_autofix_cases.report_selfcheck(sys.modules[__name__]) + ledger_bytes_cases() + unread_git_cases() + unanswered_cases() + merge_selfcheck() + pr_autofix_cases.gate_selfcheck(sys.modules[__name__]) + waits_selfcheck() + confined_selfcheck() + base_lane_selfcheck() + stops_selfcheck() + deletion_cases() + marker_name_cases() + unbuilt_cases()
         errs += [f"the shared-red rule's {name} condition disabled and every case still passes" for name in refuted_conditions()]
-        errs += outage_cases() + outage_flow_selfcheck() + pr_autofix_cases.tier_selfcheck(sys.modules[__name__]) + day_sign_selfcheck() + foreign_status_cases()
+        errs += outage_cases() + streak_cases() + outage_flow_selfcheck() + pr_autofix_cases.tier_selfcheck(sys.modules[__name__]) + day_sign_selfcheck() + foreign_status_cases()
         errs += books_selfcheck()
         errs += refusals_selfcheck()
         module = sys.modules[__name__]

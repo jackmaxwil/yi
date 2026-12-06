@@ -1,4 +1,6 @@
 ---
+version: 0.1292.0
+decisions: D779
 issue: Refs #2479
 decision: Esc on a running turn with a message queued behind it interrupts the turn and runs that message next, once; over ACP it is `session/cancel` with `_meta.yi.sendQueued`, which still drops the `_yi/queue` prompts as every cancel does, and the run it stops reads no steer at its last boundary | the user's ask: "Pressing esc with a message queued should immediately interrupt and send the message"; the stopped run had taken the message into its own transcript and ended without answering it | send no `sendQueued` from the TUI and the console, which makes Esc the old two-press abort
 ledger~: TUI | `pane_scroll::a_thoughts_row_leads_the_call_under_it`, T1) | `pane_scroll::a_thoughts_row_leads_the_call_under_it`, T1); Esc on a running turn with a message queued behind it interrupts the turn and runs that message as the next turn, a second Esc only arming the hint, while a plain cancel starts nothing (`input::escape_with_a_queued_message_interrupts_to_send_it_once`, T0; `acp_protocol::only_a_cancel_with_send_queued_runs_the_steer_as_its_own_turn`, T2)

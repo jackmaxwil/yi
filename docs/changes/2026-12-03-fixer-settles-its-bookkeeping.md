@@ -1,4 +1,6 @@
 ---
+version: 0.1286.0
+decisions: D771, D772, D773
 issue: Refs #2546
 cut: none scripts/pr_autofix.py
 shares: #2638 both change scripts/pr_autofix.py; that pull request stages a resolved deletion in accept and gate_in and seals the selfchecks, this one settles change files on other lines of accept, gate_in and fixed

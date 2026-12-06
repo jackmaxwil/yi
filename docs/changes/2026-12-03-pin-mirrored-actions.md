@@ -1,4 +1,5 @@
 ---
+version: 0.1282.0
 issue: Refs #2648
 cut: none .forgejo/workflows/postmerge.yml
 cut: none .forgejo/workflows/pr.yml

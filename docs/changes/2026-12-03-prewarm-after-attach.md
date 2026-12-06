@@ -1,4 +1,6 @@
 ---
+version: 0.1285.0
+decisions: D770
 issue: Closes #2646
 raise: crate runtime +16, crate kernel +73, tests +138, comments +7
 cut: none crates/kernel/src/snapshot.rs

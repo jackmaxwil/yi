@@ -1,4 +1,6 @@
 ---
+version: 0.1290.0
+decisions: D776, D777
 issue: Closes #2647
 growth: +232 the per-row Markdown path and the rows it keeps as source in `diffview.rs`, the two-mark check and the byte-cap notice peeled off printed Markdown in `panes.rs`, and about 90 lines of notebook tests that live in src beside the code they reach; weighed for deletion: the review round's grouped table renderer across `table.rs` and `markdown.rs` (about 110 lines), deleted here in favour of keeping table rows as source; drawing whole hunks as one document and mapping rows back, not written
 shares: #2594 both edit crates/console/src/panes.rs (#2594 the tool-colour lines in `trace_rows`, `capped` and `code_rows`, this the Markdown check, `noticed_markdown` and the stdout call in `notebook_lines`); whichever lands second merges main
