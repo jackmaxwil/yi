@@ -14,7 +14,7 @@ const TOOL_GUIDES: [(&str, Guide); 8] = [
     ("todo", || crate::todo::tool::GUIDE.to_owned()),
     ("ask_user", || crate::ask_user::ASK_USER_GUIDE.to_owned()),
     ("answer", || crate::answer::GUIDE.to_owned()),
-    ("show", || crate::show::GUIDE.to_owned()),
+    ("show", crate::show::guide),
 ];
 
 fn plan_guide() -> String {
