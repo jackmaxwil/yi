@@ -1,4 +1,5 @@
 ---
+version: 0.1314.0
 issue: Closes #2674
 raise: crate runtime +37, tests +18
 ledger~: model show tool | no other session carries its text, and its text is locked | no other session carries its text, which tells the model to bring the user along by drawing work that has a look as an `html` or `svg` fence and points at a `yi://tools/show` guide (picture or show, fences that draw, what each refusal asks of it next), and its text is locked
