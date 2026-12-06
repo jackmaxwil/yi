@@ -21,6 +21,7 @@ Pi RPC mode | `rpc_protocol::a_compact_in_flight_reports_compacting`
 context P1–P19; prefix-aligned P7 | `compaction_faux::compact_view_cites_a_tool_entry_that_history_can_fetch` (T2)
 context P1–P19; prefix-aligned P7 | `compaction_faux::a_second_compaction_keeps_the_values_the_first_recorded`
 context P1–P19; prefix-aligned P7 | `primitives::a_demoted_brief_names_what_was_kept_the_cap_and_the_read_that_restores_it` (T0)
+context P1–P19; prefix-aligned P7 | `primitives::both_summary_prompts_ask_for_grounding_and_references` (T0)
 context P1–P19; prefix-aligned P7 | `compaction_faux::a_kept_tail_over_the_ceiling_compacts_once_not_on_every_request` (T1)
 context P1–P19; prefix-aligned P7 | `compaction_faux::a_summary_quote_the_addressed_message_lacks_is_marked_unverified`
 context P1–P19; prefix-aligned P7 | `compaction_faux::compaction_floors_a_host_notice_and_keeps_the_waking_letter`
