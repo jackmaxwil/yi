@@ -6,7 +6,7 @@ Use this EXACT format:
 [What is the user trying to accomplish? Can be multiple items if the session covers different tasks. Cite each by the address of the user message that asked for it, from <user-messages> (e.g. user://3), and quote the user's words verbatim in quotation marks if you quote them at all; never restate them in your own words.]
 
 ## Constraints & Preferences
-- [Each constraint, preference, or requirement the user stated, cited by the address of the message that stated it; verbatim in quotation marks when quoted]
+- [Each constraint, preference, or requirement the user stated, including security-relevant instructions and prohibitions, cited by the address of the message that stated it; verbatim in quotation marks when quoted]
 - [Or "(none)" if none were mentioned]
 
 ## Progress
@@ -14,7 +14,7 @@ Use this EXACT format:
 - [x] [Completed tasks/changes]
 
 ### In Progress
-- [ ] [Current work]
+- [ ] [Precisely what was in flight immediately before this summary was requested, including the file or command being worked on]
 
 ### Blocked
 - [Issues preventing progress, if any]
@@ -23,10 +23,13 @@ Use this EXACT format:
 - **[Decision]**: [Brief rationale]
 
 ## Next Steps
-1. [Ordered list of what should happen next]
+1. [Next action tied to the most recent user request, with its user:// address; do not start tangential or already-completed work]
 
 ## Critical Context
-- [Any data, examples, or references needed to continue]
+- [Errors encountered and how they were fixed, including user corrections; exact error strings belong in Values]
+- [Code worth pointing to: path:line or path#TAG with a short explanation of why it matters; quote only decisive lines, not whole files]
+- [User messages worth pointing to: user:// address and what it asked or changed]
+- [Any other data, examples, or references needed to continue]
 - [Or "(none)" if not applicable]
 
 ## Values
@@ -54,14 +57,14 @@ Use this EXACT format:
 [Preserve existing goals with their user:// addresses, add new ones if the task expanded, each cited by the address of the user message that asked for it; the user's words are quoted verbatim or not at all]
 
 ## Constraints & Preferences
-- [Preserve existing with their addresses, add new ones discovered, each cited by its user:// address; verbatim when quoted]
+- [Preserve existing with their addresses, add new ones discovered, including security-relevant instructions and prohibitions, each cited by its user:// address; verbatim when quoted]
 
 ## Progress
 ### Done
 - [x] [Include previously done items AND newly completed items]
 
 ### In Progress
-- [ ] [Current work - update based on progress]
+- [ ] [Precisely what was in flight immediately before this summary was requested, including the file or command being worked on]
 
 ### Blocked
 - [Current blockers - remove if resolved]
@@ -70,10 +73,13 @@ Use this EXACT format:
 - **[Decision]**: [Brief rationale] (preserve all previous, add new)
 
 ## Next Steps
-1. [Update based on current state]
+1. [Next action tied to the most recent user request, with its user:// address; do not start tangential or already-completed work]
 
 ## Critical Context
-- [Preserve important context, add new if needed]
+- [Errors encountered and how they were fixed, including user corrections; preserve earlier ones still relevant, add new ones, and keep exact error strings in Values]
+- [Code worth pointing to: path:line or path#TAG with a short explanation of why it matters; quote only decisive lines, not whole files]
+- [User messages worth pointing to: user:// address and what it asked or changed]
+- [Preserve other context, add new if needed]
 
 ## Values
 - [Every row of the previous Values, verbatim, plus new values from tool results in the new messages, one per line. A value still visible in the recent messages belongs here too: those messages will scroll out. Or "(none)"]
