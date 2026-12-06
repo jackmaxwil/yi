@@ -1,7 +1,7 @@
 # Yi — Architecture Map
 
 ```
-version: 0.1314.0         # the recorder bumps it once per change file in docs/changes/
+version: 0.1315.0         # the recorder bumps it once per change file in docs/changes/
 design:  YI_DESIGN.md   # the law; § refs below point into it
 status:  a Rust coding agent: one `yi` binary and a Python kernel beside it; open work is forge issues
 ```
@@ -364,6 +364,11 @@ Rows D1–D199 are archived verbatim in [archive/decisions-D1-to-D199.md](archiv
 
 | id | decision | why | reversible via |
 |---|---|---|---|
+| D804 | One PR's exception, `SystemExit` included, ends that PR's turn, not the pass: its traceback goes to the log with credentials scrubbed, its working label comes off, it is one row in an alarm and its verdict is `broke`, retried after twelve hours | a forge read that exited killed a whole pass | catch per PR only `RuntimeError` again |
+| D803 | A ledger row the forge will not take is retried twice, then kept, signed with the job's token, in one alarm that the next pass posts from first, and that PR is not fixed again until its row is posted | the caps and the miss count read the comments, so a lost row was a paid attempt nobody counted | post once and drop the row |
+| D802 | Deferrals never become `failed`: past eight on one head the PR waits an hour, doubling to twelve, and is one row in an alarm; a late start counts as none | eight busy-provider deferrals labelled a PR failed for the provider's fault | count deferrals toward `failed` again |
+| D801 | What the fixer's own checks refuse in a turn (markers named by file and line, an edit inside the wall put back, a Ratchet commit the hook refuses left out by rule) goes back to the model as the next turn's task, and a refused description edit is said as its typed reason | each ended the attempt `missed` after the first turn | raise Missed again in `stage` and `accept` |
+| D800 | A worker past its attempt's deadline and a grace minute is killed with its process group and ends `slow` naming its last lines, and a pass starts by taking a stale `autofix:working` off every PR | a worker that never answered held the pass and left the label on, so the queue skipped the PR until a person looked | drop the deadline in `in_worker` |
 | D799 | The fixer's snapshot answers the n-th call of a kind as the live pass's n-th, not its first | a pass reads a pull request again after its own writes (a missed fix is retried a tier up in the same pass, reading the row its miss wrote), which a first answer would hide | serve the first answer, as the queue's and the review bot's shadows do |
 | D798 | The fixer's program decides with the fixer's own pass code (`cmd_autofix`, `attempt` and the rules they call) run over the tape, its launch seams replaced by recorded acts, not with a second copy of that ladder | the brief asks for no copy of the fixer's tables or facts, and the order of the checks in `attempt` is itself the table; what the shadow then proves is that every act is a function of what the pass read, with no hidden input, and that the act seams carry everything the pass does | restate `attempt` as a ladder of rows in `fixer_program.py` and compare it with the live pass the same way |
 | D797 | The fixer writes one day comment, `Fixer verdicts, <day> (UTC)`, on the bots' daily differences issue, at most hourly: today's verdicts and the last 7 days' missed and failed over every fixer row, by class of reason | the fail rate was a census someone had to run by hand | drop `day_report` from the pass |

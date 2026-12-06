@@ -1,4 +1,6 @@
 ---
+version: 0.1315.0
+decisions: D800, D801, D802, D803, D804
 issue: Refs #2546
 cut: none scripts/pr_autofix.py
 shares: #2635 it runs the fixer as a program in shadow beside the live pass this hardens; whichever lands second merges main and keeps both sides
