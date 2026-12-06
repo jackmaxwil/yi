@@ -1409,6 +1409,45 @@ fn a_show_opens_the_file_beside_the_chat_and_is_answered() -> TestResult {
     )
 }
 
+#[test]
+fn a_kernel_show_opens_the_notebook_beside_the_chat_and_is_answered() -> TestResult {
+    run(
+        "show-notebook",
+        vec![
+            Step::Expect("initialize", init_reply),
+            Step::Expect("session/list", two_session_list),
+            Step::Expect("session/list", empty_list),
+            Step::Expect("session/resume", resume_showing),
+            Step::Expect("_yi/seen", seen_ok),
+            Step::Push(notebook_request),
+            Step::Expect("<response>", notebook_answer),
+        ],
+        "wait-frame 5000 s-alpha\n\
+         key enter\n\
+         wait-frame 5000 replayed world\n\
+         wait-frame 5000 the agent opened the notebook beside you\n\
+         wait-frame 5000 the display said notebook\n\
+         quit\n",
+    )
+}
+
+fn notebook_request() -> Vec<Value> {
+    vec![json!({
+        "jsonrpc": "2.0", "id": "show_s-alpha_1", "method": "_yi/show",
+        "params": {"sessionId": "s-alpha", "address": "kernel://self",
+                   "cwd": env!("CARGO_MANIFEST_DIR"), "strength": "tab"},
+    })]
+}
+
+fn notebook_answer(frame: &Value) -> Vec<Value> {
+    let ours = frame.get("id").and_then(Value::as_str) == Some("show_s-alpha_1");
+    let quiet = frame.get("result") == Some(&json!({"outcome": "tab"}));
+    if !ours || !quiet {
+        return Vec::new();
+    }
+    marked("s-alpha", 20, "the display said notebook")
+}
+
 /// A request the console has never heard of is refused, where it used to be left unanswered.
 #[test]
 fn an_unknown_request_is_refused() -> TestResult {

@@ -408,6 +408,10 @@ impl BrowserPane {
     }
 
     /// Shows `why` in place of a page that will never load.
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
     pub fn fail(&mut self, why: String) {
         self.editing = None;
         self.engine = Engine::Failed(why);
