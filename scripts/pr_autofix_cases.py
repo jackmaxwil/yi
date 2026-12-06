@@ -675,7 +675,9 @@ def silent_selfcheck(m):
         tmp.chmod(0o1777)
         stub = (m.mock.patch.object(module, "worker_python", lambda _: (str(bins / "worker"), {})) if not m.os.geteuid()
                 else m.mock.patch.object(module, "PYTHON", str(bins / "worker")))
-        with stub, m.mock.patch.object(module, "WORKER_GRACE", 3), \
+        # Incident: as root the box copied the job's whole cargo target, cargo home and yi home into /tmp and filled the runner's disk.
+        bare = {"HOME": str(tmp / "home"), "CARGO_HOME": str(tmp / "cargo-home"), "CARGO_TARGET_DIR": str(tmp / "target")}
+        with stub, m.mock.patch.dict(m.os.environ, bare), m.mock.patch.object(module, "WORKER_GRACE", 3), \
                 m.workspace(tmp / "repo", git("rev-parse", "HEAD").stdout.strip()) as work:
             started = m.time.monotonic()
             try:
