@@ -670,7 +670,12 @@ def silent_selfcheck(m):
         bins.mkdir()
         (bins / "worker").write_text(f"#!/bin/sh\necho $$ > {tmp}/hung.pid\necho 'compiling the world'\nexec sleep 30\n")
         (bins / "worker").chmod(0o755)
-        with m.mock.patch.object(module, "PYTHON", str(bins / "worker")), m.mock.patch.object(module, "WORKER_GRACE", 3), \
+        # Incident: as root the worker runs as another user, who could not reach this stub in a root-only temp dir, nor
+        # write its pid; and as root it starts the interpreter worker_python picks, while PYTHON runs the kill after it.
+        tmp.chmod(0o1777)
+        stub = (m.mock.patch.object(module, "worker_python", lambda _: (str(bins / "worker"), {})) if not m.os.geteuid()
+                else m.mock.patch.object(module, "PYTHON", str(bins / "worker")))
+        with stub, m.mock.patch.object(module, "WORKER_GRACE", 3), \
                 m.workspace(tmp / "repo", git("rev-parse", "HEAD").stdout.strip()) as work:
             started = m.time.monotonic()
             try:
