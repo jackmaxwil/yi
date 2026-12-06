@@ -78,7 +78,8 @@ fn leaves() -> Vec<String> {
                 selector,
                 web_search,
                 rewriter,
-                suggester
+                suggester,
+                recent
             }),
         ),
         ("web_search", fields!(WebSearchConfig { engine })),
