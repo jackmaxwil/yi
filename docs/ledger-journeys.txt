@@ -785,6 +785,14 @@ TUI | `rewrite_drive::enter_shows_the_rewrite_over_the_typed_words_and_a_second_
 model show tool | `acp_protocol::a_client_that_can_show_is_asked_and_the_model_reads_what_happened`
 model show tool | `drive::a_show_opens_the_file_beside_the_chat_and_is_answered`
 TUI | `result_paint::grey_cards_take_one_tone_whatever_a_row_holds` (T0)
+TUI | `result_paint::a_fresh_config_colours_a_call_and_greys_its_result` (T0)
+TUI | `result_paint::a_hit_on_a_file_without_an_extension_keeps_its_location_and_its_grammar` (T0)
+TUI | `markdown_render::a_named_file_takes_a_hue_whatever_its_extension_is` (T0)
+TUI | `result_paint::a_result_with_a_preamble_still_finds_its_grammar` (T0)
+TUI | `result_paint::a_row_no_shape_matches_keeps_the_blocks_grammar` (T0)
+TUI | `result_paint::a_frame_paints_within_the_budget` (T2)
+TUI | `cell::tests::a_second_paint_of_one_card_parses_nothing` (T0)
+TUI | `highlight::a_pack_that_does_not_decode_is_an_error_not_a_default` (T0)
 TUI | `result_paint::coloured_shell_rows_are_typed_by_content_and_keep_the_programs_colour` (T0)
 antigravity login | `cloudcode::the_envelope_carries_the_project_the_model_and_the_instructions`
 TUI | `pane_scroll::a_pressed_card_opens_whole_where_it_stands_and_folds_back` (T0)
@@ -846,5 +854,11 @@ plan ledger: op stream, `yi plan`, `yi why` | `plan_rows::a_refused_done_carries
 model show tool | `request_budget::every_deferred_guide_is_one_read_away` (T0)
 model show tool | `drive::a_kernel_show_opens_the_notebook_beside_the_chat_and_is_answered` (T0)
 chat picture links | `run_chip::an_image_link_to_a_page_or_picture_gets_a_view_chip_and_its_rows` (T0)
+model show tool | `show::tests::the_description_and_guide_teach_a_picture_as_a_fence` (T0)
 TUI | `model_picker::a_pick_is_remembered_for_the_next_session` (T0)
 TUI | `model_picker::recency_lifts_a_worse_match_over_a_stranger` (T0)
+fireworks provider | `fireworks::the_bundled_flash_entry_carries_its_route_limits_and_price` (T0)
+fireworks provider | `fireworks::the_generated_catalog_matches_the_bundled_floor` (T0)
+fireworks provider | `fireworks::a_fireworks_turn_sends_max_tokens_effort_and_the_session_cache_key` (T0)
+fireworks provider | `fireworks::a_fireworks_assistant_turn_carries_reasoning_content_back` (T0)
+fireworks provider | `cli_surfaces::login_logout_round_trip` (T2)

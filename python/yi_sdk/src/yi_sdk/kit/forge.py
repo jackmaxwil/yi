@@ -91,7 +91,7 @@ def paged(transport, url):
 
 
 BOTS = ("forge_pr", "pr_review", "pr_autofix", "pr_queue", "bot_meter", "runner_retry", "owners", "bridge", "forge_tracking",
-        "forgejo_pr_comment", "record_changes", "queue_program", "queue_shadow", "review_program")
+        "forgejo_pr_comment", "record_changes", "queue_program", "queue_shadow", "review_program", "fixer_program")
 
 
 class Unconfirmed(str):
