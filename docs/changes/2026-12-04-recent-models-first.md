@@ -1,4 +1,5 @@
 ---
+version: 0.1301.0
 growth: +61 src lines the picker's own order, one config leaf and one bounded bonus term
 raise: crate tui +54, crate types +4, tests +132, comments +3
 shares: #2656 it appends one row to the settings table and regenerates the reference, lines #2656 leaves alone
