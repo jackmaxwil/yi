@@ -1,6 +1,6 @@
 ---
 issue: Closes #2670
-shares: #2669 both edit scripts/pr_autofix.py on different lines; whichever lands second merges main
+shares: #2671 both edit scripts/pr_autofix.py on different lines; whichever lands second merges main
 shares: #2635 both edit scripts/pr_autofix.py: this branch changes the commit call's timeout, #2635 edits other functions; whichever lands second merges main
 shares: #2641 both edit scripts/pr_autofix.py: this branch changes the commit call's timeout, #2641 reworks the repair loop around it; whichever lands second merges main
 ---
