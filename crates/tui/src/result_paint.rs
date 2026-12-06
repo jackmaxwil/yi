@@ -703,4 +703,88 @@ mod shape_tests {
             Shape::Hit { pathed: true, .. }
         ));
     }
+    /// Dies with a row of a result vanishing from the card: a padded line number once did exactly
+    /// that, and the whole suite noticed nothing because every case fed the shape it expected.
+    fn core_of(row: &str) -> &str {
+        let trimmed = row.trim();
+        header_path(trimmed)
+            .or_else(|| crate::rows::context_numbered(trimmed).map(|(_, text)| text))
+            .unwrap_or_else(|| crate::rows::strip_hashline(trimmed))
+    }
+
+    #[test]
+    fn every_row_a_card_is_given_reaches_the_screen() {
+        assert_eq!(core_of("[a note: plain text]"), "[a note: plain text]");
+        let cases: [(&str, &str, &[&str]); 4] = [
+            (
+                "read",
+                "crates/tui/src/lib.rs",
+                &["  4:pub fn main() {", "5:let n = 1;", "… 22 more lines"],
+            ),
+            (
+                "grep",
+                "fn new",
+                &[
+                    "[crates/tui/src/lib.rs#1]",
+                    "19-impl Palette {",
+                    "20:    pub fn new() -> Self {",
+                    "[a note: plain text]",
+                    " --",
+                ],
+            ),
+            (
+                "bash",
+                "git log -p -1",
+                &[
+                    "commit 6cb476b59",
+                    "diff --git a/x.rs b/x.rs",
+                    "@@ -1 +1 @@",
+                    "-let a = 1;",
+                    "+let a = 2;",
+                ],
+            ),
+            (
+                "bash",
+                "echo hi",
+                &["wrote crates/tui/src/highlight.rs", "plain row, no grammar"],
+            ),
+        ];
+        for (name, arg, rows) in cases {
+            let cell = crate::cell::ToolCell {
+                name: name.to_owned(),
+                call_id: String::new(),
+                status: crate::cell::ToolStatus::Done,
+                summary: crate::cell::ToolCell::summary_of(name, arg),
+                digest: None,
+                preview: rows
+                    .iter()
+                    .map(|row| crate::transcript::show_controls(row))
+                    .collect(),
+                elapsed_ms: 0,
+                calls: 1,
+                details: serde_json::json!({}),
+            };
+            let lines = crate::cell::Cell::Tool(cell).lines(
+                100,
+                &Theme::new(crate::colors::ColorTier::TrueColor, true),
+                crate::cell::TranscriptMode::Verbose,
+                0,
+            );
+            let text: String = lines
+                .iter()
+                .flat_map(|line| &line.spans)
+                .map(|span| span.content.as_ref())
+                .collect();
+            for row in rows {
+                let core = core_of(row);
+                if core.trim().is_empty() {
+                    continue;
+                }
+                assert!(
+                    text.contains(core.trim()),
+                    "{name}: lost {row:?} (looking for {core:?}) in {text}"
+                );
+            }
+        }
+    }
 }

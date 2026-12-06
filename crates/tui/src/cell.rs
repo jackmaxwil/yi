@@ -596,18 +596,18 @@ impl ToolCell {
     fn body(&self, theme: &Theme, cache: &mut CommandCache) -> Vec<Line<'static>> {
         let running = self.status == ToolStatus::Running;
         let key = (theme.palette(), self.preview.len(), running);
-        match cache.painted(key) {
-            Some(rows) => {
-                crate::metrics::cache(true);
-                return rows;
-            }
-            None => crate::metrics::cache(false),
+        if !running && let Some(rows) = cache.painted(key) {
+            crate::metrics::cache(true);
+            return rows;
         }
+        crate::metrics::cache(false);
         let subject = subject_of(&self.name, &self.summary);
         let printed = cache.printed(&self.name, subject, theme);
         let rows =
             crate::result_paint::body(&self.name, subject, &self.preview, running, theme, printed);
-        cache.keep_painted(key, rows.clone());
+        if !running {
+            cache.keep_painted(key, rows.clone());
+        }
         rows
     }
 
@@ -822,6 +822,27 @@ mod tests {
             calls: 1,
             details: serde_json::json!({}),
         }
+    }
+
+    #[test]
+    fn streaming_preview_updates_when_its_row_count_stays_fixed() {
+        let theme = Theme::new(ColorTier::TrueColor, true);
+        let now = std::time::Instant::now();
+        let mut pen = crate::pen::Pen::new(0, Some("bash".to_owned()), now);
+        let mut cache = CommandCache::default();
+        pen.raw = serde_json::json!({"command": "first\nsecond\nthird"}).to_string();
+        let first = pen.card(now).body(&theme, &mut cache);
+        pen.raw = serde_json::json!({"command": "first\nsecond\nthird\nfourth"}).to_string();
+        let second = pen.card(now).body(&theme, &mut cache);
+        let text = |rows: &[Line<'static>]| {
+            rows.iter()
+                .flat_map(|row| &row.spans)
+                .map(|span| span.content.as_ref())
+                .collect::<String>()
+        };
+        assert!(text(&first).contains("first"));
+        assert!(text(&second).contains("fourth"), "{}", text(&second));
+        assert!(!text(&second).contains("first"), "{}", text(&second));
     }
 
     /// Dies with a card re-parsing every row on every frame, which is what a redraw cost before

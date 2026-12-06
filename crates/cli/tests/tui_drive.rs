@@ -1607,6 +1607,10 @@ fn a_coloured_result_row_reaches_the_drive_frame() -> TestResult {
             .with_file_name("styles")
             .join("snap-done.styles.jsonl"),
     )?;
+    assert_eq!(
+        std::fs::read_dir(frames.with_file_name("styles"))?.count(),
+        2
+    );
     let coloured = styles.lines().any(|row| {
         row.contains("\"fg\":\"Cyan\"")
             || row.contains("\"fg\":\"#")

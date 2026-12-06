@@ -253,6 +253,45 @@ fn an_absurdly_long_line_is_left_plain() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn colour_continues_after_a_capped_line() -> TestResult {
+    let mut lang = lang_for("rust").ok_or("rust missing")?;
+    let long = "a".repeat(16_385);
+    assert!(tokens(&long, &mut lang).is_empty());
+    assert!(
+        tokens("let x = 1;", &mut lang)
+            .iter()
+            .any(|run| run.2 == Token::Keyword)
+    );
+
+    let mut lang = lang_for("rust").ok_or("rust missing")?;
+    assert!(
+        tokens("/* comment", &mut lang)
+            .iter()
+            .any(|run| run.2 == Token::Comment)
+    );
+    assert!(tokens(&long, &mut lang).is_empty());
+    assert!(
+        tokens("still comment", &mut lang)
+            .iter()
+            .any(|run| run.2 == Token::Comment)
+    );
+    Ok(())
+}
+
+#[test]
+fn line_cap_keeps_its_exact_boundary() -> TestResult {
+    for len in [8_000, 16_384, 16_385] {
+        let mut lang = lang_for("json").ok_or("json missing")?;
+        let line = format!("\"{}\"", "a".repeat(len - 2));
+        let coloured = tokens(&line, &mut lang)
+            .iter()
+            .any(|run| run.2 == Token::Str);
+        assert_eq!(coloured, len <= 16_384, "{len} bytes");
+    }
+    Ok(())
+}
+
 /// The patch names its own file, so a diff body needs no language parameter —
 /// and without one it would render as plain text inside its own tint.
 #[test]

@@ -87,6 +87,7 @@ pub fn reset() {
 }
 
 impl PaintCounts {
+    /// The report calculates the share of grammar rows when any rows were drawn.
     pub fn json(self) -> serde_json::Value {
         serde_json::json!({
             "grammarRows": self.grammar_rows,
@@ -97,15 +98,6 @@ impl PaintCounts {
             "cappedLines": self.capped_lines,
             "foldedRows": self.folded_rows,
             "cutCards": self.cut_cards,
-        })
-    }
-
-    /// Rows a grammar drew of all rows drawn, in percent; absent when no row was drawn.
-    pub fn coloured_share(self) -> Option<f64> {
-        let total = self.grammar_rows.checked_add(self.prose_rows)?;
-        (total > 0).then(|| {
-            let grammar = u32::try_from(self.grammar_rows).unwrap_or(u32::MAX);
-            f64::from(grammar) * 100.0 / f64::from(u32::try_from(total).unwrap_or(u32::MAX))
         })
     }
 
