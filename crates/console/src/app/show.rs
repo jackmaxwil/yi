@@ -23,20 +23,22 @@ const REFUSED_KIND: &str = "The console shows files, pages (an http or https add
 #[derive(Debug, PartialEq)]
 enum Shown {
     File(PathBuf, Option<usize>),
-    Page(String),
+    Web(String),
+    PageFile(PathBuf),
     Notebook,
 }
 
 /// A file and line (`yi://file/<path>#L<n>`, `<path>:<n>` or a path, under `cwd` when
 /// relative), a page, or the notebook. None for an address of any other thing.
 fn target(address: &str, cwd: &str) -> Option<Shown> {
+    let lower = address.to_ascii_lowercase();
     if ["http://", "https://"]
         .iter()
-        .any(|web| address.starts_with(web))
+        .any(|web| lower.starts_with(web))
     {
-        return Some(Shown::Page(address.to_owned()));
+        return Some(Shown::Web(address.to_owned()));
     }
-    if address.starts_with("kernel://") {
+    if lower.starts_with("kernel://") {
         return Some(Shown::Notebook);
     }
     let (path, line) = match address.strip_prefix("yi://") {
@@ -54,11 +56,25 @@ fn target(address: &str, cwd: &str) -> Option<Shown> {
     };
     let path = Path::new(cwd).join(path);
     let extension = path.extension().and_then(|ext| ext.to_str());
-    let page = extension.is_some_and(|ext| PAGE_FILES.contains(&ext.to_ascii_lowercase().as_str()));
+    let page = line.is_none()
+        && extension.is_some_and(|ext| PAGE_FILES.contains(&ext.to_ascii_lowercase().as_str()));
     Some(match page {
-        true => Shown::Page(format!("file://{}", path.display())),
+        true => Shown::PageFile(path),
         false => Shown::File(path, line),
     })
+}
+
+fn file_url(path: &Path) -> String {
+    let mut url = String::from("file://");
+    for &byte in path.as_os_str().as_encoded_bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'.' | b'_' | b'-' | b'~' => {
+                url.push(char::from(byte))
+            }
+            other => url.push_str(&format!("%{other:02X}")),
+        }
+    }
+    url
 }
 
 impl App {
@@ -135,11 +151,18 @@ impl App {
                 let name = path.rsplit('/').next().unwrap_or(path);
                 (format!("added {name} as a tab"), "it waits as a tab")
             }
-            Shown::Page(url) => {
-                if let Err(error) = self.show_page(&url, front) {
-                    return refused(&error);
+            Shown::Web(url) => match self.show_page(url, front) {
+                Ok(url) => (format!("opened {url} beside you"), "it opened beside them"),
+                Err(error) => return refused(&error),
+            },
+            Shown::PageFile(path) => {
+                if !path.is_file() {
+                    return refused(&format!("No such file: {}.", path.display()));
                 }
-                (format!("opened {url} beside you"), "it opened beside them")
+                match self.show_page(file_url(&path), front) {
+                    Ok(url) => (format!("opened {url} beside you"), "it opened beside them"),
+                    Err(error) => return refused(&error),
+                }
             }
             Shown::Notebook => {
                 if let Err(error) = self.show_notebook(&session, front) {
@@ -180,21 +203,16 @@ impl App {
         (ids.into_iter()).find(|id| panes.get(id).is_some_and(|pane| wanted(&pane.content)))
     }
 
-    fn show_page(&mut self, url: &str, front: bool) -> Result<(), String> {
-        if let Some(path) = url.strip_prefix("file://")
-            && !Path::new(path).is_file()
-        {
-            return Err(format!("No such file: {path}."));
-        }
+    fn show_page(&mut self, url: String, front: bool) -> Result<String, String> {
         let open = self
             .tab_pane(|content| matches!(content, PaneContent::Browser(page) if page.url() == url));
         match open {
             Some(pane) if front => self.focus_pane(pane),
             Some(_) => {}
-            None if self.open_pane(Ok(url.to_owned())) => {}
+            None if self.open_pane(Ok(url.clone())) => {}
             None => return Err("There is no room for another pane.".to_owned()),
         }
-        Ok(())
+        Ok(url)
     }
 
     fn show_notebook(&mut self, session: &SessionId, front: bool) -> Result<(), String> {
@@ -353,7 +371,8 @@ mod tests {
     fn an_address_names_a_file_a_page_or_the_notebook() {
         let at = |address| target(address, "/repo");
         let file = |path: &str, line| Some(Shown::File(PathBuf::from(path), line));
-        let page = |url: &str| Some(Shown::Page(url.to_owned()));
+        let web = |url: &str| Some(Shown::Web(url.to_owned()));
+        let page_file = |path: &str| Some(Shown::PageFile(PathBuf::from(path)));
         assert_eq!(at("src/a.rs"), file("/repo/src/a.rs", None));
         assert_eq!(at("src/a.rs:7"), file("/repo/src/a.rs", Some(7)));
         assert_eq!(at("yi://file/src/a.rs#L7"), file("/repo/src/a.rs", Some(7)));
@@ -362,17 +381,28 @@ mod tests {
         assert_eq!(at("notes: draft.md"), file("/repo/notes: draft.md", None));
         assert_eq!(
             at("https://example.com/a?b=1"),
-            page("https://example.com/a?b=1")
+            web("https://example.com/a?b=1")
         );
-        assert_eq!(at("http://localhost:5173"), page("http://localhost:5173"));
-        assert_eq!(at("out/chart.SVG"), page("file:///repo/out/chart.SVG"));
-        assert_eq!(at("/abs/shot.jpeg"), page("file:///abs/shot.jpeg"));
+        assert_eq!(at("HTTPS://example.com/"), web("HTTPS://example.com/"));
+        assert_eq!(at("http://localhost:5173"), web("http://localhost:5173"));
+        assert_eq!(at("out/chart.SVG"), page_file("/repo/out/chart.SVG"));
+        assert_eq!(at("/abs/shot.jpeg"), page_file("/abs/shot.jpeg"));
         assert_eq!(
             at("yi://file/site/index.html"),
-            page("file:///repo/site/index.html")
+            page_file("/repo/site/index.html")
+        );
+        assert_eq!(
+            at("yi://file/site/index.html#L40"),
+            file("/repo/site/index.html", Some(40))
+        );
+        assert_eq!(
+            at("site/index.html:12"),
+            file("/repo/site/index.html", Some(12))
         );
         assert_eq!(at("out/shot.gif"), file("/repo/out/shot.gif", None));
+        assert_eq!(at("out/shot.gif"), file("/repo/out/shot.gif", None));
         assert_eq!(at("kernel://self/df"), Some(Shown::Notebook));
+        assert_eq!(at("KERNEL://self/df"), Some(Shown::Notebook));
         assert_eq!(at("yi://thread/t1"), None);
     }
 
@@ -461,6 +491,77 @@ mod tests {
         assert_eq!(app.state.focused_pane_id(), Some(home));
         let again = app.shown(&ask("kernel://self", AcpShowStrength::Tab));
         assert_eq!((again.outcome, notebooks(&app)), (AcpShowOutcome::Tab, 1));
+        Ok(())
+    }
+
+    #[test]
+    fn a_kernel_address_comes_forward_to_the_notebook_when_the_user_is_idle() -> TestResult {
+        let mut app = console()?;
+        let home = app.state.focused_pane_id().ok_or("a pane")?;
+        let pane = app.state.panes.get_mut(&home).ok_or("the pane")?;
+        pane.content = PaneContent::Session {
+            session: Some(SessionId("s1".to_owned())),
+            chat: None,
+        };
+        app.last_input = None;
+        let shown = app.shown(&ask("kernel://self/df", AcpShowStrength::Front));
+        assert_eq!(shown.outcome, AcpShowOutcome::Front);
+        let focused = app
+            .state
+            .focused_pane_id()
+            .and_then(|id| app.state.panes.get(&id));
+        assert!(matches!(
+            focused.map(|pane| &pane.content),
+            Some(PaneContent::Notebook { .. })
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn a_kernel_address_comes_forward_to_an_open_notebook_when_the_user_is_idle() -> TestResult {
+        let mut app = console()?;
+        let home = app.state.focused_pane_id().ok_or("a pane")?;
+        let pane = app.state.panes.get_mut(&home).ok_or("the pane")?;
+        pane.content = PaneContent::Session {
+            session: Some(SessionId("s1".to_owned())),
+            chat: None,
+        };
+        let opened = app.shown(&ask("kernel://self/df", AcpShowStrength::Tab));
+        assert_eq!(opened.outcome, AcpShowOutcome::Tab);
+        assert_eq!(
+            app.state.focused_pane_id(),
+            Some(home),
+            "the chat keeps the keys"
+        );
+        app.last_input = Some(app.clock.now());
+        app.clock.advance(IDLE);
+        let shown = app.shown(&ask("kernel://self/df", AcpShowStrength::Front));
+        assert_eq!(shown.outcome, AcpShowOutcome::Front);
+        let focused = app
+            .state
+            .focused_pane_id()
+            .and_then(|id| app.state.panes.get(&id));
+        assert!(matches!(
+            focused.map(|pane| &pane.content),
+            Some(PaneContent::Notebook { .. })
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn a_page_file_whose_name_has_reserved_characters_opens_at_its_own_address() -> TestResult {
+        let dir = std::env::temp_dir().join(format!("yi-show-hash-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let chart = dir.join("chart#2 100%.svg");
+        std::fs::write(&chart, "<svg xmlns=\"http://www.w3.org/2000/svg\"/>")?;
+        let mut app = console()?;
+        let shown = app.shown(&ask(&chart.to_string_lossy(), AcpShowStrength::Tab));
+        let url = format!("file://{}/chart%232%20100%25.svg", dir.display());
+        assert_eq!(
+            (shown.outcome, pages(&app)),
+            (AcpShowOutcome::Tab, vec![url])
+        );
+        std::fs::remove_dir_all(&dir)?;
         Ok(())
     }
 }

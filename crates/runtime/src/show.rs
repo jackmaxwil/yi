@@ -35,7 +35,7 @@ file and `show` that file.\n\n\
 ## When it is not shown\n\n\
 - `That session is not on screen.`: the user is looking at another session. Name the file in the \
 reply instead.\n\
-- `... this address is not one.`: the display shows files, pages and the notebook. Draw anything \
+- `... this address is none.`: the display shows files, pages and the notebook. Draw anything \
 else as a fence, or give its address in the reply.\n\
 - `No such file`: the page or picture is not on disk yet; write it, then show it.\n\
 - `No display answered`: carry on; the reply names the file."

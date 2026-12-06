@@ -48,17 +48,30 @@ pub fn other(address: &str, cwd: &str) -> Option<Other> {
     if lower.starts_with("kernel://") {
         return Some(Other::Notebook);
     }
-    let (path, _) = target(address, cwd)?;
+    let (path, line) = target(address, cwd)?;
     let name = path.rsplit('/').next().unwrap_or(&path);
     let extension = name
         .rsplit_once('.')
         .map(|(_, ext)| ext.to_ascii_lowercase());
-    extension.filter(|ext| PAGE_FILES.contains(&ext.as_str()))?;
+    extension.filter(|ext| PAGE_FILES.contains(&ext.as_str()) && line.is_none())?;
     let whole = match path.starts_with('/') {
         true => path,
         false => format!("{}/{path}", cwd.trim_end_matches('/')),
     };
-    Some(Other::Page(format!("file://{whole}")))
+    Some(Other::Page(file_url(&whole)))
+}
+
+fn file_url(path: &str) -> String {
+    let mut url = String::from("file://");
+    for &byte in path.as_bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'.' | b'_' | b'-' | b'~' => {
+                url.push(char::from(byte))
+            }
+            other => url.push_str(&format!("%{other:02X}")),
+        }
+    }
+    url
 }
 
 /// The file an address names and its line: `yi://file/<path>#L<n>`, `<path>:<n>`, or a path.
