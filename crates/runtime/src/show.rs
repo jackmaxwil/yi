@@ -16,6 +16,9 @@ fence in the reply, of the result. It draws live under the reply, and a press op
 browser pane. A fence that throws or draws nothing comes back to you once before the turn ends.\n\
 - A file worth reading (the line you changed, the failing test, the setting that decides): `show` \
 it at that line, and say in the reply what they are looking at.\n\
+- A page you serve or a picture you saved (a dev server's address, a `yi.browser` shot written \
+to a `.png`): `show` it; it opens in the browser pane beside them. Work in the notebook: `show` a \
+`kernel://` address and the notebook opens.\n\
 - Both, when the reply is about a change to something visible: the picture of the result, the \
 file at the line that made it.\n\n\
 ## Fences that draw\n\n\
@@ -27,8 +30,9 @@ file and `show` that file.\n\n\
 ## When it is not shown\n\n\
 - `That session is not on screen.`: the user is looking at another session. Name the file in the \
 reply instead.\n\
-- `... shows files; this address is not one.`: only files are shown today. Draw the thing as a \
-fence, or give its address in the reply.\n\
+- `... this address is none.`: the display shows files, pages and the notebook. Draw anything \
+else as a fence, or give its address in the reply.\n\
+- `No such file`: the page or picture is not on disk yet; write it, then show it.\n\
 - `No display answered`: carry on; the reply names the file.";
 
 /// One thing the model points at for the attached client to show.
@@ -75,7 +79,7 @@ fn strength(input: &Map<String, Value>) -> Result<AcpShowStrength, String> {
 fn address(input: &Map<String, Value>) -> Result<&str, String> {
     let address = input.get("address").and_then(Value::as_str).map(str::trim);
     match address.filter(|address| !address.is_empty()) {
-        None => Err("`address` is a path, `path:LINE` or `yi://file/PATH#LLINE`.".to_owned()),
+        None => Err("`address` is a path, `path:LINE`, `yi://file/PATH#LLINE`, an http or https address, or a `kernel://` address.".to_owned()),
         Some(address) if address.len() > ADDRESS_MAX_BYTES => Err(format!(
             "`address` is {} bytes; ADDRESS_MAX_BYTES is {ADDRESS_MAX_BYTES}. Pass the path, not its text.",
             address.len()
@@ -109,14 +113,14 @@ impl Tool for ShowTool {
     }
 
     fn description(&self) -> &str {
-        "The user watches this session on a display: bring them along. When your work has something to see (a page, a UI, a chart, a diagram), draw it in your reply as an `html` or `svg` fenced block. This tool puts a file in front of them, optionally at a line. `peek` and `tab` never interrupt them; `front` comes forward only if they are idle, else it waits as a tab. The result says which happened. Point at what you want read; do not show every file you touch. Guide: read(\"yi://tools/show\")."
+        "The user watches this session on a display: bring them along. When your work has something to see (a page, a UI, a chart, a diagram), draw it in your reply as an `html` or `svg` fenced block. This tool puts a thing in front of them: a file (optionally at a line), a page (an http or https address, or an html, svg, png or jpg file) or the notebook (any kernel:// address). `peek` and `tab` never interrupt them; `front` comes forward only if they are idle, else it waits as a tab. The result says which happened. Point at what you want read; do not show every file you touch. Guide: read(\"yi://tools/show\")."
     }
 
     fn schema(&self) -> Value {
         json!({
             "type": "object",
             "properties": {
-                "address": {"type": "string", "description": "A path, `path:LINE`, or `yi://file/PATH#LLINE`."},
+                "address": {"type": "string", "description": "A path, `path:LINE`, `yi://file/PATH#LLINE`, an http or https address, or a `kernel://` address."},
                 "strength": {"type": "string", "enum": ["peek", "tab", "front"], "description": "Default `tab`."}
             },
             "required": ["address"]

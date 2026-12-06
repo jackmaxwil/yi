@@ -10,9 +10,9 @@ use crate::grid::windows::Frame;
 use crate::ids::{PaneId, WindowId};
 use crate::kind::Kind;
 use crate::model::Model;
-use crate::msg::{Msg, step};
+use crate::msg::{Effect, Msg, step};
 use crate::pane::PaneKind;
-use crate::reduce::pointed::{IDLE, target};
+use crate::reduce::pointed::{IDLE, Other, other, target};
 use crate::reduce::step::commands::PIN;
 
 const THREAD: &str = "pointing";
@@ -39,18 +39,29 @@ fn window(saved: &'static str) -> Model {
 
 /// Asks to show `address` at time `at`; gives the one answer sent back.
 fn ask(model: &mut Model, at: u64, address: &str, strength: &str) -> Result<Value, String> {
+    asked(model, at, address, strength).map(|(answer, _)| answer)
+}
+
+/// [`ask`], with every effect the step asked for.
+fn asked(
+    model: &mut Model,
+    at: u64,
+    address: &str,
+    strength: &str,
+) -> Result<(Value, Vec<Effect>), String> {
     let params = json!({"sessionId": THREAD, "address": address, "cwd": "/work/app",
         "strength": strength});
     let frame = json!({"jsonrpc": "2.0", "id": "show_pointing_1", "method": "_yi/show",
         "params": params});
-    let frames = sent(&feed(model, at, &frame)).map_err(|error| error.to_string())?;
+    let effects = feed(model, at, &frame);
+    let frames = sent(&effects).map_err(|error| error.to_string())?;
     let [answer] = frames.as_slice() else {
         return Err(format!("{} frames answered one ask", frames.len()));
     };
     if answer["id"] != "show_pointing_1" {
         return Err(format!("answered under another id: {answer}"));
     }
-    Ok(answer["result"].clone())
+    Ok((answer["result"].clone(), effects))
 }
 
 fn about(model: &Model, path: &str) -> Result<PaneId, String> {
@@ -164,7 +175,8 @@ fn what_cannot_be_shown_is_refused_in_words_and_opens_nothing() -> Check {
     let mut model = window("code");
     let before = model.grid.clone();
     let agent = ask(&mut model, 60_000, "yi://agent/reviewer", "front")?;
-    let not_file = "The app shows files; this address is not one.";
+    let not_file = "The app shows files, pages (an http or https address, or an html, svg, png \
+        or jpg file) and the notebook (a kernel:// address); this address is none.";
     assert_eq!(agent, json!({"outcome": "refused", "note": not_file}));
     assert_eq!(ask(&mut model, 60_000, "  ", "tab")?["outcome"], "refused");
 
@@ -352,4 +364,107 @@ fn a_pane_waits_on_one_line_and_the_oldest_wait_is_let_go_at_the_cap() {
         [2, 3, 4, 5, 6, 7, 8, 9],
         "eight at most, the oldest gone"
     );
+}
+
+/// The pages the step sent the browser to, in order.
+fn opened(effects: &[Effect]) -> Vec<String> {
+    let open = |effect: &Effect| match effect {
+        Effect::Source(feed, SourceCmd::Run(run)) if *feed == crate::feed::WEB => {
+            (run.command == crate::command::tools::web::OPEN).then(|| run.text.clone())?
+        }
+        _ => None,
+    };
+    effects.iter().filter_map(open).collect()
+}
+
+/// The panes of `kind` the window holds.
+fn of_kind(model: &Model, kind: PaneKind) -> Vec<PaneId> {
+    let holds = |pane: &&crate::grid::windows::Pane| {
+        pane.kind == kind && model.grid.home_of(pane.id) == Some(MAIN)
+    };
+    model
+        .grid
+        .panes
+        .iter()
+        .filter(holds)
+        .map(|pane| pane.id)
+        .collect()
+}
+
+#[test]
+fn a_page_goes_to_the_browser_and_joins_as_one_quiet_web_tab() -> Check {
+    let mut model = window("code");
+    let viewer = viewer(&model)?;
+    let url = "https://example.com/a?b=1";
+    let (said, effects) = asked(&mut model, 60_000, url, "tab")?;
+    assert_eq!(said, json!({"outcome": "tab"}));
+    assert_eq!(opened(&effects), [url]);
+    let [web] = of_kind(&model, PaneKind::Web)[..] else {
+        return Err("not one web pane".into());
+    };
+    assert!(drawn(&model, viewer) && !drawn(&model, web) && dotted(&model, web));
+    let (again, effects) = asked(&mut model, 61_000, "src/chart.SVG", "tab")?;
+    assert_eq!(again, json!({"outcome": "tab"}));
+    assert_eq!(opened(&effects), ["file:///work/app/src/chart.SVG"]);
+    assert_eq!(
+        of_kind(&model, PaneKind::Web),
+        [web],
+        "the one web pane, sent on"
+    );
+    let late = ask(&mut model, 61_000 + IDLE.0, url, "front")?;
+    assert_eq!(late, json!({"outcome": "front"}));
+    assert!(drawn(&model, web));
+    Ok(())
+}
+
+#[test]
+fn a_kernel_address_brings_the_notebook_once_as_a_quiet_tab() -> Check {
+    let mut model = window("code");
+    let viewer = viewer(&model)?;
+    let (said, effects) = asked(&mut model, 60_000, "kernel://self/df", "tab")?;
+    assert_eq!(said, json!({"outcome": "tab"}));
+    assert!(opened(&effects).is_empty(), "no page");
+    let [notebook] = of_kind(&model, PaneKind::IPython)[..] else {
+        return Err("not one notebook pane".into());
+    };
+    assert!(drawn(&model, viewer) && !drawn(&model, notebook));
+    ask(&mut model, 61_000, "kernel://self", "tab")?;
+    assert_eq!(of_kind(&model, PaneKind::IPython), [notebook]);
+    Ok(())
+}
+
+#[test]
+fn an_address_other_than_a_file_is_a_page_or_the_notebook() {
+    let at = |address: &str| other(address, "/work/app/");
+    let page = |url: &str| Some(Other::Page(url.to_owned()));
+    assert_eq!(at("HTTPS://example.com"), page("HTTPS://example.com"));
+    assert_eq!(
+        at("http://localhost:5173/x"),
+        page("http://localhost:5173/x")
+    );
+    assert_eq!(at("out/shot.PNG"), page("file:///work/app/out/shot.PNG"));
+    assert_eq!(at("/tmp/a.jpeg:3"), page("file:///tmp/a.jpeg"));
+    assert_eq!(
+        at("yi://file/site/index.html"),
+        page("file:///work/app/site/index.html")
+    );
+    assert_eq!(at("kernel://self/df"), Some(Other::Notebook));
+    assert_eq!(at("src/a.rs:12"), None);
+    assert_eq!(at("dir.v2/notes"), None);
+    assert_eq!(at("out/shot.gif"), None);
+    assert_eq!(at("yi://agent/reviewer"), None);
+}
+
+#[test]
+fn a_page_goes_to_the_web_pane_the_person_opened_and_no_second_one() -> Check {
+    let mut model = window("code");
+    let (window, kind) = (MAIN, PaneKind::Web);
+    step(&mut model, Msg::Grid(GridMsg::Open { window, kind }));
+    let theirs = of_kind(&model, PaneKind::Web);
+    assert_eq!(theirs.len(), 1, "the person's web pane");
+    let (said, effects) = asked(&mut model, 60_000, "http://localhost:5173", "tab")?;
+    assert_eq!(said["outcome"], "front", "theirs is drawn: {said}");
+    assert_eq!(opened(&effects), ["http://localhost:5173"]);
+    assert_eq!(of_kind(&model, PaneKind::Web), theirs);
+    Ok(())
 }

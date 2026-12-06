@@ -1,4 +1,5 @@
-//! The model's `show`: a file put where the person can see it, and the answer that says how.
+//! The model's `show`: a file, a page or the notebook put where the person can see it, and the
+//! answer that says how.
 
 use serde_json::Value;
 use yi_types::acp::{AcpShowOutcome, AcpShowParams, AcpShowResult, AcpShowStrength};
@@ -6,6 +7,9 @@ use yi_types::acp::{AcpShowOutcome, AcpShowParams, AcpShowResult, AcpShowStrengt
 use crate::address::in_folder;
 use crate::address::thing::lines;
 use crate::address::uri::Address;
+use crate::command::table::Run;
+use crate::command::tools::web;
+use crate::feed::{SourceCmd, WEB};
 use crate::grid::step::{GridMsg, step};
 use crate::ids::{Millis, PaneId, ThreadId};
 use crate::kind::Kind;
@@ -17,6 +21,45 @@ use crate::wire::request::Request;
 /// How long the app must have been left alone before the model's `front` comes forward.
 // ponytail: the whole app's stillness, not one place's; per place if that holds shows back.
 pub const IDLE: Millis = Millis(10_000);
+
+/// Files the web pane draws rather than the code pane: the ones the page origin serves typed.
+const PAGE_FILES: [&str; 6] = ["html", "htm", "svg", "png", "jpg", "jpeg"];
+
+const REFUSED_KIND: &str = "The app shows files, pages (an http or https address, or an html, \
+    svg, png or jpg file) and the notebook (a kernel:// address); this address is none.";
+
+/// What a show names other than a file for the code pane.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Other {
+    /// An address for the web pane: as written, or a page file as `file://`.
+    Page(String),
+    Notebook,
+}
+
+/// A web address, a page or picture file, or a kernel address; None for a file to read.
+pub fn other(address: &str, cwd: &str) -> Option<Other> {
+    let lower = address.to_ascii_lowercase();
+    if ["http://", "https://"]
+        .iter()
+        .any(|web| lower.starts_with(web))
+    {
+        return Some(Other::Page(address.to_owned()));
+    }
+    if lower.starts_with("kernel://") {
+        return Some(Other::Notebook);
+    }
+    let (path, _) = target(address, cwd)?;
+    let name = path.rsplit('/').next().unwrap_or(&path);
+    let extension = name
+        .rsplit_once('.')
+        .map(|(_, ext)| ext.to_ascii_lowercase());
+    extension.filter(|ext| PAGE_FILES.contains(&ext.as_str()))?;
+    let whole = match path.starts_with('/') {
+        true => path,
+        false => format!("{}/{path}", cwd.trim_end_matches('/')),
+    };
+    Some(Other::Page(format!("file://{whole}")))
+}
 
 /// The file an address names and its line: `yi://file/<path>#L<n>`, `<path>:<n>`, or a path.
 /// One under `cwd` is named by its place in it, as the files source names a file.
@@ -64,14 +107,17 @@ fn shown(model: &mut Model, params: &AcpShowParams, effects: &mut Vec<Effect>) -
     else {
         return refused("That session is not on screen.");
     };
-    let file = target(params.address.trim(), &params.cwd);
-    let file = file.and_then(|(path, line)| Some((Address::new(Kind::File, path).ok()?, line)));
-    let Some((thing, line)) = file else {
-        return refused("The app shows files; this address is not one.");
-    };
     // Whatever the person did has been dated by now: the step that hands this over does it.
     let idle = model.now.0.saturating_sub(model.touched.0) >= IDLE.0;
     let front = params.strength == AcpShowStrength::Front && idle;
+    if let Some(other) = other(params.address.trim(), &params.cwd) {
+        return elsewhere(model, window, &thread, other, idle, params, effects);
+    }
+    let file = target(params.address.trim(), &params.cwd);
+    let file = file.and_then(|(path, line)| Some((Address::new(Kind::File, path).ok()?, line)));
+    let Some((thing, line)) = file else {
+        return refused(REFUSED_KIND);
+    };
     let kind = PaneKind::Code;
     model.grid.rules = model.settings.opens();
     let point = GridMsg::Point {
@@ -87,6 +133,66 @@ fn shown(model: &mut Model, params: &AcpShowParams, effects: &mut Vec<Effect>) -
     if let Some(line) = line {
         model.reveal(pane, line);
     }
+    told(model, pane, params, idle)
+}
+
+/// A page sent to the one browser the web panes draw, or the notebook: the window's pane of
+/// that kind if it has one, else a quiet tab about the session.
+fn elsewhere(
+    model: &mut Model,
+    window: crate::ids::WindowId,
+    thread: &ThreadId,
+    other: Other,
+    idle: bool,
+    params: &AcpShowParams,
+    effects: &mut Vec<Effect>,
+) -> AcpShowResult {
+    let front = params.strength == AcpShowStrength::Front && idle;
+    let kind = match &other {
+        Other::Page(url) => {
+            if web::address(url).is_none() {
+                return refused(&format!("The web pane cannot open {url}."));
+            }
+            let mut open = Run::new(web::OPEN);
+            open.text = Some(url.clone());
+            effects.push(Effect::Source(WEB, SourceCmd::Run(open)));
+            PaneKind::Web
+        }
+        Other::Notebook => PaneKind::IPython,
+    };
+    let grid = &model.grid;
+    let mut panes = grid.panes.iter();
+    let open = panes.find(|pane| pane.kind == kind && grid.home_of(pane.id) == Some(window));
+    let pane = match open.map(|pane| pane.id) {
+        Some(pane) => {
+            if front {
+                effects.extend(step(&mut model.grid, GridMsg::Front(pane)));
+            }
+            pane
+        }
+        None => {
+            let Ok(thing) = Address::new(Kind::Thread, thread.as_str()) else {
+                return refused("The session's name is no address.");
+            };
+            model.grid.rules = model.settings.opens();
+            let point = GridMsg::Point {
+                window,
+                kind,
+                thing: thing.clone(),
+                front,
+            };
+            effects.extend(step(&mut model.grid, point));
+            let Some(pane) = model.grid.about_in(window, kind, &thing) else {
+                return refused("There is no room for another pane.");
+            };
+            pane
+        }
+    };
+    told(model, pane, params, idle)
+}
+
+/// What the model reads: in front when drawn, else a tab, and why a `front` waits.
+fn told(model: &Model, pane: PaneId, params: &AcpShowParams, idle: bool) -> AcpShowResult {
     let seen = drawn(model, pane);
     let waits = params.strength == AcpShowStrength::Front && !seen;
     let note = match (waits, idle) {

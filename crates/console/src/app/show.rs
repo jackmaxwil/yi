@@ -1,5 +1,5 @@
-//! The agent points at a file: the console opens it at the line, in front when the user has
-//! been idle, else as a tab that waits, and answers which it did.
+//! The agent points at a file, a page or the notebook: the console opens it in front when the
+//! user has been idle, else beside them with the keys left alone, and answers which it did.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -7,16 +7,38 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use yi_types::acp::{AcpShowOutcome, AcpShowParams, AcpShowResult, AcpShowStrength};
 
+use super::diffs::SideKind;
 use super::{App, Outbound};
-use crate::model::SessionId;
+use crate::model::{PaneContent, SessionId};
 
 /// The owner's rule for the model's strongest request: "Front only if you are idle there".
 /// This long without a key or the mouse is idle.
 const IDLE: Duration = Duration::from_secs(10);
 
-/// The file and line an address names: `yi://file/<path>#L<n>`, `<path>:<n>` or a path, under
-/// `cwd` when it is relative. None for an address of any other thing.
-fn target(address: &str, cwd: &str) -> Option<(PathBuf, Option<usize>)> {
+const PAGE_FILES: [&str; 6] = ["html", "htm", "svg", "png", "jpg", "jpeg"];
+
+const REFUSED_KIND: &str = "The console shows files, pages (an http or https address, or an \
+    html, svg, png or jpg file) and the notebook (a kernel:// address); this address is none.";
+
+#[derive(Debug, PartialEq)]
+enum Shown {
+    File(PathBuf, Option<usize>),
+    Page(String),
+    Notebook,
+}
+
+/// A file and line (`yi://file/<path>#L<n>`, `<path>:<n>` or a path, under `cwd` when
+/// relative), a page, or the notebook. None for an address of any other thing.
+fn target(address: &str, cwd: &str) -> Option<Shown> {
+    if ["http://", "https://"]
+        .iter()
+        .any(|web| address.starts_with(web))
+    {
+        return Some(Shown::Page(address.to_owned()));
+    }
+    if address.starts_with("kernel://") {
+        return Some(Shown::Notebook);
+    }
     let (path, line) = match address.strip_prefix("yi://") {
         Some(named) => {
             let file = named.strip_prefix("file/")?;
@@ -30,7 +52,13 @@ fn target(address: &str, cwd: &str) -> Option<(PathBuf, Option<usize>)> {
             _ => (address, None),
         },
     };
-    Some((Path::new(cwd).join(path), line))
+    let path = Path::new(cwd).join(path);
+    let extension = path.extension().and_then(|ext| ext.to_str());
+    let page = extension.is_some_and(|ext| PAGE_FILES.contains(&ext.to_ascii_lowercase().as_str()));
+    Some(match page {
+        true => Shown::Page(format!("file://{}", path.display())),
+        false => Shown::File(path, line),
+    })
 }
 
 impl App {
@@ -84,22 +112,45 @@ impl App {
             outcome: AcpShowOutcome::Refused,
             note: Some(note.to_owned()),
         };
-        if !self.on_screen(&SessionId(params.session_id.clone())) {
+        let session = SessionId(params.session_id.clone());
+        if !self.on_screen(&session) {
             return refused("That session is not on screen.");
         }
-        let Some((path, line)) = target(&params.address, &params.cwd) else {
-            return refused("The console shows files; this address is not one.");
-        };
-        let Some(path) = path.to_str() else {
-            return refused("The file's name is not valid UTF-8.");
+        let Some(thing) = target(&params.address, &params.cwd) else {
+            return refused(REFUSED_KIND);
         };
         let idle = self
             .last_input
             .is_none_or(|at| self.clock.since(at) >= IDLE);
         let front = params.strength == AcpShowStrength::Front && idle;
-        if let Err(error) = self.show_file(path, params.cwd.clone(), line, !front) {
-            return refused(&error);
-        }
+        let (zone, home) = (self.state.zone, self.state.focused_pane_id());
+        let (done, waits) = match thing {
+            Shown::File(path, line) => {
+                let Some(path) = path.to_str() else {
+                    return refused("The file's name is not valid UTF-8.");
+                };
+                if let Err(error) = self.show_file(path, params.cwd.clone(), line, !front) {
+                    return refused(&error);
+                }
+                let name = path.rsplit('/').next().unwrap_or(path);
+                (format!("added {name} as a tab"), "it waits as a tab")
+            }
+            Shown::Page(url) => {
+                if let Err(error) = self.show_page(&url, front) {
+                    return refused(&error);
+                }
+                (format!("opened {url} beside you"), "it opened beside them")
+            }
+            Shown::Notebook => {
+                if let Err(error) = self.show_notebook(&session, front) {
+                    return refused(&error);
+                }
+                (
+                    "opened the notebook beside you".to_owned(),
+                    "it opened beside them",
+                )
+            }
+        };
         if front {
             let outcome = AcpShowOutcome::Front;
             return AcpShowResult {
@@ -107,17 +158,61 @@ impl App {
                 note: None,
             };
         }
-        let name = path.rsplit('/').next().unwrap_or(path);
-        self.flash = Some((format!("the agent added {name} as a tab"), self.clock.now()));
+        if let (Some(home), Some(tab)) = (home, self.state.tab_mut()) {
+            tab.layout.focus_pane(home);
+        }
+        self.state.zone = zone;
+        self.flash = Some((format!("the agent {done}"), self.clock.now()));
         let note = match params.strength {
-            AcpShowStrength::Front => Some("The user is busy; it waits as a tab."),
-            AcpShowStrength::Peek => Some("The console has no peek; it waits as a tab."),
+            AcpShowStrength::Front => Some(format!("The user is busy; {waits}.")),
+            AcpShowStrength::Peek => Some(format!("The console has no peek; {waits}.")),
             AcpShowStrength::Tab | AcpShowStrength::Other(_) => None,
         };
         AcpShowResult {
             outcome: AcpShowOutcome::Tab,
-            note: note.map(str::to_owned),
+            note,
         }
+    }
+
+    fn tab_pane(&self, wanted: impl Fn(&PaneContent) -> bool) -> Option<crate::layout::PaneId> {
+        let ids = self.state.tab()?.layout.pane_ids();
+        let panes = &self.state.panes;
+        (ids.into_iter()).find(|id| panes.get(id).is_some_and(|pane| wanted(&pane.content)))
+    }
+
+    fn show_page(&mut self, url: &str, front: bool) -> Result<(), String> {
+        if let Some(path) = url.strip_prefix("file://")
+            && !Path::new(path).is_file()
+        {
+            return Err(format!("No such file: {path}."));
+        }
+        let open = self
+            .tab_pane(|content| matches!(content, PaneContent::Browser(page) if page.url() == url));
+        match open {
+            Some(pane) if front => self.focus_pane(pane),
+            Some(_) => {}
+            None if self.open_pane(Ok(url.to_owned())) => {}
+            None => return Err("There is no room for another pane.".to_owned()),
+        }
+        Ok(())
+    }
+
+    fn show_notebook(&mut self, session: &SessionId, front: bool) -> Result<(), String> {
+        let notebook = |content: &PaneContent| matches!(content, PaneContent::Notebook { session: Some(bound), .. } if bound == session);
+        let chat = |content: &PaneContent| matches!(content, PaneContent::Session { session: Some(bound), .. } if bound == session);
+        let pane = match (self.tab_pane(notebook), self.tab_pane(chat)) {
+            (Some(open), _) => open,
+            (None, Some(chat)) => {
+                let opened = self.open_side(chat, Some(session.clone()), SideKind::Notebook);
+                self.state.side_opened.insert(session.clone());
+                opened.ok_or("There is no room for another pane.")?
+            }
+            (None, None) => return Err("That session's chat is not on screen.".to_owned()),
+        };
+        if front {
+            self.focus_pane(pane);
+        }
+        Ok(())
     }
 }
 
@@ -233,7 +328,7 @@ mod tests {
         let panes = app.state.panes.len();
         let agent = app.shown(&ask("yi://agent/a/one", AcpShowStrength::Tab));
         assert_eq!(agent.outcome, AcpShowOutcome::Refused);
-        assert!(agent.note.is_some_and(|note| note.contains("shows files")));
+        assert_eq!(agent.note.as_deref(), Some(REFUSED_KIND));
         let missing = app.shown(&ask("no/such/file.rs:3", AcpShowStrength::Front));
         assert_eq!(missing.outcome, AcpShowOutcome::Refused);
         assert!(
@@ -255,15 +350,117 @@ mod tests {
 
     /// The three ways a model names a file, and a path that is already whole.
     #[test]
-    fn an_address_is_a_path_a_path_and_line_or_a_file_address() {
+    fn an_address_names_a_file_a_page_or_the_notebook() {
         let at = |address| target(address, "/repo");
-        let file = |path: &str, line| Some((PathBuf::from(path), line));
+        let file = |path: &str, line| Some(Shown::File(PathBuf::from(path), line));
+        let page = |url: &str| Some(Shown::Page(url.to_owned()));
         assert_eq!(at("src/a.rs"), file("/repo/src/a.rs", None));
         assert_eq!(at("src/a.rs:7"), file("/repo/src/a.rs", Some(7)));
         assert_eq!(at("yi://file/src/a.rs#L7"), file("/repo/src/a.rs", Some(7)));
         assert_eq!(at("yi://file/src/a.rs"), file("/repo/src/a.rs", None));
         assert_eq!(at("/abs/b.rs:2"), file("/abs/b.rs", Some(2)));
         assert_eq!(at("notes: draft.md"), file("/repo/notes: draft.md", None));
+        assert_eq!(
+            at("https://example.com/a?b=1"),
+            page("https://example.com/a?b=1")
+        );
+        assert_eq!(at("http://localhost:5173"), page("http://localhost:5173"));
+        assert_eq!(at("out/chart.SVG"), page("file:///repo/out/chart.SVG"));
+        assert_eq!(at("/abs/shot.jpeg"), page("file:///abs/shot.jpeg"));
+        assert_eq!(
+            at("yi://file/site/index.html"),
+            page("file:///repo/site/index.html")
+        );
+        assert_eq!(at("out/shot.gif"), file("/repo/out/shot.gif", None));
+        assert_eq!(at("kernel://self/df"), Some(Shown::Notebook));
         assert_eq!(at("yi://thread/t1"), None);
+    }
+
+    fn pages(app: &App) -> Vec<String> {
+        let panes = app.state.panes.values();
+        (panes.filter_map(|pane| match &pane.content {
+            PaneContent::Browser(page) => Some(page.url().to_owned()),
+            _ => None,
+        }))
+        .collect()
+    }
+
+    #[test]
+    fn a_page_opens_beside_the_user_once_and_comes_forward_only_when_idle() -> TestResult {
+        let mut app = console()?;
+        let url = "https://example.com/";
+        app.last_input = Some(app.clock.now());
+        let (home, zone) = (app.state.focused_pane_id(), app.state.zone);
+        let busy = app.shown(&ask(url, AcpShowStrength::Front));
+        assert_eq!(busy.outcome, AcpShowOutcome::Tab);
+        assert_eq!(
+            busy.note.as_deref(),
+            Some("The user is busy; it opened beside them.")
+        );
+        assert_eq!(pages(&app), [url]);
+        assert_eq!((app.state.focused_pane_id(), app.state.zone), (home, zone));
+        let said = app.flash.as_ref().map(|(text, _)| text.as_str());
+        assert_eq!(
+            said,
+            Some("the agent opened https://example.com/ beside you")
+        );
+        let again = app.shown(&ask(url, AcpShowStrength::Tab));
+        assert_eq!((again.outcome, pages(&app).len()), (AcpShowOutcome::Tab, 1));
+        app.clock.advance(IDLE);
+        let idle = app.shown(&ask(url, AcpShowStrength::Front));
+        assert_eq!(
+            (idle.outcome, pages(&app).len()),
+            (AcpShowOutcome::Front, 1)
+        );
+        let focused = app
+            .state
+            .focused_pane_id()
+            .and_then(|id| app.state.panes.get(&id));
+        assert!(matches!(
+            focused.map(|pane| &pane.content),
+            Some(PaneContent::Browser(_))
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn a_page_file_opens_as_a_page_and_a_missing_one_is_refused() -> TestResult {
+        let dir = std::env::temp_dir().join(format!("yi-show-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let chart = dir.join("chart.svg");
+        std::fs::write(&chart, "<svg xmlns=\"http://www.w3.org/2000/svg\"/>")?;
+        let mut app = console()?;
+        let shown = app.shown(&ask(&chart.to_string_lossy(), AcpShowStrength::Tab));
+        assert_eq!(shown.outcome, AcpShowOutcome::Tab);
+        assert_eq!(pages(&app), [format!("file://{}", chart.display())]);
+        let gone = dir.join("gone.png");
+        let missing = app.shown(&ask(&gone.to_string_lossy(), AcpShowStrength::Tab));
+        assert_eq!(missing.outcome, AcpShowOutcome::Refused);
+        assert!(missing.note.is_some_and(|note| note.contains("gone.png")));
+        assert_eq!(pages(&app).len(), 1, "nothing more opened");
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_kernel_address_opens_the_notebook_beside_the_chat() -> TestResult {
+        let mut app = console()?;
+        let home = app.state.focused_pane_id().ok_or("a pane")?;
+        let pane = app.state.panes.get_mut(&home).ok_or("the pane")?;
+        pane.content = PaneContent::Session {
+            session: Some(SessionId("s1".to_owned())),
+            chat: None,
+        };
+        let notebooks = |app: &App| {
+            (app.state.panes.values())
+                .filter(|pane| matches!(pane.content, PaneContent::Notebook { .. }))
+                .count()
+        };
+        let shown = app.shown(&ask("kernel://self/df", AcpShowStrength::Tab));
+        assert_eq!((shown.outcome, notebooks(&app)), (AcpShowOutcome::Tab, 1));
+        assert_eq!(app.state.focused_pane_id(), Some(home));
+        let again = app.shown(&ask("kernel://self", AcpShowStrength::Tab));
+        assert_eq!((again.outcome, notebooks(&app)), (AcpShowOutcome::Tab, 1));
+        Ok(())
     }
 }
