@@ -40,6 +40,7 @@ import bot_meter  # noqa: E402
 import forge  # noqa: E402
 import forgejo_pr_comment  # noqa: E402
 import gitrun  # noqa: E402
+import tape  # noqa: E402
 sys.path.insert(0, str(ROOT / "scripts/guardrails"))
 import _common  # noqa: E402
 import check_changes  # noqa: E402
@@ -545,10 +546,14 @@ def conflicts(pr, repo=ROOT, push=False):
     with workspace(repo, sha) as work:
         clone = work / "clone"
         try:
-            conflicted = merged_base(clone, base_ref, commit=True)
+            conflicted, refused = merged_base(clone, base_ref, commit=True), False
         except Refused:
             # The merge itself is the conflict: the fix's own merge meets the same refusal and hands it off with its reason.
-            return [f"origin/{base_ref}"]
+            conflicted, refused = [f"origin/{base_ref}"], True
+        # A fact the shadow reads and cannot make: the merge ran in a clone of the PR's head (#2546).
+        tape.mark("conflicts", ["conflicts", str(pr["number"]), sha], paths=conflicted)
+        if refused:
+            return conflicted
         if push and not conflicted:
             sh(repo, "git", "fetch", "-q", str(clone), "HEAD")
             push_head(repo, pr["head"]["ref"], sh(repo, "git", "rev-parse", "FETCH_HEAD").stdout.strip(), sha)
@@ -1452,7 +1457,10 @@ def yi_built(repo, ids):
     try:
         built = pr_review.yi_bin()
     except pr_review.Unbuilt as err:
+        # A fact the shadow reads and cannot make: whether main's yi built on this runner.
+        tape.mark("built", ["built"], ok=False, stderr=err.stderr)
         return unready_alarm(repo, ids, Unready(f"the fixer could not build yi from main: {err}", BUILD_WAIT), "the pass")
+    tape.mark("built", ["built"], ok=True)
     cleared(repo, BUILD_TITLE, "Main's yi built on this pass, so the fixer runs again; closing.")
     return built
 
@@ -3040,8 +3048,11 @@ def settle_base_red(repo, bases):
             elif not tests:
                 continue
             else:
-                with workspace(ROOT, forge_pr.git("rev-parse", f"origin/{base_ref}")) as work:
+                tip = forge_pr.git("rev-parse", f"origin/{base_ref}")
+                tape.launch({"pr": have["number"], "head": tip, "what": f"{lane} filter on {base_ref}", "tests": ",".join(sorted({t for _, t in tests}))})
+                with workspace(ROOT, tip) as work:
                     ran = in_worker(work, "filter", {"expr": " | ".join(f"test(={t})" for t in sorted({t for _, t in tests}))})
+                tape.mark("ran", ["ran", str(have["number"])], code=ran)
         except (subprocess.TimeoutExpired, RuntimeError, OSError) as err:
             print(f"autofix: could not read {RED_TITLE.format(lane, base_ref)!r}: {err}")
             continue
@@ -3379,10 +3390,11 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0, ends=None):
         print(f"#{number}: `autofix:working` did not go on, so the queue could land this mid-fix; it waits for the next pass")
         return "waiting"
     fields, verdict, reason, meter, rerun = {}, "failed", "", bot_meter.Meter(), False
+    rooms = {"day": CAP_DAY - day, "PR": CAP_PR - bot_meter.spent(window_rows(notes, now))}
+    tape.launch(launched(pr, kind, rnd, misses(notes), restart_from(notes), lanes, split, rooms, trial, mode, bought(notes, sha), mode != "off" and kind == "gate" and person()))
     try:
         fields = fix(pr, kind=kind, rnd=rnd, tried=misses(notes), meter=meter, stopped=restart_from(notes), lanes=lanes, split=split,
-                     rooms={"day": CAP_DAY - day, "PR": CAP_PR - bot_meter.spent(window_rows(notes, now))},
-                     ends=attempt_ends, decs=declined_before(notes) if kind == "findings" else None,
+                     rooms=rooms, ends=attempt_ends, decs=declined_before(notes) if kind == "findings" else None,
                      known=known_flakes(repo, number) if kind == "gate" else (),
                      reran=[d for row in autofix_rows(notes) for d in (row.get("flk") or "").split(",") if d],
                      **({"stops": mode, "paid": bought(notes, sha), "asked": person()} if mode != "off" and kind == "gate" else {}))
@@ -3497,6 +3509,15 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0, ends=None):
         stuck(repo, ids, number)
     print(status)
     return verdict
+
+
+def launched(pr, kind, rnd, tried, stopped, lanes, split, rooms, trial, mode, paid, asked):
+    """A fix's launch row: what the host hands the worker, from which it picks its tier; never a prompt or a file."""
+    gate = mode != "off" and kind == "gate"
+    return {"pr": pr["number"], "head": pr["head"]["sha"], "what": f"{kind} fix", "tried": tried, "since": f"{stopped:.0f}", "round": rnd["n"] if rnd and kind == "findings" else "",
+            "lanes": ",".join(lanes), "split": split, "rooms": ",".join(f"{cap}={left:.2f}" for cap, left in sorted(rooms.items())),
+            "trial": ",".join(f"{k}={v}" for k, v in sorted(trial.items())), "stops": mode if gate else "",
+            "paid": ",".join(f"{ev}:{tier}" for ev, tier in paid) if gate else "", "asked": asked if gate else ""}
 
 
 def fleet_red(repo, ids, pr, notes, lanes, seen, err):
@@ -3705,6 +3726,7 @@ def cmd_autofix(args):
         # filled every pass's quota with skips and no other PR was tried for a day.
         fixed += said in ("pushed", "failed", "missed", "moved", "declined", "error", "day-capped")
         print(f"#{pr['number']}: {said}")
+        tape.mark("said", ["said", str(pr["number"])], said=said)
         if said == "halted":
             print("autofix: an alarm stops this pass; the rest wait for it")
             break
@@ -3717,6 +3739,8 @@ def cmd_autofix(args):
         print(f"autofix: the day's verdict comment was not written: {err}"[:300])
     # The runner alarm closes once a pass readied the very lanes it names.
     ran = [", ".join(key) for key, lacks in LACKS.items() if not lacks]
+    # A fact the shadow reads and cannot make: which lanes the pass's fixes readied, inside the worker it never starts.
+    tape.mark("readied", ["readied"], lanes=ran)
     cleared(repo, BOX_TITLE, "The fixer readied these lanes on this pass; closing.",
             lambda alarm: any((alarm.get("body") or "").startswith(BOX.format(lanes)) for lanes in ran))
     pr_queue.heartbeat("queue.yml", pr_queue.rows_mode())

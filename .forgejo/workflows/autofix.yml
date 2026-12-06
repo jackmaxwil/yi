@@ -29,6 +29,8 @@ jobs:
     # runner's own cap (the infra repository CI_RUNNER_JOB_TIMEOUT, 120m) bounds it.
     timeout-minutes: 90
     steps:
+      # Seconds into the job, which the shadow steps read to stay inside its limit: first, before any download.
+      - run: date +%s > "$RUNNER_TEMP/fixer-job-start"
       - name: install fgj
         run: |
           set -euo pipefail
@@ -87,8 +89,18 @@ jobs:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           # The rounds the findings fixer answers: the bot's and the owner's, as the review job counts them.
           YI_ROUND_AUTHORS: yi-bot,jack
+          # `on` tapes the pass's forge and git reads, writes and worker launches for the shadow steps below (#2546).
+          FIXER_SHADOW: ${{ vars.FIXER_SHADOW }}
         run: |
           set -euo pipefail
+          # Invariant: each write the shadow needs ends `|| true`, so a full or unwritable temp directory never costs the pass.
+          if [ "${FIXER_SHADOW:-}" = on ]; then
+            export QUEUE_TAPE="$RUNNER_TEMP/fixer-tape.jsonl"
+            rm -f "$QUEUE_TAPE" || true
+            git rev-parse HEAD > "$RUNNER_TEMP/fixer-job-head" || true
+          else
+            echo "fixer shadow: off (FIXER_SHADOW is '${FIXER_SHADOW:-}', not on)"
+          fi
           if [ -z "${FGJ_TOKEN:-}" ] || [ -z "${OPENROUTER_API_KEY:-}" ]; then
             echo "autofix: skipped, the REVIEW_BOT_TOKEN or OPENROUTER_API_KEY secret is not set"
             exit 0
@@ -104,3 +116,48 @@ jobs:
           export TMPDIR="$(dirname "$GITHUB_WORKSPACE")/autofix-tmp"
           mkdir -p "$TMPDIR"
           just pr autofix
+      # The fixer program in shadow over the pass's tape: it decides again and launches nothing (#2546). Neither step can
+      # fail the job, and each runs only while 150 s of the job's limit are left, past both calls' timeouts, so neither
+      # can carry a pass that used its whole budget past that limit; a cancelled job runs neither.
+      - name: fixer shadow
+        if: ${{ !cancelled() && vars.FIXER_SHADOW == 'on' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          # No token in the env, and the checkout keeps none in .git/config: the program reads the tape alone.
+          MERGE_QUEUE: ${{ vars.MERGE_QUEUE }}
+          QUEUE_ROWS: ${{ vars.QUEUE_ROWS }}
+          FIXER_TIER_SPLIT: ${{ vars.FIXER_TIER_SPLIT }}
+          FIXER_STOPS: ${{ vars.FIXER_STOPS }}
+          BOT_ASK: ${{ vars.BOT_ASK }}
+          YI_ROUND_AUTHORS: yi-bot,jack
+        run: |
+          if [ ! -s "$RUNNER_TEMP/fixer-tape.jsonl" ]; then
+            echo "fixer shadow: skipped, no pass was taped"
+            exit 0
+          fi
+          limit=$(sed -n 's/^    timeout-minutes: \([0-9]*\)$/\1/p' .forgejo/workflows/autofix.yml)
+          left=$(( $(cat "$RUNNER_TEMP/fixer-job-start" 2>/dev/null || echo 0) + ${limit:-0} * 60 - $(date +%s) ))
+          if [ "$left" -lt 150 ]; then
+            echo "fixer shadow: skipped, ${left} s of the job's limit left, under the 150 s the shadow steps take"
+            exit 0
+          fi
+          # Invariant: the pass works in clones and fetches only, so this is main's tree; checked out again all the same.
+          if ! git checkout -q --force --detach "$(cat "$RUNNER_TEMP/fixer-job-head")"; then
+            echo "fixer shadow: skipped, the job's own head could not be checked out again"
+            exit 0
+          fi
+          touch "$RUNNER_TEMP/fixer-shadow-ran"
+          timeout -k 3 40 python3 scripts/fixer_program.py compare "$RUNNER_TEMP/fixer-tape.jsonl" "$RUNNER_TEMP/fixer-shadow.json" || true
+      - name: fixer shadow report
+        if: ${{ !cancelled() && vars.FIXER_SHADOW == 'on' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          FGJ_TOKEN: ${{ secrets.REVIEW_BOT_TOKEN }}
+        run: |
+          if [ ! -e "$RUNNER_TEMP/fixer-shadow-ran" ]; then
+            rm -f "$RUNNER_TEMP/fixer-tape.jsonl" || true
+            exit 0
+          fi
+          timeout -k 3 20 python3 scripts/queue_shadow.py post "$RUNNER_TEMP/fixer-shadow.json" "$RUNNER_TEMP/fixer-tape.jsonl" fixer || true
