@@ -22,6 +22,7 @@ pub(crate) fn capped(
         return rows;
     }
     let total = rows.len();
+    crate::metrics::folded_rows(total.saturating_sub(keep));
     let bytes: usize = line.spans.iter().map(|s| s.content.len()).sum();
     rows.truncate(keep);
     let elided = format!(

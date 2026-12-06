@@ -172,10 +172,21 @@ impl KernelServiceMap {
 
     /// Incident: a reaped child something still referenced kept its seat at the family cap.
     pub fn live(&self) -> usize {
+        self.count(None)
+    }
+
+    /// Invariant: the session's own kernel is one of the map's entries, so a count of the
+    /// children it holds leaves that entry out.
+    pub fn children(&self, own: &str) -> usize {
+        self.count(Some(own))
+    }
+
+    fn count(&self, own: Option<&str>) -> usize {
         let kernels = {
             let mut kernels = self.lock();
             kernels.retain(|_, service| service.upgrade().is_some_and(|k| !k.is_disposed()));
-            kernels.len()
+            let held = own.is_some_and(|own| kernels.contains_key(own));
+            kernels.len().saturating_sub(usize::from(held))
         };
         kernels.saturating_add(self.kernelless().len())
     }
@@ -1331,6 +1342,35 @@ mod tests {
         service.dispose().await;
         assert_eq!(map.live(), 0);
         drop(service);
+        Ok(())
+    }
+
+    /// Dies with the own-entry exclusion removed: a session's own kernel counts as its child.
+    #[tokio::test]
+    async fn a_sessions_own_kernel_is_not_one_of_its_children() -> TestResult {
+        let dir = Scratch::new("yi-fetch-own-kernel")?;
+        let service = Arc::new(crate::kernel::KernelService::new(
+            crate::kernel::KernelServiceOptions {
+                cwd: dir.to_path_buf(),
+                home: dir.to_path_buf(),
+                session_dir: None,
+                family_dir: None,
+                host: Arc::new(NoHost),
+                on_restore: None,
+                on_boot: None,
+                sandbox: None,
+                snapshot_key: None,
+                per_session_state: false,
+                cell_ceiling: None,
+            },
+        ));
+        let map = KernelServiceMap::new();
+        map.insert("main", &service);
+        map.insert("child", &service);
+        assert_eq!(map.live(), 2, "the family counts every live session");
+        assert_eq!(map.children("main"), 1, "its own entry is not a child");
+        assert_eq!(map.children("child"), 1, "nor is a child's own entry");
+        assert_eq!(map.children("ghost"), 2, "a name it never took holds both");
         Ok(())
     }
 }

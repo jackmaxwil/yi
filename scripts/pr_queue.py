@@ -2263,7 +2263,7 @@ def heartbeat_order_cases():
     seen.clear()
     tried, keep, ids = [], {name: getattr(pr_autofix, name) for name in ("attempt", "spent_today", "tidy", "settle_base_red", "lock_job")}, forge_pr.label_ids
     try:
-        pr_autofix.attempt = lambda repo, pr, ids, asked=False, seen=None, day=0.0: tried.append(pr["number"]) or "clean"
+        pr_autofix.attempt = lambda repo, pr, ids, asked=False, seen=None, day=0.0, **_: tried.append(pr["number"]) or "clean"
         forge_pr.label_ids, pr_autofix.spent_today, pr_autofix.tidy = (lambda repo, made=None: {}), (lambda repo: 0.0), (lambda repo, pr: False)
         pr_autofix.settle_base_red, pr_autofix.lock_job = (lambda repo, bases: None), (lambda root=None: None)
         fresh = {"number": 4, "labels": [], "head": {"repo": {"full_name": "o/r"}}, "base": {"ref": "main"}}
