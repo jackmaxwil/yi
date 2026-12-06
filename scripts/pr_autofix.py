@@ -4426,6 +4426,8 @@ def credential_cases(tmp):
     errs, dump, bin_dir = [], tmp / "envs", tmp / "probe-bin"
     for made in (dump, bin_dir):
         made.mkdir(parents=True)
+    # Incident: as root the worker drops PR code to another user, whose probes could not write here, so every gate went red.
+    dump.chmod(0o1777)
     for name in ("cargo", "just"):
         (bin_dir / name).write_text(probe(dump))
         (bin_dir / name).chmod(0o755)
