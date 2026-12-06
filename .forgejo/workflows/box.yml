@@ -6,10 +6,12 @@ name: box
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, edited]
     paths: [".forgejo/workflows/**", "desktop/justfile", "desktop/rust-toolchain.toml", "justfile", "python/yi_sdk/src/yi_sdk/kit/**", "rust-toolchain.toml", "scripts/bot_meter.py", "scripts/forge_pr.py", "scripts/forge_tracking.py", "scripts/forgejo_pr_comment.py", "scripts/hooks/**", "scripts/lane_needs.sh", "scripts/pr_autofix.py", "scripts/pr_queue.py", "scripts/pr_review.py", "scripts/queue_program.py", "scripts/fixer_program.py", "scripts/queue_shadow.py", "scripts/review_program.py", "scripts/runner_retry.py"]
 
 concurrency:
-  group: box-${{ github.event.pull_request.number || github.ref }}
+  # A body edit's run, always skipped, takes a group of its own so it never cancels a box still running.
+  group: box-${{ github.event.pull_request.number || github.ref }}-${{ github.event.action != 'edited' && 'head' || github.event.changes.title.from && 'title' || 'body' }}
   cancel-in-progress: true
 
 # The fixer's own job environment (autofix.yml), so the worker here is the worker a fix gets.
@@ -23,7 +25,9 @@ jobs:
   box:
     # Like the gate, this job runs the head's own scripts as root and holds no token: the fixer trusts only main's copy
     # of the needs script because it holds one. The gate's label hold applies: an external head waits for `run-ci`.
-    if: ${{ !contains(github.event.pull_request.labels.*.name, 'external') || contains(github.event.pull_request.labels.*.name, 'run-ci') }}
+    # Incident: 44 minutes a run on every draft push held 27% of the shared runners while all were busy. A draft cannot merge,
+    # so the job runs on a ready head, and on the title edit that readies it.
+    if: ${{ !github.event.pull_request.draft && (github.event.action != 'edited' || github.event.changes.title.from) && (!contains(github.event.pull_request.labels.*.name, 'external') || contains(github.event.pull_request.labels.*.name, 'run-ci')) }}
     runs-on: ${{ contains(github.event.pull_request.labels.*.name, 'external') && 'external' || 'ubuntu-latest' }}
     # Four lanes one after another, each inside the limit a fix gives it (pr_autofix.lane_secs): 30 + 15 + 15 + 15 minutes.
     timeout-minutes: 95

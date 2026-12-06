@@ -1,0 +1,7 @@
+---
+issue: Closes #2699
+cut: none scripts/guardrails/check_guardrails.sh
+decision: A pull request that changes no script, workflow or kit skips the bot programs' selfchecks in its guardrails lane; the desktop lane caches its build under its own key, saved on main; the box job runs only on a ready head and on the title edit that readies it | the five shared runners were saturated and a queue candidate took 50 minutes: the fixer's selfcheck stretched guardrails from 4 to 10 minutes, the desktop lane built cold in 12-22 minutes, and box held 27% of the busy runners on draft pushes | drop the `BOTS` guard in check_guardrails.sh, the desktop `workspaces` key, and box.yml's draft condition
+---
+
+Pull request checks and the merge queue run faster. A pull request that changes no script, workflow or kit no longer runs the bot programs' selfchecks in its guardrails lane; main, the queue candidate and `just check` still run them. The desktop lane reuses a build cache that main keeps warm. The box job, which proves the fixer's worker, now runs when a pull request is ready rather than on every draft push.

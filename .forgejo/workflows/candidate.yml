@@ -57,10 +57,10 @@ jobs:
       # GitHub: one key per lane, and postmerge's `warm` job saves every lane's
       # key on main, which is what a branch's first push inherits.
       - uses: https://git.example.invalid/the image registry/swatinem-rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
-        # ponytail: the desktop lane builds cold, about two minutes; give it a key when that hurts.
-        if: matrix.lane != 'desktop'
+        # Incident: built cold, the desktop lane took 12 to 22 minutes a run, the longest lane on the gate and the candidate.
         with:
           shared-key: ${{ matrix.lane }}
+          workspaces: ${{ matrix.lane == 'desktop' && 'desktop -> target' || '. -> target' }}
           # Invariant: on the `queue` runner only a candidate lane that passed writes the cache, so a lane
           # that failed never hands its artifacts to the next batch's landing gate.
           cache-on-failure: ${{ github.ref != 'refs/heads/queue/candidate' }}
