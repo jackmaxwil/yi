@@ -2,6 +2,7 @@
 {"id": "model", "label": "Model", "tab": "Models", "help": "provider/id a new session starts on; unset, models.primary decides", "kind": {"type": "model"}, "applies": "nextSession"},
 {"id": "thinking", "label": "Thinking", "tab": "Models", "help": "reasoning effort a new session starts with; unset is medium", "kind": {"type": "choice", "options": ["off", "minimal", "low", "medium", "high", "xhigh", "max"]}, "applies": "nextSession"},
 {"id": "models.primary", "label": "Primary model", "tab": "Models", "help": "the main role; wins over model when both are set", "kind": {"type": "model"}, "applies": "nextSession"},
+{"id": "models.recent", "label": "Recent models", "tab": "Models", "help": "provider/id values /model lists first and ranks higher, newest first; the TUI writes it as you pick, edit it to pin one", "kind": {"type": "list"}, "applies": "nextSession"},
 {"id": "models.summarizer", "label": "Summarizer model", "tab": "Models", "help": "compaction and session titles; unset, the primary", "kind": {"type": "model"}, "applies": "nextSession"},
 {"id": "models.advisor", "label": "Advisor model", "tab": "Models", "help": "naming one turns the advisor on; unset, it is off", "kind": {"type": "model"}, "applies": "nextSession"},
 {"id": "models.classifier", "label": "Classifier checkpoint", "tab": "Models", "help": "naming one (english) runs the local permission classifier", "kind": {"type": "text"}, "applies": "daemonRestart"},
