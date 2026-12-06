@@ -39,6 +39,14 @@ clippy-no-tui:
 # every binary, and .config/nextest.toml's slow-timeout kills a hang in 60s
 # instead of letting it hold a runner. nextest cannot run doctests and the workspace
 # has none: `cargo test --doc` was 15 rustdoc spawns and 0 tests, 2.5-8 s a run.
+# A frame's paint cost on the dist profile: fails past 1.55x the measured baseline.
+frame-budget:
+    scripts/wt_home.sh cargo nextest run -p yi-tui --cargo-profile dist -E 'test(a_frame_paints_within_the_budget)' -- --ignored
+
+# What a painted scene cost in colour: `just colour-report <frames-dir>` reads paint.json.
+colour-report path:
+    {{py}} scripts/colour_report.py {{path}}
+
 test:
     #!/usr/bin/env bash
     set -euo pipefail

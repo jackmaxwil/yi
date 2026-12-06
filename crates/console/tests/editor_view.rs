@@ -7,7 +7,7 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use yi_console::app::MouseKind;
-use yi_console::model::Editor;
+use yi_console::model::{Editor, Primes};
 use yi_tui::highlight::Token;
 
 use crate::chrome::{draw, row_text};
@@ -29,7 +29,9 @@ fn commented_file(rows: usize) -> Editor {
         scroll_top: 0,
         widest: None,
         scroll_left: 0,
-        primed: None,
+        primes: Primes::default(),
+        rev: 0,
+        drawn: None,
         last_cursor: (0, 0),
         lang: Some("rs".to_owned()),
         crlf: false,
@@ -72,23 +74,24 @@ fn a_row_below_the_viewport_top_is_coloured_by_what_opened_above_it() -> TestRes
 }
 
 #[test]
-fn the_primed_state_is_cached_and_advances_with_the_viewport() -> TestResult {
+fn a_seek_back_and_forth_keeps_what_opened_above_the_view() -> TestResult {
     let mut editor = commented_file(60);
-    editor.scroll_top = 20;
-    editor.primed_lang().ok_or("a rust file has a lexer")?;
-    assert_eq!(editor.primed.as_ref().map(|(at, _)| *at), Some(20));
+    let row = "   still inside the comment, line 41";
 
-    // Moving down reuses the cached state; moving back above it starts over.
-    editor.scroll_top = 30;
-    editor.primed_lang().ok_or("still a lexer")?;
-    assert_eq!(editor.primed.as_ref().map(|(at, _)| *at), Some(30));
-    editor.scroll_top = 5;
-    editor.primed_lang().ok_or("still a lexer")?;
-    assert_eq!(editor.primed.as_ref().map(|(at, _)| *at), Some(5));
+    // Each of these seeks lands above the row, after one that went past it: the comment that
+    // opened on line 1 still colours the row whichever way the pane arrived.
+    for scroll in [20_usize, 30, 5, 40, 3] {
+        editor.scroll_top = scroll;
+        assert_eq!(
+            first_token(&mut editor, row),
+            Some(Token::Comment),
+            "at scroll {scroll} the comment opened above the view was lost"
+        );
+    }
 
     // A file the highlighter has no grammar for primes nothing rather than failing.
     editor.lang = Some("unknown-extension".to_owned());
-    editor.primed = None;
+    editor.primes.clear();
     assert!(editor.primed_lang().is_none());
     Ok(())
 }
