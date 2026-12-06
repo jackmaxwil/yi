@@ -1,4 +1,5 @@
 ---
+version: 0.1300.0
 issue: Closes #2669
 shares: #2635 both edit scripts/pr_autofix.py: this branch adds one chmod in credential_cases, #2635 edits other functions; whichever lands second merges main
 shares: #2641 both edit scripts/pr_autofix.py: this branch adds one chmod in credential_cases, #2641 edits other functions; whichever lands second merges main
