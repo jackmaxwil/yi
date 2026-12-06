@@ -249,10 +249,7 @@ pub fn names_grammar(token: &str) -> bool {
 
 /// Whether the pack names this file: `Makefile` is a file by its name, `go` is only an extension.
 pub fn named_grammar(name: &str) -> bool {
-    syntaxes()
-        .syntaxes()
-        .iter()
-        .any(|syntax| syntax.name == name)
+    syntaxes().find_syntax_by_name(name).is_some()
 }
 
 pub fn lang_for(name: &str) -> Option<Lang> {
@@ -321,13 +318,12 @@ impl Theme {
 }
 
 /// Advances the parse, so the next line resumes where this one left off. A line past the cap is
-/// not parsed at all: it draws plain and the state resets, which one row costs and no more.
+/// not parsed at all: it draws plain and the previous parse state is kept.
 pub fn tokens(line: &str, lang: &mut Lang) -> Vec<(usize, usize, Token)> {
     if lang.poisoned {
         return Vec::new();
     }
     if line.len() > LINE_CAP {
-        lang.poisoned = true;
         crate::metrics::capped_line();
         return Vec::new();
     }

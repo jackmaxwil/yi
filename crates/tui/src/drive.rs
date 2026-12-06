@@ -165,14 +165,6 @@ pub fn keep_frame(
             let path = dir.join(format!("{index:04}.txt"));
             // A dump that silently failed to land reads downstream as a frame that never differed.
             std::fs::write(&path, &frame).map_err(|e| format!("frame {}: {e}", path.display()))?;
-            let styles_dir = styles_dir(dir);
-            std::fs::create_dir_all(&styles_dir)
-                .map_err(|e| format!("frame styles {}: {e}", styles_dir.display()))?;
-            write_styles(
-                &styles_dir.join(format!("{index:04}.styles.jsonl")),
-                backend.buffer(),
-            )
-            .map_err(|e| format!("frame styles {}: {e}", styles_dir.display()))?;
             *index = index.saturating_add(1);
             *last = frame;
         }
