@@ -1,4 +1,5 @@
 ---
+version: 0.1303.0
 issue: Closes #2670
 shares: #2671 both edit scripts/pr_autofix.py on different lines; whichever lands second merges main
 shares: #2635 both edit scripts/pr_autofix.py: this branch changes the commit call's timeout, #2635 edits other functions; whichever lands second merges main
