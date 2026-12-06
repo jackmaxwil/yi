@@ -229,6 +229,7 @@ for ROUND in $(seq 0 $((FAST ? 0 : $("$PY" -c "$KIT; print(forge.ROUNDS - 1)")))
   run "${SWITCHED[@]}" "$PY" scripts/queue_program.py --selfcheck
   run "${SWITCHED[@]}" "$PY" scripts/queue_shadow.py --selfcheck
   run "${SWITCHED[@]}" "$PY" scripts/review_program.py --selfcheck
+  run "${SWITCHED[@]}" "$PY" scripts/fixer_program.py --selfcheck
   # The landing verbs decide from the forge's answers — behind, failed, ready — and a
   # decision read wrong retries a refusal forever; only this flag walks the table.
   run "${SWITCHED[@]}" "$PY" scripts/forge_pr.py --selfcheck

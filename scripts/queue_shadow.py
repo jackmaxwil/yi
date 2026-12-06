@@ -6,7 +6,7 @@
     queue_shadow.py --selfcheck
 
 queue.yml runs both after the tick under QUEUE_SHADOW=on, each bounded and unable to fail the job (#2546)."""
-import contextlib, datetime, io, itertools, json, os, pathlib, re, subprocess, sys, tempfile, time
+import contextlib, datetime, io, itertools, json, os, pathlib, re, shutil, subprocess, sys, tempfile, time
 from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -18,7 +18,8 @@ TITLE = "Queue program shadow differences"
 ABOUT = ("The merge queue's program (scripts/queue_program.py) runs in shadow after each live tick, over a tape of that tick's own "
          "forge and git calls, and never asks the forge anything (#2546). One comment a day, edited in place, holds that day's "
          "differences between what the tick wrote and what the program would have, one comment per bot (the review bot's from "
-         "scripts/review_program.py). Unset the forge variables QUEUE_SHADOW and REVIEW_SHADOW to stop them.")
+         "scripts/review_program.py, the fixer's from scripts/fixer_program.py). Unset the forge variables QUEUE_SHADOW, REVIEW_SHADOW "
+         "and FIXER_SHADOW to stop them.")
 ROW_CAP = 50
 
 
@@ -710,6 +711,97 @@ def steps(workflow, names):
     return found
 
 
+# Incident: a selfcheck ran autofix.yml's "install fgj" step on a Mac, which downloaded a Linux fgj over /usr/local/bin/fgj
+# (2026-12-03). A case runs a step only through `step_runner`, which refuses one that fetches, installs or names a fixed path.
+FETCHES = re.compile(r"\b(?:curl|wget|apt(?:-get)?|brew|npm|pip3?\s+install|sha256sum|sudo|rustup\s+(?:install|toolchain))\b|\bgit\s+clone\b|\binstall\s+-")
+ROOTED = re.compile(r"(?:^|[\s>=(:'])(/(?!dev/null\b)[\w.~-][^\s'\")]*)")
+OFFLINE = "#!/bin/sh\necho \"refused: $(basename \"$0\") $* reached for the network inside a workflow selfcheck\" >&2\nexit 97\n"
+
+
+class Unsafe(Exception):
+    """A step a workflow selfcheck may not run: not on its case's list, or one that could change this machine."""
+
+
+def step_runner(workflow, allowed, tmp, path=()):
+    """A runner of the steps `allowed` of `workflow`, each by bash as the runner runs it, confined to `tmp`, the directory the
+    case made: a step that fetches, installs or names a path outside it is refused before it runs, its HOME, RUNNER_TEMP,
+    TMPDIR and caches point inside it, and `curl`, `wget` and `git clone` fail loudly first on its PATH. `path` is the
+    case's own stand-ins, each inside `tmp`. Returns run(name, env=None, cwd=None) giving the step's CompletedProcess."""
+    tmp = pathlib.Path(tmp)
+    inside = lambda value: pathlib.Path(value).resolve().is_relative_to(tmp.resolve())
+    scripts = steps(workflow, allowed)
+    for name, text in scripts.items():
+        body = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+        rooted = [hit for hit in ROOTED.findall(body) if not inside(hit)]
+        if FETCHES.search(body) or rooted:
+            raise Unsafe(f"step {name!r} of {workflow.name} fetches, installs or writes outside the case's directory: "
+                         f"{(FETCHES.search(body) or [None])[0] or rooted[0]}")
+    if bad := [str(part) for part in path if not inside(part)]:
+        raise Unsafe(f"a stand-in directory outside the case's directory: {bad}")
+    jail, git = tmp / ".jail", shutil.which("git")
+    jail.mkdir(exist_ok=True)
+    refuse = OFFLINE.split("\n", 1)[1]
+    for name, body in (("curl", OFFLINE), ("wget", OFFLINE),
+                       ("git", f'#!/bin/sh\ncase "$1" in clone) {refuse};; fetch|pull|push|ls-remote) case "$*" in *://*) {refuse};; esac;; esac\n'
+                               f'exec {git} "$@"\n')):
+        (jail / name).write_text(body)
+        (jail / name).chmod(0o755)
+    base = {"PATH": os.pathsep.join([str(jail), *map(str, path), os.environ.get("PATH", "")]), "HOME": str(tmp / ".home"), "RUNNER_TEMP": str(tmp),
+            "TMPDIR": str(tmp), "XDG_CACHE_HOME": str(tmp / ".cache"), "XDG_CONFIG_HOME": str(tmp / ".config"), "CARGO_HOME": str(tmp / ".cargo")}
+
+    def run(name, env=None, cwd=None, fill=None):
+        """`fill` maps a `${{ … }}` expression in the step to the value the case gives it, as the runner would."""
+        if name not in scripts:
+            raise Unsafe(f"step {name!r} is not one this case may run: {sorted(scripts)}")
+        given = {**base, **(env or {})}
+        bad = [key for key, value in given.items() if key != "PATH" and value.startswith("/") and not inside(value)]
+        if bad or cwd is not None and not inside(cwd):
+            raise Unsafe(f"step {name!r} given a path outside the case's directory: {bad}")
+        script = scripts[name]
+        for expression, value in (fill or {}).items():
+            script = script.replace(expression, value)
+        return subprocess.run(("bash", "-e", "-c", script), cwd=cwd or tmp, env=given, capture_output=True, text=True, timeout=60)
+    return run
+
+
+def runner_cases():
+    """The step runner refuses, before anything runs, a step that writes to a fixed path and one that downloads, and a
+    download a step hides from the scan fails on the network stand-in: the canary standing in for /usr/local/bin/fgj, in
+    the case's own directory but outside the runner's, is never changed."""
+    bad = []
+    with tempfile.TemporaryDirectory(prefix="yi-step-runner-") as outer:
+        canary = pathlib.Path(outer, "usr/local/bin/fgj")
+        canary.parent.mkdir(parents=True)
+        canary.write_text("the machine's own fgj\n")
+        workflow = pathlib.Path(outer, "steps.yml")
+        workflow.write_text("jobs:\n  x:\n    steps:\n" + "".join(f"      - name: {name}\n        run: |\n          {line}\n" for name, line in (
+            ("pin", f"echo replaced > {canary}"),
+            ("fetch", 'curl -fsSL -o "$RUNNER_TEMP/fgj" https://example.invalid/fgj'),
+            ("hidden fetch", 'c=cu; "${c}rl" -fsSL -o "$RUNNER_TEMP/fgj" https://example.invalid/fgj'),
+            ("hidden clone", 'g=git; "$g" clone https://example.invalid/r.git "$RUNNER_TEMP/r"'))))
+        run_dir = pathlib.Path(outer, "run")
+        run_dir.mkdir()
+        for name in ("pin", "fetch"):
+            try:
+                step_runner(workflow, (name,), run_dir)
+                bad.append(f"the runner took the {name} step")
+            except Unsafe:
+                pass
+        run = step_runner(workflow, ("hidden fetch", "hidden clone"), run_dir)
+        for name in ("hidden fetch", "hidden clone"):
+            done = run(name)
+            if done.returncode != 97 or "refused" not in done.stderr:
+                bad.append(f"the {name} step exited {done.returncode} past the network stand-in: {done.stderr[-200:]!r}")
+        try:
+            run("pin")
+            bad.append("the runner ran a step its case did not list")
+        except Unsafe:
+            pass
+        if canary.read_text() != "the machine's own fgj\n":
+            bad.append("a step changed the canary standing in for /usr/local/bin/fgj")
+    return bad
+
+
 def persists(workflow):
     """Whether `workflow`'s checkout leaves its token in the job's git config, as the checkout action does unless told not to."""
     steps_ = pathlib.Path(workflow).read_text().split("\n      - ")
@@ -739,14 +831,14 @@ def workflow_cases():
         (bin_dir / "python3").write_text(f'#!/bin/sh\ncase "$1" in scripts/pr_queue.py) git checkout -q --detach {heads[1]};; esac\n'
                                          f'echo "$* $(git rev-parse HEAD) $(git config --get-regexp extraheader | grep -c .)" >> {tmp}/ran\n')
         (bin_dir / "python3").chmod(0o755)
-        env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "RUNNER_TEMP": tmp, "QUEUE_SHADOW": "on"}
+        step = step_runner(workflow, ("tick", "shadow", "shadow report"), tmp, path=[bin_dir])
         for ago, ran in ((budget + 60, False), (0, True)):
             git("checkout", "-q", "--detach", heads[0])
             # Invariant: the job's git config holds what its checkout leaves there, and every step after it reads that.
             if persists(workflow):
                 git("config", "http.https://forge.example/.extraheader", "AUTHORIZATION: basic SECRET")
             pathlib.Path(tmp, "ran").write_text("")
-            bash = lambda name: subprocess.run(("bash", "-e", "-c", run[name]), cwd=repo, env=env, capture_output=True, text=True, timeout=60).stdout
+            bash = lambda name: step(name, {"QUEUE_SHADOW": "on"}, cwd=repo).stdout
             bash("tick")
             pathlib.Path(tmp, "queue-tick-start").write_text(f"{int(time.time()) - ago}\n")
             pathlib.Path(tmp, "queue-tape.jsonl").write_text("{}\n")
@@ -858,7 +950,7 @@ def selfcheck():
     bad = []
     with forge.fenced():
         for case in (tape_cases, credential_cases, scrub_cases, cap_cases, replay_cases, rows_cases, comment_cases, clock_cases, push_cases, driver_cases,
-                     workflow_cases, shadow_cases):
+                     runner_cases, workflow_cases, shadow_cases):
             with contextlib.redirect_stdout(io.StringIO()):
                 try:
                     found = case()
