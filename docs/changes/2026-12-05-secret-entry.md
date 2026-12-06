@@ -9,6 +9,13 @@ raise: crate runtime +193
 raise: crate tui +61
 raise: tests +154
 raise: comments +12
+cut: crates/cli/tests/ask_drive.rs | swap_command | the helper swapped the session file for a directory before the run had one, so the save never failed for the reason the test named; the run now starts, waits for its session file and swaps it under a live run
+cut: crates/permission/src/decide.rs | outside_notice for a credential read | a credential read is denied in every mode, so the uncontained branch it described is unreachable and the notice would name a path that no longer exists
+cut: crates/runtime/tests/permission_scope.rs | an_allowed_credential_read_runs_outside_and_says_so | it asserted the posture this change replaces; the test that replaces it asserts the deny, in yolo and outside it
+shares: #2683 docs/YI_DESIGN.md is the same page and a different section: this branch writes the secret store's entry, #2683 writes the startup reading's, and neither hunk reads the other
+shares: #2668 crates/tui/src/app/bridge.rs and crates/tui/src/lib.rs carry the colour work and the masked-composer message in different functions; docs/YI_DESIGN.md apart, the two never touch the same hunk
+shares: #2666 a provider's key and a secret's custody are different values in the same files; crates/types/src/lib.rs exports both and crates/cli/tests/cli_surfaces.rs lists both surfaces, without either reading the other
+shares: #2660 the CLI gains `secret` and `--tls-host` where #2660 adds a skills flag: args.rs, commands.rs, doctor.rs, main.rs, completions and the CLI reference each take a different row, and crates/runtime/src/tools.rs differs by the secret tool alone
 ---
 
 `/secret <name>` opens the composer as a masked field: every character draws as `•`, Enter
