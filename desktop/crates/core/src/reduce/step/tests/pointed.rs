@@ -15,11 +15,11 @@ use crate::pane::PaneKind;
 use crate::reduce::pointed::{IDLE, Other, other, target};
 use crate::reduce::step::commands::PIN;
 
-const THREAD: &str = "pointing";
+pub(super) const THREAD: &str = "pointing";
 const MAIN: WindowId = WindowId(0);
 
 /// A window in the layout `saved` showing the thread, the person idle since time zero.
-fn window(saved: &'static str) -> Model {
+pub(super) fn window(saved: &'static str) -> Model {
     let mut model = Model::default();
     let window = MAIN;
     step(&mut model, Msg::Grid(GridMsg::Show { window, saved }));
@@ -38,7 +38,12 @@ fn window(saved: &'static str) -> Model {
 }
 
 /// Asks to show `address` at time `at`; gives the one answer sent back.
-fn ask(model: &mut Model, at: u64, address: &str, strength: &str) -> Result<Value, String> {
+pub(super) fn ask(
+    model: &mut Model,
+    at: u64,
+    address: &str,
+    strength: &str,
+) -> Result<Value, String> {
     asked(model, at, address, strength).map(|(answer, _)| answer)
 }
 
@@ -77,7 +82,7 @@ fn about(model: &Model, path: &str) -> Result<PaneId, String> {
     }
 }
 
-fn drawn(model: &Model, pane: PaneId) -> bool {
+pub(super) fn drawn(model: &Model, pane: PaneId) -> bool {
     model.grid.window_of(pane) == Some(MAIN)
 }
 
@@ -87,7 +92,7 @@ fn dotted(model: &Model, pane: PaneId) -> bool {
 }
 
 /// The code pane the layout drew: the one a quiet show must leave in front.
-fn viewer(model: &Model) -> Result<PaneId, String> {
+pub(super) fn viewer(model: &Model) -> Result<PaneId, String> {
     let code = |pane: &&crate::grid::windows::Pane| pane.kind == PaneKind::Code;
     let viewer = model.grid.panes.iter().find(code).map(|pane| pane.id);
     viewer
@@ -176,9 +181,12 @@ fn what_cannot_be_shown_is_refused_in_words_and_opens_nothing() -> Check {
     let before = model.grid.clone();
     let agent = ask(&mut model, 60_000, "yi://agent/reviewer", "front")?;
     let not_file = "The app shows files, pages (an http or https address, or an html, svg, png \
-        or jpg file) and the notebook (a kernel:// address); this address is none.";
+        or jpg file), the notebook (a kernel:// address) and a background command (a job:// \
+        address); this address is none.";
     assert_eq!(agent, json!({"outcome": "refused", "note": not_file}));
     assert_eq!(ask(&mut model, 60_000, "  ", "tab")?["outcome"], "refused");
+    let unnumbered = ask(&mut model, 60_000, "job://latest", "tab")?;
+    assert_eq!(unnumbered, json!({"outcome": "refused", "note": not_file}));
 
     assert_eq!(model.grid, before);
     // The window turns to another session: the one asked about is on no screen.
@@ -449,6 +457,14 @@ fn an_address_other_than_a_file_is_a_page_or_the_notebook() {
         page("file:///work/app/site/index.html")
     );
     assert_eq!(at("kernel://self/df"), Some(Other::Notebook));
+    assert_eq!(at("job://12"), Some(Other::Job(12)));
+    assert_eq!(at("JOB://12/"), Some(Other::Job(12)));
+    assert_eq!(at("job://latest"), None, "a job is named by its number");
+    assert_eq!(
+        target("job://latest", "/work/app"),
+        None,
+        "and is never a file"
+    );
     assert_eq!(at("src/a.rs:12"), None);
     assert_eq!(at("dir.v2/notes"), None);
     assert_eq!(at("out/shot.gif"), None);
@@ -466,5 +482,41 @@ fn a_page_goes_to_the_web_pane_the_person_opened_and_no_second_one() -> Check {
     assert_eq!(said["outcome"], "front", "theirs is drawn: {said}");
     assert_eq!(opened(&effects), ["http://localhost:5173"]);
     assert_eq!(of_kind(&model, PaneKind::Web), theirs);
+    Ok(())
+}
+
+/// The watch panes about job `job` of the thread.
+pub(super) fn watches(model: &Model, job: u64) -> Vec<PaneId> {
+    let thread = crate::ids::ThreadId::new(THREAD);
+    let Some(thing) = crate::reduce::jobs::watch::thing(&thread, job) else {
+        return Vec::new();
+    };
+    model.grid.panes_about(PaneKind::Terminal, &thing).collect()
+}
+
+/// Dies with a job shown as a new pane each time, a watch that takes the person's tab, or two
+/// jobs folded into one pane.
+#[test]
+fn a_job_shown_twice_is_one_quiet_watch_and_another_job_is_another() -> Check {
+    let mut model = window("code");
+    let viewer = viewer(&model)?;
+    let said = ask(&mut model, 60_000, "job://3", "tab")?;
+    assert_eq!(said, json!({"outcome": "tab"}));
+    let [three] = watches(&model, 3)[..] else {
+        return Err("not one watch of job 3".into());
+    };
+    assert!(drawn(&model, viewer) && !drawn(&model, three) && dotted(&model, three));
+    let again = ask(&mut model, 61_000, "job://3/", "peek")?;
+    assert_eq!(again, json!({"outcome": "tab"}));
+    assert_eq!(watches(&model, 3), [three], "the same job is one pane");
+    ask(&mut model, 62_000, "job://4", "tab")?;
+    let four = watches(&model, 4);
+    assert!(
+        four.len() == 1 && !four.contains(&three),
+        "another job: {four:?}"
+    );
+    let late = ask(&mut model, 62_000 + IDLE.0, "job://3", "front")?;
+    assert_eq!(late, json!({"outcome": "front"}));
+    assert!(drawn(&model, three) && watches(&model, 3) == [three]);
     Ok(())
 }

@@ -24,7 +24,7 @@ fn shell() -> String {
 impl App {
     fn focused_pty(&mut self) -> Option<&mut Pty> {
         match &mut self.state.focused_pane_mut()?.content {
-            PaneContent::Terminal(pty) if !pty.exited() => Some(pty),
+            PaneContent::Terminal(pty) if !pty.exited() && pty.watching().is_none() => Some(pty),
             _ => None,
         }
     }
@@ -34,7 +34,7 @@ impl App {
             tab.layout.pane_ids().contains(&pane)
                 && matches!(
                     self.state.panes.get(&pane).map(|pane| &pane.content),
-                    Some(PaneContent::Terminal(pty)) if !pty.exited()
+                    Some(PaneContent::Terminal(pty)) if !pty.exited() && pty.watching().is_none()
                 )
         })
     }

@@ -518,6 +518,7 @@ pub struct ConsoleState {
     /// reply's running flag is older than what the pane already knows.
     pub edged: std::collections::BTreeSet<SessionId>,
     pub auto_side: bool,
+    pub auto_watch: bool,
     pub title: Option<yi_tui::title::Scene>,
     pub title_start: std::time::Instant,
     pub title_frame: Option<std::time::Instant>,
@@ -586,6 +587,7 @@ impl ConsoleState {
             side_opened: std::collections::BTreeSet::new(),
             edged: std::collections::BTreeSet::new(),
             auto_side: true,
+            auto_watch: false,
             title: None,
             title_start: std::time::Instant::now(),
             title_frame: None,

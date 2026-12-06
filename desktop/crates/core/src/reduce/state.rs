@@ -8,6 +8,7 @@ use yi_types::settings::SettingRow;
 
 use crate::ids::{AgentId, EntryId, Millis, ThreadId};
 use crate::reduce::approvals::Ask;
+use crate::reduce::jobs::watch::{Watch, Watched};
 use crate::reduce::threads::{Run, Thread};
 use crate::wire::event::Down;
 use crate::wire::frame::{Kept, Refusal};
@@ -63,6 +64,10 @@ pub struct Wire {
     pub(crate) seen: Millis,
     /// The model's asks to show a thing, read off the wire and not yet answered.
     pub(crate) shows: Vec<(Value, yi_types::acp::AcpShowParams)>,
+    /// What each watch pane has read of its job.
+    pub watches: BTreeMap<Watched, Watch>,
+    /// Commands the agent just moved to the background, for their watches to open.
+    pub(crate) backgrounded: Vec<Watched>,
 }
 
 /// Where the socket to the server stands.
@@ -114,6 +119,8 @@ pub enum Asked {
     /// The Plugins and MCP rows, listed or changed by one action.
     Manage,
     Local,
+    /// A slice of a background job's output, for its watch.
+    Job(Watched),
     /// A call whose answer carries nothing this app keeps.
     Other {
         method: String,
@@ -164,6 +171,10 @@ impl Asked {
             (request::SETTINGS | request::SET_DEFAULT, _) => Self::Settings,
             (request::EXT_LIST | request::EXT_ACT, _) => Self::Manage,
             (request::LOCAL, _) => Self::Local,
+            (yi_types::acp::JOB_OUTPUT_METHOD, Some(thread)) => {
+                let job = params.get("job").and_then(Value::as_u64);
+                Self::Job((thread, job.unwrap_or_default()))
+            }
             (request::NEW, _) => Self::New {
                 cwd: text("/cwd").unwrap_or_default().to_owned(),
                 first: Vec::new(),
@@ -215,6 +226,7 @@ impl Wire {
             | Asked::Settings
             | Asked::Manage
             | Asked::Local
+            | Asked::Job(_)
             | Asked::New { .. }
             | Asked::Prompt { .. }
             | Asked::Options(_)

@@ -103,6 +103,7 @@ fn leaves() -> Vec<String> {
             "console",
             fields!(ConsoleConfig {
                 auto_side,
+                auto_watch,
                 title_intro,
                 title_weights,
                 sidebar,

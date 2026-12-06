@@ -692,6 +692,7 @@ fn run_console(
             root: "/tmp/demo-root".to_owned(),
             autostart,
             auto_side: true,
+            auto_watch: false,
             title: None,
             open_apps,
             sidebar,
@@ -741,6 +742,7 @@ fn paced_type_step_respects_the_deadline() -> TestResult {
             root: "/tmp/demo-root".to_owned(),
             autostart: false,
             auto_side: true,
+            auto_watch: false,
             title: None,
             open_apps: Vec::new(),
             sidebar: SidebarMode::Rail,
@@ -1429,6 +1431,48 @@ fn a_kernel_show_opens_the_notebook_beside_the_chat_and_is_answered() -> TestRes
          wait-frame 5000 the display said notebook\n\
          quit\n",
     )
+}
+
+#[test]
+fn a_shown_job_is_drawn_from_its_output_until_it_exits() -> TestResult {
+    run(
+        "show-job",
+        vec![
+            Step::Expect("initialize", init_reply),
+            Step::Expect("session/list", two_session_list),
+            Step::Expect("session/list", empty_list),
+            Step::Expect("session/resume", resume_showing),
+            Step::Expect("_yi/seen", seen_ok),
+            Step::Push(job_request),
+            Step::Expect("<response>", |_| Vec::new()),
+            Step::Expect("_yi/job_output", job_output),
+        ],
+        "wait-frame 5000 s-alpha\n\
+         key enter\n\
+         wait-frame 5000 replayed world\n\
+         wait-frame 5000 the agent opened job 3 beside you\n\
+         wait-frame 5000 Compiling yi-console\n\
+         wait-frame 5000 [exited 0]\n\
+         quit\n",
+    )
+}
+
+fn job_request() -> Vec<Value> {
+    vec![json!({
+        "jsonrpc": "2.0", "id": "show_s-alpha_2", "method": "_yi/show",
+        "params": {"sessionId": "s-alpha", "address": "job://3",
+                   "cwd": env!("CARGO_MANIFEST_DIR"), "strength": "tab"},
+    })]
+}
+
+fn job_output(frame: &Value) -> Vec<Value> {
+    if frame["params"] != json!({"sessionId": "s-alpha", "job": 3, "since": 0}) {
+        return Vec::new();
+    }
+    let text = "   Compiling yi-console v0.2.0\n    Finished `dev` profile\n";
+    let output = json!({"command": "cargo build", "text": text, "next": 60, "dropped": 0,
+        "done": true, "exitCode": 0});
+    vec![ok(frame, output)]
 }
 
 fn notebook_request() -> Vec<Value> {

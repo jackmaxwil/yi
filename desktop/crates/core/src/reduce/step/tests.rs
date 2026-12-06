@@ -18,6 +18,8 @@ mod resume;
 mod turn;
 #[cfg(test)]
 mod unknown;
+#[cfg(test)]
+mod watch;
 
 use std::error::Error;
 use std::path::Path;

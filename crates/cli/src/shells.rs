@@ -504,6 +504,11 @@ pub fn run_console_command(args: &Args) -> i32 {
             .as_ref()
             .and_then(|console| console.auto_side)
             .unwrap_or(true),
+        auto_watch: config()
+            .console
+            .as_ref()
+            .and_then(|console| console.auto_watch)
+            .unwrap_or(false),
         title,
         open_apps: config()
             .open

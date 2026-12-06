@@ -93,7 +93,7 @@ pub fn step(model: &mut Model, msg: Msg) -> Vec<Effect> {
         }
         Msg::Tick(now) => {
             model.now = now;
-            Vec::new()
+            reduce::jobs::watch::pump(model)
         }
     }
 }

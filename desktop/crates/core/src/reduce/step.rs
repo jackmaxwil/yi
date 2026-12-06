@@ -12,6 +12,7 @@ use crate::ids::{AgentId, Millis, ThreadId};
 use crate::model::Model;
 use crate::msg::Effect;
 use crate::reduce::agents;
+use crate::reduce::jobs::watch;
 use crate::reduce::pointed;
 use crate::reduce::state::{Asked, Failure, Held, Link, MAX_FAILURES, Pending, Wire};
 use crate::reduce::threads::{MAX_THREADS, Run, Thread, Workdir};
@@ -80,6 +81,7 @@ pub fn step(model: &mut Model, event: WireEvent) -> Vec<Effect> {
         model.touched = model.now;
     }
     let mut effects: Vec<Effect> = out.into_iter().map(Effect::Wire).collect();
+    effects.extend(watch::arrive(model));
     for (id, params) in std::mem::take(&mut model.wire.shows) {
         effects.extend(pointed::answer(model, &id, &params));
     }
@@ -146,9 +148,13 @@ impl Wire {
                 if let Kept::Known(event) = event.as_ref() {
                     self.permission(&id, event);
                 }
+                let moved = watch::backgrounded(&event).filter(|_| child.is_none());
                 let thread = self.thread(&id);
                 match thread.sync.take(seq) {
-                    Taken::Next => thread.event(child, *event, at),
+                    Taken::Next => {
+                        thread.event(child, *event, at);
+                        self.backgrounded.extend(moved.map(|job| (id.clone(), job)));
+                    }
                     Taken::Hole => self.resume(&id, at, out),
                     Taken::Apart => {}
                 }
@@ -363,6 +369,15 @@ impl Wire {
                 }
             }
             Asked::Child { thread, child } => self.gone(&thread, &child, false, at),
+            Asked::Job(watched) => {
+                let Some(watch) = self.watches.get_mut(&watched) else {
+                    return;
+                };
+                match serde_json::from_value(result) {
+                    Ok(output) => watch.read(output, at),
+                    Err(error) => watch.lost(&error.to_string()),
+                }
+            }
             Asked::Prompt { .. } | Asked::Seen(_) | Asked::Other { .. } => {}
         }
     }
@@ -406,6 +421,16 @@ impl Wire {
             }
             (Asked::Child { thread, child }, Refusal::Server { .. }) => {
                 self.gone(thread, child, true, at);
+            }
+            // A job the worker no longer holds ends its watch; a read with no answer is asked again.
+            (Asked::Job(watched), _) => {
+                if let Some(watch) = self.watches.get_mut(watched) {
+                    match &why {
+                        Refusal::Server { code, message } if *code != BUSY => watch.lost(message),
+                        _ => watch.retry(at),
+                    }
+                }
+                return;
             }
             // A folder the server refuses to list does not hold back the rest of the round.
             (Asked::Threads(_), Refusal::Server { .. }) => self.listed |= !self.listing(),

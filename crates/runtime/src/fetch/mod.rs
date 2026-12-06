@@ -1,9 +1,12 @@
 mod docs;
 mod grep;
+mod job;
 mod log;
 mod read;
 mod schemes;
 mod transcripts;
+
+pub use job::job_output;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -423,6 +426,7 @@ fn unsupported(url: &Url, missing: &'static str) -> FetchError {
 const FAMILY: &str = "family";
 const TREE: &str = "tree";
 const DOCS: &str = "yi";
+const JOB: &str = "job";
 /// The schemes the resolver serves beyond [`Scheme`]'s own: Yi's stores, which name no host.
 pub(crate) const OWN_SCHEMES: [&str; 3] = [FAMILY, TREE, DOCS];
 
@@ -658,6 +662,7 @@ impl Resolver {
             Scheme::External(scheme) if scheme == FAMILY => whole(self.resolve_family(url)),
             Scheme::External(scheme) if scheme == TREE => whole(self.resolve_tree(url)),
             Scheme::External(scheme) if scheme == DOCS => whole(self.resolve_docs(url)),
+            Scheme::External(scheme) if scheme == JOB => whole(self.resolve_job(url)),
             Scheme::External(scheme) => Err(FetchError::External {
                 url: url.to_string(),
                 scheme: scheme.clone(),

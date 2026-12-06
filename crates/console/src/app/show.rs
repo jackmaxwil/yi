@@ -18,13 +18,15 @@ const IDLE: Duration = Duration::from_secs(10);
 const PAGE_FILES: [&str; 6] = ["html", "htm", "svg", "png", "jpg", "jpeg"];
 
 const REFUSED_KIND: &str = "The console shows files, pages (an http or https address, or an \
-    html, svg, png or jpg file) and the notebook (a kernel:// address); this address is none.";
+    html, svg, png or jpg file), the notebook (a kernel:// address) and a background command (a \
+    job:// address); this address is none.";
 
 #[derive(Debug, PartialEq)]
 enum Shown {
     File(PathBuf, Option<usize>),
     Page(String),
     Notebook,
+    Job(u64),
 }
 
 /// A file and line (`yi://file/<path>#L<n>`, `<path>:<n>` or a path, under `cwd` when
@@ -38,6 +40,9 @@ fn target(address: &str, cwd: &str) -> Option<Shown> {
     }
     if address.starts_with("kernel://") {
         return Some(Shown::Notebook);
+    }
+    if let Some(job) = address.strip_prefix("job://") {
+        return job.trim_matches('/').parse().ok().map(Shown::Job);
     }
     let (path, line) = match address.strip_prefix("yi://") {
         Some(named) => {
@@ -107,7 +112,7 @@ impl App {
         shown.is_some_and(|ids| ids.iter().any(|id| on(id) == Some(session)))
     }
 
-    fn shown(&mut self, params: &AcpShowParams) -> AcpShowResult {
+    pub(super) fn shown(&mut self, params: &AcpShowParams) -> AcpShowResult {
         let refused = |note: &str| AcpShowResult {
             outcome: AcpShowOutcome::Refused,
             note: Some(note.to_owned()),
@@ -147,6 +152,15 @@ impl App {
                 }
                 (
                     "opened the notebook beside you".to_owned(),
+                    "it opened beside them",
+                )
+            }
+            Shown::Job(job) => {
+                if let Err(error) = self.show_job(&session, job, front) {
+                    return refused(&error);
+                }
+                (
+                    format!("opened job {job} beside you"),
                     "it opened beside them",
                 )
             }
@@ -193,6 +207,19 @@ impl App {
             Some(_) => {}
             None if self.open_pane(Ok(url.to_owned())) => {}
             None => return Err("There is no room for another pane.".to_owned()),
+        }
+        Ok(())
+    }
+
+    fn show_job(&mut self, session: &SessionId, job: u64, front: bool) -> Result<(), String> {
+        let open = self.tab_pane(|content| {
+            matches!(content, PaneContent::Terminal(pty)
+                if pty.watching().is_some_and(|watch| watch.session == *session && watch.job == job))
+        });
+        match open {
+            Some(pane) if front => self.focus_pane(pane),
+            Some(_) => {}
+            None => self.open_watch(session, job)?,
         }
         Ok(())
     }

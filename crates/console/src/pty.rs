@@ -31,6 +31,15 @@ pub struct Pty {
     exited: Option<String>,
     size: (u16, u16),
     title: String,
+    watch: Option<Watch>,
+}
+
+pub struct Watch {
+    pub session: crate::model::SessionId,
+    pub job: u64,
+    pub next: u64,
+    pub asked: Option<std::time::Instant>,
+    pub waiting: bool,
 }
 
 fn winsize(rows: u16, cols: u16) -> rustix::termios::Winsize {
@@ -116,7 +125,61 @@ impl Pty {
             exited: None,
             size: (rows, cols),
             title: format!(">_ {} · {}", short_path(shell), short_path(cwd)),
+            watch: None,
         })
+    }
+
+    pub fn watch(session: crate::model::SessionId, job: u64) -> std::io::Result<Self> {
+        let (writes, _) = mpsc::sync_channel(1);
+        Ok(Self {
+            master: File::open("/dev/null")?,
+            writes,
+            faults: Arc::new(Mutex::new(None)),
+            parser: Arc::new(Mutex::new(vt100::Parser::new(24, 80, SCROLLBACK_ROWS))),
+            fresh: Arc::new(AtomicBool::new(true)),
+            child: None,
+            exited: None,
+            size: (24, 80),
+            title: format!("⌕ job {job}"),
+            watch: Some(Watch {
+                session,
+                job,
+                next: 0,
+                asked: None,
+                waiting: false,
+            }),
+        })
+    }
+
+    pub fn watching(&self) -> Option<&Watch> {
+        self.watch.as_ref()
+    }
+
+    pub fn watching_mut(&mut self) -> Option<&mut Watch> {
+        self.watch.as_mut()
+    }
+
+    pub fn feed(&mut self, output: &yi_types::acp::AcpJobOutput) {
+        let text = output.text.replace("\r\n", "\n").replace('\n', "\r\n");
+        lock(&self.parser).process(text.as_bytes());
+        if let Some(watch) = &mut self.watch {
+            watch.next = output.next;
+        }
+        if !self.title.contains(" · ") {
+            self.title.push_str(&format!(" · {}", output.command));
+        }
+        if output.done && self.exited.is_none() {
+            self.exited = Some(
+                output
+                    .exit_code
+                    .map_or_else(|| "killed".to_owned(), |code| code.to_string()),
+            );
+        }
+        self.fresh.store(true, Ordering::Release);
+    }
+
+    pub fn lost(&mut self, why: &str) {
+        self.exited.get_or_insert_with(|| why.to_owned());
     }
 
     pub fn exited(&self) -> bool {
@@ -126,6 +189,10 @@ impl Pty {
     /// Invariant: the console loop never writes the master, and the write queue behind it is
     /// capped; a child that stops reading fails the next send visibly instead of growing memory.
     pub fn send(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        if let Some(watch) = &self.watch {
+            let why = format!("this pane watches job {}; it takes no keys", watch.job);
+            return Err(std::io::Error::new(ErrorKind::PermissionDenied, why));
+        }
         if let Some(error) = lock(&self.faults).take() {
             return Err(error);
         }
@@ -442,6 +509,7 @@ pub(crate) mod tests {
             exited: None,
             size: (24, 80),
             title: String::new(),
+            watch: None,
         };
         Ok((pty, pending))
     }

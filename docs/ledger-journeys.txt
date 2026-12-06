@@ -846,3 +846,5 @@ plan ledger: op stream, `yi plan`, `yi why` | `plan_rows::a_refused_done_carries
 model show tool | `request_budget::every_deferred_guide_is_one_read_away` (T0)
 model show tool | `drive::a_kernel_show_opens_the_notebook_beside_the_chat_and_is_answered` (T0)
 chat picture links | `run_chip::an_image_link_to_a_page_or_picture_gets_a_view_chip_and_its_rows` (T0)
+background command watch | `drive::a_shown_job_is_drawn_from_its_output_until_it_exits` (T0)
+model show tool | `drive::a_shown_job_is_drawn_from_its_output_until_it_exits` (T0)

@@ -367,6 +367,32 @@ pub enum AcpPermissionOptionKind {
     Other(String),
 }
 
+/// A client's read of a background job's output from a byte offset on, to draw it live.
+pub const JOB_OUTPUT_METHOD: &str = "_yi/job_output";
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpJobOutputParams {
+    pub session_id: String,
+    pub job: u64,
+    /// The `next` of the previous answer; 0 reads all that is kept.
+    pub since: u64,
+}
+
+/// `_yi/job_output` answer: the text since `since`, the offset to ask from next, the bytes
+/// trimmed off the front before `since` was reached, and the exit once the job settled.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpJobOutput {
+    pub command: String,
+    pub text: String,
+    pub next: u64,
+    pub dropped: u64,
+    pub done: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+}
+
 /// The agent's request that its client show a thing; only a client that set `_meta.yi.shows`
 /// when it opened the session is sent one.
 pub const SHOW_METHOD: &str = "_yi/show";
