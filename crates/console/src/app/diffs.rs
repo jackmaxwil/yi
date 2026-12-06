@@ -77,14 +77,11 @@ pub(super) fn replayed_updates(message: &AgentMessage) -> Vec<acp::SessionUpdate
     }
 }
 
-fn is_side(content: &PaneContent, session: &SessionId) -> bool {
+fn side_session(content: &PaneContent) -> Option<&SessionId> {
     match content {
-        PaneContent::Notebook {
-            session: Some(bound),
-            ..
-        }
-        | PaneContent::SessionDiff { session: bound, .. } => bound == session,
-        _ => false,
+        PaneContent::Notebook { session, .. } => session.as_ref(),
+        PaneContent::SessionDiff { session, .. } => Some(session),
+        _ => None,
     }
 }
 
@@ -279,7 +276,7 @@ impl App {
         if ids
             .iter()
             .filter_map(|id| panes.get(id))
-            .any(|pane| is_side(&pane.content, session))
+            .any(|pane| side_session(&pane.content) == Some(session))
         {
             self.state.side_opened.insert(session.clone());
             return;
@@ -304,13 +301,9 @@ impl App {
     pub(super) fn note_closed_side(&mut self) {
         let bound = self
             .state
-            .focused_pane_id()
-            .and_then(|id| self.state.panes.get(&id))
-            .and_then(|pane| match &pane.content {
-                PaneContent::Notebook { session, .. } => session.clone(),
-                PaneContent::SessionDiff { session, .. } => Some(session.clone()),
-                _ => None,
-            });
+            .focused_pane()
+            .and_then(|pane| side_session(&pane.content))
+            .cloned();
         if let Some(session) = bound {
             self.state.side_opened.insert(session);
         }
