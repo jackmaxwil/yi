@@ -135,8 +135,8 @@ impl App {
         }
     }
 
-    /// The focused chat's newest html or svg fence on screen, live over the rows it keeps: one
-    /// page a console, reopened only when the fence changes, dropped once it scrolls away.
+    /// The focused chat's newest html or svg fence or linked picture on screen, live over the rows
+    /// it keeps: one page a console, reopened when it changes, dropped once it scrolls away.
     pub(super) fn pump_chat_page(&mut self) {
         let due = (|| {
             let pane = self.state.focused_pane_id()?;
@@ -146,11 +146,17 @@ impl App {
             else {
                 return None;
             };
-            let (chip, mime, body) =
+            let cwd = chat.app.cwd();
+            let (chip, drawn) =
                 (chat.app.run_chips().into_iter().rev()).find_map(|(rect, cell, ordinal)| {
                     match chat.app.chip_block(cell, ordinal)? {
-                        yi_tui::markdown::Block::Visual(mime, body) => Some((rect, mime, body)),
-                        _ => None,
+                        yi_tui::markdown::Block::Visual(mime, body) => {
+                            Some((rect, Drawn::Fence(mime, body)))
+                        }
+                        yi_tui::markdown::Block::File(link) => {
+                            Some((rect, Drawn::Linked(linked_page(cwd, &link).ok()?)))
+                        }
+                        yi_tui::markdown::Block::Shell(_) => None,
                     }
                 })?;
             let inner = self.hits.as_ref()?.rect_of(pane)?;
@@ -167,19 +173,34 @@ impl App {
                 width: inner.width.saturating_sub(2),
                 height: rows.min(floor.saturating_sub(top)),
             };
-            let fits = area.height >= 3 && yi_browser::fits(&body);
-            fits.then_some((pane, area, mime, body))
+            let fits = match &drawn {
+                Drawn::Fence(_, body) => yi_browser::fits(body),
+                Drawn::Linked(_) => true,
+            };
+            (area.height >= 3 && fits).then_some((pane, area, drawn))
         })();
-        let Some((pane, area, mime, body)) = due else {
+        let Some((pane, area, drawn)) = due else {
             self.dirty |= self.state.chat_page.take().is_some();
             return;
         };
-        let key = crate::browser::body_key(mime, &body);
+        let key = match &drawn {
+            Drawn::Fence(mime, body) => crate::browser::body_key(mime, body),
+            Drawn::Linked(path) => {
+                let modified = std::fs::metadata(path)
+                    .and_then(|meta| meta.modified())
+                    .ok();
+                crate::browser::body_key("file", &format!("{}{modified:?}", path.display()))
+            }
+        };
         let open =
             matches!(&self.state.chat_page, Some((at, page)) if *at == pane && page.shows(key));
         if !open {
-            self.state.chat_page = (crate::browser::NotebookPage::open(mime, &body, key).ok())
-                .map(|page| (pane, page));
+            let page = match drawn {
+                Drawn::Fence(mime, body) => crate::browser::NotebookPage::open(mime, &body, key),
+                Drawn::Linked(path) => crate::browser::picture_html(&path)
+                    .and_then(|html| crate::browser::NotebookPage::open("text/html", &html, key)),
+            };
+            self.state.chat_page = page.ok().map(|page| (pane, page));
             self.dirty = true;
         }
         if !self.kitty {
@@ -380,6 +401,11 @@ mod tests {
         assert!(bar.contains("file:///r/new.html"), "{bar:?}");
         Ok(())
     }
+}
+
+enum Drawn {
+    Fence(&'static str, String),
+    Linked(std::path::PathBuf),
 }
 
 /// A reply's linked page under the chat's folder, or why it is refused: the link is the model's

@@ -16,8 +16,10 @@ fence in the reply, of the result. It draws live under the reply, and a press op
 browser pane. A fence that throws or draws nothing comes back to you once before the turn ends.\n\
 - A file worth reading (the line you changed, the failing test, the setting that decides): `show` \
 it at that line, and say in the reply what they are looking at.\n\
-- A page you serve or a picture you saved (a dev server's address, a `yi.browser` shot written \
-to a `.png`): `show` it; it opens in the browser pane beside them. Work in the notebook: `show` a \
+- A picture you saved under the project (a `yi.browser` shot written to `out/shot.png`): link it \
+in the reply as `![what it shows](out/shot.png)`; a `.png`, `.jpg` or `.svg` link draws \
+under your words and a press opens it. An absolute path or one outside the project draws nothing.\n\
+- A page you serve (a dev server's address): `show` it; it opens in the browser pane beside them. Work in the notebook: `show` a \
 `kernel://` address and the notebook opens.\n\
 - Both, when the reply is about a change to something visible: the picture of the result, the \
 file at the line that made it.\n\n\
@@ -113,7 +115,7 @@ impl Tool for ShowTool {
     }
 
     fn description(&self) -> &str {
-        "The user watches this session on a display: bring them along. When your work has something to see (a page, a UI, a chart, a diagram), draw it in your reply as an `html` or `svg` fenced block. This tool puts a thing in front of them: a file (optionally at a line), a page (an http or https address, or an html, svg, png or jpg file) or the notebook (any kernel:// address). `peek` and `tab` never interrupt them; `front` comes forward only if they are idle, else it waits as a tab. The result says which happened. Point at what you want read; do not show every file you touch. Guide: read(\"yi://tools/show\")."
+        "The user watches this session on a display: bring them along. When your work has something to see (a page, a UI, a chart, a diagram), draw it in your reply as an `html` or `svg` fenced block, or link a picture you saved under the project as `![what](path.png)`. This tool puts a thing in front of them: a file (optionally at a line), a page (an http or https address, or an html, svg, png or jpg file) or the notebook (any kernel:// address). `peek` and `tab` never interrupt them; `front` comes forward only if they are idle, else it waits as a tab. The result says which happened. Point at what you want read; do not show every file you touch. Guide: read(\"yi://tools/show\")."
     }
 
     fn schema(&self) -> Value {

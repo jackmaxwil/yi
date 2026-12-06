@@ -3,7 +3,7 @@ use std::error::Error;
 use ratatui::text::Line;
 use yi_tui::cell::{Cell, TranscriptMode};
 use yi_tui::colors::{ColorTier, Theme};
-use yi_tui::markdown::{Block, chip_blocks, render, render_answer, run_chip};
+use yi_tui::markdown::{Block, VISUAL_ROWS, chip_blocks, render, render_answer, run_chip};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -267,24 +267,32 @@ fn a_chip_past_its_pane_is_clamped_to_it_and_one_entirely_outside_is_not_offered
     Ok(())
 }
 
-/// Dies with a linked page given no chip (nothing to press to open it), a linked PNG or a web
-/// address chipped as a page, or the file's chip counted out of draw order.
+/// Dies with a linked page or picture given no chip (nothing to press to open it), a GIF or a
+/// web address chipped as one, the file's chip counted out of draw order, or no rows kept for it.
 #[test]
-fn an_image_link_to_a_page_file_gets_a_view_chip() {
+fn an_image_link_to_a_page_or_picture_gets_a_view_chip_and_its_rows() {
     let reply = "See ![coverage](out/coverage.html) and ![plot](out/plot.png).\n\n\
-                 ![remote](https://x.dev/a.html)\n\n```sh\nls\n```\n";
+                 ![remote](https://x.dev/a.html) ![spin](out/a.gif)\n\n```sh\nls\n```\n";
     assert_eq!(
         chip_blocks(reply),
         [
             Block::File("out/coverage.html".to_owned()),
+            Block::File("out/plot.png".to_owned()),
             Block::Shell("ls\n".to_owned()),
         ]
     );
     let mut theme = theme();
     theme.run = true;
     let rows = render_answer(reply, 80, &theme);
-    let chipped = rows.iter().filter(|line| run_chip(line).is_some()).count();
-    assert_eq!(chipped, 2);
+    let chipped: Vec<usize> = (rows.iter().enumerate())
+        .filter_map(|(at, line)| run_chip(line).map(|_| at))
+        .collect();
+    assert_eq!(chipped.len(), 3);
+    let plot = chipped.get(1).copied().unwrap_or_default();
+    let kept = (rows.iter().skip(plot + 1).take(VISUAL_ROWS))
+        .filter(|line| text(line).trim().is_empty())
+        .count();
+    assert_eq!(kept, VISUAL_ROWS, "the picture's rows under its chip");
 }
 
 /// Dies with a one-line chart fence keeping one row, so the page drawn over it is a sliver.

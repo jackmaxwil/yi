@@ -149,6 +149,25 @@ pub struct NotebookPage {
     pane: BrowserPane,
 }
 
+pub fn picture_html(path: &std::path::Path) -> std::io::Result<String> {
+    let bytes = std::fs::read(path)?;
+    let extension = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or_default();
+    let mime = match extension.to_ascii_lowercase().as_str() {
+        "html" => return String::from_utf8(bytes).map_err(std::io::Error::other),
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        _ => "image/jpeg",
+    };
+    let data = yi_types::encoding::base64(&bytes);
+    Ok(format!(
+        "<img alt=\"\" src=\"data:{mime};base64,{data}\" \
+         style=\"display:block;max-width:100%;max-height:100vh\">"
+    ))
+}
+
 /// A body's identity, so a redraw of the same display keeps its page.
 #[must_use]
 pub fn body_key(mime: &str, body: &str) -> u64 {
@@ -758,6 +777,35 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Dies with a linked picture drawn as its bytes rather than fitted into its rows, typed as
+    /// the wrong image, or a linked page wrapped as a picture instead of run as itself.
+    #[test]
+    fn a_linked_picture_becomes_a_fitted_page_and_a_linked_page_runs_as_written()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../runtime/tests/fixtures/documents/checker.png");
+        let png = std::fs::read(&fixtures)?;
+        let html = picture_html(&fixtures)?;
+        let data = format!(
+            "src=\"data:image/png;base64,{}\"",
+            yi_types::encoding::base64(&png)
+        );
+        assert!(
+            html.contains(&data) && html.contains("max-width:100%"),
+            "{html:.80}"
+        );
+        let dir = std::env::temp_dir().join(format!("yi-picture-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let page = dir.join("report.HTML");
+        std::fs::write(&page, "<h1>made by the model</h1>")?;
+        assert_eq!(picture_html(&page)?, "<h1>made by the model</h1>");
+        let photo = dir.join("shot.jpeg");
+        std::fs::write(&photo, [0xFF, 0xD8, 0xFF])?;
+        assert!(picture_html(&photo)?.contains("data:image/jpeg;base64,/9j/"));
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
 
     /// A frame reaches kitty as an f=100 transmit on the pane's id and one placement over the
     /// page; the next frame swaps to the other id and deletes the first.

@@ -22,7 +22,8 @@ pub enum Block {
 pub(super) fn is_page(dest: &str) -> bool {
     let path = dest.split(['?', '#']).next().unwrap_or_default();
     let lower = path.to_ascii_lowercase();
-    !path.contains("://") && (lower.ends_with(".html") || lower.ends_with(".svg"))
+    let drawn = [".html", ".svg", ".png", ".jpg", ".jpeg"];
+    !path.contains("://") && drawn.iter().any(|ext| lower.ends_with(ext))
 }
 
 pub(super) fn view_chip(theme: &Theme) -> [Span<'static>; 2] {
@@ -113,7 +114,7 @@ pub fn run_chip(line: &Line<'_>) -> Option<(usize, usize)> {
     })
 }
 
-/// An image link draws as its alt text and address; one to a page file ends in a view chip.
+/// An image link draws as its alt text and address; a page or picture ends in a view chip.
 pub(super) fn image(b: &mut Builder<'_>, event: Event<'_>) {
     match event {
         Event::Start(Tag::Image { dest_url, .. }) => {
@@ -134,6 +135,10 @@ pub(super) fn image(b: &mut Builder<'_>, event: Event<'_>) {
                     b.push(span);
                 }
                 b.hard_break();
+                if b.table.is_none() {
+                    b.visual_from = Some(b.out.len());
+                    keep_visual_rows(b);
+                }
             }
         }
     }
