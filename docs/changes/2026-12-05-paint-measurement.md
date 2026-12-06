@@ -1,4 +1,6 @@
 ---
+version: 0.1309.0
+decisions: D786
 issue: #2667
 decision: a paint counts itself in eight always-on counters and a headless run writes them beside its frames as `paint.json`, which `just colour-report` prints; nothing about a colour claim is argued from a screenshot again | the audit found no number anywhere for how much of a view carries a grammar, and the first run of the report showed the figure was zero of 4,413 rows in the tool-highlight scene | reversible by deleting the counters and the recipe, which nothing else reads
 raise: crate tui +253, tests +110, comments +6

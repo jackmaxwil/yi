@@ -1,4 +1,6 @@
 ---
+version: 0.1306.0
+decisions: D783
 issue: #2667
 decision: a tool card's result is one grey tone unless `theme.resultColor` is set to true, while the call stays coloured unless `theme.callColor` is false and `theme.toolColor`, the older switch for the result, colours both only when it is on (revises D774, where both sides were on unless set to false) | the owner, planning this session: "1. make tool call results grey by default", after the result side's language colour proved inconsistent from row to row | reversible by shipping `false` for the result side again in `Theme::carded` and the two settings rows, which is this change's own default put back
 ledger~: TUI | the code a tool call ran is coloured unless `theme.callColor` is off and its result unless `theme.resultColor` is off, each side one tone with no colour when off (`result_paint::the_call_and_the_result_are_coloured_apart`, T0) | the code a tool call ran is coloured unless `theme.callColor` is off and its result is one grey tone unless `theme.resultColor` is on, each side one tone with no colour when off (`result_paint::a_fresh_config_colours_a_call_and_greys_its_result`, `result_paint::the_call_and_the_result_are_coloured_apart`, T0)

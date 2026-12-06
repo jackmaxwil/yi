@@ -1,4 +1,6 @@
 ---
+version: 0.1307.0
+decisions: D784
 issue: #2667
 decision: a tool result's language is read from the grammar pack and from the block's own rows, never from a second hand-kept extension list, a file's name without a dot or the result's first line, and the scope of a token is resolved by syntect's own selector matching instead of a hand-ordered prefix table | each of the three was measured painting the same kind of row two ways in one card: a Nix or Terraform name white in prose and coloured when read, a `Makefile` hit grey with its location, `git log -p` plain beside `git diff` coloured, and `Some(` blue in Rust and plain in Dart | reversible by restoring the table and the inference from this file's `cut:` lines, one commit
 raise: crate tui +77, tests +208, comments +18

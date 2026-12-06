@@ -1,4 +1,6 @@
 ---
+version: 0.1308.0
+decisions: D785
 issue: #2667
 decision: a frame's colour is test data, a grammar table walks the pack itself, a paint has a measured budget, and a result row's shape is one enum rather than nine branches | the audit showed no gate could see colour, eleven grammar names had no case, and a paint cost could not be argued with a number | reversible by deleting the sidecar writer, the counters, the shape enum and the budget test, one commit
 raise: crate tui +242, crate console +31, tests +430, comments +4

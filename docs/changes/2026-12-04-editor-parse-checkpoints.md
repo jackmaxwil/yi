@@ -1,4 +1,5 @@
 ---
+version: 0.1304.0
 issue: Refs #2663
 growth: +396 the checkpoint type, the editor's own model file and seven tests; weighed deleting the rows cache (worth 2,595 µs a frame) and folding the two seek tests into one, and kept both
 raise: crate console +396

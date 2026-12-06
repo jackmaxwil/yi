@@ -1,4 +1,6 @@
 ---
+version: 0.1310.0
+decisions: D787
 issue: #2667
 decision: `theme.toolColor` is the older switch for the result, and for the call only when it is on: off, it leaves the call its own colour and the result grey, which is what a config written under the one-switch UI meant | a config with `"toolColor": false` came out of this branch with a grey call under a settings row that said "Tool call colour on (default)", and the default flip was invisible because the old switch had already made the result grey | reversible by putting `theme.toolColor` back as the call's fallback in `Theme::carded`, one line
 raise: over-cap +1, tests +13, comments +1

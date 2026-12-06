@@ -1,4 +1,5 @@
 ---
+version: 0.1305.0
 issue: Closes #2661
 shares: #2660 this branch's two YI_DESIGN lines name Fireworks among the `openai-completions` providers and in the credential list, while #2660's design-doc edit is the skill router's
 raise: crate ai +27, crate oauth +7, crate types +2, tests +124, comments +3
