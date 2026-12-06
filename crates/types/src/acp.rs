@@ -393,6 +393,50 @@ pub struct AcpJobOutput {
     pub exit_code: Option<i32>,
 }
 
+/// The agent's request that its client type a command into a shell of the user's own, not run:
+/// it runs on the user's Enter, outside Yi's sandbox. Sent only to a client that set `_meta.yi.shows`.
+pub const HANDOFF_METHOD: &str = "_yi/handoff";
+
+/// The client's word that a hand-off's shell exited, with what the pane showed.
+pub const HANDOFF_DONE_METHOD: &str = "_yi/handoff_done";
+
+/// `_yi/handoff` request params.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpHandoffParams {
+    pub session_id: String,
+    /// The number `_yi/handoff_done` names back.
+    pub handoff: u64,
+    /// The line typed at the prompt, already ending in `; exit` so the shell ends with the
+    /// command's status.
+    pub line: String,
+    pub cwd: String,
+}
+
+/// `_yi/handoff` response: whether the line was typed into a pane, and the client's words on why
+/// not when it was not.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpHandoffResult {
+    pub opened: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// `_yi/handoff_done` request params; the answer is `{}`, or -32602 for a hand-off the worker
+/// does not hold.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpHandoffDone {
+    pub session_id: String,
+    pub handoff: u64,
+    /// The shell's exit status; absent when it was killed or the pane closed first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    /// The pane's text, scrollback then screen, one line a row, unredacted; the worker redacts.
+    pub output: String,
+}
+
 /// The agent's request that its client show a thing; only a client that set `_meta.yi.shows`
 /// when it opened the session is sent one.
 pub const SHOW_METHOD: &str = "_yi/show";

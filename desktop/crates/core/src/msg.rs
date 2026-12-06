@@ -67,7 +67,7 @@ pub fn step(model: &mut Model, msg: Msg) -> Vec<Effect> {
         Msg::Grid(change) => !own(change),
         _ => false,
     };
-    match msg {
+    let mut effects = match msg {
         Msg::Wire(event) => reduce::step::step(model, event),
         Msg::Feed(feed, event) => {
             model.tables.apply(feed, event);
@@ -95,5 +95,7 @@ pub fn step(model: &mut Model, msg: Msg) -> Vec<Effect> {
             model.now = now;
             reduce::jobs::watch::pump(model)
         }
-    }
+    };
+    effects.extend(reduce::pointed::handoff::settle(model));
+    effects
 }

@@ -848,3 +848,4 @@ model show tool | `drive::a_kernel_show_opens_the_notebook_beside_the_chat_and_i
 chat picture links | `run_chip::an_image_link_to_a_page_or_picture_gets_a_view_chip_and_its_rows` (T0)
 background command watch | `drive::a_shown_job_is_drawn_from_its_output_until_it_exits` (T0)
 model show tool | `drive::a_shown_job_is_drawn_from_its_output_until_it_exits` (T0)
+bash hand-off | `drive::a_hand_off_runs_on_the_users_enter_and_reports_the_exit` (T0)

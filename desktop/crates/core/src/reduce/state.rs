@@ -9,6 +9,7 @@ use yi_types::settings::SettingRow;
 use crate::ids::{AgentId, EntryId, Millis, ThreadId};
 use crate::reduce::approvals::Ask;
 use crate::reduce::jobs::watch::{Watch, Watched};
+use crate::reduce::pointed::handoff::Handoff;
 use crate::reduce::threads::{Run, Thread};
 use crate::wire::event::Down;
 use crate::wire::frame::{Kept, Refusal};
@@ -68,6 +69,12 @@ pub struct Wire {
     pub watches: BTreeMap<Watched, Watch>,
     /// Commands the agent just moved to the background, for their watches to open.
     pub(crate) backgrounded: Vec<Watched>,
+    /// The model's asks to hand a command to the person, read off the wire and not yet answered.
+    pub(crate) handing: Vec<(Value, yi_types::acp::AcpHandoffParams)>,
+    /// Each command handed to the person whose pane is open or whose end is not yet told.
+    pub handoffs: Vec<Handoff>,
+    /// Hand-off shells made so far: each gets the next feed instance.
+    pub(crate) handed: u32,
 }
 
 /// Where the socket to the server stands.
@@ -121,6 +128,8 @@ pub enum Asked {
     Local,
     /// A slice of a background job's output, for its watch.
     Job(Watched),
+    /// A hand-off's end told to its worker; a refusal ends it all the same.
+    Handoff,
     /// A call whose answer carries nothing this app keeps.
     Other {
         method: String,
@@ -171,6 +180,7 @@ impl Asked {
             (request::SETTINGS | request::SET_DEFAULT, _) => Self::Settings,
             (request::EXT_LIST | request::EXT_ACT, _) => Self::Manage,
             (request::LOCAL, _) => Self::Local,
+            (yi_types::acp::HANDOFF_DONE_METHOD, _) => Self::Handoff,
             (yi_types::acp::JOB_OUTPUT_METHOD, Some(thread)) => {
                 let job = params.get("job").and_then(Value::as_u64);
                 Self::Job((thread, job.unwrap_or_default()))
@@ -227,6 +237,7 @@ impl Wire {
             | Asked::Manage
             | Asked::Local
             | Asked::Job(_)
+            | Asked::Handoff
             | Asked::New { .. }
             | Asked::Prompt { .. }
             | Asked::Options(_)

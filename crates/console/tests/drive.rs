@@ -1457,6 +1457,64 @@ fn a_shown_job_is_drawn_from_its_output_until_it_exits() -> TestResult {
     )
 }
 
+/// Invariant: a terminal pane runs `<this binary> __pty <shell>`; under libtest that is a filter
+/// run naming this test, which then does what the `yi` binary does with those words.
+#[test]
+fn __pty() {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_some_and(|arg| arg == "__pty") {
+        std::process::exit(yi_console::pty::shim(args));
+    }
+}
+
+/// Dies with a hand-off whose line runs before the user's Enter or never runs on it, or whose
+/// shell exits without the worker hearing its status and what it printed.
+#[test]
+fn a_hand_off_runs_on_the_users_enter_and_reports_the_exit() -> TestResult {
+    run(
+        "handoff",
+        vec![
+            Step::Expect("initialize", init_reply),
+            Step::Expect("session/list", two_session_list),
+            Step::Expect("session/list", empty_list),
+            Step::Expect("session/resume", resume_showing),
+            Step::Expect("_yi/seen", seen_ok),
+            Step::Push(handoff_request),
+            Step::Expect("<response>", |_| Vec::new()),
+            Step::Expect("_yi/handoff_done", handoff_done),
+        ],
+        "wait-frame 5000 s-alpha\n\
+         key enter\n\
+         wait-frame 5000 replayed world\n\
+         wait-frame 5000 the agent handed you a command: press Enter to run it\n\
+         wait-frame 5000 ⇄ hand-off 1\n\
+         key enter\n\
+         wait-frame 10000 [exited 3]\n\
+         wait-frame 5000 the worker heard exit 3\n\
+         quit\n",
+    )
+}
+
+fn handoff_request() -> Vec<Value> {
+    vec![json!({
+        "jsonrpc": "2.0", "id": "handoff_s-alpha_1", "method": "_yi/handoff",
+        "params": {"sessionId": "s-alpha", "handoff": 1, "line": "printf 'hi\\n'; exit 3",
+                   "cwd": env!("CARGO_MANIFEST_DIR")},
+    })]
+}
+
+fn handoff_done(frame: &Value) -> Vec<Value> {
+    let params = &frame["params"];
+    let output = params["output"].as_str().unwrap_or_default();
+    let printed = output.lines().any(|line| line.trim_end() == "hi");
+    if params["exitCode"] != 3 || params["handoff"] != 1 || !printed {
+        return Vec::new();
+    }
+    let mut frames = vec![ok(frame, json!({}))];
+    frames.extend(marked("s-alpha", 20, "the worker heard exit 3"));
+    frames
+}
+
 fn job_request() -> Vec<Value> {
     vec![json!({
         "jsonrpc": "2.0", "id": "show_s-alpha_2", "method": "_yi/show",

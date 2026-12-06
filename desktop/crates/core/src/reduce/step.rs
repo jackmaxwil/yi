@@ -85,6 +85,9 @@ pub fn step(model: &mut Model, event: WireEvent) -> Vec<Effect> {
     for (id, params) in std::mem::take(&mut model.wire.shows) {
         effects.extend(pointed::answer(model, &id, &params));
     }
+    for (id, params) in std::mem::take(&mut model.wire.handing) {
+        effects.extend(pointed::handoff::answer(model, &id, &params));
+    }
     effects
 }
 
@@ -125,6 +128,7 @@ impl Wire {
             Frame::Ask { id, params } => self.ask(id, *params, at, out),
             Frame::Reply { id, result } => self.settle(&id, result, at, out),
             Frame::Show { id, params } => self.shows.push((id, *params)),
+            Frame::Handoff { id, params } => self.handing.push((id, *params)),
             Frame::Request { id, method } => out.push(Request::refuse(&id, &method)),
             Frame::Other(_) => {}
         }
@@ -378,7 +382,7 @@ impl Wire {
                     Err(error) => watch.lost(&error.to_string()),
                 }
             }
-            Asked::Prompt { .. } | Asked::Seen(_) | Asked::Other { .. } => {}
+            Asked::Prompt { .. } | Asked::Seen(_) | Asked::Handoff | Asked::Other { .. } => {}
         }
     }
 
@@ -432,6 +436,7 @@ impl Wire {
                 }
                 return;
             }
+            (Asked::Handoff, _) => return,
             // A folder the server refuses to list does not hold back the rest of the round.
             (Asked::Threads(_), Refusal::Server { .. }) => self.listed |= !self.listing(),
             (
