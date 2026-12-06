@@ -1,4 +1,11 @@
-pub const SUMMARIZATION_PROMPT: &str = r#"The messages above are a conversation to summarize. Create a structured context checkpoint summary that another LLM will use to continue the work.
+macro_rules! in_progress_bullet {
+    () => {
+        "- [ ] [Precisely what was in flight immediately before this summary was requested, including the file or command being worked on]\n"
+    };
+}
+
+pub const SUMMARIZATION_PROMPT: &str = concat!(
+    r#"The messages above are a conversation to summarize. Create a structured context checkpoint summary that another LLM will use to continue the work.
 
 Use this EXACT format:
 
@@ -14,8 +21,9 @@ Use this EXACT format:
 - [x] [Completed tasks/changes]
 
 ### In Progress
-- [ ] [Precisely what was in flight immediately before this summary was requested, including the file or command being worked on]
-
+"#,
+    in_progress_bullet!(),
+    r#"
 ### Blocked
 - [Issues preventing progress, if any]
 
@@ -38,9 +46,11 @@ Use this EXACT format:
 ## Dropped
 - [What this summary leaves out, one line each, and where to read it back (a user:// address or a path). Or "(none)"]
 
-Keep each section concise, but never shorten a value in Values. Preserve exact file paths, function names, and error messages."#;
+Keep each section concise, but never shorten a value in Values. Preserve exact file paths, function names, and error messages."#
+);
 
-pub const UPDATE_SUMMARIZATION_PROMPT: &str = r#"The messages above are NEW conversation messages to incorporate into the existing summary provided in <previous-summary> tags.
+pub const UPDATE_SUMMARIZATION_PROMPT: &str = concat!(
+    r#"The messages above are NEW conversation messages to incorporate into the existing summary provided in <previous-summary> tags.
 
 Update the existing structured summary with new information. RULES:
 - PRESERVE all existing information from the previous summary
@@ -64,8 +74,9 @@ Use this EXACT format:
 - [x] [Include previously done items AND newly completed items]
 
 ### In Progress
-- [ ] [Precisely what was in flight immediately before this summary was requested, including the file or command being worked on]
-
+"#,
+    in_progress_bullet!(),
+    r#"
 ### Blocked
 - [Current blockers - remove if resolved]
 
@@ -87,7 +98,8 @@ Use this EXACT format:
 ## Dropped
 - [Keep the previous Dropped rows and add what this summary leaves out, one line each, with where to read it back (a user:// address or a path). Or "(none)"]
 
-Keep each section concise, but never shorten a value in Values. Preserve exact file paths, function names, and error messages."#;
+Keep each section concise, but never shorten a value in Values. Preserve exact file paths, function names, and error messages."#
+);
 
 pub const KERNEL_PERSIST_SUMMARY_NOTE: &str = "Note: the IPython kernel keeps running after this summary — every Python variable, import, and helper you defined stays available. The cells that defined them won't appear above, so record in the summary any names worth remembering so you reuse them instead of redefining them.";
 
