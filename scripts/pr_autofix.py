@@ -2968,6 +2968,9 @@ def render(n, fields, verdict, reason="", status="", meter=None):
         lines += [f"**Autofix** fixed the red gate: `{fields['from'][:8]}` → `{fields['to'][:8]}`, {fields['files']} file(s) changed"
                   + (f" by `{fields['model']}` ({fields['tier']} tier)" if fields["model"] != "none" else " by the host alone")
                   + "; the lanes pass in its clone. The review bot reads it like any push.", "", fields["summary"]]
+    elif verdict == "rerun" and fields.get("stop") == "behind":
+        lines += ["**Autofix merged main in**: nothing in this head explains its red lanes and its rerun failed again, so the gate "
+                  "runs once more on a head that carries main's fixes.", "", "```", reason.strip(), "```"]
     elif verdict == "rerun":
         lines += ["**Autofix reran the gate**: nothing in this head explains its red lanes, so the runner or a flaky test may have "
                   "failed them, and the gate runs once more.", "", "```", reason.strip(), "```"]
@@ -3357,6 +3360,24 @@ def resting(notes, sha, now):
     return len(put) >= DEFERS and max(pr_review.when(row.get("at")) for row in put) + min(3600 * 2 ** (len(put) - DEFERS), RETRY_AFTER) > now
 
 
+def merged_lately(notes):
+    """Whether the fixer merged main into this PR for a red its clone passes within RETRY_AFTER: once, so a PR red on its own never churns."""
+    return any(row.get("stop") == "behind" and time.time() - pr_review.when(row.get("at")) < RETRY_AFTER for row in autofix_rows(notes))
+
+
+def merge_rerun(pr, post):
+    """Rerun a head by merging main into it, its row already posted; False after one hand-off row in git's or the forge's words."""
+    try:
+        left = conflicts(pr, push=True)
+    except (Moved, RuntimeError, subprocess.TimeoutExpired) as err:
+        left = [str(err)]
+    if not left:
+        return True
+    post(render(pr["number"], {"kind": "gate", "from": pr["head"]["sha"][:12], "stop": "rerun", "retry": "it waits for a person or a new head"},
+                "handoff", f"The merge of main the row above records did not land: {', '.join(left)}"[:900]))
+    return False
+
+
 def rerun_head(pr, post, kind="gate"):
     """Close and reopen the PR, its rerun row already posted; True once the forge reran it. A refusal or a raise posts
     one hand-off row in the forge's words, which holds the head for a person, so its rerun is never claimed or retried."""
@@ -3632,6 +3653,10 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0, ends=None):
             if fleet == "waiting":
                 return "waiting"
             fields, verdict, reason, rerun = {"kind": "gate", "from": short}, "rerun", fleet, True
+        elif isinstance(err, Flaky) and head_rows(notes, sha, "rerun") and behind and not conflicted and not merged_lately(notes):
+            # Incident: #2680's guardrails failed on a selfcheck main had fixed since; a rerun of the same old head went to a person.
+            fields, verdict, reason, rerun = {"kind": "gate", "from": short, "stop": "behind"}, "rerun", (
+                f"{why}, and its rerun failed again; main moved since this head, so it is merged in and the gate runs on main's fixes"), "merge"
         elif head_rows(notes, sha, "rerun"):
             fields, verdict, reason = {"kind": "gate", "from": short, "stop": "gate"}, "handoff", f"{why}, and its rerun failed again; the job log says why"
         else:
@@ -3697,7 +3722,7 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0, ends=None):
     # Invariant: the rerun's row is written before the rerun, so a refused comment never leaves one unledgered.
     if not post(render(number, fields, verdict, reason, status, meter)) and rerun:
         print(f"#{number}: the rerun's comment was refused, so the head is not rerun")
-    elif rerun and not rerun_head(pr, post):
+    elif rerun and not (merge_rerun(pr, post) if rerun == "merge" else rerun_head(pr, post)):
         verdict = "handoff"
     if verdict == "failed" or fields.get("declined"):
         forge_pr.set_label(repo, number, ids, "autofix:failed", True)
