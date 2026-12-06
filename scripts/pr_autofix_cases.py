@@ -956,6 +956,20 @@ def outage_flow_selfcheck(m):
         if said != "handoff" or "stop=rerun" not in posted[-1] or again != "waiting":
             errs.append(f"a flake's rerun the forge refused read {said}, then {again}: {posted[-1][-200:]!r}")
         notes[:], quiet["for"] = [], 0
+        # A flake behind main whose rerun failed again gets main merged in once, its row first; red again it is a person's.
+        # #2680's guardrails failed on a selfcheck main had fixed, and the rerun of its old head went to a person.
+        pushed, quiet["for"] = [], m.QUIET
+        with m.contextlib.redirect_stdout(m.io.StringIO()), m.mock.patch.object(m.forge_pr, "ancestor", lambda *a: False), \
+                m.mock.patch.object(module, "conflicts", lambda pr, push=False: pushed.append(push) or []), \
+                m.mock.patch.object(module, "fix", lambda pr, **kw: (_ for _ in ()).throw(m.Flaky("the lanes pass in the clone"))):
+            first = pass_attempt(pr, None)
+            notes[:] = [row()]
+            merged = pass_attempt(pr, None), posted[-1]
+            notes.append(row())
+            again = pass_attempt(pr, None)
+        if (first, merged[0], again) != ("rerun", "rerun", "handoff") or "stop=behind" not in merged[1] or pushed.count(True) != 1:
+            errs.append(f"a flake behind main read {first}, {merged[0]}, {again} with pushes {pushed}: {merged[1][-200:]!r}")
+        notes[:], quiet["for"] = [], 0
         # Main's red test lane is left to the gate path, which reruns the head's failing tests at main and waits only on
         # those main fails too; #2064's next commit after its red over main's was its own.
         forge["base"], quiet["for"], count = "failure", 0, len(posted)
