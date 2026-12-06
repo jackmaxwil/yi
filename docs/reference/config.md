@@ -12,6 +12,7 @@ Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `p
 | `model` | provider/id a new session starts on; unset, models.primary decides. | next session |
 | `thinking` | reasoning effort a new session starts with; unset is medium. One of `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. | next session |
 | `models.primary` | the main role; wins over model when both are set. | next session |
+| `models.recent` | provider/id values /model lists first and ranks higher, newest first; the TUI writes it as you pick, edit it to pin one. | next session |
 | `models.summarizer` | compaction and session titles; unset, the primary. | next session |
 | `models.advisor` | naming one turns the advisor on; unset, it is off. | next session |
 | `models.classifier` | naming one (english) runs the local permission classifier. | daemon restart |

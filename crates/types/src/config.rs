@@ -32,6 +32,10 @@ pub struct ModelRoles {
     /// it proposes one line for the empty composer. Unset, nothing is built and nothing is shown.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub suggester: Option<String>,
+    /// Not a role: the `provider/id` the pickers list first and rank higher, newest first. The
+    /// TUI writes it as models are picked; editing it reorders `/model`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recent: Option<Vec<String>>,
 }
 
 /// `~/.yi/config.json` is the whole user surface. Config is not durable state, so §20's
