@@ -1,4 +1,6 @@
 ---
+version: 0.1312.0
+decisions: D790, D791, D792, D793, D794, D795, D796, D797
 issue: Refs #2546
 cut: none scripts/pr_autofix.py
 shares: #2640 it settles change files before the hook and touches hook_prompt, findings_prompt, Flaky and gate_in, which this also rewrites (the repair loop); the same lines, so whichever lands second merges main and keeps both rules

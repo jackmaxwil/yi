@@ -377,6 +377,31 @@ pub(crate) fn view(
             editor.scroll_left = at.saturating_add(1).saturating_sub(room);
         }
     }
+    let key = crate::model::RowsKey {
+        rev: editor.rev,
+        scroll_top: editor.scroll_top,
+        scroll_left: editor.scroll_left,
+        width: inner.width,
+        height: inner.height,
+        selection: editor.text.selection_range(),
+        stale: editor.stale,
+    };
+    let palette = theme.palette();
+    let mut drawn = editor.drawn.take();
+    let rows =
+        crate::panes::cached(&mut drawn, key, palette, || body(editor, inner, theme)).clone();
+    editor.drawn = drawn;
+    let mark = if editor.dirty { " ●" } else { "" };
+    let extent = (total > height).then_some((total, editor.scroll_top));
+    let title = format!("✎ {}{mark}", crate::render::short_path(&editor.path));
+    let mut out = rows;
+    out.insert(0, bar);
+    (title, out, extent)
+}
+
+/// The visible window, primed from the nearest parse checkpoint.
+fn body(editor: &mut Editor, inner: Rect, theme: &Theme) -> Vec<Line<'static>> {
+    let height = usize::from(inner.height).max(1);
     let gutter = editor.gutter();
     let mut lang = editor.primed_lang();
     let selection = editor.text.selection_range();
@@ -438,11 +463,7 @@ pub(crate) fn view(
             Style::default().fg(theme.warning),
         ));
     }
-    let mark = if editor.dirty { " ●" } else { "" };
-    let extent = (total > height).then_some((total, editor.scroll_top));
-    let title = format!("✎ {}{mark}", crate::render::short_path(&editor.path));
-    out.insert(0, bar);
-    (title, out, extent)
+    out
 }
 
 #[cfg(test)]
@@ -460,7 +481,9 @@ mod tests {
             widest: None,
             scroll_left: 0,
             lang: None,
-            primed: None,
+            primes: crate::model::Primes::default(),
+            rev: 0,
+            drawn: None,
             last_cursor: (0, 0),
             crlf: false,
             final_newline: true,

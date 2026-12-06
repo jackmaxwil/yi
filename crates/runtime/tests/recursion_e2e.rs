@@ -198,6 +198,7 @@ fn harness_with(options: HarnessOptions) -> std::io::Result<Harness> {
     let receiver_sink = Arc::clone(&receivers);
     yi_runtime::admission::fix_roomy_sample();
     let host = Arc::new(SubagentHost::new(SubagentHostOptions {
+        own_name: "main".to_owned(),
         provider: Arc::new(ProviderStream::new(None)),
         depth,
         max_depth,
@@ -1586,6 +1587,7 @@ fn asking_family(parent: &Arc<AgentSession>) -> std::io::Result<AskingFamily> {
     let kept = store.clone();
     yi_runtime::admission::fix_roomy_sample();
     let host = Arc::new(SubagentHost::new(SubagentHostOptions {
+        own_name: "main".to_owned(),
         provider: Arc::new(ProviderStream::new(None)),
         depth: 0,
         max_depth: 1,
@@ -2454,6 +2456,7 @@ async fn a_service_whose_kernel_dies_respawns_with_its_pending_mail() -> TestRes
     let (events, _keep) = tokio::sync::broadcast::channel(256);
     yi_runtime::admission::fix_roomy_sample();
     let host = Arc::new(SubagentHost::new(SubagentHostOptions {
+        own_name: "main".to_owned(),
         provider: Arc::new(ProviderStream::new(None)),
         depth: 0,
         max_depth: 1,
