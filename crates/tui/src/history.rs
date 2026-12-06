@@ -452,6 +452,13 @@ impl History {
         }
     }
 
+    pub fn pictures(&self, index: usize) -> &[yi_types::message::Content] {
+        match self.cells.get(index) {
+            Some(Cell::Tool(tool)) => &tool.pictures,
+            _ => &[],
+        }
+    }
+
     pub fn source(&self, index: usize) -> Option<&str> {
         match self.cells.get(index)? {
             Cell::User { text } => Some(text),

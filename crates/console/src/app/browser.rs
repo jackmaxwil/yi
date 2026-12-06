@@ -75,6 +75,15 @@ impl App {
                     linked_page(&cwd, &path).map(|path| format!("file://{}", path.display())),
                 );
             }
+            Some(yi_tui::markdown::Block::Picture(mime, data)) => {
+                self.focus_pane(pane);
+                let html = yi_browser::picture_page(&mime, &data);
+                self.open_pane(
+                    yi_browser::page_file(&yi_browser::page_html("text/html", &html))
+                        .map(|file| format!("file://{}", file.display()))
+                        .map_err(|error| format!("[picture not drawn: {error}]")),
+                );
+            }
             None => {}
         }
     }
@@ -156,6 +165,9 @@ impl App {
                         yi_tui::markdown::Block::File(link) => {
                             Some((rect, Drawn::Linked(linked_page(cwd, &link).ok()?)))
                         }
+                        yi_tui::markdown::Block::Picture(mime, data) => {
+                            Some((rect, Drawn::Picture(mime, data)))
+                        }
                         yi_tui::markdown::Block::Shell(_) => None,
                     }
                 })?;
@@ -175,7 +187,7 @@ impl App {
             };
             let fits = match &drawn {
                 Drawn::Fence(_, body) => yi_browser::fits(body),
-                Drawn::Linked(_) => true,
+                Drawn::Linked(_) | Drawn::Picture(..) => true,
             };
             (area.height >= 3 && fits).then_some((pane, area, drawn))
         })();
@@ -191,6 +203,7 @@ impl App {
                     .ok();
                 crate::browser::body_key("file", &format!("{}{modified:?}", path.display()))
             }
+            Drawn::Picture(mime, data) => crate::browser::body_key(mime, data),
         };
         let open =
             matches!(&self.state.chat_page, Some((at, page)) if *at == pane && page.shows(key));
@@ -199,6 +212,10 @@ impl App {
                 Drawn::Fence(mime, body) => crate::browser::NotebookPage::open(mime, &body, key),
                 Drawn::Linked(path) => crate::browser::picture_html(&path)
                     .and_then(|html| crate::browser::NotebookPage::open("text/html", &html, key)),
+                Drawn::Picture(mime, data) => {
+                    let html = yi_browser::picture_page(&mime, &data);
+                    crate::browser::NotebookPage::open("text/html", &html, key)
+                }
             };
             self.state.chat_page = page.ok().map(|page| (pane, page));
             self.dirty = true;
@@ -406,6 +423,7 @@ mod tests {
 enum Drawn {
     Fence(&'static str, String),
     Linked(std::path::PathBuf),
+    Picture(String, String),
 }
 
 /// A reply's linked page under the chat's folder, or why it is refused: the link is the model's

@@ -1,4 +1,5 @@
 use ratatui::layout::Rect;
+use yi_types::message::Content;
 
 use super::App;
 use crate::render::Chip;
@@ -87,6 +88,16 @@ impl App {
 
     /// The block the nth chip of `cell` stands for, parsed from the answer once.
     pub fn chip_block(&self, cell: usize, ordinal: usize) -> Option<crate::markdown::Block> {
+        let pictures = self.history.pictures(cell);
+        if !pictures.is_empty() {
+            return match pictures.get(ordinal)? {
+                Content::Image { data, mime_type } => Some(crate::markdown::Block::Picture(
+                    mime_type.clone(),
+                    data.clone(),
+                )),
+                _ => None,
+            };
+        }
         crate::markdown::chip_blocks(self.history.source(cell)?)
             .into_iter()
             .nth(ordinal)

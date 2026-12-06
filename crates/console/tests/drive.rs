@@ -6116,6 +6116,7 @@ fn the_banner_that_says_not_connected_clears_when_the_link_comes_up() -> TestRes
 
 const KERNEL_SESSION: &str = include_str!("../../tui/tests/fixtures/sessions/01a0648f.jsonl");
 const EDIT_SESSION: &str = include_str!("../../tui/tests/fixtures/sessions/01a129b6.jsonl");
+const PICTURE_SESSION: &str = include_str!("../../tui/tests/fixtures/sessions/01a24cbc.jsonl");
 
 /// The entries of a session recorded by a real run, as the worker's `_yi/replay` sends them.
 fn recorded(jsonl: &str) -> Vec<Value> {
@@ -6131,6 +6132,10 @@ fn resume_with(frame: &Value, entries: &[Value]) -> Vec<Value> {
         replay("s-alpha", entries, 0, None),
         session_result(frame, "s-alpha", None, json!({})),
     ]
+}
+
+fn resume_picture_session(frame: &Value) -> Vec<Value> {
+    resume_with(frame, &recorded(PICTURE_SESSION))
 }
 
 fn resume_edit_session(frame: &Value) -> Vec<Value> {
@@ -6889,4 +6894,32 @@ fn a_replaced_worker_resumes_the_pane_bound_to_its_session() -> TestResult {
     let script = "wait-frame 5000 command palette\nkey alt-n\nwait-frame 5000 s-new\n\
                   wait-frame 5000 resumed on the new build\nquit\n";
     run("worker-replaced", steps, script)
+}
+
+/// Dies with a tool's picture the user cannot open: the recorded `read` of a PNG ends its card
+/// in a view chip, and a press on that chip opens the picture as a page in a pane beside it.
+#[test]
+fn a_press_on_a_tool_pictures_chip_opens_it_beside_the_chat() -> TestResult {
+    let open = |then: &str| {
+        run_frames(
+            "tool-picture",
+            replayed_session(resume_picture_session),
+            &format!("wait-frame 5000 s-alpha\nkey enter\nwait-frame 5000 ◆ view\n{then}quit\n"),
+        )
+    };
+    let shown = open("")?;
+    let (y, x) = (shown.lines().enumerate())
+        .find_map(|(y, row)| Some((y, row.find("◆ view")?)))
+        .ok_or_else(|| format!("no view chip: {shown}"))?;
+    let row = shown.lines().nth(y).unwrap_or_default();
+    assert!(row.contains("picture 64×64"), "the chip's row: {row:?}");
+    let x = row.get(..x).map_or(0, |head| head.chars().count());
+    let pressed = open(&format!(
+        "mouse down {x} {y}\nmouse up {x} {y}\nwait-frame 5000 file://\n"
+    ))?;
+    assert!(
+        pressed.lines().any(|row| row.contains("↻ file://")),
+        "no page beside the chat after the press: {pressed}"
+    );
+    Ok(())
 }
