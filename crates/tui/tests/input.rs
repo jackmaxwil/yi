@@ -802,7 +802,9 @@ fn the_secret_field_keeps_the_value_instead_of_prompting() -> TestResult {
     let mut seen = Vec::new();
     while let Ok(command) = rx.try_recv() {
         seen.push(match command {
-            Command::KeepSecret { name, value } => format!("keep {name} {value}"),
+            Command::KeepSecret { name, value } => {
+                format!("keep {} {}", name.as_str(), value.expose())
+            }
             Command::Prompt(text) => format!("prompt {text}"),
             _ => "other".to_owned(),
         });

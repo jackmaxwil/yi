@@ -200,11 +200,15 @@ pub(crate) fn spawn_runtime_bridge(
                         crate::port::slash_off_thread(&driver_session, line, &reply_tx);
                     }
                     Command::KeepSecret { name, value } => {
-                        let told = match driver_session.keep_secret(&name, &value) {
-                            Ok(note) => note,
-                            Err(err) => err,
-                        };
-                        let _ = reply_tx.send(UiEvent::Reply(crate::port::Reply::Notice(told)));
+                        let (ok, text) =
+                            match driver_session.keep_secret(name.as_str(), value.expose()) {
+                                Ok(note) => (true, note),
+                                Err(err) => (false, err),
+                            };
+                        let _ = reply_tx.send(UiEvent::Reply(crate::port::Reply::SecretOutcome {
+                            ok,
+                            text,
+                        }));
                     }
                     Command::Answer {
                         child_id,

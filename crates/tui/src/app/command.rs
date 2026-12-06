@@ -24,11 +24,10 @@ pub enum Command {
     },
     Abort,
     InterruptToSend,
-    /// A value typed into the masked `/secret` field: the broker takes it and the
-    /// keychain keeps it, so the render thread never holds it past the send.
+    /// A value from the secret card: the broker takes it and the keychain keeps it.
     KeepSecret {
-        name: String,
-        value: String,
+        name: yi_types::secret::SecretName,
+        value: yi_types::secret::SecretValue,
     },
     Shutdown,
 }

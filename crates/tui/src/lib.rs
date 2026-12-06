@@ -53,6 +53,7 @@ pub mod reveal;
 mod rewrite;
 pub mod roster;
 pub mod rows;
+mod secret;
 pub mod section;
 pub mod status;
 mod suggest;
