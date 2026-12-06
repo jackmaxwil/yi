@@ -58,7 +58,20 @@ pub fn other(address: &str, cwd: &str) -> Option<Other> {
         true => path,
         false => format!("{}/{path}", cwd.trim_end_matches('/')),
     };
-    Some(Other::Page(format!("file://{whole}")))
+    Some(Other::Page(file_url(&whole)))
+}
+
+fn file_url(path: &str) -> String {
+    let mut url = String::from("file://");
+    for &byte in path.as_bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'.' | b'_' | b'-' | b'~' => {
+                url.push(char::from(byte))
+            }
+            other => url.push_str(&format!("%{other:02X}")),
+        }
+    }
+    url
 }
 
 /// The file an address names and its line: `yi://file/<path>#L<n>`, `<path>:<n>`, or a path.

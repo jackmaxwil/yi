@@ -1,7 +1,7 @@
 ---
 issue: Refs #2675
-raise: crate console +202, crate runtime +4, tests +141
-growth: +230 the console's show answers pages and the notebook (+95 lines of code, of which the kind table and the two openers are new and the file path is reused) and their unit tests inside the module (+102), plus stage one's teaching text (+24); weighed for deletion: the file-only refusal (folded into the kind table), a second focus-restore (the file path's own quiet split is reused), and a tab concept for the browser pane (not added: a page opens beside the user instead)
+raise: crate console +310, crate runtime +4, tests +223
+growth: +338 the console's show answers pages and the notebook (+95 lines of code, of which the kind table and the two openers are new and the file path is reused) and their unit tests inside the module (+102), plus stage one's teaching text (+24); weighed for deletion: the file-only refusal (folded into the kind table), a second focus-restore (the file path's own quiet split is reused), and a tab concept for the browser pane (not added: a page opens beside the user instead)
 decision: the model's `show` names a page (an http or https address, or an html, svg, png or jpg file) and the session's notebook (any `kernel://` address) besides a file, and each client puts it in the pane of its kind; it still says what and never where, and never moves, resizes or closes a pane (widens D614's "a file") | the owner, 2026-12-05, asked that Yi "bring the user along visually" by opening its panes, chose "Keep: says what" over layout control, and asked that parity hold: "we must have parity between desktop app and tui" | refuse every address but a file again in both clients' `show` answer
 cut: none crates/console/src/app/show.rs
 cut: none desktop/crates/core/src/reduce/step/tests/pointed.rs

@@ -448,6 +448,10 @@ fn an_address_other_than_a_file_is_a_page_or_the_notebook() {
         at("yi://file/site/index.html"),
         page("file:///work/app/site/index.html")
     );
+    assert_eq!(
+        at("out/chart#2 100%.svg"),
+        page("file:///work/app/out/chart%232%20100%25.svg")
+    );
     assert_eq!(at("kernel://self/df"), Some(Other::Notebook));
     assert_eq!(at("src/a.rs:12"), None);
     assert_eq!(at("dir.v2/notes"), None);
