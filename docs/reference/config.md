@@ -109,8 +109,8 @@ Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `p
 | `theme.dark` | a shipped theme or ~/.yi/themes/<name>.json for a dark terminal; on one, moving through the list previews it and Enter saves; elsewhere Enter only saves; pane chrome keeps its session colour. | at once |
 | `theme.light` | a shipped theme or ~/.yi/themes/<name>.json for a light terminal; on one, moving through the list previews it and Enter saves; elsewhere Enter only saves; pane chrome keeps its session colour. | at once |
 | `theme.callColor` | colour the code a tool call ran, a shell command or a notebook cell; off draws it in one tone. | console restart |
-| `theme.resultColor` | colour a tool call's result: code by language, search hits, failing words and paths; off draws it in one grey tone with no colour at all. | console restart |
-| `theme.toolColor` | the older single switch: sets the call and the result together wherever the two rows above are unset. | console restart |
+| `theme.resultColor` | colour a tool call's result: code by language, search hits, failing words and paths; off, the default, draws it in one grey tone with no colour at all. | console restart |
+| `theme.toolColor` | the older single switch: on colours the call and the result; off leaves the call its own colour and the result grey, the defaults above. | console restart |
 | `keys` | the solo TUI's key bindings; edit in config.json. | next solo chat |
 | `open` | a name and a command per app, `{path}` standing for the message saved as markdown; edit in config.json. | console restart |
 | `console.autoWatch` | open a quiet pane beside the chat for each command the agent moves to the background; off, the agent can still show one. | at once |

@@ -229,6 +229,7 @@ for ROUND in $(seq 0 $((FAST ? 0 : $("$PY" -c "$KIT; print(forge.ROUNDS - 1)")))
   run "${SWITCHED[@]}" "$PY" scripts/queue_program.py --selfcheck
   run "${SWITCHED[@]}" "$PY" scripts/queue_shadow.py --selfcheck
   run "${SWITCHED[@]}" "$PY" scripts/review_program.py --selfcheck
+  run "${SWITCHED[@]}" "$PY" scripts/fixer_program.py --selfcheck
   # The landing verbs decide from the forge's answers — behind, failed, ready — and a
   # decision read wrong retries a refusal forever; only this flag walks the table.
   run "${SWITCHED[@]}" "$PY" scripts/forge_pr.py --selfcheck
@@ -293,7 +294,7 @@ fi
 drain
 
 if [ "$DIST" -gt 0 ]; then
-  # A stand-in binary, so the startup gate is proved able to fail on each entry before it judges.
+  # A stand-in binary, so the startup gate is proved able to flag each entry before it judges.
   [ -n "${CI:-}" ] || after "$PY" scripts/guardrails/check_startup.py --selfcheck || FAILED=$((FAILED + 1))
   if [ "$(cat "$OUT/$DIST.rc")" = 0 ]; then
     [ -n "${CI:-}" ] || after "$PY" scripts/guardrails/check_startup.py || FAILED=$((FAILED + 1))
