@@ -1,4 +1,6 @@
 ---
+version: 0.1311.0
+decisions: D788, D789
 decision: A spawn is refused only on memory or disk, and a loaded host rides the spawn's reply | the load average counts every job on the machine, so a browser, another lane's dist build and a guardrail scan refused child fan-out on a box with idle capacity, and every refusal incident recorded beside the gate was a false one | restore the load branch in admission::admit and drop note_next's host line from SubagentHost::spawn
 raise: comments +6
 raise: crate runtime +68
