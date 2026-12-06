@@ -1,4 +1,6 @@
 ---
+version: 0.1316.0
+decisions: D805
 issue: Closes #2694
 cut: none scripts/pr_autofix.py
 decision: A head whose red lanes pass in the fixer's clone, whose one rerun failed again, and which is behind main with a clean merge gets main merged in once per PR per twelve hours, its row first, before the fixer hands it to a person | #2680's guardrails failed on a selfcheck main had fixed, the rerun ran the same old head, and a person was asked | drop the `merge` rerun branch in `attempt`

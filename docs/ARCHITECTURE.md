@@ -1,7 +1,7 @@
 # Yi — Architecture Map
 
 ```
-version: 0.1315.0         # the recorder bumps it once per change file in docs/changes/
+version: 0.1317.0         # the recorder bumps it once per change file in docs/changes/
 design:  YI_DESIGN.md   # the law; § refs below point into it
 status:  a Rust coding agent: one `yi` binary and a Python kernel beside it; open work is forge issues
 ```
@@ -364,6 +364,8 @@ Rows D1–D199 are archived verbatim in [archive/decisions-D1-to-D199.md](archiv
 
 | id | decision | why | reversible via |
 |---|---|---|---|
+| D806 | the startup gate prints a reading over its budget as `warn startup (…) (warning only, not blocking)` and passes; a missing hyperfine, a hyperfine error and a missing or unknown budget entry still fail it, and its selfcheck refutes a mutant that makes an over-budget reading block (revises the done-bar rule that a red startup gate is a red startup gate) | on this Mac under load averages of 80 to 130 an interleaved hyperfine A/B read the base binary at 150, 273 and 238 ms and the head at 311, 279 and 169 ms against a 178 ms budget, so the base fails the same gate under the same load and the machine's load, not the change, decides the verdict; the owner ruled on 2026-12-06 that it warns | send the `over` list back into `errs` in `check_startup.py`'s `errors` and restore the done-bar sentence |
+| D805 | A head whose red lanes pass in the fixer's clone, whose one rerun failed again, and which is behind main with a clean merge gets main merged in once per PR per twelve hours, its row first, before the fixer hands it to a person | #2680's guardrails failed on a selfcheck main had fixed, the rerun ran the same old head, and a person was asked | drop the `merge` rerun branch in `attempt` |
 | D804 | One PR's exception, `SystemExit` included, ends that PR's turn, not the pass: its traceback goes to the log with credentials scrubbed, its working label comes off, it is one row in an alarm and its verdict is `broke`, retried after twelve hours | a forge read that exited killed a whole pass | catch per PR only `RuntimeError` again |
 | D803 | A ledger row the forge will not take is retried twice, then kept, signed with the job's token, in one alarm that the next pass posts from first, and that PR is not fixed again until its row is posted | the caps and the miss count read the comments, so a lost row was a paid attempt nobody counted | post once and drop the row |
 | D802 | Deferrals never become `failed`: past eight on one head the PR waits an hour, doubling to twelve, and is one row in an alarm; a late start counts as none | eight busy-provider deferrals labelled a PR failed for the provider's fault | count deferrals toward `failed` again |
