@@ -55,6 +55,7 @@ pub(crate) fn replays_reasoning_content(model: &Model) -> bool {
     let id = model.id.trim_start_matches('~');
     model.reasoning
         && (moonshot(model)
+            || fireworks(model)
             || REASONING_CONTENT
                 .iter()
                 .find(|(prefix, _)| id.starts_with(prefix))
@@ -68,8 +69,18 @@ pub(crate) fn moonshot(model: &Model) -> bool {
 }
 
 pub(crate) fn moonshot_url(url: &str) -> bool {
+    on_host(url, &["kimi.com", "kimi.ai", "moonshot.ai"])
+}
+
+/// Fireworks' own API: its history must carry `reasoning_content` back and its cache keys off the
+/// session, as models.dev's `interleaved` entry says.
+pub(crate) fn fireworks(model: &Model) -> bool {
+    on_host(&model.base_url, &["api.fireworks.ai"])
+}
+
+fn on_host(url: &str, domains: &[&str]) -> bool {
     let host = crate::request::host_of(url);
-    ["kimi.com", "kimi.ai", "moonshot.ai"].iter().any(|domain| {
+    domains.iter().any(|domain| {
         host.strip_suffix(domain)
             .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
     })

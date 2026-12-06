@@ -12,7 +12,7 @@ mod stream;
 use crate::breakpoints::{Breakpoints, CachePolicy, Dialect, Encoded, encode};
 use crate::catalog::calculate_cost;
 use crate::compat::{
-    compat_bool, developer_role, moonshot, nested_reasoning, replays_reasoning_content,
+    compat_bool, developer_role, fireworks, moonshot, nested_reasoning, replays_reasoning_content,
 };
 use crate::json_salvage::parse_streaming_json;
 use crate::reasoning::{self, REASONING_FIELDS, ReasoningCarry};
@@ -350,7 +350,7 @@ pub fn build_params(model: &Model, context: &LlmContext, options: &OpenAiOptions
         params["store"] = json!(false);
     }
     if let Some(session_id) = &options.session_id {
-        if model.base_url.contains("api.openai.com") || moonshot(model) {
+        if model.base_url.contains("api.openai.com") || moonshot(model) || fireworks(model) {
             params["prompt_cache_key"] = json!(session_id);
         } else if model.base_url.contains("openrouter.ai") {
             params["session_id"] = json!(session_id);

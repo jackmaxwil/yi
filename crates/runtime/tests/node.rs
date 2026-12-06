@@ -678,6 +678,7 @@ fn demo_family(root: &Path, repo: &Path, home: &Path, cell: String) -> Demo {
     let (events, _keep) = tokio::sync::broadcast::channel(256);
     let host = Arc::new(yi_runtime::SubagentHost::new(
         yi_runtime::SubagentHostOptions {
+            own_name: "main".to_owned(),
             provider: Arc::new(yi_runtime::ProviderStream::new(None)),
             depth: 0,
             max_depth: 1,
