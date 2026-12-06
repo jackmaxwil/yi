@@ -1,7 +1,7 @@
 # Yi — Architecture Map
 
 ```
-version: 0.1312.0         # the recorder bumps it once per change file in docs/changes/
+version: 0.1313.0         # the recorder bumps it once per change file in docs/changes/
 design:  YI_DESIGN.md   # the law; § refs below point into it
 status:  a Rust coding agent: one `yi` binary and a Python kernel beside it; open work is forge issues
 ```
@@ -364,6 +364,8 @@ Rows D1–D199 are archived verbatim in [archive/decisions-D1-to-D199.md](archiv
 
 | id | decision | why | reversible via |
 |---|---|---|---|
+| D799 | The fixer's snapshot answers the n-th call of a kind as the live pass's n-th, not its first | a pass reads a pull request again after its own writes (a missed fix is retried a tier up in the same pass, reading the row its miss wrote), which a first answer would hide | serve the first answer, as the queue's and the review bot's shadows do |
+| D798 | The fixer's program decides with the fixer's own pass code (`cmd_autofix`, `attempt` and the rules they call) run over the tape, its launch seams replaced by recorded acts, not with a second copy of that ladder | the brief asks for no copy of the fixer's tables or facts, and the order of the checks in `attempt` is itself the table; what the shadow then proves is that every act is a function of what the pass read, with no hidden input, and that the act seams carry everything the pass does | restate `attempt` as a ladder of rows in `fixer_program.py` and compare it with the live pass the same way |
 | D797 | The fixer writes one day comment, `Fixer verdicts, <day> (UTC)`, on the bots' daily differences issue, at most hourly: today's verdicts and the last 7 days' missed and failed over every fixer row, by class of reason | the fail rate was a census someone had to run by hand | drop `day_report` from the pass |
 | D796 | A lane past its limit in the worker ends verdict `slow`: no label, no miss; the next pass retries, then an hour after, doubling to twelve; the third in a row is named in the runner alarm; a lane that times out after a paid fix runs once more while the attempt holds its limit, else the fix is dropped; a gate attempt that cannot fit its red lanes twice (p90 of each lane's gate job) and a turn does not start, says so once a head and goes first in the next pass after the queue's, and lanes no whole pass holds are one alarm row with no comment | #2449 timed out three times and was stopped as a miss, and a late start could only miss | read a timeout as `missed` again |
 | D795 | A failing test that passes run alone is a flake only with evidence it is not the PR's (it fails one lone run at the base once the base's tests are built, given three times its lane time within 30 to 180 seconds, for at most two tests an attempt and inside the attempt's time, a probe that times out showing nothing; or the flake issue holds it from another PR), and only once per PR; otherwise the model is told it fails in the suite and passes alone, so shared state or ordering is the lead | a suite-order bug a PR brings passes alone too | drop the evidence test in `lanes_red` |

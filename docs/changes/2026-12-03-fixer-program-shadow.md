@@ -1,4 +1,6 @@
 ---
+version: 0.1313.0
+decisions: D798, D799
 issue: Refs #2546
 cut: none scripts/pr_autofix.py
 cut: none scripts/forge_pr.py
